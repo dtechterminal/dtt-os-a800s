@@ -7,40 +7,48 @@ import androidx.car.app.CarContext
 import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.Session
-import androidx.car.app.AppManager
-import androidx.car.app.model.Action
-import androidx.car.app.model.Alert
-import androidx.car.app.model.CarColor
-import androidx.car.app.model.CarIcon
-import androidx.car.app.model.CarText
-import androidx.car.app.model.GridItem
-import androidx.car.app.model.GridTemplate
-import androidx.car.app.model.Header
-import androidx.car.app.model.ItemList
-import androidx.car.app.model.MessageTemplate
+import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Template
 import androidx.car.app.validation.HostValidator
-import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import dtt.a800s.AppContainer
 import dtt.a800s.DttApp
 import dtt.a800s.R
-import dtt.a800s.camera.CameraAction
+import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraEvent
-import dtt.a800s.camera.CameraState
-import dtt.a800s.camera.RecordingState
+import dtt.a800s.camera.CameraSide
+import dtt.a800s.camera.ErrorCodes
+import dtt.a800s.camera.Feature
+import dtt.a800s.camera.Still
+import dtt.a800s.camera.StillSize
+import dtt.a800s.connection.CameraConnectionService
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
-import dtt.a800s.ui.common.Format
-import dtt.a800s.ui.home.KnownSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
+import java.time.ZoneId
 
 /**
- * Android Auto (UI-7): status, actions and alerts while driving; the camera view only when parked.
- * Templated IoT car app (Car App Library 1.8). Untested on a head unit: needs Android Auto with a
- * car or the Desktop Head Unit.
+ * Android Auto (UI-6, UI-7, UI-8): a templated IoT car app (Car App Library 1.8, Car API 7+).
+ * Status, Mark this moment, Photo, Mic and Not an event while driving; alerts as heads-up
+ * notifications; a parked-only camera view that shows still pictures, never video.
+ * See app/README.md "Android Auto" for the board mapping, the limits and the DHU steps.
  */
 class DttCarAppService : CarAppService() {
     override fun createHostValidator(): HostValidator =
@@ -53,126 +61,253 @@ class DttCarAppService : CarAppService() {
     override fun onCreateSession(): Session = DttCarSession()
 }
 
+/** What the session's screens share. */
+class CarEnv(val carContext: CarContext, val app: AppContainer) {
+    val session = app.connection
+    val actions = CarActions(app.repository, session)
+    val templates = CarTemplates(CarIcons.provider(carContext))
+    val lastImpact = MutableStateFlow<LastImpact?>(null)
+    val speed = CarSpeedSource(carContext)
+    val zone: ZoneId get() = ZoneId.systemDefault()
+
+    fun toast(text: String) {
+        if (text.isNotEmpty()) CarToast.makeText(carContext, text, CarToast.LENGTH_LONG).show()
+    }
+}
+
 class DttCarSession : Session() {
     override fun onCreateScreen(intent: Intent): Screen {
-        val container = (carContext.applicationContext as DttApp).container
-        lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onCreate(owner: LifecycleOwner) = container.connection.want(Want.CAR)
-            override fun onDestroy(owner: LifecycleOwner) = container.connection.release(Want.CAR)
-        })
-        lifecycleScope.launch {
-            container.connection.events.collect { e -> alert(e) }
+        val env = CarEnv(carContext, (carContext.applicationContext as DttApp).container)
+        val session = env.session
+        val poster = CarAlertPoster(carContext)
+        fun alert(a: CarAlert) {
+            if (!poster.post(a)) env.toast(a.title)
         }
-        return StatusScreen(carContext)
+
+        // PLAN §6 / UI-6: the car screen coming up is itself a connect trigger. The foreground
+        // service is what lets WifiNetworkSpecifier requests through from the background; the
+        // CAR reason keeps the link while the session lives even if the service start is refused.
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onCreate(owner: LifecycleOwner) {
+                session.want(Want.CAR)
+                if (session.paired.value != null) CameraConnectionService.start(carContext, "android_auto_session")
+            }
+
+            override fun onDestroy(owner: LifecycleOwner) = session.release(Want.CAR)
+        })
+
+        lifecycleScope.launch {
+            session.events.collect { e ->
+                if (e is CameraEvent.GSensor) env.lastImpact.value = LastImpact(e.time, e.gPeak, e.clipIds, e.historyId)
+                if (e is CameraEvent.NotEvent && env.lastImpact.value?.clipIds?.any { it in e.moved } == true) env.lastImpact.value = null
+                CarAlertPolicy.forEvent(e, env.zone)?.let(::alert)
+                CarAlertPolicy.toastFor(e)?.let(env::toast)
+            }
+        }
+        val disconnect = DisconnectAlerter(lifecycleScope, DISCONNECT_GRACE_MS, ::alert, poster::cancel)
+        lifecycleScope.launch { session.connection.collect(disconnect::onConnection) }
+        lifecycleScope.launch {
+            var prev = session.state.value?.sd
+            session.state.collect { s ->
+                val now = s?.sd
+                CarAlertPolicy.forStorageState(prev, now)?.let(::alert)
+                if (now != null) prev = now
+            }
+        }
+        // The newest impact from before this session (API §5.4), for Not an event.
+        lifecycleScope.launch {
+            session.connection.filter { it is ConnectionState.Connected }.collect {
+                if (env.lastImpact.value != null || Feature.NOT_EVENT !in session.features.value) return@collect
+                val last = runCatching { env.app.repository.eventHistory(limit = 50) }.getOrNull()
+                    ?.filterIsInstance<CameraEvent.GSensor>()?.lastOrNull()
+                if (last != null && env.lastImpact.value == null) {
+                    env.lastImpact.value = LastImpact(last.time, last.gPeak, last.clipIds, last.historyId)
+                }
+            }
+        }
+
+        return if (session.paired.value == null) CarPairScreen(env) else CarHomeScreen(env)
     }
 
-    /** Impacts and heat steps arrive as alerts (AutoAlert board). */
-    private fun alert(e: CameraEvent) {
-        val (title, text) = when (e) {
-            is CameraEvent.GSensor -> "Impact saved · ${Format.g(e.gPeak)}" to "The ${Format.time(e.time)} clip is locked, front and rear. Review it on your phone once parked."
-            is CameraEvent.MomentMarked -> {
-                CarToast.makeText(carContext, "Clip locked", CarToast.LENGTH_SHORT).show()
-                return
+    private companion object {
+        /** Past the connection manager's first backoff steps (1 + 2 + 4 + 8 s). */
+        const val DISCONNECT_GRACE_MS = 20_000L
+    }
+}
+
+/** AutoHome (and, re-laid by the host, AutoSplitStatus): one GridTemplate refreshed in place. */
+class CarHomeScreen(private val env: CarEnv) : Screen(env.carContext) {
+    private var gridLimit = 0
+
+    init {
+        lifecycleScope.launch {
+            combine(env.session.connection, env.session.state, env.session.features, env.lastImpact) { c, s, f, l ->
+                CarModel.home(CarInputs(c, s, f, l, env.zone))
+            }.distinctUntilChanged().conflate().collect {
+                invalidate()
+                delay(MIN_REFRESH_MS)
             }
-            is CameraEvent.Heat -> if (e.step >= 2) "Camera is hot" to "Step ${e.step}: the camera is cutting back to protect itself." else return
-            else -> return
         }
-        if (carContext.carAppApiLevel >= 5) {
-            val ok = Action.Builder().setTitle("OK").setOnClickListener { carContext.getCarService(AppManager::class.java).dismissAlert(ALERT_ID) }.build()
-            val alert = Alert.Builder(ALERT_ID, CarText.create(title), 10_000).setSubtitle(CarText.create(text)).addAction(ok).build()
-            carContext.getCarService(AppManager::class.java).showAlert(alert)
-        } else {
-            CarToast.makeText(carContext, title, CarToast.LENGTH_LONG).show()
+    }
+
+    override fun onGetTemplate(): Template {
+        if (gridLimit == 0) {
+            // Fixed for the screen's life: the item count must not change between refreshes.
+            gridLimit = runCatching {
+                carContext.getCarService(ConstraintManager::class.java).getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_GRID)
+            }.getOrDefault(DEFAULT_GRID_LIMIT).coerceAtLeast(1)
+        }
+        val s = env.session
+        val home = CarModel.home(CarInputs(s.connection.value, s.state.value, s.features.value, env.lastImpact.value, env.zone))
+        return env.templates.home(home, gridLimit, ::onCommand)
+    }
+
+    private fun onCommand(cmd: CarCommand) {
+        when (cmd) {
+            CarCommand.CAMERA_VIEW -> openCameraView()
+            CarCommand.NOT_EVENT -> {
+                env.actions.blocker(cmd)?.let { return env.toast(it) }
+                val last = env.lastImpact.value ?: return env.toast("No recent impact")
+                screenManager.push(CarNotEventScreen(env, last))
+            }
+            CarCommand.NONE -> Unit
+            else -> lifecycleScope.launch { env.toast(env.actions.run(cmd)) }
+        }
+    }
+
+    /** Runs only via ParkedOnlyOnClickListener, i.e. the host says the car is parked. */
+    private fun openCameraView() {
+        env.actions.blocker(CarCommand.CAMERA_VIEW)?.let { return env.toast(it) }
+        val screen = CarCameraViewScreen(env)
+        screenManager.push(screen)
+        if (!env.speed.permitted()) {
+            // Opens the permission dialog on the phone; the host only allows it while parked.
+            carContext.requestPermissions(listOf(CarSpeedSource.CAR_SPEED)) { _, _ -> screen.restartSpeed() }
         }
     }
 
     private companion object {
-        const val ALERT_ID = 1
+        const val DEFAULT_GRID_LIMIT = 6
+        const val MIN_REFRESH_MS = 1_000L
     }
 }
 
-/** AutoHome board: state, storage, heat, and large actions (Lock clip, Photo, Mic, Camera view when parked). */
-class StatusScreen(carContext: CarContext) : Screen(carContext) {
-    private val container = (carContext.applicationContext as DttApp).container
-    private var mic = true
+/** No camera paired: say so and point to the phone. Moves on to Home once pairing is done there. */
+class CarPairScreen(private val env: CarEnv) : Screen(env.carContext) {
+    init {
+        lifecycleScope.launch {
+            env.session.paired.first { it != null }
+            val home = CarHomeScreen(env)
+            screenManager.push(home)
+            screenManager.remove(this@CarPairScreen)
+            CameraConnectionService.start(carContext, "android_auto_session")
+        }
+    }
+
+    override fun onGetTemplate(): Template = env.templates.pairOnPhone(again = false) { env.session.reloadPairing() }
+}
+
+/** UI-8 Not an event, with a confirmation. */
+class CarNotEventScreen(private val env: CarEnv, private val last: LastImpact) : Screen(env.carContext) {
+    override fun onGetTemplate(): Template = env.templates.notEventConfirm(
+        last, env.zone,
+        onConfirm = {
+            lifecycleScope.launch {
+                env.toast(env.actions.notAnEvent(last))
+                screenManager.pop()
+            }
+        },
+        onKeep = { screenManager.pop() },
+    )
+}
+
+/**
+ * UI-7 camera view (AutoLive): opened only while parked (host-enforced), shows a still picture
+ * only while [ParkedGate] is OPEN, and closes itself when the car moves. Stills follow API §6:
+ * every `Dtt-Refresh-S` (2–5 s), only while this screen is visible.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class CarCameraViewScreen(private val env: CarEnv) : Screen(env.carContext) {
+    private val gate = ParkedGate()
+    private val speedEpoch = MutableStateFlow(0)
+    private val side = MutableStateFlow(CameraSide.FRONT)
+    private var state = GateState.WAITING
+    private var image: androidx.car.app.model.CarIcon? = null
+    private var detail: String? = null
 
     init {
         lifecycleScope.launch {
-            combine(container.connection.connection, container.connection.state) { c, s -> c to s }.collect {
-                mic = it.second?.recording?.audio ?: mic
-                invalidate()
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val speed = speedEpoch.flatMapLatest { env.speed.readings().map<SpeedReading, SpeedReading?> { it }.onStart { emit(null) } }
+                combine(speed, env.session.state) { r, s -> gate.evaluate(r, s) }
+                    .distinctUntilChanged()
+                    .combine(side) { g, sd -> g to sd }
+                    .collectLatest { (g, sd) ->
+                        state = g
+                        if (g != GateState.OPEN) {
+                            image = null // fail closed: drop the picture before anything else
+                            detail = null
+                            invalidate()
+                            if (g == GateState.MOVING) close()
+                            return@collectLatest
+                        }
+                        stills(sd)
+                    }
             }
         }
     }
 
-    private fun icon(res: Int) = CarIcon.Builder(IconCompat.createWithResource(carContext, res)).build()
-
-    override fun onGetTemplate(): Template {
-        val c = container.connection.connection.value
-        val s: CameraState? = container.connection.state.value
-        val connected = c is ConnectionState.Connected
-        val header = when {
-            connected && s?.recording?.state == RecordingState.RECORDING -> "A800S · Recording · connected"
-            connected -> "A800S · Not recording · connected"
-            c is ConnectionState.Connecting -> "A800S · Connecting…"
-            c is ConnectionState.NotPaired -> "A800S · Pair on your phone first"
-            else -> "A800S · Not connected"
-        }
-        val items = ItemList.Builder()
-        items.addItem(
-            GridItem.Builder().setTitle("Lock clip").setText("Mark this moment").setImage(icon(R.drawable.ic_lock))
-                .setOnClickListener { act { container.repository.markMoment() } }.build(),
-        )
-        items.addItem(
-            GridItem.Builder().setTitle("Photo").setImage(icon(R.drawable.ic_photo))
-                .setOnClickListener { act { container.repository.action(CameraAction.PHOTO) } }.build(),
-        )
-        items.addItem(
-            GridItem.Builder().setTitle("Mic").setText(if (mic) "On" else "Muted").setImage(icon(if (mic) R.drawable.ic_mic else R.drawable.ic_mic_off))
-                .setOnClickListener { act { container.repository.updateSettings(mapOf(KnownSettings.AUDIO to (!mic).toString())) } }.build(),
-        )
-        items.addItem(
-            GridItem.Builder().setTitle("Camera view").setText("When parked").setImage(icon(R.drawable.ic_videocam))
-                .setOnClickListener { screenManager.push(ParkedCameraScreen(carContext)) }.build(),
-        )
-        s?.sd?.let { sd ->
-            val used = 100 - (sd.freeBytes * 100 / sd.totalBytes.coerceAtLeast(1)).toInt()
-            items.addItem(GridItem.Builder().setTitle("Storage $used%").setText(if (sd.loopOk) "Loop recording" else "Card full").setImage(icon(R.drawable.ic_storage)).build())
-        }
-        s?.thermal?.let { t ->
-            items.addItem(GridItem.Builder().setTitle("Heat ${Format.degrees(t.batteryC)}").setText(t.stepName.replaceFirstChar(Char::uppercase)).setImage(icon(R.drawable.ic_heat)).build())
-        }
-        return GridTemplate.Builder()
-            .setHeader(Header.Builder().setTitle(header).setStartHeaderAction(Action.APP_ICON).build())
-            .setSingleList(items.build()).build()
+    fun restartSpeed() {
+        speedEpoch.value++
     }
 
-    private fun act(block: suspend () -> Unit) {
-        lifecycleScope.launch {
-            val ok = runCatching { block() }.isSuccess
-            CarToast.makeText(carContext, if (ok) "Done" else "Not connected", CarToast.LENGTH_SHORT).show()
+    private fun close() {
+        env.toast("Camera view closed: the car is moving")
+        if (screenManager.top === this) screenManager.pop() else screenManager.remove(this)
+    }
+
+    private suspend fun stills(sd: CameraSide) {
+        var etag: String? = null
+        while (true) {
+            val wait = try {
+                when (val st = env.app.repository.still(sd, StillSize.SMALL, etag)) {
+                    is Still.Frame -> {
+                        etag = st.etag
+                        image = CarIcons.still(st.jpeg)
+                        detail = null
+                        invalidate()
+                        st.refreshS
+                    }
+                    is Still.NotModified -> st.refreshS
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CameraApiException) {
+                image = null
+                detail = when (e.code) {
+                    ErrorCodes.CAMERA_UNAVAILABLE -> "No signal from this camera"
+                    ErrorCodes.HEAT -> "Too hot for pictures"
+                    ErrorCodes.NOT_SUPPORTED -> CarModel.NOT_AVAILABLE
+                    else -> CarModel.NOT_CONNECTED
+                }
+                invalidate()
+                5
+            } catch (_: Exception) {
+                image = null
+                detail = CarModel.NOT_CONNECTED
+                invalidate()
+                5
+            }
+            delay(wait.coerceIn(2, 5) * 1_000L)
         }
     }
-}
-
-/**
- * STUB (UI-7): the camera view is parked-only. Templated IoT apps have no video surface, and this
- * build cannot read the car's parked state yet (`CarHardwareManager` speed/gear needs the car
- * permissions and a head unit to test). Until both exist, the screen refuses, which is the safe
- * default: no picture unless the car is known to be parked.
- */
-class ParkedCameraScreen(carContext: CarContext) : Screen(carContext) {
-    /** Null = unknown. A real implementation reads `CarHardwareManager` (speed 0, gear P). */
-    private fun parked(): Boolean? = null
 
     override fun onGetTemplate(): Template {
-        val text = when (parked()) {
-            true -> "Camera view needs the car video template, which is not available to this app yet."
-            else -> "The camera view opens only when the car is parked. This app can't confirm that yet, so it stays off."
-        }
-        return MessageTemplate.Builder(text)
-            .setHeader(Header.Builder().setTitle("Camera view · parked only").setStartHeaderAction(Action.BACK).build())
-            .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_videocam)).setTint(CarColor.DEFAULT).build())
-            .build()
+        val g = state
+        return env.templates.cameraView(
+            g, side.value, if (g == GateState.OPEN) image else null, detail,
+            onSwitch = { side.value = if (side.value == CameraSide.FRONT) CameraSide.REAR else CameraSide.FRONT },
+            onMark = { lifecycleScope.launch { env.toast(env.actions.run(CarCommand.MARK)) } },
+        )
     }
 }

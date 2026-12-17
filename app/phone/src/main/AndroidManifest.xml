@@ -24,6 +24,10 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- Android Auto camera view (UI-7): the car's speed from the host (CarInfo), so the parked-only
+         view closes when the car moves. Requested from the car screen, only while parked. -->
+    <uses-permission android:name="com.google.android.gms.permission.CAR_SPEED" />
+
     <application
         android:name=".DttApp"
         android:allowBackup="false"
@@ -87,7 +91,7 @@
                 android:resource="@xml/camera_widget_info" />
         </receiver>
 
-        <!-- Android Auto (UI-7): templated IoT car app; camera view parked-only. Exported without a
+        <!-- Android Auto (UI-6/7/8): templated IoT car app; camera view parked-only. Exported without a
              permission by design: the car host binds it, and DttCarAppService's HostValidator
              accepts only the Android Auto host certificates in release builds. -->
         <service
@@ -104,9 +108,14 @@
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+        <!-- Car API 7: Header on grid, pane and message templates and the grid's floating action button. -->
         <meta-data
             android:name="androidx.car.app.minCarApiLevel"
-            android:value="1" />
+            android:value="7" />
+        <!-- The OK button of a car screen alert (dismisses it). Only our PendingIntent reaches it. -->
+        <receiver
+            android:name=".car.CarAlertReceiver"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
