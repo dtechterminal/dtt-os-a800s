@@ -20,9 +20,24 @@ path = "src/main.rs"
 # PLAN.md §7). See README.md.
 [dependencies]
 base64 = "0.23.1"
+# API v1 protocol logic (signing, pairing, events, media names, manifests): docs/API.md.
+dtt-core = { path = "../core" }
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 libc = "0.2.191"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tokio = { version = "1.54.2", features = ["rt", "net", "time", "io-util", "sync", "fs", "macros"] }
+# Sec-WebSocket-Accept of the events WebSocket (RFC 6455 mandates SHA-1). Already in the
+# workspace lockfile through tungstenite.
+sha1 = "0.11.0"
+# Incremental SHA-256 of streamed update chunks (already in the lockfile through dtt-core).
+sha2 = "0.11.3"
+tokio = { version = "1.54.2", features = ["rt", "net", "time", "io-util", "sync", "fs", "macros", "signal"] }
+# Wipes key material held in plain buffers (already in the lockfile through dtt-core).
+zeroize = "1.9.2"
+
+[dev-dependencies]
+# End-to-end tests drive camweb with dtt-core's own blocking client.
+dtt-core = { path = "../core", features = ["client"] }
+# Browser-style WebSocket client for the cookie-session tests (also used by dtt-core's client).
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }

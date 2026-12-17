@@ -27,4 +27,8 @@ pub trait Device: Send + Sync {
     fn fw_version(&self) -> String;
     /// (recording, known).
     fn recording(&self) -> (bool, bool);
+    /// Seconds added to the system clock (mock mode simulates clock changes; 0 on the camera).
+    fn clock_shift_s(&self) -> i64 {
+        0
+    }
 }

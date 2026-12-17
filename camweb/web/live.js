@@ -1,15 +1,16 @@
 'use strict';
-// Live view player: reads the camweb live stream (length-prefixed messages
-// carrying fragmented MP4) and feeds it to Media Source Extensions.
-// MSE works on plain-HTTP pages, unlike WebCodecs.
+// Live view player: reads the camweb live stream (GET /api/v1/live/{camera},
+// length-prefixed messages carrying fragmented MP4, API.md §7) and feeds it to
+// Media Source Extensions. MSE works on plain-HTTP pages, unlike WebCodecs.
 
 const LIVE_META = 1, LIVE_INIT = 2, LIVE_FRAG = 3, LIVE_ERROR = 4, LIVE_KEYFRAG = 5;
 
 class LivePlayer {
-  constructor(video, onStatus, onStats) {
+  constructor(video, onStatus, onStats, onAuth) {
     this.video = video;
     this.onStatus = onStatus;
     this.onStats = onStats || (() => {});
+    this.onAuth = onAuth || (() => {});
     this.abort = null;
     this.running = false;
     this.retries = 0;
@@ -61,7 +62,7 @@ class LivePlayer {
     let resp;
     const stale = () => !this.running || this.abort !== ctl;
     try {
-      resp = await fetch('api/live?cam=' + encodeURIComponent(this.cam), { signal: ctl.signal, cache: 'no-store' });
+      resp = await fetch('api/v1/live/' + encodeURIComponent(this.cam), { signal: ctl.signal, cache: 'no-store', credentials: 'same-origin' });
     } catch (e) {
       if (stale()) return;
       return this._retry('Cannot reach the camera.');
@@ -70,8 +71,11 @@ class LivePlayer {
     if (!resp.ok) {
       const t = (await resp.text().catch(() => '')).trim();
       if (stale()) return;
-      return this._retry(t || ('Live view failed (' + resp.status + ')'));
+      let err = {};
+      try { err = JSON.parse(t).error || {}; } catch (e) { /* not JSON */ }
+      return this._failed(err.code || '', err.message || t || ('Live view failed (' + resp.status + ')'), resp.status);
     }
+    this.endCode = null;
     const reader = resp.body.getReader();
     let buf = new Uint8Array(0);
     this.stats = { frames: 0, bytes: 0, t0: performance.now() };
@@ -94,7 +98,34 @@ class LivePlayer {
     } catch (e) {
       if (stale()) return;
     }
-    if (!stale()) this._retry('Stream ended.');
+    if (stale()) return;
+    if (this.endCode) {
+      const code = this.endCode, msg = this.endMsg;
+      this.endCode = null;
+      return this._failed(code, msg, 200);
+    }
+    this._retry('Stream ended.');
+  }
+
+  // v1 error codes (§7): some end the view, the rest are retried.
+  _failed(code, msg, status) {
+    if (status === 401) { this.stop(); this.onAuth(code); return; }
+    const final = {
+      heat: 'Live view is paused: the camera is too hot.',
+      camera_unavailable: 'This camera is not available.',
+      not_supported: 'Live view is not available on this camera.',
+      unknown_key: '',
+    };
+    if (code in final) {
+      this.running = false;
+      if (this.abort) this.abort.abort();
+      this._teardown();
+      if (code === 'unknown_key') { this.onAuth(code); return; }
+      this.onStatus(final[code], true);
+      return;
+    }
+    if (code === 'session_limit' && document.hidden) { this.stop(); return; }
+    this._retry(code === 'too_many_viewers' ? 'Two people are already watching.' : msg);
   }
 
   _retry(msg) {
@@ -130,8 +161,13 @@ class LivePlayer {
         if (!this.dropping) this._enqueue(payload);
         break;
       case LIVE_ERROR: {
-        const e = JSON.parse(new TextDecoder().decode(payload));
-        this.onStatus(e.error || 'Live view error', true);
+        let e = {};
+        try { e = JSON.parse(new TextDecoder().decode(payload)).error || {}; } catch (err) { /* ignore */ }
+        const code = typeof e === 'string' ? '' : (e.code || '');
+        const msg = typeof e === 'string' ? e : (e.message || 'Live view error');
+        // The server ends the stream after this frame.
+        this.endCode = code;
+        this.endMsg = msg;
         break;
       }
     }

@@ -1,0 +1,664 @@
+//! Status and history (API.md §5.2, §5.4), live view (§7), settings, actions, time, network
+//! and clients (§10).
+
+use std::sync::Arc;
+
+use dtt_core::encoding::random_bytes;
+use dtt_core::events::{EventKind, close_code};
+use dtt_core::time::{format_rfc3339, parse_rfc3339};
+use hyper::Request;
+use hyper::StatusCode;
+use hyper::body::Incoming;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
+use super::store::{self, Prefs};
+use super::{V1, ctx_of, require_auth};
+use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, WRITE_TIMEOUT, handle_live};
+use crate::logx::log;
+use crate::router::{BoxFut, Params, Req};
+use crate::settings::Setting;
+use crate::state::AppState;
+use crate::sys::civil_from_unix;
+
+/// Hotspot details (`netd` owns them from Phase 2; Phase 1 reads the stock configuration).
+#[derive(Debug, Clone, Default)]
+pub struct Hotspot {
+    pub ssid: String,
+    pub bssid: String,
+    pub passphrase: String,
+    pub security: String,
+    pub band: String,
+    pub channel: u32,
+}
+
+const PASSPHRASE_ALPHABET: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";
+
+/// A hotspot passphrase in the CONTRACTS format: 4 groups of 5 characters.
+pub fn new_passphrase() -> String {
+    let mut out = String::with_capacity(23);
+    let mut n = 0;
+    while n < 20 {
+        let b = random_bytes::<1>()[0];
+        // Rejection sampling for a uniform pick from 31 symbols.
+        if usize::from(b) < 248 {
+            if n > 0 && n % 5 == 0 {
+                out.push('-');
+            }
+            out.push(char::from(
+                PASSPHRASE_ALPHABET[usize::from(b) % PASSPHRASE_ALPHABET.len()],
+            ));
+            n += 1;
+        }
+    }
+    out
+}
+
+/// Reads the hotspot identity at start. Mock: a stable fake BSSID from `camera_id`.
+pub fn load_hotspot(dev: &dyn crate::device::Device, mock: bool, camera_id: &str) -> Hotspot {
+    if mock {
+        let b = camera_id.as_bytes();
+        let hexpair = |i: usize| String::from_utf8_lossy(&b[i..i + 2]).into_owned();
+        let bssid = format!(
+            "02:{}:{}:{}:{}:{}",
+            hexpair(0),
+            hexpair(2),
+            hexpair(4),
+            hexpair(6),
+            hexpair(8)
+        );
+        let suffix = format!("{}{}", hexpair(6), hexpair(8)).to_ascii_uppercase();
+        return Hotspot {
+            ssid: format!("DTT-A800S-{suffix}"),
+            bssid,
+            passphrase: String::new(),
+            security: "wpa2-psk".into(),
+            band: "5ghz".into(),
+            channel: 36,
+        };
+    }
+    let mac = std::fs::read_to_string("/sys/class/net/wlan0/address")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    Hotspot {
+        ssid: dev.nv_get(1, "wireless.ap.ssid").unwrap_or_default(),
+        bssid: mac,
+        passphrase: dev.nv_get(1, "wireless.ap.wpa.psk").unwrap_or_default(),
+        security: "wpa2-psk".into(),
+        band: "5ghz".into(),
+        channel: 0,
+    }
+}
+
+/// The current hotspot (with the mock passphrase from the prefs).
+pub fn hotspot(v1: &V1, g: &super::Inner) -> Hotspot {
+    let mut h = v1.hotspot.clone();
+    if let Some(p) = &g.prefs.hotspot_passphrase {
+        h.passphrase = p.clone();
+    }
+    h
+}
+
+// ------------------------------------------------------------------ status
+
+/// `GET /api/v1/status`.
+pub fn status(s: &AppState, _: &Req) -> HResult {
+    ok(&s.v1.full_status())
+}
+
+/// `GET /api/v1/events/history?after=&limit=` (oldest first).
+pub fn history(s: &AppState, req: &Req) -> HResult {
+    let after: u64 = match req.query.get("after") {
+        "" => 0,
+        a => a
+            .parse()
+            .map_err(|_| invalid_value("after must be a history_id"))?,
+    };
+    let limit = match req.query.get("limit") {
+        "" => 50,
+        l => l
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=200).contains(n))
+            .ok_or_else(|| invalid_value("limit must be 1-200"))?,
+    };
+    let g = s.v1.lock();
+    let items: Vec<&Value> = g
+        .hub
+        .history
+        .iter()
+        .filter(|v| v["history_id"].as_u64().is_some_and(|id| id > after))
+        .take(limit + 1)
+        .collect();
+    let more = items.len() > limit;
+    let items = &items[..items.len().min(limit)];
+    let next = if more {
+        items
+            .last()
+            .and_then(|v| v["history_id"].as_u64())
+            .map(|id| id.to_string())
+    } else {
+        None
+    };
+    ok(&json!({"items": items, "next_cursor": next}))
+}
+
+// -------------------------------------------------------------------- live
+
+/// `GET /api/v1/live/{camera}`.
+pub fn live(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut {
+    Box::pin(async move {
+        s.v1.need("live")?;
+        let ctx = ctx_of(&req);
+        let auth = require_auth(&ctx)?;
+        let cam = params.get("camera").to_owned();
+        if cam != "front" && cam != "rear" {
+            return Err(not_found("camera is front or rear"));
+        }
+        let heat_step = {
+            let s = s.clone();
+            move || {
+                let g = s.v1.lock();
+                g.hub
+                    .status
+                    .thermal
+                    .as_ref()
+                    .and_then(|t| t.step)
+                    .unwrap_or(0)
+            }
+        };
+        if heat_step() >= 2 {
+            return Err(
+                ApiError::new(503, "heat", "live view is off while the camera is hot")
+                    .retry_after(60),
+            );
+        }
+        let rear_absent = {
+            let g = s.v1.lock();
+            g.hub
+                .status
+                .cameras
+                .as_ref()
+                .and_then(|c| c.rear.as_ref())
+                .and_then(|r| r.state.as_deref())
+                .is_some_and(|st| st != "ok")
+        };
+        if cam == "rear" && rear_absent {
+            return Err(camera_unavailable("the rear camera is not connected"));
+        }
+        let ctl = LiveCtl {
+            cancel: s.v1.cancel_rx(&auth.kid),
+            heat: Arc::new(move || heat_step() >= 2),
+            limit: SESSION_LIMIT,
+            write_timeout: WRITE_TIMEOUT,
+        };
+        let r = handle_live(s.live.clone(), s.dev.clone(), &cam, ctl).await;
+        super::events::update_activity(&s.v1);
+        match r {
+            Ok(r) => Ok(r),
+            Err(LiveError::TooManyViewers) => {
+                Err(
+                    ApiError::new(503, "too_many_viewers", "two live viewers already")
+                        .retry_after(5),
+                )
+            }
+            Err(LiveError::Unavailable(e)) if e == "heat" => {
+                Err(ApiError::new(503, "heat", "the camera is too hot").retry_after(60))
+            }
+            Err(LiveError::Unavailable(e)) if e == "revoked" => {
+                Err(dtt_core::auth::AuthError::UnknownKey.into())
+            }
+            Err(LiveError::Unavailable(e)) => {
+                Err(camera_unavailable(&format!("live stream unavailable: {e}")))
+            }
+        }
+    })
+}
+
+fn camera_unavailable(msg: &str) -> ApiError {
+    ApiError::new(503, "camera_unavailable", msg).retry_after(5)
+}
+
+// ---------------------------------------------------------------- settings
+
+/// camweb's own setting (API.md §4.6, Q2).
+pub const WEB_ON_HOME_WIFI: &str = "web_on_home_wifi";
+
+fn schema_json(st: &Setting) -> Value {
+    let mut o = json!({
+        "id": st.prop, "group": st.group, "label": st.label, "type": "enum",
+        "options": st.options, "apply": "live",
+    });
+    if !st.help.is_empty() {
+        o["help"] = json!(st.help);
+    }
+    o
+}
+
+/// `GET /api/v1/settings`.
+pub fn settings(s: &AppState, _: &Req) -> HResult {
+    s.v1.need("settings")?;
+    let dump = s
+        .dev
+        .nv_dump(0)
+        .map_err(|e| super::http::internal(format!("nvconf: {e}")))?;
+    let mut schema: Vec<Value> = s.settings.iter().map(schema_json).collect();
+    let mut values = Map::new();
+    for st in &s.settings {
+        if let Some(v) = dump.get(&format!("Camera.Menu.{}", st.store)) {
+            values.insert(st.prop.into(), v.clone().into());
+        }
+    }
+    schema.push(json!({
+        "id": WEB_ON_HOME_WIFI, "group": "Web UI", "label": "Web UI on home Wi-Fi",
+        "help": "Allow browser sign-in and sessions on home Wi-Fi, not only on the camera hotspot.",
+        "type": "enum", "options": [{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}],
+        "apply": "live",
+    }));
+    let web = s.v1.lock().prefs.web_on_home_wifi;
+    values.insert(
+        WEB_ON_HOME_WIFI.into(),
+        if web { "ON" } else { "OFF" }.into(),
+    );
+    ok(&json!({"schema": schema, "values": values}))
+}
+
+#[derive(Deserialize)]
+struct PatchReq {
+    values: Map<String, Value>,
+}
+
+/// `PATCH /api/v1/settings {"values": {...}}`: validated as a whole, then applied.
+pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
+    s.v1.need("settings")?;
+    let b: PatchReq = parse_body(&req.body)?;
+    let mut errors = Vec::new();
+    let mut plan: Vec<(&str, String)> = Vec::new();
+    let mut unknown = false;
+    for (id, v) in &b.values {
+        let Some(val) = v.as_str() else {
+            errors.push(
+                json!({"id": id, "code": "invalid_value", "message": "value must be a string"}),
+            );
+            continue;
+        };
+        if id == WEB_ON_HOME_WIFI {
+            if val == "ON" || val == "OFF" {
+                plan.push((WEB_ON_HOME_WIFI, val.to_owned()));
+            } else {
+                errors.push(json!({"id": id, "code": "invalid_value", "message": "ON or OFF"}));
+            }
+            continue;
+        }
+        match s.settings.iter().find(|st| st.prop == id) {
+            None => {
+                unknown = true;
+                errors.push(
+                    json!({"id": id, "code": "unknown_setting", "message": "no such setting"}),
+                );
+            }
+            Some(st) if !st.allows(val) => {
+                errors.push(
+                    json!({"id": id, "code": "invalid_value", "message": "not one of the options"}),
+                );
+            }
+            Some(st) => plan.push((st.prop, val.to_owned())),
+        }
+    }
+    if !errors.is_empty() {
+        let code = if unknown {
+            "unknown_setting"
+        } else {
+            "invalid_value"
+        };
+        return Err(
+            ApiError::new(400, code, "invalid settings; nothing was applied")
+                .details(json!({"errors": errors})),
+        );
+    }
+    let mut applied = Map::new();
+    for (id, val) in plan {
+        if id == WEB_ON_HOME_WIFI {
+            s.v1.lock().prefs.web_on_home_wifi = val == "ON";
+            s.v1.save_prefs();
+        } else {
+            let st = s
+                .settings
+                .iter()
+                .find(|st| st.prop == id)
+                .expect("validated above");
+            s.dev
+                .nv_set(0, &format!("Camera.Menu.{}", st.store), &val)
+                .map_err(|e| super::http::internal(format!("nvconf: {e}")))?;
+            if let Err(e) = s.dev.fifo(&format!("MenuSet {}={val}", st.prop)) {
+                log(&format!("settings: MenuSet {}: {e}", st.prop));
+            }
+        }
+        applied.insert(id.into(), "live".into());
+    }
+    ok(&json!({ "applied": applied }))
+}
+
+// ----------------------------------------------------------------- actions
+
+#[derive(Deserialize, Default)]
+struct ConfirmReq {
+    #[serde(default)]
+    confirm: String,
+}
+
+/// `POST /api/v1/actions/{name}`.
+pub fn action(s: &AppState, req: &Req) -> HResult {
+    s.v1.need("actions")?;
+    let name = req.params.get("name");
+    let b: ConfirmReq = parse_body(&req.body)?;
+    if matches!(name, "format_sd" | "factory_reset") && b.confirm != name {
+        return Err(ApiError::new(
+            409,
+            "confirm_required",
+            format!("send {{\"confirm\": \"{name}\"}}"),
+        ));
+    }
+    let fifo = |cmd: &str| {
+        s.dev
+            .fifo(cmd)
+            .map_err(|e| super::http::internal(format!("recorder: {e}")))
+    };
+    match name {
+        "record_start" => fifo("rec 1")?,
+        "record_stop" => fifo("rec 0")?,
+        "photo" => fifo("capture")?,
+        "format_sd" => fifo("app 14")?,
+        "reboot" => {
+            s.v1.lock().hub.close_all(close_code::SHUTDOWN);
+            s.v1.flush_last_seen();
+            let dev = s.dev.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if let Err(e) = dev.reboot() {
+                    log(&format!("reboot: {e}"));
+                }
+            });
+            return Ok(json_resp(StatusCode::ACCEPTED, &json!({"ok": true})));
+        }
+        "factory_reset" => {
+            fifo("FactoryReset 0")?;
+            factory_reset(&s.v1);
+        }
+        _ => return Err(not_found("unknown action")),
+    }
+    ok(&json!({"ok": true}))
+}
+
+/// Erases `/data` and starts over with a new identity: every key and session is gone.
+pub fn factory_reset(v1: &V1) {
+    if let Err(e) = v1.store.erase() {
+        log(&format!("factory reset: {e}"));
+    }
+    let identity = match store::load_identity(&v1.store) {
+        Ok(i) => i,
+        Err(e) => {
+            log(&format!("factory reset: new identity: {e}"));
+            return;
+        }
+    };
+    let snap = {
+        let mut g = v1.lock();
+        let kids: Vec<String> = g.clients.iter().map(|c| c.kid.clone()).collect();
+        for k in &kids {
+            v1.cancel_kid(&mut g, k);
+        }
+        g.hub.close_all(close_code::REVOKED);
+        g.clients.clear();
+        g.verifier.keys_mut().active.clear();
+        g.pairing = dtt_core::pairing::PairingServer::new(identity.camera_id.clone());
+        g.identity = identity;
+        g.login = None;
+        g.hub.clear_history();
+        let keep_os = (g.prefs.os_version.clone(), g.prefs.update_counter);
+        g.prefs = Prefs {
+            hotspot_passphrase: v1.cfg.mock.then(new_passphrase),
+            os_version: keep_os.0,
+            update_counter: keep_os.1,
+            ..Prefs::default()
+        };
+        v1.rotate_epoch(&mut g, "clock_set");
+        v1.prefs_snapshot(&mut g)
+    };
+    v1.save(store::PREFS_FILE, snap);
+    v1.save_clients();
+    log("factory reset: /data erased, new camera identity");
+}
+
+// -------------------------------------------------------------------- time
+
+#[derive(Deserialize)]
+struct TimeReq {
+    utc: String,
+    #[serde(default)]
+    utc_offset_s: i64,
+    #[serde(default = "phone")]
+    source: String,
+}
+
+fn phone() -> String {
+    "phone".into()
+}
+
+/// `PUT /api/v1/time {"utc", "utc_offset_s", "source"}`: sets the clock, rotates the epoch.
+pub fn set_time(s: &AppState, req: &Req) -> HResult {
+    let v1 = &s.v1;
+    v1.need("time")?;
+    let b: TimeReq = parse_body(&req.body)?;
+    let utc = parse_rfc3339(&b.utc).ok_or_else(|| invalid_value("utc must be RFC 3339 UTC"))?;
+    if !(-14 * 3600..=14 * 3600).contains(&b.utc_offset_s) {
+        return Err(invalid_value("utc_offset_s must be within ±14 h"));
+    }
+    if !matches!(b.source.as_str(), "phone" | "gps" | "ntp") {
+        return Err(invalid_value("source is phone, gps or ntp"));
+    }
+    // Phase 1: the system clock holds local time, within the stock 2020-2037 limit.
+    let local = utc + b.utc_offset_s;
+    let c = civil_from_unix(local);
+    if !(2020..=2037).contains(&c.year) {
+        return Err(invalid_value("the camera supports 2020-2037"));
+    }
+    let snap = {
+        let mut g = v1.lock();
+        let disciplined = v1.time_valid(&g) && g.prefs.time_source.as_deref() == Some("gps");
+        if disciplined && (utc - v1.camera_now_in(&g)).abs() < 2 && b.source != "gps" {
+            return ok(&json!({"time": v1.now_str(&g), "epoch": g.verifier.epoch()}));
+        }
+        v1.dev
+            .set_clock(local, &c.date_time())
+            .map_err(|e| super::http::internal(format!("set clock: {e}")))?;
+        g.prefs.utc_offset_s = b.utc_offset_s;
+        g.prefs.time_source = Some(b.source.clone());
+        g.prefs.time_boot_id = Some(v1.boot_id.clone());
+        v1.rotate_epoch(&mut g, "clock_set");
+        v1.prefs_snapshot(&mut g)
+    };
+    v1.save(store::PREFS_FILE, snap);
+    let g = v1.lock();
+    ok(&json!({"time": v1.now_str(&g), "epoch": g.verifier.epoch()}))
+}
+
+// ----------------------------------------------------------------- network
+
+/// `GET /api/v1/network` (no passphrases).
+pub fn network(s: &AppState, _: &Req) -> HResult {
+    let v1 = &s.v1;
+    v1.need("network")?;
+    let g = v1.lock();
+    let h = hotspot(v1, &g);
+    let mut home = json!({"configured": g.prefs.home_ssid.is_some(), "connected": false});
+    if let Some(ssid) = &g.prefs.home_ssid {
+        home["ssid"] = json!(ssid);
+    }
+    ok(&json!({
+        "hotspot": {"ssid": h.ssid, "bssid": h.bssid, "band": h.band, "channel": h.channel,
+                    "security": h.security},
+        "home": home,
+    }))
+}
+
+#[derive(Deserialize)]
+struct HomeReq {
+    ssid: String,
+    passphrase: String,
+}
+
+/// `PUT /api/v1/network/home {"ssid", "passphrase"}` (write-only passphrase).
+pub fn put_home(s: &AppState, req: &Req) -> HResult {
+    let v1 = &s.v1;
+    v1.need("network")?;
+    let b: HomeReq = parse_body(&req.body)?;
+    if b.ssid.is_empty() || b.ssid.len() > 32 {
+        return Err(invalid_value("ssid must be 1-32 bytes"));
+    }
+    if !(8..=63).contains(&b.passphrase.len()) {
+        return Err(invalid_value("passphrase must be 8-63 characters"));
+    }
+    {
+        let mut g = v1.lock();
+        g.prefs.home_ssid = Some(b.ssid);
+        g.prefs.home_passphrase = Some(b.passphrase);
+    }
+    v1.save_prefs();
+    push_wifi(v1);
+    ok(&json!({"ok": true}))
+}
+
+/// `DELETE /api/v1/network/home`.
+pub fn delete_home(s: &AppState, _: &Req) -> HResult {
+    let v1 = &s.v1;
+    v1.need("network")?;
+    {
+        let mut g = v1.lock();
+        g.prefs.home_ssid = None;
+        g.prefs.home_passphrase = None;
+    }
+    v1.save_prefs();
+    push_wifi(v1);
+    ok(&json!({"ok": true}))
+}
+
+fn push_wifi(v1: &V1) {
+    let w = super::events::wifi_section(v1);
+    v1.set_status(dtt_core::events::Status {
+        wifi: Some(w),
+        ..Default::default()
+    });
+}
+
+/// `POST /api/v1/network/hotspot/rotate` (hotspot only).
+pub fn rotate(s: &AppState, req: &Req) -> HResult {
+    let v1 = &s.v1;
+    v1.need("network")?;
+    if !req.ctx.on_hotspot {
+        return Err(ApiError::new(
+            403,
+            "not_on_hotspot",
+            "only on the camera hotspot",
+        ));
+    }
+    let p = rotate_passphrase(v1);
+    ok(&json!({"passphrase": p, "apply_in_s": 10}))
+}
+
+/// New hotspot passphrase (stored for `netd`).
+pub fn rotate_passphrase(v1: &V1) -> String {
+    let p = new_passphrase();
+    v1.lock().prefs.hotspot_passphrase = Some(p.clone());
+    v1.save_prefs();
+    log("hotspot passphrase rotated");
+    p
+}
+
+// ----------------------------------------------------------------- clients
+
+/// `GET /api/v1/clients`.
+pub fn clients(s: &AppState, req: &Req) -> HResult {
+    s.v1.need("clients")?;
+    let mut g = s.v1.lock();
+    let now = s.v1.camera_now_in(&g);
+    g.clients
+        .retain(|c| !(c.is_browser() && c.expires_at.is_some_and(|e| now > e)));
+    let me = req.ctx.kid();
+    let items: Vec<Value> = g
+        .clients
+        .iter()
+        .map(|c| {
+            json!({"kid": c.kid, "kind": c.kind, "name": c.name,
+                   "created_at": format_rfc3339(c.created_at),
+                   "last_seen_at": format_rfc3339(c.last_seen_at), "current": c.kid == me})
+        })
+        .collect();
+    ok(&items)
+}
+
+/// Revokes a key or session: closes its sockets, streams and downloads, records the event.
+/// Returns false if `kid` was not known.
+pub fn revoke_kid(v1: &V1, kid: &str) -> bool {
+    let (snap, ev) = {
+        let mut g = v1.lock();
+        let Some(i) = g.clients.iter().position(|c| c.kid == kid) else {
+            return false;
+        };
+        let c = g.clients.remove(i);
+        g.verifier.keys_mut().active.remove(kid);
+        v1.cancel_kid(&mut g, kid);
+        let kind = if c.is_browser() { "browser" } else { "phone" };
+        let ev = v1.emit_locked(
+            &mut g,
+            EventKind::Client {
+                change: "revoked".into(),
+                kid: c.kid.clone(),
+                name: c.name.clone(),
+                client_kind: kind.into(),
+            },
+        );
+        (v1.clients_snapshot(&mut g), ev)
+    };
+    v1.save(store::CLIENTS_FILE, snap);
+    if let Some(e) = ev {
+        v1.append_history(&e);
+    }
+    log(&format!("revoked {kid}"));
+    true
+}
+
+/// `DELETE /api/v1/clients/{kid}`.
+pub fn revoke(s: &AppState, req: &Req) -> HResult {
+    s.v1.need("clients")?;
+    let kid = req.params.get("kid");
+    if !revoke_kid(&s.v1, kid) {
+        return Err(not_found("no such client"));
+    }
+    let mut r = ok(&json!({"ok": true}))?;
+    if req
+        .ctx
+        .auth
+        .as_ref()
+        .is_some_and(|a| a.cookie && a.kid == kid)
+    {
+        let (k, v) = super::pairing::clear_cookie_header();
+        super::http::put(r.headers_mut(), k, &v);
+    }
+    Ok(r)
+}
+
+/// *Forget all* (camera display): revokes every key and session, rotates the passphrase.
+pub fn forget_all(v1: &V1) -> usize {
+    let kids: Vec<String> = v1.lock().clients.iter().map(|c| c.kid.clone()).collect();
+    for k in &kids {
+        revoke_kid(v1, k);
+    }
+    if v1.has("network") || v1.cfg.mock {
+        rotate_passphrase(v1);
+    } else {
+        log("forget all: no netd yet, the hotspot passphrase was not rotated");
+    }
+    kids.len()
+}

@@ -4,20 +4,15 @@
 //! for recordings and live555 RTSP for live view. It makes no outbound
 //! network connections.
 //!
-//! Layout: [`server`] (HTTP, middleware) dispatches through [`router`] to the
-//! handlers in [`api`] (today's routes, Go-compatible). Handlers get the
-//! shared [`state::AppState`]; there is no global application state, so a
-//! v1 API module can add its routes to the same router.
+//! Layout: [`server`] (HTTP, Host/Origin/CSRF checks) dispatches `/api/v1/*` through
+//! [`router`] to [`v1`] (the API of docs/API.md, on `dtt-core`) and everything else to the
+//! static web UI. Handlers get the shared [`state::AppState`]; there is no global state.
+//! [`ctl`] is the local control socket for the display service.
 
-pub mod api;
 pub mod cli;
-pub mod configtxt;
+pub mod ctl;
 pub mod device;
 pub mod files;
-pub mod firmware;
-pub mod for_core;
-pub mod gojson;
-pub mod gps;
 pub mod httputil;
 pub mod live;
 pub mod logx;
@@ -28,8 +23,10 @@ pub mod settings;
 pub mod state;
 pub mod static_files;
 pub mod sys;
+pub mod v1;
 
 use std::net::{SocketAddr, ToSocketAddrs as _};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use device::Device;
@@ -37,6 +34,46 @@ use device::mock::MockDevice;
 use device::real::RealDevice;
 use live::LiveManager;
 use state::AppState;
+use v1::{FEATURES_PHASE1, V1Config};
+
+/// Default paths of the local display mechanisms (mock mode uses the temp dir).
+pub fn local_paths(cfg: &cli::Config) -> (PathBuf, PathBuf) {
+    let tmp = if cfg.mock {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    };
+    let pick = |flag: &str, name: &str| {
+        if flag.is_empty() {
+            tmp.join(name)
+        } else {
+            PathBuf::from(flag)
+        }
+    };
+    (
+        pick(&cfg.ctl_socket, "camweb.ctl"),
+        pick(&cfg.display_file, "camweb-display.json"),
+    )
+}
+
+/// The v1 configuration from the flags.
+pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
+    let data = match (cfg.data.as_str(), cfg.mock) {
+        ("", true) => std::env::temp_dir().join("camweb-mock-data"),
+        ("", false) => PathBuf::from("/data"),
+        (d, _) => PathBuf::from(d),
+    };
+    let mut v = V1Config::new(cfg.mock, data);
+    if cfg.mock && cfg.mock_phase1 {
+        v.features = FEATURES_PHASE1.to_vec();
+    }
+    v.hotspot_ip = cfg
+        .hotspot_ip
+        .parse()
+        .map_err(|_| format!("bad -hotspot-ip {:?}", cfg.hotspot_ip))?;
+    v.display_file = Some(local_paths(cfg).1);
+    Ok(v)
+}
 
 /// Builds the application state from the flags (starts the mock camera in
 /// `-mock` mode). Must run inside the tokio runtime.
@@ -48,16 +85,28 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
     } else {
         (Arc::new(RealDevice::new(&cfg.sd, &cfg.rtsp)), None)
     };
-    let mut password = cfg.password.clone();
-    if password.is_empty()
-        && let Ok(b) = std::fs::read(dev.sd_root().join("config.txt"))
-    {
-        let vals = configtxt::values(&configtxt::parse(&String::from_utf8_lossy(&b)));
-        password = vals.get("camweb_password").cloned().unwrap_or_default();
-    }
     let max_viewers = usize::try_from(cfg.max_viewers).unwrap_or(0);
     let live = LiveManager::new(dev.clone(), cfg.rtsp_control && !cfg.mock, max_viewers);
-    Ok(Arc::new(AppState::new(dev, mock, live, password)))
+    let state = Arc::new(AppState::new(dev, mock, live, v1_config(cfg)?)?);
+    v1::mockrec::init(&state.v1);
+    logx::log(&format!(
+        "data in {}, camera_id {}",
+        state.v1.store.dir().display(),
+        state.v1.lock().identity.camera_id
+    ));
+    Ok(state)
+}
+
+/// Starts the background tasks: events sampler and ticker, and the control socket.
+pub fn start_background(state: &Arc<AppState>, cfg: &cli::Config) {
+    v1::events::start(state.clone());
+    let path = local_paths(cfg).0;
+    let st = state.clone();
+    tokio::spawn(async move {
+        if let Err(e) = ctl::serve(&path, st).await {
+            logx::log(&format!("ctl socket {}: {e}", path.display()));
+        }
+    });
 }
 
 /// Resolves a Go-style listen address (":8080" means every interface).

@@ -24,6 +24,9 @@ use crate::sys::{http_date, parse_http_date};
 pub enum Source {
     Mem(&'static [u8]),
     File(tokio::fs::File),
+    /// Called with the part to send once the response is known to have a body; dropped
+    /// unused for 304/412/416 and HEAD.
+    Lazy(Box<dyn FnOnce(HttpRange) -> Body + Send>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,8 +159,18 @@ fn header_str<'a>(h: &'a HeaderMap, name: &str) -> &'a str {
     h.get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
-/// If-Match against a response that has no ETag: only `*` matches.
-fn check_if_match(req: &HeaderMap) -> Cond {
+/// Strong comparison: both strong and equal.
+fn etag_strong_match(a: &str, b: &str) -> bool {
+    a == b && !a.is_empty() && a.starts_with('"')
+}
+
+/// Weak comparison: equal ignoring a `W/` prefix.
+fn etag_weak_match(a: &str, b: &str) -> bool {
+    a.trim_start_matches("W/") == b.trim_start_matches("W/")
+}
+
+/// If-Match against the response's ETag (none: only `*` matches).
+fn check_if_match(req: &HeaderMap, etag: Option<&str>) -> Cond {
     let mut im = header_str(req, "if-match");
     if im.is_empty() {
         return Cond::None;
@@ -175,7 +188,12 @@ fn check_if_match(req: &HeaderMap) -> Cond {
             return Cond::True;
         }
         match scan_etag(im) {
-            Some((_, rest)) => im = rest, // never equals the (absent) ETag
+            Some((t, rest)) => {
+                if etag.is_some_and(|e| etag_strong_match(t, e)) {
+                    return Cond::True;
+                }
+                im = rest;
+            }
             None => break,
         }
     }
@@ -194,7 +212,7 @@ fn check_if_unmodified_since(req: &HeaderMap, modtime: Option<i64>) -> Cond {
     }
 }
 
-fn check_if_none_match(req: &HeaderMap) -> Cond {
+fn check_if_none_match(req: &HeaderMap, etag: Option<&str>) -> Cond {
     let mut buf = header_str(req, "if-none-match");
     if buf.is_empty() {
         return Cond::None;
@@ -212,7 +230,12 @@ fn check_if_none_match(req: &HeaderMap) -> Cond {
             return Cond::False;
         }
         match scan_etag(buf) {
-            Some((_, rest)) => buf = rest,
+            Some((t, rest)) => {
+                if etag.is_some_and(|e| etag_weak_match(t, e)) {
+                    return Cond::False;
+                }
+                buf = rest;
+            }
             None => break,
         }
     }
@@ -238,7 +261,12 @@ fn check_if_modified_since(method: &Method, req: &HeaderMap, modtime: Option<i64
     }
 }
 
-fn check_if_range(method: &Method, req: &HeaderMap, modtime: Option<i64>) -> Cond {
+fn check_if_range(
+    method: &Method,
+    req: &HeaderMap,
+    modtime: Option<i64>,
+    etag: Option<&str>,
+) -> Cond {
     if !is_get_or_head(method) {
         return Cond::None;
     }
@@ -246,8 +274,11 @@ fn check_if_range(method: &Method, req: &HeaderMap, modtime: Option<i64>) -> Con
     if ir.is_empty() {
         return Cond::None;
     }
-    if scan_etag(ir).is_some() {
-        return Cond::False; // the response has no ETag to match
+    if let Some((t, _)) = scan_etag(ir) {
+        return match etag {
+            Some(e) if etag_strong_match(t, e) => Cond::True,
+            _ => Cond::False,
+        };
     }
     let Some(m) = modtime else { return Cond::False };
     match parse_http_date(ir) {
@@ -278,15 +309,20 @@ pub async fn serve_content(
     if let Some(m) = modtime {
         set(&mut h, header::LAST_MODIFIED, &http_date(m));
     }
-    // Preconditions.
-    let mut ch = check_if_match(req);
+    // Preconditions (against the ETag the caller put in `h`, as Go does).
+    let etag = h
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let etag = etag.as_deref();
+    let mut ch = check_if_match(req, etag);
     if ch == Cond::None {
         ch = check_if_unmodified_since(req, modtime);
     }
     if ch == Cond::False {
         return response(StatusCode::PRECONDITION_FAILED, h, Body::empty());
     }
-    match check_if_none_match(req) {
+    match check_if_none_match(req, etag) {
         Cond::False if is_get_or_head(method) => return not_modified(h),
         Cond::False => return response(StatusCode::PRECONDITION_FAILED, h, Body::empty()),
         Cond::None if check_if_modified_since(method, req, modtime) == Cond::False => {
@@ -295,7 +331,7 @@ pub async fn serve_content(
         _ => {}
     }
     let mut range_req = header_str(req, "range");
-    if !range_req.is_empty() && check_if_range(method, req, modtime) == Cond::False {
+    if !range_req.is_empty() && check_if_range(method, req, modtime, etag) == Cond::False {
         range_req = "";
     }
 
@@ -349,6 +385,7 @@ pub async fn serve_content(
             tokio::spawn(stream_file(f, part, tx));
             response(code, h, Body::Chan(rx))
         }
+        Source::Lazy(make) => response(code, h, make(part)),
     }
 }
 

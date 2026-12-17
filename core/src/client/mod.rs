@@ -838,6 +838,34 @@ impl ApiClient {
         read_json(self.signed_call(&r)?)
     }
 
+    /// A signed call to any `/api/v1` endpoint, for endpoints without a typed method:
+    /// `segments` are the path segments after `/api/v1` (each percent-encoded here), `query`
+    /// the query pairs (sent in canonical order) and `body` an optional JSON body. Statuses
+    /// ≥ 400 are [`ClientError::Api`]; an empty body is `Value::Null`.
+    pub fn call_json(
+        &self,
+        method: &str,
+        segments: &[&str],
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> Result<Value, ClientError> {
+        let bytes = body.map(to_json).unwrap_or_default();
+        let mut r = Req::new(method, api_path(segments));
+        r.query = query_of(query);
+        r.body = &bytes;
+        r.json = body.is_some();
+        let mut resp = self.signed_call(&r)?;
+        let b = resp
+            .body_mut()
+            .with_config()
+            .limit(4 * 1024 * 1024)
+            .read_to_vec()?;
+        if b.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&b).map_err(|e| ClientError::Protocol(e.to_string()))
+    }
+
     fn socket_addr(&self) -> Result<SocketAddr, ClientError> {
         if let Ok(ip) = self.config.host.parse::<IpAddr>() {
             return Ok(SocketAddr::new(ip, self.config.port));

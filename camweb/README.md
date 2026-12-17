@@ -10,21 +10,82 @@ http://192.168.1.1:8080/      (hotspot mode; in STA mode use the camera's IP)
 No account, no cloud, no analytics, no third-party code. The page is served from the camera and
 the browser enforces a Content-Security-Policy that blocks connections to anything else.
 
-## Features
+## API
 
-| Official app | camweb |
+camweb serves the **v1 API** of [`docs/API.md`](../docs/API.md) under `/api/v1/` and the web UI at
+`/`. All protocol logic (request signing and verification, pairing, the events stream, media names,
+GPS lines, incident manifests) comes from the shared crate [`dtt-core`](../core/README.md); camweb
+has no second implementation of any of it. The old unauthenticated routes (`/api/status`,
+`/api/settings`, `/api/nvconf`, `/api/action`, `/api/time`, `/api/files*`, `/media/*`,
+`/api/live`, `/api/gps*`, `/api/config`, `PUT /api/firmware`, `/api/debug/fifo`) and the HTTP Basic
+`camweb_password` are gone (API.md §13); any other `/api/*` path is a JSON 404.
+
+| Area | Endpoints | Phase 1 (stock `cardv`) | Mock mode |
+|---|---|---|---|
+| Discovery | `hello` | yes | yes |
+| Pairing | `pair/start`, `pair/finish`, `pair/confirm` (open window, hotspot only) | yes | yes |
+| Browser sign-in | `web/login`, `web/logout` (cookie session) | yes | yes |
+| Status | `status`, `events` (WebSocket), `events/history` | yes (sampled from the stock recorder) | yes |
+| Live | `live/{front,rear}` | yes (stock RTSP) | yes (fake RTSP) |
+| Files | `files`, `files/summary`, `files/delete`, `media/{path}`, `gps`, `gps/{name}/points` | yes | yes |
+| Settings, actions, time, clients | `settings` (GET/PATCH), `actions/{name}`, `time`, `clients` | yes | yes |
+| Home still | `still/{camera}` | no: `still` absent, 501 | ffmpeg-made JPEGs |
+| Thumbnails | `thumb/{path}` | no: `thumbs` absent, 501 | ffmpeg-made `.t_` JPEGs |
+| Mark, not an event | `moments`, `files/not-event` | no: `moments`, `not_event` absent, 501 | simulated |
+| Incident hashes | `manifest/{path}` | no: `incident` absent, 501 | signed manifests (all fragments `catch_up`) |
+| Network | `network`, `network/home`, `network/hotspot/rotate` | no: `network` absent, 501 (needs `netd`) | simulated |
+| Update | `update`, `update/package/{sha256}`, `update/install` | no: `update` absent, 501 (needs the updater) | simulated |
+
+`hello.features` lists what the build can do and clients hide the rest. `-mock-phase1` runs the
+simulator with only the Phase 1 features, to develop against what the real camera will report.
+
+**Home still in Phase 1.** API.md §6 wants one frame of the low-resolution stream through the
+hardware JPEG encoder. The stock recorder offers no such source: it has no preview-JPEG output,
+and its `capture` command writes a full-resolution photo to the SD card (SD wear, an entry in the
+album, seconds of latency). Decoding the RTSP stream and re-encoding on the camera's CPU is ruled
+out. So Phase 1 reports `still` as absent (501 `not_supported`); clients use live view on tap.
+`recorderd` (Phase 2) will provide the real source. Mock mode encodes 8 frames per camera and size
+once with ffmpeg and cycles through them, one per second while recording, with the §6 headers
+(`ETag "<counter>-<size>"`, `Dtt-Captured-At`, `Dtt-Refresh-S`, 304).
+
+### Signing in and the codes on the camera display
+
+Phones pair with the 6-digit code through the pairing window (API.md §3) and sign every request.
+Browsers have no WebCrypto on a plain-HTTP page, so they sign in with a separate 6-digit code and get
+an `HttpOnly; SameSite=Strict` cookie (§4.6); the camera stores only its SHA-256.
+
+Both codes must be shown on the camera display, but there is no display service (`shell`) yet.
+camweb exposes them through two local-only mechanisms that `shell` can use:
+
+- **Display file** `/tmp/camweb-display.json` (`-display-file`; mode 0600, replaced atomically),
+  rewritten every second while a window is open and once when both close:
+  `{"pairing": {"state": "open", "code": "123456", "code_expires_in_s": 87, "attempts_left": 5},
+  "web_login": {"state": "closed"}, "ssid": "DTT-A800S-3F9A", "uptime_ms": …}`.
+  `pairing.state` is `open`, `closing` (3 s after a confirm) or `closed`.
+- **Control socket** `/tmp/camweb.ctl` (`-ctl-socket`; Unix stream socket, mode 0600). One command
+  per line, one JSON line back: `pair-open`, `pair-close`, `login-open`, `login-close`, `status`,
+  `clients`, `revoke <kid>`, `forget-all`. `camweb -ctl pair-open` sends one command from a shell.
+
+Until `shell` exists, open a window with `camweb -ctl login-open` (telnet) and read the code from
+the reply. In mock mode the codes are also logged, and `POST /api/v1/debug/pairing/open` and
+`/api/v1/debug/web-login/open` (loopback only) open the windows and return the code.
+
+### Data directory
+
+`-data` (default `/data`; mock mode: `$TMPDIR/camweb-mock-data`) holds, mode 0700, files 0600, each
+written atomically (temp file, fsync, rename, fsync of the directory):
+
+| File | Contents |
 |---|---|
-| Live view, front and rear | ✅ RTSP from the camera remuxed to fragmented MP4 (Media Source Extensions) |
-| Take photo, start/stop recording | ✅ |
-| Album: loop, emergency, parking, time-lapse, photos; front/rear | ✅ thumbnails from the camera's low-res preview stream, play, download, delete, multi-select |
-| Settings (resolution, codec, clip length, audio, parking mode, G-sensor, ADAS, watermarks, screen, volume, voice, language, time zone, Wi-Fi at boot…) | ✅ same property names and values as the official app |
-| Time sync from phone | ✅ |
-| Wi-Fi name and password | ✅ via the custom firmware's `config.txt` (also STA mode, telnet, FTP, GPS time sync) |
-| Format SD card, factory reset, restart | ✅ |
-| Firmware update | ✅ upload any `FW_DR2800.bin` (installed on the next restart) |
-| GPS track ("wheel path") | ✅ drawn without map tiles; GPX export |
-| Raw settings editor | ✅ extra: view and edit every nvconf value |
-| Cloud, community, account, remote access | ❌ deliberately left out |
+| `device.json` | `camera_id` and the device Ed25519 key (signs incident manifests) |
+| `clients.json` | paired phones (`kid`, name, API key) and browser sessions (token SHA-256, expiry) |
+| `camweb.json` | camweb's own state: time source, UTC offset, `web_on_home_wifi`, hotspot passphrase (mock), installed version (mock) |
+| `history.jsonl` | the last 500 stored events (§5.4) |
+
+The stock 350d firmware may have no writable `/data`, so `autorun_camweb.sh` uses `/data/camweb`
+when `/data` is writable and `/mnt/mmc/camweb/data` otherwise. On the SD card the keys go with the
+card and formatting it unpairs everything. The card is FAT, which has no file permissions: anyone who takes the card out can read the per-phone API keys and the device signing key, and then sign requests as a paired phone. That is acceptable only as a Phase 1 stopgap. From Phase 1's own userland the keys live in the UBI `data` volume (PLAN §4). *Factory reset* erases the directory (new `camera_id`,
+new device key, every client unpaired).
 
 ## Requirements
 
@@ -47,12 +108,9 @@ Copy the contents of `dist/` to the root of the SD card:
 /camweb/camweb
 ```
 
-Restart the camera, join its Wi-Fi and open `http://<camera-ip>:8080/`. The autorun script copies
-the binary to `/tmp` (RAM) and starts it on every boot. Logs go to `/tmp/camweb.log`
-(telnet in to read them).
-
-**Optional password:** add `camweb_password=<something>` to `config.txt` (or set it on the Device
-tab). The browser will then ask for it (any user name).
+Restart the camera, join its Wi-Fi, open `http://192.168.1.1:8080/` and sign in with the code from
+`camweb -ctl login-open`. The autorun script copies the binary to `/tmp` (RAM) and starts it on
+every boot. Logs go to `/tmp/camweb.log` (telnet in to read them).
 
 ## How it talks to the camera
 
@@ -62,74 +120,123 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
 
 * **Settings:** `nvconf set 0 Camera.Menu.<key> <value>`, then `MenuSet <prop>=<value>` written to
   `/tmp/cardv_fifo`, which is exactly what `Config.cgi` does. Property names and allowed values are in
-  [`src/settings.rs`](src/settings.rs).
+  [`src/settings.rs`](src/settings.rs); the v1 setting ids are these property names (API.md §10.1).
 * **Recorder:** `rec 0/1`, `capture`, `app 14` (format), `FactoryReset 0`, `rtsp 1/0` on the FIFO.
 * **Live:** live555 RTSP at `rtsp://127.0.0.1/liveRTSP/av4` (front) / `av5` (rear), TCP-interleaved.
   camweb turns the streamer on while someone is watching and off 20 s after the last viewer leaves.
+  v1 stop rules: heat step 2, 5 s without reading, 10-minute sessions, revocation.
 * **Files:** `/mnt/mmc/{Normal,Event,Parking,Lapse,Photo}/{Front,Back}`, with low-res previews in
-  `.s_Front`. Only these folders and `GPSData*.txt` are reachable over HTTP. Files modified in
-  the last 90 s are protected from deletion while recording.
-* **Time:** sets the system clock to the phone's local wall-clock time (the camera keeps local time).
-* **Firmware:** validated (`#PackTime …,spinand` header, size), staged as `.FW_DR2800.bin`,
-  renamed to `FW_DR2800.bin`, plus `FORCEUPD.txt` if requested.
+  `.s_Front`. Only these folders and `GPSData*.txt` are reachable (`dtt_core::media`). Files
+  modified in the last 90 s are `growing` while recording and cannot be deleted. Downloads: 128 KiB
+  reads at idle I/O priority, at most 2 at once, paused (up to 30 s) while the SD card is slow.
+* **Status:** sampled every 2 s (recording, SD with the 64 MB rule, new Event and Photo files,
+  activity) and every 10 s (cameras, mode, audio, Wi-Fi, SoC temperature), pushed as changed
+  sections on the events stream.
+* **Time:** `PUT /api/v1/time` takes UTC plus offset and sets the system clock to local wall time
+  (the camera keeps local time). The epoch rotates on every set, and when the wall-minus-monotonic
+  clock moves by more than 2 s (`clock_jump`).
 
 ## Development
 
 camweb is Rust (owner decision D3), one crate in the repository's Cargo workspace. The web UI in
-`web/` is embedded in the binary at build time (`build.rs`).
+`web/` (plain HTML/JS, no build step) is embedded in the binary at build time (`build.rs`).
 
 ```sh
 cargo run -p camweb -- -mock -listen 127.0.0.1:8080   # simulated camera: ffmpeg-made SD card + fake RTSP (H.264 front, H.265 rear)
-cargo test -p camweb                                   # 41 tests; the media/live ones need ffmpeg and ffprobe
-cargo clippy -p camweb --all-targets -- -D warnings
+camweb -ctl login-open -ctl-socket <path>             # (or POST /api/v1/debug/web-login/open) sign-in code for the UI
+cargo test -p camweb --all-features                   # 40 tests; the media/live ones need ffmpeg and ffprobe
+cargo clippy -p camweb --all-targets --all-features -- -D warnings
 cargo fmt -p camweb --check
 ./build.sh                                             # release build for the camera
 ```
 
+The end-to-end tests (`tests/api.rs`, `tests/api_files.rs`) drive camweb in mock mode with
+dtt-core's own blocking client (feature `client`): pairing through the window and its attempt
+limits, signed requests and their rejections (replay, stale epoch, skew, bad body hash), epoch
+rotation, events with resume and replacement, revocation closing sockets with 4002, browser sign-in
+with cookie, CSRF and Origin checks, live, Range and If-Range downloads, download slots and SD
+latency, delete rules, GPS, settings, actions, network, update and factory reset, and the
+mock-only Mark, not-an-event, still and manifest features.
+
 `build.sh` builds `--target armv7-unknown-linux-musleabihf` (installed by `rust-toolchain.toml`) and
 links with `rust-lld`, which ships with the Rust toolchain, so no cross C toolchain or system-wide
-install is needed. Output: `dist/camweb/camweb` (static ELF, ARM EABI5 hard-float, about 1.0 MB)
-and `dist/autorun_camweb.sh`.
+install is needed. Output: `dist/camweb/camweb` (static ELF, ARM EABI5 hard-float, 1.69 MB; 1.0 MB
+before v1, the difference is mostly dtt-core's cryptography) and `dist/autorun_camweb.sh`.
 
-Command-line flags are the same as before: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`,
-`-max-viewers`, `-password`, `-log`, `-mock`, `-mock-dir`.
+Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-mock`, `-mock-dir`,
+and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
+bundle's address and an allowed `Host`), `-ctl-socket`, `-display-file`, `-ctl <command>` (send one
+control command and exit) and `-mock-phase1`. `-password` is gone.
 
 ### Layout
 
 | Path | What |
 |---|---|
-| `src/main.rs`, `src/cli.rs` | flags (Go `flag` syntax and usage text), logging, runtime |
-| `src/server.rs`, `src/router.rs` | HTTP server, security headers/CSP, Basic auth, CSRF header, ServeMux-style routing (307 clean-path redirects, 405 + `Allow`) |
-| `src/api.rs` | the `/api/*` and `/media/*` handlers |
+| `src/main.rs`, `src/cli.rs`, `src/lib.rs` | flags (Go `flag` syntax and usage text), logging, runtime, start-up |
+| `src/server.rs`, `src/router.rs` | HTTP server, security headers/CSP, Host allowlist, Origin and `X-Camweb` checks, routing |
+| `src/v1/` | the v1 API: `mod.rs` (state, routes, dispatch with `Dtt-Time`/`Dtt-Epoch`, clock watch), `auth.rs` (HMAC via `dtt_core::auth::Verifier`, cookie sessions), `pairing.rs`, `events.rs` (hub, WebSocket connections, status sampler), `files.rs`, `control.rs` (status, history, live, settings, actions, time, network, clients), `update.rs`, `mockrec.rs` (mock-only recorderd features and debug routes), `store.rs` (data directory), `ws.rs` (RFC 6455 framing), `http.rs` (error objects) |
+| `src/ctl.rs` | the local control socket |
 | `src/state.rs` | shared state passed to handlers (no globals) |
 | `src/device/` | camera access: `real.rs` (nvconf, cardv FIFO, `/proc/mounts`, …), `mock.rs` (simulated camera), `nvconf.rs` (output parsing) |
-| `src/live/` | RTSP client (TCP-interleaved), RTP depacketizer, SPS parsing, fMP4 muxer, live manager (viewer limit, `rtsp 1/0` with 20 s off-delay), fake RTSP server for mock mode and tests |
-| `src/files.rs`, `src/gps.rs`, `src/configtxt.rs`, `src/firmware.rs`, `src/settings.rs` | SD-card files, GPS logs, `config.txt`, firmware staging, settings schema |
+| `src/live/` | RTSP client (TCP-interleaved), RTP depacketizer, SPS parsing, fMP4 muxer, live manager (viewer limit, `rtsp 1/0` with 20 s off-delay, v1 stop rules), fake RTSP server for mock mode and tests |
+| `src/files.rs`, `src/settings.rs` | folder summary and MP4 duration, settings schema |
 | `src/serve_content.rs`, `src/static_files.rs` | file responses with Range/If-Range and the conditional headers; embedded UI |
-| `src/httputil.rs`, `src/gojson.rs`, `src/sys.rs` | Go-compatible JSON output and request decoding, query parsing, time and syscalls |
-| `src/for_core/` | clip-name and GPS-line parsing, kept apart so they can move to `core/` (dtt-core) |
-| `tests/` | `api.rs`, `media.rs`, `unit.rs`, `live_manager.rs`; `data/go_json_decode.json` |
+| `src/httputil.rs`, `src/sys.rs` | JSON output, query parsing, time and syscalls |
+| `web/` | the UI: sign-in screen, events WebSocket with resume and backoff, live, album, settings, device (time, storage, GPS, Wi-Fi, update, phones and browsers) |
+| `tests/` | `api.rs`, `api_files.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs` |
 
 ### HTTP stack and memory
 
-hyper 1.x (HTTP/1.1 server only) on a single-threaded tokio runtime, with a blocking pool of at
-most 8 threads (256 KiB stacks) for SD-card, nvconf and FIFO work. Files and live video are
-streamed through small bounded channels (64 KiB chunks), so memory does not grow with file size or
-viewer speed. Frameworks on top of hyper (axum, actix-web) add layers and dependencies this API does
-not need; thread-per-connection servers (tiny_http) cannot do the long-lived live response cheaply.
-Every dependency is MIT or Apache-2.0 (or dual-licensed with one of them): base64, hyper,
-hyper-util, libc, serde, serde_json, tokio and their dependencies.
+hyper 1.x (HTTP/1.1 server only, with upgrades for the events WebSocket) on a single-threaded
+tokio runtime, with a blocking pool of at most 8 threads (256 KiB stacks) for SD-card, nvconf and
+FIFO work. Files and live video are streamed through small bounded channels, so memory does not
+grow with file size or viewer speed. The events WebSocket is a small RFC 6455 server in
+`src/v1/ws.rs` (text frames out, control frames in), so no WebSocket crate is linked into the
+camera binary; tungstenite is a dev-dependency for the browser-style tests. Every dependency is MIT
+or Apache-2.0 (or dual-licensed with one of them): base64, dtt-core (path), hyper, hyper-util,
+libc, serde, serde_json, sha1 0.11.0 (WebSocket accept key), sha2 0.11.3 (update package and
+upload hashing), tokio, zeroize 1.9.2, and their dependencies.
 
-Measured peak RSS (release build, macOS arm64, mock mode, 18 Dec 2026): **15.7 MiB** while serving
-two live viewers (front H.264 and rear H.265, 200 fragments each) and two concurrent downloads of a
-100 MiB clip. That includes mock mode's in-process fake RTSP server and its 5.3 MB of test video.
-The Go version measured 29.1 MiB under the same load. Budget: 30 MB (PLAN.md §7). Not yet
-measured on the camera.
+Measured peak RSS (release build, macOS arm64, mock mode, 18 Dec 2026): **16.8 to 18.6 MiB** over
+three runs while serving two live viewers (front H.264 and rear H.265, 200 fragments each), two
+concurrent downloads of a 100 MiB clip and two events WebSockets, all as browser sessions. That
+includes mock mode's in-process fake RTSP server and its test video. The Go-parity port measured
+15.7 MiB without v1 and event sockets. Budget: 30 MB (PLAN.md §7). Not yet measured on the camera.
+
+### Contract readings
+
+Where API.md left room, camweb does this:
+
+* `network` and `update` are in API.md's Phase 1 example `features`, but Phase 1 has no `netd` and
+  no updater, so the real camera reports them absent (501). Pairing does not switch hostapd to an
+  open network either (`netd`'s job): the phone has to be on the WPA2 hotspot already.
+* `hello.pairing.state` can also be `closing` (the 3 s after a confirm); the pairing gate (503
+  `pairing_mode`) applies while it is `open` or `closing`.
+* A wrong browser sign-in code is 401 `bad_signature`, a closed sign-in window 409
+  `pairing_closed`, the fifth failure 429 `too_many_attempts` (the window closes), more than one
+  attempt per second 429 `rate_limited`, a ninth browser session 409 `busy` with `details.limit`.
+* Browser sessions last 30 days of camera time. A browser revoking itself also gets the cookie
+  cleared.
+* The `Host` allowlist (hotspot IP, `dashcam.local`, the connection's local address, and
+  `localhost` in mock mode; port absent, the listening port or 8080) also covers the static UI.
+  More than one `Host` header is 400.
+* `settings.apply` is always `live` (stock `MenuSet`). `web_on_home_wifi` is an `ON`/`OFF` enum
+  setting owned by camweb.
+* The files listing adds `total`. Clip ids use the folder's category. `reason` is only filled
+  where it is known: `marked` for `MK`, `gsensor` for `EV` only with `recorderd` (mock), so Phase 1
+  omits it for `EV`.
+* `events/history` takes `after` and returns `next_cursor` = the last `history_id` returned.
+* Mock Mark copies the overlapping clips to `Event` as `MK` (the real `recorderd` moves them).
+* The mock updater accepts any package whose SHA-256 matches; a package starting with
+  `dtt-mock-fail:<code>` fails verification with that code, for client testing.
+* `/api/v1/debug/*` exists only in mock mode and only from loopback; the Phase 1 raw nvconf editor
+  of the Go UI is gone.
 
 ## Port from Go: status and evidence
 
 The Go version was the behaviour reference until the Rust port reached parity; it was then deleted
-(D3). Evidence, 18 Dec 2026:
+(D3). The routes compared below have since been replaced by v1 (see API); the evidence is kept as
+the record of the port. Evidence, 18 Dec 2026:
 
 * **Go test suite** run once as the baseline (Go 1.27.3): 15 tests passed. Every Go test has a Rust
   counterpart (`TestSPSParsing` → `sps_parsing`, `TestDepacketizer*` → `depacketizer_*`,
@@ -186,4 +293,10 @@ Differences that remain, all deliberate or outside what clients see:
 * `ParkingLimitHours` and `SpeedCamAlert` exist only on some firmware builds.
 * GPS log columns beyond time/fix/lat/lon are undocumented; speed is shown as written by the camera.
 * Installing official firmware removes the custom firmware, so camweb stops starting.
+* Phase 1 status is sampled from the stock recorder: no `gps`, `power` or real `write_latency_ms`
+  sections or `gsensor`/`heat`/`power` events (they need `recorderd`/`powerd`); `clip_saved` comes
+  from polling the Event and Photo folders.
+* Until `shell` exists, sign-in and pairing codes have to be read with `camweb -ctl` over telnet.
+* The web UI's update card hashes the package in JavaScript (no WebCrypto on plain HTTP), which
+  takes a few seconds for large packages.
 * ADAS calibration still has to be done on the camera's screen.

@@ -1,123 +1,51 @@
-//! File, settings-store and parsing rules (ports of the Go TestConfigTxtUpdate,
-//! TestResolveMediaPath, TestNvParsing, TestStageFirmware,
-//! TestDeleteMediaRules and TestGPSParse), plus the contract vectors and the
-//! pieces the Go version got from its standard library: Range parsing,
-//! ServeMux routing, flag parsing and JSON encoding and decoding.
+//! Parsing and storage rules: nvconf output, MP4 durations, the data
+//! directory's atomic writes, Range parsing, HTTP dates, URL helpers and
+//! flag parsing. Media names, GPS logs and the contract vectors are tested
+//! in dtt-core, which camweb uses for them.
 
 mod common;
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::time::{Duration, SystemTime};
 
 use camweb::cli;
-use camweb::configtxt;
 use camweb::device::nvconf::{parse_nv_dump, parse_nv_get, valid_nv_token};
-use camweb::files::{delete_media, mp4_duration, resolve_media_path};
-use camweb::firmware::{FW_MIN_SIZE, FW_NAME, stage_firmware};
-use camweb::for_core::{clip_name, gps_log};
-use camweb::gojson::{self, Field, Kind};
-use camweb::gps::parse_gps_file;
+use camweb::files::mp4_duration;
 use camweb::httputil::{
     Query, attachment_disposition, go_atoi, go_float, go_json, go_quote, mux_clean_path, path_clean,
 };
 use camweb::serve_content::{ERR_NO_OVERLAP, HttpRange, parse_range};
 use camweb::sys::{civil_from_unix, days_from_civil, http_date, parse_http_date};
+use camweb::v1::store::{Store, write_atomic};
 use common::TempDir;
 
 #[test]
-fn config_txt_update() {
-    let input = "wifi_mode=STA # STA/AP/OFF\n# comment line\nwifi_ap_pass=12345678\ntelnet=1\nunknown_key=keep\n";
-    let upd: BTreeMap<String, String> = [("wifi_mode", "AP"), ("telnet", ""), ("ftpd", "0")]
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    let out = configtxt::update(input, &upd).expect("update");
-    assert_eq!(
-        out,
-        "wifi_mode=AP # STA/AP/OFF\n# comment line\nwifi_ap_pass=12345678\nunknown_key=keep\nftpd=0\n"
-    );
-    let bad: BTreeMap<String, String> =
-        [("wifi_mode".to_string(), "AP\nreboot=1".to_string())].into();
-    assert!(
-        configtxt::update(input, &bad).is_err(),
-        "newline in value accepted"
-    );
-    let bad: BTreeMap<String, String> = [("Bad Key".to_string(), "x".to_string())].into();
-    assert!(
-        configtxt::update(input, &bad).is_err(),
-        "invalid key accepted"
-    );
-}
-
-#[test]
-fn config_txt_details() {
-    // CRLF input, duplicates dropped, new known keys in form order, unknown last.
-    let input = "telnet=1\r\ntelnet=0\r\nx_custom=1 #c\r\n";
-    let upd: BTreeMap<String, String> = [
-        ("telnet", "1"),
-        ("zz_new", "5"),
-        ("wifi_mode", "AP"),
-        ("timezone", "3"),
-    ]
-    .iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect();
-    let out = configtxt::update(input, &upd).expect("update");
-    assert_eq!(
-        out,
-        "telnet=1\nx_custom=1 #c\nwifi_mode=AP\ntimezone=3\nzz_new=5\n"
-    );
-    // Empty file: Go's split keeps one empty line.
-    let one: BTreeMap<String, String> = [("ftpd".to_string(), "1".to_string())].into();
-    assert_eq!(configtxt::update("", &one).expect("update"), "\nftpd=1\n");
-    let v = configtxt::values(&configtxt::parse("a=1\n a = 2 # x\nBad=3\n"));
-    assert_eq!(v.get("a").map(String::as_str), Some("2"));
-    assert!(!v.contains_key("Bad"));
-    assert!(configtxt::valid_key(&"a".repeat(41)) && !configtxt::valid_key(&"a".repeat(42)));
-}
-
-#[test]
-fn config_write_atomic() {
+fn data_dir_atomic_writes_and_modes() {
+    use std::os::unix::fs::PermissionsExt as _;
     let d = TempDir::new();
-    let p = d.path().join("config.txt");
-    configtxt::write_file_atomic(&p, b"a=1\n").expect("write");
-    configtxt::write_file_atomic(&p, b"a=2\n").expect("rewrite");
-    assert_eq!(std::fs::read_to_string(&p).expect("read"), "a=2\n");
-    assert!(!d.path().join(".camweb-config.txt.tmp").exists());
-}
-
-#[test]
-fn resolve_media_path_rules() {
-    let sd = std::path::Path::new("/mnt/mmc");
-    for p in [
-        "Normal/Front/NO20261217-101500-000101F.mp4",
-        "Event/.s_Front/EV1.mp4",
-        "Photo/Back/PH1.jpg",
-        "GPSData000001.txt",
-    ] {
-        assert!(resolve_media_path(sd, p).is_ok(), "{p} rejected");
-    }
-    for p in [
-        "../etc/passwd",
-        "Normal/Front/../../config.txt",
-        "config.txt",
-        "FW_DR2800.bin",
-        "autorun_camweb.sh",
-        "Normal/Other/x.mp4",
-        "Normal/Front/x.sh",
-        "Normal/Front/.hidden.mp4",
-        "camweb/camweb",
-        "",
-        "Normal/Front/a..b.mp4",
-        "GPSData 1.txt",
-    ] {
-        assert!(resolve_media_path(sd, p).is_err(), "{p} accepted");
-    }
-    assert_eq!(
-        resolve_media_path(sd, "/Normal//Front/./x.MP4").expect("ok"),
-        std::path::Path::new("/mnt/mmc/Normal/Front/x.MP4")
-    );
+    let dir = d.path().join("data");
+    let st = Store::open(&dir).expect("open");
+    let mode =
+        |p: &std::path::Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode(&dir), 0o700);
+    st.write_bytes("clients.json", b"{\"a\":1}").expect("write");
+    st.write_bytes("clients.json", b"{\"a\":2}")
+        .expect("rewrite");
+    let v: Option<serde_json::Value> = st.read_json("clients.json").expect("read");
+    assert_eq!(v, Some(serde_json::json!({"a": 2})));
+    assert_eq!(mode(&dir.join("clients.json")), 0o600);
+    let missing: Option<serde_json::Value> = st.read_json("nope.json").expect("missing");
+    assert!(missing.is_none());
+    let p = d.path().join("x.json");
+    write_atomic(&p, b"1").expect("write");
+    assert_eq!(mode(&p), 0o600);
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .expect("ls")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "clients.json")
+        .collect();
+    assert!(left.is_empty(), "temp files left: {left:?}");
 }
 
 #[test]
@@ -151,211 +79,6 @@ fn nv_parsing() {
         assert!(!valid_nv_token(bad), "{bad:?}");
     }
     assert!(valid_nv_token("Camera.Menu.GSensor"));
-}
-
-#[test]
-fn stage_firmware_rules() {
-    let sd = TempDir::new();
-    let mut img = b"#PackTime 20260204112820,spinand\n\n# File Partition: cis.es\n".to_vec();
-    img.extend(std::iter::repeat_n(0xffu8, FW_MIN_SIZE as usize));
-    let hdr = stage_firmware(sd.path(), &mut &img[..], Some(img.len() as u64)).expect("stage");
-    assert_eq!(hdr, "#PackTime 20260204112820,spinand");
-    let md = std::fs::metadata(sd.path().join(FW_NAME)).expect("staged file");
-    assert_eq!(md.len(), img.len() as u64);
-    assert!(
-        !sd.path().join(format!(".{FW_NAME}")).exists(),
-        "temp file left behind"
-    );
-
-    let junk = vec![b'x'; FW_MIN_SIZE as usize + 10];
-    assert!(
-        stage_firmware(sd.path(), &mut &junk[..], Some(junk.len() as u64)).is_err(),
-        "non-firmware accepted"
-    );
-    let other = TempDir::new();
-    let short = &img[..FW_MIN_SIZE as usize / 2];
-    assert!(
-        stage_firmware(other.path(), &mut &short[..], Some(img.len() as u64)).is_err(),
-        "truncated upload accepted"
-    );
-    assert!(
-        !other.path().join(format!(".{FW_NAME}")).exists(),
-        "temp file left after failure"
-    );
-    // Size limits from Content-Length, before reading anything.
-    let e = stage_firmware(other.path(), &mut &img[..], Some(1000)).unwrap_err();
-    assert_eq!(e, "unexpected firmware size 1000 bytes");
-    // Unknown length (chunked): the whole body is checked after the copy.
-    assert!(stage_firmware(other.path(), &mut &img[..], None).is_ok());
-    assert_eq!(
-        stage_firmware(other.path(), &mut &b""[..], None).unwrap_err(),
-        "EOF"
-    );
-}
-
-#[test]
-fn delete_media_rules() {
-    let sd = TempDir::new();
-    let p = sd.path();
-    std::fs::create_dir_all(p.join("Normal/Front")).expect("mkdir");
-    std::fs::create_dir_all(p.join("Normal/.s_Front")).expect("mkdir");
-    let old = p.join("Normal/Front/NO20261217-101500-000101F.mp4");
-    let sub = p.join("Normal/.s_Front/NO20261217-101500-000101F.mp4");
-    let fresh = p.join("Normal/Front/NO20261217-101600-000102F.mp4");
-    for f in [&old, &sub, &fresh] {
-        std::fs::write(f, "x").expect("write");
-    }
-    let past = SystemTime::now() - Duration::from_secs(600);
-    std::fs::File::options()
-        .write(true)
-        .open(&old)
-        .expect("open")
-        .set_modified(past)
-        .expect("set mtime");
-    assert!(
-        delete_media(
-            p,
-            "Normal/Front/NO20261217-101600-000102F.mp4",
-            true,
-            SystemTime::now()
-        )
-        .is_err(),
-        "deleted a file that is still recording"
-    );
-    assert!(
-        delete_media(
-            p,
-            "Normal/.s_Front/NO20261217-101500-000101F.mp4",
-            false,
-            SystemTime::now()
-        )
-        .is_err(),
-        "deleted a preview file directly"
-    );
-    delete_media(
-        p,
-        "Normal/Front/NO20261217-101500-000101F.mp4",
-        true,
-        SystemTime::now(),
-    )
-    .expect("delete old");
-    assert!(!sub.exists(), "preview companion not removed");
-    // Not recording: fresh files may go; 89 s old while recording may not.
-    let e = delete_media(
-        p,
-        "Normal/Front/NO20261217-101600-000102F.mp4",
-        true,
-        SystemTime::now() + Duration::from_secs(89),
-    );
-    assert_eq!(e.unwrap_err(), "file is still being recorded");
-    delete_media(
-        p,
-        "Normal/Front/NO20261217-101600-000102F.mp4",
-        false,
-        SystemTime::now(),
-    )
-    .expect("delete fresh");
-    assert!(
-        delete_media(p, "GPSData000001.txt", false, SystemTime::now())
-            .unwrap_err()
-            .contains("only recordings")
-    );
-}
-
-#[test]
-fn gps_parse() {
-    let d = TempDir::new();
-    let f = d.path().join("GPSData000001.txt");
-    std::fs::write(
-        &f,
-        "$V02\n1766000000,A,52.520000,13.405000,40,45,0.00,0.00,0.00,x.mp4,0,0,0\n1766000001,V,0,0,0,0,0,0,0,x,0,0,0\n1766000002,A,5231.2000,01324.3000,41,46,0,0,0,x,0,0,0\n",
-    )
-    .expect("write");
-    let pts = parse_gps_file(&f, 0).expect("parse");
-    assert_eq!(pts.len(), 2);
-    assert!(
-        (52.51..=52.53).contains(&pts[1].lat) && (13.40..=13.41).contains(&pts[1].lon),
-        "NMEA conversion: {:?}",
-        pts[1]
-    );
-}
-
-#[test]
-fn gps_downsample_keeps_last() {
-    let pts: Vec<gps_log::GpsPoint> = (0..10_001)
-        .map(|i| gps_log::GpsPoint {
-            t: i,
-            lat: 1.0,
-            lon: 1.0,
-            speed: 0.0,
-            heading: 0.0,
-        })
-        .collect();
-    let out = gps_log::downsample(pts, 5000);
-    assert_eq!(out.len(), 5000);
-    assert_eq!(out[0].t, 0);
-    assert_eq!(out[1].t, 2);
-    assert_eq!(out[4999].t, 10_000);
-}
-
-fn vectors(name: &str) -> serde_json::Value {
-    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../contracts/vectors")
-        .join(name);
-    serde_json::from_slice(&std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())))
-        .expect("json")
-}
-
-/// contracts/vectors/clip_names.json, `camweb_today` cases.
-#[test]
-fn vectors_clip_names() {
-    let v = vectors("clip_names.json");
-    let cases = v["parse"].as_array().expect("parse cases");
-    assert!(!cases.is_empty());
-    for c in cases {
-        let name = c["name"].as_str().expect("name");
-        let today = &c["camweb_today"];
-        let m = clip_name::parse(name).is_some();
-        assert_eq!(
-            m,
-            today["regex_match"].as_bool().expect("regex_match"),
-            "{name}"
-        );
-        assert_eq!(
-            clip_name::name_time(name),
-            today["time"].as_str().unwrap_or(""),
-            "{name}"
-        );
-    }
-}
-
-/// contracts/vectors/gps_lines.json, `camweb_today` cases.
-#[test]
-fn vectors_gps_lines() {
-    let v = vectors("gps_lines.json");
-    let tol = v["float_tolerance"].as_f64().unwrap_or(1e-9);
-    for c in v["cases"].as_array().expect("cases") {
-        let line = c["line"].as_str().expect("line");
-        let today = &c["camweb_today"];
-        let got = gps_log::parse_line(line);
-        assert_eq!(
-            got.is_some(),
-            today["accepted"].as_bool().expect("accepted"),
-            "{line}"
-        );
-        if let Some(p) = got {
-            assert_eq!(p.t, today["t"].as_i64().expect("t"), "{line}");
-            for (g, k) in [
-                (p.lat, "lat"),
-                (p.lon, "lon"),
-                (p.speed, "speed"),
-                (p.heading, "heading"),
-            ] {
-                let w = today[k].as_f64().expect(k);
-                assert!((g - w).abs() <= tol, "{line}: {k} {g} != {w}");
-            }
-        }
-    }
 }
 
 #[test]
@@ -556,6 +279,10 @@ fn cli_flags_like_go() {
         "-rtsp-control=false",
         "-max-viewers",
         "3",
+        "-data",
+        "/d",
+        "-hotspot-ip=10.0.0.1",
+        "-mock-phase1",
     ])) else {
         panic!("parse failed");
     };
@@ -568,6 +295,10 @@ fn cli_flags_like_go() {
             c.max_viewers
         ),
         (":9000", "/x", true, false, 3)
+    );
+    assert_eq!(
+        (c.data.as_str(), c.hotspot_ip.as_str(), c.mock_phase1),
+        ("/d", "10.0.0.1", true)
     );
     let Ok(d) = cli::parse(&[]) else {
         panic!("defaults")
@@ -592,6 +323,7 @@ fn cli_flags_like_go() {
         &["-listen"],
         &["-max-viewers", "x"],
         &["-mock=maybe"],
+        &["-password", "x"],
     ] {
         assert!(
             matches!(cli::parse(&args(bad)), Err(cli::CliError::Bad(_))),
@@ -603,102 +335,9 @@ fn cli_flags_like_go() {
         Err(cli::CliError::Help)
     ));
     let u = cli::usage("camweb");
+    assert!(u.starts_with("Usage of camweb:\n  -ctl string\n"), "{u}");
     assert!(
-        u.starts_with(
-            "Usage of camweb:\n  -listen string\n    \tHTTP listen address (default \":8080\")\n"
-        ),
+        u.contains("\n  -listen string\n    \tHTTP listen address (default \":8080\")\n"),
         "{u}"
     );
-}
-
-/// Request-body decoding against `tests/data/go_json_decode.json`: what the
-/// Go binary's json.Decoder returned for the same bodies and structs.
-#[test]
-fn go_json_decode_vectors() {
-    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/go_json_decode.json");
-    let doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(p).expect("read")).expect("json");
-    let cases = doc["cases"].as_array().expect("cases");
-    assert!(cases.len() > 200);
-    let tm = ["Year", "Month", "Day", "Hour", "Minute", "Second"].map(|n| (n, Kind::Int));
-    for c in cases {
-        let (go_type, fields): (&str, &[(&'static str, Kind)]) = match c["t"].as_str().expect("t") {
-            "nv" => (
-                "struct { Type int; Key string; Value string }",
-                &[
-                    ("Type", Kind::Int),
-                    ("Key", Kind::Str),
-                    ("Value", Kind::Str),
-                ],
-            ),
-            "del" => ("struct { Paths []string }", &[("Paths", Kind::StrList)]),
-            "cfg" => (
-                "struct { Values map[string]string; Raw *string }",
-                &[("Values", Kind::StrMap), ("Raw", Kind::OptStr)],
-            ),
-            "tm" => (
-                "struct { Year int; Month int; Day int; Hour int; Minute int; Second int }",
-                &tm,
-            ),
-            "set" => (
-                "struct { Prop string; Value string }",
-                &[("Prop", Kind::Str), ("Value", Kind::Str)],
-            ),
-            "act" => ("struct { Action string }", &[("Action", Kind::Str)]),
-            t => panic!("type {t}"),
-        };
-        let input: Vec<u8> = if let Some(s) = c["in"].as_str() {
-            s.as_bytes().to_vec()
-        } else if let Some(h) = c["hex"].as_str() {
-            (0..h.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&h[i..i + 2], 16).expect("hex"))
-                .collect()
-        } else {
-            let runs = c["repeat"].as_array().expect("repeat");
-            runs.iter()
-                .flat_map(|r| {
-                    r[0].as_str()
-                        .expect("unit")
-                        .repeat(r[1].as_u64().expect("n") as usize)
-                        .into_bytes()
-                })
-                .collect()
-        };
-        let got = gojson::decode(&input, go_type, fields);
-        let shown = String::from_utf8_lossy(&input[..input.len().min(60)]).into_owned();
-        if let Some(want) = c["err"].as_str() {
-            assert_eq!(
-                got.as_ref().err().map(String::as_str),
-                Some(want),
-                "input {shown:?}"
-            );
-            continue;
-        }
-        let got = got.unwrap_or_else(|e| panic!("input {shown:?}: unexpected error {e}"));
-        for (name, f) in got.fields() {
-            let want = &c["val"][*name];
-            let ok = match f {
-                Field::Str(s) => want.as_str() == Some(s.as_str()),
-                Field::Int(v) => want.as_i64() == Some(*v),
-                Field::OptStr(s) => want.as_str() == s.as_deref(),
-                Field::StrList(l) => {
-                    want.as_array().map_or(Vec::new(), |a| {
-                        a.iter()
-                            .map(|v| v.as_str().unwrap_or("").to_string())
-                            .collect::<Vec<_>>()
-                    }) == *l
-                }
-                Field::StrMap(m) => {
-                    let w = want.as_object().map(|o| {
-                        o.iter()
-                            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
-                            .collect::<BTreeMap<_, _>>()
-                    });
-                    w == *m
-                }
-            };
-            assert!(ok, "input {shown:?}: field {name} = {f:?}, Go {want}");
-        }
-    }
 }

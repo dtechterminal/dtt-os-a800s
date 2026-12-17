@@ -7,12 +7,22 @@ pub struct Config {
     pub listen: String,
     pub sd: String,
     pub rtsp: String,
-    pub password: String,
     pub rtsp_control: bool,
     pub max_viewers: i64,
     pub mock: bool,
     pub mock_dir: String,
+    /// Mock mode with only the Phase 1 features.
+    pub mock_phase1: bool,
     pub log: String,
+    /// Persistent data directory ("" = /data, or a temp dir in mock mode).
+    pub data: String,
+    pub hotspot_ip: String,
+    /// Control socket for the display service ("" = /tmp/camweb.ctl, or a temp path in mock).
+    pub ctl_socket: String,
+    /// Display state file ("" = /tmp/camweb-display.json, or a temp path in mock).
+    pub display_file: String,
+    /// Client mode: send this command to the control socket and exit.
+    pub ctl: String,
 }
 
 impl Default for Config {
@@ -21,18 +31,53 @@ impl Default for Config {
             listen: ":8080".into(),
             sd: "/mnt/mmc".into(),
             rtsp: "127.0.0.1:554".into(),
-            password: String::new(),
             rtsp_control: true,
             max_viewers: 2,
             mock: false,
             mock_dir: String::new(),
+            mock_phase1: false,
             log: String::new(),
+            data: String::new(),
+            hotspot_ip: "192.168.1.1".into(),
+            ctl_socket: String::new(),
+            display_file: String::new(),
+            ctl: String::new(),
         }
     }
 }
 
 /// (name, type, usage, default shown in usage).
-const FLAGS: [(&str, &str, &str, &str); 9] = [
+const FLAGS: [(&str, &str, &str, &str); 14] = [
+    (
+        "ctl",
+        "string",
+        "send a command to a running camweb's control socket and exit (pair-open, pair-close, login-open, login-close, status, clients, revoke <kid>, forget-all)",
+        "",
+    ),
+    (
+        "ctl-socket",
+        "string",
+        "control socket for the display service (default /tmp/camweb.ctl)",
+        "",
+    ),
+    (
+        "data",
+        "string",
+        "persistent data directory: keys, clients, history (default /data; a temp dir with -mock)",
+        "",
+    ),
+    (
+        "display-file",
+        "string",
+        "file with the pairing and sign-in codes for the display (default /tmp/camweb-display.json)",
+        "",
+    ),
+    (
+        "hotspot-ip",
+        "string",
+        "address of the hotspot interface",
+        "\"192.168.1.1\"",
+    ),
     ("listen", "string", "HTTP listen address", "\":8080\""),
     ("log", "string", "log to this file instead of stderr", ""),
     ("max-viewers", "int", "maximum concurrent live viewers", "2"),
@@ -49,9 +94,9 @@ const FLAGS: [(&str, &str, &str, &str); 9] = [
         "",
     ),
     (
-        "password",
-        "string",
-        "require this password (HTTP basic auth); defaults to camweb_password in config.txt",
+        "mock-phase1",
+        "",
+        "with -mock, offer only the Phase 1 (stock recorder) features",
         "",
     ),
     (
@@ -173,7 +218,14 @@ pub fn parse(args: &[String]) -> Result<Config, CliError> {
             "listen" => c.listen = value.clone(),
             "sd" => c.sd = value.clone(),
             "rtsp" => c.rtsp = value.clone(),
-            "password" => c.password = value.clone(),
+            "data" => c.data = value.clone(),
+            "hotspot-ip" => c.hotspot_ip = value.clone(),
+            "ctl-socket" => c.ctl_socket = value.clone(),
+            "display-file" => c.display_file = value.clone(),
+            "ctl" => c.ctl = value.clone(),
+            "mock-phase1" => {
+                c.mock_phase1 = parse_bool(&value).ok_or_else(|| invalid("parse error"))?
+            }
             "mock-dir" => c.mock_dir = value.clone(),
             "log" => c.log = value.clone(),
             "rtsp-control" => {

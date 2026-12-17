@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use super::nvconf::valid_nv_token;
 use super::{DevResult, Device};
@@ -24,6 +25,8 @@ struct Inner {
 
 pub struct MockDevice {
     sd: PathBuf,
+    /// Simulated clock offset from the host clock (set_clock, clock jumps).
+    shift: AtomicI64,
     inner: Mutex<Inner>,
     rtsp: HashMap<String, String>,
     _servers: Vec<FakeRtspServer>,
@@ -102,6 +105,7 @@ impl MockDevice {
         }
         Ok(MockDevice {
             sd,
+            shift: AtomicI64::new(0),
             inner: Mutex::new(Inner {
                 nv: [nv0, nv1],
                 fifo: Vec::new(),
@@ -126,6 +130,16 @@ impl MockDevice {
             let n = g.fifo.len() - 200;
             g.fifo.drain(..n);
         }
+    }
+
+    /// Steps the simulated clock by `by_s` seconds (as GPS or NTP might).
+    pub fn shift_clock(&self, by_s: i64) {
+        self.shift.fetch_add(by_s, Ordering::AcqRel);
+        self.log(&format!("clock stepped by {by_s} s"));
+    }
+
+    pub fn clock_shift(&self) -> i64 {
+        self.shift.load(Ordering::Acquire)
     }
 
     /// The FIFO/nvconf command log (`GET /api/debug/fifo`); `None` when empty,
@@ -199,7 +213,9 @@ impl Device for MockDevice {
         Ok(())
     }
 
-    fn set_clock(&self, _unix: i64, display: &str) -> DevResult<()> {
+    fn set_clock(&self, unix: i64, display: &str) -> DevResult<()> {
+        self.shift
+            .store(unix - crate::sys::unix_now(), Ordering::Release);
         self.log(&format!("set clock {display}"));
         Ok(())
     }
@@ -230,6 +246,10 @@ impl Device for MockDevice {
 
     fn recording(&self) -> (bool, bool) {
         (self.lock().rec, true)
+    }
+
+    fn clock_shift_s(&self) -> i64 {
+        self.clock_shift()
     }
 }
 
@@ -268,7 +288,7 @@ fn p(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Fills `dir` with clips, previews, photos, a GPS log and config.txt, once
+/// Fills `dir` with clips, previews, photos and a GPS log, once
 /// (a `.camweb-mock` marker skips the work next time).
 pub fn populate_mock_sd(dir: &Path) -> Result<(), String> {
     let marker = dir.join(".camweb-mock");
@@ -423,11 +443,46 @@ pub fn populate_mock_sd(dir: &Path) -> Result<(), String> {
         );
     }
     std::fs::write(dir.join("GPSData000001.txt"), sb).map_err(|e| e.to_string())?;
-    let _ = std::fs::write(
-        dir.join("config.txt"),
-        "wifi_mode=AP # STA/AP/OFF\nwifi_ap_ssid=70mai_A800S\nwifi_ap_pass=12345678\nwifi_sta_ssid=MYCARWIFI\nwifi_sta_pass=carhotspotpass\nwifi_sta_time_sync=1\ngps_time_sync=0\ntimezone=3\ntelnet=1\nftpd=1\n",
-    );
+    set_mtime(&dir.join("GPSData000001.txt"), t0 + 300);
+    // Recordings carry the end of their recording time as mtime (camera time is UTC in mock
+    // mode), so they read as closed files rather than ones the recorder just wrote.
+    for &(cat, cam, name, _, secs) in clips {
+        if let Some(t) = name_unix(name) {
+            set_mtime(&dir.join(cat).join(cam).join(name), t + i64::from(secs));
+            set_mtime(
+                &dir.join(cat).join(format!(".s_{cam}")).join(name),
+                t + i64::from(secs),
+            );
+        }
+    }
+    for e in std::fs::read_dir(dir.join("Photo").join("Front"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if let Some(t) = e.file_name().to_str().and_then(name_unix) {
+            set_mtime(&e.path(), t);
+        }
+    }
     std::fs::write(marker, "ok").map_err(|e| e.to_string())
+}
+
+/// Unix time of a media name's local time, read as UTC.
+fn name_unix(name: &str) -> Option<i64> {
+    let t = dtt_core::media::ClipName::parse(name).ok()?.local_time;
+    Some(
+        days_from_civil(i64::from(t.year), u32::from(t.month), u32::from(t.day)) * 86400
+            + i64::from(t.hour) * 3600
+            + i64::from(t.minute) * 60
+            + i64::from(t.second),
+    )
+}
+
+fn set_mtime(path: &Path, unix: i64) {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix.max(0) as u64);
+    if let Ok(f) = std::fs::File::options().write(true).open(path) {
+        let _ = f.set_modified(t);
+    }
 }
 
 /// Encodes (once, cached in the temp dir) an 8 s clip and serves it from a

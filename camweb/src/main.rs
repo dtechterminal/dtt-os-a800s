@@ -20,6 +20,19 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if !cfg.ctl.is_empty() {
+        let path = camweb::local_paths(&cfg).0;
+        return match camweb::ctl::send(&path, &cfg.ctl) {
+            Ok(reply) => {
+                print!("{reply}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{}: {e}", path.display());
+                ExitCode::FAILURE
+            }
+        };
+    }
     if !cfg.log.is_empty()
         && let Ok(f) = std::fs::OpenOptions::new()
             .create(true)
@@ -58,12 +71,41 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        camweb::start_background(&state, &cfg);
         log(&format!(
-            "camweb listening on {} (auth: {})",
+            "camweb listening on {} (API v1, features: {})",
             cfg.listen,
-            !state.password.is_empty()
+            state.v1.cfg.features.join(",")
         ));
-        serve(listener, App::new(state)).await;
+        let server = serve(listener, App::new(state.clone()));
+        let term = async {
+            use tokio::signal::unix::{SignalKind, signal};
+            let (Ok(mut t), Ok(mut i)) = (
+                signal(SignalKind::terminate()),
+                signal(SignalKind::interrupt()),
+            ) else {
+                return std::future::pending().await;
+            };
+            tokio::select! {
+                _ = t.recv() => {}
+                _ = i.recv() => {}
+            }
+        };
+        tokio::select! {
+            _ = server => {}
+            _ = term => {
+                // API.md §5: 1001 when camweb restarts.
+                state
+                    .v1
+                    .lock()
+                    .hub
+                    .close_all(dtt_core::events::close_code::GOING_AWAY);
+                let st = state.clone();
+                let _ = tokio::task::spawn_blocking(move || st.v1.flush_last_seen()).await;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                log("camweb stopping");
+            }
+        }
         ExitCode::SUCCESS
     })
 }

@@ -1,7 +1,9 @@
-//! HTTP/1.1 server: accept loop, per-request middleware (security headers,
-//! optional Basic password, CSRF header) and dispatch to the router.
+//! HTTP/1.1 server: accept loop, the checks every request gets (API.md §2.5: `Host`
+//! allowlist, `Origin`, `X-Camweb`, security headers) and dispatch to the v1 API or the
+//! static web UI.
 
 use std::convert::Infallible;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,13 +15,12 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
 
-use crate::httputil::{
-    Body, Resp, basic_auth_password, constant_time_eq, http_error, http_error_with,
-    read_body_limited, response, set,
-};
+use crate::httputil::{Body, Resp, http_error, http_error_with, response, set, unescape};
 use crate::logx::log;
-use crate::router::{Handler, Match, Req, Router};
+use crate::router::{Match, Router};
 use crate::state::AppState;
+use crate::v1::http::ApiError;
+use crate::v1::{self, ConnInfo, MDNS_HOST, canonical_ip};
 
 pub const CSP: &str = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; \
 style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -35,20 +36,23 @@ const SECURITY_HEADERS: [(&str, &str); 5] = [
     ),
 ];
 
-/// JSON request bodies are read up to 1 MiB (the Go handlers' LimitReader).
-const JSON_BODY_LIMIT: usize = 1 << 20;
-
 pub struct App {
     pub state: Arc<AppState>,
-    pub router: Router,
+    pub v1_router: Router,
+    static_router: Router<()>,
 }
 
 impl App {
-    /// The app with today's (Go-compatible) routes.
     pub fn new(state: Arc<AppState>) -> Arc<App> {
-        let mut router = Router::new();
-        crate::api::routes(&state, &mut router);
-        Arc::new(App { state, router })
+        let mut v1_router = Router::new();
+        v1::routes(&state, &mut v1_router);
+        let mut static_router = Router::new();
+        static_router.route(Method::GET, "/", ());
+        Arc::new(App {
+            state,
+            v1_router,
+            static_router,
+        })
     }
 }
 
@@ -81,53 +85,130 @@ fn redirect(method: &Method, loc: &str) -> Resp {
     response(StatusCode::TEMPORARY_REDIRECT, h, Body::from_vec(body))
 }
 
-async fn route(app: &App, req: Request<Incoming>) -> Resp {
-    let s = &app.state;
-    if !s.password.is_empty() {
-        let ok = basic_auth_password(req.headers())
-            .is_some_and(|p| constant_time_eq(p.as_bytes(), s.password.as_bytes()));
-        if !ok {
-            let mut h = HeaderMap::new();
-            set(
-                &mut h,
-                header::WWW_AUTHENTICATE,
-                "Basic realm=\"camweb\", charset=\"UTF-8\"",
-            );
-            return http_error_with(h, StatusCode::UNAUTHORIZED, "authentication required");
-        }
+/// Splits a `Host` header into host and optional port (IPv6 literals in brackets).
+fn split_host(h: &str) -> Option<(&str, Option<&str>)> {
+    if let Some(rest) = h.strip_prefix('[') {
+        let (ip, after) = rest.split_once(']')?;
+        return match after {
+            "" => Some((ip, None)),
+            p => Some((ip, Some(p.strip_prefix(':')?))),
+        };
     }
-    // State-changing requests must carry a custom header, which a cross-site
-    // page cannot send without a CORS preflight (never granted).
-    let method = req.method().clone();
-    if method != Method::GET
-        && method != Method::HEAD
-        && req.headers().get("x-camweb").map(|v| v.as_bytes()) != Some(b"1")
+    match h.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => Some((host, Some(port))),
+        Some(_) => None,
+        None => Some((h, None)),
+    }
+}
+
+/// API.md §2.5: the hotspot address, `dashcam.local` and the address the connection came in
+/// on (the home-Wi-Fi IPv4 address), each with or without the port. Mock mode also allows
+/// `localhost` for development.
+pub fn host_allowed(state: &AppState, host: &str, conn: Option<&ConnInfo>) -> bool {
+    let Some((name, port)) = split_host(host) else {
+        return false;
+    };
+    let local_port = conn.map_or(8080, |c| c.local.port());
+    if port.is_some_and(|p| p != local_port.to_string() && p != "8080") {
+        return false;
+    }
+    let name = name.to_ascii_lowercase();
+    if name == MDNS_HOST || (state.mock.is_some() && name == "localhost") {
+        return true;
+    }
+    let Ok(ip) = name.parse::<IpAddr>() else {
+        return false;
+    };
+    let ip = canonical_ip(ip);
+    ip == state.v1.cfg.hotspot_ip || conn.is_some_and(|c| canonical_ip(c.local.ip()) == ip)
+}
+
+/// Host, Origin and CSRF checks for every request.
+fn gate(
+    state: &AppState,
+    req: &Request<Incoming>,
+    conn: Option<&ConnInfo>,
+) -> Result<(), ApiError> {
+    let h = req.headers();
+    if h.get_all(header::HOST).iter().count() > 1 {
+        return Err(ApiError::new(
+            400,
+            "bad_request",
+            "more than one Host header",
+        ));
+    }
+    let host = h
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| req.uri().authority().map(|a| a.as_str()))
+        .unwrap_or("");
+    if !host_allowed(state, host, conn) {
+        return Err(ApiError::new(
+            403,
+            "host_not_allowed",
+            format!("Host {host:?} is not served"),
+        ));
+    }
+    if let Some(origin) = h.get(header::ORIGIN)
+        && origin.as_bytes() != format!("http://{host}").as_bytes()
     {
-        return http_error(StatusCode::FORBIDDEN, "missing X-Camweb header");
+        return Err(ApiError::new(
+            403,
+            "origin_mismatch",
+            "Origin does not match Host",
+        ));
     }
+    let m = req.method();
+    if *m != Method::GET
+        && *m != Method::HEAD
+        && h.get("x-camweb").map(|v| v.as_bytes()) != Some(b"1")
+    {
+        return Err(ApiError::new(
+            403,
+            "csrf_header_missing",
+            "missing X-Camweb: 1",
+        ));
+    }
+    Ok(())
+}
+
+async fn route(app: &App, req: Request<Incoming>, conn: Option<ConnInfo>) -> Resp {
     let path = req.uri().path().to_string();
+    let is_api = path == "/api" || path.starts_with("/api/");
+    if let Err(e) = gate(&app.state, &req, conn.as_ref()) {
+        if path.starts_with("/api/v1/") || path == "/api/v1" {
+            let mut r = e.into_resp();
+            let (t, epoch) = app.state.v1.time_and_epoch();
+            crate::v1::http::put(
+                r.headers_mut(),
+                HeaderName::from_static("dtt-time"),
+                &t.to_string(),
+            );
+            crate::v1::http::put(
+                r.headers_mut(),
+                HeaderName::from_static("dtt-epoch"),
+                &epoch,
+            );
+            return r;
+        }
+        return e.into_resp();
+    }
+    if path.starts_with("/api/v1/") {
+        return v1::dispatch(app, req, conn).await;
+    }
+    if is_api {
+        // The Go camweb's routes are gone (API.md §13).
+        return crate::v1::http::not_found("no such endpoint; the API is under /api/v1")
+            .into_resp();
+    }
+    let method = req.method().clone();
     let query = req.uri().query().map(str::to_string);
-    match app.router.lookup(&method, &path, query.as_deref()) {
-        Match::Found(Handler::Async(f), params) => f(s.clone(), req, params).await,
-        Match::Found(Handler::Blocking(f), params) => {
-            let f = *f;
-            let (parts, mut body) = req.into_parts();
-            let body = read_body_limited(&mut body, JSON_BODY_LIMIT).await;
-            let r = Req {
-                method: parts.method,
-                query: crate::httputil::Query::parse(query.as_deref().unwrap_or("")),
-                headers: parts.headers,
-                params,
-                body,
+    match app.static_router.lookup(&method, &path, query.as_deref()) {
+        Match::Found(..) => {
+            let Some(p) = unescape(&path, false) else {
+                return http_error(StatusCode::BAD_REQUEST, "400 Bad Request");
             };
-            let st = s.clone();
-            match tokio::task::spawn_blocking(move || f(&st, &r)).await {
-                Ok(resp) => resp,
-                Err(e) => {
-                    log(&format!("handler panicked: {e}"));
-                    http_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-                }
-            }
+            crate::static_files::serve(req.method(), req.headers(), &p, req.uri().query()).await
         }
         Match::Redirect(loc) => redirect(&method, &loc),
         Match::NotAllowed(allow) => {
@@ -140,8 +221,8 @@ async fn route(app: &App, req: Request<Incoming>) -> Resp {
 }
 
 /// Handles one request: routing plus the security headers on every response.
-pub async fn handle(app: Arc<App>, req: Request<Incoming>) -> Resp {
-    let mut resp = route(&app, req).await;
+pub async fn handle(app: Arc<App>, req: Request<Incoming>, conn: Option<ConnInfo>) -> Resp {
+    let mut resp = route(&app, req, conn).await;
     add_security_headers(resp.headers_mut());
     resp
 }
@@ -149,7 +230,7 @@ pub async fn handle(app: Arc<App>, req: Request<Incoming>) -> Resp {
 /// Serves HTTP/1.1 on `listener` until the task is dropped.
 pub async fn serve(listener: TcpListener, app: Arc<App>) {
     loop {
-        let (stream, _) = match listener.accept().await {
+        let (stream, peer) = match listener.accept().await {
             Ok(x) => x,
             Err(e) => {
                 // e.g. EMFILE: back off like Go's Serve does.
@@ -159,17 +240,22 @@ pub async fn serve(listener: TcpListener, app: Arc<App>) {
             }
         };
         let _ = stream.set_nodelay(true);
+        let conn = stream
+            .local_addr()
+            .ok()
+            .map(|local| ConnInfo { local, peer });
         let app = app.clone();
         tokio::spawn(async move {
             let svc = service_fn(move |req| {
                 let app = app.clone();
-                async move { Ok::<_, Infallible>(handle(app, req).await) }
+                async move { Ok::<_, Infallible>(handle(app, req, conn).await) }
             });
             let _ = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(Duration::from_secs(10))
                 .title_case_headers(true)
                 .serve_connection(TokioIo::new(stream), svc)
+                .with_upgrades()
                 .await;
         });
     }

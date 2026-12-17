@@ -1,642 +1,118 @@
-//! HTTP API against the mock camera (ports of the Go TestAPISettingsAndActions,
-//! TestAPIFilesAndMedia, TestAPIAuth and TestAPILiveStream), plus the
-//! behaviour Go's net/http provided: Range and conditional requests, HEAD,
-//! static files, ServeMux redirects and 405s.
+//! End-to-end tests of API v1 against camweb in mock mode, driven by dtt-core's own blocking
+//! client (feature `client`) and raw HTTP: pairing through the open window, signed requests
+//! and their rejections, epoch changes, the events socket with resume and close codes, and
+//! browser sessions (cookie, CSRF, Origin).
 
 mod common;
 
-use std::io::Read;
+use std::io::Read as _;
+use std::time::{Duration, Instant};
 
-use camweb::device::Device as _;
-use camweb::live::{LIVE_ERROR, LIVE_FRAG, LIVE_INIT, LIVE_KEY_FRAG, LIVE_META};
-use common::{api, get, need_ffmpeg, open, request, test_server, test_server_with};
+use common::{api, get, need_ffmpeg, open, request, signed_headers, test_server};
+use dtt_core::client::ClientError;
+use dtt_core::events::{EventKind, Message, MessageType, ResumeCursor};
+use dtt_core::time::{format_rfc3339, unix_now};
 use serde_json::json;
 
-const CLIP: &str = "/media/Normal/Front/NO20261217-101500-000101F.mp4";
+fn api_err(e: &ClientError) -> (u16, &str) {
+    match e {
+        ClientError::Api { status, code, .. } => (*status, code.as_str()),
+        other => panic!("not an API error: {other:?}"),
+    }
+}
 
-#[test]
-fn api_settings_and_actions() {
-    if !need_ffmpeg() {
-        return;
+/// Reads messages until one satisfies `want` (applying the resume cursor).
+fn wait_for(
+    ws: &mut dtt_core::client::EventSocket,
+    cur: &mut ResumeCursor,
+    want: impl Fn(&Message) -> bool,
+) -> Message {
+    let t0 = Instant::now();
+    loop {
+        assert!(t0.elapsed() < Duration::from_secs(20), "timed out");
+        let m = ws.next_message().expect("message");
+        cur.on_message(&m);
+        if want(&m) {
+            return m;
+        }
     }
-    let ts = test_server("");
-    let a = ts.addr;
-    let r = api(
-        a,
-        "POST",
-        "/api/settings",
-        Some(json!({"prop": "GSensor", "value": "LEVEL2"})),
-        false,
-    );
-    assert_eq!(r.status, 403, "missing CSRF header");
-    let r = api(
-        a,
-        "POST",
-        "/api/settings",
-        Some(json!({"prop": "GSensor", "value": "LEVEL2"})),
-        true,
-    );
-    assert_eq!(
-        (r.status, r.json()["ok"].clone()),
-        (200, json!(true)),
-        "{}",
-        r.text()
-    );
-    assert_eq!(
-        ts.mock.nv_get(0, "Camera.Menu.GSensor").expect("nv"),
-        "LEVEL2"
-    );
-    let r = api(
-        a,
-        "POST",
-        "/api/settings",
-        Some(json!({"prop": "GSensor", "value": "LEVEL9; reboot"})),
-        true,
-    );
-    assert_eq!(r.status, 400, "invalid value accepted");
-    assert_eq!(r.json()["error"], "value \"LEVEL9; reboot\" not allowed");
-    // Store key differs from the property for the microphone setting.
-    api(
-        a,
-        "POST",
-        "/api/settings",
-        Some(json!({"prop": "ApkSetMic", "value": "ON"})),
-        true,
-    );
-    assert_eq!(
-        ts.mock.nv_get(0, "Camera.Menu.ApkGetMic").expect("nv"),
-        "ON"
-    );
-    api(
-        a,
-        "POST",
-        "/api/action",
-        Some(json!({"action": "record_stop"})),
-        true,
-    );
-    let log = ts.mock.fifo_log().unwrap_or_default().join("\n");
-    for want in [
-        "fifo: MenuSet GSensor=LEVEL2",
-        "fifo: MenuSet ApkSetMic=ON",
-        "fifo: rec 0",
-    ] {
-        assert!(log.contains(want), "fifo log missing {want:?}:\n{log}");
+}
+
+fn event_kind(m: &Message) -> Option<EventKind> {
+    m.event().and_then(Result::ok).map(|e| e.kind)
+}
+
+fn is_event(m: &Message, f: impl Fn(&EventKind) -> bool) -> bool {
+    event_kind(m).is_some_and(|k| f(&k))
+}
+
+/// Reads until the socket closes; returns the close code.
+fn close_code(ws: &mut dtt_core::client::EventSocket) -> u16 {
+    loop {
+        match ws.next_message() {
+            Ok(_) => {}
+            Err(ClientError::Closed { code, .. }) => return code,
+            Err(e) => panic!("expected a close, got {e:?}"),
+        }
     }
-    let r = get(a, "/api/settings");
-    let vals = &r.json()["values"];
-    assert_eq!(
-        (vals["GSensor"].clone(), vals["ApkSetMic"].clone()),
-        (json!("LEVEL2"), json!("ON")),
-        "{vals}"
-    );
-    assert_eq!(r.json()["schema"].as_array().map(Vec::len), Some(27));
-    // Go's JSON decoding matches field names case-insensitively.
-    let r = api(
-        a,
-        "POST",
-        "/api/settings",
-        Some(json!({"Prop": "SpeedUnit", "VALUE": "mph"})),
-        true,
-    );
-    assert_eq!(r.status, 200, "{}", r.text());
-    let r = api(
-        a,
-        "POST",
-        "/api/settings",
-        Some(json!({"prop": "Nope", "value": "x"})),
-        true,
-    );
-    assert_eq!(r.json()["error"], "unknown setting \"Nope\"");
-    let r = api(
-        a,
-        "POST",
-        "/api/action",
-        Some(json!({"action": "explode"})),
-        true,
-    );
-    assert_eq!(
-        (r.status, r.json()["error"].clone()),
-        (400, json!("unknown action \"explode\""))
-    );
-    let r = request(
-        a,
-        "POST",
-        "/api/action",
-        &[("X-Camweb", "1")],
-        Some(b"{bad"),
-    );
-    assert_eq!(r.status, 400);
-    let r = request(a, "POST", "/api/action", &[("X-Camweb", "1")], Some(b""));
-    assert_eq!(r.json()["error"], "EOF");
 }
 
 #[test]
-fn api_status_nvconf_time_config_gps() {
+fn hello_routing_and_old_routes_gone() {
     if !need_ffmpeg() {
         return;
     }
-    let ts = test_server("");
+    let ts = test_server();
     let a = ts.addr;
-    let st = get(a, "/api/status");
-    assert_eq!(st.header("content-type"), Some("application/json"));
-    assert_eq!(st.header("cache-control"), Some("no-store"));
-    let j = st.json();
-    for k in [
-        "adasCalibrated",
-        "cameraTime",
-        "firmware",
-        "mock",
-        "newParkingVideo",
-        "rearCamera",
-        "recording",
-        "recordingKnown",
-        "sdFree",
-        "sdMounted",
-        "sdTotal",
-        "uptime",
-        "wifiMode",
-    ] {
-        assert!(j.get(k).is_some(), "status lacks {k}: {j}");
-    }
-    assert_eq!(
-        (j["firmware"].clone(), j["wifiMode"].clone()),
-        (json!("2.2.31ww (mock)"), json!("AP"))
-    );
-    assert_eq!(j["sdMounted"], json!(true));
-
-    // Bad request bodies get the Go decoder's error text.
-    for (body, want) in [
-        (
-            &b"{bad}"[..],
-            "invalid character 'b' looking for beginning of object key string",
-        ),
-        (
-            b"[]",
-            "json: cannot unmarshal array into Go value of type struct { Prop string; Value string }",
-        ),
-        (
-            b"{\"value\":1,\"prop\":2}",
-            "json: cannot unmarshal number into Go struct field .value of type string",
-        ),
-    ] {
-        let r = request(a, "POST", "/api/settings", &[("X-Camweb", "1")], Some(body));
-        assert_eq!((r.status, r.json()["error"].clone()), (400, json!(want)));
-    }
-
-    // nvconf: secrets masked, type validated, raw set.
-    let n = get(a, "/api/nvconf?type=1").json();
-    assert_eq!(n["wireless.ap.wpa.psk"], "••••••");
-    assert_eq!(
-        get(a, "/api/nvconf?type=0").json()["Camera.Menu.WifiPasswd"],
-        "••••••"
-    );
-    assert_eq!(get(a, "/api/nvconf?type=2").status, 400);
-    assert_eq!(
-        get(a, "/api/nvconf?type=abc").status,
-        200,
-        "Atoi failure means type 0"
-    );
-    let r = api(
-        a,
-        "POST",
-        "/api/nvconf",
-        Some(json!({"type": 1, "key": "wireless.ap.ssid", "value": "X"})),
-        true,
-    );
+    let r = get(a, "/api/v1/hello");
     assert_eq!(r.status, 200);
-    assert_eq!(ts.mock.nv_get(1, "wireless.ap.ssid").expect("nv"), "X");
-    let r = api(
-        a,
-        "POST",
-        "/api/nvconf",
-        Some(json!({"type": 0, "key": "a;b", "value": "X"})),
-        true,
-    );
-    assert_eq!(r.status, 400);
-    let r = api(
-        a,
-        "POST",
-        "/api/nvconf",
-        Some(json!({"type": "0", "key": "k", "value": "X"})),
-        true,
-    );
-    assert_eq!(r.status, 400, "string for an int field");
-
-    // time: local wall time, normalisation rules of Go's time.Date.
-    let ok = api(
-        a,
-        "POST",
-        "/api/time",
-        Some(json!({"year": 2026, "month": 12, "day": 17, "hour": 10, "minute": 75, "second": 0})),
-        true,
-    );
+    let h = r.json();
     assert_eq!(
-        ok.json(),
-        json!({"cameraTime": "2026-12-17T11:15:00", "ok": true})
+        (h["api"].clone(), h["product"].clone()),
+        (json!(1), json!("dtt-os-a800s"))
     );
-    for bad in [
-        json!({"year": 2019, "month": 1, "day": 1}),
-        json!({"year": 2026, "month": 2, "day": 30}),
-        json!({"year": 2026, "month": 13, "day": 1}),
-        json!({"year": 2026, "month": 1, "day": 31, "hour": 24}),
+    assert_eq!(h["pairing"]["state"], "closed");
+    assert_eq!(h["paired"], false);
+    assert!(h["features"].as_array().expect("features").len() >= 10);
+    assert!(h["ssid"].as_str().expect("ssid").starts_with("DTT-A800S-"));
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    let epoch = r.header("dtt-epoch").expect("epoch").to_owned();
+    assert_eq!(h["epoch"], epoch.as_str());
+    assert!(r.header("dtt-time").is_some());
+    // Unauthenticated: 401 with Dtt-Time and Dtt-Epoch.
+    let r = get(a, "/api/v1/status");
+    assert_eq!(
+        (r.status, r.json()["error"]["code"].clone()),
+        (401, json!("auth_required"))
+    );
+    assert_eq!(r.header("dtt-epoch"), Some(epoch.as_str()));
+    assert!(r.header("dtt-time").is_some());
+    // The Go camweb's routes are gone (API.md §13).
+    for (m, p) in [
+        ("GET", "/api/status"),
+        ("PUT", "/api/firmware"),
+        ("GET", "/api/config"),
+        ("PUT", "/api/config"),
+        ("GET", "/api/nvconf"),
+        ("GET", "/media/GPSData000001.txt"),
+        ("GET", "/api/debug/fifo"),
     ] {
-        let r = api(a, "POST", "/api/time", Some(bad.clone()), true);
-        assert_eq!(r.status, 400, "{bad}");
-        assert_eq!(
-            r.json()["error"],
-            "invalid date (camera supports 2020-2037)"
-        );
+        let r = request(a, m, p, &[("X-Camweb", "1")], None);
+        assert_eq!(r.status, 404, "{m} {p}");
     }
-    assert!(
-        ts.mock
-            .fifo_log()
-            .unwrap_or_default()
-            .iter()
-            .any(|l| l.ends_with("set clock 2026-12-17 11:15:00"))
-    );
-
-    // config.txt: comments kept, password length checked, raw mode.
-    let c = get(a, "/api/config").json();
+    let r = get(a, "/api/v1/nope");
     assert_eq!(
-        (c["exists"].clone(), c["values"]["wifi_mode"].clone()),
-        (json!(true), json!("AP"))
+        (r.status, r.json()["error"]["code"].clone()),
+        (404, json!("not_found"))
     );
-    assert_eq!(c["known"].as_array().map(Vec::len), Some(16));
-    let r = api(
-        a,
-        "PUT",
-        "/api/config",
-        Some(json!({"values": {"wifi_mode": "STA", "telnet": ""}})),
-        true,
-    );
-    assert_eq!(r.status, 200, "{}", r.text());
-    let raw = get(a, "/api/config").json()["raw"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    assert!(
-        raw.starts_with("wifi_mode=STA # STA/AP/OFF\n") && !raw.contains("telnet="),
-        "{raw}"
-    );
-    let r = api(
-        a,
-        "PUT",
-        "/api/config",
-        Some(json!({"values": {"wifi_ap_pass": "short"}})),
-        true,
-    );
-    assert_eq!(
-        r.json()["error"],
-        "the camera's hotspot password must be exactly 8 characters"
-    );
-    let r = api(
-        a,
-        "PUT",
-        "/api/config",
-        Some(json!({"raw": "a=1\r\nb=2"})),
-        true,
-    );
-    assert_eq!(
-        r.json(),
-        json!({"ok": true, "values": {"a": "1", "b": "2"}})
-    );
-    let big = "x".repeat(64 * 1024 + 1);
-    assert_eq!(
-        api(a, "PUT", "/api/config", Some(json!({"raw": big})), true).json()["error"],
-        "config too large"
-    );
-
-    // GPS
-    let g = get(a, "/api/gps").json();
-    assert_eq!(g[0]["name"], "GPSData000001.txt");
-    let pts = get(a, "/api/gps/GPSData000001.txt").json();
-    assert_eq!(pts.as_array().map(Vec::len), Some(300));
-    assert_eq!(
-        pts[0],
-        json!({"t": 1797502500, "lat": 52.52, "lon": 13.405, "speed": 40, "heading": 45})
-    );
-    assert_eq!(get(a, "/api/gps/config.txt").status, 400);
-    assert_eq!(get(a, "/api/gps/GPSData9.txt").status, 404);
-
-    // debug endpoint exists in mock mode
-    assert!(get(a, "/api/debug/fifo").json().is_array());
-}
-
-#[test]
-fn api_files_and_media() {
-    if !need_ffmpeg() {
-        return;
-    }
-    let ts = test_server("");
-    let a = ts.addr;
-    let r = get(a, "/api/files?category=Normal&camera=front");
-    let m = r.json();
-    assert_eq!((r.status, m["total"].clone()), (200, json!(3)), "{m}");
-    let first = &m["items"][0];
-    assert_eq!(first["name"], "NO20261217-101700-000103F.mp4");
-    assert!(first["sub"].as_str().is_some_and(|s| !s.is_empty()));
-    assert!(
-        first["duration"].as_f64().is_some_and(|d| d >= 5.0),
-        "{first}"
-    );
-    let path = first["path"].as_str().expect("path").to_string();
-    let r2 = request(
-        a,
-        "GET",
-        &format!("/media/{path}"),
-        &[("Range", "bytes=0-99")],
-        None,
-    );
-    assert_eq!(
-        (r2.status, r2.header("content-type")),
-        (206, Some("video/mp4"))
-    );
-    assert_eq!(r2.body.len(), 100);
-    assert_eq!(get(a, "/media/config.txt").status, 403, "config.txt served");
-    let r = api(
-        a,
-        "POST",
-        "/api/files/delete",
-        Some(json!({"paths": [path]})),
-        true,
-    );
-    assert_eq!(r.json()["deleted"], 0, "fresh file deleted while recording");
-    assert_eq!(r.json()["failed"][&path], "file is still being recorded");
-    api(
-        a,
-        "POST",
-        "/api/action",
-        Some(json!({"action": "record_stop"})),
-        true,
-    );
-    let r = api(
-        a,
-        "POST",
-        "/api/files/delete",
-        Some(json!({"paths": [path]})),
-        true,
-    );
-    assert_eq!(r.json()["deleted"], 1, "{}", r.text());
-
-    // Listing rules: paging, other cameras, bad input, summary.
-    let p = get(
-        a,
-        "/api/files?category=Normal&camera=front&offset=1&limit=1",
-    )
-    .json();
-    assert_eq!(
-        (p["total"].clone(), p["items"].as_array().map(Vec::len)),
-        (json!(2), Some(1))
-    );
-    assert_eq!(
-        get(a, "/api/files?category=Normal&camera=rear").json()["total"],
-        2
-    );
-    assert_eq!(
-        get(a, "/api/files?category=Photo").json()["items"][0]["kind"],
-        "photo"
-    );
-    assert_eq!(
-        get(a, "/api/files?category=Nope").json()["error"],
-        "unknown category"
-    );
-    assert_eq!(
-        get(a, "/api/files?category=Normal&camera=side").json()["error"],
-        "unknown camera"
-    );
-    let s = get(a, "/api/files/summary").json();
-    assert_eq!(s.as_array().map(Vec::len), Some(10));
-    assert_eq!(
-        (s[0]["category"].clone(), s[0]["camera"].clone()),
-        (json!("Event"), json!("front"))
-    );
-    let many: Vec<String> = (0..501).map(|i| format!("Normal/Front/{i}.mp4")).collect();
-    assert_eq!(
-        api(
-            a,
-            "POST",
-            "/api/files/delete",
-            Some(json!({"paths": many})),
-            true
-        )
-        .json()["error"],
-        "too many files"
-    );
-
-    // Photo capture writes a new file in the mock.
-    api(
-        a,
-        "POST",
-        "/api/action",
-        Some(json!({"action": "photo"})),
-        true,
-    );
-    assert_eq!(get(a, "/api/files?category=Photo").json()["total"], 3);
-}
-
-#[test]
-fn media_ranges_and_conditionals() {
-    if !need_ffmpeg() {
-        return;
-    }
-    let ts = test_server("");
-    let a = ts.addr;
-    let full = get(a, CLIP);
-    assert_eq!(full.status, 200);
-    let size = full.body.len();
-    assert_eq!(
-        full.header("content-length"),
-        Some(size.to_string().as_str())
-    );
-    assert_eq!(full.header("accept-ranges"), Some("bytes"));
-    assert_eq!(full.header("cache-control"), Some("private, max-age=300"));
-    let lm = full
-        .header("last-modified")
-        .expect("last-modified")
-        .to_string();
-    let on_disk = std::fs::read(ts.mock.sd_root().join(&CLIP["/media/".len()..])).expect("clip");
-    assert_eq!(full.body, on_disk);
-
-    let rg = |h: &[(&str, &str)]| request(a, "GET", CLIP, h, None);
-    // Suffix and open-ended ranges.
-    let r = rg(&[("Range", "bytes=-10")]);
-    assert_eq!((r.status, r.body.as_slice()), (206, &on_disk[size - 10..]));
-    assert_eq!(
-        r.header("content-range"),
-        Some(format!("bytes {}-{}/{size}", size - 10, size - 1).as_str())
-    );
-    let r = rg(&[("Range", &format!("bytes={}-", size - 5))]);
-    assert_eq!(r.body, on_disk[size - 5..]);
-    // Spanning a 64 KiB chunk boundary.
-    let r = rg(&[("Range", "bytes=65530-131080")]);
-    assert_eq!(r.body, on_disk[65530..=131080]);
-    // Unsatisfiable and malformed.
-    let r = rg(&[("Range", &format!("bytes={size}-"))]);
-    assert_eq!(r.status, 416);
-    assert_eq!(
-        r.header("content-range"),
-        Some(format!("bytes */{size}").as_str())
-    );
-    assert_eq!(r.text(), "invalid range: failed to overlap\n");
-    assert_eq!(rg(&[("Range", "bytes=5-1")]).status, 416);
-    // More than one range is ignored, like the Go binary (go 1.22 module
-    // built by Go 1.26+: httpservecontentmaxranges=1): the whole file.
-    for spec in [
-        "bytes=0-1,10-12",
-        "bytes=0-1,,5-6",
-        &format!("bytes=0-,0-{}", size - 1),
-    ] {
-        let r = rg(&[("Range", spec)]);
-        assert_eq!(
-            (r.status, r.body.len(), r.header("content-range")),
-            (200, size, None),
-            "{spec}"
-        );
-        assert_eq!(r.header("content-type"), Some("video/mp4"));
-    }
-
-    // If-Range: a matching date keeps the range, an ETag or old date drops it.
-    assert_eq!(rg(&[("Range", "bytes=0-9"), ("If-Range", &lm)]).status, 206);
-    assert_eq!(
-        rg(&[("Range", "bytes=0-9"), ("If-Range", "\"etag\"")]).status,
-        200
-    );
-    assert_eq!(
-        rg(&[
-            ("Range", "bytes=0-9"),
-            ("If-Range", "Thu, 01 Jan 2015 00:00:00 GMT")
-        ])
-        .status,
-        200
-    );
-    // If-Modified-Since / If-None-Match / If-Match / If-Unmodified-Since.
-    let r = rg(&[("If-Modified-Since", &lm)]);
-    assert_eq!(
-        (r.status, r.header("content-type"), r.body.len()),
-        (304, None, 0)
-    );
-    assert_eq!(
-        rg(&[("If-Modified-Since", "Thu, 01 Jan 2015 00:00:00 GMT")]).status,
-        200
-    );
-    assert_eq!(rg(&[("If-None-Match", "*")]).status, 304);
-    assert_eq!(rg(&[("If-None-Match", "\"x\"")]).status, 200);
-    assert_eq!(rg(&[("If-Match", "\"x\"")]).status, 412);
-    assert_eq!(rg(&[("If-Match", "*")]).status, 200);
-    assert_eq!(
-        rg(&[("If-Unmodified-Since", "Thu, 01 Jan 2015 00:00:00 GMT")]).status,
-        412
-    );
-    assert_eq!(rg(&[("If-Unmodified-Since", &lm)]).status, 200);
-
-    // HEAD: headers only.
-    let h = request(a, "HEAD", CLIP, &[], None);
-    assert_eq!(
-        (h.status, h.header("content-length")),
-        (200, Some(size.to_string().as_str()))
-    );
-    assert!(h.body.is_empty());
-    // download=1 and the other allowed types.
-    let d = get(a, &format!("{CLIP}?download=1"));
-    assert_eq!(
-        d.header("content-disposition"),
-        Some("attachment; filename=NO20261217-101500-000101F.mp4")
-    );
-    let g = get(a, "/media/GPSData000001.txt");
-    assert_eq!(g.header("content-type"), Some("text/plain; charset=utf-8"));
-    assert_eq!(
-        get(a, "/media/Photo/Front/PH20261217-101530-000001F.jpg").header("content-type"),
-        Some("image/jpeg")
-    );
-    assert_eq!(
-        get(a, "/media/Normal/Front/NO20990101-000000-000001F.mp4").status,
-        404
-    );
-    assert_eq!(get(a, "/media/Normal/Front").status, 403);
-}
-
-#[test]
-fn api_auth() {
-    if !need_ffmpeg() {
-        return;
-    }
-    let ts = test_server("s3cret");
-    let r = get(ts.addr, "/api/status");
-    assert_eq!(r.status, 401, "no auth");
-    assert_eq!(
-        r.header("www-authenticate"),
-        Some("Basic realm=\"camweb\", charset=\"UTF-8\"")
-    );
-    assert!(
-        r.header("content-security-policy").is_some(),
-        "security headers on 401"
-    );
-    // Basic base64(":s3cret") and base64("any:s3cret")
-    let r = request(
-        ts.addr,
-        "GET",
-        "/api/status",
-        &[("Authorization", "Basic OnMzY3JldA==")],
-        None,
-    );
-    assert_eq!(r.status, 200, "with auth");
-    let r = request(
-        ts.addr,
-        "GET",
-        "/",
-        &[("Authorization", "basic YW55OnMzY3JldA==")],
-        None,
-    );
-    assert_eq!(r.status, 200, "any user name, case-insensitive scheme");
-    let r = request(
-        ts.addr,
-        "GET",
-        "/",
-        &[("Authorization", "Basic YW55Ondyb25n")],
-        None,
-    );
-    assert_eq!(r.status, 401, "wrong password");
-}
-
-#[test]
-fn static_ui_and_routing() {
-    if !need_ffmpeg() {
-        return;
-    }
-    let ts = test_server("");
-    let a = ts.addr;
+    let r = request(a, "DELETE", "/api/v1/hello", &[("X-Camweb", "1")], None);
+    assert_eq!((r.status, r.header("allow")), (405, Some("GET, HEAD")));
+    // Static UI, open, with the security headers.
     let r = get(a, "/");
     assert_eq!(
         (r.status, r.header("content-type")),
         (200, Some("text/html; charset=utf-8"))
     );
-    assert_eq!(
-        r.body,
-        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/web/index.html")).expect("index")
-    );
-    assert!(r.header("last-modified").is_none());
-    for (p, ct) in [
-        ("/app.js", "text/javascript; charset=utf-8"),
-        ("/style.css", "text/css; charset=utf-8"),
-        ("/icon.svg", "image/svg+xml"),
-        ("/live.js", "text/javascript; charset=utf-8"),
-    ] {
-        let r = get(a, p);
-        assert_eq!((r.status, r.header("content-type")), (200, Some(ct)), "{p}");
-    }
-    assert_eq!(
-        request(a, "GET", "/app.js", &[("Range", "bytes=0-9")], None)
-            .body
-            .len(),
-        10
-    );
-    let r = get(a, "/index.html");
-    assert_eq!((r.status, r.header("location")), (301, Some("./")));
-    let r = get(a, "/app.js/");
-    assert_eq!((r.status, r.header("location")), (301, Some("../app.js")));
-    let r = get(a, "/nope");
-    assert_eq!((r.status, r.text().as_str()), (404, "404 page not found\n"));
-    // Security headers everywhere.
     for k in [
         "content-security-policy",
         "referrer-policy",
@@ -646,193 +122,796 @@ fn static_ui_and_routing() {
     ] {
         assert!(r.header(k).is_some(), "{k}");
     }
-    // ServeMux behaviour: clean-path and trailing-slash redirects, 405 + Allow.
-    let r = get(a, "/api/../api/status?x=1");
-    assert_eq!(
-        (r.status, r.header("location")),
-        (307, Some("/api/status?x=1"))
-    );
-    let r = get(a, "/media");
-    assert_eq!((r.status, r.header("location")), (307, Some("/media/")));
-    let r = request(a, "POST", "/api/status", &[("X-Camweb", "1")], Some(b"{}"));
-    assert_eq!((r.status, r.header("allow")), (405, Some("GET, HEAD")));
-    let r = request(a, "DELETE", "/api/settings", &[("X-Camweb", "1")], None);
-    assert_eq!(
-        (r.status, r.header("allow")),
-        (405, Some("GET, HEAD, POST"))
-    );
-    let r = request(a, "PUT", "/api/firmware", &[], Some(b"x"));
-    assert_eq!(
-        (r.status, r.text().as_str()),
-        (403, "missing X-Camweb header\n")
-    );
-    // HEAD on an API route runs the GET handler without a body.
-    let h = request(a, "HEAD", "/api/status", &[], None);
-    assert_eq!((h.status, h.body.len()), (200, 0));
+    let r = get(a, "/index.html");
+    assert_eq!((r.status, r.header("location")), (301, Some("./")));
+    assert_eq!(get(a, "/nope").status, 404);
+    for p in ["/app.js", "/live.js", "/style.css", "/icon.svg"] {
+        assert_eq!(get(a, p).status, 200, "{p}");
+    }
 }
 
 #[test]
-fn api_firmware_upload() {
+fn host_origin_and_csrf_checks() {
     if !need_ffmpeg() {
         return;
     }
-    let ts = test_server("");
+    let ts = test_server();
     let a = ts.addr;
-    let mut img = b"#PackTime 20260204112820,spinand\n\n# File Partition: cis.es\n".to_vec();
-    img.extend(std::iter::repeat_n(0xffu8, 4 << 20));
+    let port = a.port().to_string();
+    let code = |r: &common::Resp| r.json()["error"]["code"].as_str().unwrap_or("").to_owned();
+    // Host allowlist (DNS rebinding).
+    for host in ["evil.example", "127.0.0.2", "192.168.1.1:9999"] {
+        let r = request(a, "GET", "/api/v1/hello", &[("Host", host)], None);
+        assert_eq!(
+            (r.status, code(&r)),
+            (403, "host_not_allowed".into()),
+            "{host}"
+        );
+    }
+    for host in [
+        "192.168.1.1".to_owned(),
+        "192.168.1.1:8080".to_owned(),
+        "dashcam.local".to_owned(),
+        format!("dashcam.local:{port}"),
+        format!("127.0.0.1:{port}"),
+    ] {
+        let r = request(a, "GET", "/api/v1/hello", &[("Host", &host)], None);
+        assert_eq!(r.status, 200, "{host}");
+    }
+    let r = request(a, "GET", "/", &[("Host", "evil.example")], None);
+    assert_eq!(r.status, 403, "the UI is also behind the Host check");
+    // Origin must equal http:// + Host.
     let r = request(
         a,
-        "PUT",
-        "/api/firmware?force=1",
-        &[("X-Camweb", "1")],
-        Some(&img),
+        "GET",
+        "/api/v1/hello",
+        &[("Origin", "http://evil.example")],
+        None,
     );
-    assert_eq!(
-        r.json(),
-        json!({"header": "#PackTime 20260204112820,spinand", "ok": true}),
-        "{}",
-        r.text()
-    );
-    let sd = ts.mock.sd_root();
-    assert_eq!(
-        std::fs::metadata(sd.join("FW_DR2800.bin"))
-            .expect("fw")
-            .len(),
-        img.len() as u64
-    );
-    assert_eq!(
-        std::fs::read(sd.join("FORCEUPD.txt")).expect("forceupd"),
-        b"\n"
-    );
-    let log = ts.mock.fifo_log().unwrap_or_default().join("\n");
-    assert!(log.contains("fifo: rec 0"), "recording paused: {log}");
-    // A bad image resumes recording.
+    assert_eq!((r.status, code(&r)), (403, "origin_mismatch".into()));
+    let origin = format!("http://{a}");
+    let r = request(a, "GET", "/api/v1/hello", &[("Origin", &origin)], None);
+    assert_eq!(r.status, 200);
+    // X-Camweb on every non-GET/HEAD request.
+    let r = request(a, "POST", "/api/v1/web/login", &[], Some(b"{}"));
+    assert_eq!((r.status, code(&r)), (403, "csrf_header_missing".into()));
     let r = request(
         a,
-        "PUT",
-        "/api/firmware",
+        "POST",
+        "/api/v1/web/login",
+        &[("X-Camweb", "2")],
+        Some(b"{}"),
+    );
+    assert_eq!(code(&r), "csrf_header_missing");
+    // 64 KiB body limit.
+    let big = vec![b' '; 65 * 1024];
+    let r = request(
+        a,
+        "POST",
+        "/api/v1/web/login",
         &[("X-Camweb", "1")],
-        Some(&vec![b'x'; 5 << 20]),
+        Some(&big),
     );
-    assert_eq!(r.status, 400);
-    assert_eq!(
-        r.json()["error"],
-        "not an A800S firmware image (missing #PackTime header)"
-    );
+    assert_eq!((r.status, code(&r)), (413, "too_large".into()));
+}
+
+#[test]
+fn pairing_window_signed_requests_and_close_delay() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let a = ts.addr;
+    let code = camweb::v1::pairing::open_pairing(&ts.state.v1);
+    // The display file has the code for `shell`.
+    let disp: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(ts.dir.path().join("display.json")).expect("display file"),
+    )
+    .expect("json");
+    assert_eq!(disp["pairing"]["code"], code.as_str());
+    assert_eq!(disp["pairing"]["state"], "open");
+    let h = get(a, "/api/v1/hello").json();
+    assert_eq!(h["pairing"]["state"], "open");
+    assert_eq!(h["pairing"]["attempts_left"], 5);
     assert!(
-        ts.mock
-            .fifo_log()
-            .unwrap_or_default()
-            .last()
-            .is_some_and(|l| l.ends_with("fifo: rec 1"))
+        h["pairing"].get("code").is_none(),
+        "hello never shows the code"
     );
-    // pause=0 leaves recording alone; size limits come from Content-Length.
-    let n = ts.mock.fifo_log().map_or(0, |l| l.len());
+    // While the window is open, everything but hello and pair/* is 503 pairing_mode.
+    let r = get(a, "/api/v1/status");
+    assert_eq!(
+        (r.status, r.json()["error"]["code"].clone()),
+        (503, json!("pairing_mode"))
+    );
+    assert!(r.header("retry-after").is_some());
+
+    let client = ts.client();
+    let res = client.pair(&code, "Pixel 9 Pro", "phone").expect("pair");
+    let b = &res.bundle;
+    assert_eq!(b.camera_id, h["camera_id"].as_str().expect("id"));
+    assert!(b.ssid.starts_with("DTT-A800S-") && b.ssid == b.camera_name);
+    assert_eq!(b.security, "wpa2-psk");
+    assert_eq!(b.address, "192.168.1.1");
+    assert_eq!(b.port, a.port());
+    assert_eq!(b.passphrase.len(), 23);
+    assert_eq!(b.bssid.len(), 17);
+    assert_eq!(
+        b.device_key_id,
+        ts.state.v1.lock().identity.device_key.key_id()
+    );
+    client.confirm_pairing(&res).expect("confirm");
+    // The window closes 3 s after confirm; until then still pairing_mode.
+    let h = get(a, "/api/v1/hello").json();
+    assert_eq!(h["pairing"]["state"], "closing");
+    assert_eq!(h["paired"], true);
+    let e = client.status().expect_err("pairing mode");
+    assert_eq!(api_err(&e), (503, "pairing_mode"));
+    std::thread::sleep(Duration::from_millis(3300));
+    assert_eq!(get(a, "/api/v1/hello").json()["pairing"]["state"], "closed");
+    let st = client.status().expect("status");
+    assert_eq!(
+        st.device
+            .as_ref()
+            .and_then(|d| d.camera_id.clone())
+            .as_deref(),
+        Some(b.camera_id.as_str())
+    );
+    // Persisted: clients.json and device.json, mode 0600.
+    use std::os::unix::fs::PermissionsExt as _;
+    for f in ["clients.json", "device.json"] {
+        let md = std::fs::metadata(ts.dir.path().join("data").join(f)).expect(f);
+        assert_eq!(md.permissions().mode() & 0o777, 0o600, "{f}");
+    }
+    let dmd = std::fs::metadata(ts.dir.path().join("data")).expect("data dir");
+    assert_eq!(dmd.permissions().mode() & 0o777, 0o700);
+    let clients = client
+        .call_json("GET", &["clients"], &[], None)
+        .expect("clients");
+    assert_eq!(clients[0]["kid"], res.kid.as_str());
+    assert_eq!(clients[0]["kind"], "phone");
+    assert_eq!(clients[0]["current"], true);
+    // The pairing is in history.
+    let hist = client
+        .call_json("GET", &["events", "history"], &[], None)
+        .expect("history");
+    assert_eq!(hist["items"][0]["kind"], "client");
+    assert_eq!(hist["items"][0]["change"], "paired");
+    assert_eq!(hist["items"][0]["history_id"], 1);
+}
+
+#[test]
+fn signature_rejections() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    let err = |r: &common::Resp| {
+        (
+            r.status,
+            r.json()["error"]["code"].as_str().unwrap_or("").to_owned(),
+        )
+    };
+    assert_eq!(
+        ts.signed(&s, "GET", "/api/v1/status", None, &[]).status,
+        200
+    );
+    // Replay: the same signed request twice.
+    let (h, _) = signed_headers(&s, "GET", "/api/v1/files/summary", b"");
+    let hv: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert_eq!(
+        request(ts.addr, "GET", "/api/v1/files/summary", &hv, None).status,
+        200
+    );
+    let r = request(ts.addr, "GET", "/api/v1/files/summary", &hv, None);
+    assert_eq!(err(&r), (401, "replay".into()));
+    // Stale epoch.
+    let mut stale = ts.signer(&p.kid, p.key);
+    stale.observe(None, Some("0123456789abcdef"), unix_now());
+    let r = ts.signed(&stale, "GET", "/api/v1/status", None, &[]);
+    assert_eq!(err(&r), (401, "stale_epoch".into()));
+    assert_eq!(r.header("dtt-epoch"), s.epoch());
+    // Clock skew: 1000 s off camera time.
+    let mut skew = ts.signer(&p.kid, p.key);
+    skew.observe(Some(&(unix_now() - 1000).to_string()), None, unix_now());
+    let r = ts.signed(&skew, "GET", "/api/v1/status", None, &[]);
+    assert_eq!(err(&r), (401, "clock_skew".into()));
+    let t: i64 = r.header("dtt-time").expect("time").parse().expect("int");
+    assert!((t - unix_now()).abs() < 5);
+    // Bad signature: signed for one path, sent to another.
+    let (h, _) = signed_headers(&s, "GET", "/api/v1/status", b"");
+    let hv: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let r = request(ts.addr, "GET", "/api/v1/clients", &hv, None);
+    assert_eq!(err(&r), (401, "bad_signature".into()));
+    // Body different from the signed one.
+    let body = br#"{"values":{}}"#;
+    let (h, _) = signed_headers(&s, "PATCH", "/api/v1/settings", body);
+    let mut hv: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    hv.push(("X-Camweb", "1"));
+    let r = request(
+        ts.addr,
+        "PATCH",
+        "/api/v1/settings",
+        &hv,
+        Some(br#"{"values":{"x":1}}"#),
+    );
+    assert_eq!(r.status, 401, "{}", r.text());
+    // Unknown key and malformed headers.
+    let other = ts.signer("0011223344556677", [7u8; 32]);
+    let r = ts.signed(&other, "GET", "/api/v1/status", None, &[]);
+    assert_eq!(err(&r), (401, "unknown_key".into()));
+    let r = request(
+        ts.addr,
+        "GET",
+        "/api/v1/status",
+        &[("Dtt-Key-Id", "XYZ"), ("Dtt-Signature", "00")],
+        None,
+    );
+    assert_eq!(err(&r), (400, "bad_request".into()));
+    // The client's own retry handles a stale epoch after PUT /time.
+    let now = format_rfc3339(unix_now());
+    let t = p.client.set_time(&now, 3600, "phone").expect("time");
+    assert_ne!(Some(t.epoch.as_str()), s.epoch());
+    let r = ts.signed(&s, "GET", "/api/v1/status", None, &[]);
+    assert_eq!(err(&r), (401, "stale_epoch".into()));
+    p.client
+        .status()
+        .expect("client re-signs with the new epoch");
+}
+
+#[test]
+fn epoch_changes_on_time_set_and_clock_steps() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let mut ws = p.client.open_events(None).expect("events");
+    let mut cur = ResumeCursor::default();
+    let first = ws.next_message().expect("snapshot");
+    cur.on_message(&first);
+    assert_eq!(first.msg_type, MessageType::Snapshot);
+    let e1 = get(ts.addr, "/api/v1/hello").json()["epoch"].clone();
+    assert_eq!(get(ts.addr, "/api/v1/hello").json()["time_valid"], false);
+    // PUT /time: new epoch, epoch_changed(clock_set), time valid with the offset applied.
+    let utc = unix_now() - 7200;
+    let t = p
+        .client
+        .set_time(&format_rfc3339(utc), 3600, "phone")
+        .expect("set time");
+    assert_ne!(json!(t.epoch), e1);
+    let m = wait_for(&mut ws, &mut cur, |m| {
+        is_event(m, |k| matches!(k, EventKind::EpochChanged { .. }))
+    });
+    assert_eq!(
+        event_kind(&m),
+        Some(EventKind::EpochChanged {
+            epoch: t.epoch.clone(),
+            reason: "clock_set".into()
+        })
+    );
+    let h = get(ts.addr, "/api/v1/hello");
+    let hj = h.json();
+    assert_eq!(hj["time_valid"], true);
+    let dtt_time: i64 = h.header("dtt-time").expect("time").parse().expect("int");
+    assert!((dtt_time - utc).abs() <= 2, "camera time follows PUT /time");
+    let st = p.client.status().expect("status");
+    let dev = st.device.expect("device");
+    assert_eq!(dev.time_source.as_deref(), Some("phone"));
+    assert_eq!(dev.utc_offset_s, Some(3600));
+    // Out of the stock 2020-2037 range.
+    let e = p
+        .client
+        .set_time("2040-01-01T00:00:00Z", 0, "phone")
+        .expect_err("range");
+    assert_eq!(api_err(&e), (400, "invalid_value"));
+    // A clock step seen by the wall-minus-monotonic watch: epoch_changed(clock_jump).
+    ts.mock.shift_clock(600);
+    let m = wait_for(&mut ws, &mut cur, |m| {
+        is_event(m, |k| matches!(k, EventKind::EpochChanged { .. }))
+    });
+    let Some(EventKind::EpochChanged { epoch, reason }) = event_kind(&m) else {
+        unreachable!()
+    };
+    assert_eq!(reason, "clock_jump");
+    assert_ne!(epoch, t.epoch);
+    assert_eq!(
+        get(ts.addr, "/api/v1/hello").json()["epoch"],
+        epoch.as_str()
+    );
+}
+
+#[test]
+fn events_resume_replace_and_revoke() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let a = ts.pair("phone A");
+    let b = ts.pair("phone B");
+    let mut ws = a.client.open_events(None).expect("events");
+    let mut cur = ResumeCursor::default();
+    let snap = ws.next_message().expect("snapshot");
+    cur.on_message(&snap);
+    assert_eq!((snap.msg_type, snap.lost), (MessageType::Snapshot, None));
+    let full = snap.status().expect("status").expect("parse");
+    assert!(full.device.is_some() && full.recording.is_some());
+    let gs = |g: f64| EventKind::Gsensor {
+        g_peak: g,
+        parking: false,
+        clip_ids: vec![],
+    };
+    ts.state.v1.emit(gs(1.5));
+    let m = wait_for(&mut ws, &mut cur, |m| is_event(m, |k| *k == gs(1.5)));
+    let ev = m.event().expect("event").expect("parse");
+    assert!(ev.history_id.is_some(), "gsensor is stored");
+    // Disconnect, miss two events, resume.
+    ws.close();
+    drop(ws);
+    ts.state.v1.emit(gs(2.0));
+    ts.state.v1.emit(EventKind::ClipSaved {
+        clip_id: "Event/EV20261217-101642-000201".into(),
+        category: "Event".into(),
+    });
+    let mut ws = a.client.open_events(Some(&cur)).expect("resume");
+    let first = ws.next_message().expect("resumed");
+    assert_eq!(first.msg_type, MessageType::Resumed, "{first:?}");
+    let replay = first.replay.expect("replay count");
+    assert!(replay >= 2, "replay {replay}");
+    cur.on_message(&first);
+    let mut kinds = Vec::new();
+    for _ in 0..replay {
+        let m = ws.next_message().expect("replayed");
+        cur.on_message(&m);
+        if let Some(k) = event_kind(&m) {
+            kinds.push(k);
+        }
+    }
+    assert!(kinds.contains(&gs(2.0)), "{kinds:?}");
+    assert!(
+        kinds
+            .iter()
+            .any(|k| matches!(k, EventKind::ClipSaved { .. })),
+        "{kinds:?}"
+    );
+    // An unknown stream: snapshot with lost.
+    let bogus = ResumeCursor {
+        stream: Some("0000000000000000".into()),
+        last_seq: Some(3),
+    };
+    // (A second connection of the same kid replaces the first: 4001.)
+    let mut ws2 = a.client.open_events(Some(&bogus)).expect("second");
+    let s2 = ws2.next_message().expect("snapshot");
+    assert_eq!((s2.msg_type, s2.lost), (MessageType::Snapshot, Some(true)));
+    assert_eq!(close_code(&mut ws), 4001);
+    // History has the stored events, oldest first, after a cursor.
+    let hist = b
+        .client
+        .call_json(
+            "GET",
+            &["events", "history"],
+            &[("limit", "200".into())],
+            None,
+        )
+        .expect("history");
+    let items = hist["items"].as_array().expect("items");
+    let gsens: Vec<_> = items.iter().filter(|i| i["kind"] == "gsensor").collect();
+    assert_eq!(gsens.len(), 2);
+    assert!(
+        items.iter().all(|i| i["kind"] != "clip_saved"),
+        "not stored"
+    );
+    let after = gsens[0]["history_id"].as_u64().expect("id");
+    let later = b
+        .client
+        .call_json(
+            "GET",
+            &["events", "history"],
+            &[("after", after.to_string())],
+            None,
+        )
+        .expect("history");
+    assert_eq!(later["items"][0]["g_peak"], 2.0);
+    // Revocation by another client closes the socket with 4002 and the key stops working.
+    b.client
+        .call_json("DELETE", &["clients", &a.kid], &[], None)
+        .expect("revoke");
+    assert_eq!(close_code(&mut ws2), 4002);
+    let e = a.client.status().expect_err("revoked");
+    assert_eq!(api_err(&e), (401, "unknown_key"));
+    let mut bws = b.client.open_events(None).expect("events");
+    let mut bc = ResumeCursor::default();
+    let m = wait_for(&mut bws, &mut bc, |m| m.msg_type == MessageType::Snapshot);
+    assert_eq!(m.msg_type, MessageType::Snapshot);
+    // Unknown client: 404.
+    let e = b
+        .client
+        .call_json("DELETE", &["clients", "0011223344556677"], &[], None)
+        .expect_err("unknown");
+    assert_eq!(api_err(&e), (404, "not_found"));
+    // Heartbeat after 15 s without other messages. State messages may come first: the
+    // mock SD is on the host's disk, whose free space other processes change.
+    let t0 = Instant::now();
+    let mut last = Instant::now();
+    let hb = loop {
+        assert!(t0.elapsed() < Duration::from_secs(90), "no heartbeat");
+        let m = bws.next_message().expect("message");
+        bc.on_message(&m);
+        let quiet = last.elapsed();
+        last = Instant::now();
+        if m.msg_type == MessageType::Heartbeat {
+            assert!(
+                (Duration::from_millis(14_500)..Duration::from_secs(17)).contains(&quiet),
+                "heartbeat after {quiet:?} of quiet"
+            );
+            break m;
+        }
+    };
+    assert_eq!(hb.seq, bc.last_seq.expect("seq"));
+}
+
+/// A browser-style WebSocket request with the cookie and optional Origin.
+fn browser_ws(
+    ts: &common::TestServer,
+    cookie: &str,
+    origin: Option<&str>,
+) -> Result<tungstenite::WebSocket<std::net::TcpStream>, u16> {
+    use tungstenite::client::IntoClientRequest as _;
+    let url = format!("ws://{}/api/v1/events", ts.addr);
+    let mut req = url.into_client_request().expect("request");
+    let h = req.headers_mut();
+    h.insert("Cookie", cookie.parse().expect("cookie"));
+    h.insert(
+        "Sec-WebSocket-Protocol",
+        "dtt-events.v1".parse().expect("proto"),
+    );
+    if let Some(o) = origin {
+        h.insert("Origin", o.parse().expect("origin"));
+    }
+    let stream = std::net::TcpStream::connect(ts.addr).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("timeout");
+    match tungstenite::client(req, stream) {
+        Ok((ws, _)) => Ok(ws),
+        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r))) => {
+            Err(r.status().as_u16())
+        }
+        Err(e) => panic!("handshake: {e:?}"),
+    }
+}
+
+#[test]
+fn browser_login_cookie_csrf_and_origin() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let a = ts.addr;
+    let v1 = &ts.state.v1;
+    let err = |r: &common::Resp| {
+        (
+            r.status,
+            r.json()["error"]["code"].as_str().unwrap_or("").to_owned(),
+        )
+    };
+    let login = |code: &str| {
+        api(
+            a,
+            "POST",
+            "/api/v1/web/login",
+            Some(json!({"code": code, "name": "Laptop"})),
+            true,
+        )
+    };
+    // Closed: 409 pairing_closed.
+    assert_eq!(err(&login("123456")), (409, "pairing_closed".into()));
+    let code = camweb::v1::pairing::open_login(v1);
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    assert_eq!(err(&login(wrong)), (401, "bad_signature".into()));
+    assert_eq!(err(&login(&code)), (429, "rate_limited".into()));
+    std::thread::sleep(Duration::from_millis(1100));
+    let r = login(&code);
+    assert_eq!(r.status, 200, "{}", r.text());
+    let set = r.header("set-cookie").expect("set-cookie").to_owned();
+    let token = set
+        .strip_prefix("dtt_session=")
+        .and_then(|s| s.split(';').next())
+        .expect("token");
+    assert_eq!(token.len(), 43);
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Path=/"));
+    assert!(set.contains("Max-Age=2592000"));
+    let kid = r.json()["kid"].as_str().expect("kid").to_owned();
+    // Single use.
+    assert_eq!(err(&login(&code)), (409, "pairing_closed".into()));
+    // Only the token's hash is stored.
+    let clients =
+        std::fs::read_to_string(ts.dir.path().join("data/clients.json")).expect("clients");
+    assert!(!clients.contains(token));
+    assert!(clients.contains(&dtt_core::encoding::sha256_hex(token.as_bytes())));
+
+    let cookie = format!("dtt_session={token}");
+    let ck = [("Cookie", cookie.as_str())];
+    let r = request(a, "GET", "/api/v1/status", &ck, None);
+    assert_eq!(r.status, 200);
+    let r = request(a, "GET", "/api/v1/clients", &ck, None);
+    let list = r.json();
+    let me = list
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|c| c["kid"] == kid.as_str())
+        .expect("listed")
+        .clone();
+    assert_eq!(
+        (me["kind"].clone(), me["current"].clone()),
+        (json!("browser"), json!(true))
+    );
+    // CSRF and Origin on cookie requests.
+    let r = request(a, "POST", "/api/v1/actions/photo", &ck, Some(b"{}"));
+    assert_eq!(err(&r), (403, "csrf_header_missing".into()));
     let r = request(
         a,
-        "PUT",
-        "/api/firmware?pause=0",
-        &[("X-Camweb", "1")],
-        Some(b"#PackTime x"),
+        "POST",
+        "/api/v1/actions/photo",
+        &[
+            ("Cookie", &cookie),
+            ("X-Camweb", "1"),
+            ("Origin", "http://evil.example"),
+        ],
+        Some(b"{}"),
     );
-    assert_eq!(r.json()["error"], "unexpected firmware size 11 bytes");
-    assert_eq!(ts.mock.fifo_log().map_or(0, |l| l.len()), n);
-}
-
-/// Reads live messages until `frags` fragments arrived; returns kind counts
-/// and the metadata.
-fn read_live(
-    r: &mut impl Read,
-    frags: usize,
-) -> (std::collections::BTreeMap<u8, usize>, serde_json::Value) {
-    let mut kinds = std::collections::BTreeMap::new();
-    let mut meta = serde_json::Value::Null;
-    while kinds.get(&LIVE_FRAG).unwrap_or(&0) + kinds.get(&LIVE_KEY_FRAG).unwrap_or(&0) < frags {
-        let mut h = [0u8; 5];
-        r.read_exact(&mut h)
-            .unwrap_or_else(|e| panic!("{e} (kinds {kinds:?})"));
-        let mut p = vec![0u8; u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize];
-        r.read_exact(&mut p).expect("payload");
-        *kinds.entry(h[0]).or_insert(0) += 1;
-        if h[0] == LIVE_META {
-            meta = serde_json::from_slice(&p).expect("meta json");
-        }
-        assert_ne!(
-            h[0],
-            LIVE_ERROR,
-            "live error {}",
-            String::from_utf8_lossy(&p)
-        );
-    }
-    (kinds, meta)
-}
-
-#[test]
-fn api_live_stream() {
-    if !need_ffmpeg() {
-        return;
-    }
-    let ts = test_server("");
-    for (cam, want) in [("front", "avc1."), ("rear", "hvc1.")] {
-        let (status, headers, mut body) =
-            open(ts.addr, "GET", &format!("/api/live?cam={cam}"), &[], None);
-        assert_eq!(status, 200);
-        let h = |k: &str| {
-            headers
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(k))
-                .map(|(_, v)| v.as_str())
-        };
-        assert_eq!(h("content-type"), Some("application/octet-stream"));
-        assert_eq!(h("x-accel-buffering"), Some("no"));
-        let (kinds, meta) = read_live(&mut body, 10);
-        assert_eq!(
-            (kinds.get(&LIVE_META), kinds.get(&LIVE_INIT)),
-            (Some(&1), Some(&1)),
-            "{cam}: {kinds:?}"
-        );
-        assert!(
-            kinds.get(&LIVE_KEY_FRAG).is_some_and(|n| *n >= 1),
-            "{cam}: {kinds:?}"
-        );
-        assert!(
-            meta["codec"].as_str().is_some_and(|c| c.starts_with(want)),
-            "{cam}: {meta}"
-        );
-        assert_eq!(
-            (meta["width"].clone(), meta["height"].clone()),
-            (json!(1280), json!(720)),
-            "{cam}: {meta}"
-        );
-        assert_eq!(meta["format"], if cam == "front" { "h264" } else { "h265" });
-    }
-}
-
-#[test]
-fn live_viewer_limit_and_release() {
-    if !need_ffmpeg() {
-        return;
-    }
-    let ts = test_server_with("", 1);
-    let (s1, _, mut b1) = open(ts.addr, "GET", "/api/live?cam=front", &[], None);
-    assert_eq!(s1, 200);
-    read_live(&mut b1, 2);
-    let r = get(ts.addr, "/api/live?cam=rear");
+    assert_eq!(err(&r), (403, "origin_mismatch".into()));
+    let origin = format!("http://{a}");
+    let r = request(
+        a,
+        "POST",
+        "/api/v1/actions/photo",
+        &[("Cookie", &cookie), ("X-Camweb", "1"), ("Origin", &origin)],
+        Some(b"{}"),
+    );
+    assert_eq!(r.status, 200, "{}", r.text());
+    // Media works with the cookie alone (for <video>).
+    let (st, _, mut body) = open(a, "GET", "/api/v1/media/GPSData000001.txt", &ck, None);
+    assert_eq!(st, 200);
+    let mut s = String::new();
+    body.read_to_string(&mut s).expect("read");
+    assert!(s.starts_with("$V02"));
+    // WebSocket: a browser upgrade needs the matching Origin.
+    assert_eq!(browser_ws(&ts, &cookie, None).err(), Some(403));
     assert_eq!(
-        (r.status, r.text().as_str()),
-        (503, "too many live viewers\n")
+        browser_ws(&ts, &cookie, Some("http://evil.example")).err(),
+        Some(403)
     );
-    drop(b1); // client goes away: the slot is released once a write fails
-    let mut ok = false;
-    for _ in 0..50 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if ts.state.live.viewers() == 0 {
-            ok = true;
+    let mut ws = browser_ws(&ts, &cookie, Some(&origin)).expect("ws");
+    let m = ws.read().expect("snapshot");
+    let msg = Message::parse(m.to_text().expect("text")).expect("message");
+    assert_eq!(msg.msg_type, MessageType::Snapshot);
+    // Without the subprotocol: 400.
+    {
+        use tungstenite::client::IntoClientRequest as _;
+        let mut req = format!("ws://{a}/api/v1/events")
+            .into_client_request()
+            .expect("req");
+        req.headers_mut()
+            .insert("Cookie", cookie.parse().expect("c"));
+        req.headers_mut()
+            .insert("Origin", origin.parse().expect("o"));
+        let s = std::net::TcpStream::connect(a).expect("connect");
+        match tungstenite::client(req, s) {
+            Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r))) => {
+                assert_eq!(r.status().as_u16(), 400)
+            }
+            other => panic!("expected 400, got {:?}", other.map(|_| ())),
+        }
+    }
+    // Client text frames are ignored; the 10th closes with 1008.
+    for i in 0..10 {
+        if ws
+            .send(tungstenite::Message::text(format!("hi {i}")))
+            .is_err()
+        {
             break;
         }
     }
-    assert!(ok, "viewer slot not released");
-    let (s2, _, mut b2) = open(ts.addr, "GET", "/api/live?cam=rear", &[], None);
-    assert_eq!(s2, 200);
-    read_live(&mut b2, 1);
+    let code = loop {
+        match ws.read() {
+            Ok(tungstenite::Message::Close(Some(f))) => break u16::from(f.code),
+            Ok(_) => {}
+            Err(e) => panic!("{e}"),
+        }
+    };
+    assert_eq!(code, 1008);
+    // Off the hotspot, sessions are refused unless web_on_home_wifi.
+    v1.loopback_is_hotspot
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let r = request(a, "GET", "/api/v1/status", &ck, None);
+    assert_eq!(err(&r), (403, "not_on_hotspot".into()));
+    let c2 = camweb::v1::pairing::open_login(v1);
+    assert_eq!(err(&login(&c2)), (403, "not_on_hotspot".into()));
+    let r = api(
+        a,
+        "POST",
+        "/api/v1/pair/start",
+        Some(json!({"client_name": "x", "msg_b": "AA"})),
+        true,
+    );
+    assert_eq!(err(&r), (403, "not_on_hotspot".into()));
+    v1.lock().prefs.web_on_home_wifi = true;
+    assert_eq!(request(a, "GET", "/api/v1/status", &ck, None).status, 200);
+    v1.lock().prefs.web_on_home_wifi = false;
+    v1.loopback_is_hotspot
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    camweb::v1::pairing::close_login(v1);
+    // Logout clears the cookie and ends the session.
+    let r = request(
+        a,
+        "POST",
+        "/api/v1/web/logout",
+        &[("Cookie", &cookie), ("X-Camweb", "1")],
+        None,
+    );
+    assert_eq!(r.status, 200);
+    assert!(r.header("set-cookie").expect("clear").contains("Max-Age=0"));
+    let r = request(a, "GET", "/api/v1/status", &ck, None);
+    assert_eq!(err(&r), (401, "auth_required".into()));
+}
+
+#[test]
+fn browser_login_limits_and_revocation() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let a = ts.addr;
+    let v1 = &ts.state.v1;
+    let err = |r: &common::Resp| {
+        (
+            r.status,
+            r.json()["error"]["code"].as_str().unwrap_or("").to_owned(),
+        )
+    };
+    let login = |code: &str| {
+        api(
+            a,
+            "POST",
+            "/api/v1/web/login",
+            Some(json!({"code": code})),
+            true,
+        )
+    };
+    // 5 failures close sign-in.
+    let code = camweb::v1::pairing::open_login(v1);
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for i in 0..5 {
+        if let Some(w) = v1.lock().login.as_mut() {
+            w.last_attempt = None; // skip the 1 s spacing
+        }
+        let want = if i < 4 {
+            (401, "bad_signature")
+        } else {
+            (429, "too_many_attempts")
+        };
+        assert_eq!(err(&login(wrong)), (want.0, want.1.into()), "attempt {i}");
+    }
+    assert_eq!(err(&login(&code)), (409, "pairing_closed".into()));
+    // 8 sessions at most.
+    let mut cookies = Vec::new();
+    for i in 0..8 {
+        cookies.push(ts.browser_login(&format!("b{i}")));
+    }
+    let c = camweb::v1::pairing::open_login(v1);
+    let r = login(&c);
+    assert_eq!(err(&r), (409, "busy".into()));
+    assert_eq!(r.json()["error"]["details"]["limit"], 8);
+    // A phone revokes a browser: its socket closes with 4002, the cookie stops working.
+    let p = ts.pair("phone");
+    let origin = format!("http://{a}");
+    let mut ws = browser_ws(&ts, &cookies[0], Some(&origin)).expect("ws");
+    ws.read().expect("snapshot");
+    let r = request(
+        a,
+        "GET",
+        "/api/v1/clients",
+        &[("Cookie", &cookies[0])],
+        None,
+    );
+    let kid = r
+        .json()
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|c| c["current"] == true)
+        .expect("me")["kid"]
+        .as_str()
+        .expect("kid")
+        .to_owned();
+    p.client
+        .call_json("DELETE", &["clients", &kid], &[], None)
+        .expect("revoke");
+    let code = loop {
+        match ws.read() {
+            Ok(tungstenite::Message::Close(Some(f))) => break u16::from(f.code),
+            Ok(_) => {}
+            Err(e) => panic!("{e}"),
+        }
+    };
+    assert_eq!(code, 4002);
+    let r = request(a, "GET", "/api/v1/status", &[("Cookie", &cookies[0])], None);
+    assert_eq!(err(&r), (401, "auth_required".into()));
+    // A revoked session frees a slot.
+    let c = camweb::v1::pairing::open_login(v1);
+    assert_eq!(login(&c).status, 200);
+}
+
+#[test]
+fn pairing_attempt_limits() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let a = ts.addr;
+    let v1 = &ts.state.v1;
+    let client = ts.client();
+    // Outside a window.
+    let e = client.pair("123456", "x", "phone").expect_err("closed");
+    assert_eq!(api_err(&e), (409, "pairing_closed"));
+    // One start per second.
+    let code = camweb::v1::pairing::open_pairing(v1);
+    let start = || {
+        api(
+            a,
+            "POST",
+            "/api/v1/pair/start",
+            Some(json!({"client_name": "x", "client_kind": "phone", "msg_b": "AAAA"})),
+            true,
+        )
+    };
+    assert_eq!(start().status, 400, "junk msg_b");
+    let r = start();
+    assert_eq!(
+        (r.status, r.json()["error"]["code"].clone()),
+        (429, json!("rate_limited"))
+    );
+    assert!(r.header("retry-after").is_some());
+    // Wrong codes: each shows a new code; the 5th closes the window.
+    let wrong = |c: &str| {
+        if c == "000000" {
+            "000001".to_owned()
+        } else {
+            "000000".to_owned()
+        }
+    };
+    let mut shown = code;
+    for i in 0..5 {
+        std::thread::sleep(Duration::from_millis(1050));
+        let e = client
+            .pair(&wrong(&shown), "x", "phone")
+            .expect_err("wrong code");
+        if i < 4 {
+            assert_eq!(api_err(&e), (401, "bad_signature"), "attempt {i}");
+            let h = get(a, "/api/v1/hello").json();
+            assert_eq!(h["pairing"]["attempts_left"], 4 - i);
+            let disp: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(ts.dir.path().join("display.json")).expect("display"),
+            )
+            .expect("json");
+            let new = disp["pairing"]["code"].as_str().expect("code").to_owned();
+            assert_ne!(new, shown, "a new code is shown");
+            shown = new;
+        } else {
+            assert_eq!(api_err(&e), (429, "too_many_attempts"));
+        }
+    }
+    assert_eq!(get(a, "/api/v1/hello").json()["pairing"]["state"], "closed");
+    // 8 phone keys at most.
+    for i in 0..8 {
+        ts.pair(&format!("phone {i}"));
+    }
+    let code = camweb::v1::pairing::open_pairing(v1);
+    let e = ts.client().pair(&code, "ninth", "phone").expect_err("busy");
+    assert_eq!(api_err(&e), (409, "busy"));
+    camweb::v1::pairing::close_pairing(v1);
+    assert_eq!(v1.lock().clients.len(), 8);
 }

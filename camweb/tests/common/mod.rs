@@ -17,6 +17,10 @@ use camweb::live::h26x::{Codec, nal_type};
 use camweb::live::rtspfake::{AccessUnits, split_access_units};
 use camweb::server::{App, serve};
 use camweb::state::AppState;
+use camweb::v1::{FEATURES_PHASE1, V1Config};
+use dtt_core::auth::{AuthHeaders, ClientSigner};
+use dtt_core::client::{ApiClient, ClientConfig};
+use dtt_core::time::unix_now;
 
 /// A temp directory removed on drop.
 pub struct TempDir(pub PathBuf);
@@ -126,22 +130,43 @@ pub fn ps_from(codec: Codec, aus: &AccessUnits) -> ParamSets {
     ps
 }
 
-/// A camweb server on 127.0.0.1 against a fresh mock camera.
+/// A camweb server on 127.0.0.1 against a fresh mock camera, with its own data directory.
 pub struct TestServer {
     pub addr: SocketAddr,
     pub state: Arc<AppState>,
     pub mock: Arc<MockDevice>,
-    _dir: TempDir,
+    pub dir: TempDir,
 }
 
-pub fn test_server(password: &str) -> TestServer {
-    test_server_with(password, 2)
+/// Test server options.
+#[derive(Clone, Copy)]
+pub struct Opts {
+    pub max_viewers: usize,
+    /// Only the Phase 1 features (as on the camera with the stock recorder).
+    pub phase1: bool,
 }
 
-pub fn test_server_with(password: &str, max_viewers: usize) -> TestServer {
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            max_viewers: 2,
+            phase1: false,
+        }
+    }
+}
+
+pub fn test_server() -> TestServer {
+    test_server_opts(Opts::default())
+}
+
+pub fn test_server_opts(o: Opts) -> TestServer {
     let dir = TempDir::new();
     let sd = dir.path().join("sd").to_string_lossy().into_owned();
-    let password = password.to_string();
+    let mut cfg = V1Config::new(true, dir.path().join("data"));
+    if o.phase1 {
+        cfg.features = FEATURES_PHASE1.to_vec();
+    }
+    cfg.display_file = Some(dir.path().join("display.json"));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -150,8 +175,11 @@ pub fn test_server_with(password: &str, max_viewers: usize) -> TestServer {
             .expect("runtime");
         rt.block_on(async move {
             let md = Arc::new(MockDevice::new(&sd).expect("mock device"));
-            let live = LiveManager::new(md.clone(), false, max_viewers);
-            let state = Arc::new(AppState::new(md.clone(), Some(md.clone()), live, password));
+            let live = LiveManager::new(md.clone(), false, o.max_viewers);
+            let state =
+                Arc::new(AppState::new(md.clone(), Some(md.clone()), live, cfg).expect("state"));
+            camweb::v1::mockrec::init(&state.v1);
+            camweb::v1::events::start(state.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
@@ -165,8 +193,97 @@ pub fn test_server_with(password: &str, max_viewers: usize) -> TestServer {
         addr,
         state,
         mock,
-        _dir: dir,
+        dir,
     }
+}
+
+/// A paired phone: its client and key.
+pub struct Phone {
+    pub client: ApiClient,
+    pub kid: String,
+    pub key: [u8; 32],
+    pub device_key: [u8; 32],
+}
+
+impl TestServer {
+    pub fn client(&self) -> ApiClient {
+        ApiClient::new(ClientConfig {
+            host: "127.0.0.1".into(),
+            port: self.addr.port(),
+            io_timeout: std::time::Duration::from_secs(20),
+            ..ClientConfig::default()
+        })
+        .expect("client")
+    }
+
+    /// Opens the pairing window, pairs a phone with dtt-core's client and closes the window
+    /// (instead of waiting the 3 s close delay).
+    pub fn pair(&self, name: &str) -> Phone {
+        let code = camweb::v1::pairing::open_pairing(&self.state.v1);
+        let client = self.client();
+        let res = client.pair(&code, name, "phone").expect("pair");
+        client.confirm_pairing(&res).expect("confirm");
+        camweb::v1::pairing::close_pairing(&self.state.v1);
+        Phone {
+            client,
+            kid: res.kid.clone(),
+            key: *res.api_key,
+            device_key: res.device_key,
+        }
+    }
+
+    /// Signs in a browser and returns the `Cookie` header value.
+    pub fn browser_login(&self, name: &str) -> String {
+        let code = camweb::v1::pairing::open_login(&self.state.v1);
+        let r = api(
+            self.addr,
+            "POST",
+            "/api/v1/web/login",
+            Some(serde_json::json!({"code": code, "name": name})),
+            true,
+        );
+        assert_eq!(r.status, 200, "{}", r.text());
+        let c = r.header("set-cookie").expect("cookie").to_owned();
+        c.split(';').next().expect("cookie pair").to_owned()
+    }
+
+    /// A signer that knows the camera's epoch and time.
+    pub fn signer(&self, kid: &str, key: [u8; 32]) -> ClientSigner {
+        let mut s = ClientSigner::new(kid, key);
+        let h = get(self.addr, "/api/v1/hello");
+        s.observe(h.header("dtt-time"), h.header("dtt-epoch"), unix_now());
+        s
+    }
+
+    /// A raw signed request (`path` may carry a query).
+    pub fn signed(
+        &self,
+        signer: &ClientSigner,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        extra: &[(&str, &str)],
+    ) -> Resp {
+        let (h, _) = signed_headers(signer, method, path, body.unwrap_or(b""));
+        let mut all: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        all.extend_from_slice(extra);
+        if method != "GET" && method != "HEAD" {
+            all.push(("X-Camweb", "1"));
+        }
+        request(self.addr, method, path, &all, body)
+    }
+}
+
+/// Signature headers for a request line.
+pub fn signed_headers(
+    signer: &ClientSigner,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (Vec<(&'static str, String)>, AuthHeaders) {
+    let (p, q) = path.split_once('?').unwrap_or((path, ""));
+    let h = signer.sign(method, p, q, body, unix_now()).expect("sign");
+    (h.to_pairs(), h)
 }
 
 #[derive(Debug)]
@@ -253,7 +370,10 @@ pub fn open(
     let mut s = TcpStream::connect(addr).expect("connect");
     s.set_read_timeout(Some(std::time::Duration::from_secs(20)))
         .ok();
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        req.push_str(&format!("Host: {addr}\r\n"));
+    }
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
     }

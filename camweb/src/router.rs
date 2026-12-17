@@ -7,7 +7,8 @@
 //! - `/x` gets a 307 to `/x/` when only `/x/` matches exactly;
 //! - a path that matches another method's pattern gets 405 with `Allow`.
 //!
-//! New API versions add their routes to the same table (see `api::routes`).
+//! The table is generic over the handler type: the v1 API (`v1::routes`) and the static UI
+//! each have their own.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -16,10 +17,12 @@ use std::sync::Arc;
 use hyper::body::Incoming;
 use hyper::{HeaderMap, Method, Request};
 
-use crate::httputil::{Query, Resp, mux_clean_path, unescape};
+use crate::httputil::{Query, mux_clean_path, unescape};
 use crate::state::AppState;
+use crate::v1::Ctx;
+use crate::v1::http::HResult;
 
-pub type BoxFut = Pin<Box<dyn Future<Output = Resp> + Send>>;
+pub type BoxFut = Pin<Box<dyn Future<Output = HResult> + Send>>;
 
 /// Values of the pattern's wildcards, unescaped.
 #[derive(Default, Debug, Clone)]
@@ -35,20 +38,22 @@ impl Params {
     }
 }
 
-/// A request for a blocking handler: the body (at most 1 MiB, like the Go
-/// handlers' LimitReader) has already been read.
+/// A request for a blocking handler: the body (at most 64 KiB, API.md §2.1) has already been
+/// read, hashed and authenticated.
 pub struct Req {
     pub method: Method,
     pub query: Query,
+    pub raw_query: String,
     pub headers: HeaderMap,
     pub params: Params,
-    pub body: Result<Vec<u8>, String>,
+    pub body: Vec<u8>,
+    pub ctx: Ctx,
 }
 
 pub enum Handler {
     /// Runs on the blocking pool (SD card, nvconf, FIFO work).
-    Blocking(fn(&AppState, &Req) -> Resp),
-    /// Streams or awaits; gets the whole request.
+    Blocking(fn(&AppState, &Req) -> HResult),
+    /// Streams or awaits; gets the whole request (its `Ctx` is in the extensions).
     Async(fn(Arc<AppState>, Request<Incoming>, Params) -> BoxFut),
 }
 
@@ -59,14 +64,14 @@ enum Seg {
     Rest(String),
 }
 
-struct Route {
+struct Route<H> {
     method: Method,
     segs: Vec<Seg>,
-    handler: Handler,
+    handler: H,
 }
 
-pub enum Match<'a> {
-    Found(&'a Handler, Params),
+pub enum Match<'a, H> {
+    Found(&'a H, Params),
     /// 307 to this URL (path and query).
     Redirect(String),
     /// 405; the value is the Allow header.
@@ -74,9 +79,14 @@ pub enum Match<'a> {
     NotFound,
 }
 
-#[derive(Default)]
-pub struct Router {
-    routes: Vec<Route>,
+pub struct Router<H = Handler> {
+    routes: Vec<Route<H>>,
+}
+
+impl<H> Default for Router<H> {
+    fn default() -> Self {
+        Router { routes: Vec::new() }
+    }
 }
 
 fn parse_pattern(p: &str) -> Vec<Seg> {
@@ -97,7 +107,7 @@ fn parse_pattern(p: &str) -> Vec<Seg> {
         .collect()
 }
 
-impl Route {
+impl<H> Route<H> {
     /// Specificity rank: literal segments first, then fewer wildcards.
     fn rank(&self) -> (usize, usize, usize) {
         let lits = self
@@ -164,13 +174,13 @@ impl Route {
     }
 }
 
-impl Router {
-    pub fn new() -> Router {
+impl<H> Router<H> {
+    pub fn new() -> Router<H> {
         Router::default()
     }
 
     /// Adds `METHOD /pattern` (Go ServeMux pattern syntax).
-    pub fn route(&mut self, method: Method, pattern: &str, handler: Handler) {
+    pub fn route(&mut self, method: Method, pattern: &str, handler: H) {
         self.routes.push(Route {
             method,
             segs: parse_pattern(pattern),
@@ -179,7 +189,7 @@ impl Router {
         self.routes.sort_by_key(Route::rank);
     }
 
-    fn find(&self, method: &Method, path: &str) -> Option<(&Route, Params)> {
+    fn find(&self, method: &Method, path: &str) -> Option<(&Route<H>, Params)> {
         self.routes
             .iter()
             .filter(|r| r.method_ok(method))
@@ -207,7 +217,7 @@ impl Router {
     }
 
     /// Finds the handler for an escaped request path.
-    pub fn lookup(&self, method: &Method, escaped: &str, raw_query: Option<&str>) -> Match<'_> {
+    pub fn lookup(&self, method: &Method, escaped: &str, raw_query: Option<&str>) -> Match<'_, H> {
         let with_query = |p: &str| match raw_query {
             Some(q) if !q.is_empty() => format!("{p}?{q}"),
             _ => p.to_string(),

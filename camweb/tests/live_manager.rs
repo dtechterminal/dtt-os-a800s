@@ -1,6 +1,7 @@
 //! Live manager: viewer limit, `rtsp 1` on the first viewer, `rtsp 0` after
-//! the off-delay once the last viewer leaves, and the 502 when the camera's
-//! RTSP server cannot be reached (after the retries).
+//! the off-delay once the last viewer leaves, and the error when the camera's
+//! RTSP server cannot be reached (503 `camera_unavailable` after the retries,
+//! through the v1 route with a paired phone).
 
 mod common;
 
@@ -13,6 +14,10 @@ use camweb::device::{DevResult, Device};
 use camweb::live::LiveManager;
 use camweb::server::{App, serve};
 use camweb::state::AppState;
+use camweb::v1::V1Config;
+use dtt_core::auth::ClientSigner;
+use dtt_core::client::{ApiClient, ClientConfig};
+use dtt_core::time::unix_now;
 
 #[derive(Default)]
 struct FakeDev {
@@ -95,8 +100,11 @@ fn rtsp_on_off_with_delay() {
 }
 
 #[test]
-fn live_unavailable_is_502_after_retries() {
+fn live_unavailable_is_503_after_retries() {
     let dev = Arc::new(FakeDev::default());
+    let data = common::TempDir::new();
+    let mut cfg = V1Config::new(false, data.path().join("data"));
+    cfg.display_file = Some(data.path().join("display.json"));
     let (tx, rx) = std::sync::mpsc::channel();
     let d = dev.clone();
     std::thread::spawn(move || {
@@ -106,7 +114,7 @@ fn live_unavailable_is_502_after_retries() {
             .expect("runtime");
         rt.block_on(async move {
             let live = LiveManager::new(d.clone(), false, 2);
-            let state = Arc::new(AppState::new(d, None, live, String::new()));
+            let state = Arc::new(AppState::new(d, None, live, cfg).expect("state"));
             let l = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
@@ -116,19 +124,40 @@ fn live_unavailable_is_502_after_retries() {
         });
     });
     let (addr, state) = rx.recv().expect("start");
+    // Pair a phone through the window (loopback counts as the hotspot).
+    let code = camweb::v1::pairing::open_pairing(&state.v1);
+    let client = ApiClient::new(ClientConfig {
+        host: "127.0.0.1".into(),
+        port: addr.port(),
+        io_timeout: Duration::from_secs(20),
+        ..ClientConfig::default()
+    })
+    .expect("client");
+    let res = client.pair(&code, "Test phone", "phone").expect("pair");
+    client.confirm_pairing(&res).expect("confirm");
+    camweb::v1::pairing::close_pairing(&state.v1);
+    let mut signer = ClientSigner::new(&res.kid, *res.api_key);
+    let h = common::get(addr, "/api/v1/hello");
+    signer.observe(h.header("dtt-time"), h.header("dtt-epoch"), unix_now());
+
     let t0 = std::time::Instant::now();
-    let r = common::get(addr, "/api/live?cam=front");
-    assert_eq!(r.status, 502);
+    let (hd, _) = common::signed_headers(&signer, "GET", "/api/v1/live/front", b"");
+    let hd: Vec<(&str, &str)> = hd.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let r = common::request(addr, "GET", "/api/v1/live/front", &hd, None);
+    assert_eq!(r.status, 503, "{}", r.text());
     assert_eq!(
-        r.text(),
-        "live stream unavailable: dial tcp 127.0.0.1:1: connect: connection refused\n"
+        r.json()["error"]["code"],
+        "camera_unavailable",
+        "{}",
+        r.text()
     );
     assert!(
         t0.elapsed() >= Duration::from_secs(3),
         "4 attempts, 1 s apart"
     );
     assert_eq!(state.live.viewers(), 0);
-    // No debug route outside mock mode; SD not mounted blocks uploads.
+    // No debug routes and none of the old routes outside mock mode.
+    assert_eq!(common::get(addr, "/api/v1/debug/fifo").status, 404);
     assert_eq!(common::get(addr, "/api/debug/fifo").status, 404);
     let r = common::request(
         addr,
@@ -137,8 +166,12 @@ fn live_unavailable_is_502_after_retries() {
         &[("X-Camweb", "1")],
         Some(b"x"),
     );
-    assert_eq!(
-        (r.status, r.json()["error"].clone()),
-        (503, serde_json::json!("SD card not mounted"))
+    assert_eq!(r.status, 404);
+    // Phase 1 features only.
+    let f = common::get(addr, "/api/v1/hello").json()["features"].clone();
+    assert!(
+        f.as_array()
+            .is_some_and(|a| !a.iter().any(|x| x == "moments")),
+        "{f}"
     );
 }

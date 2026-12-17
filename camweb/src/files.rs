@@ -1,18 +1,13 @@
-//! Recordings on the SD card: listing, the path allowlist for downloads,
-//! deletion rules and the MP4 duration reader.
+//! Recordings on the SD card: the folder summary, media kinds and the MP4 duration reader.
+//! Names and paths are parsed by `dtt_core::media` (see `v1::files`).
 
 use std::fs::File;
-use std::io;
 use std::os::unix::fs::FileExt as _;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::path::Path;
 
 use serde::Serialize;
 
-use crate::for_core::clip_name::name_time;
-use crate::gps::valid_gps_name;
-use crate::httputil::{path_clean, path_ext};
-use crate::sys::{mtime_secs, path_err};
+use crate::httputil::path_ext;
 
 /// Recording folders on the SD card (from libDCF / Config.cgi).
 pub const CATEGORIES: [&str; 5] = ["Normal", "Event", "Parking", "Lapse", "Photo"];
@@ -30,166 +25,12 @@ pub fn camera_dir(cam: &str) -> Option<&'static str> {
     }
 }
 
-#[derive(Serialize, Debug)]
-pub struct MediaFile {
-    pub name: String,
-    /// Relative to the SD root, forward slashes.
-    pub path: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub sub: String,
-    pub size: u64,
-    /// Unix seconds.
-    pub modified: i64,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub time: String,
-    /// "video" | "photo".
-    pub kind: &'static str,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub duration: f64,
-}
-
-fn is_zero(v: &f64) -> bool {
-    *v == 0.0
-}
-
 pub fn media_kind(name: &str) -> &'static str {
     match path_ext(name).to_lowercase().as_str() {
         ".mp4" | ".ts" | ".mov" => "video",
         ".jpg" | ".jpeg" => "photo",
         _ => "",
     }
-}
-
-fn unix_secs(t: io::Result<SystemTime>) -> i64 {
-    t.ok().and_then(mtime_secs).unwrap_or(0)
-}
-
-/// Lists one category/camera folder, newest first.
-pub fn list_media(
-    sd: &Path,
-    category: &str,
-    cam: &str,
-    offset: usize,
-    limit: usize,
-) -> Result<(Vec<MediaFile>, usize), String> {
-    if !valid_category(category) {
-        return Err("unknown category".into());
-    }
-    let Some(cam_dir) = camera_dir(cam) else {
-        return Err("unknown camera".into());
-    };
-    let dir = sd.join(category).join(cam_dir);
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
-        Err(e) => return Err(path_err("open", &dir, &e)),
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter(|e| !e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.') && !media_kind(n).is_empty())
-        .collect();
-    names.sort_by(|a, b| {
-        let (ta, tb) = (name_time(a), name_time(b));
-        tb.cmp(&ta).then_with(|| b.cmp(a))
-    });
-    let total = names.len();
-    let offset = offset.min(total);
-    let end = if limit > 0 && offset + limit < total {
-        offset + limit
-    } else {
-        total
-    };
-    let mut out = Vec::with_capacity(end - offset);
-    for n in &names[offset..end] {
-        let full = dir.join(n);
-        let Ok(md) = std::fs::metadata(&full) else {
-            continue;
-        };
-        let mut mf = MediaFile {
-            name: n.clone(),
-            path: format!("{category}/{cam_dir}/{n}"),
-            sub: String::new(),
-            size: md.len(),
-            modified: unix_secs(md.modified()),
-            time: name_time(n),
-            kind: media_kind(n),
-            duration: 0.0,
-        };
-        // Low-resolution companion stream written by the camera for previews.
-        if sd
-            .join(category)
-            .join(format!(".s_{cam_dir}"))
-            .join(n)
-            .exists()
-        {
-            mf.sub = format!("{category}/.s_{cam_dir}/{n}");
-        }
-        if mf.kind == "video"
-            && let Ok(d) = mp4_duration(&full)
-        {
-            mf.duration = d;
-        }
-        out.push(mf);
-    }
-    Ok((out, total))
-}
-
-/// Maps an API path to a file inside an allowed SD folder. Only recording
-/// folders (and their `.s_` preview folders) and GPS logs are reachable;
-/// everything else on the card stays private.
-pub fn resolve_media_path(sd: &Path, rel: &str) -> Result<PathBuf, String> {
-    let cleaned = path_clean(&format!("/{rel}"));
-    let rel = cleaned.trim_start_matches('/');
-    if rel.is_empty() || rel.contains("..") {
-        return Err("invalid path".into());
-    }
-    let parts: Vec<&str> = rel.split('/').collect();
-    match parts.as_slice() {
-        [name] if valid_gps_name(name) => {}
-        [cat, folder, file] if valid_category(cat) => {
-            let folder = folder.strip_prefix(".s_").unwrap_or(folder);
-            if folder != "Front" && folder != "Back" {
-                return Err("invalid folder".into());
-            }
-            if media_kind(file).is_empty() || file.starts_with('.') {
-                return Err("invalid file".into());
-            }
-        }
-        _ => return Err("path not allowed".into()),
-    }
-    Ok(sd.join(rel))
-}
-
-/// Removes a recording and its preview companion. Refuses files the recorder
-/// may still be writing (modified in the last 90 s while recording).
-pub fn delete_media(sd: &Path, rel: &str, recording: bool, now: SystemTime) -> Result<(), String> {
-    let full = resolve_media_path(sd, rel)?;
-    let cleaned = path_clean(&format!("/{rel}"));
-    let parts: Vec<&str> = cleaned.trim_start_matches('/').split('/').collect();
-    if parts.len() != 3 || parts[1].starts_with(".s_") {
-        return Err("only recordings can be deleted".into());
-    }
-    let md = std::fs::metadata(&full).map_err(|e| path_err("stat", &full, &e))?;
-    if recording {
-        let fresh = match md.modified().map(|m| now.duration_since(m)) {
-            Ok(Ok(age)) => age < Duration::from_secs(90),
-            _ => true, // modified in the future (or unknown): treat as fresh
-        };
-        if fresh {
-            return Err("file is still being recorded".into());
-        }
-    }
-    std::fs::remove_file(&full).map_err(|e| path_err("remove", &full, &e))?;
-    let sub = sd
-        .join(parts[0])
-        .join(format!(".s_{}", parts[1]))
-        .join(parts[2]);
-    if sub.exists() {
-        let _ = std::fs::remove_file(sub);
-    }
-    Ok(())
 }
 
 /// Reads the duration from mvhd in moov without loading the file.

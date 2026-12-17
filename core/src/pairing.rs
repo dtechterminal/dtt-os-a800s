@@ -515,7 +515,9 @@ struct Window {
     closes_at: Option<Instant>,
 }
 
-fn new_code() -> Zeroizing<String> {
+/// A uniformly random 6-digit code, as shown on the camera display. Used for the pairing code
+/// and, by camweb, for the browser sign-in code (API.md §4.6, CONTRACTS "Browser sign-in code").
+pub fn new_code() -> Zeroizing<String> {
     // Rejection sampling over 20 random bits for a uniform 6-digit code.
     loop {
         let n = u32::from_le_bytes(random_bytes()) & 0x000f_ffff;

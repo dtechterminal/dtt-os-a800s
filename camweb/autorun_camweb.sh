@@ -10,6 +10,12 @@
 
 CAMWEB_SRC=/mnt/mmc/camweb/camweb
 CAMWEB_BIN=/tmp/camweb
+# Pairing keys, the device key and camera_id (API.md §4.5). /data when the
+# firmware has a writable /data, else on the SD card (lost when it is formatted).
+CAMWEB_DATA=/mnt/mmc/camweb/data
+if [ -d /data ] && [ -w /data ]; then
+	CAMWEB_DATA=/data/camweb
+fi
 
 # Already running (autorun fires again after waking from parking mode): do nothing.
 if ! pidof camweb >/dev/null 2>&1; then
@@ -17,7 +23,7 @@ if ! pidof camweb >/dev/null 2>&1; then
 	if cp "$CAMWEB_SRC" "$CAMWEB_BIN" && chmod 755 "$CAMWEB_BIN"; then
 		(
 			sleep 8 # let cardv, the RTSP server and Wi-Fi come up
-			exec "$CAMWEB_BIN" -listen :8080 -sd /mnt/mmc -log /tmp/camweb.log
+			exec "$CAMWEB_BIN" -listen :8080 -sd /mnt/mmc -data "$CAMWEB_DATA" -log /tmp/camweb.log
 		) </dev/null >/dev/null 2>&1 &
 	fi
 fi

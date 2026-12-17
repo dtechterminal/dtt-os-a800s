@@ -5,7 +5,7 @@
 //! - kind 1: JSON metadata `{"codec":"avc1.640033","format":"h264","height":..,"width":..}`
 //! - kind 2: MP4 init segment (ftyp+moov)
 //! - kind 3: MP4 media fragment (moof+mdat), one non-key access unit
-//! - kind 4: JSON error `{"error":"..."}`
+//! - kind 4: JSON error, the v1 error object `{"error":{"code","message"}}`
 //! - kind 5: MP4 media fragment for a key frame (lets clients resync)
 
 pub mod depack;
@@ -20,14 +20,14 @@ use std::time::Duration;
 use hyper::StatusCode;
 use hyper::body::Bytes;
 use serde::Serialize;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use self::depack::AccessUnit;
 use self::fmp4::{FMP4_TIMESCALE, ParamSets, fragment, init_segment, video_info_for};
 use self::h26x::Codec;
 use self::rtsp::{AuSink, RtspStream, run_rtsp};
 use crate::device::Device;
-use crate::httputil::{Body, Resp, go_json, http_error, response, set_static};
+use crate::httputil::{Body, Resp, go_json, response, set_static};
 use crate::logx::log;
 
 pub const LIVE_META: u8 = 1;
@@ -239,12 +239,84 @@ impl LiveMuxer {
     }
 }
 
+/// Why the server ended a stream (API.md §7), sent as a kind 4 v1 error object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    Heat,
+    SlowClient,
+    SessionLimit,
+    Revoked,
+}
+
+impl StopReason {
+    pub fn code(self) -> &'static str {
+        match self {
+            StopReason::Heat => "heat",
+            StopReason::SlowClient => "slow_client",
+            StopReason::SessionLimit => "session_limit",
+            StopReason::Revoked => "revoked",
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            StopReason::Heat => "live view stopped: the camera is too hot",
+            StopReason::SlowClient => "live view stopped: the client stopped reading",
+            StopReason::SessionLimit => {
+                "live view stopped after 10 minutes; reconnect if still visible"
+            }
+            StopReason::Revoked => "the key was revoked",
+        }
+    }
+}
+
+/// A kind 4 payload: the §2.3 error object.
+pub fn error_payload(code: &str, message: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({"error": {"code": code, "message": message}}))
+        .unwrap_or_default()
+}
+
+/// Stop rules of one v1 stream.
+pub struct LiveCtl {
+    /// Becomes true when the client's key is revoked.
+    pub cancel: watch::Receiver<bool>,
+    /// True while the heat step is 2 or higher.
+    pub heat: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Session limit (10 minutes).
+    pub limit: Duration,
+    /// A client that does not read for this long is dropped.
+    pub write_timeout: Duration,
+}
+
+/// Session limit of a live stream.
+pub const SESSION_LIMIT: Duration = Duration::from_secs(600);
+/// Slow-client limit.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Resolves when a stop rule fires, recording which.
+async fn stop_rule(mut ctl: LiveCtl, reason: Arc<Mutex<Option<StopReason>>>) {
+    let deadline = tokio::time::Instant::now() + ctl.limit;
+    let mut heat_check = tokio::time::interval(Duration::from_secs(2));
+    let r = loop {
+        tokio::select! {
+            ch = ctl.cancel.changed() => {
+                if ch.is_err() || *ctl.cancel.borrow() { break StopReason::Revoked; }
+            }
+            _ = tokio::time::sleep_until(deadline) => break StopReason::SessionLimit,
+            _ = heat_check.tick() => if (ctl.heat)() { break StopReason::Heat; },
+        }
+    };
+    *reason.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+}
+
 /// Feeds muxer output into the response channel.
 struct LiveSink<'a> {
     mux: LiveMuxer,
     tx: &'a mpsc::Sender<Bytes>,
     started: &'a mut Option<oneshot::Sender<Result<(), String>>>,
     wrote: &'a mut bool,
+    write_timeout: Duration,
+    slow: &'a mut bool,
 }
 
 impl AuSink for LiveSink<'_> {
@@ -258,40 +330,53 @@ impl AuSink for LiveSink<'_> {
                 let _ = s.send(Ok(()));
             }
             *self.wrote = true;
-            if self
-                .tx
-                .send(Bytes::from(frame(kind, &payload)))
-                .await
-                .is_err()
+            match tokio::time::timeout(
+                self.write_timeout,
+                self.tx.send(Bytes::from(frame(kind, &payload))),
+            )
+            .await
             {
-                return Err("client went away".into());
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return Err("client went away".into()),
+                Err(_) => {
+                    *self.slow = true;
+                    return Err("slow client".into());
+                }
             }
         }
         Ok(())
     }
 }
 
-/// Runs the RTSP session(s) for one viewer: up to 4 attempts, 1 s apart,
-/// until the first data is sent; after that a failure ends the stream with
-/// an error message (kind 4) and the client reconnects.
+/// Runs the RTSP session(s) for one viewer: up to 4 attempts, 1 s apart, until the first
+/// data is sent; after that a failure ends the stream with a kind 4 error and the client
+/// reconnects. The stop rules end it with a kind 4 error naming the rule.
 async fn live_task(
     url: String,
     cam: &'static str,
     tx: mpsc::Sender<Bytes>,
     started: oneshot::Sender<Result<(), String>>,
     guard: ViewerGuard,
+    ctl: LiveCtl,
 ) {
     let mut started = Some(started);
     let mut wrote = false;
+    let mut slow = false;
     let mut last_err: Option<String> = None;
+    let write_timeout = ctl.write_timeout;
+    let reason = Arc::new(Mutex::new(None));
+    let stop = stop_rule(ctl, reason.clone());
+    tokio::pin!(stop);
+    let stopped = |r: &Arc<Mutex<Option<StopReason>>>| *r.lock().unwrap_or_else(|e| e.into_inner());
     for attempt in 0..4 {
-        if tx.is_closed() {
+        if tx.is_closed() || stopped(&reason).is_some() {
             break;
         }
         if attempt > 0 {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                 _ = tx.closed() => break,
+                _ = &mut stop => break,
             }
         }
         let mut sink = LiveSink {
@@ -299,52 +384,81 @@ async fn live_task(
             tx: &tx,
             started: &mut started,
             wrote: &mut wrote,
+            write_timeout,
+            slow: &mut slow,
         };
-        last_err = run_rtsp(&url, tx.closed(), &mut sink).await.err();
-        if last_err.is_none() || wrote {
+        let cancel = async {
+            tokio::select! {
+                _ = tx.closed() => {}
+                _ = &mut stop => {}
+            }
+        };
+        last_err = run_rtsp(&url, cancel, &mut sink).await.err();
+        if last_err.is_none() || wrote || slow {
             break; // stream ended after delivering data; let the client reconnect
         }
     }
-    if let Some(e) = last_err
-        && !tx.is_closed()
-    {
-        log(&format!("live {cam}: {e}"));
-        if wrote {
-            let mut m = std::collections::BTreeMap::new();
-            m.insert("error", e.as_str());
-            let mut msg = go_json(&m);
-            msg.pop();
-            let _ = tx.send(Bytes::from(frame(LIVE_ERROR, &msg))).await;
-        } else if let Some(s) = started.take() {
-            let _ = s.send(Err(e));
+    let reason = stopped(&reason).or(slow.then_some(StopReason::SlowClient));
+    match reason {
+        Some(StopReason::SlowClient) => {
+            log(&format!("live {cam}: client stopped reading"));
+        }
+        Some(r) => {
+            if let Some(s) = started.take() {
+                let _ = s.send(Err(r.code().into()));
+            } else {
+                let msg = frame(LIVE_ERROR, &error_payload(r.code(), r.message()));
+                let _ = tokio::time::timeout(write_timeout, tx.send(Bytes::from(msg))).await;
+            }
+        }
+        None => {
+            if let Some(e) = last_err
+                && !tx.is_closed()
+            {
+                log(&format!("live {cam}: {e}"));
+                if wrote {
+                    let msg = frame(LIVE_ERROR, &error_payload("unavailable", &e));
+                    let _ = tokio::time::timeout(write_timeout, tx.send(Bytes::from(msg))).await;
+                } else if let Some(s) = started.take() {
+                    let _ = s.send(Err(e));
+                }
+            }
         }
     }
     drop(guard);
 }
 
-/// `GET /api/live?cam=front|rear`.
-pub async fn handle_live(live: Arc<LiveManager>, dev: Arc<dyn Device>, cam: &str) -> Resp {
+/// Why a stream could not start.
+#[derive(Debug)]
+pub enum LiveError {
+    TooManyViewers,
+    /// The upstream stream failed before any data (or a stop rule fired first).
+    Unavailable(String),
+}
+
+/// `GET /api/v1/live/{camera}`: starts a viewer and returns the streaming response once the
+/// first message is ready.
+pub async fn handle_live(
+    live: Arc<LiveManager>,
+    dev: Arc<dyn Device>,
+    cam: &str,
+    ctl: LiveCtl,
+) -> Result<Resp, LiveError> {
     let cam: &'static str = if cam == "rear" { "rear" } else { "front" };
-    let guard = match live.acquire() {
-        Ok(g) => g,
-        Err(e) => return http_error(StatusCode::SERVICE_UNAVAILABLE, e),
-    };
+    let guard = live.acquire().map_err(|_| LiveError::TooManyViewers)?;
     let url = dev.rtsp_url(cam);
     let (tx, rx) = mpsc::channel::<Bytes>(8);
     let (started_tx, started_rx) = oneshot::channel();
-    tokio::spawn(live_task(url, cam, tx, started_tx, guard));
+    tokio::spawn(live_task(url, cam, tx, started_tx, guard, ctl));
     match started_rx.await {
         Ok(Ok(())) => {
             let mut h = hyper::HeaderMap::new();
             set_static(&mut h, "content-type", "application/octet-stream");
             set_static(&mut h, "cache-control", "no-store");
             set_static(&mut h, "x-accel-buffering", "no");
-            response(StatusCode::OK, h, Body::Chan(rx))
+            Ok(response(StatusCode::OK, h, Body::Chan(rx)))
         }
-        Ok(Err(e)) => http_error(
-            StatusCode::BAD_GATEWAY,
-            &format!("live stream unavailable: {e}"),
-        ),
-        Err(_) => http_error(StatusCode::BAD_GATEWAY, "live stream unavailable"),
+        Ok(Err(e)) => Err(LiveError::Unavailable(e)),
+        Err(_) => Err(LiveError::Unavailable("live stream unavailable".into())),
     }
 }
