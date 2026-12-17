@@ -1,3 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <lint>
+    <!-- Timber comes in only as a MapLibre dependency and brings its lint checks with it; the app
+         logs with android.util.Log and does not use Timber. -->
+    <issue id="LogNotTimber" severity="ignore" />
 </lint>

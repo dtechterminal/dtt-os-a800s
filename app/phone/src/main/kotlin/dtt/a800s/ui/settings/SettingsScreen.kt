@@ -9,9 +9,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -27,6 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,6 +53,7 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val dark by vm.prefs.darkTheme.collectAsStateWithLifecycle()
     val car by vm.prefs.connectWithCar.collectAsStateWithLifecycle()
+    val tiles by vm.prefs.mapTiles.collectAsStateWithLifecycle()
     var choosing by remember { mutableStateOf<SettingSpec?>(null) }
     var confirm by remember { mutableStateOf<CameraAction?>(null) }
     var unpair by remember { mutableStateOf(false) }
@@ -91,6 +98,12 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                 Switch(checked = false, onCheckedChange = null, enabled = false)
             }
             ToggleRow(DttIcons.Moon, "Dark theme", "Always dark, also when the phone is light", dark, onChange = vm.prefs::setDarkTheme)
+            ToggleRow(
+                DttIcons.Gps, "Map tiles from OpenStreetMap",
+                if (tiles) "Trip and clip maps load map pictures from openstreetmap.org, which tells it roughly where you drove"
+                else "Routes are drawn on a plain background; nothing is fetched",
+                tiles, onChange = vm.prefs::setMapTiles,
+            )
             NavRow(DttIcons.Bell, "Notification, tile and widget", "Quick ways to reach the camera", nav.system)
         }
 
@@ -160,13 +173,39 @@ private fun SettingRow(spec: SettingSpec, value: String?, pending: Boolean, onSe
         }
         SettingType.INT -> {
             val v = value?.toIntOrNull()
-            InfoRow(null, spec.label, listOfNotNull(v?.toString(), spec.help).joinToString(" · ")) {
-                TextButton(onClick = { v?.let { onSet(((it - 1).coerceAtLeast(spec.min ?: Int.MIN_VALUE)).toString()) } }, enabled = v != null && !pending) { Text("−") }
-                TextButton(onClick = { v?.let { onSet(((it + 1).coerceAtMost(spec.max ?: Int.MAX_VALUE)).toString()) } }, enabled = v != null && !pending) { Text("+") }
+            InfoRow(null, spec.label, spec.help) {
+                Stepper(spec.label, v, spec.min, spec.max, enabled = !pending, onSet = { onSet(it.toString()) })
             }
         }
         // Strings (names, Wi-Fi credentials) and unknown types are shown, not edited, in this skeleton.
         SettingType.STRING, SettingType.UNKNOWN -> InfoRow(null, spec.label, value)
+    }
+}
+
+/** − value + for whole-number settings: tonal round buttons with the current value between them. */
+@Composable
+private fun Stepper(label: String, value: Int?, min: Int?, max: Int?, enabled: Boolean, onSet: (Int) -> Unit) {
+    val lo = min ?: Int.MIN_VALUE
+    val hi = max ?: Int.MAX_VALUE
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.semantics(mergeDescendants = false) {
+            stateDescription = value?.let { v -> if (min != null && max != null) "$v of $min to $max" else "$v" } ?: "Unknown"
+        },
+    ) {
+        FilledTonalIconButton(onClick = { value?.let { onSet((it - 1).coerceIn(lo, hi)) } }, enabled = enabled && value != null && value > lo) {
+            Icon(DttIcons.Minus, contentDescription = "Lower $label")
+        }
+        Text(
+            value?.toString() ?: "–",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(min = 40.dp).padding(horizontal = 4.dp),
+        )
+        FilledTonalIconButton(onClick = { value?.let { onSet((it + 1).coerceIn(lo, hi)) } }, enabled = enabled && value != null && value < hi) {
+            Icon(DttIcons.Plus, contentDescription = "Raise $label")
+        }
     }
 }
 

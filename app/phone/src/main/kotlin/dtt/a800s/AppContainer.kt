@@ -17,6 +17,7 @@ import dtt.a800s.data.KeystorePairingStore
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
 import dtt.a800s.ui.common.DeviceFiles
+import dtt.a800s.ui.map.InternetMonitor
 import dtt.a800s.ui.trips.TripsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +52,9 @@ class AppContainer(context: Context) {
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 
     val files = DeviceFiles(app)
+
+    /** The phone's default network (maps only; the camera link is never the default network). */
+    val internet = InternetMonitor(app)
 
     init {
         // The simulated camera forgets everything when the process dies; the phone's stored

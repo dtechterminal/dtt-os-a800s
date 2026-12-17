@@ -18,7 +18,6 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.sin
 
 /** Which bundled sample picture a clip or a still uses. */
@@ -48,7 +47,7 @@ object FakeSettingIds {
 
 /**
  * The simulated camera's history: a week of trips around Bengaluru (the canvas uses 12.9716 N,
- * 77.5946 E), clips for the last two days, parking events and GPS logs in the stock line format.
+ * 77.5946 E) along real roads, clips for the last two days, parking events and GPS logs in the stock line format.
  * Everything is relative to [now], so the Library and Trips read "today" whenever the app runs.
  */
 class FakeData(val now: Instant, val zone: ZoneId) {
@@ -101,35 +100,95 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         trips.sortedBy { it.start }.mapIndexed { i, t -> "GPSData%06d.txt".fmt(i + 1) to gpsText(t) }
     }
 
+    /**
+     * Road geometry for each simulated route: OSRM routes over OpenStreetMap fetched once at
+     * development time and kept as encoded polylines in `routes.polyline` (resources, next to this
+     * class). Derived from OpenStreetMap data, (c) OpenStreetMap contributors, ODbL 1.0. Office ↔
+     * Home runs Vittal Mallya Road, Richmond Road and Hosur Road into Koramangala; Home → Airport
+     * the Outer Ring Road and the airport road.
+     */
+    private val roads: Map<Pair<String, String>, List<Pair<Double, Double>>> by lazy { loadRoads() }
+
+    /** The road from [from] to [to]; the reverse of the stored direction when only that one exists. */
+    internal fun road(from: Trips.Place, to: Trips.Place): List<Pair<Double, Double>> =
+        roads[from.name to to.name] ?: roads[to.name to from.name]?.reversed()
+            ?: listOf(from.lat to from.lon, to.lat to to.lon)
+
+    /** The point [m] metres along [way]. */
+    private fun along(way: List<Pair<Double, Double>>, cumulative: DoubleArray, m: Double): Pair<Double, Double> {
+        if (m <= 0) return way.first()
+        for (k in 1 until way.size) {
+            if (m <= cumulative[k]) {
+                val seg = cumulative[k] - cumulative[k - 1]
+                val f = if (seg > 0) (m - cumulative[k - 1]) / seg else 0.0
+                val (aLat, aLon) = way[k - 1]
+                val (bLat, bLon) = way[k]
+                return (aLat + (bLat - aLat) * f) to (aLon + (bLon - aLon) * f)
+            }
+        }
+        return way.last()
+    }
+
+    /**
+     * A drive along the road in one fix every 2 s: city speed that varies, three signals where the
+     * car slows over 10 s and waits 30 s, and for an impact trip 20 s at 40 km/h ending in a stop
+     * (the only hard brake). Speeds are scaled so the car arrives as the trip ends.
+     */
     private fun gpsText(t: TripPlan): String {
-        val sb = StringBuilder("\$V02\n")
-        val steps = t.minutes * 30 // one fix every 2 s
-        var prevLat = t.from.lat
-        var prevLon = t.from.lon
+        val way = road(t.from, t.to)
+        val cumulative = DoubleArray(way.size)
+        for (k in 1 until way.size) cumulative[k] = cumulative[k - 1] + Trips.distanceM(way[k - 1].first, way[k - 1].second, way[k].first, way[k].second)
+        val length = cumulative.last()
+
+        val steps = t.minutes * 30
+        val impactAt = t.impactAtMin?.let { it * 30 }
         val stops = setOf(steps / 4, steps / 2 + 37, (steps * 3) / 4)
-        var stopLeft = 0
-        var progress = 0.0
-        val baseStep = 1.0 / steps
+        val raw = DoubleArray(steps + 1) { i -> 1.0 + 0.45 * sin(i * PI / 45) * sin(i * PI / 170) }
+        for (s0 in stops) {
+            for (k in 0 until 5) if (s0 - 5 + k in raw.indices) raw[s0 - 5 + k] *= (5 - k) / 6.0
+            for (k in 0 until 15) if (s0 + k in raw.indices) raw[s0 + k] = 0.0
+        }
+        raw[0] = 0.0
+        // Scale the varying part so the route ends on time; the run-up to an impact stays at 40 km/h.
+        val boost = impactAt?.let { (it - 10) until it } ?: IntRange.EMPTY
+        if (impactAt != null) for (k in 0 until 15) if (impactAt + k in raw.indices) raw[impactAt + k] = 0.0
+        val boostM = boost.count { it in raw.indices } * 40.0 / 3.6 * 2
+        val restM = (length - boostM).coerceAtLeast(0.0)
+        val rawSum = raw.indices.filter { it !in boost }.sumOf { raw[it] } * 2
+        val scale = if (rawSum > 0) restM / rawSum else 0.0 // m/s per unit
+
+        val sb = StringBuilder("\$V02\n")
+        val noisePhase = (t.start.epochSecond % 1000) / 159.0
+        var travelled = 0.0
+        var prev = way.first()
         for (i in 0..steps) {
-            if (i in stops) stopLeft = 15 // 30 s at a signal
-            val impact = t.impactAtMin?.let { i == it * 30 } == true
-            val moving = stopLeft <= 0
-            if (moving) progress = (progress + baseStep * 1.12).coerceAtMost(1.0) else stopLeft--
-            val f = progress
-            val bend = sin(f * PI * 9) * 0.012 * sin(f * PI) // ~18 km Office→Home, ~36 km to the airport
-            val lat = t.from.lat + (t.to.lat - t.from.lat) * f + bend * cos(f * PI)
-            val lon = t.from.lon + (t.to.lon - t.from.lon) * f + bend
-            val distKm = Trips.distanceM(prevLat, prevLon, lat, lon) / 1000.0
-            val speed = if (impact) 0.0 else max(0.0, distKm / (2.0 / 3600.0))
-            val heading = (Math.toDegrees(kotlin.math.atan2(lon - prevLon, lat - prevLat)) + 360) % 360
+            val mps = if (i in boost) 40.0 / 3.6 else raw[i] * scale
+            travelled = (travelled + mps * 2).coerceAtMost(length)
+            val (roadLat, roadLon) = if (i == steps) way.last() else along(way, cumulative, travelled)
+            // GPS noise: an offset of 3–4 m at most (each axis ≤ 3.4 m) that drifts slowly, as a receiver's does.
+            val northM = 2.6 * sin(i / 17.0 + noisePhase) + 0.8 * sin(i / 5.3)
+            val eastM = 2.6 * cos(i / 23.0 + noisePhase) + 0.8 * cos(i / 6.1)
+            val lat = roadLat + northM / 111_320.0
+            val lon = roadLon + eastM / (111_320.0 * cos(Math.toRadians(roadLat)))
+            val speed = if (i == impactAt) 0.0 else mps * 3.6
+            val heading = if (lat == prev.first && lon == prev.second) 0.0
+                else (Math.toDegrees(kotlin.math.atan2((lon - prev.second) * cos(Math.toRadians(lat)), lat - prev.first)) + 360) % 360
             val ts = t.start.epochSecond + i * 2L
             val local = LocalDateTime.ofInstant(Instant.ofEpochSecond(ts), zone)
             val clip = if (t.withClips) ClipNames.format("NO", local.withSecond(0), 101 + i / 30, CameraSide.FRONT, "mp4") else "x"
             sb.append("%d,A,%.6f,%.6f,%d,%d,0.00,0.00,0.00,%s,0,0,0\n".fmt(ts, lat, lon, speed.toInt(), heading.toInt(), clip))
-            prevLat = lat
-            prevLon = lon
+            prev = lat to lon
         }
         return sb.toString()
+    }
+
+    private fun loadRoads(): Map<Pair<String, String>, List<Pair<Double, Double>>> {
+        val text = FakeData::class.java.getResourceAsStream("routes.polyline")?.bufferedReader()?.use { it.readText() } ?: return emptyMap()
+        return text.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.associate { line ->
+            val (key, encoded) = line.split(' ', limit = 2)
+            val (from, to) = key.split('>')
+            (from to to) to decodePolyline(encoded.trim())
+        }
     }
 
     // ---- Clips ----
@@ -250,6 +309,31 @@ class FakeData(val now: Instant, val zone: ZoneId) {
     )
 
     companion object {
+        /** Google's encoded polyline format, precision 5 → (lat, lon) pairs. */
+        fun decodePolyline(encoded: String): List<Pair<Double, Double>> {
+            val out = mutableListOf<Pair<Double, Double>>()
+            var i = 0
+            var lat = 0
+            var lon = 0
+            fun next(): Int {
+                var result = 0
+                var shift = 0
+                var b: Int
+                do {
+                    b = encoded[i++].code - 63
+                    result = result or ((b and 0x1f) shl shift)
+                    shift += 5
+                } while (b >= 0x20)
+                return if (result and 1 != 0) (result shr 1).inv() else result shr 1
+            }
+            while (i < encoded.length) {
+                lat += next()
+                lon += next()
+                out += lat / 1e5 to lon / 1e5
+            }
+            return out
+        }
+
         val NEWEST_FIRST: Comparator<Clip> = compareByDescending<Clip> { it.localTime }.thenByDescending { it.index }
     }
 }

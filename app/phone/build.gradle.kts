@@ -27,6 +27,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         buildConfigField("String", "CAMERA_BACKEND", "\"$cameraBackend\"")
+        buildConfigField("String", "MAPLIBRE_VERSION", "\"${libs.versions.maplibre.get()}\"")
         // Only the ABIs dtt-core is built for (core/README.md); JNA ships more, which would load
         // JNA but not libdtt_core.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
@@ -94,6 +95,10 @@ dependencies {
     implementation(libs.car.app.projected)
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
+    // Maps (README "Maps"): MapLibre Native, BSD-2-Clause. Brings OkHttp/Okio, Timber, Gson and
+    // MapLibre's geojson/turf (Apache-2.0) and gestures (BSD-2-Clause). No Play Services, no Mapbox SDK.
+    implementation(libs.maplibre.android)
+    implementation(libs.okhttp)
 
     testImplementation(libs.kotlin.test.testng)
     testImplementation(libs.testng)

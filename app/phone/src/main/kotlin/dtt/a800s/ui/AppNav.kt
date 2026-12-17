@@ -33,6 +33,8 @@ import dtt.a800s.ui.settings.SettingsNav
 import dtt.a800s.ui.settings.SettingsScreen
 import dtt.a800s.ui.settings.SettingsViewModel
 import dtt.a800s.ui.system.SystemScreen
+import dtt.a800s.ui.trips.TripScreen
+import dtt.a800s.ui.trips.TripViewModel
 import dtt.a800s.ui.trips.TripsScreen
 import dtt.a800s.ui.trips.TripsViewModel
 import dtt.a800s.ui.update.UpdateScreen
@@ -46,6 +48,8 @@ object Routes {
     @Serializable data class Library(val category: String? = null) : NavKey
     @Serializable data class Viewer(val clipId: String) : NavKey
     @Serializable data object Trips : NavKey
+    /** One trip, by its start in Unix seconds (trips are recomputed from the GPS logs). */
+    @Serializable data class Trip(val startS: Long) : NavKey
     @Serializable data object Health : NavKey
     @Serializable data object Settings : NavKey
     @Serializable data object System : NavKey
@@ -98,10 +102,13 @@ fun AppNav(c: AppContainer) {
                 LibraryScreen(vm, c.files, ::back) { go(Routes.Viewer(it)) }
             }
             entry<Routes.Viewer> { k ->
-                ViewerScreen(viewModel { ViewerViewModel(k.clipId, c.repository, session, c.files) }, c.files, ::back)
+                ViewerScreen(viewModel { ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips) }, c.files, ::back) { go(Routes.Trip(it)) }
             }
             entry<Routes.Trips> {
-                TripsScreen(viewModel { TripsViewModel(c.trips, session) }, ::back)
+                TripsScreen(viewModel { TripsViewModel(c.trips, session) }, ::back) { go(Routes.Trip(it.start.epochSecond)) }
+            }
+            entry<Routes.Trip> { k ->
+                TripScreen(viewModel { TripViewModel(k.startS, c.trips, session) }, ::back)
             }
             entry<Routes.Health> { HealthScreen(session, ::back) }
             entry<Routes.Settings> {

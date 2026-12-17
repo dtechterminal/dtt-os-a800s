@@ -20,7 +20,7 @@ import androidx.compose.ui.platform.LocalContext
  * fallback. Recording red and heat amber are fixed and never follow the wallpaper. UI-9: dark first.
  * Material 3 Expressive: MaterialExpressiveTheme + the expressive motion scheme (stable in 1.5.0).
  */
-private val IndigoDark = darkColorScheme(
+internal val IndigoDark = darkColorScheme(
     primary = Color(0xFFBAC3FF), onPrimary = Color(0xFF08218A),
     primaryContainer = Color(0xFF2A3DA0), onPrimaryContainer = Color(0xFFDEE0FF),
     inversePrimary = Color(0xFF4355B9),
@@ -43,7 +43,7 @@ private val IndigoDark = darkColorScheme(
     surfaceContainerHighest = Color(0xFF34343A),
 )
 
-private val IndigoLight = lightColorScheme(
+internal val IndigoLight = lightColorScheme(
     primary = Color(0xFF4355B9), onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFDEE0FF), onPrimaryContainer = Color(0xFF2A3DA0),
     inversePrimary = Color(0xFFBAC3FF),
@@ -82,11 +82,39 @@ data class FixedColors(
 
 val LocalFixedColors = staticCompositionLocalOf { FixedColors() }
 
+/**
+ * UI-1 with a guard for neutral wallpapers. A black, white or grey wallpaper gives a dynamic scheme
+ * whose accent roles are greys too, so primary buttons, selected chips and the route on the maps look
+ * like the surfaces around them. Then the accent roles (primary, secondary container, tertiary)
+ * take the indigo fallback's tones while every neutral role (surfaces, text, outlines) still comes
+ * from the wallpaper. A colourful wallpaper's scheme is used as it is.
+ */
+object Accents {
+    /** Below this chroma (max − min of the RGB channels, 0–1) a colour reads as grey. */
+    const val FLAT_CHROMA = 0.12f
+
+    fun chroma(c: Color): Float = maxOf(c.red, c.green, c.blue) - minOf(c.red, c.green, c.blue)
+
+    /** The wallpaper gave no usable accent: primary and its container are both near-grey. */
+    fun flat(s: ColorScheme): Boolean = chroma(s.primary) < FLAT_CHROMA && chroma(s.primaryContainer) < FLAT_CHROMA
+
+    fun ensure(dynamic: ColorScheme, fallback: ColorScheme): ColorScheme =
+        if (!flat(dynamic)) dynamic else dynamic.copy(
+            primary = fallback.primary, onPrimary = fallback.onPrimary,
+            primaryContainer = fallback.primaryContainer, onPrimaryContainer = fallback.onPrimaryContainer,
+            inversePrimary = fallback.inversePrimary, surfaceTint = fallback.surfaceTint,
+            secondaryContainer = fallback.secondaryContainer, onSecondaryContainer = fallback.onSecondaryContainer,
+            tertiary = fallback.tertiary, onTertiary = fallback.onTertiary,
+            tertiaryContainer = fallback.tertiaryContainer, onTertiaryContainer = fallback.onTertiaryContainer,
+        )
+}
+
 @Composable
 fun DttTheme(dark: Boolean, dynamic: Boolean = true, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val scheme: ColorScheme = when {
-        dynamic && Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dynamic && Build.VERSION.SDK_INT >= 31 ->
+            if (dark) Accents.ensure(dynamicDarkColorScheme(context), IndigoDark) else Accents.ensure(dynamicLightColorScheme(context), IndigoLight)
         dark -> IndigoDark
         else -> IndigoLight
     }

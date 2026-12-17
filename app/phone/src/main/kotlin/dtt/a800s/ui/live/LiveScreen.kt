@@ -1,13 +1,23 @@
 package dtt.a800s.ui.live
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,16 +29,25 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.CameraSide
@@ -36,6 +55,13 @@ import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.PicturePill
 
+/**
+ * Live board. Portrait: the streaming camera full width at the top, the other camera's still full
+ * width below it (tap to swap), the toolbar under them. Landscape: the stream fills the screen with
+ * the system bars hidden. The full-screen button turns the screen to landscape (and back) even with
+ * auto-rotate off (sensor landscape / portrait, for this screen only); leaving Live gives the
+ * orientation back to the phone.
+ */
 @Composable
 fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
@@ -48,26 +74,22 @@ fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
     val mainName = if (ui.main == CameraSide.FRONT) "Front" else "Rear"
     val pipName = if (ui.main == CameraSide.FRONT) "Rear" else "Front"
 
+    // The full-screen button's choice; unspecified (follow the phone) until it is used.
+    var orientation by rememberSaveable { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(activity, orientation) {
+        activity?.requestedOrientation = orientation
+        onDispose {
+            // Rotation recreates the activity; only give orientation back when Live really closes.
+            if (activity != null && !activity.isChangingConfigurations) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize()) {
-            JpegImage(
-                ui.mainFrame, contentDescription = "$mainName camera, " + if (ui.streaming) "live" else "not streaming",
-                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            )
-            Row(Modifier.statusBarsPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(DttIcons.Back, contentDescription = "Back", tint = Color.White) }
-                if (ui.streaming) PicturePill("LIVE · $mainName") else PicturePill(mainName)
-            }
-            if (ui.pipFrame != null) {
-                JpegImage(
-                    ui.pipFrame, contentDescription = "$pipName camera, still picture. Tap to swap.",
-                    modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp).width(136.dp).aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Swap cameras", role = Role.Button, onClick = vm::swap),
-                )
-            }
-            ui.note?.let { PicturePill(it, Modifier.align(Alignment.Center).padding(24.dp)) }
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp), contentAlignment = Alignment.Center) {
-                // Floating toolbar (stable in Material 3 1.5).
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val landscape = maxWidth > maxHeight
+            ImmersiveWhile(landscape)
+            val toolbar: @Composable () -> Unit = {
                 HorizontalFloatingToolbar(expanded = true) {
                     IconButton(onClick = vm::swap) { Icon(DttIcons.Swap, contentDescription = "Swap cameras") }
                     IconButton(onClick = vm::takePhoto) { Icon(DttIcons.Photo, contentDescription = "Photo") }
@@ -75,9 +97,81 @@ fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
                     IconToggleButton(checked = ui.mic, onCheckedChange = vm::setMic) {
                         Icon(if (ui.mic) DttIcons.Mic else DttIcons.MicOff, contentDescription = if (ui.mic) "Mic on" else "Mic off")
                     }
+                    IconButton(onClick = {
+                        orientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    }) {
+                        Icon(
+                            if (landscape) DttIcons.ExitFullScreen else DttIcons.FullScreen,
+                            contentDescription = if (landscape) "Leave full screen" else "Full screen, landscape",
+                        )
+                    }
                 }
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 96.dp))
+            val mainDescription = "$mainName camera, " + if (ui.streaming) "live" else "not streaming"
+            if (landscape) {
+                Box(Modifier.fillMaxSize()) {
+                    JpegImage(ui.mainFrame, contentDescription = mainDescription, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    TopBar(onBack, if (ui.streaming) "LIVE · $mainName" else mainName, Modifier.safeDrawingPadding())
+                    if (ui.pipFrame != null) {
+                        JpegImage(
+                            ui.pipFrame, contentDescription = "$pipName camera, still picture. Tap to swap.",
+                            modifier = Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(12.dp).width(176.dp).aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Swap cameras", role = Role.Button, onClick = vm::swap),
+                        )
+                    }
+                    ui.note?.let { PicturePill(it, Modifier.align(Alignment.Center).padding(24.dp)) }
+                    Box(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 12.dp)) { toolbar() }
+                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 88.dp))
+                }
+            } else {
+                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                    TopBar(onBack, if (ui.streaming) "LIVE · $mainName" else mainName)
+                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                        JpegImage(ui.mainFrame, contentDescription = mainDescription, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        ui.note?.let { PicturePill(it, Modifier.align(Alignment.Center).padding(24.dp)) }
+                    }
+                    if (ui.pipFrame != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                                .clickable(onClickLabel = "Swap cameras", role = Role.Button, onClick = vm::swap),
+                        ) {
+                            JpegImage(ui.pipFrame, contentDescription = "$pipName camera, still picture. Tap to swap.", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                            PicturePill("$pipName · still · tap to swap", Modifier.align(Alignment.BottomStart).padding(12.dp))
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    SnackbarHost(snackbar, Modifier.align(Alignment.CenterHorizontally))
+                    Box(Modifier.fillMaxWidth().padding(bottom = 16.dp), contentAlignment = Alignment.Center) { toolbar() }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun TopBar(onBack: () -> Unit, label: String, modifier: Modifier = Modifier) {
+    Row(modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        IconButton(onClick = onBack) { Icon(DttIcons.Back, contentDescription = "Back", tint = Color.White) }
+        PicturePill(label)
+    }
+}
+
+/** Hides the status and navigation bars while [on] (landscape video); a swipe shows them briefly. */
+@Composable
+private fun ImmersiveWhile(on: Boolean) {
+    val view = LocalView.current
+    val activity = LocalContext.current.findActivity() ?: return
+    DisposableEffect(on) {
+        val controller = WindowCompat.getInsetsController(activity.window, view)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (on) controller.hide(WindowInsetsCompat.Type.systemBars()) else controller.show(WindowInsetsCompat.Type.systemBars())
+        onDispose { controller.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

@@ -10,8 +10,10 @@ import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.IncidentPack
+import dtt.a800s.camera.logic.TrackGeo
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.ui.common.DeviceFiles
+import dtt.a800s.ui.trips.TripsRepository
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -33,6 +35,8 @@ data class ViewerUi(
     val pack: IncidentPack? = null,
     val message: String? = null,
     val gone: Boolean = false,
+    /** Where the clip was recorded, from the GPS logs (null: no fix near the clip's time). */
+    val place: TrackGeo.ClipPlace? = null,
 ) {
     val locked: Boolean get() = clip?.protected == true
     /** "Not an event" moves EV and MK clips back to Normal (UI-8, API §9.2). */
@@ -51,6 +55,7 @@ class ViewerViewModel(
     private val repo: CameraRepository,
     session: CameraSession,
     private val files: DeviceFiles?,
+    private val trips: TripsRepository? = null,
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
 ) : ViewModel() {
     private val _ui = MutableStateFlow(ViewerUi(features = session.features.value))
@@ -78,6 +83,7 @@ class ViewerViewModel(
                     return@launch
                 }
                 _ui.update { it.copy(clip = found) }
+                locate(found)
                 val f = found.files.firstOrNull { it.camera == CameraSide.FRONT && it.thumb }?.let { repo.thumbnail(it.path) }
                 val r = found.files.firstOrNull { it.camera == CameraSide.REAR && it.thumb }?.let { repo.thumbnail(it.path) }
                 _ui.update { it.copy(front = f, rear = r) }
@@ -85,6 +91,14 @@ class ViewerViewModel(
                 _ui.update { it.copy(message = "Couldn't load the clip (${e.code})") }
             }
         }
+    }
+
+    /** The clip on the map: its part of the trip and the point to mark (PLAN §7: on the phone). */
+    private suspend fun locate(c: Clip) {
+        val all = runCatching { trips?.trips() }.getOrNull() ?: return
+        val from = c.localTime.atZone(zone()).toEpochSecond()
+        val to = from + (c.durationS ?: 60.0).toLong()
+        _ui.update { it.copy(place = TrackGeo.clipPlace(all, from, to)) }
     }
 
     /** Save to the phone: both cameras, or one. */

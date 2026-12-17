@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -49,6 +51,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -110,11 +114,17 @@ fun HomeScreen(vm: HomeViewModel, nav: HomeNav) {
     Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val full = maxHeight
-            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            val density = LocalDensity.current
+            // The bottom of the 16:9 picture: the resting sheet starts there (overlapping its rounded
+            // corners), so no black band is left between the picture and the sheet.
+            var pictureBottom by remember { mutableStateOf(0.dp) }
+            Column(Modifier.fillMaxWidth().statusBarsPadding().onSizeChanged { pictureBottom = with(density) { it.height.toDp() } }) {
                 TopRow(ui, nav.settings)
                 Hero(ui, picture, onTap = { vm.picture.setLiveTapped(true) }, onFullScreen = nav.live)
             }
-            val restingHeight = (full - (full * 0.42f)).coerceAtLeast(320.dp)
+            val top = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+            val restingHeight = if (pictureBottom > 0.dp) (full - top - pictureBottom + SheetOverlap).coerceAtLeast(full * 0.4f)
+            else (full - (full * 0.42f)).coerceAtLeast(320.dp)
             val sheetHeight by animateDpAsState(if (raised) full * 0.9f else restingHeight, label = "sheet")
             Sheet(
                 ui = ui,
@@ -128,6 +138,9 @@ fun HomeScreen(vm: HomeViewModel, nav: HomeNav) {
         }
     }
 }
+
+/** How far the resting sheet's rounded top overlaps the picture (the Home board: 28 dp). */
+private val SheetOverlap = 28.dp
 
 @Composable
 private fun TopRow(ui: HomeUi, onSettings: () -> Unit) {
@@ -171,7 +184,7 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, onTap: () -> Unit, on
                 modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)),
             )
         }
-        Row(Modifier.align(Alignment.BottomStart).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = SheetOverlap + 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (ui.state?.recording?.state == RecordingState.RECORDING) PicturePill("REC", dot = fixed.recording)
             when (p.mode) {
                 PictureRules.Mode.LIVE -> PicturePill("LIVE")
@@ -181,7 +194,7 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, onTap: () -> Unit, on
             p.note?.let { PicturePill(it) }
         }
         if (connected) {
-            IconButton(onClick = onFullScreen, modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)) {
+            IconButton(onClick = onFullScreen, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = SheetOverlap)) {
                 Icon(DttIcons.Camera, contentDescription = "Open full-screen live view", tint = Color.White)
             }
         }

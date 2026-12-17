@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <lint>
-    <!-- JNA stays at 5.17.0 on purpose: core/README.md pins it for the UniFFI 0.33 bindings. -->
+    <!-- JNA stays at 5.17.0 on purpose: core/README.md pins it for the UniFFI 0.33 bindings.
+         OkHttp stays at 4.12.0 on purpose: it is the version MapLibre 13.8.0 is built against. -->
     <issue id="NewerVersionAvailable">
         <ignore regexp="net\.java\.dev\.jna:jna" />
+        <ignore regexp="com\.squareup\.okhttp3:okhttp" />
     </issue>
 </lint>

@@ -28,8 +28,34 @@ object DttIcons {
     private fun rrect(x: Float, y: Float, w: Float, h: Float, r: Float) =
         "M${x + r},${y}h${w - 2 * r}a$r,$r 0 0 1 $r,${r}v${h - 2 * r}a$r,$r 0 0 1 ${-r},${r}h${-(w - 2 * r)}a$r,$r 0 0 1 ${-r},${-r}v${-(h - 2 * r)}a$r,$r 0 0 1 $r,${-r}z"
 
+    /**
+     * A cog: eight flat-topped teeth on a ring with a hole, so it reads as "settings" and not as
+     * the sun / brightness glyph the earlier rays-around-a-circle drawing looked like.
+     */
+    private fun gear(teeth: Int = 8, outer: Float = 9.6f, root: Float = 7.2f): String {
+        val sb = StringBuilder()
+        val step = 360.0 / teeth
+        fun pt(deg: Double, r: Float): String {
+            val a = Math.toRadians(deg - 90)
+            return "%.2f,%.2f".format(java.util.Locale.ROOT, 12 + r * kotlin.math.cos(a), 12 + r * kotlin.math.sin(a))
+        }
+        for (k in 0 until teeth) {
+            val c = k * step
+            val baseHalf = step * 0.34
+            val tipHalf = step * 0.2
+            sb.append(if (k == 0) "M" else "L").append(pt(c - baseHalf, root))
+            sb.append("L").append(pt(c - tipHalf, outer)).append("L").append(pt(c + tipHalf, outer)).append("L").append(pt(c + baseHalf, root))
+            sb.append("A$root,$root 0 0 1 ").append(pt(c + step - baseHalf, root))
+        }
+        return sb.append("Z").toString()
+    }
+
     val Back = icon("back", "M19 12H5M11 6l-6 6 6 6")
-    val Settings = icon("settings", circle(12f, 12f, 3f), circle(12f, 12f, 6.5f), "M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1")
+    val Settings = icon("settings", gear(), circle(12f, 12f, 3f))
+    val Plus = icon("plus", "M12 5v14M5 12h14")
+    val Minus = icon("minus", "M5 12h14")
+    val FullScreen = icon("full_screen", "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5")
+    val ExitFullScreen = icon("exit_full_screen", "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5")
     val Photo = icon("photo", "M4 8h3l2-3h6l2 3h3v11H4z", circle(12f, 13f, 3.5f))
     val Lock = icon("lock", rrect(5f, 11f, 14f, 9f, 2f), "M8 11V8a4 4 0 0 1 8 0v3")
     val Unlock = icon("unlock", rrect(5f, 11f, 14f, 9f, 2f), "M8 11V8a4 4 0 0 1 7.5-2")

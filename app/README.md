@@ -11,11 +11,12 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 
 | Area | State |
 |---|---|
-| Screens: Home, Live, Library, Viewer, Trips, Health, Settings, System, Update, pairing (Pair → PairAllow → PairCode → PairDone) | Work on the fake |
+| Screens: Home, Live, Library, Viewer, Trips, Trip, Health, Settings, System, Update, pairing (Pair → PairAllow → PairCode → PairDone) | Work on the fake |
+| OpenStreetMap maps on Trips, Trip and Viewer (MapLibre, see "Maps") | Run on a Galaxy S23 Ultra against the fake (vector, plain); the raster fallback is unit-tested only |
 | UI-10 picture lifecycle (stills 2–5 s, live after tap or 8 s, nothing when the sheet is up, another screen is on top or the app is in the background) | Unit-tested on the fake |
 | Connection layer: CDM, `WifiNetworkSpecifier`, foreground service, QS tile, Glance widget | Written; needs a phone |
 | Car Bluetooth and Android Auto triggers | Stubs behind settings; untested |
-| Android Auto (Car App Library, IoT category) | Status grid, actions, alerts; the parked-only camera view refuses (no parked signal yet) |
+| Android Auto (Car App Library 1.8.0, IoT category, Car API 7+) | Status grid, Mark this moment, Photo, Mic, Not an event, heads-up alerts, parked-only camera view with still pictures. Unit-tested on the fake; not yet run in the DHU (see "Android Auto") |
 | `CoreCameraRepository` | Real for hello, pairing, events (resume), status, stills, files, download, moments, settings, time. The rest answers `not_supported` and is hidden through the feature flags |
 
 ## Build
@@ -59,8 +60,9 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 
 | Module | Tests | What |
 |---|---|---|
-| camera | 35 | Contract vectors (clip names, GPS lines), UI-10 rules, pairing rules, trips, the fake's API behaviour |
-| phone | 25 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `PairingViewModel` (happy path, short code, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PictureController` (UI-10 on Home), library grouping |
+| camera | 44 | Contract vectors (clip names, GPS lines), UI-10 rules, pairing rules, trips, the fake's API behaviour, `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
+| phone | 31 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `PairingViewModel` (happy path, short code, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
+| phone, car/ | 31 | Android Auto: the real Car App Library templates built on the JVM (board items within the grid limit, titles stable across states so updates are refreshes, FAB, click wiring through `OnClickDelegate`, parked-only flag on Camera view only, no image unless the gate is open), `ParkedGate` failing closed, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager` |
 | core-bridge | 7 | dtt-core records → app model, settings JSON, error mapping, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
 
@@ -92,7 +94,7 @@ app/
   phone/        The app. connection/ (CameraLink, AndroidCameraLink, SimulatedCameraLink,
                 ConnectionManager, CameraConnectionService, ConnectTileService, Triggers),
                 data/ (Keystore pairing store, prefs), ui/ (screens + view models, Nav3), widget/ (Glance),
-                car/ (Car App Library)
+                car/ (Car App Library), ui/map/ (MapLibre wrapper, base-map choice)
 ```
 
 - **Repository.** `CameraRepository` mirrors API v1: hello, pairing steps, events as a
@@ -130,6 +132,198 @@ app/
   content descriptions on pictures and icons, headings, 48 dp minimum touch targets, state
   descriptions, live regions for pairing errors, and sp type throughout (dynamic type).
 
+## Maps
+
+OpenStreetMap maps, done the way another app of ours does them: MapLibre Native draws
+OSM's Shortbread vector tiles with the same two styles, chosen by the app theme (dark by default).
+
+**Where.** Trips (every trip in the range, start and end markers, hard-brake markers; a tap on a
+row opens the trip), Trip (new screen: the route at the top, then the times, numbers and hard
+brakes; the canvas has no trip screen, so the map sits at the top like Trips), and the Viewer
+(where the clip was recorded: the trip's track, the clip's stretch highlighted, a marker at the
+impact or at the clip's middle, or where the car was parked; a tap opens the trip). Clip places
+come from `TrackGeo.clipPlace`, which matches clip times against the GPS trips.
+
+**How.** `ui/map/TrackMap.kt` is a thin `AndroidView` around MapLibre's `MapView` (texture
+mode, lifecycle forwarded). The tracks and markers are a MapLibre `GeoJsonSource` with line and
+circle layers in map coordinates (`[lon, lat]`), so they stay on the roads at every zoom. Rotation
+and tilt are off; the camera fits the tracks' bounds (at least 400 m across, 1.5 km in the Viewer)
+and stops at zoom 16.5. maplibre-compose was not used: it is beta on Android and brings its own
+native build instead of `org.maplibre.gl:android-sdk`.
+
+**Base map** (`MapBases.choose`, unit-tested):
+
+1. Vector: `asset://map/dark.json` or `light.json`, tiles from `vector.openstreetmap.org`
+   (Shortbread v1), glyphs and sprites from `tiles.versatiles.org`.
+2. Raster, if the vector map fails: `tile.openstreetmap.org` at 256 px, inverted and toned for the
+   dark theme. "Fails" means the style doesn't load, its TileJSON hasn't arrived 10 s after the
+   style, or 6 tile errors without one tile loading.
+3. Plain, if the raster map fails too, the Settings switch is off, or the phone has no validated
+   internet: the track on the theme's background colour, nothing fetched.
+
+Attribution is one small "© OpenStreetMap" pill at the bottom end of the map (from the TileJSON,
+de-duplicated); it opens https://www.openstreetmap.org/copyright. MapLibre's own attribution
+button, logo and compass are off.
+
+**Network.** Tiles go over the phone's default network. MapLibre's OkHttp client is never bound
+to a network, and nothing in the app binds the process (`bindProcessToNetwork` /
+`setProcessDefaultNetwork`; `MapsTest` checks the sources). The camera link is a
+`WifiNetworkSpecifier` network without `NET_CAPABILITY_INTERNET`, so it never becomes the
+default, and dtt-core binds only its own sockets to it (`android_setsocknetwork`). If the default
+network has no validated internet (for example the phone joined some other access point by hand)
+the maps go plain instead of failing.
+
+**Privacy.** Settings → "Map tiles from OpenStreetMap", on by default. On, the map tiles that are
+fetched reveal roughly where the trips were to openstreetmap.org and versatiles.org (as any map
+does); off, nothing is fetched and routes are drawn on a plain background. Requests carry the
+User-Agent `dtt.a800s/<version> (DTT OS app for the A800S dash cam; Android)
+MapLibre-Android/13.8.0`, as OSM's tile usage policy asks. MapLibre has no telemetry (the AAR has
+no telemetry classes); its location permissions are removed in the manifest. Tiles are kept in
+MapLibre's ambient cache (`mbgl-offline.db` in the app's files, default size) and go with the app's data.
+
+**Style provenance.** `phone/src/main/assets/map/{dark,light}.json` are byte-identical copies of
+another app of ours' styles (13 Nov 2026; SHA-256 dark
+`4c42ab56f1e2cbf549ab593bd182f831351b1211a927389a8d7867932e1357de`, light
+`4e3b8ca560b11ae137492eca1cb9e9a17e5e34cbd25775ac54d641dc2ed4c54a`). That repository builds them
+with `Backend/scripts/maps/build_admin_map_styles.mjs` from `@versatiles/style` 7.1.0 (MIT),
+following Home Assistant's frontend (Apache-2.0); the style metadata is CC0. To regenerate, run
+that script outside this repository (`npm pack @versatiles/style@7.1.0`, then
+`node build_admin_map_styles.mjs ./package <outdir>`) and copy the two files.
+
+**Simulated tracks.** The fake drives real Bengaluru roads: `camera/src/main/resources/dtt/a800s/
+camera/fake/routes.polyline` holds three routes (Office → Home 7.5 km, Home → Office 7.3 km,
+Home → Airport 38.9 km) fetched once on 18 Dec 2026 from the OSRM demo server
+(router.project-osrm.org) and committed as encoded polylines. Route data © OpenStreetMap
+contributors, available under the Open Database Licence (ODbL) 1.0,
+https://www.openstreetmap.org/copyright. Nothing calls a routing service at run time. Fixes move
+along the polyline with 3–5 m of smooth noise (unit test: every fix within 5 m of the road).
+
+## Android Auto
+
+`phone/src/main/kotlin/dtt/a800s/car/`: a templated Car App Library app in the IoT category
+(`androidx.car.app.category.IOT`, `minCarApiLevel` 7). Car App Library 1.8.0 is the newest stable
+release (16 Dec 2026; 1.9.0-alpha04 is alpha). `CarModel`, `ParkedGate` and `CarAlertPolicy` are
+plain Kotlin; `CarTemplates` turns them into templates; `DttCarAppService.kt` holds the session
+and screens; `CarHost.kt` the speed listener, alerts and pictures.
+
+**Boards → templates**
+
+| Board | Template | Notes |
+|---|---|---|
+| AutoHome | `GridTemplate`, refreshed in place | Header "A800S". Tiles in priority order: Camera (recording, cameras, link state), Storage, Heat, Photo, Mic, Camera view, Not an event, GPS, Power. The host shows as many as its grid limit (at least 6), so the first six are the board. Lock clip (Mark this moment) is the floating action button. |
+| AutoAlert | Heads-up notification with `CarAppExtender` | Impact saved, heat step up, storage trouble, recording error, camera disconnected (after 20 s away; withdrawn on reconnect). One OK action; tapping opens the car app. A marked moment is a `CarToast`. |
+| AutoLive | `PaneTemplate`, refreshed in place | Still picture (API §6, every 2–5 s, only while visible), Lock clip, Front/Rear. Parked only (below). |
+| AutoSplitStatus, AutoSplitLive | Same templates | The host lays the app out for whatever area it gives it. There is no API for a side-pane layout or a dashboard card; the cluster display takes only `NavigationTemplate` from navigation apps. |
+| Pairing needed | `MessageTemplate` | No camera paired: "pair on your phone". Moves to Home once paired. |
+| Not an event | `MessageTemplate` | Confirms first, then calls the camera and pops back. |
+
+What the board shows that templates can't:
+
+- The status pill in the header ("Recording · connected"): a grid refresh must keep the header
+  title and every tile title the same, or it counts as a new step of the five-template limit. The
+  state is in the Camera tile instead, and titles never change.
+- The left status column and right action column, the board's colours and type: grid items are
+  uniform and the host styles them.
+- A "Lock clip" label on the floating button: FABs take an icon only (`ACTIONS_CONSTRAINTS_FAB`).
+- Live video, the speed readout and the corner picture-in-picture: see below.
+- `AppManager.showAlert` (Car API 5) is not used: its documentation says only navigation templates
+  support alerts and others cancel them. Alerts are notifications instead.
+
+**Parked-only camera view (UI-7).** Android Auto gives a projected app no gear, parking-brake or
+driving-state API; `CarInfo` offers only speed. The view therefore has two gates:
+
+1. Entry: the Camera view tile uses `ParkedOnlyOnClickListener`, so the host runs it only when it
+   knows the car is parked; while driving it shows its own "only while parked" message.
+2. While open: `ParkedGate` reads the car's speed (`com.google.android.gms.permission.CAR_SPEED`,
+   requested from that parked-only tap) and fails closed. No reading yet, unknown, unavailable,
+   no permission or NaN all mean no picture. Any motion above 0.3 m/s (or the camera's own GPS
+   above 1.5 m/s with a fix) drops the picture and closes the view.
+
+It shows still pictures, not video. IoT templates have no video surface. Video while parked on
+Android Auto is a beta category for full-screen Activity apps (not the Car App Library), limited
+to early-access partners and phones on Android 17+. UI-7's live video waits for that.
+
+**Connection.** The session starting is a connect trigger (PLAN §6, UI-6): it holds `Want.CAR`
+on the shared `ConnectionManager` and starts `CameraConnectionService` (foreground,
+`connectedDevice`) so `WifiNetworkSpecifier` requests are allowed from the background. Not
+paired, not reachable ("tap to retry") and "pair again on your phone" (`unknown_key`,
+`auth_required`, `session_expired`) are shown on the Camera tile. Actions say why they can't run
+(not connected, or the feature isn't in the camera's `hello`).
+
+**Distribution.** Sideloaded builds run in the DHU in developer mode. Android Auto's "Unknown
+sources" setting does not cover Car App Library apps, so in a real car the app must come from
+Play (an internal test track or Internal App Sharing is enough). For a Play listing: IoT apps may
+show device state, one-touch on/off actions and event notifications while driving (IT-1); the
+parked-only picture is outside IoT's driving guidance and IU-1's image rules, so expect review
+questions about it.
+
+### Desktop Head Unit (owner steps)
+
+The DHU 2.0 is in `~/Library/Android/sdk/extras/google/auto/`. It needs a phone running Android
+Auto's head unit server; it can't run without one.
+
+1. Install the debug build on the phone: `./gradlew installDebug` (simulated camera by default).
+2. On the phone: Settings › Apps › Android Auto › Additional settings in the app. Under About, tap
+   **Version and permission info** 10 times and accept **Allow development settings?**
+3. Android Auto overflow menu: **Start head unit server**. Under **Previously connected cars**,
+   keep **Add new cars to Android Auto** on.
+4. Optional, developer settings: **Unknown sources** (needed for non-Car-App-Library app types
+   only) and **Enable debug overlay** (shows the template step count).
+5. Connect the phone over USB, unlock it, then on the Mac:
+
+   ```sh
+   adb forward tcp:5277 tcp:5277
+   cd ~/Library/Android/sdk/extras/google/auto
+   ./desktop-head-unit -c dtt-sensors.ini
+   ```
+
+   `dtt-sensors.ini` (create it next to the binary) enables the speed sensor the camera view
+   needs:
+
+   ```ini
+   [general]
+   resolution = 1280x720
+   dpi = 160
+
+   [sensors]
+   speed = true
+   gear = true
+   parking_brake = true
+   driving_status = true
+   ```
+
+6. Accept the terms and permissions on the phone. Open the launcher and start **A800S**.
+7. In the phone app, pair the simulated camera (System › Simulated camera › **Hold Wi-Fi button**,
+   then the pairing flow).
+8. Try it from the DHU console:
+   - `restrict all`, then tap Camera view: the host refuses (driving). `restrict none`,
+     `gear 101`, `parking_brake true`, `speed 0`, tap Camera view: allow "car speed" on the
+     phone, then stills appear.
+   - `speed 5`: the view closes with "the car is moving". `speed` with no value (sensor off):
+     no picture.
+   - Phone app › System › Simulated camera › **Impact** or **Heat 2**: the heads-up alert appears.
+   - `screenshot auto.png` saves the car screen.
+
+Untested in the DHU so far: host template validation, the step count, notification
+heads-ups, the speed permission dialog, whether the host throttles a still refresh every 3 s,
+and the 480-px still inside the binder limit.
+
+Sources (checked 18 Dec 2026):
+[release notes](https://developer.android.com/jetpack/androidx/releases/car-app),
+[Maven metadata](https://dl.google.com/dl/android/maven2/androidx/car/app/app/maven-metadata.xml),
+[categories](https://developer.android.com/training/cars/apps/library/set-up-project),
+[IoT](https://developer.android.com/training/cars/apps/iot),
+[template restrictions](https://developer.android.com/training/cars/apps/library/template-restrictions),
+[constraints](https://developer.android.com/training/cars/apps/library/constraints-api),
+[car hardware](https://developer.android.com/training/cars/apps/library/car-hardware-api),
+[parked apps](https://developer.android.com/training/cars/parked),
+[video](https://developer.android.com/training/cars/parked/video),
+[quality guidelines](https://developer.android.com/docs/quality-guidelines/car-app-quality?category=iot),
+[testing](https://developer.android.com/training/cars/testing),
+[DHU](https://developer.android.com/training/cars/testing/dhu), and the 1.8.0 sources jar
+(`AppManager.showAlert`, `ActionsConstraints`, the refresh rules on each template, default content
+limits: grid 6, list 6, pane 4).
+
 ## What needs a phone
 
 The CDM chooser and association, the `WifiNetworkSpecifier` join (including STA+STA on 31+, the
@@ -153,6 +347,8 @@ but the emulator has no camera Wi-Fi.
 | activity / core-ktx | 1.13.0 / 1.20.0 | https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/maven-metadata.xml, …/androidx/core/core-ktx/maven-metadata.xml |
 | lifecycle | 2.11.1 (2.12.0 is rc) | https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-compose/maven-metadata.xml |
 | navigation3 | 1.2.2 | https://dl.google.com/dl/android/maven2/androidx/navigation3/navigation3-ui/maven-metadata.xml |
+| MapLibre Native Android | 13.8.0 (`org.maplibre.gl:android-sdk`; the `-globe` builds are pre-releases) | https://github.com/maplibre/maplibre-native/releases, https://repo.maven.apache.org/maven2/org/maplibre/gl/android-sdk/maven-metadata.xml |
+| OkHttp | 4.12.0, MapLibre's own version (newest: 5.5.1) | https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp/maven-metadata.xml |
 | Car App Library | 1.8.0 (1.9 is alpha) | https://dl.google.com/dl/android/maven2/androidx/car/app/app/maven-metadata.xml |
 | Glance | 1.2.0 | https://dl.google.com/dl/android/maven2/androidx/glance/glance-appwidget/maven-metadata.xml |
 | kotlinx-coroutines / serialization | 1.11.0 / 1.13.0 | https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core/maven-metadata.xml, …/kotlinx-serialization-json/maven-metadata.xml |
@@ -182,13 +378,19 @@ All dependencies are Apache-2.0, MIT or BSD, with these notes:
 - JNA is Apache-2.0 OR LGPL-2.1; the app uses it under Apache-2.0.
 - Car App brings Guava (Apache-2.0). Glance brings a shaded protobuf (BSD-3-Clause).
 - TestNG's dependencies are slf4j (MIT), jcommander (Apache-2.0) and jquery (MIT).
+- MapLibre Native Android is BSD-2-Clause. It brings maplibre-android-gestures 0.0.4 (BSD-2-Clause),
+  android-sdk-geojson and android-sdk-turf 6.0.1, Gson 2.10.1, OkHttp 4.12.0, Okio 3.6.0 and
+  Timber 5.0.1 (all Apache-2.0), and androidx fragment 1.8.9 (Apache-2.0). The map styles are
+  MIT (`@versatiles/style`) with CC0 metadata; map data is © OpenStreetMap contributors (ODbL).
 
 There is no analytics, no crash reporting, no Google Play Services dependency, and no network
-library for the camera API: dtt-core is the only client.
+library for the camera API: dtt-core is the only client. OkHttp is there only for MapLibre's
+map tiles, on the default network.
 
 ## Evidence (18 Dec 2026, this machine)
 
-- `./gradlew assembleDebug testDebugUnitTest lint`: BUILD SUCCESSFUL. 67 tests, 0 failures.
+- `./gradlew assembleDebug testDebugUnitTest lint`: BUILD SUCCESSFUL. 113 tests (camera 44, phone 62,
+  core-bridge 7), 0 failures.
   Lint reports "No issues found" for phone, core-bridge and camera.
 - The debug APK carries `libdtt_core.so` and `libjnidispatch.so` for arm64-v8a, armeabi-v7a and
   x86_64. Every LOAD segment is 16 KB aligned (`llvm-readelf -l`).
@@ -203,7 +405,8 @@ Justified lint suppressions:
 - core-bridge/lint.xml: `NewApi` in the generated bindings only. UniFFI probes for
   `java.lang.ref.Cleaner` with `Class.forName` and falls back to JNA's cleaner below API 33.
   The clean fix is upstream: generate with `android_cleaner = true`.
-- camera/lint.xml: `NewerVersionAvailable` for JNA, which is pinned.
+- camera/lint.xml: `NewerVersionAvailable` for JNA and OkHttp, which are pinned.
+- phone/lint.xml: `LogNotTimber`, a check that comes with MapLibre's Timber; the app doesn't use Timber.
 - phone: `ExportedService` on the car app service, because hosts are checked by `HostValidator`.
   `UnusedAttribute` for the widget's `targetCell*`, which is ignored below API 31.
 
@@ -221,9 +424,17 @@ Justified lint suppressions:
 - **Triggers.** Car Bluetooth and Android Auto auto-connect are stub-level and untested.
   "Connect when driving starts" is disabled, because it would need Play services activity
   recognition.
-- **Android Auto.** The camera view refuses: the app cannot read the parked state, and IoT
-  templates have no video surface.
+- **Android Auto.** Not yet run in the DHU or a car. The camera view shows stills, not video
+  (no video surface for IoT; parked video on Android Auto is an early-access beta outside the Car
+  App Library). Android Auto has no gear or parking-brake API: entry is host-enforced parked-only,
+  and while open the view relies on the car's speed, failing closed when speed is unavailable.
+  The board's side-pane layouts are host-controlled. Release builds need Play distribution to
+  appear in a real car.
 - **Trips** are computed on the phone (a placeholder until core does them, D12). Place names
   exist only for the fake.
 - **Compose UI tests** are not possible under the licence rule (see Tests).
+- **Maps.** MapLibre 13.x renders with Vulkan and its manifest requires it, so phones without Vulkan
+  can't install the app. The raster fallback has run only in unit tests, and the vector-failure
+  rule is a heuristic (timeout and error counts). Maps need validated internet on the default
+  network; a phone on a captive or internet-less Wi-Fi gets plain maps.
 - The application id `dtt.a800s` is a placeholder.

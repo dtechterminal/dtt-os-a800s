@@ -34,6 +34,9 @@ object Trips {
         val points: List<GpsLines.Line.Point>,
     ) {
         val durationS: Long get() = end.epochSecond - start.epochSecond
+
+        /** Where each hard brake began, for the map markers (same rule as [hardBrakes]). */
+        val brakePoints: List<GpsLines.Line.Point> by lazy { hardBrakeIndices(points).map { points[it] } }
     }
 
     data class Summary(val trips: Int, val distanceM: Double, val hardBrakes: Int)
@@ -62,8 +65,11 @@ object Trips {
 
     fun summary(trips: List<Trip>): Summary = Summary(trips.size, trips.sumOf { it.distanceM }, trips.sumOf { it.hardBrakes })
 
-    fun hardBrakes(g: List<GpsLines.Line.Point>): Int {
-        var count = 0
+    fun hardBrakes(g: List<GpsLines.Line.Point>): Int = hardBrakeIndices(g).size
+
+    /** Indices of the fixes where a hard brake began: a drop of [BRAKE_DROP_KMH] within [BRAKE_WINDOW_S]. */
+    fun hardBrakeIndices(g: List<GpsLines.Line.Point>): List<Int> {
+        val found = mutableListOf<Int>()
         var i = 0
         while (i < g.size) {
             val a = g[i]
@@ -81,13 +87,13 @@ object Trips {
                 }
             }
             if (hit >= 0) {
-                count++
+                found += i
                 i = hit + 1
             } else {
                 i++
             }
         }
-        return count
+        return found
     }
 
     private fun placeName(p: GpsLines.Line.Point, places: List<Place>): String =
