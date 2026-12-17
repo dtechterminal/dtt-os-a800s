@@ -4,7 +4,7 @@ Status: **open** (proposed, waiting for the owner), **decided** (owner confirmed
 
 | # | Decision | Recommendation / outcome | Status |
 |---|---|---|---|
-| D1 | Name and repo | Local repo `~/dtt-os-a800s`, registered in Orca. GitHub remote (e.g. a private `dtechterminal/dtt-os-a800s`) only when the owner asks. | open |
+| D1 | Name and repo | Local repo `~/dtt-os-a800s`, registered in Orca; private GitHub remote `dtechterminal/dtt-os-a800s` (created 18 Dec 2026). | decided |
 | D2 | Recorder language | Rust, calling SigmaStar's C media libraries | open |
 | D3 | camweb language | Keep Go for now; a Rust rewrite would match DTT OS and shrink the binary (about 2 weeks) | open |
 | D4 | Slot rollback | Change only bootloader environment (boot command, boot counter) from Linux; never write the bootloader binary | open |
@@ -15,6 +15,9 @@ Status: **open** (proposed, waiting for the owner), **decided** (owner confirmed
 | D9 | No 70mai signing | Never reverse-engineer or reuse the 70mai app's signing or forge 70mai signatures; our app uses our API only | decided |
 | D10 | Connection model | App-only Wi-Fi link (`WifiNetworkSpecifier`) + Companion Device Manager pairing + 6-digit code; phone-side triggers; no Bluetooth | decided |
 | D11 | Camera display budget | §7 rules in PLAN.md | decided |
+| D12 | App stack | Android app in Kotlin with Jetpack Compose (Material 3 Expressive), because pairing (Companion Device Manager), the app-only Wi-Fi link, triggers, the Quick Settings tile, the widget and Android Auto (templated Car App Library) are platform APIs. Shared logic goes in a Rust core library `core/`: API client and HMAC signing, clip-name and GPS-log parsing, trips and G-force, Incident pack hash checks. Reused by camweb and any desktop viewer. No GPUI on Android (no official support; third-party `gpui-mobile` is early) or on the camera (no GPU). GPUI only for a possible desktop viewer. Decided 18 Dec 2026. | decided |
+| D13 | Rust ↔ Kotlin bindings | UniFFI (generated Kotlin bindings; MPL-2.0, so it needs the owner's licence exception) vs hand-written JNI with the `jni` crate (MIT/Apache). Recommendation: UniFFI. It is only a build-time generator plus a small runtime crate, with file-level copyleft only. | open |
+| D14 | Phase 0 recovery test | Run it ([PHASE0.md](PHASE0.md) step 8): reflash the installed build with `FORCEUPD.txt`, on DC power, only after the backup is verified in two places. The vendor update rewrites the boot chain and resets settings, but Phase 1 depends on knowing this path works on this unit. The alternative is to skip it and rely on the backup plus the programmer as the last resort. | open |
 | UI-1 | Colour | Follow the wallpaper; indigo #4355B9 fallback; recording red and heat amber fixed | open |
 | UI-2 | Navigation | Hub with no tab bar (draft 3) vs four tabs (draft 2). Recommendation: hub | open |
 | UI-3 | Pairing code vs QR | Code (prototype) | open |

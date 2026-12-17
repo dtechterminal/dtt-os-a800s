@@ -39,7 +39,13 @@ Replace everything on the camera above the bootloader with our own system: no te
 | rootfs (ramfs initrd) | Stock OS | Unused or a third fallback |
 | customer (squashfs) | 70mai apps, audio, UI | Read-only system: our components, assets, SigmaStar libraries |
 | UBI `edog` + `miservice` | Speed-camera data, settings | `pkg` (component updates) and `data` (settings, keys, logs) |
-| MISC (littlefs) | Factory data | Read-only |
+| MISC (littlefs) | Boot logo and scripts (rewritten by every SD update) | Ours or unused |
+| KEY_CUST | Probably per-unit factory data (never written by an SD update) | Read-only |
+
+Predicted from the 350d 2.2.31ww image, to confirm in Phase 0 ([PHASE0.md](PHASE0.md) step 5):
+- 13 partitions on 128 MiB SPI NAND. CIS is hidden from Linux.
+- KERNEL and RECOVERY are 4 MiB each, but `bootcmd` reads only 2.25 MiB of the kernel and 7.5 MiB of rootfs. A larger slot image needs an env change (D4).
+- RECOVERY is booted only when KERNEL fails its image check, and both use the same rootfs, so it is not an independent slot B yet.
 
 ## §5 Components
 
@@ -48,6 +54,8 @@ Replace everything on the camera above the bootloader with our own system: no te
 - `netd`: camera hotspot (5 GHz, channels 36–48, WPA2/WPA3, per-camera passphrase, no internet route advertised), home Wi-Fi client, mDNS `dashcam.local`, home sync.
 - `shell`: the camera display (§7 rules).
 - `powerd`: temperatures, battery, ignition, watchdog, heat steps, clean shutdown.
+- `core` (Rust library, D12): API client and HMAC signing, clip-name and GPS-log parsing, trips and G-force, Incident pack hash checks. Used by the Android app (Kotlin bindings, D13) and by camweb and any desktop viewer.
+- `app` (Kotlin, Jetpack Compose, Material 3 Expressive, D12): the Android app, Quick Settings tile, widget and Android Auto.
 - `updater`: the DTT OS updater design (Ed25519-signed manifest, counter, zstd deltas, restart scopes), delivered by the phone or home Wi-Fi; SD card as the last resort.
 
 ## §6 Connection model
@@ -57,6 +65,12 @@ Replace everything on the camera above the bootloader with our own system: no te
 - Pairing once: Companion Device Manager association, then a 6-digit code shown on the camera display. The association lets later connection requests skip the prompt. To be verified on the owner's phones before Phase 1 (spike).
 - Triggers: car Bluetooth or Android Auto connecting, driving detection, Quick Settings tile, home-screen widget (UI-6).
 - At home the camera joins home Wi-Fi itself and syncs events to the owner's own server.
+- Conditions found in AOSP source (not yet tested on a phone; see [spikes/connect/README.md](../spikes/connect/README.md)):
+  - The association skips the prompt only for a request that names the SSID and the exact BSSID recorded at pairing. So the hotspot BSSID must stay fixed (no MAC randomisation, same BSSID on the 2.4 GHz fallback).
+  - There is no association check on Android 10.
+  - Requests are accepted only from a foreground app or foreground service, so the triggers need a foreground service.
+  - STA+STA needs the phone's support flag, a free second interface and targetSdk ≥ 31. Otherwise the app-only link replaces the phone's own Wi-Fi, or the request fails.
+  - The CDM SSID filter matches anywhere in the name, so it must be anchored: `^DTT-A800S-[0-9A-F]{4}$`.
 
 ## §7 UI and performance rules
 
@@ -87,14 +101,19 @@ Budgets (first targets, measured in Phase 0): our services under 15% CPU while r
 
 - The bootloader checks the SD card for `FW_DR2800.bin` at boot and flashes it if newer, or if `FORCEUPD.txt` is present, only on DC power.
 - Our images never include IPL, IPL_CUST, UBOOT or CIS, so this path always survives.
-- `Apk_USB_Serial.txt` on the SD card sets the boot flag `fa=usbse`, which likely enables a USB serial console under Linux (unconfirmed on stock; ours will make it the default console).
+- Found in the 350d image (to confirm; see [PHASE0.md](PHASE0.md)):
+  - The vendor `FW_DR2800.bin` update itself rewrites CIS, IPL, IPL_CUST and UBOOT, saves the env and erases UBI (settings reset). So the recovery path writes the boot chain, and a power cut in its first seconds is the one failure it cannot repair.
+  - U-Boot checks a plain MD5 trailer and compares PackTime (`FORCEUPD.txt` overrides).
+  - Whether U-Boot accepts an image without the boot-chain sections is unknown. Phase 1 must test it before relying on it.
+  - A button force update also exists (Power + Right, per the 350d README).
+- `Apk_USB_Serial.txt` on the SD card sets the boot flag `fa=usbse`, which was thought to enable a USB serial console. Nothing in the Linux userland reads it, and the UI checks the command line for a factory mode, so a factory mode is more likely (optional test: PHASE0.md step 9). Ours will make a serial console the default.
 - Last resort: clip and programmer on the SPI NAND.
 
 ## §9 Phases
 
 | Phase | Result | Main risk |
 |---|---|---|
-| 0. Groundwork | Full flash backup, partition sizes, SD recovery tested on purpose, measured CPU/RAM/SD budgets | None, read-only |
+| 0. Groundwork | Full flash backup, partition sizes, SD recovery tested on purpose, measured CPU/RAM/SD budgets | Backup and measurements are read-only. The recovery test reflashes with the vendor path, boot chain included (D14) |
 | 1. Our OS | Buildroot userland on the stock kernel; stock `cardv` still records; our Wi-Fi, init, camweb, signed updates; telnet and shared SSH keys gone | Low: SD recovery |
 | 2. `recorderd` | Replaces `cardv`: front and rear, power-safe clips, GPS, G-sensor, parking | High |
 | 3. `shell` + `powerd` | Camera display, heat steps, ignition-based parking | Medium |
@@ -104,5 +123,5 @@ Budgets (first targets, measured in Phase 0): our services under 15% CPU while r
 ## §10 Next actions
 
 1. ~~Apply review changes to the design canvas~~ done 18 Dec 2026 (canvas version `1797536476-c40f`).
-2. Connection spike app: verify CDM auto-approval and STA+STA concurrency on the owner's phones against any 5 GHz access point.
-3. Phase 0 checklist for the owner's camera: label check (A800S vs A800), flash backup, recovery test, measurements.
+2. Connection spike app: built 18 Dec 2026 in [spikes/connect/](../spikes/connect/) (not yet run). Owner: install it on each phone and run it against any 5 GHz access point, then fill in the results table in its README.
+3. Phase 0 checklist for the owner's camera: written 18 Dec 2026 as [PHASE0.md](PHASE0.md), with read-only scripts in [tools/phase0/](../tools/phase0/README.md) (not yet run on the camera). Owner: steps 1–7, then decide D14 before step 8.

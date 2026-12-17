@@ -7,9 +7,11 @@ Our own firmware and companion app for the 70mai A800S dash cam (A800S-1 with th
 | `camweb/` | §5 | Local API and web UI, served by the camera (Go, static ARM binary). Talks to the stock recorder today; to `recorderd` from Phase 2. | Works against a mock camera and an ARM test harness. Not yet run on real hardware. |
 | `design/` | §7 | UI design: the Claude Design canvas (link and working copies) and the first draft. | Draft 3 under review. |
 | `docs/research/` | §2 | What the stock firmware does, with evidence: hardware, recovery, heat limits, radios. | Current for firmware 2.2.31ww. |
+| `spikes/connect/` | §6, §10 | Throwaway Android app that checks two things on the owner's phones: whether pairing lets later connections skip the prompt (CDM), and whether the phone can stay on its own Wi-Fi at the same time (STA+STA). | Builds (latest stable toolchain, 70 logic checks pass). Not yet run on a phone. |
+| `docs/PHASE0.md`, `tools/phase0/` | §9, §10 | Phase 0 checklist for the owner. A read-only collection script for the camera (backup, system facts, budget sampling; refuses to run if it contains a flash-writing command) and a computer-side helper to verify the backup and summarise the samples. | 16 tests pass against a fake camera (sh, dash, busybox 1.36). Not yet run on the camera (busybox 1.20). |
 | `tools/firmware/` | §2 | Firmware split and ARM disassembly helpers used for the research. | Working. |
 
-Planned components (not started): `recorderd/` (Rust recorder), `netd/`, `shell/` (camera display), `powerd/`, `updater/`, `app/` (Android, Jetpack Compose, Material 3 Expressive).
+Planned components (not started): `recorderd/` (Rust recorder), `netd/`, `shell/` (camera display), `powerd/`, `updater/`, `core/` (shared Rust library, D12), `app/` (Android, Kotlin, Jetpack Compose, Material 3 Expressive, D12).
 
 Rules for everyone working here:
 - Never write the boot chain (IPL, IPL_CUST, UBOOT, CIS). It holds the SD-card recovery.
