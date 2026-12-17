@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0e1116">
+<title>Dash cam</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">A800S</div>
+  <div class="status" id="status">
+    <span class="pill" id="st-rec"><span class="dot"></span><span class="txt">…</span></span>
+    <span class="pill" id="st-sd">SD …</span>
+    <span class="pill hide" id="st-rear">Rear</span>
+    <span class="pill warn hide" id="st-offline">Offline</span>
+  </div>
+</header>
+
+<main>
+  <!-- LIVE -->
+  <section id="view-live" class="view">
+    <div class="player">
+      <video id="live-video" muted playsinline autoplay disablepictureinpicture></video>
+      <div class="player-msg" id="live-msg">Tap Start to view the camera</div>
+      <div class="player-stats" id="live-stats"></div>
+    </div>
+    <div class="row">
+      <div class="seg" id="live-cam">
+        <button data-cam="front" class="on">Front</button>
+        <button data-cam="rear">Rear</button>
+      </div>
+      <button class="btn primary" id="live-toggle">Start</button>
+    </div>
+    <div class="row">
+      <button class="btn" id="live-photo">Take photo</button>
+      <button class="btn" id="live-rec">Stop recording</button>
+    </div>
+    <p class="hint">Live view pauses when you leave this tab. The camera keeps recording to the SD card.</p>
+  </section>
+
+  <!-- ALBUM -->
+  <section id="view-album" class="view hide">
+    <div class="chips" id="album-cats"></div>
+    <div class="row">
+      <div class="seg" id="album-cam">
+        <button data-cam="front" class="on">Front</button>
+        <button data-cam="rear">Rear</button>
+      </div>
+      <button class="btn small" id="album-select">Select</button>
+      <button class="btn small" id="album-refresh" aria-label="Refresh">↻</button>
+    </div>
+    <div class="grid" id="album-grid"></div>
+    <div class="center"><button class="btn hide" id="album-more">Load more</button></div>
+    <p class="empty hide" id="album-empty">No files here.</p>
+    <div class="selbar hide" id="album-selbar">
+      <span id="album-selcount">0 selected</span>
+      <button class="btn small" id="album-seldl">Download</button>
+      <button class="btn small danger" id="album-seldel">Delete</button>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="view-settings" class="view hide">
+    <div id="settings-groups"></div>
+    <details class="card" id="raw-card">
+      <summary>Advanced: all camera values (nvconf)</summary>
+      <p class="hint">Raw values stored by the firmware. Changing them here only saves the value. Many take effect after a restart. Wrong values can make the camera misbehave.</p>
+      <input type="search" id="raw-filter" placeholder="Filter keys">
+      <div class="seg small" id="raw-type">
+        <button data-type="0" class="on">Camera</button>
+        <button data-type="1" >Network</button>
+      </div>
+      <table class="kv" id="raw-table"></table>
+    </details>
+  </section>
+
+  <!-- DEVICE -->
+  <section id="view-device" class="view hide">
+    <div class="card">
+      <h2>Camera</h2>
+      <dl class="info" id="dev-info"></dl>
+      <div class="row wrap">
+        <button class="btn primary" id="dev-synctime">Sync time from this phone</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Storage</h2>
+      <div class="bar"><div class="bar-fill" id="sd-bar"></div></div>
+      <p id="sd-text" class="hint"></p>
+      <table class="kv" id="sd-table"></table>
+      <div class="row wrap"><button class="btn danger" id="dev-format">Format SD card</button></div>
+    </div>
+
+    <div class="card">
+      <h2>GPS trips</h2>
+      <select id="gps-files"></select>
+      <div class="gps-wrap"><svg id="gps-svg" viewBox="0 0 400 300" preserveAspectRatio="xMidYMid meet"></svg></div>
+      <p class="hint" id="gps-text">No map tiles are loaded, so your location never leaves the camera.</p>
+      <div class="row wrap">
+        <button class="btn" id="gps-gpx" disabled>Download GPX</button>
+        <a class="btn" id="gps-raw" href="#" download>Raw log</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Wi-Fi &amp; startup (config.txt)</h2>
+      <p class="hint">The custom firmware reads <code>config.txt</code> from the SD card at boot. Restart the camera to apply changes.</p>
+      <form id="cfg-form" class="form"></form>
+      <div class="row wrap">
+        <button class="btn primary" id="cfg-save">Save</button>
+        <button class="btn" id="cfg-rawtoggle">Edit as text</button>
+      </div>
+      <textarea id="cfg-raw" class="hide" rows="12" spellcheck="false"></textarea>
+    </div>
+
+    <div class="card">
+      <h2>Firmware update</h2>
+      <p class="hint">Choose a <code>FW_DR2800.bin</code> image. It is copied to the SD card and installed on the next restart. Official firmware replaces the custom firmware, and this app stops starting automatically.</p>
+      <input type="file" id="fw-file" accept=".bin,application/octet-stream">
+      <label class="check"><input type="checkbox" id="fw-force" checked> Force install even if the version matches (FORCEUPD.txt)</label>
+      <div class="bar hide" id="fw-progress"><div class="bar-fill" id="fw-bar"></div></div>
+      <p class="hint" id="fw-text"></p>
+      <div class="row wrap">
+        <button class="btn primary" id="fw-upload" disabled>Upload</button>
+        <button class="btn hide" id="fw-reboot">Restart to install</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Maintenance</h2>
+      <div class="row wrap">
+        <button class="btn" id="dev-reboot">Restart camera</button>
+        <button class="btn danger" id="dev-reset">Factory reset</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Privacy</h2>
+      <p class="hint">This app runs on the camera and only talks to the camera. It has no analytics, accounts, cloud or third-party code. The browser blocks connections to any other server (Content-Security-Policy).</p>
+      <p class="hint" id="dev-mock"></p>
+    </div>
+  </section>
+</main>
+
+<nav class="tabs">
+  <a href="#live" data-view="live">Live</a>
+  <a href="#album" data-view="album">Album</a>
+  <a href="#settings" data-view="settings">Settings</a>
+  <a href="#device" data-view="device">Device</a>
+</nav>
+
+<div class="modal hide" id="viewer">
+  <div class="modal-bar">
+    <button class="btn small" id="v-close">✕</button>
+    <span id="v-title"></span>
+    <span class="spacer"></span>
+    <div class="seg small hide" id="v-quality">
+      <button data-q="sub" class="on">Preview</button>
+      <button data-q="full">Original</button>
+    </div>
+  </div>
+  <div class="modal-body">
+    <video id="v-video" controls playsinline class="hide"></video>
+    <img id="v-img" class="hide" alt="">
+    <p class="player-msg hide" id="v-msg"></p>
+  </div>
+  <div class="modal-bar">
+    <button class="btn small" id="v-prev">‹ Prev</button>
+    <span class="spacer" id="v-meta"></span>
+    <a class="btn small" id="v-dl" href="#">Download</a>
+    <button class="btn small danger" id="v-del">Delete</button>
+    <button class="btn small" id="v-next">Next ›</button>
+  </div>
+</div>
+
+<div class="toast hide" id="toast"></div>
+
+<script src="live.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
