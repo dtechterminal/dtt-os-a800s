@@ -1,0 +1,17 @@
+[package]
+name = "fwtool"
+version = "0.1.0"
+description = "Firmware analysis helpers for the A800S research: split, sym, plt, xref, da"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fwtool"
+path = "src/main.rs"
+
+[dependencies]
+# Bundles the capstone C library (BSD-3-Clause); ARM only, full (non-diet) build.
+capstone = { version = "0.14.0", default-features = false, features = ["std", "full", "arch_arm"] }
+md-5 = "0.11.0"
+object = { version = "0.41.1", default-features = false, features = ["read_core", "elf", "std"] }

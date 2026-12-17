@@ -1,6 +1,6 @@
 # A800S stock firmware: findings
 
-Source: official `FW_DR2800.bin` 2.2.30ww and 2.2.31ww (packed 2026-02-04), split with `tools/firmware/split.py`. Firmware images are not in this repo. Evidence is given as the file and string or function it comes from.
+Source: official `FW_DR2800.bin` 2.2.30ww and 2.2.31ww (packed 2026-02-04), split with `fwtool split` ([tools/firmware](../../tools/firmware/)). Firmware images are not in this repo. Evidence is given as the file and string or function it comes from.
 
 ## Model and chip
 
@@ -55,7 +55,7 @@ The only functional change: `libzkgui.so` raises the year cap from 2026 to 2037 
 
 What the comparison showed:
 - All four have a valid `MYMD5` trailer.
-- Split per partition with `tools/firmware/split.py`, CIS, IPL, IPL_CUST, UBOOT, KERNEL and the `edog`/`miservice` volumes are identical across all four. The non-stock builds change only customer, MISC and rootfs.
+- Split per partition with `fwtool split` (`tools/firmware`), CIS, IPL, IPL_CUST, UBOOT, KERNEL and the `edog`/`miservice` volumes are identical across all four. The non-stock builds change only customer, MISC and rootfs.
 - So any of these images rewrites the same boot chain on update.
 - Match the camera's `fw_printenv` `PackTime` against this table to identify the installed build (PHASE0.md step 8).
 

@@ -4,6 +4,8 @@
 resolver = "3"
 members = [
     "contracts/vectors/gen",
+    "tools/phase0",
+    "tools/firmware",
 ]
 
 [workspace.package]

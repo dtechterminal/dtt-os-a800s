@@ -8,8 +8,8 @@ Status: tested against a fake camera tree on macOS (`sh`, `dash`) and on busybox
 |---|---|---|
 | `phase0.sh` | camera | Read-only collector: `info`, `backup`, `sample MINUTES [SECS]`, `all MINUTES [SECS]`, `selfcheck`. Writes only to `/mnt/mmc/phase0/out/<date>-<mode>/`. |
 | `autorun_phase0.sh` | camera | One-shot launcher for the 350d firmware's SD autorun. Reads its arguments from `/mnt/mmc/phase0/run.txt` (default `backup`). |
-| `phase0_host.py` | computer | `verify` a backup, `summary` of the samples, `compare` two backups, `fwcheck` an SD update image. Python 3 standard library only. |
-| `test_phase0.py` | computer | Tests for all of the above. |
+| `src/` (crate `phase0-host`) | computer | `verify` a backup, `summary` of the samples, `compare` two backups, `fwcheck` an SD update image. Rust; exit status 0 = PASS, 1 = FAIL, 2 = usage error. |
+| `tests/phase0.rs` | computer | Tests for all of the above (`cargo test`). |
 
 ## Safety
 
@@ -42,25 +42,25 @@ sh /mnt/mmc/phase0/phase0.sh backup
 nohup sh /mnt/mmc/phase0/phase0.sh sample 25 >/dev/null 2>&1 &   # survives the telnet session ending
 ```
 
-On the computer, with the card's `phase0/out/<folder>` copied somewhere outside the repo:
+On the computer, from the repo, with the card's `phase0/out/<folder>` copied somewhere outside the repo:
 
 ```sh
-python3 -I tools/phase0/phase0_host.py verify  ~/a800s-phase0/20261220-101500-backup
-python3 -I tools/phase0/phase0_host.py summary ~/a800s-phase0/20261220-103000-all
-python3 -I tools/phase0/phase0_host.py compare ~/a800s-phase0/<before> ~/a800s-phase0/<after>
-python3 -I tools/phase0/phase0_host.py fwcheck ~/a800s-fw/FW_DR2800.bin --env ~/a800s-phase0/<backup>
+cargo run --release -p phase0-host -- verify  ~/a800s-phase0/20261220-101500-backup
+cargo run --release -p phase0-host -- summary ~/a800s-phase0/20261220-103000-all [--replaced cardv,zkgui]
+cargo run --release -p phase0-host -- compare ~/a800s-phase0/<before> ~/a800s-phase0/<after>
+cargo run --release -p phase0-host -- fwcheck ~/a800s-fw/FW_DR2800.bin --env ~/a800s-phase0/<backup>
 sh tools/phase0/phase0.sh selfcheck      # works on the computer too
 ```
 
 ## How to test
 
 ```sh
-python3 -I tools/phase0/test_phase0.py                    # sh and dash
-PHASE0_DOCKER=1 python3 -I tools/phase0/test_phase0.py    # also busybox ash in alpine:3.20 (--network none)
+cargo test -p phase0-host                    # sh and dash (if installed)
+PHASE0_DOCKER=1 cargo test -p phase0-host    # also busybox ash in alpine:3.20 (--network none)
 docker run --rm -v "$PWD/tools/phase0:/mnt:ro" koalaman/shellcheck:stable -s busybox /mnt/phase0.sh /mnt/autorun_phase0.sh
 ```
 
-The tests build a fake camera (`/proc/mtd`, `/dev/mtdN` files with a valid U-Boot environment, `/sys/class/mtd` and `ubi`, temperatures, processes, stub commands). They run every mode through `PHASE0_ROOT` and `PHASE0_SD`, then check the following:
+Temp files go to `$PHASE0_TEST_TMP` if set, else the system temp folder. The tests build a fake camera (`/proc/mtd`, `/dev/mtdN` files with a valid U-Boot environment, `/sys/class/mtd` and `ubi`, temperatures, processes, stub commands). They run every mode through `PHASE0_ROOT` and `PHASE0_SD`, then check the following:
 
 - the images match the fake devices byte for byte;
 - `verify` passes, and fails on a flipped byte, a truncated image or a differing re-read;
@@ -73,3 +73,4 @@ The tests build a fake camera (`/proc/mtd`, `/dev/mtdN` files with a valid U-Boo
 
 - Camera userland facts come from the update-script header and rootfs of the 350d `FW_DR2800.bin` (PackTime `20260824145138`), checked outside the repo. They are cited in docs/PHASE0.md §Evidence: busybox 1.20.2 applets (`dd`, `sha256sum`, `md5sum`, `nanddump`, `tar`, `top`), `/etc/fw_env.config` = `/dev/mtd5`, autorun sourcing in `/bootconfig/bin/check_for_mmc.sh`, and the sysfs temperature paths in `libzkgui.so`.
 - Temperature paths and the 85 °C cut-off: [docs/research/a800s-firmware.md](../../docs/research/a800s-firmware.md) §Heat.
+- `phase0-host` is a port of the former `phase0_host.py` (D3: Rust only, 18 Dec 2026). Before the Python was deleted, both were run on the same 210 inputs (the test's synthetic samples, 80 randomised noisy sample files, fake-camera backups with damage, `compare`, `fwcheck` on test images and on the four images in `~/a800s-firmware/`, usage errors) and gave identical output and exit codes.

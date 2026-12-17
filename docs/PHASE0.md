@@ -4,6 +4,8 @@ Draft, 18 Dec 2026. PLAN §9 Phase 0 and §10 action 3. Scripts are in [tools/ph
 
 The owner does every step on the camera; agents never touch it (D8). Steps 1–7 only **read** the flash. Step 8 (recovery test) **writes** the flash on purpose and is marked RISKY. Step 9 is optional and its risk is unknown. Do the steps in order and do not start step 8 before step 4 has passed.
 
+All `cargo run` commands below are run from the repo folder (`cd ~/dtt-os-a800s`).
+
 Hard rules: never write IPL, IPL_CUST, UBOOT or CIS with our own images. No 70mai firmware or backup files in the repo (the backup contains 70mai firmware *and* your secrets). Phase 0 is read-only apart from step 8.
 
 ## What you need
@@ -11,7 +13,7 @@ Hard rules: never write IPL, IPL_CUST, UBOOT or CIS with our own images. No 70ma
 - The camera running the 350d custom firmware, with `config.txt` and, if you want telnet, `telnet=1`.
 - The SD card you record on, with at least **512 MB free**. Leave the recordings on it.
 - A mains USB power adapter and cable for the camera (DC power). Do not use the car while cranking or a power bank that switches off.
-- A computer with Python 3 and an SD card reader, plus a folder **outside the repo** for the results, e.g. `~/a800s-phase0/`.
+- A computer with Rust ([rustup](https://rustup.rs); the repo pins the toolchain in `rust-toolchain.toml`) and an SD card reader, plus a folder **outside the repo** for the results, e.g. `~/a800s-phase0/`.
 - For step 8 only: the exact `FW_DR2800.bin` you installed (the 350d zip) and `FORCEUPD.txt`, kept off-repo with their sha256. The known builds and their PackTimes are in [research/a800s-firmware.md](research/a800s-firmware.md#known-images-checked-18-dec-2026). Copies downloaded on 18 Dec 2026 are in `~/a800s-firmware/` (see its `SOURCES.md`).
 
 ## Order and risk
@@ -93,7 +95,7 @@ Pass: `DONE` says `RESULT=PASS`; the log shows `size N/N rc=0 ok` for every part
 
 ```sh
 mkdir -p ~/a800s-phase0 && cp -R /Volumes/<card>/phase0/out/<date>-backup ~/a800s-phase0/
-python3 -I tools/phase0/phase0_host.py verify ~/a800s-phase0/<date>-backup
+cargo run --release -p phase0-host -- verify ~/a800s-phase0/<date>-backup
 ```
 
 It checks the following:
@@ -154,7 +156,7 @@ Note that 350d raises the front bitrate to about 50 Mbit/s ("High quality video 
 4. Copy `phase0/out/<date>-sample` off the card and run:
 
 ```sh
-python3 -I tools/phase0/phase0_host.py summary ~/a800s-phase0/<date>-sample
+cargo run --release -p phase0-host -- summary ~/a800s-phase0/<date>-sample
 ffprobe -hide_banner /Volumes/<card>/Normal/Front/<a clip>.mp4   # optional: codec, resolution, fps, bitrate
 ffprobe -hide_banner /Volumes/<card>/Normal/Back/<a clip>.mp4
 ```
@@ -210,7 +212,7 @@ If the power is cut while the boot chain is being written (the first seconds), S
 Preconditions. Tick every one before you start:
 
 - [ ] Step 4 passed and the backup exists in two places off the card and off the repo.
-- [ ] The image is **the build that is installed now**. `python3 -I tools/phase0/phase0_host.py fwcheck <path>/FW_DR2800.bin --env ~/a800s-phase0/<date>-backup` says `RESULT: PASS`. That means:
+- [ ] The image is **the build that is installed now**. `cargo run --release -p phase0-host -- fwcheck <path>/FW_DR2800.bin --env ~/a800s-phase0/<date>-backup` says `RESULT: PASS`. That means:
   - the `MYMD5` trailer matches (U-Boot checks it: `UBOOT_MD5_SignKeyCheck`);
   - the flash type is `spinand`;
   - the image `PackTime` equals the installed `PackTime` from `fw_printenv`.
@@ -228,8 +230,8 @@ Procedure:
 4. Prepare the card as in step 2 (`run.txt` = `backup`), run step 3 again, then:
 
 ```sh
-python3 -I tools/phase0/phase0_host.py verify  ~/a800s-phase0/<after>
-python3 -I tools/phase0/phase0_host.py compare ~/a800s-phase0/<before> ~/a800s-phase0/<after>
+cargo run --release -p phase0-host -- verify  ~/a800s-phase0/<after>
+cargo run --release -p phase0-host -- compare ~/a800s-phase0/<before> ~/a800s-phase0/<after>
 ```
 
 Expected: IPL0, IPL_CUST0/1, UBOOT0/1, KERNEL, RECOVERY, rootfs, customer and KEY_CUST **identical**. MISC identical or changed. ENV changed (`forceupd`, `PackTime`). UBI changed. `fw_printenv` `PackTime` = image PackTime.
@@ -355,7 +357,7 @@ From the 350d image (Evidence below); stock 2.2.31ww may differ in details.
 
 ## Evidence
 
-- **E1** 350d `FW_DR2800.bin` from `Firmware/FW_DR2800_2.2.31ww.zip` in <https://github.com/350d/70Mai_A800S_Firmware> (55,636,051 bytes, sha256 `fe932ca8ff964bf2d69d1d824f7544345018e5152f86b05a57905e4a07ad3707`, header `#PackTime 20260824145138,spinand`). Examined outside the repo with `phase0_host.py fwcheck` and a header parser. The update script contains:
+- **E1** 350d `FW_DR2800.bin` from `Firmware/FW_DR2800_2.2.31ww.zip` in <https://github.com/350d/70Mai_A800S_Firmware> (55,636,051 bytes, sha256 `fe932ca8ff964bf2d69d1d824f7544345018e5152f86b05a57905e4a07ad3707`, header `#PackTime 20260824145138,spinand`). Examined outside the repo with `phase0-host fwcheck` (`tools/phase0`) and a header parser. The update script contains:
   - `writecis`;
   - `mtdparts del CIS` and `setenv mtdparts $(mtdparts),0xA0000(KEY_CUST),0x480000(MISC),0x3E00000(customer),-(UBI)`;
   - `nand erase.part UBI`, `ubi create edog 0x1000000`, `ubi create miservice 0xA00000`;
