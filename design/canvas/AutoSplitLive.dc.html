@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Android Auto beside Google Maps: camera view</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wdth,wght@8..144,75..125,300..900&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:inherit}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;margin:0;cursor:pointer;text-align:inherit}
+.sc{scrollbar-width:none}.sc::-webkit-scrollbar{display:none}
+.bg>*{transition:border-radius .3s cubic-bezier(.34,1.56,.64,1)}.bg>*:active{border-radius:16px!important}
+@media (prefers-reduced-motion: reduce){.bg>*{transition:none}}
+</style>
+</helmet>
+<div style="width: 960px; height: 540px; box-sizing: border-box; background: #000000; color: #e4e1e9; font-family: 'Google Sans Flex','Roboto Flex',Roboto,system-ui,sans-serif; display: flex; gap: 8px; padding: 8px"><div style="flex: 1; min-width: 0; position: relative; overflow: hidden; border-radius: 28px; background: #e6ece6"><img src="/_blob/6d8ec510928aaae491934457e5f39d69" alt="Navigation map with the route ahead (illustrated)" style="width: 100%; height: 100%; object-fit: cover; display: block"><span style="position: absolute; left: 16px; top: 16px; display: inline-flex; align-items: center; gap: 10px; height: 48px; padding: 0 18px; border-radius: 16px; background: #121318; color: #ffffff; font-size: 20px; font-weight: 600"><svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block; "><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h6a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6"/></svg>Google Maps · navigating</span></div><div style="flex: none; width: 372px; box-sizing: border-box; border-radius: 28px; background: #121318; padding: 16px; display: flex; flex-direction: column; gap: 10px"><header style="flex: none; height: 48px; display: flex; align-items: center; gap: 12px"><span style="width: 40px; height: 40px; border-radius: 20px; background: #bac3ff; color: #08218a; display: grid; place-items: center"><svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block; "><rect x="3" y="6" width="13" height="12" rx="2.5"/><path d="M16 10l5-3v10l-5-3"/></svg></span><h1 style="margin: 0; flex: 1; font-size: 26px; font-weight: 500; font-variation-settings: 'wdth' 112">A800S</h1><span style="display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 600"><span style="width: 12px; height: 12px; border-radius: 6px; background: #e5484d"></span>REC</span></header><div style="flex: 1; min-height: 0; position: relative; overflow: hidden; border-radius: 24px; background: #000000"><sc-if value="{{ rear }}" hint-placeholder-val="{{ true }}"><img src="/_blob/2bbb7b6f550c1132b766a67d1f6a9de6" alt="Illustrated rear-camera view of a car behind" style="width: 100%; height: 100%; object-fit: cover; display: block"></sc-if><sc-if value="{{ front }}"><img src="/_blob/b191f865dca91e4794436c4b9ab8a792" alt="Illustrated front-camera road scene, daytime" style="width: 100%; height: 100%; object-fit: cover; display: block"></sc-if><span style="position: absolute; left: 12px; top: 12px; display: inline-flex; align-items: center; height: 40px; padding: 0 14px; border-radius: 12px; background: #121318; color: #ffffff; font-size: 18px; font-weight: 600">{{ label }} · live</span></div><div role="group" aria-label="Camera" style="flex: none; display: flex; gap: 3px"><button type="button" aria-pressed="{{ vf.on }}" onClick="{{ vf.pick }}" style="flex: 1; height: 76px; border-radius: {{ vf.r }}; background: {{ vf.bg }}; color: {{ vf.fg }}; display: grid; place-items: center; font-size: 24px; font-weight: 600; transition: border-radius .3s cubic-bezier(.34,1.56,.64,1)">Front</button><button type="button" aria-pressed="{{ vr.on }}" onClick="{{ vr.pick }}" style="flex: 1; height: 76px; border-radius: {{ vr.r }}; background: {{ vr.bg }}; color: {{ vr.fg }}; display: grid; place-items: center; font-size: 24px; font-weight: 600; transition: border-radius .3s cubic-bezier(.34,1.56,.64,1)">Rear</button></div><div style="flex: none; display: flex; gap: 10px"><a href="AutoSplitStatus.dc.html" aria-label="Back to status" style="flex: none; width: 84px; height: 84px; border-radius: 28px; background: #292a2f; color: #e4e1e9; display: grid; place-items: center"><svg aria-hidden="true" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block; "><path d="M19 12H5M11 6l-6 6 6 6"/></svg></a><button type="button"  style="flex: 1; height: 84px; border-radius: 28px; background: #bac3ff; color: #08218a; display: flex; align-items: center; justify-content: center; gap: 14px; font-size: 24px; font-weight: 600"><svg aria-hidden="true" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block; "><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Lock clip</button></div></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 960, "height": 540}}'>
+class Component extends DCLogic {
+renderVals() {
+  const s = Object.assign({ cam: 'rear' }, this.state);
+  const b = (k, edge) => ({ on: s.cam === k, pick: () => this.setState({ cam: k }), bg: s.cam === k ? '#bac3ff' : '#43465a', fg: s.cam === k ? '#08218a' : '#e0e1f9', r: s.cam === k ? '38px' : edge });
+  return { front: s.cam === 'front', rear: s.cam === 'rear', label: s.cam === 'front' ? 'Front' : 'Rear', vf: b('front', '28px 8px 8px 28px'), vr: b('rear', '8px 28px 28px 8px') };
+}
+}
+</script>
+</body>
+</html>

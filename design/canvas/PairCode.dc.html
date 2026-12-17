@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Enter the pairing code</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wdth,wght@8..144,75..125,300..900&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:inherit}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;margin:0;cursor:pointer;text-align:inherit}
+.sc{scrollbar-width:none}.sc::-webkit-scrollbar{display:none}
+.bg>*{transition:border-radius .3s cubic-bezier(.34,1.56,.64,1)}.bg>*:active{border-radius:16px!important}
+@media (prefers-reduced-motion: reduce){.bg>*{transition:none}}
+.spr{transition:top .5s cubic-bezier(.3,1.3,.5,1),height .5s cubic-bezier(.3,1.3,.5,1)}.morph{transition:border-radius .35s cubic-bezier(.34,1.56,.64,1)}
+@media (prefers-reduced-motion: reduce){.spr,.morph{transition:none}}
+</style>
+</helmet>
+<div style="width: 412px; height: 915px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; position: relative; background: #121318; color: #e4e1e9; font-family: 'Google Sans Flex','Roboto Flex',Roboto,system-ui,sans-serif; font-size: 15px; line-height: 1.35"><header style="flex: none; display: flex; align-items: center; gap: 4px; padding: 28px 8px 0 8px; min-height: 56px"><a href="Pair.dc.html" aria-label="Back"  style="width: 48px; height: 48px; border-radius: 24px; display: grid; place-items: center; flex: none; color: #e4e1e9; background: transparent"><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block; "><path d="M19 12H5M11 6l-6 6 6 6"/></svg></a><h1 style="flex: 1; margin: 0; font-size: 22px; font-weight: 500; font-variation-settings: 'wdth' 112"></h1></header><div style="flex: 1; display: flex; flex-direction: column; padding: 4px 22px 20px; gap: 14px"><h1 style="margin: 0; font-size: 30px; line-height: 1.12; font-weight: 500; font-variation-settings: 'wdth' 112">Enter the code on the camera</h1><p style="margin: 0; color: #c7c5d0; font-size: 14.5px">The A800S display is showing a 6-digit code. It proves this phone is in the car.</p><div aria-hidden="true" style="align-self: center; margin: 8px 0; width: 252px; background: #18191c; border: 1px solid #46464f; border-radius: 16px; padding: 12px 12px 16px; display: flex; flex-direction: column; gap: 10px; align-items: center"><div style="width: 228px; height: 130px; background: #0d0e13; border-radius: 4px; color: #e4e1e9; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px"><span style="font-size: 9px">Pair a phone: enter this code in the app</span><span style="font-size: 28px; font-weight: 700; letter-spacing: .1em; color: #ffffff; font-variation-settings: 'wdth' 125">482 913</span><span style="font-size: 9px; color: #c7c5d0">DTT-A800S-7F2C · 2:00</span></div><div style="display: flex; gap: 22px"><span style="width: 30px; height: 6px; border-radius: 3px; background: #3d4046"></span><span style="width: 30px; height: 6px; border-radius: 3px; background: #3d4046"></span><span style="width: 30px; height: 6px; border-radius: 3px; background: #3d4046"></span><span style="width: 30px; height: 6px; border-radius: 3px; background: #3d4046"></span></div></div><label for="code" style="font-size: 13px; font-weight: 600; color: #bac3ff">Pairing code</label><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000 000" value="{{ code }}" onChange="{{ setCode }}" style="height: 76px; box-sizing: border-box; border: 2px solid #bac3ff; border-radius: 22px; background: #0d0e13; color: #e4e1e9; font-family: inherit; font-size: 36px; font-weight: 700; letter-spacing: .14em; text-align: center; font-variation-settings: 'wdth' 122; outline-offset: 2px"><p style="margin: 0; color: #c7c5d0; font-size: 13px">Code expires in 2:00. No code on the display? Press Menu on the camera, then Pair phone.</p><div style="flex: 1"></div><a href="PairDone.dc.html" style="flex: none; height: 56px; border-radius: 28px; background: #bac3ff; color: #08218a; display: flex; align-items: center; justify-content: center; gap: 10px; font-weight: 600; font-size: 16px"><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block; "><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Pair</a></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 412, "height": 915}}'>
+class Component extends DCLogic {
+renderVals() {
+  const s = Object.assign({ code: '482 9' }, this.state);
+  return { code: s.code, setCode: (e) => this.setState({ code: e.target.value }) };
+}
+}
+</script>
+</body>
+</html>

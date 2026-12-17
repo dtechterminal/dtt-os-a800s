@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Camera display: overheat shutdown warning</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wdth,wght@8..144,75..125,300..900&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:inherit}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;margin:0;cursor:pointer;text-align:inherit}
+.sc{scrollbar-width:none}.sc::-webkit-scrollbar{display:none}
+.bg>*{transition:border-radius .3s cubic-bezier(.34,1.56,.64,1)}.bg>*:active{border-radius:16px!important}
+@media (prefers-reduced-motion: reduce){.bg>*{transition:none}}
+</style>
+</helmet>
+<div style="width: 488px; height: 330px; box-sizing: border-box; background: #18191c; border-radius: 22px; padding: 20px 20px 16px; display: flex; flex-direction: column; align-items: center; gap: 10px; font-family: 'Google Sans Flex','Roboto Flex',Roboto,system-ui,sans-serif; color: #ffffff"><div style="width: 448px; height: 256px; flex: none; position: relative; overflow: hidden; border-radius: 6px; background: #121318"><div style="position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 0 44px; text-align: center"><span style="display: inline-flex; align-items: center; gap: 8px; background: #ffdcbd; color: #4a2800; border-radius: 12px; padding: 8px 16px; font-size: 22px; font-weight: 700; font-variation-settings: 'wdth' 115"><svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block; "><path d="M10 14V5a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0z"/><path d="M12 9v8"/></svg>Too hot: 85 °C</span><span style="font-size: 14px; font-weight: 600; color: #ffffff">The camera is switching off to protect itself.</span><span style="font-size: 12px; color: #e4e1e9">Recording has stopped and the last clip is saved. Let the camera cool down, then start it again.</span></div></div><div style="width: 448px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr))"><span style="height: 28px; display: grid; place-items: center"><span style="width: 56px; height: 12px; border-radius: 6px; background: #3d4046; display: block"></span></span><span style="height: 28px; display: grid; place-items: center"><span style="width: 56px; height: 12px; border-radius: 6px; background: #3d4046; display: block"></span></span><span style="height: 28px; display: grid; place-items: center"><span style="width: 56px; height: 12px; border-radius: 6px; background: #3d4046; display: block"></span></span><span style="height: 28px; display: grid; place-items: center"><span style="width: 56px; height: 12px; border-radius: 6px; background: #3d4046; display: block"></span></span></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 488, "height": 330}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

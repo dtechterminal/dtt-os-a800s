@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DTT OS for the 70mai A800S · UI design review</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,500;8..60,600&family=Roboto+Flex:opsz,wdth,wght@8..144,75..125,300..900&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,300..600,0..1,0&display=swap">
+<style>
+/* ---------- Review document: Claude design language (serif display, clay accent, quiet cards) ---------- */
+.doc {
+  --clay: #c96442;
+  --clay-soft: color-mix(in oklab, #c96442 14%, transparent);
+  --ink: var(--foreground, #1f1e1d);
+  --ink2: var(--muted-foreground, #6b6a68);
+  --line: var(--border, #e6e3dc);
+  --card: var(--card, #fbfaf7);
+  --f-serif: "Source Serif 4", "Tiempos Text", Georgia, serif;
+  --f-sans: var(--font-sans, ui-sans-serif), system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: var(--font-mono, ui-monospace), Menlo, monospace;
+  color: var(--ink); font-family: var(--f-sans); font-size: 15px; line-height: 1.55;
+  display: flex; flex-direction: column; gap: 56px; padding-block: 8px 48px;
+}
+.doc h1, .doc h2, .doc h3 { font-family: var(--f-serif); font-weight: 500; margin: 0; text-wrap: balance; letter-spacing: -.005em; }
+.doc h1 { font-size: 40px; line-height: 1.08; }
+.doc h2 { font-size: 28px; line-height: 1.15; }
+.doc h3 { font-size: 18px; }
+.doc p { margin: 0; max-width: 72ch; }
+.doc code { font-family: var(--f-mono); font-size: .86em; }
+.eyebrow { font-family: var(--f-mono); font-size: 11.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--clay); }
+.lede { font-size: 17px; color: var(--ink2); }
+.stack { display: flex; flex-direction: column; gap: 14px; }
+.pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill { font-size: 12.5px; padding: 3px 11px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink2); background: var(--card); }
+.pill b { color: var(--ink); font-weight: 600; }
+.note { border-left: 3px solid var(--clay); background: var(--clay-soft); padding: 12px 16px; border-radius: 0 var(--radius, 10px) var(--radius, 10px) 0; max-width: 80ch; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tbl th, .tbl td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.tbl th { font-weight: 600; color: var(--ink2); font-size: 12.5px; text-transform: uppercase; letter-spacing: .05em; }
+.tbl td:first-child { font-weight: 600; white-space: nowrap; }
+.tbl .old { color: var(--ink2); }
+.tag { display: inline-block; font-family: var(--f-mono); font-size: 10.5px; padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; color: var(--clay); white-space: nowrap; }
+.try { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 40px; align-items: start; }
+@media (max-width: 900px) { .try { grid-template-columns: minmax(0,1fr); justify-items: center; } }
+.side { display: flex; flex-direction: column; gap: 18px; }
+.side .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius, 12px); padding: 16px 18px; }
+.side ul { margin: 6px 0 0; padding-left: 18px; color: var(--ink2); }
+.side li { margin: 3px 0; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 28px 22px; }
+.gitem { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.gitem .cap { width: 100%; max-width: 250px; }
+.gitem .cap b { display: block; font-family: var(--f-serif); font-weight: 500; font-size: 16px; }
+.gitem .cap span { font-size: 13px; color: var(--ink2); }
+.spec { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.spec .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius, 12px); padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; }
+.spec .card p { color: var(--ink2); font-size: 14px; }
+.swatches { display: flex; gap: 6px; flex-wrap: wrap; }
+.sw { width: 44px; height: 44px; border-radius: 12px; display: flex; align-items: flex-end; padding: 4px; font: 9px/1 var(--f-mono); }
+.dec { counter-reset: d; display: flex; flex-direction: column; gap: 12px; }
+.dec .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius, 12px); padding: 14px 18px; display: grid; grid-template-columns: 64px minmax(0,1fr); gap: 4px 14px; }
+.dec .id { font-family: var(--f-mono); color: var(--clay); font-size: 13px; padding-top: 2px; }
+.dec .q { font-weight: 600; }
+.dec .r { grid-column: 2; color: var(--ink2); font-size: 14px; }
+.hero-shapes { display: flex; gap: 10px; align-items: center; }
+
+/* ---------- Phone + Material 3 Expressive mock (fixed palette, scoped) ---------- */
+.m3 {
+  --p: #4355b9; --on-p: #fff; --pc: #dee0ff; --on-pc: #00105c;
+  --s: #5b5d72; --sc: #e0e1f9; --on-sc: #181a2c;
+  --t: #8a4a6f; --tc: #ffd8ee; --on-tc: #3a0a2a;
+  --e: #ba1a1a; --ec: #ffdad6; --on-ec: #410002;
+  --rec: #e5484d; --ok: #1e8e5a; --okc: #c9f2dc; --warn: #a15c00; --warnc: #ffdcbd;
+  --sf: #fbf8ff; --sf0: #ffffff; --sf1: #f5f2fa; --sf2: #efedf4; --sf3: #eae7ef; --sf4: #e4e1e9;
+  --on-sf: #1b1b21; --on-sfv: #46464f; --ol: #767680; --olv: #c7c5d0;
+  --ff: "Roboto Flex", "Google Sans Flex", Roboto, system-ui, sans-serif;
+  font-family: var(--ff); color: var(--on-sf); -webkit-font-smoothing: antialiased;
+}
+.m3.dark {
+  --p: #bac3ff; --on-p: #08218a; --pc: #2a3da0; --on-pc: #dee0ff;
+  --sc: #43465a; --on-sc: #e0e1f9; --tc: #6e3357; --on-tc: #ffd8ee;
+  --sf: #121318; --sf0: #0d0e13; --sf1: #1b1b21; --sf2: #1f1f25; --sf3: #292a2f; --sf4: #34343a;
+  --on-sf: #e4e1e9; --on-sfv: #c7c5d0; --ol: #91909a; --olv: #46464f;
+}
+.ms { font-family: "Material Symbols Rounded"; font-weight: 400; font-style: normal; font-size: 22px; line-height: 1; letter-spacing: normal; text-transform: none; display: inline-block; white-space: nowrap; direction: ltr; font-variation-settings: "FILL" 0, "wght" 400, "opsz" 24; -webkit-font-feature-settings: "liga"; font-feature-settings: "liga"; user-select: none; }
+.ms.f { font-variation-settings: "FILL" 1, "wght" 500, "opsz" 24; }
+
+.phone { --w: 340px; --h: 724px; width: var(--w); height: var(--h); border-radius: 46px; background: #101114; padding: 10px; box-shadow: 0 30px 60px -30px rgba(0,0,0,.55), inset 0 0 0 1.5px #2c2e33; position: relative; flex: none; }
+.phone.sm { transform: scale(.68); transform-origin: top center; margin-bottom: calc(-724px * .32); }
+.scr { width: 100%; height: 100%; border-radius: 37px; overflow: hidden; background: var(--sf); position: relative; display: flex; flex-direction: column; }
+.sbar { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 22px 0 26px; font-size: 13px; font-weight: 600; color: var(--on-sf); position: relative; z-index: 3; }
+.sbar .ms { font-size: 16px; }
+.sbar .cut { position: absolute; left: 50%; top: 10px; width: 14px; height: 14px; border-radius: 50%; background: #000; transform: translateX(-50%); }
+.body { flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; position: relative; }
+.body::-webkit-scrollbar { display: none; }
+.navbar { flex: none; height: 74px; background: var(--sf2); display: flex; justify-content: space-around; align-items: flex-start; padding-top: 10px; }
+.navbar button { all: unset; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; font-weight: 500; color: var(--on-sfv); width: 64px; }
+.navbar .ind { width: 56px; height: 32px; border-radius: 16px; display: grid; place-items: center; transition: background .35s cubic-bezier(.34,1.56,.64,1), width .35s cubic-bezier(.34,1.56,.64,1); }
+.navbar button.on { color: var(--on-sf); font-weight: 700; }
+.navbar button.on .ind { background: var(--sc); color: var(--on-sc); }
+.navbar button.on .ms { font-variation-settings: "FILL" 1, "wght" 500, "opsz" 24; }
+.gest { height: 18px; flex: none; display: grid; place-items: center; background: inherit; }
+.gest i { width: 108px; height: 4px; border-radius: 2px; background: var(--on-sf); opacity: .35; }
+
+.topbar { display: flex; align-items: center; gap: 4px; padding: 4px 8px 0 16px; min-height: 52px; }
+.topbar .t { flex: 1; font-size: 20px; font-weight: 500; }
+.ib { all: unset; cursor: pointer; width: 40px; height: 40px; border-radius: 20px; display: grid; place-items: center; color: var(--on-sfv); }
+.ib:hover { background: color-mix(in oklab, var(--on-sf) 8%, transparent); }
+.big-title { padding: 6px 20px 2px; font-size: 34px; line-height: 1.08; font-weight: 500; font-variation-settings: "wdth" 112, "opsz" 40; letter-spacing: -.01em; }
+.sub { padding: 2px 20px 0; color: var(--on-sfv); font-size: 14px; }
+.pad { padding: 12px 16px; display: flex; flex-direction: column; gap: 12px; }
+.sect { font-size: 14px; font-weight: 600; color: var(--p); padding: 6px 4px 0; letter-spacing: .01em; }
+
+.hero { border-radius: 28px; overflow: hidden; position: relative; background: #000; aspect-ratio: 16/10; }
+.hero svg.road, .thumb svg, .vid svg { width: 100%; height: 100%; display: block; }
+.pip { position: absolute; right: 10px; bottom: 10px; width: 34%; aspect-ratio: 16/9; border-radius: 14px; overflow: hidden; outline: 2px solid rgba(255,255,255,.85); }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 10px; font-size: 13px; font-weight: 600; }
+.chip.rec { background: rgba(0,0,0,.55); color: #fff; backdrop-filter: blur(6px); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--rec); animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(.6); opacity: .55; } }
+.hero .chip.rec { position: absolute; left: 12px; top: 12px; }
+
+/* M3E connected button group */
+.bgroup { display: flex; gap: 2px; }
+.bgroup button { all: unset; cursor: pointer; flex: 1; height: 56px; display: flex; align-items: center; justify-content: center; gap: 8px; background: var(--sc); color: var(--on-sc); font-weight: 600; font-size: 15px; border-radius: 8px; transition: border-radius .3s cubic-bezier(.34,1.56,.64,1), flex .3s cubic-bezier(.34,1.56,.64,1); }
+.bgroup button:first-child { border-radius: 28px 8px 8px 28px; }
+.bgroup button:last-child { border-radius: 8px 28px 28px 8px; }
+.bgroup button:active, .bgroup button.press { border-radius: 16px; flex: 1.25; }
+.bgroup button.prim { background: var(--p); color: var(--on-p); }
+.bgroup.sm button { height: 40px; font-size: 13.5px; }
+.bgroup.sm button:first-child { border-radius: 20px 6px 6px 20px; }
+.bgroup.sm button:last-child { border-radius: 6px 20px 20px 6px; }
+.bgroup.sm button.sel { background: var(--p); color: var(--on-p); border-radius: 20px; }
+
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tile { all: unset; cursor: pointer; background: var(--sf1); border-radius: 24px; padding: 14px; display: flex; flex-direction: column; gap: 6px; min-height: 96px; box-sizing: border-box; }
+.tile .k { font-size: 12.5px; color: var(--on-sfv); display: flex; align-items: center; gap: 6px; }
+.tile .k .ms { font-size: 18px; }
+.tile .v { font-size: 24px; font-weight: 600; font-variation-settings: "wdth" 110, "opsz" 32; line-height: 1.1; }
+.tile .h { font-size: 12px; color: var(--on-sfv); }
+.tile.wide { grid-column: span 2; flex-direction: row; align-items: center; min-height: 0; }
+.okchip { background: var(--okc); color: #0a3d25; border-radius: 8px; font-size: 11.5px; font-weight: 700; padding: 2px 8px; align-self: flex-start; }
+.warnchip { background: var(--warnc); color: #4a2800; border-radius: 8px; font-size: 11.5px; font-weight: 700; padding: 2px 8px; align-self: flex-start; }
+.wavy { width: 100%; height: 14px; display: block; }
+
+.carousel { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+.carousel .c { flex: none; height: 150px; border-radius: 24px; overflow: hidden; position: relative; background: #000; }
+.carousel .c:nth-child(1) { width: 190px; } .carousel .c:nth-child(2) { width: 110px; } .carousel .c:nth-child(3) { width: 56px; }
+.carousel .lbl { position: absolute; left: 10px; bottom: 10px; color: #fff; font-size: 12.5px; font-weight: 600; text-shadow: 0 1px 6px rgba(0,0,0,.6); }
+.carousel .c .badge { position: absolute; left: 10px; top: 10px; }
+.badge { display: inline-flex; align-items: center; gap: 3px; background: rgba(0,0,0,.55); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 7px 2px 5px; border-radius: 8px; }
+.badge .ms { font-size: 14px; }
+.badge.ev { background: var(--rec); }
+
+.banner { background: var(--tc); color: var(--on-tc); border-radius: 24px; padding: 12px 14px; display: flex; gap: 12px; align-items: center; cursor: pointer; }
+.banner .ms { font-size: 26px; }
+.banner b { display: block; font-size: 14.5px; }
+.banner span { font-size: 12.5px; opacity: .85; }
+
+/* Live */
+.live .scr { background: #000; }
+.live .sbar { color: #fff; }
+.vid { position: relative; flex: 1; background: #000; overflow: hidden; }
+.vid .main { position: absolute; inset: 0; }
+.vid .main svg { width: 100%; height: 100%; object-fit: cover; }
+.vid .pip { width: 44%; right: 12px; bottom: 120px; border-radius: 18px; }
+.vid .tl { position: absolute; left: 12px; top: 8px; display: flex; gap: 6px; }
+.vid .meta { position: absolute; left: 14px; bottom: 132px; color: #fff; font-size: 12px; line-height: 1.35; text-shadow: 0 1px 4px rgba(0,0,0,.8); font-variant-numeric: tabular-nums; }
+.vid .meta b { font-size: 30px; font-weight: 600; font-variation-settings: "wdth" 120, "opsz" 40; display: block; line-height: 1; }
+.ftool { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; background: #2a2b31; border-radius: 999px; padding: 6px; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+.ftool .ib { color: #e4e1e9; width: 44px; height: 44px; border-radius: 22px; }
+.ftool .fab { all: unset; cursor: pointer; width: 60px; height: 60px; border-radius: 18px; background: var(--rec); color: #fff; display: grid; place-items: center; margin: 0 4px; transition: border-radius .35s cubic-bezier(.34,1.56,.64,1); }
+.ftool .fab.stopped { border-radius: 30px; background: #ffdad6; color: #410002; }
+.ftool .fab .ms { font-size: 28px; }
+.ftool .ib.on { background: #43465a; }
+
+/* Library */
+.filters { display: flex; gap: 8px; overflow-x: auto; padding: 4px 16px 6px; scrollbar-width: none; }
+.fchip { all: unset; cursor: pointer; height: 32px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--olv); font-size: 13.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--on-sfv); }
+.fchip.on { background: var(--sc); border-color: transparent; color: var(--on-sc); }
+.fchip .ms { font-size: 18px; }
+.day { padding: 10px 16px 4px; display: flex; align-items: baseline; justify-content: space-between; }
+.day b { font-size: 15px; font-weight: 600; }
+.day span { font-size: 12.5px; color: var(--on-sfv); }
+.grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 3px; padding: 0 16px; }
+.thumb { aspect-ratio: 1; border-radius: 6px; overflow: hidden; position: relative; background: #000; cursor: pointer; }
+.grid .thumb:first-child { border-top-left-radius: 20px; } .grid .thumb:nth-child(3) { border-top-right-radius: 20px; }
+.grid .thumb:nth-last-child(1) { border-bottom-right-radius: 20px; }
+.thumb svg { width: 180%; margin-left: -40%; }
+.thumb .badge { position: absolute; left: 5px; bottom: 5px; font-size: 10.5px; padding: 1px 6px; }
+.thumb .ev { position: absolute; right: 5px; top: 5px; width: 22px; height: 22px; border-radius: 50%; background: var(--rec); color: #fff; display: grid; place-items: center; }
+.thumb .ev .ms { font-size: 14px; }
+.thumb.selected { outline: 3px solid var(--p); outline-offset: -3px; }
+.thumb .chk { position: absolute; right: 5px; top: 5px; width: 22px; height: 22px; border-radius: 50%; background: var(--p); color: var(--on-p); display: grid; place-items: center; }
+.thumb .chk .ms { font-size: 16px; }
+.selbar { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--pc); color: var(--on-pc); border-radius: 999px; display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 16px; box-shadow: 0 8px 24px rgba(0,0,0,.18); font-weight: 600; font-size: 14px; white-space: nowrap; }
+.selbar .ib { color: var(--on-pc); }
+
+/* Viewer */
+.player { background: #000; position: relative; aspect-ratio: 16/9; }
+.scrub { padding: 10px 16px 0; }
+.scrub .bar { height: 16px; position: relative; }
+.scrub .bar svg { width: 100%; height: 16px; display: block; }
+.scrub .times { display: flex; justify-content: space-between; font-size: 12px; color: var(--on-sfv); font-variant-numeric: tabular-nums; }
+.card3 { background: var(--sf1); border-radius: 24px; padding: 12px; }
+.mapbox { border-radius: 18px; overflow: hidden; background: #e8eef0; height: 150px; position: relative; }
+.mapbox svg { width: 100%; height: 100%; display: block; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+.stats div { background: var(--sf0); border-radius: 14px; padding: 8px 10px; }
+.stats b { display: block; font-size: 18px; font-variation-settings: "wdth" 110; }
+.stats span { font-size: 11.5px; color: var(--on-sfv); }
+.split { display: flex; gap: 2px; }
+.split button { all: unset; cursor: pointer; height: 48px; background: var(--p); color: var(--on-p); display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
+.split button:first-child { flex: 1; justify-content: center; border-radius: 24px 6px 6px 24px; }
+.split button:last-child { width: 48px; justify-content: center; border-radius: 6px 24px 24px 6px; }
+.obtn { all: unset; cursor: pointer; height: 48px; border-radius: 24px; border: 1px solid var(--olv); color: var(--on-sfv); display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; font-size: 15px; }
+
+/* Lists (M3E segmented list) */
+.list { display: flex; flex-direction: column; gap: 2px; }
+.li { background: var(--sf1); padding: 12px 14px; display: flex; align-items: center; gap: 14px; border-radius: 6px; cursor: pointer; }
+.list .li:first-child { border-radius: 22px 22px 6px 6px; }
+.list .li:last-child { border-radius: 6px 6px 22px 22px; }
+.list .li:only-child { border-radius: 22px; }
+.li .ico { width: 40px; height: 40px; flex: none; display: grid; place-items: center; color: var(--on-pc); }
+.li .ico svg { position: absolute; }
+.li .ico { position: relative; }
+.li .ico .ms { position: relative; font-size: 20px; }
+.li .tx { flex: 1; min-width: 0; }
+.li .tx b { display: block; font-weight: 500; font-size: 15px; }
+.li .tx span { font-size: 12.5px; color: var(--on-sfv); display: block; }
+.li .tr { color: var(--on-sfv); font-size: 13px; text-align: right; }
+.sw-t { width: 52px; height: 32px; border-radius: 16px; background: var(--p); position: relative; flex: none; }
+.sw-t::after { content: "\e5ca"; font-family: "Material Symbols Rounded"; font-size: 16px; color: var(--on-pc); display: grid; place-items: center; position: absolute; right: 4px; top: 4px; width: 24px; height: 24px; border-radius: 12px; background: var(--pc); }
+.sw-t.off { background: var(--sf4); outline: 2px solid var(--ol); outline-offset: -2px; }
+.sw-t.off::after { content: ""; left: 8px; top: 8px; width: 16px; height: 16px; background: var(--ol); }
+.slider { padding: 4px 2px; }
+.slider svg { width: 100%; height: 44px; display: block; }
+
+/* Connect */
+.conn { flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center; padding: 24px 22px 18px; gap: 14px; }
+.conn .big-title { padding: 0; font-size: 32px; }
+.conn p { color: var(--on-sfv); font-size: 14.5px; margin: 0; }
+.steps { width: 100%; text-align: left; }
+.fullbtn { all: unset; cursor: pointer; width: 100%; box-sizing: border-box; height: 56px; border-radius: 28px; background: var(--p); color: var(--on-p); display: flex; align-items: center; justify-content: center; gap: 10px; font-weight: 600; font-size: 16px; }
+.tbtn { all: unset; cursor: pointer; color: var(--p); font-weight: 600; font-size: 14.5px; padding: 8px; }
+
+/* Health chart */
+.chart svg { width: 100%; height: 150px; display: block; }
+.legend { display: flex; gap: 12px; font-size: 12px; color: var(--on-sfv); padding: 4px 4px 0; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+
+/* Update */
+.ustep { display: flex; gap: 12px; align-items: flex-start; padding: 6px 2px; }
+.ustep .n { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; flex: none; background: var(--sf3); color: var(--on-sfv); }
+.ustep.done .n { background: var(--p); color: var(--on-p); }
+.ustep.cur .n { background: var(--pc); color: var(--on-pc); }
+.ustep b { display: block; font-weight: 500; font-size: 14.5px; }
+.ustep span { font-size: 12.5px; color: var(--on-sfv); }
+.mono { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+
+/* Camera screen (shell) */
+.cam { width: 448px; height: 256px; flex: none; background: #000; border-radius: 6px; position: relative; overflow: hidden; font-family: var(--ff); color: #fff; }
+.camwrap { background: #18191c; border-radius: 22px; padding: 18px 20px 24px; display: inline-flex; flex-direction: column; gap: 12px; align-items: center; box-shadow: 0 22px 44px -26px rgba(0,0,0,.6); box-sizing: border-box; }
+.gitem .camwrap + .cap { max-width: 488px; }
+.cam svg.bg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cam .top { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: linear-gradient(rgba(0,0,0,.55), transparent); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cam .top .sp { flex: 1; }
+.cam .top .ms { font-size: 15px; }
+.cam .recp { display: inline-flex; align-items: center; gap: 5px; background: rgba(229,72,77,.9); padding: 2px 8px; border-radius: 6px; }
+.cam .recp .dot { background: #fff; width: 7px; height: 7px; }
+.cam .bot { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; padding: 8px 10px; background: linear-gradient(transparent, rgba(0,0,0,.6)); font-size: 11px; }
+.cam .bot span { display: inline-flex; align-items: center; gap: 4px; background: rgba(255,255,255,.14); padding: 3px 8px; border-radius: 999px; }
+.cam .bot .ms { font-size: 14px; }
+.cam .spd { position: absolute; left: 12px; bottom: 42px; font-size: 26px; font-weight: 700; font-variation-settings: "wdth" 120; line-height: 1; text-shadow: 0 1px 6px rgba(0,0,0,.7); }
+.cam .spd small { font-size: 11px; font-weight: 600; opacity: .8; }
+.cam .rear { position: absolute; right: 10px; bottom: 42px; width: 30%; aspect-ratio: 16/9; border-radius: 8px; overflow: hidden; outline: 1.5px solid rgba(255,255,255,.8); }
+.cam .heat { position: absolute; left: 50%; top: 40px; transform: translateX(-50%); background: rgba(255,220,189,.95); color: #4a2800; border-radius: 12px; padding: 6px 12px; font-size: 12px; font-weight: 700; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.cam .heat .ms { font-size: 16px; }
+.cam .menu { position: absolute; inset: 0; background: rgba(18,19,24,.92); display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 36px 16px 16px; }
+.cam .menu div { background: #292a2f; border-radius: 18px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: #e4e1e9; }
+.cam .menu div.on { background: #bac3ff; color: #08218a; border-radius: 28px; }
+.cam .menu .ms { font-size: 24px; }
+.keys { display: flex; gap: 14px; }
+.keys span { width: 40px; height: 10px; border-radius: 5px; background: #33363b; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fb6dd"/><stop offset=".55" stop-color="#d8e4ee"/><stop offset="1" stop-color="#e9e2d6"/></linearGradient>
+    <linearGradient id="skyN" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset=".6" stop-color="#1d2440"/><stop offset="1" stop-color="#3a3046"/></linearGradient>
+    <linearGradient id="asph" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6b6d72"/><stop offset="1" stop-color="#2e3034"/></linearGradient>
+    <linearGradient id="asphN" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#22242b"/><stop offset="1" stop-color="#0c0d10"/></linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffe9b0" stop-opacity=".95"/><stop offset="1" stop-color="#ffe9b0" stop-opacity="0"/></radialGradient>
+    <symbol id="road-day" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice">
+      <rect width="160" height="90" fill="url(#sky)"/>
+      <path d="M0 50 Q20 40 38 46 T80 44 T124 42 T160 47 V56 H0Z" fill="#9db0a0"/>
+      <path d="M0 54 Q30 48 60 52 T120 50 T160 53 V60 H0Z" fill="#7f9584"/>
+      <rect x="6" y="36" width="9" height="20" fill="#a9b4bd"/><rect x="17" y="30" width="7" height="26" fill="#b8c1c8"/><rect x="132" y="33" width="10" height="23" fill="#a9b4bd"/><rect x="144" y="38" width="8" height="18" fill="#bcc5cc"/>
+      <path d="M68 52 L92 52 L160 90 L0 90Z" fill="url(#asph)"/>
+      <path d="M79.3 54 L80.7 54 L81.6 60 L78.4 60Z M77.6 64 L82.4 64 L84 74 L76 74Z M75 80 L85 80 L87 90 L73 90Z" fill="#f1efe8" opacity=".9"/>
+      <path d="M68 52 L60 52 L0 82 L0 90Z" fill="#8a8f86"/><path d="M92 52 L100 52 L160 82 L160 90Z" fill="#8a8f86"/>
+      <g transform="translate(86 55)"><rect width="12" height="7" rx="2" fill="#40566e"/><rect x="1" y="-3" width="10" height="4" rx="1.5" fill="#2f4255"/><rect x="1" y="2" width="2.4" height="1.4" fill="#e5484d"/><rect x="8.6" y="2" width="2.4" height="1.4" fill="#e5484d"/></g>
+      <g transform="translate(64 56.5) scale(.75)"><rect width="12" height="7" rx="2" fill="#d7d2c8"/><rect x="1" y="-3" width="10" height="4" rx="1.5" fill="#9aa1a8"/><rect x="1" y="2" width="2.4" height="1.4" fill="#e5484d"/><rect x="8.6" y="2" width="2.4" height="1.4" fill="#e5484d"/></g>
+    </symbol>
+    <symbol id="road-night" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice">
+      <rect width="160" height="90" fill="url(#skyN)"/>
+      <g fill="#2a2f45"><rect x="4" y="30" width="12" height="26"/><rect x="18" y="22" width="9" height="34"/><rect x="128" y="26" width="12" height="30"/><rect x="142" y="34" width="12" height="22"/></g>
+      <g fill="#ffd27a" opacity=".8"><rect x="7" y="34" width="2" height="2"/><rect x="11" y="40" width="2" height="2"/><rect x="21" y="27" width="2" height="2"/><rect x="21" y="35" width="2" height="2"/><rect x="131" y="31" width="2" height="2"/><rect x="135" y="38" width="2" height="2"/><rect x="146" y="39" width="2" height="2"/></g>
+      <path d="M68 52 L92 52 L160 90 L0 90Z" fill="url(#asphN)"/>
+      <path d="M79.3 54 L80.7 54 L81.6 60 L78.4 60Z M77.6 64 L82.4 64 L84 74 L76 74Z M75 80 L85 80 L87 90 L73 90Z" fill="#cfcab8" opacity=".55"/>
+      <circle cx="40" cy="44" r="10" fill="url(#glow)"/><circle cx="122" cy="42" r="9" fill="url(#glow)"/>
+      <g transform="translate(84 55)"><rect width="12" height="7" rx="2" fill="#171a22"/><circle cx="2.6" cy="3" r="3.2" fill="#ff4b4b" opacity=".35"/><circle cx="9.4" cy="3" r="3.2" fill="#ff4b4b" opacity=".35"/><rect x="1" y="2.2" width="2.6" height="1.4" fill="#ff5d5d"/><rect x="8.4" y="2.2" width="2.6" height="1.4" fill="#ff5d5d"/></g>
+    </symbol>
+    <symbol id="road-rear" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice">
+      <rect width="160" height="90" fill="#c9d6e2"/>
+      <rect y="0" width="160" height="22" fill="#30343b"/>
+      <path d="M0 22 H160 V30 Q80 26 0 30Z" fill="#555a63"/>
+      <path d="M62 44 L98 44 L150 90 L10 90Z" fill="#6f7278"/>
+      <path d="M79 48 h2 l1 8 h-4z M78 62 h4 l1.5 12 h-7z" fill="#eeeae0" opacity=".85"/>
+      <g transform="translate(66 50)"><rect width="28" height="16" rx="5" fill="#e8e6e1"/><rect x="3" y="-6" width="22" height="9" rx="3" fill="#7d8c9b"/><circle cx="5" cy="8" r="2.6" fill="#fff6c8"/><circle cx="23" cy="8" r="2.6" fill="#fff6c8"/></g>
+      <rect x="0" y="0" width="160" height="90" fill="none" stroke="#000" stroke-opacity=".35" stroke-width="8"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="doc">
+
+<section class="stack">
+  <div class="eyebrow">DTT OS · 70mai A800S · UI design review · draft 1 · 17 Dec 2026</div>
+  <div class="hero-shapes" id="heroShapes"></div>
+  <h1>One design, three screens:<br>the phone app, the camera display, the web page</h1>
+  <p class="lede">This page proposes the interface for our firmware on the A800S. The Android app and the web page share one Material 3 Expressive system, and the camera's own display follows the same shapes and colours. It all runs against the camera's own API, with no 70mai account or cloud, and no telemetry.</p>
+  <div class="pills">
+    <span class="pill"><b>Android</b> Jetpack Compose · Material 3 Expressive</span>
+    <span class="pill"><b>Camera display</b> 896×512 frame buffer · tiny-skia, as in DTT OS</span>
+    <span class="pill"><b>Web</b> camweb, restyled to match</span>
+    <span class="pill"><b>Content</b> mock data and illustrated footage</span>
+  </div>
+</section>
+
+<section class="stack">
+  <h2>What changes from stock</h2>
+  <table class="tbl">
+    <thead><tr><th>Area</th><th>Stock (70mai)</th><th>Ours</th></tr></thead>
+    <tbody>
+      <tr><td>Account</td><td class="old">70mai app, a pairing signature tied to the app, cloud services running on the camera</td><td>No account. The app pairs with a one-time code shown on the camera display, then uses a per-camera key.</td></tr>
+      <tr><td>Connecting</td><td class="old">The phone joins the camera's Wi-Fi and loses internet</td><td>Either the camera's hotspot, or <b>the camera joins your phone's hotspot</b> so the phone keeps its internet. Also home Wi-Fi.</td></tr>
+      <tr><td>Home screen</td><td class="old">n/a in camweb today; stock app screen not reviewed here</td><td>Live preview with the rear camera in a corner, one-tap photo / lock clip / mic, plus storage, heat, GPS and parking at a glance.</td></tr>
+      <tr><td>Live view</td><td class="old">Single camera at a time</td><td>Front and rear together (swappable), speed and time overlay, a floating toolbar that stays reachable with one hand.</td></tr>
+      <tr><td>Library</td><td class="old">Folder-style lists: Normal / Event / Parking / Photo</td><td>Grouped by <b>trip</b> (from GPS), with filter chips, select-and-download in the background, and a map and G-force graph on every clip.</td></tr>
+      <tr><td>Heat</td><td class="old">Silent shutdown at 85 °C; the warning text is blank in English</td><td>Temperature shown on the home screen, gradual steps before any shutdown, clear warnings on the phone and the camera display.</td></tr>
+      <tr><td>Updates</td><td class="old">From 70mai servers</td><td>A signed release fetched by the phone, verified, sent to the camera, installed to the spare slot, and rolled back if it fails to boot.</td></tr>
+      <tr><td>Camera display</td><td class="old">70mai's own UI framework, ADAS overlays</td><td>A calm recording screen, a big speed readout, the rear camera in a corner, a grid quick menu, and a pairing code.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="stack" aria-labelledby="try-h">
+  <h2 id="try-h">Try it</h2>
+  <div class="try">
+    <div class="m3" id="proto"></div>
+    <div class="side">
+      <p>Click around this prototype. The bottom bar switches between Home, Live, Library and Trips. On Home, tap <b>Heat</b> for device health, the update banner for the update flow, an event clip for the clip viewer, and the gear for settings. In Live, the round button stops and restarts recording. In Library, press and hold (or click) a clip to select it.</p>
+      <div class="card"><h3>Why these four tabs</h3><ul><li><b>Home</b> answers "is it recording, and is it OK?" without opening anything.</li><li><b>Live</b> is for parking checks and aiming the camera.</li><li><b>Library</b> is for finding a clip after something happened.</li><li><b>Trips</b> holds the history and maps. Settings is a gear icon, since it's rarely needed after setup.</li></ul></div>
+      <div class="card"><h3>Expressive, but only where it helps</h3><ul><li>Shape morphs on press (button groups, the record button) confirm an action without a pop-up.</li><li>Spring motion is used for navigation and toolbars, never for video.</li><li>Big, wide type is for numbers you read at a glance: speed, temperature, storage.</li><li>Colour follows the wallpaper on Android 12 and later; this blue is the fallback.</li></ul></div>
+    </div>
+  </div>
+</section>
+
+<section class="stack" aria-labelledby="all-h">
+  <h2 id="all-h">Every screen</h2>
+  <div class="gallery m3" id="gallery"></div>
+</section>
+
+<section class="stack" aria-labelledby="cam-h">
+  <h2 id="cam-h">The camera's own display</h2>
+  <p>The panel's frame buffer is 896×512. Shown here at half size. It uses the same shapes and colours as the app, and stays dark and quiet while driving.</p>
+  <div class="gallery m3" style="grid-template-columns:repeat(auto-fill,minmax(470px,1fr))">
+    <div class="gitem"><div class="camwrap"><div class="cam"><svg class="bg"><use href="#road-day"/></svg><div class="top"><span class="recp"><span class="dot"></span>REC</span><span>00:01:23</span><span class="sp"></span><span>4K · 1080p</span><span class="ms">satellite_alt</span><span class="ms">wifi</span><span>41°</span></div><div class="spd">47 <small>km/h</small></div><div class="rear"><svg viewBox="0 0 160 90" style="width:100%;height:100%"><use href="#road-rear"/></svg></div><div class="bot"><span><span class="ms">photo_camera</span>Photo</span><span><span class="ms">lock</span>Lock</span><span><span class="ms">mic</span>Mic on</span><span><span class="ms">apps</span>Menu</span></div></div><div class="keys"><span></span><span></span><span></span><span></span></div></div><div class="cap"><b>Recording</b><span>Status in one top line, a big speed readout, the rear camera in a corner. Button hints line up with the physical buttons (their exact count and positions get confirmed in Phase 0).</span></div></div>
+    <div class="gitem"><div class="camwrap"><div class="cam"><svg class="bg"><use href="#road-night"/></svg><div class="top"><span class="recp"><span class="dot"></span>REC</span><span>00:14:02</span><span class="sp"></span><span>4K · <s style="opacity:.6">1080p</s> 720p</span><span>79°</span></div><div class="heat"><span class="ms f">device_thermostat</span>Hot (79 °C): rear camera lowered to 720p</div><div class="spd">0 <small>km/h</small></div><div class="bot"><span><span class="ms">photo_camera</span>Photo</span><span><span class="ms">lock</span>Lock</span><span><span class="ms">mic_off</span>Mic off</span><span><span class="ms">apps</span>Menu</span></div></div><div class="keys"><span></span><span></span><span></span><span></span></div></div><div class="cap"><b>Heat step</b><span>Replaces the silent shutdown. Each step is shown in plain words, in every language.</span></div></div>
+    <div class="gitem"><div class="camwrap"><div class="cam"><svg class="bg"><use href="#road-day"/></svg><div class="menu"><div class="on"><span class="ms f">videocam</span>Recording</div><div><span class="ms">local_parking</span>Parking</div><div><span class="ms">wifi</span>Wi-Fi</div><div><span class="ms">smartphone</span>Pair phone</div><div><span class="ms">sd_card</span>Storage</div><div><span class="ms">schedule</span>Time</div><div><span class="ms">volume_up</span>Sound</div><div><span class="ms">info</span>About</div></div></div><div class="keys"><span></span><span></span><span></span><span></span></div></div><div class="cap"><b>Quick menu</b><span>A grid you can work with the buttons. The selected tile changes shape as well as colour, so it reads at a glance.</span></div></div>
+    <div class="gitem"><div class="camwrap"><div class="cam" style="background:#121318"><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#e4e1e9"><div style="font-size:12px;opacity:.8">Pair a phone: enter this code in the app</div><div style="font-size:44px;font-weight:700;letter-spacing:.12em;font-variation-settings:'wdth' 125">482 913</div><div style="font-size:11px;opacity:.65">Wi-Fi: DTT-A800S-7F2C · expires in 2:00</div></div></div><div class="keys"><span></span><span></span><span></span><span></span></div></div><div class="cap"><b>Pairing code</b><span>Replaces 70mai's account pairing. The code sets up a per-camera key; nothing leaves the car.</span></div></div>
+  </div>
+</section>
+
+<section class="stack" aria-labelledby="spec-h">
+  <h2 id="spec-h">System rules</h2>
+  <div class="spec">
+    <div class="card"><h3>Colour</h3><p>Material You colour from the wallpaper on Android 12 and later. Fallback seed: indigo. Recording red and heat amber are fixed, so they never change with the wallpaper.</p><div class="swatches m3"><div class="sw" style="background:var(--p);color:var(--on-p)">P</div><div class="sw" style="background:var(--pc);color:var(--on-pc)">PC</div><div class="sw" style="background:var(--sc);color:var(--on-sc)">SC</div><div class="sw" style="background:var(--tc);color:var(--on-tc)">TC</div><div class="sw" style="background:var(--rec);color:#fff">REC</div><div class="sw" style="background:var(--warnc);color:#4a2800">HEAT</div></div></div>
+    <div class="card"><h3>Shape</h3><p>Corners from 6 to 28 px. Connected groups (button groups, list sections) use small inner corners and large outer ones. Expressive shapes (cookie, clover, burst) only for icons and loading, never for content.</p><div class="hero-shapes" id="specShapes"></div></div>
+    <div class="card"><h3>Type</h3><p>Roboto Flex (Google Sans Flex on devices that have it). Numbers you read at a glance use the wide axis (<code>wdth 110–125</code>) and a heavier weight. Body text stays at 14–15 sp.</p></div>
+    <div class="card"><h3>Motion</h3><p>The M3 Expressive spring motion scheme, for navigation, toolbars and press morphs. Live video, scrubbing and maps never animate for show. "Reduce motion" switches everything to fades.</p></div>
+    <div class="card"><h3>Components</h3><p>Connected button group, floating toolbar, split button, carousel, wavy progress, loading indicator, segmented lists, a large app bar on Home.</p></div>
+    <div class="card"><h3>Web (camweb)</h3><p>The same tokens and layouts in plain HTML/CSS. Phone width matches the app; on a laptop the library becomes a grid with a side panel.</p></div>
+  </div>
+</section>
+
+<section class="stack" aria-labelledby="dec-h">
+  <h2 id="dec-h">Decisions for you</h2>
+  <div class="dec">
+    <div class="card"><div class="id">UI-1</div><div class="q">Colour: follow the wallpaper, or a fixed DTT brand colour?</div><div class="r">My recommendation: follow the wallpaper, with indigo as the fallback, and keep recording red and heat amber fixed.</div></div>
+    <div class="card"><div class="id">UI-2</div><div class="q">Tabs: Home · Live · Library · Trips, with Settings behind a gear?</div><div class="r">The alternative is five tabs with Settings as one. Four keeps each target bigger.</div></div>
+    <div class="card"><div class="id">UI-3</div><div class="q">Pairing with a code on the camera display?</div><div class="r">Needed for per-camera keys. The alternative is a QR code on the display, which is faster to scan but needs the phone camera.</div></div>
+    <div class="card"><div class="id">UI-4</div><div class="q">Camera display while driving: speed and the rear camera always shown, or a minimal mode with just REC?</div><div class="r">My recommendation: show speed and the rear corner view by default, with a minimal mode in settings.</div></div>
+    <div class="card"><div class="id">UI-5</div><div class="q">Should the web page match the app exactly, or stay a lighter admin page?</div><div class="r">My recommendation: match the app, using the same tokens. That's one design to maintain.</div></div>
+  </div>
+</section>
+
+</div>
+
+<script>
+(function(){
+/* ---------- expressive shapes (polar sine shapes, same point count so they can morph) ---------- */
+function polar(n, amp, rot, pts){ pts = pts || 96; let d=''; for(let i=0;i<=pts;i++){ const a=i/pts*Math.PI*2; const r=1+amp*Math.cos(n*(a+rot)); const x=50+Math.cos(a)*r*42/(1+amp), y=50+Math.sin(a)*r*42/(1+amp); d+=(i?'L':'M')+x.toFixed(2)+' '+y.toFixed(2);} return d+'Z'; }
+const SH = { cookie: polar(9,.08,0), clover: polar(4,.2,Math.PI/4), burst: polar(12,.1,0), sunny: polar(8,.05,0), circle: polar(4,0,0), pent: polar(5,.12,-Math.PI/2) };
+function shapeSvg(name, fill, size){ return `<svg viewBox="0 0 100 100" width="${size}" height="${size}"><path d="${SH[name]}" fill="${fill}"/></svg>`; }
+function loader(size){ const seq=[SH.cookie,SH.pent,SH.clover,SH.burst,SH.cookie].join(';'); return `<svg viewBox="0 0 100 100" width="${size}" height="${size}" style="animation:spin 3.2s linear infinite"><path fill="var(--p)"><animate attributeName="d" dur="3.2s" repeatCount="indefinite" values="${seq}" calcMode="spline" keySplines="${Array(4).fill('.3 0 .2 1').join(';')}"/></path></svg>`; }
+const st=document.createElement('style'); st.textContent='@keyframes spin{to{transform:rotate(360deg)}}'; document.head.appendChild(st);
+document.getElementById('heroShapes').innerHTML = ['cookie','clover','burst','pent','sunny'].map((s,i)=>shapeSvg(s,['#c96442','#d9a88f','#e8c9b8','#c96442','#d9a88f'][i],34)).join('');
+document.getElementById('specShapes').innerHTML = '<span class="m3" style="display:flex;gap:8px;align-items:center">'+['cookie','clover','burst','pent'].map(s=>shapeSvg(s,'var(--pc)',36)).join('')+loader(36)+'</span>';
+
+function wavy(pct, w, color, track){ w=w||300; const end=w*pct; let d='M0 7'; for(let x=0;x<=end;x+=2){ d+=' L'+x+' '+(7+Math.sin(x/5)*3).toFixed(2);} return `<svg class="wavy" viewBox="0 0 ${w} 14" preserveAspectRatio="none"><path d="${d}" fill="none" stroke="${color||'var(--p)'}" stroke-width="4" stroke-linecap="round"/><line x1="${end+8}" y1="7" x2="${w-2}" y2="7" stroke="${track||'var(--sc)'}" stroke-width="4" stroke-linecap="round"/><circle cx="${w-2}" cy="7" r="2" fill="${color||'var(--p)'}"/></svg>`; }
+const ico = (name, shape, bg) => `<div class="ico">${shapeSvg(shape, bg||'var(--pc)', 40)}<span class="ms">${name}</span></div>`;
+const road = (k) => `<svg viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice"><use href="#road-${k}"/></svg>`;
+function mapSvg(){ let g=''; for(let i=0;i<12;i++){ g+=`<path d="M${-20+i*32} 0 L${20+i*28} 200" stroke="#fff" stroke-width="${i%4?3:6}" opacity=".9"/>`; } for(let j=0;j<8;j++){ g+=`<path d="M0 ${j*26} L340 ${10+j*24}" stroke="#fff" stroke-width="${j%3?3:6}" opacity=".9"/>`; }
+  return `<svg viewBox="0 0 340 150" preserveAspectRatio="xMidYMid slice"><rect width="340" height="150" fill="#e6ece6"/><path d="M230 0 Q260 60 340 70 V0Z" fill="#cfe3d1"/><path d="M0 110 Q60 95 120 150 H0Z" fill="#c9dcef"/>${g}<path d="M30 128 C60 118 70 92 104 88 S150 70 172 60 S220 40 250 46 S300 30 318 18" fill="none" stroke="#4355b9" stroke-width="5" stroke-linecap="round"/><circle cx="30" cy="128" r="6" fill="#fff" stroke="#4355b9" stroke-width="3"/><circle cx="318" cy="18" r="7" fill="#4355b9"/><g transform="translate(172 60)"><circle r="10" fill="#e5484d" opacity=".25"/><circle r="5" fill="#e5484d"/></g></svg>`; }
+
+/* ---------- screens ---------- */
+const S = {};
+S.connect = () => `<div class="conn">${loader(92)}<div class="big-title">Connect your A800S</div><p>Turn the camera on. We'll find it over Wi-Fi; no account, nothing sent to the internet.</p>
+  <div class="list steps"><div class="li">${ico('wifi','cookie')}<div class="tx"><b>Camera hotspot</b><span>Your phone joins DTT-A800S-7F2C</span></div><span class="ms" style="color:var(--p)">radio_button_checked</span></div>
+  <div class="li">${ico('cell_tower','clover','var(--sc)')}<div class="tx"><b>Phone hotspot</b><span>The camera joins your phone; you keep your internet</span></div><span class="ms" style="color:var(--ol)">radio_button_unchecked</span></div>
+  <div class="li">${ico('home','pent','var(--tc)')}<div class="tx"><b>Home Wi-Fi</b><span>For syncing clips when parked</span></div><span class="ms" style="color:var(--ol)">radio_button_unchecked</span></div></div>
+  <div style="flex:1"></div><button class="fullbtn"><span class="ms">link</span>Find camera</button><button class="tbtn">Enter pairing code manually</button></div>`;
+S.home = () => `<div class="topbar"><span class="t"></span><button class="ib"><span class="ms">notifications</span></button><button class="ib" data-go="settings"><span class="ms">settings</span></button></div>
+  <div class="big-title">A800S</div><div class="sub">Recording · connected via phone hotspot</div>
+  <div class="pad">
+   <div class="hero" data-go="live">${road('day').replace('<svg','<svg class="road"')}<span class="chip rec"><span class="dot"></span>REC 4K + 1080p</span><div class="pip">${road('rear')}</div></div>
+   <div class="bgroup"><button class="prim"><span class="ms">photo_camera</span>Photo</button><button><span class="ms">lock</span>Lock</button><button><span class="ms">mic</span>Mic</button></div>
+   <div class="tiles">
+     <button class="tile"><span class="k"><span class="ms">sd_card</span>Storage</span><span class="v">62%</span>${wavy(.62,140)}<span class="h">128 GB · loops after 9 h 40 m</span></button>
+     <button class="tile" data-go="health"><span class="k"><span class="ms">device_thermostat</span>Heat</span><span class="v">41°</span><span class="okchip">Normal</span><span class="h">chip 52° · battery 41°</span></button>
+     <button class="tile"><span class="k"><span class="ms">satellite_alt</span>GPS</span><span class="v">9 sats</span><span class="h">fix · time synced</span></button>
+     <button class="tile"><span class="k"><span class="ms">local_parking</span>Parking</span><span class="v">Ready</span><span class="h">buffered · cut-off 12.0 V</span></button>
+   </div>
+   <div class="banner" data-go="update"><span class="ms">system_update</span><div><b>DTT OS 0.3.0 is ready</b><span>Signed · 6.2 MB · installs to the spare slot</span></div></div>
+   <div class="sect">Recent events</div>
+   <div class="carousel"><div class="c" data-go="viewer">${road('day')}<span class="badge ev"><span class="ms f">bolt</span>Event</span><span class="lbl">Today 18:42 · 0.9 g</span></div><div class="c" data-go="viewer">${road('night')}<span class="lbl">Parking</span></div><div class="c">${road('rear')}</div></div>
+   <div style="height:8px"></div>
+  </div>`;
+S.live = (state) => `<div class="vid"><div class="main">${road('day')}</div>
+  <div class="tl"><span class="chip rec"><span class="dot"></span>LIVE · 0.4 s</span><span class="chip rec">Front</span></div>
+  <div class="meta"><b>47</b>km/h · 17 Dec 18:44:09<br>NH 48 · 12.9716 N, 77.5946 E</div>
+  <div class="pip">${road('rear')}</div>
+  <div class="ftool"><button class="ib"><span class="ms">swap_horiz</span></button><button class="ib"><span class="ms">photo_camera</span></button><button class="fab ${state&&state.stopped?'stopped':''}" data-act="rec"><span class="ms f">${state&&state.stopped?'fiber_manual_record':'stop'}</span></button><button class="ib"><span class="ms">lock</span></button><button class="ib on"><span class="ms f">mic</span></button></div></div>`;
+S.library = (state) => { const sel = state && state.sel || new Set(); const t = (k,i,dur,ev) => `<div class="thumb ${sel.has(i)?'selected':''}" data-act="sel" data-i="${i}">${road(k)}<span class="badge">${dur}</span>${sel.has(i)?'<span class="chk"><span class="ms">check</span></span>':(ev?'<span class="ev"><span class="ms f">bolt</span></span>':'')}</div>`;
+  return `<div class="topbar"><span class="t">Library</span><button class="ib"><span class="ms">search</span></button><button class="ib"><span class="ms">more_vert</span></button></div>
+  <div class="filters"><button class="fchip on"><span class="ms">check</span>All</button><button class="fchip"><span class="ms">bolt</span>Events</button><button class="fchip">Normal</button><button class="fchip">Parking</button><button class="fchip">Photos</button></div>
+  <div class="day"><b>Today · Office → Home</b><span>18.4 km · 41 min</span></div>
+  <div class="grid">${t('day',0,'1:00',1)}${t('day',1,'1:00')}${t('rear',2,'1:00')}${t('day',3,'1:00')}${t('day',4,'1:00')}${t('rear',5,'0:41')}</div>
+  <div class="day"><b>Last night · Parked</b><span>3 events</span></div>
+  <div class="grid">${t('night',6,'0:30',1)}${t('night',7,'0:30',1)}${t('night',8,'0:30',1)}</div>
+  <div class="day"><b>Yesterday · Home → Airport</b><span>36.0 km · 58 min</span></div>
+  <div class="grid">${t('day',9,'1:00')}${t('day',10,'1:00')}${t('rear',11,'1:00')}</div><div style="height:90px"></div>
+  ${sel.size?`<div class="selbar">${sel.size} selected<button class="ib"><span class="ms">download</span></button><button class="ib"><span class="ms">share</span></button><button class="ib"><span class="ms">delete</span></button><button class="ib" data-act="clear"><span class="ms">close</span></button></div>`:''}`; };
+S.viewer = () => `<div class="topbar"><button class="ib" data-go="back"><span class="ms">arrow_back</span></button><span class="t" style="font-size:17px">Today 18:42 · Event</span><button class="ib"><span class="ms">more_vert</span></button></div>
+  <div class="player">${road('day')}<div class="pip" style="width:30%">${road('rear')}</div><span class="badge ev" style="position:absolute;left:10px;top:10px"><span class="ms f">bolt</span>0.9 g</span></div>
+  <div class="scrub"><div class="bar"><svg viewBox="0 0 300 16" preserveAspectRatio="none"><line x1="2" y1="8" x2="298" y2="8" stroke="var(--sc)" stroke-width="4" stroke-linecap="round"/><path d="M2 8 ${Array.from({length:60},(_,i)=>'L'+(2+i*2)+' '+(8+Math.sin(i/2.5)*3).toFixed(1)).join(' ')}" fill="none" stroke="var(--p)" stroke-width="4" stroke-linecap="round"/><rect x="160" y="1" width="4" height="14" rx="2" fill="var(--rec)"/><rect x="120" y="0" width="4" height="16" rx="2" fill="var(--p)"/></svg></div><div class="times"><span>0:24</span><span>impact 0:32</span><span>1:00</span></div></div>
+  <div class="pad"><div class="card3"><div class="mapbox">${mapSvg()}</div><div class="stats"><div><b>47</b><span>km/h at impact</span></div><div><b>0.9 g</b><span>peak force</span></div><div><b>18:42</b><span>17 Dec</span></div></div></div>
+  <div class="split"><button><span class="ms">download</span>Save front + rear</button><button><span class="ms">expand_more</span></button></div>
+  <div class="bgroup sm"><button><span class="ms">content_cut</span>Trim</button><button><span class="ms">share</span>Share</button><button><span class="ms">lock_open</span>Unlock</button></div></div>`;
+S.trips = () => `<div class="topbar"><span class="t">Trips</span><button class="ib"><span class="ms">calendar_month</span></button></div>
+  <div class="pad"><div class="mapbox" style="height:200px;border-radius:28px">${mapSvg()}</div>
+  <div class="bgroup sm"><button class="sel">Week</button><button>Month</button><button>Year</button></div>
+  <div class="tiles"><div class="tile" style="cursor:default"><span class="k">Distance</span><span class="v">212 km</span><span class="h">14 trips</span></div><div class="tile" style="cursor:default"><span class="k">Hard braking</span><span class="v">3</span><span class="h">2 on NH 48</span></div></div>
+  <div class="list"><div class="li">${ico('route','cookie')}<div class="tx"><b>Office → Home</b><span>Today 18:03 · 18.4 km · 41 min</span></div><span class="tr">1 event</span></div><div class="li">${ico('route','clover','var(--sc)')}<div class="tx"><b>Home → Office</b><span>Today 09:12 · 18.1 km · 36 min</span></div><span class="tr"></span></div><div class="li">${ico('flight','pent','var(--tc)')}<div class="tx"><b>Home → Airport</b><span>Yesterday · 36.0 km · 58 min</span></div><span class="tr"></span></div></div><div style="height:8px"></div></div>`;
+S.settings = () => `<div class="topbar"><button class="ib" data-go="back"><span class="ms">arrow_back</span></button><span class="t"></span><button class="ib"><span class="ms">search</span></button></div><div class="big-title" style="font-size:30px">Settings</div>
+  <div class="pad"><div class="sect">Recording</div>
+  <div class="list"><div class="li">${ico('videocam','cookie')}<div class="tx"><b>Front camera</b><span>4K · H.265 · 24 Mbit/s</span></div><span class="ms" style="color:var(--ol)">chevron_right</span></div><div class="li">${ico('switch_video','clover')}<div class="tx"><b>Rear camera</b><span>1080p · 30 fps</span></div><span class="ms" style="color:var(--ol)">chevron_right</span></div><div class="li" style="flex-direction:column;align-items:stretch;gap:10px"><div style="display:flex;gap:14px;align-items:center">${ico('timer','pent')}<div class="tx"><b>Clip length</b></div></div><div class="bgroup sm"><button class="sel">1 min</button><button>2 min</button><button>3 min</button></div></div></div>
+  <div class="sect">Events</div>
+  <div class="list"><div class="li" style="flex-direction:column;align-items:stretch;gap:2px"><div style="display:flex;gap:14px;align-items:center">${ico('bolt','burst','var(--tc)')}<div class="tx"><b>Impact sensitivity</b><span>Medium · locks at 0.6 g</span></div></div><div class="slider"><svg viewBox="0 0 280 44"><rect x="4" y="16" width="128" height="12" rx="6" fill="var(--p)"/><rect x="146" y="16" width="130" height="12" rx="6" fill="var(--sc)"/><rect x="136" y="4" width="4" height="36" rx="2" fill="var(--p)"/>${[40,90,190,240].map(x=>`<circle cx="${x}" cy="22" r="2" fill="${x<136?'var(--on-p)':'var(--p)'}"/>`).join('')}</svg></div></div><div class="li">${ico('history','cookie','var(--tc)')}<div class="tx"><b>Keep before / after impact</b><span>15 s / 30 s</span></div><span class="ms" style="color:var(--ol)">chevron_right</span></div></div>
+  <div class="sect">Connections</div>
+  <div class="list"><div class="li">${ico('cell_tower','clover','var(--sc)')}<div class="tx"><b>Join phone hotspot</b><span>Pixel 10 · auto</span></div><span class="sw-t"></span></div><div class="li">${ico('home','pent','var(--sc)')}<div class="tx"><b>Home Wi-Fi sync</b><span>Events only → NAS (SMB)</span></div><span class="sw-t"></span></div><div class="li">${ico('terminal','cookie','var(--sc)')}<div class="tx"><b>Remote login (SSH)</b><span>Off · per-camera key</span></div><span class="sw-t off"></span></div></div>
+  <div class="sect">Heat</div>
+  <div class="list"><div class="li">${ico('device_thermostat','sunny','var(--warnc)')}<div class="tx"><b>Step down when hot</b><span>Screen → bitrate → rear 720p → pause rear</span></div><span class="sw-t"></span></div></div><div style="height:8px"></div></div>`;
+S.health = () => { const pts=(base,amp,ph)=>Array.from({length:40},(_,i)=>`${(i*7.6).toFixed(1)},${(130-(base+amp*Math.sin(i/6+ph)+i*.9)).toFixed(1)}`).join(' ');
+  return `<div class="topbar"><button class="ib" data-go="back"><span class="ms">arrow_back</span></button><span class="t">Device health</span></div>
+  <div class="pad"><div class="card3 chart"><div style="display:flex;justify-content:space-between;align-items:baseline;padding:2px 4px 6px"><b style="font-size:15px">Temperature · last hour</b><span class="okchip">Normal</span></div>
+  <svg viewBox="0 0 300 150"><rect x="0" y="0" width="300" height="38" fill="var(--warnc)" opacity=".55"/><line x1="0" y1="38" x2="300" y2="38" stroke="var(--warn)" stroke-dasharray="4 4"/><text x="296" y="14" text-anchor="end" font-size="10" fill="#4a2800">steps start 70°</text><text x="296" y="34" text-anchor="end" font-size="10" fill="#4a2800">shutdown 85°</text><polyline points="${pts(40,4,0)}" fill="none" stroke="var(--p)" stroke-width="3" stroke-linecap="round"/><polyline points="${pts(22,2,1)}" fill="none" stroke="var(--t)" stroke-width="3" stroke-linecap="round"/></svg>
+  <div class="legend"><span><i style="background:var(--p)"></i>chip 52°</span><span><i style="background:var(--t)"></i>battery 41°</span></div></div>
+  <div class="list"><div class="li">${ico('sd_card','cookie')}<div class="tx"><b>SD card</b><span>SanDisk High Endurance 128 GB · 0 errors</span></div><span class="okchip">Healthy</span></div><div class="li">${ico('speed','clover')}<div class="tx"><b>Write speed</b><span>needs 6 MB/s · card does 38 MB/s</span></div></div><div class="li">${ico('battery_charging_full','pent')}<div class="tx"><b>Power</b><span>Car 12.6 V · ignition on · battery 4.1 V</span></div></div><div class="li">${ico('memory','burst')}<div class="tx"><b>System</b><span>Up 2 h 14 m · RAM 61 / 128 MB · slot A</span></div></div><div class="li">${ico('description','sunny','var(--sc)')}<div class="tx"><b>Export logs</b><span>Saved to your phone only</span></div><span class="ms" style="color:var(--ol)">ios_share</span></div></div><div style="height:8px"></div></div>`; };
+S.update = () => `<div class="topbar"><button class="ib" data-go="back"><span class="ms">arrow_back</span></button><span class="t">Update</span></div>
+  <div class="pad" style="align-items:center;text-align:center">${loader(84)}<div class="big-title" style="padding:0;font-size:28px">Sending to camera</div><div style="width:100%">${wavy(.58,300)}</div><div style="font-size:13px;color:var(--on-sfv)">3.6 of 6.2 MB · keep the camera powered</div></div>
+  <div class="pad" style="padding-top:0"><div class="card3">
+   <div class="ustep done"><span class="n">✓</span><div><b>Downloaded on your phone</b><span>GitHub release v0.3.0</span></div></div>
+   <div class="ustep done"><span class="n">✓</span><div><b>Signature verified</b><span class="mono">ed25519 · 7f2c…91ab · counter 3</span></div></div>
+   <div class="ustep cur"><span class="n">3</span><div><b>Sending to camera</b><span>over the phone hotspot</span></div></div>
+   <div class="ustep"><span class="n">4</span><div><b>Install to slot B</b><span>slot A keeps running</span></div></div>
+   <div class="ustep"><span class="n">5</span><div><b>Restart and confirm</b><span>rolls back to A if it doesn't boot</span></div></div></div></div>`;
+
+/* ---------- phone shell ---------- */
+const TABS=[['home','home','Home'],['live','videocam','Live'],['library','video_library','Library'],['trips','route','Trips']];
+function phone(screen, opts){ opts=opts||{}; const dark = screen==='live'; const nav = !['connect','viewer','settings','health','update'].includes(screen) || opts.navOn;
+  const tabOn = TABS.find(t=>t[0]===screen)?screen:(opts.tab||'home');
+  return `<div class="phone ${opts.sm?'sm':''} ${dark?'live':''}"><div class="scr ${dark?'m3 dark':''}" style="${dark?'background:#000':''}"><div class="sbar"><span>18:44</span><span class="cut"></span><span><span class="ms">signal_cellular_alt</span> <span class="ms">wifi</span> <span class="ms">battery_5_bar</span></span></div>
+   <div class="body" style="${dark?'display:flex;flex-direction:column':''}">${S[screen](opts.state)}</div>
+   ${nav?`<nav class="navbar" style="${dark?'background:#1b1b21':''}">${TABS.map(t=>`<button class="${t[0]===tabOn?'on':''}" data-go="${t[0]}" style="${dark?'color:#c7c5d0':''}"><span class="ind" style="${dark&&t[0]===tabOn?'background:#43465a;color:#e0e1f9':''}"><span class="ms">${t[1]}</span></span>${t[2]}</button>`).join('')}</nav>`:''}
+   <div class="gest" style="background:${nav?(dark?'#1b1b21':'var(--sf2)'):(dark?'#000':'var(--sf)')}"><i style="${dark?'background:#fff':''}"></i></div></div></div>`; }
+
+/* prototype */
+const proto=document.getElementById('proto'); let cur='home', hist=[], state={ live:{stopped:false}, library:{sel:new Set()} };
+function render(){ proto.innerHTML = phone(cur,{state:state[cur]}); }
+proto.addEventListener('click', e => { const g=e.target.closest('[data-go]'), a=e.target.closest('[data-act]');
+  if(a){ const k=a.dataset.act; if(k==='rec'){ state.live.stopped=!state.live.stopped; } if(k==='sel'){ const i=+a.dataset.i; const s=state.library.sel; s.has(i)?s.delete(i):s.add(i);} if(k==='clear'){ state.library.sel.clear(); } const top=proto.querySelector('.body').scrollTop; render(); proto.querySelector('.body').scrollTop=top; return; }
+  if(g){ const to=g.dataset.go; if(to==='back'){ cur=hist.pop()||'home'; } else { if(!TABS.some(t=>t[0]===to)) hist.push(cur); else hist=[]; cur=to; } render(); } });
+proto.addEventListener('pointerdown', e=>{ const b=e.target.closest('.bgroup button'); if(b){ b.classList.add('press'); setTimeout(()=>b.classList.remove('press'),260);} });
+render();
+
+/* gallery */
+const G=[['connect','Connect','No account. Pick how the phone and camera find each other; a pairing code on the camera display sets up the key.'],
+ ['home','Home','Is it recording, and is it OK? Live preview, quick actions, storage, heat, GPS, parking, recent events.'],
+ ['live','Live','Front and rear together, about 0.4 s delay. A floating toolbar with the record button that changes shape.'],
+ ['library','Library','Clips grouped by trip from GPS, with filter chips. Select several to download in the background.',{state:{sel:new Set([0,6])}}],
+ ['viewer','Clip viewer','Impact marker on the timeline, the route map, speed and peak force. Save front + rear, trim, unlock.'],
+ ['trips','Trips','Week, month and year totals. Hard braking from the G-sensor. Every trip opens its clips.'],
+ ['settings','Settings','Grouped, connected lists. Clip length is a button group, sensitivity a slider with stops, and heat steps a switch.'],
+ ['health','Device health','Chip and battery temperature against the heat steps, SD card health, power and ignition, the active slot.'],
+ ['update','Update','Signed release: download, verify, send, install to the spare slot, confirm or roll back.']];
+document.getElementById('gallery').innerHTML = G.map(([s,t,d,o])=>`<div class="gitem">${phone(s,Object.assign({sm:true},o||{}))}<div class="cap"><b>${t}</b><span>${d}</span></div></div>`).join('');
+})();
+</script>
+</body>
+</html>

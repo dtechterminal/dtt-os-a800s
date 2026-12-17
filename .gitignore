@@ -1,0 +1,14 @@
+# build output
+dist/
+camweb/dist/
+# vendor firmware and extracted filesystems: never commit (70mai/SigmaStar copyright)
+*.bin
+*.es
+*.lzma
+fw*/
+firmware-images/
+# local tooling
+.venv/
+venv/
+__pycache__/
+.DS_Store

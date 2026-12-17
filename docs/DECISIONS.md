@@ -1,0 +1,27 @@
+# Decision register
+
+Status: **open** (proposed, waiting for the owner), **decided** (owner confirmed), **superseded**.
+
+| # | Decision | Recommendation / outcome | Status |
+|---|---|---|---|
+| D1 | Name and repo | Local repo `~/dtt-os-a800s`, registered in Orca. GitHub remote (e.g. a private `dtechterminal/dtt-os-a800s`) only when the owner asks. | open |
+| D2 | Recorder language | Rust, calling SigmaStar's C media libraries | open |
+| D3 | camweb language | Keep Go for now; a Rust rewrite would match DTT OS and shrink the binary (about 2 weeks) | open |
+| D4 | Slot rollback | Change only bootloader environment (boot command, boot counter) from Linux; never write the bootloader binary | open |
+| D5 | Update delivery | Phone app and home Wi-Fi push signed releases; SD card as last resort | open |
+| D6 | Kernel | Stock image for Phases 1–4; rebuilt from open 4.9.84 source (via OpenIPC) in Phase 5 | open |
+| D7 | Home sync target | NAS (SMB), S3-compatible or own server | open |
+| D8 | Agent rules | Agents never flash; the owner flashes by SD card or lab path | decided |
+| D9 | No 70mai signing | Never reverse-engineer or reuse the 70mai app's signing or forge 70mai signatures; our app uses our API only | decided |
+| D10 | Connection model | App-only Wi-Fi link (`WifiNetworkSpecifier`) + Companion Device Manager pairing + 6-digit code; phone-side triggers; no Bluetooth | decided |
+| D11 | Camera display budget | §7 rules in PLAN.md | decided |
+| UI-1 | Colour | Follow the wallpaper; indigo #4355B9 fallback; recording red and heat amber fixed | open |
+| UI-2 | Navigation | Hub with no tab bar (draft 3) vs four tabs (draft 2). Recommendation: hub | open |
+| UI-3 | Pairing code vs QR | Code (prototype) | open |
+| UI-4 | Camera display while driving | Speed and rear view by default; minimal mode as a setting | open |
+| UI-5 | camweb look | Match the app, same tokens | open |
+| UI-6 | Auto-connect default | Car Bluetooth and Android Auto on; driving detection off; tile and widget always | open |
+| UI-7 | Android Auto camera view | Status, actions and alerts while driving; camera view parked-only once the video category is available; no live video in motion | open |
+| UI-8 | First-release features | Incident pack, Mark this moment, Not an event | open |
+| UI-9 | Theme | Dark by default | open |
+| UI-10 | Home picture | Hardware-JPEG still refreshed every 2–5 s; live video only on tap or sustained view; stops when the sheet is raised or the app is backgrounded | open |

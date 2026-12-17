@@ -1,0 +1,108 @@
+# DTT OS for the 70mai A800S: plan
+
+Draft, 18 Dec 2026. Decisions referenced as D-n and UI-n are in [DECISIONS.md](DECISIONS.md).
+
+## §1 Goal
+
+Replace everything on the camera above the bootloader with our own system: no telemetry, no 70mai code in the end state, an open local API, and a Material 3 Expressive Android app. The vendor boot chain stays as the safety net, as in DTT OS for the Acer M3.
+
+## §2 Hardware (from firmware 2.2.31ww; see research/a800s-firmware.md)
+
+| Part | What | Notes |
+|---|---|---|
+| SoC | SigmaStar SSC8629G, Infinity6E family, ARMv7 hard-float | No radio on the SoC. Linux 4.9.84 vendor kernel. ~512 MB RAM, about 128 MB for Linux, the rest reserved for media. |
+| Front camera | Sony IMX415 (4K), MIPI | Image tuning files in `/bootconfig/iqfile`. |
+| Rear camera | Analog HD (AHD) camera through a Techpoint TP9950/TP9951 decoder on a second MIPI input | 1080p25/30 or 720p25. |
+| Wi-Fi | iComm SSV6006 family over SDIO, closed driver `ssv6x5x.ko` | 2.4 GHz and 5 GHz. FCC grant 2AOK9-A800S: 2412–2462 MHz and 5180–5240 MHz only. |
+| Bluetooth | None | No Bluetooth software in the firmware, the 70mai app returns `supportBLE() = false` for this model, and the FCC grant lists no Bluetooth band. |
+| Power | Injoinic IP6303 charger/PMU with battery thermistor, watchdog, ACC (ignition) detection | Driver `ip6303_battery.ko` (70mai). |
+| Other | G-sensor (`comGsnr.ko`), gyro, ADC buttons, GPS NMEA on `/dev/ttyS3`, mic and speaker, hardware JPEG encoder | |
+| Display | 896×512 frame buffer overlay (`/dev/fb0`, double-buffered, ARGB8888/4444/1555) blended over a hardware video layer | No 2D accelerator in use. The UI is drawn by the CPU. |
+| Flash | SPI NAND | KERNEL and RECOVERY partitions; two UBOOT and two IPL_CUST copies; one IPL. |
+
+## §3 Keep versus replace
+
+| Keep for now (closed binaries) | Ours |
+|---|---|
+| IPL, IPL_CUST, UBOOT, CIS: never written | Init and service supervision |
+| Stock kernel image until D6 | `recorderd`: front and rear capture, power-safe clips, GPS, G-sensor, parking |
+| SigmaStar MI media modules and libraries, VENC firmware | `camweb`: API, live view, files, settings |
+| IMX415/TP9950 sensor drivers and IQ files | `netd`, `shell`, `powerd`, `updater` |
+| `ssv6x5x` Wi-Fi driver | The Android app |
+| 70mai kernel modules (`apk_misc`, `ip6303_battery`, `comGsnr`, `adc-keys`) until Phase 5 | |
+
+## §4 Storage layout (to confirm in Phase 0)
+
+| Flash area | Stock | Ours |
+|---|---|---|
+| KERNEL / RECOVERY | Kernel plus a copy | Slot A / Slot B, each a kernel with our initramfs |
+| rootfs (ramfs initrd) | Stock OS | Unused or a third fallback |
+| customer (squashfs) | 70mai apps, audio, UI | Read-only system: our components, assets, SigmaStar libraries |
+| UBI `edog` + `miservice` | Speed-camera data, settings | `pkg` (component updates) and `data` (settings, keys, logs) |
+| MISC (littlefs) | Factory data | Read-only |
+
+## §5 Components
+
+- `recorderd` (Rust): IMX415 → ISP → H.265 4K plus a low-resolution stream; TP9950 → H.265 1080p; audio; GPS; G-sensor and PMU events; power-safe fragmented clips; hardware JPEG thumbnail per clip; live stream source.
+- `camweb` (Go today, D3): API, live video over WebSocket (fMP4), files, settings, updates. The only network surface.
+- `netd`: camera hotspot (5 GHz, channels 36–48, WPA2/WPA3, per-camera passphrase, no internet route advertised), home Wi-Fi client, mDNS `dashcam.local`, home sync.
+- `shell`: the camera display (§7 rules).
+- `powerd`: temperatures, battery, ignition, watchdog, heat steps, clean shutdown.
+- `updater`: the DTT OS updater design (Ed25519-signed manifest, counter, zstd deltas, restart scopes), delivered by the phone or home Wi-Fi; SD card as the last resort.
+
+## §6 Connection model
+
+- No Bluetooth on the camera, so the phone decides when to connect.
+- The app requests the camera's hotspot with `WifiNetworkSpecifier` (app-only link). The phone keeps its internet; on phones with STA+STA concurrency it also stays on its own Wi-Fi.
+- Pairing once: Companion Device Manager association, then a 6-digit code shown on the camera display. The association lets later connection requests skip the prompt. To be verified on the owner's phones before Phase 1 (spike).
+- Triggers: car Bluetooth or Android Auto connecting, driving detection, Quick Settings tile, home-screen widget (UI-6).
+- At home the camera joins home Wi-Fi itself and syncs events to the owner's own server.
+
+## §7 UI and performance rules
+
+Design: Claude Design canvas linked from [design/README.md](../design/README.md).
+
+Camera display (`shell`):
+1. Video stays on the hardware video layer; the UI never draws video.
+2. Redraw only on change; clock and speed once a second; static REC dot.
+3. No gradients, blur or full-screen transparency over video; solid pills.
+4. Icons and glyphs pre-rendered at build time; tiny-skia only for menu screens.
+5. ARGB4444 where it looks right.
+6. No animation beyond an instant change or one short slide.
+7. Screen off after a timeout while driving.
+
+What the app asks of the camera:
+- Live view uses the existing low-resolution stream, repackaged, never re-encoded; at most 2 viewers; stops in the background.
+- Home shows a hardware-JPEG still refreshed every 2–5 s; live video starts on tap or when the picture stays in view, and stops when the sheet is raised or the app is backgrounded.
+- Thumbnails come from the hardware JPEG encoder, written at clip start.
+- Status is pushed on change over one connection; no polling.
+- Downloads at low I/O priority; recording always wins; pause when SD write latency rises.
+- Trips, maps and G-force graphs are computed on the phone from raw logs.
+- Clip signing (Incident pack) only for event and marked clips, hashed per fragment as written.
+- Request authentication by HMAC; ChaCha20 if TLS is added (no AES instructions assumed on these cores).
+
+Budgets (first targets, measured in Phase 0): our services under 15% CPU while recording 4K + 1080p with the screen on; `shell` under 8 MB, `camweb` under 30 MB, all ours under 64 MB.
+
+## §8 Recovery
+
+- The bootloader checks the SD card for `FW_DR2800.bin` at boot and flashes it if newer, or if `FORCEUPD.txt` is present, only on DC power.
+- Our images never include IPL, IPL_CUST, UBOOT or CIS, so this path always survives.
+- `Apk_USB_Serial.txt` on the SD card sets the boot flag `fa=usbse`, which likely enables a USB serial console under Linux (unconfirmed on stock; ours will make it the default console).
+- Last resort: clip and programmer on the SPI NAND.
+
+## §9 Phases
+
+| Phase | Result | Main risk |
+|---|---|---|
+| 0. Groundwork | Full flash backup, partition sizes, SD recovery tested on purpose, measured CPU/RAM/SD budgets | None, read-only |
+| 1. Our OS | Buildroot userland on the stock kernel; stock `cardv` still records; our Wi-Fi, init, camweb, signed updates; telnet and shared SSH keys gone | Low: SD recovery |
+| 2. `recorderd` | Replaces `cardv`: front and rear, power-safe clips, GPS, G-sensor, parking | High |
+| 3. `shell` + `powerd` | Camera display, heat steps, ignition-based parking | Medium |
+| 4. Android app | Material 3 Expressive app on the open API (can start alongside Phase 1) | Low |
+| 5. Clean-up | Kernel from source, 70mai modules replaced, v2 features | Medium |
+
+## §10 Next actions
+
+1. Apply review changes to the design canvas (UI-10, UI-7, Incident pack cost, performance note).
+2. Connection spike app: verify CDM auto-approval and STA+STA concurrency on the owner's phones against any 5 GHz access point.
+3. Phase 0 checklist for the owner's camera: label check (A800S vs A800), flash backup, recovery test, measurements.
