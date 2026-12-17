@@ -1,0 +1,28 @@
+# Latest stable releases checked live on 18 Dec 2026 (sources in README.md, "Toolchain").
+[versions]
+agp = "9.5.3"
+kotlin = "2.5.0"
+# Latest stable BOM (Compose 1.13.1, Material 3 1.5.0). Compose 1.13 needs compileSdk >= 37.1.
+composeBom = "2026.12.00"
+activity = "1.13.0"
+lifecycle = "2.11.1"
+compileSdk = "37"
+# Newest stable platform: android-37.2 (base SDK, extension level 24).
+compileSdkMinor = "2"
+targetSdk = "37"
+minSdk = "29"
+buildTools = "37.0.0"
+jvm = "17"
+
+[libraries]
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
+lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
