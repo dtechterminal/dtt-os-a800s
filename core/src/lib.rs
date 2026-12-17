@@ -34,7 +34,7 @@ pub mod time;
 pub mod client;
 
 #[cfg(feature = "uniffi")]
-mod ffi;
+pub mod ffi;
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();

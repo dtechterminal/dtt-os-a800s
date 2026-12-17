@@ -1,0 +1,6 @@
+# UniFFI binding generation (`uniffi-bindgen generate`, see README).
+[bindings.kotlin]
+# Use android.system.SystemCleaner (API 34+, guarded by Build.VERSION and @RequiresApi) or the
+# JNA cleaner, instead of probing java.lang.ref.Cleaner (API 33), which Android lint flags as
+# NewApi at minSdk 29. Needs androidx.annotation on the app's classpath.
+android_cleaner = true

@@ -24,9 +24,19 @@
 //!
 //! On every other OS a handle is refused with `Unsupported`, so desktop tests never silently
 //! ignore it.
+//!
+//! # Closing from another thread
+//!
+//! Long-lived reads (the events socket, live view) block in `recv`. A [`SocketCloser`] keeps a
+//! duplicate of each such socket (`try_clone`, a `dup` of the descriptor, so it can never act
+//! on a reused descriptor number) and `shutdown(Both)`s it on [`SocketCloser::close`]. That
+//! wakes a `recv` blocked in another thread at once (it returns end-of-stream) on Linux,
+//! Android and macOS, without any lock shared with the reader.
 
 use std::io;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use socket2::{Domain, Protocol, Socket, Type};
@@ -47,6 +57,56 @@ pub(crate) fn connect(
     }
     socket.set_tcp_nodelay(true)?;
     Ok(socket.into())
+}
+
+/// Closes the sockets of one stream from any thread (see the module docs). Cloning shares the
+/// handle.
+#[derive(Debug, Clone, Default)]
+pub struct SocketCloser {
+    inner: Arc<CloserInner>,
+}
+
+#[derive(Debug, Default)]
+struct CloserInner {
+    closed: AtomicBool,
+    sockets: Mutex<Vec<TcpStream>>,
+}
+
+impl SocketCloser {
+    /// A handle with no sockets yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Shuts every registered socket down; blocked reads return at once. Idempotent.
+    pub fn close(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+        let sockets = self.inner.sockets.lock().unwrap_or_else(|p| p.into_inner());
+        for s in sockets.iter() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// [`Self::close`] was called.
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::SeqCst)
+    }
+
+    /// Tracks `stream` (a duplicate of it). Fails, after shutting it down, if already closed.
+    pub(crate) fn register(&self, stream: &TcpStream) -> io::Result<()> {
+        let dup = stream.try_clone()?;
+        let mut sockets = self.inner.sockets.lock().unwrap_or_else(|p| p.into_inner());
+        // Checked under the lock, so a concurrent `close` either sees this socket or is seen.
+        if self.is_closed() {
+            let _ = dup.shutdown(Shutdown::Both);
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "closed by the client",
+            ));
+        }
+        sockets.push(dup);
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "android")]

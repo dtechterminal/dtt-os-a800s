@@ -870,3 +870,169 @@ fn events_snapshot_push_close_and_resume() {
     let mut sock = client.open_events(None).unwrap();
     assert_eq!(sock.next_message().unwrap().msg_type, MessageType::Snapshot);
 }
+
+/// The Kotlin-facing surface (`dtt_core::ffi`) against the in-test camera.
+#[cfg(feature = "uniffi")]
+mod ffi {
+    use super::*;
+    use dtt_core::client::TransferProgress;
+    use dtt_core::ffi::{
+        ClientConfig as FfiConfig, DttClient, DttError, DttEventSocket, TransferListener,
+    };
+
+    fn ffi_client(cam: &Shared, addr: SocketAddr) -> Arc<DttClient> {
+        let c = DttClient::new(FfiConfig {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            network_handle: None,
+            connect_timeout_ms: 2000,
+            io_timeout_ms: 40_000,
+        })
+        .unwrap();
+        let code = cam.lock().unwrap().pairing.open_window(Instant::now());
+        c.pair(code, "Pixel 9 Pro".into(), "phone".into()).unwrap();
+        c.confirm_pairing().unwrap();
+        cam.lock().unwrap().pairing.close_window();
+        c
+    }
+
+    /// Reads on another thread; returns how long `disconnect()` took to end that read.
+    fn disconnect_while_reading(sock: Arc<DttEventSocket>) -> (Duration, Result<(), DttError>) {
+        let (tx, rx) = mpsc::channel();
+        let reader = sock.clone();
+        thread::spawn(move || {
+            let r = reader.next_message().map(|_| ());
+            tx.send((Instant::now(), r)).unwrap();
+        });
+        // Let the reader block in recv (the camera sends nothing for 15 s).
+        thread::sleep(Duration::from_millis(300));
+        let t0 = Instant::now();
+        sock.disconnect();
+        let returned_at = t0.elapsed();
+        assert!(returned_at < Duration::from_millis(100), "{returned_at:?}");
+        let (at, r) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reader woke");
+        (at - t0, r)
+    }
+
+    #[test]
+    fn disconnect_ends_a_blocked_read_at_once() {
+        let (cam, addr) = start_camera();
+        let c = ffi_client(&cam, addr);
+        let sock = c.open_events(None).unwrap();
+        let first = sock.next_message().unwrap();
+        assert_eq!(first.msg_type, MessageType::Snapshot);
+        let (latency, r) = disconnect_while_reading(sock.clone());
+        eprintln!("disconnect latency with a blocked reader: {latency:?}");
+        assert!(latency < Duration::from_secs(1), "{latency:?}");
+        match r {
+            Err(DttError::Closed { code, .. }) => assert_eq!(code, 1000),
+            other => panic!("{other:?}"),
+        }
+        // Later reads fail the same way at once; disconnect again is harmless.
+        assert!(matches!(
+            sock.next_message(),
+            Err(DttError::Closed { code: 1000, .. })
+        ));
+        sock.disconnect();
+
+        // No reader: a close frame is sent first (the camera sees a normal closure).
+        let sock = c.open_events(None).unwrap();
+        sock.next_message().unwrap();
+        let t0 = Instant::now();
+        sock.disconnect();
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(matches!(
+            sock.next_message(),
+            Err(DttError::Closed { code: 1000, .. })
+        ));
+    }
+
+    struct Recorder {
+        calls: Mutex<Vec<TransferProgress>>,
+        /// Answer `false` from this call on (0-based).
+        stop_at: Option<usize>,
+        fail: bool,
+    }
+
+    impl TransferListener for Recorder {
+        fn on_progress(&self, p: TransferProgress) -> Result<bool, DttError> {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(p);
+            if self.fail {
+                return Err(DttError::InvalidInput {
+                    detail: "listener says no".into(),
+                });
+            }
+            Ok(self.stop_at.is_none_or(|n| calls.len() <= n))
+        }
+    }
+
+    fn recorder(stop_at: Option<usize>, fail: bool) -> Arc<Recorder> {
+        Arc::new(Recorder {
+            calls: Mutex::new(Vec::new()),
+            stop_at,
+            fail,
+        })
+    }
+
+    #[test]
+    fn download_progress_cancel_and_resume() {
+        let (cam, addr) = start_camera();
+        let c = ffi_client(&cam, addr);
+        let media = cam.lock().unwrap().media.clone();
+        let dir = std::env::temp_dir().join(format!("dtt-core-ffi-{}", random_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("clip.mp4").to_string_lossy().into_owned();
+        let path = "Event/Front/EV20261217-101642-000201F.mp4".to_owned();
+
+        // Cancelled at the first report: nothing written, but the ETag is known.
+        let l = recorder(Some(0), false);
+        let out = c
+            .download_to_file_with_progress(path.clone(), dest.clone(), false, None, l.clone())
+            .unwrap();
+        assert!(out.cancelled);
+        assert_eq!(out.info.bytes_written, 0);
+        let first = l.calls.lock().unwrap()[0].clone();
+        assert_eq!(first.bytes_done, 0);
+        assert_eq!(first.total_bytes, Some(300_000));
+        let etag = first.etag.clone().expect("etag");
+
+        // A partial file (as after a dropped connection), then a resume with If-Range.
+        std::fs::write(&dest, &media[..100_000]).unwrap();
+        let l = recorder(None, false);
+        let out = c
+            .download_to_file_with_progress(
+                path.clone(),
+                dest.clone(),
+                true,
+                Some(etag.clone()),
+                l.clone(),
+            )
+            .unwrap();
+        assert!(!out.cancelled);
+        assert_eq!(
+            (out.info.status, out.info.start, out.info.bytes_written),
+            (206, 100_000, 200_000)
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), media);
+        let calls = l.calls.lock().unwrap().clone();
+        assert!(calls.len() >= 2, "{calls:?}");
+        assert_eq!(calls[0].bytes_done, 100_000, "starts at what was held");
+        assert_eq!(calls.last().unwrap().bytes_done, 300_000);
+        assert!(calls.windows(2).all(|w| w[0].bytes_done <= w[1].bytes_done));
+
+        // A listener error stops the transfer and is rethrown.
+        let l = recorder(None, true);
+        let e = c
+            .download_to_file_with_progress(path.clone(), dest.clone(), false, None, l)
+            .unwrap_err();
+        assert!(matches!(e, DttError::InvalidInput { .. }), "{e:?}");
+
+        // The plain call still works (whole file, no resume).
+        let info = c.download_to_file(path, dest.clone(), false, None).unwrap();
+        assert_eq!((info.status, info.bytes_written), (200, 300_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

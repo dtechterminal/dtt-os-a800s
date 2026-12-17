@@ -402,9 +402,9 @@ map tiles, on the default network.
 
 Justified lint suppressions:
 
-- core-bridge/lint.xml: `NewApi` in the generated bindings only. UniFFI probes for
-  `java.lang.ref.Cleaner` with `Class.forName` and falls back to JNA's cleaner below API 33.
-  The clean fix is upstream: generate with `android_cleaner = true`.
+- core-bridge/lint.xml: none. The bindings are generated with `android_cleaner = true`
+  (core/uniffi.toml), which guards the API-34 cleaner with `@RequiresApi`, so the old `NewApi`
+  suppression is gone. core-bridge depends on androidx.annotation 1.11.0 for it.
 - camera/lint.xml: `NewerVersionAvailable` for JNA and OkHttp, which are pinned.
 - phone/lint.xml: `LogNotTimber`, a check that comes with MapLibre's Timber; the app doesn't use Timber.
 - phone: `ExportedService` on the car app service, because hosts are checked by `HostValidator`.

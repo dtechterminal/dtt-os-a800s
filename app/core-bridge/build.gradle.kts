@@ -136,6 +136,8 @@ dependencies {
     // UniFFI's Kotlin runtime loads libdtt_core through JNA. Android AAR variant (bundles
     // libjnidispatch.so per ABI). Licence: Apache-2.0 OR LGPL-2.1; used under Apache-2.0.
     implementation(libs.jna) { artifact { type = "aar" } }
+    // The bindings mark the API-34 system cleaner path with @RequiresApi (android_cleaner = true).
+    implementation(libs.androidx.annotation)
 
     testImplementation(libs.kotlin.test.testng)
     testImplementation(libs.testng)

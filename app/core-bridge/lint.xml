@@ -1,12 +1,4 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- No suppressions: the UniFFI bindings are generated with android_cleaner = true (core/uniffi.toml). -->
 <lint>
-    <!--
-      Generated UniFFI bindings (../core/android/kotlin, not in git): UniffiCleaner.create() probes
-      for java.lang.ref.Cleaner with Class.forName and falls back to JNA's cleaner below API 33,
-      so the three Cleaner calls lint flags never run on API 29-32. Lint cannot see the reflective
-      guard. Cleaner fix, upstream in core: generate with `android_cleaner = true` (uniffi.toml).
-    -->
-    <issue id="NewApi">
-        <ignore path="**/core/android/kotlin/**" />
-    </issue>
 </lint>

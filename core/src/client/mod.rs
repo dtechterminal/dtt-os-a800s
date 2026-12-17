@@ -1,5 +1,8 @@
-//! Blocking API client for the app (feature `client`): `hello`, pairing, the events socket,
-//! status, still pictures, the file list, ranged downloads, marks, settings and time.
+//! Blocking API client for the app (feature `client`): every phone-facing endpoint of API v1
+//! (docs/API.md): `hello`, pairing and unpairing, the events socket and history, status, still
+//! pictures, live view, the file list and summary, thumbnails, ranged downloads with progress,
+//! delete, GPS logs, marks, Not an event, incident manifests, settings, actions, time, network,
+//! clients and updates.
 //!
 //! - HTTP/1.1 through `ureq` (no TLS, no proxy, no redirects); the events WebSocket through
 //!   `tungstenite`. Every socket comes from [`net`], which can bind it to one Android `Network`
@@ -8,19 +11,26 @@
 //!   response updates the tracked epoch and camera-time offset, `hello` included.
 //! - `X-Camweb: 1` goes on every non-GET/HEAD request (§2.5).
 //! - Calls block; run them off the UI thread. [`ApiClient`] is `Send + Sync`.
+//! - Long-lived streams (the events socket, live view) can be ended from another thread at
+//!   once with a [`SocketCloser`]; downloads and uploads stop when the progress callback
+//!   returns `false`.
 
+mod live;
 mod net;
 mod types;
 
 use std::fmt;
-use std::io::{self, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs as _};
+use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize as _, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest as _, Sha256};
 use tungstenite::client::IntoClientRequest as _;
 use ureq::http;
 use ureq::unversioned::resolver::DefaultResolver;
@@ -28,17 +38,35 @@ use ureq::unversioned::transport::{
     Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, Transport,
 };
 
+pub use live::{LiveReader, LiveStream};
+pub use net::SocketCloser;
 pub use types::{
-    ClipEntry, DownloadInfo, FileEntry, FilesPage, FilesQuery, Hello, MomentMarked, PairingInfo,
-    Settings, Still, TimeSet,
+    CameraAction, ClientInfo, ClipEntry, DeleteResult, DownloadInfo, DownloadOutcome, FileEntry,
+    FilesPage, FilesQuery, FolderSummary, GpsLogInfo, Hello, HistoryEntry, HistoryPage,
+    HomeWifiInfo, HotspotInfo, HotspotRotation, IncidentManifest, ItemError, LiveMessage, Moment,
+    MomentMarked, NetworkInfo, NotEventResult, PairingInfo, Settings, Still, Thumbnail, TimeSet,
+    TransferProgress, UpdateCurrent, UpdateStaged, UpdateStatus, UpdateUploadOutcome,
+    UploadProgress,
 };
 
+/// Live-view framing constants and the frame decoder (§7).
+pub mod live_frames {
+    pub use super::live::{
+        KIND_ERROR, KIND_FRAGMENT, KIND_INIT, KIND_KEY_FRAGMENT, KIND_META, MAX_PAYLOAD, decode,
+    };
+}
+
 use crate::auth::{AuthError, ClientSigner, ResponseMeta, encode_component, header};
-use crate::encoding::{b64u, unb64u};
-use crate::events::{self, Message, ResumeCursor};
-use crate::media::Camera;
+use crate::encoding::{b64u, hex, is_lower_hex, unb64u};
+use crate::events::{self, Event, Message, ResumeCursor};
+use crate::media::{self, Camera, GpsPoint};
 use crate::pairing::{PairingClient, PairingError, PairingResult};
 use crate::time::unix_now;
+
+/// Largest update chunk the camera takes (§11).
+pub const UPDATE_CHUNK_BYTES: usize = 4 << 20;
+/// Least time between two progress reports of a transfer.
+pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Where and how to reach the camera.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,10 +230,12 @@ impl From<http::Error> for ClientError {
 
 /// `ureq` connector that opens every socket with [`net::connect`], so it can be bound to the
 /// Android network first. Uses `ureq`'s unversioned transport API, hence the exact `ureq`
-/// version pin in Cargo.toml.
+/// version pin in Cargo.toml. A connector made for one stream also registers its sockets with
+/// that stream's [`SocketCloser`].
 #[derive(Debug)]
 struct BoundConnector {
     network_handle: Option<u64>,
+    closer: Option<SocketCloser>,
 }
 
 impl Connector<()> for BoundConnector {
@@ -221,6 +251,9 @@ impl Connector<()> for BoundConnector {
         for addr in details.addrs.iter() {
             match net::connect(*addr, timeout, self.network_handle) {
                 Ok(stream) => {
+                    if let Some(c) = &self.closer {
+                        c.register(&stream)?;
+                    }
                     let config = details.config;
                     return Ok(Some(BoundTransport {
                         stream,
@@ -337,6 +370,8 @@ struct Req<'a> {
     query: String,
     body: &'a [u8],
     json: bool,
+    /// `application/octet-stream` body (update chunks).
+    binary: bool,
     headers: Vec<(&'static str, String)>,
 }
 
@@ -348,6 +383,7 @@ impl<'a> Req<'a> {
             query: String::new(),
             body: b"",
             json: false,
+            binary: false,
             headers: Vec::new(),
         }
     }
@@ -425,6 +461,62 @@ fn api_path(segments: &[&str]) -> String {
     p
 }
 
+/// `/api/v1/<first>/` + the segments of a media path (`Event/Front/x.mp4`).
+fn segments_path(first: &str, path: &str) -> String {
+    let mut all = vec![first];
+    all.extend(path.split('/'));
+    api_path(&all)
+}
+
+/// Copies a download body into `sink`, reporting progress (see
+/// [`ApiClient::download_with_progress`]).
+fn copy_with_progress(
+    d: &mut Download,
+    sink: &mut dyn Write,
+    progress: &mut dyn FnMut(&TransferProgress) -> bool,
+) -> Result<DownloadOutcome, ClientError> {
+    let report = |done: u64| TransferProgress {
+        bytes_done: d.start + done,
+        total_bytes: d.total_size,
+        etag: d.etag.clone(),
+    };
+    let mut done = 0u64;
+    if !progress(&report(0)) {
+        return Ok(DownloadOutcome {
+            info: d.info(0),
+            cancelled: true,
+        });
+    }
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut last = Instant::now();
+    loop {
+        let n = match d.body.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        sink.write_all(&buf[..n])?;
+        done += n as u64;
+        if last.elapsed() >= PROGRESS_INTERVAL {
+            last = Instant::now();
+            if !progress(&report(done)) {
+                sink.flush()?;
+                return Ok(DownloadOutcome {
+                    info: d.info(done),
+                    cancelled: true,
+                });
+            }
+        }
+    }
+    sink.flush()?;
+    progress(&report(done));
+    Ok(DownloadOutcome {
+        info: d.info(done),
+        cancelled: false,
+    })
+}
+
 /// `bytes a-b/total` → (a, total).
 fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
     let rest = v.trim().strip_prefix("bytes ")?;
@@ -450,6 +542,7 @@ impl ApiClient {
             agent_config,
             BoundConnector {
                 network_handle: config.network_handle,
+                closer: None,
             },
             DefaultResolver::default(),
         );
@@ -515,6 +608,7 @@ impl ApiClient {
 
     fn send_once(
         &self,
+        agent: &ureq::Agent,
         r: &Req<'_>,
         auth: Option<&crate::auth::AuthHeaders>,
     ) -> Result<Response, ClientError> {
@@ -529,6 +623,8 @@ impl ApiClient {
         }
         if r.json {
             b = b.header("Content-Type", "application/json");
+        } else if r.binary {
+            b = b.header("Content-Type", "application/octet-stream");
         }
         for (k, v) in &r.headers {
             b = b.header(*k, v);
@@ -539,9 +635,9 @@ impl ApiClient {
             }
         }
         let resp = if r.body.is_empty() && matches!(r.method, "GET" | "HEAD" | "DELETE") {
-            self.agent.run(b.body(())?)?
+            agent.run(b.body(())?)?
         } else {
-            self.agent.run(b.body(r.body)?)?
+            agent.run(b.body(r.body)?)?
         };
         self.observe(
             header_str(&resp, header::TIME),
@@ -552,7 +648,7 @@ impl ApiClient {
 
     /// An unauthenticated call; statuses ≥ 400 become [`ClientError::Api`].
     fn open_call(&self, r: &Req<'_>) -> Result<Response, ClientError> {
-        let resp = self.send_once(r, None)?;
+        let resp = self.send_once(&self.agent, r, None)?;
         if resp.status().as_u16() >= 400 {
             return Err(api_error(resp));
         }
@@ -561,6 +657,24 @@ impl ApiClient {
 
     /// A signed call with the retry-once rule. Fetches `hello` first if no epoch is known.
     fn signed_call(&self, r: &Req<'_>) -> Result<Response, ClientError> {
+        self.signed_call_on(&self.agent, r)
+    }
+
+    /// An agent of its own for one long-lived stream: same configuration and network binding,
+    /// and every socket it opens is registered with `closer`.
+    fn stream_agent(&self, closer: &SocketCloser) -> ureq::Agent {
+        ureq::Agent::with_parts(
+            self.agent.config().clone(),
+            BoundConnector {
+                network_handle: self.config.network_handle,
+                closer: Some(closer.clone()),
+            },
+            DefaultResolver::default(),
+        )
+    }
+
+    /// [`Self::signed_call`] through `agent`.
+    fn signed_call_on(&self, agent: &ureq::Agent, r: &Req<'_>) -> Result<Response, ClientError> {
         if self.session().signer.is_none() {
             return Err(ClientError::NotPaired);
         }
@@ -580,7 +694,7 @@ impl ApiClient {
             r.body,
             unix_now,
             |h| -> Result<(ResponseMeta, Result<Response, ClientError>), ClientError> {
-                let resp = self.send_once(r, Some(h))?;
+                let resp = self.send_once(agent, r, Some(h))?;
                 let mut meta = ResponseMeta {
                     status: resp.status().as_u16(),
                     error_code: None,
@@ -735,10 +849,7 @@ impl ApiClient {
         range: Option<(u64, Option<u64>)>,
         if_range: Option<&str>,
     ) -> Result<Download, ClientError> {
-        let segments: Vec<&str> = path.split('/').collect();
-        let mut all = vec!["media"];
-        all.extend(segments);
-        let mut r = Req::new("GET", api_path(&all));
+        let mut r = Req::new("GET", segments_path("media", path));
         if let Some((start, end)) = range {
             let end = end.map(|e| e.to_string()).unwrap_or_default();
             r.headers.push(("Range", format!("bytes={start}-{end}")));
@@ -866,6 +977,512 @@ impl ApiClient {
         serde_json::from_slice(&b).map_err(|e| ClientError::Protocol(e.to_string()))
     }
 
+    /// A signed JSON call; `body` is sent as JSON when given.
+    fn json_call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        segments: &[&str],
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> Result<T, ClientError> {
+        let bytes = body.map(to_json).unwrap_or_default();
+        let mut r = Req::new(method, api_path(segments));
+        r.query = query_of(query);
+        r.body = &bytes;
+        r.json = body.is_some();
+        read_json(self.signed_call(&r)?)
+    }
+
+    /// A signed call answered with `{"ok": true}`.
+    fn ok_call(
+        &self,
+        method: &str,
+        segments: &[&str],
+        body: Option<&Value>,
+    ) -> Result<(), ClientError> {
+        let v: Value = self.json_call(method, segments, &[], body)?;
+        if v["ok"] != Value::Bool(true) {
+            return Err(ClientError::Protocol(format!(
+                "{}: not ok",
+                segments.join("/")
+            )));
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ events history
+
+    /// `GET /api/v1/events/history?after=&limit=` (§5.4), oldest first. Read it after a
+    /// snapshot with `lost: true`; pass `next_cursor` as `after` for the next page.
+    pub fn events_history(
+        &self,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<HistoryPage, ClientError> {
+        let mut q = Vec::new();
+        if let Some(a) = after {
+            q.push(("after", a.to_string()));
+        }
+        if let Some(l) = limit {
+            q.push(("limit", l.to_string()));
+        }
+        let v: Value = self.json_call("GET", &["events", "history"], &q, None)?;
+        let items = v["items"]
+            .as_array()
+            .ok_or_else(|| ClientError::Protocol("history: no items".into()))?
+            .iter()
+            .map(|item| {
+                Ok(HistoryEntry {
+                    time: item["time"].as_str().map(str::to_owned),
+                    event: Event::deserialize(item)
+                        .map_err(|e| ClientError::Protocol(format!("history: {e}")))?,
+                })
+            })
+            .collect::<Result<Vec<_>, ClientError>>()?;
+        let next_cursor = match &v["next_cursor"] {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        };
+        Ok(HistoryPage { items, next_cursor })
+    }
+
+    // -------------------------------------------------------------------- live
+
+    /// `GET /api/v1/live/{camera}` (§7): starts live view and returns the stream of framed
+    /// fMP4 messages (see [`LiveStream`] and `client::live_frames`). Errors before the stream
+    /// starts are [`ClientError::Api`]: 503 `too_many_viewers` (`retry_after_s` 5), `heat`,
+    /// `camera_unavailable`. Hold one stream at a time; close it when the view goes away.
+    pub fn open_live(&self, camera: Camera) -> Result<LiveStream, ClientError> {
+        let closer = SocketCloser::new();
+        let agent = self.stream_agent(&closer);
+        let r = Req::new("GET", api_path(&["live", camera.api_name()]));
+        let resp = self.signed_call_on(&agent, &r)?;
+        Ok(LiveStream {
+            reader: LiveReader::new(Box::new(resp.into_body().into_reader())),
+            closer,
+        })
+    }
+
+    // ------------------------------------------------------------------- files
+
+    /// `GET /api/v1/files/summary`: count and size per category and camera.
+    pub fn files_summary(&self) -> Result<Vec<FolderSummary>, ClientError> {
+        self.json_call("GET", &["files", "summary"], &[], None)
+    }
+
+    /// `GET /api/v1/thumb/{path}` (feature `thumbs`) for a recording path. `Ok(None)` means
+    /// unchanged since `if_none_match` (304). 404 `no_thumbnail` (every Phase 1 clip): fall
+    /// back to a frame of the low-resolution companion.
+    pub fn thumbnail(
+        &self,
+        path: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<Option<Thumbnail>, ClientError> {
+        let mut r = Req::new("GET", segments_path("thumb", path));
+        if let Some(tag) = if_none_match {
+            r.headers.push(("If-None-Match", tag.to_owned()));
+        }
+        let mut resp = self.signed_call(&r)?;
+        if resp.status().as_u16() == 304 {
+            return Ok(None);
+        }
+        let etag = header_str(&resp, "ETag").map(str::to_owned);
+        let jpeg = resp
+            .body_mut()
+            .with_config()
+            .limit(16 * 1024 * 1024)
+            .read_to_vec()?;
+        Ok(Some(Thumbnail { jpeg, etag }))
+    }
+
+    /// `POST /api/v1/files/delete` (§8.5): recordings by `paths` and whole clips by `ids` (at
+    /// most 500 entries). Per-entry failures are in `failed`: `file_in_use` (open, or modified
+    /// less than 90 s ago while recording), `protected` (Event, marked or hashed clips without
+    /// `include_protected`), `not_found`, `invalid_value` (companions, other paths).
+    pub fn delete_files(
+        &self,
+        paths: &[String],
+        ids: &[String],
+        include_protected: bool,
+    ) -> Result<DeleteResult, ClientError> {
+        let body = serde_json::json!({
+            "paths": paths, "ids": ids, "include_protected": include_protected
+        });
+        self.json_call("POST", &["files", "delete"], &[], Some(&body))
+    }
+
+    /// [`Self::open_download`] copied into `sink`, reporting progress. `progress` is called
+    /// once after the response head (with the ETag to keep for a resume), then at most every
+    /// [`PROGRESS_INTERVAL`], and once at the end. Returning `false` stops the transfer; the
+    /// outcome then has `cancelled` set. Transport errors after some bytes leave them in
+    /// `sink`: resume with `Range` + `If-Range`.
+    pub fn download_with_progress(
+        &self,
+        path: &str,
+        range: Option<(u64, Option<u64>)>,
+        if_range: Option<&str>,
+        sink: &mut dyn Write,
+        progress: &mut dyn FnMut(&TransferProgress) -> bool,
+    ) -> Result<DownloadOutcome, ClientError> {
+        let mut d = self.open_download(path, range, if_range)?;
+        copy_with_progress(&mut d, sink, progress)
+    }
+
+    /// Downloads `path` into the file `dest`, with progress (see
+    /// [`Self::download_with_progress`]). With `resume` and a non-empty `dest`, asks for the
+    /// rest (`Range: bytes=<len>-`) with `If-Range: if_range` (the ETag from an earlier
+    /// attempt): 206 appends, 200 (the file changed) rewrites `dest` from the start. If `dest`
+    /// already holds the whole file (416 with a matching ETag), nothing is transferred.
+    pub fn download_file(
+        &self,
+        path: &str,
+        dest: &Path,
+        resume: bool,
+        if_range: Option<&str>,
+        progress: &mut dyn FnMut(&TransferProgress) -> bool,
+    ) -> Result<DownloadOutcome, ClientError> {
+        let have = if resume {
+            std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0)
+        } else {
+            0
+        };
+        let range = (have > 0).then_some((have, None));
+        let mut d = match self.open_download(path, range, if_range) {
+            Err(e @ ClientError::Api { status: 416, .. }) => {
+                let Some(info) = self.already_complete(path, have, if_range)? else {
+                    return Err(e);
+                };
+                progress(&TransferProgress {
+                    bytes_done: have,
+                    total_bytes: info.total_size,
+                    etag: info.etag.clone(),
+                });
+                return Ok(DownloadOutcome {
+                    info,
+                    cancelled: false,
+                });
+            }
+            r => r?,
+        };
+        let mut file: File = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dest)?;
+        if d.status == 206 {
+            file.set_len(d.start)?;
+            file.seek(SeekFrom::Start(d.start))?;
+        } else {
+            file.set_len(0)?;
+        }
+        let out = copy_with_progress(&mut d, &mut file, progress);
+        file.sync_all()?;
+        out
+    }
+
+    /// After a 416 on resume: `HEAD` the file; complete when the size equals `have` and the
+    /// ETag still matches.
+    fn already_complete(
+        &self,
+        path: &str,
+        have: u64,
+        if_range: Option<&str>,
+    ) -> Result<Option<DownloadInfo>, ClientError> {
+        let (Some(tag), true) = (if_range, have > 0) else {
+            return Ok(None);
+        };
+        let resp = self.signed_call(&Req::new("HEAD", segments_path("media", path)))?;
+        let size = header_str(&resp, "Content-Length").and_then(|v| v.trim().parse::<u64>().ok());
+        let etag = header_str(&resp, "ETag").map(str::to_owned);
+        if size != Some(have) || etag.as_deref() != Some(tag) {
+            return Ok(None);
+        }
+        Ok(Some(DownloadInfo {
+            status: 206,
+            bytes_written: 0,
+            start: have,
+            total_size: Some(have),
+            etag,
+        }))
+    }
+
+    // --------------------------------------------------------------------- GPS
+
+    /// `GET /api/v1/gps`: the GPS logs, newest first.
+    pub fn gps_logs(&self) -> Result<Vec<GpsLogInfo>, ClientError> {
+        self.json_call("GET", &["gps"], &[], None)
+    }
+
+    /// `GET /api/v1/gps/{name}/points?max=` (default 5000, at most 20 000): the camera's
+    /// parse with the v1 line rules, evenly downsampled. `aux` and `clip` are not sent: use
+    /// [`Self::gps_log`] for every column.
+    pub fn gps_points(&self, name: &str, max: Option<u32>) -> Result<Vec<GpsPoint>, ClientError> {
+        let q: Vec<(&str, String)> = max.map(|m| ("max", m.to_string())).into_iter().collect();
+        let pts: Vec<types::GpsPointJson> =
+            self.json_call("GET", &["gps", name, "points"], &q, None)?;
+        Ok(pts
+            .into_iter()
+            .map(|p| GpsPoint {
+                t: p.t,
+                lat: p.lat,
+                lon: p.lon,
+                speed: p.speed,
+                heading: p.heading,
+                aux: Vec::new(),
+                clip: None,
+            })
+            .collect())
+    }
+
+    /// Downloads the raw log `GET /api/v1/media/{name}` and parses every fix on the phone with
+    /// the v1 line rules ([`media::parse_gps_log`]): full resolution, all columns. This is
+    /// what Trips uses (PLAN §7: trips are computed on the phone).
+    pub fn gps_log(&self, name: &str) -> Result<Vec<GpsPoint>, ClientError> {
+        if !media::is_gps_log_name(name) {
+            return Err(ClientError::InvalidInput("not a GPS log name".into()));
+        }
+        let mut resp = self.signed_call(&Req::new("GET", api_path(&["media", name])))?;
+        let bytes = resp
+            .body_mut()
+            .with_config()
+            .limit(256 * 1024 * 1024)
+            .read_to_vec()?;
+        Ok(media::parse_gps_log(&String::from_utf8_lossy(&bytes)))
+    }
+
+    // ------------------------------------------------------------ UI-8 features
+
+    /// `GET /api/v1/moments`: marked moments, newest first.
+    pub fn moments(&self) -> Result<Vec<Moment>, ClientError> {
+        self.json_call("GET", &["moments"], &[], None)
+    }
+
+    /// `POST /api/v1/files/not-event` (§9.2): moves `EV`/`MK` clips back to `Normal`; they lose
+    /// protection and their manifests.
+    pub fn not_event(&self, ids: &[String]) -> Result<NotEventResult, ClientError> {
+        let body = serde_json::json!({ "ids": ids });
+        self.json_call("POST", &["files", "not-event"], &[], Some(&body))
+    }
+
+    /// `GET /api/v1/manifest/{path}` (§9.3) for a recording path: the signed incident
+    /// manifest, decoded. 404 `not_hashed` when there is none.
+    pub fn manifest(&self, path: &str) -> Result<IncidentManifest, ClientError> {
+        let v: Value =
+            read_json(self.signed_call(&Req::new("GET", segments_path("manifest", path)))?)?;
+        let field = |n: &str| {
+            v[n].as_str()
+                .ok_or_else(|| ClientError::Protocol(format!("manifest: no {n}")))
+        };
+        let bad = |n: &str| ClientError::Protocol(format!("manifest: bad {n}"));
+        Ok(IncidentManifest {
+            manifest: unb64u(field("manifest")?).ok_or_else(|| bad("manifest"))?,
+            signature: unb64u(field("signature")?).ok_or_else(|| bad("signature"))?,
+            device_key_id: field("device_key_id")?.to_owned(),
+        })
+    }
+
+    // ----------------------------------------------------------------- actions
+
+    /// `POST /api/v1/actions/{name}` (§10.2). `format_sd` and `factory_reset` need `confirm`
+    /// (sent as `{"confirm": "<name>"}`), otherwise 409 `confirm_required`.
+    pub fn action(&self, action: CameraAction, confirm: bool) -> Result<(), ClientError> {
+        let name = action.api_name();
+        let body = if confirm {
+            serde_json::json!({ "confirm": name })
+        } else {
+            serde_json::json!({})
+        };
+        self.ok_call("POST", &["actions", name], Some(&body))
+    }
+
+    // ----------------------------------------------------------------- network
+
+    /// `GET /api/v1/network` (feature `network`).
+    pub fn network(&self) -> Result<NetworkInfo, ClientError> {
+        self.json_call("GET", &["network"], &[], None)
+    }
+
+    /// `PUT /api/v1/network/home`: stores home Wi-Fi (the passphrase is write-only).
+    pub fn set_home_wifi(&self, ssid: &str, passphrase: &str) -> Result<(), ClientError> {
+        let body = serde_json::json!({ "ssid": ssid, "passphrase": passphrase });
+        self.ok_call("PUT", &["network", "home"], Some(&body))
+    }
+
+    /// `DELETE /api/v1/network/home`.
+    pub fn forget_home_wifi(&self) -> Result<(), ClientError> {
+        self.ok_call("DELETE", &["network", "home"], None)
+    }
+
+    /// `POST /api/v1/network/hotspot/rotate` (hotspot only): a new hotspot passphrase. Store it;
+    /// paired phones that are not connected now must pair again.
+    pub fn rotate_hotspot_passphrase(&self) -> Result<HotspotRotation, ClientError> {
+        self.json_call("POST", &["network", "hotspot", "rotate"], &[], None)
+    }
+
+    // ----------------------------------------------------------------- clients
+
+    /// `GET /api/v1/clients`: paired phones and browser sessions.
+    pub fn clients(&self) -> Result<Vec<ClientInfo>, ClientError> {
+        self.json_call("GET", &["clients"], &[], None)
+    }
+
+    /// `DELETE /api/v1/clients/{kid}` (§3.5): revokes a key or session. Its events socket
+    /// closes with 4002, its live streams and downloads end.
+    pub fn revoke_client(&self, kid: &str) -> Result<(), ClientError> {
+        self.ok_call("DELETE", &["clients", kid], None)
+    }
+
+    /// Unpairs this phone: revokes its own key on the camera, then forgets it. A key the
+    /// camera no longer knows (401 `unknown_key`, 404) counts as unpaired. On any other error
+    /// the credentials are kept, so the call can be retried.
+    pub fn unpair(&self) -> Result<(), ClientError> {
+        let kid = self.key_id().ok_or(ClientError::NotPaired)?;
+        match self.revoke_client(&kid) {
+            Ok(()) => {}
+            Err(ClientError::Api {
+                status: 401, code, ..
+            }) if code == "unknown_key" => {}
+            Err(ClientError::Api { status: 404, .. }) => {}
+            Err(e) => return Err(e),
+        }
+        self.clear_credentials();
+        Ok(())
+    }
+
+    // ----------------------------------------------------------------- updates
+
+    /// `GET /api/v1/update` (§11).
+    pub fn update_status(&self) -> Result<UpdateStatus, ClientError> {
+        self.json_call("GET", &["update"], &[], None)
+    }
+
+    /// `GET /api/v1/update/package/{sha256}`: how much of that upload the camera holds;
+    /// `None` when it has none (404).
+    pub fn update_upload_progress(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<UploadProgress>, ClientError> {
+        match self.json_call("GET", &["update", "package", sha256], &[], None) {
+            Ok(p) => Ok(Some(p)),
+            Err(ClientError::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `PUT /api/v1/update/package/{sha256}?offset=&size=`: one chunk (at most 4 MiB), signed
+    /// with its own body hash. `size` (the package size) is required with offset 0. Returns
+    /// the bytes the camera now holds. A wrong offset is 409 `upload_offset_mismatch`.
+    pub fn upload_update_chunk(
+        &self,
+        sha256: &str,
+        offset: u64,
+        size: Option<u64>,
+        chunk: &[u8],
+    ) -> Result<u64, ClientError> {
+        if !is_lower_hex(sha256, 64) {
+            return Err(ClientError::InvalidInput(
+                "sha256 must be 64 lowercase hex".into(),
+            ));
+        }
+        if chunk.len() > UPDATE_CHUNK_BYTES {
+            return Err(ClientError::InvalidInput("chunk over 4 MiB".into()));
+        }
+        let mut q = vec![("offset", offset.to_string())];
+        if let Some(s) = size {
+            q.push(("size", s.to_string()));
+        }
+        let mut r = Req::new("PUT", api_path(&["update", "package", sha256]));
+        r.query = query_of(&q);
+        r.body = chunk;
+        r.binary = true;
+        let v: Value = read_json(self.signed_call(&r)?)?;
+        v["received_bytes"]
+            .as_u64()
+            .ok_or_else(|| ClientError::Protocol("upload: no received_bytes".into()))
+    }
+
+    /// Uploads the package file at `path`, resuming where the camera left off: hashes it,
+    /// asks for the upload's progress, then sends 4 MiB chunks. `progress` is called before
+    /// the first chunk and after each one; returning `false` stops (upload again to resume).
+    /// When the last chunk lands the camera verifies the package: poll
+    /// [`Self::update_status`] or watch `update` events for `verified`, then
+    /// [`Self::install_update`].
+    pub fn upload_update_file(
+        &self,
+        path: &Path,
+        progress: &mut dyn FnMut(&TransferProgress) -> bool,
+    ) -> Result<UpdateUploadOutcome, ClientError> {
+        let mut file = File::open(path)?;
+        let size = file.metadata()?.len();
+        if size == 0 {
+            return Err(ClientError::InvalidInput("empty package".into()));
+        }
+        let mut h = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buf)? {
+                0 => break,
+                n => h.update(&buf[..n]),
+            }
+        }
+        let sha = hex(&h.finalize());
+        let resume_at = |p: Option<UploadProgress>| match p {
+            Some(p) if p.size_bytes == size && p.received_bytes <= size => p.received_bytes,
+            _ => 0,
+        };
+        let mut offset = resume_at(self.update_upload_progress(&sha)?);
+        let outcome = |received, cancelled| UpdateUploadOutcome {
+            sha256: sha.clone(),
+            received_bytes: received,
+            size_bytes: size,
+            cancelled,
+        };
+        let report = |done| TransferProgress {
+            bytes_done: done,
+            total_bytes: Some(size),
+            etag: None,
+        };
+        if !progress(&report(offset)) {
+            return Ok(outcome(offset, true));
+        }
+        let mut chunk = vec![0u8; UPDATE_CHUNK_BYTES];
+        let mut resyncs = 0;
+        while offset < size {
+            let n = (size - offset).min(UPDATE_CHUNK_BYTES as u64) as usize;
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut chunk[..n])?;
+            let first = (offset == 0).then_some(size);
+            match self.upload_update_chunk(&sha, offset, first, &chunk[..n]) {
+                Ok(received) => offset = received,
+                Err(ClientError::Api {
+                    status: 409, code, ..
+                }) if code == "upload_offset_mismatch" && resyncs < 3 => {
+                    resyncs += 1;
+                    offset = resume_at(self.update_upload_progress(&sha)?);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            if !progress(&report(offset)) && offset < size {
+                return Ok(outcome(offset, true));
+            }
+        }
+        Ok(outcome(offset, false))
+    }
+
+    /// `DELETE /api/v1/update/package/{sha256}`: drops a partial or staged package.
+    pub fn cancel_update(&self, sha256: &str) -> Result<(), ClientError> {
+        self.ok_call("DELETE", &["update", "package", sha256], None)
+    }
+
+    /// `POST /api/v1/update/install` → 202; progress arrives as `update` events and in
+    /// [`Self::update_status`]. 409 `busy` while an event clip is being written.
+    pub fn install_update(&self, sha256: &str) -> Result<(), ClientError> {
+        let body = serde_json::json!({ "sha256": sha256 });
+        self.ok_call("POST", &["update", "install"], Some(&body))
+    }
+
     fn socket_addr(&self) -> Result<SocketAddr, ClientError> {
         if let Ok(ip) = self.config.host.parse::<IpAddr>() {
             return Ok(SocketAddr::new(ip, self.config.port));
@@ -898,12 +1515,14 @@ impl ApiClient {
         } else {
             format!("ws://{}{path}?{query}", self.config.authority())
         };
+        let closer = SocketCloser::new();
         let result = signer.call_with_retry("GET", &path, &query, b"", unix_now, |h| {
             let stream = net::connect(
                 addr,
                 Some(self.config.connect_timeout),
                 self.config.network_handle,
             )?;
+            closer.register(&stream)?;
             stream.set_read_timeout(Some(self.config.io_timeout))?;
             stream.set_write_timeout(Some(self.config.io_timeout))?;
             let mut req = url
@@ -973,7 +1592,7 @@ impl ApiClient {
         });
         let (meta, ws) = result?;
         self.observe(meta.dtt_time.as_deref(), meta.dtt_epoch.as_deref());
-        Ok(EventSocket { ws: ws? })
+        Ok(EventSocket { ws: ws?, closer })
     }
 }
 
@@ -1016,8 +1635,15 @@ impl Download {
 }
 
 /// An open events WebSocket.
+///
+/// [`Self::next_message`] blocks for up to 40 s. To end the socket from another thread while a
+/// read is blocked, use [`Self::closer`]: [`SocketCloser::close`] shuts the TCP connection down,
+/// the blocked read returns at once with [`ClientError::Closed`] (code 1000), and so does every
+/// later read. [`Self::close`] is the polite variant for the reading thread itself (it sends a
+/// close frame first).
 pub struct EventSocket {
     ws: tungstenite::WebSocket<TcpStream>,
+    closer: SocketCloser,
 }
 
 impl fmt::Debug for EventSocket {
@@ -1026,13 +1652,31 @@ impl fmt::Debug for EventSocket {
     }
 }
 
+/// Close code reported after the client closed the socket itself.
+pub const CLIENT_CLOSE_CODE: u16 = 1000;
+
+fn closed_by_client() -> ClientError {
+    ClientError::Closed {
+        code: CLIENT_CLOSE_CODE,
+        reason: "closed by the client".into(),
+    }
+}
+
 impl EventSocket {
     /// Blocks for the next message. Control frames are handled internally. A close frame is
     /// [`ClientError::Closed`]; 40 s of silence is [`ClientError::Timeout`]. After either,
-    /// reconnect with [`ApiClient::open_events`] and the cursor.
+    /// reconnect with [`ApiClient::open_events`] and the cursor. After [`Self::close`] or
+    /// [`SocketCloser::close`]: `Closed` with code 1000.
     pub fn next_message(&mut self) -> Result<Message, ClientError> {
+        if self.closer.is_closed() {
+            return Err(closed_by_client());
+        }
         loop {
-            match self.ws.read() {
+            let r = self.ws.read();
+            if r.is_err() && self.closer.is_closed() {
+                return Err(closed_by_client());
+            }
+            match r {
                 Ok(tungstenite::Message::Text(t)) => {
                     return Message::parse(t.as_str())
                         .map_err(|e| ClientError::Protocol(e.to_string()));
@@ -1056,16 +1700,32 @@ impl EventSocket {
         }
     }
 
-    /// Closes the socket (normal closure).
+    /// A handle that closes this socket from any thread, even while a read is blocked.
+    pub fn closer(&self) -> SocketCloser {
+        self.closer.clone()
+    }
+
+    /// Closes the socket (normal closure): sends a close frame (waiting at most 1 s for the
+    /// send buffer), then shuts the connection down.
     pub fn close(&mut self) {
-        let _ = self.ws.close(None);
-        let _ = self.ws.flush();
+        if !self.closer.is_closed() {
+            let _ = self
+                .ws
+                .get_mut()
+                .set_write_timeout(Some(Duration::from_secs(1)));
+            let _ = self.ws.close(None);
+            let _ = self.ws.flush();
+        }
+        self.closer.close();
     }
 }
 
 /// `ApiClient` is shared across threads by the app (and UniFFI requires it).
 const _: () = {
     const fn send_sync<T: Send + Sync>() {}
+    const fn send<T: Send>() {}
     send_sync::<ApiClient>();
     send_sync::<EventSocket>();
+    send::<LiveStream>();
+    send_sync::<SocketCloser>();
 };

@@ -1,13 +1,19 @@
 //! UniFFI bindings (feature `uniffi`) for the Android app: the API client, the client side of
-//! pairing, the events socket and resume cursor, media-name and GPS-line parsing, and incident
-//! verification. Kotlin package: `uniffi.dtt_core` (see core/README.md).
+//! pairing, the events socket and resume cursor, live view, transfers with progress,
+//! media-name and GPS-line parsing, and incident verification. Kotlin package:
+//! `uniffi.dtt_core` (see core/README.md).
 //!
-//! All calls block: call them from a background dispatcher (`Dispatchers.IO`).
+//! All calls block: call them from a background dispatcher (`Dispatchers.IO`). The exception
+//! is `disconnect()` on [`DttEventSocket`] and [`DttLiveStream`], which returns at once and may
+//! be called from any thread, including while another thread is blocked reading.
+//!
+//! The types are public so Rust tests can drive the same surface Kotlin sees.
 
 use std::fmt;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Seek as _, SeekFrom};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::fs::File;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use zeroize::Zeroizing;
@@ -121,6 +127,15 @@ impl From<PairingError> for DttError {
 impl From<io::Error> for DttError {
     fn from(e: io::Error) -> Self {
         ClientError::from(e).into()
+    }
+}
+
+/// A Kotlin callback threw something other than a `DttException`.
+impl From<uniffi::UnexpectedUniFFICallbackError> for DttError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::InvalidInput {
+            detail: format!("callback failed: {}", e.reason),
+        }
     }
 }
 
@@ -312,29 +327,42 @@ impl DttClient {
         resume: bool,
         if_range: Option<String>,
     ) -> Result<client::DownloadInfo, DttError> {
-        let have = if resume {
-            std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0)
-        } else {
-            0
-        };
-        let range = (have > 0).then_some((have, None));
-        let mut d = self
-            .inner
-            .open_download(&path, range, if_range.as_deref())?;
-        let mut file: File = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(&dest)?;
-        if d.status == 206 {
-            file.seek(SeekFrom::Start(d.start))?;
-            file.set_len(d.start)?;
-        } else {
-            file.set_len(0)?;
+        let out = self.inner.download_file(
+            &path,
+            Path::new(&dest),
+            resume,
+            if_range.as_deref(),
+            &mut |_| true,
+        )?;
+        Ok(out.info)
+    }
+
+    /// [`Self::download_to_file`] with progress: `listener.on_progress` is called once after
+    /// the response head (its `etag` is what to pass as `if_range` to resume later), then at
+    /// most every 100 ms, and once at the end. Returning `false` stops the download; the
+    /// outcome then has `cancelled` set and `dest` keeps the bytes received.
+    pub fn download_to_file_with_progress(
+        &self,
+        path: String,
+        dest: String,
+        resume: bool,
+        if_range: Option<String>,
+        listener: Arc<dyn TransferListener>,
+    ) -> Result<client::DownloadOutcome, DttError> {
+        let mut failure = None;
+        let mut progress = listener_fn(&*listener, &mut failure);
+        let out = self.inner.download_file(
+            &path,
+            Path::new(&dest),
+            resume,
+            if_range.as_deref(),
+            &mut progress,
+        );
+        drop(progress);
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(out?),
         }
-        let n = io::copy(&mut d.body, &mut file)?;
-        file.sync_all()?;
-        Ok(d.info(n))
     }
 
     /// `POST /api/v1/moments`.
@@ -378,8 +406,222 @@ impl DttClient {
     ) -> Result<Arc<DttEventSocket>, DttError> {
         let sock = self.inner.open_events(cursor.as_ref())?;
         Ok(Arc::new(DttEventSocket {
+            closer: sock.closer(),
             inner: Mutex::new(sock),
         }))
+    }
+
+    /// `GET /api/v1/events/history` (§5.4), oldest first. Read it after a snapshot with
+    /// `lost = true`; pass `next_cursor` (as a number) as `after` for the next page.
+    pub fn events_history(
+        &self,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> Result<client::HistoryPage, DttError> {
+        Ok(self.inner.events_history(after, limit)?)
+    }
+
+    /// Starts live view of `camera` (§7). Read messages with `next_message()` on a background
+    /// thread and feed them to the player; call `disconnect()` when the view goes away.
+    pub fn open_live(&self, camera: Camera) -> Result<Arc<DttLiveStream>, DttError> {
+        let stream = self.inner.open_live(camera)?;
+        Ok(Arc::new(DttLiveStream {
+            closer: stream.closer(),
+            inner: Mutex::new(stream),
+        }))
+    }
+
+    /// `GET /api/v1/files/summary`.
+    pub fn files_summary(&self) -> Result<Vec<client::FolderSummary>, DttError> {
+        Ok(self.inner.files_summary()?)
+    }
+
+    /// `GET /api/v1/thumb/{path}` for a recording path; `None` when unchanged since
+    /// `if_none_match`. 404 `no_thumbnail`: use a frame of the low-resolution companion.
+    pub fn thumbnail(
+        &self,
+        path: String,
+        if_none_match: Option<String>,
+    ) -> Result<Option<client::Thumbnail>, DttError> {
+        Ok(self.inner.thumbnail(&path, if_none_match.as_deref())?)
+    }
+
+    /// `POST /api/v1/files/delete`: recordings by path, whole clips by id. Per-entry failures
+    /// (`file_in_use`, `protected`, `not_found`, `invalid_value`) are in `failed`.
+    pub fn delete_files(
+        &self,
+        paths: Vec<String>,
+        ids: Vec<String>,
+        include_protected: bool,
+    ) -> Result<client::DeleteResult, DttError> {
+        Ok(self.inner.delete_files(&paths, &ids, include_protected)?)
+    }
+
+    /// `GET /api/v1/gps`: GPS logs, newest first.
+    pub fn gps_logs(&self) -> Result<Vec<client::GpsLogInfo>, DttError> {
+        Ok(self.inner.gps_logs()?)
+    }
+
+    /// Every fix of the log `name`, parsed on the phone from the raw file (for Trips).
+    pub fn gps_log(&self, name: String) -> Result<Vec<GpsPoint>, DttError> {
+        Ok(self.inner.gps_log(&name)?)
+    }
+
+    /// `GET /api/v1/gps/{name}/points?max=`: the camera's downsampled parse (no `aux`/`clip`).
+    pub fn gps_points(&self, name: String, max: Option<u32>) -> Result<Vec<GpsPoint>, DttError> {
+        Ok(self.inner.gps_points(&name, max)?)
+    }
+
+    /// `GET /api/v1/moments`, newest first.
+    pub fn moments(&self) -> Result<Vec<client::Moment>, DttError> {
+        Ok(self.inner.moments()?)
+    }
+
+    /// `POST /api/v1/files/not-event`: moves `EV`/`MK` clips back to `Normal`.
+    pub fn not_event(&self, ids: Vec<String>) -> Result<client::NotEventResult, DttError> {
+        Ok(self.inner.not_event(&ids)?)
+    }
+
+    /// `GET /api/v1/manifest/{path}`: the signed incident manifest of a recording. Check it
+    /// with `verifyIncidentFile` and the device key from pairing, and put `manifest` and
+    /// `signature` into the pack as `<name>.manifest.json` and `<name>.manifest.sig`.
+    pub fn manifest(&self, path: String) -> Result<client::IncidentManifest, DttError> {
+        Ok(self.inner.manifest(&path)?)
+    }
+
+    /// `POST /api/v1/actions/{name}`. `confirm` is required for `FORMAT_SD` and
+    /// `FACTORY_RESET` (409 `confirm_required` otherwise).
+    pub fn action(&self, action: client::CameraAction, confirm: bool) -> Result<(), DttError> {
+        Ok(self.inner.action(action, confirm)?)
+    }
+
+    /// `GET /api/v1/network`.
+    pub fn network(&self) -> Result<client::NetworkInfo, DttError> {
+        Ok(self.inner.network()?)
+    }
+
+    /// `PUT /api/v1/network/home`.
+    pub fn set_home_wifi(&self, ssid: String, passphrase: String) -> Result<(), DttError> {
+        let passphrase = Zeroizing::new(passphrase);
+        Ok(self.inner.set_home_wifi(&ssid, &passphrase)?)
+    }
+
+    /// `DELETE /api/v1/network/home`.
+    pub fn forget_home_wifi(&self) -> Result<(), DttError> {
+        Ok(self.inner.forget_home_wifi()?)
+    }
+
+    /// `POST /api/v1/network/hotspot/rotate` (hotspot only).
+    pub fn rotate_hotspot_passphrase(&self) -> Result<client::HotspotRotation, DttError> {
+        Ok(self.inner.rotate_hotspot_passphrase()?)
+    }
+
+    /// `GET /api/v1/clients`.
+    pub fn clients(&self) -> Result<Vec<client::ClientInfo>, DttError> {
+        Ok(self.inner.clients()?)
+    }
+
+    /// `DELETE /api/v1/clients/{kid}`: its events socket closes with 4002.
+    pub fn revoke_client(&self, kid: String) -> Result<(), DttError> {
+        Ok(self.inner.revoke_client(&kid)?)
+    }
+
+    /// Unpairs this phone: revokes its own key on the camera (its events socket closes with
+    /// 4002), then forgets the key. A key the camera no longer knows counts as unpaired. On
+    /// other errors the key is kept so the call can be retried; delete the stored key after
+    /// this succeeds.
+    pub fn unpair(&self) -> Result<(), DttError> {
+        self.inner.unpair()?;
+        *lock(&self.pending) = None;
+        Ok(())
+    }
+
+    /// `GET /api/v1/update`.
+    pub fn update_status(&self) -> Result<client::UpdateStatus, DttError> {
+        Ok(self.inner.update_status()?)
+    }
+
+    /// `GET /api/v1/update/package/{sha256}`; `None` when the camera holds none of it.
+    pub fn update_upload_progress(
+        &self,
+        sha256: String,
+    ) -> Result<Option<client::UploadProgress>, DttError> {
+        Ok(self.inner.update_upload_progress(&sha256)?)
+    }
+
+    /// Uploads the update package file at `path` in 4 MiB chunks, resuming where the camera
+    /// left off. `listener` is called before the first chunk and after each; returning `false`
+    /// stops (call again to resume). Then wait for `verified` (status or `update` events) and
+    /// call `install_update(outcome.sha256)`.
+    pub fn upload_update_file(
+        &self,
+        path: String,
+        listener: Option<Arc<dyn TransferListener>>,
+    ) -> Result<client::UpdateUploadOutcome, DttError> {
+        let mut failure = None;
+        let out = match &listener {
+            Some(l) => {
+                let mut progress = listener_fn(&**l, &mut failure);
+                self.inner
+                    .upload_update_file(Path::new(&path), &mut progress)
+            }
+            None => self
+                .inner
+                .upload_update_file(Path::new(&path), &mut |_| true),
+        };
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(out?),
+        }
+    }
+
+    /// `DELETE /api/v1/update/package/{sha256}`.
+    pub fn cancel_update(&self, sha256: String) -> Result<(), DttError> {
+        Ok(self.inner.cancel_update(&sha256)?)
+    }
+
+    /// `POST /api/v1/update/install` (202; progress arrives as `update` events).
+    pub fn install_update(&self, sha256: String) -> Result<(), DttError> {
+        Ok(self.inner.install_update(&sha256)?)
+    }
+}
+
+/// Progress of a download or upload, implemented in Kotlin. Called on the thread that runs the
+/// transfer. Return `false` to stop it. A thrown `DttException` stops it too and is rethrown
+/// by the transfer call; any other exception becomes `DttException.InvalidInput`.
+#[uniffi::export(foreign)]
+pub trait TransferListener: Send + Sync {
+    /// Bytes held so far, the total when known, and the ETag to resume a download with.
+    fn on_progress(&self, progress: client::TransferProgress) -> Result<bool, DttError>;
+}
+
+/// Adapts a listener to the client's progress callback; a listener error stops the transfer
+/// and is kept in `failure`.
+fn listener_fn<'a>(
+    l: &'a dyn TransferListener,
+    failure: &'a mut Option<DttError>,
+) -> impl FnMut(&client::TransferProgress) -> bool + 'a {
+    move |p| match l.on_progress(p.clone()) {
+        Ok(go) => go,
+        Err(e) => {
+            *failure = Some(e);
+            false
+        }
+    }
+}
+
+/// Runs `f` on the stream unless a reader holds it; otherwise only shuts the socket down.
+fn try_with<T>(m: &Mutex<T>, f: impl FnOnce(&mut T)) -> bool {
+    match m.try_lock() {
+        Ok(mut g) => {
+            f(&mut g);
+            true
+        }
+        Err(TryLockError::Poisoned(p)) => {
+            f(&mut p.into_inner());
+            true
+        }
+        Err(TryLockError::WouldBlock) => false,
     }
 }
 
@@ -387,19 +629,59 @@ impl DttClient {
 #[derive(uniffi::Object)]
 pub struct DttEventSocket {
     inner: Mutex<client::EventSocket>,
+    /// Shuts the socket down without taking `inner`, which a blocked reader holds.
+    closer: client::SocketCloser,
 }
 
 #[uniffi::export]
 impl DttEventSocket {
-    /// Blocks for the next message; `Closed` or `Timeout` mean reconnect.
+    /// Blocks for the next message; `Closed` or `Timeout` mean reconnect. After
+    /// `disconnect()`: `Closed` with code 1000.
     pub fn next_message(&self) -> Result<EventMessage, DttError> {
+        if self.closer.is_closed() {
+            return Err(ClientError::Closed {
+                code: client::CLIENT_CLOSE_CODE,
+                reason: "closed by the client".into(),
+            }
+            .into());
+        }
         Ok(lock(&self.inner).next_message()?.into())
     }
 
-    /// Closes the socket (normal closure). Named `disconnect` because Kotlin's generated
-    /// `close()` releases the Rust object.
+    /// Closes the socket. Returns at once from any thread: if another thread is blocked in
+    /// `next_message()`, the connection is shut down and that call returns `Closed` (1000)
+    /// immediately; otherwise a close frame is sent first (normal closure). Named
+    /// `disconnect` because Kotlin's generated `close()` releases the Rust object.
     pub fn disconnect(&self) {
-        lock(&self.inner).close();
+        if !try_with(&self.inner, client::EventSocket::close) {
+            self.closer.close();
+        }
+    }
+}
+
+/// An open live stream (§7).
+#[derive(uniffi::Object)]
+pub struct DttLiveStream {
+    inner: Mutex<client::LiveStream>,
+    closer: client::SocketCloser,
+}
+
+#[uniffi::export]
+impl DttLiveStream {
+    /// Blocks for the next message: `Meta`, then `Init`, then `Fragment`s (the first one a key
+    /// fragment); a new `Meta` + `Init` pair when the parameter sets change. `Stopped` carries
+    /// the camera's reason for ending the stream (`heat`, `session_limit`, `revoked`, …).
+    /// `None` when the stream has ended or after `disconnect()`.
+    pub fn next_message(&self) -> Result<Option<client::LiveMessage>, DttError> {
+        if self.closer.is_closed() {
+            return Ok(None);
+        }
+        Ok(lock(&self.inner).next_message()?)
+    }
+
+    /// Ends the stream at once, from any thread; a blocked `next_message()` returns `None`.
+    pub fn disconnect(&self) {
+        self.closer.close();
     }
 }
 
