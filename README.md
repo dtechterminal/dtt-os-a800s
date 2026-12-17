@@ -4,7 +4,7 @@ Our own firmware and companion app for the 70mai A800S dash cam (A800S-1 with th
 
 | Dir | Plan section | What | Status |
 |---|---|---|---|
-| `camweb/` | §5 | Local API and web UI, served by the camera (being rewritten in Rust per D3; today Go, static ARM binary). Talks to the stock recorder today; to `recorderd` from Phase 2. | Works against a mock camera and an ARM test harness. Not yet run on real hardware. |
+| `camweb/` | §5 | Local API and web UI, served by the camera (Rust, static ARMv7 musl binary, D3). Talks to the stock recorder today; to `recorderd` from Phase 2. | Ported from Go at parity (199 endpoint checks and live fMP4 byte-identical, also on emulated ARMv7); 41 tests. v1 API not yet wired. Not yet run on real hardware. |
 | `design/` | §7 | UI design: the Claude Design canvas (link and working copies) and the first draft. | Draft 3 under review. |
 | `docs/research/` | §2 | What the stock firmware does, with evidence: hardware, recovery, heat limits, radios. | Current for firmware 2.2.31ww. |
 | `spikes/connect/` | §6, §10 | Throwaway Android app that checks two things on the owner's phones: whether pairing lets later connections skip the prompt (CDM), and whether the phone can stay on its own Wi-Fi at the same time (STA+STA). | Builds (latest stable toolchain, 70 logic checks pass). Not yet run on a phone. |

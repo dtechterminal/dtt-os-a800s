@@ -50,7 +50,7 @@ Predicted from the 350d 2.2.31ww image, to confirm in Phase 0 ([PHASE0.md](PHASE
 ## §5 Components
 
 - `recorderd` (Rust): IMX415 → ISP → H.265 4K plus a low-resolution stream; TP9950 → H.265 1080p; audio; GPS; G-sensor and PMU events; power-safe fragmented clips; hardware JPEG thumbnail per clip; live stream source.
-- `camweb` (Rust, D3; the Go version is the reference until the port reaches parity): API ([API.md](API.md)), live video as fMP4 over a streaming HTTP response, events over one WebSocket, files, settings, updates. The only network surface.
+- `camweb` (Rust, D3): API ([API.md](API.md)), live video as fMP4 over a streaming HTTP response, events over one WebSocket, files, settings, updates. The only network surface.
 - `netd`: camera hotspot (5 GHz, channels 36–48, WPA2/WPA3, per-camera passphrase, no internet route advertised), home Wi-Fi client, mDNS `dashcam.local`, home sync.
 - `shell`: the camera display (§7 rules).
 - `powerd`: temperatures, battery, ignition, watchdog, heat steps, clean shutdown.

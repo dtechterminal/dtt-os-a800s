@@ -1,0 +1,28 @@
+[package]
+name = "camweb"
+version = "0.1.0"
+description = "Local web app and API served by the 70mai A800S dash cam."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "camweb"
+path = "src/main.rs"
+
+# HTTP stack: hyper 1.x (HTTP/1.1 server only) on a current-thread tokio runtime.
+# One event-loop thread plus a small blocking pool for SD-card and nvconf work
+# keeps peak RSS at about 16 MB under load in mock mode (budget: 30 MB,
+# PLAN.md §7). See README.md.
+[dependencies]
+base64 = "0.23.1"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+libc = "0.2.191"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["rt", "net", "time", "io-util", "sync", "fs", "macros"] }

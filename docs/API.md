@@ -4,6 +4,8 @@ Draft, 18 Dec 2026. Normative contract between the camera (`camweb`, server) and
 
 camweb is being rewritten in Rust (owner decision, 18 Dec 2026, reversing D3), so server and clients share one implementation of the protocol types, signing and parsing in `core/`. The Go camweb in `camweb/` is the reference for today's behaviour (§13 maps its endpoints to v1).
 
+"Go camweb" below means the version before the Rust port. It was deleted at parity on 18 Dec 2026; its files (`camweb/*.go`) are in commit `82f1a15`.
+
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Items marked **(open)** wait for an owner decision (§15).
 
 Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication · 5 Status push · 6 Home still · 7 Live view · 8 Files · 9 UI-8 features · 10 Settings, actions, time, network, clients · 11 Updates · 12 Endpoint index · 13 Migration from Go camweb · 14 Implementation notes · 15 Open questions · 16 Test vectors

@@ -35,7 +35,7 @@ cargo clippy -p contract-vectors-gen -- -D warnings
 ## Evidence
 
 - `camweb_today` values reproduce `camweb/files.go` (`fileNameRe`, `parseNameTime`) and `camweb/gps.go` (`parseGPSFile`, `nmeaToDeg`), read from the source. They include the two lines from `TestGPSParse` in `camweb/camweb_test.go`.
-- They were not checked by running Go, by owner decision: camweb moves to Rust, and the Go code is a reference only.
+- They were not checked by running Go, by owner decision: camweb moves to Rust, and the Go code is a reference only. The Go files were deleted on 18 Dec 2026 and are in commit `82f1a15`.
 - GPS cases that would depend on Go-only float syntax (hex floats, `NaN`, `Inf`, underscores) are left out on purpose.
 - Cross-check: a throwaway first version of the generator, in Python, was deleted when the owner chose Rust only. It used Python's standard-library SHA-256 and HMAC and its own textbook ChaCha20-Poly1305 and Ed25519. Its output was byte-identical to this generator's in every hash, signature and ciphertext. The only differences were float formatting, one corrected `body_utf8` field and one section reference.
 
