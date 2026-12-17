@@ -1,0 +1,392 @@
+# Phase 0 checklist: the owner's camera
+
+Draft, 18 Dec 2026. PLAN §9 Phase 0 and §10 action 3. Scripts are in [tools/phase0/](../tools/phase0/README.md).
+
+The owner does every step on the camera; agents never touch it (D8). Steps 1–7 only **read** the flash. Step 8 (recovery test) **writes** the flash on purpose and is marked RISKY. Step 9 is optional and its risk is unknown. Do the steps in order and do not start step 8 before step 4 has passed.
+
+Hard rules: never write IPL, IPL_CUST, UBOOT or CIS with our own images. No 70mai firmware or backup files in the repo (the backup contains 70mai firmware *and* your secrets). Phase 0 is read-only apart from step 8.
+
+## What you need
+
+- The camera running the 350d custom firmware, with `config.txt` and, if you want telnet, `telnet=1`.
+- The SD card you record on, with at least **512 MB free**. Leave the recordings on it.
+- A mains USB power adapter and cable for the camera (DC power). Do not use the car while cranking or a power bank that switches off.
+- A computer with Python 3 and an SD card reader, plus a folder **outside the repo** for the results, e.g. `~/a800s-phase0/`.
+- For step 8 only: the exact `FW_DR2800.bin` you installed (the 350d zip) and `FORCEUPD.txt`, kept off-repo with their sha256. The known builds and their PackTimes are in [research/a800s-firmware.md](research/a800s-firmware.md#known-images-checked-18-dec-2026). Copies downloaded on 18 Dec 2026 are in `~/a800s-firmware/` (see its `SOURCES.md`).
+
+## Order and risk
+
+| Step | What | Flash | Risk |
+|---|---|---|---|
+| 1 | Label check: A800S, not A800 | none | none |
+| 2 | Prepare the card | none | none |
+| 3 | Info + full flash backup (`backup`) | read | none (recording continues; possible frame drops during the dump) |
+| 4 | Verify the backup on the computer, keep 2 copies | none | none |
+| 5 | Confirm the partition layout (PLAN §4) | none | none |
+| 6 | Measure CPU, RAM, SD and heat while recording (`sample 25`) | none | none |
+| 7 | Read the unconfirmed items from the collected files | none | none |
+| 8 | **RISKY: SD recovery tested on purpose (PLAN §8)** | **writes everything, boot chain included** | brick if power is cut during the first seconds |
+| 9 | Optional: `Apk_USB_Serial.txt` test | none expected | unknown (factory flag) |
+
+---
+
+## Step 1: label check
+
+The original A800 is a different board: the 70mai app calls it `MAI4KHisiDashCam` (HiSilicon), while the A800S is `Mai2800MstarDashCam` (SigmaStar), firmware code name DR2800 (research §Model and chip). The plan only applies to the A800S.
+
+1. Read the label on the camera body (usually under the mount). Record the model and FCC ID.
+2. Read the label on the rear camera (the A800S-1 kit includes one). Record its model.
+3. Camera menu → About/Firmware version: record the version string.
+
+Pass: model **A800S**; FCC ID **2AOK9-A800S** (research §Radios); a rear camera present. Fail: anything else. Stop and report.
+
+Software cross-check (after step 3, from `info/`): `uname.txt` shows Linux `4.9.84`, and `lsmod.txt` lists `mhal`, `imx415_MIPI` and `tp9950_MIPI`. If they do not, it is not a DR2800 board.
+
+## Step 2: prepare the card
+
+On the computer, from the repo:
+
+```sh
+sh tools/phase0/phase0.sh selfcheck          # must print "selfcheck ok"
+shasum -a 256 tools/phase0/phase0.sh tools/phase0/autorun_phase0.sh   # record in Results
+```
+
+Copy to the SD card root:
+
+```
+/autorun_phase0.sh      (from tools/phase0/)
+/phase0/phase0.sh
+/phase0/run.txt         containing the single line:  backup
+```
+
+Move `autorun_camweb.sh` (and any other `autorun_*.sh`) off the card for Phase 0, for two reasons:
+- The measurement must be stock.
+- The 350d boot script `/bootconfig/bin/check_for_mmc.sh` *sources* each `autorun_*.sh` in turn in one shell, so any `exit` in an earlier file stops the later ones. Copies of `autorun_camweb.sh` made before 18 Dec 2026 have that `exit` and would stop `autorun_phase0.sh` (Evidence E5).
+
+## Step 3: info and full flash backup (read-only)
+
+1. Camera on DC power, card inserted, power on. It boots and records as usual. When the card is mounted, the launcher moves itself to `/Autorun_completed/` and runs `phase0.sh backup` in the background.
+2. Wait **15 minutes**. The dump reads about 128 MiB of SPI NAND twice and writes about 160 MB to the card; its speed is not measured yet.
+3. Power off with the button, take the card out and check that `phase0/out/<date>-backup/DONE` exists and says `RESULT=PASS`. If `DONE` is missing, put `autorun_phase0.sh` back in the root and repeat. `phase0/last_run.txt` has the console output.
+
+With telnet instead: `sh /mnt/mmc/phase0/phase0.sh backup` (prints progress, ends with `RESULT=PASS`).
+
+What it does (all reads):
+- System facts into `info/`: `/proc/mtd`, `/proc/partitions`, `/proc/cmdline`, `cpuinfo`, `meminfo`, `mounts`, `df`, `dmesg`, `lsmod`, `ps`, `top`, `/proc/tty/driver/*`, `/proc/consoles`, `/proc/config.gz` if it exists, `fw_printenv`, `/sys/class/mtd` and `/sys/class/ubi`, temperatures, CPU clocks, SD card, network and `iw`, filtered hostapd keys (no passphrase or SSID), and `nvconf get` for the recording settings.
+- `dd` of every `/dev/mtdN` into `flash/mtdN-NAME.img`. A second read of each device is hashed and compared with the image. The script records `SHA256SUMS`, `MD5SUMS`, the `dd` status and the ECC/bad-block counters before and after.
+- `dd` of every UBI volume (`/dev/ubi0_N`) and a `tar` of `/config`, `/edog` and `/misc`.
+
+Expected (predicted from the 350d image, Evidence E1–E4; to confirm):
+
+| | Expected |
+|---|---|
+| `uname -r` | `4.9.84`, armv7l |
+| `/proc/mtd` | 13 partitions, erase size `00020000` (128 KiB), see step 5 |
+| `/proc/cmdline` | `ubi.mtd=UBI,2048 rootfstype=ramfs initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x17E9C000 … mtdparts=…`, no `console=` |
+| MemTotal | about 115–125 MB (LX_MEM minus the media heaps leaves about 127 MiB before the kernel's own reservations) |
+| `fw_env.config` | `/dev/mtd5 0x0 0x20000 0x40000` |
+| Mounts | `/` ramfs (initrd), `/config` = `ubi0:miservice`, `/edog` = `ubi0:edog` (ubifs), `/customer` squashfs on `mtdblock11`, `/misc` littlefs (via `lfs`) on `mtdblock10`, `/mnt/mmc` vfat on `mmcblk0p1` |
+
+Pass: `DONE` says `RESULT=PASS`; the log shows `size N/N rc=0 ok` for every partition. Fail: any `FAIL` line, or no `DONE`.
+
+## Step 4: verify the backup on the computer
+
+```sh
+mkdir -p ~/a800s-phase0 && cp -R /Volumes/<card>/phase0/out/<date>-backup ~/a800s-phase0/
+python3 -I tools/phase0/phase0_host.py verify ~/a800s-phase0/<date>-backup
+```
+
+It checks the following:
+- every partition in `/proc/mtd` has an image of exactly that size;
+- the SHA-256 and MD5 computed on the computer match the camera's sums (this proves the copy off the card);
+- the camera's second read matched (UBI and ENV may change while running, which is a warning, not a failure);
+- the ECC counters did not move;
+- the U-Boot environment CRC is valid (it prints `PackTime`, `bootcmd`, `bootargs`, `mtdparts`);
+- the UBI volume images match their sums.
+
+It also prints the used extent of each partition, the kernel config options that matter if `config.gz` exists, and the differences from the predicted layout.
+
+Then copy the folder to a second disk. Never put it in the repo or in cloud sync you do not control: it contains the Wi-Fi passphrase, the root password hash, SSH host keys and 70mai firmware.
+
+Pass: `RESULT: PASS` and two copies exist. Fail: any `FAIL:` line. Redo step 3 with a fresh run.
+
+## Step 5: confirm the partition layout (PLAN §4)
+
+Predicted layout. The sizes come from the 350d image (Evidence E1, E2). The device numbers come from `fw_env.config` (`mtd5`), `rcS` (`mtdblock10` = MISC), `demo.sh` (`mtdblock11` = customer, UBI default `12`). The names of mtd0–mtd5 are a guess from the CIS partition table types.
+
+| mtd | Name | Offset | Size | Written by an SD update | Notes |
+|---|---|---|---|---|---|
+| — | CIS | 0x0000000 | 0x140000 | yes (`writecis`) | not in `/proc/mtd` (`mtdparts del CIS`), so **not in the backup**; rebuilt from the image by every update |
+| 0 | IPL0 | 0x0140000 | 0x0C0000 | yes | boot chain, one copy |
+| 1 | IPL_CUST0 | 0x0200000 | 0x060000 | yes | boot chain |
+| 2 | IPL_CUST1 | 0x0260000 | 0x060000 | yes | boot chain |
+| 3 | UBOOT0 | 0x02C0000 | 0x060000 | yes | boot chain |
+| 4 | UBOOT1 | 0x0320000 | 0x060000 | yes | boot chain |
+| 5 | ENV | 0x0380000 | 0x040000 | `saveenv` | U-Boot env (0x20000 used) |
+| 6 | KERNEL | 0x03C0000 | 0x400000 (4 MiB) | yes | `bootcmd` reads only 0x240000 of it |
+| 7 | RECOVERY | 0x07C0000 | 0x400000 (4 MiB) | yes, same image | booted only if `bootm` of KERNEL fails |
+| 8 | rootfs | 0x0BC0000 | 0x900000 (9 MiB) | yes | gzip cpio, unpacked to a ramfs `/`; both kernels use it |
+| 9 | KEY_CUST | 0x14C0000 | 0x0A0000 | **no** | probably per-unit factory data; U-Boot has an `erase KEY_CUST factory test result` message (trigger unknown) |
+| 10 | MISC | 0x1560000 | 0x480000 | **yes** | littlefs, boot logo and scripts: not factory data |
+| 11 | customer | 0x19E0000 | 0x3E00000 (62 MiB) | yes | squashfs, 39 MiB used in 350d |
+| 12 | UBI | 0x57E0000 | 0x2820000 (40 MiB) | **erased** + volumes recreated | `edog` 16 MiB → `/edog`, `miservice` 10 MiB → `/config` |
+
+Total: 128 MiB SPI NAND (CIS partition table: 2048-byte pages, 64 pages per block, 1024 blocks).
+
+Record: the actual `/proc/mtd`, offsets if `dmesg` prints them, the UBI volumes (`ubi_sysfs.txt`: name, `data_bytes`, `reserved_ebs`) and the used extents from step 4.
+
+Pass: the actual layout recorded. Any difference from the table is a finding for PLAN §4, not a failure.
+
+## Step 6: measure CPU, RAM, SD and heat while recording (PLAN §7)
+
+Set up the camera exactly as it will be used:
+- Front camera at 4K (`3840x2160P30`), rear camera plugged in, loop recording on.
+- Screen saver **off** (screen on all the time).
+- Wi-Fi in your normal mode with no phone connected, and camweb not installed.
+- DC power.
+- Record the ambient temperature and whether the camera is in the sun.
+
+Note that 350d raises the front bitrate to about 50 Mbit/s ("High quality video compression (50Mbit/s + minQP 16)", 350d README), so the SD load is above stock. Record the real bitrate (below).
+
+1. Put `/autorun_phase0.sh` back in the card root and set `/phase0/run.txt` to `sample 25` (or `all 25` to combine with a fresh backup).
+2. Power on and leave it for **35 minutes**. The script waits for recording (`/tmp/cardv_rec` or `/tmp/rec_status` = 1), then 60 s more, then takes a sample every 5 s for 25 minutes. Each sample is one `grep` over `/proc/stat`, `/proc/meminfo`, `/proc/diskstats`, temperatures, CPU clock, `rec_status` and every `/proc/<pid>/stat`. That is about 5 KB/s written to the card, which is small beside the video.
+3. Watch for heat: if the screen warns or the camera switches itself off, note the time.
+4. Copy `phase0/out/<date>-sample` off the card and run:
+
+```sh
+python3 -I tools/phase0/phase0_host.py summary ~/a800s-phase0/<date>-sample
+ffprobe -hide_banner /Volumes/<card>/Normal/Front/<a clip>.mp4   # optional: codec, resolution, fps, bitrate
+ffprobe -hide_banner /Volumes/<card>/Normal/Back/<a clip>.mp4
+```
+
+Optional baseline (telnet only): stop recording on the screen, then `sh /mnt/mmc/phase0/phase0.sh sample 5` gives the not-recording numbers.
+
+What the summary reports:
+
+| Measure | Source |
+|---|---|
+| CPU busy, idle and iowait (avg, p95/p5) and per-process CPU (% of all cores) | `/proc/stat`, `/proc/<pid>/stat` (USER_HZ 100) |
+| MemTotal, MemAvailable min/avg, MemFree, Cached, Shmem, Unevictable (ramfs), Dirty, Writeback, RSS per process | `/proc/meminfo`, stat field 24 |
+| SD write MB/s, write latency (ms per completed write, overall/p95/max per interval), busy %, in-flight | `/proc/diskstats` for `mmcblk0` |
+| NTC (°C, the value the stock overheat check reads) and TEMP_R (chip; output format unknown, first number used) | `…/ip6303/NTC`, `/sys/devices/virtual/mstar/msys/TEMP_R` (research §Heat) |
+| CPU clock | `scaling_cur_freq` if cpufreq exists |
+
+Pass criteria. These are findings for PLAN §7, not a test of the camera:
+- Recording in 100% of samples, run ≥ 25 min, NTC trend over the last quarter ≤ 0.2 °C/min (steady state).
+- **Heat: NTC max < 80 °C.** Stock powers off when NTC > 84 for more than 10 checks, about 11 s (research §Heat). Failing this is a real problem and must be reported.
+- CPU budget fits if idle avg ≥ 25% (15% ours + 10% margin) and idle p5 ≥ 15%.
+- RAM budget fits if min MemAvailable ≥ 80 MB (64 MB ours + 16 MB margin).
+- Use `--replaced name1,name2` to count stock processes Phase 1 removes (for example `goahead`, `telnetd`, `tcpsvd`).
+- SD: Dirty does not grow over the run. Record the latency numbers as the baseline for the "pause downloads when SD write latency rises" rule.
+
+## Step 7: unconfirmed items (from the files of steps 3 and 6)
+
+No extra camera action. Read these files and fill in Results.
+
+| Item | Where | What we know so far |
+|---|---|---|
+| Serial ports | `info/tty.txt` (`/proc/tty/driver/*`), `ls_dev.txt`, `ls_sys_tty.txt` | U-Boot knows ttyS1 (PAD_VSYNC_OUT/HSYNC_OUT), ttyS2 (FUART RTS/CTS), ttyS3 (FUART TX/RX); GPS uses ttyS3 (research §Boot) |
+| Kernel console | `consoles.txt`, `cmdline.txt` | 350d `bootargs` has no `console=` and `loglevel=0`; the console must come from the kernel's built-in command line or device tree |
+| `/proc/mtd` vs UBI volumes | `mtd.txt`, `ubi_sysfs.txt`, `mounts.txt` | step 5 table |
+| Kernel config | `config.gz` (step 4 prints key options) | unknown whether IKCONFIG is on; the 350d kernel uses SigmaStar compression type 9, so it was not checked offline |
+| Loaded modules | `lsmod.txt` | `demo.sh` loads `mhal apk_misc adc-keys ip6303_battery comGsnr mi_* imx415_MIPI tp9950_MIPI fbdev_video`, then fat/vfat/mmc from `/customer/modules`; Wi-Fi `ssv6x5x` from `/customer/wifi` |
+| Wi-Fi chip, bands, channel in use | `dmesg.txt`, `iw_list.txt`, `iw_info_wlan0.txt`, `iw_reg.txt`, `wifi_conf_nosecrets.txt` | stock `hostapd_5G.conf`: `channel=36`, `hw_mode=a`, `ieee80211n=1`, no 802.11ac; `hostapd_2_4G.conf`: `channel=7`; FCC 5180–5240 MHz only. Record whether `iw list` shows 5 GHz channels above 48 as enabled |
+| NAND chip | `dmesg.txt` | CIS lists GigaDevice, Winbond and MXIC parts; which one is fitted is unknown |
+| RAM split | `cmdline.txt`, `meminfo.txt`, `iomem.txt` | LX_MEM 0x1ffe0000; media heap 0x17E9C000 (382.6 MiB) |
+| SD bus | `sdcard.txt` (`/sys/kernel/debug/mmc*/ios` only if debugfs is mounted) | unknown |
+| Watchdog | `ls_dev.txt` (the script never opens it) | IP6303 has one (PLAN §2) |
+| Exposed services | `cmdlines.txt` | 350d starts `busybox telnetd` and `tcpsvd -vE 0.0.0.0 21 ftpd -w /` (unauthenticated FTP with write access to `/`) when enabled in `config.txt` |
+| AP address | `nvconf_get.txt`, `ip_addr.txt` | `ApkAp.sh` falls back to `192.168.1.1` (matches CONTRACTS) |
+
+## Step 8: RISKY: SD recovery tested on purpose (PLAN §8)
+
+This writes the whole flash from the SD card. Here is what a `FW_DR2800.bin` update does, from its own script (Evidence E1):
+- rewrites **CIS, IPL0, IPL_CUST0/1, UBOOT0/1**, KERNEL, RECOVERY, rootfs, MISC and customer;
+- rewrites `mtdparts` and saves the U-Boot environment;
+- **erases the whole UBI partition** and recreates `edog` and `miservice`, so camera settings return to the image defaults. U-Boot also has "skip erase UBI" code paths; when they apply is unconfirmed.
+
+If the power is cut while the boot chain is being written (the first seconds), SD recovery can no longer help. The last resort is then a clip and programmer on the SPI NAND.
+
+Preconditions. Tick every one before you start:
+
+- [ ] Step 4 passed and the backup exists in two places off the card and off the repo.
+- [ ] The image is **the build that is installed now**. `python3 -I tools/phase0/phase0_host.py fwcheck <path>/FW_DR2800.bin --env ~/a800s-phase0/<date>-backup` says `RESULT: PASS`. That means:
+  - the `MYMD5` trailer matches (U-Boot checks it: `UBOOT_MD5_SignKeyCheck`);
+  - the flash type is `spinand`;
+  - the image `PackTime` equals the installed `PackTime` from `fw_printenv`.
+
+  If `fw_printenv` has no `PackTime`, use the same 350d zip you installed and record its sha256. Do not continue on a guess.
+- [ ] The image and its sha256 are stored off-repo (`.gitignore` blocks `*.bin`; never force-add it).
+- [ ] DC power from a mains USB adapter with a known-good cable. U-Boot refuses without DC ("please insert DC to update..."), but a supply that drops out mid-write is the real risk. The battery is charged (on DC for 30 min first).
+- [ ] The SD card holds only `FW_DR2800.bin`, `FORCEUPD.txt` (needed because the PackTime is the same; U-Boot otherwise says "current image is updated, return!") and `config.txt`. No `autorun_*.sh`, no `SKIPMD5.txt`, no other `Apk_*` or `UPD*` files.
+- [ ] You accept that camera settings may reset, and you have noted them (or rely on `files-config.tar` in the backup to read them back by hand).
+
+Procedure:
+1. Camera off. Insert the card. Connect DC. Power on.
+2. Do not touch anything. Record what the screen shows (U-Boot progress bar), how long it takes, and when it reboots by itself (350d: "Wait till reboot").
+3. When it is recording again: power off, take the card out, and **delete `FW_DR2800.bin` and `FORCEUPD.txt`** on the computer. U-Boot sets `forceupd=1` and prints "already forceupded!" on a repeat; do not rely on that.
+4. Prepare the card as in step 2 (`run.txt` = `backup`), run step 3 again, then:
+
+```sh
+python3 -I tools/phase0/phase0_host.py verify  ~/a800s-phase0/<after>
+python3 -I tools/phase0/phase0_host.py compare ~/a800s-phase0/<before> ~/a800s-phase0/<after>
+```
+
+Expected: IPL0, IPL_CUST0/1, UBOOT0/1, KERNEL, RECOVERY, rootfs, customer and KEY_CUST **identical**. MISC identical or changed. ENV changed (`forceupd`, `PackTime`). UBI changed. `fw_printenv` `PackTime` = image PackTime.
+
+Pass: the camera boots and records, and `compare` reports `0 unexpected difference(s)`.
+
+If something goes wrong:
+- Stuck on the update screen: keep DC connected and wait at least 10 minutes before doing anything.
+- Boots to a logo loop or old state: power off, put `FW_DR2800.bin` + `FORCEUPD.txt` back and power on again. The 350d README also documents a button force update: hold Power + Right, wait for it to switch off, release Power and keep holding Right.
+- Nothing at all on the screen, even after a retry: stop. Do not try a programmer yourself. Report with the backup folder.
+
+## Step 9: optional, unknown risk: `Apk_USB_Serial.txt`
+
+Claim under test (PLAN §8): this file makes U-Boot add `fa=usbse` to the boot arguments, "which likely enables a USB serial console". What the 350d image shows:
+- No Linux userland file or kernel module mentions `usbse` or `fa=`.
+- `g_serial.ko`, `u_serial.ko` and `usb_f_acm.ko` ship in `/customer/modules`, but `demo.sh` has `#modprobe g_serial use_acm=1` commented out.
+- `libzkgui.so` reads `/proc/cmdline` in `ApkGetFactoryMode`.
+
+So the flag may put the UI into a factory mode instead of giving a console. U-Boot also contains `erase KEY_CUST factory test result`, next to the `EUIAUTH.txt` string. Nothing shows that it follows from this flag, but that is not ruled out either.
+
+Preconditions: step 4 passed, with the KEY_CUST hash recorded.
+
+1. Card: an empty file `Apk_USB_Serial.txt` in the root, plus `autorun_phase0.sh` with `run.txt` = `info`.
+2. Connect the camera's USB port (the one 350d USB-disk mode uses) to the computer with a data cable, then power on.
+3. On the computer: `ls /dev/cu.usbmodem* /dev/cu.usbserial* 2>/dev/null` (macOS) or `dmesg | tail` (Linux). Note anything new, and what the camera screen shows.
+4. Power off. Delete `Apk_USB_Serial.txt`. In the new `info/`, check whether `cmdline.txt` contains `fa=usbse`, and look at `lsmod.txt` (`g_serial`?), `ls_dev.txt` (`ttyGS0`?) and `consoles.txt`.
+5. Run step 3 (`backup`) again and `compare` with the first backup. KEY_CUST must be identical, and `cmdline.txt` must no longer have `fa=`.
+
+Pass: the result is recorded either way. Fail: KEY_CUST changed. Report it; the backup holds the old copy.
+
+---
+
+## Results (fill in)
+
+Camera and setup
+
+| Item | Value |
+|---|---|
+| Date, who | |
+| Body label: model / FCC ID | |
+| Rear camera label | |
+| Firmware version (menu) / 350d build / installed PackTime | |
+| sha256 of `phase0.sh` and `autorun_phase0.sh` used | |
+| SD card (brand, size, `sdcard.txt` name/manfid) | |
+| Power during tests | |
+
+Backup (steps 3–4)
+
+| Item | Value |
+|---|---|
+| Backup folder name, `verify` result | |
+| Dump duration (from `phase0.log`) | |
+| Bad blocks / ECC changes | |
+| Where the two copies are | |
+
+Layout (step 5)
+
+| mtd | name | size | used extent | matches prediction? |
+|---|---|---|---|---|
+| | | | | |
+
+UBI volumes and mounts:
+
+Measurements (step 6). Paste the `summary` output and fill in:
+
+| Item | Value |
+|---|---|
+| Run length, interval, % recording | |
+| Ambient °C, sun/shade | |
+| Front clip: codec, resolution, fps, bitrate (ffprobe) | |
+| Rear clip: codec, resolution, fps, bitrate | |
+| CPU busy avg / p95; idle avg / p5; iowait avg | |
+| Top processes (cardv, zkgui, …) CPU and RSS | |
+| MemTotal; MemAvailable min / avg; Unevictable | |
+| SD write MB/s avg / max; latency overall / p95 / max (ms); busy % | |
+| NTC start / max / trend; TEMP_R start / max (raw format) | |
+| CPU clock | |
+| Budget check: CPU / RAM / heat | |
+
+Unconfirmed items (step 7)
+
+| Item | Finding |
+|---|---|
+| Serial ports and console | |
+| Kernel config available? key options | |
+| Modules loaded | |
+| Wi-Fi chip, 5 GHz channels enabled, channel in use, 802.11ac? | |
+| NAND chip | |
+| `/proc/cmdline` | |
+| Other | |
+
+Recovery test (step 8)
+
+| Item | Value |
+|---|---|
+| Image file, sha256, PackTime, `fwcheck` result | |
+| Screen during update, duration, reboot | |
+| `compare` result | |
+| Settings after the update (reset?) | |
+| Pass/fail | |
+
+`Apk_USB_Serial.txt` (step 9)
+
+| Item | Value |
+|---|---|
+| `fa=usbse` in cmdline? new USB device on the computer? screen? | |
+| KEY_CUST unchanged? | |
+
+---
+
+## Findings that refine PLAN (to confirm on the device)
+
+From the 350d image (Evidence below); stock 2.2.31ww may differ in details.
+
+- §4: MISC is rewritten by every SD update and holds the boot logo and scripts, so it is not read-only factory data. The partition the update never writes is KEY_CUST (and ENV); that is where per-unit data most likely lives.
+- §4: KERNEL and RECOVERY are 4 MiB each, but `bootcmd` reads only 0x240000 (2.25 MiB) of the kernel and 0x780000 of rootfs. A larger slot image needs a `bootcmd` change (an env write, D4). RECOVERY is tried only when `bootm` of KERNEL fails (bad image), and both boot the same rootfs, so it is not an independent slot B today.
+- §4: rootfs is a 9 MiB partition unpacked into a ramfs at boot (about 14 MiB of RAM for 350d), out of the roughly 127 MiB Linux gets.
+- §8: an SD update always rewrites CIS, IPL, IPL_CUST and UBOOT, saves the env and erases UBI. The rule "our images never include the boot chain" is ours to keep; the vendor path does not keep it. Whether U-Boot accepts an image without the boot-chain sections is unknown and must be tested before Phase 1 relies on it.
+- §8: U-Boot checks a trailer `MYMD5=<md5 of the first FILE_SIZE bytes> FILE_SIZE=<n>` (plain MD5, verified on the 350d image; `SKIPMD5.txt` skips it). It compares `PackTime` with the env, `FORCEUPD.txt` overrides that, and it sets `forceupd=1`. It also knows `UPDPWROFF.txt`, `UPDWAIT.txt` and `EUIAUTH.txt` (effects unknown).
+- §8: `Apk_USB_Serial.txt` → `fa=usbse` has no consumer in the Linux userland; a console is less likely than a factory mode (step 9).
+- §8: the 350d README documents a button-triggered force update (Power + Right).
+- camweb: the `exit` in `camweb/autorun_camweb.sh` ended the 350d autorun loop (scripts are sourced), so autorun files sorting after it never ran. Fixed 18 Dec 2026: the script no longer calls `exit`.
+
+## Evidence
+
+- **E1** 350d `FW_DR2800.bin` from `Firmware/FW_DR2800_2.2.31ww.zip` in <https://github.com/350d/70Mai_A800S_Firmware> (55,636,051 bytes, sha256 `fe932ca8ff964bf2d69d1d824f7544345018e5152f86b05a57905e4a07ad3707`, header `#PackTime 20260824145138,spinand`). Examined outside the repo with `phase0_host.py fwcheck` and a header parser. The update script contains:
+  - `writecis`;
+  - `mtdparts del CIS` and `setenv mtdparts $(mtdparts),0xA0000(KEY_CUST),0x480000(MISC),0x3E00000(customer),-(UBI)`;
+  - `nand erase.part UBI`, `ubi create edog 0x1000000`, `ubi create miservice 0xA00000`;
+  - writes of IPL0, IPL_CUST0/1, UBOOT0/1, KERNEL, RECOVERY (same payload), rootfs, MISC and customer;
+  - `setenv bootargs ubi.mtd=UBI,2048 rootfstype=ramfs initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x17E9C000 …`;
+  - `bootcmd` = `nand read.e 0x22000000 KERNEL 0x240000; nand read.e 0x21000000 rootfs 0x780000; bootm 0x22000000; nand read.e 0x22000000 RECOVERY 0x240000; …`;
+  - a trailer `… MYMD5=c495544e3b33663820a85e2ad0129b46 FILE_SIZE=55635992`, which equals the MD5 of the first 55,635,992 bytes.
+- **E2** CIS partition-info block (offset 0x9000 of E1): 2048-byte pages, 64 pages per block, 1024 blocks; records start/count/backup blocks 10/1/5, 16/1/2, 19/1/2, 22/2/1, 25/2/1, 28/1/1, 30/32, 62/32, 94/72. These give the step 5 offsets.
+- **E3** rootfs of E1:
+  - `/etc/fw_env.config` = `/dev/mtd5 0x0 0x20000 0x40000`;
+  - `/etc/fw_setenv -> fw_printenv`;
+  - `/etc/init.d/rcS` runs `lfs … --block_count=36 … /dev/mtdblock10 /misc`;
+  - BusyBox v1.20.2 with `dd`, `sha256sum`, `md5sum`, `nanddump`, `tar`, `top`, `iostat`, `mpstat` and no `ubinfo`.
+- **E4** `/bootconfig/demo.sh` in E3 (350d version):
+  - module list;
+  - `mount -t ubifs ubi0:miservice /config` and `ubi0:edog /edog`, with the UBI mtd default `12`;
+  - `mount -t squashfs /dev/mtdblock11 /customer`;
+  - `cardv -o -N 1_3`;
+  - `#modprobe g_serial use_acm=1`;
+  - an `apk_nand_protect` unlock.
+- **E5** `/bootconfig/bin/check_for_mmc.sh` in E3: `for f in /mnt/mmc/autorun_*.sh … source $f > /mnt/mmc/autorun_debug.txt`, started from `rcS` as `source /bootconfig/bin/check_for_mmc.sh &`.
+- **E6** U-Boot of E1 (xz payload) strings:
+  - `FORCEUPD.txt`, `current image is updated, return!`, `already forceupded!`, `setenv forceupd 1`, `setenv PackTime %s`;
+  - `please insert DC to update...`, `UBOOT_MD5_SignKeyCheck`, `SKIPMD5.txt`;
+  - `skip erase UBI`, `erase KEY_CUST factory test result: %s`, `EUIAUTH.txt`, `UPDPWROFF.txt`, `UPDWAIT.txt`;
+  - `Apk_USB_Serial.txt` / `fa=usbse`;
+  - UART pad strings.
+- **E7** `customer` squashfs of E1:
+  - `wifi/hostapd_5G.conf` (`channel=36`, `hw_mode=a`, `ieee80211n=1`, `wpa_pairwise=TKIP`);
+  - `wifi/ApkAp.sh` (default `192.168.1.1`; starts `busybox telnetd` and `tcpsvd -vE 0.0.0.0 21 ftpd -w /`);
+  - `UI/lib/libzkgui.so` (paths `…/ip6303/NTC`, `…/ip6303/AGING_NTC`, `…/msys/TEMP_R`, `/proc/cmdline`, `ApkGetFactoryMode`);
+  - `modules/4.9.84/g_serial.ko`.
+- **E8** [research/a800s-firmware.md](research/a800s-firmware.md): model and board, FCC ID, recovery files, U-Boot UARTs, the overheat rule (NTC > 84 for more than 10 checks).
+- 350d README and `Firmware/README.md`: autorun naming, `config.txt` keys, the 50 Mbit/s bitrate, the button force update.

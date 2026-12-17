@@ -41,3 +41,21 @@ Source: official `FW_DR2800.bin` 2.2.30ww and 2.2.31ww (packed 2026-02-04), spli
 ## 2.2.30 → 2.2.31
 
 The only functional change: `libzkgui.so` raises the year cap from 2026 to 2037 (years above 2026 used to fall back to 2021; the date picker allowed 2021–2026). The rest is build stamps and a kernel/U-Boot rebuild from SDK commit g3007c27 → g084bb1f.
+
+## Known images (checked 18 Dec 2026)
+
+70mai ships firmware only through its app's OTA; there is no official download page. Newest official version found: 2.2.31ww. Images are kept outside the repo.
+
+| Build | PackTime | `FW_DR2800.bin` sha256 | Source |
+|---|---|---|---|
+| Stock 2.2.31ww (OTA capture) | 20260204112820 | `82f36778c2e80f1750edef8a31dd8f2bad3a89b8b0eeb9ae26d7579be677ef5c` | 350d repo `Firmware/FW_DR2800_2.2.31ww_OTA.zip` |
+| 350d custom 2.2.31ww, 24 Aug 2026 (newest) | 20260824145138 | `fe932ca8ff964bf2d69d1d824f7544345018e5152f86b05a57905e4a07ad3707` | 350d repo `Firmware/FW_DR2800_2.2.31ww.zip` |
+| 350d custom 2.2.31ww, 21 Aug 2026 | 20260821121436 | `3bf2c8cd860d3655731a70e2ad474fa92ff295e7cd96d4e63a09233432feb5c2` | 350d GitHub release `2.2.31ww` |
+| hsnk2011 "official 2.2.31ww recovery" (modified, not stock) | 20261104191919 | `abb84b70c7a0c2bf680b32f31ea9e1638b1b6522cc350c7a89d84b3c79a36d51` | hsnk2011/70mai-a800s-map-firmware v3.9.1 |
+
+What the comparison showed:
+- All four have a valid `MYMD5` trailer.
+- Split per partition with `tools/firmware/split.py`, CIS, IPL, IPL_CUST, UBOOT, KERNEL and the `edog`/`miservice` volumes are identical across all four. The non-stock builds change only customer, MISC and rootfs.
+- So any of these images rewrites the same boot chain on update.
+- Match the camera's `fw_printenv` `PackTime` against this table to identify the installed build (PHASE0.md step 8).
+
