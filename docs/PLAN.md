@@ -103,6 +103,6 @@ Budgets (first targets, measured in Phase 0): our services under 15% CPU while r
 
 ## §10 Next actions
 
-1. Apply review changes to the design canvas (UI-10, UI-7, Incident pack cost, performance note).
+1. ~~Apply review changes to the design canvas~~ done 18 Dec 2026 (canvas version `1797536476-c40f`).
 2. Connection spike app: verify CDM auto-approval and STA+STA concurrency on the owner's phones against any 5 GHz access point.
 3. Phase 0 checklist for the owner's camera: label check (A800S vs A800), flash backup, recovery test, measurements.

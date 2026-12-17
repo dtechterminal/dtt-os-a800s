@@ -1,0 +1,448 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-17T18:40:00Z"
+ },
+ "title": "DTT OS for the 70mai A800S",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [
+  {
+   "id": "draft3",
+   "name": "Draft 3 · view-first"
+  },
+  {
+   "id": "draft2",
+   "name": "Draft 2 · skeleton"
+  }
+ ],
+ "boards": {
+  "Main.dc.html": {
+   "x": 3368,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Home",
+   "is_interactive": true
+  },
+  "CamRecording.dc.html": {
+   "x": 1400,
+   "y": 3180,
+   "w": 488,
+   "h": 330,
+   "title": "Camera · Recording",
+   "is_interactive": true,
+   "radius": 22
+  },
+  "CamHeat.dc.html": {
+   "x": 1968,
+   "y": 3180,
+   "w": 488,
+   "h": 330,
+   "title": "Camera · Heat step",
+   "is_interactive": true,
+   "radius": 22
+  },
+  "CamMenu.dc.html": {
+   "x": 2536,
+   "y": 3180,
+   "w": 488,
+   "h": 330,
+   "title": "Camera · Quick menu",
+   "is_interactive": true,
+   "radius": 22
+  },
+  "CamPair.dc.html": {
+   "x": 3104,
+   "y": 3180,
+   "w": 488,
+   "h": 330,
+   "title": "Camera · Pairing code",
+   "is_interactive": true,
+   "radius": 22
+  },
+  "CamOverheat.dc.html": {
+   "x": 3672,
+   "y": 3180,
+   "w": 488,
+   "h": 330,
+   "title": "Camera · Overheat shutdown",
+   "radius": 22
+  },
+  "AutoHome.dc.html": {
+   "x": 1400,
+   "y": 3860,
+   "w": 960,
+   "h": 540,
+   "title": "Android Auto · Driving",
+   "is_interactive": true
+  },
+  "AutoAlert.dc.html": {
+   "x": 3480,
+   "y": 3860,
+   "w": 960,
+   "h": 540,
+   "title": "Android Auto · Event alert",
+   "is_interactive": true
+  },
+  "AutoLive.dc.html": {
+   "x": 2440,
+   "y": 3860,
+   "w": 960,
+   "h": 540,
+   "title": "Android Auto · Camera view · parked only",
+   "is_interactive": true
+  },
+  "AutoSplitStatus.dc.html": {
+   "x": 1400,
+   "y": 4520,
+   "w": 960,
+   "h": 540,
+   "title": "Android Auto · Beside Maps",
+   "is_interactive": true
+  },
+  "AutoSplitLive.dc.html": {
+   "x": 2440,
+   "y": 4520,
+   "w": 960,
+   "h": 540,
+   "title": "Android Auto · Camera beside Maps · parked only",
+   "is_interactive": true
+  },
+  "HomeSheet.dc.html": {
+   "x": 3860,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Home · sheet up",
+   "is_interactive": true
+  },
+  "HomeLight.dc.html": {
+   "x": 4352,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Home · light theme",
+   "is_interactive": true
+  },
+  "Live.dc.html": {
+   "x": 4844,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Live · full screen",
+   "is_interactive": true
+  },
+  "Library.dc.html": {
+   "x": 1400,
+   "y": 1280,
+   "w": 412,
+   "h": 915,
+   "title": "Library",
+   "is_interactive": true
+  },
+  "Viewer.dc.html": {
+   "x": 1892,
+   "y": 1280,
+   "w": 412,
+   "h": 915,
+   "title": "Clip viewer",
+   "is_interactive": true
+  },
+  "Trips.dc.html": {
+   "x": 2384,
+   "y": 1280,
+   "w": 412,
+   "h": 915,
+   "title": "Trips",
+   "is_interactive": true
+  },
+  "Settings.dc.html": {
+   "x": 4352,
+   "y": 1280,
+   "w": 412,
+   "h": 1620,
+   "title": "Settings · full scroll",
+   "is_interactive": true
+  },
+  "Health.dc.html": {
+   "x": 2876,
+   "y": 1280,
+   "w": 412,
+   "h": 915,
+   "title": "Device health",
+   "is_interactive": true
+  },
+  "Update.dc.html": {
+   "x": 3368,
+   "y": 1280,
+   "w": 412,
+   "h": 915,
+   "title": "Update",
+   "is_interactive": true
+  },
+  "Pair.dc.html": {
+   "x": 1400,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Pair · first run",
+   "is_interactive": true
+  },
+  "PairAllow.dc.html": {
+   "x": 1892,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Pair · Android asks once",
+   "is_interactive": true
+  },
+  "PairCode.dc.html": {
+   "x": 2384,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Pair · 6-digit code",
+   "is_interactive": true
+  },
+  "PairDone.dc.html": {
+   "x": 2876,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Pair · done",
+   "is_interactive": true
+  },
+  "Camweb.dc.html": {
+   "x": 1400,
+   "y": 5440,
+   "w": 1280,
+   "h": 860,
+   "title": "camweb · Library on a laptop",
+   "expand": "fill"
+  },
+  "Review.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1280,
+   "h": 7330,
+   "title": "Design review",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "System.dc.html": {
+   "x": 3860,
+   "y": 1280,
+   "w": 412,
+   "h": 915,
+   "title": "System surfaces"
+  },
+  "D2-Home.dc.html": {
+   "x": 1968,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Home",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-Pair.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Pair · first run",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-PairAllow.dc.html": {
+   "x": 492,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Pair · Android asks once",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-PairCode.dc.html": {
+   "x": 984,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Pair · 6-digit code",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-PairDone.dc.html": {
+   "x": 1476,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Pair · done",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-Live.dc.html": {
+   "x": 2460,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Live",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-Library.dc.html": {
+   "x": 2952,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Library",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-Viewer.dc.html": {
+   "x": 3444,
+   "y": 0,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Clip viewer",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-Trips.dc.html": {
+   "x": 0,
+   "y": 1280,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Trips",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-Settings.dc.html": {
+   "x": 1476,
+   "y": 1280,
+   "w": 412,
+   "h": 1500,
+   "title": "Draft 2 · Settings · full scroll",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-Health.dc.html": {
+   "x": 492,
+   "y": 1280,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Device health",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-Update.dc.html": {
+   "x": 984,
+   "y": 1280,
+   "w": 412,
+   "h": 915,
+   "title": "Draft 2 · Update",
+   "is_interactive": true,
+   "page": "draft2"
+  },
+  "D2-Camweb.dc.html": {
+   "x": 1968,
+   "y": 1280,
+   "w": 1280,
+   "h": 830,
+   "title": "Draft 2 · camweb · Library on a laptop",
+   "expand": "fill",
+   "page": "draft2"
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "CamRecording.dc.html",
+  "CamHeat.dc.html",
+  "CamMenu.dc.html",
+  "CamPair.dc.html",
+  "CamOverheat.dc.html",
+  "AutoHome.dc.html",
+  "AutoAlert.dc.html",
+  "AutoLive.dc.html",
+  "AutoSplitStatus.dc.html",
+  "AutoSplitLive.dc.html",
+  "HomeSheet.dc.html",
+  "HomeLight.dc.html",
+  "Live.dc.html",
+  "Library.dc.html",
+  "Viewer.dc.html",
+  "Trips.dc.html",
+  "Settings.dc.html",
+  "Health.dc.html",
+  "Update.dc.html",
+  "Pair.dc.html",
+  "PairAllow.dc.html",
+  "PairCode.dc.html",
+  "PairDone.dc.html",
+  "Camweb.dc.html",
+  "Review.dc.html",
+  "System.dc.html",
+  "D2-Home.dc.html",
+  "D2-Pair.dc.html",
+  "D2-PairAllow.dc.html",
+  "D2-PairCode.dc.html",
+  "D2-PairDone.dc.html",
+  "D2-Live.dc.html",
+  "D2-Library.dc.html",
+  "D2-Viewer.dc.html",
+  "D2-Trips.dc.html",
+  "D2-Settings.dc.html",
+  "D2-Health.dc.html",
+  "D2-Update.dc.html",
+  "D2-Camweb.dc.html"
+ ],
+ "notes": {
+  "t-app": {
+   "x": 1400,
+   "y": -260,
+   "text": "Android app · pairing, home and live",
+   "kind": "title1",
+   "maxW": 3856
+  },
+  "t-app2": {
+   "x": 1400,
+   "y": 1020,
+   "text": "Android app · library, detail screens and system surfaces",
+   "kind": "title1",
+   "maxW": 3364
+  },
+  "t-cam": {
+   "x": 1400,
+   "y": 2920,
+   "text": "Camera display · 896×512 shown at half size",
+   "kind": "title1",
+   "maxW": 2760
+  },
+  "t-auto": {
+   "x": 1400,
+   "y": 3600,
+   "text": "Android Auto · car screen",
+   "kind": "title1",
+   "maxW": 3040
+  },
+  "t-web": {
+   "x": 1400,
+   "y": 5180,
+   "text": "Web page served by the camera (camweb)",
+   "kind": "title1",
+   "maxW": 1280
+  },
+  "t-d2": {
+   "x": 0,
+   "y": -260,
+   "text": "Draft 2 · the skeleton with four tabs, kept for comparison",
+   "kind": "title1",
+   "maxW": 3856,
+   "page": "draft2"
+  }
+ },
+ "designSystems": []
+}
