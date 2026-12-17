@@ -19,4 +19,4 @@ Rules for everyone working here:
 - Never commit 70mai firmware images or extracted vendor files (`.gitignore` blocks the usual names).
 - Do not reverse-engineer or reuse the official 70mai app's signing (BanyacKey native library) or forge 70mai API or device signatures. Our app talks only to our own API.
 - Each component lives in its own top-level directory with a README stating status, how to build, how to test, and the evidence.
-- Licences: MIT, Apache or BSD dependencies only, unless the owner approves otherwise.
+- Licences: MIT, Apache or BSD dependencies only, unless the owner approves otherwise. Approved exceptions: UniFFI (MPL-2.0, D13).
