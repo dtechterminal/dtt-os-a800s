@@ -1,0 +1,872 @@
+//! The blocking API client against a small in-test camera: a std-only HTTP/1.1 server that
+//! uses this crate's own server side ([`Verifier`], [`PairingServer`], [`EventStream`]), so the
+//! tests also cover both ends together. Needs the `client` feature.
+
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use dtt_core::auth::{AuthError, BodyHash, SignedRequest, Verifier};
+use dtt_core::client::{ApiClient, ClientConfig, ClientError, FilesQuery};
+use dtt_core::encoding::{b64u, random_id, sha256, unb64u};
+use dtt_core::events::{
+    self, CursorStep, Event, EventKind, EventStream, MessageType, RecordingSection, ResumeCursor,
+    Status,
+};
+use dtt_core::incident::DeviceKey;
+use dtt_core::media::Camera;
+use dtt_core::pairing::{Bundle, PairingError, PairingServer, WindowState};
+use dtt_core::time::{format_rfc3339, unix_now};
+use serde_json::{Value, json};
+
+const CAMERA_ID: &str = "93a075e27a7b7052";
+
+enum Outgoing {
+    Frame(String),
+    Close(u16),
+}
+
+struct Cam {
+    verifier: Verifier<HashMap<String, [u8; 32]>>,
+    pairing: PairingServer,
+    events: EventStream,
+    status: Status,
+    device: DeviceKey,
+    clock_skew_s: i64,
+    media: Vec<u8>,
+    still_frame: u32,
+    log: Vec<(String, u16)>,
+    ws: Option<Sender<Outgoing>>,
+}
+
+impl Cam {
+    fn now(&self) -> i64 {
+        unix_now() + self.clock_skew_s
+    }
+
+    fn push_state(&mut self, s: &Status) {
+        let f = self.events.push_state(&format_rfc3339(self.now()), s);
+        self.send(Outgoing::Frame(f));
+    }
+
+    fn push_event(&mut self, e: &Event) {
+        let f = self.events.push_event(&format_rfc3339(self.now()), e);
+        self.send(Outgoing::Frame(f));
+    }
+
+    fn send(&mut self, o: Outgoing) {
+        if let Some(tx) = &self.ws
+            && tx.send(o).is_err()
+        {
+            self.ws = None;
+        }
+    }
+}
+
+type Shared = Arc<Mutex<Cam>>;
+
+struct Request {
+    method: String,
+    path: String,
+    query: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    head: Vec<u8>,
+}
+
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+fn json_reply(status: u16, v: Value) -> Reply {
+    Reply {
+        status,
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: v.to_string().into_bytes(),
+    }
+}
+
+fn error(status: u16, code: &str) -> Reply {
+    json_reply(status, json!({"error": {"code": code, "message": code}}))
+}
+
+fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte)? == 0 {
+            return Ok(None);
+        }
+        head.push(byte[0]);
+    }
+    let text = String::from_utf8_lossy(&head).into_owned();
+    let mut lines = text.lines();
+    let mut first = lines.next().unwrap_or_default().split(' ');
+    let method = first.next().unwrap_or_default().to_owned();
+    let target = first.next().unwrap_or_default().to_owned();
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p.to_owned(), q.to_owned()),
+        None => (target, String::new()),
+    };
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        .collect();
+    let mut req = Request {
+        method,
+        path,
+        query,
+        headers,
+        body: Vec::new(),
+        head,
+    };
+    let len: usize = req
+        .header("Content-Length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    req.body = vec![0; len];
+    stream.read_exact(&mut req.body)?;
+    Ok(Some(req))
+}
+
+fn write_reply(stream: &mut TcpStream, cam: &Shared, r: Reply) -> io::Result<()> {
+    let (time, epoch) = {
+        let c = cam.lock().unwrap();
+        (c.now(), c.verifier.epoch().to_owned())
+    };
+    let mut out = format!(
+        "HTTP/1.1 {} X\r\nContent-Length: {}\r\n",
+        r.status,
+        r.body.len()
+    );
+    out.push_str(&format!(
+        "Dtt-Time: {time}\r\nDtt-Epoch: {epoch}\r\nCache-Control: no-store\r\n"
+    ));
+    for (k, v) in &r.headers {
+        out.push_str(&format!("{k}: {v}\r\n"));
+    }
+    out.push_str("\r\n");
+    stream.write_all(out.as_bytes())?;
+    stream.write_all(&r.body)?;
+    stream.flush()
+}
+
+/// Verifies a signed request against the camera's verifier.
+fn verify(cam: &mut Cam, req: &Request) -> Result<String, AuthError> {
+    let now = cam.now();
+    let r = SignedRequest {
+        method: &req.method,
+        raw_path: &req.path,
+        raw_query: &req.query,
+        body: BodyHash::Known(sha256(&req.body)),
+    };
+    cam.verifier
+        .verify(&r, |n| req.header(n), now, Instant::now())
+        .map(|v| v.key_id)
+}
+
+fn auth_error(e: AuthError) -> Reply {
+    error(e.http_status(), e.code())
+}
+
+fn pairing_error(e: PairingError) -> Reply {
+    error(e.http_status(), e.code())
+}
+
+fn bundle(cam: &Cam) -> Bundle {
+    Bundle {
+        v: 1,
+        kid: String::new(),
+        camera_id: CAMERA_ID.into(),
+        camera_name: "DTT-A800S-3F9A".into(),
+        ssid: "DTT-A800S-3F9A".into(),
+        passphrase: "k7m2p-xq4rt-9hnwe-c3vja".into(),
+        security: "wpa2-psk".into(),
+        bssid: "02:3c:7a:91:3f:9a".into(),
+        address: "192.168.1.1".into(),
+        port: 8080,
+        device_key: b64u(&cam.device.public_key()),
+        device_key_id: cam.device.key_id(),
+    }
+}
+
+fn route(cam: &Shared, req: &Request) -> Reply {
+    let mut c = cam.lock().unwrap();
+    if !matches!(req.method.as_str(), "GET" | "HEAD") && req.header("X-Camweb") != Some("1") {
+        return error(403, "csrf_header_missing");
+    }
+    let mono = Instant::now();
+    let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/hello") => {
+            let pairing = match c.pairing.state(mono) {
+                WindowState::Open {
+                    code_expires_in_s,
+                    attempts_left,
+                    ..
+                } => json!({"state": "open", "code_expires_in_s": code_expires_in_s,
+                            "attempts_left": attempts_left}),
+                _ => json!({"state": "closed"}),
+            };
+            let epoch = c.verifier.epoch().to_owned();
+            return json_reply(
+                200,
+                json!({"api": 1, "api_revision": "1.0", "product": "dtt-os-a800s",
+                       "model": "A800S", "camera_id": CAMERA_ID, "ssid": "DTT-A800S-3F9A",
+                       "epoch": epoch, "time": format_rfc3339(c.now()), "time_valid": false,
+                       "paired": false, "pairing": pairing, "web_login": {"state": "closed"},
+                       "features": ["events", "still", "files", "settings", "time"],
+                       "future_field": {"ignored": true}}),
+            );
+        }
+        ("POST", "/api/v1/pair/start") => {
+            let msg_b = unb64u(body["msg_b"].as_str().unwrap_or_default()).unwrap_or_default();
+            let keys = c.verifier.keys().len();
+            return match c.pairing.start(
+                mono,
+                body["client_name"].as_str().unwrap_or_default(),
+                body["client_kind"].as_str().unwrap_or_default(),
+                &msg_b,
+                keys,
+            ) {
+                Ok(r) => json_reply(
+                    200,
+                    json!({"session": b64u(&r.session), "msg_a": b64u(&r.msg_a),
+                           "expires_in_s": r.expires_in_s}),
+                ),
+                Err(e) => pairing_error(e),
+            };
+        }
+        ("POST", "/api/v1/pair/finish") => {
+            let sid = unb64u(body["session"].as_str().unwrap_or_default()).unwrap_or_default();
+            let confirm = unb64u(body["confirm"].as_str().unwrap_or_default()).unwrap_or_default();
+            let b = bundle(&c);
+            let taken: Vec<String> = c.verifier.keys().keys().cloned().collect();
+            return match c
+                .pairing
+                .finish(mono, &sid, &confirm, b, |k| taken.iter().any(|t| t == k))
+            {
+                Ok(f) => json_reply(200, json!({"kid": f.kid, "sealed": b64u(&f.sealed)})),
+                Err(e) => pairing_error(e),
+            };
+        }
+        ("POST", "/api/v1/pair/confirm") => {
+            let kid = req.header("Dtt-Key-Id").unwrap_or_default().to_owned();
+            let Some(key) = c.pairing.pending_key(mono, &kid) else {
+                return auth_error(AuthError::UnknownKey);
+            };
+            c.verifier.keys_mut().insert(kid.clone(), *key);
+            if let Err(e) = verify(&mut c, req) {
+                c.verifier.keys_mut().remove(&kid);
+                return auth_error(e);
+            }
+            return match c.pairing.confirm(mono, &kid) {
+                Ok(_) => json_reply(200, json!({"ok": true})),
+                Err(e) => pairing_error(e),
+            };
+        }
+        _ => {}
+    }
+
+    // Everything else is signed.
+    if c.pairing.is_open(mono) {
+        return error(503, "pairing_mode");
+    }
+    if let Err(e) = verify(&mut c, req) {
+        return auth_error(e);
+    }
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/status") => json_reply(200, serde_json::to_value(&c.status).unwrap()),
+        ("GET", "/api/v1/still/front") => {
+            let size = if req.query == "size=large" {
+                "large"
+            } else {
+                "small"
+            };
+            let etag = format!("\"{}-{size}\"", c.still_frame);
+            if req.header("If-None-Match") == Some(etag.as_str()) {
+                return Reply {
+                    status: 304,
+                    headers: vec![("ETag".into(), etag)],
+                    body: Vec::new(),
+                };
+            }
+            Reply {
+                status: 200,
+                headers: vec![
+                    ("Content-Type".into(), "image/jpeg".into()),
+                    ("ETag".into(), etag),
+                    ("Dtt-Captured-At".into(), format_rfc3339(c.now())),
+                    ("Dtt-Refresh-S".into(), "9".into()),
+                ],
+                body: vec![0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9],
+            }
+        }
+        ("GET", "/api/v1/files") => {
+            // The client sends the canonical, sorted query.
+            assert_eq!(
+                req.query,
+                "camera=all&category=Event&cursor=a%2Bb%20c&limit=2"
+            );
+            json_reply(
+                200,
+                json!({"items": [{
+                    "id": "Event/EV20261217-101642-000201", "category": "Event", "type": "EV",
+                    "local_time": "2026-12-17T10:16:42", "index": 201, "duration_s": 60.0,
+                    "protected": true, "reason": "gsensor", "hashed": true, "extra": 1,
+                    "files": [{"camera": "front", "name": "EV20261217-101642-000201F.mp4",
+                               "path": "Event/Front/EV20261217-101642-000201F.mp4",
+                               "size_bytes": 187654321, "kind": "video", "growing": false,
+                               "thumb": true}]}],
+                       "next_cursor": null}),
+            )
+        }
+        ("GET", "/api/v1/media/Event/Front/EV20261217-101642-000201F.mp4") => {
+            let total = c.media.len() as u64;
+            let etag = format!("\"{total}-1\"");
+            let range = req.header("Range").and_then(|r| r.strip_prefix("bytes="));
+            let if_range_ok = req.header("If-Range").is_none_or(|t| t == etag);
+            match range {
+                Some(r) if if_range_ok => {
+                    let (a, b) = r.split_once('-').unwrap();
+                    let a: u64 = a.parse().unwrap();
+                    let b: u64 = if b.is_empty() {
+                        total - 1
+                    } else {
+                        b.parse().unwrap()
+                    };
+                    if a >= total {
+                        return Reply {
+                            status: 416,
+                            headers: vec![("Content-Range".into(), format!("bytes */{total}"))],
+                            body: Vec::new(),
+                        };
+                    }
+                    let b = b.min(total - 1);
+                    Reply {
+                        status: 206,
+                        headers: vec![
+                            ("Content-Range".into(), format!("bytes {a}-{b}/{total}")),
+                            ("ETag".into(), etag),
+                        ],
+                        body: c.media[a as usize..=b as usize].to_vec(),
+                    }
+                }
+                _ => Reply {
+                    status: 200,
+                    headers: vec![("ETag".into(), etag)],
+                    body: c.media.clone(),
+                },
+            }
+        }
+        ("POST", "/api/v1/moments") => {
+            assert_eq!(body, json!({"pre_s": 30, "post_s": 20}));
+            json_reply(202, json!({"moment_id": 7, "clip_ids_pending": true}))
+        }
+        ("GET", "/api/v1/settings") => json_reply(
+            200,
+            json!({"schema": [{"id": "VideoRes", "type": "enum", "apply": "live"}],
+                   "values": {"VideoRes": "3840x2160P30"}}),
+        ),
+        ("PATCH", "/api/v1/settings") => {
+            let applied: serde_json::Map<String, Value> = body["values"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(|k| (k.clone(), json!("restart")))
+                .collect();
+            json_reply(200, json!({"applied": applied}))
+        }
+        ("PUT", "/api/v1/time") => {
+            // Setting the time steps the clock and rotates the epoch (§10.3).
+            c.clock_skew_s = 0;
+            let epoch = random_id();
+            c.verifier.set_epoch(epoch.clone());
+            json_reply(
+                200,
+                json!({"time": format_rfc3339(c.now()), "epoch": epoch}),
+            )
+        }
+        _ => error(404, "not_found"),
+    }
+}
+
+/// Stream that replays the already-read request head before reading the socket.
+struct Replay {
+    head: io::Cursor<Vec<u8>>,
+    inner: TcpStream,
+}
+
+impl Read for Replay {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if (self.head.position() as usize) < self.head.get_ref().len() {
+            return self.head.read(buf);
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl Write for Replay {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn serve_events(cam: Shared, stream: TcpStream, req: Request) {
+    use tungstenite::handshake::server::{ErrorResponse, Request as WsReq, Response as WsResp};
+    let (tx, rx): (Sender<Outgoing>, Receiver<Outgoing>) = mpsc::channel();
+    let cam2 = cam.clone();
+    let callback = |r: &WsReq, mut resp: WsResp| -> Result<WsResp, ErrorResponse> {
+        let mut c = cam2.lock().unwrap();
+        let hdr = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok());
+        let (time, epoch) = (c.now().to_string(), c.verifier.epoch().to_owned());
+        let parts = Request {
+            method: "GET".into(),
+            path: r.uri().path().to_owned(),
+            query: r.uri().query().unwrap_or_default().to_owned(),
+            headers: r
+                .headers()
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.as_str().to_owned(),
+                        v.to_str().unwrap_or_default().to_owned(),
+                    )
+                })
+                .collect(),
+            body: Vec::new(),
+            head: Vec::new(),
+        };
+        if let Err(e) = verify(&mut c, &parts) {
+            let mut err = ErrorResponse::new(Some(
+                json!({"error": {"code": e.code(), "message": "auth"}}).to_string(),
+            ));
+            *err.status_mut() = tungstenite::http::StatusCode::from_u16(e.http_status()).unwrap();
+            err.headers_mut().insert("Dtt-Time", time.parse().unwrap());
+            err.headers_mut()
+                .insert("Dtt-Epoch", epoch.parse().unwrap());
+            return Err(err);
+        }
+        assert_eq!(hdr("Sec-WebSocket-Protocol"), Some(events::SUBPROTOCOL));
+        resp.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            events::SUBPROTOCOL.parse().unwrap(),
+        );
+        resp.headers_mut().insert("Dtt-Time", time.parse().unwrap());
+        resp.headers_mut()
+            .insert("Dtt-Epoch", epoch.parse().unwrap());
+        Ok(resp)
+    };
+    let replay = Replay {
+        head: io::Cursor::new(req.head),
+        inner: stream,
+    };
+    let Ok(mut ws) = tungstenite::accept_hdr(replay, callback) else {
+        return;
+    };
+    let first = {
+        let mut c = cam.lock().unwrap();
+        c.ws = Some(tx);
+        let resume = events::parse_resume_query(&req.query);
+        let time = format_rfc3339(c.now());
+        let full = c.status.clone();
+        c.events.connect(
+            resume.as_ref().map(|(s, n)| (s.as_str(), *n)),
+            &time,
+            || full,
+        )
+    };
+    for f in first {
+        if ws.send(tungstenite::Message::text(f)).is_err() {
+            return;
+        }
+    }
+    loop {
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Outgoing::Frame(f)) => {
+                if ws.send(tungstenite::Message::text(f)).is_err() {
+                    return;
+                }
+            }
+            Ok(Outgoing::Close(code)) => {
+                let frame = tungstenite::protocol::CloseFrame {
+                    code: code.into(),
+                    reason: "replaced".into(),
+                };
+                let _ = ws.close(Some(frame));
+                let _ = ws.flush();
+                // Drain until the client answers the close.
+                while ws.read().is_ok() {}
+                return;
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+fn serve_conn(cam: Shared, mut stream: TcpStream) {
+    while let Ok(Some(req)) = read_request(&mut stream) {
+        if req.path == "/api/v1/events" {
+            serve_events(cam, stream, req);
+            return;
+        }
+        let reply = route(&cam, &req);
+        cam.lock()
+            .unwrap()
+            .log
+            .push((format!("{} {}", req.method, req.path), reply.status));
+        if write_reply(&mut stream, &cam, reply).is_err() {
+            return;
+        }
+    }
+}
+
+fn start_camera() -> (Shared, SocketAddr) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let status = Status {
+        recording: Some(RecordingSection {
+            state: Some("recording".into()),
+            ..RecordingSection::default()
+        }),
+        ..Status::default()
+    };
+    let cam = Arc::new(Mutex::new(Cam {
+        verifier: Verifier::new(HashMap::new(), random_id()),
+        pairing: PairingServer::new(CAMERA_ID),
+        events: EventStream::new(),
+        status,
+        device: DeviceKey::generate(),
+        clock_skew_s: -50_000,
+        media: (0..300_000u32).map(|i| (i % 251) as u8).collect(),
+        still_frame: 1,
+        log: Vec::new(),
+        ws: None,
+    }));
+    let c = cam.clone();
+    thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let c = c.clone();
+            thread::spawn(move || serve_conn(c, s));
+        }
+    });
+    (cam, addr)
+}
+
+fn client_for(addr: SocketAddr) -> ApiClient {
+    ApiClient::new(ClientConfig {
+        host: addr.ip().to_string(),
+        port: addr.port(),
+        connect_timeout: Duration::from_secs(2),
+        io_timeout: Duration::from_secs(5),
+        ..ClientConfig::default()
+    })
+    .unwrap()
+}
+
+/// Opens the window and pairs a client the way the app does.
+fn paired_client(cam: &Shared, addr: SocketAddr) -> ApiClient {
+    let code = cam.lock().unwrap().pairing.open_window(Instant::now());
+    let client = client_for(addr);
+    let hello = client.hello().unwrap();
+    assert_eq!(hello.camera_id, CAMERA_ID);
+    assert_eq!(hello.pairing.as_ref().unwrap().state, "open");
+    let result = client.pair(&code, "Pixel 9 Pro", "phone").unwrap();
+    assert!(result.bundle.bssid_matches("02:3C:7A:91:3F:9A"));
+    assert_eq!(result.device_key, cam.lock().unwrap().device.public_key());
+    client.confirm_pairing(&result).unwrap();
+    assert_eq!(client.key_id().as_deref(), Some(result.kid.as_str()));
+    // The camera closes the window 3 s after confirm; tests skip the wait.
+    cam.lock().unwrap().pairing.close_window();
+    client
+}
+
+#[test]
+fn pair_then_use_every_endpoint() {
+    let (cam, addr) = start_camera();
+    let client = paired_client(&cam, addr);
+    // Camera clock is 50 000 s behind; the client follows it.
+    let (_, offset) = client.camera_clock();
+    assert!((offset.unwrap() + 50_000).abs() <= 2, "{offset:?}");
+
+    let st = client.status().unwrap();
+    assert_eq!(st.recording.unwrap().state.as_deref(), Some("recording"));
+
+    let still = client.still(Camera::Front, false, None).unwrap().unwrap();
+    assert_eq!(&still.jpeg[..2], &[0xff, 0xd8]);
+    assert_eq!(still.refresh_s, 5, "clamped to the 2-5 s rule");
+    assert!(still.captured_at.is_some());
+    let etag = still.etag.unwrap();
+    assert_eq!(
+        client.still(Camera::Front, false, Some(&etag)).unwrap(),
+        None
+    );
+
+    let page = client
+        .files(&FilesQuery {
+            category: Some("Event".into()),
+            camera: Some("all".into()),
+            limit: Some(2),
+            cursor: Some("a+b c".into()),
+        })
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].type_code, "EV");
+    assert_eq!(page.items[0].files[0].size_bytes, 187_654_321);
+    assert_eq!(page.next_cursor, None);
+
+    let path = "Event/Front/EV20261217-101642-000201F.mp4";
+    let media = cam.lock().unwrap().media.clone();
+    let mut whole = Vec::new();
+    let info = client.download(path, None, None, &mut whole).unwrap();
+    assert_eq!(
+        (info.status, info.start, info.total_size),
+        (200, 0, Some(300_000))
+    );
+    assert_eq!(whole, media);
+    let etag = info.etag.unwrap();
+    // Resume from byte 123 456 with If-Range.
+    let mut tail = Vec::new();
+    let info = client
+        .download(path, Some((123_456, None)), Some(&etag), &mut tail)
+        .unwrap();
+    assert_eq!(
+        (info.status, info.start, info.total_size),
+        (206, 123_456, Some(300_000))
+    );
+    assert_eq!(tail, &media[123_456..]);
+    // A changed file: If-Range no longer matches, the whole file comes back.
+    let mut again = Vec::new();
+    let info = client
+        .download(path, Some((10, Some(19))), Some("\"other\""), &mut again)
+        .unwrap();
+    assert_eq!((info.status, again.len()), (200, 300_000));
+    let err = client
+        .download(path, Some((999_999, None)), None, &mut Vec::new())
+        .unwrap_err();
+    assert_eq!(err.api_code(), Some("range_not_satisfiable"));
+    let err = client.download("Event/Front/missing.mp4", None, None, &mut Vec::new());
+    assert_eq!(err.unwrap_err().api_code(), Some("not_found"));
+
+    let m = client.mark(None, Some(30), Some(20)).unwrap();
+    assert_eq!((m.moment_id, m.clip_ids_pending), (7, true));
+
+    let s = client.settings().unwrap();
+    assert_eq!(s.values["VideoRes"], "3840x2160P30");
+    let mut values = serde_json::Map::new();
+    values.insert("VideoRes".into(), json!("1920x1080P30"));
+    let applied = client.patch_settings(&values).unwrap();
+    assert_eq!(applied["VideoRes"], "restart");
+
+    // Setting the time steps the camera clock and rotates the epoch; later calls follow.
+    let old_epoch = client.camera_clock().0.unwrap();
+    let t = client
+        .set_time(&format_rfc3339(unix_now()), 3600, "phone")
+        .unwrap();
+    assert_ne!(t.epoch, old_epoch);
+    assert_eq!(client.camera_clock().0.unwrap(), t.epoch);
+    assert!(client.camera_clock().1.unwrap().abs() <= 2);
+    client.status().unwrap();
+
+    // No request was refused for CSRF, and only the expected statuses occurred.
+    let log = cam.lock().unwrap().log.clone();
+    assert!(log.iter().all(|(_, s)| *s != 403), "{log:?}");
+}
+
+#[test]
+fn retry_once_on_stale_epoch_and_clock_skew() {
+    let (cam, addr) = start_camera();
+    let client = paired_client(&cam, addr);
+    client.status().unwrap();
+    let count = |cam: &Shared| {
+        cam.lock()
+            .unwrap()
+            .log
+            .iter()
+            .filter(|(r, _)| r == "GET /api/v1/status")
+            .map(|(_, s)| *s)
+            .collect::<Vec<_>>()
+    };
+    // The camera rebooted (new epoch) without the client noticing.
+    cam.lock().unwrap().verifier.set_epoch(random_id());
+    client.status().unwrap();
+    assert_eq!(count(&cam), vec![200, 401, 200]);
+    // The camera clock jumped by an hour (same epoch here, to isolate the skew rule).
+    cam.lock().unwrap().clock_skew_s += 3600;
+    client.status().unwrap();
+    assert_eq!(count(&cam), vec![200, 401, 200, 401, 200]);
+}
+
+#[test]
+fn errors_are_reported() {
+    let (cam, addr) = start_camera();
+    let client = client_for(addr);
+    assert!(matches!(client.status(), Err(ClientError::NotPaired)));
+    // Signed calls with an unknown key.
+    client.set_credentials("0123456789abcdef", [1; 32]);
+    let err = client.status().unwrap_err();
+    assert_eq!(err.api_code(), Some("unknown_key"));
+    // A wrong code: the camera refuses the confirmation and shows a new code.
+    let code = cam.lock().unwrap().pairing.open_window(Instant::now());
+    let wrong = format!("{}{}", (code.as_bytes()[0] - b'0' + 1) % 10, &code[1..]);
+    let err = client.pair(&wrong, "Phone", "phone").unwrap_err();
+    assert_eq!(err.api_code(), Some("bad_signature"));
+    // During the window everything else answers pairing_mode.
+    let err = client.status().unwrap_err();
+    assert_eq!(err.api_code(), Some("pairing_mode"));
+    // Bad client input never reaches the network.
+    assert!(matches!(
+        client.pair("12ab56", "Phone", "phone"),
+        Err(ClientError::Pairing(PairingError::BadRequest(_)))
+    ));
+    // Nothing listening.
+    let dead = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    assert!(matches!(
+        client_for(dead).hello(),
+        Err(ClientError::Transport(_))
+    ));
+}
+
+#[test]
+fn network_handle_rules() {
+    // A handle needs an IP literal (no DNS on the default network).
+    let cfg = ClientConfig {
+        host: "dashcam.local".into(),
+        network_handle: Some(42),
+        ..ClientConfig::default()
+    };
+    assert!(matches!(
+        ApiClient::new(cfg),
+        Err(ClientError::InvalidInput(_))
+    ));
+    // Off Android, a handle is refused when connecting rather than silently ignored.
+    let (_cam, addr) = start_camera();
+    let client = ApiClient::new(ClientConfig {
+        host: addr.ip().to_string(),
+        port: addr.port(),
+        network_handle: Some(42),
+        ..ClientConfig::default()
+    })
+    .unwrap();
+    let err = client.hello().unwrap_err();
+    assert!(
+        cfg!(target_os = "android") || matches!(err, ClientError::Transport(_)),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn events_snapshot_push_close_and_resume() {
+    let (cam, addr) = start_camera();
+    let client = paired_client(&cam, addr);
+    let mut cursor = ResumeCursor::default();
+
+    let mut sock = client.open_events(None).unwrap();
+    let m = sock.next_message().unwrap();
+    assert_eq!(m.msg_type, MessageType::Snapshot);
+    assert_eq!(cursor.on_message(&m), CursorStep::Snapshot { lost: false });
+    assert_eq!(
+        m.status()
+            .unwrap()
+            .unwrap()
+            .recording
+            .unwrap()
+            .state
+            .as_deref(),
+        Some("recording")
+    );
+
+    // State and event pushes arrive in order.
+    let changed = Status {
+        recording: Some(RecordingSection {
+            event_active: Some(true),
+            ..RecordingSection::default()
+        }),
+        ..Status::default()
+    };
+    let gsensor = Event {
+        history_id: Some(118),
+        kind: EventKind::Gsensor {
+            g_peak: 2.7,
+            parking: false,
+            clip_ids: vec!["Event/EV20261218-100002-000502".into()],
+        },
+    };
+    {
+        let mut c = cam.lock().unwrap();
+        c.push_state(&changed);
+        c.push_event(&gsensor);
+    }
+    let m1 = sock.next_message().unwrap();
+    assert_eq!(cursor.on_message(&m1), CursorStep::Apply);
+    assert_eq!(m1.status().unwrap().unwrap(), changed);
+    let m2 = sock.next_message().unwrap();
+    assert_eq!(cursor.on_message(&m2), CursorStep::Apply);
+    assert_eq!(m2.event().unwrap().unwrap(), gsensor);
+
+    // Replaced by another connection: close code 4001.
+    cam.lock()
+        .unwrap()
+        .send(Outgoing::Close(events::close_code::REPLACED));
+    match sock.next_message() {
+        Err(ClientError::Closed { code, .. }) => assert_eq!(code, 4001),
+        other => panic!("{other:?}"),
+    }
+    // While away, one more event.
+    let heat = Event {
+        history_id: Some(119),
+        kind: EventKind::Heat {
+            step: 2,
+            previous_step: 1,
+            actions: vec!["live_off".into()],
+        },
+    };
+    cam.lock().unwrap().push_event(&heat);
+
+    // Resume: `resumed` + the one missed message.
+    let mut sock = client.open_events(Some(&cursor)).unwrap();
+    let r = sock.next_message().unwrap();
+    assert_eq!(cursor.on_message(&r), CursorStep::Resumed { replay: 1 });
+    let m3 = sock.next_message().unwrap();
+    assert_eq!(cursor.on_message(&m3), CursorStep::Apply);
+    assert_eq!(m3.event().unwrap().unwrap(), heat);
+    assert_eq!(cursor.last_seq, Some(3));
+    sock.close();
+
+    // A cursor from another stream (camweb restarted): snapshot with lost=true.
+    let stale = ResumeCursor {
+        stream: Some("0000000000000000".into()),
+        last_seq: Some(99),
+    };
+    let mut sock = client.open_events(Some(&stale)).unwrap();
+    let m = sock.next_message().unwrap();
+    assert_eq!(m.msg_type, MessageType::Snapshot);
+    assert_eq!(m.lost, Some(true));
+
+    // The upgrade also follows the retry-once rule.
+    cam.lock().unwrap().verifier.set_epoch(random_id());
+    let mut sock = client.open_events(None).unwrap();
+    assert_eq!(sock.next_message().unwrap().msg_type, MessageType::Snapshot);
+}

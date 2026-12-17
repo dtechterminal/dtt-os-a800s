@@ -3,6 +3,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "core",
     "contracts/vectors/gen",
     "tools/phase0",
     "tools/firmware",

@@ -1,0 +1,40 @@
+//! `dtt-core`: the shared protocol core of DTT OS for the 70mai A800S (docs/API.md, API v1).
+//!
+//! Used on the camera by camweb (server side) and by the Android app (client side, through the
+//! UniFFI bindings). Everything protocol-shaped lives here once:
+//!
+//! - [`auth`]: canonical request strings, `DTT1-HMAC-SHA256` signing, the camera's
+//!   [`auth::Verifier`] (check order, window, replay cache) and the phone's
+//!   [`auth::ClientSigner`] (camera-time offset, epoch, retry-once rule).
+//! - [`pairing`]: SPAKE2 sides A and B, the HKDF key schedule, key confirmation, the sealed
+//!   bundle and the camera's pairing-window state machine.
+//! - [`media`]: categories, camera folders, clip names, media paths and GPS-log lines.
+//! - [`events`]: event-socket messages, state sections, event kinds, the server's replay ring
+//!   and the client's resume cursor.
+//! - [`incident`]: incident manifests, device-key signing and verification.
+//! - `client` (feature `client`): a blocking API client that can bind every socket to one
+//!   Android `Network`.
+//! - feature `uniffi`: Kotlin bindings.
+//!
+//! The only `unsafe` code of this crate is the `android_setsocknetwork` call in the client's
+//! socket connector (Android builds only). UniFFI's generated scaffolding is the other
+//! exception, behind the `uniffi` feature.
+
+#![deny(unsafe_code)]
+
+pub mod auth;
+pub mod encoding;
+pub mod events;
+pub mod incident;
+pub mod media;
+pub mod pairing;
+pub mod time;
+
+#[cfg(feature = "client")]
+pub mod client;
+
+#[cfg(feature = "uniffi")]
+mod ffi;
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();

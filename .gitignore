@@ -14,3 +14,5 @@ __pycache__/
 .DS_Store
 # Rust
 target/
+# dtt-core Android build outputs (jniLibs + generated Kotlin; see core/README.md)
+core/android/

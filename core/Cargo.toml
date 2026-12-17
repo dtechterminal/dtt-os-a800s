@@ -1,0 +1,53 @@
+[package]
+name = "dtt-core"
+version = "0.1.0"
+description = "Shared DTT OS protocol core (docs/API.md v1): request signing, pairing, media names, events, incident manifests, and the app's API client."
+license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dtt_core"
+# Only an rlib here, so camera (musl, static) builds do not warn about a dropped cdylib.
+# The Android/bindgen shared library is built with `cargo rustc --crate-type cdylib`
+# (see README).
+
+[dependencies]
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
+ed25519-dalek = "3.0.0"
+getrandom = "0.4.4"
+hkdf = "0.13.0"
+hmac = "0.13.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+spake2 = { version = "0.4.0", default-features = false }
+# spake2 0.4 takes a rand_core 0.6 RNG; this lets us feed it from getrandom 0.4 instead of
+# pulling in getrandom 0.2 (see README, "Dependencies").
+rand_core_06 = { package = "rand_core", version = "0.6.4", default-features = false }
+subtle = "2.6.1"
+zeroize = "1.9.2"
+# Exact pin: the client plugs its own socket connector into ureq's `unversioned` transport
+# API, which is outside ureq's semver promise.
+ureq = { version = "=3.6.0", default-features = false, optional = true }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"], optional = true }
+socket2 = { version = "0.6.7", optional = true }
+uniffi = { version = "0.33.0", default-features = false, features = ["macro-scaffolding"], optional = true }
+
+[features]
+default = []
+client = ["dep:ureq", "dep:tungstenite", "dep:socket2"]
+uniffi = ["client", "dep:uniffi"]
+# Host-only: builds the `uniffi-bindgen` binary that generates the Kotlin bindings.
+bindgen = ["uniffi", "uniffi/cli", "uniffi/cargo-metadata"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[[test]]
+name = "client"
+required-features = ["client"]
