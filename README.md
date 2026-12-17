@@ -4,7 +4,7 @@ Our own firmware and companion app for the 70mai A800S dash cam (A800S-1 with th
 
 | Dir | Plan section | What | Status |
 |---|---|---|---|
-| `camweb/` | §5 | Local API and web UI, served by the camera (Rust, static ARMv7 musl binary, D3). Talks to the stock recorder today; to `recorderd` from Phase 2. | Ported from Go at parity (199 endpoint checks and live fMP4 byte-identical, also on emulated ARMv7); 41 tests. v1 API not yet wired. Not yet run on real hardware. |
+| `camweb/` | §5 | Local API and web UI, served by the camera (Rust, static ARMv7 musl binary, D3). Talks to the stock recorder today; to `recorderd` from Phase 2. | Ported from Go at parity (199 endpoint checks and live fMP4 byte-identical, also on emulated ARMv7); v1 API on `dtt-core` (pairing, signed requests, events socket; Phase 2 features reported absent); 40 tests. Not yet run on real hardware. |
 | `design/` | §7 | UI design: the Claude Design canvas (link and working copies) and the first draft. | Draft 3 under review. |
 | `docs/research/` | §2 | What the stock firmware does, with evidence: hardware, recovery, heat limits, radios. | Current for firmware 2.2.31ww. |
 | `core/` | §5, D12 | Shared Rust library (`dtt-core`): v1 signing and verification, SPAKE2 pairing, media names, events, Incident packs, a blocking API client, Kotlin bindings (UniFFI) and Android builds. | 41 tests incl. every contract vector. |
