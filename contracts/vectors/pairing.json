@@ -1,0 +1,30 @@
+{
+  "description": "Pairing key schedule, docs/API.md section 3. Starts from the SPAKE2 output key K (spake2 crate, Ed25519Group); msg_a/msg_b are fixed stand-ins here, the real ones come from the crate and are covered by its own tests. HKDF-SHA256; lv_cat = each part prefixed with its LEB128 length; AEAD = ChaCha20-Poly1305 with a 12-byte zero nonce (each seal key is used once).",
+  "inputs": {
+    "code": "492817",
+    "spake2_identity_a": "dtt-a800s camera 93a075e27a7b7052",
+    "spake2_identity_b": "dtt-a800s client",
+    "camera_id": "93a075e27a7b7052",
+    "sid_b64u": "XsMoKCFu_-Wb440SAwMLIQ",
+    "msg_a_b64u": "QSo4dXePnSlHcuzLxLFOW97iJmic98sTbAfc9hTs_wYf",
+    "msg_b_b64u": "Ql8K73bB4MGSRYmsU10G6Oj9QCvFQDJcNfmkIBE_wLMf",
+    "spake2_key_hex": "e29584ef23c40f9bca8bf4d10e984dc0bbee63a6e8dd12ba956637d7d88e87bc",
+    "client_name": "Pixel 9 Pro",
+    "kid": "626a92cc2e421565",
+    "bundle_json": "{\"v\":1,\"kid\":\"626a92cc2e421565\",\"camera_id\":\"93a075e27a7b7052\",\"camera_name\":\"DTT-A800S-3F9A\",\"ssid\":\"DTT-A800S-3F9A\",\"passphrase\":\"k7m2p-xq4rt-9hnwe-c3vja\",\"security\":\"wpa2-psk\",\"bssid\":\"02:3c:7a:91:3f:9a\",\"address\":\"192.168.1.1\",\"port\":8080,\"device_key\":\"UNRZssbBhQSIhfD1N1-AUdVRvzgaRGbvkCaqB2ZMRMs\",\"device_key_id\":\"b122edbd4cb3314f\"}"
+  },
+  "expected": {
+    "hkdf_prk_hex": "166089d17a0b0d5a15c4a3f81ad8356609768b0ce2784e790993a3bea6abc32c",
+    "k_confirm_hex": "d4ea7ef96d22afe483ce9d4a5f5b12ae21fe5e8b2d439e7bb39eada2284270b4",
+    "k_seal_hex": "ce16275b17346a5853bf5d03c5be30a318829835fb102734d0735ceac5c1ab5d",
+    "api_key_hex": "641dc1fc34a7cdb3646bd815cdde4606400d1a5946187f2271fcd5a91fbb46f0",
+    "confirm_input_hex": "06636c69656e74105ec32828216effe59be38d1203030b2121412a3875778f9d294772eccbc4b14e5bdee226689cf7cb136c07dcf614ecff061f21425f0aef76c1e0c1924589ac535d06e8e8fd402bc540325c35f9a420113fc0b31f0b506978656c20392050726f",
+    "client_confirm_b64u": "AWh0tgGDk3wvih_an_MXSxVP0LT8pnltpVwY2a7qC0g",
+    "aad_hex": "0662756e646c65105ec32828216effe59be38d1203030b211036323661393263633265343231353635",
+    "sealed_b64u": "hU40RSQSd3wTZd8r4aEofPKdhkre4hUnFFMGt_Ae9o3eVdEQ0iJhAwiYE_3Zmu_XccZL-RuBaZlu9StvhcI7HoN0Lz8PdA01tjs4phatnpCHPjLnKYXrGZuCneSBccyj1CorbVjI-zXAJxDiU9kN97bwZ4Q6j7U0Dq-OXsY5vIEdX0umg6YrGq6TZdYVPECH4scf4mPIixy8-osdg9aIULnHpyMt8SB_bTB-_2JtseOApDMBAOhNwjU3hRDS9kR5oOLCGJ7cV3cDoQ9G3b3-_Ghik92Qvc4Q5SREvKFLnj_AEKqapg1e5FEWYhI6zgtkhFphWKLg33WvbWgo09sJ_Hyd3UdNWmlQBzOeZ7Pa8r_ULskrld6rrF5Es8rCL3zxyB5jkoGy0F4EuuJaAK5Ekgd3wFN4YizZDS5X7dzfw0jyOW4mJ1HAOw72QerxaxPxoTK47OwZ7lxXcJ0KfYA3YW0"
+  },
+  "reject": {
+    "tampered_sealed_b64u": "hU40RSQTd3wTZd8r4aEofPKdhkre4hUnFFMGt_Ae9o3eVdEQ0iJhAwiYE_3Zmu_XccZL-RuBaZlu9StvhcI7HoN0Lz8PdA01tjs4phatnpCHPjLnKYXrGZuCneSBccyj1CorbVjI-zXAJxDiU9kN97bwZ4Q6j7U0Dq-OXsY5vIEdX0umg6YrGq6TZdYVPECH4scf4mPIixy8-osdg9aIULnHpyMt8SB_bTB-_2JtseOApDMBAOhNwjU3hRDS9kR5oOLCGJ7cV3cDoQ9G3b3-_Ghik92Qvc4Q5SREvKFLnj_AEKqapg1e5FEWYhI6zgtkhFphWKLg33WvbWgo09sJ_Hyd3UdNWmlQBzOeZ7Pa8r_ULskrld6rrF5Es8rCL3zxyB5jkoGy0F4EuuJaAK5Ekgd3wFN4YizZDS5X7dzfw0jyOW4mJ1HAOw72QerxaxPxoTK47OwZ7lxXcJ0KfYA3YW0",
+    "expected_error": "AEAD open fails; the client discards the session"
+  }
+}

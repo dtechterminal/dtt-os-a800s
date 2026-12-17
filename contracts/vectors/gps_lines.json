@@ -1,0 +1,390 @@
+{
+  "description": "GPS log lines (/mnt/mmc/GPSData*.txt). Stock line format per camweb gps.go: \"%lld,%c,%f,%f,%d,%d,%.2f,%.2f,%.2f,%s,0,0,0\" after a \"$V0n\" header. 'camweb_today' is Go camweb parseGPSFile() for that single line (no downsampling). 'v1' is the contract for the core parser. Compare floats with an absolute tolerance of 1e-9. Units of speed/heading and the meaning of columns 6-8 (aux) are not yet confirmed (docs/API.md open questions).",
+  "float_tolerance": 1e-9,
+  "cases": [
+    {
+      "line": "$V02",
+      "note": "header line",
+      "v1": {
+        "kind": "header",
+        "version": "V02"
+      },
+      "camweb_today": {
+        "accepted": false
+      }
+    },
+    {
+      "line": "1797584400,A,52.520000,13.405000,40,45,0.00,0.00,0.00,NO20261217-101500-000101F.mp4,0,0,0",
+      "note": "decimal degrees as written by the camweb mock",
+      "v1": {
+        "kind": "point",
+        "t": 1797584400,
+        "lat": 52.52,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0,
+        "aux": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "clip": "NO20261217-101500-000101F.mp4"
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584400,
+        "lat": 52.52,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0
+      }
+    },
+    {
+      "line": "1766000002,A,5231.2000,01324.3000,41,46,0,0,0,x,0,0,0",
+      "note": "ddmm.mmmm, from camweb TestGPSParse; clip field not a clip name",
+      "v1": {
+        "kind": "point",
+        "t": 1766000002,
+        "lat": 52.519999999999996,
+        "lon": 13.405,
+        "speed": 41.0,
+        "heading": 46.0,
+        "aux": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "clip": null
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1766000002,
+        "lat": 52.519999999999996,
+        "lon": 13.405,
+        "speed": 41.0,
+        "heading": 46.0
+      }
+    },
+    {
+      "line": "1766000001,V,0,0,0,0,0,0,0,x,0,0,0",
+      "note": "status V = no fix",
+      "v1": {
+        "kind": "nofix",
+        "status": "V"
+      },
+      "camweb_today": {
+        "accepted": false
+      }
+    },
+    {
+      "line": "1797584401,A,-33.856784,151.215297,0,270,0.12,-0.98,0.05,EV20261217-101642-000201F.mp4,0,0,0",
+      "note": "southern hemisphere, negative latitude, aux values",
+      "v1": {
+        "kind": "point",
+        "t": 1797584401,
+        "lat": -33.856784,
+        "lon": 151.215297,
+        "speed": 0.0,
+        "heading": 270.0,
+        "aux": [
+          0.12,
+          -0.98,
+          0.05
+        ],
+        "clip": "EV20261217-101642-000201F.mp4"
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584401,
+        "lat": -33.856784,
+        "lon": 151.215297,
+        "speed": 0.0,
+        "heading": 270.0
+      }
+    },
+    {
+      "line": "1797584402,A,-3351.4070,15112.9178,12,90,0,0,0,x,0,0,0",
+      "note": "negative ddmm.mmmm",
+      "v1": {
+        "kind": "point",
+        "t": 1797584402,
+        "lat": -33.85678333333333,
+        "lon": 151.21529666666666,
+        "speed": 12.0,
+        "heading": 90.0,
+        "aux": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "clip": null
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584402,
+        "lat": -33.85678333333333,
+        "lon": 151.21529666666666,
+        "speed": 12.0,
+        "heading": 90.0
+      }
+    },
+    {
+      "line": "1797584403,A,0.500000,0.500000,5,0,0,0,0,x,0,0,0",
+      "note": "near 0/0 in decimal degrees: kept as degrees (no conversion)",
+      "v1": {
+        "kind": "point",
+        "t": 1797584403,
+        "lat": 0.5,
+        "lon": 0.5,
+        "speed": 5.0,
+        "heading": 0.0,
+        "aux": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "clip": null
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584403,
+        "lat": 0.5,
+        "lon": 0.5,
+        "speed": 5.0,
+        "heading": 0.0
+      }
+    },
+    {
+      "line": "1797584404,A,0030.0000,0130.0000,5,0,0,0,0,x,0,0,0",
+      "note": "AMBIGUOUS: ddmm.mmmm 0deg30' / 1deg30' is read as 30deg / 130deg by the camweb heuristic (and v1, which keeps it until Phase 0 shows the real format)",
+      "v1": {
+        "kind": "point",
+        "t": 1797584404,
+        "lat": 30.0,
+        "lon": 130.0,
+        "speed": 5.0,
+        "heading": 0.0,
+        "aux": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "clip": null
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584404,
+        "lat": 30.0,
+        "lon": 130.0,
+        "speed": 5.0,
+        "heading": 0.0
+      }
+    },
+    {
+      "line": "1797584405,A,0,0,0,0,0,0,0,x,0,0,0",
+      "note": "fix flag with 0/0 position",
+      "v1": {
+        "kind": "invalid",
+        "error": "zero"
+      },
+      "camweb_today": {
+        "accepted": false
+      }
+    },
+    {
+      "line": "1797584406,A,52.52,13.405,40,45",
+      "note": "exactly 6 fields",
+      "v1": {
+        "kind": "point",
+        "t": 1797584406,
+        "lat": 52.52,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0,
+        "aux": [
+          null,
+          null,
+          null
+        ],
+        "clip": null
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584406,
+        "lat": 52.52,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0
+      }
+    },
+    {
+      "line": "1797584407,A,52.52,13.405,40",
+      "note": "5 fields",
+      "v1": {
+        "kind": "invalid",
+        "error": "fields"
+      },
+      "camweb_today": {
+        "accepted": false
+      }
+    },
+    {
+      "line": "  1797584408 , A , 52.52 , 13.405 , 40 , 45 ,0,0,0,x,0,0,0  ",
+      "note": "spaces around fields",
+      "v1": {
+        "kind": "point",
+        "t": 1797584408,
+        "lat": 52.52,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0,
+        "aux": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "clip": null
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584408,
+        "lat": 52.52,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0
+      }
+    },
+    {
+      "line": "1797584409,A,52.52,13.405,fast,north,0,0,0,x,0,0,0",
+      "note": "non-numeric speed/heading: camweb 0, v1 null",
+      "v1": {
+        "kind": "point",
+        "t": 1797584409,
+        "lat": 52.52,
+        "lon": 13.405,
+        "speed": null,
+        "heading": null,
+        "aux": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "clip": null
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584409,
+        "lat": 52.52,
+        "lon": 13.405,
+        "speed": 0.0,
+        "heading": 0.0
+      }
+    },
+    {
+      "line": "17975844x0,A,52.52,13.405,40,45,0,0,0,x,0,0,0",
+      "note": "bad timestamp: camweb t=0, v1 rejects",
+      "v1": {
+        "kind": "invalid",
+        "error": "ts"
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 0,
+        "lat": 52.52,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0
+      }
+    },
+    {
+      "line": "1797584410,A,1e1,13.405,40,45,0,0,0,x,0,0,0",
+      "note": "exponent notation: camweb accepts, v1 rejects",
+      "v1": {
+        "kind": "invalid",
+        "error": "latlon"
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584410,
+        "lat": 10.0,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0
+      }
+    },
+    {
+      "line": "1797584411,A,95.0000,13.405,40,45,0,0,0,x,0,0,0",
+      "note": "95 > 90 is treated as ddmm: 0deg95' = 1.5833",
+      "v1": {
+        "kind": "point",
+        "t": 1797584411,
+        "lat": 1.5833333333333333,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0,
+        "aux": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "clip": null
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584411,
+        "lat": 1.5833333333333333,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0
+      }
+    },
+    {
+      "line": "1797584412,A,52.52,,40,45,0,0,0,x,0,0,0",
+      "note": "empty longitude",
+      "v1": {
+        "kind": "invalid",
+        "error": "latlon"
+      },
+      "camweb_today": {
+        "accepted": false
+      }
+    },
+    {
+      "line": "1797584413,a,52.52,13.405,40,45,0,0,0,x,0,0,0",
+      "note": "lowercase status",
+      "v1": {
+        "kind": "nofix",
+        "status": "a"
+      },
+      "camweb_today": {
+        "accepted": false
+      }
+    },
+    {
+      "line": "1797584414,A,9100.0000,13.405,40,45,0,0,0,x,0,0,0",
+      "note": "ddmm 91deg: camweb keeps 91.0, v1 rejects as out of range",
+      "v1": {
+        "kind": "invalid",
+        "error": "range"
+      },
+      "camweb_today": {
+        "accepted": true,
+        "t": 1797584414,
+        "lat": 91.0,
+        "lon": 13.405,
+        "speed": 40.0,
+        "heading": 45.0
+      }
+    },
+    {
+      "line": "",
+      "note": "empty line",
+      "v1": {
+        "kind": "empty"
+      },
+      "camweb_today": {
+        "accepted": false
+      }
+    }
+  ]
+}

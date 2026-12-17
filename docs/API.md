@@ -1,0 +1,835 @@
+# DTT OS local API, v1
+
+Draft, 18 Dec 2026. Normative contract between the camera (`camweb`, server) and its clients: the shared Rust `core/` crate (used by the Android app through UniFFI, D12/D13) and the camweb web UI. This is the "open local API" of [PLAN.md](PLAN.md) §1. Shared names live in [CONTRACTS.md](CONTRACTS.md); machine-readable test vectors live in [`contracts/vectors/`](../contracts/vectors/README.md).
+
+camweb is being rewritten in Rust (owner decision, 18 Dec 2026, reversing D3), so server and clients share one implementation of the protocol types, signing and parsing in `core/`. The Go camweb in `camweb/` is the reference for today's behaviour (§13 maps its endpoints to v1).
+
+The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Items marked **(open)** wait for an owner decision (§15).
+
+Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication · 5 Status push · 6 Home still · 7 Live view · 8 Files · 9 UI-8 features · 10 Settings, actions, time, network, clients · 11 Updates · 12 Endpoint index · 13 Migration from Go camweb · 14 Implementation notes · 15 Open questions · 16 Test vectors
+
+---
+
+## 1. Overview
+
+| Item | Value |
+|---|---|
+| Transport | HTTP/1.1 over TCP, no TLS in v1 (§14.3) |
+| Address | `192.168.1.1:8080` on the camera hotspot; `dashcam.local:8080` on home Wi-Fi |
+| Base path | `/api/v1` |
+| Push channel | One WebSocket: `GET /api/v1/events` (§5) |
+| Live video | Framed fMP4 over a streaming HTTP response: `GET /api/v1/live/{camera}` (§7) |
+| Auth | Phones: HMAC-SHA256 request signatures with a per-phone key from pairing (§4). Browsers: a session cookie from a sign-in code (§4.6) |
+| Telemetry | None. The camera makes no outbound connections for the API, and the API has no analytics fields. |
+
+**Versioning.** The major version is in the path. v1 changes are additive only: new endpoints, new optional fields, new enum values, new event kinds. Clients MUST ignore unknown fields and MUST treat unknown enum values as "unknown" rather than failing. A breaking change means `/api/v2`, served alongside v1 for at least one release. `api_revision` (`"1.0"`, `"1.1"`, …) in `hello` and `status` names the additive revision.
+
+**Feature flags.** Not every build can do everything: Phase 1 runs our OS with the stock recorder `cardv` (PLAN §9), which has no still-picture source, no hashing and no marks. `GET /api/v1/hello` returns `features`, and clients MUST hide what is absent. An endpoint for an absent feature returns 501 `not_supported`.
+
+| Feature | Endpoints | Phase 1 (stock `cardv`) | Phase 2+ (`recorderd`) |
+|---|---|---|---|
+| `events` | §5 | yes (camweb samples stock state internally) | yes |
+| `still` | §6 | no | yes |
+| `live` | §7 | yes (RTSP remux, as today) | yes |
+| `files`, `gps` | §8 | yes | yes |
+| `thumbs` | §8.3 | no (clients fall back to the low-res companion) | yes |
+| `moments`, `not_event`, `incident` | §9 | no | yes |
+| `settings`, `actions`, `time`, `network`, `clients` | §10 | yes | yes |
+| `update` | §11 | yes | yes |
+
+---
+
+## 2. Conventions
+
+### 2.1 JSON
+
+- `Content-Type: application/json` (UTF-8). Request bodies are at most 64 KiB unless an endpoint says otherwise (413 `too_large`).
+- Keys are `snake_case`. Units are in the key name: `_bytes` (integer), `_s` (seconds, number), `_ms`, `_c` (°C), `_mps` (m/s), `_deg`, `_mv`, `_pct`.
+- Optional fields are omitted when unknown. `null` appears only where this document shows it.
+- Integers stay below 2^53.
+- Binary values in JSON are base64url without padding (`_b64u` in vectors). Identifiers and hashes are lowercase hex.
+- Every JSON response carries `Cache-Control: no-store` unless stated otherwise.
+
+### 2.2 Time
+
+- **Instants** are RFC 3339 UTC with a `Z` and whole seconds: `"2026-12-18T09:00:00Z"`. Field names end in `_at`, or are called `time`.
+- **Camera wall time** taken from clip names is local time without a zone: `local_time: "2026-12-17T10:15:00"`. Clip names use the camera's local time when recording (CONTRACTS).
+- The camera's clock can be wrong (no RTC backup is known, and the stock clock resets). `status.device.time_valid` is `false` until the time is set by the phone, GPS or NTP. Instants are still reported, and clients SHOULD mark them as unverified.
+- Our OS keeps the system clock in UTC, with `utc_offset_s` from the time-zone setting. Phase 1 with stock `cardv` keeps local time in the system clock (camweb README), so camweb converts with the offset (see §15, Q9).
+
+### 2.3 Errors
+
+Any status ≥ 400 that has a body uses:
+
+```json
+{"error": {"code": "file_in_use", "message": "The file is still being recorded.", "retry_after_s": 30}}
+```
+
+`code` is stable and machine-readable. `message` is for logs and may change. `retry_after_s` and `details` are optional. 429 and 503 also carry `Retry-After`. 401 responses always carry `Dtt-Epoch` and `Dtt-Time` (§4.3).
+
+| HTTP | Codes |
+|---|---|
+| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting` |
+| 401 | `auth_required`, `unknown_key`, `bad_signature`, `stale_epoch`, `clock_skew`, `replay`, `session_expired` |
+| 403 | `csrf_header_missing`, `origin_mismatch`, `host_not_allowed`, `not_on_hotspot` |
+| 404 | `not_found`, `no_thumbnail`, `not_hashed` |
+| 409 | `busy`, `pairing_closed`, `session_replaced`, `upload_offset_mismatch`, `file_in_use`, `protected`, `confirm_required` |
+| 413 | `too_large` |
+| 416 | (no body) range not satisfiable |
+| 429 | `too_many_attempts`, `rate_limited` |
+| 501 | `not_supported` |
+| 503 | `pairing_mode`, `sd_missing`, `sd_busy`, `too_many_viewers`, `camera_unavailable`, `heat`, `unavailable` |
+
+### 2.4 Pagination
+
+Lists that can grow use cursors: `?limit=` (default 50, max 200) and `?cursor=`. The response is `{"items": [...], "next_cursor": "…"}`, with `next_cursor: null` on the last page. Cursors are opaque strings that stay valid while the underlying items exist. A cursor whose item is gone resumes at the next older item. `total` MAY be included when it is cheap.
+
+### 2.5 Hosts, origins, CORS
+
+- The server accepts only these `Host` values: `192.168.1.1`, `dashcam.local`, and the camera's current home-Wi-Fi IPv4 address, each with or without `:8080`. Anything else gets 403 `host_not_allowed`, which blocks DNS rebinding.
+- No CORS headers are ever sent, so cross-origin scripts cannot read responses.
+- Every non-GET/HEAD request from every client MUST carry `X-Camweb: 1` (CONTRACTS); otherwise 403 `csrf_header_missing`. A cross-site page cannot add that header without a preflight, and the preflight is never granted.
+- If a request has an `Origin` header, it MUST equal `http://` + `Host`; otherwise 403 `origin_mismatch`. WebSocket upgrades from browsers MUST carry a matching `Origin`.
+- The security headers of today's camweb stay: CSP `connect-src 'self'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `nosniff`, and the same `Permissions-Policy`.
+
+---
+
+## 3. Pairing (D10, UI-3)
+
+Pairing gives a phone what it needs to reach the camera on its own afterwards:
+
+| Output | Use |
+|---|---|
+| Per-phone 256-bit API key (derived, never sent) | HMAC request signing (§4) |
+| Key id `kid` (16 hex) | Names the key in requests, listing and revocation |
+| Hotspot SSID, passphrase, security type | `WifiNetworkSpecifier` |
+| Hotspot BSSID | Pinned in every `WifiNetworkSpecifier` request, because the CDM bypass only applies to SSID+exact-BSSID requests (spikes/connect findings) |
+| `camera_id` and the camera's device public key (Ed25519) | Identifying the camera, and verifying Incident packs (§9.3) |
+
+The 6-digit code (shown on the camera display, valid 2:00, CONTRACTS) has about 20 bits of entropy. It is used only as the password input of a PAKE, so a recorded exchange gives no offline test of guesses, and each online attempt tests one guess.
+
+### 3.1 Bootstrap: reaching the camera before knowing the passphrase (decided, Q1)
+
+The phone must talk to the camera before it knows the hotspot passphrase. Options considered:
+
+| Option | Verdict |
+|---|---|
+| **A. Pairing window: for the duration of pairing, the hotspot runs open (no passphrase) with the same SSID and BSSID. Only `hello` and `pair/*` are served.** | **Recommended.** One code to type (UI-3). The PAKE protects the exchange on the open network. |
+| B. Camera display shows the passphrase (about 23 characters) and the user types it into the app as well as the code | Fallback if A fails on the hardware. Clumsy, and error-prone in a car. |
+| C. QR code on the camera display | Rejected by UI-3. |
+| D. Fixed factory passphrase (like stock `12345678`) | Rejected: one secret shared by every unit. |
+| E. Derive the passphrase from the code | Rejected: a captured WPA2 handshake allows offline brute force of 10^6 codes in seconds. |
+| F. Pair over home Wi-Fi first | Rejected as the default: it needs the camera on home Wi-Fi before any phone is paired. |
+
+Trade-offs of A:
+- For at most the code lifetime, anyone in range can join the open network. They reach only `hello` and `pair/*`, get one guess per attempt, and at most 5 attempts per window.
+- An attacker can disrupt pairing by starting sessions (denial of service only). The user retries.
+- Phones that are already paired lose the hotspot for the duration of the window. Recording continues.
+- `netd` must switch hostapd between open and WPA2 within a few seconds while keeping the BSSID unchanged, and that has to be verified on the SSV6006 driver in Phase 1. If the BSSID changed, the CDM association (which stores the BSSID seen during pairing) would no longer match.
+- CONTRACTS "Hotspot security: WPA2/WPA3-PSK" gains an exception for the pairing window.
+
+The rest of §3 assumes A. With B, §3.2 is unchanged except that the phone joins the WPA2 network first.
+
+### 3.2 Flow
+
+1. **Camera:** the user chooses *Pair a phone* on the camera display, or the first-run screen offers it. The camera opens the pairing window: hotspot open, same SSID and BSSID, code and SSID suffix shown with a 2:00 countdown. While the window is open, every endpoint except `hello` and `pair/*` returns 503 `pairing_mode`.
+2. **App:** runs the Companion Device Manager association with `WifiDeviceFilter` `^DTT-A800S-[0-9A-F]{4}$`. The user picks the camera whose suffix matches the display, and CDM records its BSSID.
+3. **App:** requests the open network with SSID + exact BSSID (no dialog, CDM bypass), then calls `GET /api/v1/hello` to learn `camera_id`, `epoch` and `time`, and to confirm `pairing.state == "open"`.
+4. **App:** the user types the code. `POST /api/v1/pair/start` (§3.4).
+5. **App:** `POST /api/v1/pair/finish` with its key confirmation. The camera checks it and returns `kid` and the sealed bundle.
+6. **App:** opens the bundle and checks that `bundle.bssid` equals the CDM association's MAC address (a mismatch aborts pairing). It then sends `POST /api/v1/pair/confirm`, signed with the new key (§4). Only this activates the key on the camera. A key that is not confirmed before the window closes is discarded, which covers a lost `finish` response.
+7. **Camera:** closes the window 3 s after answering `pair/confirm` and returns the hotspot to WPA2.
+8. **App:** releases the open request and requests SSID + BSSID + passphrase (no dialog, CDM bypass), then opens `GET /api/v1/events`.
+
+### 3.3 Cryptography
+
+| Step | Choice | Why |
+|---|---|---|
+| PAKE | SPAKE2 over Ed25519 from the RustCrypto `spake2` crate (`Ed25519Group`). Camera = side A, client = side B. Password = the 6 ASCII digits. Identity A = `"dtt-a800s camera " + camera_id`, identity B = `"dtt-a800s client"` | A balanced PAKE built for short one-time codes. The crate is the mature, widely deployed Rust implementation, and both ends use it, so interop is by construction. |
+| Key schedule | `PRK = HKDF-Extract(salt = sid, IKM = K)`, where K is the 32-byte SPAKE2 output. `K_confirm = Expand(PRK, "dtt-pair-v1 confirm", 32)`, `K_seal = Expand(PRK, "dtt-pair-v1 seal", 32)`, `api_key = Expand(PRK, "dtt-pair-v1 api-key", 32)`. HKDF-SHA256 throughout | Standard KDF, the same hash as request signing, and separate keys per purpose. |
+| Key confirmation | `client_confirm = HMAC-SHA256(K_confirm, lv_cat("client", sid, msg_a, msg_b, client_name_utf8))`. `lv_cat` prefixes each part with its LEB128 length | The camera must see proof of the code before it reveals anything. The tag also binds the transcript and the client name. |
+| Bundle | `sealed = ChaCha20-Poly1305(K_seal, nonce = 12 zero bytes, aad = lv_cat("bundle", sid, kid_ascii), bundle_json)` | An AEAD with no AES (PLAN §7). A zero nonce is safe because each `K_seal` is used for exactly one message. Decryption also authenticates the camera to the phone. |
+| API key | Derived on both sides and never transmitted. Stored on the camera in the `data` volume, and on the phone in Android Keystore-wrapped storage | Nothing secret crosses the network after the PAKE. |
+
+`sid` is 16 random bytes chosen by the camera per session. The vectors in `contracts/vectors/pairing.json` start from K and cover every later step.
+
+### 3.4 Endpoints
+
+All three are open (unauthenticated), served only on the hotspot interface (403 `not_on_hotspot` on home Wi-Fi), and need `X-Camweb: 1`.
+
+`POST /api/v1/pair/start`
+```json
+{"client_name": "Pixel 9 Pro", "client_kind": "phone", "msg_b": "<b64u, 33 bytes>"}
+```
+→ 200
+```json
+{"session": "<b64u sid>", "msg_a": "<b64u, 33 bytes>", "expires_in_s": 30}
+```
+- `client_name`: 1–64 bytes of UTF-8, shown in the client list.
+- The camera computes K right away. A session expires 30 s after `start` or when the code expires, whichever is first.
+- There is one session at a time. A new `start` replaces an unfinished one (the old one gets 409 `session_replaced`).
+- At most 1 `start` per second (429 `rate_limited`). Outside a window: 409 `pairing_closed`.
+
+`POST /api/v1/pair/finish`
+```json
+{"session": "<b64u sid>", "confirm": "<b64u, 32 bytes>"}
+```
+→ 200
+```json
+{"kid": "4f0efcf031324339", "sealed": "<b64u>"}
+```
+- A wrong `confirm` counts as one failed attempt: 401 `bad_signature`, the session is discarded, and the camera shows a **new** code with a new 2:00 countdown.
+- After 5 failed attempts in one window, the window closes (429 `too_many_attempts`). The user must start pairing again on the camera.
+- An attacker's chance is at most 5 × 10^-6 per window, and every window needs someone at the camera.
+
+The bundle (plaintext of `sealed`):
+```json
+{"v":1,"kid":"…","camera_id":"…","camera_name":"DTT-A800S-3F9A","ssid":"DTT-A800S-3F9A",
+ "passphrase":"k7m2p-xq4rt-9hnwe-c3vja","security":"wpa2-psk","bssid":"02:3c:7a:91:3f:9a",
+ "address":"192.168.1.1","port":8080,"device_key":"<b64u Ed25519 public key>","device_key_id":"…"}
+```
+`security` is `wpa2-psk`, or `wpa3-sae-transition` if `netd` supports it. Clients MUST ignore unknown fields.
+
+`POST /api/v1/pair/confirm`: HMAC-signed with the new key (§4), empty body → 200 `{"ok": true}`. This activates the key.
+
+### 3.5 Unpairing and revocation
+
+- `GET /api/v1/clients` and `DELETE /api/v1/clients/{kid}` (§10.5). A client may revoke itself, which is how it unpairs.
+- The camera display can list clients, revoke one, or *Forget all*. *Forget all* revokes every key and session and rotates the hotspot passphrase.
+- Revoking a key immediately closes that client's event socket (close code 4002), live streams and downloads.
+- A revoked phone still knows the passphrase and can join the hotspot, but cannot use the API. To keep it off the network as well, rotate the passphrase (§10.4). Phones that are offline at that moment must then pair again.
+- Limits: 8 phone keys and 8 browser sessions. Pairing a 9th phone fails until one is revoked (409 `busy`, with `details.limit`).
+
+---
+
+## 4. Request authentication
+
+### 4.1 Which endpoints need what
+
+| Endpoints | Phone (HMAC) | Browser (cookie) | No auth |
+|---|---|---|---|
+| `GET /` and static web assets | | | yes |
+| `GET /api/v1/hello` | | | yes |
+| `POST /api/v1/pair/start`, `/pair/finish`, `/web/login` | | | yes (hotspot only) |
+| `POST /api/v1/pair/confirm` | yes (the new key) | | |
+| Everything else under `/api/v1` | yes | yes | |
+
+All authenticated clients have the same rights in v1.
+
+`GET /api/v1/hello` → 200 (open; reveals nothing secret):
+```json
+{"api": 1, "api_revision": "1.0", "product": "dtt-os-a800s", "model": "A800S",
+ "camera_id": "3f9a1c0e5b7d2468", "ssid": "DTT-A800S-3F9A",
+ "epoch": "5e560bcdeef6592b", "time": "2026-12-18T09:00:00Z", "time_valid": false,
+ "paired": true, "pairing": {"state": "open", "code_expires_in_s": 87, "attempts_left": 5},
+ "web_login": {"state": "closed"}, "features": ["events", "live", "files", "gps", "settings",
+ "actions", "time", "network", "clients", "update"]}
+```
+
+### 4.2 Signature
+
+The client sends these headers on every signed request. All values are lowercase ASCII.
+
+| Header | Format | Content |
+|---|---|---|
+| `Dtt-Key-Id` | `^[0-9a-f]{16}$` | `kid` from pairing |
+| `Dtt-Epoch` | `^[0-9a-f]{16}$` | Server epoch (§4.3) |
+| `Dtt-Timestamp` | `^[0-9]{1,12}$` | Unix seconds **in camera time** (§4.3) |
+| `Dtt-Nonce` | `^[0-9a-f]{32}$` | 16 fresh random bytes per request |
+| `Dtt-Content-SHA256` | `^[0-9a-f]{64}$` | SHA-256 of the exact body bytes. Required when the body is non-empty; optional otherwise, and if present it must be the empty-string hash |
+| `Dtt-Signature` | `^[0-9a-f]{64}$` | `HMAC-SHA256(api_key, canonical_string)` |
+
+The canonical string is nine lines joined by LF (`0x0A`), with no trailing LF:
+
+```
+DTT1-HMAC-SHA256
+<method>
+<canonical path>
+<canonical query>
+<body sha256 hex>
+<key id>
+<epoch>
+<timestamp>
+<nonce>
+```
+
+- **Method:** as sent, one of `GET HEAD POST PUT PATCH DELETE`. Anything else, including lowercase, is a 400 `bad_request`.
+- **Canonical path:** the request path as received, before any routing or cleaning.
+  - It MUST start with `/`. `/` alone is canonical.
+  - Split the rest on `/`. Empty segments (`//`, a trailing `/`) are rejected.
+  - Percent-decode each segment (here `+` is a literal plus) and reject a decoded `.` or `..`.
+  - Re-encode the bytes: `A–Z a–z 0–9 - . _ ~` stay as they are; every other byte becomes `%XX` with uppercase hex. An encoded `/` stays `%2F` inside its segment. Raw non-ASCII input is taken as its UTF-8 bytes.
+  - Invalid percent-escapes are rejected.
+- **Canonical query:** the raw query string after `?` (empty if there is none).
+  - Split on `&` and drop empty pieces. Split each piece at the first `=`; a missing `=` means an empty value, and an empty name is kept.
+  - Percent-decode the name and value, with `+` as a space, and re-encode them with the path rule.
+  - Sort the pairs by encoded name, then encoded value (bytewise), and join them as `name=value` with `&`.
+  - Clients SHOULD send the canonical form, and MUST send a literal `+` as `%2B`.
+- **Not signed:** the host (it differs between hotspot and home Wi-Fi), `Range`, `If-*`, `Accept`. They only shape reads of content that is already authorised.
+
+The server checks in this order:
+1. Malformed headers → 400 `bad_request`.
+2. Unknown or revoked `kid` → 401 `unknown_key`.
+3. Wrong epoch → 401 `stale_epoch`.
+4. `|timestamp − camera_now| > 120 s` → 401 `clock_skew`.
+5. Constant-time HMAC comparison fails → 401 `bad_signature`.
+6. Nonce already seen for this `kid` → 401 `replay`.
+7. Only then the nonce is recorded, so unauthenticated junk cannot fill the cache.
+
+Bodies are hashed while they are read. Bodies up to 64 KiB are read fully before the handler runs. Uploads stream into a temporary file and are committed only if the hash matches; a mismatch is 401 `bad_signature`.
+
+### 4.3 Clock, epoch, replay
+
+The camera clock may be wrong at boot, and may later be stepped by the phone, GPS or NTP. Signatures therefore never depend on the camera clock being correct:
+
+- **Camera time, not phone time.** Every response, including 401s, carries `Dtt-Time` (camera Unix seconds) and `Dtt-Epoch`. The client keeps `offset = Dtt-Time − phone_now` from the latest response and signs with `timestamp = phone_now + offset`. The 120 s window then only has to absorb network delay and drift during a session.
+- **Epoch.** The server picks a random 64-bit `epoch` when camweb starts, and picks a new one whenever the wall clock is stepped: by `PUT /api/v1/time`, by GPS or NTP, or when camweb notices the wall-minus-monotonic difference move by more than 2 s. A request whose `Dtt-Epoch` is not the current one is refused. So a request captured before a reboot or clock step can never be replayed, even when a resetting clock repeats old timestamps.
+- **Nonce cache.** The server keeps `(kid, nonce)` pairs for 300 s of monotonic time, which is longer than any timestamp the window still accepts within one epoch. The cache holds at most 8192 entries, about 330 KB. When it is full, signed requests get 503 `busy`; that takes more than 27 signed requests a second sustained, from paired clients only.
+- **Client retry rule.** On 401 `stale_epoch` or `clock_skew`, the client takes `Dtt-Epoch`/`Dtt-Time` from the response, re-signs with a new nonce and retries **once**. This is safe for any method, because a 401 means the request was not executed. The event socket also pushes `epoch_changed` (§5), so connected clients rarely hit this.
+
+### 4.4 What HMAC does and does not give
+
+- It does give: authentication and integrity of requests, replay protection, and per-phone revocation.
+- It does not give confidentiality or response authenticity. On the hotspot, WPA2/WPA3 provides both against outsiders, because the PSK handshake also proves the access point knows the passphrase. On home Wi-Fi, other devices on the LAN can read and alter traffic. §14.3 covers TLS as a later option.
+- Endpoints that reveal secrets (`network/hotspot/rotate`) are hotspot-only.
+
+### 4.5 Key material at rest
+
+- Camera: `/data` (UBI `data` volume, PLAN §4) holds the client table (`kid`, name, kind, 32-byte key, created and last-seen times), the device Ed25519 key and `camera_id`. The file is mode 0600 and owned by camweb. Factory reset erases it.
+- App: the key is wrapped with an Android Keystore key. It never appears in logs or backups.
+
+### 4.6 Web UI authentication (decided, Q2)
+
+Browsers cannot hold a phone key comfortably. More importantly, they have no WebCrypto (`crypto.subtle`) on a plain-HTTP origin, because that is not a secure context, so they cannot run the PAKE or HMAC without shipping crypto in JavaScript. v1 therefore uses a sign-in code and a cookie:
+
+1. On the camera display, *Sign in a browser* shows a separate 6-digit code (valid 2:00). The hotspot stays WPA2: browser sign-in never uses the open pairing window.
+2. The browser loads `http://192.168.1.1:8080/` and sends `POST /api/v1/web/login {"code": "492817", "name": "Laptop"}` with `X-Camweb: 1`.
+3. → 200 with `Set-Cookie: dtt_session=<43-char base64url of 32 random bytes>; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` and body `{"kid": "…"}`. The camera stores only SHA-256 of the token. The session appears in `GET /api/v1/clients` as `kind: "browser"` and can be revoked there.
+4. A wrong code counts as a failure. After 5 failures, or when the code expires, sign-in closes. At most 1 attempt per second.
+5. `POST /api/v1/web/logout` ends the session and clears the cookie.
+
+Trade-offs:
+- The code travels in clear inside WPA2. It is single-use and short-lived, and anyone able to read it on the hotspot already holds the PSK.
+- The cookie is a bearer token with the same exposure.
+- By default `web/login` is hotspot-only and sessions are refused on home Wi-Fi (403 `not_on_hotspot`). A setting `web_on_home_wifi` (off by default) can lift that (Q2).
+- The Go camweb's HTTP Basic password (`camweb_password` in `config.txt`) is removed in v1.
+- Where a browser user gets the hotspot passphrase is Q3. The recommendation is a *Wi-Fi details* screen on the camera display (physical access is the root of trust), plus *Share* in the app.
+
+CSRF protection for cookie requests is `SameSite=Strict`, plus the required `X-Camweb: 1` on non-GET requests, plus the `Origin` check (§2.5). WebSocket upgrades from browsers are authorised by cookie plus a matching `Origin`. Media elements (`<img>`, `<video>`) work because the cookie is sent with them.
+
+---
+
+## 5. Status push: `GET /api/v1/events`
+
+There is one WebSocket per client, which replaces polling (PLAN §7). Subprotocol: `Sec-WebSocket-Protocol: dtt-events.v1`.
+
+- **Authentication.** Phones sign the upgrade GET like any request. Browsers use the cookie and a matching `Origin`.
+- **Connection limits.** One events connection per `kid`: a new one replaces the old, which is closed with code 4001 `replaced`. This clears half-open sockets after Wi-Fi drops. There are at most 16 connections in total (one per client).
+- **Message direction.** Server → client: one JSON object per text frame, normally under 1 KB. Clients send nothing except WebSocket control frames. The server ignores client text frames, and closes with 1008 after 10 of them.
+- **Close codes.** `4000` camera shutting down or rebooting · `4001` replaced · `4002` key or session revoked · `4003` the client fell too far behind (send buffer over 64 KB) · `1001` camweb restarting.
+
+### 5.1 Envelope and sequencing
+
+```json
+{"type": "state", "stream": "9b4016925a383755", "seq": 42, "time": "2026-12-18T09:00:01Z", "data": {…}}
+```
+
+| `type` | Meaning |
+|---|---|
+| `snapshot` | First message of a fresh connection. `data` is the full state (§5.2), and `seq` is the last sequence number it includes. |
+| `resumed` | First message of a successful resume. `{"seq": <since>, "replay": n}` is followed by the n missed messages, each with its original `seq`. |
+| `state` | Changed sections. Each key in `data` replaces that whole section. |
+| `event` | Something happened (§5.3). |
+| `heartbeat` | Sent after 15 s without other messages. Carries the current `seq`. |
+
+- `stream` is a random 64-bit id chosen when camweb starts. `seq` starts at 1 for each stream and increases by 1 for every `state` and `event` message. `snapshot`, `resumed` and `heartbeat` do not use up a number.
+- **Resume.** Reconnect with `?stream=<id>&since=<last seq seen>`. If the stream matches and the server's ring buffer (the last 256 messages) still holds `since+1`, it sends `resumed` and replays. Otherwise it sends a `snapshot`, with `"lost": true` if events may have been missed. In that case the client reads `GET /api/v1/events/history` (§5.4).
+- **Heartbeat and liveness.** The client treats 40 s without any message as a dead connection. It reconnects with backoff of 1, 2, 4, 8 s, capped at 15 s, and only while it wants status (app in the foreground, or the foreground service running for triggers).
+- **Change rate.** `gps` at most 1 Hz while moving. `thermal` at most every 10 s, unless the heat step changes. `sd.free_bytes` on a change of 64 MB or more, or on a state change. Everything else on change.
+
+### 5.2 State sections
+
+The same object is returned by `GET /api/v1/status`, which is meant for a one-off read such as a widget refresh, and not for polling.
+
+| Section | Fields |
+|---|---|
+| `device` | `camera_id`, `model`, `os_version`, `api_revision`, `uptime_s`, `time`, `time_valid`, `time_source` (`unset`/`phone`/`gps`/`ntp`), `utc_offset_s`, `epoch` |
+| `recording` | `state` (`recording`/`stopped`/`starting`/`error`/`unknown`), `mode` (`normal`/`parking`/`lapse`), `audio`, `since`, `event_active` (an event or marked clip is being written) |
+| `cameras` | `front`, `rear`: `state` (`ok`/`absent`/`no_signal`/`error`), `resolution`, `fps`, `codec` |
+| `sd` | `state` (`ok`/`missing`/`error`/`full`/`formatting`/`slow`/`needs_format`), `total_bytes`, `free_bytes`, `protected_bytes`, `write_latency_ms` (recent p95), `loop_ok` (the loop can still free space) |
+| `gps` | `fix` (`none`/`2d`/`3d`), `satellites`, `lat`, `lon`, `speed_mps`, `heading_deg`, `hdop`. Position fields are omitted without a fix |
+| `thermal` | `step` 0–3, `step_name` (`normal`/`warm`/`hot`/`critical`), `soc_c`, `battery_c`, `actions` (any of `screen_dim`, `live_off`, `downloads_paused`, `rear_off`, `fps_reduced`, `shutdown_pending`). Thresholds belong to `powerd` (stock shuts down at an NTC reading of 85 °C, research §Heat) |
+| `power` | `source` (`acc`/`usb`/`battery`), `acc`, `parking`, `battery.mv`, `battery.charging`, optional `battery.pct`, optional `shutdown_in_s` |
+| `wifi` | `mode` (`hotspot`/`home`/`pairing`/`off`), `band` (`5ghz`/`2.4ghz`), `channel`, `clients` (stations on the hotspot), `home.configured`, `home.connected`, optional `home.ssid` |
+| `activity` | `live_viewers`, `downloads`, `downloads_throttled`, `event_clients` |
+| `update` | `state` (§11), optional `version`, optional `progress_pct` |
+
+### 5.3 Event kinds
+
+Events that are also stored in history (§5.4) carry `history_id`.
+
+| `kind` | Data | Stored |
+|---|---|---|
+| `gsensor` | `g_peak`, `parking`, `clip_ids` | yes |
+| `moment_marked` | `moment_id`, `clip_ids` (sent once the post-window has been written) | yes |
+| `not_event` | `moved` (`{old_clip_id: new_clip_id}`) | yes |
+| `clip_saved` | `clip_id`, `category`. For Event, marked and Photo clips only: loop clips would be too chatty, and `sd` changes cover them | no |
+| `storage` | `level` (`warning`/`critical`), `reason` (`low_space`/`slow_writes`/`write_error`/`card_removed`/`needs_format`/`events_overwritten`), optional `free_bytes` | yes |
+| `heat` | `step`, `previous_step`, `actions` | yes |
+| `power` | `change` (`acc_on`/`acc_off`/`parking_start`/`parking_end`/`battery_low`/`shutdown_pending`), optional `parking_in_s`, optional `shutdown_in_s` | yes |
+| `recording_error` | `message` | yes |
+| `client` | `change` (`paired`/`revoked`), `kid`, `name`, `client_kind` | yes |
+| `epoch_changed` | `epoch`, `reason` (`clock_set`/`clock_jump`) | no |
+| `update` | `state`, optional `version`, optional `code` (on failure) | yes |
+
+Examples: `contracts/vectors/events.json`.
+
+### 5.4 History
+
+`GET /api/v1/events/history?after=<history_id>&limit=` → `{"items": [{"history_id": 118, "time": "…", "kind": "gsensor", …}], "next_cursor": …}`, oldest first. The camera keeps the last 500 stored events in `/data`. This lets a phone that was away (parking) learn what happened. Written rarely, at most one write per event.
+
+---
+
+## 6. Home still picture (UI-10)
+
+`GET /api/v1/still/{camera}?size=small|large`, where `camera` is `front` or `rear`. The default size is `small`.
+
+- **Source.** One frame of the low-resolution stream through the hardware JPEG encoder: `small` about 640×360, `large` about 1280×720. There is no SD access and no software encoding.
+- **Cost control.** The server encodes at most one frame per second per camera and size, and shares that frame between all clients.
+- **Response.** `200 image/jpeg` with these headers:
+
+| Header | Value |
+|---|---|
+| `Cache-Control` | `private, no-cache` (the client may keep the image but must revalidate) |
+| `ETag` | `"<frame counter>-<size>"`. `If-None-Match` with the current tag gets 304, for example when the picture has not changed because recording is stopped |
+| `Dtt-Captured-At` | Capture instant (RFC 3339) |
+| `Dtt-Refresh-S` | Suggested refresh interval: 3 normally; 5 when `thermal.step` ≥ 1, on battery, or when the SD card is slow |
+
+- **Errors.** 503 `camera_unavailable` (rear camera absent or no signal) or 503 `heat` (step 3).
+- **Client rules (normative for the app).**
+  - Refresh every `Dtt-Refresh-S` seconds, never faster than every 2 s and never slower than every 5 s while the picture is on screen.
+  - Stop when it is off screen, when the sheet is raised, or when the app is in the background.
+  - Live video (§7) starts only on tap, or when the picture stays in view (the app sets the dwell; 8 s suggested). Stills stop while live video plays.
+
+---
+
+## 7. Live view
+
+`GET /api/v1/live/{camera}`, where `camera` is `front` or `rear`. It is a long-lived streaming HTTP response (not a WebSocket), with the framing of today's Go camweb (`camweb/live.go`), unchanged:
+
+```
+repeat: [kind u8][length u32 big-endian][payload: length bytes]
+```
+
+| kind | Payload |
+|---|---|
+| 1 | JSON metadata, e.g. `{"codec":"hvc1.1.6.L150.B0","width":1280,"height":720,"format":"h265"}`. `codec` is an RFC 6381 string; `format` is `h264` or `h265` |
+| 2 | MP4 init segment (`ftyp`+`moov`, one video track, timescale 90 000) |
+| 3 | Media fragment (`moof`+`mdat`) for one non-key access unit |
+| 4 | Error. v1: the §2.3 error object. Today: `{"error":"…"}` |
+| 5 | Media fragment for a key frame, where clients can resync |
+
+- **Stream order.** The stream starts with kind 1 and kind 2 at the first key frame. A new 1+2 pair is sent whenever the parameter sets change. Clients MUST ignore unknown kinds, so audio may be added later as a new kind.
+- **Content.** The low-resolution stream only, repackaged and never re-encoded (PLAN §7). For the rear camera, which stream that is remains to be decided (Q7). There is no audio in v1.
+- **Viewers.** At most 2 live viewers in total. A third gets 503 `too_many_viewers` with `Retry-After: 5`.
+- **Server stop rules.** The server ends a stream with a kind 4 frame when:
+  - the heat step reaches 2 or higher (`heat`);
+  - the client stops reading for 5 s (`slow_client`; no frame is sent if writes are blocked);
+  - the stream has run for 10 minutes (`session_limit`). The app may reconnect if the view is still visible;
+  - the client's key is revoked;
+  - the recorder restarts its stream, after which the client reconnects.
+- **Phase 1 behaviour.** In Phase 1 the source is stock RTSP (`rtsp://127.0.0.1/liveRTSP/av4`/`av5`). camweb turns the streamer on for the first viewer and off 20 s after the last one, as it does today.
+- **Client rules (normative).**
+  - Start only on tap or sustained view (UI-10).
+  - Stop when the sheet is raised, the app goes to the background or the screen turns off.
+  - In Android Auto, live video is parked-only (UI-7); that is an app-side rule.
+  - A client SHOULD hold one live stream at a time, and switch cameras by closing one stream and opening the other.
+
+---
+
+## 8. Files
+
+### 8.1 Layout and names
+
+SD root `/mnt/mmc`. Folders are `Normal`, `Event`, `Parking`, `Lapse` and `Photo`, each with `Front` and `Back`, and low-resolution companions in `.s_<Camera>`. Clip names follow `%2s%4d%02d%02d-%02d%02d%02d-%06d%c.%s` (CONTRACTS). v1 adds two sidecar folders written by `recorderd` (CONTRACTS): `.t_<Camera>` for thumbnails and `.h_<Camera>` for incident hashes.
+
+Parsing rules (core and camweb share them; vectors in `clip_names.json`):
+- The shape is camweb's `fileNameRe`, except that the camera letter is restricted to `F` (front) or `B` (rear) and the date and time must be a real calendar instant.
+- Extensions: `mp4|MP4|jpg|JPG|ts|TS`.
+- Type codes: `NO` Normal, `EV` Event, `PA` Parking, `TL` Lapse, `PH` Photo, `MK` marked (new, §9.1). An unknown type is still valid, with category `null`, and the folder decides.
+- `clip_id` = `<Category>/<name without camera letter and extension>`, e.g. `Normal/NO20261217-101500-000101`. It groups the front and rear files of one clip.
+- `path` = `<Category>/<Front|Back|.s_Front|…>/<name>`, as in the Go camweb today.
+
+### 8.2 Listing
+
+`GET /api/v1/files?category=Event&camera=all|front|rear&limit=50&cursor=…` (newest first, by `local_time` then index)
+
+```json
+{"items": [{
+  "id": "Event/EV20261217-101642-000201", "category": "Event", "type": "EV",
+  "local_time": "2026-12-17T10:16:42", "index": 201, "duration_s": 60.0,
+  "protected": true, "reason": "gsensor", "hashed": true,
+  "files": [
+    {"camera": "front", "name": "EV20261217-101642-000201F.mp4", "path": "Event/Front/EV20261217-101642-000201F.mp4",
+     "size_bytes": 187654321, "modified_at": "2026-12-17T09:17:42Z", "kind": "video", "growing": false,
+     "thumb": true, "low_res_path": "Event/.s_Front/EV20261217-101642-000201F.mp4"},
+    {"camera": "rear", "name": "EV20261217-101642-000201B.mp4", "path": "Event/Back/EV20261217-101642-000201B.mp4",
+     "size_bytes": 61234567, "modified_at": "2026-12-17T09:17:42Z", "kind": "video", "growing": false, "thumb": true}
+  ]}],
+ "next_cursor": "…"}
+```
+
+- `kind` is `video` or `photo`.
+- `growing` is true while the recorder may still append, which includes the 90 s protection window of today's camweb.
+- `duration_s` is optional: it is filled when it is cheap (the recorder's sidecar, or the `mvhd` box) and omitted otherwise.
+- `protected` is true for Event and marked clips; `reason` is `gsensor`, `parking`, `manual` or `marked`.
+- `hashed` is true when a manifest exists.
+
+`GET /api/v1/files/summary` → `[{"category":"Event","camera":"front","count":12,"bytes":2147483648}, …]`, as today.
+
+### 8.3 Thumbnails
+
+`GET /api/v1/thumb/{path}`: the JPEG that `recorderd` wrote with the hardware encoder at clip start, in `.t_<Camera>/<name without extension>.jpg`. It is served with `Cache-Control: private, max-age=86400` and a strong `ETag`. 404 `no_thumbnail` when there is none, as on all Phase 1 clips; the client then falls back to a frame of the low-resolution companion.
+
+### 8.4 Media download
+
+`GET /api/v1/media/{path}`: any recording, companion or `GPSData*.txt` that the Go camweb's `resolveMediaPath` allows. Nothing else on the card is reachable.
+
+- **Ranges.** `Range` with a single range only (206; 416 if unsatisfiable). Multiple ranges get 200 with the full body. `If-Range` is honoured.
+- **Caching.** Closed files: strong `ETag` (`"<size>-<mtime ns>"`) and `Cache-Control: private, max-age=86400`. Growing files: no `ETag`, `Cache-Control: no-store`.
+- `?download=1` adds `Content-Disposition: attachment; filename=…`.
+- **Low I/O priority** (normative semantics; PLAN §7, "recording always wins"):
+  - The server reads in chunks of at most 256 KiB, at idle I/O class.
+  - It serves at most 2 downloads at once (503 `busy`, `Retry-After`).
+  - If the recorder's SD write latency is above its threshold before any bytes are sent: 503 `sd_busy` with `Retry-After`.
+  - If that happens during a transfer, the server **pauses** sending and keeps the connection open for up to 30 s. If the pause would last longer, it closes the connection.
+  - The client MUST tolerate stalls, and MUST resume with `Range` and `If-Range` rather than starting over.
+  - `activity.downloads_throttled` shows the paused state.
+- Phones add the signature headers to every request (also range requests from the media player). Browsers rely on the cookie.
+
+### 8.5 Delete
+
+`POST /api/v1/files/delete`
+```json
+{"paths": ["Normal/Front/NO20261217-101500-000101F.mp4"], "ids": ["Normal/NO20261217-101600-000102"], "include_protected": false}
+```
+→ 200 `{"deleted": ["…"], "failed": {"<path or id>": {"code": "file_in_use", "message": "…"}}}`
+
+- At most 500 entries.
+- An `id` deletes every camera's file of that clip.
+- Deleting a recording also deletes its companions (`.s_`, `.t_`, `.h_`). Companions cannot be deleted on their own.
+- **Recent-file protection (as today):** a file the recorder has open, or that was modified less than 90 s ago while recording, fails with `file_in_use`.
+- Protected clips (Event, marked or hashed) fail with `protected` unless `include_protected` is true.
+
+### 8.6 GPS logs
+
+- `GET /api/v1/gps` → `[{"name": "GPSData000001.txt", "size_bytes": 53000, "modified_at": "…"}]`, newest first.
+- Raw log: `GET /api/v1/media/GPSData000001.txt` (Range supported). Trips, maps and G-force are computed on the phone from raw logs (PLAN §7).
+- `GET /api/v1/gps/{name}/points?max=5000` → `[{"t": 1797584400, "lat": 52.52, "lon": 13.405, "speed": 40, "heading": 45}]`, parsed with the v1 line rules and evenly downsampled. This is for the web UI.
+
+Line format (stock, per the Go camweb's `gps.go`): a `$V0n` header, then `ts,status,lat,lon,speed,heading,a1,a2,a3,clip,0,0,0`. v1 line rules (vectors `gps_lines.json`, with the Go camweb's current result next to each):
+- Trim spaces. Skip empty lines and `$` headers. Require at least 6 fields.
+- `status` must be `A`.
+- `ts` must be 1–12 digits.
+- `lat`/`lon` must be plain decimals and not both 0.
+- A value above 90 (latitude) or 180 (longitude) is read as NMEA `ddmm.mmmm`, using the camweb heuristic. After conversion, values outside ±90/±180 are rejected.
+- `speed`/`heading`/`a1–a3` are numbers, or `null` when invalid.
+- `clip` is set when field 10 is a valid clip name.
+- Differences from the Go camweb: it treats a bad `ts` as 0, accepts exponent notation, keeps out-of-range values and turns invalid speed into 0.
+- The heuristic misreads `ddmm` values within about 1° of the equator or 2° of the prime meridian. The units of `ts` (UTC or local) and `speed`, and the meaning of `a1–a3`, need a Phase 0 sample (Q8).
+
+---
+
+## 9. UI-8 features
+
+### 9.1 Mark this moment
+
+`POST /api/v1/moments {"at": 1797584430, "pre_s": 30, "post_s": 30}`
+- `at` is in camera time and defaults to now.
+- `pre_s` ranges from 0 to 60 and `post_s` from 10 to 60.
+
+→ 202 `{"moment_id": 7, "clip_ids_pending": true}`
+
+- The recorder protects every clip that overlaps `[at−pre_s, at+post_s]`. It moves them into `Event` with type code `MK` (Q5) and hashes them (§9.3).
+- When the post window has been written, the event `moment_marked` lists the final `clip_ids`.
+- A clip that is already an event stays `EV`.
+- `GET /api/v1/moments` lists them, newest first.
+
+### 9.2 Not an event
+
+`POST /api/v1/files/not-event {"ids": ["Event/EV20261217-101642-000201"]}` → 200 `{"moved": {"Event/EV20261217-101642-000201": "Normal/NO20261217-101642-000201"}, "failed": {}}`
+
+- The clip moves back to `Normal`, its type code becomes `NO`, it loses protection (so the loop may overwrite it), and its hash manifests are deleted.
+- The event is recorded in history. There is no other effect in v1. In particular, nothing is sent anywhere.
+- Applies to `EV` and `MK` clips. Otherwise the entry fails with `invalid_value`.
+
+### 9.3 Incident pack: per-fragment hashes
+
+The camera records proof for Event and marked clips only (PLAN §7). The app assembles and verifies the pack.
+
+**On the camera.**
+- Hashing runs while a clip is flagged.
+- `recorderd` hashes each fragment with SHA-256 as it writes it (`"hashed": "live"`). Fragment 0 is the init segment (`ftyp`+`moov`); after that, one fragment per `moof`+`mdat`.
+- Fragments written before the trigger, in the current or previous clip, are re-read once and hashed straight away (`"hashed": "catch_up"`). The manifest records which hashes are which.
+- When the clip closes, `recorderd` writes the manifest and signs its exact bytes with the camera's **device key**. That is an Ed25519 key generated on the camera at first boot, kept in `/data` and never exported. It is unrelated to 70mai's signing (D9) and separate from the release key (§11).
+- If power is cut first, the manifest is completed and signed at the next boot, and `signed_at` shows the delay.
+- Files: `.h_<Camera>/<name>.manifest.json` and `.h_<Camera>/<name>.manifest.sig` (64 raw bytes).
+
+| Choice | Why |
+|---|---|
+| SHA-256 | Verifiable by anyone with `sha256sum`. The cost is acceptable because only event and marked clips are hashed. |
+| Ed25519 device key | Small, fast to verify, deterministic signatures, no AES. The public key reaches the phone authenticated, inside the pairing bundle. |
+| Signing raw manifest bytes | Avoids JSON canonicalisation bugs. |
+
+`GET /api/v1/manifest/{path}` → `{"manifest": "<b64u exact bytes>", "signature": "<b64u 64 bytes>", "device_key_id": "<16 hex>"}`, or 404 `not_hashed`.
+
+Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json`):
+```json
+{"format": "dtt-incident-manifest-v1", "camera_id": "…", "device_key_id": "…",
+ "clip_id": "Event/EV20261218-100002-000502", "reason": "gsensor",
+ "file": {"path": "Event/Front/EV20261218-100002-000502F.mp4", "size_bytes": 987, "sha256": "…"},
+ "hash_alg": "sha256", "time_valid": true, "started_at": "…", "closed_at": "…",
+ "fragments": [{"i": 0, "offset": 0, "length": 96, "sha256": "…", "hashed": "catch_up", "at": "…"}, …],
+ "signed_at": "…"}
+```
+`device_key_id` = the first 8 bytes of SHA-256(public key), in hex.
+
+**Verification** (the core does this; the vectors include tampered cases):
+1. `device_key_id` must match the device key received at pairing, which is also stored in the pack. Then the Ed25519 signature over the manifest bytes must verify. If it does not, **stop**.
+2. `format` and `hash_alg` must be known. The fragments must be contiguous from offset 0 to `size_bytes`, and the file size must equal `size_bytes`.
+3. Hash each `file[offset : offset+length]` and compare. The result is reported per fragment, so damage can be located.
+4. Compare the SHA-256 of the whole file.
+
+**Pack** (built by the app):
+- A ZIP with stored, uncompressed entries containing:
+  - `incident.json`: pack index with the format `dtt-incident-pack-v1`, the camera id, the device public key, the list of entries with their SHA-256, the creation time and the app version;
+  - each clip file;
+  - for each clip, `<name>.manifest.json` and `<name>.manifest.sig`;
+  - optionally an unsigned GPS log excerpt;
+  - a `README.txt` explaining how to verify with `sha256sum` and any Ed25519 tool.
+- The pack index itself is unsigned. Trust comes from the camera-signed manifests.
+
+---
+
+## 10. Settings, actions, time, network, clients
+
+### 10.1 Settings
+
+`GET /api/v1/settings` →
+```json
+{"schema": [{"id": "VideoRes", "group": "Recording", "label": "Video resolution", "help": "…", "type": "enum",
+             "options": [{"value": "3840x2160P30", "label": "4K 2160p"}], "apply": "live"}],
+ "values": {"VideoRes": "3840x2160P30"}}
+```
+
+`PATCH /api/v1/settings {"values": {"VideoRes": "1920x1080P30", "SpeedUnit": "mph"}}` → 200 `{"applied": {"VideoRes": "restart", "SpeedUnit": "live"}}`
+
+- Atomic: every value is validated first. Any invalid value means 400 `invalid_value` (or `unknown_setting`), with `details.errors` listing the failures, and nothing is applied.
+- Setting ids are opaque. Clients render forms only from the schema. In Phase 1 the ids are the stock property names from the Go camweb's `settings.go`. From Phase 2, `recorderd`/`powerd` define their own ids, and the schema carries them, so clients need no change.
+- `apply` tells whether a change takes effect live or after a restart.
+
+### 10.2 Actions
+
+`POST /api/v1/actions/{name}` with `name` one of `record_start`, `record_stop`, `photo`, `reboot`, `format_sd`, `factory_reset`.
+
+- `format_sd` and `factory_reset` need the body `{"confirm": "<name>"}`; without it, 409 `confirm_required`.
+- Response: 200 `{"ok": true}`, or 202 for `reboot`, which runs after the reply.
+- `factory_reset` erases `/data`, including every key, so all clients must pair again.
+
+### 10.3 Time
+
+`PUT /api/v1/time {"utc": "2026-12-18T09:00:00Z", "utc_offset_s": 3600, "source": "phone"}` → 200 `{"time": "…", "epoch": "<new>"}`
+
+- Valid range: 2024–2099. Phase 1 with stock `cardv` keeps the stock limit of 2020–2037.
+- Setting the time rotates the epoch (§4.3). The response headers already carry the new epoch.
+- If the clock is GPS-disciplined (`time_source: gps`) and the requested time differs by less than 2 s, the camera answers 200 without changing anything.
+- App policy: set the time on connect when `time_valid` is false, or when the offset is more than 2 s and there is no GPS fix.
+
+### 10.4 Network
+
+- `GET /api/v1/network` → `{"hotspot": {"ssid", "bssid", "band", "channel", "security"}, "home": {"configured", "ssid", "connected", "ip"}}`. Passphrases are never returned here.
+- `PUT /api/v1/network/home {"ssid": "…", "passphrase": "…"}` stores home Wi-Fi. The passphrase can only be written. `DELETE /api/v1/network/home` removes it.
+- `POST /api/v1/network/hotspot/rotate` (hotspot only) → 200 `{"passphrase": "…", "apply_in_s": 10}`. The calling phone stores the new passphrase. Other paired phones that are not connected at that moment must pair again.
+
+The SSID and BSSID are fixed (CONTRACTS) and cannot be changed through the API.
+
+### 10.5 Clients
+
+- `GET /api/v1/clients` → `[{"kid": "…", "kind": "phone|browser", "name": "…", "created_at": "…", "last_seen_at": "…", "current": true}]`.
+- `DELETE /api/v1/clients/{kid}` → 200 `{"ok": true}` (§3.5).
+
+---
+
+## 11. Updates (D5)
+
+The updater design (PLAN §5: Ed25519-signed manifest, anti-rollback counter, zstd deltas, restart scopes) owns the package format. The API only moves packages and reports status.
+
+- **Upload** (resumable, chunked): `PUT /api/v1/update/package/{sha256}?offset=N&size=TOTAL` with an `application/octet-stream` body of at most 4 MiB.
+  - `{sha256}` is the hash of the whole package. `size` is required with `offset=0`.
+  - Each chunk is signed with its own body hash (§4). The offset is in the query, so it is signed too.
+  - A wrong offset gets 409 `upload_offset_mismatch` with `details.received_bytes`.
+  - Response: `{"received_bytes": N}`.
+- **Resume:** `GET /api/v1/update/package/{sha256}` → `{"received_bytes", "size_bytes"}`.
+- **Cancel:** `DELETE /api/v1/update/package/{sha256}`.
+- **Completion.** When `received_bytes == size`, the camera checks the package's SHA-256, the release signature, the product and hardware, and the counter. It then moves to `verified`, or to `failed` with a code: `bad_hash`, `bad_signature`, `rollback`, `wrong_product` or `no_space`.
+- **Install:** `POST /api/v1/update/install {"sha256": "…"}` → 202. Progress arrives as events.
+- **Status:** `GET /api/v1/update` → `{"state": "idle|receiving|verifying|verified|installing|restarting|failed", "current": {"version", "counter"}, "staged": {"version", "sha256"}, "progress_pct", "code"}`.
+- **Refusals:**
+  - 503 `heat` at step 2 or higher.
+  - 503 `sd_missing` when the staging location is unavailable.
+  - `install` gets 409 `busy` while an event clip is being written.
+  - Uploads are written at low I/O priority, like downloads (§8.4).
+- **Manifest shape**, for the updater to refine:
+
+```json
+{"format": "dtt-update-manifest-v1", "product": "dtt-os-a800s", "hardware": ["A800S-1"],
+ "version": "1.2.0", "counter": 42, "min_counter": 40, "created_at": "…", "release_key_id": "<16 hex>",
+ "restart": "service|reboot",
+ "components": [{"name": "camweb", "scope": "service", "size_bytes": 1234567, "sha256": "…",
+                 "compression": "zstd", "delta": {"from_sha256": "…", "algo": "zstd-patch"}}]}
+```
+
+The manifest is signed with Ed25519 over its exact bytes by the owner's offline release key. The public key is built into the updater. It is not the device key, and never anything of 70mai's (D9). The container (how manifest, signature and payloads are laid out) belongs to the updater.
+
+The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bootloader) is not part of v1. SD-card recovery stays a manual, last-resort path (PLAN §8).
+
+---
+
+## 12. Endpoint index
+
+| Method and path | Auth | § |
+|---|---|---|
+| `GET /api/v1/hello` | open | 4.1 |
+| `POST /api/v1/pair/start`, `/pair/finish` | open, hotspot, pairing window | 3.4 |
+| `POST /api/v1/pair/confirm` | HMAC (new key) | 3.4 |
+| `POST /api/v1/web/login` | open, hotspot | 4.6 |
+| `POST /api/v1/web/logout` | cookie | 4.6 |
+| `GET /api/v1/status` | auth | 5.2 |
+| `GET /api/v1/events` (WebSocket) | auth | 5 |
+| `GET /api/v1/events/history` | auth | 5.4 |
+| `GET /api/v1/still/{camera}` | auth | 6 |
+| `GET /api/v1/live/{camera}` | auth | 7 |
+| `GET /api/v1/files`, `/files/summary` | auth | 8.2 |
+| `GET /api/v1/thumb/{path}` | auth | 8.3 |
+| `GET /api/v1/media/{path}` | auth | 8.4 |
+| `POST /api/v1/files/delete` | auth | 8.5 |
+| `GET /api/v1/gps`, `/gps/{name}/points` | auth | 8.6 |
+| `POST /api/v1/moments`, `GET /api/v1/moments` | auth | 9.1 |
+| `POST /api/v1/files/not-event` | auth | 9.2 |
+| `GET /api/v1/manifest/{path}` | auth | 9.3 |
+| `GET /api/v1/settings`, `PATCH /api/v1/settings` | auth | 10.1 |
+| `POST /api/v1/actions/{name}` | auth | 10.2 |
+| `PUT /api/v1/time` | auth | 10.3 |
+| `GET /api/v1/network`, `PUT`/`DELETE /api/v1/network/home`, `POST /api/v1/network/hotspot/rotate` | auth (rotate: hotspot only) | 10.4 |
+| `GET /api/v1/clients`, `DELETE /api/v1/clients/{kid}` | auth | 10.5 |
+| `GET /api/v1/update`, `PUT`/`GET`/`DELETE /api/v1/update/package/{sha256}`, `POST /api/v1/update/install` | auth | 11 |
+| `GET /api/v1/debug/*` | auth, development builds only | 13 |
+
+---
+
+## 13. Migration: Go camweb today → Rust camweb v1
+
+The old routes are unauthenticated, so they are removed in the same release that turns on v1 authentication. There is no period in production where both are served.
+
+| Go camweb today | Rust camweb v1 | Change |
+|---|---|---|
+| `GET /api/status` | `GET /api/v1/status`, plus push on `/api/v1/events` | Reshaped into sections (§5.2). `nvconf`-derived fields (`adasCalibrated`, `newParkingVideo`) become settings or events |
+| `GET /api/settings` | `GET /api/v1/settings` | `prop` → `id`; `store` (nvconf key) hidden; `apply` added |
+| `POST /api/settings {prop,value}` | `PATCH /api/v1/settings {values}` | Batch, atomic |
+| `GET`/`POST /api/nvconf` | removed (`/api/v1/debug/nvconf` in development builds, Phase 1 only) | Raw store access is not part of the API |
+| `POST /api/action {action}` | `POST /api/v1/actions/{name}` | Destructive actions need `confirm` |
+| `POST /api/time {year…second}` (local wall time) | `PUT /api/v1/time {utc, utc_offset_s}` | UTC plus offset; rotates the epoch |
+| `GET /api/files?category&camera&offset&limit` | `GET /api/v1/files?category&camera&cursor&limit` | Grouped by clip, cursor pagination, `camera=all` |
+| `GET /api/files/summary` | `GET /api/v1/files/summary` | Kept |
+| `POST /api/files/delete {paths}` | `POST /api/v1/files/delete {paths, ids, include_protected}` | Error objects; protection of protected clips |
+| `GET /media/{path}` | `GET /api/v1/media/{path}` | Under `/api/v1`, authenticated; low-priority semantics |
+| `GET /api/live?cam=front\|rear` | `GET /api/v1/live/{camera}` | Same framing; kind 4 uses the v1 error object; stop rules |
+| `GET /api/gps` | `GET /api/v1/gps` | Kept, snake_case fields |
+| `GET /api/gps/{name}` (points JSON) | `GET /api/v1/gps/{name}/points`; raw at `/api/v1/media/{name}` | v1 line rules (§8.6) |
+| `PUT /api/firmware` (vendor image) | removed; `/api/v1/update/*` (DTT signed packages) | D5 |
+| `GET`/`PUT /api/config` (350d `config.txt`) | removed; Wi-Fi via `/api/v1/network` | The 350d custom firmware is gone in our OS |
+| `GET /api/debug/fifo` (mock) | `/api/v1/debug/fifo` (mock only) | |
+| HTTP Basic `camweb_password` | removed; browser sign-in (§4.6) | |
+| `X-Camweb: 1` | kept, all clients | |
+| `GET /` static UI | kept (open; holds no secrets) | |
+
+---
+
+## 14. Implementation notes
+
+### 14.1 Rust crates (latest stable, checked on crates.io 18 Dec 2026)
+
+| Purpose | Crate | Version | Licence |
+|---|---|---|---|
+| PAKE | `spake2` (RustCrypto) | 0.4.0 | MIT OR Apache-2.0 |
+| HMAC / SHA-256 / HKDF | `hmac` / `sha2` / `hkdf` | 0.13.0 / 0.11.3 / 0.13.0 | MIT OR Apache-2.0 |
+| AEAD | `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT |
+| Device and release signatures | `ed25519-dalek` | 3.0.0 | BSD-3-Clause |
+| Constant-time compare | `subtle` | 2.6.1 | BSD-3-Clause |
+| Randomness | `getrandom` | 0.4.4 | MIT OR Apache-2.0 |
+| Wiping secrets | `zeroize` | 1.9.2 | Apache-2.0 OR MIT |
+| WebSocket protocol | `tungstenite` | 0.30.0 | MIT OR Apache-2.0 |
+| JSON / base64 | `serde` 1.0.230, `serde_json` 1.0.157 / `base64` 0.23.1 | | MIT OR Apache-2.0 |
+
+- **Caveat on `spake2` 0.4.0** (2023): it depends on the previous generation of `curve25519-dalek` (^4), `sha2` (^0.10), `hkdf` (^0.12) and `rand_core` (^0.6), so builds contain two copies of those crates. Measure the size cost when the core is built for ARMv7. The alternatives are to accept it, or to move to `spake2` 0.5 when it leaves pre-release (`0.5.0-pre.0` came out in Jan 2026).
+- **Rejected:**
+  - `pakery-cpace`/`pakery-spake2` 0.6.2 (MIT/Apache, current generation): about a year old and little used.
+  - `pake-cpace` 0.1.8: ISC licence, which is not on the allowed list, and it follows an old CPace draft.
+  - `cpace` 0.1.0: from 2020, unmaintained.
+- The HTTP server framework is a choice for the camweb rewrite, not for this contract.
+
+### 14.2 Budgets (Cortex-A7, camweb target under 30 MB)
+
+| Item | Cost |
+|---|---|
+| Nonce cache | ≤ 8192 entries, about 330 KB |
+| Event ring buffer | 256 messages of up to 1 KB each |
+| WebSocket connections | ≤ 16 |
+| Live viewers | ≤ 2 |
+| Downloads | ≤ 2 at once |
+| Upload chunks | ≤ 4 MiB each, streamed to storage |
+| HMAC verification | One SHA-256 pass over the body |
+| Pairing | Rare; two scalar multiplications |
+| Hashing of event and marked clips | SHA-256 at the clip bit rate, in `recorderd` |
+
+The SHA-256 hashing is the largest CPU cost here. Measure it in Phase 2 against the PLAN §7 budget of 15%.
+
+### 14.3 TLS later
+
+v1 runs over plain HTTP, protected by WPA2/WPA3 on the hotspot (§4.4). If TLS is added (for home Wi-Fi), it should use ChaCha20-Poly1305 suites (PLAN §7). The phone could pin the device key from pairing, for example with a self-signed certificate whose key is certified by the device key. HMAC stays in place regardless.
+
+---
+
+## 15. Decisions and open questions
+
+Decided 18 Dec 2026 under the owner's blanket approval, taking each recommendation (DECISIONS D15). Any of them can be revisited.
+
+| # | Decision |
+|---|---|
+| Q1 Bootstrap | Open pairing window (§3.1 A). Phase 1 must verify that hostapd on the SSV6006 switches between open and WPA2 within seconds without changing the BSSID. If it cannot, fall back to B (type the passphrase). |
+| Q2 Browser sign-in | Code-based session cookie (§4.6). Web UI on home Wi-Fi: off by default, setting `web_on_home_wifi`. |
+| Q3 Passphrase for browsers | Yes, a *Wi-Fi details* screen on the camera display, plus *Share* in the app. |
+| Q4 PAKE crate | `spake2` 0.4.0 now. Move to 0.5 when it ships, and measure the duplicate-dependency size on ARMv7 in Phase 1. |
+| Q5 Marked clips | New type code `MK` in the `Event` folder. |
+| Q6 Device key | Per-camera Ed25519 key, regenerated on factory reset. Old packs verify with the key stored in them. |
+| Q7 Rear live stream | Rear live uses the rear 1080p stream until Phase 2 measures whether the VENC has room for a low-resolution rear stream, then `recorderd` adds one if it does. Front live stays low-res only. |
+| Q9 Phase 1 clock | Phase 1 (stock `cardv`) keeps local time in the system clock and camweb converts. Our OS moves to UTC with `recorderd` in Phase 2. |
+
+Still open, waiting for Phase 0 data from a real card:
+- **Q8 GPS log.** Units of `ts` (UTC or local) and `speed`, the meaning of columns 7–9, and whether coordinates are decimal degrees or NMEA (the camweb mock writes degrees; its test uses `ddmm`).
+- **Q10 Clip type codes.** `NO`/`EV`/`PA`/`TL`/`PH` come from the camweb mock. Confirm them from a real card.
+
+---
+
+## 16. Test vectors
+
+`contracts/vectors/` holds language-neutral JSON, generated by the Rust crate `contract-vectors-gen` in `contracts/vectors/gen/` (`cargo run -p contract-vectors-gen`; add `-- --check` to fail if any file is stale). The generator pins its primitives to RFC 4231, RFC 5869, RFC 8439 and RFC 8032 test vectors before writing anything. The `core/` tests MUST pass all of them. See [contracts/vectors/README.md](../contracts/vectors/README.md).
+
+| File | Covers |
+|---|---|
+| `hmac.json` | Canonical path and query, canonical string, signature, headers; reject and verify cases |
+| `clip_names.json` | Parse and format: v1 result and the Go camweb's current result |
+| `gps_lines.json` | Line parse: v1 result and the Go camweb's current result |
+| `pairing.json` | HKDF key schedule, key confirmation, sealed bundle (from the SPAKE2 output on) |
+| `events.json` | Event socket messages |
+| `incident_manifest.json` | Manifest, signature, fragment hashes, tampered cases |

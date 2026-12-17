@@ -1,0 +1,226 @@
+{
+  "description": "Messages on the /api/v1/events WebSocket (docs/API.md section 5): one JSON object per text frame. A 'state' message replaces whole sections. 'resumed' is sent first on a successful resume (here: since=45) and is followed by the replayed messages 46..49 with their original seq.",
+  "messages": [
+    {
+      "type": "snapshot",
+      "stream": "9b4016925a383755",
+      "seq": 41,
+      "time": "2026-12-18T09:00:00Z",
+      "data": {
+        "device": {
+          "camera_id": "93a075e27a7b7052",
+          "model": "A800S",
+          "os_version": "0.1.0",
+          "api_revision": "1.0",
+          "uptime_s": 5400,
+          "time": "2026-12-18T09:00:00Z",
+          "time_valid": true,
+          "time_source": "gps",
+          "utc_offset_s": 3600,
+          "epoch": "5e560bcdeef6592b"
+        },
+        "recording": {
+          "state": "recording",
+          "mode": "normal",
+          "audio": false,
+          "since": "2026-12-18T07:31:40Z",
+          "event_active": false
+        },
+        "cameras": {
+          "front": {
+            "state": "ok",
+            "resolution": "3840x2160",
+            "fps": 30,
+            "codec": "h265"
+          },
+          "rear": {
+            "state": "ok",
+            "resolution": "1920x1080",
+            "fps": 30,
+            "codec": "h265"
+          }
+        },
+        "sd": {
+          "state": "ok",
+          "total_bytes": 127865454592,
+          "free_bytes": 3221225472,
+          "protected_bytes": 2147483648,
+          "write_latency_ms": 18,
+          "loop_ok": true
+        },
+        "gps": {
+          "fix": "3d",
+          "satellites": 11,
+          "lat": 52.520008,
+          "lon": 13.404954,
+          "speed_mps": 13.9,
+          "heading_deg": 87,
+          "hdop": 0.9
+        },
+        "thermal": {
+          "step": 0,
+          "step_name": "normal",
+          "soc_c": 62.5,
+          "battery_c": 41.0,
+          "actions": []
+        },
+        "power": {
+          "source": "acc",
+          "acc": true,
+          "parking": false,
+          "battery": {
+            "mv": 4120,
+            "charging": true
+          }
+        },
+        "wifi": {
+          "mode": "hotspot",
+          "band": "5ghz",
+          "channel": 36,
+          "clients": 1,
+          "home": {
+            "configured": true,
+            "connected": false
+          }
+        },
+        "activity": {
+          "live_viewers": 0,
+          "downloads": 0,
+          "downloads_throttled": false,
+          "event_clients": 1
+        },
+        "update": {
+          "state": "idle"
+        }
+      }
+    },
+    {
+      "type": "state",
+      "stream": "9b4016925a383755",
+      "seq": 42,
+      "time": "2026-12-18T09:00:01Z",
+      "data": {
+        "gps": {
+          "fix": "3d",
+          "satellites": 11,
+          "lat": 52.520127,
+          "lon": 13.405131,
+          "speed_mps": 14.2,
+          "heading_deg": 87,
+          "hdop": 0.9
+        }
+      }
+    },
+    {
+      "type": "event",
+      "stream": "9b4016925a383755",
+      "seq": 43,
+      "time": "2026-12-18T09:00:02Z",
+      "data": {
+        "kind": "gsensor",
+        "history_id": 118,
+        "g_peak": 2.7,
+        "parking": false,
+        "clip_ids": [
+          "Event/EV20261218-100002-000502"
+        ]
+      }
+    },
+    {
+      "type": "state",
+      "stream": "9b4016925a383755",
+      "seq": 44,
+      "time": "2026-12-18T09:00:02Z",
+      "data": {
+        "recording": {
+          "state": "recording",
+          "mode": "normal",
+          "audio": false,
+          "since": "2026-12-18T07:31:40Z",
+          "event_active": true
+        }
+      }
+    },
+    {
+      "type": "event",
+      "stream": "9b4016925a383755",
+      "seq": 45,
+      "time": "2026-12-18T09:00:30Z",
+      "data": {
+        "kind": "heat",
+        "history_id": 119,
+        "step": 2,
+        "previous_step": 1,
+        "actions": [
+          "screen_dim",
+          "live_off",
+          "downloads_paused"
+        ]
+      }
+    },
+    {
+      "type": "event",
+      "stream": "9b4016925a383755",
+      "seq": 46,
+      "time": "2026-12-18T09:00:31Z",
+      "data": {
+        "kind": "storage",
+        "history_id": 120,
+        "level": "warning",
+        "reason": "low_space",
+        "free_bytes": 1073741824
+      }
+    },
+    {
+      "type": "event",
+      "stream": "9b4016925a383755",
+      "seq": 47,
+      "time": "2026-12-18T09:00:40Z",
+      "data": {
+        "kind": "moment_marked",
+        "history_id": 121,
+        "moment_id": 7,
+        "clip_ids": [
+          "Event/MK20261218-100030-000503",
+          "Event/MK20261218-100130-000504"
+        ]
+      }
+    },
+    {
+      "type": "event",
+      "stream": "9b4016925a383755",
+      "seq": 48,
+      "time": "2026-12-18T09:00:50Z",
+      "data": {
+        "kind": "power",
+        "history_id": 122,
+        "change": "acc_off",
+        "parking_in_s": 300
+      }
+    },
+    {
+      "type": "event",
+      "stream": "9b4016925a383755",
+      "seq": 49,
+      "time": "2026-12-18T09:01:00Z",
+      "data": {
+        "kind": "epoch_changed",
+        "epoch": "e4228dd3a7d5e0c0",
+        "reason": "clock_set"
+      }
+    },
+    {
+      "type": "heartbeat",
+      "stream": "9b4016925a383755",
+      "seq": 49,
+      "time": "2026-12-18T09:01:15Z"
+    },
+    {
+      "type": "resumed",
+      "stream": "9b4016925a383755",
+      "seq": 45,
+      "replay": 4,
+      "time": "2026-12-18T09:01:20Z"
+    }
+  ]
+}

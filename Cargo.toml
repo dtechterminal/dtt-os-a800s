@@ -1,0 +1,19 @@
+# One Cargo workspace for every Rust component (D3: Rust only).
+# Each crate adds its own line to `members`.
+[workspace]
+resolver = "3"
+members = [
+    "contracts/vectors/gen",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

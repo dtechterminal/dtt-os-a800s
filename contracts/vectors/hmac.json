@@ -1,0 +1,453 @@
+{
+  "description": "Request signing, docs/API.md section 4. HMAC-SHA256 over the canonical string (lines joined by LF, no trailing LF). Header values are lowercase hex.",
+  "scheme": "DTT1-HMAC-SHA256",
+  "key_hex": "36f66cb560eb84614ae0cdd42629b28e04cf691a82dd1deaff0dbe5df4323c1c",
+  "key_id": "626a92cc2e421565",
+  "epoch": "5e560bcdeef6592b",
+  "empty_body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "cases": [
+    {
+      "name": "get_status",
+      "note": "No query, empty body.",
+      "request": {
+        "method": "GET",
+        "raw_path": "/api/v1/status",
+        "raw_query": "",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "expected": {
+        "canonical_path": "/api/v1/status",
+        "canonical_query": "",
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_string": "DTT1-HMAC-SHA256\nGET\n/api/v1/status\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n626a92cc2e421565\n5e560bcdeef6592b\n1797584400\nc3aeb42e422c16b1af512191be1771f9",
+        "signature": "100ff1802dc3f4692a790aaf245ead30a6040d90892b4107b1a98ab1d5555e58",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584400",
+          "Dtt-Nonce": "c3aeb42e422c16b1af512191be1771f9",
+          "Dtt-Signature": "100ff1802dc3f4692a790aaf245ead30a6040d90892b4107b1a98ab1d5555e58"
+        }
+      }
+    },
+    {
+      "name": "files_query_sorted",
+      "note": "Parameters are sorted by encoded name.",
+      "request": {
+        "method": "GET",
+        "raw_path": "/api/v1/files",
+        "raw_query": "limit=50&category=Event&camera=all",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "expected": {
+        "canonical_path": "/api/v1/files",
+        "canonical_query": "camera=all&category=Event&limit=50",
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_string": "DTT1-HMAC-SHA256\nGET\n/api/v1/files\ncamera=all&category=Event&limit=50\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n626a92cc2e421565\n5e560bcdeef6592b\n1797584401\nfb086b77a0bfa63520680310c4f3033b",
+        "signature": "9ec174ef833f2c3a3cbe1aaadada4b9b8ff5ae209bd9cf3b40e4b09b31ccb704",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584401",
+          "Dtt-Nonce": "fb086b77a0bfa63520680310c4f3033b",
+          "Dtt-Signature": "9ec174ef833f2c3a3cbe1aaadada4b9b8ff5ae209bd9cf3b40e4b09b31ccb704"
+        }
+      }
+    },
+    {
+      "name": "query_encoding_and_repeats",
+      "note": "'+' in a query is a space and becomes %20; %7e decodes to an unreserved '~'; lowercase hex is re-encoded uppercase; a bare name gets an empty value; empty pieces are dropped; an empty name is kept; repeated names sort by value; a literal plus must be sent as %2B.",
+      "request": {
+        "method": "GET",
+        "raw_path": "/api/v1/files",
+        "raw_query": "b=2&a=z&a=%7e&A=1&c=hello+world&d=%c3%a9t%C3%A9&flag&&=x&e=a%2Bb",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "expected": {
+        "canonical_path": "/api/v1/files",
+        "canonical_query": "=x&A=1&a=z&a=~&b=2&c=hello%20world&d=%C3%A9t%C3%A9&e=a%2Bb&flag=",
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_string": "DTT1-HMAC-SHA256\nGET\n/api/v1/files\n=x&A=1&a=z&a=~&b=2&c=hello%20world&d=%C3%A9t%C3%A9&e=a%2Bb&flag=\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n626a92cc2e421565\n5e560bcdeef6592b\n1797584402\naf610fbe7c732d0398cd81ced5563caa",
+        "signature": "92e6fdb78d1b75cea47eabbf0fa15a857b909301101f58152359416f5766109f",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584402",
+          "Dtt-Nonce": "af610fbe7c732d0398cd81ced5563caa",
+          "Dtt-Signature": "92e6fdb78d1b75cea47eabbf0fa15a857b909301101f58152359416f5766109f"
+        }
+      }
+    },
+    {
+      "name": "post_json_body",
+      "note": "Body hash covers the exact bytes sent.",
+      "request": {
+        "method": "POST",
+        "raw_path": "/api/v1/files/delete",
+        "raw_query": "",
+        "body_hex": "7b227061746873223a5b224e6f726d616c2f46726f6e742f4e4f32303236313231372d3130313530302d303030313031462e6d7034225d7d",
+        "body_utf8": "{\"paths\":[\"Normal/Front/NO20261217-101500-000101F.mp4\"]}"
+      },
+      "expected": {
+        "canonical_path": "/api/v1/files/delete",
+        "canonical_query": "",
+        "body_sha256": "61ed48a7f00a3412c1ec2d77544003489a8a9b64d5ff11c14e762c5a900253aa",
+        "canonical_string": "DTT1-HMAC-SHA256\nPOST\n/api/v1/files/delete\n\n61ed48a7f00a3412c1ec2d77544003489a8a9b64d5ff11c14e762c5a900253aa\n626a92cc2e421565\n5e560bcdeef6592b\n1797584403\na829705c6702e7f69451ee8de655a3f8",
+        "signature": "df8e85d696d898c1e05044169f89c48382f11c217909f9b610502a8fa889e8dc",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584403",
+          "Dtt-Nonce": "a829705c6702e7f69451ee8de655a3f8",
+          "Dtt-Signature": "df8e85d696d898c1e05044169f89c48382f11c217909f9b610502a8fa889e8dc",
+          "Dtt-Content-SHA256": "61ed48a7f00a3412c1ec2d77544003489a8a9b64d5ff11c14e762c5a900253aa"
+        }
+      }
+    },
+    {
+      "name": "post_empty_body",
+      "note": "Empty body: the empty-string SHA-256; Dtt-Content-SHA256 may be omitted.",
+      "request": {
+        "method": "POST",
+        "raw_path": "/api/v1/actions/record_stop",
+        "raw_query": "",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "expected": {
+        "canonical_path": "/api/v1/actions/record_stop",
+        "canonical_query": "",
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_string": "DTT1-HMAC-SHA256\nPOST\n/api/v1/actions/record_stop\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n626a92cc2e421565\n5e560bcdeef6592b\n1797584404\nd1c880e8e5c7389afe551b9fea3b367d",
+        "signature": "ea343a5d229f39cbbfdb902275dab38a35274e48fa0297365ebf416274ee3eca",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584404",
+          "Dtt-Nonce": "d1c880e8e5c7389afe551b9fea3b367d",
+          "Dtt-Signature": "ea343a5d229f39cbbfdb902275dab38a35274e48fa0297365ebf416274ee3eca"
+        }
+      }
+    },
+    {
+      "name": "unicode_path_raw",
+      "note": "Raw UTF-8 in the path is percent-encoded byte by byte.",
+      "request": {
+        "method": "GET",
+        "raw_path": "/api/v1/test/ünïcødé/Ω",
+        "raw_query": "",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "expected": {
+        "canonical_path": "/api/v1/test/%C3%BCn%C3%AFc%C3%B8d%C3%A9/%CE%A9",
+        "canonical_query": "",
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_string": "DTT1-HMAC-SHA256\nGET\n/api/v1/test/%C3%BCn%C3%AFc%C3%B8d%C3%A9/%CE%A9\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n626a92cc2e421565\n5e560bcdeef6592b\n1797584405\n2d17e2679c269af9f8f2fa19368e7bb6",
+        "signature": "82127bc4a06453fe9d4b4c5fc3aed4bd901fc139be0325cf1a5ab9099c45f886",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584405",
+          "Dtt-Nonce": "2d17e2679c269af9f8f2fa19368e7bb6",
+          "Dtt-Signature": "82127bc4a06453fe9d4b4c5fc3aed4bd901fc139be0325cf1a5ab9099c45f886"
+        }
+      }
+    },
+    {
+      "name": "unicode_path_lower_pct",
+      "note": "Same canonical path as unicode_path_raw (different nonce).",
+      "request": {
+        "method": "GET",
+        "raw_path": "/api/v1/test/%c3%bcn%c3%afc%c3%b8d%c3%a9/%ce%a9",
+        "raw_query": "",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "expected": {
+        "canonical_path": "/api/v1/test/%C3%BCn%C3%AFc%C3%B8d%C3%A9/%CE%A9",
+        "canonical_query": "",
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_string": "DTT1-HMAC-SHA256\nGET\n/api/v1/test/%C3%BCn%C3%AFc%C3%B8d%C3%A9/%CE%A9\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n626a92cc2e421565\n5e560bcdeef6592b\n1797584405\n380619c86855afd21d71088c57cbb2da",
+        "signature": "7d235786c3dfaa3c62d94fdd2fba4f47b2ec248122c6e37c90d3ce67646883d3",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584405",
+          "Dtt-Nonce": "380619c86855afd21d71088c57cbb2da",
+          "Dtt-Signature": "7d235786c3dfaa3c62d94fdd2fba4f47b2ec248122c6e37c90d3ce67646883d3"
+        }
+      }
+    },
+    {
+      "name": "path_reserved_chars",
+      "note": "Space -> %20, '+' in a path is literal -> %2B, an encoded slash stays %2F inside its segment, '~' stays.",
+      "request": {
+        "method": "GET",
+        "raw_path": "/api/v1/media/Normal/Front/a b+c%2Fd~e",
+        "raw_query": "",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "expected": {
+        "canonical_path": "/api/v1/media/Normal/Front/a%20b%2Bc%2Fd~e",
+        "canonical_query": "",
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_string": "DTT1-HMAC-SHA256\nGET\n/api/v1/media/Normal/Front/a%20b%2Bc%2Fd~e\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n626a92cc2e421565\n5e560bcdeef6592b\n1797584406\n917b57b65e19189c76a14d8627fac2b9",
+        "signature": "86da345be9b3de67a50fc4ae59fa2d56f446f9225dc2f0ca684e14008dc97b61",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584406",
+          "Dtt-Nonce": "917b57b65e19189c76a14d8627fac2b9",
+          "Dtt-Signature": "86da345be9b3de67a50fc4ae59fa2d56f446f9225dc2f0ca684e14008dc97b61"
+        }
+      }
+    },
+    {
+      "name": "events_websocket_resume",
+      "note": "The WebSocket upgrade request is signed like any GET.",
+      "request": {
+        "method": "GET",
+        "raw_path": "/api/v1/events",
+        "raw_query": "stream=9b4016925a383755&since=42",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "expected": {
+        "canonical_path": "/api/v1/events",
+        "canonical_query": "since=42&stream=9b4016925a383755",
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_string": "DTT1-HMAC-SHA256\nGET\n/api/v1/events\nsince=42&stream=9b4016925a383755\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n626a92cc2e421565\n5e560bcdeef6592b\n1797584407\n76f5b253f8706fec0b33a40102a55764",
+        "signature": "da1bcc68926a37763514716964cb3e25cd4259cd581a731470489312dc50bf32",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584407",
+          "Dtt-Nonce": "76f5b253f8706fec0b33a40102a55764",
+          "Dtt-Signature": "da1bcc68926a37763514716964cb3e25cd4259cd581a731470489312dc50bf32"
+        }
+      }
+    },
+    {
+      "name": "upload_chunk_binary",
+      "note": "Binary body; the chunk offset is in the signed query, not in a header.",
+      "request": {
+        "method": "PUT",
+        "raw_path": "/api/v1/update/package/89dac234804050035efbcd648681b1530fa579ffdd1fe4a36a40545c6d4e7244",
+        "raw_query": "offset=0&size=256",
+        "body_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+      },
+      "expected": {
+        "canonical_path": "/api/v1/update/package/89dac234804050035efbcd648681b1530fa579ffdd1fe4a36a40545c6d4e7244",
+        "canonical_query": "offset=0&size=256",
+        "body_sha256": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880",
+        "canonical_string": "DTT1-HMAC-SHA256\nPUT\n/api/v1/update/package/89dac234804050035efbcd648681b1530fa579ffdd1fe4a36a40545c6d4e7244\noffset=0&size=256\n40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880\n626a92cc2e421565\n5e560bcdeef6592b\n1797584408\naa7731922c613b819d2d4da6c683fba6",
+        "signature": "58485ab1757d190cc7ef7863b919325bb824ffa881ceeada3def1b1a87c78a7a",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584408",
+          "Dtt-Nonce": "aa7731922c613b819d2d4da6c683fba6",
+          "Dtt-Signature": "58485ab1757d190cc7ef7863b919325bb824ffa881ceeada3def1b1a87c78a7a",
+          "Dtt-Content-SHA256": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"
+        }
+      }
+    },
+    {
+      "name": "patch_settings_utf8_body",
+      "note": "Non-ASCII JSON body: hash the UTF-8 bytes.",
+      "request": {
+        "method": "PATCH",
+        "raw_path": "/api/v1/settings",
+        "raw_query": "",
+        "body_hex": "7b2276616c756573223a7b2263616d6572615f6e616d65223a22436166c3a920e29895227d7d",
+        "body_utf8": "{\"values\":{\"camera_name\":\"Café ☕\"}}"
+      },
+      "expected": {
+        "canonical_path": "/api/v1/settings",
+        "canonical_query": "",
+        "body_sha256": "31af673bb9c122aeee37867d42ed9a0211dc38883985ab80d0d27bcc1783c230",
+        "canonical_string": "DTT1-HMAC-SHA256\nPATCH\n/api/v1/settings\n\n31af673bb9c122aeee37867d42ed9a0211dc38883985ab80d0d27bcc1783c230\n626a92cc2e421565\n5e560bcdeef6592b\n1797584409\n1048e420857cc74103b0cabd75dcd56a",
+        "signature": "9acf3614261cf7af0c8d56369f89f2e3652c38a473488abe05a12757ee0d3407",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584409",
+          "Dtt-Nonce": "1048e420857cc74103b0cabd75dcd56a",
+          "Dtt-Signature": "9acf3614261cf7af0c8d56369f89f2e3652c38a473488abe05a12757ee0d3407",
+          "Dtt-Content-SHA256": "31af673bb9c122aeee37867d42ed9a0211dc38883985ab80d0d27bcc1783c230"
+        }
+      }
+    },
+    {
+      "name": "delete_client",
+      "request": {
+        "method": "DELETE",
+        "raw_path": "/api/v1/clients/4f0efcf031324339",
+        "raw_query": "",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "expected": {
+        "canonical_path": "/api/v1/clients/4f0efcf031324339",
+        "canonical_query": "",
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_string": "DTT1-HMAC-SHA256\nDELETE\n/api/v1/clients/4f0efcf031324339\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n626a92cc2e421565\n5e560bcdeef6592b\n1797584410\nf61f9bf1dbef37365291dff23baf77df",
+        "signature": "2be2198571461bcfd282afbe0370a528f416c1ecd296ec47aa46f466e18b658c",
+        "headers": {
+          "Dtt-Key-Id": "626a92cc2e421565",
+          "Dtt-Epoch": "5e560bcdeef6592b",
+          "Dtt-Timestamp": "1797584410",
+          "Dtt-Nonce": "f61f9bf1dbef37365291dff23baf77df",
+          "Dtt-Signature": "2be2198571461bcfd282afbe0370a528f416c1ecd296ec47aa46f466e18b658c"
+        }
+      }
+    }
+  ],
+  "reject_cases": [
+    {
+      "name": "dot_dot_segment",
+      "method": "GET",
+      "raw_path": "/api/v1/../secret",
+      "raw_query": "",
+      "expected_error": "bad_request"
+    },
+    {
+      "name": "encoded_dot_segment",
+      "method": "GET",
+      "raw_path": "/api/v1/%2e%2e/secret",
+      "raw_query": "",
+      "expected_error": "bad_request"
+    },
+    {
+      "name": "double_slash",
+      "method": "GET",
+      "raw_path": "/api/v1//status",
+      "raw_query": "",
+      "expected_error": "bad_request"
+    },
+    {
+      "name": "trailing_slash",
+      "method": "GET",
+      "raw_path": "/api/v1/status/",
+      "raw_query": "",
+      "expected_error": "bad_request"
+    },
+    {
+      "name": "bad_percent_path",
+      "method": "GET",
+      "raw_path": "/api/v1/%zz",
+      "raw_query": "",
+      "expected_error": "bad_request"
+    },
+    {
+      "name": "bad_percent_query",
+      "method": "GET",
+      "raw_path": "/api/v1/files",
+      "raw_query": "a=%g1",
+      "expected_error": "bad_request"
+    },
+    {
+      "name": "truncated_percent",
+      "method": "GET",
+      "raw_path": "/api/v1/files",
+      "raw_query": "a=%4",
+      "expected_error": "bad_request"
+    },
+    {
+      "name": "lowercase_method",
+      "method": "get",
+      "raw_path": "/api/v1/status",
+      "raw_query": "",
+      "expected_error": "bad_request"
+    },
+    {
+      "name": "relative_path",
+      "method": "GET",
+      "raw_path": "api/v1/status",
+      "raw_query": "",
+      "expected_error": "bad_request"
+    }
+  ],
+  "verify_cases": [
+    {
+      "name": "valid",
+      "headers": {
+        "Dtt-Key-Id": "626a92cc2e421565",
+        "Dtt-Epoch": "5e560bcdeef6592b",
+        "Dtt-Timestamp": "1797584400",
+        "Dtt-Nonce": "c3aeb42e422c16b1af512191be1771f9",
+        "Dtt-Signature": "100ff1802dc3f4692a790aaf245ead30a6040d90892b4107b1a98ab1d5555e58"
+      },
+      "request": {
+        "method": "GET",
+        "raw_path": "/api/v1/status",
+        "raw_query": "",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "expected": "ok"
+    },
+    {
+      "name": "wrong_signature",
+      "request": {
+        "method": "GET",
+        "raw_path": "/api/v1/status",
+        "raw_query": "",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "headers": {
+        "Dtt-Key-Id": "626a92cc2e421565",
+        "Dtt-Epoch": "5e560bcdeef6592b",
+        "Dtt-Timestamp": "1797584400",
+        "Dtt-Nonce": "c3aeb42e422c16b1af512191be1771f9",
+        "Dtt-Signature": "100ff1802dc3f4692a790aaf245ead30a6040d90892b4107b1a98ab1d5555e50"
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "uppercase_hex_signature",
+      "request": {
+        "method": "GET",
+        "raw_path": "/api/v1/status",
+        "raw_query": "",
+        "body_hex": "",
+        "body_utf8": ""
+      },
+      "headers": {
+        "Dtt-Key-Id": "626a92cc2e421565",
+        "Dtt-Epoch": "5e560bcdeef6592b",
+        "Dtt-Timestamp": "1797584400",
+        "Dtt-Nonce": "c3aeb42e422c16b1af512191be1771f9",
+        "Dtt-Signature": "100FF1802DC3F4692A790AAF245EAD30A6040D90892B4107B1A98AB1D5555E58"
+      },
+      "expected_error": "bad_request",
+      "note": "Header values are lowercase hex; anything else is malformed."
+    },
+    {
+      "name": "body_hash_mismatch",
+      "request": {
+        "method": "POST",
+        "raw_path": "/api/v1/files/delete",
+        "raw_query": "",
+        "body_hex": "7b7d",
+        "body_utf8": "{}"
+      },
+      "headers": {
+        "Dtt-Key-Id": "626a92cc2e421565",
+        "Dtt-Epoch": "5e560bcdeef6592b",
+        "Dtt-Timestamp": "1797584403",
+        "Dtt-Nonce": "a829705c6702e7f69451ee8de655a3f8",
+        "Dtt-Signature": "df8e85d696d898c1e05044169f89c48382f11c217909f9b610502a8fa889e8dc",
+        "Dtt-Content-SHA256": "61ed48a7f00a3412c1ec2d77544003489a8a9b64d5ff11c14e762c5a900253aa"
+      },
+      "expected_error": "bad_signature",
+      "note": "Dtt-Content-SHA256 does not match the bytes received."
+    }
+  ]
+}
