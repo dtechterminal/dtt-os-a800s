@@ -6,7 +6,7 @@ Status: **open** (proposed, waiting for the owner), **decided** (owner confirmed
 |---|---|---|---|
 | D1 | Name and repo | Local repo `~/dtt-os-a800s`, registered in Orca; private GitHub remote `dtechterminal/dtt-os-a800s` (created 18 Dec 2026). | decided |
 | D2 | Recorder language | Rust, calling SigmaStar's C media libraries Approved 18 Dec 2026. | decided |
-| D3 | camweb language | Keep Go for now; a Rust rewrite would match DTT OS and shrink the binary (about 2 weeks) Approved 18 Dec 2026. | decided |
+| D3 | camweb language | Rust only, no Go anywhere in the product (owner, 18 Dec 2026). camweb is rewritten in Rust and shares the `core/` crate (protocol types, HMAC, parsing) with the app. The Go version stays only as the behaviour reference until the Rust port reaches parity, then it is deleted. Supersedes "keep Go for now". | decided |
 | D4 | Slot rollback | Change only bootloader environment (boot command, boot counter) from Linux; never write the bootloader binary Approved 18 Dec 2026. | decided |
 | D5 | Update delivery | Phone app and home Wi-Fi push signed releases; SD card as last resort Approved 18 Dec 2026. | decided |
 | D6 | Kernel | Stock image for Phases 1–4; rebuilt from open 4.9.84 source (via OpenIPC) in Phase 5 Approved 18 Dec 2026. | decided |

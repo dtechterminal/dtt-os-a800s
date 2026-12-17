@@ -50,11 +50,11 @@ Predicted from the 350d 2.2.31ww image, to confirm in Phase 0 ([PHASE0.md](PHASE
 ## §5 Components
 
 - `recorderd` (Rust): IMX415 → ISP → H.265 4K plus a low-resolution stream; TP9950 → H.265 1080p; audio; GPS; G-sensor and PMU events; power-safe fragmented clips; hardware JPEG thumbnail per clip; live stream source.
-- `camweb` (Go today, D3): API, live video over WebSocket (fMP4), files, settings, updates. The only network surface.
+- `camweb` (Rust, D3; the Go version is the reference until the port reaches parity): API, live video over WebSocket (fMP4), files, settings, updates. The only network surface.
 - `netd`: camera hotspot (5 GHz, channels 36–48, WPA2/WPA3, per-camera passphrase, no internet route advertised), home Wi-Fi client, mDNS `dashcam.local`, home sync.
 - `shell`: the camera display (§7 rules).
 - `powerd`: temperatures, battery, ignition, watchdog, heat steps, clean shutdown.
-- `core` (Rust library, D12): API client and HMAC signing, clip-name and GPS-log parsing, trips and G-force, Incident pack hash checks. Used by the Android app (Kotlin bindings, D13) and by camweb and any desktop viewer.
+- `core` (Rust library, D12): API client and HMAC signing, clip-name and GPS-log parsing, trips and G-force, Incident pack hash checks. Used by camweb on the camera, by the Android app (Kotlin bindings, D13) and by any desktop viewer.
 - `app` (Kotlin, Jetpack Compose, Material 3 Expressive, D12): the Android app, Quick Settings tile, widget and Android Auto.
 - `updater`: the DTT OS updater design (Ed25519-signed manifest, counter, zstd deltas, restart scopes), delivered by the phone or home Wi-Fi; SD card as the last resort.
 
