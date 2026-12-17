@@ -1,0 +1,174 @@
+package dtt.a800s.connection
+
+import android.app.Activity
+import android.companion.AssociationInfo
+import android.companion.AssociationRequest
+import android.companion.CompanionDeviceManager
+import android.companion.WifiDeviceFilter
+import android.content.Context
+import android.content.IntentSender
+import android.net.ConnectivityManager
+import android.net.MacAddress
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.ScanResult
+import android.net.wifi.WifiNetworkSpecifier
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.annotation.RequiresApi
+import dtt.a800s.camera.HotspotSecurity
+import dtt.a800s.camera.logic.PairingRules
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.regex.Pattern
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * The real link (PLAN §6, spikes/connect findings). Untested on hardware: it needs a phone and a
+ * camera running `netd` (or a 5 GHz AP named like one).
+ *
+ * - CDM association with `WifiDeviceFilter` `^DTT-A800S-[0-9A-F]{4}$` (anchored: CDM uses `find()`).
+ *   The association records the AP's BSSID as the device MAC.
+ * - `WifiNetworkSpecifier` with the SSID *and the pinned BSSID*: only such requests can skip the
+ *   system dialog through the CDM association (AOSP `WifiNetworkFactory`; Android 11+, none on 10).
+ * - No `NET_CAPABILITY_INTERNET` (a specifier request must not ask for it), no `setBand()`.
+ * - The request must come from a foreground app or foreground service ([CameraConnectionService]).
+ * - STA+STA (phone keeps its own Wi-Fi) needs targetSdk ≥ 31 and phone support; otherwise the link
+ *   takes the primary STA and the phone's internet moves to mobile data.
+ */
+class AndroidCameraLink(private val context: Context) : CameraLink {
+    private val cm = context.getSystemService(ConnectivityManager::class.java)
+    private val cdm: CompanionDeviceManager? = context.getSystemService(CompanionDeviceManager::class.java)
+    private val main = Handler(Looper.getMainLooper())
+    private val active = mutableMapOf<Long, ConnectivityManager.NetworkCallback>()
+
+    override suspend fun associate(ui: AssociationUi): Association {
+        val c = cdm ?: throw LinkException(LinkException.Reason.NOT_SUPPORTED, "This phone has no Companion Device Manager.")
+        val filter = WifiDeviceFilter.Builder().setNamePattern(Pattern.compile(PairingRules.CDM_SSID_PATTERN)).build()
+        val request = AssociationRequest.Builder().addDeviceFilter(filter).setSingleDevice(false).build()
+        return if (Build.VERSION.SDK_INT >= 33) associate33(c, request, ui) else associateLegacy(c, request, ui)
+    }
+
+    @RequiresApi(33)
+    private suspend fun associate33(c: CompanionDeviceManager, request: AssociationRequest, ui: AssociationUi): Association {
+        val created = CompletableDeferred<AssociationInfo>()
+        val chooser = CompletableDeferred<IntentSender>()
+        c.associate(request, context.mainExecutor, object : CompanionDeviceManager.Callback() {
+            override fun onAssociationPending(intentSender: IntentSender) {
+                chooser.complete(intentSender)
+            }
+
+            override fun onAssociationCreated(associationInfo: AssociationInfo) {
+                created.complete(associationInfo)
+            }
+
+            override fun onFailure(error: CharSequence?) {
+                val e = LinkException(LinkException.Reason.NOT_FOUND, error?.toString() ?: "Association failed.")
+                chooser.completeExceptionally(e)
+                created.completeExceptionally(e)
+            }
+        })
+        val result = ui.launchSystemChooser(chooser.await())
+        if (result.resultCode != Activity.RESULT_OK) throw LinkException(LinkException.Reason.CANCELLED, "No camera chosen.")
+        val info = created.await()
+        val mac = PairingRules.normalizeBssid(info.deviceMacAddress?.toString())
+            ?: throw LinkException(LinkException.Reason.BAD_DEVICE, "The association has no BSSID.")
+        val ssid = info.displayName?.toString().orEmpty()
+        return Association(info.id, ssid, mac)
+    }
+
+    @Suppress("DEPRECATION") // The API 29–32 path: Handler callback and EXTRA_DEVICE.
+    private suspend fun associateLegacy(c: CompanionDeviceManager, request: AssociationRequest, ui: AssociationUi): Association {
+        val sender = suspendCancellableCoroutine { cont ->
+            c.associate(request, object : CompanionDeviceManager.Callback() {
+                @Deprecated("API 29–32 path")
+                override fun onDeviceFound(chooserLauncher: IntentSender) {
+                    if (cont.isActive) cont.resume(chooserLauncher)
+                }
+
+                override fun onFailure(error: CharSequence?) {
+                    if (cont.isActive) cont.resumeWithException(LinkException(LinkException.Reason.NOT_FOUND, error?.toString() ?: "No camera found."))
+                }
+            }, main)
+        }
+        val result = ui.launchSystemChooser(sender)
+        if (result.resultCode != Activity.RESULT_OK) throw LinkException(LinkException.Reason.CANCELLED, "No camera chosen.")
+        val sr = result.data?.getParcelableExtra<ScanResult>(CompanionDeviceManager.EXTRA_DEVICE)
+            ?: throw LinkException(LinkException.Reason.BAD_DEVICE, "The chooser returned no device.")
+        val mac = PairingRules.normalizeBssid(sr.BSSID) ?: throw LinkException(LinkException.Reason.BAD_DEVICE, "Bad BSSID.")
+        return Association(null, sr.SSID, mac)
+    }
+
+    override suspend fun join(spec: JoinSpec): JoinedLink {
+        if (!PairingRules.isPinnableBssid(spec.bssid)) throw LinkException(LinkException.Reason.BAD_DEVICE, "BSSID ${spec.bssid} cannot be pinned.")
+        val b = WifiNetworkSpecifier.Builder()
+            .setSsid(spec.ssid)
+            .setBssid(MacAddress.fromString(spec.bssid))
+        when {
+            spec.passphrase == null || spec.security == HotspotSecurity.OPEN -> Unit // open pairing window
+            // A WPA3 transition-mode AP also accepts WPA2 clients, so WPA2 covers both camera modes.
+            else -> b.setWpa2Passphrase(spec.passphrase)
+        }
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(b.build())
+            .build()
+        val lost = MutableStateFlow(false)
+        val available = CompletableDeferred<Network>()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                available.complete(network)
+            }
+
+            override fun onUnavailable() {
+                available.completeExceptionally(LinkException(LinkException.Reason.UNAVAILABLE, "The camera's Wi-Fi is not available."))
+            }
+
+            override fun onLost(network: Network) {
+                lost.value = true
+            }
+        }
+        cm.requestNetwork(request, cb, main, spec.timeoutMs)
+        val network = try {
+            available.await()
+        } catch (e: Throwable) {
+            runCatching { cm.unregisterNetworkCallback(cb) }
+            throw e
+        }
+        val handle = network.networkHandle
+        synchronized(active) { active[handle] = cb }
+        Log.i(TAG, "link up: net $network handle=$handle")
+        return object : JoinedLink {
+            override val networkHandle = handle
+            override val lost: StateFlow<Boolean> = lost
+        }
+    }
+
+    override fun release(link: JoinedLink) {
+        val cb = synchronized(active) { active.remove(link.networkHandle) } ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
+    override fun forget(associationId: Int?) {
+        val c = cdm ?: return
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (associationId != null) c.disassociate(associationId)
+            else c.myAssociations.forEach { c.disassociate(it.id) }
+        } else {
+            @Suppress("DEPRECATION")
+            c.associations.forEach { c.disassociate(it) }
+        }
+    }
+
+    private companion object {
+        const val TAG = "DttLink"
+    }
+}
+

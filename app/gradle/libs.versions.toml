@@ -1,0 +1,61 @@
+# Latest stable releases, checked live on 18 Dec 2026 (sources in README.md, "Toolchain").
+[versions]
+agp = "9.5.3"
+kotlin = "2.5.0"
+# Compose 1.13.1, Material 3 1.5.0 (Expressive components stable except LoadingIndicator and MaterialShapes).
+composeBom = "2026.12.00"
+activity = "1.13.0"
+lifecycle = "2.11.1"
+navigation3 = "1.2.2"
+coreKtx = "1.20.0"
+carApp = "1.8.0"
+glance = "1.2.0"
+coroutines = "1.11.0"
+serialization = "1.13.0"
+# Tests: TestNG (Apache-2.0). JUnit 4/5 are EPL, outside the repo's MIT/Apache/BSD rule.
+testng = "7.12.0"
+# UniFFI runtime loader for dtt-core. Pinned by core/README.md (newest is 5.19.1).
+# Licence Apache-2.0 OR LGPL-2.1; used under Apache-2.0.
+jna = "5.17.0"
+compileSdk = "37"
+# Newest stable platform: android-37.2 (base SDK, extension level 24).
+compileSdkMinor = "2"
+targetSdk = "37"
+minSdk = "29"
+buildTools = "37.0.0"
+jvm = "17"
+
+[libraries]
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
+compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
+core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+lifecycle-service = { module = "androidx.lifecycle:lifecycle-service", version.ref = "lifecycle" }
+lifecycle-viewmodel-navigation3 = { module = "androidx.lifecycle:lifecycle-viewmodel-navigation3", version.ref = "lifecycle" }
+navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", version.ref = "navigation3" }
+navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "navigation3" }
+car-app = { module = "androidx.car.app:app", version.ref = "carApp" }
+car-app-projected = { module = "androidx.car.app:app-projected", version.ref = "carApp" }
+glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "glance" }
+glance-material3 = { module = "androidx.glance:glance-material3", version.ref = "glance" }
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+serialization-core = { module = "org.jetbrains.kotlinx:kotlinx-serialization-core", version.ref = "serialization" }
+serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
+kotlin-test-testng = { module = "org.jetbrains.kotlin:kotlin-test-testng", version.ref = "kotlin" }
+testng = { module = "org.testng:testng", version.ref = "testng" }
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+android-lint = { id = "com.android.lint", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

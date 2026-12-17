@@ -1,0 +1,96 @@
+package dtt.a800s.ui.theme
+
+import android.os.Build
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+
+/**
+ * UI-1: follow the wallpaper (dynamic colour, Android 12+), with the indigo #4355B9 scheme as the
+ * fallback. Recording red and heat amber are fixed and never follow the wallpaper. UI-9: dark first.
+ * Material 3 Expressive: MaterialExpressiveTheme + the expressive motion scheme (stable in 1.5.0).
+ */
+private val IndigoDark = darkColorScheme(
+    primary = Color(0xFFBAC3FF), onPrimary = Color(0xFF08218A),
+    primaryContainer = Color(0xFF2A3DA0), onPrimaryContainer = Color(0xFFDEE0FF),
+    inversePrimary = Color(0xFF4355B9),
+    secondary = Color(0xFFC3C5DD), onSecondary = Color(0xFF2C2F42),
+    secondaryContainer = Color(0xFF43465A), onSecondaryContainer = Color(0xFFE0E1F9),
+    tertiary = Color(0xFFE5BAD8), onTertiary = Color(0xFF44263E),
+    tertiaryContainer = Color(0xFF6E3357), onTertiaryContainer = Color(0xFFFFD8EE),
+    background = Color(0xFF121318), onBackground = Color(0xFFE4E1E9),
+    surface = Color(0xFF121318), onSurface = Color(0xFFE4E1E9),
+    surfaceVariant = Color(0xFF46464F), onSurfaceVariant = Color(0xFFC7C5D0),
+    surfaceTint = Color(0xFFBAC3FF),
+    inverseSurface = Color(0xFFE4E1E9), inverseOnSurface = Color(0xFF303036),
+    error = Color(0xFFFFB4AB), onError = Color(0xFF690005),
+    errorContainer = Color(0xFF93000A), onErrorContainer = Color(0xFFFFDAD6),
+    outline = Color(0xFF91909A), outlineVariant = Color(0xFF46464F),
+    scrim = Color(0xFF000000),
+    surfaceBright = Color(0xFF38393F), surfaceDim = Color(0xFF121318),
+    surfaceContainerLowest = Color(0xFF0D0E13), surfaceContainerLow = Color(0xFF1B1B21),
+    surfaceContainer = Color(0xFF1F1F25), surfaceContainerHigh = Color(0xFF292A2F),
+    surfaceContainerHighest = Color(0xFF34343A),
+)
+
+private val IndigoLight = lightColorScheme(
+    primary = Color(0xFF4355B9), onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFDEE0FF), onPrimaryContainer = Color(0xFF2A3DA0),
+    inversePrimary = Color(0xFFBAC3FF),
+    secondary = Color(0xFF5B5D72), onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE0E1F9), onSecondaryContainer = Color(0xFF43465A),
+    tertiary = Color(0xFF77536D), onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFFD8EE), onTertiaryContainer = Color(0xFF5D3C55),
+    background = Color(0xFFFBF8FF), onBackground = Color(0xFF1B1B21),
+    surface = Color(0xFFFBF8FF), onSurface = Color(0xFF1B1B21),
+    surfaceVariant = Color(0xFFE3E1EC), onSurfaceVariant = Color(0xFF46464F),
+    surfaceTint = Color(0xFF4355B9),
+    inverseSurface = Color(0xFF303036), inverseOnSurface = Color(0xFFF2EFF7),
+    error = Color(0xFFBA1A1A), onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFDAD6), onErrorContainer = Color(0xFF93000A),
+    outline = Color(0xFF767680), outlineVariant = Color(0xFFC7C5D0),
+    scrim = Color(0xFF000000),
+    surfaceBright = Color(0xFFFBF8FF), surfaceDim = Color(0xFFDBD9E0),
+    surfaceContainerLowest = Color(0xFFFFFFFF), surfaceContainerLow = Color(0xFFF5F2FA),
+    surfaceContainer = Color(0xFFEFEDF4), surfaceContainerHigh = Color(0xFFE9E7EF),
+    surfaceContainerHighest = Color(0xFFE4E1E9),
+)
+
+/** Colours that never follow the wallpaper (UI-1). */
+@Immutable
+data class FixedColors(
+    val recording: Color = Color(0xFFE5484D),
+    val onRecording: Color = Color(0xFFFFFFFF),
+    val heatContainer: Color = Color(0xFFFFDCBD),
+    val onHeatContainer: Color = Color(0xFF4A2800),
+    val goodContainer: Color = Color(0xFFB4F1CF),
+    val onGoodContainer: Color = Color(0xFF173F2B),
+    /** Text and chips drawn over camera pictures. */
+    val scrim: Color = Color(0xB3121318),
+    val onScrim: Color = Color(0xFFFFFFFF),
+)
+
+val LocalFixedColors = staticCompositionLocalOf { FixedColors() }
+
+@Composable
+fun DttTheme(dark: Boolean, dynamic: Boolean = true, content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val scheme: ColorScheme = when {
+        dynamic && Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dark -> IndigoDark
+        else -> IndigoLight
+    }
+    CompositionLocalProvider(LocalFixedColors provides FixedColors()) {
+        MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), content = content)
+    }
+}

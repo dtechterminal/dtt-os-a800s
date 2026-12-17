@@ -1,0 +1,101 @@
+import java.time.Duration
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+// "fake" (simulated camera, default) or "core" (dtt-core through UniFFI). See gradle.properties.
+val cameraBackend = providers.gradleProperty("dtt.camera").getOrElse("fake")
+require(cameraBackend == "fake" || cameraBackend == "core") { "dtt.camera must be fake or core" }
+
+android {
+    namespace = "dtt.a800s"
+    compileSdk {
+        version = release(libs.versions.compileSdk.get().toInt()) {
+            minorApiLevel = libs.versions.compileSdkMinor.get().toInt()
+        }
+    }
+    buildToolsVersion = libs.versions.buildTools.get()
+
+    defaultConfig {
+        applicationId = "dtt.a800s"
+        minSdk = libs.versions.minSdk.get().toInt() // WifiNetworkSpecifier is API 29
+        // Must stay >= 31: AOSP only grants a local-only secondary STA (STA+STA) to apps targeting S+.
+        targetSdk = libs.versions.targetSdk.get().toInt()
+        versionCode = 1
+        versionName = "0.1.0"
+        buildConfigField("String", "CAMERA_BACKEND", "\"$cameraBackend\"")
+        // Only the ABIs dtt-core is built for (core/README.md); JNA ships more, which would load
+        // JNA but not libdtt_core.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+    compileOptions {
+        val v = JavaVersion.toVersion(libs.versions.jvm.get())
+        sourceCompatibility = v
+        targetCompatibility = v
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    testOptions {
+        unitTests {
+            // View-model tests run on the JVM against android.jar stubs; they touch no Android API.
+            isReturnDefaultValues = true
+            all {
+                it.useTestNG()
+                it.testLogging {
+                    events("failed")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
+                // A runaway coroutine test must fail the build, not hang it.
+                it.timeout.set(Duration.ofMinutes(5))
+            }
+        }
+    }
+    lint {
+        lintConfig = file("lint.xml")
+        abortOnError = true
+        warningsAsErrors = false
+        checkDependencies = false
+    }
+}
+
+dependencies {
+    implementation(project(":camera"))
+    implementation(project(":core-bridge"))
+
+    // All Apache-2.0 (AndroidX, Kotlin, kotlinx). The Car App Library brings Guava (Apache-2.0);
+    // Glance brings a shaded protobuf (BSD-3-Clause).
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.material3)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.ui.tooling.preview)
+    debugImplementation(libs.compose.ui.tooling)
+    implementation(libs.activity.compose)
+    implementation(libs.core.ktx)
+    implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.lifecycle.service)
+    implementation(libs.lifecycle.viewmodel.navigation3)
+    implementation(libs.navigation3.runtime)
+    implementation(libs.navigation3.ui)
+    implementation(libs.serialization.core)
+    implementation(libs.coroutines.android)
+    implementation(libs.car.app)
+    implementation(libs.car.app.projected)
+    implementation(libs.glance.appwidget)
+    implementation(libs.glance.material3)
+
+    testImplementation(libs.kotlin.test.testng)
+    testImplementation(libs.testng)
+    testImplementation(libs.coroutines.test)
+}

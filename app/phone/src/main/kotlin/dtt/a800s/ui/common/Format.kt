@@ -1,0 +1,53 @@
+package dtt.a800s.ui.common
+
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/** Display formatting (device locale). Wire formats use the root locale in :camera instead. */
+object Format {
+    fun degrees(c: Double): String = "${c.roundToInt()}°"
+
+    fun percent(p: Int): String = "$p%"
+
+    fun bytes(b: Long): String = when {
+        b >= 1_000_000_000L -> String.format(Locale.getDefault(), "%.0f GB", b / 1e9)
+        b >= 1_000_000L -> String.format(Locale.getDefault(), "%.1f MB", b / 1e6)
+        b >= 1_000L -> String.format(Locale.getDefault(), "%.0f kB", b / 1e3)
+        else -> "$b B"
+    }
+
+    fun clipDuration(s: Double?): String {
+        if (s == null) return ""
+        val t = s.roundToInt()
+        return "%d:%02d".format(Locale.getDefault(), t / 60, t % 60)
+    }
+
+    fun km(m: Double): String = String.format(Locale.getDefault(), "%.1f km", m / 1000)
+
+    fun minutes(s: Long): String = if (s >= 3600) "${s / 3600} h ${(s % 3600) / 60} min" else "${(s + 30) / 60} min"
+
+    fun hoursMinutes(d: Duration): String = "${d.toHours()} h ${d.toMinutes() % 60} m"
+
+    fun time(t: LocalDateTime): String = t.toLocalTime().format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
+
+    fun time(t: Instant, zone: ZoneId = ZoneId.systemDefault()): String = time(LocalDateTime.ofInstant(t, zone))
+
+    fun day(d: LocalDate, today: LocalDate = LocalDate.now()): String = when (d) {
+        today -> "Today"
+        today.minusDays(1) -> "Yesterday"
+        else -> d.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()))
+    }
+
+    fun dayTime(t: LocalDateTime, today: LocalDate = LocalDate.now()): String = "${day(t.toLocalDate(), today)} ${time(t)}"
+
+    fun g(g: Double): String = String.format(Locale.getDefault(), "%.1f g", g)
+
+    fun speedKmh(mps: Double?): String = mps?.let { "${(it * 3.6).roundToInt()} km/h" } ?: "–"
+}

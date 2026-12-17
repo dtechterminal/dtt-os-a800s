@@ -1,0 +1,304 @@
+package dtt.a800s.core
+
+import dtt.a800s.camera.Activity
+import dtt.a800s.camera.ApplyMode
+import dtt.a800s.camera.Battery
+import dtt.a800s.camera.CameraApiException
+import dtt.a800s.camera.CameraEvent
+import dtt.a800s.camera.CameraSide
+import dtt.a800s.camera.CameraState
+import dtt.a800s.camera.Clip
+import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ClipFile
+import dtt.a800s.camera.DeviceInfo
+import dtt.a800s.camera.ErrorCodes
+import dtt.a800s.camera.Feature
+import dtt.a800s.camera.Feed
+import dtt.a800s.camera.FeedState
+import dtt.a800s.camera.FileKind
+import dtt.a800s.camera.FilePage
+import dtt.a800s.camera.Gps
+import dtt.a800s.camera.GpsFix
+import dtt.a800s.camera.Hello
+import dtt.a800s.camera.HomeWifi
+import dtt.a800s.camera.HotspotSecurity
+import dtt.a800s.camera.PairingBundle
+import dtt.a800s.camera.PairingWindow
+import dtt.a800s.camera.PairingWindowState
+import dtt.a800s.camera.Power
+import dtt.a800s.camera.PowerSource
+import dtt.a800s.camera.Recording
+import dtt.a800s.camera.RecordingMode
+import dtt.a800s.camera.RecordingState
+import dtt.a800s.camera.SdCard
+import dtt.a800s.camera.SdState
+import dtt.a800s.camera.SettingOption
+import dtt.a800s.camera.SettingSpec
+import dtt.a800s.camera.SettingType
+import dtt.a800s.camera.SettingsDoc
+import dtt.a800s.camera.Thermal
+import dtt.a800s.camera.TimeSource
+import dtt.a800s.camera.UpdateBrief
+import dtt.a800s.camera.UpdateState
+import dtt.a800s.camera.WifiMode
+import dtt.a800s.camera.WifiStatus
+import dtt.a800s.camera.ClientCredentials
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import uniffi.dtt_core.DttException
+import uniffi.dtt_core.EventKind
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import uniffi.dtt_core.Camera as CoreCamera
+import uniffi.dtt_core.ClipEntry as CoreClip
+import uniffi.dtt_core.FilesPage as CoreFilesPage
+import uniffi.dtt_core.Hello as CoreHello
+import uniffi.dtt_core.PairingOutcome as CorePairingOutcome
+import uniffi.dtt_core.Status as CoreStatus
+
+/**
+ * Pure mapping between the UniFFI records of dtt-core and the app's camera model. No native
+ * calls: unit tests exercise it on the JVM without libdtt_core.
+ */
+object CoreMapping {
+
+    /** What this repository implements with the current dtt-core client. Hello is filtered to it. */
+    val IMPLEMENTED: Set<Feature> = setOf(Feature.EVENTS, Feature.STILL, Feature.FILES, Feature.MOMENTS, Feature.SETTINGS, Feature.TIME)
+
+    // ---- errors ----
+
+    fun error(e: DttException): CameraApiException = when (e) {
+        is DttException.Api -> CameraApiException(e.code, e.detail, e.status.toInt(), e.retryAfterS?.toInt())
+        is DttException.Pairing -> CameraApiException(e.code, e.detail)
+        is DttException.Auth -> CameraApiException(e.code, "Request signing failed (${e.code})", 401)
+        is DttException.NotPaired -> CameraApiException("auth_required", "No key for signed calls")
+        is DttException.Transport -> CameraApiException(ErrorCodes.NOT_CONNECTED, e.detail)
+        is DttException.Timeout -> CameraApiException(ErrorCodes.NOT_CONNECTED, "The camera did not answer in time")
+        is DttException.Closed -> CameraApiException(ErrorCodes.NOT_CONNECTED, "Closed (${e.code}) ${e.reason}".trim())
+        is DttException.Protocol -> CameraApiException("protocol", e.detail)
+        is DttException.InvalidInput -> CameraApiException(ErrorCodes.INVALID_VALUE, e.detail)
+    }
+
+    // ---- time ----
+
+    fun instant(s: String?): Instant? = s?.let { runCatching { OffsetDateTime.parse(it).toInstant() }.getOrElse { _ -> runCatching { Instant.parse(s) }.getOrNull() } }
+
+    /** Camera wall time without a zone (API §1, `local_time`). */
+    fun localTime(s: String): LocalDateTime =
+        runCatching { LocalDateTime.parse(s) }.getOrElse { OffsetDateTime.parse(s).toLocalDateTime() }
+
+    // ---- hello and pairing ----
+
+    fun hello(h: CoreHello): Hello = Hello(
+        api = h.api.toInt(),
+        apiRevision = h.apiRevision,
+        product = h.product,
+        model = h.model,
+        cameraId = h.cameraId,
+        ssid = h.ssid.orEmpty(),
+        epoch = h.epoch,
+        time = instant(h.time) ?: Instant.EPOCH,
+        timeValid = h.timeValid,
+        paired = h.paired ?: false,
+        pairing = h.pairing?.let {
+            PairingWindow(
+                when (it.state) { "open" -> PairingWindowState.OPEN; "closed" -> PairingWindowState.CLOSED; else -> PairingWindowState.UNKNOWN },
+                it.codeExpiresInS?.toInt(), it.attemptsLeft?.toInt(),
+            )
+        } ?: PairingWindow(PairingWindowState.UNKNOWN),
+        features = Feature.parse(h.features) intersect IMPLEMENTED,
+    )
+
+    fun bundle(o: CorePairingOutcome): PairingBundle = PairingBundle(
+        credentials = ClientCredentials(o.kid, o.apiKey),
+        cameraId = o.bundle.cameraId,
+        cameraName = o.bundle.cameraName,
+        ssid = o.bundle.ssid,
+        passphrase = o.bundle.passphrase,
+        security = HotspotSecurity.fromWire(o.bundle.security),
+        bssid = o.bundle.bssid,
+        address = o.bundle.address,
+        port = o.bundle.port.toInt(),
+        deviceKey = o.deviceKey,
+        deviceKeyId = o.bundle.deviceKeyId,
+    )
+
+    // ---- status (API §5.2) ----
+
+    /** `state` message: each section present in [changed] replaces the old one. */
+    fun merge(old: CoreStatus?, changed: CoreStatus): CoreStatus = if (old == null) changed else CoreStatus(
+        device = changed.device ?: old.device,
+        recording = changed.recording ?: old.recording,
+        cameras = changed.cameras ?: old.cameras,
+        sd = changed.sd ?: old.sd,
+        gps = changed.gps ?: old.gps,
+        thermal = changed.thermal ?: old.thermal,
+        power = changed.power ?: old.power,
+        wifi = changed.wifi ?: old.wifi,
+        activity = changed.activity ?: old.activity,
+        update = changed.update ?: old.update,
+    )
+
+    fun state(s: CoreStatus): CameraState = CameraState(
+        device = s.device?.let { d ->
+            DeviceInfo(
+                cameraId = d.cameraId.orEmpty(), model = d.model ?: "A800S", osVersion = d.osVersion.orEmpty(),
+                apiRevision = d.apiRevision.orEmpty(), uptimeS = d.uptimeS?.toLong() ?: 0, time = instant(d.time) ?: Instant.EPOCH,
+                timeValid = d.timeValid ?: false, timeSource = enumOf(d.timeSource, TimeSource.UNKNOWN), utcOffsetS = d.utcOffsetS?.toInt() ?: 0,
+                epoch = d.epoch.orEmpty(),
+            )
+        },
+        recording = s.recording?.let { r ->
+            Recording(enumOf(r.state, RecordingState.UNKNOWN), enumOf(r.mode, RecordingMode.UNKNOWN), r.audio ?: false, instant(r.since), r.eventActive ?: false)
+        },
+        cameras = buildMap {
+            s.cameras?.front?.let { put(CameraSide.FRONT, feed(it)) }
+            s.cameras?.rear?.let { put(CameraSide.REAR, feed(it)) }
+        },
+        sd = s.sd?.let { d ->
+            SdCard(
+                enumOf(d.state, SdState.UNKNOWN), d.totalBytes?.toLong() ?: 0, d.freeBytes?.toLong() ?: 0, d.protectedBytes?.toLong() ?: 0,
+                d.writeLatencyMs?.toInt(), d.loopOk ?: false,
+            )
+        },
+        gps = s.gps?.let { g ->
+            Gps(
+                when (g.fix) { "3d" -> GpsFix.FIX_3D; "2d" -> GpsFix.FIX_2D; "none" -> GpsFix.NONE; else -> GpsFix.UNKNOWN },
+                g.satellites?.toInt() ?: 0, g.lat, g.lon, g.speedMps, g.headingDeg, g.hdop,
+            )
+        },
+        thermal = s.thermal?.let { t ->
+            Thermal(t.step?.toInt() ?: 0, t.stepName ?: "normal", t.socC ?: 0.0, t.batteryC ?: 0.0, t.actions.orEmpty().toSet())
+        },
+        power = s.power?.let { p ->
+            Power(
+                enumOf(p.source, PowerSource.UNKNOWN), p.acc ?: false, p.parking ?: false,
+                Battery(p.battery?.mv?.toInt() ?: 0, p.battery?.charging ?: false, p.battery?.pct?.toInt()),
+                p.shutdownInS?.toInt(),
+            )
+        },
+        wifi = s.wifi?.let { w ->
+            WifiStatus(
+                enumOf(w.mode, WifiMode.UNKNOWN), w.band.orEmpty(), w.channel?.toInt() ?: 0, w.clients?.toInt() ?: 0,
+                HomeWifi(w.home?.configured ?: false, w.home?.connected ?: false, w.home?.ssid),
+            )
+        },
+        activity = s.activity?.let { a ->
+            Activity(a.liveViewers?.toInt() ?: 0, a.downloads?.toInt() ?: 0, a.downloadsThrottled ?: false, a.eventClients?.toInt() ?: 0)
+        },
+        update = s.update?.let { u -> UpdateBrief(enumOf(u.state, UpdateState.UNKNOWN), u.version, u.progressPct?.toInt()) },
+    )
+
+    private fun feed(c: uniffi.dtt_core.CameraSection) = Feed(
+        when (c.state) { "ok" -> FeedState.OK; "absent" -> FeedState.ABSENT; "no_signal" -> FeedState.NO_SIGNAL; "error" -> FeedState.ERROR; else -> FeedState.UNKNOWN },
+        c.resolution, c.fps?.toInt(), c.codec,
+    )
+
+    /** Wire values are snake_case of the enum names; anything unknown maps to [unknown] (API §1). */
+    private inline fun <reified E : Enum<E>> enumOf(wire: String?, unknown: E): E =
+        wire?.let { w -> enumValues<E>().firstOrNull { it.name.equals(w.replace('-', '_'), ignoreCase = true) } } ?: unknown
+
+    // ---- events (API §5.3) ----
+
+    fun event(kind: EventKind, time: Instant, historyId: Long?): CameraEvent = when (kind) {
+        is EventKind.Gsensor -> CameraEvent.GSensor(time, historyId, kind.gPeak, kind.parking, kind.clipIds)
+        is EventKind.MomentMarked -> CameraEvent.MomentMarked(time, historyId, kind.momentId.toLong(), kind.clipIds)
+        is EventKind.NotEvent -> CameraEvent.NotEvent(time, historyId, kind.moved)
+        is EventKind.ClipSaved -> CameraEvent.ClipSaved(time, historyId, kind.clipId, kind.category)
+        is EventKind.Storage -> CameraEvent.Storage(time, historyId, kind.level, kind.reason, kind.freeBytes?.toLong())
+        is EventKind.Heat -> CameraEvent.Heat(time, historyId, kind.step.toInt(), kind.previousStep.toInt(), kind.actions.toSet())
+        is EventKind.Power -> CameraEvent.PowerChange(time, historyId, kind.change, kind.shutdownInS?.toInt())
+        is EventKind.RecordingError -> CameraEvent.RecordingError(time, historyId, kind.message)
+        is EventKind.Client -> CameraEvent.Client(time, historyId, kind.change, kind.kid, kind.name, kind.clientKind)
+        is EventKind.EpochChanged -> CameraEvent.EpochChanged(time, historyId, kind.epoch, kind.reason)
+        is EventKind.Update -> CameraEvent.Update(time, historyId, enumOf(kind.state, UpdateState.UNKNOWN), kind.version, kind.code)
+        EventKind.Unknown -> CameraEvent.Unknown(time, historyId, "unknown")
+    }
+
+    // ---- files (API §8) ----
+
+    fun side(c: CameraSide): CoreCamera = if (c == CameraSide.FRONT) CoreCamera.FRONT else CoreCamera.REAR
+
+    fun page(p: CoreFilesPage): FilePage = FilePage(p.items.map(::clip), p.nextCursor)
+
+    fun clip(c: CoreClip): Clip = Clip(
+        id = c.id,
+        category = ClipCategory.fromWire(c.category) ?: ClipCategory.NORMAL,
+        type = c.typeCode,
+        localTime = localTime(c.localTime),
+        index = c.index.toInt(),
+        durationS = c.durationS,
+        protected = c.protected ?: false,
+        reason = c.reason,
+        hashed = c.hashed ?: false,
+        files = c.files.mapNotNull { f ->
+            val side = CameraSide.fromWire(f.camera) ?: return@mapNotNull null
+            ClipFile(
+                side, f.name, f.path, f.sizeBytes.toLong(), instant(f.modifiedAt) ?: Instant.EPOCH,
+                if (f.kind == "photo") FileKind.PHOTO else FileKind.VIDEO, f.growing ?: false, f.thumb ?: false, f.lowResPath,
+            )
+        },
+    )
+
+    // ---- settings (API §10.1) ----
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun settings(text: String): SettingsDoc {
+        val root = json.parseToJsonElement(text).jsonObject
+        val schema = root["schema"]?.jsonArray.orEmpty().map { it.jsonObject }.map { o ->
+            SettingSpec(
+                id = o.str("id").orEmpty(),
+                group = o.str("group") ?: "Camera",
+                label = o.str("label") ?: o.str("id").orEmpty(),
+                help = o.str("help"),
+                type = when (o.str("type")) { "enum" -> SettingType.ENUM; "bool" -> SettingType.BOOL; "int" -> SettingType.INT; "string" -> SettingType.STRING; else -> SettingType.UNKNOWN },
+                options = (o["options"] as? JsonArray).orEmpty().map { it.jsonObject }.map { SettingOption(it.str("value").orEmpty(), it.str("label") ?: it.str("value").orEmpty()) },
+                min = (o["min"] as? JsonPrimitive)?.intOrNull,
+                max = (o["max"] as? JsonPrimitive)?.intOrNull,
+                apply = applyMode(o.str("apply")),
+            )
+        }
+        val values = (root["values"] as? JsonObject).orEmpty().mapValues { (_, v) -> scalar(v) }
+        return SettingsDoc(schema, values)
+    }
+
+    /** The PATCH body: values typed by the schema (bool and int as JSON, the rest as strings). */
+    fun settingsPatch(values: Map<String, String>, schema: List<SettingSpec>): String {
+        val types = schema.associate { it.id to it.type }
+        val obj = JsonObject(
+            values.mapValues { (id, v) ->
+                when (types[id]) {
+                    SettingType.BOOL -> v.toBooleanStrictOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v)
+                    SettingType.INT -> v.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(v)
+                    else -> JsonPrimitive(v)
+                }
+            },
+        )
+        return obj.toString()
+    }
+
+    fun applied(text: String): Map<String, ApplyMode> =
+        (json.parseToJsonElement(text) as? JsonObject).orEmpty().mapValues { (_, v) -> applyMode((v as? JsonPrimitive)?.contentOrNull) }
+
+    private fun applyMode(s: String?) = when (s) { "live" -> ApplyMode.LIVE; "restart" -> ApplyMode.RESTART; else -> ApplyMode.UNKNOWN }
+
+    private fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull
+
+    private fun scalar(v: JsonElement): String = when (v) {
+        is JsonPrimitive -> v.booleanOrNull?.toString() ?: v.longOrNull?.toString() ?: v.contentOrNull.orEmpty()
+        else -> v.toString()
+    }
+
+}

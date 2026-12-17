@@ -1,0 +1,190 @@
+package dtt.a800s.ui.settings
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dtt.a800s.camera.CameraAction
+import dtt.a800s.camera.Feature
+import dtt.a800s.camera.SettingSpec
+import dtt.a800s.camera.SettingType
+import dtt.a800s.ui.common.CardGroup
+import dtt.a800s.ui.common.DttIcons
+import dtt.a800s.ui.common.InfoRow
+import dtt.a800s.ui.common.SectionTitle
+import dtt.a800s.ui.common.SubScreen
+
+class SettingsNav(val back: () -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit)
+
+@Composable
+fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val dark by vm.prefs.darkTheme.collectAsStateWithLifecycle()
+    val car by vm.prefs.connectWithCar.collectAsStateWithLifecycle()
+    var choosing by remember { mutableStateOf<SettingSpec?>(null) }
+    var confirm by remember { mutableStateOf<CameraAction?>(null) }
+    var unpair by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val btPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        vm.prefs.setConnectWithCar(granted)
+    }
+
+    SubScreen("Settings", nav.back) {
+        ui.message?.let { m ->
+            Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(m, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = vm::messageShown) { Text("OK") }
+            }
+        }
+        // Camera settings come from the camera's own schema (API §10.1); the app hardcodes none.
+        val doc = ui.doc
+        if (doc == null) {
+            SectionTitle("Camera")
+            Text("Connect to the camera to change its settings.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            ui.groups.forEach { (group, specs) ->
+                SectionTitle(group)
+                CardGroup {
+                    specs.forEach { spec -> SettingRow(spec, doc.values[spec.id], pending = spec.id in ui.pending, onSet = { vm.set(spec.id, it) }, onChoose = { choosing = spec }) }
+                }
+            }
+        }
+
+        SectionTitle("This phone")
+        CardGroup {
+            ToggleRow(DttIcons.Bluetooth, "Connect when I get in the car", "When the phone joins the car's Bluetooth or Android Auto", car) { on ->
+                if (on && Build.VERSION.SDK_INT >= 31 &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    btPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    vm.prefs.setConnectWithCar(on)
+                }
+            }
+            InfoRow(DttIcons.Car, "Connect when driving starts", "Needs Google Play services activity recognition, which this app doesn't use") {
+                Switch(checked = false, onCheckedChange = null, enabled = false)
+            }
+            ToggleRow(DttIcons.Moon, "Dark theme", "Always dark, also when the phone is light", dark, onChange = vm.prefs::setDarkTheme)
+            NavRow(DttIcons.Bell, "Notification, tile and widget", "Quick ways to reach the camera", nav.system)
+        }
+
+        SectionTitle("Camera")
+        CardGroup {
+            NavRow(DttIcons.Info, "Health", "Storage, heat, power, GPS", nav.health)
+            if (Feature.UPDATE in ui.features) NavRow(DttIcons.Update, "Software update", null, nav.update)
+            if (Feature.ACTIONS in ui.features) {
+                NavRow(DttIcons.Camera, "Restart camera", null) { vm.action(CameraAction.REBOOT) }
+                NavRow(DttIcons.Storage, "Format card", "Erases every clip, also locked ones") { confirm = CameraAction.FORMAT_SD }
+                NavRow(DttIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET }
+            }
+            NavRow(DttIcons.Link, "Forget ${ui.cameraName ?: "camera"}", "Remove the pairing from this phone") { unpair = true }
+        }
+    }
+
+    choosing?.let { spec ->
+        val doc = ui.doc
+        AlertDialog(
+            onDismissRequest = { choosing = null },
+            title = { Text(spec.label) },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    spec.options.forEach { o ->
+                        Row(
+                            Modifier.heightIn(min = 48.dp).selectable(selected = doc?.values?.get(spec.id) == o.value, role = Role.RadioButton) {
+                                vm.set(spec.id, o.value); choosing = null
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = doc?.values?.get(spec.id) == o.value, onClick = null)
+                            Text(o.label, Modifier.padding(start = 12.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosing = null }) { Text("Cancel") } },
+        )
+    }
+    confirm?.let { a ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(if (a == CameraAction.FORMAT_SD) "Format the card?" else "Reset the camera?") },
+            text = { Text(if (a == CameraAction.FORMAT_SD) "Every clip on the card is erased, including locked ones." else "Settings and pairings are erased. Clips stay on the card.") },
+            confirmButton = { TextButton(onClick = { vm.action(a); confirm = null }) { Text(if (a == CameraAction.FORMAT_SD) "Format" else "Reset") } },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+        )
+    }
+    if (unpair) {
+        AlertDialog(
+            onDismissRequest = { unpair = false },
+            title = { Text("Forget this camera?") },
+            text = { Text("You'll need to pair again with the code on the camera.") },
+            confirmButton = { TextButton(onClick = { unpair = false; vm.unpair() }) { Text("Forget") } },
+            dismissButton = { TextButton(onClick = { unpair = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun SettingRow(spec: SettingSpec, value: String?, pending: Boolean, onSet: (String) -> Unit, onChoose: () -> Unit) {
+    when (spec.type) {
+        SettingType.BOOL -> ToggleRow(null, spec.label, spec.help, value == "true", enabled = !pending) { onSet(it.toString()) }
+        SettingType.ENUM -> {
+            val label = spec.options.firstOrNull { it.value == value }?.label ?: value
+            NavRow(null, spec.label, label, onChoose)
+        }
+        SettingType.INT -> {
+            val v = value?.toIntOrNull()
+            InfoRow(null, spec.label, listOfNotNull(v?.toString(), spec.help).joinToString(" · ")) {
+                TextButton(onClick = { v?.let { onSet(((it - 1).coerceAtLeast(spec.min ?: Int.MIN_VALUE)).toString()) } }, enabled = v != null && !pending) { Text("−") }
+                TextButton(onClick = { v?.let { onSet(((it + 1).coerceAtMost(spec.max ?: Int.MAX_VALUE)).toString()) } }, enabled = v != null && !pending) { Text("+") }
+            }
+        }
+        // Strings (names, Wi-Fi credentials) and unknown types are shown, not edited, in this skeleton.
+        SettingType.STRING, SettingType.UNKNOWN -> InfoRow(null, spec.label, value)
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    title: String,
+    sub: String?,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    InfoRow(icon, title, sub, modifier = Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)) {
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+    }
+}
+
+@Composable
+private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector?, title: String, sub: String?, onClick: () -> Unit) {
+    InfoRow(icon, title, sub, modifier = Modifier.clickable(onClick = onClick)) { Icon(DttIcons.ChevronRight, contentDescription = null) }
+}

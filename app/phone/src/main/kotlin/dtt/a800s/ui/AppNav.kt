@@ -1,0 +1,129 @@
+package dtt.a800s.ui
+
+import android.os.Build
+import android.os.SystemClock
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.navigation3.runtime.NavKey
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.ui.NavDisplay
+import dtt.a800s.AppContainer
+import dtt.a800s.camera.ClipCategory
+import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.SimulatedCameraLink
+import dtt.a800s.ui.health.HealthScreen
+import dtt.a800s.ui.home.HomeNav
+import dtt.a800s.ui.home.HomeScreen
+import dtt.a800s.ui.home.HomeViewModel
+import dtt.a800s.ui.library.LibraryScreen
+import dtt.a800s.ui.library.LibraryViewModel
+import dtt.a800s.ui.library.ViewerScreen
+import dtt.a800s.ui.library.ViewerViewModel
+import dtt.a800s.ui.live.LiveScreen
+import dtt.a800s.ui.live.LiveViewModel
+import dtt.a800s.ui.pair.PairScreen
+import dtt.a800s.ui.pair.PairingViewModel
+import dtt.a800s.ui.settings.SettingsNav
+import dtt.a800s.ui.settings.SettingsScreen
+import dtt.a800s.ui.settings.SettingsViewModel
+import dtt.a800s.ui.system.SystemScreen
+import dtt.a800s.ui.trips.TripsScreen
+import dtt.a800s.ui.trips.TripsViewModel
+import dtt.a800s.ui.update.UpdateScreen
+import dtt.a800s.ui.update.UpdateViewModel
+import kotlinx.serialization.Serializable
+
+/** Hub navigation (no tab bar): Home is the root; every other screen sits one or two levels below. */
+object Routes {
+    @Serializable data object Home : NavKey
+    @Serializable data object Live : NavKey
+    @Serializable data class Library(val category: String? = null) : NavKey
+    @Serializable data class Viewer(val clipId: String) : NavKey
+    @Serializable data object Trips : NavKey
+    @Serializable data object Health : NavKey
+    @Serializable data object Settings : NavKey
+    @Serializable data object System : NavKey
+    @Serializable data object Update : NavKey
+    @Serializable data object Pair : NavKey
+}
+
+@Composable
+fun AppNav(c: AppContainer) {
+    val session = c.connection
+    val connection by session.connection.collectAsStateWithLifecycle()
+    val backStack = rememberNavBackStack(if (connection is ConnectionState.NotPaired) Routes.Pair else Routes.Home)
+
+    // Forgetting the camera returns to pairing from anywhere.
+    LaunchedEffect(connection is ConnectionState.NotPaired) {
+        if (connection is ConnectionState.NotPaired && backStack.lastOrNull() != Routes.Pair) {
+            backStack.clear()
+            backStack.add(Routes.Pair)
+        }
+    }
+    fun go(k: NavKey) { backStack.add(k) }
+    fun back() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
+
+    NavDisplay(
+        backStack = backStack,
+        onBack = { back() },
+        entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator(), rememberViewModelStoreNavEntryDecorator()),
+        entryProvider = entryProvider {
+            entry<Routes.Home> {
+                val vm = viewModel { HomeViewModel(session, c.repository, c.updates, c.trips, SystemClock::elapsedRealtime) }
+                HomeScreen(
+                    vm,
+                    HomeNav(
+                        live = { go(Routes.Live) },
+                        library = { cat -> go(Routes.Library(cat?.wire)) },
+                        viewer = { go(Routes.Viewer(it)) },
+                        trips = { go(Routes.Trips) },
+                        health = { go(Routes.Health) },
+                        settings = { go(Routes.Settings) },
+                        update = { go(Routes.Update) },
+                        pair = { go(Routes.Pair) },
+                    ),
+                )
+            }
+            entry<Routes.Live> {
+                LiveScreen(viewModel { LiveViewModel(session, c.repository) }, ::back)
+            }
+            entry<Routes.Library> { k ->
+                val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files) }
+                LibraryScreen(vm, c.files, ::back) { go(Routes.Viewer(it)) }
+            }
+            entry<Routes.Viewer> { k ->
+                ViewerScreen(viewModel { ViewerViewModel(k.clipId, c.repository, session, c.files) }, c.files, ::back)
+            }
+            entry<Routes.Trips> {
+                TripsScreen(viewModel { TripsViewModel(c.trips, session) }, ::back)
+            }
+            entry<Routes.Health> { HealthScreen(session, ::back) }
+            entry<Routes.Settings> {
+                val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link) }
+                SettingsScreen(vm, SettingsNav(back = ::back, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) }))
+            }
+            entry<Routes.System> {
+                SystemScreen(c.fakeCamera, c.link as? SimulatedCameraLink, ::back)
+            }
+            entry<Routes.Update> {
+                UpdateScreen(viewModel { UpdateViewModel(c.repository, c.updates, session) }, ::back)
+            }
+            entry<Routes.Pair> {
+                val vm = viewModel { PairingViewModel(c.repository, c.link, c.pairingStore, session, clientName()) }
+                PairScreen(vm, vm.associationUi, c.fakeCamera) {
+                    backStack.clear()
+                    backStack.add(Routes.Home)
+                }
+            }
+        },
+    )
+}
+
+/** Shown in the camera's client list (API §3.3, 1–64 bytes). */
+private fun clientName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(48).ifEmpty { "Android phone" }

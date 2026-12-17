@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DTT</string>
+    <string name="camera_model">A800S</string>
+    <string name="channel_link">Camera connection</string>
+    <string name="channel_link_desc">Shown while the app holds the app-only Wi-Fi link to the camera.</string>
+    <string name="channel_events">Camera events</string>
+    <string name="channel_events_desc">Impacts and heat warnings from the camera.</string>
+    <string name="recording">Recording</string>
+    <string name="not_recording">Not recording</string>
+    <string name="connecting">Connecting…</string>
+    <string name="connecting_to">Connecting to %1$s…</string>
+    <string name="not_connected_to">%1$s · not connected</string>
+    <string name="link_explainer">Connected over the app-only link. Phone internet unchanged.</string>
+    <string name="lock_clip">Lock clip</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="tap_to_connect">Tap to connect</string>
+    <string name="tap_to_pair">Tap to pair</string>
+    <string name="tile_label">A800S</string>
+    <string name="widget_description">Camera status and Connect</string>
+    <string name="car_app_name">DTT A800S</string>
+</resources>

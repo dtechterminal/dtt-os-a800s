@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- JNA stays at 5.17.0 on purpose: core/README.md pins it for the UniFFI 0.33 bindings. -->
+    <issue id="NewerVersionAvailable">
+        <ignore regexp="net\.java\.dev\.jna:jna" />
+    </issue>
+</lint>

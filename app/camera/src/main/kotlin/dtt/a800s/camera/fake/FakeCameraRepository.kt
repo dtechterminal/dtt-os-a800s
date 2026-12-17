@@ -1,0 +1,786 @@
+package dtt.a800s.camera.fake
+
+import dtt.a800s.camera.Activity
+import dtt.a800s.camera.ApiError
+import dtt.a800s.camera.ApplyMode
+import dtt.a800s.camera.Battery
+import dtt.a800s.camera.ByteSink
+import dtt.a800s.camera.CameraAction
+import dtt.a800s.camera.CameraApiException
+import dtt.a800s.camera.CameraEvent
+import dtt.a800s.camera.CameraRepository
+import dtt.a800s.camera.CameraSide
+import dtt.a800s.camera.CameraState
+import dtt.a800s.camera.CameraUpdate
+import dtt.a800s.camera.Clip
+import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ClientCredentials
+import dtt.a800s.camera.ClipVerification
+import dtt.a800s.camera.DeleteResult
+import dtt.a800s.camera.DeviceInfo
+import dtt.a800s.camera.ErrorCodes
+import dtt.a800s.camera.Feature
+import dtt.a800s.camera.Feed
+import dtt.a800s.camera.FeedState
+import dtt.a800s.camera.FilePage
+import dtt.a800s.camera.FileQuery
+import dtt.a800s.camera.FilesSummary
+import dtt.a800s.camera.FragmentCheck
+import dtt.a800s.camera.Gps
+import dtt.a800s.camera.GpsFix
+import dtt.a800s.camera.GpsLog
+import dtt.a800s.camera.Hello
+import dtt.a800s.camera.HomeWifi
+import dtt.a800s.camera.HotspotSecurity
+import dtt.a800s.camera.IncidentPack
+import dtt.a800s.camera.LinkBinding
+import dtt.a800s.camera.LiveFrame
+import dtt.a800s.camera.MomentAck
+import dtt.a800s.camera.NotEventResult
+import dtt.a800s.camera.PairingBundle
+import dtt.a800s.camera.PairingSession
+import dtt.a800s.camera.PairingWindow
+import dtt.a800s.camera.PairingWindowState
+import dtt.a800s.camera.Power
+import dtt.a800s.camera.PowerSource
+import dtt.a800s.camera.Recording
+import dtt.a800s.camera.RecordingMode
+import dtt.a800s.camera.RecordingState
+import dtt.a800s.camera.SdCard
+import dtt.a800s.camera.SdState
+import dtt.a800s.camera.SettingType
+import dtt.a800s.camera.SettingsDoc
+import dtt.a800s.camera.Still
+import dtt.a800s.camera.StillSize
+import dtt.a800s.camera.Thermal
+import dtt.a800s.camera.TimeResult
+import dtt.a800s.camera.TimeSource
+import dtt.a800s.camera.TransferProgress
+import dtt.a800s.camera.UpdateBrief
+import dtt.a800s.camera.UpdatePackage
+import dtt.a800s.camera.UpdateState
+import dtt.a800s.camera.UpdateStatus
+import dtt.a800s.camera.WifiMode
+import dtt.a800s.camera.WifiStatus
+import dtt.a800s.camera.logic.ClipNames
+import dtt.a800s.camera.logic.Trips
+import dtt.a800s.camera.logic.fmt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.security.MessageDigest
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.math.max
+import kotlin.random.Random
+
+/**
+ * A simulated A800S running DTT OS, so every screen works in the emulator and view models can be
+ * tested on the JVM. It follows API v1 behaviour where it matters to the app: the pairing window,
+ * a new code after a wrong one, 5 attempts, `pairing_mode`, still ETags and refresh hints, live
+ * stop rules, protected clips, Not an event, and settings validation.
+ *
+ * It is not a protocol implementation: no HTTP, no HMAC, no SPAKE2, no fMP4. Live video is a
+ * sequence of JPEG frames with `format = "jpeg"`, and Incident packs are marked `"simulated": true`.
+ *
+ * @param scope runs delayed camera-side work (mark windows, update install). Tests pass their own.
+ * @param clock wall clock for the camera's notion of now; delays use coroutine time.
+ */
+class FakeCameraRepository(
+    private val frames: FrameSource,
+    private val scope: CoroutineScope,
+    private val clock: () -> Instant = Instant::now,
+    private val zone: ZoneId = ZoneId.systemDefault(),
+    private val config: Config = Config(),
+) : CameraRepository {
+
+    data class Config(
+        /** Added to every call, so loading states are visible in the emulator. Tests use 0. */
+        val latencyMs: Long = 120,
+        /** Move the car, drift temperatures and fill the card while the events stream is collected. */
+        val simulateDriving: Boolean = true,
+        /** How long Mark this moment takes to report its clips (the real post window is 10–60 s). */
+        val markWindowMs: Long = 3_000,
+        val seed: Int = 7,
+        /** The live frame interval. */
+        val liveFrameMs: Long = 125,
+        /** API §7: the server ends a stream after 10 minutes (`session_limit`). */
+        val liveSessionLimitMs: Long = 10 * 60_000,
+        /** Start with the pairing window open (a camera nobody has paired yet). */
+        val startInPairingMode: Boolean = true,
+        /** Bytes actually written by a simulated download (the listed sizes are realistic, the data is not). */
+        val downloadBytesCap: Long = 2L * 1024 * 1024,
+    )
+
+    val data = FakeData(clock(), zone)
+    private val random = Random(config.seed)
+    private val lock = Any()
+
+    // ---- identity ----
+    val cameraId = "7f2c1c0e5b7d2468"
+    val ssid = "DTT-A800S-7F2C"
+    val bssid = "02:3c:7a:91:7f:2c"
+    private val passphrase = "k7m2p-xq4rt-9hnwe-c3vja"
+    private var epoch = hex(8)
+    private val deviceKey = ByteArray(32) { (it * 7 + 3).toByte() }
+    private val deviceKeyId = sha256(deviceKey).copyOf(8).toHex()
+
+    // ---- what the camera display shows during pairing ----
+
+    /** The simulated camera display (the pairing code), shown by the app's fake-mode hint. */
+    data class Display(val pairingOpen: Boolean, val code: String?, val expiresAt: Instant?, val attemptsLeft: Int)
+
+    private val _display = MutableStateFlow(Display(false, null, null, 0))
+    val display: StateFlow<Display> = _display.asStateFlow()
+
+    private data class PendingSession(val sid: String, val code: String, val clientName: String)
+
+    private var session: PendingSession? = null
+    private val pendingKeys = mutableMapOf<String, ByteArray>()
+    private val clients = mutableMapOf<String, ByteArray>()
+    private var lastStartAt: Instant? = null
+
+    // ---- link ----
+    private var binding: LinkBinding? = null
+
+    // ---- camera state ----
+    private val _state = MutableStateFlow(initialState())
+    val state: StateFlow<CameraState> = _state.asStateFlow()
+    private val updates = MutableSharedFlow<CameraUpdate>(extraBufferCapacity = 64)
+    private var historyId = 200L
+    private val history = mutableListOf<CameraEvent>()
+
+    private val clips: MutableList<Clip> = data.initialClips()
+    private val settingsValues = data.initialValues.toMutableMap()
+    private var momentId = 6L
+    private var updateStatus = UpdateStatus(UpdateState.IDLE, "0.2.4", 2)
+    private var liveViewers = 0
+    private var stillCounter = 0L
+
+    init {
+        if (config.startInPairingMode) openPairingWindow()
+        for (c in clips.filter { it.category == ClipCategory.EVENT || it.type == "PA" }.sortedBy { it.localTime }) {
+            val t = c.localTime.atZone(zone).toInstant()
+            history += CameraEvent.GSensor(t, ++historyId, c.gPeak ?: 0.6, c.type == "PA", listOf(c.id))
+        }
+    }
+
+    // ================= controls for the emulator and tests =================
+
+    /** The user pressed *Pair phone* on the camera (API §3.2 step 1). */
+    fun openPairingWindow() = synchronized(lock) {
+        _display.value = Display(true, newCode(), clock() + Duration.ofSeconds(120), 5)
+        session = null
+        setWifiMode(WifiMode.PAIRING)
+    }
+
+    /** An impact while driving or parked (API §5.3 `gsensor`). Adds a protected event clip. */
+    fun simulateImpact(gPeak: Double = 0.9, parking: Boolean = false): Clip {
+        val now = LocalDateTime.ofInstant(clock(), zone).withNano(0)
+        val clip = synchronized(lock) {
+            val c = data.clip(if (parking) "PA" else "EV", now, nextIndex(), 60.0,
+                if (parking) Scene.NIGHT_FRONT to Scene.NIGHT_REAR else Scene.DUSK_FRONT to Scene.DUSK_REAR,
+                reason = if (parking) "parking" else "gsensor", gPeak = gPeak)
+            clips.add(0, c)
+            c
+        }
+        emitEvent(CameraEvent.GSensor(clock(), ++historyId, gPeak, parking, listOf(clip.id)))
+        return clip
+    }
+
+    /** Heat steps 0–3 (API §5.2 `thermal`). Step 2+ ends live video. */
+    fun setHeatStep(step: Int) {
+        val prev = _state.value.thermal?.step ?: 0
+        val actions = buildSet {
+            if (step >= 1) add("screen_dim")
+            if (step >= 2) { add("live_off"); add("downloads_paused") }
+            if (step >= 3) { add("rear_off"); add("shutdown_pending") }
+        }
+        val names = listOf("normal", "warm", "hot", "critical")
+        setSection { it.copy(thermal = it.thermal!!.copy(step = step, stepName = names[step.coerceIn(0, 3)], actions = actions, socC = 52.0 + step * 12)) }
+        if (step != prev) emitEvent(CameraEvent.Heat(clock(), ++historyId, step, prev, actions))
+    }
+
+    fun setRearCamera(state: FeedState) = setSection { it.copy(cameras = it.cameras + (CameraSide.REAR to it.cameras.getValue(CameraSide.REAR).copy(state = state))) }
+
+    /** Phase 1 cameras (stock `cardv`) have no stills, marks or hashing (API §1, feature flags). */
+    var features: Set<Feature> = Feature.entries.toSet()
+
+    // ================= CameraRepository =================
+
+    override fun bind(link: LinkBinding?) {
+        binding = link
+    }
+
+    override suspend fun hello(): Hello {
+        call(needsAuth = false)
+        val d = _display.value
+        val now = clock()
+        if (d.pairingOpen && d.expiresAt != null && now > d.expiresAt) closePairingWindow()
+        val dd = _display.value
+        return Hello(
+            api = 1, apiRevision = "1.0", product = "dtt-os-a800s", model = "A800S",
+            cameraId = cameraId, ssid = ssid, epoch = epoch, time = now,
+            timeValid = _state.value.device?.timeValid ?: false,
+            paired = clients.isNotEmpty(),
+            pairing = if (dd.pairingOpen) {
+                PairingWindow(PairingWindowState.OPEN, max(0, Duration.between(now, dd.expiresAt).seconds.toInt()), dd.attemptsLeft)
+            } else {
+                PairingWindow(PairingWindowState.CLOSED)
+            },
+            features = features,
+        )
+    }
+
+    override suspend fun pairStart(clientName: String, code: String): PairingSession {
+        call(needsAuth = false)
+        val d = _display.value
+        val now = clock()
+        if (!d.pairingOpen) throw CameraApiException(ErrorCodes.PAIRING_CLOSED, "No pairing window is open.", 409)
+        if (d.expiresAt != null && now > d.expiresAt) {
+            closePairingWindow()
+            throw CameraApiException(ErrorCodes.PAIRING_CLOSED, "The code expired.", 409)
+        }
+        val last = lastStartAt
+        if (last != null && Duration.between(last, now).toMillis() < 1000) {
+            throw CameraApiException(ErrorCodes.RATE_LIMITED, "At most one start per second.", 429, retryAfterS = 1)
+        }
+        require(clientName.toByteArray().size in 1..64) { "client_name must be 1–64 bytes" }
+        lastStartAt = now
+        val s = PendingSession(hex(16), code, clientName)
+        session = s
+        return PairingSession(s.sid, 30)
+    }
+
+    override suspend fun pairFinish(session: PairingSession): PairingBundle {
+        call(needsAuth = false)
+        val s = this.session
+        if (s == null || s.sid != session.sessionId) throw CameraApiException(ErrorCodes.SESSION_REPLACED, "Session replaced or expired.", 409)
+        this.session = null
+        val d = _display.value
+        if (s.code != d.code) {
+            val left = d.attemptsLeft - 1
+            if (left <= 0) {
+                closePairingWindow()
+                throw CameraApiException(ErrorCodes.TOO_MANY_ATTEMPTS, "Too many wrong codes. Start pairing again on the camera.", 429)
+            }
+            // A wrong code counts as one attempt; the camera shows a new code with a new 2:00.
+            _display.value = d.copy(code = newCode(), expiresAt = clock() + Duration.ofSeconds(120), attemptsLeft = left)
+            throw CameraApiException(ErrorCodes.BAD_SIGNATURE, "Wrong code.", 401, details = mapOf("attempts_left" to left.toString()))
+        }
+        val kid = hex(8)
+        val key = Random(s.sid.hashCode()).nextBytes(32)
+        pendingKeys[kid] = key
+        return PairingBundle(
+            credentials = ClientCredentials(kid, key),
+            cameraId = cameraId, cameraName = ssid, ssid = ssid, passphrase = passphrase,
+            security = HotspotSecurity.WPA2_PSK, bssid = bssid, address = "192.168.1.1", port = 8080,
+            deviceKey = deviceKey, deviceKeyId = deviceKeyId,
+        )
+    }
+
+    override suspend fun pairConfirm(bundle: PairingBundle) {
+        call(needsAuth = false)
+        val kid = bundle.credentials.kid
+        val key = pendingKeys.remove(kid) ?: throw CameraApiException("unknown_key", "Key not pending.", 401)
+        if (!key.contentEquals(bundle.credentials.apiKey)) throw CameraApiException(ErrorCodes.BAD_SIGNATURE, "Signature mismatch.", 401)
+        clients[kid] = key
+        emitEvent(CameraEvent.Client(clock(), ++historyId, "paired", kid, "phone", "phone"))
+        closePairingWindow()
+    }
+
+    /** Registers a key as already paired (a phone that paired in an earlier run of the app). */
+    fun trustClient(credentials: ClientCredentials) {
+        clients[credentials.kid] = credentials.apiKey
+        if (_display.value.pairingOpen) closePairingWindow()
+    }
+
+    override fun events(): Flow<CameraUpdate> = channelFlow {
+        call(needsAuth = true)
+        setSection { it.copy(activity = it.activity!!.copy(eventClients = it.activity.eventClients + 1)) }
+        // Subscribe before the snapshot goes out, so changes made in reaction to it are not lost.
+        val relay = launch(start = CoroutineStart.UNDISPATCHED) { updates.collect { send(it) } }
+        send(CameraUpdate.State(_state.value))
+        val ticker = if (config.simulateDriving) launch { drive() } else null
+        awaitClose {
+            relay.cancel()
+            ticker?.cancel()
+            setSection { it.copy(activity = it.activity!!.copy(eventClients = max(0, it.activity.eventClients - 1))) }
+        }
+    }
+
+    override suspend fun status(): CameraState {
+        call(needsAuth = true)
+        return _state.value
+    }
+
+    override suspend fun eventHistory(afterId: Long?, limit: Int): List<CameraEvent> {
+        call(needsAuth = true)
+        return synchronized(lock) { history.filter { afterId == null || (it.historyId ?: 0) > afterId }.takeLast(limit) }
+    }
+
+    override suspend fun still(camera: CameraSide, size: StillSize, ifNoneMatch: String?): Still {
+        call(needsAuth = true)
+        requireFeature(Feature.STILL)
+        val st = _state.value
+        if ((st.thermal?.step ?: 0) >= 3) throw CameraApiException(ErrorCodes.HEAT, "Too hot.", 503)
+        if (st.cameras[camera]?.state != FeedState.OK) throw CameraApiException(ErrorCodes.CAMERA_UNAVAILABLE, "No signal.", 503)
+        val refresh = if ((st.thermal?.step ?: 0) >= 1 || st.power?.source == PowerSource.BATTERY || st.sd?.state == SdState.SLOW) 5 else 3
+        // The camera encodes at most one frame per second; the counter advances with the wall clock.
+        val counter = clock().epochSecond
+        val scene = liveScene(camera)
+        val jpeg = frames.frame(scene, (counter % frames.count(scene)).toInt())
+        val etag = "\"$counter-${jpeg.size}\""
+        stillCounter++
+        if (ifNoneMatch == etag) return Still.NotModified(refresh)
+        return Still.Frame(jpeg, etag, Instant.ofEpochSecond(counter), refresh)
+    }
+
+    /** How many still requests the camera has served (tests check the UI-10 cadence with it). */
+    val stillRequests: Long get() = stillCounter
+
+    /** Live viewers right now (tests check that live stops when it should). */
+    val liveViewerCount: Int get() = liveViewers
+
+    override fun live(camera: CameraSide): Flow<LiveFrame> = flow {
+        call(needsAuth = true)
+        requireFeature(Feature.LIVE)
+        val admitted = synchronized(lock) {
+            if (liveViewers >= 2) false else { liveViewers++; true }
+        }
+        if (!admitted) {
+            emit(LiveFrame.End(ErrorCodes.TOO_MANY_VIEWERS, "At most 2 live viewers."))
+            return@flow
+        }
+        setSection { it.copy(activity = it.activity!!.copy(liveViewers = liveViewers)) }
+        try {
+            emit(LiveFrame.Meta(codec = "jpeg", width = 640, height = 360, format = "jpeg"))
+            var elapsed = 0L
+            var i = 0
+            while (true) {
+                val st = _state.value
+                if (PictureRulesBridge.heatEndsLive(st)) {
+                    emit(LiveFrame.End(ErrorCodes.HEAT, "Live view is off while the camera is hot."))
+                    return@flow
+                }
+                if (elapsed >= config.liveSessionLimitMs) {
+                    emit(LiveFrame.End(ErrorCodes.SESSION_LIMIT, "Live sessions last at most 10 minutes."))
+                    return@flow
+                }
+                val scene = liveScene(camera)
+                emit(LiveFrame.Media(frames.frame(scene, i % frames.count(scene)), keyFrame = true))
+                i++
+                delay(config.liveFrameMs)
+                elapsed += config.liveFrameMs
+            }
+        } finally {
+            synchronized(lock) { liveViewers = max(0, liveViewers - 1) }
+            setSection { it.copy(activity = it.activity!!.copy(liveViewers = liveViewers)) }
+        }
+    }
+
+    override suspend fun files(query: FileQuery): FilePage {
+        call(needsAuth = true)
+        requireFeature(Feature.FILES)
+        val all = synchronized(lock) {
+            clips.filter { c -> query.category == null || c.category == query.category }
+                .map { c -> if (query.camera == null) c else c.copy(files = c.files.filter { it.camera == query.camera }) }
+                .filter { it.files.isNotEmpty() }
+                .sortedWith(FakeData.NEWEST_FIRST)
+        }
+        val start = query.cursor?.let { cur -> all.indexOfFirst { it.id == cur }.takeIf { it >= 0 } } ?: 0
+        val limit = query.limit.coerceIn(1, 200)
+        val page = all.drop(start).take(limit)
+        val next = all.getOrNull(start + limit)?.id
+        return FilePage(page, next)
+    }
+
+    override suspend fun filesSummary(): List<FilesSummary> {
+        call(needsAuth = true)
+        return synchronized(lock) {
+            clips.flatMap { c -> c.files.map { c.category to it } }
+                .groupBy { (cat, f) -> cat to f.camera }
+                .map { (k, v) -> FilesSummary(k.first, k.second, v.size, v.sumOf { it.second.sizeBytes }) }
+        }
+    }
+
+    override suspend fun thumbnail(path: String): ByteArray? {
+        call(needsAuth = true)
+        if (Feature.THUMBS !in features) return null
+        val clip = synchronized(lock) { clips.firstOrNull { c -> c.files.any { it.path == path } } } ?: return null
+        val side = clip.files.first { it.path == path }.camera
+        val scene = data.sceneFor(clip.id, side)
+        return frames.frame(scene, (clip.index % frames.count(scene)))
+    }
+
+    override fun download(path: String, sink: ByteSink, resumeFrom: Long): Flow<TransferProgress> = flow {
+        call(needsAuth = true)
+        val file = synchronized(lock) { clips.flatMap { it.files }.firstOrNull { it.path == path || it.lowResPath == path } }
+            ?: throw CameraApiException("not_found", "No such file.", 404)
+        if (file.growing) throw CameraApiException(ErrorCodes.FILE_IN_USE, "Still being recorded.", 409)
+        val total = minOf(file.sizeBytes, config.downloadBytesCap)
+        var sent = resumeFrom.coerceIn(0, total)
+        val chunk = 256 * 1024
+        sink.open(append = sent > 0).use { out ->
+            val buf = ByteArray(chunk) { (it % 251).toByte() }
+            while (sent < total) {
+                val n = minOf(chunk.toLong(), total - sent).toInt()
+                out.write(buf, 0, n)
+                sent += n
+                val throttled = (_state.value.thermal?.actions ?: emptySet()).contains("downloads_paused")
+                emit(TransferProgress(sent, total, throttled = throttled))
+                delay(if (throttled) 1_000 else 60)
+            }
+        }
+        emit(TransferProgress(sent, total, done = true))
+    }
+
+    override suspend fun delete(paths: List<String>, ids: List<String>, includeProtected: Boolean): DeleteResult {
+        call(needsAuth = true)
+        require(paths.size + ids.size <= 500) { "at most 500 entries" }
+        val deleted = mutableListOf<String>()
+        val failed = mutableMapOf<String, ApiError>()
+        synchronized(lock) {
+            for (id in ids) {
+                val c = clips.firstOrNull { it.id == id }
+                when {
+                    c == null -> failed[id] = ApiError("not_found", "No such clip.")
+                    (c.protected || c.hashed) && !includeProtected -> failed[id] = ApiError(ErrorCodes.PROTECTED, "Protected clip.")
+                    c.files.any { it.growing } -> failed[id] = ApiError(ErrorCodes.FILE_IN_USE, "Still being recorded.")
+                    else -> { clips.remove(c); deleted += id }
+                }
+            }
+            for (p in paths) {
+                val c = clips.firstOrNull { cl -> cl.files.any { it.path == p } }
+                if (c == null) { failed[p] = ApiError("not_found", "No such file."); continue }
+                if ((c.protected || c.hashed) && !includeProtected) { failed[p] = ApiError(ErrorCodes.PROTECTED, "Protected clip."); continue }
+                val rest = c.files.filterNot { it.path == p }
+                clips.remove(c)
+                if (rest.isNotEmpty()) clips += c.copy(files = rest)
+                deleted += p
+            }
+            clips.sortWith(FakeData.NEWEST_FIRST)
+        }
+        return DeleteResult(deleted, failed)
+    }
+
+    override suspend fun gpsLogs(): List<GpsLog> {
+        call(needsAuth = true)
+        requireFeature(Feature.GPS)
+        return data.gpsLogs.reversed().map { (name, text) ->
+            GpsLog(name, text.length.toLong(), Instant.ofEpochSecond(text.lineSequence().last { it.isNotBlank() }.substringBefore(',').toLong()))
+        }
+    }
+
+    override suspend fun gpsLogText(name: String): String {
+        call(needsAuth = true)
+        return data.gpsLogs.firstOrNull { it.first == name }?.second ?: throw CameraApiException("not_found", "No such log.", 404)
+    }
+
+    override suspend fun markMoment(at: Instant?, preS: Int, postS: Int): MomentAck {
+        call(needsAuth = true)
+        requireFeature(Feature.MOMENTS)
+        if (preS !in 0..60 || postS !in 10..60) throw CameraApiException(ErrorCodes.INVALID_VALUE, "pre_s 0–60, post_s 10–60.", 400)
+        val id = ++momentId
+        val atLocal = LocalDateTime.ofInstant(at ?: clock(), zone).withNano(0)
+        setSection { it.copy(recording = it.recording!!.copy(eventActive = true)) }
+        scope.launch {
+            delay(config.markWindowMs)
+            val clip = synchronized(lock) {
+                val c = data.clip("MK", atLocal, nextIndex(), (preS + postS).toDouble(), liveScene(CameraSide.FRONT) to liveScene(CameraSide.REAR), reason = "marked")
+                clips.add(0, c)
+                clips.sortWith(FakeData.NEWEST_FIRST)
+                c
+            }
+            setSection { it.copy(recording = it.recording!!.copy(eventActive = false)) }
+            emitEvent(CameraEvent.MomentMarked(clock(), ++historyId, id, listOf(clip.id)))
+        }
+        return MomentAck(id, clipIdsPending = true)
+    }
+
+    override suspend fun notAnEvent(clipIds: List<String>): NotEventResult {
+        call(needsAuth = true)
+        requireFeature(Feature.NOT_EVENT)
+        val moved = mutableMapOf<String, String>()
+        val failed = mutableMapOf<String, ApiError>()
+        synchronized(lock) {
+            for (id in clipIds) {
+                val i = clips.indexOfFirst { it.id == id }
+                val c = clips.getOrNull(i)
+                if (c == null || (c.type != "EV" && c.type != "MK")) {
+                    failed[id] = ApiError(ErrorCodes.INVALID_VALUE, "Only EV and MK clips can be moved back.")
+                    continue
+                }
+                val n = data.clip("NO", c.localTime, c.index, c.durationS, data.sceneFor(c.id, CameraSide.FRONT) to data.sceneFor(c.id, CameraSide.REAR))
+                clips[i] = n
+                moved[id] = n.id
+            }
+            clips.sortWith(FakeData.NEWEST_FIRST)
+        }
+        if (moved.isNotEmpty()) emitEvent(CameraEvent.NotEvent(clock(), ++historyId, moved))
+        return NotEventResult(moved, failed)
+    }
+
+    override suspend fun buildIncidentPack(clipIds: List<String>, sink: ByteSink): IncidentPack {
+        call(needsAuth = true)
+        requireFeature(Feature.INCIDENT)
+        val chosen = synchronized(lock) { clipIds.map { id -> clips.firstOrNull { it.id == id } ?: throw CameraApiException("not_found", "No clip $id.", 404) } }
+        if (chosen.any { !it.hashed }) throw CameraApiException("not_hashed", "Only event and marked clips carry proof.", 404)
+        val entries = mutableListOf<Pair<String, ByteArray>>()
+        val verifications = mutableListOf<ClipVerification>()
+        for (c in chosen) for (f in c.files) {
+            // Stand-in content: the clip's thumbnail. A real pack holds the recording itself.
+            val body = frames.frame(data.sceneFor(c.id, f.camera), c.index % frames.count(data.sceneFor(c.id, f.camera)))
+            val manifest = """{"format":"dtt-incident-manifest-v1","camera_id":"$cameraId","device_key_id":"$deviceKeyId","clip_id":"${c.id}","reason":"${c.reason}","file":{"path":"${f.path}","size_bytes":${body.size},"sha256":"${sha256(body).toHex()}"},"hash_alg":"sha256","simulated":true}"""
+            entries += f.name to body
+            entries += "${f.name}.manifest.json" to manifest.toByteArray()
+            entries += "${f.name}.manifest.sig" to ByteArray(64)
+            verifications += ClipVerification(f.path, signatureValid = true, fragments = listOf(FragmentCheck.OK), wholeFileMatches = true)
+        }
+        val index = buildString {
+            append("""{"format":"dtt-incident-pack-v1","simulated":true,"camera_id":"$cameraId","device_key_id":"$deviceKeyId","created_at":"${clock()}","entries":[""")
+            append(entries.joinToString(",") { (n, b) -> """{"name":"$n","sha256":"${sha256(b).toHex()}"}""" })
+            append("]}")
+        }
+        val readme = "Simulated Incident pack from the DTT app's fake camera. Not evidence.\n" +
+            "Real packs: check each file with sha256sum against incident.json, and each manifest's Ed25519 signature with the device key.\n"
+        val all = listOf("incident.json" to index.toByteArray(), "README.txt" to readme.toByteArray()) + entries
+        var size = 0L
+        sink.open(append = false).use { out ->
+            val counting = object : java.io.FilterOutputStream(out) {
+                override fun write(b: Int) { size++; out.write(b) }
+                override fun write(b: ByteArray, off: Int, len: Int) { size += len; out.write(b, off, len) }
+            }
+            ZipOutputStream(counting).use { zip ->
+                for ((name, bytes) in all) {
+                    val e = ZipEntry(name)
+                    e.method = ZipEntry.STORED
+                    e.size = bytes.size.toLong()
+                    e.compressedSize = bytes.size.toLong()
+                    e.crc = CRC32().also { it.update(bytes) }.value
+                    zip.putNextEntry(e)
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
+            }
+        }
+        return IncidentPack("dtt-incident-pack-v1", all.map { it.first }, verifications, size)
+    }
+
+    override suspend fun settings(): SettingsDoc {
+        call(needsAuth = true)
+        return SettingsDoc(data.schema, synchronized(lock) { settingsValues.toMap() })
+    }
+
+    override suspend fun updateSettings(values: Map<String, String>): Map<String, ApplyMode> {
+        call(needsAuth = true)
+        val errors = mutableMapOf<String, String>()
+        for ((id, v) in values) {
+            val spec = data.schema.firstOrNull { it.id == id }
+            if (spec == null) { errors[id] = "unknown_setting"; continue }
+            val ok = when (spec.type) {
+                SettingType.BOOL -> v == "true" || v == "false"
+                SettingType.ENUM -> spec.options.any { it.value == v }
+                SettingType.INT -> v.toIntOrNull()?.let { n -> (spec.min == null || n >= spec.min) && (spec.max == null || n <= spec.max) } == true
+                else -> true
+            }
+            if (!ok) errors[id] = ErrorCodes.INVALID_VALUE
+        }
+        if (errors.isNotEmpty()) {
+            val code = if (errors.values.all { it == "unknown_setting" }) "unknown_setting" else ErrorCodes.INVALID_VALUE
+            throw CameraApiException(code, "Nothing applied.", 400, details = errors)
+        }
+        synchronized(lock) { settingsValues.putAll(values) }
+        values[FakeSettingIds.AUDIO]?.let { a -> setSection { it.copy(recording = it.recording!!.copy(audio = a == "true")) } }
+        return values.keys.associateWith { id -> data.schema.first { it.id == id }.apply }
+    }
+
+    override suspend fun action(action: CameraAction) {
+        call(needsAuth = true)
+        when (action) {
+            CameraAction.PHOTO -> {
+                val now = LocalDateTime.ofInstant(clock(), zone).withNano(0)
+                val c = data.clip("PH", now, nextIndex(), null, liveScene(CameraSide.FRONT) to liveScene(CameraSide.REAR))
+                synchronized(lock) { clips.add(0, c) }
+                emitEvent(CameraEvent.ClipSaved(clock(), clipId = c.id, category = "Photo"))
+            }
+            CameraAction.RECORD_START -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.RECORDING, since = clock())) }
+            CameraAction.RECORD_STOP -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.STOPPED, since = null)) }
+            CameraAction.REBOOT, CameraAction.FORMAT_SD, CameraAction.FACTORY_RESET -> Unit
+        }
+    }
+
+    override suspend fun setTime(utc: Instant, utcOffsetS: Int): TimeResult {
+        call(needsAuth = true)
+        if (utc.atZone(ZoneId.of("UTC")).year !in 2024..2099) throw CameraApiException(ErrorCodes.INVALID_VALUE, "Out of range.", 400)
+        epoch = hex(8)
+        setSection { it.copy(device = it.device!!.copy(time = utc, timeValid = true, timeSource = TimeSource.PHONE, utcOffsetS = utcOffsetS, epoch = epoch)) }
+        emitEvent(CameraEvent.EpochChanged(clock(), epoch = epoch, reason = "clock_set"))
+        return TimeResult(utc, epoch)
+    }
+
+    override suspend fun updateStatus(): UpdateStatus {
+        call(needsAuth = true)
+        return updateStatus
+    }
+
+    override fun uploadUpdate(pkg: UpdatePackage): Flow<TransferProgress> = flow {
+        call(needsAuth = true)
+        if ((_state.value.thermal?.step ?: 0) >= 2) throw CameraApiException(ErrorCodes.HEAT, "Too hot to update.", 503)
+        setUpdate(UpdateStatus(UpdateState.RECEIVING, updateStatus.currentVersion, updateStatus.currentCounter, pkg.version, pkg.sha256, 0))
+        var sent = 0L
+        val chunk = 512L * 1024
+        while (sent < pkg.sizeBytes) {
+            sent = minOf(pkg.sizeBytes, sent + chunk)
+            val pct = (sent * 100 / pkg.sizeBytes).toInt()
+            setUpdate(updateStatus.copy(progressPct = pct))
+            emit(TransferProgress(sent, pkg.sizeBytes))
+            delay(150)
+        }
+        setUpdate(updateStatus.copy(state = UpdateState.VERIFYING, progressPct = null))
+        delay(600)
+        if (!pkg.signatureValid) {
+            setUpdate(updateStatus.copy(state = UpdateState.FAILED, code = "bad_signature"))
+            throw CameraApiException("bad_signature", "Release signature does not verify.", 0)
+        }
+        setUpdate(updateStatus.copy(state = UpdateState.VERIFIED))
+        emit(TransferProgress(sent, pkg.sizeBytes, done = true))
+    }
+
+    override suspend fun installUpdate(sha256: String) {
+        call(needsAuth = true)
+        if (updateStatus.state != UpdateState.VERIFIED || updateStatus.stagedSha256 != sha256) {
+            throw CameraApiException(ErrorCodes.INVALID_VALUE, "Nothing verified to install.", 409)
+        }
+        if (_state.value.recording?.eventActive == true) throw CameraApiException(ErrorCodes.BUSY, "An event clip is being written.", 409)
+        val target = updateStatus.stagedVersion ?: return
+        setUpdate(updateStatus.copy(state = UpdateState.INSTALLING))
+        scope.launch {
+            delay(1_500)
+            setUpdate(updateStatus.copy(state = UpdateState.RESTARTING))
+            delay(2_000)
+            setUpdate(UpdateStatus(UpdateState.IDLE, target, updateStatus.currentCounter + 1))
+            setSection { it.copy(device = it.device!!.copy(osVersion = target)) }
+        }
+    }
+
+    // ================= internals =================
+
+    private suspend fun call(needsAuth: Boolean) {
+        if (config.latencyMs > 0) delay(config.latencyMs)
+        val b = binding ?: throw CameraApiException(ErrorCodes.NOT_CONNECTED, "No link to the camera.", 0)
+        if (needsAuth) {
+            if (_display.value.pairingOpen) throw CameraApiException(ErrorCodes.PAIRING_MODE, "The camera is pairing a phone.", 503, retryAfterS = 10)
+            val c = b.credentials ?: throw CameraApiException("auth_required", "Not paired.", 401)
+            val key = clients[c.kid] ?: throw CameraApiException("unknown_key", "Unknown or revoked key.", 401)
+            if (!key.contentEquals(c.apiKey)) throw CameraApiException(ErrorCodes.BAD_SIGNATURE, "Signature mismatch.", 401)
+        }
+    }
+
+    private fun requireFeature(f: Feature) {
+        if (f !in features) throw CameraApiException(ErrorCodes.NOT_SUPPORTED, "${f.wire} is not supported by this build.", 501)
+    }
+
+    private fun closePairingWindow() {
+        _display.value = Display(false, null, null, 0)
+        session = null
+        setWifiMode(WifiMode.HOTSPOT)
+    }
+
+    private fun setWifiMode(mode: WifiMode) = setSection { it.copy(wifi = it.wifi?.copy(mode = mode)) }
+
+    private fun newCode(): String = "%06d".fmt(random.nextInt(0, 1_000_000))
+
+    private fun nextIndex(): Int = synchronized(lock) { (clips.maxOfOrNull { it.index } ?: 100) + 1 }
+
+    private fun liveScene(camera: CameraSide): Scene {
+        val h = LocalDateTime.ofInstant(clock(), zone).hour
+        return when {
+            h in 7..16 -> if (camera == CameraSide.FRONT) Scene.DAY_FRONT else Scene.DAY_REAR
+            h in 17..19 -> if (camera == CameraSide.FRONT) Scene.DUSK_FRONT else Scene.DUSK_REAR
+            else -> if (camera == CameraSide.FRONT) Scene.NIGHT_FRONT else Scene.NIGHT_REAR
+        }
+    }
+
+    private fun setSection(f: (CameraState) -> CameraState) {
+        _state.update(f)
+        updates.tryEmit(CameraUpdate.State(_state.value))
+    }
+
+    private fun setUpdate(s: UpdateStatus) {
+        updateStatus = s
+        setSection { it.copy(update = UpdateBrief(s.state, s.stagedVersion ?: s.currentVersion, s.progressPct)) }
+    }
+
+    private fun emitEvent(e: CameraEvent) {
+        if (e.historyId != null) synchronized(lock) { history += e }
+        updates.tryEmit(CameraUpdate.Event(e, _state.value))
+    }
+
+    /** One step per second: position along the latest route, speed, temperatures, card space. */
+    private suspend fun drive() {
+        val route = Trips.compute(dtt.a800s.camera.logic.GpsLines.points(data.gpsLogs.last().second)).firstOrNull()?.points ?: return
+        var i = 0
+        while (true) {
+            val p = route[i % route.size]
+            setSection { s ->
+                val th = s.thermal!!
+                val wobble = ((i % 120) - 60) / 600.0
+                s.copy(
+                    gps = s.gps!!.copy(lat = p.lat, lon = p.lon, speedMps = (p.speed ?: 0.0) / 3.6, headingDeg = p.heading),
+                    thermal = th.copy(socC = (th.socC + wobble).coerceIn(30.0, 95.0), batteryC = (th.batteryC + wobble / 2).coerceIn(20.0, 70.0)),
+                    sd = if (i % 30 == 29) s.sd!!.copy(freeBytes = (s.sd.freeBytes - 64L * 1024 * 1024).coerceAtLeast(0)) else s.sd,
+                )
+            }
+            i += 1
+            delay(1_000)
+        }
+    }
+
+    private fun initialState(): CameraState {
+        val now = clock()
+        val total = 128_000_000_000L
+        return CameraState(
+            device = DeviceInfo(cameraId, "A800S", "0.2.4", "1.0", 8040, now - Duration.ofSeconds(3), timeValid = false,
+                timeSource = TimeSource.UNSET, utcOffsetS = zone.rules.getOffset(now).totalSeconds, epoch = epoch),
+            recording = Recording(RecordingState.RECORDING, RecordingMode.NORMAL, audio = true, since = now - Duration.ofMinutes(42), eventActive = false),
+            cameras = mapOf(
+                CameraSide.FRONT to Feed(FeedState.OK, "3840x2160", 30, "h265"),
+                CameraSide.REAR to Feed(FeedState.OK, "1920x1080", 30, "h265"),
+            ),
+            sd = SdCard(SdState.OK, total, (total * 0.38).toLong(), 9_800_000_000L, 21, loopOk = true, label = "SanDisk High Endurance 128 GB"),
+            gps = Gps(GpsFix.FIX_3D, 9, 12.9716, 77.5946, 13.0, 45.0, 0.9),
+            thermal = Thermal(0, "normal", 52.0, 41.0, emptySet()),
+            power = Power(PowerSource.ACC, acc = true, parking = false, battery = Battery(4100, charging = true, pct = 96), supplyMv = 12_600),
+            wifi = WifiStatus(WifiMode.HOTSPOT, "5ghz", 40, 1, HomeWifi(configured = true, connected = false, ssid = "Home")),
+            activity = Activity(0, 0, false, 0),
+            update = UpdateBrief(UpdateState.IDLE, "0.2.4"),
+        )
+    }
+
+    private fun hex(bytes: Int): String = random.nextBytes(bytes).toHex()
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".fmt(it.toInt() and 0xff) }
+
+    private fun sha256(b: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(b)
+}
+
+/** Shared with [dtt.a800s.camera.logic.PictureRules]: the camera ends live at heat step 2+ or `live_off`. */
+internal object PictureRulesBridge {
+    fun heatEndsLive(s: CameraState): Boolean = dtt.a800s.camera.logic.PictureRules.liveBlockedByHeat(s.thermal)
+}

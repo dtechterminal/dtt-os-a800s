@@ -1,0 +1,66 @@
+package dtt.a800s.connection
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.core.app.NotificationCompat
+import dtt.a800s.MainActivity
+import dtt.a800s.R
+import dtt.a800s.camera.CameraState
+import dtt.a800s.camera.RecordingState
+import dtt.a800s.ui.common.Format
+
+/** The ongoing notification (System board: "A800S · Recording · 41°", Lock clip, Disconnect). */
+object Notifications {
+    const val CHANNEL_LINK = "link"
+    const val CHANNEL_EVENTS = "events"
+    const val ID_LINK = 1
+
+    fun createChannels(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_LINK, context.getString(R.string.channel_link), NotificationManager.IMPORTANCE_LOW).apply {
+                description = context.getString(R.string.channel_link_desc)
+                setShowBadge(false)
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_EVENTS, context.getString(R.string.channel_events), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = context.getString(R.string.channel_events_desc)
+            },
+        )
+    }
+
+    fun link(context: Context, connection: ConnectionState, state: CameraState?, name: String): Notification {
+        val open = PendingIntent.getActivity(
+            context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val title = when (connection) {
+            is ConnectionState.Connected -> {
+                val rec = if (state?.recording?.state == RecordingState.RECORDING) context.getString(R.string.recording) else context.getString(R.string.not_recording)
+                val heat = state?.thermal?.let { " · " + Format.degrees(it.batteryC) } ?: ""
+                "$name · $rec$heat"
+            }
+            is ConnectionState.Connecting -> context.getString(R.string.connecting_to, name)
+            else -> context.getString(R.string.not_connected_to, name)
+        }
+        val b = NotificationCompat.Builder(context, CHANNEL_LINK)
+            .setSmallIcon(R.drawable.ic_stat_camera)
+            .setContentTitle(title)
+            .setContentText(context.getString(R.string.link_explainer))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(open)
+        if (connection is ConnectionState.Connected) {
+            b.addAction(R.drawable.ic_lock, context.getString(R.string.lock_clip), CameraConnectionService.pending(context, CameraConnectionService.ACTION_MARK))
+        }
+        b.addAction(R.drawable.ic_close, context.getString(R.string.disconnect), CameraConnectionService.pending(context, CameraConnectionService.ACTION_DISCONNECT))
+        return b.build()
+    }
+}

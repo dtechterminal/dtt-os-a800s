@@ -1,0 +1,107 @@
+package dtt.a800s
+
+import dtt.a800s.camera.FeedState
+import dtt.a800s.camera.TimeSource
+import dtt.a800s.connection.ConnectionManager
+import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.Want
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.testng.annotations.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class ConnectionManagerTest {
+
+    @Test
+    fun notPairedUntilAPairingIsStored() = runTest {
+        val rig = TestRig(this)
+        rig.manager.want(Want.UI)
+        runCurrent()
+        assertEquals(ConnectionState.NotPaired, rig.manager.connection.value)
+    }
+
+    @Test
+    fun connectsWhenWantedAndMapsCameraState() = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        assertIs<ConnectionState.Disconnected>(rig.manager.connection.value)
+        rig.manager.want(Want.UI)
+        advanceTimeBy(100)
+        assertIs<ConnectionState.Connected>(rig.manager.connection.value)
+        val s = assertNotNull(rig.manager.state.value)
+        assertEquals(FeedState.OK, s.cameras.values.first().state)
+        assertTrue(rig.manager.features.value.isNotEmpty())
+    }
+
+    @Test
+    fun releaseKeepsTheLinkForTheGraceThenDrops() = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        rig.manager.want(Want.UI)
+        advanceTimeBy(100)
+        rig.manager.release(Want.UI)
+        advanceTimeBy(9_000)
+        assertIs<ConnectionState.Connected>(rig.manager.connection.value, "kept during the 10 s grace (rotation, quick app switch)")
+        advanceTimeBy(1_500)
+        assertIs<ConnectionState.Disconnected>(rig.manager.connection.value)
+        assertNotNull(rig.prefs.lastSeenMs.value, "last seen remembered for Home and the widget")
+    }
+
+    @Test
+    fun anotherReasonKeepsTheLinkUp() = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        rig.manager.want(Want.UI)
+        rig.manager.want(Want.SERVICE)
+        advanceTimeBy(100)
+        rig.manager.release(Want.UI)
+        advanceTimeBy(30_000)
+        assertIs<ConnectionState.Connected>(rig.manager.connection.value)
+    }
+
+    @Test
+    fun reconnectsAfterTheWifiIsLost() = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        rig.manager.want(Want.UI)
+        advanceTimeBy(100)
+        rig.link.dropAll()
+        runCurrent()
+        assertIs<ConnectionState.Disconnected>(rig.manager.connection.value)
+        advanceTimeBy(1_100) // first backoff step is 1 s
+        assertIs<ConnectionState.Connected>(rig.manager.connection.value)
+    }
+
+    @Test
+    fun backoffFollowsTheApi() {
+        assertEquals(listOf(1_000L, 2_000, 4_000, 8_000, 15_000, 15_000), (1..6).map(ConnectionManager::backoffMs))
+    }
+
+    @Test
+    fun setsTheCameraClockWhenItIsNotSet() = runTest {
+        val rig = TestRig(this) // the simulated camera boots with no valid time and no GPS fix
+        rig.pairDirectly()
+        rig.manager.want(Want.UI)
+        advanceTimeBy(100)
+        val d = assertNotNull(rig.manager.state.value?.device)
+        assertTrue(d.timeValid, "the phone set the unset camera clock (API §10.3)")
+        assertEquals(TimeSource.PHONE, d.timeSource)
+        assertEquals(19_800, d.utcOffsetS)
+    }
+
+    @Test
+    fun unpairingStopsAndShowsNotPaired() = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        rig.manager.want(Want.UI)
+        advanceTimeBy(100)
+        rig.store.clear()
+        rig.manager.reloadPairing()
+        runCurrent()
+        assertEquals(ConnectionState.NotPaired, rig.manager.connection.value)
+    }
+}

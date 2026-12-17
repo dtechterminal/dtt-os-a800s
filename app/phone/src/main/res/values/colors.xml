@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- UI-1 fallback seed (indigo). -->
+    <color name="launcher_background">#FF4355B9</color>
+    <color name="window_dark">#FF121318</color>
+</resources>

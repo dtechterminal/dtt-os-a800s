@@ -1,0 +1,256 @@
+package dtt.a800s.connection
+
+import dtt.a800s.camera.CameraEvent
+import dtt.a800s.camera.CameraRepository
+import dtt.a800s.camera.CameraState
+import dtt.a800s.camera.CameraUpdate
+import dtt.a800s.camera.Feature
+import dtt.a800s.camera.LinkBinding
+import dtt.a800s.camera.logic.TimeSyncPolicy
+import dtt.a800s.data.PairedCamera
+import dtt.a800s.data.PairingStore
+import dtt.a800s.data.Prefs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+
+sealed interface ConnectionState {
+    data object NotPaired : ConnectionState
+    data class Disconnected(val lastSeen: Instant?, val problem: String? = null) : ConnectionState
+    data class Connecting(val attempt: Int) : ConnectionState
+    data class Connected(val networkHandle: Long, val since: Instant) : ConnectionState
+}
+
+/** Why the app wants the camera link. The link is held while any reason is active (API §5.1). */
+enum class Want { UI, SERVICE, CAR }
+
+/** What screens and system surfaces read. [ConnectionManager] implements it. */
+interface CameraSession {
+    val connection: StateFlow<ConnectionState>
+    val state: StateFlow<CameraState?>
+    val events: SharedFlow<CameraEvent>
+    val features: StateFlow<Set<Feature>>
+    val paired: StateFlow<PairedCamera?>
+    /** Chip and battery temperatures over the last hour, newest last (Health). */
+    val temperatures: StateFlow<List<TempSample>>
+
+    fun want(reason: Want)
+    fun release(reason: Want)
+    fun reloadPairing()
+
+    /** Drops any backoff wait and tries again now ("Connect" on Home, the tile, the widget). */
+    fun reconnect()
+}
+
+data class TempSample(val at: Instant, val socC: Double, val batteryC: Double)
+
+/**
+ * Holds the app-only link and the events stream while someone wants them, reconnecting with the
+ * backoff of API §5.1 (1, 2, 4, 8 s, capped at 15 s). On connect it reads `hello` for the feature
+ * flags and sets the camera's clock when API §10.3 says so.
+ */
+class ConnectionManager(
+    private val repo: CameraRepository,
+    private val link: CameraLink,
+    private val store: PairingStore,
+    private val prefs: Prefs,
+    private val scope: CoroutineScope,
+    private val clock: () -> Instant = Instant::now,
+    private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    /** Grace before dropping the link once nobody wants it (screen rotation, quick app switches). */
+    private val releaseGraceMs: Long = 10_000,
+) : CameraSession {
+
+    private val _paired = MutableStateFlow(store.load())
+    override val paired: StateFlow<PairedCamera?> = _paired.asStateFlow()
+
+    private val _connection = MutableStateFlow(initialState())
+    override val connection: StateFlow<ConnectionState> = _connection.asStateFlow()
+
+    private val _state = MutableStateFlow<CameraState?>(null)
+    override val state: StateFlow<CameraState?> = _state.asStateFlow()
+
+    private val _events = MutableSharedFlow<CameraEvent>(extraBufferCapacity = 32)
+    override val events: SharedFlow<CameraEvent> = _events.asSharedFlow()
+
+    private val _features = MutableStateFlow<Set<Feature>>(emptySet())
+    override val features: StateFlow<Set<Feature>> = _features.asStateFlow()
+
+    private val _temps = MutableStateFlow<List<TempSample>>(emptyList())
+    override val temperatures: StateFlow<List<TempSample>> = _temps.asStateFlow()
+
+    private val wants = mutableSetOf<Want>()
+    private var job: Job? = null
+    private var releaseJob: Job? = null
+
+    private fun initialState(): ConnectionState =
+        if (_paired.value == null) ConnectionState.NotPaired
+        else ConnectionState.Disconnected(prefs.lastSeenMs.value?.let(Instant::ofEpochMilli))
+
+    override fun reloadPairing() {
+        _paired.value = store.load()
+        if (_paired.value == null) {
+            stop()
+            _connection.value = ConnectionState.NotPaired
+        } else if (_connection.value == ConnectionState.NotPaired) {
+            _connection.value = ConnectionState.Disconnected(null)
+        }
+        if (wants.isNotEmpty()) start()
+    }
+
+    @Synchronized
+    override fun want(reason: Want) {
+        wants += reason
+        releaseJob?.cancel()
+        releaseJob = null
+        start()
+    }
+
+    @Synchronized
+    override fun release(reason: Want) {
+        wants -= reason
+        if (wants.isNotEmpty()) return
+        releaseJob?.cancel()
+        releaseJob = scope.launch {
+            if (reason == Want.UI) delay(releaseGraceMs)
+            synchronized(this@ConnectionManager) { if (wants.isEmpty()) stop() }
+        }
+    }
+
+    @Synchronized
+    override fun reconnect() {
+        if (_connection.value is ConnectionState.Connected) return
+        stop()
+        start()
+    }
+
+    /** Ends the link now (Disconnect in the notification, unpair). */
+    fun disconnectNow() {
+        synchronized(this) { wants.clear() }
+        stop()
+    }
+
+    private fun stop() {
+        job?.cancel()
+        job = null
+    }
+
+    private fun start() {
+        if (job?.isActive == true) return
+        if (_paired.value == null) {
+            _connection.value = ConnectionState.NotPaired
+            return
+        }
+        job = scope.launch { runLoop() }
+    }
+
+    private suspend fun runLoop() {
+        var attempt = 0
+        try {
+            while (true) {
+                val p = _paired.value ?: return
+                attempt++
+                _connection.value = ConnectionState.Connecting(attempt)
+                val problem = try {
+                    session(p)
+                    attempt = 0
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e.message ?: e.javaClass.simpleName
+                }
+                _connection.value = ConnectionState.Disconnected(lastSeen(), problem)
+                delay(backoffMs(attempt))
+            }
+        } finally {
+            if (_connection.value !is ConnectionState.NotPaired) {
+                _connection.value = ConnectionState.Disconnected(lastSeen())
+            }
+        }
+    }
+
+    private fun lastSeen(): Instant? = prefs.lastSeenMs.value?.let(Instant::ofEpochMilli)
+
+    /** One link-up period: join, bind, hello, events until the link or the socket drops. */
+    private suspend fun session(p: PairedCamera) {
+        val joined = link.join(JoinSpec(p.ssid, p.bssid, p.passphrase, p.security))
+        try {
+            repo.bind(LinkBinding(joined.networkHandle, p.address, p.port, p.credentials))
+            _features.value = repo.hello().features
+            _connection.value = ConnectionState.Connected(joined.networkHandle, clock())
+            coroutineScope {
+                val watcher = launch {
+                    joined.lost.first { it }
+                    throw LinkException(LinkException.Reason.UNAVAILABLE, "The camera's Wi-Fi was lost.")
+                }
+                var first = true
+                repo.events().collect { u ->
+                    onUpdate(u)
+                    if (first) {
+                        first = false
+                        maybeSetTime(u.state)
+                    }
+                }
+                watcher.cancel()
+            }
+        } finally {
+            repo.bind(null)
+            link.release(joined)
+            remember()
+        }
+    }
+
+    private fun onUpdate(u: CameraUpdate) {
+        _state.value = u.state
+        u.state.thermal?.let { t ->
+            val now = clock()
+            val cutoff = now.minusSeconds(3600)
+            val list = _temps.value
+            if (list.isEmpty() || now.epochSecond - list.last().at.epochSecond >= 10) {
+                _temps.value = (list + TempSample(now, t.socC, t.batteryC)).dropWhile { it.at < cutoff }
+            }
+        }
+        if (u is CameraUpdate.Event) _events.tryEmit(u.event)
+    }
+
+    private suspend fun maybeSetTime(s: CameraState) {
+        val now = clock()
+        if (Feature.TIME in _features.value && TimeSyncPolicy.shouldSet(s.device, s.gps, now)) {
+            runCatching { repo.setTime(now, zone().rules.getOffset(now).totalSeconds) }
+        }
+    }
+
+    private fun remember() {
+        val s = _state.value
+        val summary = s?.let { st ->
+            val rec = if (st.recording?.state == dtt.a800s.camera.RecordingState.RECORDING) "Recording" else "Not recording"
+            val heat = st.thermal?.let { " · %.0f°".format(java.util.Locale.ROOT, it.batteryC) } ?: ""
+            rec + heat
+        }
+        prefs.setLastSeen(clock().toEpochMilli(), summary)
+    }
+
+    companion object {
+        /** API §5.1: 1, 2, 4, 8 s, capped at 15 s. */
+        fun backoffMs(attempt: Int): Long = when {
+            attempt <= 1 -> 1_000
+            attempt == 2 -> 2_000
+            attempt == 3 -> 4_000
+            attempt == 4 -> 8_000
+            else -> 15_000
+        }
+    }
+}

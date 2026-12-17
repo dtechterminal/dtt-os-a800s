@@ -1,0 +1,225 @@
+package dtt.a800s.ui.home
+
+import dtt.a800s.camera.CameraApiException
+import dtt.a800s.camera.CameraRepository
+import dtt.a800s.camera.CameraSide
+import dtt.a800s.camera.ErrorCodes
+import dtt.a800s.camera.Feature
+import dtt.a800s.camera.LiveFrame
+import dtt.a800s.camera.Still
+import dtt.a800s.camera.StillSize
+import dtt.a800s.camera.logic.PictureRules
+import dtt.a800s.connection.CameraSession
+import dtt.a800s.connection.ConnectionState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
+import java.time.Instant
+
+/**
+ * Drives the Home picture by UI-10 ([PictureRules]): stills every 2–5 s while the picture is on
+ * screen, live after a tap or 8 s of sustained view, nothing when the sheet is raised, another
+ * screen is on top, the app is in the background or the screen is off.
+ */
+class PictureController(
+    private val session: CameraSession,
+    private val repo: CameraRepository,
+    private val scope: CoroutineScope,
+    private val nowMs: () -> Long,
+) {
+    data class Picture(
+        val mode: PictureRules.Mode = PictureRules.Mode.OFF,
+        val front: ByteArray? = null,
+        val rear: ByteArray? = null,
+        val refreshS: Int = PictureRules.DEFAULT_REFRESH_S,
+        val capturedAt: Instant? = null,
+        /** Why the picture is not live or not updating (heat, viewers, no rear camera). */
+        val note: String? = null,
+        val rearAvailable: Boolean = true,
+    )
+
+    private val foreground = MutableStateFlow(false)
+    private val onScreen = MutableStateFlow(true)
+    private val sheetRaised = MutableStateFlow(false)
+    private val liveTapped = MutableStateFlow(false)
+    private val liveBlockedUntil = MutableStateFlow(0L)
+
+    private val _picture = MutableStateFlow(Picture())
+    val picture: StateFlow<Picture> = _picture.asStateFlow()
+
+    private var visibleSince: Long? = null
+    private var frontEtag: String? = null
+    private var rearEtag: String? = null
+
+    fun setForeground(v: Boolean) { foreground.value = v }
+    fun setOnScreen(v: Boolean) { onScreen.value = v }
+    fun setSheetRaised(v: Boolean) { sheetRaised.value = v }
+    fun setLiveTapped(v: Boolean) { liveTapped.value = v }
+
+    private data class Inputs(
+        val foreground: Boolean,
+        val onScreen: Boolean,
+        val sheetRaised: Boolean,
+        val connected: Boolean,
+        val features: Set<Feature>,
+        val heatBlocked: Boolean,
+        val blockedUntil: Long,
+        val tapped: Boolean,
+    )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun start() {
+        val ui = combine(foreground, onScreen, sheetRaised, liveTapped) { f, o, s, t -> listOf(f, o, s, t) }
+        val cam = combine(
+            session.connection.map { it is ConnectionState.Connected }.distinctUntilChanged(),
+            session.features,
+            session.state.map { PictureRules.liveBlockedByHeat(it?.thermal) }.distinctUntilChanged(),
+            liveBlockedUntil,
+        ) { c, feats, heat, until -> Triple(c, feats, heat) to until }
+        scope.launch {
+            combine(ui, cam) { u, (c, until) ->
+                Inputs(u[0], u[1], u[2], c.first, c.second, c.third, until, u[3])
+            }.distinctUntilChanged().collectLatest { run(it) }
+        }
+    }
+
+    private fun situation(i: Inputs): PictureRules.Situation {
+        val visible = i.foreground && i.onScreen && !i.sheetRaised && i.connected
+        visibleSince = if (visible) (visibleSince ?: nowMs()) else null
+        return PictureRules.Situation(
+            foreground = i.foreground,
+            pictureOnScreen = i.onScreen,
+            sheetRaised = i.sheetRaised,
+            connected = i.connected,
+            // Before hello has answered, assume a full build; the camera answers 501 otherwise.
+            stillSupported = i.features.isEmpty() || Feature.STILL in i.features,
+            liveSupported = i.features.isEmpty() || Feature.LIVE in i.features,
+            liveBlocked = i.heatBlocked || nowMs() < i.blockedUntil,
+            liveTapped = i.tapped,
+            visibleSinceMs = visibleSince,
+        )
+    }
+
+    private suspend fun run(i: Inputs) {
+        val heatNote = if (i.heatBlocked) "Live view is off while the camera is hot" else null
+        while (true) {
+            // Re-read the values live() itself changes, so a refused stream falls back to stills
+            // instead of retrying at once.
+            val s = situation(i.copy(blockedUntil = liveBlockedUntil.value, tapped = liveTapped.value))
+            when (PictureRules.mode(s, nowMs())) {
+                PictureRules.Mode.OFF -> {
+                    _picture.update { it.copy(mode = PictureRules.Mode.OFF) }
+                    awaitCancellation()
+                }
+                PictureRules.Mode.STILL -> {
+                    _picture.update { it.copy(mode = PictureRules.Mode.STILL, note = heatNote ?: it.note.takeIf { _ -> nowMs() < i.blockedUntil }) }
+                    stills(PictureRules.nextChangeAtMs(s, nowMs()))
+                }
+                PictureRules.Mode.LIVE -> {
+                    _picture.update { it.copy(mode = PictureRules.Mode.LIVE, note = null) }
+                    live()
+                    yield() // let a changed input (heat, block, sheet) cancel this run first
+                }
+            }
+        }
+    }
+
+    /** Refreshes front and rear stills until [untilMs] (the dwell running out), or forever. */
+    private suspend fun stills(untilMs: Long?) {
+        while (untilMs == null || nowMs() < untilMs) {
+            var refresh = PictureRules.DEFAULT_REFRESH_S
+            try {
+                val f = repo.still(CameraSide.FRONT, StillSize.SMALL, frontEtag)
+                refresh = PictureRules.refreshIntervalS(f.refreshS)
+                if (f is Still.Frame) {
+                    frontEtag = f.etag
+                    _picture.update { it.copy(front = f.jpeg, capturedAt = f.capturedAt) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CameraApiException) {
+                _picture.update { it.copy(note = stillProblem(e)) }
+            }
+            rearStill()
+            _picture.update { it.copy(refreshS = refresh) }
+            val wait = refresh * 1000L
+            delay(if (untilMs == null) wait else minOf(wait, (untilMs - nowMs()).coerceAtLeast(0)))
+        }
+    }
+
+    private suspend fun rearStill() {
+        try {
+            when (val r = repo.still(CameraSide.REAR, StillSize.SMALL, rearEtag)) {
+                is Still.Frame -> {
+                    rearEtag = r.etag
+                    _picture.update { it.copy(rear = r.jpeg, rearAvailable = true) }
+                }
+                is Still.NotModified -> Unit
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CameraApiException) {
+            if (e.code == ErrorCodes.CAMERA_UNAVAILABLE) _picture.update { it.copy(rearAvailable = false) }
+        }
+    }
+
+    private fun stillProblem(e: CameraApiException): String = when (e.code) {
+        ErrorCodes.HEAT -> "The camera is too hot for pictures"
+        ErrorCodes.CAMERA_UNAVAILABLE -> "No picture from the camera"
+        ErrorCodes.NOT_SUPPORTED -> "This camera build has no still picture; tap for live"
+        else -> "Picture unavailable (${e.code})"
+    }
+
+    /** One live stream (front). Returns to re-evaluate after the server ends it with a reconnectable code. */
+    private suspend fun live() {
+        var end: LiveFrame.End? = null
+        try {
+            repo.live(CameraSide.FRONT)
+                .transformWhile { f -> if (f is LiveFrame.End) { end = f; false } else { emit(f); true } }
+                .collect { f -> if (f is LiveFrame.Media) _picture.update { it.copy(front = f.bytes, capturedAt = null) } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CameraApiException) {
+            block(15_000, "Live view unavailable (${e.code})")
+            return
+        }
+        val e = end
+        if (e == null) { // the stream closed without a reason: reconnect if still wanted, gently
+            delay(1_000)
+            return
+        }
+        when (val a = PictureRules.onLiveEnded(e.code)) {
+            PictureRules.EndAction.Reconnect -> delay(250)
+            PictureRules.EndAction.StillsUntilCool -> block(60_000, "Live view is off while the camera is hot")
+            is PictureRules.EndAction.StillsFor -> block(a.retryAfterMs, endNote(e.code))
+        }
+    }
+
+    private fun endNote(code: String) = when (code) {
+        ErrorCodes.TOO_MANY_VIEWERS -> "Two phones are already watching live"
+        else -> "Live view stopped ($code)"
+    }
+
+    private fun block(ms: Long, note: String) {
+        _picture.update { it.copy(note = note) }
+        liveTapped.value = false
+        liveBlockedUntil.value = nowMs() + ms
+        scope.launch {
+            delay(ms)
+            if (nowMs() >= liveBlockedUntil.value) liveBlockedUntil.value = 0
+        }
+    }
+}

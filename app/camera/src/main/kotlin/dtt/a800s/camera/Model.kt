@@ -1,0 +1,471 @@
+package dtt.a800s.camera
+
+import java.time.Instant
+import java.time.LocalDateTime
+
+// Types mirroring docs/API.md v1. Names follow the API's snake_case fields in camelCase.
+// Unknown enum values from the camera map to UNKNOWN (API §1, "Versioning"), never to a failure.
+
+/** `front` or `rear` in API paths (CONTRACTS: folders `Front`/`Back`, letters `F`/`B`). */
+enum class CameraSide(val wire: String) {
+    FRONT("front"),
+    REAR("rear");
+
+    companion object {
+        fun fromWire(s: String): CameraSide? = entries.firstOrNull { it.wire == s }
+    }
+}
+
+/** `GET /api/v1/hello` feature flags (API §1). Clients hide what is absent. */
+enum class Feature(val wire: String) {
+    EVENTS("events"), STILL("still"), LIVE("live"), FILES("files"), GPS("gps"), THUMBS("thumbs"),
+    MOMENTS("moments"), NOT_EVENT("not_event"), INCIDENT("incident"), SETTINGS("settings"),
+    ACTIONS("actions"), TIME("time"), NETWORK("network"), CLIENTS("clients"), UPDATE("update");
+
+    companion object {
+        fun parse(values: Iterable<String>): Set<Feature> =
+            values.mapNotNull { v -> entries.firstOrNull { it.wire == v } }.toSet()
+    }
+}
+
+enum class PairingWindowState { OPEN, CLOSED, UNKNOWN }
+
+data class PairingWindow(
+    val state: PairingWindowState,
+    val codeExpiresInS: Int? = null,
+    val attemptsLeft: Int? = null,
+)
+
+/** `GET /api/v1/hello` (API §4.1). Open endpoint; reveals nothing secret. */
+data class Hello(
+    val api: Int,
+    val apiRevision: String,
+    val product: String,
+    val model: String,
+    val cameraId: String,
+    val ssid: String,
+    val epoch: String,
+    val time: Instant,
+    val timeValid: Boolean,
+    val paired: Boolean,
+    val pairing: PairingWindow,
+    val features: Set<Feature>,
+)
+
+// ---- Pairing (API §3) ----
+
+/** Opaque handle for one SPAKE2 session between `pair/start` and `pair/finish`. Core keeps the secrets. */
+class PairingSession(val sessionId: String, val expiresInS: Int, val handle: Any? = null)
+
+/** The per-phone key derived by both sides (API §3.3). Never logged; stored Keystore-wrapped (API §4.5). */
+class ClientCredentials(val kid: String, val apiKey: ByteArray) {
+    override fun toString(): String = "ClientCredentials(kid=$kid, apiKey=<redacted>)"
+}
+
+enum class HotspotSecurity(val wire: String) {
+    WPA2_PSK("wpa2-psk"),
+    WPA3_SAE_TRANSITION("wpa3-sae-transition"),
+    OPEN("open");
+
+    companion object {
+        fun fromWire(s: String): HotspotSecurity = entries.firstOrNull { it.wire == s } ?: WPA2_PSK
+    }
+}
+
+/** The opened pairing bundle (API §3.4) plus the derived credentials. */
+class PairingBundle(
+    val credentials: ClientCredentials,
+    val cameraId: String,
+    val cameraName: String,
+    val ssid: String,
+    val passphrase: String,
+    val security: HotspotSecurity,
+    val bssid: String,
+    val address: String,
+    val port: Int,
+    val deviceKey: ByteArray,
+    val deviceKeyId: String,
+) {
+    override fun toString(): String =
+        "PairingBundle(kid=${credentials.kid}, camera=$cameraName, ssid=$ssid, bssid=$bssid, passphrase=<redacted>)"
+}
+
+/** Where and how to reach a paired camera: the Android `Network` handle the link came up on (for socket binding). */
+data class LinkBinding(
+    /** `android.net.Network.getNetworkHandle()`. Core binds its sockets with `android_setsocknetwork`. */
+    val networkHandle: Long,
+    val address: String = "192.168.1.1",
+    val port: Int = 8080,
+    /** Null during pairing (only `hello` and the `pair` endpoints are reachable). */
+    val credentials: ClientCredentials? = null,
+)
+
+// ---- Status (API §5.2) ----
+
+enum class RecordingState { RECORDING, STOPPED, STARTING, ERROR, UNKNOWN }
+enum class RecordingMode { NORMAL, PARKING, LAPSE, UNKNOWN }
+enum class FeedState { OK, ABSENT, NO_SIGNAL, ERROR, UNKNOWN }
+enum class SdState { OK, MISSING, ERROR, FULL, FORMATTING, SLOW, NEEDS_FORMAT, UNKNOWN }
+enum class GpsFix { NONE, FIX_2D, FIX_3D, UNKNOWN }
+enum class PowerSource { ACC, USB, BATTERY, UNKNOWN }
+enum class WifiMode { HOTSPOT, HOME, PAIRING, OFF, UNKNOWN }
+enum class TimeSource { UNSET, PHONE, GPS, NTP, UNKNOWN }
+
+data class DeviceInfo(
+    val cameraId: String,
+    val model: String,
+    val osVersion: String,
+    val apiRevision: String,
+    val uptimeS: Long,
+    val time: Instant,
+    val timeValid: Boolean,
+    val timeSource: TimeSource,
+    val utcOffsetS: Int,
+    val epoch: String,
+)
+
+data class Recording(
+    val state: RecordingState,
+    val mode: RecordingMode,
+    val audio: Boolean,
+    val since: Instant?,
+    val eventActive: Boolean,
+)
+
+data class Feed(val state: FeedState, val resolution: String?, val fps: Int?, val codec: String?)
+
+data class SdCard(
+    val state: SdState,
+    val totalBytes: Long,
+    val freeBytes: Long,
+    val protectedBytes: Long,
+    val writeLatencyMs: Int?,
+    val loopOk: Boolean,
+    /** Not in API §5.2; the fake fills it so Health can show the card. Optional, ignored if absent. */
+    val label: String? = null,
+)
+
+data class Gps(
+    val fix: GpsFix,
+    val satellites: Int,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val speedMps: Double? = null,
+    val headingDeg: Double? = null,
+    val hdop: Double? = null,
+)
+
+data class Thermal(
+    /** 0–3 (`normal`/`warm`/`hot`/`critical`). */
+    val step: Int,
+    val stepName: String,
+    val socC: Double,
+    val batteryC: Double,
+    /** Any of `screen_dim`, `live_off`, `downloads_paused`, `rear_off`, `fps_reduced`, `shutdown_pending`. */
+    val actions: Set<String>,
+)
+
+data class Battery(val mv: Int, val charging: Boolean, val pct: Int? = null)
+
+data class Power(
+    val source: PowerSource,
+    val acc: Boolean,
+    val parking: Boolean,
+    val battery: Battery,
+    val shutdownInS: Int? = null,
+    /** Not in API §5.2: supply voltage for Health, if the camera reports it. */
+    val supplyMv: Int? = null,
+)
+
+data class HomeWifi(val configured: Boolean, val connected: Boolean, val ssid: String? = null)
+
+data class WifiStatus(
+    val mode: WifiMode,
+    val band: String,
+    val channel: Int,
+    val clients: Int,
+    val home: HomeWifi,
+)
+
+data class Activity(
+    val liveViewers: Int,
+    val downloads: Int,
+    val downloadsThrottled: Boolean,
+    val eventClients: Int,
+)
+
+data class UpdateBrief(val state: UpdateState, val version: String? = null, val progressPct: Int? = null)
+
+/** The merged state (API §5.2). Each section is replaced whole by a `state` message. */
+data class CameraState(
+    val device: DeviceInfo? = null,
+    val recording: Recording? = null,
+    val cameras: Map<CameraSide, Feed> = emptyMap(),
+    val sd: SdCard? = null,
+    val gps: Gps? = null,
+    val thermal: Thermal? = null,
+    val power: Power? = null,
+    val wifi: WifiStatus? = null,
+    val activity: Activity? = null,
+    val update: UpdateBrief? = null,
+)
+
+// ---- Events (API §5.3) ----
+
+sealed interface CameraEvent {
+    val time: Instant
+    val historyId: Long?
+
+    data class GSensor(
+        override val time: Instant, override val historyId: Long?,
+        val gPeak: Double, val parking: Boolean, val clipIds: List<String>,
+    ) : CameraEvent
+
+    data class MomentMarked(
+        override val time: Instant, override val historyId: Long?,
+        val momentId: Long, val clipIds: List<String>,
+    ) : CameraEvent
+
+    data class NotEvent(
+        override val time: Instant, override val historyId: Long?,
+        val moved: Map<String, String>,
+    ) : CameraEvent
+
+    data class ClipSaved(
+        override val time: Instant, override val historyId: Long? = null,
+        val clipId: String, val category: String,
+    ) : CameraEvent
+
+    data class Storage(
+        override val time: Instant, override val historyId: Long?,
+        val level: String, val reason: String, val freeBytes: Long?,
+    ) : CameraEvent
+
+    data class Heat(
+        override val time: Instant, override val historyId: Long?,
+        val step: Int, val previousStep: Int, val actions: Set<String>,
+    ) : CameraEvent
+
+    data class PowerChange(
+        override val time: Instant, override val historyId: Long?,
+        val change: String, val shutdownInS: Int?,
+    ) : CameraEvent
+
+    data class RecordingError(override val time: Instant, override val historyId: Long?, val message: String) : CameraEvent
+
+    data class Client(
+        override val time: Instant, override val historyId: Long?,
+        val change: String, val kid: String, val name: String, val clientKind: String,
+    ) : CameraEvent
+
+    data class EpochChanged(override val time: Instant, override val historyId: Long? = null, val epoch: String, val reason: String) :
+        CameraEvent
+
+    data class Update(override val time: Instant, override val historyId: Long?, val state: UpdateState, val version: String?, val code: String?) :
+        CameraEvent
+
+    /** A kind this client does not know (API §1: MUST be ignored, not fail). */
+    data class Unknown(override val time: Instant, override val historyId: Long?, val kind: String) : CameraEvent
+}
+
+/** What the events socket (API §5) yields after the client library has merged it. */
+sealed interface CameraUpdate {
+    val state: CameraState
+
+    /** After a `snapshot` or `state` message. [lost] when the camera says events may have been missed (§5.1). */
+    data class State(override val state: CameraState, val lost: Boolean = false) : CameraUpdate
+
+    data class Event(val event: CameraEvent, override val state: CameraState) : CameraUpdate
+}
+
+// ---- Still picture (API §6) ----
+
+enum class StillSize(val wire: String) { SMALL("small"), LARGE("large") }
+
+sealed interface Still {
+    /** Suggested refresh (`Dtt-Refresh-S`): 3 normally, 5 when warm, on battery or with a slow card. */
+    val refreshS: Int
+
+    class Frame(val jpeg: ByteArray, val etag: String, val capturedAt: Instant, override val refreshS: Int) : Still
+    data class NotModified(override val refreshS: Int) : Still
+}
+
+// ---- Live view (API §7) ----
+
+sealed interface LiveFrame {
+    /** Kind 1. `format` is `h264` or `h265` from a camera; the simulated camera uses `jpeg`. */
+    data class Meta(val codec: String, val width: Int, val height: Int, val format: String) : LiveFrame
+
+    /** Kind 2: `ftyp`+`moov`. */
+    class Init(val bytes: ByteArray) : LiveFrame
+
+    /** Kinds 3 and 5: one `moof`+`mdat` (or one JPEG on the simulated camera). */
+    class Media(val bytes: ByteArray, val keyFrame: Boolean) : LiveFrame
+
+    /** Kind 4: the server ended the stream (`heat`, `slow_client`, `session_limit`, …). */
+    data class End(val code: String, val message: String) : LiveFrame
+}
+
+// ---- Files (API §8) ----
+
+enum class ClipCategory(val wire: String) {
+    NORMAL("Normal"), EVENT("Event"), PARKING("Parking"), LAPSE("Lapse"), PHOTO("Photo");
+
+    companion object {
+        fun fromWire(s: String): ClipCategory? = entries.firstOrNull { it.wire == s }
+    }
+}
+
+enum class FileKind { VIDEO, PHOTO }
+
+data class ClipFile(
+    val camera: CameraSide,
+    val name: String,
+    val path: String,
+    val sizeBytes: Long,
+    val modifiedAt: Instant,
+    val kind: FileKind,
+    val growing: Boolean,
+    val thumb: Boolean,
+    val lowResPath: String? = null,
+)
+
+/** One clip: the front and rear files of one recording (`clip_id`, API §8.1). */
+data class Clip(
+    val id: String,
+    val category: ClipCategory,
+    /** `NO`, `EV`, `PA`, `TL`, `PH`, `MK`, or an unknown code. */
+    val type: String,
+    val localTime: LocalDateTime,
+    val index: Int,
+    val durationS: Double?,
+    val protected: Boolean,
+    /** `gsensor`, `parking`, `manual` or `marked`. */
+    val reason: String?,
+    val hashed: Boolean,
+    val files: List<ClipFile>,
+    /** Peak g for event clips, from the event history. Not a §8.2 field; null when unknown. */
+    val gPeak: Double? = null,
+)
+
+data class FileQuery(
+    val category: ClipCategory? = null,
+    val camera: CameraSide? = null,
+    val limit: Int = 50,
+    val cursor: String? = null,
+)
+
+data class FilePage(val items: List<Clip>, val nextCursor: String?)
+
+data class FilesSummary(val category: ClipCategory, val camera: CameraSide, val count: Int, val bytes: Long)
+
+data class ApiError(val code: String, val message: String)
+
+data class DeleteResult(val deleted: List<String>, val failed: Map<String, ApiError>)
+
+data class GpsLog(val name: String, val sizeBytes: Long, val modifiedAt: Instant)
+
+// ---- Downloads (API §8.4) ----
+
+/** Where a download or a pack is written. [open] is called with append = true when resuming. */
+fun interface ByteSink {
+    fun open(append: Boolean): java.io.OutputStream
+}
+
+/** A sink backed by a file. Repositories that download straight to a path (dtt-core) use [file]. */
+class FileSink(val file: java.io.File) : ByteSink {
+    override fun open(append: Boolean): java.io.OutputStream = java.io.FileOutputStream(file, append)
+}
+
+data class TransferProgress(
+    val bytes: Long,
+    val totalBytes: Long?,
+    /** The camera paused sending because recording needs the card (`downloads_throttled`). */
+    val throttled: Boolean = false,
+    val done: Boolean = false,
+)
+
+// ---- UI-8 features (API §9) ----
+
+data class MomentAck(val momentId: Long, val clipIdsPending: Boolean)
+
+data class NotEventResult(val moved: Map<String, String>, val failed: Map<String, ApiError>)
+
+enum class FragmentCheck { OK, MISMATCH, MISSING }
+
+/** Verification of one clip file in an Incident pack (API §9.3, "Verification"). */
+data class ClipVerification(
+    val path: String,
+    val signatureValid: Boolean,
+    val fragments: List<FragmentCheck>,
+    val wholeFileMatches: Boolean,
+) {
+    val ok: Boolean get() = signatureValid && wholeFileMatches && fragments.all { it == FragmentCheck.OK }
+}
+
+data class IncidentPack(
+    val format: String,
+    val entries: List<String>,
+    val verifications: List<ClipVerification>,
+    val sizeBytes: Long,
+) {
+    val allVerified: Boolean get() = verifications.isNotEmpty() && verifications.all { it.ok }
+}
+
+// ---- Settings, actions, time (API §10) ----
+
+enum class SettingType { ENUM, BOOL, INT, STRING, UNKNOWN }
+enum class ApplyMode { LIVE, RESTART, UNKNOWN }
+
+data class SettingOption(val value: String, val label: String)
+
+data class SettingSpec(
+    val id: String,
+    val group: String,
+    val label: String,
+    val help: String?,
+    val type: SettingType,
+    val options: List<SettingOption> = emptyList(),
+    val min: Int? = null,
+    val max: Int? = null,
+    val apply: ApplyMode,
+)
+
+data class SettingsDoc(val schema: List<SettingSpec>, val values: Map<String, String>)
+
+enum class CameraAction(val wire: String, val needsConfirm: Boolean = false) {
+    RECORD_START("record_start"),
+    RECORD_STOP("record_stop"),
+    PHOTO("photo"),
+    REBOOT("reboot"),
+    FORMAT_SD("format_sd", needsConfirm = true),
+    FACTORY_RESET("factory_reset", needsConfirm = true),
+}
+
+data class TimeResult(val time: Instant, val epoch: String)
+
+// ---- Updates (API §11) ----
+
+enum class UpdateState { IDLE, RECEIVING, VERIFYING, VERIFIED, INSTALLING, RESTARTING, FAILED, UNKNOWN }
+
+data class UpdateStatus(
+    val state: UpdateState,
+    val currentVersion: String,
+    val currentCounter: Int,
+    val stagedVersion: String? = null,
+    val stagedSha256: String? = null,
+    val progressPct: Int? = null,
+    val code: String? = null,
+)
+
+/** A DTT update package on the phone, already checked against the release key by core. */
+data class UpdatePackage(
+    val version: String,
+    val sha256: String,
+    val sizeBytes: Long,
+    val counter: Int,
+    val releaseKeyId: String,
+    val signatureValid: Boolean,
+    val restart: String,
+    val bytes: () -> java.io.InputStream,
+)

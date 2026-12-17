@@ -1,0 +1,30 @@
+package dtt.a800s
+
+import android.app.Application
+import dtt.a800s.connection.AndroidAutoTrigger
+import dtt.a800s.connection.Notifications
+import dtt.a800s.widget.CameraWidget
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+class DttApp : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    @OptIn(FlowPreview::class)
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+        Notifications.createChannels(this)
+        AndroidAutoTrigger(this).start()
+        // Keep the widget in step with the connection (Glance sessions end after ~45 s).
+        container.scope.launch {
+            combine(container.connection.connection, container.connection.state) { c, s ->
+                CameraWidget.summary(this@DttApp, c, s)
+            }.distinctUntilChanged().debounce(1_000).collect { CameraWidget.refresh(this@DttApp) }
+        }
+    }
+}

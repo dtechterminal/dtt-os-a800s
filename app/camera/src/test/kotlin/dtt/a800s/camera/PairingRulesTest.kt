@@ -1,0 +1,55 @@
+package dtt.a800s.camera
+
+import dtt.a800s.camera.logic.PairingRules
+import dtt.a800s.camera.logic.TimeSyncPolicy
+import org.testng.annotations.Test
+import java.time.Duration
+import java.time.Instant
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PairingRulesTest {
+    @Test
+    fun cdmFilterIsAnchored() {
+        assertTrue(PairingRules.cdmMatches("DTT-A800S-7F2C"))
+        // CDM uses find(): without anchors these would all match.
+        assertFalse(PairingRules.cdmMatches("XDTT-A800S-7F2C"))
+        assertFalse(PairingRules.cdmMatches("DTT-A800S-7F2C-guest"))
+        assertFalse(PairingRules.cdmMatches("DTT-A800S-7f2c"))
+        assertFalse(PairingRules.cdmMatches("DTT-A800S-7F2"))
+    }
+
+    @Test
+    fun codes() {
+        assertEquals("482913", PairingRules.normalizeCode("482 913"))
+        assertEquals("123456", PairingRules.normalizeCode("12-34-56-78"))
+        assertTrue(PairingRules.isCompleteCode("482913"))
+        assertFalse(PairingRules.isCompleteCode("48291"))
+    }
+
+    @Test
+    fun bssids() {
+        assertEquals("02:3c:7a:91:7f:2c", PairingRules.normalizeBssid("02-3C-7A-91-7F-2C"))
+        assertNull(PairingRules.normalizeBssid("02:3c:7a:91:7f"))
+        assertTrue(PairingRules.isPinnableBssid("02:3c:7a:91:7f:2c"))
+        assertFalse(PairingRules.isPinnableBssid("00:00:00:00:00:00"))
+        assertFalse(PairingRules.isPinnableBssid("ff:ff:ff:ff:ff:ff"))
+        assertFalse(PairingRules.isPinnableBssid("01:00:5e:00:00:01"))
+        assertTrue(PairingRules.bssidMatches("02:3C:7A:91:7F:2C", "02:3c:7a:91:7f:2c"))
+        assertFalse(PairingRules.bssidMatches("02:3c:7a:91:7f:2d", "02:3c:7a:91:7f:2c"))
+        assertFalse(PairingRules.bssidMatches(null, "02:3c:7a:91:7f:2c"))
+    }
+
+    @Test
+    fun timeSyncPolicy() {
+        val now = Instant.parse("2026-12-18T09:00:00Z")
+        val dev = DeviceInfo("c", "A800S", "0.2.4", "1.0", 1, now, true, TimeSource.PHONE, 0, "e")
+        assertFalse(TimeSyncPolicy.shouldSet(dev, null, now))
+        assertTrue(TimeSyncPolicy.shouldSet(dev.copy(timeValid = false), null, now))
+        assertTrue(TimeSyncPolicy.shouldSet(dev.copy(time = now - Duration.ofSeconds(5)), Gps(GpsFix.NONE, 0), now))
+        assertFalse(TimeSyncPolicy.shouldSet(dev.copy(time = now - Duration.ofSeconds(5)), Gps(GpsFix.FIX_3D, 9), now))
+        assertFalse(TimeSyncPolicy.shouldSet(null, null, now))
+    }
+}
