@@ -10,9 +10,12 @@ Names every component and the app agree on. Change them here first. The API that
 | CDM SSID filter | `^DTT-A800S-[0-9A-F]{4}$` (anchored: CDM matches with `find()`) | app |
 | Hotspot BSSID | Fixed per camera (no MAC randomisation), the same on 5 GHz and on the 2.4 GHz fallback, and unchanged during the pairing window. The app pins it in every `WifiNetworkSpecifier` (CDM bypass needs SSID + exact BSSID) | netd, app |
 | Hotspot band | 5 GHz, channels 36–48 (FCC grant 5180–5240 MHz); 2.4 GHz fallback channels 1–11 | netd |
-| Hotspot security | WPA2/WPA3-PSK, CCMP only, per-camera passphrase exchanged at pairing. *(proposed, Q1)* Exception: open, with the same SSID and BSSID, only while the pairing window is open | netd, app |
+| Hotspot security | Never open (UI-12, PLAN S4). WPA2-PSK, CCMP only (`wpa2-psk`); WPA3-SAE transition with PMF (`wpa3-sae-transition`) only when hostapd and the driver support SAE, PMF and BIP-CMAC (the stock hostapd 2.7 does not: PHASE0 E9). Per-camera passphrase, delivered in the pairing QR | netd, app |
 | Hotspot passphrase | 4 groups of 5 characters from `23456789abcdefghjkmnpqrstuvwxyz`, joined by `-` (e.g. `k7m2p-xq4rt-9hnwe-c3vja`, about 99 bits). Random per camera at first boot; rotated by API or *Forget all* | netd, camweb, app |
 | Camera address | `192.168.1.1` on the hotspot; `dashcam.local` via mDNS on home Wi-Fi | netd, app, camweb |
+| Hotspot DHCP | `192.168.1.10`–`192.168.1.20`/24, lease 1 h; no router and no DNS advertised (phones keep mobile data) | netd, app |
+| Hotspot firewall (S1) | Inbound on the hotspot: tcp 8080 and DHCP (udp 67) only; on home Wi-Fi also mDNS (udp 5353) and DHCP-client replies; everything else dropped, no forwarding. Applied only where the kernel has netfilter | netd |
+| netd socket | `/run/netd/netd.sock`, Unix stream, mode 0600; one JSON object per line, at most 4096 bytes, `"v": 1`; commands `hotspot`, `status`, `rotate`, `home_set`, `home_clear`, `mode`, `subscribe` ([netd/README.md](../netd/README.md#socket-contract-netd--camweb)) | netd, camweb |
 | API port | `8080` (camweb) | camweb, app |
 | Allowed `Host` values | `192.168.1.1`, `dashcam.local`, the current home-Wi-Fi IPv4, each with or without `:8080` | camweb |
 | Pairing code | 6 digits, valid 2:00, shown on the camera display. Used only as the SPAKE2 password; a new code after each failed attempt; at most 5 failures per window | shell, camweb, app |
@@ -70,3 +73,5 @@ Names every component and the app agree on. Change them here first. The API that
 | Stock control FIFO (Phase 1 only) | `/tmp/cardv_fifo` | camweb |
 | Stock settings store (Phase 1 only) | `nvconf get/set 0|1 KEY [VAL]` | camweb |
 | Stock live source (Phase 1 only) | `rtsp://127.0.0.1/liveRTSP/av4` (front), `av5` (rear) | camweb |
+| Stock hotspot (Phase 1 only) | `ApkAp.sh` writes `/tmp/hostapd.conf` at each AP start (`wpa=3`, `wpa_pairwise=TKIP`, `rsn_pairwise=CCMP`). Passphrase in nvconf 1 `wireless.ap.wpa.psk` and nvconf 0 `Camera.Menu.WifiPasswd`; on 350d from `config.txt` `wifi_ap_pass` (imported as nvconf 1 `CFG.wifi_ap_pass`) | netd stopgap |
+| Stopgap card files (Phase 1 only) | `/autorun_dtt_net.sh`; `/dtt-net/netd`, `ENABLE` (off without it), `ROTATE`, `bin/`, `stopgap.log` | netd stopgap |

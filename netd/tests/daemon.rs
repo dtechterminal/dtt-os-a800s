@@ -1,0 +1,558 @@
+//! The daemon against a fake camera, and the socket contract over a real Unix socket.
+
+mod common;
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use common::{HW_MAC, camera, cmds, netfilter};
+use netd::daemon::{Config, Netd};
+use netd::fake::FakeSys;
+use netd::passphrase;
+use netd::sys::CmdOutput;
+use serde_json::{Value, json};
+
+const CONF: &str = "/run/netd/hostapd.conf";
+
+fn netd(sys: &Arc<FakeSys>, cfg: Config) -> Arc<Netd> {
+    Arc::new(Netd::new(sys.clone(), cfg).expect("netd"))
+}
+
+fn conf_value(sys: &FakeSys, key: &str) -> Option<String> {
+    let text = sys.get_string(CONF)?;
+    text.lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}=")).map(String::from))
+}
+
+/// hostapd exits at once when `fails(conf)` is true.
+fn hostapd_fails_when(sys: &Arc<FakeSys>, fails: impl Fn(&str) -> bool + Send + Sync + 'static) {
+    let s = Arc::downgrade(sys);
+    sys.on("/usr/sbin/hostapd /run/netd/hostapd.conf", move |_| {
+        let conf = s
+            .upgrade()
+            .and_then(|s| s.get_string(CONF))
+            .unwrap_or_default();
+        if fails(&conf) {
+            CmdOutput::failure(1, "nl80211: Could not configure driver mode")
+        } else {
+            CmdOutput::success("")
+        }
+    });
+}
+
+fn running(sys: &FakeSys, prefix: &str) -> usize {
+    sys.running()
+        .iter()
+        .filter(|(_, l)| l.starts_with(prefix))
+        .count()
+}
+
+#[test]
+fn first_start_wpa2_on_5ghz_with_the_hardware_bssid() {
+    let sys = camera(false);
+    let n = netd(&sys, Config::default());
+    n.start();
+    let st = n.status();
+    let h = &st["hotspot"];
+    assert_eq!(h["state"], "up");
+    assert_eq!(h["band"], "5ghz");
+    assert_eq!(h["channel"], 36);
+    // hostapd 2.7 of firmware 2.2.31ww has no SAE and no PMF: WPA2-PSK, CCMP only.
+    assert_eq!(h["security"], "wpa2-psk");
+    assert_eq!(h["bssid"], HW_MAC);
+    assert_eq!(h["ssid"], "DTT-A800S-DA2C");
+    assert_eq!(h["generation"], 1);
+    assert!(
+        h.get("passphrase").is_none(),
+        "status never carries the passphrase"
+    );
+    assert_eq!(st["capabilities"]["wpa3"], false);
+
+    let full = n.hotspot();
+    let p = full["passphrase"].as_str().unwrap();
+    assert!(passphrase::is_valid(p));
+    assert_eq!(conf_value(&sys, "wpa_passphrase").as_deref(), Some(p));
+    assert_eq!(conf_value(&sys, "wpa").as_deref(), Some("2"));
+    assert_eq!(conf_value(&sys, "rsn_pairwise").as_deref(), Some("CCMP"));
+    assert_eq!(conf_value(&sys, "bssid").as_deref(), Some(HW_MAC));
+    assert_eq!(conf_value(&sys, "ieee80211w"), None);
+    assert_eq!(sys.mode(CONF), Some(0o600));
+    assert_eq!(sys.mode("/data/netd/state.json"), Some(0o600));
+
+    // DHCP: no router, no DNS.
+    let dhcp = sys.get_string("/run/netd/udhcpd.conf").unwrap();
+    assert!(
+        !dhcp
+            .lines()
+            .any(|l| l.starts_with("opt router") || l.starts_with("opt dns"))
+    );
+
+    let order: Vec<String> = sys.log();
+    let pos = |needle: &str| order.iter().position(|l| l.contains(needle)).unwrap();
+    assert!(pos(&format!("address {HW_MAC}")) < pos("spawn: /usr/sbin/hostapd"));
+    assert!(pos("addr add 192.168.1.1/24 dev wlan0") < pos("spawn: /usr/sbin/hostapd"));
+    assert!(pos("spawn: /usr/sbin/hostapd") < pos("spawn: /usr/sbin/udhcpd -f"));
+
+    // No netfilter in this kernel: nothing tried, reported as unavailable.
+    assert_eq!(st["firewall"]["state"], "unavailable");
+    assert!(cmds(&sys, "run: /usr/sbin/iptables").is_empty());
+
+    // The passphrase never reaches netd's own log.
+    for l in n.take_log() {
+        assert!(!l.contains(p), "{l}");
+    }
+
+    // Restart: same identity and passphrase.
+    n.shutdown();
+    assert_eq!(running(&sys, "/usr/sbin/hostapd"), 0);
+    assert_eq!(running(&sys, "/usr/sbin/udhcpd"), 0);
+    let again = netd(&sys, Config::default());
+    assert_eq!(again.hotspot()["passphrase"], p);
+    assert_eq!(again.hotspot()["bssid"], HW_MAC);
+}
+
+#[test]
+fn falls_back_to_24ghz_with_the_same_bssid() {
+    let sys = camera(false);
+    hostapd_fails_when(&sys, |conf| conf.contains("hw_mode=a"));
+    let n = netd(&sys, Config::default());
+    n.start();
+    let h = n.status()["hotspot"].clone();
+    assert_eq!(
+        (
+            h["state"].as_str(),
+            h["band"].as_str(),
+            h["channel"].as_u64()
+        ),
+        (Some("up"), Some("2.4ghz"), Some(6))
+    );
+    let tried: Vec<String> = cmds(&sys, "spawn: /usr/sbin/hostapd");
+    assert_eq!(tried.len(), 5, "36, 40, 44, 48, then 2.4 GHz: {tried:?}");
+    assert_eq!(conf_value(&sys, "bssid").as_deref(), Some(HW_MAC));
+    assert_eq!(conf_value(&sys, "wpa").as_deref(), Some("2"));
+    assert_eq!(running(&sys, "/usr/sbin/udhcpd"), 1);
+}
+
+#[test]
+fn when_nothing_works_the_hotspot_stays_down_and_never_open() {
+    let sys = camera(false);
+    hostapd_fails_when(&sys, |_| true);
+    let n = netd(&sys, Config::default());
+    n.start();
+    assert_eq!(n.status()["hotspot"]["state"], "down");
+    assert_eq!(
+        running(&sys, "/usr/sbin/udhcpd"),
+        0,
+        "no DHCP without hostapd"
+    );
+    assert!(cmds(&sys, "spawn: /usr/sbin/udhcpd").is_empty());
+    // Every config tried was WPA2 with a passphrase.
+    assert_eq!(conf_value(&sys, "wpa").as_deref(), Some("2"));
+    assert!(passphrase::is_valid(
+        &conf_value(&sys, "wpa_passphrase").unwrap()
+    ));
+
+    // Retried once a minute.
+    sys.clear_log();
+    sys.advance(30);
+    n.tick();
+    assert!(cmds(&sys, "spawn: /usr/sbin/hostapd").is_empty());
+    sys.advance(30);
+    hostapd_fails_when(&sys, |_| false);
+    n.tick();
+    assert_eq!(n.status()["hotspot"]["state"], "up");
+    assert_eq!(n.status()["hotspot"]["channel"], 36);
+}
+
+#[test]
+fn a_crashing_hostapd_is_restarted_then_the_next_channel_is_used() {
+    let sys = camera(false);
+    let n = netd(&sys, Config::default());
+    n.start();
+    for _ in 0..2 {
+        sys.crash("/usr/sbin/hostapd");
+        n.tick();
+        assert_eq!(n.status()["hotspot"]["channel"], 36);
+        assert_eq!(running(&sys, "/usr/sbin/hostapd"), 1);
+        assert_eq!(running(&sys, "/usr/sbin/udhcpd"), 1);
+    }
+    sys.crash("/usr/sbin/hostapd");
+    n.tick();
+    assert_eq!(n.status()["hotspot"]["state"], "up");
+    assert_eq!(n.status()["hotspot"]["channel"], 40);
+}
+
+#[test]
+fn rotation_is_saved_first_and_applied_later() {
+    let sys = camera(false);
+    let n = netd(&sys, Config::default());
+    n.start();
+    let old = n.hotspot()["passphrase"].as_str().unwrap().to_string();
+    let events = n.subscribe();
+    sys.clear_log();
+
+    let r = n.rotate(5, "forget_all").unwrap();
+    let new = r["passphrase"].as_str().unwrap().to_string();
+    assert_ne!(new, old);
+    assert!(passphrase::is_valid(&new));
+    assert_eq!(r["generation"], 2);
+    assert_eq!(r["applies_in_s"], 5);
+    // On disk before anything else; hostapd still runs the old one (the reply must reach the
+    // phone over the old network).
+    assert!(
+        sys.get_string("/data/netd/state.json")
+            .unwrap()
+            .contains(&new)
+    );
+    assert_eq!(
+        conf_value(&sys, "wpa_passphrase").as_deref(),
+        Some(old.as_str())
+    );
+    assert!(cmds(&sys, "spawn:").is_empty());
+    let ev: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+    assert_eq!(
+        (ev["event"].as_str(), ev["reason"].as_str()),
+        (Some("hotspot"), Some("rotated"))
+    );
+    assert_eq!(ev["hotspot"]["generation"], 2);
+
+    sys.advance(4);
+    n.tick();
+    assert_eq!(
+        conf_value(&sys, "wpa_passphrase").as_deref(),
+        Some(old.as_str())
+    );
+    sys.advance(1);
+    n.tick();
+    assert_eq!(
+        conf_value(&sys, "wpa_passphrase").as_deref(),
+        Some(new.as_str())
+    );
+    assert_eq!(conf_value(&sys, "bssid").as_deref(), Some(HW_MAC));
+    assert_eq!(running(&sys, "/usr/sbin/hostapd"), 1);
+    let rest: Vec<String> = events.try_iter().collect();
+    assert!(rest.iter().any(|e| e.contains("\"applied\"")), "{rest:?}");
+    for e in &rest {
+        assert!(
+            !e.contains(&new) && !e.contains(&old),
+            "an event carries a passphrase: {e}"
+        );
+    }
+    assert!(n.hotspot().get("applies_in_s").is_none());
+}
+
+#[test]
+fn rotation_that_cannot_be_saved_changes_nothing() {
+    let sys = camera(false);
+    let n = netd(&sys, Config::default());
+    n.start();
+    let before = n.hotspot();
+    sys.deny_writes("/data/netd/state.json");
+    let e = n.rotate(0, "api").unwrap_err();
+    assert_eq!(e.0, "unavailable");
+    assert_eq!(n.hotspot()["passphrase"], before["passphrase"]);
+    assert_eq!(n.hotspot()["generation"], 1);
+}
+
+#[test]
+fn firewall_is_applied_when_netfilter_exists() {
+    let sys = camera(false);
+    let table = netfilter(&sys);
+    let n = netd(&sys, Config::default());
+    n.start();
+    assert_eq!(n.status()["firewall"]["state"], "applied");
+    let t = table.lock().unwrap().clone();
+    assert!(t.contains("-A INPUT -i wlan0 -j dtt-wlan0"));
+    assert!(t.contains("-A dtt-wlan0 -p tcp -m tcp --dport 8080 -j ACCEPT"));
+    assert!(!t.contains("--dport 554"));
+    assert!(!t.contains("--dport 80 "));
+    assert!(t.contains("-A dtt-wlan0 -j DROP"));
+}
+
+#[test]
+fn single_interface_home_mode_stops_the_hotspot() {
+    let sys = camera(false);
+    let cfg = Config {
+        home_iface: "wlan0".into(),
+        ..Config::default()
+    };
+    let n = netd(&sys, cfg);
+    n.start();
+    assert_eq!(n.status()["capabilities"]["concurrent_home"], false);
+    assert!(
+        n.set_mode(netd::state::Mode::Home).is_err(),
+        "no home network yet"
+    );
+    let h = n.home_set("Home Net", "correct horse battery").unwrap();
+    assert_eq!(h["configured"], true);
+    assert_eq!(h["running"], false, "hotspot mode: not joined yet");
+    assert!(
+        sys.get_string("/data/netd/state.json")
+            .unwrap()
+            .contains("Home Net")
+    );
+
+    n.set_mode(netd::state::Mode::Home).unwrap();
+    assert_eq!(running(&sys, "/usr/sbin/hostapd"), 0);
+    assert_eq!(running(&sys, "/usr/sbin/udhcpd"), 0);
+    assert_eq!(n.status()["hotspot"]["state"], "down");
+    let sup = cmds(&sys, "spawn: /usr/sbin/wpa_supplicant");
+    assert_eq!(
+        sup,
+        vec![
+            "spawn: /usr/sbin/wpa_supplicant -i wlan0 -D nl80211 -c /run/netd/wpa_supplicant.conf"
+        ]
+    );
+    let wpa = sys.get_string("/run/netd/wpa_supplicant.conf").unwrap();
+    assert!(wpa.contains("pairwise=CCMP"));
+    assert_eq!(sys.mode("/run/netd/wpa_supplicant.conf"), Some(0o600));
+
+    n.set_mode(netd::state::Mode::Hotspot).unwrap();
+    assert_eq!(running(&sys, "/usr/sbin/wpa_supplicant"), 0);
+    assert_eq!(running(&sys, "/usr/sbin/hostapd"), 1);
+
+    // Clearing the home network in home mode goes back to the hotspot.
+    n.set_mode(netd::state::Mode::Home).unwrap();
+    n.home_clear().unwrap();
+    assert_eq!(n.status()["mode"], "hotspot");
+    assert_eq!(n.status()["hotspot"]["state"], "up");
+}
+
+#[test]
+fn concurrent_home_wifi_answers_mdns_only_there() {
+    let sys = camera(true);
+    let addr = Arc::new(std::sync::Mutex::new(String::new()));
+    let a = addr.clone();
+    sys.on("/sbin/ip -4 -o addr show dev wlan1", move |_| {
+        CmdOutput::success(a.lock().unwrap().clone())
+    });
+    sys.on_ok("/usr/sbin/iw dev wlan0 interface add", "");
+    let n = netd(&sys, Config::default());
+    n.set_mdns_bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+    n.start();
+    n.home_set("Home", "correct horse battery").unwrap();
+    assert_eq!(n.status()["capabilities"]["concurrent_home"], true);
+    assert_eq!(
+        running(&sys, "/usr/sbin/hostapd"),
+        1,
+        "the hotspot stays up"
+    );
+    assert!(
+        cmds(
+            &sys,
+            "run: /usr/sbin/iw dev wlan0 interface add wlan1 type managed"
+        )
+        .len()
+            == 1
+    );
+    assert_eq!(running(&sys, "/usr/sbin/wpa_supplicant -i wlan1"), 1);
+
+    n.tick();
+    assert!(n.mdns_local().is_none(), "no address yet: no mDNS");
+    *addr.lock().unwrap() =
+        "3: wlan1    inet 127.0.0.1/8 brd 127.255.255.255 scope global wlan1\n".into();
+    n.tick();
+    let local = n.mdns_local().expect("mDNS on the home address");
+    assert_eq!(n.status()["home"]["ip"], "127.0.0.1");
+
+    // A query for dashcam.local (legacy unicast) gets the home address.
+    let q = [
+        0x12, 0x34, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7, b'd', b'a', b's', b'h', b'c', b'a', b'm', 5,
+        b'l', b'o', b'c', b'a', b'l', 0, 0, 1, 0, 1,
+    ];
+    let c = UdpSocket::bind("127.0.0.1:0").unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c.send_to(&q, local).unwrap();
+    let mut buf = [0u8; 512];
+    let (len, _) = c.recv_from(&mut buf).unwrap();
+    assert_eq!(&buf[..2], &[0x12, 0x34]);
+    assert_eq!(&buf[len - 4..len], &[127, 0, 0, 1]);
+
+    // Leaving home Wi-Fi stops mDNS.
+    addr.lock().unwrap().clear();
+    n.tick();
+    assert!(n.mdns_local().is_none());
+}
+
+// ---------------------------------------------------------------------- socket
+
+struct Client {
+    w: UnixStream,
+    r: BufReader<UnixStream>,
+}
+
+impl Client {
+    fn connect(path: &PathBuf) -> Client {
+        let s = UnixStream::connect(path).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        Client {
+            w: s.try_clone().unwrap(),
+            r: BufReader::new(s),
+        }
+    }
+
+    fn send_raw(&mut self, line: &str) -> Value {
+        self.w.write_all(line.as_bytes()).unwrap();
+        self.w.write_all(b"\n").unwrap();
+        self.read()
+    }
+
+    fn send(&mut self, v: Value) -> Value {
+        self.send_raw(&v.to_string())
+    }
+
+    fn read(&mut self) -> Value {
+        let mut l = String::new();
+        self.r.read_line(&mut l).unwrap();
+        serde_json::from_str(&l).unwrap_or_else(|e| panic!("{e}: {l:?}"))
+    }
+}
+
+fn socket_path(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("netd-t-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d.join("s")
+}
+
+#[test]
+fn socket_contract() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sys = camera(false);
+    let n = netd(&sys, Config::default());
+    n.start();
+    let path = socket_path("contract");
+    let l = netd::ipc::bind(&path, 0o600).unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(
+        netd::ipc::bind(&path, 0o600).is_err(),
+        "a second netd refuses to start"
+    );
+    let n2 = n.clone();
+    std::thread::spawn(move || netd::ipc::serve(n2, l, Arc::new(AtomicBool::new(false))));
+
+    let mut c = Client::connect(&path);
+    let h = c.send(json!({"v": 1, "id": 7, "cmd": "hotspot"}));
+    assert_eq!(
+        (h["v"].as_u64(), h["id"].as_u64(), h["ok"].as_bool()),
+        (Some(1), Some(7), Some(true))
+    );
+    let hs = &h["hotspot"];
+    for k in [
+        "ssid",
+        "bssid",
+        "passphrase",
+        "security",
+        "band",
+        "channel",
+        "address",
+        "port",
+        "generation",
+        "state",
+    ] {
+        assert!(hs.get(k).is_some(), "hotspot.{k} missing: {hs}");
+    }
+    assert_eq!(hs["port"], 8080);
+    assert_eq!(hs["address"], "192.168.1.1");
+    let old = hs["passphrase"].as_str().unwrap().to_string();
+
+    let st = c.send(json!({"v": 1, "id": "s", "cmd": "status"}));
+    assert_eq!(st["id"], "s");
+    assert!(
+        !st.to_string().contains(&old),
+        "status carries no passphrase"
+    );
+
+    // Errors.
+    let e = |v: &Value| v["error"]["code"].as_str().unwrap().to_string();
+    assert_eq!(e(&c.send_raw("not json")), "bad_request");
+    assert_eq!(e(&c.send(json!({"v": 2, "cmd": "hotspot"}))), "bad_request");
+    assert_eq!(e(&c.send(json!({"v": 1}))), "bad_request");
+    assert_eq!(
+        e(&c.send(json!({"v": 1, "cmd": "reboot"}))),
+        "unknown_command"
+    );
+    assert_eq!(
+        e(&c.send(json!({"v": 1, "cmd": "rotate", "apply_in_s": 61}))),
+        "invalid_value"
+    );
+    assert_eq!(
+        e(&c.send(json!({"v": 1, "cmd": "rotate", "reason": "x"}))),
+        "invalid_value"
+    );
+    assert_eq!(
+        e(&c.send(json!({"v": 1, "cmd": "home_set", "ssid": "x"}))),
+        "invalid_value"
+    );
+    assert_eq!(
+        e(&c.send(json!({"v": 1, "cmd": "home_set", "ssid": "x", "passphrase": "short"}))),
+        "invalid_value"
+    );
+    assert_eq!(
+        e(&c.send(json!({"v": 1, "cmd": "mode", "mode": "home"}))),
+        "invalid_value"
+    );
+    assert_eq!(
+        e(&c.send(json!({"v": 1, "cmd": "mode", "mode": "off"}))),
+        "invalid_value"
+    );
+
+    // Events: a second connection subscribes.
+    let mut sub = Client::connect(&path);
+    let ok = sub.send(json!({"v": 1, "id": 1, "cmd": "subscribe"}));
+    assert_eq!(ok["ok"], true);
+    std::thread::sleep(Duration::from_millis(200)); // let the server register the subscriber
+
+    let r =
+        c.send(json!({"v": 1, "id": 8, "cmd": "rotate", "apply_in_s": 0, "reason": "forget_all"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["apply_in_s"], 0);
+    let new = r["hotspot"]["passphrase"].as_str().unwrap().to_string();
+    assert_ne!(new, old);
+    assert_eq!(r["hotspot"]["generation"], 2);
+    assert_eq!(
+        conf_value(&sys, "wpa_passphrase").as_deref(),
+        Some(new.as_str())
+    );
+
+    let rotated = sub.read();
+    assert_eq!(
+        (
+            rotated["v"].as_u64(),
+            rotated["event"].as_str(),
+            rotated["reason"].as_str()
+        ),
+        (Some(1), Some("hotspot"), Some("rotated"))
+    );
+    let mut seen = vec![rotated.clone()];
+    while seen.last().unwrap()["reason"] != "applied" {
+        seen.push(sub.read());
+    }
+    for ev in &seen {
+        let t = ev.to_string();
+        assert!(
+            !t.contains(&new) && !t.contains(&old),
+            "event with a passphrase: {t}"
+        );
+    }
+
+    // Oversized line: answered with too_large, then closed.
+    let mut big = Client::connect(&path);
+    let line = format!(
+        "{{\"v\":1,\"cmd\":\"hotspot\",\"x\":\"{}\"}}",
+        "a".repeat(5000)
+    );
+    assert_eq!(e(&big.send_raw(&line)), "too_large");
+
+    // `netd ctl` client.
+    let v = netd::ipc::request(&path, &json!({"v": 1, "cmd": "hotspot"})).unwrap();
+    assert_eq!(v["hotspot"]["passphrase"], new.as_str());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

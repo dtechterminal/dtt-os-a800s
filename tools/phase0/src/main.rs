@@ -4,6 +4,7 @@
 //! see `usage()` for the commands.
 
 mod fwcheck;
+mod net;
 mod py;
 mod summary;
 mod verify;
@@ -22,12 +23,13 @@ Host-side checks for Phase 0 output.
   phase0-host summary OUTDIR [--replaced a,b]   numbers for docs/PHASE0.md from samples.txt
   phase0-host compare BEFORE AFTER        per-partition hashes of two backups
   phase0-host fwcheck FW_DR2800.bin [--env OUTDIR]   integrity of an SD update image
+  phase0-host net     OUTDIR              network and CPU facts (S1-S3, PHASE0 step 7)
 
 OUTDIR is a folder made by phase0.sh (…/phase0/out/<date>-<mode>), copied off the SD card.
 Exit status 0 = PASS, 1 = FAIL, 2 = usage error.
 Run from the repository: cargo run --release -p phase0-host -- COMMAND ...";
 
-const USAGE: &str = "usage: phase0-host [-h] {verify,summary,compare,fwcheck} ...";
+const USAGE: &str = "usage: phase0-host [-h] {verify,summary,compare,fwcheck,net} ...";
 
 // Layout predicted from the update script of the 350d 2.2.31ww image
 // (set_partition.es mtdparts, CIS partition-info table, fw_env.config,
@@ -231,9 +233,13 @@ fn main() -> ExitCode {
             Ok((p, env)) => fwcheck::cmd_fwcheck(&p[0], env.as_deref()),
             Err(e) => return usage_error(&e),
         },
+        "net" => match parse_sub(rest, 1, None) {
+            Ok((p, _)) => net::cmd_net(&p[0]),
+            Err(e) => return usage_error(&e),
+        },
         other => {
             return usage_error(&format!(
-                "argument cmd: invalid choice: '{other}' (choose from verify, summary, compare, fwcheck)"
+                "argument cmd: invalid choice: '{other}' (choose from verify, summary, compare, fwcheck, net)"
             ));
         }
     };
