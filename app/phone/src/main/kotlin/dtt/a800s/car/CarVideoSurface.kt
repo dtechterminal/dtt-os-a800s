@@ -94,6 +94,9 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
     var onTap: (() -> Unit)? = null
 
     private var released = false
+    private var pattern: TestPattern? = null
+    private var patternFps = 0
+    private var videoSurface: Triple<android.view.Surface, Int, Int>? = null
     private var live = false
     private var coverText: String? = null
     private var coverStill: ByteArray? = null
@@ -122,10 +125,20 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
             override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                if (!released && video === sv) player.setSurface(holder.surface, width, height)
+                if (released || video !== sv) return
+                videoSurface = Triple(holder.surface, width, height)
+                val tp = pattern
+                if (tp != null) {
+                    tp.stop()
+                    pattern = TestPattern(patternFps).also { it.start(holder.surface, width, height) }
+                } else {
+                    player.setSurface(holder.surface, width, height)
+                }
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
+                videoSurface = null
+                pattern?.stop()
                 if (!released) player.setSurface(null, 0, 0)
             }
         })
@@ -190,16 +203,38 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
         applyCover()
     }
 
+    /**
+     * Debug builds only: replaces the video with a [TestPattern] at [fps] (0 gives the video back).
+     * Shows how many frames per second really reach the car screen.
+     */
+    fun testPattern(fps: Int) {
+        pattern?.stop()
+        pattern = null
+        patternFps = fps
+        val vs = videoSurface
+        if (fps > 0) {
+            if (videoW == 0) { videoW = 1280; videoH = 720 }
+            player.setSurface(null, 0, 0)
+            vs?.let { (s, w, h) -> pattern = TestPattern(fps).also { it.start(s, w, h) } }
+        } else {
+            vs?.let { (s, w, h) -> player.setSurface(s, w, h) }
+        }
+        layout()
+        applyCover()
+    }
+
     /** Ends everything: the stream (via the caller), the Surface and the player's thread. */
     fun release() {
         released = true
+        pattern?.stop()
+        pattern = null
         tearDown()
         player.release()
     }
 
     private fun applyCover() {
         val cv = cover ?: return
-        cv.visibility = if (live) View.GONE else View.VISIBLE
+        cv.visibility = if (live || patternFps > 0) View.GONE else View.VISIBLE
         coverLabel?.text = coverText ?: ""
         val jpeg = coverStill
         coverImage?.setImageBitmap(jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size) })

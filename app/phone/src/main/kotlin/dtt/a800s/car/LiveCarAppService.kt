@@ -1,6 +1,9 @@
 package dtt.a800s.car
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.util.Log
 import androidx.car.app.AppManager
@@ -11,6 +14,7 @@ import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.model.Template
 import androidx.car.app.validation.HostValidator
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -89,8 +93,24 @@ class CarRearViewScreen(
 
     init {
         appManager.setSurfaceCallback(video)
+        // Debug builds only: `adb shell am broadcast -a dtt.a800s.live.TEST_PATTERN --ei fps 60`
+        // (fps 0 ends it) puts a frame-rate test pattern in place of the video. Never in release.
+        val testReceiver = if (carContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    val fps = intent.getIntExtra("fps", 60).coerceIn(0, 120)
+                    Log.i(TAG, "test pattern $fps fps")
+                    video.testPattern(fps)
+                }
+            }.also {
+                ContextCompat.registerReceiver(carContext, it, IntentFilter(ACTION_TEST_PATTERN), ContextCompat.RECEIVER_EXPORTED)
+            }
+        } else {
+            null
+        }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
+                testReceiver?.let { carContext.unregisterReceiver(it) }
                 appManager.setSurfaceCallback(null)
                 video.release()
             }
@@ -147,6 +167,7 @@ class CarRearViewScreen(
 
     private companion object {
         const val TAG = "DttLive"
+        const val ACTION_TEST_PATTERN = "dtt.a800s.live.TEST_PATTERN"
         const val MIN_REFRESH_MS = 4_000L
         const val LATENCY_LOG_MS = 30_000L
     }
