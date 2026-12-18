@@ -31,19 +31,25 @@ interface CameraRepository {
     suspend fun hello(): Hello
 
     /**
-     * `POST /api/v1/pair/start`: core runs SPAKE2 side B with the 6-digit [code] as the password.
-     * Throws `pairing_closed`, `rate_limited`, `session_replaced`.
+     * `POST /api/v1/pair/start`: core runs SPAKE2 side B with [password]: the QR secret (method
+     * `qr`) or the typed code (method `code`). Throws `pairing_closed`, `rate_limited`,
+     * `approval_pending`, `invalid_value` (a QR payload that is not this camera's).
      */
-    suspend fun pairStart(clientName: String, code: String): PairingSession
+    suspend fun pairStart(clientName: String, password: PairingPassword): PairingSession
 
     /**
-     * `POST /api/v1/pair/finish` with the key confirmation, then opens the sealed bundle.
-     * Throws `bad_signature` (wrong code: the camera shows a new one) or `too_many_attempts`.
+     * `POST /api/v1/pair/finish` with the key confirmation, then opens the sealed bundle. The
+     * camera then asks its user to approve this phone, showing [PairingBundle.checkCode].
+     * Throws `bad_signature` (wrong code or stale QR: the camera shows new ones) or `too_many_attempts`.
      */
     suspend fun pairFinish(session: PairingSession): PairingBundle
 
-    /** `POST /api/v1/pair/confirm`, signed with the new key. Only this activates the key (§3.2 step 6). */
-    suspend fun pairConfirm(bundle: PairingBundle)
+    /**
+     * `POST /api/v1/pair/confirm`, signed with the new key (§3.2 steps 7–8). [Confirmation.Pending]
+     * until the camera's button is pressed: call again about once a second. Only
+     * [Confirmation.Approved] activates the key. Throws `pairing_denied` or `approval_timeout`.
+     */
+    suspend fun pairConfirm(bundle: PairingBundle): Confirmation
 
     /**
      * Unpairs this phone: `DELETE /api/v1/clients/{own kid}` (§4.4). The camera forgets the key and
@@ -52,6 +58,18 @@ interface CameraRepository {
      * keep the stored key, or forget it on the phone only as an explicit, separate choice.
      */
     suspend fun unpair()
+
+    /** `GET /api/v1/clients` (§10.5): phones and browser sessions; [ClientInfo.current] is this phone. */
+    suspend fun clients(): List<ClientInfo>
+
+    /** `DELETE /api/v1/clients/{kid}` for another client (§3.5). Throws `not_found`. */
+    suspend fun revokeClient(kid: String)
+
+    /**
+     * `POST /api/v1/network/hotspot/rotate` (§10.4, hotspot only): the new passphrase. The caller
+     * stores it for its next join; the camera switches to it within a few seconds.
+     */
+    suspend fun rotateHotspotPassphrase(): String
 
     // ---- §5 Status push ----
 
@@ -154,6 +172,13 @@ object ErrorCodes {
     const val BAD_SIGNATURE = "bad_signature"
     const val PAIRING_CLOSED = "pairing_closed"
     const val PAIRING_MODE = "pairing_mode"
+    /** The camera's user pressed *Deny* (API §3.2). */
+    const val PAIRING_DENIED = "pairing_denied"
+    /** Nobody pressed the camera's button in time. */
+    const val APPROVAL_TIMEOUT = "approval_timeout"
+    /** Another phone is waiting for the camera's button. */
+    const val APPROVAL_PENDING = "approval_pending"
+    const val NOT_ON_HOTSPOT = "not_on_hotspot"
     const val TOO_MANY_ATTEMPTS = "too_many_attempts"
     const val RATE_LIMITED = "rate_limited"
     const val SESSION_REPLACED = "session_replaced"

@@ -29,12 +29,13 @@ class TestRig(
     pairingMode: Boolean = true,
     bssid: (() -> String)? = null,
     liveSessionLimitMs: Long = 10 * 60_000L,
+    otherClients: List<Pair<String, String>> = emptyList(),
 ) {
     val clock: () -> Instant = { T0.plusMillis(scope.testScheduler.currentTime) }
     val fake = FakeCameraRepository(
         TestFrames, scope.backgroundScope, clock, ZONE,
         FakeCameraRepository.Config(latencyMs = 0, simulateDriving = false, markWindowMs = 1_000, startInPairingMode = pairingMode,
-            liveSessionLimitMs = liveSessionLimitMs),
+            liveSessionLimitMs = liveSessionLimitMs, otherClients = otherClients),
     )
     val link = SimulatedCameraLink(fake, joinDelayMs = 0, reportedBssid = bssid ?: { fake.bssid })
     val store = InMemoryPairingStore()
@@ -44,8 +45,9 @@ class TestRig(
     /** Pairs directly against the fake (no UI) and tells the manager. */
     suspend fun pairDirectly() {
         fake.bind(dtt.a800s.camera.LinkBinding(99))
-        val b = fake.pairFinish(fake.pairStart("Test phone", fake.display.value.code!!))
-        fake.pairConfirm(b)
+        val b = fake.pairFinish(fake.pairStart("Test phone", dtt.a800s.camera.PairingPassword.Code(fake.display.value.code!!)))
+        check(fake.pressApprove())
+        check(fake.pairConfirm(b) == dtt.a800s.camera.Confirmation.Approved)
         fake.bind(null)
         store.save(PairedCamera.from(b, 1))
         manager.reloadPairing()

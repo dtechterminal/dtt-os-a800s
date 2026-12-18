@@ -30,9 +30,10 @@ class FakeCameraRepositoryTest {
     ).also { it.bind(LinkBinding(networkHandle = 1)) }
 
     private suspend fun FakeCameraRepository.pair(): PairingBundle {
-        val s = pairStart("Pixel", display.value.code!!)
+        val s = pairStart("Pixel", PairingPassword.Code(display.value.code!!))
         val b = pairFinish(s)
-        pairConfirm(b)
+        assertTrue(pressApprove())
+        assertEquals(Confirmation.Approved, pairConfirm(b))
         bind(LinkBinding(1, credentials = b.credentials))
         return b
     }
@@ -51,7 +52,7 @@ class FakeCameraRepositoryTest {
         val cam = camera()
         val first = cam.display.value.code!!
         val wrong = if (first == "000000") "111111" else "000000"
-        val e = assertFailsWith<CameraApiException> { cam.pairFinish(cam.pairStart("Pixel", wrong)) }
+        val e = assertFailsWith<CameraApiException> { cam.pairFinish(cam.pairStart("Pixel", PairingPassword.Code(wrong))) }
         assertEquals(ErrorCodes.BAD_SIGNATURE, e.code)
         assertEquals("4", e.details["attempts_left"])
         assertNotEquals(first, cam.display.value.code)
@@ -64,11 +65,75 @@ class FakeCameraRepositoryTest {
         repeat(5) {
             val wrong = if (cam.display.value.code == "000000") "111111" else "000000"
             advanceTimeBy(1_100)
-            last = assertFailsWith<CameraApiException> { cam.pairFinish(cam.pairStart("Pixel", wrong)) }
+            last = assertFailsWith<CameraApiException> { cam.pairFinish(cam.pairStart("Pixel", PairingPassword.Code(wrong))) }
         }
         assertEquals(ErrorCodes.TOO_MANY_ATTEMPTS, last!!.code)
         assertEquals(PairingWindowState.CLOSED, cam.hello().pairing.state)
-        assertEquals(ErrorCodes.PAIRING_CLOSED, assertFailsWith<CameraApiException> { cam.pairStart("Pixel", "123456") }.code)
+        assertEquals(ErrorCodes.PAIRING_CLOSED, assertFailsWith<CameraApiException> { cam.pairStart("Pixel", PairingPassword.Code("123456")) }.code)
+    }
+
+    @Test
+    fun qrPairingWaitsForTheCameraButton() = runTest {
+        val cam = camera()
+        val qr = cam.display.value.qr!!
+        val parsed = dtt.a800s.camera.logic.PairingQr.parse(qr)
+        assertEquals(cam.bssid, parsed.bssid)
+        assertEquals(cam.passphrase, parsed.passphrase)
+        val b = cam.pairFinish(cam.pairStart("Pixel", PairingPassword.Qr(qr)))
+        val asked = cam.display.value.approval!!
+        assertEquals(b.checkCode, asked.checkCode, "phone and camera show the same check code")
+        assertEquals(null, cam.display.value.qr, "the QR code is gone while the camera asks")
+        assertIs<Confirmation.Pending>(cam.pairConfirm(b))
+        assertEquals(ErrorCodes.APPROVAL_PENDING, assertFailsWith<CameraApiException> { cam.pairStart("Other", PairingPassword.Code("123456")) }.code)
+        assertTrue(cam.pressApprove())
+        assertEquals(Confirmation.Approved, cam.pairConfirm(b))
+        assertEquals(PairingWindowState.CLOSED, cam.hello().pairing.state)
+    }
+
+    @Test
+    fun deniedOrIgnoredApprovalSavesNothing() = runTest {
+        val cam = camera()
+        val b = cam.pairFinish(cam.pairStart("Pixel", PairingPassword.Qr(cam.display.value.qr!!)))
+        assertTrue(cam.pressDeny())
+        assertEquals(ErrorCodes.PAIRING_DENIED, assertFailsWith<CameraApiException> { cam.pairConfirm(b) }.code)
+        assertTrue(!cam.knowsClient(b.credentials.kid))
+
+        cam.openPairingWindow()
+        advanceTimeBy(1_100)
+        val b2 = cam.pairFinish(cam.pairStart("Pixel", PairingPassword.Code(cam.display.value.code!!)))
+        advanceTimeBy(61_000)
+        assertEquals(ErrorCodes.APPROVAL_TIMEOUT, assertFailsWith<CameraApiException> { cam.pairConfirm(b2) }.code)
+        assertTrue(!cam.knowsClient(b2.credentials.kid))
+    }
+
+    @Test
+    fun staleQrCodeCountsAsAWrongCode() = runTest {
+        val cam = camera()
+        val old = cam.display.value.qr!!
+        val wrong = if (cam.display.value.code == "000000") "111111" else "000000"
+        assertFailsWith<CameraApiException> { cam.pairFinish(cam.pairStart("Pixel", PairingPassword.Code(wrong))) }
+        assertNotEquals(old, cam.display.value.qr, "a failed attempt shows a new QR code")
+        advanceTimeBy(1_100)
+        val e = assertFailsWith<CameraApiException> { cam.pairFinish(cam.pairStart("Pixel", PairingPassword.Qr(old))) }
+        assertEquals(ErrorCodes.BAD_SIGNATURE, e.code)
+    }
+
+    @Test
+    fun forgetAllPartsListRevokeAndRotate() = runTest {
+        val cam = FakeCameraRepository(
+            TestFrames, backgroundScope, clock = { now.plusMillis(testScheduler.currentTime) }, zone = ZoneId.of("Asia/Kolkata"),
+            config = FakeCameraRepository.Config(latencyMs = 0, simulateDriving = false, otherClients = listOf("Old phone" to "phone")),
+        ).also { it.bind(LinkBinding(networkHandle = 1)) }
+        val b = cam.pair()
+        val list = cam.clients()
+        assertEquals(setOf("Old phone", "Pixel"), list.map { it.name }.toSet())
+        assertEquals(b.credentials.kid, list.single { it.current }.kid)
+        cam.revokeClient(list.single { !it.current }.kid)
+        assertEquals(listOf("Pixel"), cam.clients().map { it.name })
+        val before = cam.passphrase
+        val after = cam.rotateHotspotPassphrase()
+        assertNotEquals(before, after)
+        assertEquals(after, cam.passphrase)
     }
 
     @Test

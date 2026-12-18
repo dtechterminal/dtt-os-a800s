@@ -26,7 +26,10 @@ import dtt.a800s.camera.LinkBinding
 import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.MomentAck
 import dtt.a800s.camera.NotEventResult
+import dtt.a800s.camera.ClientInfo
+import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.PairingBundle
+import dtt.a800s.camera.PairingPassword
 import dtt.a800s.camera.PairingSession
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingsDoc
@@ -94,9 +97,9 @@ import uniffi.dtt_core.TransferProgress as CoreProgress
  * download resumes with `Range` + `If-Range`, and a file that is already complete is recognised
  * without a transfer ([ResumeTags]).
  *
- * Not offered by this repository (no screen uses them): `network` (home Wi-Fi, hotspot
- * passphrase), the `clients` list and revoking other clients, and the `moments` list. [hello]
- * hides those feature flags.
+ * Not offered by this repository (no screen uses them): home Wi-Fi (`network/home`) and the
+ * `moments` list. [hello] hides `moments`; `network` stays visible because *Forget all* rotates
+ * the hotspot passphrase with it.
  */
 class CoreCameraRepository(
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -176,22 +179,42 @@ class CoreCameraRepository(
         if (deviceKey == null) h.copy(features = h.features - Feature.INCIDENT) else h
     }
 
-    /** Core runs `pair/start` and `pair/finish` in one call; this only records the code. */
-    override suspend fun pairStart(clientName: String, code: String): PairingSession =
-        PairingSession(sessionId = "core", expiresInS = 30, handle = PendingPair(code, clientName))
+    /**
+     * Core runs `pair/start` and `pair/finish` in one call; this only records the password. With
+     * a QR payload core also checks that the camera is the one in the QR code and that the bundle
+     * names the same SSID and BSSID.
+     */
+    override suspend fun pairStart(clientName: String, password: PairingPassword): PairingSession =
+        PairingSession(sessionId = "core", expiresInS = 30, handle = PendingPair(password, clientName))
 
     override suspend fun pairFinish(session: PairingSession): PairingBundle {
         val p = session.handle as? PendingPair ?: throw CameraApiException("session_expired", "Unknown pairing session")
-        return call { CoreMapping.bundle(it.pair(p.code, p.clientName, "phone")) }
+        return call {
+            CoreMapping.bundle(
+                when (val pw = p.password) {
+                    is PairingPassword.Qr -> it.pairQr(pw.payload, p.clientName, "phone")
+                    is PairingPassword.Code -> it.pair(pw.code, p.clientName, "phone")
+                },
+            )
+        }
     }
 
-    /** Signed `pair/confirm` with the key from [pairFinish]; call only after the BSSID check. */
-    override suspend fun pairConfirm(bundle: PairingBundle) = call { it.confirmPairing() }
+    /**
+     * Signed `pair/confirm` with the key from [pairFinish]; call only after the BSSID check. Core
+     * keeps the pending key for the next call until the camera approves.
+     */
+    override suspend fun pairConfirm(bundle: PairingBundle): Confirmation = call { CoreMapping.confirmation(it.confirmPairing()) }
 
     /** `DELETE /api/v1/clients/{own kid}`; core then forgets the key. Unknown keys count as unpaired. */
     override suspend fun unpair() = call { it.unpair() }
 
-    private class PendingPair(val code: String, val clientName: String)
+    override suspend fun clients(): List<ClientInfo> = call { c -> c.clients().map(CoreMapping::client) }
+
+    override suspend fun revokeClient(kid: String) = call { it.revokeClient(kid) }
+
+    override suspend fun rotateHotspotPassphrase(): String = call { it.rotateHotspotPassphrase().passphrase }
+
+    private class PendingPair(val password: PairingPassword, val clientName: String)
 
     // ---- events (API §5) ----
 
