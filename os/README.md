@@ -89,7 +89,7 @@ A later saving is to build hostapd and wpa_supplicant as one multicall binary, o
 |---|---|---|---|---|
 | — | CIS | 0x0000000 | 0x140000 | **never written** |
 | 0–4 | IPL0, IPL_CUST0/1, UBOOT0/1 | 0x0140000 | to 0x380000 | **never written** (boot chain) |
-| 5 | ENV | 0x0380000 | 0x40000 | U-Boot environment: our A/B variables only (updater/README.md) |
+| 5 | ENV0 | 0x0380000 | 0x40000 | U-Boot environment: our A/B variables only (updater/README.md) |
 | 6 | KERNEL | 0x03C0000 | 4 MiB | stock kernel, unchanged; boots slot A |
 | 7 | RECOVERY | 0x07C0000 | 4 MiB | stock kernel (identical copy), unchanged; boots slot B |
 | 8 | rootfs | 0x0BC0000 | 9 MiB | **slot A** (`slot.img`). The stock `bootcmd` boots it too |

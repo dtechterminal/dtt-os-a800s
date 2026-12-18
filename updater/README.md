@@ -96,7 +96,7 @@ dtt_stock_bootcmd = <the stock bootcmd, kept for reference and manual recovery>
 - **Fallback.** `boot-check` at service start sees "running slot ≠ trial slot, no tries left", clears `pending` and reports `rolled_back` in `status`.
 - **Kernel.** Slot A boots the stock kernel in KERNEL, slot B the identical copy in RECOVERY (both 4 MiB; the uImage is 0x215217 bytes; the stock 0x240000 read stays). The kernel read length is not changed (D4).
 - **Never saved:** `bootargs` (built per boot). The env guard refuses any script that `saveenv`s after `setenv bootargs`.
-- **Environment writes.** There is a single environment copy (`fw_env.config`: `/dev/mtd5 0x0 0x20000 0x40000`, no redundant copy), so writes are kept to the minimum: `arm` once, one write per install, one per confirm. Each trial boot also writes once (U-Boot `saveenv`). Writes go through `fw_setenv -s` (one script, one write), after `FwEnvTool` checks that `fw_env.config` names the partition whose sysfs name is `ENV`, and only that.
+- **Environment writes.** There is a single environment copy (`fw_env.config`: `/dev/mtd5 0x0 0x20000 0x40000`, no redundant copy), so writes are kept to the minimum: `arm` once, one write per install, one per confirm. Each trial boot also writes once (U-Boot `saveenv`). Writes go through `fw_setenv -s` (one script, one write), after `FwEnvTool` checks that `fw_env.config` names the environment partition, and only that: sysfs name `ENV0`, 0x40000 bytes at 0x380000 (`guard::is_env_partition`). `fw_printenv` and `fw_setenv` keep their lock file in the updater's own `/run/dtt/updater` (`-l`), not in `/run`, which the updater cannot write.
 - **Lost environment.** U-Boot's built-in default environment has **no** `bootcmd` (`bootdelay=0 baudrate=115200 mtdids=... mtdparts=...`). A CRC failure means no autoboot, but the compiled-in SD-card upgrade check (`FW_DR2800.bin` + `FORCEUPD.txt`) still runs, so SD recovery still works (PLAN §8). PHASE0: confirm.
 - **`arm`** (first install only, run by the maintainer over the serial console or by the first slot update). It checks that slot A holds the image it was told (length and SHA-256), keeps the stock `bootcmd` in `dtt_stock_bootcmd`, and writes the variables above in one write.
 
@@ -110,12 +110,12 @@ The current counter is the highest of `/etc/dtt/release.json` (built into the sl
 
 The updater cannot write the boot chain, in code, independent of any configuration (`src/guard.rs`, `tests/boot_chain.rs`):
 
-- **By name.** A partition name is normalised (uppercase, alphanumerics only, trailing digits removed). It is refused if it is or starts with `IPL`, `IPLCUST`, `UBOOT`, `CIS`, `KEYCUST` or `SPL`, or is `NPT`, `ENV` or `BOOT`. ENV is reachable only through `BootEnv`, never as a flash write.
+- **By name.** A partition name is normalised (uppercase, alphanumerics only, trailing digits removed). It is refused if it is or starts with `IPL`, `IPLCUST`, `UBOOT`, `CIS`, `KEYCUST` or `SPL`, or is `NPT`, `ENV` or `BOOT` (so `ENV0` too). The environment is reachable only through `BootEnv`, never as a flash write.
 - **By offset.** Any partition that starts below 0x380000 (the end of UBOOT1, the first byte of ENV) is refused, and so is one with size 0 or an overflowing end. This holds even if the partition is renamed.
 - **By type.** `Flash::write_image` takes a `WritablePartition`, which only `guard::check_writable` can make. `MtdFlash` checks again right before opening the device, verifies the node is the MTD character device for that index (major 90, minor 2N), and erases only that partition.
 - **Layout.** A layout that names a protected partition, or a U-Boot source offset inside the boot chain, does not load.
 - **Environment.** Only `bootcmd` and `dtt_*` variables can be set. Boot scripts may only use `run`, `setenv`, `saveenv`, `echo`, `nand read.e` (never of a protected partition) and `bootm`. No `nand write`, `erase`, `mtdparts` or `writecis`.
-- **Device nodes.** `dtt-updater mtd-perms` (mdev, at boot) removes the writable `/dev/mtdN` and `/dev/mtdblockN` nodes of protected partitions and gives only the slot partitions and ENV to group `mtdw` (the updater's group). No other user can open flash for writing.
+- **Device nodes.** `dtt-updater mtd-perms` (mdev, at boot) removes the writable `/dev/mtdN` and `/dev/mtdblockN` nodes of protected partitions and gives only the slot partitions and ENV0 (by `guard::is_env_partition`) to group `mtdw` (the updater's group). No other user can open flash for writing.
 
 ## Release and signing (S13)
 

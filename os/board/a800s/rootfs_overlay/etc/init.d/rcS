@@ -3,16 +3,22 @@
 # dtt-supervisor, not here. Steps that need Phase 0 facts are marked PHASE0.
 set -u
 
-mkdir -p /dev/pts /dev/shm /run /tmp /var/lock
+mkdir -p /dev/pts /dev/shm /run /tmp
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || mount -t tmpfs -o mode=0755,nosuid mdev /dev
 mkdir -p /dev/pts /dev/shm
 mount -t devpts -o gid=5,mode=620,ptmxmode=0666 devpts /dev/pts
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
 mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+# /var/lock is a link to /run/lock; it can only be made once /run is mounted.
+mkdir -p /run/lock
 # Control sockets (supervisor, updater, camweb): services in dtt-ctl create their
 # own; the sticky bit stops one from removing another's.
 mkdir -p /run/dtt && chown root:dtt-ctl /run/dtt && chmod 1775 /run/dtt
+# The updater's own: the fw_printenv/fw_setenv lock and script (updater/src/env.rs).
+mkdir -p /run/dtt/updater && chown updater:updater /run/dtt/updater && chmod 0700 /run/dtt/updater
+# netd's own (it runs as netd and cannot create it under /run): socket, leases, wpa.
+mkdir -p /run/netd && chown netd:netd /run/netd && chmod 0700 /run/netd
 
 # /dev via mdev; mdev.conf runs `dtt-updater mtd-perms` for every MTD node, which
 # removes writable nodes of the boot chain and KEY_CUST (updater/README.md).
@@ -21,8 +27,10 @@ mdev -s
 
 # UBI: the stock kernel command line already attaches it (`ubi.mtd=UBI,2048`,
 # PHASE0.md step 3). Create our volumes on first boot, then mount them.
-# PHASE0: free space (predicted 40 MiB, of which edog 16 MiB + miservice 10 MiB).
-for vol in data:4MiB pkg:8MiB; do
+# Free space on the owner's camera: 81 LEBs of 124 KiB (9.8 MiB) next to the
+# stock edog (133 LEBs) and miservice (83 LEBs), PHASE0 backup and dtt-emu.
+# data 4 MiB + pkg 5 MiB (34 + 42 LEBs) leaves 5 LEBs.
+for vol in data:4MiB pkg:5MiB; do
 	name=${vol%%:*}
 	ubinfo -d 0 -N "$name" >/dev/null 2>&1 || ubimkvol /dev/ubi0 -N "$name" -s "${vol#*:}" \
 		|| echo "rcS: cannot create UBI volume $name" > /dev/console

@@ -166,9 +166,10 @@ pub fn crc32(data: &[u8]) -> u32 {
 // ---------------------------------------------------------------------------
 
 /// `fw_printenv` / `fw_setenv -s FILE` (one write for the whole script).
-/// Before writing it checks that the device in `fw_env.config` is the partition
-/// named `ENV` in sysfs, so a wrong config line cannot make `fw_setenv` write
-/// anything else. `fw_setenv` runs with the stock NAND write protection lowered
+/// Before writing it checks that the device in `fw_env.config` is the
+/// environment partition in sysfs (name `env_partition`, and the size and offset
+/// of [`crate::guard::ENV_SIZE`] / [`crate::guard::ENV_OFFSET`]), so a wrong
+/// config line cannot make `fw_setenv` write anything else. `fw_setenv` runs with the stock NAND write protection lowered
 /// ([`NandProtect`]).
 pub struct FwEnvTool {
     pub printenv: PathBuf,
@@ -176,6 +177,10 @@ pub struct FwEnvTool {
     pub config: PathBuf,
     pub sysfs: PathBuf,
     pub env_partition: String,
+    /// The updater's own directory (rcS: `/run/dtt/updater`, owner `updater`,
+    /// 0700): the `fw_setenv` script and the tools' lock file (`-l`). Not the
+    /// shared `/run/dtt`, where any `dtt-ctl` member could create the lock file
+    /// first and so stop environment writes.
     pub scratch: PathBuf,
     pub protect: NandProtect,
 }
@@ -187,8 +192,8 @@ impl Default for FwEnvTool {
             setenv: "/usr/sbin/fw_setenv".into(),
             config: "/etc/fw_env.config".into(),
             sysfs: "/sys/class/mtd".into(),
-            env_partition: "ENV".into(),
-            scratch: "/run/dtt".into(),
+            env_partition: crate::guard::ENV_PARTITION.into(),
+            scratch: "/run/dtt/updater".into(),
             protect: NandProtect::default(),
         }
     }
@@ -223,19 +228,61 @@ impl FwEnvTool {
                 )
             })?;
         let info = crate::flash::sysfs_partition(&self.sysfs, idx)?;
-        if info.name != self.env_partition {
+        if info.name != self.env_partition
+            || info.size != crate::guard::ENV_SIZE
+            || info.offset.is_some_and(|o| o != crate::guard::ENV_OFFSET)
+        {
             return err(
                 Code::Refused,
-                format!("{dev} is {:?}, not {}", info.name, self.env_partition),
+                format!(
+                    "{dev} is {:?} ({:#x} bytes at {:?}), not {} ({:#x} bytes at {:#x})",
+                    info.name,
+                    info.size,
+                    info.offset,
+                    self.env_partition,
+                    crate::guard::ENV_SIZE,
+                    crate::guard::ENV_OFFSET
+                ),
             );
         }
         Ok(())
     }
 }
 
+impl FwEnvTool {
+    /// The lock directory for `fw_printenv`/`fw_setenv -l`, with the lock file
+    /// (`fw_printenv.lock`, the name both tools use) already there. Created
+    /// by root (`dtt-updater arm` from the console), it is handed to the
+    /// directory's owner, so the updater service can still open it afterwards.
+    fn lock_dir(&self) -> Result<&Path> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        std::fs::create_dir_all(&self.scratch)?;
+        let lock = self.scratch.join("fw_printenv.lock");
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&lock)
+        {
+            Ok(_) => {
+                // SAFETY: geteuid(2) cannot fail.
+                if unsafe { libc::geteuid() } == 0 {
+                    let d = std::fs::metadata(&self.scratch)?;
+                    std::os::unix::fs::chown(&lock, Some(d.uid()), Some(d.gid()))?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(&self.scratch)
+    }
+}
+
 impl BootEnv for FwEnvTool {
     fn load(&mut self) -> Result<EnvVars> {
         let out = Command::new(&self.printenv)
+            .arg("-l")
+            .arg(self.lock_dir()?)
             .arg("-c")
             .arg(&self.config)
             .stderr(Stdio::inherit())
@@ -263,8 +310,7 @@ impl BootEnv for FwEnvTool {
                 None => script.push_str(&format!("{k}\n")),
             }
         }
-        std::fs::create_dir_all(&self.scratch)?;
-        let path = self.scratch.join("fw_setenv.script");
+        let path = self.lock_dir()?.join("fw_setenv.script");
         {
             let mut f = std::fs::File::create(&path)?;
             f.write_all(script.as_bytes())?;
@@ -272,6 +318,8 @@ impl BootEnv for FwEnvTool {
         }
         let status = self.protect.unlocked(|| {
             Ok(Command::new(&self.setenv)
+                .arg("-l")
+                .arg(&self.scratch)
                 .arg("-c")
                 .arg(&self.config)
                 .arg("-s")

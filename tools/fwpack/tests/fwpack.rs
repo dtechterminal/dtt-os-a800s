@@ -176,7 +176,7 @@ fn misc_mount_comes_from_stock_rcs() {
     let m = vendor::misc_mount_from_rcs(rcs).unwrap();
     assert_eq!(
         m,
-        "mkdir -p /misc\n/customer/.vendor/bin/lfs --block_size=131072 --block_cycles=500 --block_count=36 /dev/mtdblock10 /misc\n"
+        "mkdir -p /misc\ngrep -q ' /misc fuse' /proc/mounts || /customer/.vendor/bin/lfs --block_size=131072 --block_cycles=500 --block_count=36 /dev/mtdblock10 /misc\n"
     );
     assert!(vendor::misc_mount_from_rcs("lfs -f /dev/mtdblock10 /misc\n").is_err());
     assert!(vendor::misc_mount_from_rcs("mount -a\n").is_err());
@@ -212,6 +212,8 @@ fn bringup_keeps_hardware_setup_and_starts_nothing() {
     ] {
         assert!(!active.contains(gone), "kept {gone}:\n{b}");
     }
+    // Success whatever the last insmod returned (cardv-wrapper reruns it otherwise).
+    assert_eq!(b.lines().last(), Some("exit 0"), "{b}");
 }
 
 #[test]

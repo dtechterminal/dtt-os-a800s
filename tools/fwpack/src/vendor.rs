@@ -144,8 +144,10 @@ pub fn misc_mount_from_rcs(rcs: &str) -> Result<String, String> {
             "rcS: unexpected lfs arguments, review them: {line}"
         ));
     }
+    // Once per boot: a second lfs on a mounted /misc fails ("mountpoint is not
+    // empty") and leaves a stray daemon.
     Ok(format!(
-        "mkdir -p /misc\n/customer/.vendor/bin/lfs {args}\n"
+        "mkdir -p /misc\ngrep -q ' /misc fuse' /proc/mounts || /customer/.vendor/bin/lfs {args}\n"
     ))
 }
 
@@ -157,6 +159,11 @@ pub fn misc_mount_from_rcs(rcs: &str) -> Result<String, String> {
 /// serial gadget), mounts our rcS already does (`/customer`, `/config`), and
 /// the factory-test hook in MISC. Any line that matches no rule is an error, so
 /// a changed stock script is reviewed instead of copied.
+///
+/// The script exits 0, like `demo.sh`, which ignores its steps' failures.
+/// Otherwise its status would be its last `insmod`'s, and cardv-wrapper would
+/// rerun the whole bring-up before every cardv start; a rerun cannot succeed
+/// anyway, since the modules that did load then fail with "File exists".
 pub fn bringup_from_demo(demo: &str, misc_mount: &str) -> Result<String, String> {
     let mut out = String::from(
         "#!/bin/sh\n\
@@ -242,6 +249,7 @@ pub fn bringup_from_demo(demo: &str, misc_mount: &str) -> Result<String, String>
         out.push_str(&d);
         out.push('\n');
     }
+    out.push_str("exit 0\n");
     Ok(out)
 }
 

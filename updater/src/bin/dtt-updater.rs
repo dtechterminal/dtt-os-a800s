@@ -380,7 +380,8 @@ fn mtd_perms(layout_path: &Path) -> Result<()> {
     let Some(index) = index else { return Ok(()) };
     let info = sysfs_partition(Path::new("/sys/class/mtd"), index)?;
     let node = Path::new("/dev").join(&dev);
-    let protected = guard::is_forbidden_name(&info.name) && info.name != "ENV"
+    let env = guard::is_env_partition(&info);
+    let protected = guard::is_forbidden_name(&info.name) && !env
         || info
             .offset
             .is_some_and(|o| guard::overlaps_boot_chain(o, info.size));
@@ -395,12 +396,11 @@ fn mtd_perms(layout_path: &Path) -> Result<()> {
             .writable_partitions()
             .iter()
             .map(|s| s.to_string())
-            .chain(["ENV".to_string()])
             .collect(),
-        Err(_) => vec!["ENV".to_string()],
+        Err(_) => vec![],
     };
     if !block
-        && writable.contains(&info.name)
+        && (env || writable.contains(&info.name))
         && let Some(gid) = group_id("mtdw")
     {
         let c = std::ffi::CString::new(node.as_os_str().as_encoded_bytes()).expect("path");

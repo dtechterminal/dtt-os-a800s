@@ -81,10 +81,12 @@ fn fw_setenv_runs_unlocked() {
     use std::os::unix::fs::PermissionsExt;
     let d = common::tempdir("protect6");
     let p = protect(d.as_path());
-    // sysfs: mtd5 is ENV; fw_env.config points at it.
+    // sysfs: mtd5 is ENV0; fw_env.config points at it.
     let sysfs = d.as_path().join("sys");
     std::fs::create_dir_all(sysfs.join("mtd5")).unwrap();
-    std::fs::write(sysfs.join("mtd5/name"), "ENV\n").unwrap();
+    std::fs::write(sysfs.join("mtd5/name"), "ENV0\n").unwrap();
+    std::fs::write(sysfs.join("mtd5/size"), "262144\n").unwrap();
+    std::fs::write(sysfs.join("mtd5/offset"), "3670016\n").unwrap();
     let config = d.as_path().join("fw_env.config");
     std::fs::write(&config, "/dev/mtd5 0x0 0x10000 0x20000\n").unwrap();
     let seen = d.as_path().join("seen");
@@ -104,7 +106,7 @@ fn fw_setenv_runs_unlocked() {
         setenv,
         config,
         sysfs,
-        env_partition: "ENV".into(),
+        env_partition: "ENV0".into(),
         scratch: d.as_path().join("run"),
         protect: p.clone(),
     };
@@ -112,4 +114,54 @@ fn fw_setenv_runs_unlocked() {
         .unwrap();
     assert_eq!(std::fs::read_to_string(&seen).unwrap(), OFF);
     assert_eq!(state(&p), ON);
+}
+
+/// fw_printenv runs with its lock in the updater's own directory (`-l`), and the
+/// environment tool refuses a config that points at anything but ENV0.
+#[cfg(unix)]
+#[test]
+fn env_tool_locks_in_its_own_dir_and_checks_env0() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = common::tempdir("protect7");
+    let sysfs = d.as_path().join("sys");
+    std::fs::create_dir_all(sysfs.join("mtd5")).unwrap();
+    std::fs::write(sysfs.join("mtd5/name"), "ENV0\n").unwrap();
+    std::fs::write(sysfs.join("mtd5/size"), "262144\n").unwrap();
+    std::fs::write(sysfs.join("mtd5/offset"), "3670016\n").unwrap();
+    let config = d.as_path().join("fw_env.config");
+    std::fs::write(&config, "/dev/mtd5 0x0 0x20000 0x40000\n").unwrap();
+    let args = d.as_path().join("args");
+    let printenv = d.as_path().join("fw_printenv");
+    std::fs::write(
+        &printenv,
+        format!(
+            "#!/bin/sh\necho \"$@\" > '{}'\necho dtt_slot=a\n",
+            args.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&printenv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = d.as_path().join("run/updater");
+    let mut env = FwEnvTool {
+        printenv,
+        setenv: "/nonexistent".into(),
+        config: config.clone(),
+        sysfs: sysfs.clone(),
+        env_partition: "ENV0".into(),
+        scratch: run.clone(),
+        protect: protect(d.as_path()),
+    };
+    let vars = env.load().unwrap();
+    assert_eq!(vars.get("dtt_slot").map(String::as_str), Some("a"));
+    let a = std::fs::read_to_string(&args).unwrap();
+    assert!(a.starts_with(&format!("-l {} -c ", run.display())), "{a}");
+    assert!(run.join("fw_printenv.lock").is_file());
+    env.check_config().unwrap();
+
+    // The old predicted name, or ENV0 somewhere else, is refused.
+    std::fs::write(sysfs.join("mtd5/name"), "ENV\n").unwrap();
+    assert_eq!(env.check_config().unwrap_err().code, Code::Refused);
+    std::fs::write(sysfs.join("mtd5/name"), "ENV0\n").unwrap();
+    std::fs::write(sysfs.join("mtd5/offset"), "3932160\n").unwrap();
+    assert_eq!(env.check_config().unwrap_err().code, Code::Refused);
 }

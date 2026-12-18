@@ -57,7 +57,7 @@ restart = "on-failure"
 # needs CAP_NET_BIND_SERVICE. hostapd/wpa_supplicant inherit them as children.
 [[service]]
 name = "netd"
-exec = ["/usr/bin/netd"]
+exec = ["/usr/bin/netd", "run"]
 user = "netd"
 supplementary_groups = ["dtt-ctl"]
 capabilities = ["CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_NET_BIND_SERVICE"]

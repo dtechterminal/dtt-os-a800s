@@ -86,6 +86,23 @@ pub fn is_forbidden_name(name: &str) -> bool {
 /// name like `ENVELOPE` is not caught by them (it is still not on the allowlist).
 const FORBIDDEN_PREFIX_ONLY: &[&str] = &["IPL", "IPLCUST", "UBOOT", "CIS", "KEYCUST", "SPL"];
 
+/// The U-Boot environment partition as the camera's U-Boot names and places it
+/// (`mtdparts`: `256k(ENV0)` right after UBOOT1; PHASE0.md step 5). Its name is
+/// still forbidden for raw writes (check 1); this identifies it only for the
+/// two places that must find it: the environment tool ([`crate::env`]) and the
+/// device-node permissions (`dtt-updater mtd-perms`).
+pub const ENV_PARTITION: &str = "ENV0";
+pub const ENV_OFFSET: u64 = BOOT_CHAIN_END;
+pub const ENV_SIZE: u64 = 0x0004_0000;
+
+/// Whether `info` is the environment partition: the exact name and size, and
+/// the exact offset when the kernel exposes it.
+pub fn is_env_partition(info: &PartitionInfo) -> bool {
+    info.name == ENV_PARTITION
+        && info.size == ENV_SIZE
+        && info.offset.is_none_or(|o| o == ENV_OFFSET)
+}
+
 /// Check 2 alone: does the partition overlap the boot-chain range?
 pub fn overlaps_boot_chain(offset: u64, size: u64) -> bool {
     // Empty or overflowing ranges are refused too.

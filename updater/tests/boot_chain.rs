@@ -41,6 +41,7 @@ const PROTECTED: &[&str] = &[
     "KEYCUST",
     "NPT",
     "ENV",
+    "ENV0",
     "",
 ];
 
@@ -286,4 +287,36 @@ fn shipped_layout_loads_and_keeps_slots_out_of_the_boot_chain() {
     for (_, v) in slots::boot_script(&l) {
         guard::check_uboot_script(&v).unwrap();
     }
+}
+
+/// ENV0 is found only by its exact name, size and place, and stays refused for
+/// raw writes (it is reached only through the environment tool).
+#[test]
+fn env_partition_is_exactly_the_cameras_env0() {
+    let env = |name: &str, offset: Option<u64>, size: u64| PartitionInfo {
+        name: name.into(),
+        index: 5,
+        offset,
+        size,
+        erase_size: 0x2_0000,
+    };
+    assert!(guard::is_env_partition(&env(
+        "ENV0",
+        Some(0x38_0000),
+        0x4_0000
+    )));
+    assert!(guard::is_env_partition(&env("ENV0", None, 0x4_0000)));
+    for other in [
+        env("ENV", Some(0x38_0000), 0x4_0000),
+        env("env0", Some(0x38_0000), 0x4_0000),
+        env("ENV1", Some(0x38_0000), 0x4_0000),
+        env("ENV0", Some(0x3C_0000), 0x4_0000),
+        env("ENV0", Some(0x32_0000), 0x4_0000),
+        env("ENV0", Some(0x38_0000), 0x40_0000),
+        env("UBOOT1", Some(0x38_0000), 0x4_0000),
+    ] {
+        assert!(!guard::is_env_partition(&other), "{other:?}");
+    }
+    let e = guard::check_writable(&env("ENV0", Some(0x38_0000), 0x4_0000), &["ENV0"]);
+    assert_eq!(e.expect_err("ENV0").code, Code::Refused);
 }

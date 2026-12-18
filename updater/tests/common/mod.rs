@@ -67,7 +67,7 @@ pub fn predicted_partitions() -> Vec<FilePartition> {
         p("IPL_CUST1", 0x0026_0000, 0x0006_0000),
         p("UBOOT0", 0x002C_0000, 0x0006_0000),
         p("UBOOT1", 0x0032_0000, 0x0006_0000),
-        p("ENV", 0x0038_0000, 0x0004_0000),
+        p("ENV0", 0x0038_0000, 0x0004_0000),
         p("KERNEL", 0x003C_0000, 0x0040_0000),
         p("RECOVERY", 0x007C_0000, 0x0040_0000),
         p("rootfs", 0x00BC_0000, 0x0010_0000),
@@ -217,7 +217,7 @@ impl Cam {
             "UBOOT0",
             "UBOOT1",
             "KEY_CUST",
-            "ENV",
+            "ENV0",
             "KERNEL",
             "RECOVERY",
         ]
