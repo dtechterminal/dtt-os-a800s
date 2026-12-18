@@ -360,7 +360,7 @@ The same object is returned by `GET /api/v1/status`, which is meant for a one-of
 | `cameras` | `front`, `rear`: `state` (`ok`/`absent`/`no_signal`/`error`), `resolution`, `fps`, `codec` |
 | `sd` | `state` (`ok`/`missing`/`error`/`full`/`formatting`/`slow`/`needs_format`), `total_bytes`, `free_bytes`, `protected_bytes`, `write_latency_ms` (recent p95), `loop_ok` (the loop can still free space) |
 | `gps` | `fix` (`none`/`2d`/`3d`), `satellites`, `lat`, `lon`, `speed_mps`, `heading_deg`, `hdop`. Position fields are omitted without a fix |
-| `thermal` | `step` 0–3, `step_name` (`normal`/`warm`/`hot`/`critical`), `soc_c`, `battery_c`, `actions` (any of `screen_dim`, `live_off`, `downloads_paused`, `rear_off`, `fps_reduced`, `shutdown_pending`). Thresholds belong to `powerd` (stock shuts down at an NTC reading of 85 °C, research §Heat) |
+| `thermal` | `step` 0–3, `step_name` (`normal`/`warm`/`hot`/`critical`), `soc_c`, `battery_c`, `actions` (any of `screen_dim`, `live_off`, `downloads_paused`, `fps_reduced`, `shutdown_pending`; there is no `rear_off`: the rear camera never turns off on its own, D18). Thresholds belong to `powerd` (stock shuts down at an NTC reading of 85 °C, research §Heat) |
 | `power` | `source` (`acc`/`usb`/`battery`), `acc`, `parking`, `battery.mv`, `battery.charging`, optional `battery.pct`, optional `shutdown_in_s` |
 | `wifi` | `mode` (`hotspot`/`home`/`pairing`/`off`), `band` (`5ghz`/`2.4ghz`), `channel`, `clients` (stations on the hotspot), `home.configured`, `home.connected`, optional `home.ssid` |
 | `activity` | `live_viewers`, `downloads`, `downloads_throttled`, `event_clients` |

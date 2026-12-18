@@ -62,7 +62,6 @@ object CarAlertPolicy {
         "screen_dim" -> "screen dimmed"
         "live_off" -> "live view off"
         "downloads_paused" -> "downloads paused"
-        "rear_off" -> "rear camera off"
         "fps_reduced" -> "frame rate lowered"
         "shutdown_pending" -> "shutting down soon"
         else -> null

@@ -163,7 +163,7 @@ data class Thermal(
     val stepName: String,
     val socC: Double,
     val batteryC: Double,
-    /** Any of `screen_dim`, `live_off`, `downloads_paused`, `rear_off`, `fps_reduced`, `shutdown_pending`. */
+    /** Any of `screen_dim`, `live_off`, `downloads_paused`, `fps_reduced`, `shutdown_pending` (no `rear_off`: D18). */
     val actions: Set<String>,
 )
 

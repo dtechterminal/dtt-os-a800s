@@ -143,7 +143,7 @@ private fun Heat(st: CameraState, temps: List<TempSample>) {
 
 private fun heatAction(a: String) = when (a) {
     "screen_dim" -> "Screen dimmed"; "live_off" -> "Live view off"; "downloads_paused" -> "Downloads paused"
-    "rear_off" -> "Rear camera off"; "fps_reduced" -> "Lower frame rate"; "shutdown_pending" -> "Shutting down soon"; else -> a
+    "fps_reduced" -> "Lower frame rate"; "shutdown_pending" -> "Shutting down soon"; else -> a
 }
 
 private fun volts(mv: Int) = "%.1f V".format(Locale.getDefault(), mv / 1000.0)

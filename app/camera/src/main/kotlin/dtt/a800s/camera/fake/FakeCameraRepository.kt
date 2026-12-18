@@ -212,7 +212,7 @@ class FakeCameraRepository(
         val actions = buildSet {
             if (step >= 1) add("screen_dim")
             if (step >= 2) { add("live_off"); add("downloads_paused") }
-            if (step >= 3) { add("rear_off"); add("shutdown_pending") }
+            if (step >= 3) { add("fps_reduced"); add("shutdown_pending") } // never rear_off (D18)
         }
         val names = listOf("normal", "warm", "hot", "critical")
         setSection { it.copy(thermal = it.thermal!!.copy(step = step, stepName = names[step.coerceIn(0, 3)], actions = actions, socC = 52.0 + step * 12)) }

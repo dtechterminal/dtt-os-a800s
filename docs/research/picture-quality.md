@@ -144,6 +144,8 @@ Not worth chasing: `VideoQuality` and `WNR` (no-ops), H.264 (same encoder, worse
 
 ## 5. Adaptive policy: tie quality to the heat steps
 
+**Rule (D18, owner):** the rear camera never turns off on its own; heat is handled by lowering bitrate and frame rate on both channels.
+
 Heat steps are API.md §5.2 `thermal.step` 0–3, with thresholds owned by `powerd`. These thresholds are proposals on the NTC value that stock uses (stock cuts off at an NTC above 84 °C held for about 11 s). Calibrate them from Phase 0 curves. Use 3 °C hysteresis and at least 60 s between step changes. Change only what does not interrupt recording until step 3.
 
 | Step (NTC, proposed) | Front | Rear | ISP | Other (API `actions`) |
@@ -151,9 +153,9 @@ Heat steps are API.md §5.2 `thermal.step` 0–3, with thresholds owned by `powe
 | 0 normal (< 70 °C) | 4K30 H.265 VBR, cap 45 Mbit/s (50 if the SD test passes), QP 16/18–42, GOP 2 s, deblock 0, plate ROI −2 | 1080p, cap 8 Mbit/s | 3DNR level from the bench test; max shutter 1/100 s at night | Live 720p allowed (≤ 2 viewers); stills every 3 s |
 | 1 warm (70–75) | cap 40 | cap 6 | unchanged | `screen_dim` (screen off after 30 s); stills every 5 s |
 | 2 hot (76–80) | cap 30 (stock) | cap 6, encode 15 fps | 3DNR to level 1 | `live_off`, `downloads_paused`, Wi-Fi to beacon-only |
-| 3 critical (≥ 81) | 4K encode at 15 fps (VENC frame-rate control), or 1600p if that is cooler (measure) | `rear_off` | lowest NR | `fps_reduced`, `shutdown_pending` at 83 |
+| 3 critical (≥ 81) | 4K encode at 15 fps (VENC frame-rate control), or 1600p if that is cooler (measure) | 1080p, cap 4 Mbit/s, encode 15 fps; never off (D18) | lowest NR | `fps_reduced`, `shutdown_pending` at 83 |
 
-Parking (any step): 1080p or 1600p, time-lapse at 1–2 fps or motion-triggered, AVBR or virtual-I with a 10 s or longer GOP, Wi-Fi off, screen off. Above step 2 while parked, stop recording rather than let the stock cut-off do it.
+Parking (any step): front 1080p or 1600p and rear 1080p, both recording (D18), time-lapse at 1–2 fps or motion-triggered, AVBR or virtual-I with a 10 s or longer GOP, Wi-Fi off, screen off. Above step 2 while parked, drop both channels to their lowest frame rate and bitrate and keep recording; only the hardware cut-off stops the camera.
 
 Phase 1 can do only part of this. Bitrate changes at runtime (FIFO `bitrate`), screen and live view are covered. Fps, ROI, deblocking and NR changes need `recorderd`. Resolution changes in Phase 1 restart the `cardv` pipeline, which leaves a short gap, so use them only at step 3.
 

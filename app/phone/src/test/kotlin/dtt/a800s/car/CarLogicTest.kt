@@ -248,9 +248,9 @@ class CarAlertsTest {
 
     @Test
     fun heatAlertsOnlyOnTheWayUp() {
-        val up = assertNotNull(CarAlertPolicy.forEvent(CameraEvent.Heat(T0, 1, 3, 2, setOf("rear_off", "shutdown_pending"))))
+        val up = assertNotNull(CarAlertPolicy.forEvent(CameraEvent.Heat(T0, 1, 3, 2, setOf("fps_reduced", "shutdown_pending"))))
         assertEquals("Camera is very hot", up.title)
-        assertTrue(up.text.contains("rear camera off"))
+        assertTrue(up.text.contains("frame rate lowered"))
         assertNull(CarAlertPolicy.forEvent(CameraEvent.Heat(T0, 2, 1, 2, emptySet())), "cooling down is not an alert")
     }
 
