@@ -365,6 +365,10 @@ fn group_id(name: &str) -> Option<libc::gid_t> {
 // mtd-perms: mdev runs this for every mtdN / mtdblockN node (os/board/a800s/
 // rootfs_overlay/etc/mdev.conf). Decides by the partition's sysfs name.
 
+/// Linux's MTD character device major (include/uapi/linux/major.h): mtdN is minor 2N,
+/// its read-only twin mtdNro is 2N+1.
+const MTD_CHAR_MAJOR: u32 = 90;
+
 fn mtd_perms(layout_path: &Path) -> Result<()> {
     let dev = std::env::var("MDEV").map_err(|_| UpdateError::new(Code::Io, "MDEV not set"))?;
     if std::env::var("ACTION").as_deref() == Ok("remove") {
@@ -386,9 +390,31 @@ fn mtd_perms(layout_path: &Path) -> Result<()> {
             .offset
             .is_some_and(|o| guard::overlaps_boot_chain(o, info.size));
     if protected {
-        // No writable node for the boot chain or KEY_CUST: /dev/mtdNro stays (root, read-only).
+        // No writable node for the boot chain or KEY_CUST. The block node goes. The
+        // char node is replaced by the partition's read-only minor (mtdNro, 2N+1) at
+        // the same path, root-only: stock vendor code that opens /dev/mtdN to read
+        // (as it does on stock firmware) still can, and the kernel refuses any write
+        // through a read-only minor, even for root.
         std::fs::remove_file(&node)?;
-        eprintln!("mtd-perms: removed {} ({})", node.display(), info.name);
+        if block {
+            eprintln!("mtd-perms: removed {} ({})", node.display(), info.name);
+            return Ok(());
+        }
+        let c = std::ffi::CString::new(node.as_os_str().as_encoded_bytes()).expect("path");
+        // `as _`: makedev takes u32 on Linux and i32 on the macOS host the tests run on.
+        let dev = libc::makedev(MTD_CHAR_MAJOR as _, (2 * index + 1) as _);
+        // SAFETY: mknod(2) of a char device at a path we just removed; we run as root here.
+        if unsafe { libc::mknod(c.as_ptr(), libc::S_IFCHR | 0o400, dev) } != 0 {
+            return Err(UpdateError::new(
+                Code::Io,
+                format!(
+                    "mknod {}: {}",
+                    node.display(),
+                    std::io::Error::last_os_error()
+                ),
+            ));
+        }
+        eprintln!("mtd-perms: {} is read-only ({})", node.display(), info.name);
         return Ok(());
     }
     let writable: Vec<String> = match Layout::load(layout_path) {

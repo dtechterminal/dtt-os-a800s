@@ -785,12 +785,19 @@ pub fn run(o: &Opts) -> Result<Report, String> {
             .find(|l| l.ends_with(&format!(" /dev/{n}")) || l.ends_with(&format!(" {n}")))
             .map(str::to_string)
     };
-    let forbidden_gone = ["mtd0", "mtd1", "mtd2", "mtd3", "mtd4", "mtd9"]
-        .iter()
-        .all(|n| node(n).is_none());
+    // Protected partitions: no block node, and /dev/mtdN is the read-only minor
+    // (2N+1), root-only, so stock code can still read where it reads on stock.
+    let read_only = |n: u32| {
+        node(&format!("mtd{n}")).is_some_and(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            l.starts_with("cr--------")
+                && f.get(4) == Some(&"90,")
+                && f.get(5) == Some(&(2 * n + 1).to_string().as_str())
+        }) && node(&format!("mtdblock{n}")).is_none()
+    };
     r.check(
-        forbidden_gone,
-        "no writable node for IPL0, IPL_CUST0/1, UBOOT0/1, KEY_CUST (mtd-perms)",
+        [0, 1, 2, 3, 4, 9].into_iter().all(read_only),
+        "IPL0, IPL_CUST0/1, UBOOT0/1, KEY_CUST: /dev/mtdN read-only minor, no block node (mtd-perms)",
         &devs,
     );
     r.check(

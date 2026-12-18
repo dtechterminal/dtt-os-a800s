@@ -115,7 +115,7 @@ The updater cannot write the boot chain, in code, independent of any configurati
 - **By type.** `Flash::write_image` takes a `WritablePartition`, which only `guard::check_writable` can make. `MtdFlash` checks again right before opening the device, verifies the node is the MTD character device for that index (major 90, minor 2N), and erases only that partition.
 - **Layout.** A layout that names a protected partition, or a U-Boot source offset inside the boot chain, does not load.
 - **Environment.** Only `bootcmd` and `dtt_*` variables can be set. Boot scripts may only use `run`, `setenv`, `saveenv`, `echo`, `nand read.e` (never of a protected partition) and `bootm`. No `nand write`, `erase`, `mtdparts` or `writecis`.
-- **Device nodes.** `dtt-updater mtd-perms` (mdev, at boot) removes the writable `/dev/mtdN` and `/dev/mtdblockN` nodes of protected partitions and gives only the slot partitions and ENV0 (by `guard::is_env_partition`) to group `mtdw` (the updater's group). No other user can open flash for writing.
+- **Device nodes.** `dtt-updater mtd-perms` (mdev, at boot) removes the `/dev/mtdblockN` nodes of protected partitions and replaces their `/dev/mtdN` with the read-only minor (the one `/dev/mtdNro` uses), root-only. Stock vendor code that opens `/dev/mtdN` to read, as it does on stock firmware, still can; the kernel refuses writes through a read-only minor, even for root. It gives only the slot partitions and ENV0 (by `guard::is_env_partition`) to group `mtdw` (the updater's group). No other user can open flash for writing.
 
 ## Release and signing (S13)
 
