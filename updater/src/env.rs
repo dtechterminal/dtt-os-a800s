@@ -21,6 +21,7 @@ use std::process::{Command, Stdio};
 
 use crate::error::{Code, Result, UpdateError, err};
 use crate::guard;
+use crate::protect::NandProtect;
 
 pub type EnvVars = BTreeMap<String, String>;
 
@@ -167,7 +168,8 @@ pub fn crc32(data: &[u8]) -> u32 {
 /// `fw_printenv` / `fw_setenv -s FILE` (one write for the whole script).
 /// Before writing it checks that the device in `fw_env.config` is the partition
 /// named `ENV` in sysfs, so a wrong config line cannot make `fw_setenv` write
-/// anything else.
+/// anything else. `fw_setenv` runs with the stock NAND write protection lowered
+/// ([`NandProtect`]).
 pub struct FwEnvTool {
     pub printenv: PathBuf,
     pub setenv: PathBuf,
@@ -175,6 +177,7 @@ pub struct FwEnvTool {
     pub sysfs: PathBuf,
     pub env_partition: String,
     pub scratch: PathBuf,
+    pub protect: NandProtect,
 }
 
 impl Default for FwEnvTool {
@@ -186,6 +189,7 @@ impl Default for FwEnvTool {
             sysfs: "/sys/class/mtd".into(),
             env_partition: "ENV".into(),
             scratch: "/run/dtt".into(),
+            protect: NandProtect::default(),
         }
     }
 }
@@ -266,14 +270,16 @@ impl BootEnv for FwEnvTool {
             f.write_all(script.as_bytes())?;
             f.sync_all()?;
         }
-        let status = Command::new(&self.setenv)
-            .arg("-c")
-            .arg(&self.config)
-            .arg("-s")
-            .arg(&path)
-            .status()?;
+        let status = self.protect.unlocked(|| {
+            Ok(Command::new(&self.setenv)
+                .arg("-c")
+                .arg(&self.config)
+                .arg("-s")
+                .arg(&path)
+                .status()?)
+        });
         let _ = std::fs::remove_file(&path);
-        if !status.success() {
+        if !status?.success() {
             return err(Code::Io, "fw_setenv failed");
         }
         Ok(())

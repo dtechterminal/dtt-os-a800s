@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Code, Result, err};
 use crate::guard::{self, PartitionInfo, WritablePartition};
+use crate::protect::NandProtect;
 
 pub trait Flash {
     /// All partitions, as `/proc/mtd` and sysfs describe them.
@@ -196,10 +197,12 @@ impl Flash for FileFlash {
 // Real MTD (camera)
 // ---------------------------------------------------------------------------
 
-/// `/dev/mtdN` with `MEMGETINFO`, `MEMGETBADBLOCK` and `MEMERASE` ioctls.
+/// `/dev/mtdN` with `MEMGETINFO`, `MEMGETBADBLOCK` and `MEMERASE` ioctls. Each
+/// write runs with the stock NAND write protection lowered ([`NandProtect`]).
 pub struct MtdFlash {
     pub sysfs: PathBuf,
     pub dev: PathBuf,
+    pub protect: NandProtect,
 }
 
 impl Default for MtdFlash {
@@ -207,6 +210,7 @@ impl Default for MtdFlash {
         MtdFlash {
             sysfs: PathBuf::from("/sys/class/mtd"),
             dev: PathBuf::from("/dev"),
+            protect: NandProtect::default(),
         }
     }
 }
@@ -375,6 +379,18 @@ mod mtd {
         let now = sysfs_partition(&flash.sysfs, part.info().index)?;
         guard::recheck(part, &now)?;
         let (f, mi) = open_checked(flash, &now, true)?;
+        flash
+            .protect
+            .unlocked(|| erase_and_write(&f, &mi, &now, data, len))
+    }
+
+    fn erase_and_write(
+        f: &std::fs::File,
+        mi: &MtdInfoUser,
+        now: &PartitionInfo,
+        data: &mut dyn Read,
+        len: u64,
+    ) -> Result<()> {
         let eb = u64::from(mi.erasesize);
         let page = u64::from(mi.writesize);
         let mut remaining = len;
@@ -382,7 +398,7 @@ mod mtd {
         let mut buf = vec![0xFFu8; eb as usize];
         // Erase every good block first, so a short image never leaves old data behind it.
         while off < now.size {
-            if !is_bad(&f, off)? {
+            if !is_bad(f, off)? {
                 let ei = EraseInfoUser {
                     start: off as u32,
                     length: eb as u32,
@@ -402,7 +418,7 @@ mod mtd {
                     format!("{}: image does not fit (bad blocks included)", now.name),
                 );
             }
-            if is_bad(&f, off)? {
+            if is_bad(f, off)? {
                 off += eb;
                 continue;
             }

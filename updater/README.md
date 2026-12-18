@@ -70,6 +70,7 @@ The prefix binds the signature to this format, so a signature from the same key 
 `install` then decodes each component **into memory** and checks the content SHA-256 before anything is written.
 
 - **Slot:** the boot-chain guard checks the target partition again; the slot partition is erased (bad blocks skipped) and written; the slot is read back and compared; `/pkg/<target>/bin` is cleared; `pending` is saved in `/data/updater/state.json`; then **one** environment write sets the trial (`dtt_len_<X>`, `dtt_try=<X>3`). The camera reboots.
+- **NAND write protection.** The stock 2.2.31ww kernel has a write-protect driver, and `bringup.sh` turns it on at boot (`echo 2 > /dev/apk_nand_protect`). We keep it on. `MtdFlash::write_image` and `FwEnvTool::apply` lower it (`0`) for their own write only, and raise it again (`2`) afterwards on every path (`src/protect.rs`, `tests/protect.rs`). mdev gives group `mtdw` write access to the device. If the device does not exist there is nothing to lower. PHASE0: confirm that `0` unlocks the slot and ENV partitions. If it does not, the write or the read-back fails before anything is armed.
 - **Service:** `<name>.new` is written and fsynced, the current file moves to `<name>.prev`, `.new` is renamed into place, `dtt-supervisor` restarts the service and the updater waits for it to stay up. If it does not, `.prev` is restored and restarted, and the result is `unhealthy`. If it does, the counter and floor are raised.
 
 ## A/B slots through the U-Boot environment

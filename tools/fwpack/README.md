@@ -65,7 +65,8 @@ KERNEL, RECOVERY, rootfs or customer, the three initrd `setenv`s and `saveenv`.
 - `/misc` through `lfs` on our musl rootfs: it relies on `/lib/ld-linux-armhf.so.3`
   (post-build.sh), `.vendor/lib` and FUSE built into the stock kernel. Stock
   2.2.31ww mounts it the same way and ships no fuse module.
-- Stock `demo.sh` turns NAND write protect on (`echo 2 > /dev/apk_nand_protect`).
-  How that affects dtt-updater writes to the slots is open.
+- Stock `demo.sh` turns NAND write protection on (`echo 2 > /dev/apk_nand_protect`),
+  and `bringup.sh` keeps it. dtt-updater lowers it only around its own writes
+  (updater/README.md). That `0` is the right value to lower it is unconfirmed.
 
 Agents never flash; the owner flashes by SD card when they decide to (D8).

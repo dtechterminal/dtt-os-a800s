@@ -29,6 +29,7 @@ pub mod keys;
 pub mod layout;
 pub mod manifest;
 pub mod package;
+pub mod protect;
 pub mod slots;
 pub mod state;
 
