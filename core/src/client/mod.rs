@@ -2,7 +2,7 @@
 //! (docs/API.md): `hello`, pairing and unpairing, the events socket and history, status, still
 //! pictures, live view, the file list and summary, thumbnails, ranged downloads with progress,
 //! delete, GPS logs, marks, Not an event, incident manifests, settings, actions, time, network,
-//! clients and updates.
+//! clients, updates and voice packs.
 //!
 //! - HTTP/1.1 through `ureq` (no TLS, no proxy, no redirects); the events WebSocket through
 //!   `tungstenite`. Every socket comes from [`net`], which can bind it to one Android `Network`
@@ -40,6 +40,7 @@ use ureq::unversioned::transport::{
 
 pub use live::{LiveReader, LiveStream};
 pub use net::SocketCloser;
+pub use types::{ActiveVoicePack, BuiltinVoicePack, VoiceStatus};
 pub use types::{
     CameraAction, ClientInfo, ClipEntry, Confirmation, DeleteResult, DownloadInfo, DownloadOutcome,
     FileEntry, FilesPage, FilesQuery, FolderSummary, GpsLogInfo, Hello, HistoryEntry, HistoryPage,
@@ -1555,6 +1556,35 @@ impl ApiClient {
     pub fn install_update(&self, sha256: &str) -> Result<(), ClientError> {
         let body = serde_json::json!({ "sha256": sha256 });
         self.ok_call("POST", &["update", "install"], Some(&body))
+    }
+
+    // ------------------------------------------------------------------- voice
+
+    /// `GET /api/v1/voice` (§10.6, feature `voice`): the active and built-in voice packs.
+    pub fn voice_status(&self) -> Result<VoiceStatus, ClientError> {
+        self.json_call("GET", &["voice"], &[], None)
+    }
+
+    /// `PUT /api/v1/voice/pack`: makes `pack` (a `DTTVOX01` file, at most
+    /// [`crate::voicepack::MAX_PACK_BYTES`]) the camera's voice, signed with its body hash.
+    /// The camera checks it in full first: 400 `bad_voice_pack` (the reason is in the
+    /// message), 413 `too_large`. Installing the active pack again changes nothing.
+    pub fn voice_install(&self, pack: &[u8]) -> Result<VoiceStatus, ClientError> {
+        if pack.len() > crate::voicepack::MAX_PACK_BYTES {
+            return Err(ClientError::InvalidInput(format!(
+                "voice pack over {} bytes",
+                crate::voicepack::MAX_PACK_BYTES
+            )));
+        }
+        let mut r = Req::new("PUT", api_path(&["voice", "pack"]));
+        r.body = pack;
+        r.binary = true;
+        read_json(self.signed_call(&r)?)
+    }
+
+    /// `DELETE /api/v1/voice/pack`: the built-in pack speaks again.
+    pub fn voice_reset(&self) -> Result<VoiceStatus, ClientError> {
+        self.json_call("DELETE", &["voice", "pack"], &[], None)
     }
 
     fn socket_addr(&self) -> Result<SocketAddr, ClientError> {

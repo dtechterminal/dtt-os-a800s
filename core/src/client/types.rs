@@ -650,3 +650,53 @@ pub struct UploadProgress {
     /// Package size.
     pub size_bytes: u64,
 }
+
+/// `voice.active`: the pack the camera speaks from (§10.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ActiveVoicePack {
+    /// SHA-256 of the pack file; `None` when the firmware has no built-in pack file yet.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// BCP 47 primary language, e.g. `en`, `hi`.
+    pub language: String,
+    /// What to show, e.g. `English · Simran`.
+    pub label: String,
+    /// Where the audio came from.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The firmware's built-in pack (no pack installed from a phone).
+    pub builtin: bool,
+    /// Clips in the pack (0 when the built-in pack file is missing).
+    #[serde(default)]
+    pub clips: u32,
+}
+
+/// `voice.builtin`: the firmware's own pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct BuiltinVoicePack {
+    /// SHA-256 of the pack file; `None` when the firmware has no built-in pack file yet.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Language (`en`).
+    pub language: String,
+    /// What to show.
+    pub label: String,
+}
+
+/// `GET /api/v1/voice` (§10.6), also returned by installing and resetting a pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct VoiceStatus {
+    /// The pack in use.
+    pub active: ActiveVoicePack,
+    /// The built-in pack (`DELETE` goes back to it).
+    pub builtin: BuiltinVoicePack,
+    /// Clip ids this firmware plays; a pack without one of them is refused.
+    #[serde(default)]
+    pub required: Vec<String>,
+    /// Largest pack the camera takes.
+    #[serde(default)]
+    pub max_bytes: u64,
+}

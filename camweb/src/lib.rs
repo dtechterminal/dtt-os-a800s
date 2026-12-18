@@ -73,6 +73,13 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         .parse()
         .map_err(|_| format!("bad -hotspot-ip {:?}", cfg.hotspot_ip))?;
     v.display_file = Some(local_paths(cfg).1);
+    v.voice_builtin = match (cfg.voice_builtin.as_str(), cfg.mock) {
+        ("", true) => None,
+        ("", false) => Some(builtin_voice_path(
+            &std::fs::read_to_string("/proc/cmdline").unwrap_or_default(),
+        )),
+        (p, _) => Some(PathBuf::from(p)),
+    };
     v.hotspot = hotspot::HotspotFlags {
         ssid: cfg.hotspot_ssid.clone(),
         bssid: cfg.hotspot_bssid.clone(),
@@ -80,6 +87,17 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         passphrase_file: cfg.hotspot_passphrase_file.clone(),
     };
     Ok(v)
+}
+
+/// The firmware's built-in voice pack, in the package slot the kernel command line names
+/// (`dtt.slot=a|b`, `a` when absent; CONTRACTS "Voice prompts").
+pub fn builtin_voice_path(cmdline: &str) -> PathBuf {
+    let slot = cmdline
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix("dtt.slot="))
+        .filter(|s| *s == "a" || *s == "b")
+        .unwrap_or("a");
+    PathBuf::from(format!("/pkg/{slot}/voice/en.dttvoice"))
 }
 
 /// Builds the application state from the flags (starts the mock camera in

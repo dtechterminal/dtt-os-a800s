@@ -346,11 +346,13 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
     ok(&json!({"ok": true}))
 }
 
-/// Erases `/data` and starts over with a new identity: every key and session is gone.
+/// Erases `/data` and starts over with a new identity: every key and session is gone, and the
+/// built-in voice pack speaks again.
 pub fn factory_reset(v1: &V1) {
     if let Err(e) = v1.store.erase() {
         log(&format!("factory reset: {e}"));
     }
+    super::voice::factory_reset(v1);
     let identity = match store::load_identity(&v1.store) {
         Ok(i) => i,
         Err(e) => {

@@ -167,6 +167,8 @@ pub fn test_server_opts(o: Opts) -> TestServer {
         cfg.features = FEATURES_PHASE1.to_vec();
     }
     cfg.display_file = Some(dir.path().join("display.json"));
+    // Absent until a test writes it, as on today's camera (see [`TestServer::voice_builtin`]).
+    cfg.voice_builtin = Some(dir.path().join("pkg-voice-en.dttvoice"));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -206,6 +208,11 @@ pub struct Phone {
 }
 
 impl TestServer {
+    /// Where this server looks for the firmware's built-in voice pack.
+    pub fn voice_builtin(&self) -> PathBuf {
+        self.dir.path().join("pkg-voice-en.dttvoice")
+    }
+
     pub fn client(&self) -> ApiClient {
         ApiClient::new(ClientConfig {
             host: "127.0.0.1".into(),
