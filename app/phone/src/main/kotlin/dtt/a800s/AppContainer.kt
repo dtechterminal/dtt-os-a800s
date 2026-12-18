@@ -49,7 +49,8 @@ class AppContainer(context: Context) {
 
     val repository: CameraRepository = fakeCamera ?: CoreCameraRepository(scratchDir = app.cacheDir)
 
-    val link: CameraLink = fakeCamera?.let { SimulatedCameraLink(it) } ?: AndroidCameraLink(app)
+    val link: CameraLink = fakeCamera?.let { SimulatedCameraLink(it, associated = listOfNotNull(pairingStore.load()?.bssid)) }
+        ?: AndroidCameraLink(app)
 
     val updates: UpdateSource = if (simulated) FakeUpdateSource() else UpdateSource { null }
 

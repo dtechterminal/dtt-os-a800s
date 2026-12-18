@@ -63,7 +63,7 @@ Predicted from the 350d 2.2.31ww image, to confirm in Phase 0 ([PHASE0.md](PHASE
 - No Bluetooth on the camera, so the phone decides when to connect.
 - The app requests the camera's hotspot with `WifiNetworkSpecifier` (app-only link). The phone keeps its internet; on phones with STA+STA concurrency it also stays on its own Wi-Fi.
 - Pairing once: Companion Device Manager association, then a QR code shown on the camera display and scanned in the app, approved with a camera button press (UI-12; the 6-digit code is the fallback). The association lets later connection requests skip the prompt. To be verified on the owner's phones before Phase 1 (spike).
-- Triggers: car Bluetooth or Android Auto connecting, driving detection, Quick Settings tile, home-screen widget (UI-6).
+- Triggers: car Bluetooth or Android Auto connecting, driving detection, Quick Settings tile, home-screen widget (UI-6). A trigger starts the foreground service from the background, which Android 12+ allows only with an exemption; ours is the CDM association. Without it Android refuses (seen in a car), so the app then shows a "Tap to connect" notification.
 - At home the camera joins home Wi-Fi itself and syncs events to the owner's own server.
 - Conditions found in AOSP source (not yet tested on a phone; see [spikes/connect/README.md](../spikes/connect/README.md)):
   - The association skips the prompt only for a request that names the SSID and the exact BSSID recorded at pairing. So the hotspot BSSID must stay fixed (no MAC randomisation, same BSSID on the 2.4 GHz fallback).

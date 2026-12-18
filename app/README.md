@@ -18,7 +18,7 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 | OpenStreetMap maps on Trips, Trip and Viewer (MapLibre, see "Maps") | Run on a Galaxy S23 Ultra against the fake (vector, plain); the raster fallback is unit-tested only |
 | UI-10 picture lifecycle (stills 2–5 s, live after tap or 8 s, nothing when the sheet is up, another screen is on top or the app is in the background) | Unit-tested on the fake |
 | Connection layer: CDM, `WifiNetworkSpecifier`, foreground service, QS tile, Glance widget | Written; needs a phone |
-| Car Bluetooth and Android Auto triggers | Stubs behind settings; untested |
+| Car Bluetooth and Android Auto triggers (UI-6): CDM association kept from pairing (Settings asks again when missing), "Tap to connect" notification when Android refuses the background start | Android Auto trigger run in a car (S23 Ultra, Android 16): Android refused the start, most likely for want of an association (the simulated build makes none); the fallback and the exempted start not yet run on a phone. Decision and view models unit-tested |
 | Android Auto: "A800S live" (Car App Library 1.8.0, POI, Car API 7+, package `dtt.a800s.live`) and "A800S rear" (Media3 1.11.1 media app) | Live video in full screen or beside Google Maps, parked and driving; media card with live artwork, browse tabs and actions. Run in the DHU on a Galaxy S23 Ultra against the fake (see "Android Auto") |
 | `CoreCameraRepository` | Every call the screens use is on dtt-core: hello, pairing, unpair, events (resume) and history, status, stills, live (fMP4), files, summary, thumbnails, downloads with progress and ETag resume, delete, GPS logs (Trips), moments, Not an event, Incident pack (verified, built on the phone), settings, actions, time, update upload and install. Host-tested against camweb in mock mode; not yet run on a phone |
 | Live video (`live/LivePlayer`: fMP4 → MediaCodec on any `Surface`) | Demuxer tested on the JVM and against camweb (ffmpeg decodes its output); the MediaCodec part has not run on a device |
@@ -677,7 +677,12 @@ Justified lint suppressions:
   two, the phone must pair again.
 - **Unpair while not connected** cannot reach the camera: Settings keeps the pairing and offers
   "Forget on this phone only"; the camera then keeps the key until it is removed there (or reset).
-- **Triggers.** Car Bluetooth and Android Auto auto-connect are stub-level and untested.
+- **Triggers.** In a car, Android refused the Android Auto trigger's foreground-service start
+  from a cached process (`Background started FGS: Disallowed … code:DENIED`). The exemption is a
+  CDM association plus `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`; pairing
+  keeps the association, Settings shows "Let the car start the connection" when it is missing,
+  and a refused start posts "Tap to connect to …". The simulated build has no real association,
+  so there it always falls back to the notification. Car Bluetooth has not run in a car.
   "Connect when driving starts" is disabled, because it would need Play services activity
   recognition.
 - **Android Auto.** Run in the DHU against the fake only, not in a car or with a real camera.

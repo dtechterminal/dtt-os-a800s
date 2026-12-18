@@ -19,6 +19,9 @@ object Notifications {
     const val CHANNEL_EVENTS = "events"
     const val ID_LINK = 1
 
+    /** "Tap to connect to …" after Android refused a car trigger's background start (UI-6). */
+    const val ID_TAP_TO_CONNECT = 2
+
     fun createChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
@@ -63,4 +66,27 @@ object Notifications {
         b.addAction(R.drawable.ic_close, context.getString(R.string.disconnect), CameraConnectionService.pending(context, CameraConnectionService.ACTION_DISCONNECT))
         return b.build()
     }
+
+    /**
+     * UI-6 fallback when Android refuses the car trigger's background start: one tap starts the
+     * service. A tap on a notification is a user action, which Android lets start a foreground
+     * service from the background (developer.android.com, "Restrictions on starting a foreground
+     * service from the background" → "Exemptions from background start restrictions": "The user
+     * performs an action on a UI element related to your app … notification").
+     * On the quiet link channel: no sound while driving.
+     */
+    fun tapToConnect(context: Context, name: String): Notification =
+        NotificationCompat.Builder(context, CHANNEL_LINK)
+            .setSmallIcon(R.drawable.ic_stat_camera)
+            .setContentTitle(context.getString(R.string.tap_to_connect_to, name))
+            .setContentText(context.getString(R.string.tap_to_connect_why))
+            .setAutoCancel(true)
+            .setContentIntent(
+                PendingIntent.getForegroundService(
+                    context, ID_TAP_TO_CONNECT,
+                    CameraConnectionService.intent(context, CameraConnectionService.ACTION_CONNECT, "notification"),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
+            .build()
 }

@@ -15,6 +15,8 @@
     <string name="lock_clip">Lock clip</string>
     <string name="disconnect">Disconnect</string>
     <string name="tap_to_connect">Tap to connect</string>
+    <string name="tap_to_connect_to">Tap to connect to %1$s</string>
+    <string name="tap_to_connect_why">Android didn\'t let the app connect on its own when the car connected.</string>
     <string name="tap_to_pair">Tap to pair</string>
     <string name="tile_label">A800S</string>
 </resources>

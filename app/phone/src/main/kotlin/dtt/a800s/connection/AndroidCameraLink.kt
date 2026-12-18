@@ -171,13 +171,26 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
 
     override fun forget(associationId: Int?) {
         val c = cdm ?: return
+        // An association the user already removed in system settings throws; unpairing must not.
         if (Build.VERSION.SDK_INT >= 33) {
-            if (associationId != null) c.disassociate(associationId)
-            else c.myAssociations.forEach { c.disassociate(it.id) }
+            if (associationId != null) runCatching { c.disassociate(associationId) }
+            else c.myAssociations.forEach { runCatching { c.disassociate(it.id) } }
         } else {
             @Suppress("DEPRECATION")
-            c.associations.forEach { c.disassociate(it) }
+            c.associations.forEach { runCatching { c.disassociate(it) } }
         }
+    }
+
+    override fun hasAssociation(bssid: String): Boolean {
+        val c = cdm ?: return false
+        val macs: List<String?> = runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                c.myAssociations.map { it.deviceMacAddress?.toString() }
+            } else {
+                @Suppress("DEPRECATION") c.associations
+            }
+        }.getOrDefault(emptyList())
+        return PairingRules.associationCovers(bssid, macs)
     }
 
     private companion object {

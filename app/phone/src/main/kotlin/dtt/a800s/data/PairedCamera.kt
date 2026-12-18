@@ -28,6 +28,11 @@ class PairedCamera(
         cameraId, name, ssid, bssid, newPassphrase, security, address, port, deviceKey, deviceKeyId, credentials, associationId,
     )
 
+    /** The same camera with a new CDM association (asked again from Settings, UI-6). */
+    fun withAssociation(newAssociationId: Int?) = PairedCamera(
+        cameraId, name, ssid, bssid, passphrase, security, address, port, deviceKey, deviceKeyId, credentials, newAssociationId,
+    )
+
     /** A simple line format, encrypted as a whole by [KeystorePairingStore]. */
     fun encode(): ByteArray {
         val b64 = Base64.getEncoder()

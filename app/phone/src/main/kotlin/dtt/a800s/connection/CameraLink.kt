@@ -28,6 +28,13 @@ interface CameraLink {
 
     /** Removes this app's CDM association with the camera (unpair). */
     fun forget(associationId: Int?)
+
+    /**
+     * True when this app holds a CDM association for the hotspot [bssid]. Besides skipping the
+     * Wi-Fi prompt, the association (with `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`)
+     * is what lets the car triggers start [CameraConnectionService] from the background (UI-6).
+     */
+    fun hasAssociation(bssid: String): Boolean
 }
 
 data class Association(val id: Int?, val ssid: String, val bssid: String)

@@ -24,7 +24,6 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Icon
@@ -36,7 +35,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -65,11 +63,7 @@ import dtt.a800s.ui.haptics.rememberHaptics
 fun PairScreen(vm: PairingViewModel, ui: PendingAssociationUi, fake: FakeCameraRepository?, onDone: () -> Unit) {
     val step by vm.step.collectAsStateWithLifecycle()
     val haptics = rememberHaptics()
-    val chooser = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult(), ui::onChooserResult)
-    DisposableEffect(ui, chooser) {
-        ui.launcher = { chooser.launch(it) }
-        onDispose { ui.launcher = null }
-    }
+    AssociationUiHost(ui)
     // Wrong code, denied, timed out or an unusable QR code: one Error each time the step says so.
     // Paired is AppNav's Success (onDone), not repeated here.
     LaunchedEffect(step) {
@@ -105,17 +99,6 @@ fun PairScreen(vm: PairingViewModel, ui: PendingAssociationUi, fake: FakeCameraR
                 }
             }
         }
-    }
-    ui.simulatedAsk?.let { name ->
-        // Stands in for the system CDM dialog in the simulated build (PairAllow board).
-        AlertDialog(
-            onDismissRequest = { ui.answer(false) },
-            icon = { Icon(DttIcons.Wifi, contentDescription = null) },
-            title = { Text("Allow DTT to connect to $name?") },
-            text = { Text("Simulated camera. On a phone, Android shows this question itself.") },
-            confirmButton = { TextButton(onClick = { ui.answer(true) }) { Text("Allow") } },
-            dismissButton = { TextButton(onClick = { ui.answer(false) }) { Text("Don't allow") } },
-        )
     }
 }
 

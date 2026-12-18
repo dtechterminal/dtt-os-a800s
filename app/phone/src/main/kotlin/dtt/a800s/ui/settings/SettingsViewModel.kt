@@ -10,11 +10,17 @@ import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingsDoc
+import dtt.a800s.camera.logic.PairingRules
+import dtt.a800s.connection.AssociationTarget
 import dtt.a800s.connection.CameraLink
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.LinkException
+import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.ui.pair.PendingAssociationUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +43,10 @@ data class SettingsUi(
     val message: String? = null,
     val cameraName: String? = null,
     val unpair: UnpairStep = UnpairStep.Idle,
+    /** Paired, but Android holds no CDM association with the camera, so the car triggers can't start the link (UI-6). */
+    val carStartMissing: Boolean = false,
+    /** The CDM chooser for [carStartMissing] is up. */
+    val carStartAsking: Boolean = false,
 ) {
     /** Schema groups in the camera's order (API §10.1). */
     val groups: List<Pair<String, List<SettingSpec>>>
@@ -53,10 +63,15 @@ class SettingsViewModel(
     private val _ui = MutableStateFlow(SettingsUi())
     val ui: StateFlow<SettingsUi> = _ui.asStateFlow()
 
+    /** The CDM chooser bridge for "Let the car start the connection"; survives rotation here. */
+    val associationUi = PendingAssociationUi()
+
     init {
         viewModelScope.launch { session.connection.collect { if (it is ConnectionState.Connected) load() } }
         viewModelScope.launch { session.features.collect { f -> _ui.update { it.copy(features = f) } } }
-        viewModelScope.launch { session.paired.collect { p -> _ui.update { it.copy(cameraName = p?.name) } } }
+        viewModelScope.launch {
+            session.paired.collect { p -> _ui.update { it.copy(cameraName = p?.name, carStartMissing = carStartMissing(p)) } }
+        }
     }
 
     private suspend fun load() {
@@ -140,6 +155,48 @@ class SettingsViewModel(
         store.clear()
         link.forget(p?.associationId)
         session.reloadPairing()
+    }
+
+    private fun carStartMissing(p: PairedCamera?): Boolean = p != null && !link.hasAssociation(p.bssid)
+
+    /** The user can remove the association in Android's settings, so Settings checks again on resume. */
+    fun refreshCarStart() = _ui.update { it.copy(carStartMissing = carStartMissing(session.paired.value)) }
+
+    /**
+     * UI-6, for phones paired before pairing kept the association, or whose association was
+     * removed: asks Android (one system dialog) to associate this app with exactly the paired
+     * camera's hotspot, the same filter as the QR path. The camera must be on and nearby.
+     */
+    fun allowCarStart() {
+        val p = session.paired.value ?: return
+        if (_ui.value.carStartAsking) return
+        _ui.update { it.copy(carStartAsking = true, message = null) }
+        viewModelScope.launch {
+            val message = try {
+                val a = link.associate(associationUi, AssociationTarget.Exact(p.ssid, p.bssid))
+                val current = store.load()
+                when {
+                    current == null -> null // unpaired meanwhile
+                    !PairingRules.bssidMatches(current.bssid, a.bssid) -> "Android chose a different network. Try again."
+                    else -> {
+                        store.save(current.withAssociation(a.id))
+                        session.reloadPairing()
+                        "Done. The car can now start the connection."
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LinkException) {
+                when (e.reason) {
+                    LinkException.Reason.CANCELLED -> "Not allowed. Try again when you're ready."
+                    LinkException.Reason.NOT_FOUND -> "Camera not found. Turn it on, stay near it and try again."
+                    else -> e.message ?: e.reason.name
+                }
+            } catch (e: Exception) {
+                "Android couldn't ask (${e.message ?: e.javaClass.simpleName})."
+            }
+            _ui.update { it.copy(carStartAsking = false, message = message, carStartMissing = carStartMissing(session.paired.value)) }
+        }
     }
 
     fun messageShown() = _ui.update { it.copy(message = null) }

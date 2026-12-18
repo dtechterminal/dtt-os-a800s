@@ -297,10 +297,34 @@ class PairingViewModel(
                 }
             }
         }
-        store.save(PairedCamera.from(bundle, a.id))
+        val saved = PairedCamera.from(bundle, a.id)
+        store.save(saved)
         dropLink()
         session.reloadPairing()
+        keepAssociation(saved)
         _step.value = PairStep.Done(bundle.cameraName)
+    }
+
+    /**
+     * UI-6: the car triggers can start the link from the background only while Android holds a
+     * CDM association with the camera. Pairing asked for it at the start (one system dialog); if
+     * it is gone by now, ask once more while the camera is surely nearby. If that fails too, the
+     * pairing stands and Settings offers it again ("Let the car start the connection").
+     */
+    private suspend fun keepAssociation(saved: PairedCamera) {
+        if (link.hasAssociation(saved.bssid)) return
+        _step.value = PairStep.Finding(exact = true)
+        try {
+            val again = link.associate(associationUi, AssociationTarget.Exact(saved.ssid, saved.bssid))
+            if (PairingRules.bssidMatches(saved.bssid, again.bssid)) {
+                store.save(saved.withAssociation(again.id))
+                session.reloadPairing()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Cancelled or not found: paired all the same; Settings shows the row.
+        }
     }
 
     private fun failFor(e: CameraApiException) = when (e.code) {

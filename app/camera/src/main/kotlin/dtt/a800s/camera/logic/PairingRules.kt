@@ -61,6 +61,16 @@ object PairingRules {
         return a == normalizeBssid(bundle)
     }
 
+    /**
+     * Whether one of this app's CDM associations ([associatedMacs]: `AssociationInfo.deviceMacAddress`
+     * on API 33+, `getAssociations()` before) is the paired camera's hotspot [bssid]. A Wi-Fi
+     * association records the AP's BSSID as its MAC. Malformed entries never match.
+     */
+    fun associationCovers(bssid: String?, associatedMacs: Collection<String?>): Boolean {
+        val b = normalizeBssid(bssid) ?: return false
+        return associatedMacs.any { normalizeBssid(it) == b }
+    }
+
     /** The suffix the camera display shows (`DTT-A800S-7F2C` → `7F2C`; any SSID: its last 4 characters). */
     fun suffix(ssid: String): String = ssid.takeLast(4)
 }

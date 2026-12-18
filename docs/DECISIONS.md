@@ -26,7 +26,7 @@ Status: **open** (proposed, waiting for the owner), **decided** (owner confirmed
 | UI-3 | Pairing code vs QR | Code (prototype) Approved 18 Dec 2026. Superseded by UI-12 on 18 Dec 2026. | superseded |
 | UI-4 | Camera display while driving | Speed and rear view by default; minimal mode as a setting Approved 18 Dec 2026. | decided |
 | UI-5 | camweb look | Match the app, same tokens Approved 18 Dec 2026. | decided |
-| UI-6 | Auto-connect default | Car Bluetooth and Android Auto on; driving detection off; tile and widget always Approved 18 Dec 2026. | decided |
+| UI-6 | Auto-connect default | Car Bluetooth and Android Auto on; driving detection off; tile and widget always Approved 18 Dec 2026. In a car (18 Dec 2026) Android refused the trigger's background foreground-service start; the app now keeps the CDM association from pairing (the exemption, with `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`), offers it in Settings when missing, and posts "Tap to connect" when Android still refuses. | decided |
 | UI-7 | Android Auto camera view | Status, actions and alerts while driving; camera view parked-only once the video category is available; no live video in motion Approved 18 Dec 2026. Superseded by UI-11 on 18 Dec 2026. | superseded |
 | UI-8 | First-release features | Incident pack, Mark this moment, Not an event Approved 18 Dec 2026. | decided |
 | UI-9 | Theme | Dark by default Approved 18 Dec 2026. | decided |

@@ -65,6 +65,28 @@ class PairingRulesTest {
     }
 
     @Test
+    fun associationCoversOnlyThePairedHotspot() {
+        val camera = "02:3c:7a:91:7f:2c"
+        // MacAddress.toString() is lower case; getAssociations() on API 29–32 may be upper case.
+        assertTrue(PairingRules.associationCovers(camera, listOf("02:3C:7A:91:7F:2C")))
+        assertTrue(PairingRules.associationCovers("02-3C-7A-91-7F-2C", listOf(null, "aa:bb:cc:dd:ee:ff", camera)))
+        assertFalse(PairingRules.associationCovers(camera, emptyList()), "no association")
+        assertFalse(PairingRules.associationCovers(camera, listOf("02:3c:7a:91:7f:2d")), "another device")
+        assertFalse(PairingRules.associationCovers(camera, listOf(null, "", "not a mac")), "malformed entries")
+        assertFalse(PairingRules.associationCovers(null, listOf(camera)), "no paired BSSID")
+    }
+
+    @Test
+    fun exactCdmFilterMatchesOnlyThePairedSsid() {
+        // The filter the Settings row asks with is the same exact pattern as the QR path.
+        val p = java.util.regex.Pattern.compile(PairingRules.exactSsidPattern("DTT-A800S-7F2C"))
+        assertTrue(p.matcher("DTT-A800S-7F2C").find())
+        assertFalse(p.matcher("DTT-A800S-7F2C-guest").find(), "CDM uses find(): anchored")
+        assertFalse(p.matcher("xDTT-A800S-7F2C").find())
+        assertFalse(p.matcher("DTT-A800S-7F2D").find())
+    }
+
+    @Test
     fun timeSyncPolicy() {
         val now = Instant.parse("2026-12-18T09:00:00Z")
         val dev = DeviceInfo("c", "A800S", "0.2.4", "1.0", 1, now, true, TimeSource.PHONE, 0, "e")

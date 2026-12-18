@@ -1,6 +1,7 @@
 package dtt.a800s.connection
 
 import dtt.a800s.camera.fake.FakeCameraRepository
+import dtt.a800s.camera.logic.PairingRules
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,9 +16,18 @@ class SimulatedCameraLink(
     private val joinDelayMs: Long = 600,
     /** Tests use this to simulate a camera whose BSSID changed between CDM and the bundle. */
     private val reportedBssid: () -> String = { camera.bssid },
+    /**
+     * BSSIDs the simulated CDM already holds. The app passes the stored pairing's, as it
+     * re-introduces the pairing to the simulated camera (a real association survives restarts).
+     */
+    associated: Collection<String> = emptyList(),
 ) : CameraLink {
     private var nextHandle = 1000L
     private val links = mutableMapOf<Long, MutableStateFlow<Boolean>>()
+    private val associations = associated.toMutableSet()
+
+    /** Removes the simulated association, as the user can in Android's settings. */
+    fun dropAssociations() = synchronized(associations) { associations.clear() }
 
     /** Drop the current link, as if the camera went out of range. */
     fun dropAll() = links.values.forEach { it.value = true }
@@ -28,7 +38,9 @@ class SimulatedCameraLink(
             throw LinkException(LinkException.Reason.NOT_FOUND, "No camera with that network nearby.")
         }
         if (!ui.confirmSimulated(camera.ssid)) throw LinkException(LinkException.Reason.CANCELLED, "No camera chosen.")
-        return Association(1, camera.ssid, reportedBssid())
+        val bssid = reportedBssid()
+        synchronized(associations) { associations += bssid }
+        return Association(1, camera.ssid, bssid)
     }
 
     override suspend fun join(spec: JoinSpec): JoinedLink {
@@ -49,5 +61,8 @@ class SimulatedCameraLink(
         links.remove(link.networkHandle)
     }
 
-    override fun forget(associationId: Int?) = Unit
+    override fun forget(associationId: Int?) = dropAssociations()
+
+    override fun hasAssociation(bssid: String): Boolean =
+        synchronized(associations) { PairingRules.associationCovers(bssid, associations) }
 }

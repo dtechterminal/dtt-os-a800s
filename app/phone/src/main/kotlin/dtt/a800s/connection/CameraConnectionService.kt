@@ -22,9 +22,16 @@ import kotlinx.coroutines.launch
  * widget, car Bluetooth or Android Auto (UI-6). `WifiNetworkSpecifier` requests are only accepted
  * from a foreground app or foreground service (spikes/connect findings), hence `connectedDevice`.
  *
- * Starting it from the background (Bluetooth broadcast, Android Auto) is allowed on Android 12+
- * because the app holds a CDM association and
- * `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`. Untested on a phone.
+ * Starting it from the background (Bluetooth broadcast, Android Auto) on Android 12+ needs an
+ * exemption. Ours: the app holds a CDM association with the camera and declares
+ * `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND` (developer.android.com,
+ * "Restrictions on starting a foreground service from the background" → "Exemptions from
+ * background start restrictions": "Your app uses the Companion Device Manager and declares the
+ * REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND permission or the
+ * REQUEST_COMPANION_RUN_IN_BACKGROUND permission. Whenever possible, use
+ * REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND."). Without the association the
+ * start is refused (seen on a Galaxy S23 Ultra, Android 16, see [AndroidAutoTrigger]); [start]
+ * then returns false and the trigger posts "Tap to connect" ([Notifications.tapToConnect]).
  */
 class CameraConnectionService : LifecycleService() {
     private val container get() = (application as DttApp).container
@@ -46,6 +53,8 @@ class CameraConnectionService : LifecycleService() {
             ACTION_MARK -> lifecycleScope.launch { runCatching { container.repository.markMoment() } }
         }
         val name = session.paired.value?.name ?: "A800S"
+        // Started (by a trigger, the tile or a tap on it): "Tap to connect" has done its job.
+        getSystemService(NotificationManager::class.java).cancel(Notifications.ID_TAP_TO_CONNECT)
         ServiceCompat.startForeground(
             this, Notifications.ID_LINK,
             Notifications.link(this, session.connection.value, session.state.value, name),

@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.Feature
@@ -51,6 +52,7 @@ import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.rememberHaptics
+import dtt.a800s.ui.pair.AssociationUiHost
 
 class SettingsNav(val back: () -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit, val phones: () -> Unit, val voice: () -> Unit)
 
@@ -71,6 +73,13 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
     var choosingPicture by remember { mutableStateOf(false) }
     val btPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         vm.prefs.setConnectWithCar(granted)
+    }
+    // "Let the car start the connection" (UI-6): the CDM chooser, and the check on return from
+    // Android's settings, where the association can be removed.
+    AssociationUiHost(vm.associationUi)
+    LifecycleResumeEffect(vm) {
+        vm.refreshCarStart()
+        onPauseOrDispose {}
     }
 
     // Lazy: predictive back from a sub-screen composes this screen in the gesture's first frame.
@@ -117,6 +126,13 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                         } else {
                             vm.prefs.setConnectWithCar(on)
                         }
+                    }
+                    if (car && ui.carStartMissing) {
+                        // Without a CDM association Android blocks the car triggers' background start.
+                        NavRow(
+                            DttIcons.Wifi, "Let the car start the connection",
+                            if (ui.carStartAsking) "Waiting for Android…" else "Android asks you once. Have the camera on and nearby.",
+                        ) { vm.allowCarStart() }
                     }
                     InfoRow(DttIcons.Car, "Connect when driving starts", "Needs Google Play services activity recognition, which this app doesn't use") {
                         Switch(checked = false, onCheckedChange = null, enabled = false)
