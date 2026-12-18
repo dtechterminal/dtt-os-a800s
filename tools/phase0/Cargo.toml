@@ -14,4 +14,6 @@ path = "src/main.rs"
 crc32fast = "1.5.6"
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 md-5 = "0.11.0"
+# iw output parser shared with the daemon (workspace crate)
+netd = { path = "../../netd" }
 sha2 = "0.11.3"

@@ -2,18 +2,20 @@
 
 Scripts for the Phase 0 checklist in [docs/PHASE0.md](../../docs/PHASE0.md) (PLAN §9): back up the flash, record system facts and measure CPU, RAM, SD and heat while the stock recorder runs. Nothing here writes to the camera's flash.
 
-Status: tested against a fake camera tree on macOS (`sh`, `dash`) and on busybox 1.36 ash (alpine container). **Not yet run on a real A800S.** The camera has busybox 1.20.2, so some applet differences may still show up.
+Status: tested against a fake camera tree on macOS (`sh`, `dash`), on busybox 1.36 ash (alpine container) and on the camera's own busybox 1.20.2 (emulated ARMv7, from an extracted rootfs). **Not yet run on a real A800S.** The camera has busybox 1.20.2, so some applet differences may still show up.
 
 | File | Runs on | Use |
 |---|---|---|
 | `phase0.sh` | camera | Read-only collector: `info`, `backup`, `sample MINUTES [SECS]`, `all MINUTES [SECS]`, `selfcheck`. Writes only to `/mnt/mmc/phase0/out/<date>-<mode>/`. |
 | `autorun_phase0.sh` | camera | One-shot launcher for the 350d firmware's SD autorun. Reads its arguments from `/mnt/mmc/phase0/run.txt` (default `backup`). |
-| `src/` (crate `phase0-host`) | computer | `verify` a backup, `summary` of the samples, `compare` two backups, `fwcheck` an SD update image. Rust; exit status 0 = PASS, 1 = FAIL, 2 = usage error. |
+| `src/` (crate `phase0-host`) | computer | `verify` a backup, `summary` of the samples, `compare` two backups, `fwcheck` an SD update image, `net` for the network and CPU facts (PLAN §11 S1–S3). Rust; exit status 0 = PASS, 1 = FAIL, 2 = usage error. |
 | `tests/phase0.rs` | computer | Tests for all of the above (`cargo test`). |
 
 ## Safety
 
-- `phase0.sh` greps its own source before it does anything and refuses to run (exit 3) if it contains a flash, UBI or env writing tool, a write redirect into `/dev`, `/sys` or `/proc`, a recorder control (the cardv FIFO, `nvconf set`), a power or module command, or `rm`. The pattern list is `FORBID` at the top of the script; each entry has one bracketed letter so the list does not match itself. The tests feed it 35 forbidden lines and check that each one is refused, under `sh`, `dash` and busybox ash.
+- `phase0.sh` greps its own source before it does anything and refuses to run (exit 3) if it contains a flash, UBI or env writing tool, a write redirect into `/dev`, `/sys` or `/proc`, a recorder control (the cardv FIFO, `nvconf set`), a power or module command, or `rm`. The pattern list is `FORBID` at the top of the script; each entry has one bracketed letter so the list does not match itself. The tests check that each forbidden line is refused, under `sh`, `dash` and busybox ash.
+- A second list, `FORBID_NET`, refuses network changes: `iptables`/`ip6tables` with an option or input, `iptables-restore`, `nft`, `hostapd_cli`, `wpa_cli`, hostapd or wpa_supplicant started with a config, `ifconfig … up/down`, `ip link/addr/route … set/add/del/flush`, `iw … set/del/connect/add`, `kill`/`killall`/`pkill`, `udhcpc`/`udhcpd`, `ifup`/`ifdown`, `sysctl`, `telnetd`, `tcpsvd`, `ftpd -…`, and the stock Wi-Fi scripts (`ApkAp.sh`, `ap.sh`, `sta.sh`, `net_toggle.sh`, `cfg_common.sh`, `cli`, `rf`, …). The tests feed both lists 68 forbidden lines.
+- The network facts (`info`) are read-only. `hostapd`, `wpa_supplicant` and `iw` are run only with `-v`, to print their version. Their build options come from `strings`. iptables is never run: `command -v` only finds it. Sockets come from `/proc/net` and `/proc/<pid>/fd` links, and `netstat` only reads. The hotspot passphrase and SSID are never written, only their shapes (length, character classes, `digits-only`/`known-default`/`contracts-format`, and which stores hold the same value). `grep -r` never descends into `/tmp`, which holds the cardv control FIFO.
 - This is a text check, not a sandbox: it catches mistakes and careless edits, not a command hidden behind a variable. Review changes to the script as well.
 - Flash is read through the `/dev/mtdN` character devices with `dd` (read-only open). Each partition is read twice: once into the image and once more to hash the device, so an unstable read shows up. UBI volumes are read through `/dev/ubi0_N`. `nanddump` is in the busybox but is not used: OOB data is only useful with a chip programmer.
 - Busybox 1.20 has no `ubinfo`. The UBI facts come from `/sys/class/ubi`.
@@ -49,6 +51,7 @@ cargo run --release -p phase0-host -- verify  ~/a800s-phase0/20261220-101500-bac
 cargo run --release -p phase0-host -- summary ~/a800s-phase0/20261220-103000-all [--replaced cardv,zkgui]
 cargo run --release -p phase0-host -- compare ~/a800s-phase0/<before> ~/a800s-phase0/<after>
 cargo run --release -p phase0-host -- fwcheck ~/a800s-fw/FW_DR2800.bin --env ~/a800s-phase0/<backup>
+cargo run --release -p phase0-host -- net     ~/a800s-phase0/<any info/backup/all folder>   # S1-S3 and CPU
 sh tools/phase0/phase0.sh selfcheck      # works on the computer too
 ```
 
@@ -57,14 +60,18 @@ sh tools/phase0/phase0.sh selfcheck      # works on the computer too
 ```sh
 cargo test -p phase0-host                    # sh and dash (if installed)
 PHASE0_DOCKER=1 cargo test -p phase0-host    # also busybox ash in alpine:3.20 (--network none)
+PHASE0_ROOTFS=/path/to/extracted/rootfs cargo test -p phase0-host camera_busybox   # the camera's own busybox
 docker run --rm -v "$PWD/tools/phase0:/mnt:ro" koalaman/shellcheck:stable -s busybox /mnt/phase0.sh /mnt/autorun_phase0.sh
 ```
+
+`PHASE0_ROOTFS` points at a rootfs the owner extracted from their own firmware (never in the repo). The test runs `phase0.sh all` and the self-check of every forbidden line under that rootfs's `bin/busybox` (1.20.2 on the A800S), in a `linux/arm/v7` Debian container. It was run on 18 Dec 2026 with the 350d 2.2.31ww rootfs and passed.
 
 Temp files go to `$PHASE0_TEST_TMP` if set, else the system temp folder. The tests build a fake camera (`/proc/mtd`, `/dev/mtdN` files with a valid U-Boot environment, `/sys/class/mtd` and `ubi`, temperatures, processes, stub commands). They run every mode through `PHASE0_ROOT` and `PHASE0_SD`, then check the following:
 
 - the images match the fake devices byte for byte;
 - `verify` passes, and fails on a flipped byte, a truncated image or a differing re-read;
-- no Wi-Fi passphrase or SSID is collected;
+- no Wi-Fi passphrase or SSID is collected, in any output file;
+- the network facts: socket owners, netfilter absent or present, hostapd/wpa_supplicant keywords from `strings`, passphrase shapes and where the same value is stored, `auxv.bin`; that nothing but `-v` is ever run (stub programs record any other call); and the `net` report and its S1, S2 and S3 verdicts;
 - `summary` gives the expected numbers on synthetic samples;
 - `compare` flags a changed KERNEL;
 - `fwcheck` accepts a good image and rejects a damaged one or one with a different installed PackTime.

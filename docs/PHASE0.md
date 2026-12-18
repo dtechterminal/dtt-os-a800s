@@ -183,7 +183,7 @@ Pass criteria. These are findings for PLAN §7, not a test of the camera:
 
 ## Step 7: unconfirmed items (from the files of steps 3 and 6)
 
-No extra camera action. Read these files and fill in Results.
+No extra camera action. Read these files and fill in Results. For the network and CPU rows, run `phase0-host net <out folder>` (any `info`, `backup` or `all` folder): it prints the S1 exposure table, the netfilter verdict, the S3 Wi-Fi security verdict, the S2 passphrase shapes and the CPU features as Markdown for the Results section. `phase0.sh` collects them read-only. It prints versions only (`-v`) and starts, stops, loads and reconfigures nothing. The passphrase and the SSID are never written: only their length, character classes and kind (for example `digits-only` or `known-default`).
 
 | Item | Where | What we know so far |
 |---|---|---|
@@ -197,8 +197,12 @@ No extra camera action. Read these files and fill in Results.
 | RAM split | `cmdline.txt`, `meminfo.txt`, `iomem.txt` | LX_MEM 0x1ffe0000; media heap 0x17E9C000 (382.6 MiB) |
 | SD bus | `sdcard.txt` (`/sys/kernel/debug/mmc*/ios` only if debugfs is mounted) | unknown |
 | Watchdog | `ls_dev.txt` (the script never opens it) | IP6303 has one (PLAN §2) |
-| Exposed services | `cmdlines.txt` | 350d starts `busybox telnetd` and `tcpsvd -vE 0.0.0.0 21 ftpd -w /` (unauthenticated FTP with write access to `/`) when enabled in `config.txt` |
-| AP address | `nvconf_get.txt`, `ip_addr.txt` | `ApkAp.sh` falls back to `192.168.1.1` (matches CONTRACTS) |
+| Exposed services (S1) | `socket_owners.txt`, `proc_net_sockets.txt`, `netstat_tulpn.txt`, `netstat_an.txt`, `cmdlines.txt` | cardv contains live555 `RTSPServer` (554) and `handleHTTPCmd` (RTSP-over-HTTP tunnel; its port is unknown and could be 8080, camweb's port); `run_goahead.sh` starts goahead on `$IPADDR:80` with `Config.cgi` and `FWupload.cgi`; 350d starts `busybox telnetd` and `tcpsvd -vE 0.0.0.0 21 ftpd -w /` (unauthenticated FTP with write access to `/`) when enabled in `config.txt` (E7, E9) |
+| Netfilter (S1) | `netfilter.txt`, `netfilter_tables.txt`, `ko_files.txt`, `config.gz` (`phase0-host net` prints `CONFIG_NETFILTER`, `CONFIG_IP_NF_IPTABLES`, `CONFIG_NF_CONNTRACK`, `CONFIG_IPV6` …) | no iptables/xtables/nft binary and no netfilter `.ko` in any image; kernel options unknown (E9). If `/proc/net/ip_tables_names` is absent, no firewall is possible on the stock kernel |
+| hostapd / wpa_supplicant (S3) | `wifi_bins.txt` (path, sha256, `-v`, compiled-in keywords), `iw_phy.txt` | both v2.7, built without SAE, PMF (`ieee80211w`), WPS, DPP, OWE, 802.11ac (E9). Check the sha256 against E9 and whether `iw phy` lists BIP-CMAC (`00-0f-ac:6`) and an AP + managed interface combination |
+| Hotspot passphrase and SSID (S2) | `passphrase_locations.txt` (shapes only), `wifi_conf_nosecrets.txt`, `scripts_sha256.txt` | stock: `wireless.ap.wpa.psk` (default `ABCDEFGH`, replaced at the first AP start by 8 digits from `$RANDOM`) and `Camera.Menu.WifiPasswd`; 350d: `config.txt` `wifi_ap_pass` (default `12345678`), imported as `CFG.wifi_ap_pass`; `/tmp/hostapd.conf` holds the running one (E9). `scripts_sha256.txt` gives the `ApkAp.sh` hash the netd stopgap checks |
+| AP address | `nvconf_get.txt`, `ip_addr.txt`, `udhcpd_conf.txt` | `ApkAp.sh` falls back to `192.168.1.1` (matches CONTRACTS); stock udhcpd hands out .10–.20 with `opt router 192.168.1.1` and no DNS |
+| CPU features | `cpuinfo.txt`, `auxv.bin` (AT_HWCAP), `cpu_sysfs.txt`, `uname.txt` | ARMv7 (`v7l`), two cores expected; NEON/VFPv4 and the CPU part (Cortex-A7 = `0xc07`) unconfirmed. Decides whether product builds may use `-C target-cpu=cortex-a7` |
 
 ## Step 8: RISKY: SD recovery tested on purpose (PLAN §8)
 
@@ -323,6 +327,19 @@ Unconfirmed items (step 7)
 | `/proc/cmdline` | |
 | Other | |
 
+Network and CPU (step 7, paste `phase0-host net` and fill in)
+
+| Item | Finding |
+|---|---|
+| Listening sockets reachable from the hotspot (proto/port/process) | |
+| RTSP 554 on `0.0.0.0`? goahead 80 up in AP mode? anything on 8080? | |
+| `/proc/net/ip_tables_names`; `CONFIG_NETFILTER` / `IP_NF_IPTABLES` / `NF_CONNTRACK` / `IPV6`; S1 verdict | |
+| hostapd and wpa_supplicant sha256 = E9? SAE / PMF / WPS / DPP keywords | |
+| `iw phy`: channels 36–48 usable, HT40, BIP-CMAC, AP + station combination | |
+| Running hostapd: `wpa`, pairwise ciphers, passphrase kind and length; where the same value is stored | |
+| `ApkAp.sh` sha256 (stopgap fingerprint); `/data` present and writable? | |
+| CPU part, Features, AT_HWCAP / AT_HWCAP2; build-target verdict | |
+
 Recovery test (step 8)
 
 | Item | Value |
@@ -353,6 +370,9 @@ From the 350d image (Evidence below); stock 2.2.31ww may differ in details.
 - §8: U-Boot checks a trailer `MYMD5=<md5 of the first FILE_SIZE bytes> FILE_SIZE=<n>` (plain MD5, verified on the 350d image; `SKIPMD5.txt` skips it). It compares `PackTime` with the env, `FORCEUPD.txt` overrides that, and it sets `forceupd=1`. It also knows `UPDPWROFF.txt`, `UPDWAIT.txt` and `EUIAUTH.txt` (effects unknown).
 - §8: `Apk_USB_Serial.txt` → `fa=usbse` has no consumer in the Linux userland; a console is less likely than a factory mode (step 9).
 - §8: the 350d README documents a button-triggered force update (Power + Right).
+- §11 S1: no image ships iptables, xtables, nft or a netfilter module (E9). Unless the stock kernel has netfilter built in, S1 cannot be met with a firewall on the stock firmware. The services themselves (cardv RTSP, goahead) would have to stop listening on Wi-Fi, which is only possible with our own firmware.
+- §11 S3: the stock hostapd and wpa_supplicant (2.7) were built without SAE and without PMF (E9). WPA3 needs our own hostapd build, and a driver with BIP-CMAC. Until then the hotspot is WPA2-PSK, CCMP only (netd), and the stock one even keeps TKIP for WPA1 (`wpa=3`).
+- §11 S2: the stock passphrase is 8 digits from the shell's `$RANDOM` (about 27 bits, and `$RANDOM` is not a CSPRNG), and 350d with a `config.txt` defaults to `12345678`. The netd stopgap replaces it with a CONTRACTS passphrase through `config.txt` (350d only; stock runs no SD scripts).
 - camweb: the `exit` in `camweb/autorun_camweb.sh` ended the 350d autorun loop (scripts are sourced), so autorun files sorting after it never ran. Fixed 18 Dec 2026: the script no longer calls `exit`.
 
 ## Evidence
@@ -391,4 +411,12 @@ From the 350d image (Evidence below); stock 2.2.31ww may differ in details.
   - `UI/lib/libzkgui.so` (paths `…/ip6303/NTC`, `…/ip6303/AGING_NTC`, `…/msys/TEMP_R`, `/proc/cmdline`, `ApkGetFactoryMode`);
   - `modules/4.9.84/g_serial.ko`.
 - **E8** [research/a800s-firmware.md](research/a800s-firmware.md): model and board, FCC ID, recovery files, U-Boot UARTs, the overheat rule (NTC > 84 for more than 10 checks).
+- **E9** Wi-Fi and network userland of three images in `~/a800s-firmware/`, split with `fwtool split` and `unsquashfs` outside the repo. Stock = `350d-2.2.31ww-OTA-repo/extracted/FW_DR2800.bin` (PackTime 20260204112820); 350d = `350d-2.2.31ww-repo/extracted/FW_DR2800.bin` (E1) and `350d-2.2.31ww-release/FW_DR2800.bin` (PackTime 20260821121436).
+  - `customer/wifi/hostapd` (sha256 `753d50e1e7cb5d09845043271912baf8c5189589ae6a8cfc1fcb2a7a3b4a6cb4`) and `customer/wifi/wpa_supplicant` (`43927b434b0ea73613bc1d99a94f7a0ba63d6715ab70fc763bab83a649156572`): v2.7, identical in all three. Config keywords are whole NUL-terminated strings in the binary, checked against hostapd v2.7 `hostapd/config_file.c` (zephyrproject-rtos/hostap commit `c2c6c01bb8b6`, "Update version to v2.7"). Absent: `sae_password` (CONFIG_SAE), `ieee80211w` (CONFIG_IEEE80211W), `wps_state`, `dpp_connector`, `owe_groups`, `ieee80211ac`, `ieee80211ax`. Present: `ap_isolate`, `bssid`, `country_code`, `sae_groups`. wpa_supplicant has no `ieee80211w` or `pmf` (so no PMF and no usable SAE).
+  - `customer/wifi/iw` (`d45320cb3a80c6100cc722a09372b8f302478cd875ced90667cb9e40f31a259c`). No `iptables*`, `xtables*`, `nft`, `tc` or netfilter `.ko` in rootfs, customer or `modules/4.9.84`. The kernel (SigmaStar compression type 9) could not be unpacked to check its config.
+  - BusyBox 1.20.2 (`rootfs/bin/busybox`, `68da93bc107b50a5d6cd14473f40123160220ddd879edd208f24a5cac95f79ee`, same in stock and 350d) has `netstat` (with `-p`), `strings`, `readlink`, `find`, `grep -F -f`, `pidof`, `ip`, `nc`, `telnetd`, `tcpsvd`, `ftpd`, `udhcpc`/`udhcpd`. It has no `tc` and no `iptables`, and `sed` has `-r` but not `-E`. `phase0.sh` was run under this binary (linux/arm/v7 emulation, the `PHASE0_ROOTFS` test in `tools/phase0`): `all` (info, backup, sample) passed and the self-check refused all 68 forbidden lines.
+  - Stock `customer/wifi/ApkAp.sh` (`71652da391de6a557868d85e35cad51d965406ff0bb1d5b01c20c2a22c25dac9`): SSID `70mai_A800S_${MODE}_<last 4 of MAC>` in nvconf 1 `wireless.ap.ssid`. The passphrase is in nvconf 1 `wireless.ap.wpa.psk` (default `ABCDEFGH` in `webserver/www/cgi-bin/net_config.bin`, replaced at the first AP start by digits from `$RANDOM`) and in nvconf 0 `Camera.Menu.WifiPasswd`. The script writes `/tmp/hostapd.conf` with `wpa=3`, `wpa_pairwise=TKIP`, `rsn_pairwise=CCMP`, starts udhcpd with `customer/wifi/udhcpd-ap.conf` (.10–.20, `opt router 192.168.1.1`, no DNS), and runs `run_goahead.sh` (goahead on `$IPADDR:80`, `cgi-bin/Config.cgi`, `FWupload.cgi`).
+  - 350d `customer/wifi/ApkAp.sh`: 24 Aug build `c4c4d5602ac8c2ee210edb2ec3358cb9523afe0c7c8cc21d761f6ea2f5721a66`, 21 Aug build `fe44c1b914f7557a6d91dd849b375674752b8004ced4932d14a92a9d523fd29d`. In `start_ap`, with `config.txt` present it uses SSID `cfg_get wifi_ap_ssid` (default `70mai_A800S`) and passphrase `cfg_get wifi_ap_pass` (default `12345678`). With a card but no `config.txt` it uses a hard-coded `12345678`; without a card it uses nvram. It writes the passphrase back to `wireless.ap.wpa.psk` and `Camera.Menu.WifiPasswd`, and builds the same `wpa=3`/TKIP `/tmp/hostapd.conf`. `wifi_ap_band` defaults to 2.4G. `apply_debug_services` starts telnetd for `telnet=1` and `tcpsvd … ftpd -w /` for `ftpd=1`.
+  - 350d `customer/scripts/cfg_common.sh` (`301eeb67a9010f16fb96013f38dfc495c165da96c28d01f9429b69dd09a72142`): `cfg_import_once` copies each `config.txt` `key=value` (CR stripped) into nvconf 1 `CFG.<key>` once per boot (stamp in `/tmp`); `cfg_get` reads `CFG.<key>`.
+  - cardv (`bootconfig/bin/cardv`) contains live555 `RTSPServer` and `handleHTTPCmd`; the port of the HTTP tunnel is not in the strings.
 - 350d README and `Firmware/README.md`: autorun naming, `config.txt` keys, the 50 Mbit/s bitrate, the button force update.

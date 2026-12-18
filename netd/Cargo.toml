@@ -1,0 +1,29 @@
+[package]
+name = "netd"
+version = "0.1.0"
+description = "DTT OS network daemon for the 70mai A800S: camera hotspot, home Wi-Fi, mDNS, firewall, and the Phase 1 stopgap for the stock firmware."
+license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "netd"
+path = "src/main.rs"
+
+# Every dependency is MIT OR Apache-2.0 and already in the workspace lockfile
+# (versions checked on crates.io, 18 Dec 2026). See README.md, "Dependencies".
+[dependencies]
+# Random passphrases from the kernel (getrandom syscall).
+getrandom = "0.4.4"
+# kill(2) for the daemons netd supervises.
+libc = "0.2.191"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# Fingerprints of the stock scripts the Phase 1 stopgap relies on.
+sha2 = "0.11.3"
+# mDNS socket options that std lacks (SO_REUSEADDR before bind, IP_MULTICAST_IF).
+socket2 = "0.6.7"

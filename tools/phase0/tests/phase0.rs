@@ -21,15 +21,62 @@ const PARTS: [(&str, &str, usize); 4] = [
     ("mtd3", "UBI", 0x80000),
 ];
 const ERASE: usize = 0x20000;
+/// `/proc/self/auxv` of an ARMv7 Cortex-A7: AT_HWCAP (16) and AT_HWCAP2 (26), then AT_NULL.
+const AUXV: [(u32, u32); 4] = [(6, 4096), (16, 0x0017_b0d7), (26, 0x10), (0, 0)];
+const IW_PHY: &str = "Wiphy phy0
+\tSupported Ciphers:
+\t\t* CCMP (00-0f-ac:4)
+\tSupported interface modes:
+\t\t * managed
+\t\t * AP
+\tBand 2:
+\t\tFrequencies:
+\t\t\t* 5180 MHz [36] (20.0 dBm)
+\t\t\t* 5200 MHz [40] (20.0 dBm)
+\t\t\t* 5260 MHz [52] (20.0 dBm) (radar detection)
+";
 const PACKTIME: &str = "20260824145138";
-const STUBS: [(&str, &str); 7] = [
+/// The fake hotspot passphrase and SSID: neither may appear anywhere in the output.
+const PASS: &str = "48213907";
+const SSID: &str = "70mai_A800S_AP_da2c";
+const STUBS: [(&str, &str); 11] = [
     (
         "dmesg",
         r#"echo "[    0.000000] Linux version 4.9.84 (fake)""#,
     ),
     ("lsmod", r#"echo "mhal 1 0 - Live 0xbf000000""#),
-    ("iw", r#"echo "iw stub $*""#),
-    ("nvconf", r#"echo "stub-$3""#),
+    (
+        "iw",
+        r#"case "$1" in phy | list) cat "$PHASE0_ROOT/../iw_phy.txt" ;; *) echo "iw stub $*" ;; esac"#,
+    ),
+    (
+        "nvconf",
+        r#"case "$3" in
+wireless.ap.wpa.psk) echo "wireless.ap.wpa.psk=48213907;;" ;;
+Camera.Menu.WifiPasswd) echo "48213907" ;;
+wireless.ap.ssid) echo "wireless.ap.ssid=70mai_A800S_AP_da2c;;" ;;
+CFG.*) echo "" ;;
+*) echo "stub-$3" ;;
+esac"#,
+    ),
+    (
+        "netstat",
+        r#"echo "tcp 0 0 0.0.0.0:554 0.0.0.0:* LISTEN 42/cardv""#,
+    ),
+    // Only -v may ever be run; markers after `exit` are what `strings` finds.
+    (
+        "hostapd",
+        "[ \"$1\" = -v ] || echo \"$*\" >>\"$PHASE0_ROOT/../RAN\"\necho 'hostapd v2.7' >&2\nexit 1\nsae_groups\nap_isolate\nbssid\ncountry_code\nieee80211n",
+    ),
+    (
+        "wpa_supplicant",
+        "[ \"$1\" = -v ] || echo \"$*\" >>\"$PHASE0_ROOT/../RAN\"\necho 'wpa_supplicant v2.7'\nexit 0\nsae_password",
+    ),
+    // Present only to be found by `command -v`; running it is a test failure.
+    (
+        "iptables-restore",
+        "echo \"iptables-restore $*\" >>\"$PHASE0_ROOT/../RAN\"",
+    ),
     (
         "top",
         r#"echo "Mem: stub"; echo "  PID USER STATUS COMMAND""#,
@@ -37,7 +84,7 @@ const STUBS: [(&str, &str); 7] = [
     ("free", r#"echo "total used free""#),
     ("ip", r#"echo "ip stub $*""#),
 ];
-const FORBIDDEN: [&str; 35] = [
+const FORBIDDEN: &[&str] = &[
     "flash_erase /dev/mtd6 0 0",
     "flash_eraseall /dev/mtd6",
     "nandwrite -p /dev/mtd6 k.img",
@@ -73,6 +120,40 @@ const FORBIDDEN: [&str; 35] = [
     "riu_w 3f 01 7b",
     "cat /dev/watchdog",
     "iw dev wlan0 scan",
+    // network (FORBID_NET)
+    "iptables -A INPUT -j DROP",
+    "iptables-restore < rules",
+    "/sbin/ip6tables -F",
+    "nft add table inet x",
+    "hostapd_cli -i wlan0 reload",
+    "wpa_cli reconfigure",
+    "hostapd -B /tmp/hostapd.conf",
+    "/usr/sbin/wpa_supplicant -B -i wlan0 -c x",
+    "ifconfig wlan0 down",
+    "ifconfig wlan0 192.168.1.1 up",
+    "ip link set wlan0 down",
+    "ip addr add 10.0.0.1/24 dev wlan0",
+    "ip route del default",
+    "ip -4 addr flush dev wlan0",
+    "iw dev wlan0 set channel 36",
+    "iw dev wlan0 del",
+    "iw dev wlan0 connect x",
+    "iw phy phy0 interface add wlan1 type managed",
+    "kill 42",
+    "killall hostapd",
+    "pkill cardv",
+    "udhcpc -i wlan0",
+    "udhcpd /customer/wifi/udhcpd-ap.conf",
+    "ifup wlan0",
+    "ifdown wlan0",
+    "sysctl -w net.ipv4.ip_forward=1",
+    "telnetd -l /bin/sh",
+    "tcpsvd -vE 0.0.0.0 21 ftpd -w /",
+    "sh /customer/wifi/ApkAp.sh start",
+    "/customer/wifi/net_toggle.sh",
+    ". /customer/scripts/cfg_common.sh",
+    "/customer/wifi/cli",
+    "rf 1 2",
 ];
 
 fn script() -> PathBuf {
@@ -266,8 +347,53 @@ impl Fake {
         w("proc/version", "Linux version 4.9.84\n");
         w(
             "proc/cpuinfo",
-            "processor : 0\nmodel name : ARMv7 Processor rev 5 (v7l)\n",
+            "processor : 0\nmodel name : ARMv7 Processor rev 5 (v7l)\n\
+             Features : half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt vfpd32 lpae\n\
+             CPU implementer : 0x41\nCPU part : 0xc07\n",
         );
+        // Network (step 7): sockets of cardv (RTSP 554) and goahead (80), udhcpd (67).
+        let tcp_hdr = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+        w(
+            "proc/net/tcp",
+            &format!(
+                "{tcp_hdr}   0: 00000000:022A 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1001 1 c0000000 100 0 0 10 0\n\
+                    1: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1002 1 c0000000 100 0 0 10 0\n"
+            ),
+        );
+        w(
+            "proc/net/udp",
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n\
+               5: 00000000:0043 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 1005 2 c0000000 0\n",
+        );
+        w("proc/42/comm", "cardv\n");
+        w("proc/43/comm", "goahead\n");
+        w("proc/43/cmdline", "goahead\0");
+        for (pid, fd, target) in [
+            ("42", "3", "socket:[1001]"),
+            ("42", "4", "/dev/null"),
+            ("43", "5", "socket:[1002]"),
+        ] {
+            let d = root.join(format!("proc/{pid}/fd"));
+            fs::create_dir_all(&d).expect("fd dir");
+            std::os::unix::fs::symlink(target, d.join(fd)).expect("symlink");
+        }
+        let mut auxv = Vec::new();
+        for (t, v) in AUXV {
+            auxv.extend(t.to_le_bytes());
+            auxv.extend(v.to_le_bytes());
+        }
+        write(&root.join("proc/self/auxv"), auxv);
+        w(
+            "tmp/hostapd.conf",
+            &format!(
+                "interface=wlan0\nssid={SSID}\nchannel=6\nwpa=3\nwpa_passphrase={PASS}\nwpa_pairwise=TKIP\nrsn_pairwise=CCMP\n"
+            ),
+        );
+        write(
+            &sd.join("config.txt"),
+            "wifi_mode=AP\r\nwifi_ap_pass=12345678\r\ntelnet=1\r\n",
+        );
+        write(&self.base.join("iw_phy.txt"), IW_PHY);
         w(
             "proc/mounts",
             &format!("/dev/mmcblk0p1 {} vfat rw 0 0\n", sd.display()),
@@ -464,6 +590,137 @@ fn backup_each_shell() {
     }
 }
 
+/// Every file under `dir`, recursively.
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).expect("read_dir") {
+        let p = e.expect("entry").path();
+        if p.is_dir() {
+            out.extend(files(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn network_and_cpu_facts() {
+    let f = Fake::new();
+    for shell in shells() {
+        let r = f.run_sh(shell, &["info"]);
+        assert_eq!(r.status.code(), Some(0), "{shell}: {}", all_output(&r));
+        let out = f.only_out("info");
+        let info = out.join("info");
+        // Nothing but `-v` was run; iptables never.
+        assert!(
+            !f.base.join("RAN").exists(),
+            "{shell}: {}",
+            fs::read_to_string(f.base.join("RAN")).unwrap_or_default()
+        );
+        // No passphrase or SSID anywhere in the output.
+        for p in files(&out) {
+            let b = fs::read(&p).expect("read");
+            for secret in [PASS, SSID, "SECRET"] {
+                assert!(
+                    !b.windows(secret.len()).any(|w| w == secret.as_bytes()),
+                    "{shell}: {secret} in {}",
+                    p.display()
+                );
+            }
+        }
+        let owners = read(&info.join("socket_owners.txt"));
+        assert!(
+            owners.contains("42 cardv [1001]") && owners.contains("43 goahead [1002]"),
+            "{owners}"
+        );
+        assert!(!owners.contains("/dev/null"));
+        assert!(read(&info.join("netstat_tulpn.txt")).contains("42/cardv"));
+        let nf = read(&info.join("netfilter.txt"));
+        assert!(nf.contains("absent /proc/net/ip_tables_names"), "{nf}");
+        assert!(
+            nf.contains("tool iptables-restore=") && nf.contains("/stub/iptables-restore"),
+            "{nf}"
+        );
+        let bins = read(&info.join("wifi_bins.txt"));
+        for want in [
+            "name=hostapd",
+            "marker sae_password=no",
+            "marker sae_groups=yes",
+            "marker ieee80211w=no",
+            "version=hostapd v2.7",
+        ] {
+            assert!(bins.contains(want), "{shell}: {want} missing in\n{bins}");
+        }
+        let wpa = bins
+            .split("name=wpa_supplicant")
+            .nth(1)
+            .expect("wpa_supplicant block");
+        assert!(
+            wpa.contains("marker sae_password=yes") && wpa.contains("marker pmf=no"),
+            "{wpa}"
+        );
+        let pw = read(&info.join("passphrase_locations.txt"));
+        for want in [
+            "nvconf 1 wireless.ap.wpa.psk: len=8 classes=digit kind=digits-only",
+            "nvconf 0 Camera.Menu.WifiPasswd: len=8 classes=digit kind=digits-only",
+            "nvconf 1 CFG.wifi_ap_pass: len=0 classes= kind=empty",
+            "/tmp/hostapd.conf wpa_passphrase: len=8 classes=digit kind=digits-only",
+            "config.txt wifi_ap_pass: len=8 classes=digit kind=known-default",
+            "same as running hostapd: a",
+            "same as running hostapd: b",
+            "ssid nvconf 1 wireless.ap.ssid: 70mai_A800S_*",
+            "running hostapd: wpa=3 wpa_pairwise=TKIP rsn_pairwise=CCMP",
+            "config.txt: wifi_mode=AP wifi_ap_band= telnet=1 ftpd=",
+            "/tmp/hostapd.conf\n",
+            "/customer/wifi/hostapd_5G.conf\n",
+        ] {
+            assert!(pw.contains(want), "{shell}: {want:?} missing in\n{pw}");
+        }
+        assert!(!pw.contains("same as running hostapd: e"));
+        let mut aux = Vec::new();
+        for (t, v) in AUXV {
+            aux.extend(t.to_le_bytes());
+            aux.extend(v.to_le_bytes());
+        }
+        assert_eq!(fs::read(info.join("auxv.bin")).expect("auxv"), aux);
+
+        let r = host(&["net", s(&out)]);
+        assert_eq!(r.status.code(), Some(0), "{}", all_output(&r));
+        let o = stdout(&r);
+        for want in [
+            "| tcp | 0.0.0.0 | 554 | 42 cardv | yes (all interfaces) | RTSP (live555 in cardv) |",
+            "| tcp | 0.0.0.0 | 80 | 43 goahead | yes (all interfaces) | vendor web/CGI (goahead) |",
+            "| udp | 0.0.0.0 | 67 | ? |",
+            "Verdict S1 firewall: NOT POSSIBLE",
+            "Exposed on Wi-Fi besides DHCP: tcp/80 (43 goahead), tcp/554 (42 cardv)",
+            "CONTRACTS 5 GHz channels 36–48 usable: [36, 40]",
+            "Verdict S3: WPA2-PSK (CCMP) only",
+            "Verdict S2: WEAK: 8 digits (about 27 bits",
+            "CPU part 0xc07: Cortex-A7",
+            "AT_HWCAP 0x0017b0d7: swp half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt lpae",
+            "AT_HWCAP2 0x00000010: crc32",
+            "target-cpu=cortex-a7",
+        ] {
+            assert!(o.contains(want), "{shell}: {want:?} missing in\n{o}");
+        }
+        fs::remove_dir_all(f.sd().join("phase0")).expect("clean");
+    }
+
+    // A kernel with netfilter and a tool: S1 possible (still nothing run).
+    write(&f.root().join("proc/net/ip_tables_names"), "");
+    f.run_sh(shells()[0], &["info"]);
+    let out = f.only_out("info");
+    let o = stdout(&host(&["net", s(&out)]));
+    assert!(o.contains("Verdict S1 firewall: POSSIBLE"), "{o}");
+    assert!(!f.base.join("RAN").exists());
+    assert_eq!(
+        host(&["net", s(&f.base)]).status.code(),
+        Some(1),
+        "no info/ folder"
+    );
+}
+
 #[test]
 fn verify_detects_damage() {
     let f = Fake::new();
@@ -607,7 +864,30 @@ fn busybox_ash_in_docker() {
         .output()
         .expect("docker");
     assert_eq!(r.status.code(), Some(0), "{}", all_output(&r));
-    f.check_backup(&f.only_out("all"));
+    let out = f.only_out("all");
+    f.check_backup(&out);
+    // the step 7 probes under busybox applets (strings, readlink, grep -F -f, find)
+    let info = out.join("info");
+    assert!(read(&info.join("wifi_bins.txt")).contains("marker sae_groups=yes"));
+    assert!(read(&info.join("socket_owners.txt")).contains("42 cardv [1001]"));
+    let pw = read(&info.join("passphrase_locations.txt"));
+    assert!(
+        pw.contains("/tmp/hostapd.conf wpa_passphrase: len=8 classes=digit kind=digits-only"),
+        "{pw}"
+    );
+    assert!(
+        pw.contains("config.txt wifi_ap_pass: len=8 classes=digit kind=known-default"),
+        "{pw}"
+    );
+    for p in files(&out) {
+        let b = fs::read(&p).expect("read");
+        assert!(
+            !b.windows(PASS.len()).any(|w| w == PASS.as_bytes()),
+            "{}",
+            p.display()
+        );
+    }
+    assert!(!f.base.join("RAN").exists());
     // the self-check under busybox grep: clean sources pass, every forbidden line is refused
     let src = read(&script());
     let bad = f.base.join("bad");
@@ -637,6 +917,77 @@ fn busybox_ash_in_docker() {
         .output()
         .expect("docker");
     assert_eq!(r.status.code(), Some(0), "{}", all_output(&r));
+}
+
+/// The camera's own busybox 1.20.2, run under ARMv7 emulation from a rootfs the owner extracted
+/// from their firmware (never in the repo): `PHASE0_ROOTFS=/path/to/rootfs`.
+#[test]
+fn camera_busybox_1_20_in_docker() {
+    let Some(rootfs) = std::env::var_os("PHASE0_ROOTFS") else {
+        eprintln!("skipped: PHASE0_ROOTFS not set");
+        return;
+    };
+    let rootfs = PathBuf::from(rootfs);
+    assert!(
+        rootfs.join("bin/busybox").is_file(),
+        "{}: no bin/busybox",
+        rootfs.display()
+    );
+    let f = Fake::new();
+    let src = read(&script());
+    let bad = f.base.join("bad");
+    for (i, line) in FORBIDDEN.iter().enumerate() {
+        write(&bad.join(format!("{i}.sh")), format!("{src}\n{line}\n"));
+    }
+    let tmp = s(&f.base).to_string();
+    let lp = format!(
+        "mkdir /bb && for a in $(/r/bin/busybox --list); do ln -s /r/bin/busybox /bb/$a; done; \
+         export PATH={tmp}/stub:/bb PHASE0_ROOT={root} PHASE0_SD={sd} PHASE0_COUNT=2 PHASE0_SETTLE=0; \
+         /bb/sh /t/phase0.sh all 1 1 >/dev/null || exit 8; \
+         /bb/sh /t/phase0.sh selfcheck >/dev/null || exit 9; \
+         for f in {tmp}/bad/*.sh; do /bb/sh $f selfcheck >/dev/null; [ $? = 3 ] || {{ echo NOT REFUSED $f; exit 1; }}; done",
+        root = s(&f.root()),
+        sd = s(&f.sd()),
+    );
+    let r = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--platform",
+            "linux/arm/v7",
+            "--network",
+            "none",
+        ])
+        .args(["-v", &format!("{}:/r:ro", rootfs.display())])
+        .args([
+            "-v",
+            &format!("{HERE}:/t:ro"),
+            "-v",
+            &format!("{tmp}:{tmp}"),
+        ])
+        .args(["debian:bookworm-slim", "sh", "-c", &lp])
+        .output()
+        .expect("docker");
+    assert_eq!(r.status.code(), Some(0), "{}", all_output(&r));
+    let out = f.only_out("all");
+    f.check_backup(&out);
+    let info = out.join("info");
+    assert!(read(&info.join("wifi_bins.txt")).contains("marker sae_groups=yes"));
+    assert!(read(&info.join("socket_owners.txt")).contains("42 cardv [1001]"));
+    let pw = read(&info.join("passphrase_locations.txt"));
+    assert!(
+        pw.contains("/tmp/hostapd.conf wpa_passphrase: len=8 classes=digit kind=digits-only"),
+        "{pw}"
+    );
+    for p in files(&out) {
+        let b = fs::read(&p).expect("read");
+        assert!(
+            !b.windows(PASS.len()).any(|w| w == PASS.as_bytes()),
+            "{}",
+            p.display()
+        );
+    }
+    assert!(!f.base.join("RAN").exists());
 }
 
 // ---------------------------------------------------------------- summary

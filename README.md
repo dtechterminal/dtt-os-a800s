@@ -13,9 +13,10 @@ Our own firmware and companion app for the 70mai A800S dash cam (A800S-1 with th
 | `docs/PHASE0.md`, `tools/phase0/` | §9, §10 | Phase 0 checklist for the owner. A read-only collection script for the camera (backup, system facts, budget sampling; refuses to run if it contains a flash-writing command) and a computer-side helper to verify the backup and summarise the samples. | Host tools in Rust (`phase0-host`); 17 tests pass against a fake camera (sh, dash, busybox 1.36). Not yet run on the camera (busybox 1.20). |
 | `shell/` | §5, UI-12 | Camera display UI on the 896×512 screen: driving view with rear picture, menus, QR pairing and approval, paired phones, alerts. Simulator writes PNGs. | 35 tests; static ARMv7 build 1.6 MB, peak heap about 2.7 MB. Key codes, display format and backlight wait for Phase 0. |
 | `powerd/` | §5, D18 | Temperatures, battery, ACC and parking, heat steps, watchdog, clean shutdown with a handshake to other services; state on `/tmp/powerd.sock`. Never turns the rear camera off. | 20 tests; static ARMv7 build 0.5 MB. Power-chip sysfs paths wait for Phase 0 (`powerd probe`). |
+| `netd/` | §5, §11 | Network daemon: hotspot (WPA2 CCMP, WPA3 where supported, never open), home Wi-Fi, mDNS `dashcam.local`, S1 firewall rules; JSON-lines socket for camweb. Includes the Phase 1 stopgap for 350d (off unless `dtt-net/ENABLE`). | 55 tests (also on emulated ARMv7); static ARMv7 build 0.6 MB; firewall rules load in real iptables. Needs Phase 0 network facts. |
 | `tools/firmware/` | §2 | `fwtool` (Rust): firmware split and ARM disassembly helpers used for the research. | Working; output matches the former Python scripts on real images. |
 
-Planned components (not started): `recorderd/` (Rust recorder), `netd/`, `updater/`.
+Planned components (not started): `recorderd/` (Rust recorder), `updater/`.
 
 Rules for everyone working here:
 - Never write the boot chain (IPL, IPL_CUST, UBOOT, CIS). It holds the SD-card recovery.

@@ -132,9 +132,9 @@ Already in the design: a random per-camera hotspot passphrase, HMAC-signed reque
 
 | # | Threat | Addition | Phase |
 |---|---|---|---|
-| S1 | Someone on the hotspot | Only camweb's port is reachable: stock services (live555 RTSP on 554, vendor CGI) blocked by firewall, or bound to loopback. On stock firmware, as far as Phase 0 shows the kernel allows | 1 (stopgap on stock firmware if possible) |
-| S2 | Someone on the hotspot | Replace the stock hotspot passphrase (`12345678`) with the per-camera one | 1 (stopgap if Phase 0 finds where stock keeps it) |
-| S3 | Someone on the hotspot | CCMP only (stock 5 GHz allows TKIP), WPA3-SAE and protected management frames where the SSV6006 driver supports them | 1 (`netd`) |
+| S1 | Someone on the hotspot | Only camweb's port is reachable: stock services (live555 RTSP on 554, vendor CGI) blocked by firewall, or bound to loopback. On stock firmware, as far as Phase 0 shows the kernel allows | 1 (stopgap on stock firmware if possible). The stock images ship no netfilter tools or modules, so a stock-firmware firewall needs Phase 0 to find netfilter built into the kernel; otherwise Phase 2. Rules built in `netd` |
+| S2 | Someone on the hotspot | Replace the stock hotspot passphrase (`12345678`) with the per-camera one | 1. Stopgap built for 350d (`netd/stopgap`, off unless `dtt-net/ENABLE`): writes a per-camera passphrase to the 350d `config.txt` |
+| S3 | Someone on the hotspot | CCMP only (stock 5 GHz allows TKIP), WPA3-SAE and protected management frames where the SSV6006 driver supports them. Stock hostapd and wpa_supplicant 2.7 lack SAE and PMF, so WPA3 needs our own hostapd | 1 (`netd`, CCMP only); 2 (WPA3) |
 | S4 | Someone on the hotspot | Pairing by QR code and camera button (UI-12); the hotspot never runs open | 1 |
 | S5 | Someone on the hotspot | Back-off after repeated bad signatures per source address | 1 (camweb) |
 | S6 | Camera or SD card stolen | Keys in the UBI `data` volume, never on the FAT card | 1 |

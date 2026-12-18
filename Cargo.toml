@@ -7,6 +7,7 @@ members = [
     "camweb",
     "shell",
     "powerd",
+    "netd",
     "contracts/vectors/gen",
     "tools/phase0",
     "tools/firmware",
