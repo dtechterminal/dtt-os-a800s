@@ -1,0 +1,19 @@
+[package]
+name = "powerd"
+version = "0.1.0"
+description = "Power and heat management for the 70mai A800S: temperatures, battery, ignition, watchdog, heat steps, clean shutdown."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "powerd"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.191"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"

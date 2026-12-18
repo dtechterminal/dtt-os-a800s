@@ -1,0 +1,473 @@
+//! What the display shows: status sections (API.md §5.2 shapes, from the local service
+//! sockets), camweb's display file, and the shell's own settings.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// `recording` section.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Recording {
+    /// `recording`/`stopped`/`starting`/`error`/`unknown`.
+    pub state: String,
+    /// `normal`/`parking`/`lapse`.
+    pub mode: String,
+    /// Microphone on.
+    pub audio: bool,
+    /// RFC 3339 start of the current recording.
+    pub since: Option<String>,
+    /// An event or marked clip is being written.
+    pub event_active: bool,
+}
+
+/// One camera in the `cameras` section.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Camera {
+    /// `ok`/`absent`/`no_signal`/`error`.
+    pub state: String,
+    /// For example `2160p`.
+    pub resolution: Option<String>,
+}
+
+/// `cameras` section.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Cameras {
+    /// Front camera.
+    pub front: Camera,
+    /// Rear camera.
+    pub rear: Camera,
+}
+
+/// `sd` section.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Sd {
+    /// `ok`/`missing`/`error`/`full`/`formatting`/`slow`/`needs_format`.
+    pub state: String,
+    /// Card size.
+    pub total_bytes: u64,
+    /// Free space.
+    pub free_bytes: u64,
+    /// Recent p95 write latency.
+    pub write_latency_ms: Option<u32>,
+}
+
+/// `gps` section.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Gps {
+    /// `none`/`2d`/`3d`.
+    pub fix: String,
+    /// Satellites in use.
+    pub satellites: u32,
+    /// Ground speed.
+    pub speed_mps: Option<f64>,
+}
+
+/// `thermal` section (powerd).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Thermal {
+    /// Heat step 0–3.
+    pub step: u8,
+    /// `normal`/`warm`/`hot`/`critical`.
+    pub step_name: String,
+    /// Chip temperature.
+    pub soc_c: Option<f64>,
+    /// Battery thermistor (NTC) temperature.
+    pub battery_c: Option<f64>,
+    /// Actions in force.
+    pub actions: Vec<String>,
+}
+
+/// Battery part of the `power` section.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Battery {
+    /// Millivolts.
+    pub mv: u32,
+    /// Charging.
+    pub charging: bool,
+    /// Percentage, when known.
+    pub pct: Option<u8>,
+}
+
+/// `power` section (powerd).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Power {
+    /// `acc`/`usb`/`battery`.
+    pub source: String,
+    /// Ignition on.
+    pub acc: bool,
+    /// Parking mode active.
+    pub parking: bool,
+    /// Battery.
+    pub battery: Battery,
+    /// Seconds until a pending shutdown.
+    pub shutdown_in_s: Option<u32>,
+    /// powerd addition (proposed for API.md §5.2): why a shutdown is pending.
+    pub shutdown_reason: Option<String>,
+}
+
+/// `wifi` section (netd, later).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Wifi {
+    /// `hotspot`/`home`/`pairing`/`off`.
+    pub mode: String,
+    /// Stations on the hotspot.
+    pub clients: u32,
+}
+
+/// Every status section the display uses.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    /// Recorder state.
+    pub recording: Option<Recording>,
+    /// Cameras.
+    pub cameras: Option<Cameras>,
+    /// SD card.
+    pub sd: Option<Sd>,
+    /// GPS.
+    pub gps: Option<Gps>,
+    /// Heat.
+    pub thermal: Option<Thermal>,
+    /// Power.
+    pub power: Option<Power>,
+    /// Wi-Fi.
+    pub wifi: Option<Wifi>,
+}
+
+fn section<T: for<'de> Deserialize<'de>>(v: &Value) -> Option<T> {
+    serde_json::from_value(v.clone()).ok()
+}
+
+impl Status {
+    /// Replaces every section present in `data` (an API §5.1 `snapshot` or `state` payload).
+    /// Unknown sections are ignored; a malformed section is ignored too.
+    pub fn merge(&mut self, data: &Value) {
+        let Some(m) = data.as_object() else { return };
+        for (k, v) in m {
+            match k.as_str() {
+                "recording" => self.recording = section(v).or(self.recording.take()),
+                "cameras" => self.cameras = section(v).or(self.cameras.take()),
+                "sd" => self.sd = section(v).or(self.sd.take()),
+                "gps" => self.gps = section(v).or(self.gps.take()),
+                "thermal" => self.thermal = section(v).or(self.thermal.take()),
+                "power" => self.power = section(v).or(self.power.take()),
+                "wifi" => self.wifi = section(v).or(self.wifi.take()),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Status {
+    /// Forgets a section (its service went away, so the value is no longer true).
+    pub fn clear(&mut self, key: &str) {
+        match key {
+            "recording" => self.recording = None,
+            "cameras" => self.cameras = None,
+            "sd" => self.sd = None,
+            "gps" => self.gps = None,
+            "thermal" => self.thermal = None,
+            "power" => self.power = None,
+            "wifi" => self.wifi = None,
+            _ => {}
+        }
+    }
+}
+
+/// Pairing approval inside the display file (UI-12).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Approval {
+    /// `pending`/`approved`/`denied`/`timeout`.
+    pub state: String,
+    /// The name the phone sent (untrusted).
+    pub client_name: String,
+    /// Short code the phone also shows.
+    pub check_code: String,
+}
+
+/// `pairing` in the display file.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Pairing {
+    /// `open`/`closing`/`closed`.
+    pub state: String,
+    /// QR payload.
+    pub qr: Option<String>,
+    /// 6-digit fallback code.
+    pub code: Option<String>,
+    /// Seconds until the code changes.
+    pub code_expires_in_s: Option<u32>,
+    /// Failed attempts left in this window.
+    pub attempts_left: Option<u32>,
+    /// Last 4 hex of the SSID.
+    pub ssid_suffix: Option<String>,
+    /// Approval prompt.
+    pub approval: Option<Approval>,
+}
+
+/// `web_login` in the display file.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct WebLogin {
+    /// `open`/`closed`.
+    pub state: String,
+    /// 6-digit browser sign-in code.
+    pub code: Option<String>,
+    /// Seconds until the code expires.
+    pub code_expires_in_s: Option<u32>,
+}
+
+/// camweb's display file, `/tmp/camweb-display.json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DisplayFile {
+    /// Pairing window.
+    pub pairing: Pairing,
+    /// Browser sign-in window.
+    pub web_login: WebLogin,
+    /// Hotspot SSID.
+    pub ssid: Option<String>,
+    /// camweb's uptime when written.
+    pub uptime_ms: Option<u64>,
+}
+
+impl DisplayFile {
+    /// Parses the file; `None` if it is not JSON of the expected shape.
+    pub fn parse(text: &str) -> Option<DisplayFile> {
+        serde_json::from_str(text).ok()
+    }
+
+    /// True while a pairing window is open or closing.
+    pub fn pairing_active(&self) -> bool {
+        matches!(self.pairing.state.as_str(), "open" | "closing")
+    }
+
+    /// The pending approval, if any.
+    pub fn pending_approval(&self) -> Option<&Approval> {
+        self.pairing
+            .approval
+            .as_ref()
+            .filter(|a| a.state == "pending")
+    }
+}
+
+/// Soft keys under the screen, left to right, and the power key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Key {
+    /// Leftmost key.
+    K1,
+    /// Second key.
+    K2,
+    /// Third key.
+    K3,
+    /// Rightmost key.
+    K4,
+    /// Power key.
+    Power,
+}
+
+/// Driving view (UI-4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DrivingView {
+    /// Speed and rear view (default).
+    Full,
+    /// REC and speed only; no rear picture, no soft-key labels until a key is pressed.
+    Minimal,
+}
+
+/// Speed unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeedUnit {
+    /// km/h.
+    Kmh,
+    /// mph.
+    Mph,
+}
+
+/// The shell's own settings, `/data/shell.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// UI-4.
+    pub driving_view: DrivingView,
+    /// Screen off after this many seconds without a key press while driving (0 = never).
+    pub screen_off_s: u32,
+    /// Speed unit.
+    pub speed_unit: SpeedUnit,
+    /// S10: holding `forget_all_key` for 10 s on the driving screen runs *Forget all*.
+    /// Off until the owner decides (PLAN §11 S10).
+    pub forget_all_hold: bool,
+    /// The key that S10 means by "the Wi-Fi button" (to confirm with the owner).
+    pub forget_all_key: Key,
+    /// evdev key code → key. The defaults are guesses (stock `libzkgui.so` injects codes 60 and
+    /// 139 through `adc-keys`); to confirm in Phase 0 with `shell probe-keys`.
+    pub keymap: Vec<(u16, Key)>,
+    /// Backlight brightness file for `screen_dim` (to confirm in Phase 0: `ls /sys/class/backlight`).
+    pub backlight: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            driving_view: DrivingView::Full,
+            screen_off_s: 0,
+            speed_unit: SpeedUnit::Kmh,
+            forget_all_hold: false,
+            forget_all_key: Key::K3,
+            keymap: vec![
+                (59, Key::K1),
+                (60, Key::K2),
+                (61, Key::K3),
+                (62, Key::K4),
+                (116, Key::Power),
+            ],
+            backlight: None,
+        }
+    }
+}
+
+impl Settings {
+    /// Loads settings; defaults for a missing or unreadable file.
+    pub fn load(path: &std::path::Path) -> Settings {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes settings atomically (temp file, fsync, rename).
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let tmp = path.with_extension("json.tmp");
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, path)
+    }
+}
+
+/// Seconds since the Unix epoch for an RFC 3339 time (`Z` or `±hh:mm`), or `None`.
+pub fn parse_rfc3339(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b't')
+        || b[13] != b':'
+    {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, se) = (
+        n(0..4)?,
+        n(5..7)?,
+        n(8..10)?,
+        n(11..13)?,
+        n(14..16)?,
+        n(17..19)?,
+    );
+    let mut i = 19;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        while b.get(i).is_some_and(|c| c.is_ascii_digit()) {
+            i += 1;
+        }
+    }
+    let off = match b.get(i)? {
+        b'Z' | b'z' => 0,
+        b'+' | b'-' => {
+            let sign = if b[i] == b'-' { -1 } else { 1 };
+            sign * (n(i + 1..i + 3)? * 3600 + n(i + 4..i + 6)? * 60)
+        }
+        _ => return None,
+    };
+    // Days from civil (Howard Hinnant).
+    let y2 = if mo <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + mi * 60 + se - off)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merges_sections_from_the_contract_vectors() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../contracts/vectors/events.json"
+        ))
+        .expect("events vectors");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let snap = v["messages"]
+            .as_array()
+            .or_else(|| v.as_array())
+            .and_then(|a| a.iter().find(|m| m["type"] == "snapshot"))
+            .expect("a snapshot message");
+        let mut s = Status::default();
+        s.merge(&snap["data"]);
+        assert_eq!(s.thermal.as_ref().unwrap().step, 0);
+        assert_eq!(s.power.as_ref().unwrap().battery.mv, 4120);
+        assert!((s.gps.as_ref().unwrap().speed_mps.unwrap() - 13.9).abs() < 1e-9);
+        assert_eq!(s.recording.as_ref().unwrap().state, "recording");
+    }
+
+    #[test]
+    fn display_file_contract() {
+        let t = r#"{"pairing":{"state":"open","qr":"DTT1:x","code":"482913","code_expires_in_s":87,
+            "attempts_left":5,"ssid_suffix":"7F2C","approval":{"state":"pending","client_name":"Pixel 8",
+            "check_code":"4F2A"}},"web_login":{"state":"closed"},"ssid":"DTT-A800S-7F2C","uptime_ms":5000}"#;
+        let d = DisplayFile::parse(t).unwrap();
+        assert!(d.pairing_active());
+        assert_eq!(d.pending_approval().unwrap().client_name, "Pixel 8");
+        assert_eq!(d.pairing.ssid_suffix.as_deref(), Some("7F2C"));
+        // Today's camweb file (no qr, no approval) still parses.
+        let old = r#"{"pairing":{"state":"closing","closes_in_s":2},"web_login":{"state":"closed"},"ssid":"X","uptime_ms":1}"#;
+        assert!(
+            DisplayFile::parse(old)
+                .unwrap()
+                .pending_approval()
+                .is_none()
+        );
+        assert!(DisplayFile::parse("not json").is_none());
+    }
+
+    #[test]
+    fn rfc3339() {
+        assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339("2026-12-18T09:00:01Z"), Some(1_797_584_401));
+        assert_eq!(
+            parse_rfc3339("2026-12-18T10:00:01.250+01:00"),
+            Some(1_797_584_401)
+        );
+        assert_eq!(parse_rfc3339("garbage"), None);
+    }
+
+    #[test]
+    fn settings_defaults_keep_s10_off() {
+        let s = Settings::default();
+        assert!(!s.forget_all_hold);
+        assert_eq!(s.driving_view, DrivingView::Full);
+        let partial: Settings = serde_json::from_str(r#"{"driving_view":"minimal"}"#).unwrap();
+        assert_eq!(partial.driving_view, DrivingView::Minimal);
+        assert!(!partial.forget_all_hold);
+    }
+}

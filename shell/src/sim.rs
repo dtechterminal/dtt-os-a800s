@@ -1,0 +1,859 @@
+//! Simulation: an in-memory frame buffer, fake camweb/recorderd/powerd, a scripted timeline and
+//! the redraw benchmark. The PNG writer is in [`crate::png_out`] (feature `sim`).
+
+use std::cell::RefCell;
+use std::io;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+
+use crate::gfx::{Canvas, H, PixelFormat, Rect, W};
+use crate::model::{Approval, DisplayFile, Key, Settings};
+use crate::shell::{Ctl, Display, Now, Service, Shell, VideoLayout};
+
+/// Unix time at simulated t = 0 (18 Dec 2026 09:00:00 UTC).
+pub const T0_UNIX: i64 = 1_797_584_400;
+
+/// What the simulated panel holds.
+pub struct Panel {
+    /// Frame buffer contents in `format`.
+    pub fb: Vec<u8>,
+    /// Format.
+    pub format: PixelFormat,
+    /// Panel on.
+    pub on: bool,
+    /// Backlight dimmed.
+    pub dim: bool,
+    /// `present` calls.
+    pub presents: u64,
+    /// Pixels converted.
+    pub pixels: u64,
+}
+
+/// Frame buffer in memory, converting damage like the real one.
+pub struct MemDisplay(pub Rc<RefCell<Panel>>);
+
+impl MemDisplay {
+    /// A display and a handle to inspect it.
+    pub fn new(format: PixelFormat) -> (MemDisplay, Rc<RefCell<Panel>>) {
+        let p = Rc::new(RefCell::new(Panel {
+            fb: vec![0; (W * H) as usize * format.bpp()],
+            format,
+            on: false,
+            dim: false,
+            presents: 0,
+            pixels: 0,
+        }));
+        (MemDisplay(p.clone()), p)
+    }
+}
+
+impl Display for MemDisplay {
+    fn present(&mut self, scene: &Canvas, damage: &[Rect]) -> io::Result<()> {
+        let mut p = self.0.borrow_mut();
+        let f = p.format;
+        let stride = W as usize * f.bpp();
+        for r in damage {
+            f.convert(scene, *r, &mut p.fb, stride);
+            p.pixels += r.area() as u64;
+        }
+        p.presents += 1;
+        Ok(())
+    }
+    fn set_power(&mut self, on: bool) -> io::Result<()> {
+        self.0.borrow_mut().on = on;
+        Ok(())
+    }
+    fn set_dim(&mut self, dim: bool) -> io::Result<()> {
+        self.0.borrow_mut().dim = dim;
+        Ok(())
+    }
+}
+
+/// The other services, faked: camweb's pairing windows and clients, recorderd's actions,
+/// powerd's settings.
+pub struct Fakes {
+    /// The display file camweb would write.
+    pub df: DisplayFile,
+    /// Set when `df` changed and must be delivered.
+    pub df_dirty: bool,
+    /// Status sections that changed because of a command.
+    pub status_out: Vec<Value>,
+    /// Paired clients.
+    pub clients: Vec<(String, String, String)>,
+    /// Video layout requested.
+    pub video: VideoLayout,
+    /// Mic state.
+    pub mic: bool,
+    /// powerd settings.
+    pub powerd: Value,
+    /// Every command received.
+    pub commands: Vec<String>,
+    /// Services that are "down" (commands fail).
+    pub down: Vec<Service>,
+    code_n: u32,
+}
+
+impl Default for Fakes {
+    fn default() -> Fakes {
+        Fakes {
+            df: DisplayFile {
+                pairing: crate::model::Pairing {
+                    state: "closed".into(),
+                    ..Default::default()
+                },
+                web_login: crate::model::WebLogin {
+                    state: "closed".into(),
+                    ..Default::default()
+                },
+                ssid: Some("DTT-A800S-7F2C".into()),
+                uptime_ms: Some(0),
+            },
+            df_dirty: true,
+            status_out: Vec::new(),
+            clients: vec![
+                ("3f9a0c1d2e4b5a67".into(), "phone".into(), "Pixel 8".into()),
+                (
+                    "b71e22c09d4f8a13".into(),
+                    "browser".into(),
+                    "Firefox on laptop".into(),
+                ),
+            ],
+            video: VideoLayout::Off,
+            mic: true,
+            powerd: json!({"parking.enabled": true, "parking.delay_s": 300, "parking.max_h": 24,
+                           "power.acc_wired": "auto"}),
+            commands: Vec::new(),
+            down: Vec::new(),
+            code_n: 0,
+        }
+    }
+}
+
+impl Fakes {
+    fn new_code(&mut self) -> String {
+        self.code_n += 1;
+        ["482913", "730155", "264801", "915372", "508640"][(self.code_n as usize - 1) % 5]
+            .to_string()
+    }
+
+    /// Opens the pairing window as camweb would.
+    pub fn pair_open(&mut self) -> String {
+        let code = self.new_code();
+        let p = &mut self.df.pairing;
+        p.state = "open".into();
+        p.code = Some(code.clone());
+        p.code_expires_in_s = Some(120);
+        p.attempts_left = Some(5);
+        p.ssid_suffix = Some("7F2C".into());
+        // Illustrative payload only; the real format is camweb's (UI-12).
+        p.qr = Some(
+            "DTT1:S=DTT-A800S-7F2C;B=02:3c:7a:91:3f:2c;P=k7m2p-xq4rt-9hnwe-c3vja;K=Zq3n8VbW1xR4tY7uI0oP2a;C=4f2a9c1d7e3b5a60;;"
+                .into(),
+        );
+        p.approval = None;
+        self.df_dirty = true;
+        code
+    }
+
+    /// The phone finished SPAKE2 and waits for the button (UI-12).
+    pub fn phone_pair(&mut self, name: &str, check: &str) {
+        self.df.pairing.approval = Some(Approval {
+            state: "pending".into(),
+            client_name: name.into(),
+            check_code: check.into(),
+        });
+        self.df_dirty = true;
+    }
+
+    /// A wrong code from a phone.
+    pub fn phone_fail(&mut self) {
+        let code = self.new_code();
+        let p = &mut self.df.pairing;
+        p.attempts_left = p.attempts_left.map(|a| a.saturating_sub(1));
+        p.code = Some(code);
+        p.code_expires_in_s = Some(120);
+        self.df_dirty = true;
+    }
+
+    /// One second of camweb's housekeeping: countdown and window expiry.
+    pub fn second(&mut self) {
+        let p = &mut self.df.pairing;
+        if p.state == "closing" {
+            p.state = "closed".into();
+            p.qr = None;
+            p.code = None;
+            p.code_expires_in_s = None;
+            p.attempts_left = None;
+            p.approval = None;
+            self.df_dirty = true;
+        } else if p.state == "open" {
+            match p.code_expires_in_s {
+                Some(0) | None => {
+                    p.state = "closed".into();
+                    p.qr = None;
+                    p.code = None;
+                    p.code_expires_in_s = None;
+                }
+                Some(s) => p.code_expires_in_s = Some(s - 1),
+            }
+            self.df_dirty = true;
+        }
+        let l = &mut self.df.web_login;
+        if l.state == "open" {
+            match l.code_expires_in_s {
+                Some(0) | None => {
+                    l.state = "closed".into();
+                    l.code = None;
+                    l.code_expires_in_s = None;
+                }
+                Some(s) => l.code_expires_in_s = Some(s - 1),
+            }
+            self.df_dirty = true;
+        }
+        if let Some(u) = self.df.uptime_ms.as_mut() {
+            *u += 1000;
+        }
+    }
+
+    fn handle(&mut self, to: Service, cmd: &str) -> Value {
+        let mut it = cmd.split_whitespace();
+        let verb = it.next().unwrap_or("");
+        let arg = it.next();
+        match (to, verb) {
+            (Service::Camweb, "pair-open") => {
+                let c = self.pair_open();
+                json!({"ok": true, "code": c, "expires_in_s": 120})
+            }
+            (Service::Camweb, "pair-close") => {
+                self.df.pairing = crate::model::Pairing {
+                    state: "closed".into(),
+                    ..Default::default()
+                };
+                self.df_dirty = true;
+                json!({"ok": true})
+            }
+            (Service::Camweb, "pair-approve") | (Service::Camweb, "pair-deny") => {
+                let approve = verb == "pair-approve";
+                match self
+                    .df
+                    .pairing
+                    .approval
+                    .as_mut()
+                    .filter(|a| a.state == "pending")
+                {
+                    Some(a) => {
+                        a.state = if approve { "approved" } else { "denied" }.into();
+                        if approve {
+                            self.clients.push((
+                                "5d0c9e8f7a6b4c32".into(),
+                                "phone".into(),
+                                a.client_name.clone(),
+                            ));
+                        }
+                        self.df.pairing.state = "closing".into();
+                        self.df_dirty = true;
+                        json!({"ok": true})
+                    }
+                    None => json!({"ok": false, "error": "no pending approval"}),
+                }
+            }
+            (Service::Camweb, "login-open") => {
+                self.df.web_login = crate::model::WebLogin {
+                    state: "open".into(),
+                    code: Some("654321".into()),
+                    code_expires_in_s: Some(120),
+                };
+                self.df_dirty = true;
+                json!({"ok": true, "code": "654321", "expires_in_s": 120})
+            }
+            (Service::Camweb, "login-close") => {
+                self.df.web_login = crate::model::WebLogin {
+                    state: "closed".into(),
+                    ..Default::default()
+                };
+                self.df_dirty = true;
+                json!({"ok": true})
+            }
+            (Service::Camweb, "clients") => {
+                let c: Vec<Value> = self
+                    .clients
+                    .iter()
+                    .map(|(k, kind, n)| json!({"kid": k, "kind": kind, "name": n}))
+                    .collect();
+                json!({"ok": true, "clients": c})
+            }
+            (Service::Camweb, "revoke") => {
+                let n = self.clients.len();
+                self.clients.retain(|c| Some(c.0.as_str()) != arg);
+                if self.clients.len() < n {
+                    json!({"ok": true})
+                } else {
+                    json!({"ok": false, "error": "no such client"})
+                }
+            }
+            (Service::Camweb, "forget-all") => {
+                let n = self.clients.len();
+                self.clients.clear();
+                json!({"ok": true, "revoked": n})
+            }
+            (Service::Camweb, "wifi-details") => {
+                json!({"ok": true, "ssid": "DTT-A800S-7F2C", "passphrase": "k7m2p-xq4rt-9hnwe-c3vja"})
+            }
+            (Service::Recorderd, "video") => {
+                self.video = match arg {
+                    Some("front+rear") => VideoLayout::FrontRear,
+                    Some("front") => VideoLayout::Front,
+                    _ => VideoLayout::Off,
+                };
+                json!({"ok": true})
+            }
+            (Service::Recorderd, "mic") => {
+                self.mic = arg == Some("on");
+                self.status_out
+                    .push(json!({"recording": {"state": "recording", "mode": "normal",
+                    "audio": self.mic, "since": "2026-12-18T08:58:37Z", "event_active": false}}));
+                json!({"ok": true})
+            }
+            (Service::Recorderd, "photo") | (Service::Recorderd, "mark") => json!({"ok": true}),
+            (Service::Powerd, "settings") => json!({"ok": true, "settings": self.powerd}),
+            (Service::Powerd, "set") => {
+                let rest: Vec<&str> = cmd.splitn(3, ' ').collect();
+                if rest.len() == 3
+                    && let Ok(v) = serde_json::from_str::<Value>(rest[2])
+                {
+                    self.powerd[rest[1]] = v;
+                    return json!({"ok": true});
+                }
+                json!({"ok": false, "error": "bad value"})
+            }
+            _ => json!({"ok": false, "error": "unknown command"}),
+        }
+    }
+}
+
+/// [`Ctl`] backed by [`Fakes`].
+pub struct FakeCtl(pub Rc<RefCell<Fakes>>);
+
+impl Ctl for FakeCtl {
+    fn send(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
+        let mut f = self.0.borrow_mut();
+        f.commands.push(format!("{to:?} {cmd}"));
+        if f.down.contains(&to) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                "not running",
+            ));
+        }
+        Ok(f.handle(to, cmd))
+    }
+}
+
+/// One scripted step.
+#[derive(Clone, Debug)]
+pub enum Step {
+    /// Press, then release after `hold_ms`.
+    Key(Key, u64),
+    /// Status sections.
+    Status(Value),
+    /// An event.
+    Event(Value),
+    /// A phone finished the exchange and waits for approval.
+    PhonePair(String, String),
+    /// A phone used a wrong code.
+    PhoneFail,
+    /// Write a frame.
+    Snap(String),
+    /// Mark a service as down or up.
+    Service(Service, bool),
+}
+
+/// Parses a script: `at <ms> <step> [args]`, `#` comments. See README "Simulator".
+pub fn parse_script(text: &str) -> Result<Vec<(u64, Step)>, String> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let err = |m: &str| format!("line {}: {m}: {line}", n + 1);
+        let mut parts = line.splitn(4, ' ');
+        if parts.next() != Some("at") {
+            return Err(err("expected `at`"));
+        }
+        let t: u64 = parts
+            .next()
+            .and_then(|t| t.parse().ok())
+            .ok_or_else(|| err("bad time"))?;
+        let verb = parts.next().ok_or_else(|| err("no step"))?;
+        let rest = parts.next().unwrap_or("").trim();
+        let step = match verb {
+            "key" => {
+                let mut a = rest.split_whitespace();
+                let key: Key = serde_json::from_value(json!(a.next().unwrap_or("")))
+                    .map_err(|_| err("bad key"))?;
+                let hold = a
+                    .next()
+                    .map_or(Ok(150), |h| h.parse::<u64>())
+                    .map_err(|_| err("bad hold"))?;
+                Step::Key(key, hold)
+            }
+            "status" => Step::Status(serde_json::from_str(rest).map_err(|e| err(&e.to_string()))?),
+            "event" => Step::Event(serde_json::from_str(rest).map_err(|e| err(&e.to_string()))?),
+            "phone-pair" => {
+                let (name, check) = rest
+                    .rsplit_once(' ')
+                    .ok_or_else(|| err("need name and check code"))?;
+                Step::PhonePair(name.trim_matches('"').to_string(), check.to_string())
+            }
+            "phone-fail" => Step::PhoneFail,
+            "snap" => Step::Snap(rest.to_string()),
+            "down" | "up" => {
+                let s = match rest {
+                    "camweb" => Service::Camweb,
+                    "recorderd" => Service::Recorderd,
+                    "powerd" => Service::Powerd,
+                    _ => return Err(err("bad service")),
+                };
+                Step::Service(s, verb == "down")
+            }
+            _ => return Err(err("unknown step")),
+        };
+        out.push((t, step));
+    }
+    out.sort_by_key(|(t, _)| *t);
+    Ok(out)
+}
+
+/// A simulated camera running the real controller.
+pub struct Sim {
+    /// The controller.
+    pub shell: Shell,
+    /// The panel.
+    pub panel: Rc<RefCell<Panel>>,
+    /// The fakes.
+    pub fakes: Rc<RefCell<Fakes>>,
+    /// Simulated monotonic time.
+    pub t: u64,
+}
+
+impl Sim {
+    /// A fresh camera at t = 0.
+    pub fn new(format: PixelFormat, settings: Settings) -> Sim {
+        let (d, panel) = MemDisplay::new(format);
+        let fakes = Rc::new(RefCell::new(Fakes::default()));
+        let shell = Shell::new(
+            Box::new(d),
+            Box::new(FakeCtl(fakes.clone())),
+            settings,
+            None,
+        );
+        let mut s = Sim {
+            shell,
+            panel,
+            fakes,
+            t: 0,
+        };
+        s.shell.on_timer(s.now());
+        s.deliver();
+        s
+    }
+
+    fn now(&self) -> Now {
+        Now {
+            mono_ms: self.t,
+            unix_s: T0_UNIX + (self.t / 1000) as i64,
+        }
+    }
+
+    /// Delivers display-file and status changes the fakes produced.
+    pub fn deliver(&mut self) {
+        loop {
+            let (df, st) = {
+                let mut f = self.fakes.borrow_mut();
+                let df = if f.df_dirty {
+                    f.df_dirty = false;
+                    Some(f.df.clone())
+                } else {
+                    None
+                };
+                (df, std::mem::take(&mut f.status_out))
+            };
+            if df.is_none() && st.is_empty() {
+                break;
+            }
+            let now = self.now();
+            if let Some(df) = df {
+                self.shell.on_display_file(df, now);
+            }
+            for s in st {
+                self.shell.on_status(&s, now);
+            }
+        }
+    }
+
+    /// Runs timers up to `t` (camweb's 1 Hz housekeeping included).
+    pub fn advance(&mut self, t: u64) {
+        while self.t < t {
+            let next = self.shell.next_deadline().min(t).max(self.t + 1);
+            let crossed = next / 1000 > self.t / 1000;
+            self.t = next;
+            if crossed {
+                self.fakes.borrow_mut().second();
+                self.deliver();
+            }
+            let now = self.now();
+            self.shell.on_timer(now);
+            self.deliver();
+        }
+    }
+
+    /// Applies one step at the current time (keys release later, see [`Sim::run`]).
+    pub fn step(&mut self, s: &Step) -> Option<(Key, u64)> {
+        let now = self.now();
+        let mut release = None;
+        match s {
+            Step::Key(k, hold) => {
+                self.shell.on_key(*k, true, now);
+                release = Some((*k, self.t + hold));
+            }
+            Step::Status(v) => self.shell.on_status(v, now),
+            Step::Event(v) => self.shell.on_event(v, now),
+            Step::PhonePair(n, c) => self.fakes.borrow_mut().phone_pair(n, c),
+            Step::PhoneFail => self.fakes.borrow_mut().phone_fail(),
+            Step::Snap(_) => {}
+            Step::Service(svc, down) => {
+                let mut f = self.fakes.borrow_mut();
+                f.down.retain(|x| x != svc);
+                if *down {
+                    f.down.push(*svc);
+                }
+            }
+        }
+        self.deliver();
+        release
+    }
+
+    /// Runs a whole script; `snap` is called for each `snap` step.
+    pub fn run(&mut self, steps: &[(u64, Step)], mut snap: impl FnMut(&Sim, &str)) {
+        let mut releases: Vec<(u64, Key)> = Vec::new();
+        let mut i = 0;
+        loop {
+            let next_step = steps.get(i).map(|(t, _)| *t);
+            let next_rel = releases.iter().map(|(t, _)| *t).min();
+            let t = match (next_step, next_rel) {
+                (None, None) => break,
+                (a, b) => a.unwrap_or(u64::MAX).min(b.unwrap_or(u64::MAX)),
+            };
+            self.advance(t);
+            if let Some(pos) = releases.iter().position(|(rt, _)| *rt == t) {
+                let (_, k) = releases.remove(pos);
+                let now = self.now();
+                self.shell.on_key(k, false, now);
+                self.deliver();
+                continue;
+            }
+            let (_, s) = &steps[i];
+            i += 1;
+            if let Step::Snap(name) = s {
+                snap(self, name);
+            } else if let Some((k, at)) = self.step(s) {
+                releases.push((at, k));
+            }
+        }
+    }
+}
+
+/// Redraw and memory measurement over a simulated drive.
+#[derive(Debug, Default)]
+pub struct BenchResult {
+    /// Simulated seconds.
+    pub seconds: u64,
+    /// Status updates delivered.
+    pub updates: u64,
+    /// Frames that changed pixels.
+    pub frames: u64,
+    /// Compositions with nothing to redraw.
+    pub skipped: u64,
+    /// Pixels converted to the frame buffer.
+    pub pixels: u64,
+    /// Full-screen frames.
+    pub full_frames: u64,
+    /// Host CPU time spent in the controller, ms.
+    pub cpu_ms: f64,
+}
+
+/// Drives for `seconds` with GPS at 5 Hz (the shell samples it once a second), the recorder
+/// recording, a heat step change every 5 minutes and one menu visit a minute.
+pub fn bench(seconds: u64, format: PixelFormat) -> BenchResult {
+    let mut sim = Sim::new(format, Settings::default());
+    let base = json!({
+        "recording": {"state": "recording", "mode": "normal", "audio": true, "since": "2026-12-18T08:58:37Z"},
+        "cameras": {"front": {"state": "ok", "resolution": "2160p"}, "rear": {"state": "ok", "resolution": "1080p"}},
+        "sd": {"state": "ok", "total_bytes": 128_000_000_000u64, "free_bytes": 64_000_000_000u64},
+        "thermal": {"step": 0, "step_name": "normal", "soc_c": 62.5, "battery_c": 41.0, "actions": []},
+        "power": {"source": "acc", "acc": true, "parking": false, "battery": {"mv": 4120, "charging": true}},
+    });
+    let now = sim.now();
+    sim.shell.on_status(&base, now);
+    let start = std::time::Instant::now();
+    let mut updates = 0;
+    for tick in 0..seconds * 5 {
+        let t = tick * 200;
+        sim.advance(t);
+        let v = 13.9 + ((tick as f64) / 37.0).sin() * 8.0;
+        let now = sim.now();
+        sim.shell.on_status(
+            &json!({"gps": {"fix": "3d", "satellites": 9, "speed_mps": v}}),
+            now,
+        );
+        updates += 1;
+        if t % 300_000 == 150_000 {
+            let hot = (t / 300_000) % 2 == 0;
+            let th = if hot {
+                json!({"thermal": {"step": 1, "step_name": "warm", "soc_c": 88.0, "battery_c": 71.0, "actions": ["screen_dim"]}})
+            } else {
+                json!({"thermal": {"step": 0, "step_name": "normal", "soc_c": 70.0, "battery_c": 60.0, "actions": []}})
+            };
+            sim.shell.on_status(&th, now);
+            updates += 1;
+        }
+        if t % 60_000 == 30_000 {
+            for k in [Key::K4, Key::K2, Key::K4] {
+                let now = sim.now();
+                sim.shell.on_key(k, true, now);
+                sim.shell.on_key(k, false, now);
+            }
+        }
+    }
+    sim.advance(seconds * 1000);
+    let s = sim.shell.stats();
+    BenchResult {
+        seconds,
+        updates,
+        frames: s.frames,
+        skipped: s.skipped,
+        pixels: s.pixels,
+        full_frames: s.full_frames,
+        cpu_ms: start.elapsed().as_secs_f64() * 1000.0,
+    }
+}
+
+/// Peak resident set size of this process in bytes (`VmHWM` on Linux, `ru_maxrss` elsewhere).
+pub fn peak_rss() -> u64 {
+    if let Ok(s) = std::fs::read_to_string("/proc/self/status") {
+        for l in s.lines() {
+            if let Some(v) = l.strip_prefix("VmHWM:") {
+                return v
+                    .trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse::<u64>()
+                    .unwrap_or(0)
+                    * 1024;
+            }
+        }
+    }
+    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: getrusage fills the struct we own.
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
+    let v = ru.ru_maxrss as u64;
+    if cfg!(target_os = "macos") {
+        v
+    } else {
+        v * 1024
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::Screen;
+
+    fn sim() -> Sim {
+        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+        let now = s.now();
+        s.shell.on_status(
+            &json!({"recording": {"state": "recording", "audio": true, "since": "2026-12-18T08:58:37Z"},
+                    "cameras": {"front": {"state": "ok", "resolution": "2160p"}, "rear": {"state": "ok", "resolution": "1080p"}},
+                    "gps": {"fix": "3d", "speed_mps": 13.9}}),
+            now,
+        );
+        s
+    }
+
+    fn press(s: &mut Sim, k: Key) {
+        let t = s.t;
+        s.run(&[(t, Step::Key(k, 100))], |_, _| {});
+    }
+
+    #[test]
+    fn pairing_flow_with_approval_sends_pair_approve() {
+        let mut s = sim();
+        press(&mut s, Key::K4); // menu
+        for _ in 0..3 {
+            press(&mut s, Key::K2); // to "Pair phone"
+        }
+        press(&mut s, Key::K3); // open page
+        press(&mut s, Key::K3); // "Pair a phone"
+        assert!(matches!(
+            s.shell.screen(),
+            Screen::Pairing { show_code: false }
+        ));
+        s.advance(s.t + 3000);
+        assert_eq!(s.shell.df.pairing.code_expires_in_s, Some(117));
+        press(&mut s, Key::K1); // show code
+        assert!(matches!(
+            s.shell.screen(),
+            Screen::Pairing { show_code: true }
+        ));
+        s.fakes.borrow_mut().phone_pair("Pixel 8", "4F2A");
+        s.deliver();
+        press(&mut s, Key::K4); // approve
+        let cmds = s.fakes.borrow().commands.clone();
+        assert!(cmds.iter().any(|c| c == "Camweb pair-approve"), "{cmds:?}");
+        assert!(matches!(s.shell.screen(), Screen::Message { .. }));
+        s.advance(s.t + 5000);
+        assert!(
+            matches!(s.shell.screen(), Screen::List { .. }),
+            "{:?}",
+            s.shell.screen()
+        );
+        assert_eq!(s.fakes.borrow().clients.len(), 3);
+    }
+
+    #[test]
+    fn deny_sends_pair_deny() {
+        let mut s = sim();
+        s.fakes.borrow_mut().pair_open();
+        s.deliver();
+        assert!(
+            matches!(s.shell.screen(), Screen::Pairing { .. }),
+            "pairing opened from telnet shows up"
+        );
+        s.fakes.borrow_mut().phone_pair("Evil\u{202e}phone", "0000");
+        s.deliver();
+        press(&mut s, Key::K1);
+        assert!(
+            s.fakes
+                .borrow()
+                .commands
+                .iter()
+                .any(|c| c == "Camweb pair-deny")
+        );
+        assert!(
+            !s.fakes
+                .borrow()
+                .commands
+                .iter()
+                .any(|c| c == "Camweb pair-approve")
+        );
+    }
+
+    #[test]
+    fn s10_hold_is_off_by_default_and_works_when_enabled() {
+        let mut s = sim();
+        let t = s.t;
+        s.run(&[(t, Step::Key(Key::K3, 11_000))], |_, _| {});
+        assert!(
+            !s.fakes
+                .borrow()
+                .commands
+                .iter()
+                .any(|c| c.contains("forget-all"))
+        );
+        let st = Settings {
+            forget_all_hold: true,
+            ..Settings::default()
+        };
+        let mut s = Sim::new(PixelFormat::Argb4444, st);
+        let t = s.t;
+        s.run(&[(t, Step::Key(Key::K3, 11_000))], |_, _| {});
+        assert!(
+            s.fakes
+                .borrow()
+                .commands
+                .iter()
+                .any(|c| c == "Camweb forget-all")
+        );
+        assert!(
+            !s.fakes
+                .borrow()
+                .commands
+                .iter()
+                .any(|c| c.starts_with("Recorderd mic")),
+            "no mic toggle on a hold"
+        );
+        assert_eq!(s.fakes.borrow().clients.len(), 0);
+    }
+
+    #[test]
+    fn revoke_from_clients_list() {
+        let mut s = sim();
+        press(&mut s, Key::K4);
+        for _ in 0..3 {
+            press(&mut s, Key::K2);
+        }
+        press(&mut s, Key::K3);
+        press(&mut s, Key::K2); // "Paired phones"
+        press(&mut s, Key::K3);
+        assert!(matches!(s.shell.screen(), Screen::Clients { .. }));
+        press(&mut s, Key::K3); // Remove Pixel 8?
+        press(&mut s, Key::K4); // confirm
+        assert!(
+            s.fakes
+                .borrow()
+                .commands
+                .iter()
+                .any(|c| c == "Camweb revoke 3f9a0c1d2e4b5a67")
+        );
+        assert_eq!(s.fakes.borrow().clients.len(), 1);
+    }
+
+    #[test]
+    fn driving_redraws_once_a_second_at_most() {
+        let r = bench(120, PixelFormat::Argb4444);
+        // Status at 5 Hz, but the overlay changes at most once a second, plus the menu visits.
+        assert!(r.updates >= 600);
+        assert!(r.frames <= 120 + 2 * 6 + 10, "{r:?}");
+        assert!(r.pixels / r.frames.max(1) < 896 * 512 / 2, "{r:?}");
+    }
+
+    #[test]
+    fn screen_off_after_timeout_and_wake_on_key() {
+        let st = Settings {
+            screen_off_s: 30,
+            ..Settings::default()
+        };
+        let mut s = Sim::new(PixelFormat::Argb4444, st);
+        assert!(s.panel.borrow().on);
+        s.advance(31_000);
+        assert!(!s.panel.borrow().on);
+        assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+        press(&mut s, Key::K4);
+        assert!(s.panel.borrow().on);
+        assert_eq!(
+            *s.shell.screen(),
+            Screen::Driving,
+            "the waking press does not open the menu"
+        );
+    }
+
+    #[test]
+    fn shutdown_overlay_wins() {
+        let mut s = sim();
+        let now = s.now();
+        s.shell.on_status(
+            &json!({"power": {"source": "battery", "acc": false, "parking": false, "battery": {"mv": 3900},
+                    "shutdown_in_s": 2, "shutdown_reason": "power_loss"}}),
+            now,
+        );
+        press(&mut s, Key::K4);
+        assert_eq!(
+            *s.shell.screen(),
+            Screen::Driving,
+            "keys ignored while shutting down"
+        );
+        assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    }
+}

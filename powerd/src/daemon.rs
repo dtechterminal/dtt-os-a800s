@@ -1,0 +1,628 @@
+//! powerd's decisions, free of I/O: heat steps, ignition and parking, shutdown scheduling, and
+//! what to publish (API.md §5.2 `thermal` and `power`, §5.3 `heat` and `power` events).
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::heat::{self, Heat, HeatConfig, STEP_NAMES};
+use crate::settings::Settings;
+
+/// One reading of the hardware. `None` is a failed or skipped read and keeps the last value.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sample {
+    /// A temperature sample was taken (once a second); heat timing counts these.
+    pub thermal: bool,
+    /// Battery thermistor, °C.
+    pub ntc_c: Option<f64>,
+    /// Chip, °C.
+    pub soc_c: Option<f64>,
+    /// Battery voltage, mV.
+    pub vbat_mv: Option<u32>,
+    /// Charging.
+    pub charging: Option<bool>,
+    /// External power present.
+    pub dc: Option<bool>,
+    /// Ignition on.
+    pub acc: Option<bool>,
+}
+
+/// Timing of power decisions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PowerConfig {
+    /// External power must stay away this long before a power-loss shutdown starts (engine
+    /// cranking can drop it briefly; to confirm on the car in Phase 0).
+    pub power_loss_grace_ms: u64,
+    /// Ignition off with parking disabled: shutdown after this long.
+    pub acc_off_shutdown_ms: u64,
+    /// Heat shutdown: warning time before it starts.
+    pub heat_shutdown_ms: u64,
+    /// Parking time limit reached: warning time.
+    pub parking_timeout_ms: u64,
+    /// How long participants (recorderd) get to close their files.
+    pub prepare_deadline_ms: u64,
+    /// `battery_low` below this while on battery (to confirm with Phase 0 readings).
+    pub battery_low_mv: u32,
+}
+
+impl Default for PowerConfig {
+    fn default() -> PowerConfig {
+        PowerConfig {
+            power_loss_grace_ms: 2_000,
+            acc_off_shutdown_ms: 10_000,
+            heat_shutdown_ms: 5_000,
+            parking_timeout_ms: 5_000,
+            prepare_deadline_ms: 3_000,
+            battery_low_mv: 3_500,
+        }
+    }
+}
+
+/// Something for the I/O layer to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Out {
+    /// Publish changed sections (`{"thermal": …}` and/or `{"power": …}`).
+    State(Value),
+    /// Publish an event (API §5.3 `data`, without `history_id`).
+    Event(Value),
+    /// Ask participants to close files, then power off after `deadline_ms` or when all are ready.
+    Prepare {
+        /// `power_loss`, `acc_off`, `heat`, `parking_timeout`, `request`.
+        reason: &'static str,
+        /// Time budget.
+        deadline_ms: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Driving,
+    ParkingPending { at_ms: u64 },
+    Parking { since_ms: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shutdown {
+    reason: &'static str,
+    at_ms: u64,
+    prepared: bool,
+}
+
+/// The decision core.
+pub struct Daemon {
+    /// User settings.
+    pub settings: Settings,
+    cfg: PowerConfig,
+    heat: Heat,
+    mode: Mode,
+    acc_seen: bool,
+    dc: bool,
+    acc: bool,
+    vbat_mv: u32,
+    charging: bool,
+    shutdown: Option<Shutdown>,
+    last_thermal: Option<Value>,
+    last_thermal_ms: u64,
+    last_power: Option<Value>,
+    battery_low_sent: bool,
+    started: bool,
+}
+
+impl Daemon {
+    /// A daemon that assumes external power until the first sample.
+    pub fn new(settings: Settings, heat_cfg: HeatConfig, cfg: PowerConfig) -> Daemon {
+        Daemon {
+            settings,
+            cfg,
+            heat: Heat::new(heat_cfg),
+            mode: Mode::Driving,
+            acc_seen: false,
+            dc: true,
+            acc: false,
+            vbat_mv: 0,
+            charging: false,
+            shutdown: None,
+            last_thermal: None,
+            last_thermal_ms: 0,
+            last_power: None,
+            battery_low_sent: false,
+            started: false,
+        }
+    }
+
+    /// Heat step.
+    pub fn step(&self) -> u8 {
+        self.heat.step()
+    }
+
+    /// Parking mode active.
+    pub fn parking(&self) -> bool {
+        matches!(self.mode, Mode::Parking { .. })
+    }
+
+    /// Whether the ignition wire is considered connected.
+    fn acc_wired(&self) -> bool {
+        match self.settings.acc_wired.as_str() {
+            "yes" => true,
+            "no" => false,
+            _ => self.acc_seen,
+        }
+    }
+
+    fn heat_shutdown_pending(&self) -> bool {
+        self.shutdown.is_some_and(|s| s.reason == "heat")
+    }
+
+    /// The `thermal` section.
+    pub fn thermal(&self) -> Value {
+        let r = |v: Option<f64>| v.map(|v| (v * 10.0).round() / 10.0);
+        let step = self.heat.step();
+        // D18: parked above step 2, both channels go to their lowest rate (`fps_reduced`).
+        let mut actions = heat::actions(step, self.heat_shutdown_pending());
+        if self.parking() && step >= 2 && !actions.contains(&"fps_reduced") {
+            actions.insert(
+                actions.len() - usize::from(self.heat_shutdown_pending()),
+                "fps_reduced",
+            );
+        }
+        json!({"step": step, "step_name": STEP_NAMES[step as usize], "soc_c": r(self.heat.soc_c),
+               "battery_c": r(self.heat.ntc_c), "actions": actions})
+    }
+
+    /// The `power` section at `now_ms`.
+    pub fn power(&self, now_ms: u64) -> Value {
+        let source = if !self.dc {
+            "battery"
+        } else if self.acc {
+            "acc"
+        } else {
+            "usb"
+        };
+        let mut v = json!({"source": source, "acc": self.acc, "parking": self.parking(),
+                           "battery": {"mv": self.vbat_mv, "charging": self.charging}});
+        if let Some(s) = self.shutdown {
+            v["shutdown_in_s"] = json!(s.at_ms.saturating_sub(now_ms).div_ceil(1000));
+            v["shutdown_reason"] = json!(s.reason);
+        }
+        v
+    }
+
+    /// Both sections (`subscribe` snapshot, `status`).
+    pub fn snapshot(&self, now_ms: u64) -> Value {
+        json!({"thermal": self.thermal(), "power": self.power(now_ms)})
+    }
+
+    fn schedule(&mut self, now_ms: u64, reason: &'static str, delay_ms: u64, out: &mut Vec<Out>) {
+        if self.shutdown.is_some() {
+            return;
+        }
+        self.shutdown = Some(Shutdown {
+            reason,
+            at_ms: now_ms + delay_ms,
+            prepared: false,
+        });
+        out.push(Out::Event(
+            json!({"kind": "power", "change": "shutdown_pending",
+                                    "shutdown_in_s": delay_ms.div_ceil(1000)}),
+        ));
+    }
+
+    fn cancel(&mut self, reasons: &[&str]) -> bool {
+        match self.shutdown {
+            Some(s) if !s.prepared && reasons.contains(&s.reason) => {
+                self.shutdown = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Asks for an orderly shutdown (socket `shutdown`, power key).
+    pub fn request_shutdown(&mut self, now_ms: u64) -> Vec<Out> {
+        let mut out = Vec::new();
+        self.schedule(now_ms, "request", 0, &mut out);
+        out.extend(self.sample(now_ms, Sample::default()));
+        out
+    }
+
+    /// Applies a sample (or just time passing, with `Sample::default()`).
+    pub fn sample(&mut self, now_ms: u64, s: Sample) -> Vec<Out> {
+        let mut out = Vec::new();
+        let prev_acc = self.acc;
+        if let Some(v) = s.dc {
+            self.dc = v;
+        }
+        if let Some(v) = s.acc {
+            self.acc = v;
+        }
+        if let Some(v) = s.vbat_mv {
+            self.vbat_mv = v;
+        }
+        if let Some(v) = s.charging {
+            self.charging = v;
+        }
+
+        // ------------------------------------------------ heat
+        let mut thermal_now = false;
+        if s.thermal {
+            let prev = self.heat.step();
+            if let Some(step) = self.heat.sample(now_ms / 1000, s.ntc_c, s.soc_c) {
+                thermal_now = true;
+                out.push(Out::Event(
+                    json!({"kind": "heat", "step": step, "previous_step": prev,
+                                            "actions": self.thermal()["actions"].clone()}),
+                ));
+            }
+            // D18: parked, only the hardware cut-off stops the camera.
+            if self.heat.shutdown_due() && !self.parking() {
+                if self.shutdown.is_none() {
+                    thermal_now = true;
+                }
+                self.schedule(now_ms, "heat", self.cfg.heat_shutdown_ms, &mut out);
+            }
+        }
+
+        // ------------------------------------------------ power
+        if !self.dc {
+            self.schedule(now_ms, "power_loss", self.cfg.power_loss_grace_ms, &mut out);
+            if self.vbat_mv > 0 && self.vbat_mv < self.cfg.battery_low_mv && !self.battery_low_sent
+            {
+                self.battery_low_sent = true;
+                out.push(Out::Event(
+                    json!({"kind": "power", "change": "battery_low"}),
+                ));
+            }
+        } else {
+            self.cancel(&["power_loss"]);
+            self.battery_low_sent = false;
+            if self.acc {
+                self.acc_seen = true;
+            }
+            if self.acc && (!prev_acc || self.mode != Mode::Driving) {
+                if self.started {
+                    out.push(Out::Event(json!({"kind": "power", "change": "acc_on"})));
+                }
+                if self.parking() {
+                    out.push(Out::Event(
+                        json!({"kind": "power", "change": "parking_end"}),
+                    ));
+                }
+                self.mode = Mode::Driving;
+                self.cancel(&["acc_off", "parking_timeout"]);
+            } else if !self.acc
+                && self.acc_wired()
+                && self.mode == Mode::Driving
+                && (prev_acc || !self.started)
+            {
+                if self.settings.parking_enabled {
+                    let d = self.settings.parking_delay_s;
+                    self.mode = Mode::ParkingPending {
+                        at_ms: now_ms + d * 1000,
+                    };
+                    out.push(Out::Event(
+                        json!({"kind": "power", "change": "acc_off", "parking_in_s": d}),
+                    ));
+                } else {
+                    let d = self.cfg.acc_off_shutdown_ms;
+                    out.push(Out::Event(json!({"kind": "power", "change": "acc_off", "shutdown_in_s": d.div_ceil(1000)})));
+                    self.schedule(now_ms, "acc_off", d, &mut out);
+                }
+            }
+        }
+        match self.mode {
+            Mode::ParkingPending { at_ms } if now_ms >= at_ms && !self.acc => {
+                self.mode = Mode::Parking { since_ms: now_ms };
+                out.push(Out::Event(
+                    json!({"kind": "power", "change": "parking_start"}),
+                ));
+                thermal_now = true;
+            }
+            Mode::Parking { since_ms }
+                if now_ms.saturating_sub(since_ms) >= self.settings.parking_max_h * 3_600_000 =>
+            {
+                self.schedule(
+                    now_ms,
+                    "parking_timeout",
+                    self.cfg.parking_timeout_ms,
+                    &mut out,
+                );
+            }
+            _ => {}
+        }
+        if let Some(sd) = self.shutdown.as_mut()
+            && !sd.prepared
+            && now_ms >= sd.at_ms
+        {
+            sd.prepared = true;
+            out.push(Out::Prepare {
+                reason: sd.reason,
+                deadline_ms: self.cfg.prepare_deadline_ms,
+            });
+        }
+        self.started = true;
+
+        // ------------------------------------------------ publish
+        let mut data = serde_json::Map::new();
+        let th = self.thermal();
+        let th_changed = self.last_thermal.as_ref() != Some(&th);
+        let step_changed = self
+            .last_thermal
+            .as_ref()
+            .is_none_or(|l| l["step"] != th["step"] || l["actions"] != th["actions"]);
+        // API §5.1: thermal at most every 10 s unless the step (or its actions) changed.
+        if th_changed && (thermal_now || step_changed || now_ms >= self.last_thermal_ms + 10_000) {
+            self.last_thermal = Some(th.clone());
+            self.last_thermal_ms = now_ms;
+            data.insert("thermal".into(), th);
+        }
+        let pw = self.power(now_ms);
+        if self.last_power.as_ref() != Some(&pw) {
+            self.last_power = Some(pw.clone());
+            data.insert("power".into(), pw);
+        }
+        if !data.is_empty() {
+            out.insert(0, Out::State(Value::Object(data)));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d() -> Daemon {
+        Daemon::new(
+            Settings::default(),
+            HeatConfig::default(),
+            PowerConfig::default(),
+        )
+    }
+
+    fn power(dc: bool, acc: bool) -> Sample {
+        Sample {
+            dc: Some(dc),
+            acc: Some(acc),
+            vbat_mv: Some(4100),
+            charging: Some(dc),
+            ..Default::default()
+        }
+    }
+
+    fn events(out: &[Out]) -> Vec<String> {
+        out.iter()
+            .filter_map(|o| match o {
+                Out::Event(e) => Some(format!(
+                    "{}:{}",
+                    e["kind"].as_str().unwrap(),
+                    e["change"].as_str().unwrap_or("")
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn run(d: &mut Daemon, from: u64, to: u64, s: Sample) -> Vec<Out> {
+        let mut out = Vec::new();
+        let mut t = from;
+        while t < to {
+            out.extend(d.sample(t, s));
+            t += 1000;
+        }
+        out
+    }
+
+    #[test]
+    fn ignition_off_parks_after_the_delay_and_on_ends_it() {
+        let mut d = d();
+        run(&mut d, 0, 5_000, power(true, true));
+        let out = d.sample(5_000, power(true, false));
+        assert_eq!(events(&out), vec!["power:acc_off"]);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, Out::Event(e) if e["parking_in_s"] == 300))
+        );
+        let out = run(&mut d, 6_000, 306_000, power(true, false));
+        assert_eq!(events(&out), vec!["power:parking_start"]);
+        assert!(d.parking());
+        let out = d.sample(400_000, power(true, true));
+        assert_eq!(events(&out), vec!["power:acc_on", "power:parking_end"]);
+        assert!(!d.parking());
+    }
+
+    #[test]
+    fn usb_power_never_parks() {
+        let mut d = d();
+        let out = run(&mut d, 0, 600_000, power(true, false));
+        assert!(events(&out).is_empty(), "{:?}", events(&out));
+        assert_eq!(d.power(600_000)["source"], "usb");
+    }
+
+    #[test]
+    fn power_loss_shuts_down_after_grace_unless_power_returns() {
+        let mut d = d();
+        run(&mut d, 0, 3_000, power(true, true));
+        let out = d.sample(3_000, power(false, false));
+        assert_eq!(events(&out), vec!["power:shutdown_pending"]);
+        let out = d.sample(4_000, power(true, true));
+        assert!(!out.iter().any(|o| matches!(o, Out::Prepare { .. })));
+        assert!(
+            d.power(4_000).get("shutdown_in_s").is_none(),
+            "cranking dip cancelled"
+        );
+        d.sample(10_000, power(false, false));
+        let out = d.sample(12_000, power(false, false));
+        assert!(out.contains(&Out::Prepare {
+            reason: "power_loss",
+            deadline_ms: 3_000
+        }));
+        assert!(
+            d.sample(13_000, power(true, true))
+                .iter()
+                .all(|o| !matches!(o, Out::Prepare { .. }))
+        );
+        assert!(
+            d.power(13_000).get("shutdown_in_s").is_some(),
+            "no cancel once files are closing"
+        );
+    }
+
+    #[test]
+    fn parking_disabled_switches_off_after_ignition_off() {
+        let mut d = d();
+        d.settings.parking_enabled = false;
+        run(&mut d, 0, 2_000, power(true, true));
+        let out = d.sample(2_000, power(true, false));
+        assert_eq!(
+            events(&out),
+            vec!["power:acc_off", "power:shutdown_pending"]
+        );
+        let out = run(&mut d, 3_000, 13_000, power(true, false));
+        assert!(out.contains(&Out::Prepare {
+            reason: "acc_off",
+            deadline_ms: 3_000
+        }));
+    }
+
+    #[test]
+    fn parking_time_limit() {
+        let mut d = d();
+        d.settings.parking_max_h = 1;
+        d.settings.parking_delay_s = 0;
+        run(&mut d, 0, 1_000, power(true, true));
+        d.sample(1_000, power(true, false));
+        d.sample(2_000, power(true, false));
+        assert!(d.parking());
+        let out = d.sample(2_000 + 3_600_000, power(true, false));
+        assert_eq!(events(&out), vec!["power:shutdown_pending"]);
+        assert_eq!(
+            d.power(2_000 + 3_600_000)["shutdown_reason"],
+            "parking_timeout"
+        );
+    }
+
+    fn hot(ntc: f64) -> Sample {
+        Sample {
+            thermal: true,
+            ntc_c: Some(ntc),
+            soc_c: Some(90.0),
+            ..power(true, true)
+        }
+    }
+
+    #[test]
+    fn heat_events_and_live_view_rule() {
+        let mut d = d();
+        let out = run(&mut d, 0, 10_000, hot(78.0));
+        let heat: Vec<&Value> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::Event(e) if e["kind"] == "heat" => Some(e),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heat.len(), 1);
+        assert_eq!(heat[0]["step"], 2);
+        assert_eq!(heat[0]["previous_step"], 0);
+        // camweb stops live view at step 2 or higher (API §7); the action says so.
+        assert!(
+            heat[0]["actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("live_off"))
+        );
+    }
+
+    #[test]
+    fn heat_shutdown_driving_but_not_parked() {
+        let mut d = d();
+        let out = run(&mut d, 0, 20_000, hot(86.0));
+        assert!(events(&out).contains(&"power:shutdown_pending".to_string()));
+        assert!(
+            d.thermal()["actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("shutdown_pending"))
+        );
+        assert_eq!(d.power(20_000)["shutdown_reason"], "heat");
+
+        let mut d = self::d();
+        d.settings.parking_delay_s = 0;
+        run(&mut d, 0, 1_000, power(true, true));
+        run(&mut d, 1_000, 3_000, power(true, false));
+        assert!(d.parking());
+        let parked_hot = Sample {
+            acc: Some(false),
+            ..hot(86.0)
+        };
+        let out = run(&mut d, 3_000, 60_000, parked_hot);
+        assert!(
+            !events(&out).contains(&"power:shutdown_pending".to_string()),
+            "D18: parked, keep recording"
+        );
+        let a = d.thermal()["actions"].clone();
+        assert!(a.as_array().unwrap().contains(&json!("fps_reduced")), "{a}");
+    }
+
+    #[test]
+    fn thermal_publish_rate_is_limited() {
+        let mut d = d();
+        let mut states = 0;
+        for i in 0..60u64 {
+            let s = Sample {
+                thermal: true,
+                ntc_c: Some(40.0 + (i % 2) as f64 * 0.5),
+                ..power(true, true)
+            };
+            for o in d.sample(i * 1000, s) {
+                if let Out::State(v) = o
+                    && v.get("thermal").is_some()
+                {
+                    states += 1;
+                }
+            }
+        }
+        assert!(states <= 7, "{states}");
+    }
+
+    /// D18: no heat step and no parking transition ever produces a rear-off state.
+    #[test]
+    fn d18_no_rear_off_from_any_heat_step_or_parking_transition() {
+        let mut d = d();
+        d.settings.parking_delay_s = 5;
+        let mut t = 0;
+        let mut seen_steps = std::collections::BTreeSet::new();
+        let check = |out: &[Out], d: &Daemon, t: u64| {
+            let text = format!("{out:?} {} {}", d.thermal(), d.power(t));
+            assert!(!text.contains("rear"), "rear state at t={t}: {text}");
+        };
+        // Ignition on/off cycles with temperature ramps up to the cut-off and back.
+        for cycle in 0..3 {
+            for (acc, ntc) in [
+                (true, 60.0),
+                (true, 74.0),
+                (true, 79.0),
+                (false, 79.0),
+                (false, 83.0),
+                (false, 86.0),
+                (true, 86.0),
+                (false, 70.0),
+                (true, 50.0),
+            ] {
+                for _ in 0..90 {
+                    let s = Sample {
+                        thermal: true,
+                        ntc_c: Some(ntc + cycle as f64 * 0.2),
+                        soc_c: Some(95.0),
+                        ..power(true, acc)
+                    };
+                    let out = d.sample(t, s);
+                    check(&out, &d, t);
+                    seen_steps.insert(d.step());
+                    t += 1000;
+                }
+            }
+        }
+        assert_eq!(seen_steps.len(), 4, "every step visited: {seen_steps:?}");
+    }
+}

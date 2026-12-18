@@ -1,0 +1,73 @@
+//! Host simulator: runs a script against the real controller and writes PNG frames.
+//!
+//! ```text
+//! shell-sim SCRIPT OUTDIR [--format argb4444|argb8888|argb1555] [--settings JSON]
+//! ```
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use shell::gfx::PixelFormat;
+use shell::model::Settings;
+use shell::sim::{Sim, parse_script};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() < 2 {
+        eprintln!("usage: shell-sim SCRIPT OUTDIR [--format F] [--settings JSON]");
+        return ExitCode::from(2);
+    }
+    let mut format = PixelFormat::Argb4444;
+    let mut settings = Settings::default();
+    let mut i = 2;
+    while i + 1 < args.len() {
+        match args[i].as_str() {
+            "--format" => {
+                format = serde_json::from_value(serde_json::json!(args[i + 1])).expect("format")
+            }
+            "--settings" => settings = serde_json::from_str(&args[i + 1]).expect("settings JSON"),
+            _ => {}
+        }
+        i += 2;
+    }
+    let text = match std::fs::read_to_string(&args[0]) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{}: {e}", args[0]);
+            return ExitCode::FAILURE;
+        }
+    };
+    let steps = match parse_script(&text) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let out = PathBuf::from(&args[1]);
+    std::fs::create_dir_all(&out).expect("output directory");
+    let mut sim = Sim::new(format, settings);
+    let mut failed = false;
+    sim.run(&steps, |s, name| {
+        let p = out.join(format!("{name}.png"));
+        let video = s.fakes.borrow().video;
+        match shell::png_out::write(&s.panel.borrow(), video, &p) {
+            Ok(()) => println!("{}", p.display()),
+            Err(e) => {
+                eprintln!("{}: {e}", p.display());
+                failed = true;
+            }
+        }
+    });
+    let st = sim.shell.stats();
+    println!(
+        "frames {} (full {}), skipped {}, pixels {}, simulated {} ms",
+        st.frames, st.full_frames, st.skipped, st.pixels, sim.t
+    );
+    std::fs::write(out.join("trace.txt"), sim.shell.log.join("\n") + "\n").expect("trace");
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}

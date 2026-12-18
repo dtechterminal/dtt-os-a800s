@@ -5,6 +5,8 @@ resolver = "3"
 members = [
     "core",
     "camweb",
+    "shell",
+    "powerd",
     "contracts/vectors/gen",
     "tools/phase0",
     "tools/firmware",
