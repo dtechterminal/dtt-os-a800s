@@ -59,7 +59,8 @@ pub struct SlotConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PkgConfig {
-    /// Root of the `pkg` UBI volume; overrides live in `<dir>/<slot>/bin/<name>`.
+    /// Root of the service overrides (`/pkg`, the `pkg` directory of the `dtt` UBI volume);
+    /// overrides live in `<dir>/<slot>/bin/<name>`.
     pub dir: PathBuf,
     /// Where the slot image keeps the built-in binaries (`/usr/bin`): the base of
     /// a service delta when no override is installed.

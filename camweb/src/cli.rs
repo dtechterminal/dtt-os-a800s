@@ -31,7 +31,7 @@ pub struct Config {
     pub display_file: String,
     /// Client mode: send this command to the control socket and exit.
     pub ctl: String,
-    /// Built-in voice pack ("" = /pkg/<slot>/voice/en.dttvoice, none in mock mode).
+    /// Built-in voice pack ("" = /customer/.dtt/voice/en.dttvoice, none in mock mode).
     pub voice_builtin: String,
     /// Comma-separated `hello.features` for the real camera ("" = the Phase 1 set). Only the
     /// Phase 1 features and `voice` are allowed; see [`crate::features_from_flag`].
@@ -164,7 +164,7 @@ const FLAGS: [(&str, &str, &str, &str); 20] = [
     (
         "voice-builtin",
         "string",
-        "the firmware's built-in voice pack (default /pkg/<slot>/voice/en.dttvoice, <slot> from dtt.slot= on the kernel command line; none with -mock)",
+        "the firmware's built-in voice pack (default /customer/.dtt/voice/en.dttvoice, in the vendor image; none with -mock)",
         "",
     ),
 ];

@@ -345,16 +345,6 @@ fn cli_flags_like_go() {
 #[test]
 fn builtin_voice_pack_path() {
     use std::path::PathBuf;
-    assert_eq!(
-        camweb::builtin_voice_path("console=ttyS0 dtt.slot=b rootwait"),
-        PathBuf::from("/pkg/b/voice/en.dttvoice")
-    );
-    for cmdline in ["", "dtt.slot=c", "console=ttyS0"] {
-        assert_eq!(
-            camweb::builtin_voice_path(cmdline),
-            PathBuf::from("/pkg/a/voice/en.dttvoice")
-        );
-    }
     let flags = |a: &[&str]| {
         let Ok(c) = cli::parse(&args(a)) else {
             panic!("parse {a:?}")
@@ -366,7 +356,10 @@ fn builtin_voice_pack_path() {
         flags(&["-mock", "-voice-builtin", "/x/en.dttvoice"]),
         Some(PathBuf::from("/x/en.dttvoice"))
     );
-    assert!(flags(&[]).is_some_and(|p| p.ends_with("voice/en.dttvoice") && p.starts_with("/pkg")));
+    assert_eq!(
+        flags(&[]),
+        Some(PathBuf::from("/customer/.dtt/voice/en.dttvoice"))
+    );
 }
 
 #[test]

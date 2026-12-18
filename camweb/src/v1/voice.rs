@@ -1,7 +1,7 @@
 //! Voice packs (API.md §10.6, CONTRACTS "Voice prompts"): which pack the camera speaks its
 //! prompts from, installing one from a phone, and going back to the built-in one.
 //!
-//! - Built-in: `/pkg/<slot>/voice/en.dttvoice` on the camera ([`super::V1Config::voice_builtin`]).
+//! - Built-in: `/customer/.dtt/voice/en.dttvoice` on the camera ([`super::V1Config::voice_builtin`]).
 //! - Active: `<data>/voice/active.dttvoice` when a phone installed a pack, else the built-in.
 //!   It is written as `active.dttvoice.tmp`, fsynced and renamed, so `recorderd` (which
 //!   re-reads the pack when its mtime changes) never sees half a pack.
@@ -173,6 +173,25 @@ impl Voice {
 
     fn lock(&self) -> MutexGuard<'_, Packs> {
         self.packs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Checks the firmware's pack once at startup and logs what was found, so the log shows
+    /// whether the vendor image carries an intact built-in pack. A missing or damaged file is
+    /// logged by [`Slot::load`]; without a built-in path (mock mode) nothing is logged.
+    pub fn log_builtin(&self) {
+        let mut p = self.lock();
+        if let Some(d) = p.builtin.load("built-in", true)
+            && let Some(path) = &p.builtin.path
+        {
+            log(&format!(
+                "voice: built-in pack {} ({}, {} clips, {}) at {}",
+                d.label,
+                d.language,
+                d.clips,
+                d.id,
+                path.display()
+            ));
+        }
     }
 
     /// Path of the active pack file (present only while a phone's pack is active).

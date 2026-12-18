@@ -22,12 +22,18 @@ Applied (each measured below):
    baseline profiles in the APK are installed on sideloaded (GitHub) installs.
 4. `tools/bench`: benchmark binary for qemu instruction counts and for one read-only run on the
    camera, with build and SD-card scripts.
+5. `.cargo/config.toml`: `-C target-cpu=cortex-a7` (NEON, VFPv4, D32, idiv) for
+   `armv7-unknown-linux-musleabihf`, applied 19 Dec 2026 after Phase 0 `/proc/cpuinfo` showed
+   `neon vfpv4 idiva idivt vfpd32`. Stripped camera binaries: dtt-updater 937,452 → 871,420
+   bytes, camweb 1,783,476 → 1,777,156, dtt-supervisor −272, netd −744, cardv-wrapper +264.
+   `tools/bench/build.sh` sets `RUSTFLAGS` (which replaces the config's flags; an empty
+   `CARGO_TARGET_<triple>_RUSTFLAGS` does not), so `dtt-bench-z` and `-o3` stay at the baseline
+   CPU. The on-camera bench has not run yet.
 
 Not applied, waiting for evidence or a decision:
 
 | Option | Waits for | Exact switch |
 |---|---|---|
-| `-C target-cpu=cortex-a7` (NEON, VFPv4, D32, idiv) for camera builds | Phase 0 `/proc/cpuinfo` and the on-camera bench | `.cargo/config.toml`: `[target.armv7-unknown-linux-musleabihf]` `rustflags = ["-C", "target-cpu=cortex-a7"]` |
 | `opt-level = 3` for the crate that will encrypt recordings (S7) | S7 decision (Phase 2) | `[profile.release.package.recorderd] opt-level = 3` (or keep the AEAD call in a non-generic function in an opt-3 crate) |
 | PGO for camera binaries | nightly (no profiler runtime for this target on stable) | not possible on stable 1.100 |
 | `-Z build-std` + `panic_immediate_abort` | nightly | not adopted (stable-only policy) |
@@ -86,7 +92,7 @@ A binary built with NEON dies with SIGILL on a CPU without it (shown under qemu:
 the `cortex-a7` build fails with `-cpu cortex-a7,neon=off,vfp-d32=off`; the baseline build runs).
 The camera has one SoC, so a single switch after Phase 0 is enough. Options:
 
-1. **Build matrix (recommended).** Default stays the Rust target baseline (`+v7,+vfp3d16,+thumb2`,
+1. **Build matrix (recommended, applied).** Default stays the Rust target baseline (`+v7,+vfp3d16,+thumb2`,
    no NEON). After Phase 0 shows the four flags, set `-C target-cpu=cortex-a7` in
    `.cargo/config.toml` for `armv7-unknown-linux-musleabihf`. `tools/bench/bench.sh` already
    shows the check: it runs the NEON build only when `Features` lists `neon vfpv4 idiva vfpd32`.

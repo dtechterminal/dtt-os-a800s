@@ -14,7 +14,7 @@ Signed updates for DTT OS on the 70mai A800S (PLAN §5, D4, D5). Two crates:
 | Scope | Component | Written to | After install |
 |---|---|---|---|
 | `reboot` | `slot` (the whole userland image, `os/` `slot.img`) | the inactive slot partition | trial boot of the new slot, automatic fallback |
-| `service` | `camweb`, `netd` (`[pkg] components`) | `/pkg/<running slot>/bin/<name>` (UBI `pkg` volume) | `dtt-supervisor` restarts the service; the old binary comes back if it is not healthy within 20 s |
+| `service` | `camweb`, `netd` (`[pkg] components`) | `/pkg/<running slot>/bin/<name>` (UBI `dtt` volume) | `dtt-supervisor` restarts the service; the old binary comes back if it is not healthy within 20 s |
 
 A `slot` package has exactly one component. The kernel is never updated (the stock 4.9.84 kernel stays until Phase 5). IPL, IPL_CUST, UBOOT, CIS and KEY_CUST can never be written; see "Boot-chain refusal".
 
@@ -202,7 +202,7 @@ A package path must resolve (after symlinks) to a file inside a staging director
 | `/etc/dtt/layout.toml` | flash layout (`os/board/a800s/rootfs_overlay/etc/dtt/layout.toml`, PHASE0) |
 | `/etc/dtt/release.json` | the running image's version and counter (written by `os/` post-build) |
 | `/data/updater/state.json` | counter, floor, pending install, last error |
-| `/pkg/<slot>/bin/<name>` | service overrides, per slot (a slot update starts clean) |
+| `/pkg/<slot>/bin/<name>` | service overrides, per slot (a slot update starts clean). `/pkg` and `/data` are directories of one UBI volume, `dtt`, and share its free space (os/README.md) |
 
 ## Code map
 

@@ -120,7 +120,7 @@ written atomically (temp file, fsync, rename, fsync of the directory):
 
 The stock 350d firmware may have no writable `/data`, so `autorun_camweb.sh` uses `/data/camweb`
 when `/data` is writable and `/mnt/mmc/camweb/data` otherwise. On the SD card the keys go with the
-card and formatting it unpairs everything. The card is FAT, which has no file permissions: anyone who takes the card out can read the per-phone API keys and the device signing key, and then sign requests as a paired phone. That is acceptable only as a Phase 1 stopgap. From Phase 1's own userland the keys live in the UBI `data` volume (PLAN §4). *Factory reset* erases the directory (new `camera_id`,
+card and formatting it unpairs everything. The card is FAT, which has no file permissions: anyone who takes the card out can read the per-phone API keys and the device signing key, and then sign requests as a paired phone. That is acceptable only as a Phase 1 stopgap. From Phase 1's own userland the keys live in `/data` on the UBI `dtt` volume (PLAN §4). *Factory reset* erases the directory (new `camera_id`,
 new device key, every client unpaired).
 
 ## Requirements

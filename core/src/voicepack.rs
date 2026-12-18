@@ -21,7 +21,10 @@ use std::collections::BTreeSet;
 
 pub const MAGIC: &[u8; 8] = b"DTTVOX01";
 pub const VERSION: u32 = 1;
-pub const MAX_PACK_BYTES: usize = 4 << 20;
+/// 1.5 MiB: the camera keeps the active pack and, while installing, its `.tmp` copy on the
+/// shared 6.2 MiB `dtt` UBI volume next to the service overrides (os/README.md "Flash
+/// layout"). 43 English prompts are about 0.7 to 0.9 MiB at 16 kHz IMA ADPCM (8 KB/s).
+pub const MAX_PACK_BYTES: usize = 1536 << 10;
 pub const MAX_HEADER_BYTES: usize = 64 << 10;
 pub const MAX_CLIPS: usize = 256;
 pub const MAX_CLIP_MS: u32 = 15_000;

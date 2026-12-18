@@ -1,4 +1,4 @@
-//! dtt-fwpack vendor STOCK_FW.bin OUTDIR
+//! dtt-fwpack vendor STOCK_FW.bin OUTDIR [--voice PACK.dttvoice]
 //! dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--packtime YYYYMMDDhhmmss] -o FW_DR2800.bin
 //! dtt-fwpack check FW_DR2800.bin
 
@@ -8,8 +8,9 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 const USAGE: &str = "usage:
-  dtt-fwpack vendor STOCK_FW.bin OUTDIR
-      build OUTDIR/vendor.sqfs (stock customer + .vendor/) from the owner's stock image
+  dtt-fwpack vendor STOCK_FW.bin OUTDIR [--voice PACK.dttvoice]
+      build OUTDIR/vendor.sqfs (stock customer + .vendor/) from the owner's stock image;
+      --voice adds PACK as the built-in voice pack, /customer/.dtt/voice/en.dttvoice
   dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--packtime N] -o OUT.bin
       build an SD update image: stock kernel -> KERNEL+RECOVERY, slot.img -> rootfs, vendor -> customer
   dtt-fwpack check IMAGE.bin
@@ -43,8 +44,17 @@ fn run(cmd: &mut Command) -> Result<(), String> {
     }
 }
 
-fn cmd_vendor(src: &str, out: &str) -> Result<(), String> {
+fn cmd_vendor(src: &str, out: &str, voice: Option<&str>) -> Result<(), String> {
     let (img, p) = stock(src)?;
+    // Check the pack before any work, so a bad one fails fast.
+    let voice = match voice {
+        Some(path) => {
+            let b = read(path)?;
+            vendor::check_voice(&b).map_err(|e| format!("{path}: {e}"))?;
+            Some(b)
+        }
+        None => None,
+    };
     let out = Path::new(out);
     let tree = out.join("tree");
     if tree.exists() {
@@ -63,6 +73,9 @@ fn cmd_vendor(src: &str, out: &str) -> Result<(), String> {
     let v = tree.join(".vendor");
     if v.exists() {
         return Err("the stock customer already has a .vendor directory".into());
+    }
+    if std::fs::symlink_metadata(tree.join(vendor::DTT_DIR)).is_ok() {
+        return Err("the stock customer already has a .dtt directory".into());
     }
     let rootfs = vendor::read_cpio_gz(image::payload(&img, &p, "rootfs.es")?)?;
     let nlib = vendor::extract_subtree(&rootfs, "lib", &v.join("lib"))?;
@@ -95,6 +108,10 @@ fn cmd_vendor(src: &str, out: &str) -> Result<(), String> {
         ),
     )
     .map_err(|e| e.to_string())?;
+    let voice = match &voice {
+        Some(b) => Some((vendor::add_voice(&tree, b)?, b.len())),
+        None => None,
+    };
     let sq = out.join("vendor.sqfs");
     let _ = std::fs::remove_file(&sq);
     run(Command::new("mksquashfs")
@@ -120,6 +137,17 @@ fn cmd_vendor(src: &str, out: &str) -> Result<(), String> {
     println!(
         "  .vendor/lib {nlib} entries, .vendor/bootconfig {nbc} entries, bringup.sh, wifi-driver.sh"
     );
+    match &voice {
+        Some((v, len)) => println!(
+            "  {}: {:?} ({}) {} clips, {len} bytes, sha256 {}",
+            vendor::VOICE_PATH,
+            v.header.label,
+            v.header.language,
+            v.header.clips.len(),
+            v.id
+        ),
+        None => println!("  no built-in voice pack (no {})", vendor::VOICE_PATH),
+    }
     if n > image::VENDOR_MAX {
         return Err(format!(
             "vendor image {n:#x} bytes is over {:#x}",
@@ -232,7 +260,10 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
 fn main() -> ExitCode {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let r = match a.first().map(String::as_str) {
-        Some("vendor") if a.len() == 3 => cmd_vendor(&a[1], &a[2]),
+        Some("vendor") if a.len() == 3 => cmd_vendor(&a[1], &a[2], None),
+        Some("vendor") if a.len() == 5 && a[3] == "--voice" => {
+            cmd_vendor(&a[1], &a[2], Some(&a[4]))
+        }
         Some("pack") => cmd_pack(&a[1..]),
         Some("check") if a.len() == 2 => cmd_check(&a[1]),
         _ => {

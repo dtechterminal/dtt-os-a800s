@@ -1,7 +1,8 @@
 //! The owner-local vendor image (os/README.md "Vendor image"): the stock
 //! `customer` content plus `.vendor/` (stock `/lib`, stock `/bootconfig`, and two
-//! generated scripts). Built on the owner's computer from the owner's own stock
-//! firmware; never committed, never distributed (D9).
+//! generated scripts), and optionally `.dtt/voice/en.dttvoice`, the built-in voice pack.
+//! Built on the owner's computer from the owner's own stock firmware; never committed,
+//! never distributed (D9).
 
 use std::fs;
 use std::io::Read;
@@ -308,4 +309,40 @@ pub fn wifi_driver_from_apkap(apkap: &str) -> Result<String, String> {
 pub fn write_exec(path: &Path, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|e| e.to_string())?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())
+}
+
+/// Our own directory in the vendor tree (`/customer/.dtt`); the stock tree must not have one.
+pub const DTT_DIR: &str = ".dtt";
+/// The built-in voice pack, relative to the vendor tree. On the camera it is
+/// `/customer/.dtt/voice/en.dttvoice`, camweb's `BUILTIN_VOICE`.
+pub const VOICE_PATH: &str = ".dtt/voice/en.dttvoice";
+
+/// Checks a voice pack with the parser the camera uses (dtt-core `voicepack::parse`: format,
+/// size limit, every required clip, hashes and audio format).
+pub fn check_voice(pack: &[u8]) -> Result<dtt_core::voicepack::Pack, String> {
+    dtt_core::voicepack::parse(pack).map_err(|e| format!("voice pack: {}", e.reason()))
+}
+
+/// Checks `pack` and writes it to `tree/.dtt/voice/en.dttvoice` (0644, directories 0755).
+/// Refuses when `tree` already has a `.dtt` entry, so nothing stock is mixed into ours.
+pub fn add_voice(tree: &Path, pack: &[u8]) -> Result<dtt_core::voicepack::Pack, String> {
+    let p = check_voice(pack)?;
+    let dtt = tree.join(DTT_DIR);
+    if fs::symlink_metadata(&dtt).is_ok() {
+        return Err(format!("{} already exists in the stock customer", DTT_DIR));
+    }
+    let file = tree.join(VOICE_PATH);
+    let mut dirs: Vec<&Path> = file
+        .ancestors()
+        .skip(1)
+        .take_while(|d| *d != tree)
+        .collect();
+    dirs.reverse();
+    for d in dirs {
+        fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        fs::set_permissions(d, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    fs::write(&file, pack).map_err(|e| format!("{}: {e}", file.display()))?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
+    Ok(p)
 }

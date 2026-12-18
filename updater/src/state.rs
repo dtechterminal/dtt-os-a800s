@@ -1,4 +1,4 @@
-//! Updater state on the UBI `data` volume (`/data/updater/state.json`, PLAN §11 S6).
+//! Updater state on the UBI `dtt` volume (`/data/updater/state.json`, PLAN §11 S6).
 //!
 //! The anti-rollback values live in three places and the camera uses the highest
 //! of each, so wiping `/data` cannot lower them:

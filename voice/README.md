@@ -7,7 +7,7 @@ English is built into the camera's firmware. Any other voice is a *voice pack* t
 - `catalog.toml`: every clip id, its group and level, and its text in each language, plus the voice settings.
 - `clips/<lang>/<id>.wav`: the rendered clips, 16 kHz mono IMA ADPCM (about 8 KB a second). ffmpeg and every WAV player read them.
 - `clips/manifest.json`: sha256, length and source of every clip, and a key over voice and text so a changed line shows up as stale.
-- `packs/en.dttvoice`: the built-in English pack, for the firmware image. Other languages go to `app/phone/src/full/assets/voice/<lang>.dttvoice`, which the app installs on the camera. Format: `dtt_core::voicepack` (`DTTVOX01`, a JSON header, then the clips).
+- `packs/en.dttvoice`: the built-in English pack, for the firmware image: `dtt-fwpack vendor --voice` puts it in the vendor image at `/customer/.dtt/voice/en.dttvoice` (tools/fwpack/README.md). A pack may be at most 1.5 MiB. Other languages go to `app/phone/src/full/assets/voice/<lang>.dttvoice`, which the app installs on the camera. Format: `dtt_core::voicepack` (`DTTVOX01`, a JSON header, then the clips).
 
 The camera-side player, the settings and the "say" request are in [docs/CONTRACTS.md](../docs/CONTRACTS.md#voice-prompts-ui-13). The player is recorderd's job from Phase 2. Until then the stock recorder owns the speaker.
 

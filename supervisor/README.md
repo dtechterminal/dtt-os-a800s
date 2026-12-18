@@ -23,7 +23,7 @@ Nothing here has run on the camera (Phase 0 has not run). The tests start real p
 
 Busybox init is small, well known, and already handles the PID 1 edge cases. Everything specific to DTT OS (order, users, capabilities, restart policy, watchdog, health) lives in an ordinary process that can crash and come back. A Rust PID 1 can be reconsidered for Phase 5 (own kernel), when boot time matters more.
 
-Boot order: `::sysinit:` mounts `/proc` and `/sys`, then runs `/etc/init.d/rcS` (tmpfs, mdev, UBI volumes, `/data`, the vendor image, sysctls). Then `::respawn:/usr/bin/dtt-supervisor --config /etc/dtt/services.toml`. A reboot is `kill(1, SIGTERM)`. busybox init then runs the `::shutdown:` lines (supervisor stops services in reverse order, sync, unmount read-only) and reboots.
+Boot order: `::sysinit:` mounts `/proc` and `/sys`, then runs `/etc/init.d/rcS` (tmpfs, mdev, the UBI volume `dtt` with `/data` and `/pkg`, the vendor image, sysctls). Then `::respawn:/usr/bin/dtt-supervisor --config /etc/dtt/services.toml`. A reboot is `kill(1, SIGTERM)`. busybox init then runs the `::shutdown:` lines (supervisor stops services in reverse order, sync, unmount read-only) and reboots.
 
 ## services.toml
 

@@ -173,7 +173,7 @@ Approval states, as the display and `hello` show them:
 | Check code | `check = Expand(PRK, "dtt-pair-v1 check", 4)` read as a big-endian u32, modulo 10000, as 4 digits with leading zeros | Both sides derive it from the same transcript, so the user can see on the camera that the phone asking is the one in their hand. It is not secret. |
 | Key confirmation | `client_confirm = HMAC-SHA256(K_confirm, lv_cat("client", sid, msg_a, msg_b, client_name_utf8))`. `lv_cat` prefixes each part with its LEB128 length | The camera must see proof of the password before it reveals anything. The tag also binds the transcript and the client name. |
 | Bundle | `sealed = ChaCha20-Poly1305(K_seal, nonce = 12 zero bytes, aad = lv_cat("bundle", sid, kid_ascii), bundle_json)` | An AEAD with no AES (PLAN §7). A zero nonce is safe because each `K_seal` is used for exactly one message. Decryption also authenticates the camera to the phone. |
-| API key | Derived on both sides and never transmitted. Stored on the camera in the `data` volume, and on the phone in Android Keystore-wrapped storage | Nothing secret crosses the network after the PAKE. |
+| API key | Derived on both sides and never transmitted. Stored on the camera in `/data` (UBI `dtt` volume), and on the phone in Android Keystore-wrapped storage | Nothing secret crosses the network after the PAKE. |
 
 `sid` is 16 random bytes chosen by the camera per session. The vectors in `contracts/vectors/pairing.json` start from K and cover every later step, including the check code.
 
@@ -327,7 +327,7 @@ The camera clock may be wrong at boot, and may later be stepped by the phone, GP
 
 ### 4.5 Key material at rest
 
-- Camera: `/data` (UBI `data` volume, PLAN §4) holds the client table (`kid`, name, kind, 32-byte key, created and last-seen times), the device Ed25519 key and `camera_id`. The file is mode 0600 and owned by camweb. Factory reset erases it.
+- Camera: `/data` (UBI `dtt` volume, PLAN §4) holds the client table (`kid`, name, kind, 32-byte key, created and last-seen times), the device Ed25519 key and `camera_id`. The file is mode 0600 and owned by camweb. Factory reset erases it.
 - App: the key is wrapped with an Android Keystore key. It never appears in logs or backups.
 
 ### 4.6 Web UI authentication (decided, Q2)
@@ -712,7 +712,7 @@ The camera speaks its prompts from one voice pack. Firmware carries a built-in E
   ```json
   {"active": {"id": "9f2c…", "language": "hi", "label": "हिन्दी · Ritu", "source": "sarvam:bulbul:v4-flash:ritu_hi_customer:pace1", "builtin": false, "clips": 43},
    "builtin": {"id": "51ab…", "language": "en", "label": "English · Simran"},
-   "required": ["rec_started", "…"], "max_bytes": 4194304}
+   "required": ["rec_started", "…"], "max_bytes": 1572864}
   ```
   `required` lists the clip ids this firmware plays; a pack without one of them is refused.
 - `PUT /api/v1/voice/pack`, body the pack (`Content-Type: application/octet-stream`, at most `max_bytes`, signed like any body, §4) → 200 with the `GET` document. The camera checks the whole pack (format, header, every clip's hash and audio format, every required id) before writing anything, then replaces the active pack atomically; the next prompt uses it. A pack already active is a 200 with no change.

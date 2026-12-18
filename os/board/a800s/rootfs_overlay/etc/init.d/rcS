@@ -29,15 +29,28 @@ mdev -s
 # PHASE0.md step 3). Create our volumes on first boot, then mount them.
 # Free space on the owner's camera: 81 LEBs of 124 KiB (9.8 MiB) next to the
 # stock edog (133 LEBs) and miservice (83 LEBs), PHASE0 backup and dtt-emu.
-# data 4 MiB + pkg 5 MiB (34 + 42 LEBs) leaves 5 LEBs.
-for vol in data:4MiB pkg:5MiB; do
-	name=${vol%%:*}
-	ubinfo -d 0 -N "$name" >/dev/null 2>&1 || ubimkvol /dev/ubi0 -N "$name" -s "${vol#*:}" \
-		|| echo "rcS: cannot create UBI volume $name" > /dev/console
-done
-mkdir -p /data /pkg /config
-mount -t ubifs -o nosuid,nodev,noexec ubi0:data /data || echo "rcS: /data not mounted" > /dev/console
-mount -t ubifs -o nosuid,nodev ubi0:pkg /pkg || echo "rcS: /pkg not mounted" > /dev/console
+# One volume `dtt` of 76 LEBs (leaves 5): one UBIFS has 6.2 MiB free, where
+# separate data and pkg volumes of the same LEBs had 4.3 MiB (each UBIFS keeps
+# its own journal and index; measured in dtt-emu). /data and /pkg are bind
+# mounts of its two directories, so /data stays noexec and /pkg can run the
+# updater's service overrides. They share the free space. The volume's own
+# mount at /run/dtt-vol is removed again, so no exec path reaches /data's files.
+# A bind mount starts with the source mount's flags (noexec here), and busybox
+# remount adds the given options to those in /proc/mounts, so /pkg needs an
+# explicit exec (dtt-emu checks both in /proc/mounts and by running a program).
+ubinfo -d 0 -N dtt >/dev/null 2>&1 || ubimkvol /dev/ubi0 -N dtt -S 76 \
+	|| echo "rcS: cannot create UBI volume dtt" > /dev/console
+mkdir -p /data /pkg /config /run/dtt-vol
+if mount -t ubifs -o nosuid,nodev,noexec ubi0:dtt /run/dtt-vol; then
+	mkdir -p /run/dtt-vol/data /run/dtt-vol/pkg
+	mount -o bind /run/dtt-vol/data /data && mount -o remount,bind,nosuid,nodev,noexec /data \
+		|| echo "rcS: /data not mounted" > /dev/console
+	mount -o bind /run/dtt-vol/pkg /pkg && mount -o remount,bind,nosuid,nodev,exec /pkg \
+		|| echo "rcS: /pkg not mounted" > /dev/console
+	umount /run/dtt-vol && rmdir /run/dtt-vol
+else
+	echo "rcS: UBI volume dtt not mounted" > /dev/console
+fi
 # Stock settings for the stock recorder (Phase 1 only, CONTRACTS "nvconf").
 mount -t ubifs -o nosuid,nodev ubi0:miservice /config || true
 

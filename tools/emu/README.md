@@ -63,7 +63,11 @@ boot:
    CIS, IPL, UBOOT, KEY_CUST, MISC and UBI are byte-identical afterwards.
 3. Power-on 1, U-Boot: the stock `bootcmd`, `bootm`, and the initrd window.
 4. Linux: partitions, mounts, device-node permissions, NAND protection,
-   supervisor status, `dtt-updater status`.
+   supervisor status, `dtt-updater status`. `/data` and `/pkg` must be bind
+   mounts of the UBI volume `dtt` (`/data` noexec, `/pkg` not), and our
+   services must run (no SIGILL from the `cortex-a7` build). If the vendor image
+   has `/customer/.dtt/voice/en.dttvoice`, camweb's startup log must name it as
+   the built-in pack (by sha256); if not, it must report none.
 5. `dtt-updater arm`.
 6. A clean reboot, then power-on 2 (our boot script if armed). `/data` must
    persist.

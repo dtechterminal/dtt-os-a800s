@@ -614,6 +614,7 @@ dependencies = [
 name = "dtt-fwpack"
 version = "0.1.0"
 dependencies = [
+ "dtt-core",
  "flate2",
  "md-5",
  "sha2 0.11.3",

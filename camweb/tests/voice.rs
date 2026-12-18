@@ -118,7 +118,7 @@ fn get_without_a_builtin_pack() {
         json!({"id": null, "language": "en", "label": "English"})
     );
     assert_eq!(v["required"], json!(REQUIRED_CLIPS));
-    assert_eq!(v["max_bytes"], json!(4_194_304));
+    assert_eq!(v["max_bytes"], json!(1_572_864));
     assert_builtin_missing(&phone.client.voice_status().expect("status"));
 
     // A damaged built-in pack is ignored the same way.
@@ -192,7 +192,7 @@ fn install_reinstall_damaged_too_large_and_reset() {
     assert_eq!(c.voice_status().expect("status"), v);
     assert_eq!(std::fs::read(&file).unwrap(), hi);
 
-    // Over 4 MiB: 413 from the camera; the client refuses before sending.
+    // Over 1.5 MiB: 413 from the camera; the client refuses before sending.
     let big = vec![0u8; MAX_PACK_BYTES + 1];
     let r = ts.signed(
         &signer,

@@ -256,6 +256,47 @@ fn park_hardware_services(q: &mut Qemu, r: &mut Report) {
     );
 }
 
+/// One line of `/proc/mounts`.
+#[derive(Debug, PartialEq)]
+pub struct Mount {
+    pub dev: String,
+    pub fstype: String,
+    pub opts: Vec<String>,
+}
+
+impl Mount {
+    pub fn has(&self, opt: &str) -> bool {
+        self.opts.iter().any(|o| o == opt)
+    }
+}
+
+/// The mount on top at `point` in a `/proc/mounts` listing (the last line for it).
+pub fn mount_at(mounts: &str, point: &str) -> Option<Mount> {
+    mounts
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|f| f.len() >= 4 && f[1] == point)
+        .map(|f| Mount {
+            dev: f[0].to_string(),
+            fstype: f[2].to_string(),
+            opts: f[3].split(',').map(str::to_string).collect(),
+        })
+        .next_back()
+}
+
+/// A service's `state` in `dtt-supervisor ctl status` output (one JSON line).
+pub fn service_state<'a>(status: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!("\"name\":\"{name}\"");
+    let at = status.find(&key)?;
+    let obj_start = status[..at].rfind('{')?;
+    let obj = &status[obj_start..obj_start + status[obj_start..].find('}')?];
+    let v = obj.split("\"state\":\"").nth(1)?;
+    v.split('"').next()
+}
+
+/// Where the vendor image keeps the built-in voice pack (camweb `BUILTIN_VOICE`).
+const BUILTIN_VOICE: &str = "/customer/.dtt/voice/en.dttvoice";
+
 pub fn run(o: &Opts) -> Result<Report, String> {
     let mut r = Report::default();
     std::fs::create_dir_all(&o.work).map_err(|e| e.to_string())?;
@@ -424,8 +465,6 @@ pub fn run(o: &Opts) -> Result<Report, String> {
             "vendor image mounted read-only from the customer partition",
         ),
         ("/config", "ubifs", "stock miservice volume at /config"),
-        ("/data", "ubifs", "our data volume at /data"),
-        ("/pkg", "ubifs", "our pkg volume at /pkg"),
         (
             "/misc",
             "fuse.lfs",
@@ -438,6 +477,61 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         });
         r.check(ok, what, if ok { "" } else { &mounts });
     }
+    // /data and /pkg: bind mounts of two directories of the one `dtt` volume.
+    let bind_ok = |point: &str, noexec: bool| {
+        mount_at(&mounts, point).is_some_and(|m| {
+            m.dev == "ubi0:dtt"
+                && m.fstype == "ubifs"
+                && m.has("nosuid")
+                && m.has("nodev")
+                && m.has("noexec") == noexec
+        })
+    };
+    r.check(
+        bind_ok("/data", true),
+        "/data: ubi0:dtt (ubifs), nosuid,nodev,noexec",
+        &mounts,
+    );
+    r.check(
+        bind_ok("/pkg", false),
+        "/pkg: ubi0:dtt (ubifs), nosuid,nodev, exec allowed",
+        &mounts,
+    );
+    let dtt_points: Vec<&str> = mounts
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.first() == Some(&"ubi0:dtt")).then(|| f.get(1).copied().unwrap_or(""))
+        })
+        .collect();
+    r.check(
+        dtt_points == ["/data", "/pkg"],
+        "ubi0:dtt mounted only at /data and /pkg (no /run/dtt-vol left)",
+        &format!("ubi0:dtt at {dtt_points:?}"),
+    );
+    let (_, ex) = sh(
+        q,
+        "for d in /data /pkg; do mkdir -p $d/.emu-exec && cp /bin/busybox $d/.emu-exec/busybox && $d/.emu-exec/busybox true; echo \"$d exit=$?\"; rm -rf $d/.emu-exec; done 2>&1",
+    );
+    r.check(
+        ex.contains("/data exit=126") && ex.contains("/pkg exit=0"),
+        "a program copied to /data does not run, one in /pkg does",
+        &ex,
+    );
+    let (_, df) = sh(q, "df -k /data /pkg 2>&1");
+    r.note("free space on /data and /pkg (shared)", &df);
+    let (code, vol) = sh(q, "ubinfo -d 0 -N dtt 2>&1");
+    let (_, names) = sh(q, "ubinfo -a 2>&1 | grep 'Name:'");
+    let has_name = |n: &str| {
+        names
+            .lines()
+            .any(|l| l.split_whitespace().last() == Some(n))
+    };
+    r.check(
+        code == 0 && vol.contains("76 LEBs") && !has_name("data") && !has_name("pkg"),
+        "UBI volume dtt, 76 LEBs; no separate data or pkg volume",
+        &format!("{vol}\n{names}"),
+    );
     let (_, ubi) = sh(
         q,
         "ubinfo -a 2>&1 | grep -E 'Volume ID|Name:|Size:|Amount of available logical eraseblocks|Count of bad'",
@@ -486,6 +580,44 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         "dtt-supervisor --config /etc/dtt/services.toml ctl status 2>&1",
     );
     r.note("supervisor status after 45 s", &st);
+    let running: Vec<&str> = ["camweb", "netd", "updater"]
+        .into_iter()
+        .filter(|n| service_state(&st, n) == Some("running"))
+        .collect();
+    let console = q.transcript();
+    let sigill = ["Illegal instruction", "Signal(4)", "Code(132)"]
+        .iter()
+        .any(|p| console.contains(p));
+    r.check(
+        running == ["camweb", "netd", "updater"] && !sigill,
+        "our binaries (target-cpu=cortex-a7) run: camweb, netd, updater up, no SIGILL",
+        &format!("running {running:?}, SIGILL seen: {sigill}"),
+    );
+    let (_, vf) = sh(
+        q,
+        &format!(
+            "if [ -e {BUILTIN_VOICE} ]; then sha256sum {BUILTIN_VOICE}; else echo absent; fi 2>&1"
+        ),
+    );
+    let voice_log: Vec<&str> = console.lines().filter(|l| l.contains("voice: ")).collect();
+    let voice_log = voice_log.join("\n");
+    if vf.trim() == "absent" {
+        r.check(
+            voice_log.contains(&format!("voice: no built-in pack at {BUILTIN_VOICE}"))
+                && !voice_log.contains("voice: built-in pack "),
+            "no built-in voice pack in the vendor image, and camweb reports none",
+            &format!("{vf}\n{voice_log}"),
+        );
+    } else {
+        let id = vf.split_whitespace().next().unwrap_or("");
+        r.check(
+            id.len() == 64
+                && voice_log.contains(&format!(", {id}) at {BUILTIN_VOICE}"))
+                && voice_log.contains("voice: built-in pack "),
+            "camweb reports the vendor image's voice pack as the built-in pack",
+            &format!("{vf}\n{voice_log}"),
+        );
+    }
     let (_, ps) = sh(q, "ps -o pid,user,args 2>/dev/null || ps");
     r.note("processes", &ps);
     let (_, prot) = sh(q, "dmesg | grep 'dtt-emu: apk_nand_protect'");

@@ -243,3 +243,21 @@ fn emulator_cmdline_keeps_uboot_args() {
     assert!(c.contains("nandsim.mtd_name=nand0") && c.contains("rdinit=/emu/preinit"));
     assert!(!c.contains("loglevel=7"));
 }
+
+#[test]
+fn mounts_and_service_state_parse() {
+    use emu::verify::{mount_at, service_state};
+    let mounts = "ubi0:dtt /run/dtt-vol ubifs rw,nosuid,nodev,noexec,relatime 0 0\n\
+                  ubi0:dtt /data ubifs rw,relatime 0 0\n\
+                  ubi0:dtt /data ubifs rw,nosuid,nodev,noexec,relatime,ubi=0,vol=2 0 0\n\
+                  ubi0:dtt /pkg ubifs rw,nosuid,nodev,relatime,ubi=0,vol=2 0 0\n";
+    let d = mount_at(mounts, "/data").unwrap();
+    assert_eq!((d.dev.as_str(), d.fstype.as_str()), ("ubi0:dtt", "ubifs"));
+    assert!(d.has("noexec") && d.has("nosuid") && d.has("nodev"));
+    assert!(!mount_at(mounts, "/pkg").unwrap().has("noexec"));
+    assert!(mount_at(mounts, "/config").is_none());
+    let st = r#"{"ok":true,"services":[{"critical":true,"failures":1,"name":"cardv","pid":null,"state":"stopped"},{"critical":true,"name":"camweb","pid":167,"restarts":0,"state":"running","uptime_s":49}]}"#;
+    assert_eq!(service_state(st, "camweb"), Some("running"));
+    assert_eq!(service_state(st, "cardv"), Some("stopped"));
+    assert_eq!(service_state(st, "netd"), None);
+}

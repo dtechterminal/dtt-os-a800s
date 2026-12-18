@@ -497,7 +497,7 @@ data class VoiceStatus(
     val active: VoicePackInfo,
     val builtin: VoicePackInfo,
     val required: List<String> = emptyList(),
-    val maxBytes: Long = 4L shl 20,
+    val maxBytes: Long = 1536L shl 10,
 )
 
 enum class CameraAction(val wire: String, val needsConfirm: Boolean = false) {

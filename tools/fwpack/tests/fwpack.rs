@@ -1,5 +1,6 @@
 //! Synthetic inputs only: no vendor file is ever in the repository (D9).
 
+use dtt_core::voicepack;
 use fwpack::image::{self, Inputs};
 use fwpack::vendor;
 use std::io::Write;
@@ -323,4 +324,76 @@ fn cpio_refuses_escaping_paths() {
     let e = vendor::read_cpio_gz(&gz).unwrap();
     let d = tempfile::tempdir().unwrap();
     assert!(vendor::extract_subtree(&e, "lib", d.path()).is_err());
+}
+
+/// A valid 16 kHz mono IMA ADPCM clip of `samples` samples (one 256-byte block per 505), as
+/// in dtt-core's voicepack tests.
+fn test_clip(samples: u32) -> Vec<u8> {
+    let data_len = (samples as usize).div_ceil(505).max(1) * 256;
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&((4 + 28 + 12 + 8 + data_len) as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&20u32.to_le_bytes());
+    for v in [0x11u16, 1] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(&16_000u32.to_le_bytes());
+    w.extend_from_slice(&8110u32.to_le_bytes());
+    for v in [256u16, 4, 2, 505] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(b"fact");
+    w.extend_from_slice(&4u32.to_le_bytes());
+    w.extend_from_slice(&samples.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(data_len as u32).to_le_bytes());
+    w.extend(std::iter::repeat_n(0x11u8, data_len));
+    w
+}
+
+fn test_pack() -> Vec<u8> {
+    let clips: Vec<(String, Vec<u8>)> = voicepack::REQUIRED_CLIPS
+        .iter()
+        .map(|id| (id.to_string(), test_clip(800)))
+        .collect();
+    voicepack::build("en", "Test voice", "test", &clips).unwrap()
+}
+
+#[test]
+fn voice_pack_goes_to_dtt_voice() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+    let pack = test_pack();
+    let d = tempfile::tempdir().unwrap();
+    let p = vendor::add_voice(d.path(), &pack).unwrap();
+    assert_eq!(p.header.clips.len(), voicepack::REQUIRED_CLIPS.len());
+    let f = d.path().join(".dtt/voice/en.dttvoice");
+    assert_eq!(vendor::VOICE_PATH, ".dtt/voice/en.dttvoice");
+    assert_eq!(std::fs::read(&f).unwrap(), pack);
+    assert_eq!(mode(&f), 0o644);
+    assert_eq!(mode(&d.path().join(".dtt")), 0o755);
+    assert_eq!(mode(&d.path().join(".dtt/voice")), 0o755);
+}
+
+#[test]
+fn voice_pack_refuses_bad_packs_and_a_stock_dtt() {
+    let pack = test_pack();
+    let d = tempfile::tempdir().unwrap();
+    // Not a pack, cut short, one byte of audio changed: nothing is written.
+    let mut flipped = pack.clone();
+    *flipped.last_mut().unwrap() ^= 1;
+    for bad in [&b"not a pack"[..], &pack[..pack.len() - 1], &flipped[..]] {
+        assert!(vendor::check_voice(bad).is_err());
+        assert!(vendor::add_voice(d.path(), bad).is_err());
+        assert!(!d.path().join(".dtt").exists());
+    }
+    // Over the camera's limit.
+    assert!(vendor::check_voice(&vec![0u8; voicepack::MAX_PACK_BYTES + 1]).is_err());
+    // The stock tree already has a .dtt: refused, and its content left alone.
+    std::fs::create_dir(d.path().join(".dtt")).unwrap();
+    std::fs::write(d.path().join(".dtt/x"), b"stock").unwrap();
+    assert!(vendor::add_voice(d.path(), &pack).is_err());
+    assert!(!d.path().join(".dtt/voice").exists());
+    assert_eq!(std::fs::read(d.path().join(".dtt/x")).unwrap(), b"stock");
 }

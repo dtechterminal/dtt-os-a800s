@@ -1,0 +1,9 @@
+# Camera builds: the A800S's two Cortex-A7 cores have NEON, VFPv4, 32 FP registers and
+# hardware divide (Phase 0 /proc/cpuinfo: "neon vfpv4 idiva idivt vfpd32"), so code may use
+# them. Measured in docs/research/toolchain.md: small gains at opt-level "z" (HMAC -3 to -5%,
+# dtt-updater -66 KB), and NEON vectorisation in code built at opt-level 3 (ChaCha20-Poly1305
+# -26% on top of opt-level 3). A binary built this way dies with SIGILL on a CPU without NEON.
+# RUSTFLAGS replaces it, even when empty (tools/bench/build.sh); CARGO_TARGET_<triple>_RUSTFLAGS
+# does not, cargo adds that to this list.
+[target.armv7-unknown-linux-musleabihf]
+rustflags = ["-C", "target-cpu=cortex-a7"]

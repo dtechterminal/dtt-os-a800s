@@ -450,7 +450,7 @@ class FakeCameraRepository(
     override suspend fun installVoice(pack: ByteArray): VoiceStatus {
         call(needsAuth = true)
         requireFeature(Feature.VOICE)
-        if (pack.size > (4 shl 20)) throw CameraApiException(ErrorCodes.TOO_LARGE, "Larger than 4 MiB.", 413)
+        if (pack.size > (1536 shl 10)) throw CameraApiException(ErrorCodes.TOO_LARGE, "Larger than 1.5 MiB.", 413)
         val ref = VoicePacks.read(pack)
             ?: throw CameraApiException(ErrorCodes.BAD_VOICE_PACK, "Not a voice pack.", 400, details = mapOf("reason" to "not a DTTVOX01 voice pack"))
         synchronized(lock) {

@@ -97,12 +97,13 @@ A later saving is to build hostapd and wpa_supplicant as one multicall binary, o
 | 10 | MISC | 0x1560000 | 0x480000 | stock boot logo; untouched |
 | 11 | customer | 0x19E0000 | 53 MiB (of 62) | vendor read-only image (below) |
 | 12 | ROOTFS_B | 0x4EE0000 | 9 MiB | **slot B**: new, the last 9 MiB of the stock customer partition |
-| 13 | UBI | 0x57E0000 | 40 MiB | UBI: stock `edog`, `miservice`; new `data` (4 MiB), `pkg` (8 MiB) |
+| 13 | UBI | 0x57E0000 | 40 MiB | UBI: stock `edog`, `miservice`; new `dtt` (76 LEBs, 9.2 MiB; `/data` and `/pkg`) |
 
 - **Splitting `customer`.** Only Linux sees it, through the `mtdparts=` in our `dtt_args`. U-Boot's own `mtdparts` variable is never changed; U-Boot reads slot B by absolute offset. Numbering up to `customer` is unchanged, so `fw_env.config` (`/dev/mtd5`) still holds. `ubi.mtd=UBI` attaches by name.
 - **Proposed:** mark the boot chain read-only in the same kernel `mtdparts` (`...(IPL0)ro,...`). The kernel then refuses writes even from root.
-- **Keys and data (S6)** live only on the UBI `data` volume, mounted at `/data` (`nosuid,nodev,noexec`). Each service has its own 0700 directory: `/data/camweb` (device key, client keys, `camera_id`), `/data/netd` (hotspot passphrase), `/data/updater`. Nothing secret is ever on the SD card (FAT, removable).
-- **`pkg`** (mounted at `/pkg`) holds service-scope updates per slot: `/pkg/<a|b>/bin/<name>`.
+- **`dtt`** is our one UBI volume, created by rcS on first boot. The owner's UBI has 81 free LEBs of 124 KiB next to the stock volumes, and `dtt` takes 76 of them. One UBIFS there has 6.2 MiB free. Separate `data` and `pkg` volumes on the same LEBs had 4.3 MiB, because each UBIFS keeps its own journal and index (measured in dtt-emu). rcS mounts the volume at `/run/dtt-vol` and bind-mounts its `data` directory at `/data` (`nosuid,nodev,noexec`) and its `pkg` directory at `/pkg` (`nosuid,nodev`). Then it unmounts `/run/dtt-vol`, so no exec mount reaches `/data`'s files. `/data` and `/pkg` share the free space.
+- **Keys and data (S6)** live only in `/data` on the `dtt` volume (`nosuid,nodev,noexec`). Each service has its own 0700 directory: `/data/camweb` (device key, client keys, `camera_id`), `/data/netd` (hotspot passphrase), `/data/updater`. Nothing secret is ever on the SD card (FAT, removable).
+- **`/pkg`** (exec allowed) holds service-scope updates per slot: `/pkg/<a|b>/bin/<name>`.
 - **`miservice`** stays mounted at `/config`. The stock `cardv` reads its settings there (`nvconf`, CONTRACTS "Phase 1 only").
 
 ## Vendor image (never distributed)
@@ -117,6 +118,7 @@ The owner builds one read-only squashfs on their own computer from their own fir
 - `/customer/.vendor/bin/lfs`: the stock littlefs FUSE program; `bringup.sh` mounts MISC (`/dev/mtdblock10`) at `/misc` with it, as stock rcS does, because cardv and zkgui read `/misc/config.ini` and the factory test files there
 - `/customer/.vendor/bringup.sh`: the module loading and device setup from the stock `demo.sh`, without starting anything that listens on the network
 - `/customer/.vendor/wifi-driver.sh`: the driver loading from `checkModule()` in the stock `/customer/wifi/ApkAp.sh`
+- `/customer/.dtt/voice/en.dttvoice`: the built-in voice pack (CONTRACTS "Voice prompts"), when the image is built with `--voice`. It is on flash for both slots, so it costs no RAM in the ramfs
 
 `tools/fwpack` builds this image from a stock update image and packs the SD update image (tools/fwpack/README.md).
 

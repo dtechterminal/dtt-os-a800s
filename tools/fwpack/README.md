@@ -10,7 +10,7 @@ vendor image are 70mai/SigmaStar content (D9). Keep the output under
 ## Commands
 
 ```
-dtt-fwpack vendor STOCK_FW_DR2800.bin OUTDIR
+dtt-fwpack vendor STOCK_FW_DR2800.bin OUTDIR [--voice en.dttvoice]
 dtt-fwpack pack --stock STOCK_FW_DR2800.bin --slot slot.img --vendor vendor.sqfs \
                [--packtime YYYYMMDDhhmmss] -o FW_DR2800.bin
 dtt-fwpack check FW_DR2800.bin
@@ -27,6 +27,7 @@ dtt-fwpack check FW_DR2800.bin
 | `.vendor/bringup.sh` | generated from stock `/bootconfig/demo.sh` plus the `/misc` mount from stock rcS |
 | `.vendor/wifi-driver.sh` | generated from `checkModule()` in stock `/customer/wifi/ApkAp.sh` |
 | `.vendor/SOURCE` | sha256 and PackTime of the stock image used |
+| `.dtt/voice/en.dttvoice` | only with `--voice`: the built-in voice pack camweb and recorderd fall back to (CONTRACTS "Voice prompts") |
 
 Generation is fail-closed: every stock line is classified as kept or dropped, and
 an unknown line stops the build, so a new stock release cannot slip a new daemon
@@ -35,6 +36,13 @@ zkgui, telnetd and the stock Wi-Fi start are left out (dtt-supervisor starts
 what we keep, see `os/board/a800s/rootfs_overlay/etc/dtt/services.toml`). The
 dropped lines are listed in a comment at the end of the script. `/customer/UI`
 and the rest of the stock tree are copied byte for byte.
+
+`--voice` checks the pack with dtt-core's `voicepack::parse`, the camera's own
+parser (format, the 1.5 MiB limit, every required clip, hashes, 16 kHz IMA ADPCM),
+before anything else is done. The build stops if the stock tree already has a
+`.vendor` or `.dtt` directory. Without `--voice` the image has no built-in pack and
+the camera has no voice prompts until a phone installs one. The pack to give it
+is `voice/packs/en.dttvoice` (`voicegen pack`, voice/README.md).
 
 `pack` writes this update script and the three payloads, then the
 `12345678#PackTime` / `MYMD5=` trailer U-Boot checks:

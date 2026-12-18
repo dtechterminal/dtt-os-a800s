@@ -105,7 +105,7 @@ pub struct V1Config {
     pub display_file: Option<PathBuf>,
     /// Staging directory for update packages (`None`: on the SD card).
     pub update_dir: Option<PathBuf>,
-    /// The firmware's built-in voice pack (`/pkg/<slot>/voice/en.dttvoice` on the camera;
+    /// The firmware's built-in voice pack (`/customer/.dtt/voice/en.dttvoice` on the camera;
     /// `None`: there is none, as in mock mode). See [`voice`].
     pub voice_builtin: Option<PathBuf>,
     /// Hotspot details given on the command line (see [`crate::hotspot`]).

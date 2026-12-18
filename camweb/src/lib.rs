@@ -81,9 +81,7 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
     v.display_file = Some(local_paths(cfg).1);
     v.voice_builtin = match (cfg.voice_builtin.as_str(), cfg.mock) {
         ("", true) => None,
-        ("", false) => Some(builtin_voice_path(
-            &std::fs::read_to_string("/proc/cmdline").unwrap_or_default(),
-        )),
+        ("", false) => Some(PathBuf::from(BUILTIN_VOICE)),
         (p, _) => Some(PathBuf::from(p)),
     };
     v.hotspot = hotspot::HotspotFlags {
@@ -127,16 +125,10 @@ pub fn features_from_flag(list: &str) -> Result<Vec<&'static str>, String> {
         .collect())
 }
 
-/// The firmware's built-in voice pack, in the package slot the kernel command line names
-/// (`dtt.slot=a|b`, `a` when absent; CONTRACTS "Voice prompts").
-pub fn builtin_voice_path(cmdline: &str) -> PathBuf {
-    let slot = cmdline
-        .split_whitespace()
-        .find_map(|t| t.strip_prefix("dtt.slot="))
-        .filter(|s| *s == "a" || *s == "b")
-        .unwrap_or("a");
-    PathBuf::from(format!("/pkg/{slot}/voice/en.dttvoice"))
-}
+/// The firmware's built-in voice pack: in the read-only vendor image on the customer
+/// partition, which `dtt-fwpack vendor --voice` builds (CONTRACTS "Voice prompts"). It is
+/// on flash, not in the RAM-backed rootfs, and is the same for both slots.
+pub const BUILTIN_VOICE: &str = "/customer/.dtt/voice/en.dttvoice";
 
 /// Builds the application state from the flags (starts the mock camera in
 /// `-mock` mode). Must run inside the tokio runtime.
@@ -157,6 +149,7 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
         state.v1.store.dir().display(),
         state.v1.lock().identity.camera_id
     ));
+    state.v1.voice.log_builtin();
     Ok(state)
 }
 

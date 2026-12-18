@@ -38,7 +38,7 @@ Replace everything on the camera above the bootloader with our own system: no te
 | KERNEL / RECOVERY | Kernel plus a copy | Slot A / Slot B, each a kernel with our initramfs |
 | rootfs (ramfs initrd) | Stock OS | Unused or a third fallback |
 | customer (squashfs) | 70mai apps, audio, UI | Read-only system: our components, assets, SigmaStar libraries |
-| UBI `edog` + `miservice` | Speed-camera data, settings | `pkg` (component updates) and `data` (settings, keys, logs) |
+| UBI `edog` + `miservice` | Speed-camera data, settings | one volume `dtt`: `/pkg` (component updates) and `/data` (settings, keys, logs) |
 | MISC (littlefs) | Boot logo and scripts (rewritten by every SD update) | Ours or unused |
 | KEY_CUST | Probably per-unit factory data (never written by an SD update) | Read-only |
 
@@ -138,7 +138,7 @@ Already in the design: a random per-camera hotspot passphrase, HMAC-signed reque
 | S3 | Someone on the hotspot | CCMP only (stock 5 GHz allows TKIP), WPA3-SAE and protected management frames where the SSV6006 driver supports them. Stock hostapd and wpa_supplicant 2.7 lack SAE and PMF, so WPA3 needs our own hostapd | 1 (`netd`, CCMP only); 2 (WPA3) |
 | S4 | Someone on the hotspot | Pairing by QR code and camera button (UI-12); the hotspot never runs open. Built in core, camweb and the app (API 1.1: `DTT1:` + Base45 QR, check code, camera approval); not yet run on hardware. | 1 |
 | S5 | Someone on the hotspot | Back-off after repeated bad signatures per source address. Built in camweb: per source address, 10 bad signatures in 60 s block it for 30 s, doubling to 15 min; at most 256 sources tracked. | 1 (camweb) |
-| S6 | Camera or SD card stolen | Keys in the UBI `data` volume, never on the FAT card | 1 |
+| S6 | Camera or SD card stolen | Keys in `/data` on the UBI `dtt` volume, never on the FAT card | 1 |
 | S7 | Camera or SD card stolen | Optional encrypted recordings (ChaCha20, no AES instructions), off by default; cost measured first | 2 |
 | S8 | Camera or SD card stolen | No secure boot is possible (stock U-Boot checks only an MD5 trailer and is never rewritten): physical access means full control. Documented, not hidden | — |
 | S9 | Phone lost | *Paired phones* screen (list, revoke, *Forget all*); biometric or device credential for format, factory reset, delete, revoke and settings. Viewing stays possible on a locked phone (Android Auto). Built in the app (androidx.biometric; a 60 s grace after a successful check); not yet run on a phone. | 4 |

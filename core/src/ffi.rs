@@ -631,7 +631,7 @@ impl DttClient {
 
     /// `PUT /api/v1/voice/pack`: installs a `.dttvoice` pack (at most `max_bytes`). Throws
     /// `Api(400, bad_voice_pack)` with the reason in `detail`, or `Api(413, too_large)`;
-    /// `InvalidInput` for a pack over 4 MiB without sending it.
+    /// `InvalidInput` for a pack over 1.5 MiB without sending it.
     pub fn voice_install(&self, pack: Vec<u8>) -> Result<client::VoiceStatus, DttError> {
         Ok(self.inner.voice_install(&pack)?)
     }
