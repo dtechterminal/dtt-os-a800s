@@ -1,0 +1,302 @@
+//! Hardware abstraction layer: everything recorderd needs from the camera, as traits.
+//!
+//! Two backends implement it:
+//! - [`sim`]: replay of ffmpeg-made H.265/AAC files and scripted GPS, G-sensor and PMU traces,
+//!   on a simulated SD card. Used by the tests and `recorderd sim`.
+//! - `sigmastar` (feature `sigmastar`): the SigmaStar MI libraries. A stub until the SDK
+//!   headers are available (README, "SigmaStar integration").
+//!
+//! All timestamps are microseconds on one monotonic clock (`mono_us`). On the camera that is
+//! `CLOCK_MONOTONIC`, which MI_SYS stamps encoder output with once `MI_SYS_InitPtsBase` /
+//! `MI_SYS_SyncPts` have been called. Wall time comes from [`Clock`] only.
+
+use std::io;
+use std::path::Path;
+
+use dtt_core::media::Camera;
+
+pub mod sim;
+
+#[cfg(feature = "sigmastar")]
+pub mod sigmastar;
+
+/// Which encoder output of a camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum StreamKind {
+    /// The recording stream: front 4K H.265, rear 1080p H.265.
+    Main,
+    /// The low-resolution stream: `.s_` companions and live view.
+    Low,
+}
+
+/// One encoder output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StreamId {
+    /// Camera.
+    pub camera: Camera,
+    /// Main or low-resolution.
+    pub kind: StreamKind,
+}
+
+impl StreamId {
+    /// Front main (4K).
+    pub const FRONT_MAIN: Self = Self {
+        camera: Camera::Front,
+        kind: StreamKind::Main,
+    };
+    /// Front low-resolution.
+    pub const FRONT_LOW: Self = Self {
+        camera: Camera::Front,
+        kind: StreamKind::Low,
+    };
+    /// Rear main (1080p).
+    pub const REAR_MAIN: Self = Self {
+        camera: Camera::Rear,
+        kind: StreamKind::Main,
+    };
+    /// Rear low-resolution (only if Phase 2 finds VENC room, API.md Q7).
+    pub const REAR_LOW: Self = Self {
+        camera: Camera::Rear,
+        kind: StreamKind::Low,
+    };
+
+    /// Short name for logs: `front-main`, `rear-low`.
+    pub fn name(self) -> String {
+        format!(
+            "{}-{}",
+            self.camera.api_name(),
+            match self.kind {
+                StreamKind::Main => "main",
+                StreamKind::Low => "low",
+            }
+        )
+    }
+}
+
+/// One encoded H.265 access unit, as `MI_VENC_GetStream` delivers it: Annex-B NAL units
+/// (start codes included). Key frames carry VPS, SPS and PPS in front of the IRAP slice.
+#[derive(Debug, Clone)]
+pub struct AccessUnit {
+    /// Which stream.
+    pub stream: StreamId,
+    /// Presentation time (no B-frames: also the decode time).
+    pub pts_us: u64,
+    /// IRAP picture (IDR/CRA/BLA): a clip or a live viewer may start here.
+    pub key: bool,
+    /// Annex-B bytes.
+    pub data: Vec<u8>,
+}
+
+/// Static facts of a video stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamInfo {
+    /// Which stream.
+    pub stream: StreamId,
+    /// Nominal frame rate (the sample duration used for the last sample of a file).
+    pub fps: f64,
+    /// Width (informational; the muxer reads the SPS).
+    pub width: u32,
+    /// Height.
+    pub height: u32,
+}
+
+/// Audio coding of [`AudioFrame`]s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioCodec {
+    /// AAC-LC raw frames (no ADTS header), 1024 samples each, with the 2-byte
+    /// AudioSpecificConfig. MP4 sample entry `mp4a`.
+    Aac {
+        /// AudioSpecificConfig.
+        asc: Vec<u8>,
+    },
+    /// Signed 16-bit little-endian PCM, as `MI_AI_GetFrame` returns it. MP4 sample entry
+    /// `sowt`. Needs no encoder (see README, "Audio").
+    PcmS16le,
+}
+
+/// Audio format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioConfig {
+    /// Coding.
+    pub codec: AudioCodec,
+    /// Sample rate (Hz).
+    pub sample_rate: u32,
+    /// Channels (the A800S has one microphone).
+    pub channels: u16,
+}
+
+/// One audio frame.
+#[derive(Debug, Clone)]
+pub struct AudioFrame {
+    /// Time of the first sample.
+    pub pts_us: u64,
+    /// Coded bytes (one AAC frame, or interleaved PCM).
+    pub data: Vec<u8>,
+}
+
+/// JPEG sizes the hardware encoder is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JpegSize {
+    /// Home still `small`, about 640×360 (API.md §6).
+    Small,
+    /// Home still `large`, about 1280×720.
+    Large,
+    /// Clip thumbnail (written at clip start, API.md §8.3), about 320×180.
+    Thumb,
+    /// Photo action: full resolution of the main stream.
+    Photo,
+}
+
+impl JpegSize {
+    /// API name (`small`/`large`) or `thumb`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Large => "large",
+            Self::Thumb => "thumb",
+            Self::Photo => "photo",
+        }
+    }
+}
+
+/// One accelerometer (and optional gyro) reading. `comGsnr.ko` reports through input
+/// events (`GsensorHandler(input_event*)` in `cardv`), from an SC7A20 or MC3413/MC3416.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionSample {
+    /// Time.
+    pub mono_us: u64,
+    /// Acceleration in g, sensor axes.
+    pub accel_g: [f32; 3],
+    /// Angular rate in °/s, if a gyro is read (`libmi_gyro`).
+    pub gyro_dps: Option<[f32; 3]>,
+}
+
+/// Power events from the IP6303 PMU (and powerd from Phase 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PmuEvent {
+    /// Ignition (ACC) on.
+    AccOn,
+    /// Ignition off: parking mode follows after the configured delay (powerd's decision).
+    AccOff,
+    /// Parking mode starts (recorderd switches to parking recording).
+    ParkingStart,
+    /// Parking mode ends.
+    ParkingEnd,
+    /// Power will be lost soon (supply gone, running on the battery or the hold-up
+    /// capacitor): flush everything now.
+    PowerLossWarning,
+    /// Battery voltage low (millivolts).
+    BatteryLow(u32),
+    /// SD card removed (`ip6303/SDINSERT` in stock).
+    SdRemoved,
+    /// SD card inserted.
+    SdInserted,
+}
+
+/// SD card space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Space {
+    /// Card size.
+    pub total_bytes: u64,
+    /// Free bytes.
+    pub free_bytes: u64,
+}
+
+/// A source of encoded video, one per stream.
+pub trait VideoSource: Send {
+    /// Stream facts.
+    fn info(&self) -> StreamInfo;
+    /// The next access unit (blocking); `None` at the end (simulation only).
+    fn next_au(&mut self) -> io::Result<Option<AccessUnit>>;
+}
+
+/// A source of encoded or PCM audio.
+pub trait AudioSource: Send {
+    /// Format.
+    fn config(&self) -> AudioConfig;
+    /// The next frame (blocking); `None` at the end.
+    fn next_frame(&mut self) -> io::Result<Option<AudioFrame>>;
+}
+
+/// The hardware JPEG encoder (on the I6E: an `MI_VENC` channel in JPEG mode fed from a VPE
+/// port of the low-resolution path).
+pub trait JpegEncoder: Send {
+    /// Encodes the camera's current low-resolution frame at `size`.
+    fn encode(&mut self, camera: Camera, size: JpegSize) -> io::Result<Vec<u8>>;
+}
+
+/// Encoder rate control and channel recovery (`MI_VENC_SetRcParam` / `SetChnAttr` frame-rate
+/// control; channel restart = stop, destroy and re-create the VIF→VPE→VENC path of one camera).
+///
+/// There is deliberately no way to switch a camera off here (D18: the rear camera never
+/// turns off on its own; heat lowers bitrate and frame rate on both channels).
+pub trait EncoderControl: Send {
+    /// Sets the VBR bitrate cap and the encoded frame rate of a stream.
+    fn set_rate(&mut self, stream: StreamId, max_bitrate_bps: u32, fps: u32) -> io::Result<()>;
+    /// Re-initialises a stream whose output stopped (a fault, never a policy choice).
+    fn restart(&mut self, stream: StreamId) -> io::Result<()>;
+}
+
+/// NMEA lines from the GPS receiver (`/dev/ttyS3`).
+pub trait GpsPort: Send {
+    /// The next line with its arrival time; `None` at the end.
+    fn next_line(&mut self) -> io::Result<Option<(u64, String)>>;
+}
+
+/// The G-sensor (and gyro).
+pub trait MotionSensor: Send {
+    /// The next reading; `None` at the end.
+    fn next_sample(&mut self) -> io::Result<Option<MotionSample>>;
+}
+
+/// PMU and power events.
+pub trait Pmu: Send {
+    /// The next event with its time; `None` at the end.
+    fn next_event(&mut self) -> io::Result<Option<(u64, PmuEvent)>>;
+}
+
+/// The SD card.
+pub trait Storage: Send + Sync {
+    /// Mount point (`/mnt/mmc`).
+    fn root(&self) -> &Path;
+    /// Space (statvfs on the camera).
+    fn space(&self) -> io::Result<Space>;
+    /// Whether a card is mounted.
+    fn mounted(&self) -> bool;
+    /// Called right after each fragment write; time spent here counts as part of that
+    /// write's latency, so a simulation can inject a slow card (the real card needs nothing).
+    fn after_write(&self, _bytes: usize) {}
+}
+
+/// What the camera's own screen shows on the hardware video layer (shell asks with `video …`;
+/// CONTRACTS "Rear picture-in-picture"). Display only: recording is not affected (D18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum VideoLayout {
+    /// Front full screen, rear picture-in-picture.
+    #[serde(rename = "front+rear")]
+    FrontRear,
+    /// Front only.
+    #[serde(rename = "front")]
+    Front,
+    /// Video layer off.
+    #[serde(rename = "off")]
+    Off,
+}
+
+/// The display's video layer (SigmaStar DISP; the simulation records the calls).
+pub trait VideoOut: Send {
+    /// Shows `layout`.
+    fn show(&mut self, layout: VideoLayout) -> io::Result<()>;
+}
+
+/// Wall clock. recorderd keeps the system clock in UTC (API.md §2.2, Q9).
+pub trait Clock: Send + Sync {
+    /// Current monotonic time.
+    fn mono_us(&self) -> u64;
+    /// UTC Unix microseconds at monotonic time `mono_us`.
+    fn utc_us_at(&self, mono_us: u64) -> i64;
+    /// Whether the wall clock has been set (phone, GPS or NTP).
+    fn valid(&self) -> bool;
+    /// Steps the wall clock (GPS discipline). Returns false if not permitted.
+    fn set_utc_us(&self, mono_us: u64, utc_us: i64) -> bool;
+}

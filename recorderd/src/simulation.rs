@@ -1,0 +1,219 @@
+//! A whole simulated camera: ffmpeg-made streams for front (main and low) and rear, audio,
+//! stills, GPS, G-sensor and PMU traces, on a size-limited card. Used by `recorderd sim` and
+//! the tests.
+
+use std::collections::VecDeque;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use dtt_core::media::Camera;
+
+use crate::engine::{Config, Engine, default_writer};
+use crate::hal::sim::{
+    AdtsAudioSource, FileJpegEncoder, FileVideoSource, GpsTrace, MotionTrace, PcmAudioSource,
+    PmuTrace, SimClock, SimEncoderControl, SimStorage, VideoSpec, make_aac, make_h265, make_jpegs,
+    make_pcm,
+};
+use crate::hal::{AudioSource, JpegSize, PmuEvent, StreamId, VideoSource};
+use crate::runner::Sources;
+
+/// Audio of the simulation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimAudio {
+    /// No microphone.
+    None,
+    /// AAC-LC from ffmpeg.
+    Aac,
+    /// Raw PCM (what MI_AI delivers).
+    Pcm,
+}
+
+/// What to simulate.
+#[derive(Debug, Clone)]
+pub struct SimSpec {
+    /// Where generated media is cached.
+    pub media_dir: PathBuf,
+    /// Simulated seconds.
+    pub seconds: u64,
+    /// Front main stream (stands in for 4K).
+    pub front: VideoSpec,
+    /// Front low-resolution stream.
+    pub front_low: Option<VideoSpec>,
+    /// Rear stream.
+    pub rear: Option<VideoSpec>,
+    /// Audio.
+    pub audio: SimAudio,
+    /// Impacts `(time_us, g)`.
+    pub impacts: Vec<(u64, f32)>,
+    /// PMU events.
+    pub pmu: Vec<(u64, PmuEvent)>,
+    /// Wall clock at start.
+    pub start_utc_s: i64,
+    /// Clock valid at start (otherwise GPS sets it).
+    pub clock_valid: bool,
+    /// Card size.
+    pub capacity: u64,
+    /// GPS fix after this many seconds.
+    pub gps_fix_after_s: u64,
+    /// Rear signal-loss intervals `[from, to)` (D18 fault tests).
+    pub rear_gaps: Vec<(u64, u64)>,
+}
+
+impl SimSpec {
+    /// Small defaults: 1280×720 front, 640×360 low, 1280×720 rear, 30 fps, AAC.
+    pub fn small(media_dir: &Path, seconds: u64) -> Self {
+        let v = |w, h, pattern: &str| VideoSpec {
+            width: w,
+            height: h,
+            fps: 30,
+            seconds: 6,
+            pattern: pattern.into(),
+        };
+        Self {
+            media_dir: media_dir.to_owned(),
+            seconds,
+            front: v(1280, 720, "testsrc2"),
+            front_low: Some(v(640, 360, "testsrc2")),
+            rear: Some(v(1280, 720, "testsrc")),
+            audio: SimAudio::Aac,
+            impacts: Vec::new(),
+            pmu: Vec::new(),
+            start_utc_s: 1_797_584_400, // 2026-12-18T09:00:00Z
+            clock_valid: true,
+            capacity: 8 << 30,
+            gps_fix_after_s: 3,
+            rear_gaps: Vec::new(),
+        }
+    }
+}
+
+/// A built simulation.
+pub struct SimEnv {
+    /// The engine.
+    pub engine: Engine,
+    /// The clock.
+    pub clock: Arc<SimClock>,
+    /// Sources, ready for [`crate::runner::run_merged`].
+    pub sources: Sources,
+    /// The card.
+    pub storage: Arc<SimStorage>,
+    /// Encoder control log.
+    pub encoder: SimEncoderControl,
+}
+
+fn name(spec: &VideoSpec, tag: &str) -> String {
+    format!(
+        "{tag}-{}x{}-{}fps-{}s-{}.h265",
+        spec.width, spec.height, spec.fps, spec.seconds, spec.pattern
+    )
+}
+
+/// Generates media (cached) and opens the engine on `sd` / `data`.
+pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
+    std::fs::create_dir_all(&spec.media_dir)?;
+    std::fs::create_dir_all(sd)?;
+    let dur = spec.seconds * 1_000_000;
+    let mut video: Vec<Box<dyn VideoSource>> = Vec::new();
+    let mut streams = Vec::new();
+    let mut add =
+        |v: &VideoSpec, id: StreamId, tag: &str, gaps: Vec<(u64, u64)>| -> io::Result<()> {
+            let p = spec.media_dir.join(name(v, tag));
+            make_h265(v, &p)?;
+            let mut src = FileVideoSource::open(&p, id, f64::from(v.fps), 0, dur)?;
+            src.gaps = gaps;
+            streams.push(src.info_clone());
+            video.push(Box::new(src));
+            Ok(())
+        };
+    add(&spec.front, StreamId::FRONT_MAIN, "front", Vec::new())?;
+    if let Some(v) = &spec.front_low {
+        add(v, StreamId::FRONT_LOW, "frontlow", Vec::new())?;
+    }
+    if let Some(v) = &spec.rear {
+        add(v, StreamId::REAR_MAIN, "rear", spec.rear_gaps.clone())?;
+    }
+    let audio: Option<Box<dyn AudioSource>> = match spec.audio {
+        SimAudio::None => None,
+        SimAudio::Aac => {
+            let p = spec.media_dir.join("audio-16k-10s.aac");
+            make_aac(10, 16_000, &p)?;
+            Some(Box::new(AdtsAudioSource::open(&p, dur)?))
+        }
+        SimAudio::Pcm => {
+            let p = spec.media_dir.join("audio-16k-10s.pcm");
+            make_pcm(10, 16_000, &p)?;
+            Some(Box::new(PcmAudioSource::open(&p, 16_000, dur)?))
+        }
+    };
+    let mut jpeg = FileJpegEncoder::new();
+    for (cam, pattern) in [(Camera::Front, "testsrc2"), (Camera::Rear, "testsrc")] {
+        for (size, w, h) in [
+            (JpegSize::Small, 640, 360),
+            (JpegSize::Large, 1280, 720),
+            (JpegSize::Thumb, 320, 180),
+            (JpegSize::Photo, 1280, 720),
+        ] {
+            let dir = spec
+                .media_dir
+                .join(format!("jpeg-{}-{}", cam.api_name(), size.name()));
+            let frames = make_jpegs(pattern, w, h, 4, &dir)?;
+            jpeg.add(cam, size, &frames)?;
+        }
+    }
+    let clock = Arc::new(SimClock::new(spec.start_utc_s, spec.clock_valid));
+    let storage = Arc::new(SimStorage::new(sd, spec.capacity));
+    let encoder = SimEncoderControl::default();
+    let fps = f64::from(spec.front.fps);
+    let cfg = Config {
+        sd_root: sd.to_owned(),
+        data_dir: data.to_owned(),
+        writer: default_writer(fps),
+        streams,
+        audio: audio.as_ref().map(|a| a.config()),
+    };
+    let engine = Engine::open(
+        cfg,
+        storage.clone(),
+        clock.clone(),
+        Box::new(jpeg),
+        Box::new(encoder.clone()),
+    )?;
+    let sources = Sources {
+        video,
+        audio,
+        gps: Some(Box::new(GpsTrace::synthetic(
+            spec.start_utc_s,
+            spec.seconds,
+            spec.gps_fix_after_s,
+            52.52,
+            13.405,
+            13.9,
+        ))),
+        motion: Some(Box::new(MotionTrace::synthetic(
+            spec.seconds,
+            spec.impacts.clone(),
+        ))),
+        pmu: Some(Box::new(PmuTrace(
+            spec.pmu.iter().copied().collect::<VecDeque<_>>(),
+        ))),
+    };
+    Ok(SimEnv {
+        engine,
+        clock,
+        sources,
+        storage,
+        encoder,
+    })
+}
+
+trait InfoClone {
+    fn info_clone(&self) -> crate::hal::StreamInfo;
+}
+
+impl InfoClone for FileVideoSource {
+    fn info_clone(&self) -> crate::hal::StreamInfo {
+        use crate::hal::VideoSource as _;
+        self.info()
+    }
+}

@@ -1,0 +1,376 @@
+//! Reference client for the recorderd socket (docs/CONTRACTS.md "recorderd socket"): what
+//! camweb will do. Runs the engine on simulated hardware at 2x real time and talks to it
+//! over the Unix socket: hello, status, subscribe, live view (assembled into an fMP4 that
+//! ffprobe plays), stills with ETags, settings, mark, delete of an open file, heat.
+
+mod common;
+
+use std::io;
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{probe, tempdir};
+use recorderd::ipc::{
+    Ctx, K_BLOB, K_PUSH, K_REQUEST, K_RESPONSE, Server, StillCache, read_frame, write_frame,
+};
+use recorderd::runner::{SimOptions, queue, run_merged};
+use serde_json::{Value, json};
+
+/// A minimal client.
+struct Client(UnixStream);
+
+impl Client {
+    fn connect(path: &Path) -> Self {
+        let s = UnixStream::connect(path).expect("connect");
+        s.set_read_timeout(Some(Duration::from_secs(40))).unwrap();
+        Self(s)
+    }
+
+    fn request(&mut self, req: &Value) -> Value {
+        write_frame(&mut self.0, K_REQUEST, req.to_string().as_bytes()).unwrap();
+        let (kind, payload) = read_frame(&mut self.0).unwrap().expect("response");
+        assert_eq!(kind, K_RESPONSE);
+        serde_json::from_slice(&payload).unwrap()
+    }
+
+    fn frame(&mut self) -> io::Result<Option<(u8, Vec<u8>)>> {
+        read_frame(&mut self.0)
+    }
+}
+
+fn socket_path() -> PathBuf {
+    // Unix socket paths are short (104 bytes on macOS): not under target/.
+    std::env::temp_dir().join(format!("rd-{}.sock", &dtt_core::encoding::random_id()[..8]))
+}
+
+#[test]
+fn reference_client() {
+    let dir = tempdir("ipc");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let sock = socket_path();
+    let env = recorderd::simulation::build(&common::spec(24), &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let (tx, rx) = queue();
+    let stills = Arc::new(StillCache::new(
+        engine.jpeg(),
+        engine.clock(),
+        engine.shared.clone(),
+    ));
+    let _server = Server::start(
+        &sock,
+        Ctx {
+            tx,
+            bus: engine.bus.clone(),
+            live: engine.live.clone(),
+            stills,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let (clock, sources) = (env.clock.clone(), env.sources);
+    let runner = std::thread::spawn(move || {
+        run_merged(
+            &mut engine,
+            &clock,
+            sources,
+            &rx,
+            SimOptions {
+                speed: Some(2.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        engine.shutdown();
+        engine
+    });
+
+    // Pushes, on their own connection.
+    let pushes: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let done = Arc::new(AtomicBool::new(false));
+    let sub = {
+        let mut c = Client::connect(&sock);
+        assert_eq!(c.request(&json!({"op": "subscribe"}))["ok"], true);
+        c.0.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let (pushes, done) = (pushes.clone(), done.clone());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                match c.frame() {
+                    Ok(Some((kind, p))) => {
+                        assert_eq!(kind, K_PUSH);
+                        pushes
+                            .lock()
+                            .unwrap()
+                            .push(serde_json::from_slice(&p).unwrap());
+                    }
+                    Ok(None) => return,
+                    Err(_) => {}
+                }
+            }
+        })
+    };
+
+    let mut c = Client::connect(&sock);
+    let hello = c.request(&json!({"op": "hello"}));
+    assert_eq!(hello["proto"], 1, "{hello}");
+    assert!(
+        hello["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("live"))
+    );
+
+    // Let the recorder start.
+    std::thread::sleep(Duration::from_millis(2500));
+    let st = c.request(&json!({"op": "status"}));
+    assert_eq!(st["ok"], true, "{st}");
+    assert_eq!(st["status"]["recording"]["state"], "recording", "{st}");
+    assert_eq!(st["status"]["cameras"]["rear"]["state"], "ok", "{st}");
+
+    // Live view of the front camera: meta, init, a key frame, then frames.
+    let live_file = dir.join("live.mp4");
+    {
+        let mut l = Client::connect(&sock);
+        assert_eq!(
+            l.request(&json!({"op": "live", "camera": "front"}))["ok"],
+            true
+        );
+        let (k, meta) = l.frame().unwrap().unwrap();
+        assert_eq!(k, 1);
+        let meta: Value = serde_json::from_slice(&meta).unwrap();
+        assert_eq!(meta["format"], "h265");
+        assert_eq!(meta["width"], 320, "the front low-res stream: {meta}");
+        let (k, init) = l.frame().unwrap().unwrap();
+        assert_eq!(k, 2);
+        let mut out = init;
+        let mut frames = 0;
+        while frames < 60 {
+            let (k, frag) = l.frame().unwrap().unwrap();
+            assert!(k == 5 || k == 3, "kind {k}");
+            if frames == 0 {
+                assert_eq!(k, 5, "starts at a key frame");
+            }
+            out.extend_from_slice(&frag);
+            frames += 1;
+        }
+        std::fs::write(&live_file, &out).unwrap();
+        let p = probe(&live_file);
+        assert_eq!(p.codecs, ["hevc"]);
+        assert_eq!(p.video_frames, 60);
+    }
+    // Rear live view: the rear main stream (no rear low-res here).
+    {
+        let mut l = Client::connect(&sock);
+        assert_eq!(
+            l.request(&json!({"op": "live", "camera": "rear"}))["ok"],
+            true
+        );
+        let (_, meta) = l.frame().unwrap().unwrap();
+        let meta: Value = serde_json::from_slice(&meta).unwrap();
+        assert_eq!(meta["width"], 640, "{meta}");
+    }
+
+    // Stills: JPEG body after the response; the same ETag again is not_modified.
+    let r = c.request(&json!({"op": "still", "camera": "front", "size": "small"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let len = r["length"].as_u64().unwrap() as usize;
+    let (k, body) = c.frame().unwrap().unwrap();
+    assert_eq!(k, K_BLOB);
+    assert_eq!(body.len(), len);
+    assert_eq!(&body[..2], &[0xff, 0xd8]);
+    let etag = r["etag"].as_str().unwrap().to_owned();
+    let r = c.request(
+        &json!({"op": "still", "camera": "front", "size": "small", "if_none_match": etag}),
+    );
+    assert_eq!(r["not_modified"], true, "{r}");
+    assert_eq!(r["length"], 0);
+    let r = c.request(&json!({"op": "still", "camera": "side"}));
+    assert_eq!(r["error"]["code"], "invalid_value");
+
+    // Settings.
+    let r = c.request(&json!({"op": "settings_get"}));
+    assert_eq!(r["values"]["clip_length_s"], 60, "{r}");
+    let r = c.request(
+        &json!({"op": "settings_patch", "values": {"gsensor_sensitivity": "high"}, "by": "app"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let r = c.request(&json!({"op": "settings_patch", "values": {"clip_length_s": 7}}));
+    assert!(r["error"].is_object(), "{r}");
+
+    // Mark this moment; delete of a file being written is refused.
+    let r = c.request(&json!({"op": "mark", "pre_s": 5, "post_s": 10, "by": "app"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let open = c.request(&json!({"op": "open_files"}));
+    let first = open["open"][0].as_str().unwrap().to_owned();
+    let r = c.request(&json!({"op": "delete", "paths": [first.clone()]}));
+    assert_eq!(r["failed"][&first]["code"], "file_in_use", "{r}");
+
+    // Heat lowers rates; step is echoed.
+    let r = c.request(&json!({"op": "heat", "step": 2}));
+    assert_eq!(r["step"], 2, "{r}");
+    let r = c.request(&json!({"op": "activity_verify"}));
+    assert_eq!(r["ok"], true, "{r}");
+
+    // Unknown op.
+    let r = c.request(&json!({"op": "rear_off"}));
+    assert_eq!(r["error"]["code"], "bad_request", "{r}");
+    // A non-request frame.
+    write_frame(&mut c.0, 0x42, b"x").unwrap();
+    let (k, p) = c.frame().unwrap().unwrap();
+    assert_eq!(k, K_RESPONSE);
+    assert!(String::from_utf8_lossy(&p).contains("bad_request"));
+
+    let engine = runner.join().unwrap();
+    done.store(true, Ordering::Relaxed);
+    sub.join().unwrap();
+    let pushes = pushes.lock().unwrap().clone();
+    let types: Vec<&str> = pushes.iter().filter_map(|p| p["type"].as_str()).collect();
+    assert!(types.contains(&"state"), "{types:?}");
+    let events: Vec<&str> = pushes
+        .iter()
+        .filter(|p| p["type"] == "event")
+        .filter_map(|p| p["data"]["kind"].as_str())
+        .collect();
+    assert!(events.contains(&"moment_marked"), "{events:?} / {pushes:?}");
+    assert_eq!(engine.counters.faults, 0);
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Line mode, as shell uses it (CONTRACTS "Local services"): one command per line, one JSON
+/// line back; `subscribe` streams a snapshot of recorderd's sections, then changes and events.
+#[test]
+fn line_mode_for_shell() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempdir("ipc-lines");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let sock = socket_path();
+    let env = recorderd::simulation::build(&common::spec(16), &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let video = recorderd::hal::sim::SimVideoOut::default();
+    engine.set_video_out(Box::new(video.clone()));
+    let (tx, rx) = queue();
+    let stills = Arc::new(StillCache::new(
+        engine.jpeg(),
+        engine.clock(),
+        engine.shared.clone(),
+    ));
+    let _server = Server::start(
+        &sock,
+        Ctx {
+            tx,
+            bus: engine.bus.clone(),
+            live: engine.live.clone(),
+            stills,
+        },
+    )
+    .unwrap();
+    let (clock, sources) = (env.clock.clone(), env.sources);
+    let runner = std::thread::spawn(move || {
+        run_merged(
+            &mut engine,
+            &clock,
+            sources,
+            &rx,
+            SimOptions {
+                speed: Some(2.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        engine.shutdown();
+        engine
+    });
+    let call = |cmd: &str| -> Value {
+        let mut s = UnixStream::connect(&sock).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(format!("{cmd}\n").as_bytes()).unwrap();
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+
+    // A subscriber: the first line is the snapshot of recorderd's own sections.
+    let mut sub = UnixStream::connect(&sock).unwrap();
+    sub.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    sub.write_all(b"subscribe\n").unwrap();
+    let mut subr = BufReader::new(sub.try_clone().unwrap());
+    let mut first = String::new();
+    subr.read_line(&mut first).unwrap();
+    let snap: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(snap["type"], "snapshot", "{snap}");
+    let keys: Vec<&String> = snap["data"].as_object().unwrap().keys().collect();
+    assert!(
+        keys.iter()
+            .all(|k| ["recording", "cameras", "sd", "gps"].contains(&k.as_str())),
+        "power and thermal belong to powerd: {keys:?}"
+    );
+
+    std::thread::sleep(Duration::from_millis(2500));
+    let st = call("status");
+    assert_eq!(st["ok"], true, "{st}");
+    assert_eq!(st["data"]["recording"]["state"], "recording", "{st}");
+    assert!(st["data"].get("power").is_none());
+    assert_eq!(call("photo")["ok"], true);
+    assert_eq!(call("mark")["ok"], true);
+    assert_eq!(call("mic off")["ok"], true);
+    assert_eq!(call("video front+rear")["ok"], true);
+    assert_eq!(call("video off")["ok"], true);
+    let r = call("video sideways");
+    assert_eq!(
+        (r["ok"].clone(), r["error"].clone()),
+        (json!(false), json!("invalid_value"))
+    );
+    let r = call("rear off");
+    assert_eq!(
+        (r["ok"].clone(), r["error"].clone()),
+        (json!(false), json!("unknown_command"))
+    );
+    let r = call(&"x".repeat(300));
+    assert_eq!(r["error"], "line_too_long");
+
+    // The subscriber saw the change and the mark.
+    let mut saw_audio_off = false;
+    let mut saw_mark = false;
+    for _ in 0..200 {
+        let mut l = String::new();
+        if subr.read_line(&mut l).unwrap_or(0) == 0 {
+            break;
+        }
+        let v: Value = serde_json::from_str(&l).unwrap();
+        saw_audio_off |= v["type"] == "state" && v["data"]["recording"]["audio"] == false;
+        saw_mark |= v["type"] == "event" && v["data"]["kind"] == "moment_marked";
+        if saw_audio_off && saw_mark {
+            break;
+        }
+    }
+    assert!(saw_audio_off, "mic off reached the subscriber");
+    assert!(saw_mark, "moment_marked reached the subscriber");
+    drop(subr);
+    drop(sub);
+
+    let engine = runner.join().unwrap();
+    assert!(!engine.settings.audio, "mic off is the audio setting");
+    let shown = video.shown.lock().unwrap().clone();
+    assert_eq!(
+        shown,
+        [
+            recorderd::hal::VideoLayout::FrontRear,
+            recorderd::hal::VideoLayout::Off
+        ]
+    );
+    // Photos land in Photo/<Camera>.
+    assert!(
+        common::mp4s(&sd.join("Photo")).is_empty()
+            && std::fs::read_dir(sd.join("Photo/Front")).unwrap().count() == 1
+    );
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir_all(&dir);
+}
