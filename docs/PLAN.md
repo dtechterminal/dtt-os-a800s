@@ -62,7 +62,7 @@ Predicted from the 350d 2.2.31ww image, to confirm in Phase 0 ([PHASE0.md](PHASE
 
 - No Bluetooth on the camera, so the phone decides when to connect.
 - The app requests the camera's hotspot with `WifiNetworkSpecifier` (app-only link). The phone keeps its internet; on phones with STA+STA concurrency it also stays on its own Wi-Fi.
-- Pairing once: Companion Device Manager association, then a 6-digit code shown on the camera display. The association lets later connection requests skip the prompt. To be verified on the owner's phones before Phase 1 (spike).
+- Pairing once: Companion Device Manager association, then a QR code shown on the camera display and scanned in the app, approved with a camera button press (UI-12; the 6-digit code is the fallback). The association lets later connection requests skip the prompt. To be verified on the owner's phones before Phase 1 (spike).
 - Triggers: car Bluetooth or Android Auto connecting, driving detection, Quick Settings tile, home-screen widget (UI-6).
 - At home the camera joins home Wi-Fi itself and syncs events to the owner's own server.
 - Conditions found in AOSP source (not yet tested on a phone; see [spikes/connect/README.md](../spikes/connect/README.md)):
@@ -125,3 +125,24 @@ Budgets (first targets, measured in Phase 0): our services under 15% CPU while r
 1. ~~Apply review changes to the design canvas~~ done 18 Dec 2026 (canvas version `1797536476-c40f`).
 2. Connection spike app: built 18 Dec 2026 in [spikes/connect/](../spikes/connect/) (not yet run). Owner: install it on each phone and run it against any 5 GHz access point, then fill in the results table in its README.
 3. Phase 0 checklist for the owner's camera: written 18 Dec 2026 as [PHASE0.md](PHASE0.md), with read-only scripts in [tools/phase0/](../tools/phase0/README.md) (not yet run on the camera). Owner: steps 1–7, then decide D14 before step 8.
+
+## §11 Security additions (D17)
+
+Already in the design: a random per-camera hotspot passphrase, HMAC-signed requests with replay protection, per-phone revocation and *Forget all* with a passphrase rotation, signed Incident packs, signed updates with an anti-rollback counter, telnet and shared SSH keys removed in Phase 1, and app backups off.
+
+| # | Threat | Addition | Phase |
+|---|---|---|---|
+| S1 | Someone on the hotspot | Only camweb's port is reachable: stock services (live555 RTSP on 554, vendor CGI) blocked by firewall, or bound to loopback. On stock firmware, as far as Phase 0 shows the kernel allows | 1 (stopgap on stock firmware if possible) |
+| S2 | Someone on the hotspot | Replace the stock hotspot passphrase (`12345678`) with the per-camera one | 1 (stopgap if Phase 0 finds where stock keeps it) |
+| S3 | Someone on the hotspot | CCMP only (stock 5 GHz allows TKIP), WPA3-SAE and protected management frames where the SSV6006 driver supports them | 1 (`netd`) |
+| S4 | Someone on the hotspot | Pairing by QR code and camera button (UI-12); the hotspot never runs open | 1 |
+| S5 | Someone on the hotspot | Back-off after repeated bad signatures per source address | 1 (camweb) |
+| S6 | Camera or SD card stolen | Keys in the UBI `data` volume, never on the FAT card | 1 |
+| S7 | Camera or SD card stolen | Optional encrypted recordings (ChaCha20, no AES instructions), off by default; cost measured first | 2 |
+| S8 | Camera or SD card stolen | No secure boot is possible (stock U-Boot checks only an MD5 trailer and is never rewritten): physical access means full control. Documented, not hidden | — |
+| S9 | Phone lost | *Paired phones* screen (list, revoke, *Forget all*); biometric or device credential for format, factory reset, delete, revoke and settings. Viewing stays possible on a locked phone (Android Auto) | 4 |
+| S10 | Phone lost | 10-second Wi-Fi-button hold as *Forget all* on the camera (waiting for the owner) | 3 |
+| S11 | Evidence disputes | Hash-chained activity log (deletes, formats, settings changes); GPS time beside the camera clock in Incident packs; locked clips need the phone credential plus a camera button press to delete | 2–3 |
+| S12 | Privacy | GPS-log retention setting; strip location from exported clips; microphone indicator on the camera display | 2–4 |
+| S13 | Supply chain | Update-signing and APK-signing keys kept offline (hardware key), never in CI secrets; `cargo-deny` and `cargo-audit` in CI; build provenance on GitHub releases; reproducible builds | 1 |
+| S14 | Hardening | Fuzz the HTTP and pairing parsers; services run as non-root users with only the capabilities they need; the app's artwork provider refuses unidentified callers | 1–2 |
