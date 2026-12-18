@@ -32,6 +32,7 @@ pub mod media;
 pub mod pairing;
 pub mod pairing_qr;
 pub mod time;
+pub mod voicepack;
 
 #[cfg(feature = "client")]
 pub mod client;

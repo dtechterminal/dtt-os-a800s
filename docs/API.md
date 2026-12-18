@@ -71,7 +71,7 @@ Any status ≥ 400 that has a body uses:
 
 | HTTP | Codes |
 |---|---|
-| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting` |
+| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting`, `bad_voice_pack` |
 | 401 | `auth_required`, `unknown_key`, `bad_signature`, `stale_epoch`, `clock_skew`, `replay`, `session_expired` |
 | 403 | `csrf_header_missing`, `origin_mismatch`, `host_not_allowed`, `not_on_hotspot`, `pairing_denied` |
 | 404 | `not_found`, `no_thumbnail`, `not_hashed` |
@@ -254,7 +254,7 @@ All authenticated clients have the same rights in v1.
  "epoch": "5e560bcdeef6592b", "time": "2026-12-18T09:00:00Z", "time_valid": false,
  "paired": true, "pairing": {"state": "open", "code_expires_in_s": 87, "attempts_left": 5},
  "web_login": {"state": "closed"}, "features": ["events", "live", "files", "gps", "settings",
- "actions", "time", "network", "clients", "update"]}
+ "actions", "time", "network", "clients", "update", "voice"]}
 ```
 
 ### 4.2 Signature
@@ -704,6 +704,23 @@ The SSID and BSSID are fixed (CONTRACTS) and cannot be changed through the API.
 - `GET /api/v1/clients` → `[{"kid": "…", "kind": "phone|browser", "name": "…", "created_at": "…", "last_seen_at": "…", "current": true}]`.
 - `DELETE /api/v1/clients/{kid}` → 200 `{"ok": true}` (§3.5).
 
+### 10.6 Voice (UI-13)
+
+The camera speaks its prompts from one voice pack. Firmware carries a built-in English pack; a paired phone can replace it with any valid pack and put the built-in one back. The format is `dtt_core::voicepack` (CONTRACTS, Voice prompts): `DTTVOX01`, a JSON header, then 16 kHz mono IMA ADPCM clips. A pack's id is the SHA-256 of the file.
+
+- `GET /api/v1/voice` →
+  ```json
+  {"active": {"id": "9f2c…", "language": "hi", "label": "हिन्दी · Ritu", "source": "sarvam:bulbul:v4-flash:ritu_hi_customer:pace1", "builtin": false, "clips": 43},
+   "builtin": {"id": "51ab…", "language": "en", "label": "English · Simran"},
+   "required": ["rec_started", "…"], "max_bytes": 4194304}
+  ```
+  `required` lists the clip ids this firmware plays; a pack without one of them is refused.
+- `PUT /api/v1/voice/pack`, body the pack (`Content-Type: application/octet-stream`, at most `max_bytes`, signed like any body, §4) → 200 with the `GET` document. The camera checks the whole pack (format, header, every clip's hash and audio format, every required id) before writing anything, then replaces the active pack atomically; the next prompt uses it. A pack already active is a 200 with no change.
+  - 400 `bad_voice_pack` with `details.reason` (e.g. `"clip digit_4: sha256 differs"`); 413 `too_large`.
+- `DELETE /api/v1/voice/pack` → 200 with the `GET` document, the built-in pack active again. Also what *Factory reset* does.
+- Mode, volume and the parked warning stay ordinary settings (§10.1): `voice.mode`, `voice.volume`, `voice.deter`.
+- The app keeps the camera in its own language unless the owner picked a voice by hand: English means the built-in pack, any other language the pack the app carries for it.
+
 ---
 
 ## 11. Updates (D5)
@@ -768,6 +785,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `PUT /api/v1/time` | auth | 10.3 |
 | `GET /api/v1/network`, `PUT`/`DELETE /api/v1/network/home`, `POST /api/v1/network/hotspot/rotate` | auth (rotate: hotspot only) | 10.4 |
 | `GET /api/v1/clients`, `DELETE /api/v1/clients/{kid}` | auth | 10.5 |
+| `GET /api/v1/voice`, `PUT /api/v1/voice/pack`, `DELETE /api/v1/voice/pack` | auth | 10.6 |
 | `GET /api/v1/update`, `PUT`/`GET`/`DELETE /api/v1/update/package/{sha256}`, `POST /api/v1/update/install` | auth | 11 |
 | `GET /api/v1/debug/*` | auth, development builds only | 13 |
 | `POST /api/v1/debug/pairing/open`, `/pairing/approve`, `/pairing/deny`, `/web-login/open` | mock only, loopback only, no auth (stand-ins for the camera display) | camweb README |

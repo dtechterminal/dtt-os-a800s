@@ -1,0 +1,463 @@
+//! Voice packs (UI-13): the camera's spoken prompts in one file, replaceable from the app.
+//!
+//! The camera ships with a built-in English pack. A paired phone can replace it with any pack
+//! (`PUT /api/v1/voice/pack`, API §10.6) and put English back (`DELETE`). One format serves
+//! the firmware's built-in pack, the packs the app carries, and `tools/voicegen`, which makes
+//! them all.
+//!
+//! ```text
+//! "DTTVOX01"                  8 bytes
+//! header length               u32 little-endian, at most 64 KiB
+//! header                      UTF-8 JSON, see [`Header`]
+//! clips                       each clip's bytes, in header order, nothing after the last
+//! ```
+//!
+//! A clip is a 16 kHz mono IMA ADPCM WAV (format 0x0011, 256-byte blocks, 505 samples a
+//! block), at most [`MAX_CLIP_MS`] long. The pack's id is the SHA-256 of the whole file.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+pub const MAGIC: &[u8; 8] = b"DTTVOX01";
+pub const VERSION: u32 = 1;
+pub const MAX_PACK_BYTES: usize = 4 << 20;
+pub const MAX_HEADER_BYTES: usize = 64 << 10;
+pub const MAX_CLIPS: usize = 256;
+pub const MAX_CLIP_MS: u32 = 15_000;
+pub const SAMPLE_RATE: u32 = 16_000;
+const BLOCK_ALIGN: u16 = 256;
+const SAMPLES_PER_BLOCK: u16 = 505;
+
+/// Every clip a pack must have: the ids in `voice/catalog.toml` (voicegen's tests keep the two
+/// equal). A pack may carry more, for newer firmware; the camera ignores ids it does not use.
+pub const REQUIRED_CLIPS: &[&str] = &[
+    "rec_started",
+    "rec_stopped",
+    "card_missing",
+    "card_error",
+    "card_slow",
+    "card_full_locked",
+    "card_formatted",
+    "rear_lost",
+    "rear_back",
+    "heat_live_off",
+    "heat_fps",
+    "heat_shutdown",
+    "power_low",
+    "clip_saved",
+    "event_locked",
+    "photo_taken",
+    "mic_on",
+    "mic_off",
+    "pair_request",
+    "pair_press",
+    "pair_done",
+    "pair_denied",
+    "phones_forgotten",
+    "auth_attack",
+    "update_done",
+    "shutting_down",
+    "parking_start",
+    "parked_none",
+    "parked_one",
+    "parked_many_pre",
+    "parked_many_post",
+    "deter",
+    "digit_0",
+    "digit_1",
+    "digit_2",
+    "digit_3",
+    "digit_4",
+    "digit_5",
+    "digit_6",
+    "digit_7",
+    "digit_8",
+    "digit_9",
+    "more_than_nine",
+];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Header {
+    pub v: u32,
+    /// BCP 47 primary language: `en`, `hi`.
+    pub language: String,
+    /// What the app shows, e.g. `English · Simran`. At most 64 characters.
+    pub label: String,
+    /// Where the audio came from, e.g. `sarvam:bulbul:v4-flash:simran_en_customer:pace1`.
+    pub source: String,
+    pub clips: Vec<ClipEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipEntry {
+    pub id: String,
+    pub len: u32,
+    pub sha256: String,
+    /// Decoded length, from the WAV's `fact` chunk.
+    pub samples: u32,
+}
+
+/// A checked pack: its header, where each clip sits in the file, and its id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pack {
+    pub header: Header,
+    /// `(offset, len)` of each clip in the file, in header order.
+    pub spans: Vec<(usize, usize)>,
+    /// SHA-256 of the whole file, lowercase hex.
+    pub id: String,
+}
+
+impl Pack {
+    pub fn clip<'a>(&self, file: &'a [u8], id: &str) -> Option<&'a [u8]> {
+        let i = self.header.clips.iter().position(|c| c.id == id)?;
+        let (o, l) = self.spans[i];
+        file.get(o..o + l)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackError {
+    TooLarge,
+    BadMagic,
+    BadHeader(String),
+    MissingClip(String),
+    BadClip { id: String, reason: String },
+    TrailingBytes,
+}
+
+impl PackError {
+    /// The `details.reason` the API returns with `bad_voice_pack`.
+    pub fn reason(&self) -> String {
+        match self {
+            PackError::TooLarge => format!("larger than {MAX_PACK_BYTES} bytes"),
+            PackError::BadMagic => "not a DTTVOX01 voice pack".into(),
+            PackError::BadHeader(m) => format!("header: {m}"),
+            PackError::MissingClip(id) => format!("clip {id} missing"),
+            PackError::BadClip { id, reason } => format!("clip {id}: {reason}"),
+            PackError::TrailingBytes => "bytes after the last clip".into(),
+        }
+    }
+}
+
+impl std::fmt::Display for PackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason())
+    }
+}
+
+impl std::error::Error for PackError {}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+pub fn sha256_hex(b: &[u8]) -> String {
+    hex(&Sha256::digest(b))
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Checks one clip is a 16 kHz mono IMA ADPCM WAV of sensible length; returns its sample count.
+pub fn check_clip(wav: &[u8]) -> Result<u32, String> {
+    if wav.len() < 12 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return Err("not a WAV file".into());
+    }
+    let (mut fmt, mut fact, mut data) = (None, None, None);
+    let mut p = 12usize;
+    while p + 8 <= wav.len() {
+        let id = &wav[p..p + 4];
+        let len = u32::from_le_bytes(wav[p + 4..p + 8].try_into().unwrap()) as usize;
+        let body = wav
+            .get(p + 8..p + 8 + len)
+            .ok_or("chunk runs past the end")?;
+        match id {
+            b"fmt " => fmt = Some(body),
+            b"fact" => fact = Some(body),
+            b"data" => data = Some(body),
+            _ => {}
+        }
+        p += 8 + len + len % 2;
+    }
+    let fmt = fmt.ok_or("no fmt chunk")?;
+    let data = data.ok_or("no data chunk")?;
+    let fact = fact.filter(|f| f.len() >= 4).ok_or("no fact chunk")?;
+    let u16at = |i: usize| u16::from_le_bytes([fmt[i], fmt[i + 1]]);
+    if fmt.len() < 20
+        || u16at(0) != 0x0011
+        || u16at(2) != 1
+        || u32::from_le_bytes(fmt[4..8].try_into().unwrap()) != SAMPLE_RATE
+        || u16at(12) != BLOCK_ALIGN
+        || u16at(14) != 4
+        || u16at(18) != SAMPLES_PER_BLOCK
+    {
+        return Err("not 16 kHz mono IMA ADPCM with 256-byte blocks".into());
+    }
+    let samples = u32::from_le_bytes(fact[0..4].try_into().unwrap());
+    let blocks = data.len().div_ceil(BLOCK_ALIGN as usize) as u64;
+    if samples == 0 || samples as u64 > blocks * SAMPLES_PER_BLOCK as u64 {
+        return Err("sample count does not match the data".into());
+    }
+    if samples as u64 * 1000 > MAX_CLIP_MS as u64 * SAMPLE_RATE as u64 {
+        return Err(format!("longer than {MAX_CLIP_MS} ms"));
+    }
+    if data
+        .chunks(BLOCK_ALIGN as usize)
+        .any(|b| b.len() >= 4 && b[2] > 88)
+    {
+        return Err("bad ADPCM step index".into());
+    }
+    Ok(samples)
+}
+
+/// Builds a pack. `clips` are `(id, wav)`; the header's clip list is filled in from them.
+pub fn build(
+    language: &str,
+    label: &str,
+    source: &str,
+    clips: &[(String, Vec<u8>)],
+) -> Result<Vec<u8>, PackError> {
+    let mut entries = Vec::with_capacity(clips.len());
+    for (id, wav) in clips {
+        let samples = check_clip(wav).map_err(|reason| PackError::BadClip {
+            id: id.clone(),
+            reason,
+        })?;
+        entries.push(ClipEntry {
+            id: id.clone(),
+            len: wav.len() as u32,
+            sha256: sha256_hex(wav),
+            samples,
+        });
+    }
+    let header = Header {
+        v: VERSION,
+        language: language.into(),
+        label: label.into(),
+        source: source.into(),
+        clips: entries,
+    };
+    let h = serde_json::to_vec(&header).map_err(|e| PackError::BadHeader(e.to_string()))?;
+    let mut out = Vec::new();
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&(h.len() as u32).to_le_bytes());
+    out.extend_from_slice(&h);
+    for (_, wav) in clips {
+        out.extend_from_slice(wav);
+    }
+    parse(&out)?;
+    Ok(out)
+}
+
+/// Parses and checks a whole pack: format, header, every required clip present, every clip's
+/// hash and audio format.
+pub fn parse(file: &[u8]) -> Result<Pack, PackError> {
+    if file.len() > MAX_PACK_BYTES {
+        return Err(PackError::TooLarge);
+    }
+    if file.len() < 12 || &file[..8] != MAGIC {
+        return Err(PackError::BadMagic);
+    }
+    let hlen = u32::from_le_bytes(file[8..12].try_into().unwrap()) as usize;
+    if hlen > MAX_HEADER_BYTES || 12 + hlen > file.len() {
+        return Err(PackError::BadHeader("length out of range".into()));
+    }
+    let header: Header = serde_json::from_slice(&file[12..12 + hlen])
+        .map_err(|e| PackError::BadHeader(e.to_string()))?;
+    if header.v != VERSION {
+        return Err(PackError::BadHeader(format!(
+            "version {} not supported",
+            header.v
+        )));
+    }
+    let lang_ok = (2..=3).contains(&header.language.len())
+        && header.language.bytes().all(|b| b.is_ascii_lowercase());
+    if !lang_ok {
+        return Err(PackError::BadHeader(
+            "language must be 2-3 lowercase letters".into(),
+        ));
+    }
+    if header.label.trim().is_empty()
+        || header.label.chars().count() > 64
+        || header.label.chars().any(char::is_control)
+    {
+        return Err(PackError::BadHeader(
+            "label must be 1-64 printable characters".into(),
+        ));
+    }
+    if header.source.len() > 128 || header.source.chars().any(char::is_control) {
+        return Err(PackError::BadHeader("source too long".into()));
+    }
+    if header.clips.len() > MAX_CLIPS {
+        return Err(PackError::BadHeader(format!("more than {MAX_CLIPS} clips")));
+    }
+    let mut seen = BTreeSet::new();
+    let mut spans = Vec::with_capacity(header.clips.len());
+    let mut off = 12 + hlen;
+    for c in &header.clips {
+        if !valid_id(&c.id) || !seen.insert(c.id.as_str()) {
+            return Err(PackError::BadHeader(format!(
+                "clip id {:?} invalid or repeated",
+                c.id
+            )));
+        }
+        let len = c.len as usize;
+        let wav = file.get(off..off + len).ok_or(PackError::BadClip {
+            id: c.id.clone(),
+            reason: "runs past the end".into(),
+        })?;
+        let bad = |reason: String| PackError::BadClip {
+            id: c.id.clone(),
+            reason,
+        };
+        if sha256_hex(wav) != c.sha256 {
+            return Err(bad("sha256 differs".into()));
+        }
+        let samples = check_clip(wav).map_err(bad)?;
+        if samples != c.samples {
+            return Err(PackError::BadClip {
+                id: c.id.clone(),
+                reason: "samples differ from the header".into(),
+            });
+        }
+        spans.push((off, len));
+        off += len;
+    }
+    if off != file.len() {
+        return Err(PackError::TrailingBytes);
+    }
+    if let Some(m) = REQUIRED_CLIPS.iter().find(|id| !seen.contains(**id)) {
+        return Err(PackError::MissingClip((*m).to_string()));
+    }
+    Ok(Pack {
+        header,
+        spans,
+        id: sha256_hex(file),
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A valid tiny clip: one ADPCM block of silence-ish samples.
+    pub fn test_clip(samples: u32) -> Vec<u8> {
+        let blocks = (samples as usize)
+            .div_ceil(SAMPLES_PER_BLOCK as usize)
+            .max(1);
+        let data_len = blocks * BLOCK_ALIGN as usize;
+        let mut w = Vec::new();
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&((4 + 28 + 12 + 8 + data_len) as u32).to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&20u32.to_le_bytes());
+        for v in [0x11u16, 1] {
+            w.extend_from_slice(&v.to_le_bytes());
+        }
+        w.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+        w.extend_from_slice(&8110u32.to_le_bytes());
+        for v in [BLOCK_ALIGN, 4, 2, SAMPLES_PER_BLOCK] {
+            w.extend_from_slice(&v.to_le_bytes());
+        }
+        w.extend_from_slice(b"fact");
+        w.extend_from_slice(&4u32.to_le_bytes());
+        w.extend_from_slice(&samples.to_le_bytes());
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&(data_len as u32).to_le_bytes());
+        w.extend(std::iter::repeat_n(0x11u8, data_len));
+        w
+    }
+
+    pub fn test_pack(language: &str) -> Vec<u8> {
+        let clips: Vec<(String, Vec<u8>)> = REQUIRED_CLIPS
+            .iter()
+            .map(|id| (id.to_string(), test_clip(400)))
+            .collect();
+        build(language, "Test voice", "test", &clips).unwrap()
+    }
+
+    #[test]
+    fn build_then_parse_round_trips() {
+        let f = test_pack("hi");
+        let p = parse(&f).unwrap();
+        assert_eq!(p.header.language, "hi");
+        assert_eq!(p.header.clips.len(), REQUIRED_CLIPS.len());
+        assert_eq!(p.id, sha256_hex(&f));
+        assert_eq!(p.clip(&f, "rear_lost").unwrap(), test_clip(400).as_slice());
+        assert!(p.clip(&f, "nope").is_none());
+    }
+
+    #[test]
+    fn every_kind_of_damage_is_refused() {
+        let f = test_pack("en");
+        assert_eq!(
+            parse(&f[..f.len() - 1]).unwrap_err().reason(),
+            "clip more_than_nine: runs past the end"
+        );
+        let mut extra = f.clone();
+        extra.push(0);
+        assert_eq!(parse(&extra), Err(PackError::TrailingBytes));
+        let mut magic = f.clone();
+        magic[7] = b'2';
+        assert_eq!(parse(&magic), Err(PackError::BadMagic));
+        let mut flipped = f.clone();
+        let n = flipped.len();
+        flipped[n - 10] ^= 1;
+        assert!(
+            matches!(parse(&flipped), Err(PackError::BadClip { reason, .. }) if reason == "sha256 differs")
+        );
+        assert_eq!(
+            parse(&vec![0u8; MAX_PACK_BYTES + 1]),
+            Err(PackError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn missing_required_clip_and_bad_audio_are_refused() {
+        let short: Vec<(String, Vec<u8>)> = REQUIRED_CLIPS[1..]
+            .iter()
+            .map(|id| (id.to_string(), test_clip(400)))
+            .collect();
+        assert_eq!(
+            build("en", "x", "t", &short),
+            Err(PackError::MissingClip("rec_started".into()))
+        );
+        let mut pcm = test_clip(400);
+        pcm[20] = 1; // PCM tag
+        assert!(check_clip(&pcm).is_err());
+        let too_long = test_clip(16_000 * 16);
+        assert!(check_clip(&too_long).unwrap_err().contains("longer"));
+        let mut clips: Vec<(String, Vec<u8>)> = REQUIRED_CLIPS
+            .iter()
+            .map(|id| (id.to_string(), test_clip(400)))
+            .collect();
+        clips.push(("Bad-Id".into(), test_clip(400)));
+        assert!(matches!(
+            build("en", "x", "t", &clips),
+            Err(PackError::BadHeader(_))
+        ));
+        assert!(matches!(
+            build("english", "x", "t", &clips[..REQUIRED_CLIPS.len()]),
+            Err(PackError::BadHeader(_))
+        ));
+    }
+
+    #[test]
+    fn extra_clips_for_newer_firmware_are_kept() {
+        let mut clips: Vec<(String, Vec<u8>)> = REQUIRED_CLIPS
+            .iter()
+            .map(|id| (id.to_string(), test_clip(400)))
+            .collect();
+        clips.push(("lane_departure".into(), test_clip(800)));
+        let f = build("hi", "Ritu", "t", &clips).unwrap();
+        assert!(parse(&f).unwrap().clip(&f, "lane_departure").is_some());
+    }
+}

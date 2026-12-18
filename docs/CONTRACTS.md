@@ -124,9 +124,11 @@ Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 b
 
 | Identifier | Value | Used by |
 |---|---|---|
-| Clips | `voice/clips/<lang>/<id>.wav`, 16 kHz mono IMA ADPCM (256-byte blocks), listed with sha256 in `voice/clips/manifest.json`; ids and text in `voice/catalog.toml`. Installed under `/pkg/<slot>/voice/` | recorderd (plays), voicegen (makes) |
-| Languages | `en`, `hi` | app, recorderd |
-| Settings | `voice.mode` `off`/`important`/`all` (default `important`); `voice.volume` 0–100 (default 70); `voice.language` `en`/`hi` (default `en`; the app sets it to its own language on every connect and when the app language changes; not shown as a form field); `voice.deter` bool (parked "this vehicle is being recorded", default off) | recorderd, app |
+| Clips | `voice/clips/<lang>/<id>.wav`, 16 kHz mono IMA ADPCM (256-byte blocks), listed with sha256 in `voice/clips/manifest.json`; ids and text in `voice/catalog.toml` (= `dtt_core::voicepack::REQUIRED_CLIPS`) | voicegen |
+| Voice pack | `DTTVOX01` + u32 LE header length + JSON header (`v`, `language`, `label`, `source`, `clips[{id, len, sha256, samples}]`) + the clips in header order; at most 4 MiB, 256 clips, 15 s a clip; id = SHA-256 of the file (`dtt_core::voicepack`). Made by `voicegen pack` into `voice/packs/<lang>.dttvoice` | voicegen, camweb, app, recorderd |
+| Packs on the camera | Built-in: `/pkg/<slot>/voice/en.dttvoice` (English, Simran). Active: `/data/voice/active.dttvoice` when the app installed one, else the built-in. camweb writes `active.dttvoice.tmp`, fsyncs, renames; recorderd re-reads the pack before each prompt when its mtime changed | camweb, recorderd |
+| Packs in the app | Assets `voice/<lang>.dttvoice` for every pack except built-in English; the app installs the one for its language, or `DELETE`s back to English (API §10.6) | app |
+| Settings | `voice.mode` `off`/`important`/`all` (default `important`); `voice.volume` 0–10 (default 7); `voice.deter` bool (parked "this vehicle is being recorded", default off) | recorderd, app |
 | Say request | JSON line to the audio owner: `{"v":1,"say":["pair_request","digit_4","digit_7","digit_1","digit_9","pair_press"],"level":"important"}`. Unknown ids refuse the whole request. `important` pre-empts `all`; the same sequence is not repeated within 30 s; at most 3 queued | shell, powerd, netd, camweb → recorderd |
 | Recording | The mic track is muted while a prompt plays, so prompts never end up in clips | recorderd |
 | Sequences | Pairing: `pair_request` + four `digit_*` + `pair_press`. Parking summary: `parked_none`, or `parked_one`, or `parked_many_pre` + `digit_2`…`digit_9` or `more_than_nine` + `parked_many_post` | shell, recorderd |
