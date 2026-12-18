@@ -136,6 +136,8 @@ dependencies {
     implementation(libs.profileinstaller)
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
+    // Newer WorkManager than Glance asks for: see the note on "work" in libs.versions.toml.
+    implementation(libs.work.runtime)
     // Maps (README "Maps"): MapLibre Native, BSD-2-Clause. Brings OkHttp/Okio, Timber, Gson and
     // MapLibre's geojson/turf (Apache-2.0) and gestures (BSD-2-Clause). No Play Services, no Mapbox SDK.
     implementation(libs.maplibre.android)

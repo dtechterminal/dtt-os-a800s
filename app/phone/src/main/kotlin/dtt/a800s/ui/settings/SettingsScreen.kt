@@ -1,13 +1,12 @@
 package dtt.a800s.ui.settings
 
-import dtt.a800s.ui.haptics.rememberHaptics
-import dtt.a800s.ui.haptics.HapticEvent
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -47,9 +46,11 @@ import dtt.a800s.media.RearMedia
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
+import dtt.a800s.ui.common.LazySubScreen
 import dtt.a800s.ui.common.SectionTitle
-import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.rememberUserGate
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.rememberHaptics
 
 class SettingsNav(val back: () -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit, val phones: () -> Unit, val voice: () -> Unit)
 
@@ -72,70 +73,89 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
         vm.prefs.setConnectWithCar(granted)
     }
 
-    SubScreen("Settings", nav.back) {
+    // Lazy: predictive back from a sub-screen composes this screen in the gesture's first frame.
+    LazySubScreen("Settings", nav.back) {
         ui.message?.let { m ->
-            Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(m, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = vm::messageShown) { Text("OK") }
+            item(key = "message") {
+                Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(m, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = vm::messageShown) { Text("OK") }
+                }
             }
         }
         // Camera settings come from the camera's own schema (API §10.1); the app hardcodes none.
         val doc = ui.doc
         if (doc == null) {
-            SectionTitle("Camera")
-            Text("Connect to the camera to change its settings.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            item(key = "camera-offline") {
+                Column {
+                    SectionTitle("Camera")
+                    Text("Connect to the camera to change its settings.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         } else {
             ui.groups.forEach { (group, specs) ->
-                SectionTitle(group)
+                item(key = "group-$group") {
+                    Column {
+                        SectionTitle(group)
+                        CardGroup {
+                            specs.forEach { spec -> SettingRow(spec, doc.values[spec.id], pending = spec.id in ui.pending, onSet = { set(spec.id, spec.label, it) }, onChoose = { choosing = spec }) }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "this-phone") {
+            Column {
+                SectionTitle("This phone")
                 CardGroup {
-                    specs.forEach { spec -> SettingRow(spec, doc.values[spec.id], pending = spec.id in ui.pending, onSet = { set(spec.id, spec.label, it) }, onChoose = { choosing = spec }) }
+                    ToggleRow(DttIcons.Bluetooth, "Connect when I get in the car", "When the phone joins the car's Bluetooth or Android Auto", car) { on ->
+                        if (on && Build.VERSION.SDK_INT >= 31 &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            btPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        } else {
+                            vm.prefs.setConnectWithCar(on)
+                        }
+                    }
+                    InfoRow(DttIcons.Car, "Connect when driving starts", "Needs Google Play services activity recognition, which this app doesn't use") {
+                        Switch(checked = false, onCheckedChange = null, enabled = false)
+                    }
+                    ToggleRow(DttIcons.Moon, "Dark theme", "Always dark, also when the phone is light", dark, onChange = vm.prefs::setDarkTheme)
+                    ToggleRow(
+                        DttIcons.Gps, "Map tiles from OpenStreetMap",
+                        if (tiles) "Trip and clip maps load map pictures from openstreetmap.org, which tells it roughly where you drove"
+                        else "Routes are drawn on a plain background; nothing is fetched",
+                        tiles, onChange = vm.prefs::setMapTiles,
+                    )
+                    NavRow(DttIcons.Bell, "Notification, tile and widget", "Quick ways to reach the camera", nav.system)
+                    // Android Auto shows both: "A800S rear" (this app, the media card) and "A800S live"
+                    // (the dtt.a800s.live package, the live view). Only the card's picture is a choice.
+                    NavRow(DttIcons.Car, "Android Auto media card picture", picture.label + when (picture) {
+                        RearMedia.Picture.FIT -> ": the whole picture, smaller, on a blurred backdrop"
+                        RearMedia.Picture.CROP_4_3 -> ": the middle of the picture, as wide as the card"
+                        RearMedia.Picture.SQUARE -> ": the middle of the picture filling the card"
+                    }) { choosingPicture = true }
                 }
             }
         }
 
-        SectionTitle("This phone")
-        CardGroup {
-            ToggleRow(DttIcons.Bluetooth, "Connect when I get in the car", "When the phone joins the car's Bluetooth or Android Auto", car) { on ->
-                if (on && Build.VERSION.SDK_INT >= 31 &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    btPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                } else {
-                    vm.prefs.setConnectWithCar(on)
+        item(key = "camera") {
+            Column {
+                SectionTitle("Camera")
+                CardGroup {
+                    NavRow(DttIcons.Info, "Health", "Storage, heat, power, GPS", nav.health)
+                    if (Feature.UPDATE in ui.features) NavRow(DttIcons.Update, "Software update", null, nav.update)
+                    if (Feature.ACTIONS in ui.features) {
+                        NavRow(DttIcons.Camera, "Restart camera", null) { vm.action(CameraAction.REBOOT) }
+                        NavRow(DttIcons.Storage, "Format card", "Erases every clip, also locked ones") { confirm = CameraAction.FORMAT_SD }
+                        NavRow(DttIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET }
+                    }
+                    if (Feature.VOICE in ui.features) NavRow(DttIcons.Speaker, "Camera voice", "Spoken warnings from the camera's own speaker, in your language", nav.voice)
+                    if (Feature.CLIENTS in ui.features) NavRow(DttIcons.Shield, "Paired phones", "Who the camera accepts; remove a lost phone", nav.phones)
+                    NavRow(DttIcons.Link, "Unpair ${ui.cameraName ?: "camera"}", "The camera forgets this phone, and this phone forgets the camera") { unpair = true }
                 }
             }
-            InfoRow(DttIcons.Car, "Connect when driving starts", "Needs Google Play services activity recognition, which this app doesn't use") {
-                Switch(checked = false, onCheckedChange = null, enabled = false)
-            }
-            ToggleRow(DttIcons.Moon, "Dark theme", "Always dark, also when the phone is light", dark, onChange = vm.prefs::setDarkTheme)
-            ToggleRow(
-                DttIcons.Gps, "Map tiles from OpenStreetMap",
-                if (tiles) "Trip and clip maps load map pictures from openstreetmap.org, which tells it roughly where you drove"
-                else "Routes are drawn on a plain background; nothing is fetched",
-                tiles, onChange = vm.prefs::setMapTiles,
-            )
-            NavRow(DttIcons.Bell, "Notification, tile and widget", "Quick ways to reach the camera", nav.system)
-            // Android Auto shows both: "A800S rear" (this app, the media card) and "A800S live"
-            // (the dtt.a800s.live package, the live view). Only the card's picture is a choice.
-            NavRow(DttIcons.Car, "Android Auto media card picture", picture.label + when (picture) {
-                RearMedia.Picture.FIT -> ": the whole picture, smaller, on a blurred backdrop"
-                RearMedia.Picture.CROP_4_3 -> ": the middle of the picture, as wide as the card"
-                RearMedia.Picture.SQUARE -> ": the middle of the picture filling the card"
-            }) { choosingPicture = true }
-        }
-
-        SectionTitle("Camera")
-        CardGroup {
-            NavRow(DttIcons.Info, "Health", "Storage, heat, power, GPS", nav.health)
-            if (Feature.UPDATE in ui.features) NavRow(DttIcons.Update, "Software update", null, nav.update)
-            if (Feature.ACTIONS in ui.features) {
-                NavRow(DttIcons.Camera, "Restart camera", null) { vm.action(CameraAction.REBOOT) }
-                NavRow(DttIcons.Storage, "Format card", "Erases every clip, also locked ones") { confirm = CameraAction.FORMAT_SD }
-                NavRow(DttIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET }
-            }
-            if (Feature.VOICE in ui.features) NavRow(DttIcons.Speaker, "Camera voice", "Spoken warnings from the camera's own speaker, in your language", nav.voice)
-            if (Feature.CLIENTS in ui.features) NavRow(DttIcons.Shield, "Paired phones", "Who the camera accepts; remove a lost phone", nav.phones)
-            NavRow(DttIcons.Link, "Unpair ${ui.cameraName ?: "camera"}", "The camera forgets this phone, and this phone forgets the camera") { unpair = true }
         }
     }
 

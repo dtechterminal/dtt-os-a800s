@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -102,6 +104,26 @@ fun SubScreen(
                 content()
                 Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
             }
+        }
+    }
+}
+
+/**
+ * [SubScreen] for long screens: a lazy list, so only the rows on screen are composed. That matters
+ * most during predictive back, when the screen underneath is composed in the gesture's first
+ * frame; its scroll position is saved, so only the rows the owner left in view are built.
+ */
+@Composable
+fun LazySubScreen(
+    title: String,
+    onBack: () -> Unit,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: LazyListScope.() -> Unit,
+) {
+    SubScreen(title, onBack, actions, scroll = false) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            content()
+            item(key = "bottom-inset") { Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars)) }
         }
     }
 }
