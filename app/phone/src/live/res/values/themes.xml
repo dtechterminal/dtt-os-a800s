@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light variants for light car themes, dark variants for the usual dark one; CarTint keeps
+         them contrast-safe (unit-tested). -->
+    <color name="car_accent_dark">#FFBAC3FF</color>
+    <color name="car_heat">#FF8B5000</color>
+    <color name="car_heat_dark">#FFFFB870</color>
+
+    <!-- Car App Library: primary indigo, secondary heat amber; host checks contrast and may fall back. -->
+    <style name="Theme.Dtt.CarApp">
+        <item name="carColorPrimary">@color/car_accent</item>
+        <item name="carColorPrimaryDark">@color/car_accent_dark</item>
+        <item name="carColorSecondary">@color/car_heat</item>
+        <item name="carColorSecondaryDark">@color/car_heat_dark</item>
+    </style>
+</resources>

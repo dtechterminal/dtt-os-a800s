@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android Auto media apps: colorAccent styles the playback controls (indigo, UI-1). -->
+    <style name="Theme.Dtt.Car">
+        <item name="android:colorAccent">@color/car_accent</item>
+    </style>
+</resources>

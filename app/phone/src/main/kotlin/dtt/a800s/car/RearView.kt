@@ -54,6 +54,98 @@ object Letterbox {
 }
 
 /**
+ * Where the rear view's video goes on the car's map surface (Car App Library 1.8.0, POI).
+ *
+ * The host always keeps a content card on the left of a `MapWithContentTemplate` (the template
+ * cannot be built without one, and POI apps get no template without it), and reports the
+ * **visible area** as the column to the right of that card: 376×720 of an 860×720 surface at
+ * 1280×720, so a 16:9 picture is only 376×211 there.
+ *
+ * - Normal: the video is letterboxed into the visible area, as the host asks.
+ * - Full screen: no card. A `MapWithContentTemplate` must have content, but a `MessageTemplate`
+ *   with a blank message and no header draws nothing but the content card at its smallest, an
+ *   empty 50 px circle in the top left corner (DHU, Android Auto 2026). The host still reports
+ *   the visible area as if a card were there, so the video ignores its left and top: it spans
+ *   our area from the top to the visible bottom (at 800×480 a bar of app icons covers the
+ *   bottom) and up to the widest right edge the host has reported, letterboxed and centred. At
+ *   1280×720 that is 772×434 at (0, 143); at 800×480, 696×392 at (14, 0). The floating buttons
+ *   are the template's action strip, top right: while they show the host moves the visible
+ *   top to 80, and it doesn't report when they hide, hence the top is ignored.
+ */
+object RearLayout {
+    /**
+     * Android Auto's own card geometry, measured in the DHU at 160 dpi (so px = dp): cards have a
+     * 24 dp corner radius and a 2 px border, and the host leaves a 12 dp gap between the content
+     * card and the visible area. The normal view's video frame uses the same gap on its other
+     * sides and the same radius, so it reads as one more card.
+     */
+    const val GAP_DP = 12
+    const val RADIUS_DP = 24
+
+    /**
+     * [inset]: the gap kept inside the visible area on the right, top and bottom in the normal
+     * view (the host already leaves it on the left, beside its card). Full screen has none.
+     */
+    fun videoBox(fullScreen: Boolean, surfaceW: Int, surfaceH: Int, visible: Box?, widestRight: Int, videoW: Int, videoH: Int, inset: Int = 0): Box {
+        val area = visible ?: Box(0, 0, surfaceW, surfaceH)
+        if (!fullScreen) {
+            val inner = Box(area.left, area.top + inset, (area.width - inset).coerceAtLeast(0), (area.height - 2 * inset).coerceAtLeast(0))
+            return Letterbox.fit(inner, videoW, videoH)
+        }
+        // Our whole width, down to the visible bottom: at 800×480 Android Auto's bar of app icons
+        // covers the bottom of the surface (visible area bottom 392 of 480). The top is ignored:
+        // the floating buttons move it down to 80 while they show and the host doesn't report
+        // when they hide, so honouring it would make the video jump.
+        val right = widestRight.coerceIn(1, surfaceW)
+        val bottom = (area.top + area.height).coerceIn(1, surfaceH)
+        return Letterbox.fit(Box(0, 0, right, bottom), videoW, videoH)
+    }
+}
+
+/**
+ * The live view's Full screen switch (owner request, UI-11). One screen and one template type in
+ * both modes, so toggling is a template refresh, not a new step of the host's five-step budget.
+ *
+ * A tap on the video (`SurfaceCallback.onClick`) leaves full screen while the floating buttons
+ * show. The host hides them about 10 s after they appear (DHU) without telling the app (no
+ * visible-area change), and a tap brings them back (with a `PanModeListener` set). So the toggle
+ * keeps time: for [SHOWN_MS] after full screen starts, a tap reveals them or a button is pressed,
+ * a tap leaves; later, a tap only reveals the buttons.
+ */
+class FullScreenToggle(initial: Boolean = false, private val clock: () -> Long) {
+    private val _on = MutableStateFlow(initial)
+    val on: StateFlow<Boolean> = _on.asStateFlow()
+    private var shownAt = clock()
+
+    fun set(on: Boolean) {
+        if (on && !_on.value) shownAt = clock()
+        _on.value = on
+    }
+
+    /** A floating button was pressed: the host keeps the buttons up a while longer. */
+    fun onButton() {
+        shownAt = clock()
+    }
+
+    /** A tap on the surface. True: refresh the template (left full screen, or show the buttons). */
+    fun onSurfaceTap(): Boolean {
+        if (!_on.value) return false
+        val now = clock()
+        if (now - shownAt >= SHOWN_MS) {
+            shownAt = now
+            return true
+        }
+        _on.value = false
+        return true
+    }
+
+    companion object {
+        /** A little under the host's ~10 s, so a tap on hidden buttons never leaves by surprise. */
+        const val SHOWN_MS = 9_000L
+    }
+}
+
+/**
  * What the rear view does when its live stream stops while the view is still on the car screen
  * (API §7 server stop rules, UI-11). A rear-view display runs for the whole drive, so it
  * reconnects by itself: after `session_limit` (every 10 minutes), a recorder restart, a slow
@@ -104,7 +196,7 @@ object RearViewPolicy {
         ErrorCodes.HEAT -> Next.WaitForCool(HOT)
         in PAIRING -> Next.Stop(PAIR_AGAIN)
         ErrorCodes.NOT_SUPPORTED -> Next.Stop("Live view isn't available on this camera yet")
-        ErrorCodes.TOO_MANY_VIEWERS -> Next.Retry(maxOf(REFUSED_RETRY_MS, backoffMs(attempt)), "Two phones are already watching live", stills = true)
+        ErrorCodes.TOO_MANY_VIEWERS -> Next.Retry(maxOf(REFUSED_RETRY_MS, backoffMs(attempt)), "Two viewers already watching live", stills = true)
         ErrorCodes.CAMERA_UNAVAILABLE -> Next.Retry(maxOf(REFUSED_RETRY_MS, backoffMs(attempt)), "No signal from this camera")
         else -> Next.Retry(maxOf(REFUSED_RETRY_MS, backoffMs(attempt)), "Live view stopped ($code) · retrying", stills = true)
     }

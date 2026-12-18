@@ -16,7 +16,7 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 | UI-10 picture lifecycle (stills 2–5 s, live after tap or 8 s, nothing when the sheet is up, another screen is on top or the app is in the background) | Unit-tested on the fake |
 | Connection layer: CDM, `WifiNetworkSpecifier`, foreground service, QS tile, Glance widget | Written; needs a phone |
 | Car Bluetooth and Android Auto triggers | Stubs behind settings; untested |
-| Android Auto (Car App Library 1.8.0, POI category, Car API 7+; Media3 1.11.1 media card) | Status grid, Mark this moment, Photo, Mic, Not an event, heads-up alerts, and a rear view while driving: live video beside Google Maps (default) or rear stills in the media card. Run in the DHU on a Galaxy S23 Ultra against the fake (see "Android Auto") |
+| Android Auto: "A800S live" (Car App Library 1.8.0, POI, Car API 7+, package `dtt.a800s.live`) and "A800S rear" (Media3 1.11.1 media app) | Live video in full screen or beside Google Maps, parked and driving; media card with live artwork, browse tabs and actions. Run in the DHU on a Galaxy S23 Ultra against the fake (see "Android Auto") |
 | `CoreCameraRepository` | Every call the screens use is on dtt-core: hello, pairing, unpair, events (resume) and history, status, stills, live (fMP4), files, summary, thumbnails, downloads with progress and ETag resume, delete, GPS logs (Trips), moments, Not an event, Incident pack (verified, built on the phone), settings, actions, time, update upload and install. Host-tested against camweb in mock mode; not yet run on a phone |
 | Live video (`live/LivePlayer`: fMP4 → MediaCodec on any `Surface`) | Demuxer tested on the JVM and against camweb (ffmpeg decodes its output); the MediaCodec part has not run on a device |
 
@@ -27,9 +27,16 @@ JDK can start Gradle. If your shell's `JAVA_HOME` is stale, use `JAVA_HOME=$(/us
 
 ```sh
 cd app
-./gradlew assembleDebug testDebugUnitTest lint      # what CI should run
+./gradlew assembleDebug testDebugUnitTest :camera:test lint   # what CI should run
 ./gradlew assembleDebug -Pdtt.camera=core           # real camera path (default: fake)
 ```
+
+`assembleDebug` builds both Android packages: `phone/build/outputs/apk/full/debug/phone-full-debug.apk`
+(`dtt.a800s`) and `phone/build/outputs/apk/live/debug/phone-live-debug.apk` (`dtt.a800s.live`,
+see "Android Auto"). `testDebugUnitTest` in `:phone` is an alias for `testFullDebugUnitTest`
+(the live flavour is the same code, so its unit tests are off), and `lint` also lints the live
+flavour. There is no CI workflow in the repository yet; a release job should build and attach
+both APKs.
 
 The build needs `../core/android/` (git-ignored): the UniFFI Kotlin bindings and
 `libdtt_core.so` for arm64-v8a, armeabi-v7a and x86_64. Nothing from there is copied into
@@ -63,8 +70,8 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 |---|---|---|
 | camera | 53 | Contract vectors (clip names, GPS lines), UI-10 rules, pairing rules, trips, the fake's API behaviour (also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
 | phone | 37 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (happy path, short code, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
-| phone, car/ | 44 | Android Auto: the real Car App Library templates built on the JVM (board items within the grid limit, titles stable across states so updates are refreshes, FAB, click wiring through `OnClickDelegate`, nothing parked-only, the camera view as a pane beside the map with Lock clip and Front/Rear), `RearViewPolicy` (reconnect after `session_limit` and dropped links, heat, revoked), `RearViewFeed` against the fake (10-minute limit shortened, viewer slot freed when not visible, one stream across switches, heat stills then live, revoked stops, stall backoff), `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager` |
-| phone, media/ | 5 | Android Auto media card: rear first, ids, voice search, subtitles (recording and picture time, or why there is no picture), artwork cadence from the still rule |
+| phone, car/ | 48 | Android Auto: the real Car App Library templates built on the JVM (the live view's pane and its full-screen form: no card, action-strip buttons, PAN for taps, click wiring through `OnClickDelegate`, nothing parked-only), `RearLayout` (video boxes measured in the DHU at 1280×720 and 800×480), `FullScreenToggle` (tap exits only while the buttons show), `LiveWire` (bridge records round trip, EOF, garbage), `RearViewPolicy`, `RearViewFeed` against the fake, `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager`, the car's status words |
+| phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
 | core-bridge, opt-in | 11 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
@@ -252,167 +259,219 @@ along the polyline with 3–5 m of smooth noise (unit test: every fix within 5 m
 ## Android Auto
 
 `phone/src/main/kotlin/dtt/a800s/car/` and `phone/src/main/kotlin/dtt/a800s/media/`. Car App
-Library 1.8.0 is the newest stable release (16 Dec 2026; 1.9.0-alpha04 is alpha), `minCarApiLevel`
-7. The car screen is a rear-view display while driving (UI-11, which replaces UI-7's parked-only
-view): nothing is gated on parking or speed, and the app asks for no car-speed permission.
+Library 1.8.0 (`minCarApiLevel` 7) and Media3 1.11.1. The car screen is a rear-view display while
+driving (UI-11, which replaces UI-7's parked-only view): nothing is gated on parking or speed, and
+neither app asks for a car-speed permission.
 
-There are two variants. The phone chooses one in Settings › This phone › **Android Auto: picture
-in the media card** (`AutoMode`):
+**Two launcher entries, two packages.** Android Auto lists one entry per package, and in one
+package a Car App Library service hides a media service (DHU). So the phone app is built in two
+flavours from the same sources, signed with the same key, and both are installed:
 
-| Variant | Car screen | Component |
-|---|---|---|
-| B, default: live view | Templated app (status grid, actions, alerts) whose Camera view shows live video beside Google Maps | `car/DttCarAppService` |
-| A: media card | The newest still as album art in Android Auto's media card | `media/RearMediaService` (Media3) |
+| Package | Flavour | Android Auto entry | What it is |
+|---|---|---|---|
+| `dtt.a800s` | `full` | **A800S rear** | The phone app, plus a Media3 media app: the rear camera as live artwork in the media card and player, with browse tabs |
+| `dtt.a800s.live` | `live` | **A800S live** | A Car App Library POI app: live video on the map surface, opening in full screen |
 
-Android Auto lists one launcher entry per package, and a Car App Library service hides a media
-service in the same package. In the DHU, with both enabled only "DTT A800S" appeared; with the car
-service disabled, "A800S rear" appeared. So the setting enables exactly one of the two components
-(`setComponentEnabledSetting`, `DONT_KILL_APP`), and the media service ships disabled.
+`dtt.a800s.live` has no phone UI, no camera connection and no native libraries (`**/*.so` are
+excluded; 52 MB debug APK against 92 MB). It gets everything from the full app through
+`LiveBridgeProvider`, a content provider in `dtt.a800s` behind the signature permission
+`dtt.a800s.permission.LIVE_BRIDGE` (declared by both packages, so a mismatched pair is refused
+and the car screen says "Install both A800S apps from the same release"):
+
+- `openFile("feed/rear"|"feed/front")` returns a pipe of length-prefixed records (`LiveWire`):
+  decoded frames for the surface, status, the pane's line, and a ping every 2 s so either side
+  notices the other going away. The full app runs the same `RearViewFeed` as before.
+- `openFile("session")` carries the car session: `CameraConnectionService` start, heads-up
+  alerts, disconnect alerts, toasts.
+- `call("mark")` is Lock clip (it checks the permission itself; `call` isn't covered by the
+  manifest permission).
+
+Opening "A800S live" starts the full app's process if needed. Frame arrival to drawn in the live
+app, across the bridge: p50 9–13 ms, p95 18–19 ms, 0 dropped (DHU, fake camera).
+
+**Two viewers.** The camera serves at most two live viewers. Android Auto uses at most one: while
+"A800S live" has a feed open, the media card stops its live stream and shows stills (one every
+5 s) instead, and goes back to live when the feed closes (DHU: "live artwork stopped: yielded").
+The phone app's own Live screen is the other viewer; the "Two viewers are already watching live
+(Android Auto counts)" message says why when a third is refused.
 
 **Category: POI.** `MapWithContentTemplate` (Car API 7) is the only Car App Library template in
-which the app draws its own surface beside template content. It is open to navigation, POI and
-weather apps. From the POI guide: "POI apps can use either the `MapWithContentTemplate` or the
-`PlaceListMapTemplate`. To access either template, your app needs to declare the
-`androidx.car.app.MAP_TEMPLATES` permission" (navigation apps use `NAVIGATION_TEMPLATES`). Drawing
-also needs `androidx.car.app.ACCESS_SURFACE` and `AppManager.setSurfaceCallback`.
+which an app draws its own surface beside template content; it is open to navigation, POI and
+weather apps and needs `androidx.car.app.MAP_TEMPLATES` and `androidx.car.app.ACCESS_SURFACE`.
+Google Maps stays the navigation app. The content beside the map must be a Grid, Message, List
+or Pane template (`MAP_WITH_CONTENT_TEMPLATE_CONSTRAINTS`).
 
-- **Not navigation.** Google Maps stays the car's navigation app.
-- **POI, not weather.** Either would work the same here; POI is the closer fit (a camera and the
-  places it recorded).
-- **Not IoT.** The IoT category has no surface, so it was dropped. A service may declare "one or
-  more" categories (set-up guide), but IoT would add nothing.
-- **Other templates.** The grid home, pane and message templates still work under POI (checked
-  in the DHU).
-- **The content beside the map** must be a Grid, Message, List or Pane template. This is validated
-  in `build()` against `MAP_WITH_CONTENT_TEMPLATE_CONSTRAINTS`.
+### A800S live
 
-**Boards → templates**
+One screen, `CarRearViewScreen`, two modes of the same `MapWithContentTemplate`, so switching is
+a refresh, not a new step (20 switches in a row never hit the step limit).
 
-| Board | Template | Notes |
+- **Full screen (opens in it).** No card: the video fills the app's area with three floating
+  buttons top right: Exit full screen, the other camera, Lock clip. They work while driving.
+  - The template has to have content. The least the host draws is for a `MessageTemplate` with
+    a one-space message and no header: its content card shrunk to an empty 50 px circle in the top
+    left corner. That circle is the host's and can't be removed. Lists and grids draw a
+    full-height "No items" card; any header draws a card row. The video never sits under the
+    circle (it is centred below it at 1280×720 and to its right at 800×480).
+  - The buttons are the template's action strip. In the map action strip (bottom right) the host
+    put the last button partly below the screen edge at 1280×720, whatever the order. The map
+    action strip now holds only `Action.PAN`, which draws nothing but makes the host send taps
+    on the video; with a pan listener set, a tap also brings hidden buttons back.
+  - The host hides the buttons about 10 s after they appear and doesn't tell the app. So
+    `FullScreenToggle` keeps its own clock: a tap within 9 s of the buttons showing leaves full
+    screen; a later tap only shows them again (unit-tested; DHU: shown 0.6 s, hidden 10.6 s).
+  - The host keeps reporting the card's column as not visible, and moves the visible top to 80
+    while the buttons show. The video ignores both: it spans from the top to the visible bottom
+    and to the widest right edge the host has reported (stored per screen geometry), letterboxed
+    and centred (`RearLayout`).
+- **Normal (one tap away).** The Exit button or a tap on the video: a `PaneTemplate` card
+  ("Camera view", with the Full screen switch in its header) with one row (which camera, live or
+  why not; recording, storage, heat) and Lock clip and the other camera as buttons. The video is
+  letterboxed into the visible area beside it with the host's card gap (12 dp) and corner radius
+  (24 dp), so it reads as another card.
+
+| DHU | Full screen | Normal |
 |---|---|---|
-| AutoHome | `GridTemplate`, refreshed in place | Header "A800S". Tiles in priority order: Camera (recording, cameras, link state), Storage, Heat, Photo, Mic, Camera view ("Live · rear"), Not an event, GPS, Power. The host shows as many as its grid limit (at least 6), so the first six are the board. Lock clip (Mark this moment) is the floating action button. |
-| AutoAlert | Heads-up notification with `CarAppExtender` | Impact saved, heat step up, storage trouble, recording error, camera disconnected (after 20 s away; withdrawn on reconnect). One OK action; tapping opens the car app. A marked moment is a `CarToast`. |
-| AutoLive | `MapWithContentTemplate` with a `PaneTemplate`; video on the app's surface | Pane rows "Live view" (what the video shows, or why there is none), "Camera" (recording, link) and "Storage · heat". Actions: Lock clip (primary) and Front/Rear. Works while driving. |
-| AutoSplitStatus, AutoSplitLive | Same templates | The host lays the app out. There is no API for a dashboard card; the cluster display takes only `NavigationTemplate` from navigation apps. |
-| Pairing needed | `MessageTemplate` | No camera paired: "pair on your phone". Moves to Home once paired. |
-| Not an event | `MessageTemplate` | Confirms first, then calls the camera and pops back. |
+| 1280×720 (Maps keeps the left 420 px) | 772×434 at (0, 143), centred | 364×204 |
+| 800×480 (bar of app icons below y 392) | 696×392 (the full height) | 392×220 |
 
-What the board shows that templates can't:
+At 800×480 the buttons were checked in the bottom-right map action strip (inside the area, above
+the bar); the move to the top right was checked at 1280×720 only.
 
-- The status pill in the header ("Recording · connected"): a grid refresh must keep the header
-  title and every tile title the same, or it counts as a new step of the five-template limit. The
-  state is in the Camera tile instead, and titles never change.
-- The left status column and right action column, the board's colours and type: grid items are
-  uniform and the host styles them.
-- A "Lock clip" label on the floating button: FABs take an icon only (`ACTIONS_CONSTRAINTS_FAB`).
-- The speed readout and the corner picture-in-picture.
-- `AppManager.showAlert` (Car API 5) is not used: its documentation says only navigation templates
-  support alerts and others cancel them. Alerts are notifications instead.
+Parked and driving (`restrict all`, `speed 30`) behave the same: full screen, the switch, Lock
+clip ("Marking: 30 s before and after are kept", then "Clip locked") and exit all work.
 
-**Live view (variant B).** `CarRearViewScreen` sets `CarVideoSurface` as the surface callback.
-Following the draw-maps guide, it renders into a `VirtualDisplay` on the host's surface with a
-`Presentation`. Inside it, a `SurfaceView` for `LivePlayer` is placed at
-`Letterbox.fit(visibleArea, video size)`: the largest centred box at the stream's aspect ratio,
-never stretched. A cover over the same box shows still pictures or the reason there is no video.
-
-What the DHU showed (1280×720 at 160 dpi, Google Maps running):
-
-- **Layout.** Google Maps keeps the left 420 px of the screen. The app gets an 860×720 surface,
-  with its pane card on the left of that area. The visible area is x 396–772 of the surface (376 px
-  wide). The 640×360 test stream is letterboxed to 376×211 there.
-- **Latency.** On the fake's JPEG test pattern, from frame arrival to drawn: p50 5.7–6.7 ms, p95
-  12–12.8 ms, max 13–17 ms, 0 dropped per 600 frames. It is logged every 30 s under `DttLive`.
-- **While driving** (`restrict all`, `speed 30`): the video keeps playing, and Lock clip and
-  Front/Rear work.
-
-The stream runs only while all of these hold: the screen is started, the surface exists, and the
-link is up. Otherwise the stream is cancelled, which closes the connection and frees one of the
-camera's two viewer slots. Switching cameras holds a single stream.
-
-The camera ends live streams itself (API §7). Because the view runs for the whole drive, it
-reconnects without user action while the surface is visible. The rules are in `RearViewPolicy`
-and tested in `RearViewPolicyTest` and `RearViewFeedTest`:
+The stream runs only while the screen is started and the surface exists; otherwise it is
+cancelled, which frees the viewer slot. The camera ends live streams itself (API §7), so the view
+reconnects without user action (`RearViewPolicy`, `RearViewPolicyTest`, `RearViewFeedTest`):
 
 | Stop reason | What the car shows and does |
 |---|---|
 | `session_limit` (10 min), `recorder_restart`, `stream_restart` | Reconnect after 250 ms, then back off |
 | Dropped link, `slow_client`, `not_connected`, no frame for 3 s | "Reconnecting…", backoff 0.5, 1, 2, 4, 8 s (capped) |
-| `heat` | "Camera is hot · live view returns when it cools", with stills meanwhile; live resumes when `PictureRules` allows it again |
+| `heat` | "Camera is hot · live view returns when it cools", with stills meanwhile |
 | `revoked`, `unknown_key`, `auth_required`, `session_expired` | Stops: "Pair again on your phone" |
-| `too_many_viewers` | "Two phones are already watching live", with stills; retries every 5 s or more |
+| `too_many_viewers` | "Two viewers already watching live", with stills; retries every 5 s or more |
 | `not_supported` | Stops: "Live view isn't available on this camera yet" |
 | Anything else | Says the code, shows stills and retries every 5 s or more |
 
-**Host refresh limit.** The host delays template updates that come too often ("Delaying template
-update … too many refreshes"). In the DHU, a fake temperature that changed every second kept the
-pane stuck on its first text. The pane therefore carries no temperatures (only the heat step). It
-refreshes only when its words change, and at most every 4 s.
+**Host refresh limit.** The host delays template updates that come too often, so the pane
+carries no temperatures (only the heat step), keeps its titles, and refreshes only when its words
+change and at most every 4 s.
 
-**Reopening the app.** The Car App Library session and its screen stack outlive leaving the app,
-so reopening it from the launcher used to land on the last screen (Camera view) instead of Home.
-The session's `onNewIntent` now pops to the root screen (checked in the DHU).
+**Alerts.** Heads-up notifications with `CarAppExtender` (impact saved, heat step up, storage
+trouble, recording error, camera disconnected after 20 s away and withdrawn on reconnect), posted
+by the live app from the bridge's session records. A marked moment is a `CarToast`.
 
-**Media card (variant A).** Media3 1.11.1 (`media3-session`, `media3-common`; Apache-2.0)
-`MediaLibraryService`, declared with `<uses name="media"/>` in `automotive_app_desc.xml`.
+The old status grid home (AutoHome), the pairing and Not-an-event message screens and the phone
+setting that chose between the two experiences are gone: both experiences are always there.
 
-- **Player.** `RearStillPlayer` is a `SimpleBasePlayer` with no audio output. It never requests
-  audio focus.
-- **Browsing.** Browse shows Rear camera and Front camera, rear first. Next and previous on the
-  card switch cameras. Voice "play front camera" works through `MEDIA_PLAY_FROM_SEARCH`.
-- **Artwork.** While playing, the newest still is sent as the artwork every `PictureRules`
-  interval (API §6: 2–5 s, 3 s with the camera's hint). It is a 320×320 JPEG at quality 80
-  (about 10.5 KB). The card crops art to a square, so the 16:9 still is letterboxed into the
-  square with its time under it.
-- **Words.** The title is "Rear camera" or "Front camera". The subtitle is "Recording · 14:32:05"
-  (the time the picture was taken) or why there is no picture.
-- **Lock clip** is a custom command button on the card, and it works while driving.
+### A800S rear (media)
+
+`RearMediaService`, a Media3 `MediaLibraryService` (`<uses name="media"/>`). The player,
+`RearStillPlayer`, is a `SimpleBasePlayer` with no audio at all.
+
+- **Browse.** Three tabs: **Cameras** (grid: Rear camera, Front camera, each with its newest
+  picture and "Live · Recording"), **Events** (list grouped Today / Earlier, with thumbnails), and
+  **Camera** (status list: Storage, Heat, GPS, Mic, Power, each with a coloured icon). Android
+  Auto tints `android.resource` vector artwork to one colour, which turned the status icons into
+  white discs, so they are served as PNGs by `MediaArtProvider` (in memory, Android Auto and
+  system UI only, random per-process token).
+- **Now playing.** Title "Rear camera" or "Front camera"; subtitle the camera's status
+  ("Recording · 4K + 1080p") or why there is no picture. No duration and not seekable, so no
+  progress bar: it's live. Custom actions Lock clip, Front/Rear camera, Photo, Mic. Voice "play
+  the front camera" works. When paused or stopped, the last picture stays, dimmed, with "Paused".
+- **Live artwork.** While playing, the camera's live stream is decoded and a new picture is
+  pushed every 200 ms (`RearMedia.DEFAULT_ART_MS`). Measured on the dashboard card (DHU, S23
+  Ultra; CPU is the app's share of one core):
+
+  | Every | Changes/s on the card | CPU |
+  |---|---|---|
+  | 1000 ms | 0.99 | ~9% |
+  | 500 ms | 1.99 | ~13% |
+  | 250 ms | 3.57 | ~19% |
+  | **200 ms (default)** | 4.16 | ~22% |
+  | 100 ms | 7.62 | ~38% |
+  | 50 ms | 8.9 | ~51% |
+
+  No throttling was seen at 200 ms. A debug counter drawn on the picture exists only in debug
+  builds behind `files/media_debug.properties` (`counter=true`); it is off by default.
+- **Picture setting.** Settings › **Android Auto media card picture**: the 16:9 frame in the
+  square artwork as **Fit 16:9** (whole frame, inset, on a blurred and darkened copy of itself),
+  **4:3 crop** (default; full width, blurred bands above and below) or **Square fill** (centre
+  crop). Artwork is 384 px, larger than any place it is shown, so the host only scales it down:
+
+  | Where | Square | 4:3 crop | Fit 16:9 |
+  |---|---|---|---|
+  | Dashboard card, 1280×720 (276 px) | 276×276 | 276×207 | ~253×142 (derived) |
+  | Full player, 1280×720 (314 px) | 314×314 | 314×236 | 288×162 |
+  | Full player, 800×480 (192 px) | 192×192 | 192×144 | 176×99 |
+
+- **The full player view doesn't animate.** Android Auto's full-screen player redraws byte
+  artwork only on play/pause, not on later pictures (the dashboard card does). A new content URI
+  per picture made it redraw about 0.6 times a second, but that wasn't shipped, because the card
+  could not be re-checked with URIs while music played. What is done: a camera switch keeps the
+  old title until the new camera's first picture, and sends that picture as a new content URI
+  for 2 s; the player then shows the right camera (6 of 6 switches in the DHU; before, the new
+  title sat over the old camera's picture).
 - **Who may connect.** Android Auto and trusted system controllers; other apps are refused.
 
-What the DHU showed:
+**Music always wins.** The app never requests audio focus (`theMediaAppNeverTouchesAudioFocus`
+checks the media sources for any audio-focus or audio-output API), so a music app keeps playing
+and keeps the media buttons. In the DHU with YouTube Music playing: `dumpsys media_session` says
+"Media button session is com.google.android.apps.youtube.music", the audio focus stack holds only
+YouTube Music (and Android Auto), and the dashboard card shows YouTube Music even while the
+camera is playing too. The camera shows in the card only when nothing else is playing. Opening
+A800S rear, browsing, playing and pausing the camera never paused or resumed the music.
 
-- **Refresh.** Every artwork change was redrawn on the card and the full-screen player within
-  about 1.5 s. That held at the 3 s cadence and at a 1.1 s test cadence, so Android Auto redraws
-  at least once a second and the camera's still rule is the limit.
-- **Another music app.** Android Auto did not pause YouTube Music, which kept audio focus and kept
-  playing. While it played, the dashboard's media card showed YouTube Music, and this app only
-  took the rail's media slot. Once YouTube Music was paused, the rear picture showed in the card
-  beside Maps.
-- **Limitation.** Variant A shows only when no other audio app is playing. Faking audio to take
-  focus would fix that but would stop the driver's music, so it is not done.
+### Not done: an Activity on the car screen (variant C)
 
-**Connection.** The session starting is a connect trigger (PLAN §6, UI-6): it holds `Want.CAR`
-(the media service holds `Want.MEDIA`) on the shared `ConnectionManager` and starts
-`CameraConnectionService` (foreground, `connectedDevice`) so `WifiNetworkSpecifier` requests are
-allowed from the background. Not paired, not reachable ("tap to retry") and "pair again on your
-phone" (`unknown_key`, `auth_required`, `session_expired`) are shown on the Camera tile. Actions
-say why they can't run (not connected, or the feature isn't in the camera's `hello`).
+Android Auto now runs phone Activities on the car screen through the games path (`CAR_LAUNCHER`
+category, `android:appCategory="game"`, Android 15+). A throwaway test app (not in this repo)
+with a full-screen Activity, built with and without `distractionOptimized`:
 
-**Distribution (D16: GitHub only, never Play).** Sideloaded builds run in the DHU in developer
-mode. In a real car, Android Auto runs Car App Library apps only when Android records them as
-installed from Play. Each user therefore re-records the installer once after installing the
-GitHub APK, for example with UnknownAuto, or from a computer with
-`adb install -r -i com.android.vending phone-release.apk`.
+- Both appeared in the DHU launcher and ran full screen (1192×720 below a title bar) parked.
+- Both also kept running, and started, while the DHU simulated driving (`restrict all`,
+  `speed 30`; Google Maps said "Voice only while driving", so the restriction was on). The blog
+  says Android Auto blocks such Activities in motion unless they are distraction-optimised; the
+  DHU 2.0 build (2022) has no gear or parking-brake signal, which may be what a real car uses.
+- Not pursued: it would have to be published as a game, against Play's review of games and D16
+  (no Play), and its behaviour while driving in a car is unknown. "A800S live" already gives full
+  screen video while driving through supported templates.
 
-- **Variant A with the installer re-recorded as Play:** "A800S rear" appeared in the DHU launcher.
-- **Variant A as a plain sideload:** not checked, because the phone's head unit server stopped.
-  The gearhead dump shows `unknownSourcesEnabled=false`. If the entry is missing, Android Auto's
-  developer setting **Unknown sources** (which covers media apps, not Car App Library apps) or the
-  installer step above should bring it back.
+### Distribution and set-up
+
+**D16: GitHub only, never Play.** Each GitHub release carries both APKs, `dtt.a800s` and
+`dtt.a800s.live`, signed with the same key; install both from the same release (a mismatched pair
+can't talk, and the car screen says so). In a real car, Android Auto shows sideloaded apps only
+when Android records them as installed from Play (or with Android Auto's developer setting
+**Unknown sources**). Each user re-records the installer once per APK, for example with
+UnknownAuto, or from a computer:
+
+```sh
+adb install -r -i com.android.vending phone-full-release.apk
+adb install -r -i com.android.vending phone-live-release.apk
+```
+
+**Connection.** The live app's session and the media service are connect triggers (PLAN §6,
+UI-6): they hold `Want.CAR` / `Want.MEDIA` on the shared `ConnectionManager` and start
+`CameraConnectionService` (foreground, `connectedDevice`).
 
 ### Desktop Head Unit (owner steps)
 
 The DHU 2.0 is in `~/Library/Android/sdk/extras/google/auto/`. It needs a phone running Android
-Auto's head unit server; it can't run without one.
+Auto's head unit server.
 
-1. Build and install the debug build on the phone (simulated camera by default):
-   `./gradlew assembleDebug`, then `adb install -r phone/build/outputs/apk/debug/phone-debug.apk`.
+1. Build both APKs (`./gradlew assembleDebug`, simulated camera by default) and install them:
+   `adb install -r phone/build/outputs/apk/full/debug/phone-full-debug.apk`, then the same for
+   `phone/build/outputs/apk/live/debug/phone-live-debug.apk`. A newly installed package shows in
+   the DHU launcher after the DHU reconnects.
 2. On the phone: Settings › Apps › Android Auto › Additional settings in the app. Under About, tap
    **Version and permission info** 10 times and accept **Allow development settings?**
-3. Android Auto overflow menu: **Start head unit server**. Under **Previously connected cars**,
-   keep **Add new cars to Android Auto** on. The server stops by itself after a while idle (the
-   DHU then exits with "Failed to read from transport"); start it again.
-4. Optional, developer settings: **Unknown sources** (for the media card, see above) and **Enable
-   debug overlay** (shows the template step count).
+3. Android Auto overflow menu: **Start head unit server**. Keep **Add new cars to Android Auto**
+   on. The server stops by itself after a while idle; start it again.
+4. Developer settings, if the entries are missing: **Unknown sources**, or install with
+   `-i com.android.vending` as above. **Enable debug overlay** shows the template step count.
 5. Connect the phone over USB, unlock it, then on the Mac:
 
    ```sh
@@ -421,7 +480,8 @@ Auto's head unit server; it can't run without one.
    ./desktop-head-unit -c dtt.ini
    ```
 
-   `dtt.ini` (create it next to the binary):
+   `dtt.ini` (next to the binary; for the small-screen check, the same with
+   `resolution = 800x480`):
 
    ```ini
    [general]
@@ -433,37 +493,27 @@ Auto's head unit server; it can't run without one.
    driving_status = true
    ```
 
-6. Accept the terms and permissions on the phone. Open the launcher and start **DTT A800S**
-   (or **A800S rear** for the media card).
-7. In the phone app, pair the simulated camera (System › Simulated camera › **Hold Wi-Fi button**,
-   then the pairing flow).
-8. Try it from the DHU console:
-   - Tap Camera view: the rear camera's live view, beside Maps. `restrict all` and `speed 30`
-     simulate driving; the view stays. The DHU 2.0 has no gear or parking-brake commands.
-   - Phone app › System › Simulated camera › **Impact** or **Heat 2**: the heads-up alert appears,
-     and on heat the live view shows its reason and stills.
-   - `screenshot auto.png` saves the car screen.
+6. In the phone app, pair the simulated camera (System › Simulated camera › **Hold Wi-Fi
+   button**, then the pairing flow).
+7. Open **A800S live** (full-screen video; tap it for the buttons, tap again for the pane) and
+   **A800S rear** (tabs; play a camera). `restrict all` and `speed 30` simulate driving.
+   `screenshot auto.png` saves the car screen. Stopping the DHU pauses whatever music was
+   playing (Android Auto disconnecting does that); it resumes on reconnect.
 
-Untested in the DHU so far: notification heads-ups, and live H.264/H.265 through MediaCodec on
-the car surface (only the fake's JPEG test pattern has run there).
+Untested in the DHU so far: live H.264/H.265 through MediaCodec on the car surface (only the
+fake's JPEG test pattern has run there), and day mode (the DHU's `day` command changed nothing).
 
 Sources (checked 18 Dec 2026):
 [release notes](https://developer.android.com/jetpack/androidx/releases/car-app),
-[Maven metadata](https://dl.google.com/dl/android/maven2/androidx/car/app/app/maven-metadata.xml),
 [categories](https://developer.android.com/training/cars/apps/library/set-up-project),
 [POI](https://developer.android.com/training/cars/apps/poi),
-[weather](https://developer.android.com/training/cars/apps/weather),
 [draw maps](https://developer.android.com/training/cars/apps/library/draw-maps),
 [`MapWithContentTemplate`](https://developer.android.com/reference/androidx/car/app/navigation/model/MapWithContentTemplate),
 [template restrictions](https://developer.android.com/training/cars/apps/library/template-restrictions),
-[constraints](https://developer.android.com/training/cars/apps/library/constraints-api),
-[car hardware](https://developer.android.com/training/cars/apps/library/car-hardware-api),
+[media apps for cars](https://developer.android.com/training/cars/media),
 [quality guidelines](https://developer.android.com/docs/quality-guidelines/car-app-quality),
-[testing](https://developer.android.com/training/cars/testing),
-[DHU](https://developer.android.com/training/cars/testing/dhu), and the 1.8.0 sources jar
-(`AppManager.showAlert`, `ActionsConstraints`, `SurfaceCallback`, the content constraints of
-`MapWithContentTemplate`, the refresh rules on each template, default content
-limits: grid 6, list 6, pane 4).
+[games on the car screen](https://android-developers.googleblog.com/2026/09/bring-android-game-to-car-screen.html),
+[DHU](https://developer.android.com/training/cars/testing/dhu), and the 1.8.0 sources jar.
 
 ## What needs a phone
 
@@ -530,10 +580,10 @@ map tiles, on the default network.
 
 ## Evidence (18 Dec 2026, this machine)
 
-- `./gradlew assembleDebug testDebugUnitTest :camera:test lint`: BUILD SUCCESSFUL. 132 tests
-  (camera 53, phone 68, core-bridge 11), 0 failures.
-  Lint reports "No issues found" for phone, core-bridge and camera.
-- The debug APK carries `libdtt_core.so` and `libjnidispatch.so` for arm64-v8a, armeabi-v7a and
+- `./gradlew assembleDebug testDebugUnitTest :camera:test lint`: BUILD SUCCESSFUL. 162 tests
+  (camera 53, phone 98, core-bridge 11), 0 failures. Lint reports "No issues found" for phone
+  (full and live flavours), core-bridge and camera.
+- The full debug APK carries `libdtt_core.so` and `libjnidispatch.so` for arm64-v8a, armeabi-v7a and
   x86_64. Every LOAD segment is 16 KB aligned (`llvm-readelf -l`).
 - `assembleDebug -Pdtt.camera=core` builds. With `-Pdtt.core.jniLibsDir=/nonexistent` the
   build stops with the "outputs are missing" message.
@@ -551,9 +601,16 @@ Justified lint suppressions:
   suppression is gone. core-bridge depends on androidx.annotation 1.11.0 for it.
 - camera/lint.xml: `NewerVersionAvailable` for JNA and OkHttp, which are pinned.
 - phone/lint.xml: `LogNotTimber`, a check that comes with MapLibre's Timber; the app doesn't use Timber.
-- phone: `ExportedService` on the car app service, because hosts are checked by `HostValidator`,
-  and on the media service, whose `onConnect` accepts only Android Auto and trusted controllers.
+- phone: `ExportedService` on the live app's car app service, because hosts are checked by
+  `HostValidator`, and on the media service, whose `onConnect` accepts only Android Auto and
+  trusted controllers. `ExportedContentProvider` on `MediaArtProvider` (Android Auto reads it;
+  it serves only Android Auto, system UI and the app). `ExportedReceiver` as before.
   `UnusedAttribute` for the widget's `targetCell*`, which is ignored below API 31.
+- phone, in code: `MissingPermission` on the car Bluetooth receiver and `ForegroundServiceType`
+  on `CameraConnectionService` (both are declared in the full app's manifest; lint of the live
+  flavour, which shares the code but never runs them, can't see that), `Recycle` on the live
+  app's bridge reader (the descriptor is closed by its stream or on cancel), `ViewConstructor` on
+  the car view's corner mask (made in code, never inflated).
 
 ## Limitations
 
@@ -575,11 +632,13 @@ Justified lint suppressions:
   "Connect when driving starts" is disabled, because it would need Play services activity
   recognition.
 - **Android Auto.** Run in the DHU against the fake only, not in a car or with a real camera.
-  - **Small video.** In a 1280×720 DHU, the live view gets a 376×211 box beside Maps and its own
-    pane.
   - **Codecs.** H.264/H.265 through MediaCodec on the car surface is untested.
-  - **Media card.** It shows only while no other audio app is playing.
-  - **Real car.** Needs the installer step above (D16).
+  - **Full screen.** The host keeps an empty 50 px circle in the top left corner and hides the
+    buttons after about 10 s.
+  - **Media.** The camera shows in the media card only while no other audio app is playing, and
+    Android Auto's full-screen player shows a still picture that changes on play/pause and camera
+    switches, not a moving one (the dashboard card moves at about 4 pictures a second).
+  - **Real car.** Needs the installer step above (D16), for both packages.
 - **Trips** are computed on the phone (a placeholder until core does them, D12). Place names
   exist only for the fake.
 - **Compose UI tests** are not possible under the licence rule (see Tests).

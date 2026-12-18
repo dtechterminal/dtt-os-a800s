@@ -1,5 +1,6 @@
 package dtt.a800s.connection
 
+import android.annotation.SuppressLint
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -29,6 +30,9 @@ class CameraConnectionService : LifecycleService() {
     private val container get() = (application as DttApp).container
     private var observing = false
 
+    // The type is in the full app's manifest. Lint of the live package (which shares this code
+    // but never declares or starts the service) can't see that.
+    @SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         val session = container.connection

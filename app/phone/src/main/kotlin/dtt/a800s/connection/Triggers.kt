@@ -1,6 +1,7 @@
 package dtt.a800s.connection
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
@@ -22,6 +23,9 @@ import dtt.a800s.DttApp
  * the Settings screen asks for when the user keeps this trigger on. Without it, nothing happens.
  */
 class CarBluetoothReceiver : BroadcastReceiver() {
+    // Checked at run time below and declared in the full app's manifest. Lint of the live
+    // package (which shares this code but never registers the receiver) can't see that.
+    @SuppressLint("MissingPermission")
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
         val container = (context.applicationContext as DttApp).container

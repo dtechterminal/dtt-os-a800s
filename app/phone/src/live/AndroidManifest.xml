@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "A800S live" (dtt.a800s.live): only the live rear view on Android Auto's map surface. No
+     camera link, no Wi-Fi, no phone UI: the picture and the words come from the full app
+     (dtt.a800s) through its LiveBridgeProvider. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="dtt.a800s.permission.LIVE_BRIDGE" />
+    <!-- Car alerts (impact, heat, storage, disconnected) as Android Auto notifications. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- MapWithContentTemplate (POI category) and the map surface the live video is drawn on.
+         MAP_TEMPLATES, not NAVIGATION_TEMPLATES: this is not a navigation app, so Google Maps
+         keeps its own pane. -->
+    <uses-permission android:name="androidx.car.app.MAP_TEMPLATES" />
+    <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" />
+
+    <!-- The full app must be visible to read its provider (package visibility, API 30+). -->
+    <queries>
+        <provider android:authorities="dtt.a800s.live.bridge" />
+    </queries>
+
+    <application
+        android:name=".car.LiveCarApp"
+        tools:replace="android:name">
+
+        <!-- Exported without a permission by design: the car host binds it, and
+             LiveCarAppService's HostValidator accepts only the Android Auto host certificates in
+             release builds. -->
+        <service
+            android:name=".car.LiveCarAppService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/car_app_name"
+            tools:ignore="ExportedService">
+            <intent-filter>
+                <action android:name="androidx.car.app.CarAppService" />
+                <category android:name="androidx.car.app.category.POI" />
+            </intent-filter>
+        </service>
+        <!-- Car App Library colours (CarColor.PRIMARY / SECONDARY), light and dark variants. -->
+        <meta-data
+            android:name="androidx.car.app.theme"
+            android:resource="@style/Theme.Dtt.CarApp" />
+        <!-- Car API 7: Header on map-with-content panes. -->
+        <meta-data
+            android:name="androidx.car.app.minCarApiLevel"
+            android:value="7" />
+        <!-- The OK button of a car screen alert (dismisses it). Only our PendingIntent reaches it. -->
+        <receiver
+            android:name=".car.CarAlertReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

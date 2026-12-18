@@ -40,7 +40,8 @@ import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingType
-import dtt.a800s.car.AutoMode
+import dtt.a800s.media.MediaPicture
+import dtt.a800s.media.RearMedia
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
@@ -59,6 +60,8 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
     var confirm by remember { mutableStateOf<CameraAction?>(null) }
     var unpair by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    var picture by remember { mutableStateOf(MediaPicture.current(context)) }
+    var choosingPicture by remember { mutableStateOf(false) }
     val btPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         vm.prefs.setConnectWithCar(granted)
     }
@@ -106,17 +109,13 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                 tiles, onChange = vm.prefs::setMapTiles,
             )
             NavRow(DttIcons.Bell, "Notification, tile and widget", "Quick ways to reach the camera", nav.system)
-            var autoMode by remember { mutableStateOf(AutoMode.current(context)) }
-            ToggleRow(
-                DttIcons.Car, "Android Auto: picture in the media card",
-                if (autoMode == AutoMode.MEDIA_CARD) "Rear camera pictures as album art beside Maps; the A800S app is hidden in the car"
-                else "Off: the A800S app shows live video beside Maps. Changes apply when Android Auto reconnects",
-                autoMode == AutoMode.MEDIA_CARD,
-            ) { on ->
-                val m = if (on) AutoMode.MEDIA_CARD else AutoMode.LIVE_VIEW
-                AutoMode.set(context, m)
-                autoMode = m
-            }
+            // Android Auto shows both: "A800S rear" (this app, the media card) and "A800S live"
+            // (the dtt.a800s.live package, the live view). Only the card's picture is a choice.
+            NavRow(DttIcons.Car, "Android Auto media card picture", picture.label + when (picture) {
+                RearMedia.Picture.FIT -> ": the whole picture, smaller, on a blurred backdrop"
+                RearMedia.Picture.CROP_4_3 -> ": the middle of the picture, as wide as the card"
+                RearMedia.Picture.SQUARE -> ": the middle of the picture filling the card"
+            }) { choosingPicture = true }
         }
 
         SectionTitle("Camera")
@@ -153,6 +152,28 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                 }
             },
             confirmButton = { TextButton(onClick = { choosing = null }) { Text("Cancel") } },
+        )
+    }
+    if (choosingPicture) {
+        AlertDialog(
+            onDismissRequest = { choosingPicture = false },
+            title = { Text("Media card picture") },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    RearMedia.Picture.entries.forEach { o ->
+                        Row(
+                            Modifier.heightIn(min = 48.dp).selectable(selected = picture == o, role = Role.RadioButton) {
+                                MediaPicture.set(context, o); picture = o; choosingPicture = false
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = picture == o, onClick = null)
+                            Text(o.label, Modifier.padding(start = 12.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosingPicture = false }) { Text("Cancel") } },
         )
     }
     confirm?.let { a ->

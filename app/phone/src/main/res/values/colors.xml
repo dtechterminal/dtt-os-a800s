@@ -3,4 +3,6 @@
     <!-- UI-1 fallback seed (indigo). -->
     <color name="launcher_background">#FF4355B9</color>
     <color name="window_dark">#FF121318</color>
+    <!-- Android Auto (UI-11), both apps. The live app's other car colours are in src/live. -->
+    <color name="car_accent">#FF4355B9</color>
 </resources>

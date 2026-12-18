@@ -119,32 +119,20 @@ class CarModelTest {
         power = Power(PowerSource.ACC, acc = true, parking = false, battery = Battery(4100, charging = true)),
     )
 
-    private fun text(h: CarHome, k: TileKey) = h.tiles.single { it.key == k }.text
+    private fun inputs(c: ConnectionState = connected, s: CameraState? = state) = CarInputs(c, s, Feature.entries.toSet(), null, zone)
 
     @Test
-    fun connectedTilesMatchTheBoard() {
-        val h = CarModel.home(CarInputs(connected, state, Feature.entries.toSet(), null, zone))
-        assertEquals("Recording · 4K + 1080p", text(h, TileKey.STATUS))
-        assertEquals("62% · loop recording", text(h, TileKey.STORAGE))
-        assertEquals("41° · Normal", text(h, TileKey.HEAT))
-        assertEquals("Muted", text(h, TileKey.MIC))
-        assertEquals(CarIconId.MIC_OFF, h.tiles.single { it.key == TileKey.MIC }.icon)
-        assertEquals("Live · rear", text(h, TileKey.CAMERA_VIEW))
-        assertEquals("3D fix · 9 sat", text(h, TileKey.GPS))
-        assertEquals("Car power", text(h, TileKey.POWER))
-        assertEquals("No recent impact", text(h, TileKey.NOT_EVENT))
-        assertEquals(CarCommand.MARK, h.fab.command)
-    }
-
-    @Test
-    fun lastImpactIsOfferedForNotAnEvent() {
-        val h = CarModel.home(CarInputs(connected, state, Feature.entries.toSet(), LastImpact(T0, 0.9, listOf("c"), 1), zone))
-        assertEquals("Impact 0.9 g · 19:00", text(h, TileKey.NOT_EVENT))
+    fun connectedWordsMatchTheBoard() {
+        assertEquals("Recording · 4K + 1080p", CarModel.statusText(inputs()))
+        assertEquals("62% · loop recording", CarModel.storageText(state))
+        assertEquals("41° · Normal", CarModel.heatText(state))
+        assertEquals("3D fix · 9 sat", CarModel.gpsText(state))
+        assertEquals("Car power", CarModel.powerText(state))
     }
 
     @Test
     fun connectionStatesAreWordedForTheDriver() {
-        fun status(c: ConnectionState) = text(CarModel.home(CarInputs(c, null, emptySet(), null, zone)), TileKey.STATUS)
+        fun status(c: ConnectionState) = CarModel.statusText(CarInputs(c, null, emptySet(), null, zone))
         assertEquals("Not paired · pair on your phone", status(ConnectionState.NotPaired))
         assertEquals("Connecting…", status(ConnectionState.Connecting(1)))
         assertEquals("Not reachable · tap to retry", status(ConnectionState.Disconnected(null, "LinkException: timeout")))
@@ -152,27 +140,13 @@ class CarModelTest {
     }
 
     @Test
-    fun staleStateIsNotShownWhileDisconnected() {
-        val h = CarModel.home(CarInputs(ConnectionState.Disconnected(T0), state, Feature.entries.toSet(), null, zone))
-        assertEquals("–", text(h, TileKey.STORAGE))
-        assertEquals("–", text(h, TileKey.HEAT))
-    }
-
-    @Test
-    fun rearCardChangesOnlyWithItsWords() {
-        fun card(c: Double) = CarModel.rearCard(CarInputs(connected, state.copy(thermal = Thermal(0, "normal", 50.0, c, emptySet())), Feature.entries.toSet(), null, zone))
-        assertEquals(card(40.2), card(41.7), "temperatures drift every second; the host would delay the template")
-        assertTrue(card(40.0).second.endsWith("heat normal"), card(40.0).second)
-        assertTrue(card(40.0).first.startsWith("Recording"))
-        assertEquals("–", CarModel.rearCard(CarInputs(ConnectionState.Connecting(1), state, Feature.entries.toSet(), null, zone)).second.substringBefore(" "))
-    }
-
-    @Test
-    fun missingFeaturesAreSaid() {
-        val h = CarModel.home(CarInputs(connected, state, setOf(Feature.EVENTS, Feature.STILL, Feature.MOMENTS, Feature.SETTINGS), null, zone))
-        assertEquals(CarModel.NOT_AVAILABLE, text(h, TileKey.PHOTO))
-        assertEquals(CarModel.NOT_AVAILABLE, text(h, TileKey.NOT_EVENT))
-        assertEquals(CarModel.NOT_AVAILABLE, text(h, TileKey.CAMERA_VIEW), "the camera view needs live, not stills")
+    fun rearLineIsShortAndChangesOnlyWithItsWords() {
+        fun line(c: Double, step: Int = 0) = CarModel.rearLine(inputs(s = state.copy(thermal = Thermal(step, "normal", 50.0, c, emptySet()))))
+        assertEquals("Recording · card 62%", line(40.0))
+        assertEquals(line(40.2), line(41.7), "temperatures drift every second; the host would delay the template")
+        assertEquals("Recording · card 62% · heat normal", line(40.0, step = 1), "heat only once it is above step 0")
+        assertTrue(line(40.0).length <= 24, "fits the 1280×720 card without an ellipsis")
+        assertEquals("Connecting…", CarModel.rearLine(inputs(c = ConnectionState.Connecting(1))))
     }
 
     @Test
@@ -181,9 +155,84 @@ class CarModelTest {
             sd = state.sd!!.copy(state = SdState.FULL),
             cameras = state.cameras + (CameraSide.REAR to Feed(FeedState.ABSENT, null, null, null)),
         )
-        val h = CarModel.home(CarInputs(connected, s, Feature.entries.toSet(), null, zone))
-        assertEquals("Card full", text(h, TileKey.STORAGE))
-        assertEquals("Recording · rear camera off", text(h, TileKey.STATUS))
+        assertEquals("Card full", CarModel.storageText(s))
+        assertEquals("Recording · rear camera off", CarModel.statusText(inputs(s = s)))
+    }
+}
+
+class RearLayoutTest {
+    private val visible = Box(396, 0, 376, 720)
+
+    @Test
+    fun normalViewKeepsTheHostsGapInsideTheVisibleArea() {
+        val b = RearLayout.videoBox(false, 860, 720, visible, 772, 640, 360, inset = 12)
+        assertEquals(Box(396, 258, 364, 204), b)
+    }
+
+    @Test
+    fun fullScreenFillsOurAreaToTheWidestEdgeCentredVertically() {
+        // In full screen the host still reports the card's column as not visible; there is no card.
+        val b = RearLayout.videoBox(true, 860, 720, Box(396, 0, 300, 720), 772, 640, 360, inset = 12)
+        assertEquals(Box(0, 143, 772, 434), b)
+    }
+
+    @Test
+    fun fullScreenAt800x480StaysAboveTheBarOfAppIcons() {
+        // Measured in the DHU: surface 800×480, visible area (396, 0)–(724, 392).
+        val b = RearLayout.videoBox(true, 800, 480, Box(396, 0, 328, 392), 724, 640, 360)
+        assertEquals(Box(14, 0, 696, 392), b)
+    }
+
+    @Test
+    fun fullScreenIgnoresTheTopOfTheFloatingButtons() {
+        // DHU 1280×720: while the action strip shows, the visible top is 80; the video stays put.
+        val b = RearLayout.videoBox(true, 860, 720, Box(396, 80, 376, 640), 772, 640, 360)
+        assertEquals(Box(0, 143, 772, 434), b)
+    }
+}
+
+class FullScreenToggleTest {
+    private var now = 0L
+    private fun toggle(initial: Boolean = true) = FullScreenToggle(initial) { now }
+
+    @Test
+    fun startsFullScreenAndATapWhileTheButtonsShowLeaves() {
+        val t = toggle()
+        now = 2_000
+        assertTrue(t.onSurfaceTap())
+        assertFalse(t.on.value)
+        assertFalse(t.onSurfaceTap(), "a tap in the normal view does nothing")
+    }
+
+    @Test
+    fun aTapAfterTheHostHidTheButtonsOnlyShowsThem() {
+        val t = toggle()
+        now = FullScreenToggle.SHOWN_MS + 1
+        assertTrue(t.onSurfaceTap(), "refresh so the buttons show")
+        assertTrue(t.on.value, "still full screen")
+        now += 1_000
+        assertTrue(t.onSurfaceTap())
+        assertFalse(t.on.value, "second tap while they show leaves")
+    }
+
+    @Test
+    fun pressingAButtonKeepsThemShowing() {
+        val t = toggle()
+        now = 8_000
+        t.onButton()
+        now = 15_000
+        assertTrue(t.onSurfaceTap())
+        assertFalse(t.on.value)
+    }
+
+    @Test
+    fun enteringFullScreenAgainRestartsTheClock() {
+        val t = toggle(initial = false)
+        now = 60_000
+        t.set(true)
+        now = 61_000
+        t.onSurfaceTap()
+        assertFalse(t.on.value)
     }
 }
 

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Strings only the full app ("A800S", "A800S rear") uses. -->
+<resources>
+    <string name="media_app_name">A800S rear</string>
+    <string name="widget_description">Camera status and Connect</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "A800S live": a Car App Library app (LiveCarAppService, POI). -->
+<automotiveApp>
+    <uses name="template" />
+</automotiveApp>

@@ -209,7 +209,7 @@ class PictureController(
     }
 
     private fun endNote(code: String) = when (code) {
-        ErrorCodes.TOO_MANY_VIEWERS -> "Two phones are already watching live"
+        ErrorCodes.TOO_MANY_VIEWERS -> "Two viewers are already watching live (Android Auto counts)"
         else -> "Live view stopped ($code)"
     }
 

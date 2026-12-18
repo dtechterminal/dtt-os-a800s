@@ -182,7 +182,7 @@ class LiveViewModel(
 
     private fun noteFor(code: String) = when (code) {
         ErrorCodes.HEAT -> "Live view is off while the camera is hot"
-        ErrorCodes.TOO_MANY_VIEWERS -> "Two phones are already watching live"
+        ErrorCodes.TOO_MANY_VIEWERS -> "Two viewers are already watching live (Android Auto counts)"
         ErrorCodes.CAMERA_UNAVAILABLE -> "That camera isn't connected"
         ErrorCodes.SESSION_LIMIT -> "Live view pauses after 10 minutes"
         ErrorCodes.SLOW_CLIENT -> "The connection is too slow for live video"

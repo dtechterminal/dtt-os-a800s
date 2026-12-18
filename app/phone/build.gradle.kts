@@ -33,6 +33,24 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
+    // Two Android Auto entries need two packages (Android Auto lists one app per package, and
+    // prefers a Car App Library service over a media service in the same package):
+    // - full: the phone app; in the car "A800S rear", the media card and player (RearMediaService).
+    // - live: "A800S live", only the live view on the car's map surface (LiveCarAppService). It
+    //   has no camera link of its own: it streams from the full app's LiveBridgeProvider.
+    // Same code and signing key; each flavour's manifest declares only its own components.
+    flavorDimensions += "app"
+    productFlavors {
+        create("full") {
+            dimension = "app"
+            isDefault = true
+        }
+        create("live") {
+            dimension = "app"
+            applicationId = "dtt.a800s.live"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -67,6 +85,17 @@ android {
         abortOnError = true
         warningsAsErrors = false
         checkDependencies = false
+    }
+}
+
+androidComponents {
+    // The live package never loads dtt-core or MapLibre (it draws decoded video only), so it ships
+    // no native libraries; and its code is the full app's, so the full flavour's unit tests cover it.
+    beforeVariants(selector().withFlavor("app" to "live")) { v ->
+        v.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = false
+    }
+    onVariants(selector().withFlavor("app" to "live")) { v ->
+        v.packaging.jniLibs.excludes.add("**/*.so")
     }
 }
 
@@ -108,3 +137,12 @@ dependencies {
     testImplementation(libs.testng)
     testImplementation(libs.coroutines.test)
 }
+
+// `./gradlew assembleDebug testDebugUnitTest lint` (README) keeps covering this module: with the
+// two flavours AGP names the unit tests testFullDebugUnitTest and lints one variant by default.
+tasks.register("testDebugUnitTest") {
+    group = "verification"
+    description = "Unit tests of the full flavour (the live flavour runs the same code)."
+    dependsOn("testFullDebugUnitTest")
+}
+tasks.named("lint") { dependsOn("lintLiveDebug") }

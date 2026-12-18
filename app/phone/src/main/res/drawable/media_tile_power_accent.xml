@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto media list artwork (UI-11): the glyph on a filled circle in its meaning's colour. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:pathData="M24,2a22,22 0 1,1 0,44a22,22 0 1,1 0,-44z"
+        android:fillColor="#FF4355B9" />
+    <group android:translateX="12" android:translateY="12">
+        <path
+            android:pathData="M13 3l-7 10h5l-1 8l7 -10h-5z"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

@@ -39,7 +39,7 @@ class CarAlertPoster(private val context: Context) {
         if (!allowed()) return false
         val open = CarPendingIntent.getCarApp(
             context, a.kind.id,
-            Intent(Intent.ACTION_VIEW).setComponent(ComponentName(context, DttCarAppService::class.java)), 0,
+            Intent(Intent.ACTION_VIEW).setComponent(ComponentName(context, LiveCarAppService::class.java)), 0,
         )
         val ok = PendingIntent.getBroadcast(
             context, a.kind.id,
@@ -110,6 +110,9 @@ object CarIcons {
         CarIconId.POWER -> R.drawable.car_ic_power
         CarIconId.EVENT -> R.drawable.car_ic_event
         CarIconId.CAMERA -> R.drawable.ic_stat_camera
+        CarIconId.SWITCH_CAMERA -> R.drawable.ic_switch_camera
+        CarIconId.FULLSCREEN -> R.drawable.ic_fullscreen
+        CarIconId.FULLSCREEN_EXIT -> R.drawable.ic_fullscreen_exit
     }
 
     fun provider(context: Context): (CarIconId) -> CarIcon = { id ->

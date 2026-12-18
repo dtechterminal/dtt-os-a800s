@@ -22,50 +22,12 @@ import kotlin.math.roundToInt
 /** What a tap on the car screen asks for. [CarActions] runs them. */
 enum class CarCommand { MARK, PHOTO, MIC, CAMERA_VIEW, NOT_EVENT, RECONNECT, NONE }
 
-enum class CarIconId { LOCK, PHOTO, MIC_ON, MIC_OFF, VIDEOCAM, STORAGE, HEAT, GPS, POWER, EVENT, CAMERA }
-
-/**
- * The Home grid tiles in priority order. The host shows as many as its grid limit allows (at least
- * 6, `ConstraintManager.CONTENT_LIMIT_TYPE_GRID`), so the first six are the AutoHome board: state,
- * storage, heat, Photo, Mic and Camera view (the live rear view, UI-11). Lock clip is the
- * template's floating action button.
- *
- * Titles never change: a `GridTemplate` update counts as a refresh (not a new step of the
- * five-template limit) only while the number of items and every item title stay the same.
- */
-enum class TileKey(val title: String) {
-    STATUS("Camera"),
-    STORAGE("Storage"),
-    HEAT("Heat"),
-    PHOTO("Photo"),
-    MIC("Mic"),
-    CAMERA_VIEW("Camera view"),
-    NOT_EVENT("Not an event"),
-    GPS("GPS"),
-    POWER("Power"),
-}
-
-data class CarTile(
-    val key: TileKey,
-    val text: String,
-    val icon: CarIconId,
-    val command: CarCommand = CarCommand.NONE,
-) {
-    val title: String get() = key.title
-}
-
-data class CarHome(val title: String, val tiles: List<CarTile>, val fab: CarFab) {
-    /** The first [limit] tiles, the host's grid content limit. */
-    fun visibleTiles(limit: Int): List<CarTile> = tiles.take(limit.coerceAtLeast(1))
-}
-
-/** Mark this moment: one tap, the template's floating action button (icon only; FABs take no title). */
-data class CarFab(val icon: CarIconId = CarIconId.LOCK, val command: CarCommand = CarCommand.MARK)
+enum class CarIconId { LOCK, PHOTO, MIC_ON, MIC_OFF, VIDEOCAM, STORAGE, HEAT, GPS, POWER, EVENT, CAMERA, SWITCH_CAMERA, FULLSCREEN, FULLSCREEN_EXIT }
 
 /** The newest impact this session knows about, for Not an event. */
 data class LastImpact(val time: Instant, val gPeak: Double, val clipIds: List<String>, val historyId: Long?)
 
-/** Everything the Home screen is drawn from. */
+/** Everything the car's words are made from (the live view's status line, the media tabs). */
 data class CarInputs(
     val connection: ConnectionState,
     val state: CameraState?,
@@ -78,7 +40,6 @@ data class CarInputs(
 enum class LinkView { CONNECTED, CONNECTING, NOT_REACHABLE, NOT_PAIRED, PAIR_AGAIN }
 
 object CarModel {
-    const val TITLE = "A800S"
     const val NOT_CONNECTED = "Camera not connected"
     const val NOT_AVAILABLE = "Not available on this camera yet"
     const val PAIR_ON_PHONE = "Pair the camera in the DTT app on your phone when it's safe to do so."
@@ -108,31 +69,6 @@ object CarModel {
         CarCommand.CAMERA_VIEW -> Feature.LIVE
         CarCommand.NOT_EVENT -> Feature.NOT_EVENT
         CarCommand.RECONNECT, CarCommand.NONE -> null
-    }
-
-    fun home(i: CarInputs): CarHome {
-        val connected = i.connection is ConnectionState.Connected
-        val s = if (connected) i.state else null
-        val dash = "–"
-        fun gated(cmd: CarCommand, text: String): String =
-            if (connected && requiredFeature(cmd)?.let { it !in i.features } == true) NOT_AVAILABLE else text
-
-        val mic = s?.recording?.audio
-        val tiles = listOf(
-            CarTile(TileKey.STATUS, statusText(i), CarIconId.CAMERA, if (connected) CarCommand.NONE else CarCommand.RECONNECT),
-            CarTile(TileKey.STORAGE, s?.let(::storageText) ?: dash, CarIconId.STORAGE),
-            CarTile(TileKey.HEAT, s?.let(::heatText) ?: dash, CarIconId.HEAT),
-            CarTile(TileKey.PHOTO, gated(CarCommand.PHOTO, "Front and rear"), CarIconId.PHOTO, CarCommand.PHOTO),
-            CarTile(
-                TileKey.MIC, gated(CarCommand.MIC, if (mic == null) dash else if (mic) "On" else "Muted"),
-                if (mic == false) CarIconId.MIC_OFF else CarIconId.MIC_ON, CarCommand.MIC,
-            ),
-            CarTile(TileKey.CAMERA_VIEW, gated(CarCommand.CAMERA_VIEW, "Live · rear"), CarIconId.VIDEOCAM, CarCommand.CAMERA_VIEW),
-            CarTile(TileKey.NOT_EVENT, gated(CarCommand.NOT_EVENT, notEventText(i.lastImpact, i.zone)), CarIconId.EVENT, CarCommand.NOT_EVENT),
-            CarTile(TileKey.GPS, s?.let(::gpsText) ?: dash, CarIconId.GPS),
-            CarTile(TileKey.POWER, s?.let(::powerText) ?: dash, CarIconId.POWER),
-        )
-        return CarHome(TITLE, tiles, CarFab())
     }
 
     fun statusText(i: CarInputs): String = when (linkView(i.connection)) {
@@ -200,15 +136,28 @@ object CarModel {
     }
 
     /**
-     * The rear view's card (UI-11): the Camera tile's status and "storage · heat step". No
-     * temperatures: they change every few seconds, and the host delays a template that refreshes
-     * too often ("too many refreshes"), which would hold back the live/reconnecting line too.
+     * The rear view's second line (UI-11): recording, card and, when it isn't normal, the heat
+     * step, e.g. "Recording · card 63%" or "Recording · card 63% · heat hot". No temperatures: they change every few seconds, and the
+     * host delays a template that refreshes too often ("too many refreshes"), which would hold
+     * back the live/reconnecting line too. Not connected: the link's words instead.
      */
-    fun rearCard(i: CarInputs): Pair<String, String> {
-        val s = if (i.connection is ConnectionState.Connected) i.state else null
-        val storage = s?.let(::storageText) ?: "–"
-        val heat = s?.thermal?.let { "heat " + it.stepName.lowercase(Locale.getDefault()) } ?: "–"
-        return statusText(i) to "$storage · $heat"
+    fun rearLine(i: CarInputs): String {
+        val s = (if (i.connection is ConnectionState.Connected) i.state else null) ?: return statusText(i).substringBefore(" · tap")
+        val rec = when (s.recording?.state) {
+            RecordingState.RECORDING -> if (s.recording?.eventActive == true) "Saving clip" else "Recording"
+            RecordingState.STOPPED -> "Not recording"
+            RecordingState.STARTING -> "Starting"
+            RecordingState.ERROR -> "Recording error"
+            RecordingState.UNKNOWN, null -> "Connected"
+        }
+        val sd = s.sd
+        val card = when (sd?.state) {
+            null -> null
+            SdState.OK, SdState.SLOW, SdState.UNKNOWN -> if (sd.totalBytes > 0) "card ${100 - (sd.freeBytes * 100 / sd.totalBytes).toInt()}%" else null
+            else -> storageText(s).lowercase(Locale.getDefault())
+        }
+        val heat = s.thermal?.takeIf { it.step > 0 }?.let { "heat " + it.stepName.lowercase(Locale.getDefault()) }
+        return listOfNotNull(rec, card, heat).joinToString(" · ")
     }
 
     fun heatText(s: CameraState): String {
@@ -236,9 +185,6 @@ object CarModel {
         }
         return if (p.parking) "$base · parking mode" else base
     }
-
-    fun notEventText(last: LastImpact?, zone: ZoneId): String =
-        if (last == null) "No recent impact" else "Impact ${g(last.gPeak)} · ${time(last.time, zone)}"
 
     fun g(v: Double): String = String.format(Locale.getDefault(), "%.1f g", v)
 

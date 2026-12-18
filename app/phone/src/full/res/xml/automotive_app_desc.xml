@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "A800S rear": the media source (RearMediaService, UI-11 variant A). The live view is the
+     separate dtt.a800s.live package: Android Auto lists one app per package. -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>
