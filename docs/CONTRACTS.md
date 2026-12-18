@@ -62,6 +62,31 @@ Names every component and the app agree on. Change them here first. The API that
 | Release key | Ed25519, held offline by the owner; signs `dtt-update-manifest-v1`. Public key built into the updater | updater |
 | Format names | `dtt-incident-manifest-v1`, `dtt-incident-pack-v1`, `dtt-update-manifest-v1` | recorderd, updater, core, app |
 
+## Local services (camera only)
+
+Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 bytes) and one JSON line back. A `subscribe` connection then receives `{"type":"snapshot","data":{…}}` followed by `{"type":"state","data":{<changed sections>}}` and `{"type":"event","data":{…}}` lines; sections and events use the API.md §5.2/§5.3 shapes (no `history_id`, no `seq`). Rows marked *(proposed)* are defined by shell or powerd and wait for their owner component.
+
+| Identifier | Value | Used by |
+|---|---|---|
+| powerd socket | `/tmp/powerd.sock`: `status`, `subscribe` (sections `thermal`, `power`; events `heat`, `power`), `settings`, `set <id> <json>`, `participate <name>`, `ready`, `shutdown` (powerd/README.md) | powerd, camweb, shell, recorderd |
+| Shutdown handshake | powerd sends `{"type":"prepare_shutdown","reason":"power_loss\|acc_off\|heat\|parking_timeout\|request","deadline_ms":3000}` to every `participate` connection; each answers `ready` once its files are closed; then powerd syncs and powers off | powerd, recorderd |
+| Heat actions | `screen_dim`, `live_off`, `downloads_paused`, `fps_reduced`, `shutdown_pending`. Never `rear_off` (D18) | powerd, camweb, recorderd, shell |
+| `power.shutdown_reason` | *(proposed, additive to API.md §5.2)* reason next to `shutdown_in_s` | powerd, shell, app |
+| powerd setting ids | `parking.enabled`, `parking.delay_s`, `parking.max_h`, `power.acc_wired` (`auto`/`yes`/`no`) | powerd, shell, camweb |
+| recorderd socket | *(proposed)* `/tmp/recorderd.sock`: `subscribe` (sections `recording`, `cameras`, `sd`, `gps`; events `gsensor`, `moment_marked`, `clip_saved`), `photo`, `mark`, `mic on\|off`, `video front+rear\|front\|off`; `participate recorderd` on powerd's socket | recorderd, shell, camweb |
+| netd socket | *(proposed)* `/tmp/netd.sock`: `subscribe` (section `wifi`) | netd, shell |
+| camweb display file | `/tmp/camweb-display.json`: `pairing.state` (`open`/`closing`/`closed`), `pairing.qr`, `pairing.code`, `pairing.code_expires_in_s`, `pairing.attempts_left`, `pairing.ssid_suffix`, `pairing.approval` (`state` `pending`/`approved`/`denied`/`timeout`, `client_name`, `check_code`), `web_login`, `ssid`, `uptime_ms` | camweb, shell |
+| camweb control socket | `/tmp/camweb.ctl`: `pair-open`, `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `status`, `clients`, `revoke <kid>`, `forget-all`; *(proposed)* `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` for the pairing code view and *Wi-Fi details* | camweb, shell |
+
+## Camera display
+
+| Identifier | Value | Used by |
+|---|---|---|
+| Panel | 896×512 GOP overlay `/dev/fb0`, ARGB4444 by default, two pages by panning | shell |
+| Rear picture-in-picture | `x=624 y=296 w=256 h=144` on the panel; recorderd places the rear video window there for `video front+rear`, shell draws a 4 px frame on top | shell, recorderd |
+| Keys | `adc-keys` evdev device; four soft keys under the screen (`k1`–`k4`, left to right) and power. Codes to confirm in Phase 0 (`shell probe-keys`) | shell, powerd |
+| shell settings | `/data/shell.json`: `driving_view`, `screen_off_s`, `speed_unit`, `forget_all_hold` (S10, off), `forget_all_key`, `keymap`, `backlight` | shell |
+
 ## Recovery and Phase 1 only
 
 | Identifier | Value | Used by |

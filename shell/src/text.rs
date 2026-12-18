@@ -1,0 +1,170 @@
+//! Text with the pre-rendered glyphs: measuring, drawing, fitting and wrapping.
+
+use crate::assets::{Font, Glyph};
+use crate::gfx::{Canvas, Rgba};
+
+fn glyph(font: Font, ch: char) -> Option<&'static Glyph> {
+    let d = font.data();
+    d.glyph(ch)
+        .or_else(|| d.glyph('?'))
+        .or_else(|| d.glyph(' '))
+}
+
+/// Width of `s` in pixels.
+pub fn measure(font: Font, s: &str) -> i32 {
+    let d = font.data();
+    let mut x = 0.0f32;
+    let mut prev: Option<char> = None;
+    for ch in s.chars() {
+        if let Some(p) = prev {
+            x += d.kern(p, ch);
+        }
+        if let Some(g) = glyph(font, ch) {
+            x += g.adv;
+        }
+        prev = Some(ch);
+    }
+    x.round() as i32
+}
+
+/// Ascent and descent (positive) in pixels.
+pub fn metrics(font: Font) -> (i32, i32) {
+    let d = font.data();
+    (d.ascent.round() as i32, (-d.descent).round() as i32)
+}
+
+/// Height of capital letters and digits (for centring numbers and labels on pills).
+pub fn cap_height(font: Font) -> i32 {
+    font.data()
+        .glyph('0')
+        .or_else(|| font.data().glyph('H'))
+        .map_or(0, |g| -g.y0)
+}
+
+/// Draws `s` with its baseline at `baseline`, starting at `x`. Returns the width.
+pub fn draw(c: &mut Canvas, font: Font, x: i32, baseline: i32, s: &str, color: Rgba) -> i32 {
+    let d = font.data();
+    let mut pen = x as f32;
+    let mut prev: Option<char> = None;
+    for ch in s.chars() {
+        if let Some(p) = prev {
+            pen += d.kern(p, ch);
+        }
+        if let Some(g) = glyph(font, ch) {
+            if g.w > 0 {
+                c.blit_mask(
+                    pen.round() as i32 + g.x0,
+                    baseline + g.y0,
+                    g.w,
+                    g.h,
+                    g.bitmap(),
+                    color,
+                );
+            }
+            pen += g.adv;
+        }
+        prev = Some(ch);
+    }
+    (pen - x as f32).round() as i32
+}
+
+/// `s` shortened with an ellipsis so it fits `max_w`.
+pub fn fit(font: Font, s: &str, max_w: i32) -> String {
+    if measure(font, s) <= max_w {
+        return s.to_string();
+    }
+    let mut chars: Vec<char> = s.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let t: String = chars.iter().collect::<String>().trim_end().to_string() + "…";
+        if measure(font, &t) <= max_w {
+            return t;
+        }
+    }
+    "…".to_string()
+}
+
+/// Greedy word wrap to `max_w`; words longer than a line are cut with [`fit`].
+pub fn wrap(font: Font, s: &str, max_w: i32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        let cand = if cur.is_empty() {
+            word.to_string()
+        } else {
+            format!("{cur} {word}")
+        };
+        if measure(font, &cand) <= max_w {
+            cur = cand;
+        } else {
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+            }
+            cur = fit(font, word, max_w);
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+/// Makes untrusted text (a phone's chosen name) safe to show: only characters the small text
+/// styles can draw, no control or bidirectional-override characters, at most `max` characters.
+/// Anything else becomes `?`.
+pub fn sanitize(s: &str, max: usize) -> String {
+    let d = Font::M22.data();
+    let out: String = s
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if d.glyph(c).is_some() { c } else { '?' })
+        .take(max)
+        .collect();
+    let t = out.trim().to_string();
+    if t.is_empty() { "?".to_string() } else { t }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measures_and_fits() {
+        let w = measure(Font::M22, "REC 00:01:23");
+        assert!(w > 80 && w < 200, "{w}");
+        let f = fit(Font::M22, "A very long phone name that does not fit", 150);
+        assert!(f.ends_with('…'));
+        assert!(measure(Font::M22, &f) <= 150);
+    }
+
+    #[test]
+    fn wraps() {
+        let l = wrap(
+            Font::M28,
+            "Recording has stopped and the last clip is saved.",
+            300,
+        );
+        assert!(l.len() >= 2);
+        for line in &l {
+            assert!(measure(Font::M28, line) <= 300);
+        }
+    }
+
+    #[test]
+    fn sanitizes_untrusted_names() {
+        assert_eq!(sanitize("Pixel\u{202e}8\n", 32), "Pixel?8");
+        assert_eq!(sanitize("手机", 32), "??");
+        assert_eq!(sanitize("   ", 32), "?");
+        assert_eq!(sanitize("Café Ñ", 32), "Café Ñ");
+        assert_eq!(sanitize(&"x".repeat(100), 24).len(), 24);
+    }
+
+    #[test]
+    fn digit_styles_have_digits() {
+        for f in [Font::B64, Font::B80, Font::B104] {
+            for ch in '0'..='9' {
+                assert!(f.data().glyph(ch).is_some(), "{f:?} {ch}");
+            }
+        }
+    }
+}

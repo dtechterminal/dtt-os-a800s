@@ -1,0 +1,13 @@
+# Drive, warm up, park in the sun, drive again, then a power cut.
+# `powerd sim powerd/sim/drive-park.script` (times in seconds).
+at 0 dc=1 acc=1 ntc=45 soc=70 vbat=4150 charging=1
+at 30 ntc=72
+at 90 ntc=78
+at 200 ntc=66
+at 300 acc=0
+at 620 ntc=82
+at 700 ntc=86
+at 900 acc=1 ntc=74
+at 1000 ntc=60
+at 1100 dc=0 acc=0 vbat=3950 charging=0
+end 1200

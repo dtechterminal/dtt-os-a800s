@@ -1,0 +1,151 @@
+# powerd: power and heat
+
+Temperatures, battery and PMU, ignition (ACC) and parking mode, heat steps, the watchdog, and a
+clean shutdown on power loss (PLAN §5; Phase 3). Rust, one thread, static ARMv7 musl binary.
+
+Status (18 Dec 2026): built and tested against fakes only. Never run on a camera. All hardware
+access is behind traits (`Sensors`, `Watchdog`, `PowerControl`); the sysfs paths come from the
+stock firmware and are marked where Phase 0 must confirm them.
+
+## Build and test
+
+```sh
+cargo test -p powerd                       # 20 tests, one end to end over the socket
+cargo clippy -p powerd --all-targets -- -D warnings
+sh powerd/build.sh                         # powerd/dist/powerd (ARMv7, static, ~0.5 MB)
+cargo run -p powerd -- sim powerd/sim/drive-park.script   # a scenario through the decision core
+```
+
+On the camera: `powerd run` (socket `/tmp/powerd.sock`, settings `/data/powerd.json`, watchdog
+`/dev/watchdog`; `--root DIR` for a fake sysfs tree, `--config FILE` for thresholds,
+`--watchdog none`, `--pmu-watchdog VALUE`), and `powerd probe [--watch]`, which prints every
+sensor read-only (the Phase 0 probe; it never opens the watchdog and never writes).
+
+## Heat steps (API.md §5.2 `thermal`)
+
+Driven by the battery thermistor (NTC), the value the stock firmware's own overheat check uses.
+Proposed thresholds from `docs/research/picture-quality.md` §5, to calibrate with Phase 0 curves:
+
+| Step | NTC | `actions` | Who acts |
+|---|---|---|---|
+| 0 normal | < 70 °C | – | |
+| 1 warm | ≥ 70 | `screen_dim` | shell (backlight), recorderd lowers bitrate on both channels |
+| 2 hot | ≥ 76 | `screen_dim`, `live_off`, `downloads_paused` | camweb ends live view (API §7) and refuses updates; recorderd lowers bitrate further |
+| 3 critical | ≥ 81 | + `fps_reduced` | recorderd lowers frame rate on both channels |
+| shutdown (driving) | > 84 for more than 10 samples (the stock rule) | + `shutdown_pending` | everyone, see Shutdown |
+
+- Rising needs 5 consecutive samples above a threshold (steps can jump). Falling needs the value
+  below the threshold minus 3 °C for 60 s. Failed reads keep the last value.
+- The chip sensor (`TEMP_R`) is read and reported as `soc_c` but drives no step until Phase 0
+  shows its format; `soc_steps_c` in the config file turns it on.
+- `thermal` is published at most every 10 s unless the step or actions change (API §5.1).
+- **D18: the rear camera never turns off on its own.** No step produces `rear_off`; the action
+  list cannot contain it (`heat::ACTIONS`), and a test runs every step and every parking
+  transition to check that no output mentions the rear camera. Heat lowers bitrate and frame rate
+  on both channels; parking records front and rear.
+- **Parked above step 2:** `fps_reduced` (both channels at their lowest rate) and recording
+  continues. powerd does not start a heat shutdown while parked; only the hardware cut-off stops
+  the camera (D18). While driving, the software heat shutdown above 84 °C stays (see open
+  questions).
+
+## Ignition and parking (API.md §5.2 `power`, §5.3 `power` events)
+
+| Condition | Result |
+|---|---|
+| External power, ACC on | `source: acc`; `acc_on` (and `parking_end` if parked) |
+| ACC goes off, ACC wired, parking on | `acc_off` with `parking_in_s` (default 300), then `parking_start` |
+| ACC goes off, ACC wired, parking off | `acc_off` with `shutdown_in_s: 10`, `shutdown_pending`, shutdown |
+| In parking for `parking.max_h` (default 24 h) | `shutdown_pending`, shutdown (`parking_timeout`) |
+| External power without ACC ever seen (USB cable) | `source: usb`, never parks |
+| External power lost | `source: battery`, `shutdown_pending` after a 2 s grace (engine cranking), cancelled if power returns before files start closing; `battery_low` below 3.5 V |
+
+"ACC wired" is the `power.acc_wired` setting: `auto` (ACC has been seen on since boot), `yes`
+or `no`. Settings (`settings`, `set <id> <json>` on the socket; stored atomically in
+`/data/powerd.json`): `parking.enabled` (true), `parking.delay_s` (300, 0–3600),
+`parking.max_h` (24, 1–168), `power.acc_wired` (`auto`). There is no rear-camera setting (D18).
+
+The `power` section adds two optional fields to API.md §5.2, both additive:
+`shutdown_reason` (`power_loss`, `acc_off`, `heat`, `parking_timeout`, `request`) next to
+`shutdown_in_s`, so the display can say why.
+
+## Shutdown
+
+1. A reason starts a countdown; `power.shutdown_in_s` and a `power` event `shutdown_pending`
+   go out (and `thermal.actions` gains `shutdown_pending` for heat).
+2. When it expires, every connection that sent `participate <name>` gets
+   `{"type":"prepare_shutdown","reason":…,"deadline_ms":3000}`. recorderd closes its current
+   fragments and the clip index, then sends `ready`.
+3. When all participants are ready (or the deadline passes, logged with the names still
+   waiting), powerd calls `sync()` and powers off through init (`kill -USR2 1`, busybox init's
+   poweroff, which runs the inittab shutdown actions); if that fails, `reboot(RB_POWER_OFF)`,
+   which reaches the IP6303 driver's `pm_power_off` hook.
+4. powerd keeps kicking the watchdog for 30 s after that, then stops, so a hung shutdown ends in a
+   watchdog reset.
+
+## Watchdog
+
+`/dev/watchdog` (the SoC watchdog stock `cardv` opens) is kicked every 5 s from the main loop,
+so a stuck powerd resets the camera. SIGTERM (a planned stop) disarms it with the magic close.
+The IP6303 also has a software watchdog (`SWWDOG`; stock writes `87654321`; the driver logs
+"swdog feed" and "swdog disable (1000S)" and reboots when it times out). Its values are not
+understood yet, so it is off unless `--pmu-watchdog VALUE` is given. On stock firmware `cardv`
+owns `/dev/watchdog`; powerd takes it over when recorderd replaces `cardv`.
+
+## Hardware paths
+
+| Name | Path | Known | Phase 0 |
+|---|---|---|---|
+| ntc | `/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC` | Battery thermistor in °C; stock overheat check reads it | Integer °C format: PHASE0.md step 6 `temps.txt` |
+| soc | `/sys/devices/virtual/mstar/msys/TEMP_R` | Chip temperature; stock factory tests only | **To confirm:** format and units (`temps.txt`); reported only until then |
+| vbat | `…/ip6303/VBAT` | Attribute exists (`ip6303_battery_VBAT_show`) | **To confirm:** units (mV assumed): `powerd probe` on DC and on battery |
+| charging | `…/ip6303/CHG` | Attribute exists | **To confirm:** meaning (0/1 assumed): `powerd probe` charging and full |
+| dc | `…/ip6303/DC` | Attribute exists (`gpioDcDet`; driver logs `ACC OFF, DC=%d`) | **To confirm:** 1 = external power; speed of change on a cut: `powerd probe --watch` |
+| acc | `…/ip6303/ACC` | Attribute exists (`ApkGetACC`); the driver also reports ACC through `adc-keys` | **To confirm:** 1 = ignition on, and its value on USB without the hardwire kit: `powerd probe` |
+| pmu_swwdog | `…/ip6303/SWWDOG` | See Watchdog | **To confirm:** values (driver disassembly with `fwtool`) |
+| watchdog | `/dev/watchdog` | Stock `cardv` opens it | **To confirm:** present in `ls_dev.txt`; timeout and magic close |
+
+Evidence: strings of `ip6303_battery.ko`, `adc-keys.ko`, `cardv` and `libzkgui.so` from the stock
+2.2.31ww image (read-only, not in this repo). `phase0.sh` already collects `temps.txt`,
+`ls_ip6303.txt` and `power_supply.txt`; the ACC/DC/VBAT/CHG values need `powerd probe` (or `cat`)
+with the ignition on and off.
+
+## Socket protocol
+
+`/tmp/powerd.sock`, mode 0600, at most 16 connections, one command per line (≤ 256 bytes), one
+JSON line per reply:
+
+| Command | Reply |
+|---|---|
+| `status` | `{"ok":true,"data":{"thermal":…,"power":…}}` |
+| `subscribe` | `{"type":"snapshot","data":{…}}`, then `{"type":"state","data":{<changed sections>}}` and `{"type":"event","data":{"kind":"heat"\|"power",…}}` (API §5.3 shapes, no `history_id`) |
+| `settings` | `{"ok":true,"settings":{…},"schema":[…]}` |
+| `set <id> <json>` | `{"ok":true}` or `{"ok":false,"error":…}` |
+| `participate <name>` | `{"ok":true}`; later `{"type":"prepare_shutdown","reason":…,"deadline_ms":…}` |
+| `ready` | `{"ok":true}` (files closed) |
+| `shutdown` | `{"ok":true}`; orderly shutdown with reason `request` |
+
+A subscriber more than 64 KB behind is dropped. camweb maps the sections into `GET /status` and
+the events WebSocket, and stores `heat`/`power` events in its history.
+
+## Measurements
+
+Peak RSS 2.0 MiB on macOS arm64 (release, fake sysfs tree, one subscriber). The ARMv7 binary is
+519 KB. Not measured on the camera.
+
+## Layout
+
+`src/daemon.rs` decisions (no I/O) · `src/heat.rs` steps and actions · `src/settings.rs` ·
+`src/hw.rs` traits, sysfs, watchdogs, power-off, path table, probe · `src/server.rs` socket ·
+`src/run.rs` loop · `src/sim.rs` scenario runner and fakes · `tests/socket.rs` end to end.
+
+## Open questions
+
+- D18 says only the hardware cut-off stops the camera when parked above step 2. Should the
+  software heat shutdown while *driving* (NTC above 84 °C for 11 s, the stock rule) also go, or
+  stay as it is now?
+- Whether the IP6303 has its own thermal cut-off (the "hardware cut-off"), and at what
+  temperature: the driver and its datasheet need checking.
+- ACC on plain USB power: if `ACC` reads 1 without the hardwire kit, `auto` would park when the
+  USB power stays on with the engine off. `power.acc_wired` covers it either way.
+- Hold-up time on the internal battery after a power cut: decides whether the 2 s grace and
+  3 s file-closing deadline fit.

@@ -1,0 +1,44 @@
+[package]
+name = "shell"
+version = "0.1.0"
+description = "The 70mai A800S camera display: driving overlay, menus, pairing (PLAN §7)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+path = "src/lib.rs"
+
+# The camera binary: frame buffer, evdev keys, local sockets. Also `bench` (headless, for
+# memory and redraw measurements) and `probe-keys` (Phase 0 key-code probe).
+[[bin]]
+name = "shell"
+path = "src/main.rs"
+
+# Host simulator: scripted keys and status, PNG frames. Not built for the camera.
+[[bin]]
+name = "shell-sim"
+path = "src/bin/shell_sim.rs"
+required-features = ["sim"]
+
+[features]
+default = ["sim"]
+sim = ["dep:png"]
+
+[dependencies]
+libc = "0.2.191"
+# PNG writer for the simulator only.
+png = { version = "0.18.1", optional = true }
+# QR code for the pairing screen (UI-12). Nayuki's reference implementation, no dependencies.
+qrcodegen = "1.8.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# Menu screens only (PLAN §7 rule 4). No PNG support linked.
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
+
+[build-dependencies]
+# Build-time rasterisation of Roboto glyphs and Material Symbols icons (PLAN §7 rule 4).
+ab_glyph = "0.2.33"
+svgtypes = "0.16.2"
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }

@@ -1,0 +1,131 @@
+# Every screen of the camera display, for `shell-sim shell/sim/screens.script OUTDIR`.
+# Time in ms of simulated monotonic time (t=0 is 18 Dec 2026 09:00:00 UTC).
+# Keys: k1..k4 left to right under the screen, power. Optional hold time in ms (default 150).
+
+at 0 status {"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:58:37Z"},"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"ok","resolution":"1080p"}},"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":61200000000,"write_latency_ms":38},"gps":{"fix":"3d","satellites":9,"speed_mps":13.1},"thermal":{"step":0,"step_name":"normal","soc_c":62.5,"battery_c":41.0,"actions":[]},"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true}},"wifi":{"mode":"hotspot","clients":1}}
+at 1500 snap 01-driving
+at 2000 key k1
+at 2300 snap 02-driving-toast-photo
+at 6000 status {"thermal":{"step":1,"step_name":"warm","soc_c":88.0,"battery_c":72.0,"actions":["screen_dim"]}}
+at 6500 snap 03-driving-heat-warm
+at 7000 status {"thermal":{"step":2,"step_name":"hot","soc_c":95.0,"battery_c":79.0,"actions":["screen_dim","live_off","downloads_paused"]}}
+at 7500 snap 04-driving-heat-hot
+at 8000 status {"thermal":{"step":3,"step_name":"critical","soc_c":101.0,"battery_c":82.0,"actions":["screen_dim","live_off","downloads_paused","fps_reduced"]}}
+at 8500 snap 05-driving-heat-critical
+at 9000 status {"thermal":{"step":0,"step_name":"normal","soc_c":62.5,"battery_c":41.0,"actions":[]},"sd":{"state":"missing","total_bytes":0,"free_bytes":0},"recording":{"state":"stopped","mode":"normal","audio":true}}
+at 9500 snap 06-driving-no-sd
+at 10000 status {"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":61200000000},"recording":{"state":"recording","mode":"normal","audio":false,"since":"2026-12-18T09:00:10Z"},"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"no_signal"}}}
+at 11500 snap 07-driving-rear-fault-mic-off
+at 12000 status {"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"ok","resolution":"1080p"}},"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:58:37Z"}}
+
+# Main menu and every page.
+at 13000 key k4
+at 13500 snap 10-menu
+at 14000 key k3
+at 14500 snap 11-page-recording
+at 15000 key k4
+at 15500 key k2
+at 16000 key k3
+at 16500 snap 12-page-parking
+at 17000 key k4
+at 17500 key k2
+at 18000 key k3
+at 18500 snap 13-page-wifi
+at 19000 key k2
+at 19500 key k3
+at 20000 snap 14-wifi-details
+at 20500 key k4
+at 21000 key k2
+at 21500 key k3
+at 22000 snap 15-browser-sign-in
+at 22500 key k4
+at 23000 key k4
+at 23500 key k2
+at 24000 key k3
+at 24500 snap 16-page-pair
+at 25000 key k4
+at 25500 key k2
+at 26000 key k3
+at 26500 snap 17-page-storage
+at 27000 key k4
+at 27500 key k2
+at 28000 key k3
+at 28500 snap 18-page-display
+at 29000 key k4
+at 29500 key k2
+at 30000 key k3
+at 30500 snap 19-page-power
+at 31000 key k4
+at 31500 key k2
+at 32000 key k3
+at 32500 snap 20-page-about
+at 33000 key k4
+
+# Pairing (UI-12): QR, code on request, approval prompt, result.
+at 33500 key k1
+at 34000 key k1
+at 34500 key k1
+at 35000 key k1
+at 35500 key k3
+at 36000 key k3
+at 39200 snap 30-pairing-qr
+at 39500 key k1
+at 40200 snap 31-pairing-code
+at 40500 phone-fail
+at 41200 snap 32-pairing-code-after-wrong-code
+at 41500 key k1
+at 42000 phone-pair Pixel 8 Pro 4F2A
+at 42500 snap 33-approval
+at 43000 key k4
+at 43500 snap 34-paired
+at 48000 key k3
+at 48500 phone-pair Unknown phone 9C07
+at 49000 snap 35-approval-second
+at 49500 key k1
+at 50000 snap 36-denied
+at 54000 snap 37-back-on-pair-page
+
+# Paired phones, revoke, forget all.
+at 54500 key k2
+at 55000 key k3
+at 55500 snap 40-clients
+at 56000 key k3
+at 56500 snap 41-confirm-remove
+at 57000 key k4
+at 57500 snap 42-removed
+at 62000 snap 43-clients-after-remove
+at 62500 key k1
+at 63000 key k3
+at 63500 snap 44-confirm-forget-all
+at 64000 key k1
+at 64500 key k4
+at 65000 key k4
+
+# Display settings: minimal view (UI-4) and the S10 hold switched on, then both shown.
+at 65500 key k2
+at 66000 key k2
+at 66500 key k3
+at 67000 key k3
+at 67500 key k2
+at 68000 key k2
+at 68500 key k2
+at 69000 key k3
+at 69500 snap 45-display-settings-changed
+at 70000 key k4
+at 70500 key k4
+at 76000 snap 46-driving-minimal
+# The first press only shows the soft-key labels (minimal view).
+at 76500 key k2
+at 77000 snap 47-driving-minimal-labels
+at 80000 key k3 11000
+at 86500 snap 48-s10-hold
+at 91500 snap 49-s10-forgot-all
+at 92000 key k4
+
+# Shutdown alerts (powerd).
+at 93000 status {"power":{"source":"battery","acc":false,"parking":false,"battery":{"mv":3950,"charging":false},"shutdown_in_s":2,"shutdown_reason":"power_loss"}}
+at 93500 snap 50-shutdown-power-lost
+at 94000 status {"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true},"shutdown_in_s":5,"shutdown_reason":"heat"},"thermal":{"step":3,"step_name":"critical","soc_c":110.0,"battery_c":85.0,"actions":["screen_dim","live_off","downloads_paused","fps_reduced","shutdown_pending"]}}
+at 94500 snap 51-shutdown-overheat
+at 95000 status {"power":{"source":"acc","acc":false,"parking":true,"battery":{"mv":4100,"charging":true}},"thermal":{"step":0,"step_name":"normal","soc_c":60.0,"battery_c":40.0,"actions":[]}}
+at 126000 snap 52-parking-screen-off
