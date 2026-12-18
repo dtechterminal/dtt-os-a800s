@@ -740,6 +740,26 @@ fn verify_detects_damage() {
 }
 
 #[test]
+fn verify_missing_sum_line_is_not_damage() {
+    // A run that stops after the dump but before hashing leaves no sum line.
+    let f = Fake::new();
+    f.run_sh(shells()[0], &["backup"]);
+    let out = f.only_out("backup");
+    for sums in ["flash/SHA256SUMS", "flash/MD5SUMS"] {
+        let p = out.join(sums);
+        let text = read(&p);
+        let kept: Vec<&str> = text.lines().filter(|l| !l.contains("KERNEL")).collect();
+        write(&p, kept.join("\n") + "\n");
+    }
+    let r = host(&["verify", s(&out)]);
+    let o = stdout(&r);
+    assert_eq!(r.status.code(), Some(1));
+    assert!(o.contains("KERNEL: no sha256 line in SHA256SUMS"), "{o}");
+    assert!(o.contains("KERNEL: no md5 line in MD5SUMS"), "{o}");
+    assert!(!o.contains("KERNEL: sha256 differs"), "{o}");
+}
+
+#[test]
 fn verify_reread() {
     let f = Fake::new();
     f.run_sh(shells()[0], &["backup"]);

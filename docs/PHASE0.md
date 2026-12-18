@@ -274,30 +274,45 @@ Camera and setup
 
 | Item | Value |
 |---|---|
-| Date, who | |
-| Body label: model / FCC ID | |
-| Rear camera label | |
-| Firmware version (menu) / 350d build / installed PackTime | |
-| sha256 of `phase0.sh` and `autorun_phase0.sh` used | |
-| SD card (brand, size, `sdcard.txt` name/manfid) | |
-| Power during tests | |
+| Date, who | 18 Dec 2026, owner (camera) and agent (Mac-side checks) |
+| Body label: model / FCC ID | not yet read |
+| Rear camera label | not yet read |
+| Firmware version (menu) / 350d build / installed PackTime | Not 350d and not 2.2.31ww: `libzkgui.so` carries `1.0.19ww`, env `PackTime=20230421131331`, kernel `#53 … Fri Apr 7 2023`, customer squashfs made 2023-04-21. IPL and IPL_CUST equal 2.2.31ww; UBOOT, KERNEL, rootfs, MISC and customer differ from every image in `~/a800s-firmware/`. Menu version to be read by the owner. |
+| sha256 of `phase0.sh` and `autorun_phase0.sh` used | `4ff2b28d…004f`, `898b781c…f9a5` (card copy, 18 Dec) |
+| SD card (brand, size, `sdcard.txt` name/manfid) | `ED2S5`, manfid `0x1b`, oemid `SM` (Samsung), 07/2021, 128 GB; bus 4-bit SD high-speed at 48 MHz |
+| Power during tests | Mac USB: 11 s boot loop (brownout once recording starts). Mains 5 V adapter: fine. |
 
 Backup (steps 3–4)
 
 | Item | Value |
 |---|---|
-| Backup folder name, `verify` result | |
-| Dump duration (from `phase0.log`) | |
-| Bad blocks / ECC changes | |
-| Where the two copies are | |
+| Backup folder name, `verify` result | `20261218-171719-backup` (SD, stopped after the `mtd11` dd) + `20261218-wifi` (FTP file pull) + `20261218-rawpull` (`mtd12` over Wi-Fi) → combined view `20261218-combined`. `verify`: **FAIL by the letter**: no `DONE`, and no camera-side sums for `mtd11`/`mtd12`. mtd0–mtd10: size, sha256, md5 and re-read all ok. Substitutes: `mtd11` unsquashfs rc=0 and all 729 files + 16 links equal to the live `/customer`; `mtd12` read twice over Wi-Fi with equal sha256, every PEB has a `UBI#` header except the bad one, and the files rebuilt from it equal the live `/config`. Owner to accept or rerun. |
+| Dump duration (from `phase0.log`) | mtd0–mtd10 in 11 s; mtd11 dd 7.4 s (8.4 MB/s); the run then stalled while hashing mtd11 on the camera |
+| Bad blocks / ECC changes | 1 bad block in MISC (mtd10), 1 in UBI (mtd12, PEB 65). `ecc_failures` 0 everywhere; corrected bits rise slowly while running (mtd11 25→97 in one minute of reads) |
+| Where the two copies are | `~/a800s-phase0/` and `~/a800s-phase0-copy2/` (chmod 700) |
 
 Layout (step 5)
 
 | mtd | name | size | used extent | matches prediction? |
 |---|---|---|---|---|
-| | | | | |
+| (CIS) | — | 0x140000 | — | yes: not exposed, total 0x7ec0000 = 128 MiB − 0x140000 |
+| 0 | IPL0 | 768 KiB | 768 KiB | yes |
+| 1 | IPL_CUST0 | 384 KiB | 384 KiB | yes |
+| 2 | IPL_CUST1 | 384 KiB | 384 KiB | yes |
+| 3 | UBOOT0 | 384 KiB | 256 KiB | yes |
+| 4 | UBOOT1 | 384 KiB | 256 KiB | yes |
+| 5 | **ENV0** | 256 KiB | 128 KiB | size yes; name is `ENV0`, not `ENV` |
+| 6 | KERNEL | 4 MiB | 2.12 MiB | yes |
+| 7 | RECOVERY | 4 MiB | 2.12 MiB | yes |
+| 8 | rootfs | 9 MiB | 7.00 MiB | yes (gzip cpio) |
+| 9 | KEY_CUST | 640 KiB | 128 KiB | yes |
+| 10 | MISC | 4.5 MiB | 2.75 MiB | yes (littlefs via `lfs`), 1 bad block |
+| 11 | customer | 62 MiB | 34.12 MiB | yes (squashfs) |
+| 12 | UBI | 40.12 MiB | whole | yes, 1 bad PEB |
 
-UBI volumes and mounts:
+`bootcmd` and `mtdparts` are as predicted (`nand read.e … KERNEL 0x240000`, rootfs `0x780000`, RECOVERY fallback).
+
+UBI volumes and mounts: 320 PEBs of 128 KiB (LEB 126976), 81 free, 1 bad. `ubi0_0` `edog` 133 LEBs (16.1 MiB), mounted `/edog`, **empty**. `ubi0_1` `miservice` 83 LEBs (10.1 MiB), mounted `/config` (`cgi_config.bin`, `net_config.bin`, `token`). `/misc` = littlefs (FUSE `lfs`), `/customer` = squashfs on `mtdblock11`, `/mnt/mmc` = vfat.
 
 Measurements (step 6). Paste the `summary` output and fill in:
 
@@ -319,32 +334,32 @@ Unconfirmed items (step 7)
 
 | Item | Finding |
 |---|---|
-| Serial ports and console | |
-| Kernel config available? key options | |
-| Modules loaded | |
-| Wi-Fi chip, 5 GHz channels enabled, channel in use, 802.11ac? | |
-| NAND chip | |
-| `/proc/cmdline` | |
-| Other | |
+| Serial ports and console | `ms_uart` ttyS0–3; console = **ttyS0** (`/proc/consoles`), tx 3352 bytes at the snapshot; ttyS3 has rx traffic (GPS). **`g_serial` is loaded** (`/dev/ttyGS0-3` registered) without `Apk_USB_Serial.txt`. |
+| Kernel config available? key options | no `/proc/config.gz` |
+| Modules loaded | `mhal`, `mi_*`, `drv_ms_cus_imx415_MIPI`, `drv_ms_cus_tp9950_MIPI`, `fbdev_video`, `apk_misc`, `adc_keys`, `ip6303_battery`, `mc3413` (G-sensor), fat/vfat/msdos/ntfs, `mmc_*`, `kdrv_sdmmc`, USB (`ehci_hcd`, `usb_storage`, `udc_msb250x`, `libcomposite`, `g_serial`, `u_serial`), `nfs`/`sunrpc` |
+| Wi-Fi chip, 5 GHz channels enabled, channel in use, 802.11ac? | `ssv6x5x` driver in `/customer/wifi/lib` (not loaded at the snapshot: AP was off). `iw` failed (missing `libnl` in the script's environment). Seen from a phone on 18 Dec: 5 GHz **channel 40**, advertising `WPA-PSK-TKIP` + `RSN-PSK-CCMP` (mixed WPA1/WPA2) |
+| NAND chip | SPI NAND **MID 0x98 (Kioxia/Toshiba), DID 0xE2**, 2048-byte pages, 64 pages/block, 64-byte spare: not one of the CIS-listed GigaDevice/Winbond/MXIC parts |
+| `/proc/cmdline` | as the env `bootargs` plus `Acc=0 gsnr=1 upd=0`; no `console=` |
+| Other | MemTotal 121704 kB. Watchdog `/dev/watchdog` + `/dev/watchdog0` (`/soc/watchdog` at 0x1f006000). BusyBox 1.20.2 `nanddump` loops forever after a bad block (sends 0xFF): never use it here. Busybox `ftpd` refuses device nodes (550). |
 
 Network and CPU (step 7, paste `phase0-host net` and fill in)
 
 | Item | Finding |
 |---|---|
-| Listening sockets reachable from the hotspot (proto/port/process) | |
-| RTSP 554 on `0.0.0.0`? goahead 80 up in AP mode? anything on 8080? | |
-| `/proc/net/ip_tables_names`; `CONFIG_NETFILTER` / `IP_NF_IPTABLES` / `NF_CONNTRACK` / `IPV6`; S1 verdict | |
-| hostapd and wpa_supplicant sha256 = E9? SAE / PMF / WPS / DPP keywords | |
-| `iw phy`: channels 36–48 usable, HT40, BIP-CMAC, AP + station combination | |
-| Running hostapd: `wpa`, pairwise ciphers, passphrase kind and length; where the same value is stored | |
-| `ApkAp.sh` sha256 (stopgap fingerprint); `/data` present and writable? | |
-| CPU part, Features, AT_HWCAP / AT_HWCAP2; build-target verdict | |
+| Listening sockets reachable from the hotspot (proto/port/process) | tcp/21 `tcpsvd … ftpd -w /` (anonymous, writable `/`), tcp/23 `busybox telnetd` (root password set), tcp/554 `cardv` RTSP, udp/59847 `cardv`; all on `0.0.0.0`, started at every boot without any `config.txt` |
+| RTSP 554 on `0.0.0.0`? goahead 80 up in AP mode? anything on 8080? | 554 yes. 80 and 8080 not listening at the snapshot (AP off then) |
+| `/proc/net/ip_tables_names`; `CONFIG_NETFILTER` / `IP_NF_IPTABLES` / `NF_CONNTRACK` / `IPV6`; S1 verdict | all absent, no IPv6, no config.gz. **S1 firewall not possible** on this kernel |
+| hostapd and wpa_supplicant sha256 = E9? SAE / PMF / WPS / DPP keywords | both sha256 = E9; hostapd has no `sae_password`, no `ieee80211w`, no WPS/DPP |
+| `iw phy`: channels 36–48 usable, HT40, BIP-CMAC, AP + station combination | not collected (`iw` could not load `libnl`) |
+| Running hostapd: `wpa`, pairwise ciphers, passphrase kind and length; where the same value is stored | AP off at the snapshot. Stored passphrase: 8 characters, lowercase class, kind `mixed` (not the predicted 8 digits), same value in nvconf 1 `wireless.ap.wpa.psk` and nvconf 0 `Camera.Menu.WifiPasswd`; no `config.txt` values |
+| `ApkAp.sh` sha256 (stopgap fingerprint); `/data` present and writable? | `255a2f894837485a1e54244493e6fdb0d06c1ae92bde455cabb1e5a357fc5be8`: neither stock 2.2.31ww nor 350d, so the netd stopgap's fingerprint check will refuse it. It never reads the SD card. |
+| CPU part, Features, AT_HWCAP / AT_HWCAP2; build-target verdict | 2 × Cortex-A7 (`0xc07`), NEON, VFPv4, idiva/idivt, LPAE; HWCAP `0x003fb8d6`. `-C target-cpu=cortex-a7` is safe |
 
 Recovery test (step 8)
 
 | Item | Value |
 |---|---|
-| Image file, sha256, PackTime, `fwcheck` result | |
+| Image file, sha256, PackTime, `fwcheck` result | **Blocked (18 Dec):** the installed build is 1.0.19ww (PackTime 20230421131331) and no copy of it exists in `~/a800s-firmware/`. Every known image would be an *upgrade* that also rewrites a different U-Boot. Owner decision needed. |
 | Screen during update, duration, reboot | |
 | `compare` result | |
 | Settings after the update (reset?) | |

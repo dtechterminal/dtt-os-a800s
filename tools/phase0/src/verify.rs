@@ -245,16 +245,34 @@ pub fn cmd_verify(outdir: &str) -> i32 {
                 p.size
             ));
         }
-        let s_ok = sha.get(&img_name) == Some(&file_sha256(&img));
-        let m_ok = md5.get(&img_name) == Some(&file_md5(&img));
-        if !s_ok {
-            fails.push(format!(
-                "{dev} {name}: sha256 differs from SHA256SUMS (copy damaged?)"
-            ));
-        }
-        if !m_ok {
-            fails.push(format!("{dev} {name}: md5 differs from MD5SUMS"));
-        }
+        // A missing line means the camera never hashed the image (the run
+        // stopped first); that is not the same failure as a damaged copy.
+        let s_col = match sha.get(&img_name) {
+            None => {
+                fails.push(format!(
+                    "{dev} {name}: no sha256 line in SHA256SUMS (camera never hashed it)"
+                ));
+                "none"
+            }
+            Some(v) if *v == file_sha256(&img) => "ok",
+            Some(_) => {
+                fails.push(format!(
+                    "{dev} {name}: sha256 differs from SHA256SUMS (copy damaged?)"
+                ));
+                "BAD"
+            }
+        };
+        let m_col = match md5.get(&img_name) {
+            None => {
+                fails.push(format!("{dev} {name}: no md5 line in MD5SUMS"));
+                "none"
+            }
+            Some(v) if *v == file_md5(&img) => "ok",
+            Some(_) => {
+                fails.push(format!("{dev} {name}: md5 differs from MD5SUMS"));
+                "BAD"
+            }
+        };
         let mut reread = "?";
         if let Some(m) = manifest.get(dev) {
             if m.rc != "0" {
@@ -290,8 +308,8 @@ pub fn cmd_verify(outdir: &str) -> i32 {
             "| {dev} | {name} | {} | {} | {} | {} | {reread} | {} | {note} |",
             fmt_size(p.size),
             if size_ok { "ok" } else { "BAD SIZE" },
-            if s_ok { "ok" } else { "BAD" },
-            if m_ok { "ok" } else { "BAD" },
+            s_col,
+            m_col,
             fmt_size(used)
         );
     }

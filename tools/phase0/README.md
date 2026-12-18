@@ -2,13 +2,14 @@
 
 Scripts for the Phase 0 checklist in [docs/PHASE0.md](../../docs/PHASE0.md) (PLAN §9): back up the flash, record system facts and measure CPU, RAM, SD and heat while the stock recorder runs. Nothing here writes to the camera's flash.
 
-Status: tested against a fake camera tree on macOS (`sh`, `dash`), on busybox 1.36 ash (alpine container) and on the camera's own busybox 1.20.2 (emulated ARMv7, from an extracted rootfs). **Not yet run on a real A800S.** The camera has busybox 1.20.2, so some applet differences may still show up.
+Status: tested against a fake camera tree on macOS (`sh`, `dash`), on busybox 1.36 ash (alpine container) and on the camera's own busybox 1.20.2 (emulated ARMv7, from an extracted rootfs). First real run on 18 Dec 2026 (owner's A800S, firmware 1.0.19ww): `backup` dumped mtd0–mtd11, then stalled while hashing the 62 MiB `mtd11` on the camera; `rawpull.sh` finished the rest over Wi-Fi (docs/PHASE0.md Results).
 
 | File | Runs on | Use |
 |---|---|---|
 | `phase0.sh` | camera | Read-only collector: `info`, `backup`, `sample MINUTES [SECS]`, `all MINUTES [SECS]`, `selfcheck`. Writes only to `/mnt/mmc/phase0/out/<date>-<mode>/`. |
 | `autorun_phase0.sh` | camera | One-shot launcher for the 350d firmware's SD autorun. Reads its arguments from `/mnt/mmc/phase0/run.txt` (default `backup`). |
 | `src/` (crate `phase0-host`) | computer | `verify` a backup, `summary` of the samples, `compare` two backups, `fwcheck` an SD update image, `net` for the network and CPU facts (PLAN §11 S1–S3). Rust; exit status 0 = PASS, 1 = FAIL, 2 = usage error. |
+| `rawpull.sh`, `autorun_rawpull.sh` | camera | Serves raw reads of `mtd11`, `mtd12` and the UBI volumes on TCP ports (`tcpsvd` + `dd`, nice 19) for 60 min, so the computer does the hashing. Port list in the script header; connect to 9099 to stop. Reach it through a phone on the camera hotspot (`busybox nc 192.168.1.1 PORT`, check the SSID first: other networks use 192.168.1.1 too). |
 | `tests/phase0.rs` | computer | Tests for all of the above (`cargo test`). |
 
 ## Safety
@@ -17,7 +18,7 @@ Status: tested against a fake camera tree on macOS (`sh`, `dash`), on busybox 1.
 - A second list, `FORBID_NET`, refuses network changes: `iptables`/`ip6tables` with an option or input, `iptables-restore`, `nft`, `hostapd_cli`, `wpa_cli`, hostapd or wpa_supplicant started with a config, `ifconfig … up/down`, `ip link/addr/route … set/add/del/flush`, `iw … set/del/connect/add`, `kill`/`killall`/`pkill`, `udhcpc`/`udhcpd`, `ifup`/`ifdown`, `sysctl`, `telnetd`, `tcpsvd`, `ftpd -…`, and the stock Wi-Fi scripts (`ApkAp.sh`, `ap.sh`, `sta.sh`, `net_toggle.sh`, `cfg_common.sh`, `cli`, `rf`, …). The tests feed both lists 68 forbidden lines.
 - The network facts (`info`) are read-only. `hostapd`, `wpa_supplicant` and `iw` are run only with `-v`, to print their version. Their build options come from `strings`. iptables is never run: `command -v` only finds it. Sockets come from `/proc/net` and `/proc/<pid>/fd` links, and `netstat` only reads. The hotspot passphrase and SSID are never written, only their shapes (length, character classes, `digits-only`/`known-default`/`contracts-format`, and which stores hold the same value). `grep -r` never descends into `/tmp`, which holds the cardv control FIFO.
 - This is a text check, not a sandbox: it catches mistakes and careless edits, not a command hidden behind a variable. Review changes to the script as well.
-- Flash is read through the `/dev/mtdN` character devices with `dd` (read-only open). Each partition is read twice: once into the image and once more to hash the device, so an unstable read shows up. UBI volumes are read through `/dev/ubi0_N`. `nanddump` is in the busybox but is not used: OOB data is only useful with a chip programmer.
+- Flash is read through the `/dev/mtdN` character devices with `dd` (read-only open). Each partition is read twice: once into the image and once more to hash the device, so an unstable read shows up. UBI volumes are read through `/dev/ubi0_N`. `nanddump` is in the busybox but is not used: OOB data is only useful with a chip programmer, and busybox 1.20.2 `nanddump` sends 0xFF without end after a bad block (seen on the owner's `mtd12`).
 - Busybox 1.20 has no `ubinfo`. The UBI facts come from `/sys/class/ubi`.
 - `fw_printenv` is run from `/etc/fw_printenv` (or `/config/bin/fw_printenv`). It reads the environment and nothing else. `fw_setenv` is the same binary under another name, and the self-check refuses any script that mentions it.
 - The backup holds secrets: the Wi-Fi passphrase and settings in UBI, the root password hash in rootfs, and the SSH host keys in `customer`. It also holds 70mai firmware. Keep it on the owner's computer and never commit it.
