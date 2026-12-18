@@ -363,6 +363,38 @@ class CoreCamwebTest {
         assertTrue(p.length in 8..63 && p != bundle.passphrase, "a new WPA passphrase")
     }
 
+    /** A valid `DTTVOX01` pack: every clip the camera requires, each a short 16 kHz IMA ADPCM WAV. */
+    private fun voicePack(language: String, label: String, required: List<String>): ByteArray {
+        fun le16(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte())
+        fun le32(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
+        val data = ByteArray(256) { 0x11 }
+        val clip = "RIFF".toByteArray() + le32(4 + 28 + 12 + 8 + data.size) + "WAVEfmt ".toByteArray() + le32(20) +
+            le16(0x11) + le16(1) + le32(16_000) + le32(8110) + le16(256) + le16(4) + le16(2) + le16(505) +
+            "fact".toByteArray() + le32(4) + le32(400) + "data".toByteArray() + le32(data.size) + data
+        val sha = MessageDigest.getInstance("SHA-256").digest(clip).joinToString("") { "%02x".format(it) }
+        val entries = required.joinToString(",") { """{"id":"$it","len":${clip.size},"sha256":"$sha","samples":400}""" }
+        val header = """{"v":1,"language":"$language","label":"$label","source":"host-test","clips":[$entries]}""".toByteArray()
+        return required.fold("DTTVOX01".toByteArray() + le32(header.size) + header) { acc, _ -> acc + clip }
+    }
+
+    @Test(priority = 12)
+    fun voicePackReplacesTheBuiltInEnglishAndComesBack(): Unit = runBlocking {
+        val start = repo.voice()
+        assertTrue(start.active.builtin, "mock camera starts on the built-in voice")
+        assertEquals("en", start.builtin.language)
+        val pack = voicePack("hi", "हिन्दी · Test", start.required)
+        val id = MessageDigest.getInstance("SHA-256").digest(pack).joinToString("") { "%02x".format(it) }
+        val installed = repo.installVoice(pack)
+        assertEquals(id, installed.active.id)
+        assertEquals("हिन्दी · Test", installed.active.label)
+        assertEquals(id, repo.installVoice(pack).active.id, "the active pack again is a no-op")
+        val broken = pack.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
+        val e = assertFailsWith<CameraApiException> { repo.installVoice(broken) }
+        assertEquals(ErrorCodes.BAD_VOICE_PACK, e.code)
+        assertEquals(id, repo.voice().active.id, "a refused pack leaves the voice as it was")
+        assertTrue(repo.resetVoice().active.builtin)
+    }
+
     @Test(priority = 100)
     fun unpairRevokesTheKeyAndEndsTheEventsStream(): Unit = runBlocking {
         val events = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {

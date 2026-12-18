@@ -9,9 +9,11 @@ import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.CameraUpdate
+import dtt.a800s.camera.ClientInfo
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.ClipVerification
+import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.DeleteResult
 import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
@@ -26,8 +28,6 @@ import dtt.a800s.camera.LinkBinding
 import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.MomentAck
 import dtt.a800s.camera.NotEventResult
-import dtt.a800s.camera.ClientInfo
-import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.PairingBundle
 import dtt.a800s.camera.PairingPassword
 import dtt.a800s.camera.PairingSession
@@ -40,9 +40,13 @@ import dtt.a800s.camera.TransferProgress
 import dtt.a800s.camera.UpdatePackage
 import dtt.a800s.camera.UpdateState
 import dtt.a800s.camera.UpdateStatus
+import dtt.a800s.camera.VoiceStatus
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.IncidentZip
 import dtt.a800s.camera.logic.PictureRules
+import java.io.File
+import java.net.InetAddress
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -67,14 +71,11 @@ import uniffi.dtt_core.MessageType
 import uniffi.dtt_core.ResumeCursor
 import uniffi.dtt_core.Status
 import uniffi.dtt_core.TransferListener
+import uniffi.dtt_core.TransferProgress as CoreProgress
 import uniffi.dtt_core.cursorOnMessage
 import uniffi.dtt_core.publicKeyId
 import uniffi.dtt_core.reconnectDelayMs
 import uniffi.dtt_core.verifyIncidentFile
-import java.io.File
-import java.net.InetAddress
-import java.time.Instant
-import uniffi.dtt_core.TransferProgress as CoreProgress
 
 /**
  * The real [CameraRepository]: every call goes to the Rust `dtt-core` client (D12) through the
@@ -211,6 +212,14 @@ class CoreCameraRepository(
     override suspend fun clients(): List<ClientInfo> = call { c -> c.clients().map(CoreMapping::client) }
 
     override suspend fun revokeClient(kid: String) = call { it.revokeClient(kid) }
+
+    // ---- voice (API §10.6) ----
+
+    override suspend fun voice(): VoiceStatus = call { CoreMapping.voice(it.voiceStatus()) }
+
+    override suspend fun installVoice(pack: ByteArray): VoiceStatus = call { CoreMapping.voice(it.voiceInstall(pack)) }
+
+    override suspend fun resetVoice(): VoiceStatus = call { CoreMapping.voice(it.voiceReset()) }
 
     override suspend fun rotateHotspotPassphrase(): String = call { it.rotateHotspotPassphrase().passphrase }
 

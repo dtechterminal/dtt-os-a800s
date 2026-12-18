@@ -4,15 +4,18 @@ import dtt.a800s.camera.Activity
 import dtt.a800s.camera.ApiError
 import dtt.a800s.camera.ApplyMode
 import dtt.a800s.camera.Battery
-import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraAction
+import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraState
+import dtt.a800s.camera.ClientCredentials
+import dtt.a800s.camera.ClientInfo
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.ClipFile
 import dtt.a800s.camera.ClipVerification
+import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.DeleteResult
 import dtt.a800s.camera.DeviceInfo
 import dtt.a800s.camera.ErrorCodes
@@ -50,12 +53,14 @@ import dtt.a800s.camera.TimeSource
 import dtt.a800s.camera.UpdateBrief
 import dtt.a800s.camera.UpdateState
 import dtt.a800s.camera.UpdateStatus
+import dtt.a800s.camera.VoicePackInfo
+import dtt.a800s.camera.VoiceStatus
 import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
-import dtt.a800s.camera.ClientCredentials
-import dtt.a800s.camera.ClientInfo
-import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.logic.GpsLines
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -68,31 +73,29 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
-import uniffi.dtt_core.DttException
-import uniffi.dtt_core.EventKind
-import uniffi.dtt_core.HistoryEntry
-import uniffi.dtt_core.InternalException
-import uniffi.dtt_core.ItemError
-import uniffi.dtt_core.LiveMessage
-import uniffi.dtt_core.Verification
-import java.time.Instant
-import java.time.LocalDateTime
-import java.time.OffsetDateTime
 import uniffi.dtt_core.Camera as CoreCamera
 import uniffi.dtt_core.CameraAction as CoreAction
 import uniffi.dtt_core.ClientInfo as CoreClientInfo
 import uniffi.dtt_core.ClipEntry as CoreClip
 import uniffi.dtt_core.Confirmation as CoreConfirmation
 import uniffi.dtt_core.DeleteResult as CoreDeleteResult
+import uniffi.dtt_core.DttException
+import uniffi.dtt_core.EventKind
+import uniffi.dtt_core.FilesPage as CoreFilesPage
 import uniffi.dtt_core.FolderSummary as CoreFolderSummary
 import uniffi.dtt_core.GpsLogInfo as CoreGpsLog
 import uniffi.dtt_core.GpsPoint as CoreGpsPoint
-import uniffi.dtt_core.FilesPage as CoreFilesPage
 import uniffi.dtt_core.Hello as CoreHello
+import uniffi.dtt_core.HistoryEntry
+import uniffi.dtt_core.InternalException
+import uniffi.dtt_core.ItemError
+import uniffi.dtt_core.LiveMessage
 import uniffi.dtt_core.NotEventResult as CoreNotEventResult
 import uniffi.dtt_core.PairingOutcome as CorePairingOutcome
 import uniffi.dtt_core.Status as CoreStatus
 import uniffi.dtt_core.UpdateStatus as CoreUpdateStatus
+import uniffi.dtt_core.Verification
+import uniffi.dtt_core.VoiceStatus as CoreVoiceStatus
 
 /**
  * Pure mapping between the UniFFI records of dtt-core and the app's camera model. No native
@@ -196,6 +199,13 @@ object CoreMapping {
         is CoreConfirmation.Pending -> Confirmation.Pending(c.expiresInS?.toInt())
         CoreConfirmation.Approved -> Confirmation.Approved
     }
+
+    fun voice(v: CoreVoiceStatus): VoiceStatus = VoiceStatus(
+        active = VoicePackInfo(v.active.id, v.active.language, v.active.label, v.active.source, v.active.builtin, v.active.clips.toInt()),
+        builtin = VoicePackInfo(v.builtin.id, v.builtin.language, v.builtin.label, builtin = true),
+        required = v.required,
+        maxBytes = v.maxBytes.toLong(),
+    )
 
     fun client(c: CoreClientInfo): ClientInfo = ClientInfo(
         kid = c.kid,
