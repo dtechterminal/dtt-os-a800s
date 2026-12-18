@@ -12,10 +12,12 @@ import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.CameraUpdate
+import dtt.a800s.camera.ClientCredentials
+import dtt.a800s.camera.ClientInfo
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
-import dtt.a800s.camera.ClientCredentials
 import dtt.a800s.camera.ClipVerification
+import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.DeleteResult
 import dtt.a800s.camera.DeviceInfo
 import dtt.a800s.camera.ErrorCodes
@@ -37,8 +39,6 @@ import dtt.a800s.camera.LinkBinding
 import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.MomentAck
 import dtt.a800s.camera.NotEventResult
-import dtt.a800s.camera.ClientInfo
-import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.PairingBundle
 import dtt.a800s.camera.PairingPassword
 import dtt.a800s.camera.PairingSession
@@ -63,13 +63,23 @@ import dtt.a800s.camera.UpdateBrief
 import dtt.a800s.camera.UpdatePackage
 import dtt.a800s.camera.UpdateState
 import dtt.a800s.camera.UpdateStatus
+import dtt.a800s.camera.VoicePackInfo
+import dtt.a800s.camera.VoiceStatus
 import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
 import dtt.a800s.camera.logic.ClipNames
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.IncidentZip
 import dtt.a800s.camera.logic.Trips
+import dtt.a800s.camera.logic.VoicePacks
 import dtt.a800s.camera.logic.fmt
+import java.security.MessageDigest
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import kotlin.math.max
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.awaitClose
@@ -84,13 +94,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.security.MessageDigest
-import java.time.Duration
-import java.time.Instant
-import java.time.LocalDateTime
-import java.time.ZoneId
-import kotlin.math.max
-import kotlin.random.Random
 
 /**
  * A simulated A800S running DTT OS, so every screen works in the emulator and view models can be
@@ -424,6 +427,44 @@ class FakeCameraRepository(
         synchronized(lock) { clients.remove(c.kid); clientMeta.remove(c.kid) }
         emitEvent(CameraEvent.Client(clock(), ++historyId, "revoked", c.kid, "phone", "phone"))
         revoked.tryEmit(c.kid)
+    }
+
+    // ---- Voice (API §10.6) ----
+
+    /** The firmware's English voice; the simulated camera has no clips, as real cameras today. */
+    private val builtinVoice = VoicePackInfo(id = null, language = "en", label = "English", builtin = true)
+    private var activeVoice: VoicePackInfo? = null
+
+    /** How many packs were installed: tests check the app does not re-send one already active. */
+    @Volatile var voiceInstalls = 0
+        private set
+
+    private fun voiceStatus() = VoiceStatus(synchronized(lock) { activeVoice } ?: builtinVoice, builtinVoice)
+
+    override suspend fun voice(): VoiceStatus {
+        call(needsAuth = true)
+        requireFeature(Feature.VOICE)
+        return voiceStatus()
+    }
+
+    override suspend fun installVoice(pack: ByteArray): VoiceStatus {
+        call(needsAuth = true)
+        requireFeature(Feature.VOICE)
+        if (pack.size > (4 shl 20)) throw CameraApiException(ErrorCodes.TOO_LARGE, "Larger than 4 MiB.", 413)
+        val ref = VoicePacks.read(pack)
+            ?: throw CameraApiException(ErrorCodes.BAD_VOICE_PACK, "Not a voice pack.", 400, details = mapOf("reason" to "not a DTTVOX01 voice pack"))
+        synchronized(lock) {
+            if (activeVoice?.id != ref.id) voiceInstalls++
+            activeVoice = VoicePackInfo(ref.id, ref.language, ref.label, source = "app", builtin = false, clips = 43)
+        }
+        return voiceStatus()
+    }
+
+    override suspend fun resetVoice(): VoiceStatus {
+        call(needsAuth = true)
+        requireFeature(Feature.VOICE)
+        synchronized(lock) { activeVoice = null }
+        return voiceStatus()
     }
 
     override suspend fun clients(): List<ClientInfo> {
@@ -763,7 +804,8 @@ class FakeCameraRepository(
             }
             CameraAction.RECORD_START -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.RECORDING, since = clock())) }
             CameraAction.RECORD_STOP -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.STOPPED, since = null)) }
-            CameraAction.REBOOT, CameraAction.FORMAT_SD, CameraAction.FACTORY_RESET -> Unit
+            CameraAction.FACTORY_RESET -> synchronized(lock) { activeVoice = null }
+            CameraAction.REBOOT, CameraAction.FORMAT_SD -> Unit
         }
     }
 

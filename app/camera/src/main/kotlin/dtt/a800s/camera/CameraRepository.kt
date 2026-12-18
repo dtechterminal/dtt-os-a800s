@@ -65,6 +65,15 @@ interface CameraRepository {
     /** `DELETE /api/v1/clients/{kid}` for another client (§3.5). Throws `not_found`. */
     suspend fun revokeClient(kid: String)
 
+    /** `GET /api/v1/voice` (§10.6). Cameras without the `voice` feature answer `not_supported`. */
+    suspend fun voice(): VoiceStatus = notSupported("voice")
+
+    /** `PUT /api/v1/voice/pack`: replaces the camera's voice. Throws `bad_voice_pack`, `too_large`. */
+    suspend fun installVoice(pack: ByteArray): VoiceStatus = notSupported("voice")
+
+    /** `DELETE /api/v1/voice/pack`: the built-in English voice again. */
+    suspend fun resetVoice(): VoiceStatus = notSupported("voice")
+
     /**
      * `POST /api/v1/network/hotspot/rotate` (§10.4, hotspot only): the new passphrase. The caller
      * stores it for its next join; the camera switches to it within a few seconds.
@@ -200,4 +209,10 @@ object ErrorCodes {
     const val UNKNOWN_KEY = "unknown_key"
     /** This phone's key was revoked: its events socket closed with 4002 (§5.1), or a live stream stopped. */
     const val REVOKED = "revoked"
+    /** A voice pack the camera refused (API §10.6); `details.reason` says why. */
+    const val BAD_VOICE_PACK = "bad_voice_pack"
+    const val TOO_LARGE = "too_large"
 }
+
+private fun notSupported(feature: String): Nothing =
+    throw CameraApiException(ErrorCodes.NOT_SUPPORTED, "$feature is not supported by this camera.", 501)

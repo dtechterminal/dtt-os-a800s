@@ -10,16 +10,21 @@
 name = "sarvam"
 model = "bulbul:v4-flash"
 sample_rate = 16000
+# The language built into the firmware (voice/packs/<builtin>.dttvoice). Every other language
+# ships in the app (app/phone/src/full/assets/voice/<lang>.dttvoice) and replaces it on the camera.
+builtin = "en"
 
 # Same voices as the defaults (DEFAULT_IVR_FLASH_VOICE_EN / _HI).
 [engine.voices.en]
 language_code = "en-IN"
 speaker = "simran_en_customer"
+label = "English · Simran"
 pace = 1.0
 
 [engine.voices.hi]
 language_code = "hi-IN"
 speaker = "ritu_hi_customer"
+label = "हिन्दी · Ritu"
 pace = 1.0
 
 # ---- Not recording, faults, heat (the reason the speaker matters) ----

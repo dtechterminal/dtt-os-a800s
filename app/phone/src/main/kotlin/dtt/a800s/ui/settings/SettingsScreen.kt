@@ -51,7 +51,7 @@ import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.rememberUserGate
 
-class SettingsNav(val back: () -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit, val phones: () -> Unit)
+class SettingsNav(val back: () -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit, val phones: () -> Unit, val voice: () -> Unit)
 
 @Composable
 fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
@@ -133,6 +133,7 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                 NavRow(DttIcons.Storage, "Format card", "Erases every clip, also locked ones") { confirm = CameraAction.FORMAT_SD }
                 NavRow(DttIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET }
             }
+            if (Feature.VOICE in ui.features) NavRow(DttIcons.Speaker, "Camera voice", "Spoken warnings from the camera's own speaker, in your language", nav.voice)
             if (Feature.CLIENTS in ui.features) NavRow(DttIcons.Shield, "Paired phones", "Who the camera accepts; remove a lost phone", nav.phones)
             NavRow(DttIcons.Link, "Unpair ${ui.cameraName ?: "camera"}", "The camera forgets this phone, and this phone forgets the camera") { unpair = true }
         }
@@ -281,7 +282,7 @@ private fun Stepper(label: String, value: Int?, min: Int?, max: Int?, enabled: B
 }
 
 @Composable
-private fun ToggleRow(
+internal fun ToggleRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector?,
     title: String,
     sub: String?,
@@ -297,6 +298,6 @@ private fun ToggleRow(
 }
 
 @Composable
-private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector?, title: String, sub: String?, onClick: () -> Unit) {
+internal fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector?, title: String, sub: String?, onClick: () -> Unit) {
     InfoRow(icon, title, sub, modifier = Modifier.clickable(onClick = onClick)) { Icon(DttIcons.ChevronRight, contentDescription = null) }
 }

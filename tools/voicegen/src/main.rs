@@ -4,6 +4,7 @@
 //!   voicegen render [--lang en|hi] [--only ID[,ID..]] [--dry-run] [--gap-ms N]
 //!   voicegen render --import DIR --label NAME [--lang ..] [--only ..]
 //!   voicegen check [--allow-missing]
+//!   voicegen pack [--lang en|hi]     (after check passes: one DTTVOX01 pack per language)
 //!   voicegen decode IN.wav OUT.wav
 
 mod audio;
@@ -348,6 +349,49 @@ fn check(root: &Path, allow_missing: bool) -> Result<(), String> {
     }
 }
 
+/// Where a language's pack goes: the firmware's built-in one, or the app's assets.
+fn pack_path(root: &Path, cat: &Catalog, lang: &str) -> PathBuf {
+    if lang == cat.engine.builtin {
+        root.join("voice/packs").join(format!("{lang}.dttvoice"))
+    } else {
+        root.join("app/phone/src/full/assets/voice")
+            .join(format!("{lang}.dttvoice"))
+    }
+}
+
+/// Builds `DTTVOX01` packs from the checked clips (API §10.6, dtt_core::voicepack).
+fn pack(root: &Path, langs: &[String]) -> Result<(), String> {
+    check(root, false)?;
+    let (cat, man) = load(root)?;
+    for lang in langs {
+        let entries = &man.clips[lang.as_str()];
+        let mut clips = Vec::with_capacity(cat.clips.len());
+        for c in &cat.clips {
+            let e = &entries[&c.id];
+            let wav =
+                std::fs::read(root.join("voice/clips").join(&e.file)).map_err(|e| e.to_string())?;
+            clips.push((c.id.clone(), wav));
+        }
+        let sources: std::collections::BTreeSet<&str> =
+            entries.values().map(|e| e.source.as_str()).collect();
+        let source = sources.into_iter().collect::<Vec<_>>().join("+");
+        let label = &cat.engine.voices[lang.as_str()].label;
+        let bytes = dtt_core::voicepack::build(lang, label, &source, &clips)
+            .map_err(|e| format!("{lang}: {e}"))?;
+        let out = pack_path(root, &cat, lang);
+        std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&out, &bytes).map_err(|e| e.to_string())?;
+        eprintln!(
+            "{lang}: {} ({} clips, {} bytes, id {})",
+            out.strip_prefix(root).unwrap_or(&out).display(),
+            clips.len(),
+            bytes.len(),
+            &dtt_core::voicepack::sha256_hex(&bytes)[..12]
+        );
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (cmd, rest) = args
@@ -357,6 +401,7 @@ fn run() -> Result<(), String> {
     match cmd.as_str() {
         "render" => render(&find_root()?, &o),
         "check" => check(&find_root()?, o.allow_missing),
+        "pack" => pack(&find_root()?, &o.langs),
         "decode" => {
             let [inp, out] = o.rest.as_slice() else {
                 return Err("usage: voicegen decode IN.wav OUT.wav".into());
@@ -443,6 +488,22 @@ mod tests {
         assert_eq!(man.clips["hi"].len(), cat.clips.len());
         let e = &man.clips["en"]["rear_lost"];
         assert!((500..700).contains(&e.ms), "{}", e.ms);
+
+        // Packs: built-in English under voice/packs, Hindi in the app's assets; both parse.
+        pack(&root, &["en".to_string(), "hi".to_string()]).unwrap();
+        let en = std::fs::read(root.join("voice/packs/en.dttvoice")).unwrap();
+        let hi = std::fs::read(root.join("app/phone/src/full/assets/voice/hi.dttvoice")).unwrap();
+        let (pe, ph) = (
+            dtt_core::voicepack::parse(&en).unwrap(),
+            dtt_core::voicepack::parse(&hi).unwrap(),
+        );
+        assert_eq!(
+            (pe.header.language.as_str(), ph.header.language.as_str()),
+            ("en", "hi")
+        );
+        assert_eq!(ph.header.label, "हिन्दी · Ritu");
+        assert_eq!(ph.header.source, "import:test");
+        assert!(!root.join("voice/packs/hi.dttvoice").exists());
 
         // Changing a line makes exactly that clip stale.
         let edited = include_str!("../../../voice/catalog.toml")

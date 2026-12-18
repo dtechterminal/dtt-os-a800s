@@ -43,6 +43,9 @@ object FakeSettingIds {
     const val SCREEN_TIMEOUT = "ScreenTimeout"
     const val MINIMAL_DRIVING = "MinimalDriving"
     const val SPEED_UNIT = "SpeedUnit"
+    const val VOICE_MODE = "voice.mode"
+    const val VOICE_VOLUME = "voice.volume"
+    const val VOICE_DETER = "voice.deter"
 }
 
 /**
@@ -287,10 +290,14 @@ class FakeData(val now: Instant, val zone: ZoneId) {
             listOf(SettingOption("10/20", "10 s / 20 s"), SettingOption("15/30", "15 s / 30 s"), SettingOption("30/30", "30 s / 30 s")), apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.HOME_SYNC, "Connections", "Home Wi-Fi sync", "Events only → NAS (SMB)", SettingType.BOOL, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SSH, "Connections", "Remote login (SSH)", "Per-camera key", SettingType.BOOL, apply = ApplyMode.RESTART),
-        SettingSpec(FakeSettingIds.HEAT_STEP_DOWN, "Heat", "Step down when hot", "Screen → bitrate → rear 720p → pause rear", SettingType.BOOL, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.HEAT_STEP_DOWN, "Heat", "Step down when hot", "Screen → live view → bitrate and frame rate. The rear camera never turns off", SettingType.BOOL, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SCREEN_TIMEOUT, "Display", "Camera screen timeout", "Any button wakes it", SettingType.ENUM,
             listOf(SettingOption("30", "30 s"), SettingOption("60", "1 min"), SettingOption("300", "5 min"), SettingOption("0", "Never")), apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.MINIMAL_DRIVING, "Display", "Minimal driving mode", "Camera display shows only REC", SettingType.BOOL, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.VOICE_MODE, "Voice", "Voice prompts", "Spoken by the camera's own speaker, never the phone or car", SettingType.ENUM,
+            listOf(SettingOption("off", "Off"), SettingOption("important", "Important only"), SettingOption("all", "All")), apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.VOICE_VOLUME, "Voice", "Volume", null, SettingType.INT, min = 0, max = 10, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.VOICE_DETER, "Voice", "Warn when bumped while parked", "Says \"This vehicle is being recorded\"", SettingType.BOOL, apply = ApplyMode.LIVE),
     )
 
     val initialValues: Map<String, String> = mapOf(
@@ -306,6 +313,9 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         FakeSettingIds.HEAT_STEP_DOWN to "true",
         FakeSettingIds.SCREEN_TIMEOUT to "60",
         FakeSettingIds.MINIMAL_DRIVING to "false",
+        FakeSettingIds.VOICE_MODE to "important",
+        FakeSettingIds.VOICE_VOLUME to "7",
+        FakeSettingIds.VOICE_DETER to "false",
     )
 
     companion object {

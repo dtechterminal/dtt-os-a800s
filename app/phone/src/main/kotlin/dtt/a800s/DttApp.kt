@@ -1,6 +1,7 @@
 package dtt.a800s
 
 import android.app.Application
+import android.content.res.Configuration
 import dtt.a800s.connection.AndroidAutoTrigger
 import dtt.a800s.connection.Notifications
 import dtt.a800s.widget.CameraWidget
@@ -20,11 +21,17 @@ class DttApp : Application() {
         container = AppContainer(this)
         Notifications.createChannels(this)
         AndroidAutoTrigger(this).start()
+        container.voice.start()
         // Keep the widget in step with the connection (Glance sessions end after ~45 s).
         container.scope.launch {
             combine(container.connection.connection, container.connection.state) { c, s ->
                 CameraWidget.summary(this@DttApp, c, s)
             }.distinctUntilChanged().debounce(1_000).collect { CameraWidget.refresh(this@DttApp) }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        container.voice.languageChanged()
     }
 }

@@ -34,6 +34,8 @@ import dtt.a800s.ui.live.LiveScreen
 import dtt.a800s.ui.live.LiveViewModel
 import dtt.a800s.ui.pair.PairScreen
 import dtt.a800s.ui.pair.PairingViewModel
+import dtt.a800s.ui.settings.CameraVoiceScreen
+import dtt.a800s.ui.settings.CameraVoiceViewModel
 import dtt.a800s.ui.settings.PairedPhonesScreen
 import dtt.a800s.ui.settings.PairedPhonesViewModel
 import dtt.a800s.ui.settings.SettingsNav
@@ -63,6 +65,7 @@ object Routes {
     @Serializable data object Update : NavKey
     @Serializable data object Pair : NavKey
     @Serializable data object PairedPhones : NavKey
+    @Serializable data object CameraVoice : NavKey
 }
 
 @Composable
@@ -147,7 +150,10 @@ fun AppNav(c: AppContainer) {
             entry<Routes.Health> { HealthScreen(session, ::back) }
             entry<Routes.Settings> {
                 val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link) }
-                SettingsScreen(vm, SettingsNav(back = ::back, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) }, phones = { go(Routes.PairedPhones) }))
+                SettingsScreen(vm, SettingsNav(back = ::back, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) }, phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }))
+            }
+            entry<Routes.CameraVoice> {
+                CameraVoiceScreen(viewModel { CameraVoiceViewModel(c.voice, c.voices, c.prefs, session) }, ::back)
             }
             entry<Routes.PairedPhones> {
                 PairedPhonesScreen(viewModel { PairedPhonesViewModel(c.repository, session, c.pairingStore) }, ::back)

@@ -31,6 +31,7 @@ pub struct Engine {
     pub name: String,
     pub model: String,
     pub sample_rate: u32,
+    pub builtin: String,
     pub voices: BTreeMap<String, Voice>,
 }
 
@@ -39,6 +40,7 @@ pub struct Engine {
 pub struct Voice {
     pub language_code: String,
     pub speaker: String,
+    pub label: String,
     pub pace: f64,
 }
 
@@ -82,6 +84,19 @@ impl Catalog {
             if v.speaker.trim().is_empty() || !(0.5..=2.0).contains(&v.pace) {
                 return Err(format!(
                     "engine.voices.{lang}: speaker empty or pace outside 0.5..2"
+                ));
+            }
+        }
+        if !LANGS.contains(&self.engine.builtin.as_str()) {
+            return Err(format!(
+                "engine.builtin {} is not one of the languages",
+                self.engine.builtin
+            ));
+        }
+        for (lang, v) in &self.engine.voices {
+            if v.label.trim().is_empty() || v.label.chars().count() > 64 {
+                return Err(format!(
+                    "engine.voices.{lang}.label must be 1-64 characters"
                 ));
             }
         }
@@ -169,6 +184,19 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    /// The camera refuses a pack without every clip it plays: the catalogue and the firmware's
+    /// list must be the same set.
+    #[test]
+    fn catalogue_ids_are_the_camera_required_clips() {
+        let c = Catalog::parse(REAL).unwrap();
+        let ours: BTreeSet<&str> = c.clips.iter().map(|x| x.id.as_str()).collect();
+        let camera: BTreeSet<&str> = dtt_core::voicepack::REQUIRED_CLIPS
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(ours, camera);
     }
 
     #[test]

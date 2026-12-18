@@ -1,10 +1,13 @@
 # Voice prompts (UI-13)
 
-What the camera says through its own speaker, in English and Hindi. The phone and the car are never used, so music and media controls are left alone. The language follows the app.
+What the camera says through its own speaker, in English and Hindi. The phone and the car are never used, so music and media controls are left alone.
+
+English is built into the camera's firmware. Any other voice is a *voice pack* the app carries and installs on the camera (API §10.6); by default the app keeps the camera in the app's language, and *Settings → Camera voice* lets the owner pick one by hand or go back to the built-in English.
 
 - `catalog.toml`: every clip id, its group and level, and its text in each language, plus the voice settings.
 - `clips/<lang>/<id>.wav`: the rendered clips, 16 kHz mono IMA ADPCM (about 8 KB a second). ffmpeg and every WAV player read them.
 - `clips/manifest.json`: sha256, length and source of every clip, and a key over voice and text so a changed line shows up as stale.
+- `packs/en.dttvoice`: the built-in English pack, for the firmware image. Other languages go to `app/phone/src/full/assets/voice/<lang>.dttvoice`, which the app installs on the camera. Format: `dtt_core::voicepack` (`DTTVOX01`, a JSON header, then the clips).
 
 The camera-side player, the settings and the "say" request are in [docs/CONTRACTS.md](../docs/CONTRACTS.md#voice-prompts-ui-13). The player is recorderd's job from Phase 2. Until then the stock recorder owns the speaker.
 
@@ -16,6 +19,7 @@ The camera-side player, the settings and the "say" request are in [docs/CONTRACT
 cargo run -p voicegen -- render --dry-run        # what would be fetched, and how many characters
 SARVAM_API_KEY=… cargo run -p voicegen -- render # Sarvam Bulbul v4 Flash, 1 request every 3 s
 cargo run -p voicegen -- check                   # offline: every clip present, current and intact
+cargo run -p voicegen -- pack                    # built-in English + the app's packs (after check)
 cargo run -p voicegen -- decode clips/hi/rear_lost.wav /tmp/rear_lost.wav   # plain PCM to listen to
 ```
 

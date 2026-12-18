@@ -19,6 +19,9 @@ import dtt.a800s.data.Prefs
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.map.InternetMonitor
 import dtt.a800s.ui.trips.TripsRepository
+import dtt.a800s.voice.CarriedVoices
+import dtt.a800s.voice.VoiceSource
+import dtt.a800s.voice.VoiceSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,6 +55,10 @@ class AppContainer(context: Context) {
 
     val connectionManager = ConnectionManager(repository, link, pairingStore, prefs, scope)
     val connection: CameraSession get() = connectionManager
+
+    /** UI-13: the camera's voice, kept in the app's language unless the owner picked one. */
+    val voices: VoiceSource = CarriedVoices(app.assets)
+    val voice = VoiceSync(repository, connection, prefs, voices, scope) { VoiceSync.appLanguage(app) }
 
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 

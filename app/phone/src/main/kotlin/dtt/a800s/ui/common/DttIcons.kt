@@ -59,6 +59,7 @@ object DttIcons {
     val Photo = icon("photo", "M4 8h3l2-3h6l2 3h3v11H4z", circle(12f, 13f, 3.5f))
     val Lock = icon("lock", rrect(5f, 11f, 14f, 9f, 2f), "M8 11V8a4 4 0 0 1 8 0v3")
     val Unlock = icon("unlock", rrect(5f, 11f, 14f, 9f, 2f), "M8 11V8a4 4 0 0 1 7.5-2")
+    val Speaker = icon("speaker", "M4 9.5h3.5L12 6v12l-4.5-3.5H4z", "M15.5 9.5a3.5 3.5 0 0 1 0 5M18 7a7 7 0 0 1 0 10")
     val Mic = icon("mic", rrect(9f, 3f, 6f, 11f, 3f), "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21")
     val MicOff = icon("mic_off", rrect(9f, 3f, 6f, 11f, 3f), "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M4 4l16 16")
     val Close = icon("close", "M6 6l12 12M18 6L6 18")

@@ -20,7 +20,7 @@ enum class CameraSide(val wire: String) {
 enum class Feature(val wire: String) {
     EVENTS("events"), STILL("still"), LIVE("live"), FILES("files"), GPS("gps"), THUMBS("thumbs"),
     MOMENTS("moments"), NOT_EVENT("not_event"), INCIDENT("incident"), SETTINGS("settings"),
-    ACTIONS("actions"), TIME("time"), NETWORK("network"), CLIENTS("clients"), UPDATE("update");
+    ACTIONS("actions"), TIME("time"), NETWORK("network"), CLIENTS("clients"), UPDATE("update"), VOICE("voice");
 
     companion object {
         fun parse(values: Iterable<String>): Set<Feature> =
@@ -479,6 +479,26 @@ data class SettingSpec(
 )
 
 data class SettingsDoc(val schema: List<SettingSpec>, val values: Map<String, String>)
+
+// ---- Voice (API §10.6, UI-13) ----
+
+/** One voice pack as the camera describes it. [id] is null for a built-in pack the firmware lacks. */
+data class VoicePackInfo(
+    val id: String?,
+    val language: String,
+    val label: String,
+    val source: String? = null,
+    val builtin: Boolean = false,
+    val clips: Int = 0,
+)
+
+/** `GET /api/v1/voice`: the active pack, the built-in one (English), and what a pack must carry. */
+data class VoiceStatus(
+    val active: VoicePackInfo,
+    val builtin: VoicePackInfo,
+    val required: List<String> = emptyList(),
+    val maxBytes: Long = 4L shl 20,
+)
 
 enum class CameraAction(val wire: String, val needsConfirm: Boolean = false) {
     RECORD_START("record_start"),
