@@ -1,5 +1,5 @@
 {
-  "description": "Pairing key schedule, docs/API.md section 3. Starts from the SPAKE2 output key K (spake2 crate, Ed25519Group); msg_a/msg_b are fixed stand-ins here, the real ones come from the crate and are covered by its own tests. HKDF-SHA256; lv_cat = each part prefixed with its LEB128 length; AEAD = ChaCha20-Poly1305 with a 12-byte zero nonce (each seal key is used once).",
+  "description": "Pairing key schedule, docs/API.md section 3. Starts from the SPAKE2 output key K (spake2 crate, Ed25519Group); msg_a/msg_b are fixed stand-ins here, the real ones come from the crate and are covered by its own tests. HKDF-SHA256; lv_cat = each part prefixed with its LEB128 length; AEAD = ChaCha20-Poly1305 with a 12-byte zero nonce (each seal key is used once). check_code (API revision 1.1) = HKDF-Expand(PRK, 'dtt-pair-v1 check', 4) as a big-endian u32 mod 10000, 4 digits. The key schedule is the same for both SPAKE2 passwords (QR secret or code).",
   "inputs": {
     "code": "492817",
     "spake2_identity_a": "dtt-a800s camera 93a075e27a7b7052",
@@ -20,6 +20,8 @@
     "api_key_hex": "641dc1fc34a7cdb3646bd815cdde4606400d1a5946187f2271fcd5a91fbb46f0",
     "confirm_input_hex": "06636c69656e74105ec32828216effe59be38d1203030b2121412a3875778f9d294772eccbc4b14e5bdee226689cf7cb136c07dcf614ecff061f21425f0aef76c1e0c1924589ac535d06e8e8fd402bc540325c35f9a420113fc0b31f0b506978656c20392050726f",
     "client_confirm_b64u": "AWh0tgGDk3wvih_an_MXSxVP0LT8pnltpVwY2a7qC0g",
+    "check_bytes_hex": "48defcf0",
+    "check_code": "3296",
     "aad_hex": "0662756e646c65105ec32828216effe59be38d1203030b211036323661393263633265343231353635",
     "sealed_b64u": "hU40RSQSd3wTZd8r4aEofPKdhkre4hUnFFMGt_Ae9o3eVdEQ0iJhAwiYE_3Zmu_XccZL-RuBaZlu9StvhcI7HoN0Lz8PdA01tjs4phatnpCHPjLnKYXrGZuCneSBccyj1CorbVjI-zXAJxDiU9kN97bwZ4Q6j7U0Dq-OXsY5vIEdX0umg6YrGq6TZdYVPECH4scf4mPIixy8-osdg9aIULnHpyMt8SB_bTB-_2JtseOApDMBAOhNwjU3hRDS9kR5oOLCGJ7cV3cDoQ9G3b3-_Ghik92Qvc4Q5SREvKFLnj_AEKqapg1e5FEWYhI6zgtkhFphWKLg33WvbWgo09sJ_Hyd3UdNWmlQBzOeZ7Pa8r_ULskrld6rrF5Es8rCL3zxyB5jkoGy0F4EuuJaAK5Ekgd3wFN4YizZDS5X7dzfw0jyOW4mJ1HAOw72QerxaxPxoTK47OwZ7lxXcJ0KfYA3YW0"
   },

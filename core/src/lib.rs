@@ -6,8 +6,10 @@
 //! - [`auth`]: canonical request strings, `DTT1-HMAC-SHA256` signing, the camera's
 //!   [`auth::Verifier`] (check order, window, replay cache) and the phone's
 //!   [`auth::ClientSigner`] (camera-time offset, epoch, retry-once rule).
-//! - [`pairing`]: SPAKE2 sides A and B, the HKDF key schedule, key confirmation, the sealed
-//!   bundle and the camera's pairing-window state machine.
+//! - [`pairing`]: SPAKE2 sides A and B, the HKDF key schedule, key confirmation, the check
+//!   code, the sealed bundle and the camera's pairing-window state machine with the button
+//!   approval.
+//! - [`pairing_qr`]: the pairing QR code payload (UI-12).
 //! - [`media`]: categories, camera folders, clip names, media paths and GPS-log lines.
 //! - [`events`]: event-socket messages, state sections, event kinds, the server's replay ring
 //!   and the client's resume cursor.
@@ -28,6 +30,7 @@ pub mod events;
 pub mod incident;
 pub mod media;
 pub mod pairing;
+pub mod pairing_qr;
 pub mod time;
 
 #[cfg(feature = "client")]

@@ -41,8 +41,8 @@ use ureq::unversioned::transport::{
 pub use live::{LiveReader, LiveStream};
 pub use net::SocketCloser;
 pub use types::{
-    CameraAction, ClientInfo, ClipEntry, DeleteResult, DownloadInfo, DownloadOutcome, FileEntry,
-    FilesPage, FilesQuery, FolderSummary, GpsLogInfo, Hello, HistoryEntry, HistoryPage,
+    CameraAction, ClientInfo, ClipEntry, Confirmation, DeleteResult, DownloadInfo, DownloadOutcome,
+    FileEntry, FilesPage, FilesQuery, FolderSummary, GpsLogInfo, Hello, HistoryEntry, HistoryPage,
     HomeWifiInfo, HotspotInfo, HotspotRotation, IncidentManifest, ItemError, LiveMessage, Moment,
     MomentMarked, NetworkInfo, NotEventResult, PairingInfo, Settings, Still, Thumbnail, TimeSet,
     TransferProgress, UpdateCurrent, UpdateStaged, UpdateStatus, UpdateUploadOutcome,
@@ -60,7 +60,8 @@ use crate::auth::{AuthError, ClientSigner, ResponseMeta, encode_component, heade
 use crate::encoding::{b64u, hex, is_lower_hex, unb64u};
 use crate::events::{self, Event, Message, ResumeCursor};
 use crate::media::{self, Camera, GpsPoint};
-use crate::pairing::{PairingClient, PairingError, PairingResult};
+use crate::pairing::{PairingClient, PairingError, PairingPassword, PairingResult};
+use crate::pairing_qr::PairingQr;
 use crate::time::unix_now;
 
 /// Largest update chunk the camera takes (§11).
@@ -719,22 +720,62 @@ impl ApiClient {
         read_json(self.open_call(&Req::new("GET", api_path(&["hello"])))?)
     }
 
-    /// Pairs with the 6-digit code (§3.2 steps 3–6): `hello`, `pair/start`, `pair/finish`,
+    /// Pairs with the 6-digit fallback code (§3.2): `hello`, `pair/start`, `pair/finish`,
     /// then opens and checks the bundle. The caller checks `bundle.bssid` against the CDM
-    /// association, stores the key, and calls [`Self::confirm_pairing`].
+    /// association, shows `check_code`, and calls [`Self::confirm_pairing`] until the camera's
+    /// button approved it.
     pub fn pair(
         &self,
         code: &str,
         client_name: &str,
         client_kind: &str,
     ) -> Result<PairingResult, ClientError> {
+        let password = PairingPassword::code(code)?;
         let hello = self.hello()?;
-        let client = PairingClient::start(code, &hello.camera_id, client_name)?;
+        self.pair_with(&password, &hello.camera_id, client_name, client_kind)
+    }
+
+    /// Pairs with a scanned QR code (UI-12, §3.2): parses the payload, checks that `hello`
+    /// names the same `camera_id`, runs SPAKE2 with the QR code's secret, and checks that the
+    /// bundle names the QR code's SSID and BSSID. Then as [`Self::pair`].
+    pub fn pair_qr(
+        &self,
+        qr_payload: &str,
+        client_name: &str,
+        client_kind: &str,
+    ) -> Result<PairingResult, ClientError> {
+        let qr = PairingQr::parse(qr_payload.trim())
+            .map_err(|e| ClientError::InvalidInput(e.to_string()))?;
+        let hello = self.hello()?;
+        if hello.camera_id != qr.camera_id {
+            return Err(ClientError::Protocol(
+                "this camera is not the one in the QR code".into(),
+            ));
+        }
+        let password = PairingPassword::Secret(qr.secret.clone());
+        let result = self.pair_with(&password, &qr.camera_id, client_name, client_kind)?;
+        if !result.bundle.bssid_matches(&qr.bssid) || result.bundle.ssid != qr.ssid {
+            return Err(ClientError::Pairing(PairingError::BundleInvalid(
+                "the camera's Wi-Fi differs from its QR code",
+            )));
+        }
+        Ok(result)
+    }
+
+    fn pair_with(
+        &self,
+        password: &PairingPassword,
+        camera_id: &str,
+        client_name: &str,
+        client_kind: &str,
+    ) -> Result<PairingResult, ClientError> {
+        let client = PairingClient::start_with(password, camera_id, client_name)?;
         let mut r = Req::new("POST", api_path(&["pair", "start"]));
         let body = to_json(&types::PairStartRequest {
             client_name: client_name.to_owned(),
             client_kind: client_kind.to_owned(),
             msg_b: b64u(client.msg_b()),
+            method: password.method().as_str().to_owned(),
         });
         r.body = &body;
         r.json = true;
@@ -756,24 +797,57 @@ impl ApiClient {
         Ok(session.open(&fin.kid, &sealed)?)
     }
 
-    /// `POST /api/v1/pair/confirm`, signed with the new key: activates it on the camera. On
-    /// success the client keeps using this key; on failure the previous credentials return.
-    pub fn confirm_pairing(&self, result: &PairingResult) -> Result<(), ClientError> {
+    /// `POST /api/v1/pair/confirm`, signed with the new key. While the camera's button has not
+    /// been pressed the answer is [`Confirmation::Pending`]: call again (about once a second)
+    /// with a fresh signature. [`Confirmation::Approved`] means the key is active and the
+    /// client keeps using it. A denial is the API error 403 `pairing_denied`, a timeout 409
+    /// `approval_timeout`. Until approved, the previous credentials stay in use.
+    pub fn confirm_pairing(&self, result: &PairingResult) -> Result<Confirmation, ClientError> {
         let previous = self.session().signer.take();
         self.set_credentials(&result.kid, *result.api_key);
         let r = self.signed_call(&Req::new("POST", api_path(&["pair", "confirm"])));
-        match r {
+        let outcome = match r {
             Ok(resp) => {
+                let status = resp.status().as_u16();
                 let v: Value = read_json(resp)?;
-                if v["ok"] != Value::Bool(true) {
-                    return Err(ClientError::Protocol("pair/confirm: not ok".into()));
+                match (status, v["state"].as_str()) {
+                    (202, _) | (_, Some("pending")) => Ok(Confirmation::Pending {
+                        expires_in_s: v["expires_in_s"].as_u64(),
+                    }),
+                    _ if v["ok"] == Value::Bool(true) => Ok(Confirmation::Approved),
+                    _ => Err(ClientError::Protocol("pair/confirm: not ok".into())),
                 }
-                Ok(())
             }
-            Err(e) => {
-                self.session().signer = previous;
-                Err(e)
+            Err(e) => Err(e),
+        };
+        if !matches!(outcome, Ok(Confirmation::Approved)) {
+            self.session().signer = previous;
+        }
+        outcome
+    }
+
+    /// Calls [`Self::confirm_pairing`] every `poll` until the camera approves (Ok), denies or
+    /// times out (the API error), or `limit` has passed (409 `approval_timeout`).
+    pub fn await_approval(
+        &self,
+        result: &PairingResult,
+        poll: Duration,
+        limit: Duration,
+    ) -> Result<(), ClientError> {
+        let start = Instant::now();
+        loop {
+            if let Confirmation::Approved = self.confirm_pairing(result)? {
+                return Ok(());
             }
+            if start.elapsed() >= limit {
+                return Err(ClientError::Api {
+                    status: 409,
+                    code: "approval_timeout".into(),
+                    message: "the camera's button was not pressed in time".into(),
+                    retry_after_s: None,
+                });
+            }
+            std::thread::sleep(poll);
         }
     }
 

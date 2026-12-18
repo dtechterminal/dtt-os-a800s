@@ -125,7 +125,7 @@ fn live_unavailable_is_503_after_retries() {
     });
     let (addr, state) = rx.recv().expect("start");
     // Pair a phone through the window (loopback counts as the hotspot).
-    let code = camweb::v1::pairing::open_pairing(&state.v1);
+    let code = camweb::v1::pairing::open_pairing(&state.v1).code;
     let client = ApiClient::new(ClientConfig {
         host: "127.0.0.1".into(),
         port: addr.port(),
@@ -134,6 +134,8 @@ fn live_unavailable_is_503_after_retries() {
     })
     .expect("client");
     let res = client.pair(&code, "Test phone", "phone").expect("pair");
+    client.confirm_pairing(&res).expect("confirm (pending)");
+    assert!(camweb::v1::pairing::answer_pairing(&state.v1, true));
     client.confirm_pairing(&res).expect("confirm");
     camweb::v1::pairing::close_pairing(&state.v1);
     let mut signer = ClientSigner::new(&res.kid, *res.api_key);

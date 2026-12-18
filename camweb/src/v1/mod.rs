@@ -44,6 +44,7 @@ use zeroize::Zeroizing;
 use self::http::{ApiError, HResult, put};
 use self::store::{ClientRec, Identity, Prefs, Store};
 use crate::device::Device;
+use crate::hotspot::{HotspotFlags, HotspotInfo, HotspotSource, StaticHotspot};
 use crate::httputil::{Query, Resp};
 use crate::live::LiveManager;
 use crate::logx::log;
@@ -102,6 +103,11 @@ pub struct V1Config {
     pub display_file: Option<PathBuf>,
     /// Staging directory for update packages (`None`: on the SD card).
     pub update_dir: Option<PathBuf>,
+    /// Hotspot details given on the command line (see [`crate::hotspot`]).
+    pub hotspot: HotspotFlags,
+    /// Where the hotspot details come from (`None`: [`StaticHotspot`] from `hotspot`, the
+    /// stock configuration or the mock). `netd` plugs in here.
+    pub hotspot_source: Option<Arc<dyn HotspotSource>>,
 }
 
 impl V1Config {
@@ -117,6 +123,8 @@ impl V1Config {
             data_dir,
             display_file: None,
             update_dir: None,
+            hotspot: HotspotFlags::default(),
+            hotspot_source: None,
         }
     }
 }
@@ -187,6 +195,8 @@ pub struct Inner {
     pub identity: Identity,
     pub verifier: Verifier<Keys>,
     pub pairing: PairingServer,
+    /// Back-off for sources that keep sending bad signatures (API.md §4, S5).
+    pub limiter: auth::SourceLimiter,
     pub login: Option<LoginWindow>,
     pub clients: Vec<ClientRec>,
     pub prefs: Prefs,
@@ -206,8 +216,9 @@ pub struct V1 {
     pub cfg: V1Config,
     pub dev: Arc<dyn Device>,
     pub live: Arc<LiveManager>,
-    /// Hotspot identity read at start (the passphrase may be overridden by the prefs).
-    pub hotspot: control::Hotspot,
+    /// Hotspot SSID, BSSID, passphrase and security (the passphrase may be overridden by the
+    /// prefs, see [`control::hotspot`]).
+    pub hotspot: Arc<dyn HotspotSource>,
     pub store: Store,
     inner: Mutex<Inner>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -256,12 +267,21 @@ impl V1 {
         }
         let pairing = PairingServer::new(identity.camera_id.clone());
         let fw_version = dev.fw_version();
-        let hotspot = control::load_hotspot(dev.as_ref(), cfg.mock, &identity.camera_id);
+        let hotspot: Arc<dyn HotspotSource> = match &cfg.hotspot_source {
+            Some(h) => h.clone(),
+            None => Arc::new(StaticHotspot::resolve(
+                &cfg.hotspot,
+                dev.as_ref(),
+                cfg.mock,
+                &identity.camera_id,
+            )?),
+        };
         let v1 = V1 {
             boot_id: read_boot_id(),
             inner: Mutex::new(Inner {
                 verifier: Verifier::new(keys, random_id()),
                 pairing,
+                limiter: auth::SourceLimiter::default(),
                 identity,
                 login: None,
                 clients,
@@ -604,18 +624,44 @@ impl V1 {
     // ---------------------------------------------------------------- windows
 
     /// Pairing and sign-in state for `shell` (the display file and `ctl status`).
+    ///
+    /// `pairing`: `{"state": "closed"}`; while open `{"state": "open", "qr", "code",
+    /// "code_expires_in_s", "attempts_left", "ssid_suffix", "passphrase"}` (`qr_error` instead
+    /// of `qr` when the hotspot details are incomplete; `passphrase` for the typed fallback); while a phone waits for the button `{"state":
+    /// "open", "ssid_suffix", "approval": {"state": "pending"|"approved", "client_name",
+    /// "check_code", "expires_in_s"}}`; after a confirm, denial or timeout `{"state":
+    /// "closing", "closes_in_s", "approval": {…, "state": "approved"|"denied"|"timeout"}}`.
     pub fn display_state(&self, g: &mut Inner) -> Value {
         let now = Instant::now();
-        let pairing = match g.pairing.state(now) {
+        let suffix = dtt_core::pairing_qr::ssid_suffix(&self.hotspot_info(g).ssid);
+        let approval = g.pairing.approval(now).map(|a| {
+            json!({"state": a.state.as_str(), "client_name": a.client_name,
+                   "check_code": a.check_code, "expires_in_s": a.expires_in_s})
+        });
+        let mut pairing = match g.pairing.state(now) {
             WindowState::Closed => json!({"state": "closed"}),
             WindowState::Open {
                 code,
                 code_expires_in_s,
                 attempts_left,
-            } => json!({"state": "open", "code": code, "code_expires_in_s": code_expires_in_s,
-                         "attempts_left": attempts_left}),
+            } => {
+                let mut v = json!({"state": "open", "code": code,
+                    "code_expires_in_s": code_expires_in_s, "attempts_left": attempts_left,
+                    "ssid_suffix": suffix,
+                    "passphrase": self.hotspot_info(g).passphrase});
+                match pairing::qr_payload(self, g, now) {
+                    Ok(Some(qr)) => v["qr"] = qr.into(),
+                    Ok(None) => {}
+                    Err(e) => v["qr_error"] = e.into(),
+                }
+                v
+            }
+            WindowState::Approval(_) => json!({"state": "open", "ssid_suffix": suffix}),
             WindowState::Closing { in_s } => json!({"state": "closing", "closes_in_s": in_s}),
         };
+        if let Some(a) = approval {
+            pairing["approval"] = a;
+        }
         let login = match pairing::login_state(g, now) {
             Some((code, exp, left)) => json!({"state": "open", "code": code,
                 "code_expires_in_s": exp, "attempts_left": left}),
@@ -648,8 +694,8 @@ impl V1 {
         }
     }
 
-    /// Hotspot details for the pairing bundle and `GET /network`.
-    pub fn hotspot_info(&self, g: &Inner) -> control::Hotspot {
+    /// Hotspot details for the pairing QR code and bundle, and `GET /network`.
+    pub fn hotspot_info(&self, g: &Inner) -> HotspotInfo {
         control::hotspot(self, g)
     }
 
@@ -696,7 +742,10 @@ fn access(rel: &str) -> Access {
         "/hello" | "/pair/start" | "/pair/finish" => Access::PairingOpen,
         "/pair/confirm" => Access::PairConfirm,
         "/web/login" => Access::Open,
-        "/debug/pairing/open" | "/debug/web-login/open" => Access::MockLocal,
+        "/debug/pairing/open"
+        | "/debug/pairing/approve"
+        | "/debug/pairing/deny"
+        | "/debug/web-login/open" => Access::MockLocal,
         _ => Access::Auth,
     }
 }
@@ -872,6 +921,7 @@ async fn dispatch_inner(app: &App, mut req: Request<Incoming>, conn: Option<Conn
                 WindowState::Open {
                     code_expires_in_s, ..
                 } => code_expires_in_s,
+                WindowState::Approval(a) => a.expires_in_s,
                 WindowState::Closing { in_s } => in_s,
                 WindowState::Closed => 0,
             };
@@ -902,6 +952,7 @@ async fn dispatch_inner(app: &App, mut req: Request<Incoming>, conn: Option<Conn
                 let hash = dtt_core::encoding::sha256(&body);
                 ctx.auth = Some(auth::authenticate(
                     s,
+                    conn.map(|c| canonical_ip(c.peer.ip())),
                     acc == Access::PairConfirm,
                     &parts.method,
                     &path,
@@ -938,6 +989,7 @@ async fn dispatch_inner(app: &App, mut req: Request<Incoming>, conn: Option<Conn
                 };
                 let (a, verified) = auth::authenticate_verified(
                     s,
+                    conn.map(|c| canonical_ip(c.peer.ip())),
                     acc == Access::PairConfirm,
                     req.method(),
                     &path,

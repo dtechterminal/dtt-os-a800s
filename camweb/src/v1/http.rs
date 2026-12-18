@@ -42,7 +42,8 @@ pub struct ApiError {
     pub code: &'static str,
     pub message: String,
     pub retry_after_s: Option<u64>,
-    pub details: Option<Value>,
+    /// Boxed to keep `Result<_, ApiError>` small (clippy `result_large_err`).
+    pub details: Option<Box<Value>>,
     pub headers: Vec<(header::HeaderName, String)>,
 }
 
@@ -64,7 +65,7 @@ impl ApiError {
     }
 
     pub fn details(mut self, d: Value) -> ApiError {
-        self.details = Some(d);
+        self.details = Some(Box::new(d));
         self
     }
 
@@ -88,7 +89,7 @@ impl ApiError {
             e.insert("retry_after_s".into(), r.into());
         }
         if let Some(d) = self.details {
-            e.insert("details".into(), d);
+            e.insert("details".into(), *d);
         }
         let mut resp = json(self.status, &json!({ "error": e }));
         if let Some(r) = retry {

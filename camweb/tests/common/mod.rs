@@ -19,7 +19,7 @@ use camweb::server::{App, serve};
 use camweb::state::AppState;
 use camweb::v1::{FEATURES_PHASE1, V1Config};
 use dtt_core::auth::{AuthHeaders, ClientSigner};
-use dtt_core::client::{ApiClient, ClientConfig};
+use dtt_core::client::{ApiClient, ClientConfig, Confirmation};
 use dtt_core::time::unix_now;
 
 /// A temp directory removed on drop.
@@ -216,13 +216,26 @@ impl TestServer {
         .expect("client")
     }
 
-    /// Opens the pairing window, pairs a phone with dtt-core's client and closes the window
-    /// (instead of waiting the 3 s close delay).
+    /// Opens the pairing window, pairs a phone with dtt-core's client from the QR code,
+    /// presses *Approve* on the camera, confirms and closes the window (instead of waiting the
+    /// 3 s close delay).
     pub fn pair(&self, name: &str) -> Phone {
-        let code = camweb::v1::pairing::open_pairing(&self.state.v1);
+        let opened = camweb::v1::pairing::open_pairing(&self.state.v1);
         let client = self.client();
-        let res = client.pair(&code, name, "phone").expect("pair");
-        client.confirm_pairing(&res).expect("confirm");
+        let res = client
+            .pair_qr(opened.qr.as_deref().expect("QR payload"), name, "phone")
+            .expect("pair");
+        assert!(matches!(
+            client.confirm_pairing(&res).expect("confirm"),
+            Confirmation::Pending {
+                expires_in_s: Some(55..=60)
+            }
+        ));
+        assert!(camweb::v1::pairing::answer_pairing(&self.state.v1, true));
+        assert_eq!(
+            client.confirm_pairing(&res).expect("confirm"),
+            Confirmation::Approved
+        );
         camweb::v1::pairing::close_pairing(&self.state.v1);
         Phone {
             client,

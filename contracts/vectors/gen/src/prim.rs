@@ -134,7 +134,34 @@ pub fn utc(ts: i64) -> String {
 }
 
 /// Pins every primitive to published vectors, so the generator cannot merely agree with itself.
+/// Base45 (RFC 9285), written independently of the core crate's version.
+pub fn base45(b: &[u8]) -> String {
+    const A: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+    let mut out = String::new();
+    for chunk in b.chunks(2) {
+        let (mut n, digits) = match chunk {
+            [x, y] => (u32::from(*x) * 256 + u32::from(*y), 3),
+            [x] => (u32::from(*x), 2),
+            _ => unreachable!(),
+        };
+        for _ in 0..digits {
+            out.push(A[(n % 45) as usize] as char);
+            n /= 45;
+        }
+    }
+    out
+}
+
 pub fn self_test() {
+    // RFC 9285 section 4.3 examples.
+    for (plain, enc) in [
+        (&b"AB"[..], "BB8"),
+        (b"Hello!!", "%69 VD92EX0"),
+        (b"base-45", "UJCLQE7W581"),
+        (b"ietf!", "QED8WEX0"),
+    ] {
+        assert_eq!(base45(plain), enc, "Base45");
+    }
     // FIPS 180-2 / RFC 6234: SHA-256("abc").
     assert_eq!(
         hex(&sha256(b"abc")),

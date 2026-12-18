@@ -18,7 +18,8 @@
 //! `Status` whose sections override the sampled ones; `{}` clears), `POST
 //! /api/v1/debug/event` (any event object), `POST /api/v1/debug/clock-jump {"by_s"}`,
 //! `POST /api/v1/debug/sd-latency {"ms"}`; and, unauthenticated from loopback only, `POST
-//! /api/v1/debug/pairing/open` and `/debug/web-login/open`.
+//! /api/v1/debug/pairing/open` (`{"code", "qr"}`), `/debug/pairing/approve` and
+//! `/debug/pairing/deny` (the camera's button) and `/debug/web-login/open`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -570,6 +571,16 @@ pub fn debug_routes(r: &mut Router) {
     );
     r.route(
         Method::POST,
+        "/api/v1/debug/pairing/approve",
+        Blocking(debug_pairing_approve),
+    );
+    r.route(
+        Method::POST,
+        "/api/v1/debug/pairing/deny",
+        Blocking(debug_pairing_deny),
+    );
+    r.route(
+        Method::POST,
         "/api/v1/debug/web-login/open",
         Blocking(debug_login_open),
     );
@@ -627,7 +638,28 @@ fn debug_sd_latency(s: &AppState, req: &Req) -> HResult {
 }
 
 fn debug_pairing_open(s: &AppState, _: &Req) -> HResult {
-    ok(&json!({"code": pairing::open_pairing(&s.v1)}))
+    let o = pairing::open_pairing(&s.v1);
+    ok(&json!({"code": o.code, "qr": o.qr.ok(), "expires_in_s": o.expires_in_s}))
+}
+
+fn debug_pairing_answer(s: &AppState, approve: bool) -> HResult {
+    if pairing::answer_pairing(&s.v1, approve) {
+        ok(&json!({"ok": true}))
+    } else {
+        Err(super::http::ApiError::new(
+            409,
+            "pairing_closed",
+            "no phone is waiting for approval",
+        ))
+    }
+}
+
+fn debug_pairing_approve(s: &AppState, _: &Req) -> HResult {
+    debug_pairing_answer(s, true)
+}
+
+fn debug_pairing_deny(s: &AppState, _: &Req) -> HResult {
+    debug_pairing_answer(s, false)
 }
 
 fn debug_login_open(s: &AppState, _: &Req) -> HResult {

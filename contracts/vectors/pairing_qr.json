@@ -1,0 +1,155 @@
+{
+  "description": "Pairing QR code payloads (UI-12, docs/API.md section 3.1). Text = 'DTT1:' + Base45 (RFC 9285) of the body: camera_id (8 bytes), pairing secret (16), BSSID (6), security (1: 0 wpa2-psk, 1 wpa3-sae-transition, 2 wpa3-sae), SSID length (1, 1-32) + SSID (UTF-8), passphrase length (1, 8-63) + passphrase (printable ASCII), nothing after. The QR method's SPAKE2 password is the 16 secret bytes; the fallback code's is its 6 ASCII digits. Every character is in the QR alphanumeric set. Reject errors: not_dtt (other prefix), bad_base45, bad_body.",
+  "base45_rfc9285": [
+    {
+      "plain_utf8": "AB",
+      "base45": "BB8"
+    },
+    {
+      "plain_utf8": "Hello!!",
+      "base45": "%69 VD92EX0"
+    },
+    {
+      "plain_utf8": "base-45",
+      "base45": "UJCLQE7W581"
+    },
+    {
+      "plain_utf8": "ietf!",
+      "base45": "QED8WEX0"
+    }
+  ],
+  "valid": [
+    {
+      "name": "dtt_hotspot",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18E00WS8*SA1B86468NAVL6WA7A/2E07.G6UX50EE5LECW549DA4F9X5YM68KD",
+      "body_hex": "93a075e27a7b705276c8a654f53a1ca018470e3276a3ce9d023c7a913f9a000e4454542d41383030532d33463941176b376d32702d78713472742d39686e77652d6333766a61",
+      "expected": {
+        "camera_id": "93a075e27a7b7052",
+        "secret_hex": "76c8a654f53a1ca018470e3276a3ce9d",
+        "spake2_password_hex": "76c8a654f53a1ca018470e3276a3ce9d",
+        "bssid": "02:3c:7a:91:3f:9a",
+        "security": "wpa2-psk",
+        "ssid": "DTT-A800S-3F9A",
+        "passphrase": "k7m2p-xq4rt-9hnwe-c3vja",
+        "ssid_suffix": "3F9A"
+      }
+    },
+    {
+      "name": "stock_70mai_ssid_phase1",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18G00//6B$DKED1B8646DOA.F6HR6R11QF60R6J%6B1",
+      "body_hex": "93a075e27a7b705276c8a654f53a1ca018470e3276a3ce9d023c7a913f9a001037306d61695f41383030535f32433446083132333435363738",
+      "expected": {
+        "camera_id": "93a075e27a7b7052",
+        "secret_hex": "76c8a654f53a1ca018470e3276a3ce9d",
+        "spake2_password_hex": "76c8a654f53a1ca018470e3276a3ce9d",
+        "bssid": "02:3c:7a:91:3f:9a",
+        "security": "wpa2-psk",
+        "ssid": "70mai_A800S_2C4F",
+        "passphrase": "12345678",
+        "ssid_suffix": "2C4F"
+      }
+    },
+    {
+      "name": "wpa3_transition",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18060WS8*SA1B86468NAVL6WA7A/2E07.G6UX50EE5LECW549DA4F9X5YM68KD",
+      "body_hex": "93a075e27a7b705276c8a654f53a1ca018470e3276a3ce9d023c7a913f9a010e4454542d41383030532d33463941176b376d32702d78713472742d39686e77652d6333766a61",
+      "expected": {
+        "camera_id": "93a075e27a7b7052",
+        "secret_hex": "76c8a654f53a1ca018470e3276a3ce9d",
+        "spake2_password_hex": "76c8a654f53a1ca018470e3276a3ce9d",
+        "bssid": "02:3c:7a:91:3f:9a",
+        "security": "wpa3-sae-transition",
+        "ssid": "DTT-A800S-3F9A",
+        "passphrase": "k7m2p-xq4rt-9hnwe-c3vja",
+        "ssid_suffix": "3F9A"
+      }
+    },
+    {
+      "name": "longest_fields",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$184C0EN8R:CJHLFAFFAFFAFFAFFAFFAFFAFFAFFAFFAFFAFFAFFAF5:7M84-J4FV4Y.4895RK51W5K/5*96DL6WW66:6PA7:L7IX7$:7BB8UM84Y8N09.B9GN9ZY991ASCA2OALZA+1BEDBXOB7 B",
+      "body_hex": "93a075e27a7b705276c8a654f53a1ca018470e3276a3ce9d023c7a913f9a0220436166c3a92d78787878787878787878787878787878787878787878787878783f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e",
+      "expected": {
+        "camera_id": "93a075e27a7b7052",
+        "secret_hex": "76c8a654f53a1ca018470e3276a3ce9d",
+        "spake2_password_hex": "76c8a654f53a1ca018470e3276a3ce9d",
+        "bssid": "02:3c:7a:91:3f:9a",
+        "security": "wpa3-sae",
+        "ssid": "Café-xxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "passphrase": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^",
+        "ssid_suffix": "xxxx"
+      }
+    }
+  ],
+  "reject": [
+    {
+      "name": "wifi_qr_code",
+      "payload": "WIFI:T:WPA;S:DTT-A800S-3F9A;P:k7m2p-xq4rt-9hnwe-c3vja;;",
+      "error": "not_dtt"
+    },
+    {
+      "name": "future_version",
+      "payload": "DTT2:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18E00WS8*SA1B86468NAVL6WA7A/2E07.G6UX50EE5LECW549DA4F9X5YM68KD",
+      "error": "not_dtt"
+    },
+    {
+      "name": "lower_case_prefix",
+      "payload": "dtt1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18E00WS8*SA1B86468NAVL6WA7A/2E07.G6UX50EE5LECW549DA4F9X5YM68KD",
+      "error": "not_dtt"
+    },
+    {
+      "name": "lower_case_base45",
+      "payload": "DTT1:$tis+ezlf:8ex0fa1l30v%r3533yz1-:ei5qwc0cmf$18e00ws8*sa1b86468navl6wa7a/2e07.g6ux50ee5lecw549da4f9x5ym68kd",
+      "error": "bad_base45"
+    },
+    {
+      "name": "base45_group_over_65535",
+      "payload": "DTT1:GGW$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18E00WS8*SA1B86468NAVL6WA7A/2E07.G6UX50EE5LECW549DA4F9X5YM68KD",
+      "error": "bad_base45"
+    },
+    {
+      "name": "base45_single_trailing_char",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18E00WS8*SA1B86468NAVL6WA7A/2E07.G6UX50EE5LECW549DA4F9X5YM68KD0",
+      "error": "bad_base45"
+    },
+    {
+      "name": "truncated",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18E00WS8*SA1B86468NAVL6WA7A/2E07.G6UX50EE5LECW549DA4F9X5YM6G2",
+      "error": "bad_body"
+    },
+    {
+      "name": "trailing_byte",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18E00WS8*SA1B86468NAVL6WA7A/2E07.G6UX50EE5LECW549DA4F9X5YM68KD00",
+      "error": "bad_body"
+    },
+    {
+      "name": "unknown_security",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18HH0WS8*SA1B86468NAVL6WA7A/2E07.G6UX50EE5LECW549DA4F9X5YM68KD",
+      "error": "bad_body"
+    },
+    {
+      "name": "empty_ssid",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18000A/2E07.G6UX50EE5LECW549DA4F9X5YM68KD",
+      "error": "bad_body"
+    },
+    {
+      "name": "ssid_33_bytes",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18X00:DC:DC:DC:DC:DC:DC:DC:DC:DC:DC:DC:DC:DC:DC:DC:DCFCC.OD9 D78E8AFGS6-UEQB7J/DQZCFOCT/E72",
+      "error": "bad_body"
+    },
+    {
+      "name": "ssid_not_utf8",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18E00OCW*SA1B86468NAVL6WA7A/2E07.G6UX50EE5LECW549DA4F9X5YM68KD",
+      "error": "bad_body"
+    },
+    {
+      "name": "passphrase_7_chars",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18E00WS8*SA1B86468NAVL6WA7-+0QF60R6J%6",
+      "error": "bad_body"
+    },
+    {
+      "name": "passphrase_control_char",
+      "payload": "DTT1:$TIS+EZLF:8EX0FA1L30V%R3533YZ1-:EI5QWC0CMF$18E00WS8*SA1B86468NAVL6WA7A/2EE1.G6UX50EE5LECW549DA4F9X5YM68KD",
+      "error": "bad_body"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 //! Small encoding helpers shared by every module: lowercase hex, base64url without padding
-//! (API.md §2.1), SHA-256, LEB128 length-value concatenation (`lv_cat`, API.md §3.3) and OS
-//! randomness.
+//! (API.md §2.1), Base45 (RFC 9285, the pairing QR code), SHA-256, LEB128 length-value
+//! concatenation (`lv_cat`, API.md §3.3) and OS randomness.
 
 use base64::Engine as _;
 use sha2::{Digest as _, Sha256};
@@ -54,6 +54,47 @@ pub fn unb64u(s: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
+/// The Base45 alphabet (RFC 9285): exactly the QR code alphanumeric character set.
+pub const BASE45_ALPHABET: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+
+/// Base45 (RFC 9285): every 2 bytes become 3 characters, a last single byte 2 characters.
+pub fn base45(bytes: &[u8]) -> String {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    let mut s = String::with_capacity(bytes.len().div_ceil(2) * 3);
+    let mut push = |mut n: usize, digits: usize| {
+        for _ in 0..digits {
+            s.push(BASE45_ALPHABET[n % 45] as char);
+            n /= 45;
+        }
+    };
+    for &[a, b] in pairs {
+        push(usize::from(a) * 256 + usize::from(b), 3);
+    }
+    if let [a] = rest {
+        push(usize::from(*a), 2);
+    }
+    s
+}
+
+/// Decodes strict Base45: only the 45 alphabet characters (upper case), no group of one
+/// character, no 3-character group above 65535 and no 2-character group above 255.
+pub fn unbase45(s: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| BASE45_ALPHABET.iter().position(|&a| a == c);
+    let (groups, rest) = s.as_bytes().as_chunks::<3>();
+    let mut out = Vec::with_capacity(groups.len() * 2 + 1);
+    for &[c, d, e] in groups {
+        let n = value(c)? + value(d)? * 45 + value(e)? * 45 * 45;
+        let n = u16::try_from(n).ok()?;
+        out.extend_from_slice(&n.to_be_bytes());
+    }
+    match rest {
+        [] => {}
+        &[c, d] => out.push(u8::try_from(value(c)? + value(d)? * 45).ok()?),
+        _ => return None,
+    }
+    Some(out)
+}
+
 /// SHA-256 of `bytes`.
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
@@ -100,4 +141,31 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
 /// A random 64-bit identifier as 16 lowercase hex characters (`kid`, epoch, event stream id).
 pub fn random_id() -> String {
     hex(&random_bytes::<8>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base45_rfc9285_examples() {
+        for (plain, enc) in [
+            (&b"AB"[..], "BB8"),
+            (b"Hello!!", "%69 VD92EX0"),
+            (b"base-45", "UJCLQE7W581"),
+            (b"ietf!", "QED8WEX0"),
+            (b"", ""),
+        ] {
+            assert_eq!(base45(plain), enc);
+            assert_eq!(unbase45(enc).as_deref(), Some(plain));
+        }
+        // RFC 9285 section 6: invalid input.
+        assert_eq!(unbase45("GGW"), None); // 65536
+        assert_eq!(unbase45("ZZZ"), None);
+        assert_eq!(unbase45("A"), None);
+        assert_eq!(unbase45(":Z"), None); // 2-char group above 255
+        assert_eq!(unbase45("bb8"), None); // lower case is not Base45
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(unbase45(&base45(&all)).as_deref(), Some(&all[..]));
+    }
 }

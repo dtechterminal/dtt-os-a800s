@@ -13,6 +13,7 @@ pub mod cli;
 pub mod ctl;
 pub mod device;
 pub mod files;
+pub mod hotspot;
 pub mod httputil;
 pub mod live;
 pub mod logx;
@@ -72,6 +73,12 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         .parse()
         .map_err(|_| format!("bad -hotspot-ip {:?}", cfg.hotspot_ip))?;
     v.display_file = Some(local_paths(cfg).1);
+    v.hotspot = hotspot::HotspotFlags {
+        ssid: cfg.hotspot_ssid.clone(),
+        bssid: cfg.hotspot_bssid.clone(),
+        security: cfg.hotspot_security.clone(),
+        passphrase_file: cfg.hotspot_passphrase_file.clone(),
+    };
     Ok(v)
 }
 

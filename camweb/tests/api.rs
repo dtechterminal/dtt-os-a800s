@@ -9,7 +9,7 @@ use std::io::Read as _;
 use std::time::{Duration, Instant};
 
 use common::{api, get, need_ffmpeg, open, request, signed_headers, test_server};
-use dtt_core::client::ClientError;
+use dtt_core::client::{ClientError, Confirmation};
 use dtt_core::events::{EventKind, Message, MessageType, ResumeCursor};
 use dtt_core::time::{format_rfc3339, unix_now};
 use serde_json::json;
@@ -195,6 +195,12 @@ fn host_origin_and_csrf_checks() {
     assert_eq!((r.status, code(&r)), (413, "too_large".into()));
 }
 
+/// The display file `shell` reads.
+fn display(ts: &common::TestServer) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(ts.dir.path().join("display.json")).expect("display"))
+        .expect("json")
+}
+
 #[test]
 fn pairing_window_signed_requests_and_close_delay() {
     if !need_ffmpeg() {
@@ -202,14 +208,16 @@ fn pairing_window_signed_requests_and_close_delay() {
     }
     let ts = test_server();
     let a = ts.addr;
-    let code = camweb::v1::pairing::open_pairing(&ts.state.v1);
-    // The display file has the code for `shell`.
-    let disp: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(ts.dir.path().join("display.json")).expect("display file"),
-    )
-    .expect("json");
+    let opened = camweb::v1::pairing::open_pairing(&ts.state.v1);
+    let code = opened.code.clone();
+    // The display file has the QR code, the code and the passphrase for `shell`.
+    let disp = display(&ts);
     assert_eq!(disp["pairing"]["code"], code.as_str());
     assert_eq!(disp["pairing"]["state"], "open");
+    assert_eq!(disp["pairing"]["qr"], opened.qr.as_deref().expect("qr"));
+    assert_eq!(disp["pairing"]["passphrase"], opened.passphrase.as_str());
+    let ssid = disp["ssid"].as_str().expect("ssid");
+    assert_eq!(disp["pairing"]["ssid_suffix"], &ssid[ssid.len() - 4..]);
     let h = get(a, "/api/v1/hello").json();
     assert_eq!(h["pairing"]["state"], "open");
     assert_eq!(h["pairing"]["attempts_left"], 5);
@@ -225,6 +233,7 @@ fn pairing_window_signed_requests_and_close_delay() {
     );
     assert!(r.header("retry-after").is_some());
 
+    // The typed fallback: the 6-digit code.
     let client = ts.client();
     let res = client.pair(&code, "Pixel 9 Pro", "phone").expect("pair");
     let b = &res.bundle;
@@ -239,7 +248,26 @@ fn pairing_window_signed_requests_and_close_delay() {
         b.device_key_id,
         ts.state.v1.lock().identity.device_key.key_id()
     );
-    client.confirm_pairing(&res).expect("confirm");
+    // The camera asks for approval; the phone waits.
+    let disp = display(&ts);
+    assert_eq!(disp["pairing"]["approval"]["state"], "pending");
+    assert_eq!(disp["pairing"]["approval"]["client_name"], "Pixel 9 Pro");
+    assert_eq!(
+        disp["pairing"]["approval"]["check_code"],
+        res.check_code.as_str()
+    );
+    assert!(disp["pairing"].get("code").is_none() && disp["pairing"].get("qr").is_none());
+    assert!(matches!(
+        client.confirm_pairing(&res).expect("confirm"),
+        Confirmation::Pending {
+            expires_in_s: Some(55..=60)
+        }
+    ));
+    assert!(camweb::v1::pairing::answer_pairing(&ts.state.v1, true));
+    assert_eq!(
+        client.confirm_pairing(&res).expect("confirm"),
+        Confirmation::Approved
+    );
     // The window closes 3 s after confirm; until then still pairing_mode.
     let h = get(a, "/api/v1/hello").json();
     assert_eq!(h["pairing"]["state"], "closing");
@@ -858,7 +886,7 @@ fn pairing_attempt_limits() {
     let e = client.pair("123456", "x", "phone").expect_err("closed");
     assert_eq!(api_err(&e), (409, "pairing_closed"));
     // One start per second.
-    let code = camweb::v1::pairing::open_pairing(v1);
+    let code = camweb::v1::pairing::open_pairing(v1).code;
     let start = || {
         api(
             a,
@@ -893,10 +921,7 @@ fn pairing_attempt_limits() {
             assert_eq!(api_err(&e), (401, "bad_signature"), "attempt {i}");
             let h = get(a, "/api/v1/hello").json();
             assert_eq!(h["pairing"]["attempts_left"], 4 - i);
-            let disp: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(ts.dir.path().join("display.json")).expect("display"),
-            )
-            .expect("json");
+            let disp = display(&ts);
             let new = disp["pairing"]["code"].as_str().expect("code").to_owned();
             assert_ne!(new, shown, "a new code is shown");
             shown = new;
@@ -909,7 +934,7 @@ fn pairing_attempt_limits() {
     for i in 0..8 {
         ts.pair(&format!("phone {i}"));
     }
-    let code = camweb::v1::pairing::open_pairing(v1);
+    let code = camweb::v1::pairing::open_pairing(v1).code;
     let e = ts.client().pair(&code, "ninth", "phone").expect_err("busy");
     assert_eq!(api_err(&e), (409, "busy"));
     camweb::v1::pairing::close_pairing(v1);
