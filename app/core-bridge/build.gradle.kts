@@ -30,6 +30,9 @@ android {
     buildToolsVersion = libs.versions.buildTools.get()
     defaultConfig {
         minSdk = libs.versions.minSdk.get().toInt()
+        // Keep rules for the UniFFI bindings and JNA, applied to any app that minifies with this
+        // library (docs/research/toolchain.md, "Android").
+        consumerProguardFiles("consumer-rules.pro")
     }
     compileOptions {
         val v = JavaVersion.toVersion(libs.versions.jvm.get())
