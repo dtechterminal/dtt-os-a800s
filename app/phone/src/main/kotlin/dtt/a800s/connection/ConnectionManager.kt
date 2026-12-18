@@ -188,7 +188,7 @@ class ConnectionManager(
     private suspend fun session(p: PairedCamera) {
         val joined = link.join(JoinSpec(p.ssid, p.bssid, p.passphrase, p.security))
         try {
-            repo.bind(LinkBinding(joined.networkHandle, p.address, p.port, p.credentials))
+            repo.bind(LinkBinding(joined.networkHandle, p.address, p.port, p.credentials, p.deviceKey))
             _features.value = repo.hello().features
             _connection.value = ConnectionState.Connected(joined.networkHandle, clock())
             coroutineScope {

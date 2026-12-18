@@ -25,7 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 
 /**
  * Manual dependency wiring. `-Pdtt.camera=fake` (default) runs the simulated camera with the
- * simulated link; `-Pdtt.camera=core` uses dtt-core (stub until core/android delivers) with the
+ * simulated link; `-Pdtt.camera=core` uses dtt-core with the
  * real CDM + `WifiNetworkSpecifier` link.
  */
 class AppContainer(context: Context) {

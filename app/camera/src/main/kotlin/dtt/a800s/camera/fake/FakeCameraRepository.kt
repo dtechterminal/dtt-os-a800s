@@ -63,6 +63,8 @@ import dtt.a800s.camera.UpdateStatus
 import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
 import dtt.a800s.camera.logic.ClipNames
+import dtt.a800s.camera.logic.GpsLines
+import dtt.a800s.camera.logic.IncidentZip
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.camera.logic.fmt
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +77,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -83,9 +86,6 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
-import java.util.zip.CRC32
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import kotlin.math.max
 import kotlin.random.Random
 
@@ -96,7 +96,8 @@ import kotlin.random.Random
  * stop rules, protected clips, Not an event, and settings validation.
  *
  * It is not a protocol implementation: no HTTP, no HMAC, no SPAKE2, no fMP4. Live video is a
- * sequence of JPEG frames with `format = "jpeg"`, and Incident packs are marked `"simulated": true`.
+ * sequence of JPEG frames with `format = "jpeg"`, and Incident packs are marked `"simulated": true`
+ * (same ZIP layout as real ones, [IncidentZip]).
  *
  * @param scope runs delayed camera-side work (mark windows, update install). Tests pass their own.
  * @param clock wall clock for the camera's notion of now; delays use coroutine time.
@@ -162,6 +163,8 @@ class FakeCameraRepository(
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<CameraState> = _state.asStateFlow()
     private val updates = MutableSharedFlow<CameraUpdate>(extraBufferCapacity = 64)
+    /** Key ids revoked while their events socket may be open (the camera closes it with 4002). */
+    private val revoked = MutableSharedFlow<String>(extraBufferCapacity = 8)
     private var historyId = 200L
     private val history = mutableListOf<CameraEvent>()
 
@@ -304,6 +307,21 @@ class FakeCameraRepository(
         closePairingWindow()
     }
 
+    override suspend fun unpair() {
+        if (config.latencyMs > 0) delay(config.latencyMs)
+        val b = binding ?: throw CameraApiException(ErrorCodes.NOT_CONNECTED, "No link to the camera.", 0)
+        if (_display.value.pairingOpen) throw CameraApiException(ErrorCodes.PAIRING_MODE, "The camera is pairing a phone.", 503, retryAfterS = 10)
+        val c = b.credentials ?: throw CameraApiException(ErrorCodes.AUTH_REQUIRED, "Not paired.", 401)
+        val known = synchronized(lock) { clients[c.kid] } ?: return // the camera no longer knows it: already unpaired
+        if (!known.contentEquals(c.apiKey)) throw CameraApiException(ErrorCodes.BAD_SIGNATURE, "Signature mismatch.", 401)
+        synchronized(lock) { clients.remove(c.kid) }
+        emitEvent(CameraEvent.Client(clock(), ++historyId, "revoked", c.kid, "phone", "phone"))
+        revoked.tryEmit(c.kid)
+    }
+
+    /** Whether the camera still accepts this key (tests check unpairing with it). */
+    fun knowsClient(kid: String): Boolean = synchronized(lock) { kid in clients }
+
     /** Registers a key as already paired (a phone that paired in an earlier run of the app). */
     fun trustClient(credentials: ClientCredentials) {
         clients[credentials.kid] = credentials.apiKey
@@ -315,6 +333,11 @@ class FakeCameraRepository(
         setSection { it.copy(activity = it.activity!!.copy(eventClients = it.activity.eventClients + 1)) }
         // Subscribe before the snapshot goes out, so changes made in reaction to it are not lost.
         val relay = launch(start = CoroutineStart.UNDISPATCHED) { updates.collect { send(it) } }
+        val kid = binding?.credentials?.kid
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            revoked.first { it == kid }
+            close(CameraApiException(ErrorCodes.REVOKED, "This phone's key was revoked.", 401))
+        }
         send(CameraUpdate.State(_state.value))
         val ticker = if (config.simulateDriving) launch { drive() } else null
         awaitClose {
@@ -435,6 +458,7 @@ class FakeCameraRepository(
         if (file.growing) throw CameraApiException(ErrorCodes.FILE_IN_USE, "Still being recorded.", 409)
         val total = minOf(file.sizeBytes, config.downloadBytesCap)
         var sent = resumeFrom.coerceIn(0, total)
+        val etag = "\"${file.sizeBytes}-${file.modifiedAt.epochSecond}\""
         val chunk = 256 * 1024
         sink.open(append = sent > 0).use { out ->
             val buf = ByteArray(chunk) { (it % 251).toByte() }
@@ -443,11 +467,11 @@ class FakeCameraRepository(
                 out.write(buf, 0, n)
                 sent += n
                 val throttled = (_state.value.thermal?.actions ?: emptySet()).contains("downloads_paused")
-                emit(TransferProgress(sent, total, throttled = throttled))
+                emit(TransferProgress(sent, total, throttled = throttled, etag = etag))
                 delay(if (throttled) 1_000 else 60)
             }
         }
-        emit(TransferProgress(sent, total, done = true))
+        emit(TransferProgress(sent, total, done = true, etag = etag))
     }
 
     override suspend fun delete(paths: List<String>, ids: List<String>, includeProtected: Boolean): DeleteResult {
@@ -487,9 +511,10 @@ class FakeCameraRepository(
         }
     }
 
-    override suspend fun gpsLogText(name: String): String {
+    override suspend fun gpsTrack(name: String): List<GpsLines.Line.Point> {
         call(needsAuth = true)
-        return data.gpsLogs.firstOrNull { it.first == name }?.second ?: throw CameraApiException("not_found", "No such log.", 404)
+        val text = data.gpsLogs.firstOrNull { it.first == name }?.second ?: throw CameraApiException(ErrorCodes.NOT_FOUND, "No such log.", 404)
+        return GpsLines.points(text)
     }
 
     override suspend fun markMoment(at: Instant?, preS: Int, postS: Int): MomentAck {
@@ -540,46 +565,20 @@ class FakeCameraRepository(
         call(needsAuth = true)
         requireFeature(Feature.INCIDENT)
         val chosen = synchronized(lock) { clipIds.map { id -> clips.firstOrNull { it.id == id } ?: throw CameraApiException("not_found", "No clip $id.", 404) } }
-        if (chosen.any { !it.hashed }) throw CameraApiException("not_hashed", "Only event and marked clips carry proof.", 404)
-        val entries = mutableListOf<Pair<String, ByteArray>>()
+        if (chosen.any { !it.hashed }) throw CameraApiException(ErrorCodes.NOT_HASHED, "Only event and marked clips carry proof.", 404)
+        val entries = mutableListOf<IncidentZip.Entry>()
         val verifications = mutableListOf<ClipVerification>()
         for (c in chosen) for (f in c.files) {
             // Stand-in content: the clip's thumbnail. A real pack holds the recording itself.
             val body = frames.frame(data.sceneFor(c.id, f.camera), c.index % frames.count(data.sceneFor(c.id, f.camera)))
             val manifest = """{"format":"dtt-incident-manifest-v1","camera_id":"$cameraId","device_key_id":"$deviceKeyId","clip_id":"${c.id}","reason":"${c.reason}","file":{"path":"${f.path}","size_bytes":${body.size},"sha256":"${sha256(body).toHex()}"},"hash_alg":"sha256","simulated":true}"""
-            entries += f.name to body
-            entries += "${f.name}.manifest.json" to manifest.toByteArray()
-            entries += "${f.name}.manifest.sig" to ByteArray(64)
+            entries += IncidentZip.Entry.bytes(f.name, body)
+            entries += IncidentZip.Entry.bytes("${f.name}.manifest.json", manifest.toByteArray())
+            entries += IncidentZip.Entry.bytes("${f.name}.manifest.sig", ByteArray(64))
             verifications += ClipVerification(f.path, signatureValid = true, fragments = listOf(FragmentCheck.OK), wholeFileMatches = true)
         }
-        val index = buildString {
-            append("""{"format":"dtt-incident-pack-v1","simulated":true,"camera_id":"$cameraId","device_key_id":"$deviceKeyId","created_at":"${clock()}","entries":[""")
-            append(entries.joinToString(",") { (n, b) -> """{"name":"$n","sha256":"${sha256(b).toHex()}"}""" })
-            append("]}")
-        }
-        val readme = "Simulated Incident pack from the DTT app's fake camera. Not evidence.\n" +
-            "Real packs: check each file with sha256sum against incident.json, and each manifest's Ed25519 signature with the device key.\n"
-        val all = listOf("incident.json" to index.toByteArray(), "README.txt" to readme.toByteArray()) + entries
-        var size = 0L
-        sink.open(append = false).use { out ->
-            val counting = object : java.io.FilterOutputStream(out) {
-                override fun write(b: Int) { size++; out.write(b) }
-                override fun write(b: ByteArray, off: Int, len: Int) { size += len; out.write(b, off, len) }
-            }
-            ZipOutputStream(counting).use { zip ->
-                for ((name, bytes) in all) {
-                    val e = ZipEntry(name)
-                    e.method = ZipEntry.STORED
-                    e.size = bytes.size.toLong()
-                    e.compressedSize = bytes.size.toLong()
-                    e.crc = CRC32().also { it.update(bytes) }.value
-                    zip.putNextEntry(e)
-                    zip.write(bytes)
-                    zip.closeEntry()
-                }
-            }
-        }
-        return IncidentPack("dtt-incident-pack-v1", all.map { it.first }, verifications, size)
+        val written = IncidentZip.write(sink.open(append = false), IncidentZip.Info(cameraId, deviceKeyId, clock(), simulated = true), entries)
+        return IncidentPack(IncidentZip.FORMAT, written.names, verifications, written.sizeBytes)
     }
 
     override suspend fun settings(): SettingsDoc {

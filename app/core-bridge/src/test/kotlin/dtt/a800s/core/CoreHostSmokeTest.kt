@@ -111,7 +111,11 @@ class CoreHostSmokeTest {
     fun helloThroughCore(): Unit = runBlocking {
         val h = repo(signed = false).hello()
         assertEquals("DTT-A800S-3F9A", h.ssid)
-        assertEquals(setOf(Feature.EVENTS, Feature.FILES, Feature.SETTINGS, Feature.TIME), h.features, "only what the core client implements")
+        assertEquals(
+            setOf(Feature.EVENTS, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE),
+            h.features,
+            "only what the repository implements (no network, no clients list)",
+        )
     }
 
     @Test

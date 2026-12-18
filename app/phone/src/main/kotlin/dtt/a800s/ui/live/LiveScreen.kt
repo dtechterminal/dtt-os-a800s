@@ -4,9 +4,12 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,13 +47,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.CameraSide
+import dtt.a800s.live.LivePlayer
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.PicturePill
@@ -110,7 +117,7 @@ fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
             val mainDescription = "$mainName camera, " + if (ui.streaming) "live" else "not streaming"
             if (landscape) {
                 Box(Modifier.fillMaxSize()) {
-                    JpegImage(ui.mainFrame, contentDescription = mainDescription, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    MainPicture(vm, ui, mainDescription, landscape = true)
                     TopBar(onBack, if (ui.streaming) "LIVE · $mainName" else mainName, Modifier.safeDrawingPadding())
                     if (ui.pipFrame != null) {
                         JpegImage(
@@ -127,7 +134,7 @@ fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                     TopBar(onBack, if (ui.streaming) "LIVE · $mainName" else mainName)
                     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                        JpegImage(ui.mainFrame, contentDescription = mainDescription, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        MainPicture(vm, ui, mainDescription, landscape = false)
                         ui.note?.let { PicturePill(it, Modifier.align(Alignment.Center).padding(24.dp)) }
                     }
                     if (ui.pipFrame != null) {
@@ -147,6 +154,54 @@ fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
             }
         }
     }
+}
+
+/** The streaming camera: a [LivePlayer] on a SurfaceView (camera video, or the simulated camera's frames). */
+@Composable
+private fun BoxScope.MainPicture(vm: LiveViewModel, ui: LiveUi, description: String, landscape: Boolean) {
+    val video = ui.video
+    val ratio = if (video != null && video.width > 0 && video.height > 0) video.width.toFloat() / video.height else 16f / 9f
+    LiveSurface(
+        vm,
+        Modifier.align(Alignment.Center).aspectRatio(ratio, matchHeightConstraintsFirst = landscape)
+            .semantics { contentDescription = description },
+    )
+}
+
+/**
+ * A SurfaceView with a [LivePlayer] while the surface exists. Rotation and leaving the screen
+ * destroy the surface: the player goes, and a new one picks the stream up at the next key frame.
+ */
+@Composable
+private fun LiveSurface(vm: LiveViewModel, modifier: Modifier) {
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            SurfaceView(ctx).apply {
+                holder.addCallback(object : SurfaceHolder.Callback {
+                    private var player: LivePlayer? = null
+
+                    override fun surfaceCreated(h: SurfaceHolder) {
+                        val p = LivePlayer(object : LivePlayer.Listener {
+                            override fun onError(message: String) { post { vm.videoFailed(message) } }
+                        })
+                        player = p
+                        vm.attachVideo(p)
+                    }
+
+                    override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
+                        player?.setSurface(h.surface, width, height)
+                    }
+
+                    override fun surfaceDestroyed(h: SurfaceHolder) {
+                        vm.attachVideo(null)
+                        player?.release()
+                        player = null
+                    }
+                })
+            }
+        },
+    )
 }
 
 @Composable

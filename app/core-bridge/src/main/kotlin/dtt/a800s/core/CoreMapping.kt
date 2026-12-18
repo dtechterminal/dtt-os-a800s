@@ -1,15 +1,19 @@
 package dtt.a800s.core
 
 import dtt.a800s.camera.Activity
+import dtt.a800s.camera.ApiError
 import dtt.a800s.camera.ApplyMode
 import dtt.a800s.camera.Battery
 import dtt.a800s.camera.CameraApiException
+import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.ClipFile
+import dtt.a800s.camera.ClipVerification
+import dtt.a800s.camera.DeleteResult
 import dtt.a800s.camera.DeviceInfo
 import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
@@ -17,11 +21,16 @@ import dtt.a800s.camera.Feed
 import dtt.a800s.camera.FeedState
 import dtt.a800s.camera.FileKind
 import dtt.a800s.camera.FilePage
+import dtt.a800s.camera.FilesSummary
+import dtt.a800s.camera.FragmentCheck
 import dtt.a800s.camera.Gps
 import dtt.a800s.camera.GpsFix
+import dtt.a800s.camera.GpsLog
 import dtt.a800s.camera.Hello
 import dtt.a800s.camera.HomeWifi
 import dtt.a800s.camera.HotspotSecurity
+import dtt.a800s.camera.LiveFrame
+import dtt.a800s.camera.NotEventResult
 import dtt.a800s.camera.PairingBundle
 import dtt.a800s.camera.PairingWindow
 import dtt.a800s.camera.PairingWindowState
@@ -40,9 +49,11 @@ import dtt.a800s.camera.Thermal
 import dtt.a800s.camera.TimeSource
 import dtt.a800s.camera.UpdateBrief
 import dtt.a800s.camera.UpdateState
+import dtt.a800s.camera.UpdateStatus
 import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
 import dtt.a800s.camera.ClientCredentials
+import dtt.a800s.camera.logic.GpsLines
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -57,15 +68,27 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import uniffi.dtt_core.DttException
 import uniffi.dtt_core.EventKind
+import uniffi.dtt_core.HistoryEntry
+import uniffi.dtt_core.InternalException
+import uniffi.dtt_core.ItemError
+import uniffi.dtt_core.LiveMessage
+import uniffi.dtt_core.Verification
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import uniffi.dtt_core.Camera as CoreCamera
+import uniffi.dtt_core.CameraAction as CoreAction
 import uniffi.dtt_core.ClipEntry as CoreClip
+import uniffi.dtt_core.DeleteResult as CoreDeleteResult
+import uniffi.dtt_core.FolderSummary as CoreFolderSummary
+import uniffi.dtt_core.GpsLogInfo as CoreGpsLog
+import uniffi.dtt_core.GpsPoint as CoreGpsPoint
 import uniffi.dtt_core.FilesPage as CoreFilesPage
 import uniffi.dtt_core.Hello as CoreHello
+import uniffi.dtt_core.NotEventResult as CoreNotEventResult
 import uniffi.dtt_core.PairingOutcome as CorePairingOutcome
 import uniffi.dtt_core.Status as CoreStatus
+import uniffi.dtt_core.UpdateStatus as CoreUpdateStatus
 
 /**
  * Pure mapping between the UniFFI records of dtt-core and the app's camera model. No native
@@ -73,19 +96,48 @@ import uniffi.dtt_core.Status as CoreStatus
  */
 object CoreMapping {
 
-    /** What this repository implements with the current dtt-core client. Hello is filtered to it. */
-    val IMPLEMENTED: Set<Feature> = setOf(Feature.EVENTS, Feature.STILL, Feature.FILES, Feature.MOMENTS, Feature.SETTINGS, Feature.TIME)
+    /**
+     * What this repository implements with the dtt-core client. Hello is filtered to it. `network`
+     * and `clients` (beyond unpairing this phone) have no screen in the app, so they stay hidden.
+     */
+    val IMPLEMENTED: Set<Feature> = setOf(
+        Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS,
+        Feature.NOT_EVENT, Feature.INCIDENT, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE,
+    )
+
+    /** Events-socket close codes (API §5.1). */
+    const val CLOSE_REVOKED = 4002
 
     // ---- errors ----
+
+    /** Anything thrown by a core call, as the app's error model. Never lets a camera error through unmapped. */
+    fun error(t: Throwable): CameraApiException = when (t) {
+        is CameraApiException -> t
+        is DttException -> error(t)
+        is InternalException -> CameraApiException("internal", "dtt-core failed: ${t.message}")
+        is java.io.IOException -> CameraApiException("io_error", t.message ?: t.javaClass.simpleName)
+        // A call that raced bind(): the client it used was closed (UniFFI's "already been destroyed").
+        is IllegalStateException -> if (t.message?.endsWith("has already been destroyed") == true) {
+            CameraApiException(ErrorCodes.NOT_CONNECTED, "The camera link was closed")
+        } else {
+            throw t
+        }
+        else -> throw t
+    }
 
     fun error(e: DttException): CameraApiException = when (e) {
         is DttException.Api -> CameraApiException(e.code, e.detail, e.status.toInt(), e.retryAfterS?.toInt())
         is DttException.Pairing -> CameraApiException(e.code, e.detail)
         is DttException.Auth -> CameraApiException(e.code, "Request signing failed (${e.code})", 401)
-        is DttException.NotPaired -> CameraApiException("auth_required", "No key for signed calls")
+        is DttException.NotPaired -> CameraApiException(ErrorCodes.AUTH_REQUIRED, "No key for signed calls")
         is DttException.Transport -> CameraApiException(ErrorCodes.NOT_CONNECTED, e.detail)
         is DttException.Timeout -> CameraApiException(ErrorCodes.NOT_CONNECTED, "The camera did not answer in time")
-        is DttException.Closed -> CameraApiException(ErrorCodes.NOT_CONNECTED, "Closed (${e.code}) ${e.reason}".trim())
+        // 4002: this phone's key was revoked (unpaired here or from another client); reconnecting cannot help.
+        is DttException.Closed -> if (e.code.toInt() == CLOSE_REVOKED) {
+            CameraApiException(ErrorCodes.REVOKED, "This phone was unpaired from the camera", 401)
+        } else {
+            CameraApiException(ErrorCodes.NOT_CONNECTED, "Closed (${e.code}) ${e.reason}".trim())
+        }
         is DttException.Protocol -> CameraApiException("protocol", e.detail)
         is DttException.InvalidInput -> CameraApiException(ErrorCodes.INVALID_VALUE, e.detail)
     }
@@ -226,6 +278,17 @@ object CoreMapping {
         EventKind.Unknown -> CameraEvent.Unknown(time, historyId, "unknown")
     }
 
+    fun history(e: HistoryEntry): CameraEvent = event(e.event.kind, instant(e.time) ?: Instant.EPOCH, e.event.historyId?.toLong())
+
+    // ---- live (API §7) ----
+
+    fun liveFrame(m: LiveMessage): LiveFrame = when (m) {
+        is LiveMessage.Meta -> LiveFrame.Meta(m.codec, m.width.toInt(), m.height.toInt(), m.format)
+        is LiveMessage.Init -> LiveFrame.Init(m.bytes)
+        is LiveMessage.Fragment -> LiveFrame.Media(m.bytes, m.key)
+        is LiveMessage.Stopped -> LiveFrame.End(m.code, m.detail)
+    }
+
     // ---- files (API §8) ----
 
     fun side(c: CameraSide): CoreCamera = if (c == CameraSide.FRONT) CoreCamera.FRONT else CoreCamera.REAR
@@ -249,6 +312,54 @@ object CoreMapping {
                 if (f.kind == "photo") FileKind.PHOTO else FileKind.VIDEO, f.growing ?: false, f.thumb ?: false, f.lowResPath,
             )
         },
+    )
+
+    /** Folders the app does not know (or cameras other than front/rear) are left out. */
+    fun summary(s: List<CoreFolderSummary>): List<FilesSummary> = s.mapNotNull { f ->
+        val cat = ClipCategory.fromWire(f.category) ?: return@mapNotNull null
+        val cam = CameraSide.fromWire(f.camera) ?: return@mapNotNull null
+        FilesSummary(cat, cam, f.count.toInt(), f.bytes.toLong())
+    }
+
+    private fun itemErrors(m: Map<String, ItemError>): Map<String, ApiError> = m.mapValues { (_, e) -> ApiError(e.code, e.message) }
+
+    fun deleted(r: CoreDeleteResult): DeleteResult = DeleteResult(r.deleted, itemErrors(r.failed))
+
+    fun notEvent(r: CoreNotEventResult): NotEventResult = NotEventResult(r.moved, itemErrors(r.failed))
+
+    fun gpsLog(g: CoreGpsLog): GpsLog = GpsLog(g.name, g.sizeBytes.toLong(), instant(g.modifiedAt) ?: Instant.EPOCH)
+
+    fun gpsPoint(p: CoreGpsPoint): GpsLines.Line.Point = GpsLines.Line.Point(p.t, p.lat, p.lon, p.speed, p.heading, p.aux, p.clip)
+
+    // ---- Incident packs (API §9.3) ----
+
+    /** Core's §8 verification steps as the app's per-file result; a bad manifest or layout fails the file. */
+    fun verification(path: String, v: Verification): ClipVerification = ClipVerification(
+        path = path,
+        signatureValid = v.signatureOk,
+        fragments = if (v.fragmentsOk.isEmpty() && !v.layoutOk) listOf(FragmentCheck.MISSING) else v.fragmentsOk.map { if (it) FragmentCheck.OK else FragmentCheck.MISMATCH },
+        wholeFileMatches = v.manifestOk && v.layoutOk && v.fileOk,
+    )
+
+    // ---- actions and updates (API §10.2, §11) ----
+
+    fun action(a: CameraAction): CoreAction = when (a) {
+        CameraAction.RECORD_START -> CoreAction.RECORD_START
+        CameraAction.RECORD_STOP -> CoreAction.RECORD_STOP
+        CameraAction.PHOTO -> CoreAction.PHOTO
+        CameraAction.REBOOT -> CoreAction.REBOOT
+        CameraAction.FORMAT_SD -> CoreAction.FORMAT_SD
+        CameraAction.FACTORY_RESET -> CoreAction.FACTORY_RESET
+    }
+
+    fun update(u: CoreUpdateStatus): UpdateStatus = UpdateStatus(
+        state = enumOf(u.state, UpdateState.UNKNOWN),
+        currentVersion = u.current?.version.orEmpty(),
+        currentCounter = u.current?.counter?.toInt() ?: 0,
+        stagedVersion = u.staged?.version,
+        stagedSha256 = u.staged?.sha256,
+        progressPct = u.progressPct?.toInt(),
+        code = u.code,
     )
 
     // ---- settings (API §10.1) ----

@@ -116,7 +116,7 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                 NavRow(DttIcons.Storage, "Format card", "Erases every clip, also locked ones") { confirm = CameraAction.FORMAT_SD }
                 NavRow(DttIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET }
             }
-            NavRow(DttIcons.Link, "Forget ${ui.cameraName ?: "camera"}", "Remove the pairing from this phone") { unpair = true }
+            NavRow(DttIcons.Link, "Unpair ${ui.cameraName ?: "camera"}", "The camera forgets this phone, and this phone forgets the camera") { unpair = true }
         }
     }
 
@@ -155,10 +155,36 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
     if (unpair) {
         AlertDialog(
             onDismissRequest = { unpair = false },
-            title = { Text("Forget this camera?") },
-            text = { Text("You'll need to pair again with the code on the camera.") },
-            confirmButton = { TextButton(onClick = { unpair = false; vm.unpair() }) { Text("Forget") } },
+            title = { Text("Unpair this camera?") },
+            text = { Text("The camera stops accepting this phone, and this phone forgets the camera. You'll need the code on the camera to pair again.") },
+            confirmButton = { TextButton(onClick = { unpair = false; vm.unpair() }) { Text("Unpair") } },
             dismissButton = { TextButton(onClick = { unpair = false }) { Text("Cancel") } },
+        )
+    }
+    when (val step = ui.unpair) {
+        UnpairStep.Idle -> Unit
+        UnpairStep.Working -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Unpairing") },
+            text = { Text("Telling the camera to forget this phone…") },
+            confirmButton = {},
+        )
+        is UnpairStep.Failed -> AlertDialog(
+            onDismissRequest = vm::dismissUnpair,
+            title = { Text("Couldn't unpair") },
+            text = {
+                Text(
+                    step.reason + "\n\nThe pairing is still on this phone. You can forget the camera on this phone only: " +
+                        "the camera will still accept this phone's key until it is removed there (Reset camera removes every phone).",
+                )
+            },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = vm::forgetOnThisPhoneOnly) { Text("Forget on this phone only") }
+                    TextButton(onClick = vm::unpair) { Text("Try again") }
+                }
+            },
+            dismissButton = { TextButton(onClick = vm::dismissUnpair) { Text("Cancel") } },
         )
     }
 }

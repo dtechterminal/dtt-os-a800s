@@ -1,5 +1,6 @@
 package dtt.a800s.camera
 
+import dtt.a800s.camera.logic.GpsLines
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
 
@@ -44,6 +45,14 @@ interface CameraRepository {
     /** `POST /api/v1/pair/confirm`, signed with the new key. Only this activates the key (§3.2 step 6). */
     suspend fun pairConfirm(bundle: PairingBundle)
 
+    /**
+     * Unpairs this phone: `DELETE /api/v1/clients/{own kid}` (§4.4). The camera forgets the key and
+     * closes this phone's events socket (4002). A key the camera no longer knows counts as unpaired.
+     * Throws (`not_connected`, `pairing_mode`, …) when the camera was not told: the caller must then
+     * keep the stored key, or forget it on the phone only as an explicit, separate choice.
+     */
+    suspend fun unpair()
+
     // ---- §5 Status push ----
 
     /** `GET /api/v1/events` (WebSocket, resume, heartbeat and backoff inside). The merged state plus events. */
@@ -60,7 +69,12 @@ interface CameraRepository {
     /** `GET /api/v1/still/{camera}` with `If-None-Match`. */
     suspend fun still(camera: CameraSide, size: StillSize = StillSize.SMALL, ifNoneMatch: String? = null): Still
 
-    /** `GET /api/v1/live/{camera}`: framed fMP4 until cancelled or a [LiveFrame.End]. */
+    /**
+     * `GET /api/v1/live/{camera}`: framed fMP4 until cancelled or a [LiveFrame.End]. A camera sends
+     * [LiveFrame.Meta], [LiveFrame.Init], then [LiveFrame.Media] fragments (the first a key frame);
+     * a new Meta + Init pair means the decoder must be set up again. Cancelling the collection
+     * ends the stream at once (a blocked read is woken, §7).
+     */
     fun live(camera: CameraSide): Flow<LiveFrame>
 
     // ---- §8 Files ----
@@ -68,18 +82,25 @@ interface CameraRepository {
     suspend fun files(query: FileQuery = FileQuery()): FilePage
     suspend fun filesSummary(): List<FilesSummary>
 
-    /** `GET /api/v1/thumb/{path}`; null on 404 `no_thumbnail`. */
+    /** `GET /api/v1/thumb/{path}`; null on 404 `no_thumbnail` (and when the build has no `thumbs`). */
     suspend fun thumbnail(path: String): ByteArray?
 
-    /** `GET /api/v1/media/{path}` with Range/If-Range resume and stall tolerance (§8.4). */
+    /**
+     * `GET /api/v1/media/{path}` with Range/If-Range resume and stall tolerance (§8.4), reporting
+     * progress as it goes. With a [FileSink] and [resumeFrom] > 0 the download continues the
+     * partial file; implementations keep what they need to resume safely (dtt-core: the ETag of
+     * the first report, stored next to the file) and start over when they cannot. Cancelling the
+     * collection stops the transfer and keeps the partial file; during a camera-side pause (up to
+     * 30 s) the stop waits for the next bytes.
+     */
     fun download(path: String, sink: ByteSink, resumeFrom: Long = 0): Flow<TransferProgress>
 
     suspend fun delete(paths: List<String> = emptyList(), ids: List<String> = emptyList(), includeProtected: Boolean = false): DeleteResult
 
     suspend fun gpsLogs(): List<GpsLog>
 
-    /** The raw `GPSData*.txt` (trips are computed on the phone, PLAN §7). */
-    suspend fun gpsLogText(name: String): String
+    /** Every fix of one GPS log, parsed on the phone from the raw `GPSData*.txt` (trips are computed on the phone, PLAN §7). */
+    suspend fun gpsTrack(name: String): List<GpsLines.Line.Point>
 
     // ---- §9 UI-8 features ----
 
@@ -89,7 +110,12 @@ interface CameraRepository {
     /** Not an event: `POST /api/v1/files/not-event`. */
     suspend fun notAnEvent(clipIds: List<String>): NotEventResult
 
-    /** Incident pack: downloads clips and manifests, verifies them (§9.3) and writes the ZIP to [sink]. */
+    /**
+     * Incident pack: downloads the clips and their signed manifests, verifies each with the device
+     * key from pairing (§9.3) and only then writes the ZIP (STORED entries) to [sink]. When any
+     * file fails verification nothing is written: the result has no entries and size 0, and
+     * [IncidentPack.verifications] says what failed.
+     */
     suspend fun buildIncidentPack(clipIds: List<String>, sink: ByteSink): IncidentPack
 
     // ---- §10 Settings, actions, time ----
@@ -142,4 +168,11 @@ object ErrorCodes {
     const val INVALID_VALUE = "invalid_value"
     const val BUSY = "busy"
     const val NOT_CONNECTED = "not_connected"
+    const val NOT_FOUND = "not_found"
+    const val NO_THUMBNAIL = "no_thumbnail"
+    const val NOT_HASHED = "not_hashed"
+    const val AUTH_REQUIRED = "auth_required"
+    const val UNKNOWN_KEY = "unknown_key"
+    /** This phone's key was revoked: its events socket closed with 4002 (§5.1), or a live stream stopped. */
+    const val REVOKED = "revoked"
 }

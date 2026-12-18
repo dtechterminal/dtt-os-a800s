@@ -1,11 +1,15 @@
 package dtt.a800s.core
 
 import dtt.a800s.camera.ApplyMode
+import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.ErrorCodes
+import dtt.a800s.camera.FragmentCheck
+import dtt.a800s.camera.LiveFrame
+import dtt.a800s.camera.UpdateState
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.GpsFix
 import dtt.a800s.camera.LinkBinding
@@ -21,21 +25,33 @@ import uniffi.dtt_core.CamerasSection
 import uniffi.dtt_core.ClipEntry
 import uniffi.dtt_core.DeviceSection
 import uniffi.dtt_core.DttException
+import uniffi.dtt_core.Event
 import uniffi.dtt_core.EventKind
 import uniffi.dtt_core.FileEntry
 import uniffi.dtt_core.FilesPage
 import uniffi.dtt_core.GpsSection
+import uniffi.dtt_core.FolderSummary
+import uniffi.dtt_core.GpsLogInfo
+import uniffi.dtt_core.GpsPoint
 import uniffi.dtt_core.Hello
+import uniffi.dtt_core.HistoryEntry
+import uniffi.dtt_core.ItemError
+import uniffi.dtt_core.LiveMessage
 import uniffi.dtt_core.PairingInfo
 import uniffi.dtt_core.RecordingSection
 import uniffi.dtt_core.SdSection
 import uniffi.dtt_core.Status
+import uniffi.dtt_core.UpdateCurrent
+import uniffi.dtt_core.UpdateStaged
+import uniffi.dtt_core.Verification
+import java.io.File
 import java.time.Instant
 import java.time.LocalDateTime
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** dtt-core records → app model. Builds UniFFI records only; libdtt_core is never loaded. */
@@ -55,7 +71,12 @@ class CoreMappingTest {
                 listOf("events", "still", "live", "files", "gps", "moments", "incident", "settings", "time", "update", "brand_new"),
             ),
         )
-        assertEquals(setOf(Feature.EVENTS, Feature.STILL, Feature.FILES, Feature.MOMENTS, Feature.SETTINGS, Feature.TIME), h.features)
+        assertEquals(
+            setOf(Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.MOMENTS, Feature.INCIDENT, Feature.SETTINGS, Feature.TIME, Feature.UPDATE),
+            h.features,
+            "unknown flags dropped",
+        )
+        assertTrue(Feature.NETWORK !in CoreMapping.IMPLEMENTED && Feature.CLIENTS !in CoreMapping.IMPLEMENTED, "no screen for them")
         assertEquals(PairingWindowState.OPEN, h.pairing.state)
         assertEquals(5, h.pairing.attemptsLeft)
         assertEquals(Instant.parse("2026-12-17T04:45:00Z"), h.time)
@@ -140,6 +161,68 @@ class CoreMappingTest {
         assertTrue("one start per second" in (e.message ?: ""))
         assertEquals(ErrorCodes.NOT_CONNECTED, CoreMapping.error(DttException.Timeout()).code)
         assertEquals("bad_signature", CoreMapping.error(DttException.Pairing("bad_signature", "wrong code")).code)
+    }
+
+    @Test
+    fun revocationAndClosedObjectsMapToTheErrorModel() {
+        assertEquals(ErrorCodes.REVOKED, CoreMapping.error(DttException.Closed(4002u, "revoked")).code)
+        assertEquals(ErrorCodes.NOT_CONNECTED, CoreMapping.error(DttException.Closed(1006u, "")).code, "other closes reconnect")
+        assertEquals(ErrorCodes.AUTH_REQUIRED, CoreMapping.error(DttException.NotPaired()).code)
+        assertEquals("no_thumbnail", CoreMapping.error(DttException.Api(404u, "no_thumbnail", "none", null)).code)
+        assertEquals(ErrorCodes.NOT_CONNECTED, CoreMapping.error(IllegalStateException("DttClient object has already been destroyed")).code)
+        assertEquals("io_error", CoreMapping.error(java.io.IOException("disk full")).code)
+        assertFailsWith<IllegalArgumentException> { CoreMapping.error(IllegalArgumentException("a bug, not a camera error")) }
+    }
+
+    @Test
+    fun liveMessagesAndLists() {
+        assertEquals(LiveFrame.Meta("avc1.640028", 1920, 1080, "h264"), CoreMapping.liveFrame(LiveMessage.Meta("avc1.640028", "h264", 1920u, 1080u)))
+        val f = assertIs<LiveFrame.Media>(CoreMapping.liveFrame(LiveMessage.Fragment(byteArrayOf(1), true)))
+        assertTrue(f.keyFrame)
+        assertEquals(LiveFrame.End("heat", "too hot"), CoreMapping.liveFrame(LiveMessage.Stopped("heat", "too hot")))
+        val sum = CoreMapping.summary(listOf(FolderSummary("Event", "front", 3u, 300u), FolderSummary("Mystery", "front", 1u, 1u)))
+        assertEquals(listOf(dtt.a800s.camera.FilesSummary(ClipCategory.EVENT, CameraSide.FRONT, 3, 300)), sum)
+        val del = CoreMapping.deleted(uniffi.dtt_core.DeleteResult(listOf("a"), mapOf("b" to ItemError("protected", "locked"))))
+        assertEquals("protected", del.failed.getValue("b").code)
+        val log = CoreMapping.gpsLog(GpsLogInfo("GPSData000001.txt", 10u, "2026-12-17T04:47:42Z"))
+        assertEquals(Instant.parse("2026-12-17T04:47:42Z"), log.modifiedAt)
+        val p = CoreMapping.gpsPoint(GpsPoint(1_766_000_000, 12.97, 77.59, 40.0, null, listOf(0.1, null, null), null))
+        assertEquals(40.0, p.speed)
+        val h = CoreMapping.history(HistoryEntry("2026-12-17T04:47:42Z", Event(9u, EventKind.Gsensor(1.1, true, listOf("c")))))
+        assertEquals(9L, h.historyId)
+        assertEquals(Instant.parse("2026-12-17T04:47:42Z"), h.time)
+    }
+
+    @Test
+    fun verificationActionsAndUpdates() {
+        val ok = CoreMapping.verification("Event/Front/x.mp4", Verification(true, true, true, listOf(true, true), true, null))
+        assertTrue(ok.ok)
+        val badFragment = CoreMapping.verification("p", Verification(true, true, true, listOf(true, false), true, "fragment 1"))
+        assertEquals(listOf(FragmentCheck.OK, FragmentCheck.MISMATCH), badFragment.fragments)
+        assertFalse(badFragment.ok)
+        assertFalse(CoreMapping.verification("p", Verification(true, false, false, emptyList(), false, "format")).ok, "a bad manifest fails the file")
+        assertFalse(CoreMapping.verification("p", Verification(false, false, false, emptyList(), false, "signature")).ok)
+        assertEquals(CameraAction.entries.size, CameraAction.entries.map(CoreMapping::action).toSet().size)
+        val u = CoreMapping.update(uniffi.dtt_core.UpdateStatus("verified", UpdateCurrent("0.2.4", 2u), UpdateStaged("0.3.0", "ab"), 100.0, null))
+        assertEquals(UpdateState.VERIFIED, u.state)
+        assertEquals("0.2.4" to 2, u.currentVersion to u.currentCounter)
+        assertEquals("ab", u.stagedSha256)
+    }
+
+    @Test
+    fun resumeTagsLiveNextToTheFile() {
+        val dir = File.createTempFile("dtt-dl", "").apply { delete(); mkdirs() }
+        try {
+            val f = File(dir, "EV20261217-101642-000201F.mp4")
+            assertNull(ResumeTags.read(f))
+            ResumeTags.write(f, "\"1766-61234567\"")
+            assertEquals(File(dir, ".EV20261217-101642-000201F.mp4.etag"), ResumeTags.fileFor(f))
+            assertEquals("\"1766-61234567\"", ResumeTags.read(f))
+            ResumeTags.write(f, null)
+            assertNull(ResumeTags.read(f), "a growing file has no ETag: nothing to resume against")
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

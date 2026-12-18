@@ -9,8 +9,12 @@ import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.CameraUpdate
+import dtt.a800s.camera.Clip
+import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ClipVerification
 import dtt.a800s.camera.DeleteResult
 import dtt.a800s.camera.ErrorCodes
+import dtt.a800s.camera.Feature
 import dtt.a800s.camera.FilePage
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.FileSink
@@ -31,60 +35,83 @@ import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.TimeResult
 import dtt.a800s.camera.TransferProgress
 import dtt.a800s.camera.UpdatePackage
+import dtt.a800s.camera.UpdateState
 import dtt.a800s.camera.UpdateStatus
+import dtt.a800s.camera.logic.GpsLines
+import dtt.a800s.camera.logic.IncidentZip
 import dtt.a800s.camera.logic.PictureRules
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import uniffi.dtt_core.ClientConfig
 import uniffi.dtt_core.CursorStep
 import uniffi.dtt_core.DttClient
 import uniffi.dtt_core.DttEventSocket
-import uniffi.dtt_core.DttException
 import uniffi.dtt_core.FilesQuery
 import uniffi.dtt_core.MessageType
 import uniffi.dtt_core.ResumeCursor
 import uniffi.dtt_core.Status
+import uniffi.dtt_core.TransferListener
 import uniffi.dtt_core.cursorOnMessage
+import uniffi.dtt_core.publicKeyId
 import uniffi.dtt_core.reconnectDelayMs
+import uniffi.dtt_core.verifyIncidentFile
 import java.io.File
 import java.net.InetAddress
 import java.time.Instant
+import uniffi.dtt_core.TransferProgress as CoreProgress
 
 /**
  * The real [CameraRepository]: every call goes to the Rust `dtt-core` client (D12) through the
  * UniFFI bindings (D13). Core does the HTTP and WebSocket client, `DTT1-HMAC-SHA256` signing with
- * retry-once (API §4), SPAKE2 pairing and the bundle (§3), still ETags (§6), Range/If-Range
- * downloads (§8.4), moments (§9.1), settings (§10.1) and time (§10.3).
+ * retry-once (API §4), SPAKE2 pairing and the bundle (§3), unpairing (§4.4), the events socket
+ * (§5) and its history, still and thumbnail ETags (§6, §8.3), the live framing (§7),
+ * Range/If-Range downloads with progress (§8.4), delete, GPS logs, moments, Not an event and
+ * incident manifests (§8, §9), settings, actions and time (§10) and resumable update uploads (§11).
  *
  * Threading: the core client blocks, so every call runs on [io] and streams are exposed as Flows.
+ * The events socket and live view read on [io]; when the collector goes away, `disconnect()` wakes
+ * the blocked read at once (core/README.md, "Streams, cancelling and progress").
  *
  * Network: [bind] passes `Network.getNetworkHandle()` from the connection layer as
- * `ClientConfig.networkHandle`; core binds every socket (HTTP and the events WebSocket) to the
- * app-only Wi-Fi with `android_setsocknetwork` before connecting. With a handle the host must be
- * an IP literal (192.168.1.1 on the hotspot); [bind] rejects anything else.
+ * `ClientConfig.networkHandle`; core binds every socket (HTTP, the events WebSocket, live view)
+ * to the app-only Wi-Fi with `android_setsocknetwork` before connecting. With a handle the host
+ * must be an IP literal (192.168.1.1 on the hotspot); [bind] rejects anything else.
  *
- * Not in the dtt-core client yet, so they answer `not_supported` and [hello] leaves their
- * feature flags out (screens hide them): live (§7), event history, files summary, thumbnails,
- * delete, GPS logs, Not an event, Incident packs, actions and updates.
+ * Downloads to a [FileSink] keep the file's ETag in `.<name>.etag` next to it, so a later
+ * download resumes with `Range` + `If-Range`, and a file that is already complete is recognised
+ * without a transfer ([ResumeTags]).
+ *
+ * Not offered by this repository (no screen uses them): `network` (home Wi-Fi, hotspot
+ * passphrase), the `clients` list and revoking other clients, and the `moments` list. [hello]
+ * hides those feature flags.
  */
 class CoreCameraRepository(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val connectTimeoutMs: Long = 5_000,
     /** Above 30 s: the camera may pause a download for that long (§8.4). Also the events read timeout. */
     private val ioTimeoutMs: Long = 40_000,
-    /** Where downloads to a non-file sink are staged (the app's cache dir). */
+    /** Where downloads to a non-file sink, Incident pack clips and update packages are staged (the app's cache dir). */
     private val scratchDir: File = File(System.getProperty("java.io.tmpdir") ?: "."),
+    /** How long [uploadUpdate] waits for the camera to check a received package's signature. */
+    private val verifyTimeoutMs: Long = 120_000,
+    private val clock: () -> Instant = Instant::now,
 ) : CameraRepository {
 
     @Volatile private var client: DttClient? = null
+    @Volatile private var deviceKey: ByteArray? = null
     @Volatile private var schema: List<SettingSpec> = emptyList()
 
     override fun bind(link: LinkBinding?) {
@@ -101,11 +128,14 @@ class CoreCameraRepository(
             // Creating the client validates the config; no I/O happens until the first call.
             try {
                 DttClient(config).also { c -> l.credentials?.let { c.setCredentials(it.kid, it.apiKey) } }
-            } catch (e: DttException) {
+            } catch (e: Exception) {
                 throw CoreMapping.error(e)
             }
         }
-        val old = synchronized(this) { client.also { client = next } }
+        val old = synchronized(this) {
+            deviceKey = link?.deviceKey
+            client.also { client = next }
+        }
         old?.close() // UniFFI frees the Rust object once in-flight calls have returned
     }
 
@@ -114,22 +144,37 @@ class CoreCameraRepository(
         if (!literal) throw CameraApiException(ErrorCodes.INVALID_VALUE, "Camera address must be an IP literal on the bound network, not '$host'")
     }
 
-    /** Runs one blocking core call on [io], mapping core errors to [CameraApiException]. */
+    /** Runs one blocking core call on [io], mapping every core failure to [CameraApiException]. */
     private suspend fun <T> call(block: (DttClient) -> T): T = withContext(io) {
         val c = client ?: throw CameraApiException(ErrorCodes.NOT_CONNECTED, "No camera link")
         try {
             block(c)
-        } catch (e: DttException) {
+        } catch (e: Exception) {
             throw CoreMapping.error(e)
         }
     }
 
-    private fun unsupported(what: String): Nothing =
-        throw CameraApiException(ErrorCodes.NOT_SUPPORTED, "$what is not in the dtt-core client yet", 501)
+    /**
+     * One blocking stream read on [io]. If the caller is cancelled meanwhile, [disconnect] wakes the
+     * read at once (it returns `null` or `Closed`), so cancelling never waits for the next message.
+     */
+    private suspend fun <T> blockingRead(disconnect: () -> Unit, read: () -> T): T = coroutineScope {
+        val r = async(io) { runCatching(read) }
+        val result = try {
+            r.await()
+        } catch (e: CancellationException) {
+            disconnect()
+            throw e
+        }
+        result.getOrElse { throw CoreMapping.error(it) }
+    }
 
-    // ---- hello and pairing (API §3, §4.1) ----
+    // ---- hello and pairing (API §3, §4) ----
 
-    override suspend fun hello(): Hello = call { CoreMapping.hello(it.hello()) }
+    override suspend fun hello(): Hello = call { CoreMapping.hello(it.hello()) }.let { h ->
+        // Incident packs are verified with the device key from pairing; without it, hide them.
+        if (deviceKey == null) h.copy(features = h.features - Feature.INCIDENT) else h
+    }
 
     /** Core runs `pair/start` and `pair/finish` in one call; this only records the code. */
     override suspend fun pairStart(clientName: String, code: String): PairingSession =
@@ -142,6 +187,9 @@ class CoreCameraRepository(
 
     /** Signed `pair/confirm` with the key from [pairFinish]; call only after the BSSID check. */
     override suspend fun pairConfirm(bundle: PairingBundle) = call { it.confirmPairing() }
+
+    /** `DELETE /api/v1/clients/{own kid}`; core then forgets the key. Unknown keys count as unpaired. */
+    override suspend fun unpair() = call { it.unpair() }
 
     private class PendingPair(val code: String, val clientName: String)
 
@@ -156,12 +204,7 @@ class CoreCameraRepository(
             var reconnectNow = false
             try {
                 while (!reconnectNow) {
-                    val m = try {
-                        socket.nextMessage() // blocks; heartbeats arrive every 15 s
-                    } catch (e: DttException) {
-                        throw CoreMapping.error(e)
-                    }
-                    currentCoroutineContext().ensureActive()
+                    val m = blockingRead(socket::disconnect) { socket.nextMessage() } // heartbeats every 15 s
                     failures = 0
                     val step = cursorOnMessage(cursor, m)
                     cursor = step.cursor
@@ -176,7 +219,7 @@ class CoreCameraRepository(
                                 emit(CameraUpdate.State(CoreMapping.state(status)))
                             }
                             MessageType.EVENT -> m.event?.let { e ->
-                                val at = CoreMapping.instant(m.time) ?: Instant.now()
+                                val at = CoreMapping.instant(m.time) ?: clock()
                                 emit(CameraUpdate.Event(CoreMapping.event(e.kind, at, e.historyId?.toLong()), status?.let(CoreMapping::state) ?: CameraState()))
                             }
                             else -> Unit
@@ -187,23 +230,40 @@ class CoreCameraRepository(
                     }
                 }
             } catch (e: CameraApiException) {
-                // Closed or timed out: reconnect with resume, 1, 2, 4, 8, 15 s (§5.1). If the
-                // Wi-Fi itself is gone, the connection layer tears the whole session down.
+                // Closed or timed out: reconnect with resume, 1, 2, 4, 8, 15 s (§5.1). A revoked key
+                // (4002) ends the stream. If the Wi-Fi itself is gone, the connection layer tears the
+                // whole session down.
                 if (e.code != ErrorCodes.NOT_CONNECTED || failures >= 5) throw e
                 delay(reconnectDelayMs(failures.toUInt()).toLong())
                 failures++
             } finally {
-                withContext(NonCancellable) {
+                // disconnect() may send a close frame (up to 1 s): off the collector's thread.
+                withContext(NonCancellable + io) {
                     socket.disconnect()
                     socket.close()
                 }
             }
         }
-    }.flowOn(io)
+    }
 
     override suspend fun status(): CameraState = call { CoreMapping.state(it.status()) }
 
-    override suspend fun eventHistory(afterId: Long?, limit: Int): List<CameraEvent> = unsupported("Event history")
+    /** `GET /api/v1/events/history`, paged oldest first by the camera; returns the newest [limit] after [afterId]. */
+    override suspend fun eventHistory(afterId: Long?, limit: Int): List<CameraEvent> = call { c ->
+        val out = ArrayDeque<CameraEvent>()
+        var after = afterId?.toULong()
+        var pages = 0
+        while (pages++ < MAX_HISTORY_PAGES) {
+            val page = c.eventsHistory(after, HISTORY_PAGE.toUInt())
+            for (e in page.items) {
+                out.addLast(CoreMapping.history(e))
+                if (out.size > limit) out.removeFirst()
+            }
+            if (page.items.isEmpty()) break
+            after = page.nextCursor?.toULongOrNull() ?: break
+        }
+        out.toList()
+    }
 
     // ---- still and live (API §6, §7) ----
 
@@ -212,11 +272,31 @@ class CoreCameraRepository(
         if (s == null) {
             Still.NotModified(PictureRules.DEFAULT_REFRESH_S)
         } else {
-            Still.Frame(s.jpeg, s.etag.orEmpty(), CoreMapping.instant(s.capturedAt) ?: Instant.now(), s.refreshS.toInt())
+            Still.Frame(s.jpeg, s.etag.orEmpty(), CoreMapping.instant(s.capturedAt) ?: clock(), s.refreshS.toInt())
         }
     }
 
-    override fun live(camera: CameraSide): Flow<LiveFrame> = flow { unsupported("Live view") }
+    /**
+     * `Meta`, `Init`, then fragments, as core reads them from the framed HTTP body. Ends after a
+     * [LiveFrame.End] (`Stopped`) or when the camera closes the stream. Cancelling the collection
+     * disconnects at once and frees the camera's viewer slot.
+     */
+    override fun live(camera: CameraSide): Flow<LiveFrame> = flow {
+        val stream = call { it.openLive(CoreMapping.side(camera)) }
+        try {
+            while (true) {
+                val m = blockingRead(stream::disconnect) { stream.nextMessage() } ?: break
+                val f = CoreMapping.liveFrame(m)
+                emit(f)
+                if (f is LiveFrame.End) break
+            }
+        } finally {
+            withContext(NonCancellable + io) {
+                stream.disconnect()
+                stream.close()
+            }
+        }
+    }
 
     // ---- files (API §8) ----
 
@@ -224,34 +304,57 @@ class CoreCameraRepository(
         CoreMapping.page(it.files(FilesQuery(query.category?.wire, query.camera?.wire ?: "all", query.limit.toUInt(), query.cursor)))
     }
 
-    override suspend fun filesSummary(): List<FilesSummary> = unsupported("Files summary")
+    override suspend fun filesSummary(): List<FilesSummary> = call { CoreMapping.summary(it.filesSummary()) }
 
-    /** `/thumb` is not in the client yet; screens show a placeholder (null), as for Phase 1 clips. */
-    override suspend fun thumbnail(path: String): ByteArray? = null
-
-    /**
-     * Range download straight to the file (resume from its current length). Core reports only
-     * at the end, so progress is "started" then "done".
-     */
-    override fun download(path: String, sink: ByteSink, resumeFrom: Long): Flow<TransferProgress> = flow {
-        emit(TransferProgress(resumeFrom, null))
-        val target = (sink as? FileSink)?.file
-        val dest = target ?: File.createTempFile("dtt-dl", ".part", scratchDir)
-        try {
-            val info = call { it.downloadToFile(path, dest.absolutePath, resumeFrom > 0, null) }
-            if (target == null) {
-                sink.open(append = false).use { out -> dest.inputStream().use { it.copyTo(out) } }
-            }
-            val total = info.totalSize?.toLong() ?: (info.start.toLong() + info.bytesWritten.toLong())
-            emit(TransferProgress(info.start.toLong() + info.bytesWritten.toLong(), total, done = true))
-        } finally {
-            if (target == null) dest.delete()
-        }
+    /** null when the camera has no thumbnail for the file (`no_thumbnail`), no such file, or no `thumbs` feature. */
+    override suspend fun thumbnail(path: String): ByteArray? = try {
+        call { it.thumbnail(path, null) }?.jpeg
+    } catch (e: CameraApiException) {
+        if (e.code in NO_THUMB_CODES) null else throw e
     }
 
-    override suspend fun delete(paths: List<String>, ids: List<String>, includeProtected: Boolean): DeleteResult = unsupported("Delete")
-    override suspend fun gpsLogs(): List<GpsLog> = unsupported("GPS logs")
-    override suspend fun gpsLogText(name: String): String = unsupported("GPS logs")
+    /**
+     * `downloadToFileWithProgress`: reports at most every 100 ms (conflated for the collector).
+     * The ETag of the first report is written to `.<name>.etag` next to a [FileSink] file; a later
+     * call with [resumeFrom] > 0 resumes with `If-Range` against it, and starts over when there is
+     * none (a resume without `If-Range` could splice two versions of a file).
+     */
+    override fun download(path: String, sink: ByteSink, resumeFrom: Long): Flow<TransferProgress> = channelFlow {
+        val target = (sink as? FileSink)?.file
+        val dest = target ?: withContext(io) { File.createTempFile("dtt-dl", ".part", scratchDir) }
+        try {
+            val ifRange = if (target != null && resumeFrom > 0) withContext(io) { ResumeTags.read(target).takeIf { target.length() > 0 } } else null
+            var stored = ifRange
+            val producer = coroutineContext.job
+            val listener = object : TransferListener {
+                override fun onProgress(progress: CoreProgress): Boolean {
+                    if (target != null && progress.etag != stored) {
+                        ResumeTags.write(target, progress.etag)
+                        stored = progress.etag
+                    }
+                    trySend(TransferProgress(progress.bytesDone.toLong(), progress.totalBytes?.toLong(), etag = progress.etag))
+                    return producer.isActive // false stops the transfer at the next report; the bytes stay
+                }
+            }
+            val out = call { it.downloadToFileWithProgress(path, dest.absolutePath, ifRange != null, ifRange, listener) }
+            ensureActive()
+            if (out.cancelled) throw CameraApiException("cancelled", "The download was stopped")
+            if (target == null) withContext(io) { sink.open(append = false).use { o -> dest.inputStream().use { it.copyTo(o) } } }
+            val info = out.info
+            val bytes = info.start.toLong() + info.bytesWritten.toLong()
+            send(TransferProgress(bytes, info.totalSize?.toLong() ?: bytes, done = true, etag = info.etag ?: stored))
+        } finally {
+            if (target == null) withContext(NonCancellable + io) { dest.delete() }
+        }
+    }.buffer(Channel.CONFLATED)
+
+    override suspend fun delete(paths: List<String>, ids: List<String>, includeProtected: Boolean): DeleteResult =
+        call { CoreMapping.deleted(it.deleteFiles(paths, ids, includeProtected)) }
+
+    override suspend fun gpsLogs(): List<GpsLog> = call { c -> c.gpsLogs().map(CoreMapping::gpsLog) }
+
+    /** Core downloads the raw log and parses it on the phone with the v1 line rules (every column). */
+    override suspend fun gpsTrack(name: String): List<GpsLines.Line.Point> = call { c -> c.gpsLog(name).map(CoreMapping::gpsPoint) }
 
     // ---- UI-8 (API §9) ----
 
@@ -260,8 +363,58 @@ class CoreCameraRepository(
         MomentAck(m.momentId.toLong(), m.clipIdsPending)
     }
 
-    override suspend fun notAnEvent(clipIds: List<String>): NotEventResult = unsupported("Not an event")
-    override suspend fun buildIncidentPack(clipIds: List<String>, sink: ByteSink): IncidentPack = unsupported("Incident pack")
+    override suspend fun notAnEvent(clipIds: List<String>): NotEventResult = call { CoreMapping.notEvent(it.notEvent(clipIds)) }
+
+    /**
+     * Downloads every file of the clips and its signed manifest, checks each with
+     * `verifyIncidentFile` and the device key from pairing, and writes the ZIP only when all pass
+     * ([IncidentZip]: STORED entries, index with SHA-256s). Staged in [scratchDir], removed after.
+     */
+    override suspend fun buildIncidentPack(clipIds: List<String>, sink: ByteSink): IncidentPack {
+        val key = deviceKey ?: throw CameraApiException(ErrorCodes.NOT_SUPPORTED, "No device key from pairing to verify the clips with")
+        val clips = clipIds.map { id -> findClip(id) ?: throw CameraApiException(ErrorCodes.NOT_FOUND, "No clip $id.", 404) }
+        if (clips.any { !it.hashed }) throw CameraApiException(ErrorCodes.NOT_HASHED, "Only event and marked clips carry proof.", 404)
+        val work = withContext(io) { File(scratchDir, "incident-${System.nanoTime()}").apply { mkdirs() } }
+        try {
+            val entries = mutableListOf<IncidentZip.Entry>()
+            val verifications = mutableListOf<ClipVerification>()
+            for (c in clips) for (f in c.files) {
+                val local = File(work, f.name)
+                call { it.downloadToFile(f.path, local.absolutePath, false, null) }
+                val m = call { it.manifest(f.path) }
+                val v = call { verifyIncidentFile(m.manifest, m.signature, key, local.absolutePath) }
+                verifications += CoreMapping.verification(f.path, v)
+                entries += IncidentZip.Entry.file(f.name, local)
+                entries += IncidentZip.Entry.bytes("${f.name}.manifest.json", m.manifest)
+                entries += IncidentZip.Entry.bytes("${f.name}.manifest.sig", m.signature)
+            }
+            if (!verifications.all { it.ok }) return IncidentPack(IncidentZip.FORMAT, emptyList(), verifications, 0)
+            val cameraId = call { it.hello().cameraId }
+            val info = IncidentZip.Info(cameraId, call { publicKeyId(key) }, clock())
+            val written = withContext(io) {
+                try {
+                    IncidentZip.write(sink.open(append = false), info, entries)
+                } catch (e: java.io.IOException) {
+                    throw CoreMapping.error(e)
+                }
+            }
+            return IncidentPack(IncidentZip.FORMAT, written.names, verifications, written.sizeBytes)
+        } finally {
+            withContext(NonCancellable + io) { work.deleteRecursively() }
+        }
+    }
+
+    /** The clip with this id (`<Category>/<base>`), paging through its category. */
+    private suspend fun findClip(id: String): Clip? {
+        val category = ClipCategory.fromWire(id.substringBefore('/')) ?: return null
+        var cursor: String? = null
+        do {
+            val page = files(FileQuery(category = category, limit = 200, cursor = cursor))
+            page.items.firstOrNull { it.id == id }?.let { return it }
+            cursor = page.nextCursor
+        } while (cursor != null)
+        return null
+    }
 
     // ---- settings, actions, time (API §10) ----
 
@@ -273,7 +426,8 @@ class CoreCameraRepository(
         return call { CoreMapping.applied(it.patchSettingsJson(body)) }
     }
 
-    override suspend fun action(action: CameraAction) = unsupported("Camera actions")
+    /** The screens ask before `format_sd` and `factory_reset`, so those go with `confirm`. */
+    override suspend fun action(action: CameraAction) = call { it.action(CoreMapping.action(action), action.needsConfirm) }
 
     override suspend fun setTime(utc: Instant, utcOffsetS: Int): TimeResult = call {
         val t = it.setTime(utc.toString(), utcOffsetS.toLong(), "phone")
@@ -282,7 +436,82 @@ class CoreCameraRepository(
 
     // ---- updates (API §11) ----
 
-    override suspend fun updateStatus(): UpdateStatus = unsupported("Updates")
-    override fun uploadUpdate(pkg: UpdatePackage): Flow<TransferProgress> = flow { unsupported("Updates") }
-    override suspend fun installUpdate(sha256: String) = unsupported("Updates")
+    override suspend fun updateStatus(): UpdateStatus = call { CoreMapping.update(it.updateStatus()) }
+
+    /**
+     * Stages the package in [scratchDir] (kept until the camera has verified it, so a retry resumes
+     * without copying again), uploads it in 4 MiB chunks from where the camera left off, then waits
+     * for the camera to verify the release signature. Ends with `done`, or throws the camera's code.
+     */
+    override fun uploadUpdate(pkg: UpdatePackage): Flow<TransferProgress> = channelFlow {
+        val staged = File(scratchDir, "update-${pkg.sha256.filter { it.isLetterOrDigit() }.take(64)}.bin")
+        withContext(io) {
+            if (!(staged.isFile && staged.length() == pkg.sizeBytes)) {
+                try {
+                    pkg.bytes().use { input -> staged.outputStream().use { input.copyTo(it) } }
+                } catch (e: java.io.IOException) {
+                    throw CoreMapping.error(e)
+                }
+            }
+        }
+        val producer = coroutineContext.job
+        val listener = object : TransferListener {
+            override fun onProgress(progress: CoreProgress): Boolean {
+                trySend(TransferProgress(progress.bytesDone.toLong(), progress.totalBytes?.toLong() ?: pkg.sizeBytes))
+                return producer.isActive
+            }
+        }
+        val out = call { it.uploadUpdateFile(staged.absolutePath, listener) }
+        ensureActive()
+        if (out.cancelled) throw CameraApiException("cancelled", "The upload was stopped")
+        if (!out.sha256.equals(pkg.sha256, ignoreCase = true)) {
+            throw CameraApiException("bad_hash", "The package on the phone does not match its SHA-256")
+        }
+        val deadline = System.nanoTime() + verifyTimeoutMs * 1_000_000
+        while (true) {
+            val st = updateStatus()
+            if (st.state == UpdateState.VERIFIED && (st.stagedSha256 == null || st.stagedSha256.equals(out.sha256, ignoreCase = true))) break
+            if (st.state == UpdateState.FAILED) throw CameraApiException(st.code ?: "update_failed", "The camera refused the package")
+            if (System.nanoTime() > deadline) throw CameraApiException("timeout", "The camera did not finish checking the package")
+            delay(1_000)
+        }
+        withContext(io) { staged.delete() }
+        send(TransferProgress(out.receivedBytes.toLong(), out.sizeBytes.toLong(), done = true))
+    }.buffer(Channel.CONFLATED)
+
+    override suspend fun installUpdate(sha256: String) = call { it.installUpdate(sha256) }
+
+    private companion object {
+        const val HISTORY_PAGE = 200 // the camera's maximum (§5.4)
+        const val MAX_HISTORY_PAGES = 10 // the camera keeps 500 events
+        val NO_THUMB_CODES = setOf(ErrorCodes.NO_THUMBNAIL, ErrorCodes.NOT_FOUND, ErrorCodes.NOT_SUPPORTED)
+    }
+}
+
+/**
+ * The ETag of a downloaded or partial file, kept next to it as `.<name>.etag` (§8.4): a later
+ * download resumes with `Range` + `If-Range` against it, and a complete file is recognised by a
+ * `HEAD` instead of a transfer. Best effort: failing to store it only costs a restart later.
+ */
+internal object ResumeTags {
+    fun fileFor(dest: File): File = File(dest.absoluteFile.parentFile, ".${dest.name}.etag")
+
+    fun read(dest: File): String? = runCatching { fileFor(dest).takeIf { it.isFile }?.readText()?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+
+    /** Stores [etag], or removes the tag when the file has none (a growing file cannot be resumed safely). */
+    fun write(dest: File, etag: String?) {
+        val f = fileFor(dest)
+        runCatching {
+            if (etag == null) {
+                f.delete()
+            } else {
+                val tmp = File(f.parentFile, f.name + ".tmp")
+                tmp.writeText(etag)
+                if (!tmp.renameTo(f)) {
+                    f.delete()
+                    tmp.renameTo(f)
+                }
+            }
+        }
+    }
 }

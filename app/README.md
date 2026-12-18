@@ -17,7 +17,8 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 | Connection layer: CDM, `WifiNetworkSpecifier`, foreground service, QS tile, Glance widget | Written; needs a phone |
 | Car Bluetooth and Android Auto triggers | Stubs behind settings; untested |
 | Android Auto (Car App Library 1.8.0, IoT category, Car API 7+) | Status grid, Mark this moment, Photo, Mic, Not an event, heads-up alerts, parked-only camera view with still pictures. Unit-tested on the fake; not yet run in the DHU (see "Android Auto") |
-| `CoreCameraRepository` | Real for hello, pairing, events (resume), status, stills, files, download, moments, settings, time. The rest answers `not_supported` and is hidden through the feature flags |
+| `CoreCameraRepository` | Every call the screens use is on dtt-core: hello, pairing, unpair, events (resume) and history, status, stills, live (fMP4), files, summary, thumbnails, downloads with progress and ETag resume, delete, GPS logs (Trips), moments, Not an event, Incident pack (verified, built on the phone), settings, actions, time, update upload and install. Host-tested against camweb in mock mode; not yet run on a phone |
+| Live video (`live/LivePlayer`: fMP4 → MediaCodec on any `Surface`) | Demuxer tested on the JVM and against camweb (ffmpeg decodes its output); the MediaCodec part has not run on a device |
 
 ## Build
 
@@ -60,11 +61,12 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 
 | Module | Tests | What |
 |---|---|---|
-| camera | 44 | Contract vectors (clip names, GPS lines), UI-10 rules, pairing rules, trips, the fake's API behaviour, `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
-| phone | 31 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `PairingViewModel` (happy path, short code, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
+| camera | 53 | Contract vectors (clip names, GPS lines), UI-10 rules, pairing rules, trips, the fake's API behaviour (also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
+| phone | 37 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (happy path, short code, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
 | phone, car/ | 31 | Android Auto: the real Car App Library templates built on the JVM (board items within the grid limit, titles stable across states so updates are refreshes, FAB, click wiring through `OnClickDelegate`, parked-only flag on Camera view only, no image unless the gate is open), `ParkedGate` failing closed, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager` |
-| core-bridge | 7 | dtt-core records → app model, settings JSON, error mapping, IP-literal rule. Never loads the native library |
+| core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
+| core-bridge, opt-in | 11 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
 
 `./gradlew testDebugUnitTest` runs all of them except the opt-in group. Unit tests stay on the
 fake and do not need `libdtt_core`.
@@ -83,6 +85,22 @@ CARGO_TARGET_DIR=/tmp/dtt-host cargo rustc -p dtt-core --lib --features uniffi -
 It cannot test `android_setsocknetwork`. On a non-Android host core refuses a network handle, so
 the test binds with handle 0, which means none.
 
+**Against camweb (no phone).** `CoreCamwebTest` starts `camweb -mock` (fresh data and SD
+directories per run; needs ffmpeg and ffprobe), pairs through the window with the code from the
+mock's loopback debug route, then drives `CoreCameraRepository` like the app: hello features,
+events snapshot and history with prompt cancel, live front (H.264) and rear (H.265) demuxed by
+`Fmp4` and decoded by ffprobe frame for frame, viewer slots freed at once on cancel, files,
+thumbnails and summary, downloads (full, resume with `If-Range` from the stored ETag, complete
+file recognised by `HEAD`, restart without a tag, cancel and resume, non-file sink), GPS tracks,
+a verified STORED Incident pack (and nothing written with a wrong device key), moments, Not an
+event, delete, actions, update upload, verify and install (and a refused package), then unpair:
+the events stream ends with `revoked` and the old key gets 401.
+
+```sh
+CARGO_TARGET_DIR=/tmp/dtt-host cargo build -p camweb                                                 # from the repo root
+./gradlew :core-bridge:testDebugUnitTest -Pdtt.core.hostLibDir=/tmp/dtt-host/debug -Pdtt.camweb.bin=/tmp/dtt-host/debug/camweb
+```
+
 ## Architecture
 
 ```
@@ -93,8 +111,9 @@ app/
                 (../core/android/kotlin) and libdtt_core.so (../core/android/jniLibs), JNA
   phone/        The app. connection/ (CameraLink, AndroidCameraLink, SimulatedCameraLink,
                 ConnectionManager, CameraConnectionService, ConnectTileService, Triggers),
-                data/ (Keystore pairing store, prefs), ui/ (screens + view models, Nav3), widget/ (Glance),
-                car/ (Car App Library), ui/map/ (MapLibre wrapper, base-map choice)
+                data/ (Keystore pairing store, prefs), live/ (LivePlayer: live view on any Surface),
+                ui/ (screens + view models, Nav3), widget/ (Glance), car/ (Car App Library),
+                ui/map/ (MapLibre wrapper, base-map choice)
 ```
 
 - **Repository.** `CameraRepository` mirrors API v1: hello, pairing steps, events as a
@@ -109,12 +128,43 @@ app/
   exposes Flows. `bind()` passes `LinkBinding.networkHandle`, which the link layer takes from
   `Network.getNetworkHandle()`, as `ClientConfig.networkHandle`. Core then binds every HTTP and
   WebSocket socket to the app-only Wi-Fi before connecting. The address must be an IP literal
-  (192.168.1.1), and `bind()` rejects anything else. Events run on `DttEventSocket`
-  with `cursorOnMessage` resume, `reconnectDelayMs` backoff and a `disconnect()` on cancel; core
-  holds the socket lock while reading, so cancel takes effect after the next message (at most a
-  15 s heartbeat). `hello()` keeps only the features this repository implements, so screens
-  hide live, GPS/trips, Not an event, Incident pack, actions and updates until core's client has
-  them.
+  (192.168.1.1), and `bind()` rejects anything else. `bind()` also takes the device key from
+  pairing (for Incident packs). Events run on `DttEventSocket` with `cursorOnMessage` resume and
+  `reconnectDelayMs` backoff; a 4002 close (key revoked) ends the stream as `revoked` instead of
+  reconnecting. The events and live readers block on `Dispatchers.IO`; cancelling the collection
+  calls `disconnect()`, which wakes the blocked read at once. `hello()` keeps only the features
+  this repository implements (not `network` or `clients`, which have no screen) and hides
+  `incident` without a device key.
+  - Downloads use `downloadToFileWithProgress` and report progress as a Flow (conflated). The
+    ETag from the first report goes to `.<name>.etag` next to the file; a later download with
+    `resumeFrom > 0` resumes with Range + If-Range against it, starts over when there is no tag,
+    and a complete file costs only a `HEAD`. Cancelling stops at the next report (up to 30 s if
+    the camera paused the transfer).
+  - Incident pack: download each file of the clip and `manifest(path)`, check with
+    `verifyIncidentFile` and the device key, and only if every file passes write the ZIP
+    (`IncidentZip`, shared with the fake: STORED entries, `incident.json` with SHA-256s,
+    `README.txt`, `<name>.manifest.json`, `<name>.manifest.sig`). Otherwise nothing is written.
+  - Trips: `gpsLogs` + `gpsLog` (core downloads and parses each log on the phone) through
+    `CameraRepository.gpsTrack`, then `Trips` as before.
+  - Updates: the package is staged in the cache dir, uploaded with `uploadUpdateFile` (4 MiB
+    chunks, resumes), then the flow waits for the camera to report `verified` (or its failure code).
+  - Unpair: `unpair()` (`DELETE /clients/{own kid}`). Settings deletes the stored pairing only
+    when it succeeds; otherwise it says why and offers "Forget on this phone only" as a separate
+    button.
+  - Errors: every core failure becomes `CameraApiException` with the camera's code and detail
+    (`not_connected`, `unknown_key`, `revoked`, `no_thumbnail` → null thumbnail,
+    `not_supported`, …); screens show the code, never crash.
+- **Live view.** `live/LivePlayer` renders `CameraRepository.live()` (the 1:1 mapping of core's
+  `DttLiveStream` Meta / Init / Fragment / Stopped) on any `android.view.Surface`, with no
+  Compose or Activity dependency, so the car screen can use it too. Camera streams: `Fmp4`
+  (camera module, pure Kotlin) gives the MediaCodec format and Annex B access units, MediaCodec
+  decodes straight to the Surface and each frame is rendered as soon as it is decoded; a backlog
+  over 6 frames is dropped to the next key frame and frames older than 400 ms are not shown; a
+  new Meta + Init recreates the decoder. The fake's JPEG frames are drawn on the same Surface
+  (test pattern for the emulator and the DHU). `LivePlayer.latency()` reports fragment arrival →
+  rendered (`OnFrameRenderedListener`), also logged under `DttLive`. `LiveScreen` is a SurfaceView
+  that creates a player per surface; `LiveViewModel` replays Meta and Init to a player attached
+  mid-stream.
 - **Connection.** `ConnectionManager` holds the link while the UI, the service or the car wants
   it. Reasons: UI (10 s grace), SERVICE, CAR. It joins (`CameraLink.join`), binds the repository,
   reads hello, collects events with a link-lost watcher, sets the time per API §10.3, backs off
@@ -330,8 +380,8 @@ The CDM chooser and association, the `WifiNetworkSpecifier` join (including STA+
 pinned BSSID and the open pairing network), `android_setsocknetwork` socket binding, foreground
 service start rules and `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`, the car
 Bluetooth and Android Auto triggers, the QS tile and widget pin prompts, the Android Auto session
-(DHU or a car), and everything against a real camera: signing with camera time, events resume,
-downloads and stills. `x86_64` libraries are included, so the core path can start in an emulator,
+(DHU or a car), MediaCodec live playback and its latency, and everything against a real camera:
+signing with camera time, events resume, downloads and stills. `x86_64` libraries are included, so the core path can start in an emulator,
 but the emulator has no camera Wi-Fi.
 
 ## Toolchain (checked live on 18 Dec 2026)
@@ -389,14 +439,17 @@ map tiles, on the default network.
 
 ## Evidence (18 Dec 2026, this machine)
 
-- `./gradlew assembleDebug testDebugUnitTest lint`: BUILD SUCCESSFUL. 113 tests (camera 44, phone 62,
-  core-bridge 7), 0 failures.
+- `./gradlew assembleDebug testDebugUnitTest :camera:test lint`: BUILD SUCCESSFUL. 132 tests
+  (camera 53, phone 68, core-bridge 11), 0 failures.
   Lint reports "No issues found" for phone, core-bridge and camera.
 - The debug APK carries `libdtt_core.so` and `libjnidispatch.so` for arm64-v8a, armeabi-v7a and
   x86_64. Every LOAD segment is 16 KB aligned (`llvm-readelf -l`).
 - `assembleDebug -Pdtt.camera=core` builds. With `-Pdtt.core.jniLibsDir=/nonexistent` the
   build stops with the "outputs are missing" message.
-- The host smoke test passes 6 of 6 against a host build of dtt-core.
+- The host smoke test passes 6 of 6 against a host build of dtt-core, and `CoreCamwebTest` 11 of
+  11 against camweb in mock mode (both twice in a row). ffprobe decodes all 30 H.264 and 10 H.265
+  access units the demuxer produced from camweb's live stream (1280x720). Demuxing costs 30–65 µs
+  per fragment on the host JVM.
 - `./gradlew :core-bridge:buildCore` rebuilt `core/android/`. The bindings and all three
   `.so` files came out byte-identical (SHA-256) to the ones the core workstream delivered.
 
@@ -412,15 +465,20 @@ Justified lint suppressions:
 
 ## Limitations
 
-- **No video.** The Viewer shows the thumbnails and offers save and share, but does not play
-  clips. Live on a real camera (fMP4 over the API) needs a MediaCodec pipeline; the fake's live
-  is JPEG frames.
-- **Core client gaps.** Live, event history, files summary, thumbnails, delete, GPS logs (so no
-  Trips), Not an event, Incident pack, actions and updates are not in dtt-core's client yet.
-  `CoreCameraRepository` answers `not_supported` for them, and their features are filtered out
-  of hello. Downloads report only start and done, because core has no progress callback.
-- **Unpair** forgets the camera on the phone (Keystore key, CDM association). It does not yet
-  revoke the key on the camera; that needs the `clients` endpoints.
+- **Clip playback.** The Viewer shows the thumbnails and offers save and share, but does not play
+  clips.
+- **Live video on a device is unverified.** The MediaCodec path of `LivePlayer` has not run on a
+  phone or emulator, so its latency has not been measured; only the demuxer has (host). Video
+  is scaled to the whole Surface: callers size the Surface to the stream's aspect ratio
+  (`LiveScreen` does; an arbitrary car Surface would stretch without a letterbox pass). H.265
+  needs a hardware decoder on the phone; without one the screen says so.
+- **Not wired, no screen:** `network`, `setHomeWifi`, `forgetHomeWifi`, `rotateHotspotPassphrase`,
+  `clients`, `revokeClient` (other phones), `moments` (list), `cancelUpdate`,
+  `updateUploadProgress`, `gpsPoints` (Trips use the full logs). Their feature flags are hidden.
+- **Downloads** do not report `throttled` on the core path (core's progress has no such field;
+  the camera's `activity.downloads_throttled` is in the state instead).
+- **Unpair while not connected** cannot reach the camera: Settings keeps the pairing and offers
+  "Forget on this phone only"; the camera then keeps the key until it is removed there (or reset).
 - **Triggers.** Car Bluetooth and Android Auto auto-connect are stub-level and untested.
   "Connect when driving starts" is disabled, because it would need Play services activity
   recognition.

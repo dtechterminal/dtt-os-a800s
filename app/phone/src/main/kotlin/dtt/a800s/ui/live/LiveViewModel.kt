@@ -12,6 +12,7 @@ import dtt.a800s.camera.Still
 import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.CameraSession
+import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.ui.home.KnownSettings
 import kotlinx.coroutines.CancellationException
@@ -32,9 +33,15 @@ import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** The stream's codec (`avc1.…`, `hvc1.…`, or `jpeg` from the simulated camera) and picture size, from its Meta. */
+data class LiveVideo(val codec: String, val width: Int, val height: Int)
+
 data class LiveUi(
     val main: CameraSide = CameraSide.FRONT,
+    /** The simulated camera's latest JPEG frame (becomes the picture-in-picture still on swap). */
     val mainFrame: ByteArray? = null,
+    /** Set once a stream has started; the frames themselves go to the attached [LiveFrameSink]. */
+    val video: LiveVideo? = null,
     /** The other camera, frozen: one still when the stream starts (only one live stream at a time, API §7). */
     val pipFrame: ByteArray? = null,
     val streaming: Boolean = false,
@@ -42,7 +49,11 @@ data class LiveUi(
     val mic: Boolean = true,
 )
 
-/** The full-screen live view (Live board). Streams only while started and in the foreground (UI-10). */
+/**
+ * The full-screen live view (Live board). Streams only while started and in the foreground (UI-10).
+ * Every frame (fMP4 from a camera, JPEG from the simulated one) goes to the [LiveFrameSink] the
+ * screen attaches: a [dtt.a800s.live.LivePlayer] on its Surface.
+ */
 class LiveViewModel(
     private val session: CameraSession,
     private val repo: CameraRepository,
@@ -56,6 +67,12 @@ class LiveViewModel(
     private val foreground = MutableStateFlow(false)
     private val side = MutableStateFlow(CameraSide.FRONT)
     private val retry = MutableStateFlow(0)
+
+    // Main thread only: the screen's player, and what a player attached mid-stream (rotation
+    // recreates the surface) needs first: Meta, Init (video starts at the next key frame), or
+    // Meta and the last JPEG.
+    private var sink: LiveFrameSink? = null
+    private val replay = mutableListOf<LiveFrame>()
 
     init {
         start()
@@ -93,18 +110,34 @@ class LiveViewModel(
                     when (f) {
                         is LiveFrame.Meta -> {
                             format = f.format
-                            if (format != "jpeg") _ui.update { it.copy(note = "${f.codec.uppercase()} ${f.width}×${f.height}: video decoding is not built yet") }
+                            replay.clear()
+                            replay += f
+                            _ui.update { it.copy(video = LiveVideo(f.codec, f.width, f.height)) }
                         }
-                        is LiveFrame.Media -> if (format == "jpeg") _ui.update { it.copy(mainFrame = f.bytes, streaming = true) }
-                        is LiveFrame.Init, is LiveFrame.End -> Unit
+                        is LiveFrame.Init -> {
+                            replay.removeAll { it is LiveFrame.Init }
+                            replay += f
+                        }
+                        is LiveFrame.Media -> if (format == "jpeg") {
+                            replay.removeAll { it is LiveFrame.Media }
+                            replay += f
+                            _ui.update { it.copy(mainFrame = f.bytes, streaming = true) }
+                        } else if (!_ui.value.streaming) {
+                            _ui.update { it.copy(streaming = true) }
+                        }
+                        is LiveFrame.End -> Unit
                     }
+                    sink?.onFrame(f)
                 }
         } catch (e: CancellationException) {
+            endVideo()
             throw e
         } catch (e: CameraApiException) {
+            endVideo()
             _ui.update { it.copy(streaming = false, note = noteFor(e.code)) }
             awaitCancellation()
         }
+        endVideo()
         _ui.update { it.copy(streaming = false) }
         val e = end ?: run { delay(1_000); retry.value++; return }
         when (val a = PictureRules.onLiveEnded(e.code)) {
@@ -129,12 +162,32 @@ class LiveViewModel(
         }
     }
 
+    private fun endVideo() {
+        replay.clear()
+        sink?.stop()
+    }
+
+    /** The screen's player came (or went). One attached mid-stream gets the stream's Meta and Init (or last JPEG) at once. */
+    fun attachVideo(s: LiveFrameSink?) {
+        sink = s
+        if (s != null) replay.forEach(s::onFrame)
+    }
+
+    /** The player could not show the stream (no decoder for the codec, decoder failure). */
+    fun videoFailed(message: String) {
+        _ui.update { it.copy(note = message) }
+    }
+
     private fun other(s: CameraSide) = if (s == CameraSide.FRONT) CameraSide.REAR else CameraSide.FRONT
 
     private fun noteFor(code: String) = when (code) {
         ErrorCodes.HEAT -> "Live view is off while the camera is hot"
         ErrorCodes.TOO_MANY_VIEWERS -> "Two phones are already watching live"
         ErrorCodes.CAMERA_UNAVAILABLE -> "That camera isn't connected"
+        ErrorCodes.SESSION_LIMIT -> "Live view pauses after 10 minutes"
+        ErrorCodes.SLOW_CLIENT -> "The connection is too slow for live video"
+        ErrorCodes.REVOKED -> "This phone was unpaired from the camera"
+        ErrorCodes.NOT_CONNECTED -> "Lost the connection to the camera"
         else -> "Live view stopped ($code)"
     }
 
@@ -142,7 +195,7 @@ class LiveViewModel(
 
     /** Swap main and picture-in-picture; the stream restarts on the other camera. */
     fun swap() {
-        _ui.update { it.copy(mainFrame = null, pipFrame = it.mainFrame) }
+        _ui.update { it.copy(mainFrame = null, pipFrame = it.mainFrame ?: it.pipFrame) }
         side.value = other(side.value)
     }
 

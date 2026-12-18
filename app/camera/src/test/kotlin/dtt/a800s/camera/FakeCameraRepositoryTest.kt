@@ -91,6 +91,48 @@ class FakeCameraRepositoryTest {
     }
 
     @Test
+    fun unpairRevokesTheKeyAndClosesTheEventsStream() = runTest {
+        val cam = camera()
+        val b = cam.pair()
+        val got = mutableListOf<CameraUpdate>()
+        var closedWith: Throwable? = null
+        backgroundScope.launch { runCatching { cam.events().collect { got += it } }.onFailure { closedWith = it } }
+        advanceTimeBy(10)
+        cam.unpair()
+        advanceTimeBy(10)
+        assertTrue(!cam.knowsClient(b.credentials.kid))
+        assertEquals(ErrorCodes.REVOKED, assertIs<CameraApiException>(closedWith).code, "the camera closes this phone's socket (4002)")
+        assertEquals("unknown_key", assertFailsWith<CameraApiException> { cam.status() }.code)
+        cam.unpair() // a key the camera no longer knows counts as unpaired
+        cam.bind(null)
+        assertEquals(ErrorCodes.NOT_CONNECTED, assertFailsWith<CameraApiException> { cam.unpair() }.code)
+    }
+
+    @Test
+    fun gpsTracksAreParsedFixes() = runTest {
+        val cam = camera()
+        cam.pair()
+        val log = cam.gpsLogs().first()
+        val track = cam.gpsTrack(log.name)
+        assertTrue(track.size > 10)
+        assertTrue(track.zipWithNext().all { (a, b) -> b.t >= a.t })
+        assertEquals(ErrorCodes.NOT_FOUND, assertFailsWith<CameraApiException> { cam.gpsTrack("GPSData999999.txt") }.code)
+    }
+
+    @Test
+    fun downloadReportsAnEtagAndResumes() = runTest {
+        val cam = camera()
+        cam.pair()
+        val f = cam.files().items.first { c -> c.files.none { it.growing } }.files.first()
+        val out = ByteArrayOutputStream()
+        val first = cam.download(f.path, { out }).toList()
+        assertTrue(first.last().done)
+        assertTrue(first.all { it.etag != null })
+        val resumed = cam.download(f.path, { out }, resumeFrom = first.last().bytes).toList()
+        assertEquals(listOf(true), resumed.map { it.done }, "nothing left to send")
+    }
+
+    @Test
     fun stillHonoursEtagsAndHeat() = runTest {
         val cam = camera()
         cam.pair()

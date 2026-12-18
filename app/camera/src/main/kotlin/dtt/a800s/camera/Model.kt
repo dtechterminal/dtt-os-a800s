@@ -98,6 +98,8 @@ data class LinkBinding(
     val port: Int = 8080,
     /** Null during pairing (only `hello` and the `pair` endpoints are reachable). */
     val credentials: ClientCredentials? = null,
+    /** The camera's Ed25519 device key from pairing (API §3.4): Incident packs are verified with it (§9.3). */
+    val deviceKey: ByteArray? = null,
 )
 
 // ---- Status (API §5.2) ----
@@ -383,6 +385,11 @@ data class TransferProgress(
     /** The camera paused sending because recording needs the card (`downloads_throttled`). */
     val throttled: Boolean = false,
     val done: Boolean = false,
+    /**
+     * Download: the strong `ETag` of the file, known from the first report on (null for a growing
+     * file and for uploads). A later download resumes with `Range` + `If-Range` against it (§8.4).
+     */
+    val etag: String? = null,
 )
 
 // ---- UI-8 features (API §9) ----
