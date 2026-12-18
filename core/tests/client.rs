@@ -44,6 +44,8 @@ struct Cam {
     still_frame: u32,
     log: Vec<(String, u16)>,
     ws: Option<Sender<Outgoing>>,
+    /// The installed voice pack: (id, language, label, clips).
+    voice: Option<(String, String, String, usize)>,
 }
 
 impl Cam {
@@ -406,6 +408,44 @@ fn route(cam: &Shared, req: &Request) -> Reply {
                 .collect();
             json_reply(200, json!({"applied": applied}))
         }
+        ("GET" | "PUT" | "DELETE", "/api/v1/voice" | "/api/v1/voice/pack") => {
+            if req.method == "PUT" {
+                assert_eq!(req.header("Content-Type"), Some("application/octet-stream"));
+                match dtt_core::voicepack::parse(&req.body) {
+                    Ok(p) => {
+                        c.voice = Some((
+                            p.id,
+                            p.header.language,
+                            p.header.label,
+                            p.header.clips.len(),
+                        ))
+                    }
+                    Err(e) => {
+                        return json_reply(
+                            400,
+                            json!({"error": {"code": "bad_voice_pack",
+                                             "message": format!("voice pack refused: {}", e.reason()),
+                                             "details": {"reason": e.reason()}}}),
+                        );
+                    }
+                }
+            } else if req.method == "DELETE" {
+                c.voice = None;
+            }
+            let builtin = json!({"id": null, "language": "en", "label": "English"});
+            let active = match &c.voice {
+                Some((id, lang, label, clips)) => json!({"id": id, "language": lang,
+                    "label": label, "source": "test", "builtin": false, "clips": clips}),
+                None => json!({"id": null, "language": "en", "label": "English",
+                               "source": null, "builtin": true, "clips": 0}),
+            };
+            json_reply(
+                200,
+                json!({"active": active, "builtin": builtin,
+                       "required": dtt_core::voicepack::REQUIRED_CLIPS,
+                       "max_bytes": dtt_core::voicepack::MAX_PACK_BYTES, "later": 1}),
+            )
+        }
         ("PUT", "/api/v1/time") => {
             // Setting the time steps the clock and rotates the epoch (§10.3).
             c.clock_skew_s = 0;
@@ -575,6 +615,7 @@ fn start_camera() -> (Shared, SocketAddr) {
         still_frame: 1,
         log: Vec::new(),
         ws: None,
+        voice: None,
     }));
     let c = cam.clone();
     thread::spawn(move || {
@@ -1068,6 +1109,84 @@ mod ffi {
         let info = c.download_to_file(path, dest.clone(), false, None).unwrap();
         assert_eq!((info.status, info.bytes_written), (200, 300_000));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A valid 16 kHz mono IMA ADPCM clip (one 256-byte block per 505 samples).
+    fn test_clip(samples: u32) -> Vec<u8> {
+        let data_len = (samples as usize).div_ceil(505).max(1) * 256;
+        let mut w = Vec::new();
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&((4 + 28 + 12 + 8 + data_len) as u32).to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&20u32.to_le_bytes());
+        for v in [0x11u16, 1] {
+            w.extend_from_slice(&v.to_le_bytes());
+        }
+        w.extend_from_slice(&16_000u32.to_le_bytes());
+        w.extend_from_slice(&8110u32.to_le_bytes());
+        for v in [256u16, 4, 2, 505] {
+            w.extend_from_slice(&v.to_le_bytes());
+        }
+        w.extend_from_slice(b"fact");
+        w.extend_from_slice(&4u32.to_le_bytes());
+        w.extend_from_slice(&samples.to_le_bytes());
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&(data_len as u32).to_le_bytes());
+        w.extend(std::iter::repeat_n(0x11u8, data_len));
+        w
+    }
+
+    #[test]
+    fn voice_status_install_and_reset() {
+        use dtt_core::voicepack::{self, MAX_PACK_BYTES, REQUIRED_CLIPS};
+        let (cam, addr) = start_camera();
+        let c = ffi_client(&cam, addr);
+        let v = c.voice_status().unwrap();
+        assert_eq!(v.active.id, None);
+        assert!(v.active.builtin);
+        assert_eq!(v.active.clips, 0);
+        assert_eq!(v.builtin.label, "English");
+        assert_eq!(v.required.len(), REQUIRED_CLIPS.len());
+        assert_eq!(v.max_bytes, MAX_PACK_BYTES as u64);
+
+        let clips: Vec<(String, Vec<u8>)> = REQUIRED_CLIPS
+            .iter()
+            .map(|id| (id.to_string(), test_clip(400)))
+            .collect();
+        let pack = voicepack::build("hi", "Hindi", "test", &clips).unwrap();
+        let w = c.voice_install(pack.clone()).unwrap();
+        assert_eq!(w.active.id, Some(voicepack::sha256_hex(&pack)));
+        assert_eq!(
+            (w.active.language.as_str(), w.active.builtin),
+            ("hi", false)
+        );
+        assert_eq!(w.active.clips as usize, REQUIRED_CLIPS.len());
+        assert_eq!(c.voice_status().unwrap(), w);
+
+        // A damaged pack: the camera's code and reason come through.
+        let mut bad = pack.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        match c.voice_install(bad).unwrap_err() {
+            DttError::Api {
+                status,
+                code,
+                detail,
+                ..
+            } => {
+                assert_eq!((status, code.as_str()), (400, "bad_voice_pack"));
+                assert!(
+                    detail.contains("more_than_nine: sha256 differs"),
+                    "{detail}"
+                );
+            }
+            e => panic!("{e:?}"),
+        }
+        // Too large: refused before sending.
+        assert!(matches!(
+            c.voice_install(vec![0; MAX_PACK_BYTES + 1]),
+            Err(DttError::InvalidInput { .. })
+        ));
+        assert_eq!(c.voice_reset().unwrap(), v);
     }
 }
 

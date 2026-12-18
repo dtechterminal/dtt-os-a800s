@@ -31,6 +31,8 @@ pub struct Config {
     pub display_file: String,
     /// Client mode: send this command to the control socket and exit.
     pub ctl: String,
+    /// Built-in voice pack ("" = /pkg/<slot>/voice/en.dttvoice, none in mock mode).
+    pub voice_builtin: String,
 }
 
 impl Default for Config {
@@ -54,12 +56,13 @@ impl Default for Config {
             ctl_socket: String::new(),
             display_file: String::new(),
             ctl: String::new(),
+            voice_builtin: String::new(),
         }
     }
 }
 
 /// (name, type, usage, default shown in usage).
-const FLAGS: [(&str, &str, &str, &str); 18] = [
+const FLAGS: [(&str, &str, &str, &str); 19] = [
     (
         "ctl",
         "string",
@@ -148,6 +151,12 @@ const FLAGS: [(&str, &str, &str, &str); 18] = [
         "true",
     ),
     ("sd", "string", "SD card mount point", "\"/mnt/mmc\""),
+    (
+        "voice-builtin",
+        "string",
+        "the firmware's built-in voice pack (default /pkg/<slot>/voice/en.dttvoice, <slot> from dtt.slot= on the kernel command line; none with -mock)",
+        "",
+    ),
 ];
 
 /// Usage text in Go's format.
@@ -263,6 +272,7 @@ pub fn parse(args: &[String]) -> Result<Config, CliError> {
             "ctl-socket" => c.ctl_socket = value.clone(),
             "display-file" => c.display_file = value.clone(),
             "ctl" => c.ctl = value.clone(),
+            "voice-builtin" => c.voice_builtin = value.clone(),
             "mock-phase1" => {
                 c.mock_phase1 = parse_bool(&value).ok_or_else(|| invalid("parse error"))?
             }

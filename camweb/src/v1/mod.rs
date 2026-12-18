@@ -20,6 +20,7 @@ pub mod mockrec;
 pub mod pairing;
 pub mod store;
 pub mod update;
+pub mod voice;
 pub mod ws;
 
 use std::collections::HashMap;
@@ -87,6 +88,7 @@ pub const FEATURES_ALL: &[&str] = &[
     "network",
     "clients",
     "update",
+    "voice",
 ];
 
 /// How v1 is set up for this process.
@@ -103,6 +105,9 @@ pub struct V1Config {
     pub display_file: Option<PathBuf>,
     /// Staging directory for update packages (`None`: on the SD card).
     pub update_dir: Option<PathBuf>,
+    /// The firmware's built-in voice pack (`/pkg/<slot>/voice/en.dttvoice` on the camera;
+    /// `None`: there is none, as in mock mode). See [`voice`].
+    pub voice_builtin: Option<PathBuf>,
     /// Hotspot details given on the command line (see [`crate::hotspot`]).
     pub hotspot: HotspotFlags,
     /// Where the hotspot details come from (`None`: [`StaticHotspot`] from `hotspot`, the
@@ -123,6 +128,7 @@ impl V1Config {
             data_dir,
             display_file: None,
             update_dir: None,
+            voice_builtin: None,
             hotspot: HotspotFlags::default(),
             hotspot_source: None,
         }
@@ -220,6 +226,8 @@ pub struct V1 {
     /// prefs, see [`control::hotspot`]).
     pub hotspot: Arc<dyn HotspotSource>,
     pub store: Store,
+    /// The active and built-in voice packs (§10.6).
+    pub voice: voice::Voice,
     inner: Mutex<Inner>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// Downloads being sent (API.md §8.4: at most 2).
@@ -276,8 +284,10 @@ impl V1 {
                 &identity.camera_id,
             )?),
         };
+        let voice = voice::Voice::new(&cfg.data_dir, cfg.voice_builtin.clone());
         let v1 = V1 {
             boot_id: read_boot_id(),
+            voice,
             inner: Mutex::new(Inner {
                 verifier: Verifier::new(keys, random_id()),
                 pairing,
@@ -875,6 +885,10 @@ pub fn routes(state: &AppState, r: &mut Router) {
         "/api/v1/update/install",
         Blocking(update::install),
     );
+    // §10.6
+    r.route(g.clone(), "/api/v1/voice", Blocking(voice::status));
+    r.route(Method::PUT, "/api/v1/voice/pack", Async(voice::install));
+    r.route(Method::DELETE, "/api/v1/voice/pack", Blocking(voice::reset));
     if state.mock.is_some() {
         mockrec::debug_routes(r);
     }

@@ -1,6 +1,6 @@
 //! UniFFI bindings (feature `uniffi`) for the Android app: the API client, the client side of
 //! pairing, the events socket and resume cursor, live view, transfers with progress,
-//! media-name and GPS-line parsing, and incident verification. Kotlin package:
+//! media-name and GPS-line parsing, incident verification, and voice packs. Kotlin package:
 //! `uniffi.dtt_core` (see core/README.md).
 //!
 //! All calls block: call them from a background dispatcher (`Dispatchers.IO`). The exception
@@ -622,6 +622,23 @@ impl DttClient {
     /// `POST /api/v1/update/install` (202; progress arrives as `update` events).
     pub fn install_update(&self, sha256: String) -> Result<(), DttError> {
         Ok(self.inner.install_update(&sha256)?)
+    }
+
+    /// `GET /api/v1/voice`: the active and built-in voice packs (feature `voice`).
+    pub fn voice_status(&self) -> Result<client::VoiceStatus, DttError> {
+        Ok(self.inner.voice_status()?)
+    }
+
+    /// `PUT /api/v1/voice/pack`: installs a `.dttvoice` pack (at most `max_bytes`). Throws
+    /// `Api(400, bad_voice_pack)` with the reason in `detail`, or `Api(413, too_large)`;
+    /// `InvalidInput` for a pack over 4 MiB without sending it.
+    pub fn voice_install(&self, pack: Vec<u8>) -> Result<client::VoiceStatus, DttError> {
+        Ok(self.inner.voice_install(&pack)?)
+    }
+
+    /// `DELETE /api/v1/voice/pack`: back to the built-in pack.
+    pub fn voice_reset(&self) -> Result<client::VoiceStatus, DttError> {
+        Ok(self.inner.voice_reset()?)
     }
 }
 
