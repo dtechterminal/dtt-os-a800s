@@ -35,7 +35,7 @@ use device::mock::MockDevice;
 use device::real::RealDevice;
 use live::LiveManager;
 use state::AppState;
-use v1::{FEATURES_PHASE1, V1Config};
+use v1::{FEATURES_ALL, FEATURES_PHASE1, V1Config};
 
 /// Default paths of the local display mechanisms (mock mode uses the temp dir).
 pub fn local_paths(cfg: &cli::Config) -> (PathBuf, PathBuf) {
@@ -68,6 +68,12 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
     if cfg.mock && cfg.mock_phase1 {
         v.features = FEATURES_PHASE1.to_vec();
     }
+    if !cfg.features.is_empty() {
+        if cfg.mock {
+            return Err("-features is for the camera; with -mock use -mock-phase1".into());
+        }
+        v.features = features_from_flag(&cfg.features)?;
+    }
     v.hotspot_ip = cfg
         .hotspot_ip
         .parse()
@@ -87,6 +93,38 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         passphrase_file: cfg.hotspot_passphrase_file.clone(),
     };
     Ok(v)
+}
+
+/// Features the real camera may offer besides [`FEATURES_PHASE1`]: `voice` stores and serves
+/// voice packs (API.md §10.6) without anything else on the camera. Nothing plays them until
+/// `recorderd` (Phase 2).
+pub const FEATURES_REAL_EXTRA: &[&str] = &["voice"];
+
+/// `hello.features` from `-features` (comma-separated, spaces allowed). Each name must be a
+/// Phase 1 feature or in [`FEATURES_REAL_EXTRA`]; the features that need `recorderd`, `netd`
+/// or the updater are refused, because the real camera cannot serve them. The result is in
+/// the API's order, without duplicates. Leaving a feature out makes its endpoints answer
+/// 501 `not_supported`, as for any absent feature.
+pub fn features_from_flag(list: &str) -> Result<Vec<&'static str>, String> {
+    let mut want = Vec::new();
+    for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        if !FEATURES_PHASE1.contains(&name) && !FEATURES_REAL_EXTRA.contains(&name) {
+            return Err(format!(
+                "-features: {name:?} is not available on this camera (allowed: {}, {})",
+                FEATURES_PHASE1.join(", "),
+                FEATURES_REAL_EXTRA.join(", ")
+            ));
+        }
+        want.push(name);
+    }
+    if want.is_empty() {
+        return Err("-features: no feature named".into());
+    }
+    Ok(FEATURES_ALL
+        .iter()
+        .copied()
+        .filter(|f| want.contains(f))
+        .collect())
 }
 
 /// The firmware's built-in voice pack, in the package slot the kernel command line names

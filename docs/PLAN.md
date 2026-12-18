@@ -125,6 +125,7 @@ Budgets (first targets, measured in Phase 0): our services under 15% CPU while r
 1. ~~Apply review changes to the design canvas~~ done 18 Dec 2026 (canvas version `1797536476-c40f`).
 2. Connection spike app: built 18 Dec 2026 in [spikes/connect/](../spikes/connect/) (not yet run). Owner: install it on each phone and run it against any 5 GHz access point, then fill in the results table in its README.
 3. Phase 0 checklist for the owner's camera: written 18 Dec 2026 as [PHASE0.md](PHASE0.md), with read-only scripts in [tools/phase0/](../tools/phase0/README.md) (not yet run on the camera). Owner: steps 1–7, then decide D14 before step 8.
+4. Camera test kit: built 18 Dec 2026 by [tools/testkit/](../tools/testkit/README.md) into `out/camera-test-kit/` (not yet run). camweb and the netd stopgap (off) run from the SD card on stock + 350d and write no flash; the Phase 1 slot image is included for size only, not for flashing until Phase 0 passes. Owner: try it as its README says, one card at a time with the Phase 0 card.
 
 ## §11 Security additions (D17)
 

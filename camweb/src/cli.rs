@@ -33,6 +33,9 @@ pub struct Config {
     pub ctl: String,
     /// Built-in voice pack ("" = /pkg/<slot>/voice/en.dttvoice, none in mock mode).
     pub voice_builtin: String,
+    /// Comma-separated `hello.features` for the real camera ("" = the Phase 1 set). Only the
+    /// Phase 1 features and `voice` are allowed; see [`crate::features_from_flag`].
+    pub features: String,
 }
 
 impl Default for Config {
@@ -57,12 +60,13 @@ impl Default for Config {
             display_file: String::new(),
             ctl: String::new(),
             voice_builtin: String::new(),
+            features: String::new(),
         }
     }
 }
 
 /// (name, type, usage, default shown in usage).
-const FLAGS: [(&str, &str, &str, &str); 19] = [
+const FLAGS: [(&str, &str, &str, &str); 20] = [
     (
         "ctl",
         "string",
@@ -85,6 +89,12 @@ const FLAGS: [(&str, &str, &str, &str); 19] = [
         "display-file",
         "string",
         "file with the pairing and sign-in codes for the display (default /tmp/camweb-display.json)",
+        "",
+    ),
+    (
+        "features",
+        "string",
+        "comma-separated features to offer on the camera, from events, live, files, gps, settings, actions, time, clients and voice (default: all but voice; not with -mock)",
         "",
     ),
     (
@@ -273,6 +283,7 @@ pub fn parse(args: &[String]) -> Result<Config, CliError> {
             "display-file" => c.display_file = value.clone(),
             "ctl" => c.ctl = value.clone(),
             "voice-builtin" => c.voice_builtin = value.clone(),
+            "features" => c.features = value.clone(),
             "mock-phase1" => {
                 c.mock_phase1 = parse_bool(&value).ok_or_else(|| invalid("parse error"))?
             }

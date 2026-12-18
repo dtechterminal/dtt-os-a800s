@@ -368,3 +368,46 @@ fn builtin_voice_pack_path() {
     );
     assert!(flags(&[]).is_some_and(|p| p.ends_with("voice/en.dttvoice") && p.starts_with("/pkg")));
 }
+
+#[test]
+fn features_flag_for_the_stock_camera() {
+    let features = |a: &[&str]| {
+        let Ok(c) = cli::parse(&args(a)) else {
+            panic!("parse {a:?}")
+        };
+        camweb::v1_config(&c).map(|v| v.features)
+    };
+    // Default on the camera: the Phase 1 set, no voice.
+    assert_eq!(
+        features(&[]).expect("default"),
+        camweb::v1::FEATURES_PHASE1.to_vec()
+    );
+    // The test kit's list: API order, duplicates and spaces dropped, settings and actions absent.
+    assert_eq!(
+        features(&[
+            "-features",
+            "voice, clients,time,gps,files,live,events,live"
+        ])
+        .expect("kit"),
+        vec!["events", "live", "files", "gps", "time", "clients", "voice"]
+    );
+    // Features the stock camera cannot serve are refused, and so is an empty list.
+    for bad in [
+        "still",
+        "network",
+        "update",
+        "incident",
+        "voice,thumbs",
+        "nope",
+        ",",
+    ] {
+        let e = features(&["-features", bad]).expect_err(bad);
+        assert!(e.starts_with("-features: "), "{bad}: {e}");
+    }
+    // Mock mode has its own switches.
+    assert!(features(&["-mock", "-features", "voice"]).is_err());
+    assert_eq!(
+        camweb::features_from_flag("settings,actions").expect("ok"),
+        vec!["settings", "actions"]
+    );
+}

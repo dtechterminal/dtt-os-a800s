@@ -15,7 +15,7 @@ DTT_RELEASE_VERSION=1.2.0 DTT_RELEASE_COUNTER=42 os/build.sh   # release identit
 DTT_REQUIRE_ALL=n os/build.sh    # allow a missing binary (layout tests only; never a release)
 ```
 
-1. `cargo build --release --locked --target armv7-unknown-linux-musleabihf -p dtt-supervisor -p dtt-updater -p camweb`. These are static musl binaries linked with `rust-lld`, so no cross C toolchain is needed. They are copied to `os/out/bins/`. `netd` is copied too once it exists.
+1. `cargo build --release --locked --target armv7-unknown-linux-musleabihf -p dtt-supervisor -p dtt-updater -p camweb -p netd`. These are static musl binaries linked with `rust-lld`, so no cross C toolchain is needed. They are copied to `os/out/bins/`.
 2. `docker build` of `os/docker/Dockerfile` (Debian trixie-slim plus Buildroot's host packages, user uid 1000).
 3. In the container (`os/docker/inside.sh`), Buildroot 2026.11 is downloaded and checked against its SHA-256. The SHA-256 is taken from `buildroot-2026.11.tar.xz.sign`, signed by the Buildroot release key, and pinned in `build.sh`. Then the steps run in order:
    1. `make dtt_a800s_defconfig`
@@ -41,7 +41,7 @@ The build fails if the image is over the slot maximum. It also fails if `post-bu
 | busybox 1.38.0 | default applets minus the network servers and flash writers listed below; plus `udhcpc` and `udhcpd`. Not setuid (`board/a800s/permissions.txt`) |
 | Wi-Fi | hostapd 2.12 and wpa_supplicant 2.12 (nl80211, WPA3-SAE, no EAP server, no VLAN), iw 6.17, libnl 3.12, OpenSSL 3.5 (the legacy provider is removed) |
 | Flash | mtd-utils `ubiattach`, `ubimkvol`, `ubirmvol`, `ubinfo` only; uboot-tools `fw_printenv`/`fw_setenv` |
-| Ours | `/usr/bin/dtt-supervisor`, `cardv-wrapper`, `dtt-updater`, `camweb` (and `netd` once it exists) |
+| Ours | `/usr/bin/dtt-supervisor`, `cardv-wrapper`, `dtt-updater`, `camweb`, `netd` |
 | Config | `/etc/inittab`, `/etc/init.d/rcS`, `/etc/mdev.conf`, `/etc/dtt/services.toml`, `/etc/dtt/layout.toml`, `/etc/dtt/release.json`, `/etc/fw_env.config` |
 
 **Gone, enforced by `post-build.sh`** (the build fails if any is present):
@@ -57,13 +57,13 @@ Only `dtt-updater` writes flash, and only the slot partitions and ENV (updater/R
 
 ## Sizes against budgets
 
-Measured on the build above. The image contains dtt-supervisor, cardv-wrapper, dtt-updater and camweb; netd does not exist yet.
+Measured on 18 Dec 2026 (`tools/testkit/build.sh`, commit after `9893ba7`). The image contains dtt-supervisor, cardv-wrapper, dtt-updater, camweb and netd. The first build, without netd, was 6,567,936 B.
 
 | | Size | Budget | Headroom |
 |---|---|---|---|
-| `slot.img` (compressed, read by U-Boot) | 6,567,936 B (6.26 MiB) | stock `bootcmd` read 0x780000 = 7,864,320 B | 1,266 KiB |
-| | | slot maximum 0x900000 minus 2 erase blocks = 9,175,040 B | 2,546 KiB |
-| Unpacked initramfs (ramfs, in RAM) | 13,351,936 B (12.7 MiB) | — | counts against the RAM budget (PLAN §7) |
+| `slot.img` (compressed, read by U-Boot) | 6,975,488 B (6.65 MiB) | stock `bootcmd` read 0x780000 = 7,864,320 B | 868 KiB |
+| | | slot maximum 0x900000 minus 2 erase blocks = 9,175,040 B | 2,148 KiB |
+| Unpacked initramfs (ramfs, in RAM) | 14,080,512 B (13.4 MiB) | — | counts against the RAM budget (PLAN §7) |
 | Kernel | stock uImage 0x215217 B | 0x240000 read by `bootcmd` (unchanged, D4) | 175 KiB |
 
 Largest items, uncompressed:
@@ -71,13 +71,14 @@ Largest items, uncompressed:
 | Item | Size |
 |---|---|
 | `libcrypto` | 3.4 MB |
-| camweb | 1.7 MB |
+| camweb | 1.8 MB |
 | hostapd | 1.2 MB |
 | wpa_supplicant | 1.1 MB |
 | dtt-updater | 0.9 MB |
 | busybox | 0.9 MB |
 | `libssl` | 0.8 MB |
 | dtt-supervisor | 0.6 MB |
+| netd | 0.6 MB |
 | cardv-wrapper | 0.4 MB |
 
 A later saving is to build hostapd and wpa_supplicant as one multicall binary, or to share one Rust multicall binary.
@@ -182,4 +183,4 @@ Releases must ship or offer the corresponding source of the GPL and LGPL package
 - What `/dev/apk_nand_protect` does: the stock `demo.sh` writes `2` to it before starting the recorder.
 - Where and how `cardv` mounts the SD card, whether it opens network ports, and its FIFO stop command.
 - Whether the stock kernel has `CONFIG_BLK_DEV_RAM`, which decides how it treats data after the initramfs.
-- The RAM left for the 12.7 MiB ramfs next to the stock media stack.
+- The RAM left for the 13.4 MiB ramfs next to the stock media stack.

@@ -17,3 +17,5 @@ target/
 # dtt-core Android build outputs (jniLibs + generated Kotlin; see core/README.md)
 core/android/
 os/out/
+# camera test kit (tools/testkit/build.sh)
+/out/

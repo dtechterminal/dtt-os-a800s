@@ -24,7 +24,7 @@ if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
 	# Static musl binaries linked with rust-lld: no cross C toolchain needed.
 	(cd "$REPO" && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
 		cargo build --release --locked --target "$TARGET" \
-		-p dtt-supervisor -p dtt-updater -p camweb)
+		-p dtt-supervisor -p dtt-updater -p camweb -p netd)
 	for b in dtt-supervisor cardv-wrapper dtt-updater camweb netd; do
 		f="${CARGO_TARGET_DIR:-$REPO/target}/$TARGET/release/$b"
 		[ -f "$f" ] && cp "$f" "$BINS/$b"

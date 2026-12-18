@@ -204,7 +204,15 @@ Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-moc
 and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
 bundle's address and an allowed `Host`), `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security`,
 `-hotspot-passphrase-file` (see *Hotspot details*), `-ctl-socket`, `-display-file`, `-ctl <command>`
-(send one control command and exit) and `-mock-phase1`. `-password` is gone.
+(send one control command and exit), `-mock-phase1` and `-voice-builtin`. `-password` is gone.
+
+`-features LIST` (real camera only) replaces `hello.features` with a comma-separated subset of
+the Phase 1 features (`events`, `live`, `files`, `gps`, `settings`, `actions`, `time`, `clients`)
+plus `voice`; anything else is refused at start. A feature left out answers 501
+`not_supported`. The camera test kit ([tools/testkit](../tools/testkit/README.md)) uses
+`-features events,live,files,gps,time,clients,voice`: without `settings` and `actions` nothing
+writes the stock settings store in flash (`nvconf set`, `FactoryReset`) or formats the card, and
+`voice` stores packs (nothing plays them until `recorderd`).
 
 ### Layout
 

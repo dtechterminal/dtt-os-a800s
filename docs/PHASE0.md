@@ -61,7 +61,7 @@ Copy to the SD card root:
 /phase0/run.txt         containing the single line:  backup
 ```
 
-Move `autorun_camweb.sh` (and any other `autorun_*.sh`) off the card for Phase 0, for two reasons:
+Move `autorun_camweb.sh` (and any other `autorun_*.sh`, including the test kit's `autorun_dtt_camweb.sh` and `autorun_dtt_net.sh`) off the card for Phase 0, for two reasons:
 - The measurement must be stock.
 - The 350d boot script `/bootconfig/bin/check_for_mmc.sh` *sources* each `autorun_*.sh` in turn in one shell, so any `exit` in an earlier file stops the later ones. Copies of `autorun_camweb.sh` made before 18 Dec 2026 have that `exit` and would stop `autorun_phase0.sh` (Evidence E5).
 
