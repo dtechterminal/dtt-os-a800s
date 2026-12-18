@@ -215,6 +215,88 @@ fn sd_update_writes_only_our_partitions_and_honours_packtime() {
     assert_eq!(u.sd_update(&files()).unwrap(), Update::AlreadyForced);
 }
 
+/// The same image with the script's own `setenv PackTime` blanked out (same
+/// length, a comment line) and the trailer recomputed: what the images before
+/// 19 Dec 2026 looked like.
+fn without_own_packtime(img: &[u8], packtime: &str) -> Vec<u8> {
+    let line = format!("setenv PackTime {packtime}");
+    let at = img
+        .windows(line.len())
+        .position(|w| w == line.as_bytes())
+        .unwrap();
+    let mut v = img.to_vec();
+    v[at..at + line.len()].copy_from_slice("#".repeat(line.len()).as_bytes());
+    let cut = v.windows(7).rposition(|w| w == b" MYMD5=").unwrap();
+    v.truncate(cut);
+    let md5 = fwpack::image::hex_lower(&<md5::Md5 as md5::Digest>::digest(&v));
+    let n = v.len();
+    v.extend_from_slice(format!(" MYMD5={md5} FILE_SIZE={n}\n").as_bytes());
+    fwpack::image::check_trailer(&v).unwrap();
+    v
+}
+
+/// U-Boot's own `setenv PackTime` is not saved (model of the owner's camera):
+/// an image that leaves PackTime to U-Boot installs again on every power-on;
+/// ours ends its script with `setenv PackTime` and `saveenv`, so it does not.
+#[test]
+fn update_loops_unless_the_script_saves_packtime() {
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    let img = image("20261219120000");
+    let old = without_own_packtime(&img, "20261219120000");
+    for _ in 0..3 {
+        let mut u = UBoot::power_on(&f).unwrap();
+        let r = u.sd_update(&SdCard {
+            files: vec![("FW_DR2800.bin", &old)],
+        });
+        assert_eq!(r.unwrap(), Update::Done, "the loop the owner saw");
+        assert_eq!(
+            UBoot::power_on(&f).unwrap().env["PackTime"],
+            "20230421131331"
+        );
+    }
+    let mut u = UBoot::power_on(&f).unwrap();
+    let files = || SdCard {
+        files: vec![("fw_dr2800.BIN", &img[..])],
+    };
+    assert_eq!(u.sd_update(&files()).unwrap(), Update::Done);
+    let mut u = UBoot::power_on(&f).unwrap();
+    assert_eq!(u.env["PackTime"], "20261219120000");
+    assert_eq!(u.sd_update(&files()).unwrap(), Update::NotNewer);
+    assert!(
+        u.log
+            .iter()
+            .any(|l| l == "current image is updated, return!"),
+        "{:?}",
+        u.log
+    );
+    assert!(u.writes.is_empty());
+}
+
+/// The card image: U-Boot's file goes in and comes back; a directory the
+/// guest would write (here written by the host) reads back by name.
+#[test]
+fn sd_card_image_round_trip() {
+    let d = tempfile::tempdir().unwrap();
+    let card = d.path().join("sd.img");
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7) as u8).collect();
+    emu::sd::create(
+        &card,
+        64 << 20,
+        &[("FW_DR2800.bin", &big), ("FORCEUPD.txt", b"")],
+    )
+    .unwrap();
+    let raw = std::fs::read(&card).unwrap();
+    assert_eq!(&raw[510..512], &[0x55, 0xAA], "MBR");
+    assert_eq!(raw[446 + 4], 0x0C, "FAT32 LBA partition");
+    assert_eq!(u32::from_le_bytes(raw[454..458].try_into().unwrap()), 2048);
+    let root = emu::sd::read_dir(&card, "").unwrap().unwrap();
+    let names: Vec<&str> = root.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["FW_DR2800.bin", "FORCEUPD.txt"]);
+    assert_eq!(root[0].1, big);
+    assert!(emu::sd::read_dir(&card, "dtt-log").unwrap().is_none());
+}
+
 #[test]
 fn sd_update_refuses_a_damaged_image() {
     let d = tempfile::tempdir().unwrap();

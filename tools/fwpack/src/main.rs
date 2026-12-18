@@ -204,6 +204,11 @@ fn cmd_check(path: &str) -> Result<(), String> {
         "script writes only {}: ok",
         image::ALLOWED_TARGETS.join(", ")
     );
+    image::check_packtime(&p.script)?;
+    println!(
+        "script saves PackTime {} before saveenv: ok (the next power-on does not update again)",
+        p.packtime
+    );
     Ok(())
 }
 
@@ -231,6 +236,7 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     let p = image::parse(&img)?;
     image::check_trailer(&img)?;
     image::check_script(&p.script)?;
+    image::check_packtime(&p.script)?;
     for (name, want) in [
         ("kernel.es", kernel),
         ("rootfs.es", &slot[..]),

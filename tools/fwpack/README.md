@@ -52,10 +52,15 @@ is `voice/packs/en.dttvoice` (`voicegen pack`, voice/README.md).
 | `kernel.es` | stock uImage (≤ 0x240000, the bootcmd read) | KERNEL, RECOVERY |
 | `rootfs.es` | our `os/out/slot.img` (≤ 0x780000) | rootfs (slot A) |
 | `customer.es` | vendor squashfs (≤ 0x3500000) | customer |
-| `set_config` | — | `saveenv` (initrd_high/size/block as stock) |
+| `set_config` | — | `setenv PackTime <the image's>`, then `saveenv` (initrd_high/size/block as stock) |
 
 Unlike a stock image, ours never writes CIS, IPL\*, UBOOT\*, KEY_CUST, MISC or
-UBI and does not set `bootargs`/`bootcmd`. The camera keeps its own boot chain, its
+UBI and does not set `bootargs`/`bootcmd`. It does set `PackTime`, explicitly, right
+before the final `saveenv`. U-Boot updates only when the card's PackTime is
+newer than the env's. Stock U-Boot has a `setenv PackTime %s` of its own, but
+where it applies it is unknown. The owner's camera (modded U-Boot 1.0.19ww)
+ran the same update again on the next power-on, in a loop, with an image that
+left it to U-Boot (19 Dec 2026). The camera keeps its own boot chain, its
 factory data on MISC and `/config`. Its env already matches stock 2.2.31ww
 (Phase 0 `fw_printenv`). `pack` reads the written file back and runs the
 same checks as `check`.
@@ -63,7 +68,9 @@ same checks as `check`.
 `check` parses an image and verifies the trailer MD5 and file size, that every
 payload lies inside the file, and that the script is made only of allowed lines.
 Those are `fatload` to 0x21000000, `nand erase.part` / `nand write.e` to
-KERNEL, RECOVERY, rootfs or customer, the three initrd `setenv`s and `saveenv`.
+KERNEL, RECOVERY, rootfs or customer, the three initrd `setenv`s, `setenv
+PackTime` to the header's own value, and `saveenv`. It also checks that the
+script ends with `setenv PackTime <header PackTime>` and `saveenv`.
 `phase0-host fwcheck` is an independent second check.
 
 ## Not yet proven on hardware

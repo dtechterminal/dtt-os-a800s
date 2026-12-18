@@ -8,6 +8,12 @@
 //! unless `SKIPMD5.txt`, run only if the image PackTime is newer than the env's
 //! or `FORCEUPD.txt` is there (`forceupd=1` then blocks a repeat), `PackTime` set
 //! to the image's. Their exact order inside U-Boot is not known; this is a model.
+//!
+//! U-Boot's own `setenv PackTime %s` is modelled after the script, in RAM only:
+//! nothing saves it. That is the case the owner's camera showed (modded
+//! 1.0.19ww, 19 Dec 2026): an image whose script did not set PackTime itself
+//! was installed again on every power-on. So only a script that ends with
+//! `setenv PackTime …` and `saveenv` (tools/fwpack) stops the next update.
 
 use std::collections::HashMap;
 
@@ -79,8 +85,12 @@ pub struct SdCard<'a> {
 }
 
 impl SdCard<'_> {
+    /// FAT names are case-insensitive, and so is U-Boot's `fatload`.
     fn get(&self, name: &str) -> Option<&[u8]> {
-        self.files.iter().find(|(n, _)| *n == name).map(|(_, d)| *d)
+        self.files
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, d)| *d)
     }
 }
 
@@ -195,7 +205,6 @@ impl<'a> UBoot<'a> {
             return Ok(Update::NotNewer);
         }
         self.env.insert("SdUpgradeImage".into(), name.clone());
-        self.env.insert("PackTime".into(), p.packtime.clone());
         for line in p.script.lines() {
             let line = line.trim();
             if line.starts_with('%') {
@@ -206,6 +215,8 @@ impl<'a> UBoot<'a> {
             }
             self.run_list(line, 0, Some((name.as_str(), img)), true)?;
         }
+        // U-Boot's own `setenv PackTime %s`, after the script and not saved.
+        self.env.insert("PackTime".into(), p.packtime.clone());
         Ok(Update::Done)
     }
 

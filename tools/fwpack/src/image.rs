@@ -161,8 +161,11 @@ fn check_inputs(i: &Inputs) -> Result<(), String> {
 }
 
 /// The script must write only the allowed partitions and never touch the boot
-/// chain, KEY_CUST, MISC, UBI or the partition table (PLAN §8).
+/// chain, KEY_CUST, MISC, UBI or the partition table (PLAN §8). The one
+/// variable it may set besides the stock initrd ones is `PackTime`, and only
+/// to the image's own PackTime (the `#PackTime` header).
 pub fn check_script(script: &str) -> Result<(), String> {
+    let header = header_packtime(script);
     for line in script.lines() {
         let l = line.trim();
         if l.is_empty() || l.starts_with('#') || l.starts_with('%') {
@@ -176,6 +179,7 @@ pub fn check_script(script: &str) -> Result<(), String> {
             ["setenv", "initrd_high", "0x21000000"] => true,
             ["setenv", "initrd_size", "${filesize}"] => true,
             ["setenv", "initrd_block", "110"] => true,
+            ["setenv", "PackTime", t] => Some(*t) == header,
             ["saveenv"] => true,
             _ => false,
         };
@@ -184,6 +188,36 @@ pub fn check_script(script: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn header_packtime(script: &str) -> Option<&str> {
+    script
+        .lines()
+        .next()?
+        .strip_prefix("#PackTime ")?
+        .split_once(',')
+        .map(|(t, _)| t)
+}
+
+/// The script must record its own PackTime in the environment it saves: the
+/// last two commands are `setenv PackTime <header PackTime>` and `saveenv`.
+/// U-Boot only updates when the card's PackTime is newer than the env's, so
+/// without this a U-Boot that does not save PackTime itself (the owner's
+/// modded 1.0.19ww, 19 Dec 2026) runs the same update again on every power-on.
+pub fn check_packtime(script: &str) -> Result<(), String> {
+    let t = header_packtime(script).ok_or("no '#PackTime …,…' header")?;
+    let cmds: Vec<&str> = script
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('%'))
+        .collect();
+    let want = format!("setenv PackTime {t}");
+    match cmds.as_slice() {
+        [.., a, "saveenv"] if *a == want => Ok(()),
+        _ => Err(format!(
+            "script does not end with `{want}` then `saveenv`: the next power-on would update again"
+        )),
+    }
 }
 
 /// Build an SD update image that writes the stock kernel to KERNEL and RECOVERY,
@@ -231,9 +265,16 @@ pub fn pack(i: &Inputs) -> Result<Vec<u8>, String> {
         "nand erase.part customer\nnand write.e {LOAD_ADDR} customer {:#X}\n",
         i.vendor.len()
     );
-    s += "# File Partition: set_config\nsaveenv\n";
+    // PackTime explicitly, right before saveenv: stock U-Boot has a
+    // `setenv PackTime %s` of its own, but where it applies it is unknown, and
+    // the owner's camera updated again on the next power-on without this.
+    s += &format!(
+        "# File Partition: set_config\nsetenv PackTime {}\nsaveenv\n",
+        i.packtime
+    );
     s += END_OF_SCRIPT;
     check_script(&s)?;
+    check_packtime(&s)?;
     if s.len() > SCRIPT_AREA {
         return Err("script longer than the script area".into());
     }

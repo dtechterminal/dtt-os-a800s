@@ -1,0 +1,8 @@
+# Debug images only (DTT_DEBUG_SDLOG=1, os/docker/inside.sh adds this fragment).
+# `script` runs dtt-supervisor on a pty for the SD boot log (dtt-sdlog), so the
+# stock glibc programs keep line-buffering their output as on the console.
+CONFIG_SCRIPT=y
+# `fsync` of the log file after each write. A global `sync` would wait for
+# everything else being written (cardv's video on the same card, UBIFS) and
+# leave the last seconds before a reset out of the log.
+CONFIG_FSYNC=y

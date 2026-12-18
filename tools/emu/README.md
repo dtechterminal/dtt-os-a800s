@@ -7,7 +7,8 @@ goes onto the camera.
 | Stage | How it is emulated | Faithful to | Not covered |
 |---|---|---|---|
 | Flash | One file, 128 MiB SPI-NAND geometry (128 KiB blocks, 2 KiB pages, 64 B OOB), the camera's bad blocks. Built from the Phase 0 backup. | the owner's bytes in every partition, bad-block skipping | ECC, bit flips, SPI-NAND on-die ECC |
-| U-Boot | Host model (`src/uboot.rs`): ENV0 with CRC, the SD update script, `bootcmd` with the simple parser, `nand read.e/write.e/erase.part`, `fatload`, `bootm` (uImage magic + CRCs). | the commands our image and our boot script use; update rules from U-Boot's strings (PHASE0.md §8) | the real U-Boot binary; DC-power check; boot logo |
+| U-Boot | Host model (`src/uboot.rs`): ENV0 with CRC, the SD update check and script on every power-on, `bootcmd` with the simple parser, `nand read.e/write.e/erase.part`, `fatload`, `bootm` (uImage magic + CRCs). U-Boot's own `setenv PackTime` is applied after the script and never saved, as the owner's camera behaved (an image that left PackTime to U-Boot updated again on every power-on, 19 Dec 2026). | the commands our image and our boot script use; update rules from U-Boot's strings (PHASE0.md §8) | the real U-Boot binary; DC-power check; boot logo; where the real U-Boot applies its `setenv PackTime` |
+| SD card | One raw image (`src/sd.rs`): MBR, one FAT32 partition from 1 MiB, written and read on the host with `fatfs`. It holds `FW_DR2800.bin` and stays in for every power-on. In the guest it is the second virtio disk (`vdb`, `vdb1`), named by `dtt.sdlog=vdb1,vdb` on the command line for the debug image's logger. | the card U-Boot reads, the card Linux mounts vfat | the SD host and its timing; on the camera the SD driver is a stock module loaded by `bringup.sh`, here the disk is there from the start |
 | Kernel | Linux 7.3.9 for QEMU `virt` (Cortex-A7, 2 cores, 160 MiB: about the 110 MiB the camera leaves its userland, since this kernel is larger than the stock one). The stock uImage is checked by `bootm` but cannot run in QEMU (SigmaStar SoC). | the bootargs U-Boot passes, incl. `mtdparts=` and `ubi.mtd=` | the stock 4.9 kernel and its drivers |
 | NAND in Linux | nandsim, patched (`kernel/patches/`): named `nand0`, no ECC (a data-only page program leaves the OOB as it was, as a real chip does), the flash file as backing store with every write durable at once. | partition names and numbers, MTD ioctls, mtdblock, UBI/UBIFS on the real UBI image | — |
 | Write protect | The patch adds `/dev/apk_nand_protect`: it keeps the last value and logs every erase with that value and the process. `nandsim.protect_blocks=a-b,...` refuses those blocks unless the value is `0`. | that our code lowers it around its writes | what the real driver protects (unknown) |
@@ -59,9 +60,13 @@ in `info/ecc_before.txt`.
 boot:
 
 1. Builds the flash file from the backup.
-2. Runs the SD update. Checks the writes and the environment change, and that
-   CIS, IPL, UBOOT, KEY_CUST, MISC and UBI are byte-identical afterwards.
-3. Power-on 1, U-Boot: the stock `bootcmd`, `bootm`, and the initrd window.
+2. Makes the SD card (`sd.img`) with the image on it, and runs the SD update.
+   Checks the writes and the environment change, that ENV0 on flash records
+   the image's PackTime, and that CIS, IPL, UBOOT, KEY_CUST, MISC and UBI are
+   byte-identical afterwards.
+3. Power-on 1, U-Boot: with the card still in, the update check must say
+   "current image is updated, return!" (every power-on checks this). Then the
+   stock `bootcmd`, `bootm`, and the initrd window.
 4. Linux: partitions, mounts, device-node permissions, NAND protection,
    supervisor status, `dtt-updater status`. `/data` and `/pkg` must be bind
    mounts of the UBI volume `dtt` (`/data` noexec, `/pkg` not), and our
@@ -70,8 +75,15 @@ boot:
    the built-in pack (by sha256); if not, it must report none.
 5. `dtt-updater arm`.
 6. A clean reboot, then power-on 2 (our boot script if armed). `/data` must
-   persist.
-7. A power cut during a `/data` write, then power-on 3. `/data` must mount.
+   persist. A debug image (`DTT_DEBUG_SDLOG=1`, os/README.md) must have left
+   `/dtt-log/boot-1.txt` on the card. It must hold the rcS steps, cardv's own
+   output and its exit 139, `ctl status`, the system snapshots, and none of
+   the camera's passphrases. With a debug image, cardv runs to its first exit
+   before it is stopped (step 4).
+7. A power cut during a `/data` write, then power-on 3. `/data` must mount. A
+   debug image must have written `boot-1` to `boot-3`.
+
+The card's logs are copied to `sdlog/` in the work directory.
 
 ### The stock baseline
 

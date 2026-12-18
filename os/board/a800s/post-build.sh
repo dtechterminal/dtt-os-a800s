@@ -37,6 +37,39 @@ ln -sfn /customer/.vendor/bootconfig "$TARGET_DIR/bootconfig"
 ln -sfn /customer/.vendor/lib/ld-linux-armhf.so.3 "$TARGET_DIR/lib/ld-linux-armhf.so.3"
 mkdir -p "$TARGET_DIR/var/empty" "$TARGET_DIR/mnt/mmc" "$TARGET_DIR/misc"
 
+# 4b. Debug images only (DTT_DEBUG_SDLOG=1 os/build.sh): the SD boot log
+#     (os/README.md "Debug image"). rcS keys off /etc/dtt/debug-sdlog; inittab
+#     runs rcS and the supervisor through dtt-sdlog. A normal image must have
+#     none of it, and no busybox `script`.
+DBG_DIR=$(dirname "$0")/debug-sdlog
+if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
+	install -m 0755 "$DBG_DIR/dtt-sdlog" "$TARGET_DIR/usr/sbin/dtt-sdlog"
+	echo "DTT_DEBUG_SDLOG=1: boot log on the SD card (dtt-sdlog). Not a release image." \
+		> "$TARGET_DIR/etc/dtt/debug-sdlog"
+	sed -i \
+		-e 's|^::sysinit:/etc/init.d/rcS$|::sysinit:/usr/sbin/dtt-sdlog rcS|' \
+		-e 's|^::respawn:/usr/bin/dtt-supervisor --config /etc/dtt/services.toml$|::respawn:/usr/sbin/dtt-sdlog supervisor|' \
+		-e 's|^::shutdown:/bin/sync$|::shutdown:/usr/sbin/dtt-sdlog stop\n&|' \
+		"$TARGET_DIR/etc/inittab"
+	if ! grep -q '^::sysinit:/usr/sbin/dtt-sdlog rcS$' "$TARGET_DIR/etc/inittab" ||
+		! grep -q '^::respawn:/usr/sbin/dtt-sdlog supervisor$' "$TARGET_DIR/etc/inittab" ||
+		! grep -q '^::shutdown:/usr/sbin/dtt-sdlog stop$' "$TARGET_DIR/etc/inittab"; then
+		fail "debug: inittab lines not replaced"
+	fi
+	for opt in SCRIPT FSYNC; do
+		if ! grep -q "^CONFIG_$opt=y" "$BB_CONFIG"; then fail "debug: busybox CONFIG_$opt is not set"; fi
+	done
+else
+	# Buildroot never removes files from the target dir: a debug build before
+	# this one may have left these behind (the overlay restores inittab).
+	rm -f "$TARGET_DIR/usr/sbin/dtt-sdlog" "$TARGET_DIR/etc/dtt/debug-sdlog"
+	if grep -q dtt-sdlog "$TARGET_DIR/etc/inittab"; then fail "normal image inittab uses dtt-sdlog"; fi
+	for app in SCRIPT:usr/bin/script FSYNC:bin/fsync; do
+		if grep -q "^CONFIG_${app%%:*}=y" "$BB_CONFIG"; then fail "normal image busybox has debug applet ${app#*:}"; fi
+		rm -f "$TARGET_DIR/${app#*:}"
+	done
+fi
+
 # 5. Release identity read by dtt-updater (current version and counter).
 mkdir -p "$TARGET_DIR/etc/dtt"
 cat > "$TARGET_DIR/etc/dtt/release.json" <<JSON

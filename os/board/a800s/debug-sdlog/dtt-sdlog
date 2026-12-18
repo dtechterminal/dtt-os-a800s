@@ -1,0 +1,343 @@
+#!/bin/sh
+# dtt-sdlog: boot log on the SD card. DEBUG IMAGES ONLY: post-build.sh installs
+# it as /usr/sbin/dtt-sdlog when the image is built with DTT_DEBUG_SDLOG=1
+# (os/README.md "Debug image: boot log on the SD card"). The owner's camera has
+# no UART, so the card is the one thing we can read after the fact.
+#
+#   dtt-sdlog rcS         inittab sysinit: /etc/init.d/rcS, its output to the
+#                         console and the log
+#   dtt-sdlog daemon      started by rcS right after mdev: finds and mounts the
+#                         card, writes /dtt-log/boot-<n>.txt on it
+#   dtt-sdlog supervisor  inittab respawn: dtt-supervisor on a pty, its output
+#                         and that of every service to the console and the log
+#   dtt-sdlog stop        inittab shutdown, before the final sync and umount:
+#                         the daemon copies the rest, writes "clean shutdown",
+#                         syncs and unmounts the card. A reset never gets here.
+#
+# Nothing but the daemon writes to the card. Everything else appends to files
+# in RAM (STATE); the daemon copies new bytes to the card every second and
+# fsyncs the log file after each write (on vfat that also writes the FAT). So no service ever waits for the card: a slow card,
+# or no card, cannot block the supervisor (and so its watchdog pets) or cardv.
+#
+# The SD driver and vfat are stock modules that bringup.sh (cardv-wrapper)
+# loads after rcS, so on the camera the card appears only then. The daemon
+# looks for it every second, says so after 10 s, and keeps looking; what was
+# logged before then is written first, with the time it was logged.
+#
+# Secrets are never written: known passphrases (netd's hotspot and home
+# network, the stock nvconf Wi-Fi passphrase) are replaced by [redacted] in
+# everything that goes to the card. Keys are never read.
+
+STATE=/.dtt-sdlog            # on the initramfs: exists before rcS mounts /run
+MNT=/run/dtt-sdlog           # our own mount point; cardv mounts /mnt/mmc itself
+SUP="/usr/bin/dtt-supervisor --config /etc/dtt/services.toml"
+
+uptime_s() {
+	{ read -r up _ < /proc/uptime; } 2>/dev/null || up=?
+	echo "$up"
+}
+
+# ---------------------------------------------------------------- rcS
+run_rcs() {
+	mkdir -p "$STATE"
+	# No background job of rcS may keep this pipe open: tee would not end and
+	# init would wait for sysinit forever. rcS starts the daemon without it.
+	{ /etc/init.d/rcS; echo "rcS: exit status $?"; } 2>&1 | tee -a "$STATE/rcS.out"
+	: > "$STATE/rcS.done"
+}
+
+# ---------------------------------------------------------------- supervisor
+# busybox script: the supervisor and its services write to a pty, as they write
+# to the console in a normal image. On a pipe, glibc programs (cardv, zkgui)
+# would buffer their output and lose it when they crash. script exits when its
+# child exits, so init respawns this as it respawns the supervisor. stdin is
+# /dev/null: script must not take the console's input or put it in raw mode.
+run_supervisor() {
+	mkdir -p "$STATE"
+	echo "dtt-sdlog: starting dtt-supervisor (uptime $(uptime_s) s)" >> "$STATE/svc.out"
+	script -q -f -a -c "$SUP; echo \"dtt-sdlog: dtt-supervisor exited with status \$?\"" \
+		"$STATE/svc.out" < /dev/null
+}
+
+# ---------------------------------------------------------------- daemon
+devices() {
+	d="mmcblk0p1 mmcblk0"
+	for t in $(cat /proc/cmdline); do
+		case $t in dtt.sdlog=*) d=$(echo "${t#dtt.sdlog=}" | tr , ' ') ;; esac
+	done
+	echo "$d"
+}
+
+# Appends stdin to the card log, every line stamped with the uptime it was
+# copied at and its source, \r removed, known secrets redacted.
+stamp() {
+	awk -v up="$(uptime_s)" -v tag="$1" -v sf="$STATE/secrets" '
+	BEGIN { n = 0; while ((getline s < sf) > 0) if (length(s) >= 4) sec[++n] = s; close(sf) }
+	{
+		line = $0; sub(/\r$/, "", line)
+		for (i = 1; i <= n; i++) {
+			out = ""
+			while ((j = index(line, sec[i])) > 0) {
+				out = out substr(line, 1, j - 1) "[redacted]"
+				line = substr(line, j + length(sec[i]))
+			}
+			line = out line
+		}
+		printf "[%9s %s] %s\n", up, tag, line
+	}' >> "$LOG"
+}
+
+fsize() { set -- $(ls -ln "$1" 2>/dev/null); echo "${5:-0}"; }
+
+# New bytes of a RAM stream ($STATE/<name>.out) to the card.
+drain() {
+	src=$STATE/$1.out
+	[ -f "$src" ] || return 0
+	size=$(fsize "$src")
+	eval "off=\${off_$1:-0}"
+	[ "$size" -lt "$off" ] && off=0
+	[ "$size" -gt "$off" ] || return 0
+	tail -c +$((off + 1)) "$src" | head -c $((size - off)) | stamp "$2" || return 1
+	off=$size
+	# Keep RAM small: our own stream is ours alone; the services' stream is
+	# truncated now and then (a line written in that instant can be lost).
+	if [ "$1" = log ] || { [ "$1" = svc ] && [ "$off" -gt 262144 ]; }; then
+		: > "$src"
+		off=0
+	fi
+	eval "off_$1=\$off"
+}
+
+# Our own output: RAM first, copied to the card with the rest.
+say() { echo "dtt-sdlog: $*" >> "$STATE/log.out"; }
+
+# The passphrases to redact. `refresh_secrets nv` also asks the stock nvconf
+# (a vendor program, so at most once a minute); its answer is kept.
+refresh_secrets() {
+	(
+		umask 077
+		if [ "${1:-}" = nv ] && [ -x /customer/wifi/nvconf ]; then
+			for kv in "1 wireless.ap.wpa.psk" "0 Camera.Menu.WifiPasswd"; do
+				set -- $kv
+				v=$(LD_LIBRARY_PATH=/customer/.vendor/lib:/customer/wifi/lib \
+					/customer/wifi/nvconf get "$1" "$2" < /dev/null 2>/dev/null | tail -n 1)
+				v=${v#"$2="}
+				echo "${v%;;}"
+			done > "$STATE/secrets.nv"
+		fi
+		{
+			cat "$STATE/secrets.nv"
+			sed -n 's/^wpa_passphrase=//p' /run/netd/hostapd.conf /tmp/hostapd.conf
+			sed -n 's/^[[:space:]]*psk="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /run/netd/wpa_supplicant.conf
+			grep -o '"passphrase": *"[^"]*"' /data/netd/state.json | sed 's/^"passphrase": *"//; s/"$//'
+		} 2>/dev/null | sort -u > "$STATE/secrets.new"
+		mv "$STATE/secrets.new" "$STATE/secrets"
+	)
+}
+
+# Runs a command for at most $1 seconds (a hung supervisor must not stop the
+# log), its output to stdout. Done is a file, not `kill -0`: a finished child
+# stays a zombie until ash reaps it, and kill -0 still finds it.
+with_timeout() {
+	secs=$1
+	t=$((secs * 10))
+	shift
+	rm -f "$STATE/wt.rc"
+	("$@" > "$STATE/wt.out" 2>&1; echo $? > "$STATE/wt.rc") &
+	p=$!
+	while [ ! -f "$STATE/wt.rc" ] && [ "$t" -gt 0 ]; do
+		usleep 100000
+		t=$((t - 1))
+	done
+	cat "$STATE/wt.out"
+	if [ -f "$STATE/wt.rc" ]; then
+		wait "$p"
+		return "$(cat "$STATE/wt.rc")"
+	fi
+	kill "$p" 2>/dev/null
+	echo "(timed out after $secs s)"
+	return 124
+}
+
+# The kernel log since the last call (all of it the first time), by timestamp,
+# or by line count if the kernel prints none.
+dmesg_new() {
+	last=-1
+	lastn=0
+	[ -f "$STATE/dmesg.pos" ] && read -r last lastn < "$STATE/dmesg.pos"
+	dmesg 2>&1 | awk -v last="$last" -v lastn="$lastn" -v out="$STATE/dmesg.pos" '
+	{
+		if (match($0, /^\[ *[0-9]+\.[0-9]+\]/)) {
+			ts = 1; t = substr($0, 2, RLENGTH - 2) + 0; show = t > last
+			if (t > max) max = t
+		}
+		if (ts ? show : NR > lastn) print
+	}
+	END { if (!ts) max = last; print max, NR > out }'
+}
+
+watchdog_state() {
+	for d in /sys/class/watchdog/*; do
+		[ -d "$d" ] || continue
+		for a in identity state status timeout timeleft pretimeout bootstatus nowayout; do
+			[ -r "$d/$a" ] && echo "$d/$a: $(cat "$d/$a" 2>&1)"
+		done
+	done
+	ls -l /dev/watchdog* 2>&1
+}
+
+snap_early() {
+	echo "=== early (rcS, after mdev): uptime $(uptime_s) s"
+	echo "--- /etc/dtt/release.json"; cat /etc/dtt/release.json
+	echo "--- uname -a"; uname -a
+	echo "--- /proc/cmdline"; cat /proc/cmdline
+	echo "--- /proc/mtd"; cat /proc/mtd
+	echo "--- ls -l /dev/mtd*"; ls -l /dev/mtd* 2>&1
+	echo "--- /proc/mounts"; cat /proc/mounts
+	echo "--- kernel.panic"; cat /proc/sys/kernel/panic
+	echo "--- watchdog (the supervisor opens /dev/watchdog; this never does)"; watchdog_state
+	if [ -d /sys/fs/pstore ] && mount -t pstore pstore /sys/fs/pstore 2>/dev/null; then
+		echo "--- pstore (what the previous boot left)"
+		for f in /sys/fs/pstore/*; do [ -f "$f" ] && { echo "-- $f"; cat "$f"; }; done
+		umount /sys/fs/pstore
+	else
+		echo "--- pstore: none"
+	fi
+	echo "--- dmesg at start"; dmesg_new
+}
+
+snap_after_rcs() {
+	echo "=== after rcS: uptime $(uptime_s) s"
+	echo "--- /proc/mounts"; cat /proc/mounts
+	echo "--- ls -l /dev/mtd* /dev/ubi*"; ls -l /dev/mtd* /dev/ubi* 2>&1
+	echo "--- ubinfo -a"
+	ubinfo -a 2>&1 || for v in /sys/class/ubi/*; do
+		echo "$v: $(cat "$v/name" "$v/reserved_ebs" "$v/data_bytes" 2>/dev/null | tr '\n' ' ')"
+	done
+	echo "--- df -k"; df -k 2>&1
+	echo "--- U-Boot environment (PackTime and the boot variables)"
+	fw_printenv 2>&1 | grep -E '^(PackTime|SdUpgradeImage|forceupd|bootcmd|bootargs|initrd_[a-z]+|dtt_[a-z0-9_]+)='
+	echo "--- /proc/meminfo"; head -n 8 /proc/meminfo
+}
+
+snap_pass() {
+	echo "=== pass: $(date '+%Y-%m-%d %H:%M:%S') uptime $(uptime_s) s; $(uptime)"
+	echo "--- dmesg (new)"; dmesg_new
+	echo "--- dtt-supervisor ctl status"; with_timeout 5 $SUP ctl status 2>&1
+	echo "--- ps"; ps -o pid,ppid,user,vsz,args 2>/dev/null || ps
+	echo "--- free"; free
+	echo "--- watchdog"; watchdog_state
+}
+
+# Mounts the card at our own mount point and opens the next free boot-<n>.txt.
+open_card() {
+	mkdir -p "$MNT"
+	for d in $(devices); do
+		[ -b "/dev/$d" ] || continue
+		mountpoint -q "$MNT" || mount -t vfat -o rw,noatime,nosuid,nodev,noexec "/dev/$d" "$MNT" 2>/dev/null || continue
+		mkdir -p "$MNT/dtt-log" || { umount "$MNT"; continue; }
+		n=1
+		for f in "$MNT"/dtt-log/boot-*.txt; do
+			b=${f##*/boot-}
+			b=${b%.txt}
+			case $b in '' | *[!0-9]*) ;; *) [ "$b" -ge "$n" ] && n=$((b + 1)) ;; esac
+		done
+		LOG=$MNT/dtt-log/boot-$n.txt
+		{
+			echo "DTT OS debug boot log, boot $n (dtt-sdlog; DTT_DEBUG_SDLOG=1 image)"
+			echo "card /dev/$d mounted at $MNT at uptime $(uptime_s) s (looked for it for $((${up:-0} - t0)) s)"
+			echo "[uptime-when-copied source] line; sources: log = dtt-sdlog, rcS = /etc/init.d/rcS,"
+			echo "svc = dtt-supervisor and every service it runs (cardv, stock-ui, ours). Copied every second."
+		} >> "$LOG" && fsync "$LOG"
+		say "card /dev/$d mounted, writing $LOG"
+		return 0
+	done
+	return 1
+}
+
+run_daemon() {
+	mkdir -p "$STATE"
+	echo $$ > "$STATE/daemon.pid"
+	t0=$(uptime_s)
+	t0=${t0%.*}
+	LOG=
+	term=
+	told=
+	after_rcs=
+	nv_last=-60
+	next=0
+	rm -f "$STATE/stop"
+	say "started at uptime $(uptime_s) s, looking for the card on: $(devices)"
+	refresh_secrets
+	snap_early >> "$STATE/log.out" 2>&1
+	while :; do
+		up=$(uptime_s)
+		up=${up%.*}
+		[ -f "$STATE/stop" ] && term=1
+		if [ -z "$LOG" ] && [ -z "${card_gone:-}" ]; then
+			open_card
+			if [ -z "$LOG" ] && [ -z "$told" ] && [ $((up - t0)) -ge 10 ]; then
+				say "no card after 10 s; still looking (the SD driver is a stock module bringup.sh loads)"
+				told=1
+			fi
+		fi
+		if [ -z "$after_rcs" ] && [ -f "$STATE/rcS.done" ]; then
+			# /customer and /config are mounted now: the stock passphrase too.
+			after_rcs=1
+			refresh_secrets nv
+			nv_last=$up
+			snap_after_rcs >> "$STATE/log.out" 2>&1
+		fi
+		if [ -z "$term" ] && [ "$up" -ge "$next" ]; then
+			if [ -n "$after_rcs" ] && [ $((up - nv_last)) -ge 60 ]; then
+				refresh_secrets nv
+				nv_last=$up
+			else
+				refresh_secrets
+			fi
+			snap_pass >> "$STATE/log.out" 2>&1
+			# Every 5 s for the first 10 minutes, then every 30 s.
+			if [ "$up" -lt 600 ]; then next=$((up + 5)); else next=$((up + 30)); fi
+		fi
+		[ -n "$term" ] && say "clean shutdown at uptime $(uptime_s) s (reboot or poweroff through busybox init; a reset never writes this)"
+		if [ -n "$LOG" ]; then
+			if drain log log && drain rcS rcS && drain svc svc; then
+				fsync "$LOG"
+			elif ! mountpoint -q "$MNT"; then
+				# Unmounted under us (shutdown's umount -a): never remount.
+				LOG=
+				card_gone=1
+				say "card unmounted at uptime $(uptime_s) s; no more card writes this boot"
+			fi
+		fi
+		if [ -n "$term" ]; then
+			[ -n "$LOG" ] && umount "$MNT" 2>/dev/null
+			rm -f "$STATE/daemon.pid"
+			exit 0
+		fi
+		sleep 1
+	done
+}
+
+# inittab shutdown: let the daemon finish (it unmounts the card), at most 10 s.
+# A file, not a signal: the daemon looks for it on every pass (at most 1 s).
+run_stop() {
+	[ -f "$STATE/daemon.pid" ] || return 0
+	: > "$STATE/stop"
+	i=0
+	while [ -f "$STATE/daemon.pid" ] && [ $i -lt 100 ]; do
+		usleep 100000
+		i=$((i + 1))
+	done
+}
+
+case ${1:-} in
+rcS) run_rcs ;;
+supervisor) run_supervisor ;;
+daemon) run_daemon ;;
+stop) run_stop ;;
+*)
+	echo "usage: dtt-sdlog rcS|supervisor|daemon|stop" >&2
+	exit 2
+	;;
+esac

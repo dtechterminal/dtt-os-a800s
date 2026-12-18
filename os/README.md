@@ -13,6 +13,7 @@ os/build.sh                      # cargo-builds our ARMv7 binaries, then Buildro
 DTT_SKIP_CARGO=1 os/build.sh     # reuse os/out/bins
 DTT_RELEASE_VERSION=1.2.0 DTT_RELEASE_COUNTER=42 os/build.sh   # release identity (/etc/dtt/release.json)
 DTT_REQUIRE_ALL=n os/build.sh    # allow a missing binary (layout tests only; never a release)
+DTT_DEBUG_SDLOG=1 os/build.sh    # debug image: boot log on the SD card (below; never a release)
 ```
 
 1. `cargo build --release --locked --target armv7-unknown-linux-musleabihf -p dtt-supervisor -p dtt-updater -p camweb -p netd`. These are static musl binaries linked with `rust-lld`, so no cross C toolchain is needed. They are copied to `os/out/bins/`.
@@ -135,6 +136,31 @@ Not designed in detail until Phase 0 confirms the layout. It must write only:
 - ENV, through `dtt-updater arm`, which keeps the stock `bootcmd` in `dtt_stock_bootcmd`
 
 It never writes IPL, IPL_CUST, UBOOT, CIS or KEY_CUST, and never uses a vendor flashing tool that does. Recovery stays the stock SD-card path (`FW_DR2800.bin` + `FORCEUPD.txt`, PLAN §8). That path restores the stock firmware and environment, including the stock `bootcmd`.
+
+## Debug image: boot log on the SD card
+
+The owner's camera has no UART. `DTT_DEBUG_SDLOG=1 os/build.sh` builds an image whose only extra is a boot log on the card, read off it afterwards. A normal image has none of it: `post-build.sh` installs it only with the switch and fails a normal build that still has any of it. `sizes.txt` says `DEBUG IMAGE`.
+
+| | |
+|---|---|
+| Files | `/usr/sbin/dtt-sdlog` (`board/a800s/debug-sdlog/`), `/etc/dtt/debug-sdlog` (the flag rcS checks), busybox `script` and `fsync` (`debug-sdlog/busybox.fragment`, added by `docker/inside.sh`; busybox is rebuilt whenever the mode changes) |
+| inittab | `::sysinit:/usr/sbin/dtt-sdlog rcS` and `::respawn:/usr/sbin/dtt-sdlog supervisor` instead of rcS and the supervisor; `::shutdown:/usr/sbin/dtt-sdlog stop` after the supervisor's `ctl shutdown`, before `sync` and `umount -a -r` |
+| rcS | every command is `step …`. A debug image prints `rcS: [<exit status>] <command>`; a normal one only runs it. Messages go through `say`, to the console as before |
+| Output | `/dtt-log/boot-<n>.txt` on the card, `n` the next free number. Every line is `[<uptime> <source>] …`: `log` (the daemon's snapshots), `rcS`, `svc` (dtt-supervisor and every service it runs: cardv, stock-ui, ours) |
+| Content | At start: `release.json`, `uname`, `/proc/cmdline`, `/proc/mtd`, `ls -l /dev/mtd*`, `/proc/mounts`, `kernel.panic`, the watchdog's sysfs, pstore if the kernel has one, all of dmesg. After rcS: mounts, `/dev/mtd*` and `/dev/ubi*`, `ubinfo -a` (or `/sys/class/ubi`), `df`, the U-Boot variables `PackTime`, `SdUpgradeImage`, `forceupd`, `bootcmd`, `bootargs`, `initrd_*`, `dtt_*`, meminfo. Every 5 s for 10 minutes, then every 30 s: date, uptime, new dmesg lines, `ctl status`, `ps`, `free`, watchdog |
+| Secrets | none: netd's hotspot and home passphrases and the stock nvconf Wi-Fi passphrase (`wireless.ap.wpa.psk`, `Camera.Menu.WifiPasswd`) are replaced by `[redacted]` in everything written. Keys are never read |
+
+How it works, and why:
+
+- **Nothing waits for the card.** rcS and the supervisor's output are appended to files in RAM (`/.dtt-sdlog/`, on the initramfs, so it exists before `/run`). One daemon, started by rcS right after `mdev -s`, copies new bytes to the card every second and runs `fsync` on the log file after each write (on vfat that also writes the FAT; a global `sync` would wait for cardv's video and UBIFS). A slow card, or none, cannot block the supervisor (and so its watchdog pets) or cardv. A watchdog reset loses at most the last second. The services' RAM file is cut back after 256 KiB; a line written in that instant can be lost.
+- **The card appears only after rcS on the camera.** The SD driver (`kdrv_sdmmc`, `mmc_core`, `mmc_block`) and vfat are stock modules that `bringup.sh` loads when cardv-wrapper starts. So the daemon does not hold rcS up: it looks every second, notes when 10 s have passed, and keeps looking. Everything logged before then is written first, stamped with the time it was copied. If the board resets before bringup loads the SD driver, nothing reaches the card.
+- **Its own mount.** The card is mounted vfat at `/run/dtt-sdlog` (`rw,noatime,nosuid,nodev,noexec`), not `/mnt/mmc`. When cardv mounts the same card at `/mnt/mmc`, Linux gives it the same superblock, so cardv's own mount options for it are ignored. The daemon never remounts the card once it is unmounted (shutdown's `umount -a -r`).
+- **A pty for the services.** `dtt-sdlog supervisor` runs dtt-supervisor under busybox `script` with stdin `/dev/null`. The services write to a pty, as they write to the console in a normal image. On a pipe, glibc programs (cardv, zkgui) would buffer their output and lose it when they crash. `script` exits when the supervisor exits, so init respawns it as before. The supervisor's exit status is logged.
+- **Nothing else changes.** The supervisor configuration is the same, including `critical_down_reset_s = 300`, so the log shows the real behaviour.
+
+- **Clean shutdown or reset.** On a reboot or poweroff through init, `dtt-sdlog stop` has the daemon copy the rest, write `dtt-sdlog: clean shutdown`, sync and unmount the card (it waits at most 10 s). A watchdog reset, a kernel panic (`kernel.panic = 5`) or a power cut never writes that line.
+
+Reading it: power off, take the card out, read `dtt-log/boot-*.txt` on a computer. The highest number is the last boot. A boot whose log does not end with `clean shutdown` ended in a reset or a power cut; its last lines are the last second before it. `dtt-emu verify` checks all of this on an emulated card (tools/emu/README.md).
 
 ## SD card access
 

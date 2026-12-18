@@ -14,6 +14,18 @@ if [ "$DTT_REQUIRE_ALL" != y ]; then
 	sed -i 's/^BR2_PACKAGE_DTT_BINS_REQUIRE_ALL=y/# BR2_PACKAGE_DTT_BINS_REQUIRE_ALL is not set/' output/.config
 	make -C output olddefconfig
 fi
+# Debug image (DTT_DEBUG_SDLOG=1): busybox also gets the debug fragment
+# (`script`, `fsync`). busybox is rebuilt whenever the mode differs from the last build,
+# so a normal image never keeps the debug applet.
+DEBUG_SDLOG=${DTT_DEBUG_SDLOG:-0}
+if [ "$DEBUG_SDLOG" = 1 ]; then
+	sed -i 's|^\(BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="[^"]*\)"|\1 /os/board/a800s/debug-sdlog/busybox.fragment"|' output/.config
+	make -C output olddefconfig
+fi
+if [ "$(cat output/.dtt-debug-sdlog 2>/dev/null)" != "$DEBUG_SDLOG" ]; then
+	make -C output busybox-dirclean
+	echo "$DEBUG_SDLOG" > output/.dtt-debug-sdlog
+fi
 # Our binaries change on every build: always reinstall them.
 make -C output dtt-bins-dirclean
 make -C output -j"$(nproc)"

@@ -3,27 +3,55 @@
 # dtt-supervisor, not here. Steps that need Phase 0 facts are marked PHASE0.
 set -u
 
-mkdir -p /dev/pts /dev/shm /run /tmp
-mount -t devtmpfs devtmpfs /dev 2>/dev/null || mount -t tmpfs -o mode=0755,nosuid mdev /dev
-mkdir -p /dev/pts /dev/shm
-mount -t devpts -o gid=5,mode=620,ptmxmode=0666 devpts /dev/pts
-mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
-mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
-mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+# Debug images only (DTT_DEBUG_SDLOG=1 os/build.sh; os/README.md "Debug image"):
+# `step` reports every command with its exit status and `say` writes to stdout,
+# which `dtt-sdlog rcS` (inittab) copies to the console and the SD boot log.
+# fd 3 is that stdout, so steps whose own output is discarded are still
+# reported. In a normal image `step` only runs the command and `say` writes to
+# the console, as before.
+DBG=
+if [ -e /etc/dtt/debug-sdlog ]; then
+	DBG=1
+	exec 3>&1
+fi
+step() {
+	"$@"
+	rc=$?
+	[ -n "$DBG" ] && echo "rcS: [$rc] $*" >&3
+	return $rc
+}
+say() {
+	if [ -n "$DBG" ]; then echo "rcS: $*"; else echo "rcS: $*" > /dev/console; fi
+}
+
+step mkdir -p /dev/pts /dev/shm /run /tmp
+step mount -t devtmpfs devtmpfs /dev 2>/dev/null || step mount -t tmpfs -o mode=0755,nosuid mdev /dev
+step mkdir -p /dev/pts /dev/shm
+step mount -t devpts -o gid=5,mode=620,ptmxmode=0666 devpts /dev/pts
+step mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
+step mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+step mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
 # /var/lock is a link to /run/lock; it can only be made once /run is mounted.
-mkdir -p /run/lock
+step mkdir -p /run/lock
 # Control sockets (supervisor, updater, camweb): services in dtt-ctl create their
 # own; the sticky bit stops one from removing another's.
-mkdir -p /run/dtt && chown root:dtt-ctl /run/dtt && chmod 1775 /run/dtt
+step mkdir -p /run/dtt && step chown root:dtt-ctl /run/dtt && step chmod 1775 /run/dtt
 # The updater's own: the fw_printenv/fw_setenv lock and script (updater/src/env.rs).
-mkdir -p /run/dtt/updater && chown updater:updater /run/dtt/updater && chmod 0700 /run/dtt/updater
+step mkdir -p /run/dtt/updater && step chown updater:updater /run/dtt/updater && step chmod 0700 /run/dtt/updater
 # netd's own (it runs as netd and cannot create it under /run): socket, leases, wpa.
-mkdir -p /run/netd && chown netd:netd /run/netd && chmod 0700 /run/netd
+step mkdir -p /run/netd && step chown netd:netd /run/netd && step chmod 0700 /run/netd
 
 # /dev via mdev; mdev.conf runs `dtt-updater mtd-perms` for every MTD node, which
 # removes writable nodes of the boot chain and KEY_CUST (updater/README.md).
 echo /sbin/mdev > /proc/sys/kernel/hotplug
-mdev -s
+step mdev -s
+
+# Debug images: the SD boot log starts here. The daemon must not hold rcS's
+# stdout (a pipe to tee in `dtt-sdlog rcS`), or sysinit would never end.
+if [ -n "$DBG" ]; then
+	/usr/sbin/dtt-sdlog daemon < /dev/null > /dev/console 2>&1 3>&- &
+	say "dtt-sdlog daemon started (pid $!)"
+fi
 
 # UBI: the stock kernel command line already attaches it (`ubi.mtd=UBI,2048`,
 # PHASE0.md step 3). Create our volumes on first boot, then mount them.
@@ -38,34 +66,35 @@ mdev -s
 # A bind mount starts with the source mount's flags (noexec here), and busybox
 # remount adds the given options to those in /proc/mounts, so /pkg needs an
 # explicit exec (dtt-emu checks both in /proc/mounts and by running a program).
-ubinfo -d 0 -N dtt >/dev/null 2>&1 || ubimkvol /dev/ubi0 -N dtt -S 76 \
-	|| echo "rcS: cannot create UBI volume dtt" > /dev/console
-mkdir -p /data /pkg /config /run/dtt-vol
-if mount -t ubifs -o nosuid,nodev,noexec ubi0:dtt /run/dtt-vol; then
-	mkdir -p /run/dtt-vol/data /run/dtt-vol/pkg
-	mount -o bind /run/dtt-vol/data /data && mount -o remount,bind,nosuid,nodev,noexec /data \
-		|| echo "rcS: /data not mounted" > /dev/console
-	mount -o bind /run/dtt-vol/pkg /pkg && mount -o remount,bind,nosuid,nodev,exec /pkg \
-		|| echo "rcS: /pkg not mounted" > /dev/console
-	umount /run/dtt-vol && rmdir /run/dtt-vol
+step ubinfo -d 0 -N dtt >/dev/null 2>&1 || step ubimkvol /dev/ubi0 -N dtt -S 76 \
+	|| say "cannot create UBI volume dtt"
+step mkdir -p /data /pkg /config /run/dtt-vol
+if step mount -t ubifs -o nosuid,nodev,noexec ubi0:dtt /run/dtt-vol; then
+	step mkdir -p /run/dtt-vol/data /run/dtt-vol/pkg
+	step mount -o bind /run/dtt-vol/data /data && step mount -o remount,bind,nosuid,nodev,noexec /data \
+		|| say "/data not mounted"
+	step mount -o bind /run/dtt-vol/pkg /pkg && step mount -o remount,bind,nosuid,nodev,exec /pkg \
+		|| say "/pkg not mounted"
+	step umount /run/dtt-vol && step rmdir /run/dtt-vol
 else
-	echo "rcS: UBI volume dtt not mounted" > /dev/console
+	say "UBI volume dtt not mounted"
 fi
 # Stock settings for the stock recorder (Phase 1 only, CONTRACTS "nvconf").
-mount -t ubifs -o nosuid,nodev ubi0:miservice /config || true
+step mount -t ubifs -o nosuid,nodev ubi0:miservice /config || true
 
 # Keys and state live only on /data (PLAN §11 S6), never on the SD card.
-mkdir -p /data/camweb /data/netd /data/updater
-chown camweb:camweb /data/camweb && chmod 0700 /data/camweb
-chown netd:netd /data/netd && chmod 0700 /data/netd
-chown updater:updater /data/updater && chmod 0700 /data/updater
+step mkdir -p /data/camweb /data/netd /data/updater
+step chown camweb:camweb /data/camweb && step chmod 0700 /data/camweb
+step chown netd:netd /data/netd && step chmod 0700 /data/netd
+step chown updater:updater /data/updater && step chmod 0700 /data/updater
 
 # Vendor read-only image (stock media stack, Wi-Fi driver, stock UI): built on
 # the owner's computer from the owner's own firmware, never distributed
 # (os/README.md "Vendor image").
-mkdir -p /customer
+step mkdir -p /customer
 VENDOR_MTD=$(grep '"customer"' /proc/mtd | cut -d: -f1 | tr -dc 0-9)
-mount -t squashfs -o ro "/dev/mtdblock$VENDOR_MTD" /customer || echo "rcS: vendor image not mounted" > /dev/console
+[ -n "$DBG" ] && say "customer partition: mtd${VENDOR_MTD}"
+step mount -t squashfs -o ro "/dev/mtdblock$VENDOR_MTD" /customer || say "vendor image not mounted"
 
 # Kernel hardening that the 4.9 kernel supports.
 echo 2 > /proc/sys/kernel/kptr_restrict 2>/dev/null
@@ -75,5 +104,5 @@ echo 1 > /proc/sys/fs/protected_hardlinks 2>/dev/null
 # A kernel panic reboots (and so counts as a failed trial boot, updater/README.md).
 echo 5 > /proc/sys/kernel/panic
 
-hostname -F /etc/hostname
+step hostname -F /etc/hostname
 exit 0

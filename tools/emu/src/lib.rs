@@ -6,11 +6,13 @@
 //! - [`uboot`]: ENV0, the SD-card update script and `bootcmd`.
 //! - [`qemu`]: Linux on the emulator kernel with the image U-Boot loaded.
 //! - [`phase0`]: a flash file from the owner's Phase 0 backup.
+//! - [`sd`]: the SD card, a FAT image (U-Boot's update file, the debug boot log).
 
 pub mod mtdparts;
 pub mod nand;
 pub mod phase0;
 pub mod qemu;
+pub mod sd;
 pub mod stock;
 pub mod uboot;
 pub mod uimage;
@@ -42,3 +44,9 @@ pub fn linux_cmdline(bootargs: &str, protect_blocks: Option<&str>, verbose: bool
     }
     v.join(" ")
 }
+
+/// Where the emulated card appears in the guest: the second virtio disk, its
+/// first partition, then the whole disk (the camera's `mmcblk0p1`, `mmcblk0`).
+/// The debug image's SD logger reads this from the command line (`dtt.sdlog=`,
+/// os/board/a800s/debug-sdlog/dtt-sdlog); without it it looks for mmcblk0.
+pub const SD_GUEST_DEVS: &str = "vdb1,vdb";

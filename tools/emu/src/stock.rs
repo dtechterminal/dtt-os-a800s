@@ -68,7 +68,7 @@ fn steps(o: &Opts, settle: Duration, flash: &Path, r: &mut Report) -> Result<(),
     drop(f);
 
     r.section("2. Power-on 1: U-Boot (the camera's own environment)");
-    let Some(mut b1) = power_on(o, flash, 1, true, r)? else {
+    let Some(mut b1) = power_on(o, flash, 1, true, None, r)? else {
         return Ok(());
     };
     let names = cpio_names(&b1.booted.initrd).unwrap_or_default();
@@ -116,7 +116,7 @@ fn steps(o: &Opts, settle: Duration, flash: &Path, r: &mut Report) -> Result<(),
     r.note("partitions the stock boot changed", &format!("{changed:?}"));
 
     r.section("5. Power-on 2 after the clean reboot");
-    let Some(mut b2) = power_on(o, flash, 2, true, r)? else {
+    let Some(mut b2) = power_on(o, flash, 2, true, None, r)? else {
         return Ok(());
     };
     linux_checks(&mut b2.q, settle, r, 2);

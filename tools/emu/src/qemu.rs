@@ -36,6 +36,9 @@ pub struct Launch {
     pub watchdog: bool,
     /// A virtio console (hvc0) on this Unix socket, for the emulator's shell.
     pub shell_socket: Option<PathBuf>,
+    /// The SD card image (src/sd.rs) as a second virtio disk, `vdb` in the
+    /// guest; the flash stays `vda` (guest/preinit). verify checks both.
+    pub sd: Option<PathBuf>,
 }
 
 pub struct Qemu {
@@ -59,6 +62,21 @@ impl Qemu {
             .arg("-initrd")
             .arg(&l.initrd)
             .args(["-append", &l.cmdline])
+            // QEMU `virt` hands out virtio-mmio slots so that the device given
+            // last is the guest's first (vda): the card goes before the flash,
+            // which must stay vda (guest/preinit).
+            .args(match &l.sd {
+                Some(p) => vec![
+                    "-drive".to_string(),
+                    format!(
+                        "file={},if=none,format=raw,id=sd,cache=writethrough",
+                        p.display()
+                    ),
+                    "-device".into(),
+                    "virtio-blk-device,drive=sd".into(),
+                ],
+                None => vec![],
+            })
             .arg("-drive")
             .arg(format!(
                 "file={},if=none,format=raw,id=flash,cache=writethrough",

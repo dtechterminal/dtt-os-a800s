@@ -3,6 +3,7 @@
 #
 #   os/build.sh                 # cargo-build our binaries, then Buildroot
 #   DTT_SKIP_CARGO=1 os/build.sh
+#   DTT_DEBUG_SDLOG=1 os/build.sh   # debug image: boot log on the SD card (README)
 #
 # Output: os/out/ (images, sizes.txt, licence manifest). Buildroot's own output
 # and download cache live in the Docker volume dtt-os-br (case-sensitive, fast).
@@ -46,4 +47,5 @@ docker run --rm \
 	-e DTT_RELEASE_VERSION="${DTT_RELEASE_VERSION:-0.0.0-dev}" \
 	-e DTT_RELEASE_COUNTER="${DTT_RELEASE_COUNTER:-0}" \
 	-e DTT_REQUIRE_ALL="${DTT_REQUIRE_ALL:-y}" \
+	-e DTT_DEBUG_SDLOG="${DTT_DEBUG_SDLOG:-0}" \
 	"$IMAGE" sh /os/docker/inside.sh

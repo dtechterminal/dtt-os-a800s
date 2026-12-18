@@ -17,8 +17,11 @@ path = "src/lib.rs"
 [dependencies]
 dtt-updater = { path = "../../updater" }
 dtt-fwpack = { path = "../fwpack" }
+# The SD card image (src/sd.rs): FAT written and read on the host. No chrono.
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 flate2 = "1.1.11"
 sha2 = "0.11.3"
 
 [dev-dependencies]
+md-5 = "0.11.0"
 tempfile = "3.27.0"

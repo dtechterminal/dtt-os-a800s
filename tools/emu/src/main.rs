@@ -115,6 +115,7 @@ fn run(a: &[String]) -> Result<bool, String> {
                 mem_mb: emu::qemu::GUEST_MEM_MB,
                 watchdog: true,
                 shell_socket: None,
+                sd: None,
             };
             eprintln!("linux> {}", l.cmdline);
             // Interactive: QEMU with the console on this terminal.

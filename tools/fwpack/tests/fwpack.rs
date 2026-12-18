@@ -56,6 +56,53 @@ fn pack_round_trip() {
     assert_eq!(&img[marker_at..n], b"12345678#PackTime 202612");
     assert!(img.ends_with(format!(" FILE_SIZE={n}\n").as_bytes()));
     image::check_script(&p.script).unwrap();
+    image::check_packtime(&p.script).unwrap();
+}
+
+/// Every image records its own PackTime right before the final saveenv, so the
+/// next power-on finds it "not newer" and boots instead of updating again.
+#[test]
+fn script_saves_its_packtime_last() {
+    let (img, ..) = packed();
+    let p = image::parse(&img).unwrap();
+    let tail: Vec<&str> = p.script.lines().rev().take(4).collect();
+    assert_eq!(
+        tail,
+        [
+            image::END_OF_SCRIPT.trim_end(),
+            "saveenv",
+            "setenv PackTime 20261218203000",
+            "# File Partition: set_config",
+        ]
+    );
+    assert_eq!(p.script.matches("PackTime").count(), 2, "{}", p.script);
+}
+
+#[test]
+fn check_packtime_refuses_missing_wrong_or_misplaced() {
+    let h = "#PackTime 20261218203000,spinand\n";
+    let e = image::END_OF_SCRIPT;
+    let ok = |body: &str| image::check_packtime(&format!("{h}{body}{e}")).is_ok();
+    assert!(ok("setenv PackTime 20261218203000\nsaveenv\n"));
+    assert!(!ok("saveenv\n"), "missing");
+    assert!(
+        !ok("setenv PackTime 20261218203001\nsaveenv\n"),
+        "not the header's"
+    );
+    assert!(
+        !ok("setenv PackTime 20261218203000\n"),
+        "not followed by saveenv"
+    );
+    assert!(
+        !ok("setenv PackTime 20261218203000\nsaveenv\nnand erase.part customer\n"),
+        "saveenv not last"
+    );
+    // The line itself: only the header's own PackTime is an allowed command.
+    let line = |l: &str| image::check_script(&format!("{h}{l}\n{e}")).is_ok();
+    assert!(line("setenv PackTime 20261218203000"));
+    assert!(!line("setenv PackTime 20991231235959"));
+    assert!(!line("setenv PackTime"));
+    assert!(!line("setenv PackTime 20261218203000 x"));
 }
 
 #[test]
@@ -85,6 +132,8 @@ fn check_script_refuses_dangerous_lines() {
         "ubi create edog 0x1000000",
         "setenv bootcmd 'x'",
         "setenv mtdparts x",
+        "setenv PackTime 99999999999999",
+        "setenv forceupd 0",
         "mtdparts del CIS",
         "nand erase.part KEY_CUST",
         "nand erase.part MISC",

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::nand::Nand;
 use crate::qemu::{Launch, Qemu};
 use crate::uboot::{Booted, SdCard, UBoot, Update};
-use crate::{linux_cmdline, mtdparts, phase0};
+use crate::{SD_GUEST_DEVS, linux_cmdline, mtdparts, phase0, sd};
 
 pub struct Opts {
     pub backup: PathBuf,
@@ -162,11 +162,62 @@ pub(crate) struct Boot {
     pub(crate) booted: Booted,
 }
 
+/// The files U-Boot's update check looks for on the card.
+const SD_UPDATE_FILES: [&str; 3] = ["FW_DR2800.bin", "FORCEUPD.txt", "SKIPMD5.txt"];
+
+/// U-Boot's update check at power-on, with the card in: an image already
+/// installed must be found "not newer", or the camera updates again on every
+/// power-on (the loop the owner saw, 19 Dec 2026).
+fn power_on_update_check(
+    ub: &mut UBoot,
+    card: &Path,
+    n: u32,
+    r: &mut Report,
+) -> Result<(), String> {
+    let files = sd::read_dir(card, "")?.unwrap_or_default();
+    let on_card: Vec<(&str, &[u8])> = files
+        .iter()
+        .filter(|(f, _)| SD_UPDATE_FILES.iter().any(|w| w.eq_ignore_ascii_case(f)))
+        .map(|(f, d)| (f.as_str(), &d[..]))
+        .collect();
+    let env_pt = ub.env.get("PackTime").cloned().unwrap_or_default();
+    let card_pt = on_card
+        .iter()
+        .find(|(f, _)| f.eq_ignore_ascii_case("FW_DR2800.bin"))
+        .and_then(|(_, d)| fwpack::image::parse(d).ok())
+        .map(|p| p.packtime)
+        .unwrap_or_default();
+    let names: Vec<&str> = on_card.iter().map(|(f, _)| *f).collect();
+    let log0 = ub.log.len();
+    let res = ub.sd_update(&SdCard { files: on_card });
+    let ulog = ub.log[log0..].join("\n");
+    let what = format!("card {names:?}, card PackTime {card_pt}, env PackTime {env_pt}");
+    match res {
+        Ok(Update::NotNewer) => r.check(
+            true,
+            &format!("power-on {n}: U-Boot with the card in: \"current image is updated, return!\" (no update loop)"),
+            &format!("{what}\n{ulog}"),
+        ),
+        Ok(Update::Done) => r.check(
+            false,
+            &format!("power-on {n}: U-Boot with the card in: does not install the same image again"),
+            &format!("{what}\nthe update ran again: the update loop\n{ulog}"),
+        ),
+        Ok(u) => {
+            r.note(&format!("power-on {n}: U-Boot card check: {u:?}"), &what);
+            true
+        }
+        Err(e) => r.check(false, &format!("power-on {n}: U-Boot card check"), &format!("{what}\n{e}")),
+    };
+    Ok(())
+}
+
 pub(crate) fn power_on(
     o: &Opts,
     flash: &Path,
     n: u32,
     emu_shell: bool,
+    card: Option<&Path>,
     r: &mut Report,
 ) -> Result<Option<Boot>, String> {
     let nandf = Nand::open(flash).map_err(|e| e.to_string())?;
@@ -176,6 +227,9 @@ pub(crate) fn power_on(
         &format!("power-on {n}: U-Boot environment CRC valid"),
         "",
     );
+    if let Some(c) = card {
+        power_on_update_check(&mut ub, c, n, r)?;
+    }
     let booted = ub.boot()?;
     let log = ub.log.join("\n");
     let Some(b) = booted else {
@@ -193,6 +247,9 @@ pub(crate) fn power_on(
     let initrd = o.work.join(format!("initrd-{n}.img"));
     std::fs::write(&initrd, &b.initrd).map_err(|e| e.to_string())?;
     let mut cmdline = linux_cmdline(&b.bootargs, None, o.verbose);
+    if card.is_some() {
+        cmdline.push_str(&format!(" dtt.sdlog={SD_GUEST_DEVS}"));
+    }
     let shell_socket = emu_shell.then(|| o.work.join(format!("shell-{n}.sock")));
     if let Some(p) = &shell_socket {
         cmdline.push_str(" dtt_emu.shell=1");
@@ -212,6 +269,7 @@ pub(crate) fn power_on(
             mem_mb: crate::qemu::GUEST_MEM_MB,
             watchdog: o.watchdog,
             shell_socket: shell_socket.clone(),
+            sd: card.map(Path::to_path_buf),
         },
         &o.work.join(format!("console-{n}.log")),
     )
@@ -241,7 +299,17 @@ pub(crate) fn sh(q: &mut Qemu, cmd: &str) -> (i32, String) {
 /// under QEMU they crash-loop, and every cardv restart reruns the bring-up; that
 /// saturates the emulated CPU and each console command then takes minutes. The
 /// image is not changed; the report notes that these services were stopped.
-fn park_hardware_services(q: &mut Qemu, r: &mut Report) {
+/// A debug image (`DTT_DEBUG_SDLOG=1`) first lets cardv run to its first exit,
+/// so its SD boot log shows what cardv printed and how it ended.
+fn park_hardware_services(q: &mut Qemu, r: &mut Report, debug_sdlog: bool) {
+    if debug_sdlog {
+        let t0 = std::time::Instant::now();
+        while !q.transcript().contains("cardv-wrapper: cardv exited")
+            && t0.elapsed() < Duration::from_secs(180)
+        {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
     let ctl = "dtt-supervisor --config /etc/dtt/services.toml ctl";
     let (_, out) = sh(
         q,
@@ -294,6 +362,122 @@ pub fn service_state<'a>(status: &'a str, name: &str) -> Option<&'a str> {
     v.split('"').next()
 }
 
+/// The card in every power-on: room for FW_DR2800.bin and the debug logs.
+const SD_CARD_SIZE: u64 = 192 << 20;
+/// In the slot image of a debug image (os/board/a800s/post-build.sh).
+const DEBUG_SDLOG_FLAG: &str = "etc/dtt/debug-sdlog";
+
+/// The debug image's boot logs on the card (`/dtt-log/boot-<n>.txt`), copied
+/// into the work directory for reading; sorted by boot number.
+fn sd_logs(card: &Path, work: &Path) -> Result<Vec<(u32, String)>, String> {
+    let files = sd::read_dir(card, "dtt-log")?.unwrap_or_default();
+    let dir = work.join("sdlog");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut v = Vec::new();
+    for (name, data) in files {
+        std::fs::write(dir.join(&name), &data).map_err(|e| e.to_string())?;
+        let n = name
+            .strip_prefix("boot-")
+            .and_then(|r| r.strip_suffix(".txt"))
+            .and_then(|r| r.parse().ok());
+        if let Some(n) = n {
+            v.push((n, String::from_utf8_lossy(&data).into_owned()));
+        }
+    }
+    v.sort();
+    Ok(v)
+}
+
+/// Lines of a boot log from one source (`svc`, `rcS`, `log`), without the stamp.
+fn log_lines<'a>(log: &'a str, tag: &str) -> Vec<&'a str> {
+    let t = format!(" {tag}] ");
+    log.lines()
+        .filter_map(|l| l.find(&t).map(|i| &l[i + t.len()..]))
+        .collect()
+}
+
+/// The first boot's SD log: what the owner will read off the card.
+fn check_first_sd_log(r: &mut Report, log: &str, secrets: &[String]) {
+    let rcs = log_lines(log, "rcS");
+    let svc = log_lines(log, "svc");
+    let own = log_lines(log, "log");
+    let has = |v: &[&str], p: &str| v.iter().any(|l| l.contains(p));
+    let steps = rcs.iter().filter(|l| l.starts_with("rcS: [")).count();
+    r.check(
+        steps >= 20
+            && has(&rcs, "rcS: [0] mdev -s")
+            && has(
+                &rcs,
+                "rcS: [0] mount -t ubifs -o nosuid,nodev,noexec ubi0:dtt /run/dtt-vol",
+            )
+            && has(
+                &rcs,
+                "rcS: [0] mount -t squashfs -o ro /dev/mtdblock11 /customer",
+            )
+            && has(&rcs, "rcS: exit status 0"),
+        &format!("SD log: {steps} rcS steps with their exit status, and rcS's own exit"),
+        &rcs.iter().take(12).copied().collect::<Vec<_>>().join("\n"),
+    );
+    let cardv: Vec<&str> = svc
+        .iter()
+        .copied()
+        .filter(|l| l.contains("cardv") || l.contains("check_UI"))
+        .collect();
+    r.check(
+        has(&svc, "[check_UI_authorization]ERROR: open mtd device failed")
+            && has(&svc, "cardv-wrapper: cardv exited (139)")
+            && has(&svc, "dtt-supervisor: cardv exited: Code(139)"),
+        "SD log: stock cardv's own output (check_UI_authorization) and its exit 139, through the supervisor's pty",
+        &cardv.join("\n"),
+    );
+    let status = log
+        .lines()
+        .filter(|l| l.contains("\"services\":[") && l.contains("\"name\":\"cardv\""))
+        .count();
+    r.check(
+        status >= 3,
+        &format!("SD log: dtt-supervisor ctl status in {status} passes"),
+        log.lines()
+            .find(|l| l.contains("\"services\":["))
+            .unwrap_or(""),
+    );
+    let sections = [
+        "--- /proc/cmdline",
+        "--- /proc/mtd",
+        "--- ls -l /dev/mtd*",
+        "--- /proc/mounts",
+        "--- dmesg at start",
+        "=== after rcS",
+        "--- ubinfo -a",
+        "--- df -k",
+        "--- U-Boot environment",
+        "--- dmesg (new)",
+        "--- ps",
+    ];
+    let missing: Vec<&str> = sections
+        .iter()
+        .copied()
+        .filter(|s| !own.iter().any(|l| l.starts_with(s)))
+        .collect();
+    r.check(
+        missing.is_empty() && has(&own, "card /dev/vdb1 mounted"),
+        "SD log: cmdline, mtd, mounts, /dev/mtd*, dmesg, ubinfo, df, U-Boot env, ps; card found as vdb1",
+        &format!("missing: {missing:?}"),
+    );
+    let leaked: Vec<&String> = secrets
+        .iter()
+        .filter(|s| log.contains(s.as_str()))
+        .collect();
+    r.check(
+        !secrets.is_empty() && leaked.is_empty(),
+        &format!(
+            "SD log: none of the camera's {} passphrases in it",
+            secrets.len()
+        ),
+        &format!("{} leaked", leaked.len()),
+    );
+}
+
 /// Where the vendor image keeps the built-in voice pack (camweb `BUILTIN_VOICE`).
 const BUILTIN_VOICE: &str = "/customer/.dtt/voice/en.dttvoice";
 
@@ -321,11 +505,29 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     let before = region_hashes(&f, &built.parts)?;
 
     r.section("2. SD-card update (U-Boot)");
+    // The card holds the image, as the owner's did, and stays in for every
+    // power-on below (U-Boot checks it each time; the debug image logs to it).
+    let card = o.work.join("sd.img");
+    sd::create(&card, SD_CARD_SIZE, &[("FW_DR2800.bin", &img[..])])?;
+    let card_img = sd::read_dir(&card, "")?
+        .unwrap_or_default()
+        .into_iter()
+        .find(|(n, _)| n == "FW_DR2800.bin")
+        .map(|(_, d)| d)
+        .unwrap_or_default();
+    r.check(
+        card_img == img,
+        &format!(
+            "SD card (FAT32 image, {} MiB) holds FW_DR2800.bin",
+            SD_CARD_SIZE >> 20
+        ),
+        "",
+    );
     let mut ub = UBoot::power_on(&f)?;
     r.check(ub.env_ok, "environment CRC valid before the update", "");
     let env0 = ub.env.clone();
     let sd = SdCard {
-        files: vec![("FW_DR2800.bin", &img[..])],
+        files: vec![("FW_DR2800.bin", &card_img[..])],
     };
     let res = ub.sd_update(&sd);
     let ulog = ub.log.join("\n");
@@ -368,6 +570,20 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     });
     r.check(only_expected, "environment: only PackTime, filesize and initrd_size change (bootcmd, bootargs, mtdparts kept)", &diff.join("\n"));
     drop(ub);
+    // What ENV0 holds, not U-Boot's RAM copy: the next power-on reads this.
+    let saved = UBoot::power_on(&f)?
+        .env
+        .get("PackTime")
+        .cloned()
+        .unwrap_or_default();
+    r.check(
+        saved == parsed.packtime,
+        &format!(
+            "ENV0 on flash records PackTime {} (the script's own setenv before saveenv)",
+            parsed.packtime
+        ),
+        &format!("ENV0 PackTime {saved:?}"),
+    );
     let after = region_hashes(&f, &built.parts)?;
     let changed: Vec<&str> = before
         .iter()
@@ -399,7 +615,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     }
 
     r.section("3. First boot: U-Boot (stock bootcmd)");
-    let Some(mut b1) = power_on(o, &flash, 1, false, &mut r)? else {
+    let Some(mut b1) = power_on(o, &flash, 1, false, Some(&card), &mut r)? else {
         return Ok(r);
     };
     r.check(
@@ -410,7 +626,17 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         ),
         &b1.booted.bootargs,
     );
-    match cpio_names(&slot) {
+    let names = cpio_names(&slot);
+    let debug_sdlog = names
+        .as_ref()
+        .is_ok_and(|n| n.iter().any(|m| m == DEBUG_SDLOG_FLAG));
+    if debug_sdlog {
+        r.note(
+            "debug image (DTT_DEBUG_SDLOG=1): boot log on the SD card",
+            DEBUG_SDLOG_FLAG,
+        );
+    }
+    match names {
         Ok(n) => {
             let need = [
                 "init",
@@ -444,7 +670,18 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     ) {
         return Ok(r);
     }
-    park_hardware_services(q, &mut r);
+    park_hardware_services(q, &mut r, debug_sdlog);
+    let (_, disks) = sh(
+        q,
+        "for d in vda vdb; do echo \"$d $(cat /sys/block/$d/size)\"; done 2>&1",
+    );
+    let flash_sectors = std::fs::metadata(&flash).map_err(|e| e.to_string())?.len() / 512;
+    r.check(
+        disks.contains(&format!("vda {flash_sectors}"))
+            && disks.contains(&format!("vdb {}", SD_CARD_SIZE / 512)),
+        "guest disks: vda is the flash file (nandsim), vdb the SD card",
+        &disks,
+    );
     let (_, mtd) = sh(q, "cat /proc/mtd");
     let names: Vec<&str> = mtd
         .lines()
@@ -646,6 +883,17 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     r.note("bring-up traces", &bring);
     let (code, status) = sh(q, "dtt-updater status 2>&1");
     r.check(code == 0, "dtt-updater status", &status);
+    // The passphrases the SD log must never hold (read here, never reported).
+    let mut secrets = Vec::new();
+    if debug_sdlog {
+        let (_, sec) = sh(q, "cat /.dtt-sdlog/secrets 2>/dev/null");
+        secrets = sec
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.len() >= 8)
+            .map(str::to_string)
+            .collect();
+    }
 
     r.section("5. dtt-updater arm (first switch to our boot script)");
     let customer = part("customer");
@@ -695,7 +943,34 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         st.as_ref().err().map_or("", |e| e.as_str()),
     );
     drop(b1);
-    let Some(mut b2) = power_on(o, &flash, 2, false, &mut r)? else {
+    if debug_sdlog {
+        r.section("6a. The first boot's log on the SD card (debug image)");
+        let logs = sd_logs(&card, &o.work)?;
+        let first = logs.iter().find(|(n, _)| *n == 1).map(|(_, l)| l.as_str());
+        r.check(
+            first.is_some(),
+            "SD card has /dtt-log/boot-1.txt (copied to sdlog/ in the work directory)",
+            &format!(
+                "{:?}",
+                logs.iter().map(|(n, l)| (n, l.len())).collect::<Vec<_>>()
+            ),
+        );
+        if let Some(l) = first {
+            check_first_sd_log(&mut r, l, &secrets);
+            r.check(
+                l.contains("dtt-supervisor: all services stopped")
+                    && log_lines(l, "log").iter().any(|x| x.contains("dtt-sdlog: clean shutdown")),
+                "SD log: the clean reboot is in it to the end (supervisor's shutdown, then \"clean shutdown\")",
+                "",
+            );
+            let tail: Vec<&str> = l.lines().rev().take(8).collect();
+            r.note(
+                "SD log: its last lines (the clean reboot)",
+                &tail.into_iter().rev().collect::<Vec<_>>().join("\n"),
+            );
+        }
+    }
+    let Some(mut b2) = power_on(o, &flash, 2, false, Some(&card), &mut r)? else {
         return Ok(r);
     };
     if armed {
@@ -719,7 +994,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     ) {
         return Ok(r);
     }
-    park_hardware_services(q, &mut r);
+    park_hardware_services(q, &mut r, debug_sdlog);
     let (_, m2) = sh(q, "cat /data/updater/emu-marker 2>&1");
     r.check(
         !marker.is_empty() && m2.trim() == marker,
@@ -745,7 +1020,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     std::thread::sleep(Duration::from_secs(3));
     q.kill();
     drop(b2);
-    let Some(mut b3) = power_on(o, &flash, 3, false, &mut r)? else {
+    let Some(mut b3) = power_on(o, &flash, 3, false, Some(&card), &mut r)? else {
         return Ok(r);
     };
     let q = &mut b3.q;
@@ -755,7 +1030,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         "boots after the power cut",
         up.as_ref().err().map_or("", |e| e.as_str()),
     ) {
-        park_hardware_services(q, &mut r);
+        park_hardware_services(q, &mut r, debug_sdlog);
         let (_, m3) = sh(
             q,
             "grep -c ubifs /proc/mounts; cat /data/updater/emu-marker 2>&1; dmesg | grep -iE 'ubifs.*(recover|error|corrupt)' | head",
@@ -767,6 +1042,34 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         );
         let _ = q.send_line("poweroff");
         let _ = q.wait_exit(Duration::from_secs(60));
+    }
+    drop(b3);
+    if debug_sdlog {
+        let logs = sd_logs(&card, &o.work)?;
+        let n: Vec<u32> = logs.iter().map(|(n, _)| *n).collect();
+        let clean = |k: u32| {
+            logs.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, l)| l.contains("dtt-sdlog: clean shutdown"))
+        };
+        let second_ok = logs
+            .iter()
+            .find(|(n, _)| *n == 2)
+            .is_some_and(|(_, l)| l.contains("\"services\":["));
+        r.check(
+            n == [1, 2, 3]
+                && second_ok
+                && clean(1) == Some(true)
+                && clean(2) == Some(false)
+                && clean(3) == Some(true),
+            "SD card: one log per boot (boot-1..3); boot-2, ended by the power cut, has what was synced and no \"clean shutdown\"",
+            &format!(
+                "{:?}",
+                logs.iter()
+                    .map(|(n, l)| (n, l.len(), l.contains("dtt-sdlog: clean shutdown")))
+                    .collect::<Vec<_>>()
+            ),
+        );
     }
     let report = o.work.join("report.md");
     let head = format!(

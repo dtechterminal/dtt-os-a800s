@@ -25,6 +25,9 @@ unpacked=$(gzip -dc "$cpio_gz" | wc -c)
 	echo "stock read length $STOCK_READ bytes (0x780000) -> $(( (STOCK_READ - padded) / 1024 )) KiB headroom"
 	echo "slot maximum      $SLOT_MAX bytes -> $(( (SLOT_MAX - padded) / 1024 )) KiB headroom"
 	echo "unpacked (RAM)    $unpacked bytes ($(( unpacked / 1024 )) KiB, ramfs, counts against the 64 MB budget)"
+	if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
+		echo "DEBUG IMAGE (DTT_DEBUG_SDLOG=1): boot log on the SD card. Not a release image."
+	fi
 } | tee "$IMAGES/sizes.txt"
 
 [ "$padded" -le "$SLOT_MAX" ] || { echo "post-image: slot.img over the slot maximum" >&2; exit 1; }
