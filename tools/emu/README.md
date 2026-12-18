@@ -1,0 +1,74 @@
+# dtt-emu: the A800S in an emulator
+
+`dtt-emu` runs a DTT OS SD image the way the camera would, on a copy of the
+owner's own flash, and reports what worked. It is a host tool; nothing here
+goes onto the camera.
+
+| Stage | How it is emulated | Faithful to | Not covered |
+|---|---|---|---|
+| Flash | One file, 128 MiB SPI-NAND geometry (128 KiB blocks, 2 KiB pages, 64 B OOB), the camera's bad blocks. Built from the Phase 0 backup. | the owner's bytes in every partition, bad-block skipping | ECC, bit flips, SPI-NAND on-die ECC |
+| U-Boot | Host model (`src/uboot.rs`): ENV0 with CRC, the SD update script, `bootcmd` with the simple parser, `nand read.e/write.e/erase.part`, `fatload`, `bootm` (uImage magic + CRCs). | the commands our image and our boot script use; update rules from U-Boot's strings (PHASE0.md §8) | the real U-Boot binary; DC-power check; boot logo |
+| Kernel | Linux 7.3.9 for QEMU `virt` (Cortex-A7, 2 cores, 128 MiB). The stock uImage is checked by `bootm` but cannot run in QEMU (SigmaStar SoC). | the bootargs U-Boot passes, incl. `mtdparts=` and `ubi.mtd=` | the stock 4.9 kernel and its drivers |
+| NAND in Linux | nandsim, patched (`kernel/patches/`): named `nand0`, no ECC (a data-only page program leaves the OOB as it was, as a real chip does), the flash file as backing store with every write durable at once. | partition names and numbers, MTD ioctls, mtdblock, UBI/UBIFS on the real UBI image | — |
+| Write protect | The patch adds `/dev/apk_nand_protect`: it keeps the last value and logs every erase with that value and the process. `nandsim.protect_blocks=a-b,...` refuses those blocks unless the value is `0`. | that our code lowers it around its writes | what the real driver protects (unknown) |
+| Watchdog | i6300esb, with `--watchdog` (off by default in `verify`); a reset ends QEMU and the next power-on goes through U-Boot again. | supervisor petting and reset | Off by default because cardv and zkgui cannot run here, so the supervisor would let it reset the board 300 s into every boot. |
+| Userland | Our `slot.img` exactly as U-Boot loads it (the `initrd=` window), our rcS, supervisor and services. | everything of ours | SigmaStar hardware: cardv, zkgui and the Wi-Fi driver fail to start (no `/dev/mi*`, no SSV6x5x). After the first bring-up has run, `verify` stops cardv and stock-ui through the supervisor and says so in the report: their crash loop reruns the bring-up and saturates the emulated CPU. |
+
+Killing QEMU is a power cut: nandsim writes each page straight to the file.
+
+The console is a command channel. Commands run under `cat | sh` with echo off.
+Each command's output goes to a file and comes back with a per-line prefix, so
+kernel and service messages on the same UART can't mix into results. Every line
+sent is followed by empty lines: QEMU's UART holds the last few received bytes
+until more arrive, and without the padding a command can sit unseen.
+
+## Build the emulator kernel
+
+```
+tools/emu/kernel/build.sh       # Docker; output ~/a800s-dtt-build/emu/zImage
+```
+
+It downloads Linux (sha256 pinned from the signed kernel.org list) and applies
+`kernel/patches/`. It builds `multi_v7_defconfig` with every module turned off,
+plus `kernel/emu.config`. The only modules are nandsim, UBI and UBIFS, and the
+build checks that set. A second pass puts `guest/preinit` and those modules
+into the kernel's built-in initramfs.
+
+`guest/preinit` runs first as PID 1. It loads nandsim on the flash file, and
+UBI with the `ubi.*` parameters from the command line, as the camera's
+built-in UBI does. Then it `exec`s the image's own `/init`. It is part of the
+emulator kernel, never of `slot.img`.
+
+## Run
+
+```
+cargo build --release -p dtt-emu
+target/release/dtt-emu verify \
+    --backup ~/a800s-phase0/20261218-combined --bad 186,768 \
+    --image ~/a800s-dtt-build/image-…/FW_DR2800.bin \
+    --kernel ~/a800s-dtt-build/emu/zImage --work ~/a800s-dtt-build/emu-run
+```
+
+`--bad` lists absolute erase blocks: MISC block 15 (186) and UBI PEB 65 (768),
+from the Phase 0 dumps. The tool checks them against the per-partition counts
+in `info/ecc_before.txt`.
+
+`verify` takes these steps and writes `report.md` plus one `console-N.log` per
+boot:
+
+1. Builds the flash file from the backup.
+2. Runs the SD update. Checks the writes and the environment change, and that
+   CIS, IPL, UBOOT, KEY_CUST, MISC and UBI are byte-identical afterwards.
+3. Power-on 1, U-Boot: the stock `bootcmd`, `bootm`, and the initrd window.
+4. Linux: partitions, mounts, device-node permissions, NAND protection,
+   supervisor status, `dtt-updater status`.
+5. `dtt-updater arm`.
+6. A clean reboot, then power-on 2 (our boot script if armed). `/data` must
+   persist.
+7. A power cut during a `/data` write, then power-on 3. `/data` must mount.
+
+Other commands: `flash`, `sd-update`, and `boot`. `boot` is interactive: the
+console is on your terminal, and Ctrl-A X quits.
+
+The backup, the flash file and the run directory contain the owner's secrets
+and 70mai content: keep them under `~/a800s-dtt-build/`, never in the repo.

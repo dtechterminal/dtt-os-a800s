@@ -1,0 +1,220 @@
+--- a/drivers/mtd/nand/raw/nandsim.c
++++ b/drivers/mtd/nand/raw/nandsim.c
+@@ -95,6 +95,12 @@
+ static unsigned int overridesize = 0;
+ static char *cache_file = NULL;
+ static unsigned int bbt;
++/* dtt-emu (tools/emu/README.md): named MTD, no ECC, persistent cache file,
++ * emulated /dev/apk_nand_protect. */
++static char *mtd_name;
++static unsigned int no_ecc;
++static unsigned int cache_persist;
++static char *protect_blocks;
+ static unsigned int bch;
+ static u_char id_bytes[8] = {
+ 	[0] = CONFIG_NANDSIM_FIRST_ID_BYTE,
+@@ -127,6 +133,14 @@
+ module_param(overridesize,   uint, 0400);
+ module_param(cache_file,     charp, 0400);
+ module_param(bbt,	     uint, 0400);
++module_param(mtd_name,       charp, 0400);
++module_param(no_ecc,         uint, 0400);
++module_param(cache_persist,  uint, 0400);
++module_param(protect_blocks, charp, 0400);
++MODULE_PARM_DESC(mtd_name,       "dtt-emu: MTD name (the mtd-id for mtdparts=)");
++MODULE_PARM_DESC(no_ecc,         "dtt-emu: no ECC (raw page and OOB)");
++MODULE_PARM_DESC(cache_persist,  "dtt-emu: cache_file is the flash content (kept across boots)");
++MODULE_PARM_DESC(protect_blocks, "dtt-emu: erase block ranges a-b,... refused while apk_nand_protect is not 0");
+ module_param(bch,	     uint, 0400);
+ 
+ MODULE_PARM_DESC(id_bytes,       "The ID bytes returned by NAND Flash 'read ID' command");
+@@ -525,8 +539,58 @@
+ static void ns_debugfs_remove(struct nandsim *ns)
+ {
+ 	debugfs_remove_recursive(ns->dent);
++}
++
++/* dtt-emu: emulated stock write-protect control (/dev/apk_nand_protect). The
++ * real driver's semantics are unknown; this one keeps the last value written
++ * and logs every erase with it, so a test can see which process erased which
++ * block in which mode. Blocks listed in protect_blocks are refused unless the
++ * mode is '0'. */
++#include <linux/miscdevice.h>
++static char ns_protect_mode = '0';
++
++static ssize_t ns_protect_write(struct file *f, const char __user *buf,
++				size_t len, loff_t *ppos)
++{
++	char c;
++
++	if (!len || get_user(c, buf))
++		return -EINVAL;
++	ns_protect_mode = c;
++	pr_info("dtt-emu: apk_nand_protect=%c by %s[%d]\n", c, current->comm,
++		task_pid_nr(current));
++	return len;
+ }
+ 
++static const struct file_operations ns_protect_fops = {
++	.owner = THIS_MODULE,
++	.write = ns_protect_write,
++};
++
++static struct miscdevice ns_protect_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "apk_nand_protect",
++	.fops = &ns_protect_fops,
++	.mode = 0600,
++};
++
++static bool ns_block_protected(unsigned int eb)
++{
++	const char *w = protect_blocks;
++
++	while (w && *w) {
++		char *e;
++		unsigned long a = simple_strtoul(w, &e, 0), b = a;
++
++		if (*e == '-')
++			b = simple_strtoul(e + 1, &e, 0);
++		if (eb >= a && eb <= b)
++			return true;
++		w = (*e == ',') ? e + 1 : NULL;
++	}
++	return false;
++}
++
+ /*
+  * Allocate array of page pointers, create slab allocation for an array
+  * and initialize the array by NULL pointers.
+@@ -539,7 +603,10 @@
+ 	int i, err;
+ 
+ 	if (cache_file) {
+-		cfile = filp_open(cache_file, O_CREAT | O_RDWR | O_LARGEFILE, 0600);
++		/* dtt-emu: with cache_persist every page write is durable at once, so
++		 * stopping the emulator mid-write is a power cut. */
++		cfile = filp_open(cache_file, O_CREAT | O_RDWR | O_LARGEFILE |
++				  (cache_persist ? O_DSYNC : 0), 0600);
+ 		if (IS_ERR(cfile))
+ 			return PTR_ERR(cfile);
+ 		if (!(cfile->f_mode & FMODE_CAN_READ)) {
+@@ -559,6 +626,15 @@
+ 			err = -ENOMEM;
+ 			goto err_close_filp;
+ 		}
++		if (cache_persist) {
++			if (i_size_read(cfile->f_mapping->host) < ns->geom.totszoob) {
++				NS_ERR("alloc_device: cache file smaller than the flash with OOB\n");
++				err = -EINVAL;
++				vfree(ns->pages_written);
++				goto err_close_filp;
++			}
++			bitmap_fill(ns->pages_written, ns->geom.pgnum);
++		}
+ 		ns->file_buf = kmalloc(ns->geom.pgszoob, GFP_KERNEL);
+ 		if (!ns->file_buf) {
+ 			NS_ERR("alloc_device: unable to allocate file buf\n");
+@@ -1469,6 +1545,18 @@
+ 	union ns_mem *mypage;
+ 	int i;
+ 
++	if (ns->cfile && cache_persist) {
++		memset(ns->file_buf, 0xff, ns->geom.pgszoob);
++		for (i = 0; i < ns->geom.pgsec; i++) {
++			loff_t pos = (loff_t)(ns->regs.row + i) * ns->geom.pgszoob;
++
++			if (ns_write_file(ns, ns->cfile, ns->file_buf,
++					  ns->geom.pgszoob, pos) != ns->geom.pgszoob)
++				NS_ERR("erase_sector: write error for page %d\n", ns->regs.row + i);
++		}
++		return;
++	}
++
+ 	if (ns->cfile) {
+ 		for (i = 0; i < ns->geom.pgsec; i++)
+ 			if (__test_and_clear_bit(ns->regs.row + i,
+@@ -1637,6 +1725,14 @@
+ 				ns->regs.row, NS_RAW_OFFSET(ns));
+ 		NS_LOG("erase sector %u\n", erase_block_no);
+ 
++		pr_info("dtt-emu: erase eb=%u mode=%c by %s[%d]\n", erase_block_no,
++			ns_protect_mode, current->comm, task_pid_nr(current));
++		if (ns_protect_mode != '0' && ns_block_protected(erase_block_no)) {
++			pr_warn("dtt-emu: erase eb=%u refused (apk_nand_protect=%c)\n",
++				erase_block_no, ns_protect_mode);
++			return -1;
++		}
++
+ 		ns_erase_sector(ns);
+ 
+ 		NS_MDELAY(erase_delay);
+@@ -1662,12 +1758,27 @@
+ 		}
+ 
+ 		num = ns->geom.pgszoob - NS_PAGE_BYTE_SHIFT(ns);
+-		if (num != ns->regs.count) {
++		/*
++		 * dtt-emu: with no_ecc the NAND core programs the data area alone
++		 * (nand_write_page_raw without oob_required). Real chips accept
++		 * that and leave the rest of the page as it was; programming 0xFF
++		 * does the same here.
++		 */
++		if (no_ecc && ns->regs.count < num)
++			memset(ns->buf.byte + ns->regs.count, 0xff, num - ns->regs.count);
++		else if (num != ns->regs.count) {
+ 			NS_ERR("do_state_action: too few bytes were input (%d instead of %d)\n",
+ 					ns->regs.count, num);
+ 			return -1;
+ 		}
+ 
++		if (ns_protect_mode != '0' &&
++		    ns_block_protected(ns->regs.row >> (ns->geom.secshift - ns->geom.pgshift))) {
++			pr_warn("dtt-emu: program page %u refused (apk_nand_protect=%c)\n",
++				ns->regs.row, ns_protect_mode);
++			return -1;
++		}
++
+ 		if (ns_prog_page(ns, num) == -1)
+ 			return -1;
+ 
+@@ -2212,6 +2323,11 @@
+ static int ns_attach_chip(struct nand_chip *chip)
+ {
+ 	unsigned int eccsteps, eccbytes;
++
++	if (no_ecc) {
++		chip->ecc.engine_type = NAND_ECC_ENGINE_TYPE_NONE;
++		return 0;
++	}
+ 
+ 	chip->ecc.engine_type = NAND_ECC_ENGINE_TYPE_SOFT;
+ 	chip->ecc.algo = bch ? NAND_ECC_ALGO_BCH : NAND_ECC_ALGO_HAMMING;
+@@ -2317,6 +2433,8 @@
+ 	}
+ 
+ 	nsmtd->owner = THIS_MODULE;
++	if (mtd_name)
++		nsmtd->name = mtd_name;
+ 
+ 	ret = ns_parse_weakblocks();
+ 	if (ret)
+@@ -2386,6 +2504,10 @@
+ 	if (ret)
+ 		goto unregister_mtd;
+ 
++	ret = misc_register(&ns_protect_dev);
++	if (ret)
++		goto unregister_mtd;
++
+         return 0;
+ 
+ unregister_mtd:
+@@ -2428,6 +2550,7 @@
+ 	struct nandsim *ns = nand_get_controller_data(chip);
+ 	struct list_head *pos, *n;
+ 
++	misc_deregister(&ns_protect_dev);
+ 	ns_debugfs_remove(ns);
+ 	WARN_ON(mtd_device_unregister(nsmtd));
+ 	ns_free(ns);

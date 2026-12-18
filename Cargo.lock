@@ -600,6 +600,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dtt-emu"
+version = "0.1.0"
+dependencies = [
+ "dtt-fwpack",
+ "dtt-updater",
+ "flate2",
+ "sha2 0.11.3",
+ "tempfile",
+]
+
+[[package]]
 name = "dtt-fwpack"
 version = "0.1.0"
 dependencies = [

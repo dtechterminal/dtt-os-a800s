@@ -1,0 +1,24 @@
+[package]
+name = "dtt-emu"
+version = "0.1.0"
+description = "DTT OS camera emulator: NAND, U-Boot SD update and boot, and Linux in QEMU on the patched nandsim (tools/emu/README.md)"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dtt-emu"
+path = "src/main.rs"
+
+[lib]
+name = "emu"
+path = "src/lib.rs"
+
+[dependencies]
+dtt-updater = { path = "../../updater" }
+dtt-fwpack = { path = "../fwpack" }
+flate2 = "1.1.11"
+sha2 = "0.11.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"

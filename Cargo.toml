@@ -13,6 +13,7 @@ members = [
     "tools/phase0",
     "tools/firmware",
     "tools/fwpack",
+    "tools/emu",
     "tools/voicegen",
     "updater",
     "updater/release",

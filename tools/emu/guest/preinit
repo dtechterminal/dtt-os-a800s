@@ -1,0 +1,22 @@
+#!/bin/sh
+# dtt-emu preinit (tools/emu/README.md). Emulator only: it sits in the emulator
+# kernel's built-in initramfs, never in slot.img. Runs as PID 1 before the
+# image's own /init and does what the camera's kernel does by itself:
+# - the flash: nandsim over the host's flash file (virtio disk vda), named
+#   nand0 so the U-Boot mtdparts= on the command line applies unchanged;
+# - UBI: the camera's kernel has UBI built in and attaches ubi.mtd= from the
+#   command line; here the modules get the same parameters.
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+dev=$(cat /sys/block/vda/dev)
+mknod /emu/flash b "${dev%:*}" "${dev#*:}"
+# Module parameters from the kernel command line, as modprobe would pass them.
+params() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^$1\\.//p" | tr '\n' ' '; }
+# shellcheck disable=SC2046
+insmod /emu/nandsim.ko cache_file=/emu/flash $(params nandsim) || echo "dtt-emu preinit: nandsim failed" > /dev/console
+# shellcheck disable=SC2046
+insmod /emu/ubi.ko $(params ubi) || echo "dtt-emu preinit: ubi failed" > /dev/console
+insmod /emu/ubifs.ko || echo "dtt-emu preinit: ubifs failed" > /dev/console
+umount /sys
+umount /proc
+exec /init "$@"
