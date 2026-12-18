@@ -6,6 +6,8 @@ camweb/dist/
 *.es
 *.lzma
 fw*/
+# ...except our own image tool (source only; it never contains vendor bytes)
+!/tools/fwpack/
 firmware-images/
 # local tooling
 .venv/

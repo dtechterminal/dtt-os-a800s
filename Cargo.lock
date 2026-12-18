@@ -600,6 +600,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dtt-fwpack"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "md-5",
+ "sha2 0.11.3",
+ "tempfile",
+]
+
+[[package]]
 name = "dtt-release"
 version = "0.1.0"
 dependencies = [

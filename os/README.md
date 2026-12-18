@@ -114,8 +114,11 @@ The owner builds one read-only squashfs on their own computer from their own fir
 - the stock `customer` partition content (`/customer/...`, as the stock paths expect)
 - `/customer/.vendor/lib`: the stock rootfs `/lib` (glibc, vendor libraries)
 - `/customer/.vendor/bootconfig`: the stock `/bootconfig` (modules, ISP files, encoder firmware, `cardv`)
+- `/customer/.vendor/bin/lfs`: the stock littlefs FUSE program; `bringup.sh` mounts MISC (`/dev/mtdblock10`) at `/misc` with it, as stock rcS does, because cardv and zkgui read `/misc/config.ini` and the factory test files there
 - `/customer/.vendor/bringup.sh`: the module loading and device setup from the stock `demo.sh`, without starting anything that listens on the network
-- `/customer/.vendor/wifi-driver.sh`: from the stock `rcInsDriver.sh`
+- `/customer/.vendor/wifi-driver.sh`: the driver loading from `checkModule()` in the stock `/customer/wifi/ApkAp.sh`
+
+`tools/fwpack` builds this image from a stock update image and packs the SD update image (tools/fwpack/README.md).
 
 Our image provides `/bootconfig` → `/customer/.vendor/bootconfig` and `/lib/ld-linux-armhf.so.3` → the vendor loader as symlinks, so the stock binaries run unchanged next to musl.
 

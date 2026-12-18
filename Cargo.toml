@@ -12,6 +12,7 @@ members = [
     "contracts/vectors/gen",
     "tools/phase0",
     "tools/firmware",
+    "tools/fwpack",
     "tools/voicegen",
     "updater",
     "updater/release",

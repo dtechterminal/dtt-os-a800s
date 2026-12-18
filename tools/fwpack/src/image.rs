@@ -1,0 +1,251 @@
+//! The A800S SD update image (`FW_DR2800.bin`): a U-Boot script, then the
+//! payloads, then a `MYMD5` trailer. Layout taken from the stock 2.2.31ww image
+//! (PackTime 20260204112820, docs/research/a800s-firmware.md):
+//!
+//! - `#PackTime <14 digits>,spinand` on the first line, then `# File Partition:`
+//!   sections of U-Boot commands, ending with `% <- this is end of script symbol`;
+//!   0xFF up to 0x4000.
+//! - Payloads at 0x1000-aligned offsets, 0xFF between them.
+//! - Right after the last payload: `12345678#PackTime <first 6 digits>`, then
+//!   ` MYMD5=<md5 of every byte before this space> FILE_SIZE=<that length>\n`.
+
+use md5::{Digest, Md5};
+
+pub const SCRIPT_AREA: usize = 0x4000;
+pub const ALIGN: usize = 0x1000;
+pub const LOAD_ADDR: &str = "0x21000000";
+pub const END_OF_SCRIPT: &str = "% <- this is end of script symbol\n";
+
+/// Limits from the owner's camera (docs/PHASE0.md Results, step 5) and the stock
+/// `bootcmd` (`nand read.e … KERNEL 0x240000`, `… rootfs 0x780000`).
+pub const KERNEL_MAX: usize = 0x240000;
+pub const SLOT_MAX: usize = 0x780000;
+/// customer is 0x3E00000; its last 9 MiB are kept free for slot B (os/README.md).
+pub const VENDOR_MAX: usize = 0x3500000;
+
+/// Partitions this tool may write. Everything else (CIS, IPL*, UBOOT*, ENV
+/// layout, KEY_CUST, MISC, UBI) is never written by our images (PLAN §8).
+pub const ALLOWED_TARGETS: [&str; 4] = ["KERNEL", "RECOVERY", "rootfs", "customer"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub name: String,
+    pub offset: usize,
+    pub size: usize,
+}
+
+#[derive(Debug)]
+pub struct Parsed {
+    pub packtime: String,
+    pub flash: String,
+    pub script: String,
+    pub sections: Vec<Section>,
+}
+
+fn hex(s: &str) -> Option<usize> {
+    usize::from_str_radix(s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?, 16).ok()
+}
+
+/// Parse the script area of an image.
+pub fn parse(img: &[u8]) -> Result<Parsed, String> {
+    let area = &img[..img.len().min(SCRIPT_AREA)];
+    let end = find(area, END_OF_SCRIPT.as_bytes()).ok_or("no end-of-script marker")?;
+    let script = std::str::from_utf8(&area[..end + END_OF_SCRIPT.len()])
+        .map_err(|_| "script is not UTF-8")?
+        .to_string();
+    let first = script.lines().next().unwrap_or("");
+    let (packtime, flash) = first
+        .strip_prefix("#PackTime ")
+        .and_then(|r| r.split_once(','))
+        .ok_or("no '#PackTime …,…' header")?;
+    let mut sections = Vec::new();
+    let mut current: Option<String> = None;
+    for line in script.lines() {
+        if let Some(n) = line.strip_prefix("# File Partition: ") {
+            current = Some(n.trim().to_string());
+        } else if let Some(rest) = line.trim().strip_prefix("fatload mmc 0 ") {
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            // ADDR $(SdUpgradeImage) SIZE OFFSET
+            if f.len() == 4 && f[1] == "$(SdUpgradeImage)" {
+                let (size, offset) = (hex(f[2]).ok_or("bad size")?, hex(f[3]).ok_or("bad offset")?);
+                let name = current.clone().ok_or("fatload outside a section")?;
+                sections.push(Section { name, offset, size });
+            }
+        }
+    }
+    Ok(Parsed {
+        packtime: packtime.to_string(),
+        flash: flash.to_string(),
+        script,
+        sections,
+    })
+}
+
+pub fn payload<'a>(img: &'a [u8], p: &Parsed, name: &str) -> Result<&'a [u8], String> {
+    let s = p
+        .sections
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| format!("no {name} section"))?;
+    img.get(s.offset..s.offset + s.size)
+        .ok_or_else(|| format!("{name} runs past the end of the image"))
+}
+
+/// Check the `MYMD5=… FILE_SIZE=…` trailer the way U-Boot does (plain MD5).
+pub fn check_trailer(img: &[u8]) -> Result<(String, usize), String> {
+    let i = rfind(img, b" MYMD5=").ok_or("no MYMD5 trailer")?;
+    let t = std::str::from_utf8(&img[i + 1..]).map_err(|_| "trailer is not UTF-8")?;
+    let md5 = t.get(6..38).ok_or("short MYMD5")?.to_string();
+    let n: usize = t
+        .get(38..)
+        .and_then(|r| r.strip_prefix(" FILE_SIZE="))
+        .map(|r| r.trim_end())
+        .and_then(|r| r.parse().ok())
+        .ok_or("bad FILE_SIZE")?;
+    let got = hex_lower(&Md5::digest(img.get(..n).ok_or("FILE_SIZE past end")?));
+    if got != md5 {
+        return Err(format!(
+            "MYMD5 {md5} but md5 of the first {n} bytes is {got}"
+        ));
+    }
+    Ok((md5, n))
+}
+
+pub fn hex_lower(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn find(h: &[u8], n: &[u8]) -> Option<usize> {
+    h.windows(n.len()).position(|w| w == n)
+}
+
+fn rfind(h: &[u8], n: &[u8]) -> Option<usize> {
+    h.windows(n.len()).rposition(|w| w == n)
+}
+
+pub struct Inputs<'a> {
+    /// Stock uImage (`kernel.es` of the stock image).
+    pub kernel: &'a [u8],
+    /// Our gzip cpio initramfs (`os/out/slot.img`).
+    pub slot: &'a [u8],
+    /// The owner-local vendor squashfs (`dtt-fwpack vendor`).
+    pub vendor: &'a [u8],
+    /// 14 digits, YYYYMMDDhhmmss. Must be newer than the installed PackTime,
+    /// or FORCEUPD.txt must be on the card.
+    pub packtime: &'a str,
+}
+
+fn check_inputs(i: &Inputs) -> Result<(), String> {
+    if i.packtime.len() != 14 || !i.packtime.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("PackTime must be 14 digits, got {:?}", i.packtime));
+    }
+    if i.kernel.get(..4) != Some(&[0x27, 0x05, 0x19, 0x56]) {
+        return Err("kernel is not a uImage (magic 27051956)".into());
+    }
+    if i.slot.get(..2) != Some(&[0x1f, 0x8b]) {
+        return Err("slot image is not gzip (expected the gzip cpio slot.img)".into());
+    }
+    if i.vendor.get(..4) != Some(b"hsqs") {
+        return Err("vendor image is not a squashfs".into());
+    }
+    for (what, len, max) in [
+        ("kernel", i.kernel.len(), KERNEL_MAX),
+        ("slot image", i.slot.len(), SLOT_MAX),
+        ("vendor image", i.vendor.len(), VENDOR_MAX),
+    ] {
+        if len > max {
+            return Err(format!("{what} is {len:#x} bytes, more than {max:#x}"));
+        }
+    }
+    Ok(())
+}
+
+/// The script must write only the allowed partitions and never touch the boot
+/// chain, KEY_CUST, MISC, UBI or the partition table (PLAN §8).
+pub fn check_script(script: &str) -> Result<(), String> {
+    for line in script.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') || l.starts_with('%') {
+            continue;
+        }
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let ok = match w.as_slice() {
+            ["fatload", "mmc", "0", addr, "$(SdUpgradeImage)", _, _] => *addr == LOAD_ADDR,
+            ["nand", "erase.part", t] => ALLOWED_TARGETS.contains(t),
+            ["nand", "write.e", addr, t, _] => *addr == LOAD_ADDR && ALLOWED_TARGETS.contains(t),
+            ["setenv", "initrd_high", "0x21000000"] => true,
+            ["setenv", "initrd_size", "${filesize}"] => true,
+            ["setenv", "initrd_block", "110"] => true,
+            ["saveenv"] => true,
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("refused script line: {l}"));
+        }
+    }
+    Ok(())
+}
+
+/// Build an SD update image that writes the stock kernel to KERNEL and RECOVERY,
+/// our slot image to rootfs (slot A) and the vendor image to customer.
+pub fn pack(i: &Inputs) -> Result<Vec<u8>, String> {
+    check_inputs(i)?;
+    let parts: [(&str, &[u8]); 3] = [
+        ("kernel.es", i.kernel),
+        ("rootfs.es", i.slot),
+        ("customer.es", i.vendor),
+    ];
+    let mut offsets = Vec::new();
+    let mut off = SCRIPT_AREA;
+    for (_, d) in &parts {
+        offsets.push(off);
+        off = (off + d.len()).next_multiple_of(ALIGN);
+    }
+    let end = off;
+    let load = |n: usize, k: usize| {
+        format!(
+            "fatload mmc 0 {LOAD_ADDR} $(SdUpgradeImage) {:#x} {:#x}\n",
+            parts[n].1.len(),
+            offsets[k]
+        )
+    };
+    let mut s = format!("#PackTime {},spinand\n", i.packtime);
+    s += "# File Partition: kernel.es\n";
+    s += &load(0, 0);
+    for t in ["KERNEL", "RECOVERY"] {
+        s += &format!(
+            "nand erase.part {t}\nnand write.e {LOAD_ADDR} {t} {:#X}\n",
+            i.kernel.len()
+        );
+    }
+    s += "# File Partition: rootfs.es\n";
+    s += &load(1, 1);
+    s += &format!(
+        "nand erase.part rootfs\nnand write.e {LOAD_ADDR} rootfs {:#X}\n",
+        i.slot.len()
+    );
+    s += "setenv initrd_high 0x21000000\nsetenv initrd_size ${filesize}\nsetenv initrd_block 110\n";
+    s += "# File Partition: customer.es\n";
+    s += &load(2, 2);
+    s += &format!(
+        "nand erase.part customer\nnand write.e {LOAD_ADDR} customer {:#X}\n",
+        i.vendor.len()
+    );
+    s += "# File Partition: set_config\nsaveenv\n";
+    s += END_OF_SCRIPT;
+    check_script(&s)?;
+    if s.len() > SCRIPT_AREA {
+        return Err("script longer than the script area".into());
+    }
+
+    let mut img = vec![0xFFu8; end];
+    img[..s.len()].copy_from_slice(s.as_bytes());
+    for ((_, d), o) in parts.iter().zip(&offsets) {
+        img[*o..*o + d.len()].copy_from_slice(d);
+    }
+    img.extend_from_slice(format!("12345678#PackTime {}", &i.packtime[..6]).as_bytes());
+    let n = img.len();
+    let md5 = hex_lower(&Md5::digest(&img));
+    img.extend_from_slice(format!(" MYMD5={md5} FILE_SIZE={n}\n").as_bytes());
+    Ok(img)
+}

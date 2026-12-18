@@ -1,0 +1,71 @@
+# dtt-fwpack
+
+Builds a DTT OS SD update image (`FW_DR2800.bin`) on top of a stock 70mai A800S
+image, and the vendor image (`/customer`) it needs. Host tool; Rust only.
+
+Nothing this tool produces may be committed or distributed: the kernel and the
+vendor image are 70mai/SigmaStar content (D9). Keep the output under
+`~/a800s-dtt-build/` or similar, outside the repo and out of cloud sync.
+
+## Commands
+
+```
+dtt-fwpack vendor STOCK_FW_DR2800.bin OUTDIR
+dtt-fwpack pack --stock STOCK_FW_DR2800.bin --slot slot.img --vendor vendor.sqfs \
+               [--packtime YYYYMMDDhhmmss] -o FW_DR2800.bin
+dtt-fwpack check FW_DR2800.bin
+```
+
+`vendor` unpacks the stock `customer.es` squashfs and adds `/customer/.vendor`
+(os/README.md §Vendor image):
+
+| path | from |
+|---|---|
+| `.vendor/lib` | stock rootfs `/lib` (glibc, libfuse, the MI libraries) |
+| `.vendor/bootconfig` | stock rootfs `/bootconfig` (kernel modules, cardv, ISP files) |
+| `.vendor/bin/lfs` | stock rootfs `/bin/lfs`, the littlefs FUSE program for `/misc` |
+| `.vendor/bringup.sh` | generated from stock `/bootconfig/demo.sh` plus the `/misc` mount from stock rcS |
+| `.vendor/wifi-driver.sh` | generated from `checkModule()` in stock `/customer/wifi/ApkAp.sh` |
+| `.vendor/SOURCE` | sha256 and PackTime of the stock image used |
+
+Generation is fail-closed: every stock line is classified as kept or dropped, and
+an unknown line stops the build, so a new stock release cannot slip a new daemon
+into our boot. `bringup.sh` loads modules and sets up devices only; cardv,
+zkgui, telnetd and the stock Wi-Fi start are left out (dtt-supervisor starts
+what we keep, see `os/board/a800s/rootfs_overlay/etc/dtt/services.toml`). The
+dropped lines are listed in a comment at the end of the script. `/customer/UI`
+and the rest of the stock tree are copied byte for byte.
+
+`pack` writes this update script and the three payloads, then the
+`12345678#PackTime` / `MYMD5=` trailer U-Boot checks:
+
+| section | payload | written to |
+|---|---|---|
+| `kernel.es` | stock uImage (≤ 0x240000, the bootcmd read) | KERNEL, RECOVERY |
+| `rootfs.es` | our `os/out/slot.img` (≤ 0x780000) | rootfs (slot A) |
+| `customer.es` | vendor squashfs (≤ 0x3500000) | customer |
+| `set_config` | — | `saveenv` (initrd_high/size/block as stock) |
+
+Unlike a stock image, ours never writes CIS, IPL\*, UBOOT\*, KEY_CUST, MISC or
+UBI and does not set `bootargs`/`bootcmd`. The camera keeps its own boot chain, its
+factory data on MISC and `/config`. Its env already matches stock 2.2.31ww
+(Phase 0 `fw_printenv`). `pack` reads the written file back and runs the
+same checks as `check`.
+
+`check` parses an image and verifies the trailer MD5 and file size, that every
+payload lies inside the file, and that the script is made only of allowed lines.
+Those are `fatload` to 0x21000000, `nand erase.part` / `nand write.e` to
+KERNEL, RECOVERY, rootfs or customer, the three initrd `setenv`s and `saveenv`.
+`phase0-host fwcheck` is an independent second check.
+
+## Not yet proven on hardware
+
+- That the camera's U-Boot accepts an image without the boot-chain sections. The
+  installed U-Boot is from the hand-modified 1.0.19ww, for which there is no image.
+- `/misc` through `lfs` on our musl rootfs: it relies on `/lib/ld-linux-armhf.so.3`
+  (post-build.sh), `.vendor/lib` and FUSE built into the stock kernel. Stock
+  2.2.31ww mounts it the same way and ships no fuse module.
+- Stock `demo.sh` turns NAND write protect on (`echo 2 > /dev/apk_nand_protect`).
+  How that affects dtt-updater writes to the slots is open.
+
+Agents never flash; the owner flashes by SD card when they decide to (D8).

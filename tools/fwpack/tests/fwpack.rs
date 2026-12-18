@@ -1,0 +1,324 @@
+//! Synthetic inputs only: no vendor file is ever in the repository (D9).
+
+use fwpack::image::{self, Inputs};
+use fwpack::vendor;
+use std::io::Write;
+
+fn kernel(n: usize) -> Vec<u8> {
+    let mut v = vec![0x27, 0x05, 0x19, 0x56];
+    v.resize(n, 0xAB);
+    v
+}
+fn slot(n: usize) -> Vec<u8> {
+    let mut v = vec![0x1f, 0x8b];
+    v.resize(n, 0x11);
+    v
+}
+fn vend(n: usize) -> Vec<u8> {
+    let mut v = b"hsqs".to_vec();
+    v.resize(n, 0x22);
+    v
+}
+
+fn packed() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (k, s, v) = (kernel(0x215217), slot(0x6A7000 + 5), vend(0x2900123));
+    let img = image::pack(&Inputs {
+        kernel: &k,
+        slot: &s,
+        vendor: &v,
+        packtime: "20261218203000",
+    })
+    .unwrap();
+    (img, k, s, v)
+}
+
+#[test]
+fn pack_round_trip() {
+    let (img, k, s, v) = packed();
+    let p = image::parse(&img).unwrap();
+    assert_eq!(p.packtime, "20261218203000");
+    assert_eq!(p.flash, "spinand");
+    let names: Vec<&str> = p.sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["kernel.es", "rootfs.es", "customer.es"]);
+    for s in &p.sections {
+        assert_eq!(s.offset % image::ALIGN, 0, "{s:?}");
+    }
+    assert_eq!(p.sections[0].offset, image::SCRIPT_AREA);
+    assert_eq!(image::payload(&img, &p, "kernel.es").unwrap(), &k[..]);
+    assert_eq!(image::payload(&img, &p, "rootfs.es").unwrap(), &s[..]);
+    assert_eq!(image::payload(&img, &p, "customer.es").unwrap(), &v[..]);
+    let (_, n) = image::check_trailer(&img).unwrap();
+    // Same trailer shape as the stock image: marker right after the last
+    // payload (0x1000-aligned), FILE_SIZE ends just after it.
+    let last = p.sections.last().unwrap();
+    let marker_at = (last.offset + last.size).next_multiple_of(image::ALIGN);
+    assert_eq!(&img[marker_at..n], b"12345678#PackTime 202612");
+    assert!(img.ends_with(format!(" FILE_SIZE={n}\n").as_bytes()));
+    image::check_script(&p.script).unwrap();
+}
+
+#[test]
+fn script_never_touches_boot_chain_or_ubi() {
+    let (img, ..) = packed();
+    let p = image::parse(&img).unwrap();
+    for bad in [
+        "IPL", "UBOOT", "CIS", "writecis", "KEY_CUST", "MISC", "UBI", "ubi ", "mtdparts",
+        "bootargs", "bootcmd",
+    ] {
+        assert!(
+            !p.script.contains(bad),
+            "script contains {bad}:\n{}",
+            p.script
+        );
+    }
+}
+
+#[test]
+fn check_script_refuses_dangerous_lines() {
+    for l in [
+        "nand erase.part UBOOT0",
+        "nand write.e 0x21000000 IPL0 0x4DD0",
+        "writecis 0x21000000 0x21800000 0 0 0 5",
+        "nand erase.part UBI",
+        "ubi part UBI",
+        "ubi create edog 0x1000000",
+        "setenv bootcmd 'x'",
+        "setenv mtdparts x",
+        "mtdparts del CIS",
+        "nand erase.part KEY_CUST",
+        "nand erase.part MISC",
+        "nand write.e 0x22000000 KERNEL 0x10",
+        "nand erase.chip",
+    ] {
+        let s = format!(
+            "#PackTime 20261218203000,spinand\n{l}\n{}",
+            image::END_OF_SCRIPT
+        );
+        assert!(image::check_script(&s).is_err(), "accepted: {l}");
+    }
+}
+
+#[test]
+fn trailer_detects_damage() {
+    let (mut img, ..) = packed();
+    img[0x5000] ^= 1;
+    assert!(image::check_trailer(&img).is_err());
+}
+
+#[test]
+fn pack_refuses_bad_inputs() {
+    let (k, s, v) = (kernel(0x1000), slot(0x1000), vend(0x1000));
+    let ok = |k: &[u8], s: &[u8], v: &[u8], t: &str| {
+        image::pack(&Inputs {
+            kernel: k,
+            slot: s,
+            vendor: v,
+            packtime: t,
+        })
+        .is_ok()
+    };
+    assert!(ok(&k, &s, &v, "20261218203000"));
+    assert!(!ok(&k, &s, &v, "2026121820300"), "short PackTime");
+    assert!(!ok(&s, &s, &v, "20261218203000"), "kernel not a uImage");
+    assert!(!ok(&k, &v, &v, "20261218203000"), "slot not gzip");
+    assert!(!ok(&k, &s, &s, "20261218203000"), "vendor not squashfs");
+    assert!(
+        !ok(&kernel(image::KERNEL_MAX + 1), &s, &v, "20261218203000"),
+        "kernel too big"
+    );
+    assert!(
+        !ok(&k, &slot(image::SLOT_MAX + 1), &v, "20261218203000"),
+        "slot over the bootcmd read"
+    );
+    assert!(
+        !ok(&k, &s, &vend(image::VENDOR_MAX + 1), "20261218203000"),
+        "vendor eats slot B"
+    );
+}
+
+const DEMO: &str = "echo 2 > /dev/apk_nand_protect
+insmod /bootconfig/modules/4.9.84/mhal.ko
+#misc_mod_list
+insmod /bootconfig/modules/4.9.84/mi_sys.ko  default_config_path=\"/bootconfig\"
+major=`cat /proc/devices | busybox awk \"x\"`
+busybox mknod /dev/mi_poll c $major 0
+insmod /bootconfig/modules/4.9.84/imx415_MIPI.ko chmap=1
+insmod /bootconfig/modules/4.9.84/tp9950_MIPI.ko chmap=2
+mount -t ubifs ubi0:miservice /config
+panel_probe.sh
+riu_w 3f 06 7B
+/misc/factory.sh
+mkdir /edog
+mount -t ubifs ubi0:edog /edog
+mount -t squashfs /dev/mtdblock11 /customer
+if [ -e /tmp/uvc_mode ]; then
+ echo
+else
+\tnvconf crc 0
+\techo 432000000 > /sys/venc/ven_clock
+\tcardv -o -N 1 &
+\twait_rec.sh
+fi;
+\tmodprobe g_serial use_acm=1
+chmod 777 /customer/UI/bin/zkgui
+zkgui &
+if [ -e /customer/wifi/rcInsDriver.sh ]; then
+\t/customer/wifi/rcInsDriver.sh
+fi;
+";
+
+const MISC: &str =
+    "mkdir -p /misc\n/customer/.vendor/bin/lfs --block_size=131072 /dev/mtdblock10 /misc\n";
+
+#[test]
+fn misc_mount_comes_from_stock_rcs() {
+    let rcs = "mdev -s\nlfs --block_size=131072 --block_cycles=500 --block_count=36 /dev/mtdblock10 /misc\nbusybox telnetd&\n";
+    let m = vendor::misc_mount_from_rcs(rcs).unwrap();
+    assert_eq!(
+        m,
+        "mkdir -p /misc\n/customer/.vendor/bin/lfs --block_size=131072 --block_cycles=500 --block_count=36 /dev/mtdblock10 /misc\n"
+    );
+    assert!(vendor::misc_mount_from_rcs("lfs -f /dev/mtdblock10 /misc\n").is_err());
+    assert!(vendor::misc_mount_from_rcs("mount -a\n").is_err());
+}
+
+#[test]
+fn bringup_keeps_hardware_setup_and_starts_nothing() {
+    let b = vendor::bringup_from_demo(DEMO, MISC).unwrap();
+    let active: Vec<&str> = b.lines().filter(|l| !l.starts_with('#')).collect();
+    let active = active.join("\n");
+    for keep in [
+        "/customer/.vendor/bin/lfs",
+        "mhal.ko",
+        "mknod /dev/mi_poll",
+        "imx415_MIPI.ko",
+        "riu_w 3f 06 7B",
+        "mount -t ubifs ubi0:edog /edog",
+        "nvconf crc 0",
+        "ven_clock",
+    ] {
+        assert!(active.contains(keep), "missing {keep}:\n{b}");
+    }
+    for gone in [
+        "cardv",
+        "zkgui",
+        "wait_rec",
+        "rcInsDriver",
+        "g_serial",
+        "factory.sh",
+        "/customer\n",
+        "ubi0:miservice",
+        "mtdblock11",
+    ] {
+        assert!(!active.contains(gone), "kept {gone}:\n{b}");
+    }
+}
+
+#[test]
+fn bringup_refuses_unknown_lines() {
+    let e = vendor::bringup_from_demo(&format!("{DEMO}busybox telnetd -p 2323 &\n"), MISC);
+    assert!(e.is_ok(), "telnetd lines are dropped");
+    let e = vendor::bringup_from_demo(&format!("{DEMO}/bin/something_new &\n"), MISC).unwrap_err();
+    assert!(e.contains("unknown line"), "{e}");
+}
+
+const APKAP: &str = "getX(){
+ echo hi
+}
+checkModule(){
+if [ \"`lsmod|grep cfg80211`\" == \"\" ]; then
+   insmod /customer/wifi/lib/cfg80211.ko
+fi
+if [ \"`lsmod|grep ssv6x5x`\" == \"\" ]; then
+\tinsmod /customer/wifi/lib/mac80211.ko
+\techo 14 > /sys/class/gpio/export
+\techo 1 > /sys/class/gpio/gpio14/value
+\tsleep 1
+\tinsmod /customer/wifi/lib/ssv6x5x.ko stacfgpath=/customer/wifi/lib/ssv6x5x-wifi.cfg
+fi
+if [ $? -eq 1 ]; then
+\texit 1
+fi
+}
+start(){ hostapd /tmp/hostapd.conf & }
+";
+
+#[test]
+fn wifi_driver_loads_modules_only() {
+    let w = vendor::wifi_driver_from_apkap(APKAP).unwrap();
+    assert!(w.contains("insmod /customer/wifi/lib/ssv6x5x.ko"));
+    assert!(w.contains("echo 14 > /sys/class/gpio/export"));
+    assert!(!w.contains("hostapd"));
+    assert!(w.trim_end().ends_with("exit 0"));
+    let bad = APKAP.replace("\tsleep 1\n", "\tsleep 1\n\tifconfig wlan0 up\n");
+    assert!(vendor::wifi_driver_from_apkap(&bad).is_err());
+}
+
+fn newc(entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+    let mut raw = Vec::new();
+    let mut push = |name: &str, mode: u32, data: &[u8]| {
+        let h = format!(
+            "070701{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}",
+            1,
+            mode,
+            0,
+            0,
+            1,
+            0,
+            data.len(),
+            0,
+            0,
+            0,
+            0,
+            name.len() + 1,
+            0
+        );
+        raw.extend_from_slice(h.as_bytes());
+        raw.extend_from_slice(name.as_bytes());
+        raw.push(0);
+        while raw.len() % 4 != 0 {
+            raw.push(0);
+        }
+        raw.extend_from_slice(data);
+        while raw.len() % 4 != 0 {
+            raw.push(0);
+        }
+    };
+    for (n, m, d) in entries {
+        push(n, *m, d);
+    }
+    push("TRAILER!!!", 0, b"");
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&raw).unwrap();
+    gz.finish().unwrap()
+}
+
+#[test]
+fn cpio_extracts_one_subtree() {
+    let gz = newc(&[
+        ("lib", 0o040755, b""),
+        ("lib/libc.so.6", 0o100755, b"ELF"),
+        ("lib/ld-linux-armhf.so.3", 0o120777, b"ld-2.30.so\0"),
+        ("etc/passwd", 0o100644, b"root:x:0:0"),
+    ]);
+    let e = vendor::read_cpio_gz(&gz).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let n = vendor::extract_subtree(&e, "lib", d.path()).unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(std::fs::read(d.path().join("libc.so.6")).unwrap(), b"ELF");
+    assert_eq!(
+        std::fs::read_link(d.path().join("ld-linux-armhf.so.3"))
+            .unwrap()
+            .to_str(),
+        Some("ld-2.30.so")
+    );
+    assert!(!d.path().join("passwd").exists());
+}
+
+#[test]
+fn cpio_refuses_escaping_paths() {
+    let gz = newc(&[("lib/../../evil", 0o100644, b"x")]);
+    let e = vendor::read_cpio_gz(&gz).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    assert!(vendor::extract_subtree(&e, "lib", d.path()).is_err());
+}

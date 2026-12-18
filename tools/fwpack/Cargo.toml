@@ -1,0 +1,23 @@
+[package]
+name = "dtt-fwpack"
+version = "0.1.0"
+description = "Builds the owner-local vendor image and the SD-card FW_DR2800.bin for DTT OS on stock A800S firmware"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dtt-fwpack"
+path = "src/main.rs"
+
+[lib]
+name = "fwpack"
+path = "src/lib.rs"
+
+[dependencies]
+flate2 = "1.1.11"
+md-5 = "0.11.0"
+sha2 = "0.11.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"
