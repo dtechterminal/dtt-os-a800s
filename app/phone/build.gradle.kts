@@ -53,7 +53,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 (full mode, the AGP default) shrinks, optimises and obfuscates the code, then
+            // unused resources are dropped. Keep rules: proguard-rules.pro here, core-bridge's
+            // consumer-rules.pro (UniFFI, JNA) and the rules the libraries ship (MapLibre, Media3,
+            // Car App Library, Glance, kotlinx.serialization). See docs/research/toolchain.md.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
     compileOptions {
@@ -126,6 +132,8 @@ dependencies {
     // rear still. Media3 is Apache-2.0 and brings androidx.media and Guava (Apache-2.0).
     implementation(libs.media3.session)
     implementation(libs.media3.common)
+    // Baseline profile installer for sideloaded (GitHub) installs: docs/research/toolchain.md.
+    implementation(libs.profileinstaller)
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
     // Maps (README "Maps"): MapLibre Native, BSD-2-Clause. Brings OkHttp/Okio, Timber, Gson and

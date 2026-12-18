@@ -8,6 +8,7 @@ members = [
     "contracts/vectors/gen",
     "tools/phase0",
     "tools/firmware",
+    "tools/bench",
 ]
 
 [workspace.package]
@@ -21,3 +22,33 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Crypto crates at opt-level 3 inside the size-first profile (docs/research/toolchain.md, measured
+# under qemu-arm cortex-a7): SPAKE2 pairing -16% instructions, Ed25519 -13 to -15%, SHA-256 -4%,
+# for +31 KB on camweb (+1.8%) and +21 KB on the arm64 Android library. opt-level 3 is also the
+# level these crates are normally built and reviewed at. It does not reach generic code that is
+# instantiated in our own crates (ChaCha20-Poly1305, HMAC): that follows the calling crate's level.
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.hmac]
+opt-level = 3
+[profile.release.package.hkdf]
+opt-level = 3
+[profile.release.package.digest]
+opt-level = 3
+[profile.release.package.block-buffer]
+opt-level = 3
+[profile.release.package.chacha20]
+opt-level = 3
+[profile.release.package.poly1305]
+opt-level = 3
+[profile.release.package.chacha20poly1305]
+opt-level = 3
+[profile.release.package.universal-hash]
+opt-level = 3
+[profile.release.package.curve25519-dalek]
+opt-level = 3
+[profile.release.package.ed25519-dalek]
+opt-level = 3
+[profile.release.package.spake2]
+opt-level = 3

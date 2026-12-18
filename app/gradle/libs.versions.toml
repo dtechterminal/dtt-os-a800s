@@ -12,6 +12,9 @@ carApp = "1.8.0"
 # Media3 (Apache-2.0): the rear-still media session for Android Auto's media card (UI-11 variant A).
 media3 = "1.11.1"
 glance = "1.2.0"
+# Apache-2.0. Installs the APK's baseline profile (assets/dexopt) on first run; GitHub APKs get no
+# Play cloud profiles. Compose already brings 1.4.0 transitively; newest stable is 1.4.1.
+profileinstaller = "1.4.1"
 coroutines = "1.11.0"
 serialization = "1.13.0"
 # Tests: TestNG (Apache-2.0). JUnit 4/5 are EPL, outside the repo's MIT/Apache/BSD rule.
@@ -53,6 +56,7 @@ car-app = { module = "androidx.car.app:app", version.ref = "carApp" }
 car-app-projected = { module = "androidx.car.app:app-projected", version.ref = "carApp" }
 media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
+profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "profileinstaller" }
 glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "glance" }
 glance-material3 = { module = "androidx.glance:glance-material3", version.ref = "glance" }
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }

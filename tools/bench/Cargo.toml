@@ -1,0 +1,32 @@
+[package]
+name = "dtt-bench"
+version = "0.1.0"
+description = "CPU benchmarks of DTT OS hot paths (crypto, request verify, fMP4 relay), for qemu-arm instruction counts and for one read-only run on the camera."
+license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dtt-bench"
+path = "src/main.rs"
+
+[dependencies]
+# The code under test, as the camera runs it.
+dtt-core = { path = "../../core" }
+camweb = { path = "../../camweb" }
+# Primitives measured directly, at the versions dtt-core already uses (no new copies).
+chacha20poly1305 = "0.11.0"
+ed25519-dalek = "3.0.0"
+sha2 = "0.11.3"
+# getauxval(AT_HWCAP) for the CPU feature report.
+libc = "0.2.191"
+# Allocator candidates (Rust-only, no C compiler needed). Off by default: the default build
+# measures musl's own malloc, which is what camweb uses today.
+dlmalloc = { version = "0.2.14", features = ["global"], optional = true }
+rlsf = { version = "0.2.3", optional = true }
+
+[features]
+default = []
+alloc-dlmalloc = ["dep:dlmalloc"]
+alloc-rlsf = ["dep:rlsf"]
