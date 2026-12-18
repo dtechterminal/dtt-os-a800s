@@ -23,6 +23,11 @@ class PairedCamera(
 ) {
     override fun toString(): String = "PairedCamera($name, $ssid, $bssid, kid=${credentials.kid})"
 
+    /** The same camera after *Forget all* rotated its hotspot passphrase (API §10.4). */
+    fun withPassphrase(newPassphrase: String) = PairedCamera(
+        cameraId, name, ssid, bssid, newPassphrase, security, address, port, deviceKey, deviceKeyId, credentials, associationId,
+    )
+
     /** A simple line format, encrypted as a whole by [KeystorePairingStore]. */
     fun encode(): ByteArray {
         val b64 = Base64.getEncoder()

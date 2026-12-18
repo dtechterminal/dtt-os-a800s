@@ -73,6 +73,7 @@ import dtt.a800s.ui.common.BigNumber
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.Format
+import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.common.InfoRow
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.PicturePill
@@ -312,6 +313,8 @@ private fun NotConnected(text: String, action: String, onAction: () -> Unit) {
 @Composable
 private fun Actions(ui: HomeUi, vm: HomeViewModel) {
     val mic = ui.state?.recording?.audio ?: true
+    // S9: the mic is a camera setting, so it needs the phone's lock (once per grace window).
+    val gate = rememberUserGate()
     val canMark = Feature.MOMENTS in ui.features
     val canAct = Feature.ACTIONS in ui.features
     // Expressive button group (stable in Material 3 1.5): Photo · Lock clip · Mic.
@@ -324,7 +327,7 @@ private fun Actions(ui: HomeUi, vm: HomeViewModel) {
         clickableItem(onClick = vm::takePhoto, label = "Photo", icon = { Icon(DttIcons.Photo, contentDescription = null) }, weight = 1f, enabled = canAct)
         clickableItem(onClick = vm::lockClip, label = "Lock clip", icon = { Icon(DttIcons.Lock, contentDescription = null) }, weight = 1.3f, enabled = canMark)
         toggleableItem(
-            checked = mic, label = if (mic) "Mic on" else "Mic off", onCheckedChange = vm::setMic,
+            checked = mic, label = if (mic) "Mic on" else "Mic off", onCheckedChange = { on -> gate.check(if (on) "Turn the camera's mic on" else "Turn the camera's mic off") { vm.setMic(on) } },
             icon = { Icon(if (mic) DttIcons.Mic else DttIcons.MicOff, contentDescription = null) }, weight = 1f,
         )
     }

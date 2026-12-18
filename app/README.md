@@ -11,7 +11,10 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 
 | Area | State |
 |---|---|
-| Screens: Home, Live, Library, Viewer, Trips, Trip, Health, Settings, System, Update, pairing (Pair → PairAllow → PairCode → PairDone) | Work on the fake |
+| Screens: Home, Live, Library, Viewer, Trips, Trip, Health, Settings, Paired phones, System, Update, pairing (Pair → Scan or typed code → PairAllow → Approve on the camera → PairDone) | Work on the fake |
+| QR pairing (UI-12): CameraX + ZXing scanner, CDM for exactly the scanned SSID and BSSID, join with the scanned passphrase, SPAKE2 with the QR secret, check code, wait for the camera's Approve | View model tested on the fake; the decoder tested on generated frames; core path host-tested against camweb. The scanner and CDM filter have not run on a phone |
+| S9: biometric or screen-lock check (androidx.biometric) before format, reset, delete, removing phones, unpair and camera settings; *Paired phones* with remove and *Forget all* (also rotates the hotspot passphrase) | Policy and *Paired phones* unit-tested on the fake and host-tested against camweb; the prompt has not run on a phone |
+| S14: `MediaArtProvider` serves only Android Auto, system UI and this app; an unattributed caller only from this app's own process | Unit-tested rule |
 | OpenStreetMap maps on Trips, Trip and Viewer (MapLibre, see "Maps") | Run on a Galaxy S23 Ultra against the fake (vector, plain); the raster fallback is unit-tested only |
 | UI-10 picture lifecycle (stills 2–5 s, live after tap or 8 s, nothing when the sheet is up, another screen is on top or the app is in the background) | Unit-tested on the fake |
 | Connection layer: CDM, `WifiNetworkSpecifier`, foreground service, QS tile, Glance widget | Written; needs a phone |
@@ -68,13 +71,13 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 
 | Module | Tests | What |
 |---|---|---|
-| camera | 53 | Contract vectors (clip names, GPS lines), UI-10 rules, pairing rules, trips, the fake's API behaviour (also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
-| phone | 37 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (happy path, short code, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
+| camera | 60 | Contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
+| phone | 58 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (QR: approve, deny, timeout, other QR codes ignored, QR for a camera that isn't there, stale QR code; typed code and passphrase, wrong passphrase uses no attempt, short input, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PairedPhonesTest` (list, remove, own phone not removable here, *Forget all* stores the new passphrase), `SecurityTest` (ZXing decodes the pairing code from a padded Y plane and light-on-dark, gate grace window and no lock, S14 artwork rule), `MotionHapticsTest`, `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
 | phone, car/ | 48 | Android Auto: the real Car App Library templates built on the JVM (the live view's pane and its full-screen form: no card, action-strip buttons, PAN for taps, click wiring through `OnClickDelegate`, nothing parked-only), `RearLayout` (video boxes measured in the DHU at 1280×720 and 800×480), `FullScreenToggle` (tap exits only while the buttons show), `LiveWire` (bridge records round trip, EOF, garbage), `RearViewPolicy`, `RearViewFeed` against the fake, `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager`, the car's status words |
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
-| core-bridge, opt-in | 11 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
+| core-bridge, opt-in | 12 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
 
 `./gradlew testDebugUnitTest` runs all of them except the opt-in group. Unit tests stay on the
 fake and do not need `libdtt_core`.
@@ -94,14 +97,16 @@ It cannot test `android_setsocknetwork`. On a non-Android host core refuses a ne
 the test binds with handle 0, which means none.
 
 **Against camweb (no phone).** `CoreCamwebTest` starts `camweb -mock` (fresh data and SD
-directories per run; needs ffmpeg and ffprobe), pairs through the window with the code from the
-mock's loopback debug route, then drives `CoreCameraRepository` like the app: hello features,
+directories per run; needs ffmpeg and ffprobe), pairs with the QR payload from the mock's
+loopback debug route (202 pending, then the debug stand-in for the camera's Approve button, then
+200), then drives `CoreCameraRepository` like the app: hello features,
 events snapshot and history with prompt cancel, live front (H.264) and rear (H.265) demuxed by
 `Fmp4` and decoded by ffprobe frame for frame, viewer slots freed at once on cancel, files,
 thumbnails and summary, downloads (full, resume with `If-Range` from the stored ETag, complete
 file recognised by `HEAD`, restart without a tag, cancel and resume, non-file sink), GPS tracks,
 a verified STORED Incident pack (and nothing written with a wrong device key), moments, Not an
-event, delete, actions, update upload, verify and install (and a refused package), then unpair:
+event, delete, actions, update upload, verify and install (and a refused package), the clients
+list and passphrase rotation, then unpair:
 the events stream ends with `revoked` and the old key gets 401.
 
 ```sh
@@ -124,14 +129,19 @@ app/
                 ui/map/ (MapLibre wrapper, base-map choice)
 ```
 
-- **Repository.** `CameraRepository` mirrors API v1: hello, pairing steps, events as a
+- **Repository.** `CameraRepository` mirrors API v1: hello, pairing steps (`pairStart` with a
+  `PairingPassword.Qr` or `.Code`, `pairConfirm` → `Confirmation.Pending` or `.Approved`), clients,
+  revoke and passphrase rotation, events as a
   `Flow<CameraUpdate>` (merged state plus events), status, still with ETag, live, files,
   download, moments, Not an event, Incident pack, settings, actions, time and update.
 - **Fake.** `FakeCameraRepository` keeps camera state, events, the pairing window with its display
-  code, still frames from generated sample JPEGs (24 frames, labelled SIMULATED), live as JPEG
+  QR code and code (a new secret and code after each failure), the Approve/Deny question with its
+  check code and 60 s timeout, other clients (`Config.otherClients`), passphrase rotation, still frames from generated sample JPEGs (24 frames, labelled SIMULATED), live as JPEG
   frames, clips and GPS logs for 14 trips over a week, heat steps, update install and a simulated
-  Incident pack. System → "Simulated camera" opens pairing and triggers impacts, heat, rear-camera
-  unplug and loss of range.
+  Incident pack. System → "Simulated camera" opens pairing, presses Approve or Deny and triggers
+  impacts, heat, rear-camera unplug and loss of range. The pairing screen offers "Use the
+  simulated camera's code" (the emulator's camera can't see the fake display) and the camera's
+  buttons.
 - **Core.** `CoreCameraRepository` calls the blocking `DttClient` on `Dispatchers.IO` and
   exposes Flows. `bind()` passes `LinkBinding.networkHandle`, which the link layer takes from
   `Network.getNetworkHandle()`, as `ClientConfig.networkHandle`. Core then binds every HTTP and
@@ -141,8 +151,8 @@ app/
   `reconnectDelayMs` backoff; a 4002 close (key revoked) ends the stream as `revoked` instead of
   reconnecting. The events and live readers block on `Dispatchers.IO`; cancelling the collection
   calls `disconnect()`, which wakes the blocked read at once. `hello()` keeps only the features
-  this repository implements (not `network` or `clients`, which have no screen) and hides
-  `incident` without a device key.
+  this repository implements (`clients` and `network` for *Paired phones*; not `moments`) and
+  hides `incident` without a device key.
   - Downloads use `downloadToFileWithProgress` and report progress as a Flow (conflated). The
     ETag from the first report goes to `.<name>.etag` next to the file; a later download with
     `resumeFrom > 0` resumes with Range + If-Range against it, starts over when there is no tag,
@@ -178,13 +188,34 @@ app/
   reads hello, collects events with a link-lost watcher, sets the time per API §10.3, backs off
   1, 2, 4, 8, 15 s and remembers "last seen" for Home, the widget and the tile.
   `AndroidCameraLink`:
-  - CDM `WifiDeviceFilter` with `^DTT-A800S-[0-9A-F]{4}$`;
-  - `WifiNetworkSpecifier` with SSID, pinned BSSID and passphrase (an open network during the
-    pairing window), no `NET_CAPABILITY_INTERNET`, so mobile data keeps the default route;
+  - CDM `WifiDeviceFilter`: from a QR code exactly its SSID (quoted, anchored) and, on Android
+    11+, its BSSID, single device; for the typed fallback `^DTT-A800S-[0-9A-F]{4}$`;
+  - `WifiNetworkSpecifier` with SSID, pinned BSSID and passphrase (WPA3 for `wpa3-sae`, else
+    WPA2; the hotspot never runs open), no `NET_CAPABILITY_INTERNET`, so mobile data keeps the
+    default route;
   - `Network.getNetworkHandle()` passed to the repository.
-- **Pairing.** CDM chooser (PairAllow), join the open network, hello (window open?), six-digit
-  code, `pair` in core (SPAKE2 + sealed bundle), check the bundle BSSID against the CDM
-  association, `confirm`, Keystore-wrapped store (AES-256-GCM, `noBackupFilesDir`).
+- **Pairing (UI-12).** Scan the QR code (`ui/pair/QrScanner`: CameraX preview and analysis,
+  ZXing `MultiFormatReader` for QR only, also inverted; the camera permission is asked on that
+  screen only; other QR codes keep the scanner running) → parse it (`PairingQr`) → CDM for exactly
+  that SSID and BSSID (PairAllow) → join with its passphrase and security → hello (same
+  `camera_id`, window open) → `pairQr` in core (SPAKE2 with the QR secret, sealed bundle; core
+  checks camera id, SSID and BSSID again) → the phone shows the 4-digit check code and polls
+  `pair/confirm` once a second until the camera's Approve (at most 95 s) → Keystore-wrapped store
+  (AES-256-GCM, `noBackupFilesDir`). Fallback ("Enter the code instead"): the six digits and the
+  Wi-Fi passphrase from the display, CDM with the DTT pattern, join with WPA2, `pair`, the same
+  approval. A wrong passphrase costs no attempt; a wrong code shows a new one; a stale QR code
+  asks to scan the new one. Haptics: Success on a recognised code, Key per digit, Error on a
+  wrong code, deny, timeout or unusable code; AppNav buzzes Success when paired.
+- **Security (S9, S14).** `ui/common/UserGate`: before format, reset, deleting clips, removing
+  phones, *Forget all*, unpair (and "forget on this phone only") and camera settings (including
+  the mic toggles on Home and Live), the androidx.biometric prompt asks for a Class 3 biometric
+  or the screen lock (Class 2 on Android 10). One pass covers 60 s of further changes; a phone
+  without a screen lock is not asked; a refusal buzzes Error. Viewing is never gated, so the car
+  and a locked phone keep working. *Paired phones* (Settings, when the camera has `clients`)
+  lists `GET /clients`, removes one, and *Forget all* removes every other client, then rotates
+  the hotspot passphrase (`network`) and stores it for the next join. `MediaArtProvider` checks
+  `callingPackage` (Android Auto, system UI, this app) and, when that is null, that
+  `Binder.getCallingUid()` is this app's uid.
 - **UI.** Navigation 3 hub (Home is the root, no tab bar). The view models are scoped per
   entry. Home has the picture (front, rear PiP) and one sheet, resting or raised. Accessibility:
   content descriptions on pictures and icons, headings, 48 dp minimum touch targets, state
@@ -517,8 +548,10 @@ Sources (checked 18 Dec 2026):
 
 ## What needs a phone
 
-The CDM chooser and association, the `WifiNetworkSpecifier` join (including STA+STA on 31+, the
-pinned BSSID and the open pairing network), `android_setsocknetwork` socket binding, foreground
+The QR scanner (CameraX on a real camera, focus and glare on the camera display), the CDM chooser
+and association (the exact SSID + BSSID filter for a QR code, also with the stock `70mai_…` SSID),
+the `WifiNetworkSpecifier` join (including STA+STA on 31+, the pinned BSSID, WPA2 and WPA3
+passphrases), the biometric and screen-lock prompt, `android_setsocknetwork` socket binding, foreground
 service start rules and `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`, the car
 Bluetooth and Android Auto triggers, the QS tile and widget pin prompts, Android Auto in a car
 (the DHU has run, see "Android Auto"), MediaCodec live playback and its latency, and everything against a real camera:
@@ -545,6 +578,9 @@ but the emulator has no camera Wi-Fi.
 | kotlinx-coroutines / serialization | 1.11.0 / 1.13.0 | https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core/maven-metadata.xml, …/kotlinx-serialization-json/maven-metadata.xml |
 | TestNG | 7.12.0 | https://repo.maven.apache.org/maven2/org/testng/testng/maven-metadata.xml |
 | JNA | 5.17.0, pinned by core/README.md (newest: 5.19.1) | https://repo.maven.apache.org/maven2/net/java/dev/jna/jna/maven-metadata.xml |
+| CameraX | 1.7.0 (1.8.0 is alpha) | https://dl.google.com/android/maven2/androidx/camera/camera-view/maven-metadata.xml |
+| ZXing core | 3.5.4 | https://repo1.maven.org/maven2/com/google/zxing/core/maven-metadata.xml |
+| androidx.biometric, biometric-compose | 1.4.0 | https://dl.google.com/android/maven2/androidx/biometric/biometric-compose/maven-metadata.xml |
 
 ## Material 3 Expressive (material3 1.5.0)
 
@@ -569,6 +605,11 @@ All dependencies are Apache-2.0, MIT or BSD, with these notes:
 - JNA is Apache-2.0 OR LGPL-2.1; the app uses it under Apache-2.0.
 - Car App brings Guava (Apache-2.0). Glance brings a shaded protobuf (BSD-3-Clause).
 - TestNG's dependencies are slf4j (MIT), jcommander (Apache-2.0) and jquery (MIT).
+- QR scanner: CameraX 1.7.0 (camera-camera2, camera-lifecycle, camera-view; they bring
+  camera-core, camera-camera2-pipe, camera-video, viewfinder-core and featurecombinationquery,
+  all Apache-2.0) and ZXing core 3.5.4 (Apache-2.0, no dependencies). Not Google ML Kit.
+- androidx.biometric and biometric-compose 1.4.0 (Apache-2.0); they bring AndroidX appcompat
+  1.2.0 and fragment (Apache-2.0).
 - MapLibre Native Android is BSD-2-Clause. It brings maplibre-android-gestures 0.0.4 (BSD-2-Clause),
   android-sdk-geojson and android-sdk-turf 6.0.1, Gson 2.10.1, OkHttp 4.12.0, Okio 3.6.0 and
   Timber 5.0.1 (all Apache-2.0), and androidx fragment 1.8.9 (Apache-2.0). The map styles are
@@ -580,15 +621,16 @@ map tiles, on the default network.
 
 ## Evidence (18 Dec 2026, this machine)
 
-- `./gradlew assembleDebug testDebugUnitTest :camera:test lint`: BUILD SUCCESSFUL. 162 tests
-  (camera 53, phone 98, core-bridge 11), 0 failures. Lint reports "No issues found" for phone
+- `./gradlew assembleDebug testDebugUnitTest :camera:test lint`: BUILD SUCCESSFUL. 190 tests
+  (camera 60, phone 119, core-bridge 11), 0 failures. Lint reports "No issues found" for phone
   (full and live flavours), core-bridge and camera.
 - The full debug APK carries `libdtt_core.so` and `libjnidispatch.so` for arm64-v8a, armeabi-v7a and
   x86_64. Every LOAD segment is 16 KB aligned (`llvm-readelf -l`).
 - `assembleDebug -Pdtt.camera=core` builds. With `-Pdtt.core.jniLibsDir=/nonexistent` the
   build stops with the "outputs are missing" message.
-- The host smoke test passes 6 of 6 against a host build of dtt-core, and `CoreCamwebTest` 11 of
-  11 against camweb in mock mode (both twice in a row). ffprobe decodes all 30 H.264 and 10 H.265
+- The host smoke test passes 6 of 6 against a host build of dtt-core, and `CoreCamwebTest` 12 of
+  12 against camweb in mock mode, pairing by QR code with the approval step (once, after the QR
+  pairing change; earlier runs twice in a row). ffprobe decodes all 30 H.264 and 10 H.265
   access units the demuxer produced from camweb's live stream (1280x720). Demuxing costs 30–65 µs
   per fragment on the host JVM.
 - `./gradlew :core-bridge:buildCore` rebuilt `core/android/`. The bindings and all three
@@ -621,11 +663,18 @@ Justified lint suppressions:
   is scaled to the whole Surface: callers size the Surface to the stream's aspect ratio
   (`LiveScreen` does; the car view sizes its SurfaceView with `Letterbox.fit`). H.265
   needs a hardware decoder on the phone; without one the screen says so.
-- **Not wired, no screen:** `network`, `setHomeWifi`, `forgetHomeWifi`, `rotateHotspotPassphrase`,
-  `clients`, `revokeClient` (other phones), `moments` (list), `cancelUpdate`,
+- **Not wired, no screen:** `network` (home Wi-Fi), `setHomeWifi`, `forgetHomeWifi`, `moments` (list), `cancelUpdate`,
   `updateUploadProgress`, `gpsPoints` (Trips use the full logs). Their feature flags are hidden.
 - **Downloads** do not report `throttled` on the core path (core's progress has no such field;
   the camera's `activity.downloads_throttled` is in the state instead).
+- **Pairing on a phone is unverified.** The scanner, the exact CDM filter (and whether the
+  chooser then only confirms one device), the WPA3 join and the biometric prompt have not run on
+  a phone. On Android 10 the CDM filter cannot hold a BSSID; the app checks it after the
+  association instead. The typed fallback finds only `DTT-A800S-XXXX` networks, so it cannot
+  reach a Phase 1 camera on the stock SSID: that needs the QR code. The fallback joins with WPA2,
+  so a camera in pure `wpa3-sae` mode also needs the QR code.
+- **Forget all** stores the new passphrase after the camera answers; if the app dies between the
+  two, the phone must pair again.
 - **Unpair while not connected** cannot reach the camera: Settings keeps the pairing and offers
   "Forget on this phone only"; the camera then keeps the key until it is removed there (or reset).
 - **Triggers.** Car Bluetooth and Android Auto auto-connect are stub-level and untested.

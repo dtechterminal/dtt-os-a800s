@@ -1,0 +1,136 @@
+package dtt.a800s.ui.settings
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dtt.a800s.camera.CameraApiException
+import dtt.a800s.camera.CameraRepository
+import dtt.a800s.camera.ClientInfo
+import dtt.a800s.camera.ErrorCodes
+import dtt.a800s.camera.Feature
+import dtt.a800s.connection.CameraSession
+import dtt.a800s.connection.ConnectionState
+import dtt.a800s.data.PairingStore
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class PairedPhonesUi(
+    /** Null until the camera answered `GET /clients`. */
+    val clients: List<ClientInfo>? = null,
+    val connected: Boolean = false,
+    /** Key ids being removed. */
+    val removing: Set<String> = emptySet(),
+    val forgettingAll: Boolean = false,
+    /** The camera can change its hotspot passphrase (`network` feature, API §10.4). */
+    val canRotate: Boolean = false,
+    val message: String? = null,
+)
+
+/** What the camera confirmed, for the screen's haptics. */
+enum class PhonesOutcome { DONE, FAILED }
+
+/**
+ * S9 *Paired phones* (API §10.5, §3.5): the phones and browser sessions the camera accepts, removing
+ * one, and *Forget all*, which removes every other client and changes the hotspot passphrase so a
+ * lost phone can't even join the camera's Wi-Fi. This phone stays paired and stores the new passphrase.
+ */
+class PairedPhonesViewModel(
+    private val repo: CameraRepository,
+    private val session: CameraSession,
+    private val store: PairingStore,
+) : ViewModel() {
+    private val _ui = MutableStateFlow(PairedPhonesUi())
+    val ui: StateFlow<PairedPhonesUi> = _ui.asStateFlow()
+
+    private val _outcomes = MutableSharedFlow<PhonesOutcome>(extraBufferCapacity = 4)
+    val outcomes: SharedFlow<PhonesOutcome> = _outcomes.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            session.connection.collect { c ->
+                val connected = c is ConnectionState.Connected
+                _ui.update { it.copy(connected = connected) }
+                if (connected) load()
+            }
+        }
+        viewModelScope.launch { session.features.collect { f -> _ui.update { it.copy(canRotate = Feature.NETWORK in f) } } }
+    }
+
+    private suspend fun load() {
+        try {
+            val list = repo.clients()
+            _ui.update { it.copy(clients = list) }
+        } catch (e: CameraApiException) {
+            _ui.update { it.copy(message = "Couldn't read the camera's list (${e.code})") }
+        }
+    }
+
+    fun revoke(client: ClientInfo) {
+        if (client.current || client.kid in _ui.value.removing) return
+        _ui.update { it.copy(removing = it.removing + client.kid, message = null) }
+        viewModelScope.launch {
+            try {
+                repo.revokeClient(client.kid)
+                _ui.update { u -> u.copy(clients = u.clients?.filterNot { it.kid == client.kid }, message = "Removed ${client.name}") }
+                _outcomes.tryEmit(PhonesOutcome.DONE)
+            } catch (e: CameraApiException) {
+                if (e.code == ErrorCodes.NOT_FOUND) {
+                    _ui.update { u -> u.copy(clients = u.clients?.filterNot { it.kid == client.kid }, message = "${client.name} was already removed") }
+                    _outcomes.tryEmit(PhonesOutcome.DONE)
+                } else {
+                    _ui.update { it.copy(message = "Couldn't remove ${client.name} (${e.code})") }
+                    _outcomes.tryEmit(PhonesOutcome.FAILED)
+                }
+            } finally {
+                _ui.update { it.copy(removing = it.removing - client.kid) }
+            }
+        }
+    }
+
+    /**
+     * Removes every client but this phone, then changes the hotspot passphrase (when the camera
+     * can) and stores it here, so the next join uses it. Removal first: a removed key is useless
+     * even if the passphrase change fails.
+     */
+    fun forgetAll() {
+        if (_ui.value.forgettingAll) return
+        _ui.update { it.copy(forgettingAll = true, message = null) }
+        viewModelScope.launch {
+            val message = try {
+                val others = repo.clients().filterNot { it.current }
+                for (c in others) {
+                    try {
+                        repo.revokeClient(c.kid)
+                    } catch (e: CameraApiException) {
+                        if (e.code != ErrorCodes.NOT_FOUND) throw e
+                    }
+                }
+                val rotated = if (_ui.value.canRotate) rotatePassphrase() else false
+                _outcomes.tryEmit(PhonesOutcome.DONE)
+                val removed = "Removed ${others.size} other ${if (others.size == 1) "client" else "clients"}."
+                if (rotated) "$removed The camera's Wi-Fi passphrase changed; this phone knows the new one."
+                else "$removed This camera can't change its Wi-Fi passphrase from the app."
+            } catch (e: CameraApiException) {
+                _outcomes.tryEmit(PhonesOutcome.FAILED)
+                "Forget all stopped: ${e.message ?: e.code}"
+            }
+            _ui.update { it.copy(forgettingAll = false, message = message) }
+            load()
+        }
+    }
+
+    private suspend fun rotatePassphrase(): Boolean {
+        val p = store.load() ?: return false
+        val newPassphrase = repo.rotateHotspotPassphrase()
+        store.save(p.withPassphrase(newPassphrase))
+        session.reloadPairing()
+        return true
+    }
+
+    fun messageShown() = _ui.update { it.copy(message = null) }
+}

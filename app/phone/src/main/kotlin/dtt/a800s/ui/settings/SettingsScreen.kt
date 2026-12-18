@@ -49,12 +49,16 @@ import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
 import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.SubScreen
+import dtt.a800s.ui.common.rememberUserGate
 
-class SettingsNav(val back: () -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit)
+class SettingsNav(val back: () -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit, val phones: () -> Unit)
 
 @Composable
 fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    // S9: camera settings, format, reset and unpair need the phone's biometric or screen lock.
+    val gate = rememberUserGate()
+    val set: (String, String, String) -> Unit = { id, label, value -> gate.check("Change $label") { vm.set(id, value) } }
     val dark by vm.prefs.darkTheme.collectAsStateWithLifecycle()
     val car by vm.prefs.connectWithCar.collectAsStateWithLifecycle()
     val tiles by vm.prefs.mapTiles.collectAsStateWithLifecycle()
@@ -84,7 +88,7 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
             ui.groups.forEach { (group, specs) ->
                 SectionTitle(group)
                 CardGroup {
-                    specs.forEach { spec -> SettingRow(spec, doc.values[spec.id], pending = spec.id in ui.pending, onSet = { vm.set(spec.id, it) }, onChoose = { choosing = spec }) }
+                    specs.forEach { spec -> SettingRow(spec, doc.values[spec.id], pending = spec.id in ui.pending, onSet = { set(spec.id, spec.label, it) }, onChoose = { choosing = spec }) }
                 }
             }
         }
@@ -129,6 +133,7 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                 NavRow(DttIcons.Storage, "Format card", "Erases every clip, also locked ones") { confirm = CameraAction.FORMAT_SD }
                 NavRow(DttIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET }
             }
+            if (Feature.CLIENTS in ui.features) NavRow(DttIcons.Shield, "Paired phones", "Who the camera accepts; remove a lost phone", nav.phones)
             NavRow(DttIcons.Link, "Unpair ${ui.cameraName ?: "camera"}", "The camera forgets this phone, and this phone forgets the camera") { unpair = true }
         }
     }
@@ -143,7 +148,7 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                     spec.options.forEach { o ->
                         Row(
                             Modifier.heightIn(min = 48.dp).selectable(selected = doc?.values?.get(spec.id) == o.value, role = Role.RadioButton) {
-                                vm.set(spec.id, o.value); choosing = null
+                                set(spec.id, spec.label, o.value); choosing = null
                             },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -183,7 +188,12 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
             onDismissRequest = { confirm = null },
             title = { Text(if (a == CameraAction.FORMAT_SD) "Format the card?" else "Reset the camera?") },
             text = { Text(if (a == CameraAction.FORMAT_SD) "Every clip on the card is erased, including locked ones." else "Settings and pairings are erased. Clips stay on the card.") },
-            confirmButton = { TextButton(onClick = { vm.action(a); confirm = null }) { Text(if (a == CameraAction.FORMAT_SD) "Format" else "Reset") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    gate.check(if (a == CameraAction.FORMAT_SD) "Format the camera's card" else "Reset the camera") { vm.action(a) }
+                }) { Text(if (a == CameraAction.FORMAT_SD) "Format" else "Reset") }
+            },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )
     }
@@ -191,8 +201,8 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
         AlertDialog(
             onDismissRequest = { unpair = false },
             title = { Text("Unpair this camera?") },
-            text = { Text("The camera stops accepting this phone, and this phone forgets the camera. You'll need the code on the camera to pair again.") },
-            confirmButton = { TextButton(onClick = { unpair = false; vm.unpair() }) { Text("Unpair") } },
+            text = { Text("The camera stops accepting this phone, and this phone forgets the camera. You'll need the camera's QR code and Approve button to pair again.") },
+            confirmButton = { TextButton(onClick = { unpair = false; gate.check("Unpair the camera") { vm.unpair() } }) { Text("Unpair") } },
             dismissButton = { TextButton(onClick = { unpair = false }) { Text("Cancel") } },
         )
     }
@@ -215,7 +225,7 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
             },
             confirmButton = {
                 Row {
-                    TextButton(onClick = vm::forgetOnThisPhoneOnly) { Text("Forget on this phone only") }
+                    TextButton(onClick = { gate.check("Forget the camera on this phone") { vm.forgetOnThisPhoneOnly() } }) { Text("Forget on this phone only") }
                     TextButton(onClick = vm::unpair) { Text("Try again") }
                 }
             },
