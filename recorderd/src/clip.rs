@@ -1,0 +1,380 @@
+//! One clip file being written: fragmenting, writing, fsync policy, write latency and live
+//! hashing.
+//!
+//! Power-safety rules kept here:
+//! - The file is append-only. Bytes once written are never rewritten (no `moov` patching, no
+//!   `mfra`), so a cut can only damage the tail, and Incident hashes of earlier fragments stay
+//!   valid.
+//! - The init segment is written and synced with its directory entry when the file is
+//!   created, so a file that exists after a cut always starts with a complete init segment
+//!   unless the cut hit those first milliseconds (recovery deletes such files).
+//! - Each fragment is one `write` of `moof`+`mdat`, followed by `fdatasync` every
+//!   [`FsyncPolicy::every_fragments`] fragments (every fragment while protected or after a
+//!   power-loss warning). The loss window after a cut is therefore the unsynced fragments plus
+//!   the one being collected.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use crate::h265::{self, ParamSets, SpsInfo};
+use crate::hal::{AudioCodec, AudioConfig, AudioFrame};
+use crate::incident::LiveHash;
+use crate::mp4::VIDEO_TIMESCALE;
+use crate::mp4::write::{
+    HevcEntry, Run, Sample, TrackRun, TrackSpec, fragment, hevc_sample, init_segment,
+};
+
+/// When to `fdatasync`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FsyncPolicy {
+    /// Sync after this many fragments of a loop clip (1 = every fragment).
+    pub every_fragments: u32,
+    /// Sync after this many fragments of a protected clip.
+    pub protected_every: u32,
+}
+
+impl Default for FsyncPolicy {
+    fn default() -> Self {
+        Self {
+            every_fragments: 2,
+            protected_every: 1,
+        }
+    }
+}
+
+/// Writer settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WriterConfig {
+    /// Target fragment duration.
+    pub fragment_us: u64,
+    /// `hvc1` or `hev1`.
+    pub entry: HevcEntry,
+    /// Nominal frame rate (duration of the very last sample).
+    pub fps: f64,
+    /// fsync policy.
+    pub fsync: FsyncPolicy,
+}
+
+/// Result of one fragment write.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WriteStat {
+    /// Bytes written.
+    pub bytes: usize,
+    /// Time spent in `write` (and `fdatasync` if one ran), milliseconds.
+    pub latency_ms: f64,
+    /// Whether it was synced.
+    pub synced: bool,
+}
+
+struct PendingVideo {
+    pts_us: u64,
+    key: bool,
+    data: Vec<u8>,
+}
+
+struct AudioTrack {
+    config: AudioConfig,
+    frames: Vec<AudioFrame>,
+    next_dt: Option<u64>,
+}
+
+impl AudioTrack {
+    fn frame_samples(&self, f: &AudioFrame) -> u64 {
+        match self.config.codec {
+            AudioCodec::Aac { .. } => 1024,
+            AudioCodec::PcmS16le => {
+                (f.data.len() / (2 * usize::from(self.config.channels.max(1)))) as u64
+            }
+        }
+    }
+}
+
+/// A clip file being written.
+pub struct ClipWriter {
+    /// Path relative to the SD root (e.g. `Normal/Front/NO…F.mp4`).
+    pub rel: String,
+    /// Absolute path.
+    pub abs: PathBuf,
+    file: File,
+    offset: u64,
+    /// Spans written: index 0 is the init segment, then one per fragment.
+    pub spans: Vec<(u64, u64)>,
+    seq: u32,
+    first_pts_us: u64,
+    last_pts_us: u64,
+    video: Vec<PendingVideo>,
+    frag_start_us: u64,
+    audio: Option<AudioTrack>,
+    unsynced: u32,
+    cfg: WriterConfig,
+    /// Protected (Event/marked): sync every fragment.
+    pub protected: bool,
+    /// Live hashing, while flagged.
+    pub hash: Option<LiveHash>,
+    /// Parameter sets of this file (a change starts a new file).
+    pub ps: ParamSets,
+}
+
+fn dt90k(us: u64) -> u64 {
+    us * u64::from(VIDEO_TIMESCALE) / 1_000_000
+}
+
+impl ClipWriter {
+    /// Creates the file and writes the init segment (synced, with its directory).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create(
+        abs: &Path,
+        rel: &str,
+        ps: ParamSets,
+        sps: SpsInfo,
+        audio: Option<AudioConfig>,
+        cfg: WriterConfig,
+        first_pts_us: u64,
+        hash: Option<LiveHash>,
+        at: &str,
+    ) -> io::Result<Self> {
+        if let Some(d) = abs.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let mut file = OpenOptions::new().write(true).create_new(true).open(abs)?;
+        let mut tracks = vec![TrackSpec::Video {
+            ps: ps.clone(),
+            sps,
+            entry: cfg.entry,
+        }];
+        if let Some(a) = &audio {
+            tracks.push(TrackSpec::Audio(a.clone()));
+        }
+        let init = init_segment(&tracks);
+        file.write_all(&init)?;
+        file.sync_data()?;
+        if let Some(d) = abs.parent() {
+            crate::sys::sync_dir(d);
+        }
+        let mut w = Self {
+            rel: rel.to_owned(),
+            abs: abs.to_owned(),
+            file,
+            offset: init.len() as u64,
+            spans: vec![(0, init.len() as u64)],
+            seq: 0,
+            first_pts_us,
+            last_pts_us: first_pts_us,
+            video: Vec::new(),
+            frag_start_us: first_pts_us,
+            audio: audio.map(|config| AudioTrack {
+                config,
+                frames: Vec::new(),
+                next_dt: None,
+            }),
+            unsynced: 0,
+            cfg,
+            protected: false,
+            hash,
+            ps,
+        };
+        if let Some(h) = &mut w.hash {
+            h.add(0, 0, &init, at)?;
+        }
+        Ok(w)
+    }
+
+    /// Bytes in the file.
+    pub fn len(&self) -> u64 {
+        self.offset
+    }
+
+    /// True before any fragment.
+    pub fn is_empty(&self) -> bool {
+        self.spans.len() <= 1
+    }
+
+    /// Presentation time of the first sample.
+    pub fn first_pts_us(&self) -> u64 {
+        self.first_pts_us
+    }
+
+    /// Presentation time of the newest sample.
+    pub fn last_pts_us(&self) -> u64 {
+        self.last_pts_us
+    }
+
+    /// Adds one access unit (Annex-B). Cuts a fragment first when the pending samples span
+    /// the fragment duration.
+    pub fn push_video(
+        &mut self,
+        pts_us: u64,
+        key: bool,
+        annexb: &[u8],
+        at: &str,
+    ) -> io::Result<Option<WriteStat>> {
+        let pts_us = pts_us.max(self.last_pts_us);
+        let mut stat = None;
+        if !self.video.is_empty()
+            && pts_us.saturating_sub(self.frag_start_us) >= self.cfg.fragment_us
+        {
+            stat = self.flush(Some(pts_us), at)?;
+        }
+        if self.video.is_empty() {
+            self.frag_start_us = pts_us;
+        }
+        let nals = h265::split_annex_b(annexb);
+        self.video.push(PendingVideo {
+            pts_us,
+            key,
+            data: hevc_sample(&nals, self.cfg.entry),
+        });
+        self.last_pts_us = pts_us;
+        Ok(stat)
+    }
+
+    /// Adds one audio frame (frames before the file's first video sample are dropped).
+    pub fn push_audio(&mut self, f: &AudioFrame) {
+        if f.pts_us < self.first_pts_us {
+            return;
+        }
+        if let Some(a) = &mut self.audio {
+            a.frames.push(f.clone());
+        }
+    }
+
+    /// Writes the pending samples as one fragment. `end_us` is the time of the next video
+    /// sample (gives the last sample's duration and which audio frames belong here); `None`
+    /// when closing: nominal duration, and all audio.
+    pub fn flush(&mut self, end_us: Option<u64>, at: &str) -> io::Result<Option<WriteStat>> {
+        if self.video.is_empty() && self.audio.as_ref().is_none_or(|a| a.frames.is_empty()) {
+            return Ok(None);
+        }
+        let mut runs = Vec::new();
+        if !self.video.is_empty() {
+            let nominal = (1_000_000.0 / self.cfg.fps.max(1.0)) as u64;
+            let base = dt90k(self.video[0].pts_us - self.first_pts_us);
+            let mut samples = Vec::with_capacity(self.video.len());
+            let mut data = Vec::with_capacity(self.video.iter().map(|v| v.data.len()).sum());
+            for (i, v) in self.video.iter().enumerate() {
+                let next = self
+                    .video
+                    .get(i + 1)
+                    .map(|n| n.pts_us)
+                    .or(end_us)
+                    .unwrap_or(v.pts_us + nominal);
+                let d = dt90k(next - self.first_pts_us) - dt90k(v.pts_us - self.first_pts_us);
+                samples.push(Sample {
+                    duration: d.max(1) as u32,
+                    size: v.data.len() as u32,
+                    sync: v.key,
+                });
+                data.extend_from_slice(&v.data);
+            }
+            runs.push(TrackRun {
+                track_id: 1,
+                base_decode_time: base,
+                run: Run::Samples(samples),
+                data,
+            });
+        }
+        if let Some(a) = &mut self.audio {
+            let cut = end_us.unwrap_or(u64::MAX);
+            let n = a.frames.iter().take_while(|f| f.pts_us < cut).count();
+            if n > 0 {
+                let frames: Vec<AudioFrame> = a.frames.drain(..n).collect();
+                let rate = u64::from(a.config.sample_rate);
+                let from_pts = (frames[0].pts_us - self.first_pts_us) * rate / 1_000_000;
+                // Keep the audio timeline continuous unless the source jumped (gap > 2 frames).
+                let base = match a.next_dt {
+                    Some(n) if n.abs_diff(from_pts) <= 2 * 1024 => n,
+                    _ => from_pts,
+                };
+                let mut data = Vec::new();
+                let mut total = 0u64;
+                let run = match a.config.codec {
+                    AudioCodec::Aac { .. } => {
+                        let mut s = Vec::with_capacity(frames.len());
+                        for f in &frames {
+                            s.push(Sample {
+                                duration: 1024,
+                                size: f.data.len() as u32,
+                                sync: true,
+                            });
+                            data.extend_from_slice(&f.data);
+                            total += 1024;
+                        }
+                        Run::Samples(s)
+                    }
+                    AudioCodec::PcmS16le => {
+                        for f in &frames {
+                            data.extend_from_slice(&f.data);
+                            total += a.frame_samples(f);
+                        }
+                        Run::Uniform {
+                            count: total as u32,
+                            size: 2 * u32::from(a.config.channels.max(1)),
+                        }
+                    }
+                };
+                a.next_dt = Some(base + total);
+                runs.push(TrackRun {
+                    track_id: 2,
+                    base_decode_time: base,
+                    run,
+                    data,
+                });
+            }
+        }
+        self.video.clear();
+        if runs.is_empty() {
+            return Ok(None);
+        }
+        self.seq += 1;
+        let bytes = fragment(self.seq, &runs);
+        let t = Instant::now();
+        self.file.write_all(&bytes)?;
+        self.unsynced += 1;
+        let every = if self.protected {
+            self.cfg.fsync.protected_every
+        } else {
+            self.cfg.fsync.every_fragments
+        };
+        let synced = self.unsynced >= every.max(1);
+        if synced {
+            self.file.sync_data()?;
+            self.unsynced = 0;
+        }
+        let latency_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let i = self.spans.len() as u64;
+        let off = self.offset;
+        self.spans.push((off, bytes.len() as u64));
+        self.offset += bytes.len() as u64;
+        if let Some(h) = &mut self.hash {
+            h.add(i, off, &bytes, at)?;
+        }
+        Ok(Some(WriteStat {
+            bytes: bytes.len(),
+            latency_ms,
+            synced,
+        }))
+    }
+
+    /// Syncs now (power-loss warning).
+    pub fn sync(&mut self) -> io::Result<()> {
+        self.unsynced = 0;
+        self.file.sync_data()
+    }
+
+    /// Writes what is pending and syncs. Returns the final length.
+    pub fn close(mut self, at: &str) -> io::Result<(u64, Option<LiveHash>, Option<WriteStat>)> {
+        let stat = self.flush(None, at)?;
+        self.file.sync_all()?;
+        Ok((self.offset, self.hash.take(), stat))
+    }
+}
+
+/// Parameter sets and SPS of a key frame, if it carries them.
+pub fn key_params(annexb: &[u8]) -> Option<(ParamSets, SpsInfo)> {
+    let nals = h265::split_annex_b(annexb);
+    let ps = ParamSets::from_nals(&nals)?;
+    let sps = h265::parse_sps(&ps.sps)?;
+    Some((ps, sps))
+}

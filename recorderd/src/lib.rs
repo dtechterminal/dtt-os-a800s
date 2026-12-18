@@ -1,0 +1,39 @@
+//! `recorderd`: the DTT OS recorder (PLAN §5, Phase 2), everything above the media hardware.
+//!
+//! - [`hal`]: the hardware traits, the simulation backend and (feature `sigmastar`) the stub
+//!   of the SigmaStar MI backend.
+//! - [`mp4`], [`clip`], [`recovery`]: append-only fragmented MP4 clips and the boot-time
+//!   repair that makes them power-safe.
+//! - [`storage`]: folders, the clip index, loop deletion, write latency.
+//! - [`gsensor`], [`gps`], [`incident`], [`activity`]: events, the GPS log, Incident hashing
+//!   and signing, the S11 hash-chained activity log.
+//! - [`policy`]: heat-step encoder rates under D18 (the rear camera never turns off on its own).
+//! - [`engine`], [`runner`]: the recorder state machine and what drives it.
+//! - [`live`], [`ipc`]: live view and the local socket camweb uses.
+//! - `crypto` (feature `encryption`): the S7 prototype.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+pub mod activity;
+pub mod clip;
+#[cfg(feature = "encryption")]
+pub mod crypto;
+pub mod engine;
+pub mod gps;
+pub mod gsensor;
+pub mod h265;
+pub mod hal;
+pub mod identity;
+pub mod incident;
+pub mod ipc;
+pub mod live;
+pub mod mp4;
+pub mod policy;
+pub mod powerd;
+pub mod recovery;
+pub mod runner;
+pub mod settings;
+pub mod simulation;
+pub mod storage;
+pub mod sys;
+pub mod timefmt;

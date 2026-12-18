@@ -1,0 +1,38 @@
+[package]
+name = "recorderd"
+version = "0.1.0"
+description = "DTT OS recorder (Phase 2): power-safe fragmented MP4 clips, loop storage, events, Incident hashing and the local socket camweb talks to. Hardware behind a HAL; simulation backends for development."
+license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "recorderd"
+path = "src/main.rs"
+
+# Versions checked on crates.io 18 Dec 2026 (latest stable); licences in README.md.
+[dependencies]
+# Media names, events and state sections, Incident manifests and the device key: docs/API.md.
+dtt-core = { path = "../core" }
+# Activity-log checkpoint verification (already in the lockfile through dtt-core).
+ed25519-dalek = "3.0.0"
+libc = "0.2.191"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+# S7 prototype only (feature `encryption`); already in the lockfile through dtt-core.
+chacha20poly1305 = { version = "0.11.0", optional = true }
+hkdf = { version = "0.13.0", optional = true }
+# Wipes the device key seed read from /data (already in the lockfile through dtt-core).
+zeroize = "1.9.2"
+
+[features]
+default = []
+# S7: per-fragment ChaCha20-Poly1305 for clips (design prototype, off by default).
+encryption = ["dep:chacha20poly1305", "dep:hkdf"]
+# The SigmaStar MI backend. A stub until the SDK headers are available (README, "SigmaStar").
+sigmastar = []

@@ -14,9 +14,11 @@ Our own firmware and companion app for the 70mai A800S dash cam (A800S-1 with th
 | `shell/` | §5, UI-12 | Camera display UI on the 896×512 screen: driving view with rear picture, menus, QR pairing and approval, paired phones, alerts. Simulator writes PNGs. | 35 tests; static ARMv7 build 1.6 MB, peak heap about 2.7 MB. Key codes, display format and backlight wait for Phase 0. |
 | `powerd/` | §5, D18 | Temperatures, battery, ACC and parking, heat steps, watchdog, clean shutdown with a handshake to other services; state on `/tmp/powerd.sock`. Never turns the rear camera off. | 20 tests; static ARMv7 build 0.5 MB. Power-chip sysfs paths wait for Phase 0 (`powerd probe`). |
 | `netd/` | §5, §11 | Network daemon: hotspot (WPA2 CCMP, WPA3 where supported, never open), home Wi-Fi, mDNS `dashcam.local`, S1 firewall rules; JSON-lines socket for camweb. Includes the Phase 1 stopgap for 350d (off unless `dtt-net/ENABLE`). | 55 tests (also on emulated ARMv7); static ARMv7 build 0.6 MB; firewall rules load in real iptables. Needs Phase 0 network facts. |
+| `recorderd/` | §5, D18, S11 | Recorder: power-safe fragmented MP4, loop storage, events, Incident hashing, hash-chained activity log; `/tmp/recorderd.sock` for camweb (framed) and shell (lines); powerd shutdown handshake. Never turns the rear camera off. | 28 tests, including a power cut at every offset class; static ARMv7 build 1.07 MB. Simulated hardware only: the SigmaStar backend waits for SDK headers. |
+| `updater/`, `supervisor/`, `os/` | §4, §5, §8, S13 | Signed A/B updates (Ed25519, anti-rollback counter, zstd deltas, refuses the boot chain in code); `dtt-supervisor` under busybox init; Buildroot 2026.11 image with no telnet, SSH or flash tools. CI workflows and `deny.toml`. | 52 tests; image builds (slot 6.26 MiB). Partition layout waits for Phase 0. |
 | `tools/firmware/` | §2 | `fwtool` (Rust): firmware split and ARM disassembly helpers used for the research. | Working; output matches the former Python scripts on real images. |
 
-Planned components (not started): `recorderd/` (Rust recorder), `updater/`.
+
 
 Rules for everyone working here:
 - Never write the boot chain (IPL, IPL_CUST, UBOOT, CIS). It holds the SD-card recovery.

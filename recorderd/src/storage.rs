@@ -1,0 +1,325 @@
+//! SD-card layout, the clip index, loop deletion and write-latency monitoring.
+//!
+//! Folders are CONTRACTS "Storage": `<Category>/<Front|Back>`, low-resolution companions in
+//! `.s_<Camera>`, thumbnails in `.t_<Camera>`, Incident hashes in `.h_<Camera>`. Names come
+//! from `dtt_core::media::ClipName`.
+//!
+//! Loop rule: before each clip set and after every fragment batch, while free space is below
+//! [`LoopPolicy::need`] (a 64 MB floor plus room for the next clip set at the measured bit
+//! rate), the oldest deletable clip set goes, with all its companions. Deletable means a loop
+//! category (`Normal`, `Parking`, `Lapse`), no file of the set open, and not protected. Event
+//! (`EV`, `MK`) and Photo are never deleted by the loop; when only they are left, `loop_ok`
+//! turns false and recording stops at the floor instead of overwriting evidence.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use dtt_core::media::{Camera, Category, ClipName, FolderKind, camera_folder};
+
+use crate::hal::{Space, Storage};
+
+/// The floor below which nothing new is started (also the `sd.free_bytes` push step, API.md
+/// §5.1).
+pub const FLOOR_BYTES: u64 = 64 << 20;
+
+/// SD write latency above which the card counts as slow (camweb's `SD_LATENCY_LIMIT_MS`).
+pub const SLOW_MS: f64 = 200.0;
+
+/// Every folder kind under a category, for each camera.
+pub fn camera_dirs() -> Vec<String> {
+    let mut v = Vec::new();
+    for cam in [Camera::Front, Camera::Rear] {
+        for k in [
+            FolderKind::Recording,
+            FolderKind::LowRes,
+            FolderKind::Thumbnail,
+            FolderKind::Hashes,
+        ] {
+            v.push(camera_folder(k, cam));
+        }
+    }
+    v
+}
+
+/// One clip set on the card: every file sharing a base name in one category.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipSet {
+    /// Category folder.
+    pub category: Category,
+    /// Name without camera letter and extension.
+    pub base: String,
+    /// Index.
+    pub index: u32,
+    /// Type code.
+    pub type_code: String,
+    /// Files, relative to the SD root.
+    pub files: Vec<String>,
+    /// Total bytes.
+    pub bytes: u64,
+}
+
+impl ClipSet {
+    /// Clip id.
+    pub fn id(&self) -> String {
+        format!("{}/{}", self.category.folder(), self.base)
+    }
+
+    /// Whether the loop may delete it.
+    pub fn loopable(&self) -> bool {
+        matches!(
+            self.category,
+            Category::Normal | Category::Parking | Category::Lapse
+        ) && !matches!(self.type_code.as_str(), "EV" | "MK")
+    }
+}
+
+/// Parses a sidecar or media name back to its clip name: `X.mp4`, `XF.jpg` (thumbnail),
+/// `X.mp4.manifest.json`/`.sig`/`.partial`.
+fn clip_of(name: &str) -> Option<ClipName> {
+    let n = name
+        .strip_suffix(".manifest.json")
+        .or_else(|| name.strip_suffix(".manifest.sig"))
+        .or_else(|| name.strip_suffix(".manifest.partial"))
+        .unwrap_or(name);
+    ClipName::parse(n).ok()
+}
+
+/// Lists every clip set on the card, oldest index first.
+pub fn scan(root: &Path) -> Vec<ClipSet> {
+    let mut sets: BTreeMap<(String, String), ClipSet> = BTreeMap::new();
+    for cat in Category::ALL {
+        for dir in camera_dirs() {
+            let Ok(rd) = std::fs::read_dir(root.join(cat.folder()).join(&dir)) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let Some(c) = clip_of(&name) else { continue };
+                let bytes = e.metadata().map(|m| m.len()).unwrap_or(0);
+                let base = c.base();
+                let s = sets
+                    .entry((cat.folder().to_owned(), base.clone()))
+                    .or_insert_with(|| ClipSet {
+                        category: cat,
+                        base,
+                        index: c.index,
+                        type_code: c.type_code.clone(),
+                        files: Vec::new(),
+                        bytes: 0,
+                    });
+                s.files.push(format!("{}/{dir}/{name}", cat.folder()));
+                s.bytes += bytes;
+            }
+        }
+    }
+    let mut v: Vec<ClipSet> = sets.into_values().collect();
+    v.sort_by_key(|s| s.index);
+    v
+}
+
+/// The next clip index: one past the highest on the card (0 after 999999).
+pub fn next_index(sets: &[ClipSet]) -> u32 {
+    sets.iter()
+        .map(|s| s.index)
+        .max()
+        .map_or(1, |i| (i + 1) % 1_000_000)
+}
+
+/// Bytes held by protected clips (`sd.protected_bytes`).
+pub fn protected_bytes(sets: &[ClipSet]) -> u64 {
+    sets.iter().filter(|s| !s.loopable()).map(|s| s.bytes).sum()
+}
+
+/// Loop settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopPolicy {
+    /// Floor (64 MB).
+    pub floor_bytes: u64,
+    /// Clip length.
+    pub clip_us: u64,
+}
+
+impl LoopPolicy {
+    /// Free space wanted before writing on: the floor plus 1.5 clip sets at `bytes_per_s`.
+    pub fn need(&self, bytes_per_s: f64) -> u64 {
+        self.floor_bytes + (bytes_per_s * self.clip_us as f64 / 1e6 * 1.5) as u64
+    }
+}
+
+/// What a loop pass did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoopOutcome {
+    /// Clip ids deleted.
+    pub deleted: Vec<String>,
+    /// Bytes freed.
+    pub freed: u64,
+    /// Free space afterwards.
+    pub free_bytes: u64,
+    /// The target was reached.
+    pub ok: bool,
+    /// Nothing deletable was left (only protected clips or open files).
+    pub exhausted: bool,
+}
+
+/// Deletes oldest loopable clip sets until `need` bytes are free. `open` holds the paths
+/// (relative) of files being written; a set containing one is skipped.
+pub fn make_room(
+    storage: &dyn Storage,
+    need: u64,
+    open: &HashSet<String>,
+) -> io::Result<LoopOutcome> {
+    let mut out = LoopOutcome::default();
+    let mut space = storage.space()?;
+    if space.free_bytes >= need {
+        out.ok = true;
+        out.free_bytes = space.free_bytes;
+        return Ok(out);
+    }
+    let root = storage.root().to_owned();
+    for set in scan(&root) {
+        if space.free_bytes >= need {
+            break;
+        }
+        if !set.loopable() || set.files.iter().any(|f| open.contains(f)) {
+            continue;
+        }
+        let mut dirs = HashSet::new();
+        for f in &set.files {
+            let p = root.join(f);
+            if std::fs::remove_file(&p).is_ok()
+                && let Some(d) = p.parent()
+            {
+                dirs.insert(d.to_owned());
+            }
+        }
+        for d in dirs {
+            crate::sys::sync_dir(&d);
+        }
+        out.freed += set.bytes;
+        out.deleted.push(set.id());
+        space = storage.space()?;
+    }
+    out.free_bytes = space.free_bytes;
+    out.ok = space.free_bytes >= need;
+    out.exhausted = !out.ok;
+    Ok(out)
+}
+
+/// Rolling p95 of fragment write latency (`sd.write_latency_ms`).
+#[derive(Debug, Clone)]
+pub struct LatencyMonitor {
+    samples: VecDeque<f64>,
+    cap: usize,
+}
+
+impl Default for LatencyMonitor {
+    fn default() -> Self {
+        Self::new(64)
+    }
+}
+
+impl LatencyMonitor {
+    /// Keeps the last `cap` samples.
+    pub fn new(cap: usize) -> Self {
+        Self {
+            samples: VecDeque::with_capacity(cap),
+            cap,
+        }
+    }
+
+    /// Adds one write's latency.
+    pub fn push(&mut self, ms: f64) {
+        if self.samples.len() == self.cap {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(ms);
+    }
+
+    /// p95 (nearest rank), 0 with no samples.
+    pub fn p95(&self) -> f64 {
+        if self.samples.is_empty() {
+            return 0.0;
+        }
+        let mut v: Vec<f64> = self.samples.iter().copied().collect();
+        v.sort_by(f64::total_cmp);
+        let rank = ((0.95 * v.len() as f64).ceil() as usize).clamp(1, v.len());
+        v[rank - 1]
+    }
+
+    /// p95 above [`SLOW_MS`].
+    pub fn slow(&self) -> bool {
+        self.p95() > SLOW_MS
+    }
+}
+
+/// The real card: statvfs on the mount point.
+pub struct CardStorage {
+    root: PathBuf,
+}
+
+impl CardStorage {
+    /// `/mnt/mmc` on the camera.
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+        }
+    }
+}
+
+impl Storage for CardStorage {
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn space(&self) -> io::Result<Space> {
+        let (total_bytes, free_bytes) = crate::sys::statvfs(&self.root)?;
+        Ok(Space {
+            total_bytes,
+            free_bytes,
+        })
+    }
+
+    fn mounted(&self) -> bool {
+        let want = self.root.to_string_lossy();
+        std::fs::read_to_string("/proc/mounts")
+            .map(|m| {
+                m.lines()
+                    .any(|l| l.split(' ').nth(1) == Some(want.as_ref()))
+            })
+            .unwrap_or_else(|_| self.root.is_dir())
+    }
+}
+
+/// Recursive size of a directory.
+pub fn dir_bytes(p: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(p) else {
+        return 0;
+    };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_bytes(&e.path()),
+            _ => e.metadata().map(|m| m.len()).unwrap_or(0),
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p95() {
+        let mut m = LatencyMonitor::new(20);
+        for i in 1..=20 {
+            m.push(f64::from(i));
+        }
+        assert_eq!(m.p95(), 19.0);
+        m.push(500.0);
+        assert_eq!(m.p95(), 20.0);
+        for _ in 0..5 {
+            m.push(500.0);
+        }
+        assert!(m.slow());
+    }
+}

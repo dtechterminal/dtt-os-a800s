@@ -1,0 +1,2344 @@
+//! The recorder: one thread that owns every clip file and all recording state.
+//!
+//! Inputs arrive as [`Input`]s with monotonic timestamps (from source threads on the camera,
+//! or from the simulation driver in timestamp order). The engine:
+//! - rotates clip sets on a key frame of the leading stream (front main) once the clip length
+//!   is reached, and each other stream follows at its own next key frame;
+//! - writes each stream to its file through [`ClipWriter`] and measures write latency;
+//! - keeps the loop's free space ([`crate::storage::make_room`]);
+//! - turns impacts, *Mark this moment* and *Not an event* into protection changes (moves into
+//!   `Event`, Incident hashing) and events;
+//! - publishes the live stream, status changes and events to the socket subscribers;
+//! - writes the GPS log and the activity log.
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+
+use dtt_core::events::{
+    CameraSection, CamerasSection, EventKind, RecordingSection, SdSection, Status,
+};
+use dtt_core::incident::DeviceKey;
+use dtt_core::media::{Camera, Category, ClipName, FolderKind, LocalTime, camera_folder};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::activity::ActivityLog;
+use crate::clip::{ClipWriter, WriteStat, WriterConfig, key_params};
+use crate::gps::{GpsLog, GpsState};
+use crate::gsensor::{Detector, Impact};
+use crate::h265::{ParamSets, SpsInfo};
+use crate::hal::{
+    AccessUnit, AudioConfig, AudioFrame, Clock, EncoderControl, JpegEncoder, JpegSize,
+    MotionSample, PmuEvent, Storage, StreamId, StreamInfo, StreamKind, VideoLayout, VideoOut,
+};
+use crate::incident::{
+    ClockInfo, Hasher, Job, JournalHeader, LiveHash, create_journal, journal_path,
+};
+use crate::live::{LiveAu, LiveHub};
+use crate::mp4::write::{HevcEntry, hevc_sample};
+use crate::settings::Settings;
+use crate::storage::{FLOOR_BYTES, LatencyMonitor, LoopPolicy};
+use crate::timefmt::{rfc3339_us, unix_to_local};
+
+/// One input to the engine.
+pub enum Input {
+    /// Encoded video.
+    Video(AccessUnit),
+    /// Audio.
+    Audio(AudioFrame),
+    /// G-sensor reading.
+    Motion(MotionSample),
+    /// NMEA line.
+    Gps(u64, String),
+    /// PMU event.
+    Pmu(u64, PmuEvent),
+    /// Once a second.
+    Tick(u64),
+    /// Heat step from powerd (0–3).
+    Heat(u64, u8),
+    /// A socket command and where to send the reply.
+    Command(Command, mpsc::Sender<Value>),
+}
+
+/// Socket commands handled by the engine (the `op` field; CONTRACTS "recorderd socket").
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Command {
+    /// Full state.
+    Status,
+    /// Mark this moment (API.md §9.1).
+    Mark {
+        /// Camera Unix seconds (default now).
+        #[serde(default)]
+        at: Option<i64>,
+        /// Seconds before.
+        #[serde(default = "default_window")]
+        pre_s: u32,
+        /// Seconds after.
+        #[serde(default = "default_window")]
+        post_s: u32,
+        /// Who asked (activity log).
+        #[serde(default)]
+        by: Option<String>,
+    },
+    /// List moments.
+    Moments,
+    /// Not an event (API.md §9.2).
+    NotEvent {
+        /// Clip ids.
+        ids: Vec<String>,
+        /// Who asked.
+        #[serde(default)]
+        by: Option<String>,
+    },
+    /// Delete (API.md §8.5).
+    Delete {
+        /// Media paths.
+        #[serde(default)]
+        paths: Vec<String>,
+        /// Clip ids.
+        #[serde(default)]
+        ids: Vec<String>,
+        /// Allow protected clips.
+        #[serde(default)]
+        include_protected: bool,
+        /// Who asked.
+        #[serde(default)]
+        by: Option<String>,
+    },
+    /// Files being written.
+    OpenFiles,
+    /// Settings schema and values.
+    SettingsGet,
+    /// Atomic settings change.
+    SettingsPatch {
+        /// New values.
+        values: serde_json::Map<String, Value>,
+        /// Who asked.
+        #[serde(default)]
+        by: Option<String>,
+    },
+    /// `record_start`, `record_stop`, `photo`, `format_sd`.
+    Action {
+        /// Action name.
+        name: String,
+        /// Who asked.
+        #[serde(default)]
+        by: Option<String>,
+    },
+    /// camweb set the clock (API.md §10.3) or the time zone.
+    Time {
+        /// Offset for clip names.
+        utc_offset_s: i64,
+        /// `phone`/`ntp`/`gps`/`unset`.
+        source: String,
+        /// Who asked.
+        #[serde(default)]
+        by: Option<String>,
+    },
+    /// Activity log head and verification.
+    ActivityVerify,
+    /// powerd's heat step (0–3): lowers bitrate and frame rate on both channels (D18).
+    Heat {
+        /// Step.
+        step: u8,
+    },
+    /// shell: what the camera's screen shows (display only; recording is unaffected).
+    Video {
+        /// `front+rear`, `front` or `off`.
+        layout: VideoLayout,
+    },
+    /// powerd's `prepare_shutdown`: close every file, checkpoint the log, then reply (powerd
+    /// waits for the reply's `ready` before powering off).
+    PrepareShutdown {
+        /// `power_loss`, `acc_off`, `heat`, `parking_timeout`, `request`.
+        reason: String,
+    },
+}
+
+fn default_window() -> u32 {
+    30
+}
+
+/// Messages to event subscribers.
+#[derive(Debug, Clone)]
+pub enum Push {
+    /// Changed state sections.
+    State(Box<Status>),
+    /// An event (no `history_id`: camweb stores history).
+    Event(EventKind),
+    /// The recorder set the clock from GPS.
+    Clock {
+        /// New UTC.
+        utc: String,
+        /// `gps`.
+        source: String,
+    },
+}
+
+/// Fan-out of [`Push`] messages.
+#[derive(Default)]
+pub struct Bus {
+    subs: Mutex<Vec<mpsc::SyncSender<Push>>>,
+}
+
+impl Bus {
+    /// Subscribes (queue of 256 messages; a full queue drops the subscriber).
+    pub fn subscribe(&self) -> mpsc::Receiver<Push> {
+        let (tx, rx) = mpsc::sync_channel(256);
+        self.subs.lock().expect("bus").push(tx);
+        rx
+    }
+
+    /// Sends to every subscriber.
+    pub fn send(&self, p: Push) {
+        self.subs
+            .lock()
+            .expect("bus")
+            .retain(|s| s.try_send(p.clone()).is_ok());
+    }
+}
+
+/// State shared with socket threads without going through the engine.
+#[derive(Default)]
+pub struct Shared {
+    /// p95 above the limit.
+    pub sd_slow: AtomicBool,
+    /// p95 write latency, microseconds.
+    pub write_latency_us: AtomicU64,
+    /// Recording.
+    pub recording: AtomicBool,
+}
+
+/// Engine configuration.
+#[derive(Clone)]
+pub struct Config {
+    /// SD root.
+    pub sd_root: PathBuf,
+    /// Data directory (`/data`).
+    pub data_dir: PathBuf,
+    /// Writer settings (fragment length, sample entry, fsync policy).
+    pub writer: WriterConfig,
+    /// Configured streams; the first main stream leads clip rotation.
+    pub streams: Vec<StreamInfo>,
+    /// Audio format, if a microphone source exists.
+    pub audio: Option<AudioConfig>,
+}
+
+/// Default writer settings: 1 s fragments, `hvc1`, default fsync policy.
+pub fn default_writer(fps: f64) -> WriterConfig {
+    WriterConfig {
+        fragment_us: 1_000_000,
+        entry: HevcEntry::Hvc1,
+        fps,
+        fsync: Default::default(),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FileRec {
+    stream: StreamId,
+    rel: String,
+    spans: Vec<(u64, u64)>,
+    open: bool,
+}
+
+#[derive(Debug, Clone)]
+struct SetRec {
+    index: u32,
+    local: LocalTime,
+    start_us: u64,
+    end_us: Option<u64>,
+    category: Category,
+    type_code: String,
+    reason: Option<String>,
+    files: Vec<FileRec>,
+    saved_sent: bool,
+}
+
+impl SetRec {
+    fn base(&self) -> String {
+        ClipName {
+            type_code: self.type_code.clone(),
+            local_time: self.local,
+            index: self.index,
+            camera: Camera::Front,
+            ext: "mp4".into(),
+        }
+        .base()
+    }
+
+    fn id(&self) -> String {
+        format!("{}/{}", self.category.folder(), self.base())
+    }
+
+    fn protected(&self) -> bool {
+        self.category == Category::Event
+    }
+
+    fn overlaps(&self, from: u64, to: u64) -> bool {
+        self.start_us <= to && self.end_us.is_none_or(|e| e > from)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum WindowKind {
+    Impact(Impact),
+    Moment(u64),
+}
+
+#[derive(Debug, Clone)]
+struct Window {
+    from_us: u64,
+    to_us: u64,
+    code: &'static str,
+    reason: String,
+    kind: WindowKind,
+    clip_ids: BTreeSet<String>,
+}
+
+/// One marked moment (`GET /moments`).
+#[derive(Debug, Clone, Serialize)]
+pub struct Moment {
+    /// Id.
+    pub moment_id: u64,
+    /// Camera Unix seconds.
+    pub at: i64,
+    /// Seconds before.
+    pub pre_s: u32,
+    /// Seconds after.
+    pub post_s: u32,
+    /// When marked (RFC 3339).
+    pub created_at: String,
+    /// `pending` until the post window is written, then `saved`.
+    pub state: String,
+    /// Protected clip ids.
+    pub clip_ids: Vec<String>,
+}
+
+struct StreamWriter {
+    cw: Option<ClipWriter>,
+    set: Option<u32>,
+    params: Option<(ParamSets, SpsInfo)>,
+    info: StreamInfo,
+}
+
+/// Small state kept across restarts in `/data/recorderd-state.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Persist {
+    /// Time-zone offset for clip names.
+    pub utc_offset_s: i64,
+    /// `unset`/`phone`/`gps`/`ntp`.
+    pub time_source: String,
+    /// Next moment id.
+    pub next_moment: u64,
+}
+
+/// Counters for status, tests and the simulation report.
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Counters {
+    /// Fragments written.
+    pub fragments: u64,
+    /// Bytes written to clips.
+    pub bytes: u64,
+    /// Files closed.
+    pub files_closed: u64,
+    /// Clip sets started.
+    pub sets: u64,
+    /// Clip sets deleted by the loop.
+    pub loop_deleted: u64,
+    /// Write errors.
+    pub write_errors: u64,
+    /// Impacts detected.
+    pub impacts: u64,
+    /// Channel faults detected (a stream stopped delivering).
+    pub faults: u64,
+    /// Channel restarts requested.
+    pub restarts: u64,
+}
+
+/// A stream that stopped delivering access units is a fault after this long.
+pub const STREAM_TIMEOUT_US: u64 = 2_000_000;
+/// Restart attempts of a faulted channel, at most this often.
+pub const RESTART_EVERY_US: u64 = 5_000_000;
+
+#[derive(Debug, Clone, Copy)]
+struct Fault {
+    since_us: u64,
+    last_restart_us: u64,
+}
+
+/// The engine.
+pub struct Engine {
+    cfg: Config,
+    /// Settings.
+    pub settings: Settings,
+    persist: Persist,
+    storage: Arc<dyn Storage>,
+    clock: Arc<dyn Clock>,
+    jpeg: Arc<Mutex<Box<dyn JpegEncoder>>>,
+    key: Arc<DeviceKey>,
+    camera_id: String,
+    hasher: Hasher,
+    log: ActivityLog,
+    /// Live view hub.
+    pub live: Arc<LiveHub>,
+    /// Event bus.
+    pub bus: Arc<Bus>,
+    /// Shared flags.
+    pub shared: Arc<Shared>,
+    writers: HashMap<StreamId, StreamWriter>,
+    encoder: Box<dyn EncoderControl>,
+    heat_step: u8,
+    last_au: HashMap<StreamId, u64>,
+    faults: HashMap<StreamId, Fault>,
+    started_us: Option<u64>,
+    sets: VecDeque<SetRec>,
+    next_index: u32,
+    rotate_at: Option<u64>,
+    force_rotate: bool,
+    parking: bool,
+    acc: Option<bool>,
+    recording: bool,
+    rec_since: Option<String>,
+    rec_error: Option<String>,
+    windows: Vec<Window>,
+    moments: Vec<Moment>,
+    detector: Detector,
+    gps: GpsState,
+    gps_log: Option<GpsLog>,
+    last_gps_log_s: i64,
+    latency: LatencyMonitor,
+    bytes_per_s: f64,
+    last_rate: Option<(u64, u64)>,
+    sd_present: bool,
+    loop_ok: bool,
+    sd_full: bool,
+    last_status: Status,
+    free_reported: Option<u64>,
+    now: u64,
+    last_space_check: u64,
+    last_retention: u64,
+    next_job: u64,
+    leader_written_us: u64,
+    slow_reported: bool,
+    video_out: Option<Box<dyn VideoOut>>,
+    video_layout: Option<VideoLayout>,
+    /// Counters.
+    pub counters: Counters,
+}
+
+/// Reply helpers: `{"ok": true, …}` and the API.md §2.3 error object.
+pub fn ok(v: Value) -> Value {
+    let mut v = if v.is_object() { v } else { json!({}) };
+    v["ok"] = json!(true);
+    v
+}
+
+/// Error reply.
+pub fn err(code: &str, message: &str) -> Value {
+    json!({"error": {"code": code, "message": message}})
+}
+
+fn rel_of(category: Category, kind: FolderKind, camera: Camera, base: &str, ext: &str) -> String {
+    format!(
+        "{}/{}/{}{}.{ext}",
+        category.folder(),
+        camera_folder(kind, camera),
+        base,
+        camera.letter()
+    )
+}
+
+fn folder_kind(s: StreamId) -> FolderKind {
+    match s.kind {
+        StreamKind::Main => FolderKind::Recording,
+        StreamKind::Low => FolderKind::LowRes,
+    }
+}
+
+impl Engine {
+    /// Opens the engine: settings and state from the data directory, device identity, the
+    /// activity log (verified), card recovery and pending Incident manifests.
+    pub fn open(
+        cfg: Config,
+        storage: Arc<dyn Storage>,
+        clock: Arc<dyn Clock>,
+        jpeg: Box<dyn JpegEncoder>,
+        encoder: Box<dyn EncoderControl>,
+    ) -> io::Result<Self> {
+        std::fs::create_dir_all(&cfg.data_dir)?;
+        let settings = Settings::load(&cfg.data_dir.join("recorderd.json"))?;
+        let persist: Persist = std::fs::read(cfg.data_dir.join("recorderd-state.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(Persist {
+                time_source: "unset".into(),
+                next_moment: 1,
+                ..Persist::default()
+            });
+        let ident = crate::identity::load_or_create(&cfg.data_dir)?;
+        let key = Arc::new(ident.device_key);
+        let (mut log, verification) = ActivityLog::open(&cfg.data_dir.join("activity.jsonl"))?;
+        let writers = cfg
+            .streams
+            .iter()
+            .map(|i| {
+                (
+                    i.stream,
+                    StreamWriter {
+                        cw: None,
+                        set: None,
+                        params: None,
+                        info: i.clone(),
+                    },
+                )
+            })
+            .collect();
+        let at = rfc3339_us(clock.utc_us_at(clock.mono_us()));
+        let valid = clock.valid();
+        log.append(
+            &at,
+            valid,
+            None,
+            "boot",
+            "recorderd",
+            json!({"version": env!("CARGO_PKG_VERSION"), "log_ok": verification.ok(), "log_problem": verification.problem}),
+        )?;
+        let hasher = Hasher::start(key.clone(), clock.clone());
+        let mut e = Self {
+            detector: Detector::new(settings.driving_threshold()),
+            settings,
+            persist,
+            storage,
+            clock,
+            jpeg: Arc::new(Mutex::new(jpeg)),
+            key,
+            camera_id: ident.camera_id,
+            hasher,
+            log,
+            live: Arc::new(LiveHub::new()),
+            bus: Arc::new(Bus::default()),
+            shared: Arc::new(Shared::default()),
+            writers,
+            encoder,
+            heat_step: 0,
+            last_au: HashMap::new(),
+            faults: HashMap::new(),
+            started_us: None,
+            sets: VecDeque::new(),
+            next_index: 1,
+            rotate_at: None,
+            force_rotate: false,
+            parking: false,
+            acc: None,
+            recording: true,
+            rec_since: None,
+            rec_error: None,
+            windows: Vec::new(),
+            moments: Vec::new(),
+            gps: GpsState::default(),
+            gps_log: None,
+            last_gps_log_s: 0,
+            latency: LatencyMonitor::default(),
+            bytes_per_s: 0.0,
+            last_rate: None,
+            sd_present: true,
+            loop_ok: true,
+            sd_full: false,
+            last_status: Status::default(),
+            free_reported: None,
+            now: 0,
+            last_space_check: 0,
+            last_retention: 0,
+            next_job: 1,
+            leader_written_us: 0,
+            slow_reported: false,
+            video_out: None,
+            video_layout: None,
+            counters: Counters::default(),
+            cfg,
+        };
+        e.mount()?;
+        e.apply_rates();
+        e.log.checkpoint(&at, valid, &e.key)?;
+        Ok(e)
+    }
+
+    /// The JPEG encoder (shared with the still handler of the socket).
+    pub fn jpeg(&self) -> Arc<Mutex<Box<dyn JpegEncoder>>> {
+        self.jpeg.clone()
+    }
+
+    /// The clock.
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        self.clock.clone()
+    }
+
+    /// Device public key.
+    pub fn device_public_key(&self) -> [u8; 32] {
+        self.key.public_key()
+    }
+
+    /// `camera_id`.
+    pub fn camera_id(&self) -> &str {
+        &self.camera_id
+    }
+
+    /// Waits for the hasher (tests, shutdown).
+    /// The display's video layer (shell's `video` command); none in tests by default.
+    pub fn set_video_out(&mut self, out: Box<dyn VideoOut>) {
+        self.video_out = Some(out);
+    }
+
+    /// Waits until the hasher has finished every queued job (tests, shutdown).
+    pub fn hasher_barrier(&self) {
+        self.hasher.barrier();
+    }
+
+    /// Manifests signed so far.
+    pub fn manifests_signed(&self) -> u64 {
+        self.hasher.stats.signed.load(Ordering::Relaxed)
+    }
+
+    /// Card recovery and pending manifests (at start and when a card is inserted).
+    fn mount(&mut self) -> io::Result<()> {
+        let root = self.cfg.sd_root.clone();
+        self.sd_present = self.storage.mounted();
+        if !self.sd_present {
+            return Ok(());
+        }
+        let report = crate::recovery::recover_card(&root)?;
+        let completed = crate::incident::complete_pending(&root, &self.key, self.clock.as_ref())?;
+        let at = self.now_str();
+        let valid = self.clock.valid();
+        if !report.truncated.is_empty()
+            || !report.deleted.is_empty()
+            || !report.moved.is_empty()
+            || !completed.is_empty()
+        {
+            self.log.append(
+                &at,
+                valid,
+                None,
+                "recover",
+                "recorderd",
+                json!({"truncated": report.truncated, "deleted": report.deleted, "moved": report.moved,
+                       "manifests_completed": completed, "temp_removed": report.temp_removed}),
+            )?;
+        }
+        let sets = crate::storage::scan(&root);
+        self.next_index = crate::storage::next_index(&sets);
+        Ok(())
+    }
+
+    fn now_str(&self) -> String {
+        rfc3339_us(self.clock.utc_us_at(self.now.max(self.clock.mono_us())))
+    }
+
+    fn utc_at(&self, mono: u64) -> i64 {
+        self.clock.utc_us_at(mono)
+    }
+
+    fn gps_at(&self) -> Option<String> {
+        let (utc, at) = (self.gps.utc_s?, self.gps.utc_mono_us?);
+        (self.now.saturating_sub(at) < 5_000_000)
+            .then(|| rfc3339_us(utc * 1_000_000 + (self.now - at) as i64))
+    }
+
+    fn activity(&mut self, kind: &str, by: &str, data: Value) {
+        let at = self.now_str();
+        let valid = self.clock.valid();
+        let gps = self.gps_at();
+        if let Err(e) = self.log.append(&at, valid, gps, kind, by, data) {
+            eprintln!("recorderd: activity log: {e}");
+        }
+        if self.log.checkpoint_due() {
+            let _ = self.log.checkpoint(&at, valid, &self.key);
+        }
+    }
+
+    /// Handles one input.
+    pub fn handle(&mut self, input: Input) {
+        match input {
+            Input::Video(au) => {
+                self.now = self.now.max(au.pts_us);
+                self.on_video(au);
+            }
+            Input::Audio(f) => {
+                self.now = self.now.max(f.pts_us);
+                if self.settings.audio {
+                    for w in self.writers.values_mut() {
+                        if let Some(cw) = &mut w.cw {
+                            cw.push_audio(&f);
+                        }
+                    }
+                }
+            }
+            Input::Motion(s) => {
+                self.now = self.now.max(s.mono_us);
+                if let Some(i) = self.detector.push(&s) {
+                    self.on_impact(i);
+                }
+            }
+            Input::Gps(t, line) => {
+                self.now = self.now.max(t);
+                self.on_gps(t, &line);
+            }
+            Input::Pmu(t, ev) => {
+                self.now = self.now.max(t);
+                self.on_pmu(ev);
+            }
+            Input::Tick(t) => {
+                self.now = self.now.max(t);
+                self.on_tick();
+            }
+            Input::Heat(t, step) => {
+                self.now = self.now.max(t);
+                self.set_heat(step);
+            }
+            Input::Command(c, reply) => {
+                let v = self.command(c);
+                let _ = reply.send(v);
+            }
+        }
+    }
+
+    // ---- video and files -------------------------------------------------------------
+
+    /// The stream that leads clip rotation: the first configured main stream that is not
+    /// faulted. If the front channel fails, the rear keeps rotating clips (D18 in reverse: one
+    /// camera's fault never stops the other).
+    fn leader(&self) -> StreamId {
+        let mains = self
+            .cfg
+            .streams
+            .iter()
+            .map(|s| s.stream)
+            .filter(|s| s.kind == StreamKind::Main);
+        mains
+            .clone()
+            .find(|s| !self.faults.contains_key(s))
+            .or_else(|| mains.clone().next())
+            .unwrap_or(StreamId::FRONT_MAIN)
+    }
+
+    /// Applies the heat policy to both main channels (D18: rates only, never off).
+    fn apply_rates(&mut self) {
+        let t = crate::policy::targets(self.heat_step, self.parking);
+        for (stream, rate) in [
+            (StreamId::FRONT_MAIN, t.front),
+            (StreamId::REAR_MAIN, t.rear),
+        ] {
+            if self.writers.contains_key(&stream)
+                && let Err(e) = self
+                    .encoder
+                    .set_rate(stream, rate.max_bitrate_bps, rate.fps)
+            {
+                eprintln!("recorderd: set_rate {}: {e}", stream.name());
+            }
+        }
+    }
+
+    fn set_heat(&mut self, step: u8) {
+        let step = step.min(3);
+        if step != self.heat_step {
+            self.heat_step = step;
+            self.apply_rates();
+        }
+    }
+
+    /// Stream liveness (once a second). A configured stream that delivers nothing for
+    /// [`STREAM_TIMEOUT_US`] while recording is a fault: its file is closed (complete and
+    /// synced), the event is reported, and the channel is restarted every
+    /// [`RESTART_EVERY_US`] until frames come back. Nothing else stops.
+    fn check_streams(&mut self) {
+        if !self.recording || !self.sd_present {
+            return;
+        }
+        let started = *self.started_us.get_or_insert(self.now);
+        let streams: Vec<StreamId> = self.cfg.streams.iter().map(|s| s.stream).collect();
+        for s in streams {
+            let last = self.last_au.get(&s).copied().unwrap_or(started);
+            if self.now.saturating_sub(last) < STREAM_TIMEOUT_US {
+                continue;
+            }
+            let new_fault = !self.faults.contains_key(&s);
+            let restart_due = self
+                .faults
+                .get(&s)
+                .is_none_or(|f| self.now.saturating_sub(f.last_restart_us) >= RESTART_EVERY_US);
+            if new_fault {
+                self.counters.faults += 1;
+                if let Some(cw) = self.writers.get_mut(&s).and_then(|w| w.cw.take()) {
+                    self.close_writer(s, cw);
+                }
+                let msg = format!(
+                    "{} camera: no video from the {} stream; restarting the channel",
+                    s.camera.api_name(),
+                    s.name()
+                );
+                self.activity(
+                    "fault",
+                    "recorderd",
+                    json!({"stream": s.name(), "state": "lost"}),
+                );
+                self.bus
+                    .send(Push::Event(EventKind::RecordingError { message: msg }));
+                self.faults.insert(
+                    s,
+                    Fault {
+                        since_us: self.now,
+                        last_restart_us: 0,
+                    },
+                );
+            }
+            if restart_due {
+                self.counters.restarts += 1;
+                if let Err(e) = self.encoder.restart(s) {
+                    eprintln!("recorderd: restart {}: {e}", s.name());
+                }
+                if let Some(f) = self.faults.get_mut(&s) {
+                    f.last_restart_us = self.now;
+                }
+            }
+        }
+    }
+
+    fn on_video(&mut self, au: AccessUnit) {
+        self.last_au.insert(au.stream, au.pts_us);
+        if let Some(f) = self.faults.remove(&au.stream) {
+            let lost_s = (au.pts_us.saturating_sub(f.since_us)) as f64 / 1e6;
+            self.activity(
+                "fault",
+                "recorderd",
+                json!({"stream": au.stream.name(), "state": "recovered", "lost_s": lost_s}),
+            );
+            // Rejoin with a new clip set (this stream's file of the current set is closed).
+            self.force_rotate = true;
+        }
+        let params = if au.key { key_params(&au.data) } else { None };
+        // Live view: the low-res stream of each camera, or the rear main stream (API.md Q7).
+        let live_stream = match au.stream.camera {
+            Camera::Front => StreamId::FRONT_LOW,
+            Camera::Rear => {
+                if self.writers.contains_key(&StreamId::REAR_LOW) {
+                    StreamId::REAR_LOW
+                } else {
+                    StreamId::REAR_MAIN
+                }
+            }
+        };
+        if au.stream == live_stream {
+            let nals = crate::h265::split_annex_b(&au.data);
+            let fps = self.writers.get(&au.stream).map_or(30.0, |w| w.info.fps);
+            self.live.publish(
+                au.stream.camera,
+                LiveAu {
+                    pts_us: au.pts_us,
+                    key: au.key,
+                    sample: hevc_sample(&nals, HevcEntry::Hvc1),
+                },
+                params.clone(),
+                fps,
+            );
+        }
+        if !self.recording || !self.sd_present {
+            return;
+        }
+        if au.stream == self.leader() && au.key {
+            let due = self.rotate_at.is_none_or(|t| au.pts_us >= t);
+            if due || self.force_rotate {
+                self.force_rotate = false;
+                if !self.new_set(au.pts_us) {
+                    return;
+                }
+            }
+        }
+        let Some(current) = self
+            .sets
+            .back()
+            .filter(|s| s.end_us.is_none())
+            .map(|s| s.index)
+        else {
+            return;
+        };
+        let at = self.now_str();
+        let mut changed_params = false;
+        let mut to_close = None;
+        let mut open_new = false;
+        {
+            let Some(w) = self.writers.get_mut(&au.stream) else {
+                return;
+            };
+            if let Some(p) = &params {
+                if w.params.as_ref().is_some_and(|old| old.0 != p.0) {
+                    changed_params = true;
+                }
+                w.params = Some(p.clone());
+            }
+            if au.key && (w.set != Some(current) || changed_params) {
+                to_close = w.cw.take();
+                open_new = w.params.is_some() && !changed_params;
+            }
+        }
+        if let Some(cw) = to_close {
+            self.close_writer(au.stream, cw);
+        }
+        if changed_params {
+            // New parameter sets mid-set: a new clip set (names must stay unique).
+            self.force_rotate = true;
+            if let Some(w) = self.writers.get_mut(&au.stream) {
+                w.set = None;
+            }
+            return;
+        }
+        // A stream that already wrote a file in this set (closed at a fault) rejoins at the
+        // next set.
+        let already = self
+            .sets
+            .iter()
+            .find(|s| s.index == current)
+            .is_some_and(|s| s.files.iter().any(|f| f.stream == au.stream));
+        if open_new && already {
+            return;
+        }
+        if open_new && let Err(e) = self.open_writer(au.stream, current, au.pts_us, &at) {
+            self.write_error(&format!("open {}: {e}", au.stream.name()));
+            return;
+        }
+        let res = match self.writers.get_mut(&au.stream).and_then(|w| w.cw.as_mut()) {
+            Some(cw) => cw.push_video(au.pts_us, au.key, &au.data, &at),
+            None => return,
+        };
+        match res {
+            Ok(Some(stat)) => self.after_write(au.stream, stat, au.pts_us),
+            Ok(None) => {}
+            Err(e) => self.write_error(&format!("write {}: {e}", au.stream.name())),
+        }
+    }
+
+    fn after_write(&mut self, stream: StreamId, stat: WriteStat, end_us: u64) {
+        self.counters.fragments += 1;
+        self.counters.bytes += stat.bytes as u64;
+        let t = std::time::Instant::now();
+        self.storage.after_write(stat.bytes);
+        self.latency
+            .push(stat.latency_ms + t.elapsed().as_secs_f64() * 1000.0);
+        let p95 = self.latency.p95();
+        self.shared
+            .write_latency_us
+            .store((p95 * 1000.0) as u64, Ordering::Relaxed);
+        self.shared
+            .sd_slow
+            .store(self.latency.slow(), Ordering::Relaxed);
+        if self.latency.slow() && !self.slow_reported {
+            self.slow_reported = true;
+            self.bus.send(Push::Event(EventKind::Storage {
+                level: "warning".into(),
+                reason: "slow_writes".into(),
+                free_bytes: None,
+            }));
+        } else if !self.latency.slow() {
+            self.slow_reported = false;
+        }
+        // Bit rate over all streams, for the loop's headroom.
+        match self.last_rate {
+            Some((t0, b0)) if self.now > t0 + 5_000_000 => {
+                let rate = (self.counters.bytes - b0) as f64 / ((self.now - t0) as f64 / 1e6);
+                self.bytes_per_s = if self.bytes_per_s == 0.0 {
+                    rate
+                } else {
+                    0.7 * self.bytes_per_s + 0.3 * rate
+                };
+                self.last_rate = Some((self.now, self.counters.bytes));
+            }
+            None => self.last_rate = Some((self.now, self.counters.bytes)),
+            _ => {}
+        }
+        if stream == self.leader() {
+            self.leader_written_us = end_us;
+            self.complete_windows();
+        }
+    }
+
+    fn write_error(&mut self, msg: &str) {
+        self.counters.write_errors += 1;
+        eprintln!("recorderd: {msg}");
+        self.rec_error = Some(msg.to_owned());
+        self.bus.send(Push::Event(EventKind::Storage {
+            level: "critical".into(),
+            reason: "write_error".into(),
+            free_bytes: None,
+        }));
+        self.bus.send(Push::Event(EventKind::RecordingError {
+            message: msg.to_owned(),
+        }));
+    }
+
+    /// Starts a clip set at `pts`. False if there is no room.
+    fn new_set(&mut self, pts: u64) -> bool {
+        if !self.ensure_space(true) {
+            return false;
+        }
+        if let Some(prev) = self.sets.back_mut()
+            && prev.end_us.is_none()
+        {
+            prev.end_us = Some(pts);
+        }
+        self.emit_saved();
+        let clip_us = u64::from(self.settings.clip_length_s) * 1_000_000;
+        self.rotate_at = Some(pts + clip_us);
+        let utc_s = self.utc_at(pts).div_euclid(1_000_000);
+        let local = unix_to_local(utc_s + self.persist.utc_offset_s);
+        // Protected from the start if a pending window reaches into it.
+        let covering = self
+            .windows
+            .iter()
+            .filter(|w| w.to_us >= pts)
+            .min_by_key(|w| if w.code == "EV" { 0 } else { 1 });
+        let (category, type_code, reason) = match (covering, self.parking) {
+            (Some(w), _) => (Category::Event, w.code.to_owned(), Some(w.reason.clone())),
+            (None, true) => (Category::Parking, "PA".to_owned(), None),
+            (None, false) => (Category::Normal, "NO".to_owned(), None),
+        };
+        let set = SetRec {
+            index: self.next_index,
+            local,
+            start_us: pts,
+            end_us: None,
+            category,
+            type_code,
+            reason,
+            files: Vec::new(),
+            saved_sent: false,
+        };
+        self.next_index = (self.next_index + 1) % 1_000_000;
+        let id = set.id();
+        for w in self.windows.iter_mut().filter(|w| w.to_us >= pts) {
+            w.clip_ids.insert(id.clone());
+        }
+        self.sets.push_back(set);
+        while self.sets.len() > 6 {
+            self.sets.pop_front();
+        }
+        self.counters.sets += 1;
+        if self.gps_log.is_none() {
+            self.gps_log = GpsLog::create(&self.cfg.sd_root).ok();
+        }
+        true
+    }
+
+    fn set_mut(&mut self, index: u32) -> Option<&mut SetRec> {
+        self.sets.iter_mut().find(|s| s.index == index)
+    }
+
+    fn open_writer(
+        &mut self,
+        stream: StreamId,
+        set_index: u32,
+        pts: u64,
+        at: &str,
+    ) -> io::Result<()> {
+        let set = self
+            .sets
+            .iter()
+            .find(|s| s.index == set_index)
+            .cloned()
+            .ok_or(io::ErrorKind::NotFound)?;
+        let base = set.base();
+        let rel = rel_of(
+            set.category,
+            folder_kind(stream),
+            stream.camera,
+            &base,
+            "mp4",
+        );
+        let abs = self.cfg.sd_root.join(&rel);
+        let (ps, sps) = self.writers[&stream]
+            .params
+            .clone()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let hash = if set.protected() && stream.kind == StreamKind::Main {
+            Some(self.live_hash(&set, stream, &rel, true)?)
+        } else {
+            None
+        };
+        let audio = self.cfg.audio.clone().filter(|_| self.settings.audio);
+        let mut writer_cfg = self.cfg.writer;
+        writer_cfg.fps = self.writers[&stream].info.fps;
+        let mut cw = ClipWriter::create(&abs, &rel, ps, sps, audio, writer_cfg, pts, hash, at)?;
+        cw.protected = set.protected();
+        if stream.kind == StreamKind::Main {
+            self.write_thumb(stream.camera, set.category, &base);
+        }
+        if let Some(s) = self.set_mut(set_index) {
+            s.files.push(FileRec {
+                stream,
+                rel: rel.clone(),
+                spans: Vec::new(),
+                open: true,
+            });
+        }
+        let w = self.writers.get_mut(&stream).expect("writer");
+        w.cw = Some(cw);
+        w.set = Some(set_index);
+        Ok(())
+    }
+
+    fn write_thumb(&self, camera: Camera, category: Category, base: &str) {
+        let jpeg = self
+            .jpeg
+            .lock()
+            .expect("jpeg")
+            .encode(camera, JpegSize::Thumb);
+        if let Ok(bytes) = jpeg {
+            let rel = rel_of(category, FolderKind::Thumbnail, camera, base, "jpg");
+            let p = self.cfg.sd_root.join(rel);
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(p, bytes);
+        }
+    }
+
+    fn clock_info(&self) -> ClockInfo {
+        let now_utc = self.utc_at(self.now);
+        let gps = self
+            .gps
+            .utc_s
+            .zip(self.gps.utc_mono_us)
+            .filter(|(_, at)| self.now.saturating_sub(*at) < 5_000_000);
+        let gps_now_us = gps.map(|(utc, at)| utc * 1_000_000 + (self.now - at) as i64);
+        ClockInfo {
+            camera_utc: rfc3339_us(now_utc),
+            camera_valid: self.clock.valid(),
+            camera_source: self.persist.time_source.clone(),
+            gps_utc: gps_now_us.map(rfc3339_us),
+            camera_minus_gps_ms: gps_now_us.map(|g| (now_utc - g) / 1000),
+        }
+    }
+
+    fn live_hash(
+        &mut self,
+        set: &SetRec,
+        stream: StreamId,
+        rel: &str,
+        from_start: bool,
+    ) -> io::Result<LiveHash> {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let dir = self
+            .cfg
+            .sd_root
+            .join(set.category.folder())
+            .join(camera_folder(FolderKind::Hashes, stream.camera));
+        let manifest = (
+            dir.join(format!("{name}.manifest.json")),
+            dir.join(format!("{name}.manifest.sig")),
+        );
+        let journal = journal_path(&manifest.0);
+        let header = JournalHeader {
+            v: 1,
+            camera_id: self.camera_id.clone(),
+            device_key_id: self.key.key_id(),
+            clip_id: set.id(),
+            reason: set.reason.clone().unwrap_or_else(|| "manual".into()),
+            path: rel.to_owned(),
+            time_valid: self.clock.valid(),
+            started_at: rfc3339_us(self.utc_at(set.start_us)),
+            clock: Some(self.clock_info()),
+        };
+        create_journal(&journal, &header)?;
+        let job = self.next_job;
+        self.next_job += 1;
+        Ok(LiveHash {
+            job,
+            journal,
+            manifest,
+            header,
+            records: Vec::new(),
+            whole: from_start.then(sha2::Sha256::default),
+        })
+    }
+
+    fn close_writer(&mut self, stream: StreamId, cw: ClipWriter) {
+        let at = self.now_str();
+        let rel = cw.rel.clone();
+        let abs = cw.abs.clone();
+        let set_index = self.writers.get(&stream).and_then(|w| w.set);
+        match cw.close(&at) {
+            Ok((_len, hash, stat)) => {
+                self.counters.files_closed += 1;
+                if let Some(s) = stat {
+                    self.after_write(stream, s, self.now);
+                }
+                if let Some(h) = hash {
+                    let whole = h.whole.map(|w| {
+                        use sha2::Digest as _;
+                        dtt_core::encoding::hex(&w.finalize())
+                    });
+                    self.hasher.send(Job::Finish {
+                        id: h.job,
+                        file: abs,
+                        journal: h.journal,
+                        manifest: h.manifest,
+                        header: Box::new(h.header),
+                        live: h.records,
+                        whole,
+                        closed_at: at,
+                    });
+                }
+            }
+            Err(e) => self.write_error(&format!("close {rel}: {e}")),
+        }
+        let spans = Self::file_spans(&self.cfg.sd_root.join(&rel));
+        if let Some(i) = set_index
+            && let Some(s) = self.set_mut(i)
+            && let Some(f) = s.files.iter_mut().find(|f| f.rel == rel)
+        {
+            f.open = false;
+            f.spans = spans;
+        }
+        if let Some(w) = self.writers.get_mut(&stream) {
+            w.set = None;
+        }
+        self.emit_saved();
+    }
+
+    /// Fragment spans of a closed file (from its boxes; cheap: headers only would do, but the
+    /// scan also confirms the file is clean).
+    fn file_spans(path: &Path) -> Vec<(u64, u64)> {
+        let Ok(mut f) = std::fs::File::open(path) else {
+            return Vec::new();
+        };
+        let Ok(l) = crate::mp4::parse::scan(&mut f) else {
+            return Vec::new();
+        };
+        let mut v = vec![(0, l.init_len)];
+        v.extend(l.fragments.iter().map(|s| (s.offset, s.len)));
+        v
+    }
+
+    /// `clip_saved` for protected sets whose files are all closed.
+    fn emit_saved(&mut self) {
+        let mut out = Vec::new();
+        for s in self.sets.iter_mut() {
+            if s.protected()
+                && !s.saved_sent
+                && s.end_us.is_some()
+                && !s.files.is_empty()
+                && s.files.iter().all(|f| !f.open)
+            {
+                s.saved_sent = true;
+                out.push((s.id(), s.category.folder().to_owned()));
+            }
+        }
+        for (clip_id, category) in out {
+            self.bus
+                .send(Push::Event(EventKind::ClipSaved { clip_id, category }));
+        }
+    }
+
+    // ---- space ------------------------------------------------------------------------
+
+    fn open_paths(&self) -> HashSet<String> {
+        self.writers
+            .values()
+            .filter_map(|w| w.cw.as_ref().map(|c| c.rel.clone()))
+            .collect()
+    }
+
+    /// Frees space for the loop. `starting`: before a new clip set. False when recording must
+    /// stop (free space below the floor and nothing deletable).
+    fn ensure_space(&mut self, starting: bool) -> bool {
+        self.last_space_check = self.now;
+        let policy = LoopPolicy {
+            floor_bytes: FLOOR_BYTES,
+            clip_us: u64::from(self.settings.clip_length_s) * 1_000_000,
+        };
+        let need = policy.need(self.bytes_per_s);
+        let open = self.open_paths();
+        let out = match crate::storage::make_room(self.storage.as_ref(), need, &open) {
+            Ok(o) => o,
+            Err(e) => {
+                self.write_error(&format!("space: {e}"));
+                return false;
+            }
+        };
+        self.counters.loop_deleted += out.deleted.len() as u64;
+        if !out.deleted.is_empty() {
+            // Loop deletions are routine: one activity entry per pass, not per clip.
+            self.activity(
+                "delete",
+                "recorderd",
+                json!({"loop": true, "ids": out.deleted, "freed_bytes": out.freed}),
+            );
+        }
+        let was_ok = self.loop_ok;
+        self.loop_ok = out.ok;
+        if !out.ok && was_ok {
+            self.bus.send(Push::Event(EventKind::Storage {
+                level: if out.free_bytes < FLOOR_BYTES {
+                    "critical"
+                } else {
+                    "warning"
+                }
+                .into(),
+                reason: "low_space".into(),
+                free_bytes: Some(out.free_bytes),
+            }));
+        }
+        let below_floor = out.free_bytes < FLOOR_BYTES;
+        self.sd_full = below_floor;
+        if below_floor && (starting || out.exhausted) {
+            if self.recording {
+                self.stop_recording("SD card full: only protected clips are left");
+            }
+            return false;
+        }
+        true
+    }
+
+    // ---- events -----------------------------------------------------------------------
+
+    fn on_impact(&mut self, i: Impact) {
+        self.counters.impacts += 1;
+        let pre = u64::from(self.settings.event_pre_s) * 1_000_000;
+        let post = u64::from(self.settings.event_post_s) * 1_000_000;
+        let reason = if i.parking { "parking" } else { "gsensor" };
+        self.add_window(Window {
+            from_us: i.at_us.saturating_sub(pre),
+            to_us: i.at_us + post,
+            code: "EV",
+            reason: reason.into(),
+            kind: WindowKind::Impact(i),
+            clip_ids: BTreeSet::new(),
+        });
+    }
+
+    fn add_window(&mut self, mut w: Window) {
+        let hits: Vec<u32> = self
+            .sets
+            .iter()
+            .filter(|s| s.overlaps(w.from_us, w.to_us))
+            .map(|s| s.index)
+            .collect();
+        for idx in hits {
+            if let Some(id) = self.protect(idx, w.code, &w.reason) {
+                w.clip_ids.insert(id);
+            }
+        }
+        self.windows.push(w);
+        self.complete_windows();
+    }
+
+    /// Windows whose post part has been written: emit their event.
+    fn complete_windows(&mut self) {
+        let done_at = self.leader_written_us;
+        let (done, keep): (Vec<Window>, Vec<Window>) = self
+            .windows
+            .drain(..)
+            .partition(|w| w.to_us <= done_at || !self.recording);
+        self.windows = keep;
+        for w in done {
+            // Final ids: sets renamed after the window started carry their current id.
+            let ids: Vec<String> = self
+                .sets
+                .iter()
+                .filter(|s| s.overlaps(w.from_us, w.to_us) && s.protected())
+                .map(SetRec::id)
+                .chain(
+                    w.clip_ids
+                        .iter()
+                        .filter(|id| id.starts_with("Event/"))
+                        .cloned(),
+                )
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            match w.kind {
+                WindowKind::Impact(i) => self.bus.send(Push::Event(EventKind::Gsensor {
+                    g_peak: f64::from((i.g_peak * 100.0).round() / 100.0),
+                    parking: i.parking,
+                    clip_ids: ids,
+                })),
+                WindowKind::Moment(id) => {
+                    if let Some(m) = self.moments.iter_mut().find(|m| m.moment_id == id) {
+                        m.state = "saved".into();
+                        m.clip_ids = ids.clone();
+                    }
+                    self.bus.send(Push::Event(EventKind::MomentMarked {
+                        moment_id: id,
+                        clip_ids: ids,
+                    }));
+                }
+            }
+        }
+    }
+
+    /// Moves a set into `Event` with `code` and starts hashing its main files. Returns the
+    /// new clip id. A set already in `Event` keeps its code (API.md §9.1).
+    fn protect(&mut self, index: u32, code: &str, reason: &str) -> Option<String> {
+        let set = self.sets.iter().find(|s| s.index == index)?.clone();
+        if set.protected() {
+            return Some(set.id());
+        }
+        let old_id = set.id();
+        let mut new = set.clone();
+        new.category = Category::Event;
+        new.type_code = code.to_owned();
+        new.reason = Some(reason.to_owned());
+        let new_base = new.base();
+        let root = self.cfg.sd_root.clone();
+        let mut dirs = HashSet::new();
+        // Thumbnails move with the files.
+        for cam in [Camera::Front, Camera::Rear] {
+            let from = rel_of(set.category, FolderKind::Thumbnail, cam, &set.base(), "jpg");
+            let to = rel_of(
+                Category::Event,
+                FolderKind::Thumbnail,
+                cam,
+                &new_base,
+                "jpg",
+            );
+            if root.join(&from).exists() {
+                let _ = std::fs::create_dir_all(root.join(&to).parent().expect("parent"));
+                let _ = std::fs::rename(root.join(&from), root.join(&to));
+            }
+        }
+        for f in new.files.iter_mut() {
+            let to = rel_of(
+                Category::Event,
+                folder_kind(f.stream),
+                f.stream.camera,
+                &new_base,
+                "mp4",
+            );
+            let (a, b) = (root.join(&f.rel), root.join(&to));
+            if let Some(d) = b.parent() {
+                let _ = std::fs::create_dir_all(d);
+                dirs.insert(d.to_owned());
+            }
+            if let Some(d) = a.parent() {
+                dirs.insert(d.to_owned());
+            }
+            if let Err(e) = std::fs::rename(&a, &b) {
+                eprintln!("recorderd: protect {}: {e}", f.rel);
+                continue;
+            }
+            if let Some(w) = self.writers.get_mut(&f.stream)
+                && let Some(cw) = &mut w.cw
+                && cw.rel == f.rel
+            {
+                cw.rel = to.clone();
+                cw.abs = b.clone();
+                cw.protected = true;
+            }
+            f.rel = to;
+        }
+        for d in &dirs {
+            crate::sys::sync_dir(d);
+        }
+        *self.set_mut(index)? = new.clone();
+        // Hashing: open main files live from now (with catch-up of what is written), closed
+        // ones fully by catch-up.
+        for f in new.files.clone() {
+            if f.stream.kind != StreamKind::Main {
+                continue;
+            }
+            let hash = match self.live_hash(&new, f.stream, &f.rel, false) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("recorderd: journal {}: {e}", f.rel);
+                    continue;
+                }
+            };
+            let abs = root.join(&f.rel);
+            let open_writer = self
+                .writers
+                .get_mut(&f.stream)
+                .and_then(|w| w.cw.as_mut())
+                .filter(|cw| cw.rel == f.rel);
+            match open_writer {
+                Some(cw) => {
+                    let spans: Vec<(u64, u64, u64)> = cw
+                        .spans
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (o, l))| (i as u64, *o, *l))
+                        .collect();
+                    self.hasher.send(Job::CatchUp {
+                        id: hash.job,
+                        file: abs,
+                        spans,
+                        journal: hash.journal.clone(),
+                    });
+                    cw.hash = Some(hash);
+                }
+                None => {
+                    let spans: Vec<(u64, u64, u64)> = f
+                        .spans
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (o, l))| (i as u64, *o, *l))
+                        .collect();
+                    self.hasher.send(Job::CatchUp {
+                        id: hash.job,
+                        file: abs.clone(),
+                        spans,
+                        journal: hash.journal.clone(),
+                    });
+                    self.hasher.send(Job::Finish {
+                        id: hash.job,
+                        file: abs,
+                        journal: hash.journal,
+                        manifest: hash.manifest,
+                        header: Box::new(hash.header),
+                        live: Vec::new(),
+                        whole: None,
+                        closed_at: self.now_str(),
+                    });
+                }
+            }
+        }
+        let id = new.id();
+        self.activity(
+            "protect",
+            "recorderd",
+            json!({"from": old_id, "to": id, "reason": reason}),
+        );
+        Some(id)
+    }
+
+    // ---- GPS and PMU ------------------------------------------------------------------
+
+    fn on_gps(&mut self, t: u64, line: &str) {
+        if !self.gps.apply(t, line) {
+            return;
+        }
+        let (Some(utc), Some(lat), Some(lon)) = (self.gps.utc_s, self.gps.lat, self.gps.lon) else {
+            return;
+        };
+        // Clock discipline: only while the camera clock is not set (API.md §10.3).
+        if !self.clock.valid() && self.clock.set_utc_us(t, utc * 1_000_000) {
+            self.persist.time_source = "gps".into();
+            self.save_persist();
+            self.activity(
+                "time",
+                "recorderd",
+                json!({"source": "gps", "utc": rfc3339_us(utc * 1_000_000)}),
+            );
+            self.bus.send(Push::Clock {
+                utc: rfc3339_us(utc * 1_000_000),
+                source: "gps".into(),
+            });
+        }
+        if utc != self.last_gps_log_s {
+            self.last_gps_log_s = utc;
+            let clip = self
+                .writers
+                .get(&self.leader())
+                .and_then(|w| w.cw.as_ref())
+                .map(|c| c.rel.rsplit('/').next().unwrap_or("").to_owned())
+                .unwrap_or_default();
+            let line = crate::gps::log_line(
+                utc,
+                lat,
+                lon,
+                self.gps.speed_mps.unwrap_or(0.0),
+                self.gps.heading_deg.unwrap_or(0.0),
+                self.detector.take_log_sample(),
+                &clip,
+            );
+            if let Some(log) = &mut self.gps_log {
+                let _ = log.append(&line);
+            }
+        }
+    }
+
+    fn on_pmu(&mut self, ev: PmuEvent) {
+        let power = |change: &str| {
+            Push::Event(EventKind::Power {
+                change: change.into(),
+                parking_in_s: None,
+                shutdown_in_s: None,
+            })
+        };
+        match ev {
+            PmuEvent::AccOn => {
+                self.acc = Some(true);
+                self.bus.send(power("acc_on"));
+            }
+            PmuEvent::AccOff => {
+                self.acc = Some(false);
+                self.bus.send(power("acc_off"));
+            }
+            PmuEvent::ParkingStart | PmuEvent::ParkingEnd => {
+                let parking = ev == PmuEvent::ParkingStart;
+                if self.parking != parking {
+                    self.parking = parking;
+                    self.detector.parking = parking;
+                    self.detector.threshold_g = if parking {
+                        self.settings.parking_threshold()
+                    } else {
+                        self.settings.driving_threshold()
+                    };
+                    self.force_rotate = true;
+                    self.apply_rates();
+                    self.bus.send(power(if parking {
+                        "parking_start"
+                    } else {
+                        "parking_end"
+                    }));
+                }
+            }
+            PmuEvent::PowerLossWarning => {
+                self.bus.send(Push::Event(EventKind::Power {
+                    change: "shutdown_pending".into(),
+                    parking_in_s: None,
+                    shutdown_in_s: Some(0),
+                }));
+                self.whole_camera_stop("power_loss");
+            }
+            PmuEvent::BatteryLow(mv) => {
+                let _ = mv;
+                self.bus.send(power("battery_low"));
+            }
+            PmuEvent::SdRemoved => {
+                self.close_all();
+                self.sd_present = false;
+                self.bus.send(Push::Event(EventKind::Storage {
+                    level: "critical".into(),
+                    reason: "card_removed".into(),
+                    free_bytes: None,
+                }));
+            }
+            PmuEvent::SdInserted => {
+                if let Err(e) = self.mount() {
+                    self.write_error(&format!("mount: {e}"));
+                }
+                self.rotate_at = None;
+            }
+        }
+    }
+
+    /// A whole-camera stop (power loss, powerd's shutdown): front and rear stop together
+    /// (D18), every file is flushed, synced and closed, and the activity log checkpointed.
+    /// Incident manifests still being hashed are completed at the next start from their
+    /// journals, so this does not wait for the hasher.
+    fn whole_camera_stop(&mut self, reason: &str) {
+        let was = self.recording;
+        self.flush_all();
+        self.stop_recording_quiet();
+        if was {
+            let at = self.now_str();
+            let valid = self.clock.valid();
+            self.activity("stop", "recorderd", json!({"reason": reason}));
+            let _ = self.log.checkpoint(&at, valid, &self.key);
+        }
+    }
+
+    /// Writes pending samples of every file and syncs (power-loss warning).
+    fn flush_all(&mut self) {
+        let at = self.now_str();
+        let ids: Vec<StreamId> = self.writers.keys().copied().collect();
+        for s in ids {
+            let res = self
+                .writers
+                .get_mut(&s)
+                .and_then(|w| w.cw.as_mut())
+                .map(|cw| {
+                    let r = cw.flush(None, &at);
+                    let _ = cw.sync();
+                    r
+                });
+            if let Some(Ok(Some(stat))) = res {
+                self.after_write(s, stat, self.now);
+            }
+        }
+    }
+
+    fn close_all(&mut self) {
+        let ids: Vec<StreamId> = self.writers.keys().copied().collect();
+        for s in ids {
+            if let Some(cw) = self.writers.get_mut(&s).and_then(|w| w.cw.take()) {
+                self.close_writer(s, cw);
+            }
+        }
+        if let Some(prev) = self.sets.back_mut()
+            && prev.end_us.is_none()
+        {
+            prev.end_us = Some(self.now);
+        }
+        self.rotate_at = None;
+        self.emit_saved();
+        if let Some(l) = &mut self.gps_log {
+            let _ = l.sync();
+        }
+    }
+
+    fn stop_recording_quiet(&mut self) {
+        self.close_all();
+        self.recording = false;
+        self.shared.recording.store(false, Ordering::Relaxed);
+        self.complete_windows();
+    }
+
+    fn stop_recording(&mut self, why: &str) {
+        self.stop_recording_quiet();
+        self.rec_error = Some(why.to_owned());
+        self.bus.send(Push::Event(EventKind::RecordingError {
+            message: why.to_owned(),
+        }));
+    }
+
+    /// Clean stop: closes every file, waits for the hasher, checkpoints the activity log.
+    pub fn shutdown(&mut self) {
+        self.stop_recording_quiet();
+        self.hasher.barrier();
+        let at = self.now_str();
+        let valid = self.clock.valid();
+        self.activity("stop", "recorderd", json!({"reason": "shutdown"}));
+        let _ = self.log.checkpoint(&at, valid, &self.key);
+        self.live.end_all("unavailable");
+    }
+
+    // ---- tick and status ----------------------------------------------------------------
+
+    fn on_tick(&mut self) {
+        self.check_streams();
+        if self.recording && self.now.saturating_sub(self.last_space_check) >= 10_000_000 {
+            self.ensure_space(false);
+        }
+        if self.now.saturating_sub(self.last_retention) >= 3_600_000_000 || self.last_retention == 0
+        {
+            self.last_retention = self.now.max(1);
+            if self.settings.gps_log_days > 0 {
+                let keep = self
+                    .gps_log
+                    .as_ref()
+                    .map(|l| l.path().to_owned())
+                    .unwrap_or_default();
+                let removed = crate::gps::apply_retention(
+                    &self.cfg.sd_root,
+                    self.settings.gps_log_days,
+                    std::time::SystemTime::now(),
+                    &keep,
+                );
+                if !removed.is_empty() {
+                    self.activity("delete", "recorderd", json!({"gps_retention": removed}));
+                }
+            }
+        }
+        let st = self.status();
+        let mut changed = Status::default();
+        let mut any = false;
+        macro_rules! diff {
+            ($($f:ident),*) => {$(
+                if st.$f != self.last_status.$f {
+                    changed.$f = st.$f.clone();
+                    any = true;
+                }
+            )*};
+        }
+        diff!(recording, cameras, sd, gps, power);
+        if any {
+            self.last_status = st;
+            self.bus.send(Push::State(Box::new(changed)));
+        }
+    }
+
+    /// The sections recorderd owns: `recording`, `cameras`, `sd`, `gps`, `power` (acc and
+    /// parking only; battery and source come from powerd).
+    pub fn status(&mut self) -> Status {
+        let since = if self.recording {
+            self.rec_since
+                .get_or_insert_with(|| rfc3339_us(self.clock.utc_us_at(self.now)))
+                .clone()
+        } else {
+            self.rec_since = None;
+            String::new()
+        };
+        let mut cams = CamerasSection::default();
+        for cam in [Camera::Front, Camera::Rear] {
+            let main = self.writers.get(&StreamId {
+                camera: cam,
+                kind: StreamKind::Main,
+            });
+            let sec = match main {
+                None => CameraSection {
+                    state: Some("absent".into()),
+                    ..CameraSection::default()
+                },
+                Some(w) => CameraSection {
+                    state: Some(
+                        if self.faults.contains_key(&StreamId {
+                            camera: cam,
+                            kind: StreamKind::Main,
+                        }) || w.params.is_none()
+                        {
+                            "no_signal"
+                        } else {
+                            "ok"
+                        }
+                        .into(),
+                    ),
+                    resolution: w
+                        .params
+                        .as_ref()
+                        .map(|p| format!("{}x{}", p.1.width, p.1.height)),
+                    fps: Some(w.info.fps),
+                    codec: Some("h265".into()),
+                },
+            };
+            match cam {
+                Camera::Front => cams.front = Some(sec),
+                Camera::Rear => cams.rear = Some(sec),
+            }
+        }
+        let space = self.storage.space().unwrap_or_default();
+        let free = match self.free_reported {
+            Some(p) if p.abs_diff(space.free_bytes) < FLOOR_BYTES => p,
+            _ => space.free_bytes,
+        };
+        self.free_reported = Some(free);
+        let sd_state = if !self.sd_present {
+            "missing"
+        } else if self.sd_full {
+            "full"
+        } else if self.latency.slow() {
+            "slow"
+        } else if self
+            .rec_error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("write") || e.starts_with("open"))
+        {
+            "error"
+        } else {
+            "ok"
+        };
+        let protected = if self.sd_present {
+            crate::storage::protected_bytes(&crate::storage::scan(&self.cfg.sd_root))
+        } else {
+            0
+        };
+        Status {
+            recording: Some(RecordingSection {
+                state: Some(
+                    if self.recording {
+                        "recording"
+                    } else if self.rec_error.is_some() {
+                        "error"
+                    } else {
+                        "stopped"
+                    }
+                    .into(),
+                ),
+                mode: Some(if self.parking { "parking" } else { "normal" }.into()),
+                audio: Some(self.settings.audio && self.cfg.audio.is_some()),
+                since: (!since.is_empty()).then_some(since),
+                event_active: Some(
+                    !self.windows.is_empty()
+                        || self
+                            .writers
+                            .values()
+                            .any(|w| w.cw.as_ref().is_some_and(|c| c.protected)),
+                ),
+            }),
+            cameras: Some(cams),
+            sd: Some(SdSection {
+                state: Some(sd_state.into()),
+                total_bytes: Some(space.total_bytes),
+                free_bytes: Some(free),
+                protected_bytes: Some(protected),
+                write_latency_ms: Some((self.latency.p95() * 10.0).round() / 10.0),
+                loop_ok: Some(self.loop_ok),
+            }),
+            gps: Some(self.gps.section()),
+            // `power` and `thermal` belong to powerd (CONTRACTS "Local services").
+            ..Status::default()
+        }
+    }
+
+    fn save_persist(&self) {
+        if let Ok(b) = serde_json::to_vec_pretty(&self.persist) {
+            let _ = crate::sys::write_atomic(&self.cfg.data_dir.join("recorderd-state.json"), &b);
+        }
+    }
+
+    // ---- commands ---------------------------------------------------------------------
+
+    /// Runs one socket command and returns the reply.
+    pub fn command(&mut self, c: Command) -> Value {
+        match c {
+            Command::Status => {
+                let st = self.status();
+                ok(json!({"status": st}))
+            }
+            Command::Mark {
+                at,
+                pre_s,
+                post_s,
+                by,
+            } => {
+                if pre_s > 60 || !(10..=60).contains(&post_s) {
+                    return err("invalid_value", "pre_s 0–60, post_s 10–60");
+                }
+                let now_utc = self.utc_at(self.now);
+                let at_s = at.unwrap_or(now_utc.div_euclid(1_000_000));
+                let mono_at = (self.now as i64 + (at_s * 1_000_000 - now_utc)).max(0) as u64;
+                let id = self.persist.next_moment.max(1);
+                self.persist.next_moment = id + 1;
+                self.save_persist();
+                self.moments.push(Moment {
+                    moment_id: id,
+                    at: at_s,
+                    pre_s,
+                    post_s,
+                    created_at: self.now_str(),
+                    state: "pending".into(),
+                    clip_ids: Vec::new(),
+                });
+                self.activity(
+                    "mark",
+                    by.as_deref().unwrap_or("camweb"),
+                    json!({"moment_id": id, "at": at_s, "pre_s": pre_s, "post_s": post_s}),
+                );
+                self.add_window(Window {
+                    from_us: mono_at.saturating_sub(u64::from(pre_s) * 1_000_000),
+                    to_us: mono_at + u64::from(post_s) * 1_000_000,
+                    code: "MK",
+                    reason: "marked".into(),
+                    kind: WindowKind::Moment(id),
+                    clip_ids: BTreeSet::new(),
+                });
+                ok(json!({"moment_id": id, "clip_ids_pending": true}))
+            }
+            Command::Moments => {
+                let mut m = self.moments.clone();
+                m.reverse();
+                ok(json!({"items": m}))
+            }
+            Command::NotEvent { ids, by } => self.not_event(ids, by.as_deref().unwrap_or("camweb")),
+            Command::Delete {
+                paths,
+                ids,
+                include_protected,
+                by,
+            } => self.delete(
+                paths,
+                ids,
+                include_protected,
+                by.as_deref().unwrap_or("camweb"),
+            ),
+            Command::OpenFiles => {
+                ok(json!({"open": self.open_paths().into_iter().collect::<Vec<_>>()}))
+            }
+            Command::SettingsGet => {
+                ok(json!({"schema": crate::settings::schema(), "values": self.settings.values()}))
+            }
+            Command::SettingsPatch { values, by } => match self.settings.patch(&values) {
+                Ok(changed) => {
+                    if let Err(e) = self
+                        .settings
+                        .save(&self.cfg.data_dir.join("recorderd.json"))
+                    {
+                        return err("unavailable", &e.to_string());
+                    }
+                    self.detector.threshold_g = if self.parking {
+                        self.settings.parking_threshold()
+                    } else {
+                        self.settings.driving_threshold()
+                    };
+                    if !changed.is_empty() {
+                        self.activity(
+                            "settings",
+                            by.as_deref().unwrap_or("camweb"),
+                            json!({"changed": changed}),
+                        );
+                    }
+                    let applied: serde_json::Map<String, Value> = values
+                        .keys()
+                        .map(|k| {
+                            (
+                                k.clone(),
+                                json!(if k == "encryption" { "restart" } else { "live" }),
+                            )
+                        })
+                        .collect();
+                    ok(json!({"applied": applied}))
+                }
+                Err(errors) => {
+                    let code = if errors.values().any(|v| v == "unknown_setting") {
+                        "unknown_setting"
+                    } else {
+                        "invalid_value"
+                    };
+                    let mut e = err(code, "Settings were not changed.");
+                    e["error"]["details"] = json!({"errors": errors});
+                    e
+                }
+            },
+            Command::Action { name, by } => self.action(&name, by.as_deref().unwrap_or("camweb")),
+            Command::Time {
+                utc_offset_s,
+                source,
+                by,
+            } => {
+                if !(-14 * 3600..=14 * 3600).contains(&utc_offset_s) {
+                    return err("invalid_value", "utc_offset_s");
+                }
+                let old = (self.persist.utc_offset_s, self.persist.time_source.clone());
+                self.persist.utc_offset_s = utc_offset_s;
+                self.persist.time_source = source.clone();
+                self.save_persist();
+                self.activity(
+                    "time",
+                    by.as_deref().unwrap_or("camweb"),
+                    json!({"utc_offset_s": [old.0, utc_offset_s], "source": [old.1, source]}),
+                );
+                ok(json!({}))
+            }
+            Command::Heat { step } => {
+                self.set_heat(step);
+                ok(json!({"step": self.heat_step}))
+            }
+            Command::Video { layout } => {
+                if let Some(out) = &mut self.video_out
+                    && let Err(e) = out.show(layout)
+                {
+                    return err("unavailable", &format!("display: {e}"));
+                }
+                self.video_layout = Some(layout);
+                ok(json!({"layout": layout}))
+            }
+            Command::PrepareShutdown { reason } => {
+                self.whole_camera_stop(&reason);
+                ok(json!({"closed": true}))
+            }
+            Command::ActivityVerify => {
+                let v = crate::activity::verify_file(self.log.path(), Some(&self.key.public_key()));
+                match v {
+                    Ok(v) => ok(json!({"verification": v, "device_key_id": self.key.key_id()})),
+                    Err(e) => err("unavailable", &e.to_string()),
+                }
+            }
+        }
+    }
+
+    fn not_event(&mut self, ids: Vec<String>, by: &str) -> Value {
+        let mut moved = serde_json::Map::new();
+        let mut failed = serde_json::Map::new();
+        let root = self.cfg.sd_root.clone();
+        for id in ids {
+            let Some(base) = id.strip_prefix("Event/") else {
+                failed.insert(
+                    id,
+                    err("invalid_value", "Not an Event clip.")["error"].clone(),
+                );
+                continue;
+            };
+            let code = &base[..2.min(base.len())];
+            if code != "EV" && code != "MK" {
+                failed.insert(
+                    id,
+                    err("invalid_value", "Only EV and MK clips.")["error"].clone(),
+                );
+                continue;
+            }
+            let Some(set) = crate::storage::scan(&root)
+                .into_iter()
+                .find(|s| s.id() == id)
+            else {
+                failed.insert(id, err("not_found", "No such clip.")["error"].clone());
+                continue;
+            };
+            let new_base = format!("NO{}", &base[2..]);
+            // Stop hashing and drop windows of a set still being written.
+            for w in self.writers.values_mut() {
+                if let Some(cw) = &mut w.cw
+                    && set.files.contains(&cw.rel)
+                {
+                    if let Some(h) = cw.hash.take() {
+                        self.hasher.send(Job::Cancel(h.job));
+                    }
+                    cw.protected = false;
+                }
+            }
+            // Hashing of closed files may still be queued: cancel it synchronously, then
+            // remove journals and manifests (listed afresh: one may have just been written).
+            for f in &set.files {
+                self.hasher.cancel_file(&root.join(f), self.next_job);
+            }
+            if let Ok(rd) = std::fs::read_dir(root.join("Event")) {
+                for d in rd.flatten() {
+                    if !d.file_name().to_string_lossy().starts_with(".h_") {
+                        continue;
+                    }
+                    for e in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                        if e.file_name().to_string_lossy().starts_with(base) {
+                            let _ = std::fs::remove_file(e.path());
+                        }
+                    }
+                    crate::sys::sync_dir(&d.path());
+                }
+            }
+            let mut ok_all = true;
+            for f in &set.files {
+                let (cat_dir, name) = f.rsplit_once('/').expect("path");
+                let dir = cat_dir.split_once('/').map_or("", |x| x.1);
+                if dir.starts_with(".h_") {
+                    continue;
+                }
+                let to = format!("Normal/{dir}/NO{}", &name[2..]);
+                let _ = std::fs::create_dir_all(root.join(&to).parent().expect("parent"));
+                if std::fs::rename(root.join(f), root.join(&to)).is_err() {
+                    ok_all = false;
+                    continue;
+                }
+                for w in self.writers.values_mut() {
+                    if let Some(cw) = &mut w.cw
+                        && cw.rel == *f
+                    {
+                        cw.rel = to.clone();
+                        cw.abs = root.join(&to);
+                    }
+                }
+                crate::sys::sync_dir(root.join(&to).parent().expect("parent"));
+            }
+            let new_id = format!("Normal/{new_base}");
+            // In-memory set: back to Normal, and its windows no longer protect new sets.
+            if let Some(s) = self.sets.iter_mut().find(|s| s.id() == id) {
+                s.category = Category::Normal;
+                s.type_code = "NO".into();
+                s.reason = None;
+                for f in s.files.iter_mut() {
+                    let (cat_dir, name) = f.rel.rsplit_once('/').expect("path");
+                    let dir = cat_dir.split_once('/').map_or("", |x| x.1);
+                    f.rel = format!("Normal/{dir}/NO{}", &name[2..]);
+                }
+                let (from, to) = (s.start_us, s.end_us.unwrap_or(u64::MAX));
+                self.windows
+                    .retain(|w| !(w.from_us <= to && w.to_us >= from));
+            }
+            if ok_all {
+                moved.insert(id.clone(), json!(new_id));
+                self.activity("not_event", by, json!({"from": id, "to": new_id}));
+            } else {
+                failed.insert(
+                    id,
+                    err("unavailable", "Could not move every file.")["error"].clone(),
+                );
+            }
+        }
+        if !moved.is_empty() {
+            let m = moved
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_owned()))
+                .collect();
+            self.bus.send(Push::Event(EventKind::NotEvent { moved: m }));
+        }
+        ok(json!({"moved": moved, "failed": failed}))
+    }
+
+    fn delete(
+        &mut self,
+        paths: Vec<String>,
+        ids: Vec<String>,
+        include_protected: bool,
+        by: &str,
+    ) -> Value {
+        let mut deleted = Vec::new();
+        let mut failed = serde_json::Map::new();
+        if paths.len() + ids.len() > 500 {
+            return err("too_large", "At most 500 entries.");
+        }
+        let root = self.cfg.sd_root.clone();
+        let open = self.open_paths();
+        let sets = crate::storage::scan(&root);
+        let mut targets: Vec<(String, Vec<String>, bool)> = Vec::new();
+        for p in paths {
+            let Some(name) = p.rsplit('/').next().and_then(|n| ClipName::parse(n).ok()) else {
+                failed.insert(p, err("not_found", "Not a recording.")["error"].clone());
+                continue;
+            };
+            let Some(set) = sets.iter().find(|s| s.files.contains(&p)) else {
+                failed.insert(p, err("not_found", "No such file.")["error"].clone());
+                continue;
+            };
+            // The file and its companions for the same camera.
+            let stem = format!("{}{}", name.base(), name.camera.letter());
+            let files: Vec<String> = set
+                .files
+                .iter()
+                .filter(|f| f.rsplit('/').next().is_some_and(|n| n.starts_with(&stem)))
+                .cloned()
+                .collect();
+            targets.push((p, files, !set.loopable()));
+        }
+        for id in ids {
+            match sets.iter().find(|s| s.id() == id) {
+                Some(set) => targets.push((id, set.files.clone(), !set.loopable())),
+                None => {
+                    failed.insert(id, err("not_found", "No such clip.")["error"].clone());
+                }
+            }
+        }
+        for (key, files, protected) in targets {
+            if files.iter().any(|f| open.contains(f)) {
+                let mut e =
+                    err("file_in_use", "The file is still being recorded.")["error"].clone();
+                e["retry_after_s"] = json!(self.settings.clip_length_s);
+                failed.insert(key, e);
+                continue;
+            }
+            if protected && !include_protected {
+                failed.insert(key, err("protected", "Protected clip.")["error"].clone());
+                continue;
+            }
+            let bytes: u64 = files
+                .iter()
+                .filter_map(|f| std::fs::metadata(root.join(f)).ok())
+                .map(|m| m.len())
+                .sum();
+            if protected {
+                // Queued hashing of these files stops first; then a manifest written just
+                // now is removed with the rest.
+                for f in &files {
+                    self.hasher.cancel_file(&root.join(f), self.next_job);
+                }
+            }
+            for f in &files {
+                let _ = std::fs::remove_file(root.join(f));
+                if protected
+                    && f.ends_with(".mp4")
+                    && let Some((cat_dir, name)) = f.rsplit_once('/')
+                    && let Some((cat, dir)) = cat_dir.split_once('/')
+                {
+                    for ext in ["manifest.json", "manifest.sig", "manifest.partial"] {
+                        let _ =
+                            std::fs::remove_file(root.join(format!("{cat}/.h_{dir}/{name}.{ext}")));
+                    }
+                }
+            }
+            for f in &files {
+                if let Some(d) = root.join(f).parent() {
+                    crate::sys::sync_dir(d);
+                }
+            }
+            self.activity(
+                "delete",
+                by,
+                json!({"target": key, "files": files, "bytes": bytes, "protected": protected}),
+            );
+            deleted.push(key);
+        }
+        ok(json!({"deleted": deleted, "failed": failed}))
+    }
+
+    fn action(&mut self, name: &str, by: &str) -> Value {
+        match name {
+            "record_start" => {
+                if !self.recording {
+                    self.recording = true;
+                    self.rec_error = None;
+                    self.rotate_at = None;
+                    self.shared.recording.store(true, Ordering::Relaxed);
+                    self.activity("record", by, json!({"state": "start"}));
+                }
+                ok(json!({}))
+            }
+            "record_stop" => {
+                if self.recording {
+                    self.stop_recording_quiet();
+                    self.activity("record", by, json!({"state": "stop"}));
+                }
+                ok(json!({}))
+            }
+            "photo" => {
+                let utc_s = self.utc_at(self.now).div_euclid(1_000_000);
+                let local = unix_to_local(utc_s + self.persist.utc_offset_s);
+                let index = self.next_index;
+                self.next_index = (self.next_index + 1) % 1_000_000;
+                let base = ClipName {
+                    type_code: "PH".into(),
+                    local_time: local,
+                    index,
+                    camera: Camera::Front,
+                    ext: "jpg".into(),
+                }
+                .base();
+                let mut saved = false;
+                for cam in [Camera::Front, Camera::Rear] {
+                    if !self.writers.contains_key(&StreamId {
+                        camera: cam,
+                        kind: StreamKind::Main,
+                    }) {
+                        continue;
+                    }
+                    let Ok(jpg) = self.jpeg.lock().expect("jpeg").encode(cam, JpegSize::Photo)
+                    else {
+                        continue;
+                    };
+                    let rel = rel_of(Category::Photo, FolderKind::Recording, cam, &base, "jpg");
+                    if crate::sys::write_atomic(&self.cfg.sd_root.join(&rel), &jpg).is_ok() {
+                        saved = true;
+                    }
+                }
+                if !saved {
+                    return err("camera_unavailable", "No picture.");
+                }
+                let clip_id = format!("Photo/{base}");
+                self.bus.send(Push::Event(EventKind::ClipSaved {
+                    clip_id: clip_id.clone(),
+                    category: "Photo".into(),
+                }));
+                ok(json!({"clip_id": clip_id}))
+            }
+            "format_sd" => {
+                let root = self.cfg.sd_root.clone();
+                let before = crate::storage::scan(&root);
+                let was = self.recording;
+                self.stop_recording_quiet();
+                self.hasher.barrier();
+                self.activity(
+                    "format",
+                    by,
+                    json!({"clips": before.len(), "protected_clips": before.iter().filter(|s| !s.loopable()).count(),
+                           "bytes": before.iter().map(|s| s.bytes).sum::<u64>()}),
+                );
+                // The camera runs mkfs.vfat on the unmounted card (outside this crate); the
+                // simulation removes what recorderd owns.
+                for cat in Category::ALL {
+                    let _ = std::fs::remove_dir_all(root.join(cat.folder()));
+                }
+                if let Ok(rd) = std::fs::read_dir(&root) {
+                    for e in rd.flatten() {
+                        if dtt_core::media::is_gps_log_name(&e.file_name().to_string_lossy()) {
+                            let _ = std::fs::remove_file(e.path());
+                        }
+                    }
+                }
+                self.gps_log = None;
+                self.next_index = 1;
+                self.sets.clear();
+                if was {
+                    self.recording = true;
+                    self.rec_error = None;
+                    self.shared.recording.store(true, Ordering::Relaxed);
+                }
+                ok(json!({}))
+            }
+            _ => err("not_supported", "Unknown action."),
+        }
+    }
+}
+
+/// Checks a media path against the protected rule (for tests and camweb's reference).
+pub fn is_protected_type(code: &str) -> bool {
+    matches!(code, "EV" | "MK")
+}

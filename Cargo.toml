@@ -8,6 +8,7 @@ members = [
     "shell",
     "powerd",
     "netd",
+    "recorderd",
     "contracts/vectors/gen",
     "tools/phase0",
     "tools/firmware",
