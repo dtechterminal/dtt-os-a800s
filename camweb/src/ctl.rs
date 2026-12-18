@@ -5,7 +5,9 @@
 //!
 //! | Command | Display action | Reply |
 //! |---|---|---|
-//! | `pair-open` | *Pair a phone* | `{"ok":true,"code":"123456","expires_in_s":120}` |
+//! | `pair-open` | *Pair a phone* | `{"ok":true,"qr":"DTT1:…","code":"123456","ssid","passphrase","expires_in_s":120}` (`qr_error` instead of `qr` when the hotspot details are incomplete) |
+//! | `pair-approve` | the button: *Approve* | `{"ok":true}`, or `{"ok":false,"error":"…"}` when no phone is waiting |
+//! | `pair-deny` | the button: *Deny* | same |
 //! | `pair-close` | cancel pairing | `{"ok":true}` |
 //! | `login-open` | *Sign in a browser* | `{"ok":true,"code":"654321","expires_in_s":120}` |
 //! | `login-close` | cancel sign-in | `{"ok":true}` |
@@ -14,7 +16,9 @@
 //! | `revoke <kid>` | revoke one | `{"ok":true}` or `{"ok":false,"error":"…"}` |
 //! | `forget-all` | *Forget all* | `{"ok":true,"revoked":n}` |
 //!
-//! `camweb -ctl "<command>"` sends one command and prints the reply.
+//! `camweb -ctl "<command>"` sends one command and prints the reply; for `pair-open` it
+//! prints the QR code as text (UTF-8 half blocks, light modules drawn, for a dark terminal),
+//! the fallback code and the passphrase instead ([`render_pair_open`]).
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -34,7 +38,21 @@ pub fn command(v1: &V1, line: &str) -> Value {
     let mut it = line.split_whitespace();
     match (it.next().unwrap_or(""), it.next()) {
         ("pair-open", None) => {
-            json!({"ok": true, "code": pairing::open_pairing(v1), "expires_in_s": 120})
+            let o = pairing::open_pairing(v1);
+            let mut v = json!({"ok": true, "code": o.code, "ssid": o.ssid,
+                "passphrase": *o.passphrase, "expires_in_s": o.expires_in_s});
+            match o.qr {
+                Ok(qr) => v["qr"] = qr.into(),
+                Err(e) => v["qr_error"] = e.into(),
+            }
+            v
+        }
+        ("pair-approve" | "pair-deny", None) => {
+            if pairing::answer_pairing(v1, line.starts_with("pair-approve")) {
+                json!({"ok": true})
+            } else {
+                json!({"ok": false, "error": "no phone is waiting for approval"})
+            }
         }
         ("pair-close", None) => {
             pairing::close_pairing(v1);
@@ -113,4 +131,57 @@ pub fn send(path: &Path, cmd: &str) -> std::io::Result<String> {
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line)?;
     Ok(line)
+}
+
+/// Draws `text` as a QR code (ECC level M) in UTF-8 half blocks: two module rows per line,
+/// light modules and a 2-module quiet zone drawn as blocks, so it scans from a dark terminal.
+pub fn qr_text(text: &str) -> Option<String> {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    let qr = QrCode::encode_text(text, QrCodeEcc::Medium).ok()?;
+    let quiet = 2;
+    let size = qr.size();
+    let light = |x: i32, y: i32| !qr.get_module(x, y);
+    let mut out = String::new();
+    let mut y = -quiet;
+    while y < size + quiet {
+        for x in -quiet..size + quiet {
+            out.push(match (light(x, y), light(x, y + 1)) {
+                (true, true) => '\u{2588}',
+                (true, false) => '\u{2580}',
+                (false, true) => '\u{2584}',
+                (false, false) => ' ',
+            });
+        }
+        out.push('\n');
+        y += 2;
+    }
+    Some(out)
+}
+
+/// The terminal text for a `pair-open` reply: QR code, fallback code, network and passphrase.
+/// `None` if the reply is not a successful `pair-open`.
+pub fn render_pair_open(reply: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(reply).ok()?;
+    if v["ok"] != true {
+        return None;
+    }
+    let mut out = String::new();
+    match v["qr"].as_str().and_then(qr_text) {
+        Some(q) => {
+            out.push_str(&q);
+            out.push_str("Scan with the DTT app (Pair a camera).\n");
+        }
+        None => {
+            let why = v["qr_error"].as_str().unwrap_or("no QR code");
+            out.push_str(&format!("{why}\n"));
+        }
+    }
+    out.push_str(&format!(
+        "Cannot scan? In the app enter code {}, Wi-Fi {}, passphrase {}\nValid {} s. Then: camweb -ctl pair-approve (or pair-deny).\n",
+        v["code"].as_str()?,
+        v["ssid"].as_str().unwrap_or(""),
+        v["passphrase"].as_str().unwrap_or(""),
+        v["expires_in_s"].as_u64().unwrap_or(120),
+    ));
+    Some(out)
 }

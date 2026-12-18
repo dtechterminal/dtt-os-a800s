@@ -182,6 +182,8 @@ pub struct PairingOutcome {
     pub bundle: Bundle,
     /// Device public key, 32 bytes (verify Incident packs with it).
     pub device_key: Vec<u8>,
+    /// The 4-digit check code: show it while the camera asks its user to approve this phone.
+    pub check_code: String,
 }
 
 impl From<&PairingResult> for PairingOutcome {
@@ -191,8 +193,27 @@ impl From<&PairingResult> for PairingOutcome {
             api_key: r.api_key.to_vec(),
             bundle: r.bundle.clone(),
             device_key: r.device_key.to_vec(),
+            check_code: r.check_code.clone(),
         }
     }
+}
+
+/// A scanned pairing QR code (UI-12), without its secret: what the phone needs to join the
+/// camera's Wi-Fi before pairing. Pass the payload text itself to [`DttClient::pair_qr`].
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PairingQrInfo {
+    /// `camera_id`.
+    pub camera_id: String,
+    /// Hotspot SSID.
+    pub ssid: String,
+    /// Hotspot BSSID (pin it in the CDM filter and in every `WifiNetworkSpecifier`).
+    pub bssid: String,
+    /// `wpa2-psk`, `wpa3-sae-transition` or `wpa3-sae`.
+    pub security: String,
+    /// Hotspot passphrase (secret).
+    pub passphrase: String,
+    /// Last four characters of the SSID, as the camera display shows them.
+    pub ssid_suffix: String,
 }
 
 /// One events-socket message.
@@ -273,8 +294,23 @@ impl DttClient {
         Ok(self.inner.hello()?)
     }
 
-    /// Pairs with the code (§3.2 steps 3–6). Then check the BSSID and call
-    /// [`Self::confirm_pairing`].
+    /// Pairs with the scanned QR code (UI-12): checks the camera id, runs SPAKE2 with the QR
+    /// code's secret and checks the bundle against the QR code's SSID and BSSID. Then show
+    /// `check_code` and call [`Self::confirm_pairing`] until it is approved.
+    pub fn pair_qr(
+        &self,
+        payload: String,
+        client_name: String,
+        client_kind: String,
+    ) -> Result<PairingOutcome, DttError> {
+        let r = self.inner.pair_qr(&payload, &client_name, &client_kind)?;
+        let out = PairingOutcome::from(&r);
+        *lock(&self.pending) = Some(r);
+        Ok(out)
+    }
+
+    /// Pairs with the fallback code (§3.2). Then check the BSSID, show `check_code` and call
+    /// [`Self::confirm_pairing`] until it is approved.
     pub fn pair(
         &self,
         code: String,
@@ -287,11 +323,14 @@ impl DttClient {
         Ok(out)
     }
 
-    /// Activates the key from the last [`Self::pair`] (signed `pair/confirm`).
-    pub fn confirm_pairing(&self) -> Result<(), DttError> {
+    /// Signed `pair/confirm` for the key from the last [`Self::pair`] or [`Self::pair_qr`].
+    /// `Pending` while the camera's button has not been pressed: call again in about a second.
+    /// `Approved` activates the key. A denial throws `Api(403, pairing_denied)`, a timeout
+    /// `Api(409, approval_timeout)`.
+    pub fn confirm_pairing(&self) -> Result<client::Confirmation, DttError> {
         let pending = lock(&self.pending).take().ok_or(DttError::NotPaired)?;
         let r = self.inner.confirm_pairing(&pending);
-        if r.is_err() {
+        if !matches!(r, Ok(client::Confirmation::Approved)) {
             *lock(&self.pending) = Some(pending);
         }
         Ok(r?)
@@ -765,6 +804,14 @@ impl PairingSession {
         Ok(tag)
     }
 
+    /// The check code (after `finish`).
+    pub fn check_code(&self) -> Option<String> {
+        match &*lock(&self.stage) {
+            Stage::Finished(s) => Some(s.check_code()),
+            _ => None,
+        }
+    }
+
     /// Opens the sealed bundle from `pair/finish`.
     pub fn open(&self, kid: String, sealed: Vec<u8>) -> Result<PairingOutcome, DttError> {
         let mut st = lock(&self.stage);
@@ -773,6 +820,22 @@ impl PairingSession {
         };
         Ok(PairingOutcome::from(&s.open(&kid, &sealed)?))
     }
+}
+
+/// Parses a scanned pairing QR code (`DTT1:` + Base45). Errors: `InvalidInput` with
+/// `not a DTT pairing code` for any other QR code.
+#[uniffi::export]
+pub fn parse_pairing_qr(payload: String) -> Result<PairingQrInfo, DttError> {
+    let q =
+        crate::pairing_qr::PairingQr::parse(payload.trim()).map_err(|e| invalid(&e.to_string()))?;
+    Ok(PairingQrInfo {
+        ssid_suffix: q.ssid_suffix(),
+        camera_id: q.camera_id.clone(),
+        ssid: q.ssid.clone(),
+        bssid: q.bssid.clone(),
+        security: q.security.clone(),
+        passphrase: q.passphrase.to_string(),
+    })
 }
 
 /// A parsed clip name.

@@ -22,8 +22,11 @@ class SimulatedCameraLink(
     /** Drop the current link, as if the camera went out of range. */
     fun dropAll() = links.values.forEach { it.value = true }
 
-    override suspend fun associate(ui: AssociationUi): Association {
+    override suspend fun associate(ui: AssociationUi, target: AssociationTarget): Association {
         delay(joinDelayMs)
+        if (target is AssociationTarget.Exact && (target.ssid != camera.ssid || target.bssid != camera.bssid)) {
+            throw LinkException(LinkException.Reason.NOT_FOUND, "No camera with that network nearby.")
+        }
         if (!ui.confirmSimulated(camera.ssid)) throw LinkException(LinkException.Reason.CANCELLED, "No camera chosen.")
         return Association(1, camera.ssid, reportedBssid())
     }
@@ -31,6 +34,8 @@ class SimulatedCameraLink(
     override suspend fun join(spec: JoinSpec): JoinedLink {
         delay(joinDelayMs)
         if (spec.ssid != camera.ssid) throw LinkException(LinkException.Reason.UNAVAILABLE, "No such network.")
+        // A wrong passphrase looks like an unavailable network to the app (onUnavailable).
+        if (spec.passphrase != camera.passphrase) throw LinkException(LinkException.Reason.UNAVAILABLE, "The camera's Wi-Fi is not available.")
         val handle = nextHandle++
         val lost = MutableStateFlow(false)
         links[handle] = lost

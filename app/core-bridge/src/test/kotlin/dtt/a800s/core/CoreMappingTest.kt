@@ -67,18 +67,22 @@ class CoreMappingTest {
         val h = CoreMapping.hello(
             Hello(
                 1u, "1.0", "dtt-os-a800s", "A800S", "7f2c1c0e5b7d2468", "DTT-A800S-7F2C", "e1",
-                "2026-12-17T10:15:00+05:30", true, false, PairingInfo("open", 87u, 5u),
-                listOf("events", "still", "live", "files", "gps", "moments", "incident", "settings", "time", "update", "brand_new"),
+                "2026-12-17T10:15:00+05:30", true, false, PairingInfo("open", 87u, 5u, "pending"),
+                listOf("events", "still", "live", "files", "gps", "moments", "incident", "settings", "time", "update", "clients", "network", "brand_new"),
             ),
         )
         assertEquals(
-            setOf(Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.MOMENTS, Feature.INCIDENT, Feature.SETTINGS, Feature.TIME, Feature.UPDATE),
+            setOf(
+                Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.MOMENTS, Feature.INCIDENT,
+                Feature.SETTINGS, Feature.TIME, Feature.UPDATE, Feature.CLIENTS, Feature.NETWORK,
+            ),
             h.features,
             "unknown flags dropped",
         )
-        assertTrue(Feature.NETWORK !in CoreMapping.IMPLEMENTED && Feature.CLIENTS !in CoreMapping.IMPLEMENTED, "no screen for them")
+        assertTrue(Feature.NETWORK in CoreMapping.IMPLEMENTED && Feature.CLIENTS in CoreMapping.IMPLEMENTED, "Paired phones uses them (S9)")
         assertEquals(PairingWindowState.OPEN, h.pairing.state)
         assertEquals(5, h.pairing.attemptsLeft)
+        assertEquals("pending", h.pairing.approval)
         assertEquals(Instant.parse("2026-12-17T04:45:00Z"), h.time)
     }
 

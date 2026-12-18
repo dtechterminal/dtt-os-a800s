@@ -15,23 +15,13 @@ use serde_json::{Map, Value, json};
 use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
 use super::store::{self, Prefs};
 use super::{V1, ctx_of, require_auth};
+use crate::hotspot::HotspotInfo;
 use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, WRITE_TIMEOUT, handle_live};
 use crate::logx::log;
 use crate::router::{BoxFut, Params, Req};
 use crate::settings::Setting;
 use crate::state::AppState;
 use crate::sys::civil_from_unix;
-
-/// Hotspot details (`netd` owns them from Phase 2; Phase 1 reads the stock configuration).
-#[derive(Debug, Clone, Default)]
-pub struct Hotspot {
-    pub ssid: String,
-    pub bssid: String,
-    pub passphrase: String,
-    pub security: String,
-    pub band: String,
-    pub channel: u32,
-}
 
 const PASSPHRASE_ALPHABET: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";
 
@@ -55,45 +45,10 @@ pub fn new_passphrase() -> String {
     out
 }
 
-/// Reads the hotspot identity at start. Mock: a stable fake BSSID from `camera_id`.
-pub fn load_hotspot(dev: &dyn crate::device::Device, mock: bool, camera_id: &str) -> Hotspot {
-    if mock {
-        let b = camera_id.as_bytes();
-        let hexpair = |i: usize| String::from_utf8_lossy(&b[i..i + 2]).into_owned();
-        let bssid = format!(
-            "02:{}:{}:{}:{}:{}",
-            hexpair(0),
-            hexpair(2),
-            hexpair(4),
-            hexpair(6),
-            hexpair(8)
-        );
-        let suffix = format!("{}{}", hexpair(6), hexpair(8)).to_ascii_uppercase();
-        return Hotspot {
-            ssid: format!("DTT-A800S-{suffix}"),
-            bssid,
-            passphrase: String::new(),
-            security: "wpa2-psk".into(),
-            band: "5ghz".into(),
-            channel: 36,
-        };
-    }
-    let mac = std::fs::read_to_string("/sys/class/net/wlan0/address")
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    Hotspot {
-        ssid: dev.nv_get(1, "wireless.ap.ssid").unwrap_or_default(),
-        bssid: mac,
-        passphrase: dev.nv_get(1, "wireless.ap.wpa.psk").unwrap_or_default(),
-        security: "wpa2-psk".into(),
-        band: "5ghz".into(),
-        channel: 0,
-    }
-}
-
-/// The current hotspot (with the mock passphrase from the prefs).
-pub fn hotspot(v1: &V1, g: &super::Inner) -> Hotspot {
-    let mut h = v1.hotspot.clone();
+/// The current hotspot from the [`crate::hotspot::HotspotSource`], with a passphrase rotated
+/// by this camweb (mock, or *Forget all* with `network`) taking precedence.
+pub fn hotspot(v1: &V1, g: &super::Inner) -> HotspotInfo {
+    let mut h = v1.hotspot.info();
     if let Some(p) = &g.prefs.hotspot_passphrase {
         h.passphrase = p.clone();
     }

@@ -38,7 +38,11 @@ class AppContainer(context: Context) {
 
     /** Non-null only in the simulated build: the emulator controls (impact, heat, pairing window). */
     val fakeCamera: FakeCameraRepository? =
-        if (simulated) FakeCameraRepository(AssetFrameSource(app.assets), scope) else null
+        if (simulated) FakeCameraRepository(
+            AssetFrameSource(app.assets), scope,
+            // Two more clients for the Paired phones screen.
+            config = FakeCameraRepository.Config(otherClients = listOf("Pixel 8" to "phone", "Laptop browser" to "browser")),
+        ) else null
 
     val repository: CameraRepository = fakeCamera ?: CoreCameraRepository(scratchDir = app.cacheDir)
 

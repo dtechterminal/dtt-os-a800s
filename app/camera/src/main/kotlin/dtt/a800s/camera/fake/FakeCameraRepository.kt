@@ -37,7 +37,10 @@ import dtt.a800s.camera.LinkBinding
 import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.MomentAck
 import dtt.a800s.camera.NotEventResult
+import dtt.a800s.camera.ClientInfo
+import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.PairingBundle
+import dtt.a800s.camera.PairingPassword
 import dtt.a800s.camera.PairingSession
 import dtt.a800s.camera.PairingWindow
 import dtt.a800s.camera.PairingWindowState
@@ -91,9 +94,10 @@ import kotlin.random.Random
 
 /**
  * A simulated A800S running DTT OS, so every screen works in the emulator and view models can be
- * tested on the JVM. It follows API v1 behaviour where it matters to the app: the pairing window,
- * a new code after a wrong one, 5 attempts, `pairing_mode`, still ETags and refresh hints, live
- * stop rules, protected clips, Not an event, and settings validation.
+ * tested on the JVM. It follows API v1 behaviour where it matters to the app: the pairing window
+ * with its QR code and code, a new code and QR secret after a wrong one, 5 attempts, the button
+ * approval ([pressApprove], [pressDeny]), `pairing_mode`, the client list, still ETags and
+ * refresh hints, live stop rules, protected clips, Not an event, and settings validation.
  *
  * It is not a protocol implementation: no HTTP, no HMAC, no SPAKE2, no fMP4. Live video is a
  * sequence of JPEG frames with `format = "jpeg"`, and Incident packs are marked `"simulated": true`
@@ -126,6 +130,8 @@ class FakeCameraRepository(
         val startInPairingMode: Boolean = true,
         /** Bytes actually written by a simulated download (the listed sizes are realistic, the data is not). */
         val downloadBytesCap: Long = 2L * 1024 * 1024,
+        /** Other clients the camera already knows (name to kind), for the *Paired phones* screen. */
+        val otherClients: List<Pair<String, String>> = emptyList(),
     )
 
     val data = FakeData(clock(), zone)
@@ -136,24 +142,47 @@ class FakeCameraRepository(
     val cameraId = "7f2c1c0e5b7d2468"
     val ssid = "DTT-A800S-7F2C"
     val bssid = "02:3c:7a:91:7f:2c"
-    private val passphrase = "k7m2p-xq4rt-9hnwe-c3vja"
+    /** The hotspot passphrase (rotated by *Forget all*). */
+    @Volatile var passphrase = "k7m2p-xq4rt-9hnwe-c3vja"
+        private set
     private var epoch = hex(8)
     private val deviceKey = ByteArray(32) { (it * 7 + 3).toByte() }
     private val deviceKeyId = sha256(deviceKey).copyOf(8).toHex()
 
     // ---- what the camera display shows during pairing ----
 
-    /** The simulated camera display (the pairing code), shown by the app's fake-mode hint. */
-    data class Display(val pairingOpen: Boolean, val code: String?, val expiresAt: Instant?, val attemptsLeft: Int)
+    /**
+     * The simulated camera display: the QR code and code while the window is open, then the
+     * approval question ([approval]) after a phone finished SPAKE2. Shown by the app's fake-mode
+     * hints, which also offer the camera's *Approve* and *Deny* buttons.
+     */
+    data class Display(
+        val pairingOpen: Boolean,
+        val code: String?,
+        val expiresAt: Instant?,
+        val attemptsLeft: Int,
+        /** The QR payload (`DTT1:…`) while the window accepts new phones. */
+        val qr: String? = null,
+        val approval: Approval? = null,
+    )
+
+    /** The button question (API §3.2): [state] is `pending`, `approved`, `denied` or `timeout`. */
+    data class Approval(val state: String, val clientName: String, val checkCode: String, val deadline: Instant)
 
     private val _display = MutableStateFlow(Display(false, null, null, 0))
     val display: StateFlow<Display> = _display.asStateFlow()
 
-    private data class PendingSession(val sid: String, val code: String, val clientName: String)
+    /** [ok]: the phone used the current code or QR secret (the real camera finds out at finish). */
+    private data class PendingSession(val sid: String, val ok: Boolean, val clientName: String)
+
+    private data class ClientMeta(val name: String, val kind: String, val createdAt: Instant, val lastSeenAt: Instant)
 
     private var session: PendingSession? = null
+    private var secret = ByteArray(16)
     private val pendingKeys = mutableMapOf<String, ByteArray>()
+    private var pendingName: String = "phone"
     private val clients = mutableMapOf<String, ByteArray>()
+    private val clientMeta = mutableMapOf<String, ClientMeta>()
     private var lastStartAt: Instant? = null
 
     // ---- link ----
@@ -176,6 +205,11 @@ class FakeCameraRepository(
     private var stillCounter = 0L
 
     init {
+        for ((name, kind) in config.otherClients) {
+            val kid = hex(8)
+            clients[kid] = random.nextBytes(32)
+            clientMeta[kid] = ClientMeta(name, kind, clock() - Duration.ofDays(20), clock() - Duration.ofDays(1))
+        }
         if (config.startInPairingMode) openPairingWindow()
         for (c in clips.filter { it.category == ClipCategory.EVENT || it.type == "PA" }.sortedBy { it.localTime }) {
             val t = c.localTime.atZone(zone).toInstant()
@@ -185,11 +219,45 @@ class FakeCameraRepository(
 
     // ================= controls for the emulator and tests =================
 
-    /** The user pressed *Pair phone* on the camera (API §3.2 step 1). */
+    /** The user pressed *Pair phone* on the camera (API §3.2 step 1): a new QR secret and code. */
     fun openPairingWindow() = synchronized(lock) {
-        _display.value = Display(true, newCode(), clock() + Duration.ofSeconds(120), 5)
+        _display.value = freshWindow(5)
         session = null
+        pendingKeys.clear()
         setWifiMode(WifiMode.PAIRING)
+    }
+
+    /** The camera's *Approve* button. False when no phone is waiting. */
+    fun pressApprove(): Boolean = synchronized(lock) {
+        val a = currentApproval() ?: return false
+        if (a.state != "pending") return false
+        _display.value = _display.value.copy(approval = a.copy(state = "approved", deadline = clock() + Duration.ofSeconds(30)))
+        true
+    }
+
+    /** The camera's *Deny* button. False when no phone is waiting. */
+    fun pressDeny(): Boolean = synchronized(lock) {
+        val a = currentApproval() ?: return false
+        if (a.state != "pending" && a.state != "approved") return false
+        _display.value = _display.value.copy(approval = a.copy(state = "denied"))
+        true
+    }
+
+    /** The approval, after its deadline: `timeout`. */
+    private fun currentApproval(): Approval? {
+        val a = _display.value.approval ?: return null
+        if ((a.state == "pending" || a.state == "approved") && clock() > a.deadline) {
+            val t = a.copy(state = "timeout")
+            _display.value = _display.value.copy(approval = t)
+            return t
+        }
+        return a
+    }
+
+    private fun freshWindow(attemptsLeft: Int): Display {
+        secret = random.nextBytes(16)
+        val qr = dtt.a800s.camera.logic.PairingQr(cameraId, secret, bssid, HotspotSecurity.WPA2_PSK, ssid, passphrase).encode()
+        return Display(true, newCode(), clock() + Duration.ofSeconds(120), attemptsLeft, qr = qr)
     }
 
     /** An impact while driving or parked (API §5.3 `gsensor`). Adds a protected event clip. */
@@ -236,13 +304,17 @@ class FakeCameraRepository(
         val now = clock()
         if (d.pairingOpen && d.expiresAt != null && now > d.expiresAt) closePairingWindow()
         val dd = _display.value
+        val approval = synchronized(lock) { currentApproval() }
         return Hello(
-            api = 1, apiRevision = "1.0", product = "dtt-os-a800s", model = "A800S",
+            api = 1, apiRevision = "1.1", product = "dtt-os-a800s", model = "A800S",
             cameraId = cameraId, ssid = ssid, epoch = epoch, time = now,
             timeValid = _state.value.device?.timeValid ?: false,
             paired = clients.isNotEmpty(),
             pairing = if (dd.pairingOpen) {
-                PairingWindow(PairingWindowState.OPEN, max(0, Duration.between(now, dd.expiresAt).seconds.toInt()), dd.attemptsLeft)
+                PairingWindow(
+                    PairingWindowState.OPEN, max(0, Duration.between(now, dd.expiresAt).seconds.toInt()), dd.attemptsLeft,
+                    approval = approval?.state,
+                )
             } else {
                 PairingWindow(PairingWindowState.CLOSED)
             },
@@ -250,11 +322,12 @@ class FakeCameraRepository(
         )
     }
 
-    override suspend fun pairStart(clientName: String, code: String): PairingSession {
+    override suspend fun pairStart(clientName: String, password: PairingPassword): PairingSession {
         call(needsAuth = false)
         val d = _display.value
         val now = clock()
         if (!d.pairingOpen) throw CameraApiException(ErrorCodes.PAIRING_CLOSED, "No pairing window is open.", 409)
+        if (d.approval != null) throw CameraApiException(ErrorCodes.APPROVAL_PENDING, "Another phone is waiting for the camera's button.", 409)
         if (d.expiresAt != null && now > d.expiresAt) {
             closePairingWindow()
             throw CameraApiException(ErrorCodes.PAIRING_CLOSED, "The code expired.", 409)
@@ -264,8 +337,20 @@ class FakeCameraRepository(
             throw CameraApiException(ErrorCodes.RATE_LIMITED, "At most one start per second.", 429, retryAfterS = 1)
         }
         require(clientName.toByteArray().size in 1..64) { "client_name must be 1–64 bytes" }
+        val ok = when (password) {
+            is PairingPassword.Code -> password.code == d.code
+            is PairingPassword.Qr -> {
+                val qr = try {
+                    dtt.a800s.camera.logic.PairingQr.parse(password.payload)
+                } catch (e: dtt.a800s.camera.logic.PairingQrException) {
+                    throw CameraApiException(ErrorCodes.INVALID_VALUE, e.message ?: "Not a pairing code.")
+                }
+                if (qr.cameraId != cameraId) throw CameraApiException("protocol", "This camera is not the one in the QR code.")
+                qr.secret.contentEquals(secret)
+            }
+        }
         lastStartAt = now
-        val s = PendingSession(hex(16), code, clientName)
+        val s = PendingSession(hex(16), ok, clientName)
         session = s
         return PairingSession(s.sid, 30)
     }
@@ -276,35 +361,57 @@ class FakeCameraRepository(
         if (s == null || s.sid != session.sessionId) throw CameraApiException(ErrorCodes.SESSION_REPLACED, "Session replaced or expired.", 409)
         this.session = null
         val d = _display.value
-        if (s.code != d.code) {
+        if (!s.ok) {
             val left = d.attemptsLeft - 1
             if (left <= 0) {
                 closePairingWindow()
                 throw CameraApiException(ErrorCodes.TOO_MANY_ATTEMPTS, "Too many wrong codes. Start pairing again on the camera.", 429)
             }
-            // A wrong code counts as one attempt; the camera shows a new code with a new 2:00.
-            _display.value = d.copy(code = newCode(), expiresAt = clock() + Duration.ofSeconds(120), attemptsLeft = left)
+            // A wrong code counts as one attempt; the camera shows a new QR code and code with a new 2:00.
+            _display.value = freshWindow(left)
             throw CameraApiException(ErrorCodes.BAD_SIGNATURE, "Wrong code.", 401, details = mapOf("attempts_left" to left.toString()))
         }
         val kid = hex(8)
         val key = Random(s.sid.hashCode()).nextBytes(32)
+        val check = "%04d".fmt(Random(kid.hashCode()).nextInt(0, 10_000))
         pendingKeys[kid] = key
+        pendingName = s.clientName
+        // The camera now asks its user to approve this phone (API §3.2 step 6).
+        _display.value = d.copy(qr = null, code = null, approval = Approval("pending", s.clientName, check, clock() + Duration.ofSeconds(60)))
         return PairingBundle(
             credentials = ClientCredentials(kid, key),
             cameraId = cameraId, cameraName = ssid, ssid = ssid, passphrase = passphrase,
             security = HotspotSecurity.WPA2_PSK, bssid = bssid, address = "192.168.1.1", port = 8080,
-            deviceKey = deviceKey, deviceKeyId = deviceKeyId,
+            deviceKey = deviceKey, deviceKeyId = deviceKeyId, checkCode = check,
         )
     }
 
-    override suspend fun pairConfirm(bundle: PairingBundle) {
+    override suspend fun pairConfirm(bundle: PairingBundle): Confirmation {
         call(needsAuth = false)
         val kid = bundle.credentials.kid
-        val key = pendingKeys.remove(kid) ?: throw CameraApiException("unknown_key", "Key not pending.", 401)
+        val key = pendingKeys[kid] ?: throw CameraApiException("unknown_key", "Key not pending.", 401)
         if (!key.contentEquals(bundle.credentials.apiKey)) throw CameraApiException(ErrorCodes.BAD_SIGNATURE, "Signature mismatch.", 401)
-        clients[kid] = key
-        emitEvent(CameraEvent.Client(clock(), ++historyId, "paired", kid, "phone", "phone"))
-        closePairingWindow()
+        val a = synchronized(lock) { currentApproval() } ?: throw CameraApiException("unknown_key", "Key not pending.", 401)
+        return when (a.state) {
+            "pending" -> Confirmation.Pending(max(0, Duration.between(clock(), a.deadline).seconds.toInt()))
+            "approved" -> {
+                pendingKeys.remove(kid)
+                val now = clock()
+                clients[kid] = key
+                clientMeta[kid] = ClientMeta(pendingName, "phone", now, now)
+                emitEvent(CameraEvent.Client(now, ++historyId, "paired", kid, pendingName, "phone"))
+                closePairingWindow()
+                Confirmation.Approved
+            }
+            "denied" -> {
+                closePairingWindow()
+                throw CameraApiException(ErrorCodes.PAIRING_DENIED, "Denied on the camera.", 403)
+            }
+            else -> {
+                closePairingWindow()
+                throw CameraApiException(ErrorCodes.APPROVAL_TIMEOUT, "Nobody pressed the camera's button in time.", 409)
+            }
+        }
     }
 
     override suspend fun unpair() {
@@ -314,17 +421,53 @@ class FakeCameraRepository(
         val c = b.credentials ?: throw CameraApiException(ErrorCodes.AUTH_REQUIRED, "Not paired.", 401)
         val known = synchronized(lock) { clients[c.kid] } ?: return // the camera no longer knows it: already unpaired
         if (!known.contentEquals(c.apiKey)) throw CameraApiException(ErrorCodes.BAD_SIGNATURE, "Signature mismatch.", 401)
-        synchronized(lock) { clients.remove(c.kid) }
+        synchronized(lock) { clients.remove(c.kid); clientMeta.remove(c.kid) }
         emitEvent(CameraEvent.Client(clock(), ++historyId, "revoked", c.kid, "phone", "phone"))
         revoked.tryEmit(c.kid)
     }
+
+    override suspend fun clients(): List<ClientInfo> {
+        call(needsAuth = true)
+        requireFeature(Feature.CLIENTS)
+        val me = binding?.credentials?.kid
+        return synchronized(lock) {
+            clients.keys.map { kid ->
+                val m = clientMeta[kid]
+                ClientInfo(kid, m?.kind ?: "phone", m?.name ?: "Phone", m?.createdAt, if (kid == me) clock() else m?.lastSeenAt, kid == me)
+            }.sortedByDescending { it.createdAt }
+        }
+    }
+
+    override suspend fun revokeClient(kid: String) {
+        call(needsAuth = true)
+        requireFeature(Feature.CLIENTS)
+        val m = synchronized(lock) {
+            if (clients.remove(kid) == null) throw CameraApiException(ErrorCodes.NOT_FOUND, "No such client.", 404)
+            clientMeta.remove(kid)
+        }
+        emitEvent(CameraEvent.Client(clock(), ++historyId, "revoked", kid, m?.name ?: "phone", m?.kind ?: "phone"))
+        revoked.tryEmit(kid)
+    }
+
+    override suspend fun rotateHotspotPassphrase(): String {
+        call(needsAuth = true)
+        requireFeature(Feature.NETWORK)
+        val alphabet = "23456789abcdefghjkmnpqrstuvwxyz"
+        val p = (0 until 4).joinToString("-") { (0 until 5).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("") }
+        passphrase = p
+        return p
+    }
+
+    /** Names of the clients the camera knows (tests). */
+    fun clientNames(): List<String> = synchronized(lock) { clients.keys.map { clientMeta[it]?.name ?: "Phone" } }
 
     /** Whether the camera still accepts this key (tests check unpairing with it). */
     fun knowsClient(kid: String): Boolean = synchronized(lock) { kid in clients }
 
     /** Registers a key as already paired (a phone that paired in an earlier run of the app). */
-    fun trustClient(credentials: ClientCredentials) {
+    fun trustClient(credentials: ClientCredentials, name: String = "This phone") {
         clients[credentials.kid] = credentials.apiKey
+        clientMeta[credentials.kid] = ClientMeta(name, "phone", clock() - Duration.ofDays(3), clock())
         if (_display.value.pairingOpen) closePairingWindow()
     }
 
@@ -698,6 +841,7 @@ class FakeCameraRepository(
     private fun closePairingWindow() {
         _display.value = Display(false, null, null, 0)
         session = null
+        pendingKeys.clear()
         setWifiMode(WifiMode.HOTSPOT)
     }
 
@@ -755,7 +899,7 @@ class FakeCameraRepository(
         val now = clock()
         val total = 128_000_000_000L
         return CameraState(
-            device = DeviceInfo(cameraId, "A800S", "0.2.4", "1.0", 8040, now - Duration.ofSeconds(3), timeValid = false,
+            device = DeviceInfo(cameraId, "A800S", "0.2.4", "1.1", 8040, now - Duration.ofSeconds(3), timeValid = false,
                 timeSource = TimeSource.UNSET, utcOffsetS = zone.rules.getOffset(now).totalSeconds, epoch = epoch),
             recording = Recording(RecordingState.RECORDING, RecordingMode.NORMAL, audio = true, since = now - Duration.ofMinutes(42), eventActive = false),
             cameras = mapOf(

@@ -209,6 +209,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "qrcodegen",
  "serde",
  "serde_json",
  "sha1",

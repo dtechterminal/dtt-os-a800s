@@ -12,7 +12,9 @@ import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.FileSink
 import dtt.a800s.camera.LinkBinding
 import dtt.a800s.camera.LiveFrame
+import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.PairingBundle
+import dtt.a800s.camera.PairingPassword
 import dtt.a800s.camera.PairingWindowState
 import dtt.a800s.camera.TransferProgress
 import dtt.a800s.camera.UpdatePackage
@@ -86,12 +88,17 @@ class CoreCamwebTest {
             check(System.nanoTime() < deadline) { "camweb did not start" }
             Thread.sleep(200)
         }
-        val code = Regex("\"code\":\"(\\d{6})\"").find(http("POST", "/api/v1/debug/pairing/open"))!!.groupValues[1]
+        // The QR payload, as the app's scanner would read it from the camera display (UI-12).
+        val qr = Regex("\"qr\":\"(DTT1:[^\"]+)\"").find(http("POST", "/api/v1/debug/pairing/open"))!!.groupValues[1]
         repo = CoreCameraRepository(ioTimeoutMs = 40_000, scratchDir = dir, verifyTimeoutMs = 30_000)
         repo.bind(LinkBinding(0, "127.0.0.1", port))
         runBlocking {
-            bundle = repo.pairFinish(repo.pairStart("Host test", code))
-            repo.pairConfirm(bundle)
+            bundle = repo.pairFinish(repo.pairStart("Host test", PairingPassword.Qr(qr)))
+            assertEquals(4, bundle.checkCode.length, "the check code both sides show")
+            // Before the camera's button: 202 pending. Then the mock's stand-in for Approve.
+            assertIs<Confirmation.Pending>(repo.pairConfirm(bundle))
+            http("POST", "/api/v1/debug/pairing/approve")
+            assertEquals(Confirmation.Approved, repo.pairConfirm(bundle))
             // Signed calls wait for the window to close (3 s after the confirm).
             withTimeout(15.seconds) { while (repo.hello().pairing.state != PairingWindowState.CLOSED) delay(250) }
         }
@@ -131,10 +138,12 @@ class CoreCamwebTest {
     @Test(priority = 1)
     fun helloAfterPairingOffersTheWiredFeatures(): Unit = runBlocking {
         val f = repo.hello().features
-        for (x in listOf(Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS, Feature.NOT_EVENT, Feature.INCIDENT, Feature.ACTIONS, Feature.UPDATE)) {
+        for (x in listOf(
+            Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS, Feature.NOT_EVENT,
+            Feature.INCIDENT, Feature.ACTIONS, Feature.UPDATE, Feature.CLIENTS, Feature.NETWORK,
+        )) {
             assertTrue(x in f, "$x in $f")
         }
-        assertTrue(Feature.NETWORK !in f && Feature.CLIENTS !in f)
     }
 
     @Test(priority = 2)
@@ -342,6 +351,16 @@ class CoreCamwebTest {
             repo.uploadUpdate(UpdatePackage("0.3.1", fsha, failing.size.toLong(), 4, "test", true, "camera") { failing.inputStream() }).toList()
         }
         assertEquals("bad_signature", e.code)
+    }
+
+    @Test(priority = 11)
+    fun pairedPhonesListAndPassphraseRotation(): Unit = runBlocking {
+        val me = repo.clients().single { it.current }
+        assertEquals("Host test", me.name)
+        assertEquals(bundle.credentials.kid, me.kid)
+        assertEquals("not_found", assertFailsWith<CameraApiException> { repo.revokeClient("0000000000000000") }.code)
+        val p = repo.rotateHotspotPassphrase()
+        assertTrue(p.length in 8..63 && p != bundle.passphrase, "a new WPA passphrase")
     }
 
     @Test(priority = 100)

@@ -18,6 +18,18 @@ object PairingRules {
     /** Same semantics as CDM: `find()`. Anchors make it an exact match. */
     fun cdmMatches(ssid: String): Boolean = SSID.containsMatchIn(ssid)
 
+    /**
+     * The CDM name pattern for exactly [ssid] (from the QR code): anchored and quoted, so an SSID
+     * with regex characters (the stock `70mai_…` has none, but any SSID may) matches only itself.
+     */
+    fun exactSsidPattern(ssid: String): String = "^" + java.util.regex.Pattern.quote(ssid) + "$"
+
+    /** The check code both the camera and the phone show while the camera asks for approval (API §3.3). */
+    const val CHECK_CODE_LENGTH = 4
+
+    /** Hotspot passphrases are 8–63 printable ASCII characters (WPA2). The fallback types it from the display. */
+    fun isPassphrase(p: String): Boolean = p.length in 8..63 && p.all { it.code in 0x20..0x7e }
+
     const val CODE_LENGTH = 6
     const val CODE_LIFETIME_S = 120
     const val MAX_ATTEMPTS = 5
@@ -49,8 +61,8 @@ object PairingRules {
         return a == normalizeBssid(bundle)
     }
 
-    /** The suffix the camera display shows (`DTT-A800S-7F2C` → `7F2C`). */
-    fun suffix(ssid: String): String = ssid.substringAfterLast('-')
+    /** The suffix the camera display shows (`DTT-A800S-7F2C` → `7F2C`; any SSID: its last 4 characters). */
+    fun suffix(ssid: String): String = ssid.takeLast(4)
 }
 
 /** API §10.3 app policy: set the time on connect when `time_valid` is false, or off by > 2 s with no GPS fix. */

@@ -1,24 +1,31 @@
 //! `hello`, phone pairing (API.md §3, on `dtt_core::pairing::PairingServer`) and browser
 //! sign-in (§4.6).
 //!
-//! **Codes on the camera display.** There is no display service (`shell`) yet, so the codes
-//! are exposed through two local-only mechanisms that `shell` can use later:
+//! **The camera display.** There is no display service (`shell`) yet, so what it shows is
+//! exposed through two local-only mechanisms that `shell` uses:
 //!
 //! - the display file (default `/tmp/camweb-display.json`, mode 0600, replaced atomically):
-//!   `{"pairing": {"state", "code", "code_expires_in_s", "attempts_left"}, "web_login": {…},
-//!   "ssid", "uptime_ms"}`, rewritten every second while a window is open and once when both
-//!   close;
+//!   `{"pairing": {"state", "qr", "code", "code_expires_in_s", "attempts_left",
+//!   "ssid_suffix", "approval": {"state", "client_name", "check_code", "expires_in_s"}},
+//!   "web_login": {…}, "ssid", "uptime_ms"}` (see [`V1::display_state`]), rewritten every
+//!   second while a window is open and once when both close;
 //! - the control socket (`ctl`, default `/tmp/camweb.ctl`, mode 0600) to open and close the
-//!   windows, list and revoke clients, and *Forget all*.
+//!   windows, approve or deny the phone asking (the camera's button), list and revoke
+//!   clients, and *Forget all*.
 //!
-//! In mock mode the codes are also logged, and `POST /api/v1/debug/pairing/open` and
-//! `/debug/web-login/open` (loopback only) open the windows.
+//! In mock mode the codes are also logged, and `POST /api/v1/debug/pairing/open`,
+//! `/debug/pairing/approve`, `/debug/pairing/deny` and `/debug/web-login/open` (loopback
+//! only) stand in for the display.
 
 use std::time::{Duration, Instant};
 
 use dtt_core::encoding::{b64u, hex, random_bytes, sha256_hex, unb64u};
 use dtt_core::events::EventKind;
-use dtt_core::pairing::{Bundle, MAX_CLIENT_NAME, MAX_PHONE_KEYS, WindowState, new_code, new_kid};
+use dtt_core::pairing::{
+    ApprovalState, Bundle, ConfirmOutcome, MAX_CLIENT_NAME, MAX_PHONE_KEYS, PairingMethod,
+    WindowState, new_code, new_kid,
+};
+use dtt_core::pairing_qr::PairingQr;
 use hyper::header::{self, HeaderName};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,7 +33,9 @@ use subtle_eq::ct_eq;
 use zeroize::Zeroizing;
 
 use super::auth::SESSION_COOKIE;
-use super::http::{ApiError, HResult, bad_request, invalid_value, ok, parse_body, put};
+use super::http::{
+    ApiError, HResult, bad_request, invalid_value, json as json_resp, ok, parse_body, put,
+};
 use super::store::ClientRec;
 use super::{
     API_REVISION, Ctx, FEATURES_ALL, Inner, LoginWindow, MAX_BROWSER_SESSIONS, MODEL, PRODUCT,
@@ -62,28 +71,113 @@ pub fn login_state(g: &mut Inner, now: Instant) -> Option<(String, u64, u8)> {
     })
 }
 
-/// Opens the pairing window (camera display: *Pair a phone*). Returns the code.
-pub fn open_pairing(v1: &V1) -> String {
-    let code = {
+/// What the camera display shows when the pairing window opens.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    /// The fallback code.
+    pub code: String,
+    /// The QR payload (`DTT1:…`), or why there is none (hotspot details missing).
+    pub qr: Result<String, String>,
+    pub ssid: String,
+    /// The passphrase for the fallback (typed in the app with the code).
+    pub passphrase: Zeroizing<String>,
+    pub expires_in_s: u64,
+}
+
+/// The QR payload of the open window (API.md §3.1), or why there is none. `Ok(None)` when
+/// the window is not accepting new sessions.
+pub fn qr_payload(v1: &V1, g: &mut Inner, now: Instant) -> Result<Option<String>, String> {
+    let Some(secret) = g.pairing.secret(now) else {
+        return Ok(None);
+    };
+    let hs = v1.hotspot_info(g);
+    if let Some(missing) = hs.missing_for_qr() {
+        return Err(format!("no QR code: hotspot {missing} unknown"));
+    }
+    PairingQr {
+        camera_id: g.identity.camera_id.clone(),
+        secret,
+        bssid: hs.bssid.clone(),
+        security: if hs.security.is_empty() {
+            "wpa2-psk".into()
+        } else {
+            hs.security.clone()
+        },
+        ssid: hs.ssid.clone(),
+        passphrase: Zeroizing::new(hs.passphrase.clone()),
+    }
+    .encode()
+    .map(Some)
+    .map_err(|e| format!("no QR code: {e}"))
+}
+
+/// Opens the pairing window (camera display: *Pair a phone*): a fresh code and QR secret,
+/// valid 2:00.
+pub fn open_pairing(v1: &V1) -> Opened {
+    let opened = {
         let mut g = v1.lock();
-        g.pairing.open_window(Instant::now())
+        let now = Instant::now();
+        let code = g.pairing.open_window(now);
+        let qr = qr_payload(v1, &mut g, now).map(|q| q.unwrap_or_default());
+        let hs = v1.hotspot_info(&g);
+        Opened {
+            code,
+            qr,
+            ssid: hs.ssid.clone(),
+            passphrase: Zeroizing::new(hs.passphrase.clone()),
+            expires_in_s: dtt_core::pairing::CODE_LIFETIME.as_secs(),
+        }
     };
     if v1.cfg.mock {
-        log(&format!("pairing window open: code {code} (valid 2:00)"));
+        log(&format!(
+            "pairing window open: code {} (valid 2:00), QR {}",
+            opened.code,
+            opened.qr.as_deref().unwrap_or_else(|e| e)
+        ));
     } else {
         log("pairing window open");
+        if let Err(e) = &opened.qr {
+            log(e);
+        }
     }
     v1.refresh_display();
     v1.set_status(dtt_core::events::Status {
         wifi: Some(super::events::wifi_section(v1)),
         ..Default::default()
     });
-    code
+    opened
 }
 
 pub fn close_pairing(v1: &V1) {
     v1.lock().pairing.close_window();
     v1.refresh_display();
+    v1.set_status(dtt_core::events::Status {
+        wifi: Some(super::events::wifi_section(v1)),
+        ..Default::default()
+    });
+}
+
+/// The camera's button: approve (`true`) or deny the phone asking to pair. Returns false
+/// when no phone is asking.
+pub fn answer_pairing(v1: &V1, approve: bool) -> bool {
+    let done = {
+        let mut g = v1.lock();
+        let now = Instant::now();
+        if approve {
+            g.pairing.approve(now)
+        } else {
+            g.pairing.deny(now)
+        }
+    };
+    if done {
+        log(if approve {
+            "pairing approved on the camera"
+        } else {
+            "pairing denied on the camera"
+        });
+        v1.refresh_display();
+    }
+    done
 }
 
 /// Opens browser sign-in (camera display: *Sign in a browser*). Returns the code.
@@ -119,6 +213,10 @@ fn window_json(st: WindowState) -> Value {
             ..
         } => json!({"state": "open", "code_expires_in_s": code_expires_in_s,
                      "attempts_left": attempts_left}),
+        // A phone is waiting for the button: still `open` for older clients, `approval`
+        // says why `pair/start` answers 409 `approval_pending`.
+        WindowState::Approval(a) => json!({"state": "open", "approval": a.state.as_str(),
+                                           "approval_expires_in_s": a.expires_in_s}),
         WindowState::Closing { in_s } => json!({"state": "closing", "closes_in_s": in_s}),
     }
 }
@@ -167,6 +265,9 @@ struct StartReq {
     #[serde(default = "phone")]
     client_kind: String,
     msg_b: String,
+    /// `qr` or `code` (absent: `code`, API v1.0).
+    #[serde(default)]
+    method: Option<String>,
 }
 
 fn phone() -> String {
@@ -180,12 +281,15 @@ pub fn pair_start(s: &AppState, req: &Req) -> HResult {
     if b.client_kind == "browser" || b.client_kind.is_empty() || b.client_kind.len() > 32 {
         return Err(invalid_value("client_kind must name a phone-like client"));
     }
+    let method = PairingMethod::parse(b.method.as_deref())
+        .ok_or_else(|| invalid_value("method must be qr or code"))?;
     let msg_b = b64_field(&b.msg_b, "msg_b")?;
     let r = {
         let mut g = s.v1.lock();
         let phones = g.clients.iter().filter(|c| !c.is_browser()).count();
         g.pairing.start(
             Instant::now(),
+            method,
             &b.client_name,
             &b.client_kind,
             &msg_b,
@@ -236,28 +340,52 @@ pub fn pair_finish(s: &AppState, req: &Req) -> HResult {
                 taken.iter().any(|t| t == k)
             })
     };
+    // The display now asks for approval, or (wrong confirmation) shows a new QR code and
+    // code, or closes.
+    v1.refresh_display();
     match res {
-        Ok(r) => ok(&json!({"kid": r.kid, "sealed": b64u(&r.sealed)})),
-        Err(e) => {
-            // A wrong confirmation shows a new code (or closes the window).
-            v1.refresh_display();
-            Err(e.into())
+        Ok(r) => {
+            log("pairing: waiting for approval on the camera");
+            ok(&json!({"kid": r.kid, "sealed": b64u(&r.sealed)}))
         }
+        Err(e) => Err(e.into()),
     }
 }
 
-/// `POST /api/v1/pair/confirm` (signed with the new key): activates it.
+/// `POST /api/v1/pair/confirm` (signed with the new key). 202 `pending` until the camera's
+/// button is pressed (the phone asks again every second), then activates the key: 200
+/// `approved`. 403 `pairing_denied` or 409 `approval_timeout` otherwise.
 pub fn pair_confirm(s: &AppState, req: &Req) -> HResult {
     let v1 = &s.v1;
     let kid = req.ctx.kid().to_owned();
     let (snap, ev) = {
         let mut g = v1.lock();
+        let now = Instant::now();
         let phones = g.clients.iter().filter(|c| !c.is_browser()).count();
-        if phones >= MAX_PHONE_KEYS {
+        if phones >= MAX_PHONE_KEYS && !g.verifier.keys_mut().active.contains_key(&kid) {
             return Err(dtt_core::pairing::PairingError::Busy.into());
         }
-        let issued = g.pairing.confirm(Instant::now(), &kid)?;
-        let now = v1.camera_now_in(&g);
+        let issued = match g.pairing.confirm(now, &kid) {
+            Err(e) => {
+                drop(g);
+                v1.refresh_display();
+                return Err(e.into());
+            }
+            Ok(ConfirmOutcome::Pending { expires_in_s }) => {
+                let mut r = json_resp(
+                    hyper::StatusCode::ACCEPTED,
+                    &json!({"state": ApprovalState::Pending.as_str(),
+                            "expires_in_s": expires_in_s}),
+                );
+                put(r.headers_mut(), header::RETRY_AFTER, "1");
+                return Ok(r);
+            }
+            Ok(ConfirmOutcome::AlreadyActive) => {
+                return ok(&json!({"ok": true, "state": "approved"}));
+            }
+            Ok(ConfirmOutcome::Activated(issued)) => issued,
+        };
+        let cam_now = v1.camera_now_in(&g);
         g.verifier
             .keys_mut()
             .active
@@ -266,8 +394,8 @@ pub fn pair_confirm(s: &AppState, req: &Req) -> HResult {
             kid: issued.kid.clone(),
             kind: issued.client_kind.clone(),
             name: issued.client_name.clone(),
-            created_at: now,
-            last_seen_at: now,
+            created_at: cam_now,
+            last_seen_at: cam_now,
             key: Some(hex(&*issued.api_key)),
             token_sha256: None,
             expires_at: None,
@@ -289,7 +417,7 @@ pub fn pair_confirm(s: &AppState, req: &Req) -> HResult {
     }
     log(&format!("paired {kid}"));
     v1.refresh_display();
-    ok(&json!({"ok": true}))
+    ok(&json!({"ok": true, "state": "approved"}))
 }
 
 #[derive(Deserialize)]

@@ -4,12 +4,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
+import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.ErrorCodes
+import dtt.a800s.camera.Hello
 import dtt.a800s.camera.HotspotSecurity
 import dtt.a800s.camera.LinkBinding
+import dtt.a800s.camera.PairingBundle
+import dtt.a800s.camera.PairingPassword
 import dtt.a800s.camera.PairingWindowState
+import dtt.a800s.camera.logic.PairingQr
+import dtt.a800s.camera.logic.PairingQrException
 import dtt.a800s.camera.logic.PairingRules
 import dtt.a800s.connection.Association
+import dtt.a800s.connection.AssociationTarget
 import dtt.a800s.connection.AssociationUi
 import dtt.a800s.connection.CameraLink
 import dtt.a800s.connection.CameraSession
@@ -20,28 +27,43 @@ import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/** The pairing flow (Pair, PairAllow, PairCode, PairDone boards; API §3). */
+/**
+ * The pairing flow (UI-12, API §3): scan the QR code on the camera display, or type its code and
+ * Wi-Fi passphrase; then the camera asks its user to press *Approve* while both show a check code.
+ */
 sealed interface PairStep {
-    /** Pair board: "Hold the Wi-Fi button on the camera for 3 seconds". [note] after a cancel. */
+    /** "Press Pair phone on the camera, then scan its QR code". [note] after a cancel. */
     data class Intro(val note: String? = null) : PairStep
 
-    /** PairAllow: the system "Allow DTT to connect to DTT-A800S-7F2C?" chooser is up. */
-    data object Finding : PairStep
+    /** The scanner. [error] after a code that is not usable; scanning goes on. */
+    data class Scan(val error: String? = null) : PairStep
+
+    /** The system "Allow DTT to connect to …?" chooser is up. [exact]: for the scanned network only. */
+    data class Finding(val exact: Boolean) : PairStep
 
     data class Joining(val ssid: String) : PairStep
 
-    /** PairCode: six digits from the camera display. */
+    /**
+     * The typed fallback: the six digits and, until the phone has joined the camera's Wi-Fi, the
+     * passphrase from the camera display. [progress] while it finds and joins the camera.
+     */
     data class EnterCode(
-        val ssid: String,
+        val ssid: String?,
         val attemptsLeft: Int,
+        val needsPassphrase: Boolean,
         val error: String? = null,
         val busy: Boolean = false,
+        val progress: String? = null,
     ) : PairStep
+
+    /** The camera asks its user to approve this phone; both show [checkCode] (API §3.2 step 6). */
+    data class Approval(val cameraName: String, val checkCode: String, val expiresInS: Int?) : PairStep
 
     data class Done(val cameraName: String) : PairStep
 
@@ -54,6 +76,8 @@ class PairingViewModel(
     private val store: PairingStore,
     private val session: CameraSession,
     private val clientName: String,
+    /** Between `pair/confirm` polls (API §3.4 sends `Retry-After: 1`). */
+    private val pollMs: Long = 1_000,
 ) : ViewModel() {
 
     /** The system chooser bridge; lives here so a pending chooser survives rotation. */
@@ -66,109 +90,246 @@ class PairingViewModel(
     private var joined: JoinedLink? = null
     private var job: Job? = null
 
-    /** Starts CDM association, joins the open pairing network and checks the window is open. */
-    fun start(ui: AssociationUi) {
-        if (job?.isActive == true) return
-        job = viewModelScope.launch {
-            dropLink()
-            _step.value = PairStep.Finding
-            val a = try {
-                link.associate(ui)
-            } catch (e: LinkException) {
-                _step.value = when (e.reason) {
-                    LinkException.Reason.CANCELLED -> PairStep.Intro("No camera chosen. Hold the Wi-Fi button on the camera, then try again.")
-                    LinkException.Reason.NOT_FOUND -> PairStep.Failed("Camera not found", "Make sure the camera is on and showing a pairing code, then try again.")
-                    else -> PairStep.Failed("Couldn't start pairing", e.message ?: e.reason.name)
+    /** Intro → the scanner. */
+    fun scan() {
+        reset()
+        _step.value = PairStep.Scan()
+    }
+
+    /** Intro or the scanner → typing the code and passphrase from the camera display. */
+    fun enterCodeInstead() {
+        reset()
+        _step.value = PairStep.EnterCode(null, PairingRules.MAX_ATTEMPTS, needsPassphrase = true)
+    }
+
+    /**
+     * A QR code the scanner read. Returns true when it is a DTT pairing code and pairing starts
+     * (the screen confirms with a haptic); other codes leave the scanner running.
+     */
+    fun onScanned(text: String): Boolean {
+        if (_step.value !is PairStep.Scan || job?.isActive == true) return false
+        if (!PairingQr.isDtt(text)) {
+            _step.value = PairStep.Scan("That QR code isn't from a DTT camera. Scan the code on the camera display.")
+            return false
+        }
+        val qr = try {
+            PairingQr.parse(text)
+        } catch (_: PairingQrException) {
+            _step.value = PairStep.Scan("That pairing code is damaged or from a newer camera. Try again, or enter the code instead.")
+            return false
+        }
+        job = viewModelScope.launch { pairByQr(text, qr) }
+        return true
+    }
+
+    private suspend fun pairByQr(payload: String, qr: PairingQr) {
+        _step.value = PairStep.Finding(exact = true)
+        val a = associate(AssociationTarget.Exact(qr.ssid, qr.bssid)) { e ->
+            when (e.reason) {
+                LinkException.Reason.CANCELLED -> PairStep.Intro("No camera chosen. Scan the code again to retry.")
+                LinkException.Reason.NOT_FOUND -> PairStep.Failed("Camera not found", "The camera in the QR code isn't nearby. Make sure it is on and still shows the code.")
+                else -> PairStep.Failed("Couldn't start pairing", e.message ?: e.reason.name)
+            }
+        } ?: return
+        // CDM was asked for exactly this BSSID; refuse anything else (API §3.2 step 3).
+        if (!PairingRules.bssidMatches(qr.bssid, a.bssid)) {
+            fail("This isn't the camera you scanned", "Android chose a different network. Nothing was saved.")
+            return
+        }
+        _step.value = PairStep.Joining(qr.ssid)
+        try {
+            joinAndCheck(a, qr.passphrase, qr.security, expectCameraId = qr.cameraId) ?: return
+            val bundle = repo.pairFinish(repo.pairStart(clientName, PairingPassword.Qr(payload)))
+            if (!bundleMatches(bundle, a, qr.cameraId)) return
+            awaitApproval(bundle, a)
+        } catch (e: CameraApiException) {
+            when (e.code) {
+                // The secret in the scanned code no longer matches: the camera shows a new one.
+                ErrorCodes.BAD_SIGNATURE -> {
+                    dropLink()
+                    _step.value = PairStep.Scan("The camera now shows a new QR code. Scan it again.")
                 }
-                return@launch
+                else -> failFor(e)
             }
-            association = a
-            if (!PairingRules.cdmMatches(a.ssid)) {
-                _step.value = PairStep.Failed("Not a DTT camera", "${a.ssid} is not an A800S network.")
-                return@launch
-            }
-            _step.value = PairStep.Joining(a.ssid)
-            try {
-                // During the pairing window the hotspot is open (API §3.1).
-                val j = link.join(JoinSpec(a.ssid, a.bssid, passphrase = null, security = HotspotSecurity.OPEN))
-                joined = j
-                repo.bind(LinkBinding(j.networkHandle))
-                val hello = repo.hello()
-                if (hello.pairing.state != PairingWindowState.OPEN) {
-                    fail("Pairing is closed", "Hold the Wi-Fi button on the camera for 3 seconds until it shows a code, then try again.")
-                    return@launch
-                }
-                _step.value = PairStep.EnterCode(a.ssid, hello.pairing.attemptsLeft ?: PairingRules.MAX_ATTEMPTS)
-            } catch (e: LinkException) {
-                fail("Couldn't connect to ${a.ssid}", e.message ?: e.reason.name)
-            } catch (e: CameraApiException) {
-                fail("Camera didn't answer", e.message ?: e.code)
-            }
+        } catch (e: LinkException) {
+            fail("Couldn't connect to ${qr.ssid}", e.message ?: e.reason.name)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fail("Pairing failed", e.message ?: e.javaClass.simpleName)
         }
     }
 
-    /** PairCode: one attempt with the six digits. A wrong code makes the camera show a new one. */
-    fun submitCode(input: String) {
+    /** The typed fallback: one attempt with the six digits (and the passphrase until joined). */
+    fun submitCode(input: String, passphraseInput: String = "") {
         val current = _step.value as? PairStep.EnterCode ?: return
+        if (current.busy) return
         val code = PairingRules.normalizeCode(input)
         if (!PairingRules.isCompleteCode(code)) {
             _step.value = current.copy(error = "Enter all ${PairingRules.CODE_LENGTH} digits")
             return
         }
-        if (current.busy) return
+        val passphrase = passphraseInput.trim()
+        if (current.needsPassphrase && !PairingRules.isPassphrase(passphrase)) {
+            _step.value = current.copy(error = "Enter the Wi-Fi passphrase the camera shows (8 to 63 characters)")
+            return
+        }
         _step.value = current.copy(busy = true, error = null)
-        job = viewModelScope.launch {
-            try {
-                val s = repo.pairStart(clientName, code)
-                val bundle = repo.pairFinish(s)
-                val a = association
-                // The bundle must name the network the system associated (API §3.4); otherwise stop.
-                if (!PairingRules.bssidMatches(a?.bssid, bundle.bssid)) {
-                    fail("This isn't the camera you chose", "The camera reported a different network address. Nothing was saved.")
-                    return@launch
-                }
-                repo.pairConfirm(bundle)
-                store.save(PairedCamera.from(bundle, a?.id))
-                dropLink()
-                session.reloadPairing()
-                _step.value = PairStep.Done(bundle.cameraName)
-            } catch (e: CameraApiException) {
-                when (e.code) {
-                    ErrorCodes.BAD_SIGNATURE -> {
-                        // dtt-core's error carries no details; hello has the camera's count (§4.1).
-                        val left = e.details["attempts_left"]?.toIntOrNull()
-                            ?: try { repo.hello().pairing.attemptsLeft } catch (_: CameraApiException) { null }
-                            ?: (current.attemptsLeft - 1)
-                        _step.value = current.copy(
-                            attemptsLeft = left, busy = false,
-                            error = "That code didn't match. The camera now shows a new code. $left ${if (left == 1) "try" else "tries"} left.",
-                        )
+        job = viewModelScope.launch { pairByCode(current, code, passphrase) }
+    }
+
+    private suspend fun pairByCode(form: PairStep.EnterCode, code: String, passphrase: String) {
+        var current = form.copy(busy = true, error = null)
+        try {
+            var a = association
+            if (joined == null || a == null) {
+                _step.value = current.copy(progress = "Looking for the camera. Choose it when Android asks.")
+                a = associate(AssociationTarget.AnyDtt) { e ->
+                    when (e.reason) {
+                        LinkException.Reason.CANCELLED -> form.copy(busy = false, error = "No camera chosen. Try again and choose the camera.")
+                        LinkException.Reason.NOT_FOUND -> PairStep.Failed("Camera not found", "Make sure the camera is on and showing a pairing code, then try again.")
+                        else -> PairStep.Failed("Couldn't start pairing", e.message ?: e.reason.name)
                     }
-                    ErrorCodes.RATE_LIMITED -> _step.value = current.copy(busy = false, error = "Wait a second and try again.")
-                    ErrorCodes.TOO_MANY_ATTEMPTS -> fail("Too many wrong codes", "The camera closed pairing. Hold its Wi-Fi button for 3 seconds to start again.")
-                    ErrorCodes.PAIRING_CLOSED -> fail("Pairing is closed", "The code expired or the camera left pairing. Hold its Wi-Fi button for 3 seconds to start again.")
-                    else -> fail("Pairing failed", e.message ?: e.code)
+                } ?: return
+                if (!PairingRules.cdmMatches(a.ssid)) {
+                    fail("Not a DTT camera", "${a.ssid} is not an A800S network.")
+                    return
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                fail("Pairing failed", e.message ?: e.javaClass.simpleName)
+                current = current.copy(ssid = a.ssid)
+                _step.value = current.copy(progress = "Connecting to ${a.ssid}…")
+                // The typed path doesn't know the security type: WPA2 also reaches a WPA3 transition hotspot.
+                val hello = try {
+                    joinAndCheck(a, passphrase, HotspotSecurity.WPA2_PSK, expectCameraId = null)
+                } catch (_: LinkException) {
+                    association = null
+                    _step.value = form.copy(
+                        ssid = a.ssid, busy = false,
+                        error = "Couldn't join ${a.ssid}. Check the Wi-Fi passphrase on the camera display.",
+                    )
+                    return
+                } ?: return
+                current = current.copy(attemptsLeft = hello.pairing.attemptsLeft ?: current.attemptsLeft, needsPassphrase = false)
+                _step.value = current.copy(progress = null)
             }
+            val bundle = repo.pairFinish(repo.pairStart(clientName, PairingPassword.Code(code)))
+            if (!bundleMatches(bundle, a, expectCameraId = null)) return
+            awaitApproval(bundle, a)
+        } catch (e: CameraApiException) {
+            when (e.code) {
+                ErrorCodes.BAD_SIGNATURE -> {
+                    // dtt-core's error carries no details; hello has the camera's count (§4.1).
+                    val left = e.details["attempts_left"]?.toIntOrNull()
+                        ?: try { repo.hello().pairing.attemptsLeft } catch (_: CameraApiException) { null }
+                        ?: (current.attemptsLeft - 1)
+                    _step.value = current.copy(
+                        attemptsLeft = left, busy = false, progress = null,
+                        error = "That code didn't match. The camera now shows a new code. $left ${if (left == 1) "try" else "tries"} left.",
+                    )
+                }
+                ErrorCodes.RATE_LIMITED -> _step.value = current.copy(busy = false, progress = null, error = "Wait a second and try again.")
+                else -> failFor(e)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fail("Pairing failed", e.message ?: e.javaClass.simpleName)
         }
     }
 
+    /** CDM association; on failure sets the step [onError] gives and returns null. */
+    private suspend fun associate(target: AssociationTarget, onError: (LinkException) -> PairStep): Association? {
+        dropLink()
+        association = null
+        return try {
+            link.associate(associationUi, target).also { association = it }
+        } catch (e: LinkException) {
+            _step.value = onError(e)
+            null
+        }
+    }
+
+    /**
+     * Joins the hotspot with the passphrase (it never runs open, UI-12), binds and reads `hello`.
+     * Null (and a failed step) when the camera is not the expected one or not pairing.
+     */
+    private suspend fun joinAndCheck(a: Association, passphrase: String, security: HotspotSecurity, expectCameraId: String?): Hello? {
+        val j = link.join(JoinSpec(a.ssid, a.bssid, passphrase, security))
+        joined = j
+        repo.bind(LinkBinding(j.networkHandle))
+        val hello = repo.hello()
+        if (expectCameraId != null && !hello.cameraId.equals(expectCameraId, ignoreCase = true)) {
+            fail("This isn't the camera you scanned", "The camera on this network has a different id. Nothing was saved.")
+            return null
+        }
+        if (hello.pairing.state != PairingWindowState.OPEN) {
+            fail("Pairing is closed", "Press Pair phone on the camera (or hold its Wi-Fi button for 3 seconds) until it shows a code, then try again.")
+            return null
+        }
+        return hello
+    }
+
+    /** The bundle must name the network the phone associated and joined (API §3.4); otherwise stop. */
+    private fun bundleMatches(bundle: PairingBundle, a: Association, expectCameraId: String?): Boolean {
+        val ok = PairingRules.bssidMatches(a.bssid, bundle.bssid) && bundle.ssid == a.ssid &&
+            (expectCameraId == null || bundle.cameraId.equals(expectCameraId, ignoreCase = true))
+        if (!ok) fail("This isn't the camera you chose", "The camera reported a different network or id. Nothing was saved.")
+        return ok
+    }
+
+    /**
+     * API §3.4: `pair/confirm` answers 202 until someone presses *Approve* on the camera. Polls once
+     * a second; the camera gives up after 60 s ([ErrorCodes.APPROVAL_TIMEOUT]), the phone after
+     * [MAX_POLLS] in case the camera stops answering.
+     */
+    private suspend fun awaitApproval(bundle: PairingBundle, a: Association) {
+        _step.value = PairStep.Approval(bundle.cameraName, bundle.checkCode, null)
+        var polls = 0
+        while (true) {
+            when (val c = repo.pairConfirm(bundle)) {
+                Confirmation.Approved -> break
+                is Confirmation.Pending -> {
+                    if (++polls > MAX_POLLS) {
+                        fail("Nobody approved", "The camera didn't say yes in time. Nothing was saved.")
+                        return
+                    }
+                    _step.value = PairStep.Approval(bundle.cameraName, bundle.checkCode, c.expiresInS)
+                    delay(pollMs)
+                }
+            }
+        }
+        store.save(PairedCamera.from(bundle, a.id))
+        dropLink()
+        session.reloadPairing()
+        _step.value = PairStep.Done(bundle.cameraName)
+    }
+
+    private fun failFor(e: CameraApiException) = when (e.code) {
+        ErrorCodes.TOO_MANY_ATTEMPTS -> fail("Too many wrong codes", "The camera closed pairing. Press Pair phone on the camera to start again.")
+        ErrorCodes.PAIRING_CLOSED -> fail("Pairing is closed", "The code expired or the camera left pairing. Press Pair phone on the camera to start again.")
+        ErrorCodes.APPROVAL_PENDING -> fail("The camera is busy", "Another phone is waiting for the camera's Approve button. Try again in a minute.")
+        ErrorCodes.PAIRING_DENIED -> fail("Not allowed", "Someone pressed Deny on the camera. Nothing was saved.")
+        ErrorCodes.APPROVAL_TIMEOUT -> fail("Nobody approved", "Press Approve on the camera within a minute. Start pairing again on the camera.")
+        ErrorCodes.RATE_LIMITED -> fail("Too many tries", "Wait a minute, then try again.")
+        else -> fail("Pairing failed", e.message ?: e.code)
+    }
+
     fun retry() {
+        reset()
         _step.value = PairStep.Intro()
     }
 
-    fun cancel() {
+    fun cancel() = retry()
+
+    private fun reset() {
         job?.cancel()
+        job = null
         dropLink()
-        _step.value = PairStep.Intro()
+        association = null
     }
 
     private fun fail(title: String, message: String) {
         dropLink()
+        association = null
         _step.value = PairStep.Failed(title, message)
     }
 
@@ -182,5 +343,10 @@ class PairingViewModel(
 
     override fun onCleared() {
         dropLink()
+    }
+
+    companion object {
+        /** The camera's own limit is 60 s plus 30 s after *Approve* (API §3.2); a little more here. */
+        const val MAX_POLLS = 95
     }
 }

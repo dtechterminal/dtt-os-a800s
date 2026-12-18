@@ -24,7 +24,10 @@ fn main() -> ExitCode {
         let path = camweb::local_paths(&cfg).0;
         return match camweb::ctl::send(&path, &cfg.ctl) {
             Ok(reply) => {
-                print!("{reply}");
+                match (cfg.ctl.trim(), camweb::ctl::render_pair_open(&reply)) {
+                    ("pair-open", Some(text)) => print!("{text}"),
+                    _ => print!("{reply}"),
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => {

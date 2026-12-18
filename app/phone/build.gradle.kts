@@ -132,6 +132,15 @@ dependencies {
     // MapLibre's geojson/turf (Apache-2.0) and gestures (BSD-2-Clause). No Play Services, no Mapbox SDK.
     implementation(libs.maplibre.android)
     implementation(libs.okhttp)
+    // QR pairing (UI-12): CameraX (Apache-2.0; AndroidX, Guava listenablefuture) shows the preview
+    // and hands frames to ZXing core (Apache-2.0, no dependencies), which decodes the code.
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    implementation(libs.zxing.core)
+    // S9: the biometric or screen-lock prompt (Apache-2.0; brings AndroidX fragment, appcompat).
+    implementation(libs.biometric)
+    implementation(libs.biometric.compose)
 
     testImplementation(libs.kotlin.test.testng)
     testImplementation(libs.testng)

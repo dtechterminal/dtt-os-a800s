@@ -5,7 +5,9 @@ import android.content.ContentResolver
 import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
+import android.os.Binder
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.util.Log
 import java.io.FileNotFoundException
 import java.security.SecureRandom
@@ -19,7 +21,9 @@ import kotlin.concurrent.thread
  *
  * The pictures are camera stills, so the provider is only as open as Android Auto needs: each URI
  * carries a random token made at process start, and only Android Auto, the system media UI and
- * this app may read. Pictures live in memory only ([ArtStore]); nothing is written to disk.
+ * this app may read. A caller Android cannot name ([callingPackage] null) is refused unless it is
+ * this app's own process (PLAN §11 S14). Pictures live in memory only ([ArtStore]); nothing is
+ * written to disk.
  */
 class MediaArtProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
@@ -27,9 +31,9 @@ class MediaArtProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw SecurityException("read only")
         val caller = callingPackage
-        if (caller != null && caller !in READERS && caller != context?.packageName) {
-            Log.w(TAG, "refused artwork to $caller")
-            throw SecurityException("not for $caller")
+        if (!ArtAccess.allowed(caller, Binder.getCallingUid(), Process.myUid(), context?.packageName)) {
+            Log.w(TAG, "refused artwork to ${caller ?: "uid " + Binder.getCallingUid()}")
+            throw SecurityException("not for ${caller ?: "an unidentified caller"}")
         }
         val bytes = ArtStore.get(uri) ?: throw FileNotFoundException(uri.toString())
         val (read, write) = ParcelFileDescriptor.createPipe()
@@ -48,10 +52,21 @@ class MediaArtProvider : ContentProvider() {
 
     private companion object {
         const val TAG = "DttMediaArt"
-
-        /** Android Auto (phone projection) and its media UI process. */
-        val READERS = setOf("com.google.android.projection.gearhead", "com.android.systemui")
     }
+}
+
+/** Who may read artwork from [MediaArtProvider]. */
+object ArtAccess {
+    /** Android Auto (phone projection) and its media UI process. */
+    val READERS = setOf("com.google.android.projection.gearhead", "com.android.systemui")
+
+    /**
+     * [caller] is the provider's `callingPackage`, verified by Android against [callingUid]. It is
+     * null when Android cannot attribute the call to one package; then only this app's own
+     * process ([callingUid] == [myUid]) may read.
+     */
+    fun allowed(caller: String?, callingUid: Int, myUid: Int, ownPackage: String?): Boolean =
+        if (caller == null) callingUid == myUid else caller in READERS || caller == ownPackage
 }
 
 /** In-memory artwork by key; a new version gives a new URI so the host reloads it. */

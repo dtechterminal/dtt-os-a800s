@@ -1,8 +1,11 @@
 //! Request authentication (API.md §4): HMAC signatures through `dtt_core::auth::Verifier`,
-//! or the browser session cookie (§4.6).
+//! or the browser session cookie (§4.6), and the back-off for sources that keep sending bad
+//! signatures ([`SourceLimiter`], API.md §4.7).
 
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::pin::Pin;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dtt_core::auth::{AuthError, BodyHash, SignedRequest, Verified, header as dh};
 use dtt_core::encoding::sha256_hex;
@@ -11,10 +14,100 @@ use hyper::{HeaderMap, Method};
 
 use super::http::{ApiError, cookie};
 use super::{Auth, V1};
+use crate::logx::log;
 use crate::state::AppState;
 
 /// Name of the browser session cookie (CONTRACTS).
 pub const SESSION_COOKIE: &str = "dtt_session";
+
+/// Failed signatures (`bad_signature`, `unknown_key`) from one source address within
+/// [`FAILURE_WINDOW`] that start a block (API.md §4.7).
+pub const FAILURE_LIMIT: u32 = 10;
+pub const FAILURE_WINDOW: Duration = Duration::from_secs(60);
+/// The first block; each further block doubles, up to [`BLOCK_MAX`].
+pub const BLOCK_FIRST: Duration = Duration::from_secs(30);
+pub const BLOCK_MAX: Duration = Duration::from_secs(15 * 60);
+/// A source with no failures for this long (after its block ended) is forgotten.
+pub const FORGET_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Sources tracked at once (the least recent is dropped beyond).
+pub const MAX_SOURCES: usize = 256;
+
+struct Source {
+    window_start: Instant,
+    failures: u32,
+    blocked_until: Option<Instant>,
+    next_block: Duration,
+    /// Last failure, or the end of the current block.
+    last: Instant,
+}
+
+/// Per-source-address back-off after repeated bad signatures (PLAN §11 S5). While a source is
+/// blocked every signed request from it answers 429 `rate_limited` with `Retry-After`,
+/// before its signature is checked. Stale epochs, clock skew and replays do not count: an
+/// honest client causes those and recovers by itself.
+#[derive(Default)]
+pub struct SourceLimiter {
+    sources: HashMap<IpAddr, Source>,
+}
+
+impl SourceLimiter {
+    /// Seconds left of `ip`'s block, if it is blocked.
+    pub fn blocked(&self, ip: IpAddr, now: Instant) -> Option<u64> {
+        let until = self.sources.get(&ip)?.blocked_until.filter(|u| *u > now)?;
+        let left = until.duration_since(now);
+        Some(left.as_secs() + u64::from(left.subsec_nanos() > 0))
+    }
+
+    /// Records a failure; returns the block length when this failure starts a block.
+    pub fn failure(&mut self, ip: IpAddr, now: Instant) -> Option<Duration> {
+        self.sources.retain(|_, s| {
+            now.saturating_duration_since(s.last) < FORGET_AFTER
+                || s.blocked_until.is_some_and(|u| u > now)
+        });
+        if !self.sources.contains_key(&ip)
+            && self.sources.len() >= MAX_SOURCES
+            && let Some(oldest) = self
+                .sources
+                .iter()
+                .min_by_key(|(_, s)| s.last)
+                .map(|(k, _)| *k)
+        {
+            self.sources.remove(&oldest);
+        }
+        let s = self.sources.entry(ip).or_insert(Source {
+            window_start: now,
+            failures: 0,
+            blocked_until: None,
+            next_block: BLOCK_FIRST,
+            last: now,
+        });
+        if now.saturating_duration_since(s.window_start) > FAILURE_WINDOW {
+            s.window_start = now;
+            s.failures = 0;
+        }
+        s.failures += 1;
+        s.last = s.last.max(now);
+        if s.failures < FAILURE_LIMIT {
+            return None;
+        }
+        let d = s.next_block;
+        s.blocked_until = Some(now + d);
+        s.last = now + d;
+        s.next_block = (d * 2).min(BLOCK_MAX);
+        s.failures = 0;
+        s.window_start = now;
+        Some(d)
+    }
+
+    /// Number of sources tracked (tests).
+    pub fn len(&self) -> usize {
+        self.sources.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+    }
+}
 
 /// Reads a request body of at most `limit` bytes (413 `too_large` beyond).
 pub async fn read_body(body: &mut Incoming, limit: usize) -> Result<Vec<u8>, ApiError> {
@@ -49,6 +142,7 @@ fn is_signed(h: &HeaderMap) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn authenticate(
     s: &AppState,
+    peer: Option<IpAddr>,
     pair_confirm: bool,
     method: &Method,
     raw_path: &str,
@@ -59,6 +153,7 @@ pub fn authenticate(
 ) -> Result<Auth, ApiError> {
     authenticate_verified(
         s,
+        peer,
         pair_confirm,
         method,
         raw_path,
@@ -71,11 +166,14 @@ pub fn authenticate(
 }
 
 /// HMAC (when `Dtt-Key-Id`/`Dtt-Signature` are present) or the session cookie. For
-/// `pair/confirm` only HMAC with the issued, unconfirmed key is accepted. Returns the
-/// `Verified` of an HMAC request, whose `check_body` a streamed upload must call.
+/// `pair/confirm` only HMAC with the issued, unconfirmed key is accepted (or, for 3 s after
+/// it was activated, the same key again: a lost response). Returns the `Verified` of an HMAC
+/// request, whose `check_body` a streamed upload must call. `peer` is the source address
+/// for the [`SourceLimiter`].
 #[allow(clippy::too_many_arguments)]
 pub fn authenticate_verified(
     s: &AppState,
+    peer: Option<IpAddr>,
     pair_confirm: bool,
     method: &Method,
     raw_path: &str,
@@ -89,10 +187,22 @@ pub fn authenticate_verified(
         let get = |name: &str| h.get(name).and_then(|v| v.to_str().ok());
         let mut g = v1.lock();
         let now = Instant::now();
+        if let Some(ip) = peer
+            && let Some(left) = g.limiter.blocked(ip, now)
+        {
+            return Err(ApiError::new(
+                429,
+                "rate_limited",
+                "too many bad signatures from this address",
+            )
+            .retry_after(left.max(1)));
+        }
+        let kid = get(dh::KEY_ID).unwrap_or("").to_owned();
+        let mut repeat_confirm = false;
         if pair_confirm {
-            let kid = get(dh::KEY_ID).unwrap_or("").to_owned();
             let pending = g.pairing.pending_key(now, &kid);
-            g.verifier.keys_mut().pending = pending.map(|k| (kid, k));
+            repeat_confirm = pending.is_none() && g.pairing.recently_confirmed(now, &kid);
+            g.verifier.keys_mut().pending = pending.map(|k| (kid.clone(), k));
         }
         let camera_now = v1.camera_now_in(&g);
         let req = SignedRequest {
@@ -103,9 +213,24 @@ pub fn authenticate_verified(
         };
         let res = g.verifier.verify(&req, get, camera_now, now);
         let was_pending = g.verifier.keys_mut().pending.take();
-        let verified = res?;
+        let verified = match res {
+            Ok(v) => v,
+            Err(e) => {
+                if matches!(e, AuthError::BadSignature | AuthError::UnknownKey)
+                    && let Some(ip) = peer
+                    && let Some(d) = g.limiter.failure(ip, now)
+                {
+                    log(&format!(
+                        "{ip}: {FAILURE_LIMIT} bad signatures, blocked for {} s",
+                        d.as_secs()
+                    ));
+                }
+                return Err(e.into());
+            }
+        };
         if pair_confirm {
-            if was_pending.is_none_or(|(k, _)| k != verified.key_id) {
+            let issued = was_pending.is_some_and(|(k, _)| k == verified.key_id);
+            if !issued && !(repeat_confirm && verified.key_id == kid) {
                 return Err(AuthError::UnknownKey.into());
             }
         } else {
@@ -159,4 +284,72 @@ pub fn session_kid(v1: &V1, token: &str, on_hotspot: bool) -> Result<String, Api
     let kid = c.kid.clone();
     v1.touch(&mut g, &kid);
     Ok(kid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(n: u8) -> IpAddr {
+        IpAddr::from([192, 168, 1, n])
+    }
+
+    fn fail_n(l: &mut SourceLimiter, a: IpAddr, now: Instant, n: u32) -> Option<Duration> {
+        let mut last = None;
+        for _ in 0..n {
+            last = l.failure(a, now);
+        }
+        last
+    }
+
+    #[test]
+    fn blocks_after_ten_failures_and_doubles() {
+        let mut l = SourceLimiter::default();
+        let t = Instant::now();
+        assert_eq!(fail_n(&mut l, ip(2), t, FAILURE_LIMIT - 1), None);
+        assert_eq!(l.blocked(ip(2), t), None);
+        assert_eq!(l.failure(ip(2), t), Some(BLOCK_FIRST));
+        assert_eq!(l.blocked(ip(2), t), Some(30));
+        assert_eq!(l.blocked(ip(3), t), None, "other sources are not affected");
+        // After the block, ten more failures block for twice as long, up to 15 min.
+        let mut at = t + BLOCK_FIRST;
+        assert_eq!(l.blocked(ip(2), at), None);
+        let mut want = BLOCK_FIRST * 2;
+        for _ in 0..8 {
+            assert_eq!(fail_n(&mut l, ip(2), at, FAILURE_LIMIT), Some(want));
+            at += want;
+            want = (want * 2).min(BLOCK_MAX);
+        }
+        assert_eq!(want, BLOCK_MAX);
+    }
+
+    #[test]
+    fn slow_failures_and_old_sources_are_forgotten() {
+        let mut l = SourceLimiter::default();
+        let t = Instant::now();
+        // Nine failures a minute never block.
+        for m in 0..5 {
+            let at = t + Duration::from_secs(61 * m);
+            assert_eq!(fail_n(&mut l, ip(2), at, FAILURE_LIMIT - 1), None);
+        }
+        // A blocked source is forgotten 10 min after its block ends: back to 30 s.
+        let at = t + Duration::from_secs(400);
+        assert_eq!(fail_n(&mut l, ip(4), at, FAILURE_LIMIT), Some(BLOCK_FIRST));
+        let later = at + BLOCK_FIRST + FORGET_AFTER;
+        assert_eq!(
+            fail_n(&mut l, ip(4), later, FAILURE_LIMIT),
+            Some(BLOCK_FIRST)
+        );
+    }
+
+    #[test]
+    fn the_table_is_bounded() {
+        let mut l = SourceLimiter::default();
+        let t = Instant::now();
+        for i in 0..(MAX_SOURCES as u32 + 50) {
+            let a = IpAddr::from((0x0a00_0000u32 + i).to_be_bytes());
+            l.failure(a, t + Duration::from_millis(u64::from(i)));
+        }
+        assert_eq!(l.len(), MAX_SOURCES);
+    }
 }

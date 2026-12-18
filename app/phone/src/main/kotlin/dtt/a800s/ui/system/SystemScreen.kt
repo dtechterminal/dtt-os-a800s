@@ -114,10 +114,18 @@ private fun SimulatedControls(fake: FakeCameraRepository, link: SimulatedCameraL
     CardGroup {
         InfoRow(
             DttIcons.Info, "Camera display",
-            if (display.pairingOpen) "Pairing code ${display.code} · ${display.attemptsLeft} tries" else "Recording",
+            when {
+                display.approval != null -> display.approval!!.let { "Pair ${it.clientName}? Check code ${it.checkCode} · ${it.state}" }
+                display.pairingOpen -> "QR code and pairing code ${display.code} · ${display.attemptsLeft} tries"
+                else -> "Recording"
+            },
         )
         FlowRow(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = fake::openPairingWindow) { Text("Hold Wi-Fi button") }
+            FilledTonalButton(onClick = fake::openPairingWindow) { Text("Pair phone") }
+            if (display.approval?.state == "pending") {
+                FilledTonalButton(onClick = { fake.pressApprove() }) { Text("Approve") }
+                OutlinedButton(onClick = { fake.pressDeny() }) { Text("Deny") }
+            }
             FilledTonalButton(onClick = { fake.simulateImpact() }) { Text("Impact") }
             FilledTonalButton(onClick = { fake.simulateImpact(0.6, parking = true) }) { Text("Parking bump") }
             for (step in 0..3) OutlinedButton(onClick = { fake.setHeatStep(step) }) { Text("Heat $step") }

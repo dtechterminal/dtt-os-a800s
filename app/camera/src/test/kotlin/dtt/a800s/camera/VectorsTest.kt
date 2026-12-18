@@ -1,7 +1,10 @@
 package dtt.a800s.camera
 
+import dtt.a800s.camera.logic.Base45
 import dtt.a800s.camera.logic.ClipNames
 import dtt.a800s.camera.logic.GpsLines
+import dtt.a800s.camera.logic.PairingQr
+import dtt.a800s.camera.logic.PairingQrException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -110,6 +113,47 @@ class VectorsTest {
                 }
                 else -> fail("unknown kind in $line")
             }
+        }
+    }
+
+    @Test
+    fun pairingQrPayloads() {
+        val doc = load("pairing_qr.json")
+        for (c in doc["base45_rfc9285"]!!.jsonArray) {
+            val plain = c.jsonObject["plain_utf8"].str!!
+            val b45 = c.jsonObject["base45"].str!!
+            assertEquals(b45, Base45.encode(plain.toByteArray()), plain)
+            assertEquals(plain, Base45.decode(b45)?.decodeToString(), b45)
+        }
+        val valid = doc["valid"]!!.jsonArray
+        assertTrue(valid.size >= 3)
+        for (c in valid) {
+            val o = c.jsonObject
+            val name = o["name"].str!!
+            val payload = o["payload"].str!!
+            val e = o["expected"]!!.jsonObject
+            val qr = PairingQr.parse(payload)
+            assertEquals(e["camera_id"].str, qr.cameraId, name)
+            assertEquals(e["secret_hex"].str, qr.secret.joinToString("") { "%02x".format(it) }, name)
+            assertEquals(e["bssid"].str, qr.bssid, name)
+            assertEquals(e["security"].str, qr.security.wire, name)
+            assertEquals(e["ssid"].str, qr.ssid, name)
+            assertEquals(e["passphrase"].str, qr.passphrase, name)
+            assertEquals(e["ssid_suffix"].str, qr.ssidSuffix, name)
+            assertEquals(payload, qr.encode(), "$name: the app writes the same payload (the simulated camera's QR)")
+        }
+        val reject = doc["reject"]!!.jsonArray
+        assertTrue(reject.size >= 10)
+        for (c in reject) {
+            val o = c.jsonObject
+            val name = o["name"].str!!
+            val err = try {
+                PairingQr.parse(o["payload"].str!!)
+                fail("$name: accepted")
+            } catch (x: PairingQrException) {
+                x.reason.wire
+            }
+            assertEquals(o["error"].str, err, name)
         }
     }
 }

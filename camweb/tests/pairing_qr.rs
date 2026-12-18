@@ -1,0 +1,233 @@
+//! QR pairing end to end (UI-12, API.md §3): `camweb -ctl pair-open` → the QR payload →
+//! dtt-core's client (SPAKE2 with the QR secret) → the camera asks for approval →
+//! `ctl pair-approve` → `pair/confirm` → signed requests. Also denial, the display file the
+//! display service reads, and the back-off after repeated bad signatures (API.md §4.7).
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::{TestServer, api, get, need_ffmpeg, request, test_server};
+use dtt_core::client::{ClientError, Confirmation};
+use dtt_core::pairing_qr::PairingQr;
+use serde_json::{Value, json};
+
+fn display(ts: &TestServer) -> Value {
+    serde_json::from_slice(&std::fs::read(ts.dir.path().join("display.json")).expect("display"))
+        .expect("json")
+}
+
+/// Starts the control socket of `ts` (as `start_background` does) and returns its path.
+fn ctl_socket(ts: &TestServer) -> PathBuf {
+    let path = ts.dir.path().join("ctl.sock");
+    let (p, st) = (path.clone(), ts.state.clone());
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async move {
+            let _ = camweb::ctl::serve(&p, st).await;
+        });
+    });
+    for _ in 0..100 {
+        if path.exists() {
+            return path;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("ctl socket did not appear");
+}
+
+fn ctl(path: &Path, cmd: &str) -> Value {
+    let reply = camweb::ctl::send(path, cmd).expect("ctl");
+    serde_json::from_str(&reply).expect("ctl json")
+}
+
+fn api_err(e: &ClientError) -> (u16, &str) {
+    match e {
+        ClientError::Api { status, code, .. } => (*status, code.as_str()),
+        other => panic!("not an API error: {other:?}"),
+    }
+}
+
+#[test]
+fn qr_pairing_with_approval_on_the_camera() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let sock = ctl_socket(&ts);
+    let opened = ctl(&sock, "pair-open");
+    assert_eq!(opened["ok"], true);
+    let payload = opened["qr"].as_str().expect("qr").to_owned();
+    // The terminal rendering: half blocks, the fallback code and the passphrase.
+    let text = camweb::ctl::render_pair_open(&opened.to_string()).expect("rendered");
+    assert!(text.contains('\u{2580}') || text.contains('\u{2584}'));
+    assert!(text.contains(opened["code"].as_str().expect("code")));
+    assert!(text.contains(opened["passphrase"].as_str().expect("passphrase")));
+    // The payload describes this camera and its hotspot; the display shows the same.
+    let qr = PairingQr::parse(&payload).expect("parses");
+    let hello = get(ts.addr, "/api/v1/hello").json();
+    assert_eq!(qr.camera_id, hello["camera_id"].as_str().expect("id"));
+    assert_eq!(qr.ssid, hello["ssid"].as_str().expect("ssid"));
+    assert_eq!(
+        qr.passphrase.as_str(),
+        opened["passphrase"].as_str().expect("p")
+    );
+    assert_eq!(qr.security, "wpa2-psk");
+    assert!(
+        payload
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || b" $%*+-./:".contains(&c))
+    );
+    let disp = display(&ts);
+    assert_eq!(disp["pairing"]["qr"], payload.as_str());
+    assert_eq!(disp["pairing"]["ssid_suffix"], qr.ssid_suffix());
+
+    let client = ts.client();
+    let res = client
+        .pair_qr(&payload, "Pixel 9 Pro", "phone")
+        .expect("pair with the QR code");
+    assert_eq!(res.bundle.bssid, qr.bssid);
+    assert_eq!(res.check_code.len(), 4);
+    // The camera now asks; the display shows the phone's name and the check code.
+    let disp = display(&ts);
+    let approval = &disp["pairing"]["approval"];
+    assert_eq!(approval["state"], "pending");
+    assert_eq!(approval["client_name"], "Pixel 9 Pro");
+    assert_eq!(approval["check_code"], res.check_code.as_str());
+    assert!((55..=60).contains(&approval["expires_in_s"].as_u64().expect("s")));
+    assert_eq!(disp["pairing"]["state"], "open");
+    assert!(disp["pairing"].get("qr").is_none());
+    let h = get(ts.addr, "/api/v1/hello").json();
+    assert_eq!(h["pairing"]["state"], "open");
+    assert_eq!(h["pairing"]["approval"], "pending");
+    // Another phone cannot start meanwhile.
+    let r = api(
+        ts.addr,
+        "POST",
+        "/api/v1/pair/start",
+        Some(
+            json!({"client_name": "x", "client_kind": "phone", "msg_b": "AAAA",
+                    "method": "qr"}),
+        ),
+        true,
+    );
+    assert_eq!(
+        r.json()["error"]["code"],
+        "approval_pending",
+        "{}",
+        r.text()
+    );
+    // The key does not work before approval, and confirm answers pending.
+    assert!(matches!(
+        client.confirm_pairing(&res).expect("confirm"),
+        Confirmation::Pending {
+            expires_in_s: Some(55..=60)
+        }
+    ));
+    // The button.
+    assert_eq!(ctl(&sock, "pair-approve"), json!({"ok": true}));
+    assert_eq!(display(&ts)["pairing"]["approval"]["state"], "approved");
+    assert_eq!(
+        client.confirm_pairing(&res).expect("confirm"),
+        Confirmation::Approved
+    );
+    // A repeated confirm (lost response) is still ok.
+    assert_eq!(
+        client.confirm_pairing(&res).expect("repeat confirm"),
+        Confirmation::Approved
+    );
+    assert_eq!(ctl(&sock, "pair-approve")["ok"], false, "nothing waits now");
+    // Signed requests work once the window has closed.
+    assert_eq!(ctl(&sock, "pair-close"), json!({"ok": true}));
+    client.status().expect("signed request");
+    let clients = ctl(&sock, "clients");
+    assert_eq!(clients["clients"][0]["name"], "Pixel 9 Pro");
+    // The QR secret was one-time: the same payload no longer pairs.
+    ctl(&sock, "pair-open");
+    let e = ts
+        .client()
+        .pair_qr(&payload, "replay", "phone")
+        .expect_err("stale QR");
+    assert_eq!(api_err(&e), (401, "bad_signature"));
+}
+
+#[test]
+fn a_denied_phone_learns_it_and_the_window_closes() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let v1 = &ts.state.v1;
+    let opened = camweb::v1::pairing::open_pairing(v1);
+    let client = ts.client();
+    let res = client
+        .pair_qr(opened.qr.as_deref().expect("qr"), "Stranger", "phone")
+        .expect("pair");
+    assert!(camweb::v1::pairing::answer_pairing(v1, false));
+    let disp = display(&ts);
+    assert_eq!(disp["pairing"]["state"], "closing");
+    assert_eq!(disp["pairing"]["approval"]["state"], "denied");
+    let e = client.confirm_pairing(&res).expect_err("denied");
+    assert_eq!(api_err(&e), (403, "pairing_denied"));
+    assert!(v1.lock().clients.is_empty());
+    std::thread::sleep(Duration::from_millis(5300));
+    assert_eq!(
+        get(ts.addr, "/api/v1/hello").json()["pairing"]["state"],
+        "closed"
+    );
+    // The issued key was never activated.
+    let s = ts.signer(&res.kid, *res.api_key);
+    let r = ts.signed(&s, "GET", "/api/v1/status", None, &[]);
+    assert_eq!(r.json()["error"]["code"], "unknown_key");
+}
+
+#[test]
+fn unknown_method_is_rejected() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    camweb::v1::pairing::open_pairing(&ts.state.v1);
+    let r = api(
+        ts.addr,
+        "POST",
+        "/api/v1/pair/start",
+        Some(json!({"client_name": "x", "msg_b": "AAAA", "method": "nfc"})),
+        true,
+    );
+    assert_eq!(r.status, 400, "{}", r.text());
+    assert_eq!(r.json()["error"]["code"], "invalid_value");
+}
+
+#[test]
+fn repeated_bad_signatures_block_the_source() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let good = ts.signer(&p.kid, p.key);
+    let forged = ts.signer(&p.kid, [9u8; 32]);
+    for i in 0..camweb::v1::auth::FAILURE_LIMIT {
+        let r = ts.signed(&forged, "GET", "/api/v1/status", None, &[]);
+        assert_eq!(r.json()["error"]["code"], "bad_signature", "attempt {i}");
+    }
+    // Blocked: even a good signature from this address waits, without being checked.
+    let r = ts.signed(&good, "GET", "/api/v1/status", None, &[]);
+    assert_eq!(r.status, 429, "{}", r.text());
+    assert_eq!(r.json()["error"]["code"], "rate_limited");
+    let after: u64 = r
+        .header("retry-after")
+        .expect("retry-after")
+        .parse()
+        .expect("s");
+    assert!((29..=30).contains(&after), "{after}");
+    // Unsigned endpoints are not affected.
+    assert_eq!(get(ts.addr, "/api/v1/hello").status, 200);
+    let r = request(ts.addr, "GET", "/api/v1/status", &[], None);
+    assert_eq!(r.json()["error"]["code"], "auth_required");
+}

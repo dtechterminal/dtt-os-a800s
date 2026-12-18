@@ -45,7 +45,7 @@ pub struct Hello {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PairingInfo {
-    /// `open` or `closed`.
+    /// `open`, `closing` or `closed`.
     pub state: String,
     /// Seconds the code stays valid.
     #[serde(default)]
@@ -53,6 +53,10 @@ pub struct PairingInfo {
     /// Failures left.
     #[serde(default)]
     pub attempts_left: Option<u32>,
+    /// While the camera asks its user to approve a phone: `pending`, `approved`, `denied` or
+    /// `timeout` (API revision 1.1).
+    #[serde(default)]
+    pub approval: Option<String>,
 }
 
 /// `pair/start` request.
@@ -64,6 +68,21 @@ pub struct PairStartRequest {
     pub client_kind: String,
     /// SPAKE2 side B message, base64url.
     pub msg_b: String,
+    /// `qr` (the QR code's secret) or `code` (the fallback code).
+    pub method: String,
+}
+
+/// `pair/confirm` answer while it is not an error (API.md §3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum Confirmation {
+    /// 202: the camera still waits for its button. Ask again in a second.
+    Pending {
+        /// Seconds the camera keeps waiting.
+        expires_in_s: Option<u64>,
+    },
+    /// 200: approved; the key is active.
+    Approved,
 }
 
 /// `pair/start` response.

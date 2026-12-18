@@ -42,6 +42,7 @@ pub struct ApiError {
     pub code: &'static str,
     pub message: String,
     pub retry_after_s: Option<u64>,
+    /// Boxed to keep `Result<_, ApiError>` small (clippy `result_large_err`).
     pub details: Option<Box<Value>>,
     pub headers: Vec<(header::HeaderName, String)>,
 }

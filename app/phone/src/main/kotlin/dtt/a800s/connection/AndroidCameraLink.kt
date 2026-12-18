@@ -33,8 +33,10 @@ import kotlin.coroutines.resumeWithException
  * The real link (PLAN §6, spikes/connect findings). Untested on hardware: it needs a phone and a
  * camera running `netd` (or a 5 GHz AP named like one).
  *
- * - CDM association with `WifiDeviceFilter` `^DTT-A800S-[0-9A-F]{4}$` (anchored: CDM uses `find()`).
- *   The association records the AP's BSSID as the device MAC.
+ * - CDM association with a `WifiDeviceFilter` for exactly the SSID and BSSID from the pairing QR
+ *   code (one device, so the chooser only asks to confirm it), or, for the typed fallback,
+ *   `^DTT-A800S-[0-9A-F]{4}$` (anchored: CDM uses `find()`). The association records the AP's
+ *   BSSID as the device MAC.
  * - `WifiNetworkSpecifier` with the SSID *and the pinned BSSID*: only such requests can skip the
  *   system dialog through the CDM association (AOSP `WifiNetworkFactory`; Android 11+, none on 10).
  * - No `NET_CAPABILITY_INTERNET` (a specifier request must not ask for it), no `setBand()`.
@@ -48,11 +50,22 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
     private val main = Handler(Looper.getMainLooper())
     private val active = mutableMapOf<Long, ConnectivityManager.NetworkCallback>()
 
-    override suspend fun associate(ui: AssociationUi): Association {
+    override suspend fun associate(ui: AssociationUi, target: AssociationTarget): Association {
         val c = cdm ?: throw LinkException(LinkException.Reason.NOT_SUPPORTED, "This phone has no Companion Device Manager.")
-        val filter = WifiDeviceFilter.Builder().setNamePattern(Pattern.compile(PairingRules.CDM_SSID_PATTERN)).build()
-        val request = AssociationRequest.Builder().addDeviceFilter(filter).setSingleDevice(false).build()
-        return if (Build.VERSION.SDK_INT >= 33) associate33(c, request, ui) else associateLegacy(c, request, ui)
+        val (filter, single) = when (target) {
+            is AssociationTarget.Exact -> {
+                if (!PairingRules.isPinnableBssid(target.bssid)) throw LinkException(LinkException.Reason.BAD_DEVICE, "BSSID ${target.bssid} cannot be pinned.")
+                val b = WifiDeviceFilter.Builder().setNamePattern(Pattern.compile(PairingRules.exactSsidPattern(target.ssid)))
+                // Android 10 has no BSSID filter: the exact SSID only, and the view model refuses an
+                // association whose BSSID differs from the QR code.
+                if (Build.VERSION.SDK_INT >= 30) b.setBssid(MacAddress.fromString(target.bssid))
+                b.build() to true
+            }
+            AssociationTarget.AnyDtt -> WifiDeviceFilter.Builder().setNamePattern(Pattern.compile(PairingRules.CDM_SSID_PATTERN)).build() to false
+        }
+        val request = AssociationRequest.Builder().addDeviceFilter(filter).setSingleDevice(single).build()
+        val a = if (Build.VERSION.SDK_INT >= 33) associate33(c, request, ui) else associateLegacy(c, request, ui)
+        return if (a.ssid.isEmpty() && target is AssociationTarget.Exact) a.copy(ssid = target.ssid) else a
     }
 
     @RequiresApi(33)
@@ -110,10 +123,10 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
         val b = WifiNetworkSpecifier.Builder()
             .setSsid(spec.ssid)
             .setBssid(MacAddress.fromString(spec.bssid))
-        when {
-            spec.passphrase == null || spec.security == HotspotSecurity.OPEN -> Unit // open pairing window
-            // A WPA3 transition-mode AP also accepts WPA2 clients, so WPA2 covers both camera modes.
-            else -> b.setWpa2Passphrase(spec.passphrase)
+        when (spec.security) {
+            HotspotSecurity.WPA3_SAE -> b.setWpa3Passphrase(spec.passphrase)
+            // A WPA3 transition-mode AP also accepts WPA2 clients, so WPA2 covers both of these.
+            HotspotSecurity.WPA2_PSK, HotspotSecurity.WPA3_SAE_TRANSITION -> b.setWpa2Passphrase(spec.passphrase)
         }
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)

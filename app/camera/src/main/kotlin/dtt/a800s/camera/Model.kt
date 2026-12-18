@@ -34,6 +34,8 @@ data class PairingWindow(
     val state: PairingWindowState,
     val codeExpiresInS: Int? = null,
     val attemptsLeft: Int? = null,
+    /** While the camera asks its user to approve a phone (API 1.1, §3.2): `pending`, `approved`, … */
+    val approval: String? = null,
 )
 
 /** `GET /api/v1/hello` (API §4.1). Open endpoint; reveals nothing secret. */
@@ -54,6 +56,41 @@ data class Hello(
 
 // ---- Pairing (API §3) ----
 
+/**
+ * The SPAKE2 password (API §3.3): the scanned QR payload (method `qr`; the secret inside it is the
+ * password) or the 6-digit code typed from the camera display (method `code`, the fallback).
+ */
+sealed interface PairingPassword {
+    class Qr(val payload: String) : PairingPassword {
+        override fun toString() = "PairingPassword.Qr(<redacted>)"
+    }
+
+    class Code(val code: String) : PairingPassword {
+        override fun toString() = "PairingPassword.Code(<redacted>)"
+    }
+}
+
+/** `pair/confirm` (API §3.4) while it is not an error. Denied and timed out are [CameraApiException]s. */
+sealed interface Confirmation {
+    /** 202: the camera still waits for its button. Ask again in a second. */
+    data class Pending(val expiresInS: Int?) : Confirmation
+
+    /** 200: approved on the camera; the key is active. */
+    data object Approved : Confirmation
+}
+
+/** `GET /api/v1/clients` (API §10.5). */
+data class ClientInfo(
+    val kid: String,
+    /** `phone` or `browser`. */
+    val kind: String,
+    val name: String,
+    val createdAt: Instant?,
+    val lastSeenAt: Instant?,
+    /** The client making the call (this phone). */
+    val current: Boolean,
+)
+
 /** Opaque handle for one SPAKE2 session between `pair/start` and `pair/finish`. Core keeps the secrets. */
 class PairingSession(val sessionId: String, val expiresInS: Int, val handle: Any? = null)
 
@@ -62,10 +99,11 @@ class ClientCredentials(val kid: String, val apiKey: ByteArray) {
     override fun toString(): String = "ClientCredentials(kid=$kid, apiKey=<redacted>)"
 }
 
+/** The hotspot never runs open (UI-12): every value has a passphrase. */
 enum class HotspotSecurity(val wire: String) {
     WPA2_PSK("wpa2-psk"),
     WPA3_SAE_TRANSITION("wpa3-sae-transition"),
-    OPEN("open");
+    WPA3_SAE("wpa3-sae");
 
     companion object {
         fun fromWire(s: String): HotspotSecurity = entries.firstOrNull { it.wire == s } ?: WPA2_PSK
@@ -85,6 +123,8 @@ class PairingBundle(
     val port: Int,
     val deviceKey: ByteArray,
     val deviceKeyId: String,
+    /** The 4-digit check code the camera display shows while it asks to approve this phone (API §3.3). */
+    val checkCode: String = "",
 ) {
     override fun toString(): String =
         "PairingBundle(kid=${credentials.kid}, camera=$cameraName, ssid=$ssid, bssid=$bssid, passphrase=<redacted>)"

@@ -15,8 +15,8 @@ mod prim;
 mod signing;
 
 use prim::{
-    aead_seal, b64u, ed25519_public, ed25519_sign, ed25519_verify, hex, hkdf_expand, hkdf_extract,
-    hmac_sha256, lv_cat, sha256, test_bytes, test_hex, utc,
+    aead_seal, b64u, base45, ed25519_public, ed25519_sign, ed25519_verify, hex, hkdf_expand,
+    hkdf_extract, hmac_sha256, lv_cat, sha256, test_bytes, test_hex, utc,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -41,6 +41,11 @@ fn pairing() -> Value {
     let api_key = hkdf_expand(&prk, b"dtt-pair-v1 api-key", 32);
     let confirm_input = lv_cat(&[b"client", &sid, &msg_a, &msg_b, client_name.as_bytes()]);
     let confirm = hmac_sha256(&k_conf, &confirm_input);
+    let check = hkdf_expand(&prk, b"dtt-pair-v1 check", 4);
+    let check_code = format!(
+        "{:04}",
+        u32::from_be_bytes(check.clone().try_into().unwrap()) % 10_000
+    );
 
     let dev_pub = ed25519_public(&sha256(b"dtt test device key"));
     let bundle = json!({
@@ -68,7 +73,9 @@ fn pairing() -> Value {
                         (spake2 crate, Ed25519Group); msg_a/msg_b are fixed stand-ins here, the real ones \
                         come from the crate and are covered by its own tests. HKDF-SHA256; lv_cat = each \
                         part prefixed with its LEB128 length; AEAD = ChaCha20-Poly1305 with a 12-byte zero \
-                        nonce (each seal key is used once).",
+                        nonce (each seal key is used once). check_code (API revision 1.1) = \
+                        HKDF-Expand(PRK, 'dtt-pair-v1 check', 4) as a big-endian u32 mod 10000, 4 digits. \
+                        The key schedule is the same for both SPAKE2 passwords (QR secret or code).",
         "inputs": {
             "code": "492817",
             "spake2_identity_a": format!("dtt-a800s camera {camera_id}"),
@@ -89,6 +96,8 @@ fn pairing() -> Value {
             "api_key_hex": hex(&api_key),
             "confirm_input_hex": hex(&confirm_input),
             "client_confirm_b64u": b64u(&confirm),
+            "check_bytes_hex": hex(&check),
+            "check_code": check_code,
             "aad_hex": hex(&aad),
             "sealed_b64u": b64u(&sealed),
         },
@@ -96,6 +105,124 @@ fn pairing() -> Value {
             "tampered_sealed_b64u": b64u(&tampered),
             "expected_error": "AEAD open fails; the client discards the session",
         },
+    })
+}
+
+/// One pairing QR body (docs/API.md §3.1): camera_id, secret, BSSID, security, SSID, passphrase.
+fn qr_body(id: &str, secret: &[u8], bssid: &[u8; 6], sec: u8, ssid: &[u8], pass: &[u8]) -> Vec<u8> {
+    let mut b = prim::unhex(id);
+    b.extend_from_slice(secret);
+    b.extend_from_slice(bssid);
+    b.push(sec);
+    b.push(ssid.len() as u8);
+    b.extend_from_slice(ssid);
+    b.push(pass.len() as u8);
+    b.extend_from_slice(pass);
+    b
+}
+
+/// Pairing QR payloads (UI-12, docs/API.md §3.1): `DTT1:` + Base45 of the body.
+fn pairing_qr() -> Value {
+    let id = test_hex("camera-id", 8);
+    let secret = test_bytes("pair-secret", 16);
+    let mac = [0x02, 0x3c, 0x7a, 0x91, 0x3f, 0x9a];
+    let sec_names = ["wpa2-psk", "wpa3-sae-transition", "wpa3-sae"];
+    let valid_inputs: Vec<(&str, u8, String, String)> = vec![
+        (
+            "dtt_hotspot",
+            0,
+            "DTT-A800S-3F9A".into(),
+            "k7m2p-xq4rt-9hnwe-c3vja".into(),
+        ),
+        (
+            "stock_70mai_ssid_phase1",
+            0,
+            "70mai_A800S_2C4F".into(),
+            "12345678".into(),
+        ),
+        (
+            "wpa3_transition",
+            1,
+            "DTT-A800S-3F9A".into(),
+            "k7m2p-xq4rt-9hnwe-c3vja".into(),
+        ),
+        // 32 bytes of UTF-8 (é is 2 bytes) and the longest passphrase.
+        (
+            "longest_fields",
+            2,
+            format!("Caf\u{e9}-{}", "x".repeat(26)),
+            " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^".into(),
+        ),
+    ];
+    let mut valid = Vec::new();
+    for (name, sec, ssid, pass) in &valid_inputs {
+        assert!(ssid.len() <= 32 && (8..=63).contains(&pass.len()), "{name}");
+        let body = qr_body(&id, &secret, &mac, *sec, ssid.as_bytes(), pass.as_bytes());
+        let payload = format!("DTT1:{}", base45(&body));
+        valid.push(json!({
+            "name": name,
+            "payload": payload,
+            "body_hex": hex(&body),
+            "expected": {
+                "camera_id": id,
+                "secret_hex": hex(&secret),
+                "spake2_password_hex": hex(&secret),
+                "bssid": "02:3c:7a:91:3f:9a",
+                "security": sec_names[*sec as usize],
+                "ssid": ssid,
+                "passphrase": pass,
+                "ssid_suffix": ssid.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<String>(),
+            },
+        }));
+    }
+    let good = qr_body(
+        &id,
+        &secret,
+        &mac,
+        0,
+        b"DTT-A800S-3F9A",
+        b"k7m2p-xq4rt-9hnwe-c3vja",
+    );
+    let enc = |b: &[u8]| format!("DTT1:{}", base45(b));
+    let with = |f: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = good.clone();
+        f(&mut b);
+        enc(&b)
+    };
+    let ssid_at = 8 + 16 + 6 + 1;
+    let pass_at = ssid_at + 1 + 14;
+    let reject = vec![
+        json!({"name": "wifi_qr_code", "payload": "WIFI:T:WPA;S:DTT-A800S-3F9A;P:k7m2p-xq4rt-9hnwe-c3vja;;", "error": "not_dtt"}),
+        json!({"name": "future_version", "payload": format!("DTT2:{}", base45(&good)), "error": "not_dtt"}),
+        json!({"name": "lower_case_prefix", "payload": format!("dtt1:{}", base45(&good)), "error": "not_dtt"}),
+        json!({"name": "lower_case_base45", "payload": format!("DTT1:{}", base45(&good).to_lowercase()), "error": "bad_base45"}),
+        json!({"name": "base45_group_over_65535", "payload": format!("DTT1:GGW{}", base45(&good)), "error": "bad_base45"}),
+        json!({"name": "base45_single_trailing_char", "payload": format!("{}0", enc(&good)), "error": "bad_base45"}),
+        json!({"name": "truncated", "payload": enc(&good[..good.len() - 1]), "error": "bad_body"}),
+        json!({"name": "trailing_byte", "payload": with(&|b| b.push(0)), "error": "bad_body"}),
+        json!({"name": "unknown_security", "payload": with(&|b| b[30] = 3), "error": "bad_body"}),
+        json!({"name": "empty_ssid", "payload": enc(&qr_body(&id, &secret, &mac, 0, b"", b"k7m2p-xq4rt-9hnwe-c3vja")), "error": "bad_body"}),
+        json!({"name": "ssid_33_bytes", "payload": enc(&qr_body(&id, &secret, &mac, 0, &[b'a'; 33], b"k7m2p-xq4rt-9hnwe-c3vja")), "error": "bad_body"}),
+        json!({"name": "ssid_not_utf8", "payload": with(&|b| b[ssid_at + 1] = 0xff), "error": "bad_body"}),
+        json!({"name": "passphrase_7_chars", "payload": enc(&qr_body(&id, &secret, &mac, 0, b"DTT-A800S-3F9A", b"1234567")), "error": "bad_body"}),
+        json!({"name": "passphrase_control_char", "payload": with(&|b| b[pass_at + 2] = 0x0a), "error": "bad_body"}),
+    ];
+    json!({
+        "description": "Pairing QR code payloads (UI-12, docs/API.md section 3.1). Text = 'DTT1:' + Base45 (RFC 9285) \
+                        of the body: camera_id (8 bytes), pairing secret (16), BSSID (6), security (1: 0 wpa2-psk, \
+                        1 wpa3-sae-transition, 2 wpa3-sae), SSID length (1, 1-32) + SSID (UTF-8), passphrase \
+                        length (1, 8-63) + passphrase (printable ASCII), nothing after. The QR method's SPAKE2 \
+                        password is the 16 secret bytes; the fallback code's is its 6 ASCII digits. Every \
+                        character is in the QR alphanumeric set. Reject errors: not_dtt (other prefix), \
+                        bad_base45, bad_body.",
+        "base45_rfc9285": [
+            {"plain_utf8": "AB", "base45": "BB8"},
+            {"plain_utf8": "Hello!!", "base45": "%69 VD92EX0"},
+            {"plain_utf8": "base-45", "base45": "UJCLQE7W581"},
+            {"plain_utf8": "ietf!", "base45": "QED8WEX0"},
+        ],
+        "valid": valid,
+        "reject": reject,
     })
 }
 
@@ -281,11 +408,12 @@ type Output = (&'static str, fn() -> Value);
 fn main() -> ExitCode {
     prim::self_test();
     let check = std::env::args().skip(1).any(|a| a == "--check");
-    let outputs: [Output; 6] = [
+    let outputs: [Output; 7] = [
         ("hmac.json", signing::vectors),
         ("clip_names.json", clip::vectors),
         ("gps_lines.json", gps::vectors),
         ("pairing.json", pairing),
+        ("pairing_qr.json", pairing_qr),
         ("events.json", events),
         ("incident_manifest.json", incident),
     ];

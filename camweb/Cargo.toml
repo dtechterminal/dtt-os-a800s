@@ -25,6 +25,9 @@ dtt-core = { path = "../core" }
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 libc = "0.2.191"
+# Draws the pairing QR code as terminal text for `camweb -ctl pair-open` (Phase 1 has no
+# display service). MIT, no dependencies.
+qrcodegen = "1.8.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Sec-WebSocket-Accept of the events WebSocket (RFC 6455 mandates SHA-1). Already in the

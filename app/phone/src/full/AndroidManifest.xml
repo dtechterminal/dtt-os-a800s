@@ -6,6 +6,8 @@
     <uses-feature android:name="android.hardware.wifi" android:required="true" />
     <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <!-- Only the pairing QR scanner uses the camera (UI-12); typing the code works without one. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- The app-only Wi-Fi link (PLAN §6). No location permission: CDM scans on the app's behalf. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -26,6 +28,8 @@
     <!-- Car Bluetooth trigger: the device class of the car kit (runtime "Nearby devices" on 12+). -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Pairing QR scanner (UI-12). Asked for on the scan screen only; frames stay on the phone. -->
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <application>
 

@@ -22,6 +22,28 @@ class PairingRulesTest {
     }
 
     @Test
+    fun exactPatternMatchesOnlyThatSsid() {
+        val stock = "70mai_A800S_3f9a"
+        val p = Regex(PairingRules.exactSsidPattern(stock))
+        assertTrue(p.containsMatchIn(stock))
+        assertFalse(p.containsMatchIn("x$stock"))
+        assertFalse(p.containsMatchIn("${stock}x"))
+        // Regex characters in an SSID are literal.
+        val odd = Regex(PairingRules.exactSsidPattern("cam.(1)"))
+        assertTrue(odd.containsMatchIn("cam.(1)"))
+        assertFalse(odd.containsMatchIn("camX(1)"))
+        assertEquals("3F9A", PairingRules.suffix("DTT-A800S-3F9A"))
+    }
+
+    @Test
+    fun passphrases() {
+        assertTrue(PairingRules.isPassphrase("k7m2p-xq4rt-9hnwe-c3vja"))
+        assertFalse(PairingRules.isPassphrase("short"))
+        assertFalse(PairingRules.isPassphrase("x".repeat(64)))
+        assertFalse(PairingRules.isPassphrase("tab\there!!"))
+    }
+
+    @Test
     fun codes() {
         assertEquals("482913", PairingRules.normalizeCode("482 913"))
         assertEquals("123456", PairingRules.normalizeCode("12-34-56-78"))

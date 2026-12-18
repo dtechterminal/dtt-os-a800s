@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dtt_core::auth::{AuthError, BodyHash, SignedRequest, Verifier};
-use dtt_core::client::{ApiClient, ClientConfig, ClientError, FilesQuery};
+use dtt_core::client::{ApiClient, ClientConfig, ClientError, Confirmation, FilesQuery};
 use dtt_core::encoding::{b64u, random_id, sha256, unb64u};
 use dtt_core::events::{
     self, CursorStep, Event, EventKind, EventStream, MessageType, RecordingSection, ResumeCursor,
@@ -19,7 +19,10 @@ use dtt_core::events::{
 };
 use dtt_core::incident::DeviceKey;
 use dtt_core::media::Camera;
-use dtt_core::pairing::{Bundle, PairingError, PairingServer, WindowState};
+use dtt_core::pairing::{
+    Bundle, ConfirmOutcome, PairingError, PairingMethod, PairingServer, WindowState,
+};
+use dtt_core::pairing_qr::PairingQr;
 use dtt_core::time::{format_rfc3339, unix_now};
 use serde_json::{Value, json};
 
@@ -237,8 +240,12 @@ fn route(cam: &Shared, req: &Request) -> Reply {
         ("POST", "/api/v1/pair/start") => {
             let msg_b = unb64u(body["msg_b"].as_str().unwrap_or_default()).unwrap_or_default();
             let keys = c.verifier.keys().len();
+            let Some(method) = PairingMethod::parse(body["method"].as_str()) else {
+                return error(400, "bad_request");
+            };
             return match c.pairing.start(
                 mono,
+                method,
                 body["client_name"].as_str().unwrap_or_default(),
                 body["client_kind"].as_str().unwrap_or_default(),
                 &msg_b,
@@ -276,8 +283,15 @@ fn route(cam: &Shared, req: &Request) -> Reply {
                 return auth_error(e);
             }
             return match c.pairing.confirm(mono, &kid) {
-                Ok(_) => json_reply(200, json!({"ok": true})),
-                Err(e) => pairing_error(e),
+                Ok(ConfirmOutcome::Pending { expires_in_s }) => json_reply(
+                    202,
+                    json!({"state": "pending", "expires_in_s": expires_in_s}),
+                ),
+                Ok(_) => json_reply(200, json!({"ok": true, "state": "approved"})),
+                Err(e) => {
+                    c.verifier.keys_mut().remove(&kid);
+                    pairing_error(e)
+                }
             };
         }
         _ => {}
@@ -593,7 +607,19 @@ fn paired_client(cam: &Shared, addr: SocketAddr) -> ApiClient {
     let result = client.pair(&code, "Pixel 9 Pro", "phone").unwrap();
     assert!(result.bundle.bssid_matches("02:3C:7A:91:3F:9A"));
     assert_eq!(result.device_key, cam.lock().unwrap().device.public_key());
-    client.confirm_pairing(&result).unwrap();
+    // Until the camera's button is pressed, confirm answers pending and the key is not used.
+    assert!(matches!(
+        client.confirm_pairing(&result).unwrap(),
+        Confirmation::Pending {
+            expires_in_s: Some(_)
+        }
+    ));
+    assert_eq!(client.key_id(), None);
+    assert!(cam.lock().unwrap().pairing.approve(Instant::now()));
+    assert_eq!(
+        client.confirm_pairing(&result).unwrap(),
+        Confirmation::Approved
+    );
     assert_eq!(client.key_id().as_deref(), Some(result.kid.as_str()));
     // The camera closes the window 3 s after confirm; tests skip the wait.
     cam.lock().unwrap().pairing.close_window();
@@ -891,7 +917,15 @@ mod ffi {
         .unwrap();
         let code = cam.lock().unwrap().pairing.open_window(Instant::now());
         c.pair(code, "Pixel 9 Pro".into(), "phone".into()).unwrap();
-        c.confirm_pairing().unwrap();
+        assert!(matches!(
+            c.confirm_pairing().unwrap(),
+            dtt_core::client::Confirmation::Pending { .. }
+        ));
+        assert!(cam.lock().unwrap().pairing.approve(Instant::now()));
+        assert_eq!(
+            c.confirm_pairing().unwrap(),
+            dtt_core::client::Confirmation::Approved
+        );
         cam.lock().unwrap().pairing.close_window();
         c
     }
@@ -1035,4 +1069,96 @@ mod ffi {
         assert_eq!((info.status, info.bytes_written), (200, 300_000));
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The QR code the in-test camera would show, with `ssid`/`bssid` as given.
+fn qr_text(cam: &Shared, camera_id: &str, ssid: &str, bssid: &str) -> String {
+    let secret = cam
+        .lock()
+        .unwrap()
+        .pairing
+        .secret(Instant::now())
+        .expect("window open");
+    PairingQr {
+        camera_id: camera_id.into(),
+        secret,
+        bssid: bssid.into(),
+        security: "wpa2-psk".into(),
+        ssid: ssid.into(),
+        passphrase: zeroize::Zeroizing::new("k7m2p-xq4rt-9hnwe-c3vja".into()),
+    }
+    .encode()
+    .unwrap()
+}
+
+#[test]
+fn pairs_with_a_qr_code_and_waits_for_the_button() {
+    let (cam, addr) = start_camera();
+    cam.lock().unwrap().pairing.open_window(Instant::now());
+    let client = client_for(addr);
+
+    // A QR code from another camera is refused before any SPAKE2 attempt.
+    let other = qr_text(
+        &cam,
+        "0123456789abcdef",
+        "DTT-A800S-3F9A",
+        "02:3c:7a:91:3f:9a",
+    );
+    let e = client.pair_qr(&other, "Pixel 9 Pro", "phone").unwrap_err();
+    assert!(matches!(e, ClientError::Protocol(_)), "{e}");
+    // Not a pairing code at all.
+    assert!(matches!(
+        client.pair_qr("WIFI:S:home;T:WPA;P:x;;", "Pixel 9 Pro", "phone"),
+        Err(ClientError::InvalidInput(_))
+    ));
+
+    // A QR code whose Wi-Fi details differ from the camera's sealed bundle is refused after
+    // SPAKE2 (it would make the phone pin the wrong network).
+    let wrong_ap = qr_text(&cam, CAMERA_ID, "DTT-A800S-3F9A", "02:00:00:00:00:01");
+    let e = client
+        .pair_qr(&wrong_ap, "Pixel 9 Pro", "phone")
+        .unwrap_err();
+    assert!(
+        matches!(e, ClientError::Pairing(PairingError::BundleInvalid(_))),
+        "{e}"
+    );
+    cam.lock().unwrap().pairing.deny(Instant::now());
+    cam.lock().unwrap().pairing.close_window();
+
+    cam.lock().unwrap().pairing.open_window(Instant::now());
+    let good = qr_text(&cam, CAMERA_ID, "DTT-A800S-3F9A", "02:3c:7a:91:3f:9a");
+    let result = client.pair_qr(&good, "Pixel 9 Pro", "phone").unwrap();
+    let shown = cam
+        .lock()
+        .unwrap()
+        .pairing
+        .approval(Instant::now())
+        .unwrap();
+    assert_eq!(shown.check_code, result.check_code);
+    assert_eq!(shown.client_name, "Pixel 9 Pro");
+    // The camera's button, pressed a little later on another thread.
+    let cam2 = cam.clone();
+    let presser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(cam2.lock().unwrap().pairing.approve(Instant::now()));
+    });
+    client
+        .await_approval(&result, Duration::from_millis(100), Duration::from_secs(5))
+        .unwrap();
+    presser.join().unwrap();
+    assert_eq!(client.key_id().as_deref(), Some(result.kid.as_str()));
+    cam.lock().unwrap().pairing.close_window();
+    client.status().unwrap();
+}
+
+#[test]
+fn a_denied_phone_gets_pairing_denied() {
+    let (cam, addr) = start_camera();
+    let code = cam.lock().unwrap().pairing.open_window(Instant::now());
+    let client = client_for(addr);
+    let result = client.pair(&code, "Stranger", "phone").unwrap();
+    assert!(cam.lock().unwrap().pairing.deny(Instant::now()));
+    let e = client.confirm_pairing(&result).unwrap_err();
+    assert_eq!(e.api_code(), Some("pairing_denied"));
+    assert_eq!(client.key_id(), None);
 }

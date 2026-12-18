@@ -63,6 +63,7 @@ import dtt.a800s.live.LivePlayer
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.PicturePill
+import dtt.a800s.ui.common.rememberUserGate
 
 /**
  * Live board. Portrait: the streaming camera full width at the top, the other camera's still full
@@ -95,6 +96,7 @@ fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
     }
 
     val haptics = rememberHaptics()
+    val gate = rememberUserGate()
     Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val landscape = maxWidth > maxHeight
@@ -106,7 +108,7 @@ fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
                     IconButton(onClick = { haptics.perform(HapticEvent.Press); vm.lockClip() }) { Icon(DttIcons.Lock, contentDescription = "Lock clip") }
                     IconToggleButton(checked = ui.mic, onCheckedChange = {
                         haptics.perform(if (it) HapticEvent.ToggleOn else HapticEvent.ToggleOff)
-                        vm.setMic(it)
+                        gate.check(if (it) "Turn the camera's mic on" else "Turn the camera's mic off") { vm.setMic(it) }
                     }) {
                         Icon(if (ui.mic) DttIcons.Mic else DttIcons.MicOff, contentDescription = if (ui.mic) "Mic on" else "Mic off")
                     }

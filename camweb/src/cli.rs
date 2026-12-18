@@ -17,6 +17,14 @@ pub struct Config {
     /// Persistent data directory ("" = /data, or a temp dir in mock mode).
     pub data: String,
     pub hotspot_ip: String,
+    /// Hotspot SSID for the pairing QR code ("" = from the stock configuration).
+    pub hotspot_ssid: String,
+    /// Hotspot BSSID ("" = the wlan0 MAC address).
+    pub hotspot_bssid: String,
+    /// `wpa2-psk`, `wpa3-sae-transition` or `wpa3-sae` ("" = wpa2-psk).
+    pub hotspot_security: String,
+    /// File holding the hotspot passphrase ("" = from the stock configuration).
+    pub hotspot_passphrase_file: String,
     /// Control socket for the display service ("" = /tmp/camweb.ctl, or a temp path in mock).
     pub ctl_socket: String,
     /// Display state file ("" = /tmp/camweb-display.json, or a temp path in mock).
@@ -39,6 +47,10 @@ impl Default for Config {
             log: String::new(),
             data: String::new(),
             hotspot_ip: "192.168.1.1".into(),
+            hotspot_ssid: String::new(),
+            hotspot_bssid: String::new(),
+            hotspot_security: String::new(),
+            hotspot_passphrase_file: String::new(),
             ctl_socket: String::new(),
             display_file: String::new(),
             ctl: String::new(),
@@ -47,11 +59,11 @@ impl Default for Config {
 }
 
 /// (name, type, usage, default shown in usage).
-const FLAGS: [(&str, &str, &str, &str); 14] = [
+const FLAGS: [(&str, &str, &str, &str); 18] = [
     (
         "ctl",
         "string",
-        "send a command to a running camweb's control socket and exit (pair-open, pair-close, login-open, login-close, status, clients, revoke <kid>, forget-all)",
+        "send a command to a running camweb's control socket and exit (pair-open, pair-approve, pair-deny, pair-close, login-open, login-close, status, clients, revoke <kid>, forget-all)",
         "",
     ),
     (
@@ -73,10 +85,34 @@ const FLAGS: [(&str, &str, &str, &str); 14] = [
         "",
     ),
     (
+        "hotspot-bssid",
+        "string",
+        "hotspot BSSID for the pairing QR code (default: the wlan0 MAC address)",
+        "",
+    ),
+    (
         "hotspot-ip",
         "string",
         "address of the hotspot interface",
         "\"192.168.1.1\"",
+    ),
+    (
+        "hotspot-passphrase-file",
+        "string",
+        "file holding the hotspot passphrase (default: the stock configuration)",
+        "",
+    ),
+    (
+        "hotspot-security",
+        "string",
+        "hotspot security: wpa2-psk, wpa3-sae-transition or wpa3-sae (default wpa2-psk)",
+        "",
+    ),
+    (
+        "hotspot-ssid",
+        "string",
+        "hotspot SSID for the pairing QR code (default: the stock configuration)",
+        "",
     ),
     ("listen", "string", "HTTP listen address", "\":8080\""),
     ("log", "string", "log to this file instead of stderr", ""),
@@ -220,6 +256,10 @@ pub fn parse(args: &[String]) -> Result<Config, CliError> {
             "rtsp" => c.rtsp = value.clone(),
             "data" => c.data = value.clone(),
             "hotspot-ip" => c.hotspot_ip = value.clone(),
+            "hotspot-ssid" => c.hotspot_ssid = value.clone(),
+            "hotspot-bssid" => c.hotspot_bssid = value.clone(),
+            "hotspot-security" => c.hotspot_security = value.clone(),
+            "hotspot-passphrase-file" => c.hotspot_passphrase_file = value.clone(),
             "ctl-socket" => c.ctl_socket = value.clone(),
             "display-file" => c.display_file = value.clone(),
             "ctl" => c.ctl = value.clone(),

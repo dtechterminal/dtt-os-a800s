@@ -53,6 +53,8 @@ import dtt.a800s.camera.UpdateStatus
 import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
 import dtt.a800s.camera.ClientCredentials
+import dtt.a800s.camera.ClientInfo
+import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.logic.GpsLines
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -78,7 +80,9 @@ import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import uniffi.dtt_core.Camera as CoreCamera
 import uniffi.dtt_core.CameraAction as CoreAction
+import uniffi.dtt_core.ClientInfo as CoreClientInfo
 import uniffi.dtt_core.ClipEntry as CoreClip
+import uniffi.dtt_core.Confirmation as CoreConfirmation
 import uniffi.dtt_core.DeleteResult as CoreDeleteResult
 import uniffi.dtt_core.FolderSummary as CoreFolderSummary
 import uniffi.dtt_core.GpsLogInfo as CoreGpsLog
@@ -103,6 +107,7 @@ object CoreMapping {
     val IMPLEMENTED: Set<Feature> = setOf(
         Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS,
         Feature.NOT_EVENT, Feature.INCIDENT, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE,
+        Feature.CLIENTS, Feature.NETWORK,
     )
 
     /** Events-socket close codes (API §5.1). */
@@ -166,7 +171,7 @@ object CoreMapping {
         pairing = h.pairing?.let {
             PairingWindow(
                 when (it.state) { "open" -> PairingWindowState.OPEN; "closed" -> PairingWindowState.CLOSED; else -> PairingWindowState.UNKNOWN },
-                it.codeExpiresInS?.toInt(), it.attemptsLeft?.toInt(),
+                it.codeExpiresInS?.toInt(), it.attemptsLeft?.toInt(), it.approval,
             )
         } ?: PairingWindow(PairingWindowState.UNKNOWN),
         features = Feature.parse(h.features) intersect IMPLEMENTED,
@@ -184,6 +189,21 @@ object CoreMapping {
         port = o.bundle.port.toInt(),
         deviceKey = o.deviceKey,
         deviceKeyId = o.bundle.deviceKeyId,
+        checkCode = o.checkCode,
+    )
+
+    fun confirmation(c: CoreConfirmation): Confirmation = when (c) {
+        is CoreConfirmation.Pending -> Confirmation.Pending(c.expiresInS?.toInt())
+        CoreConfirmation.Approved -> Confirmation.Approved
+    }
+
+    fun client(c: CoreClientInfo): ClientInfo = ClientInfo(
+        kid = c.kid,
+        kind = c.kind ?: "phone",
+        name = c.name ?: c.kid,
+        createdAt = instant(c.createdAt),
+        lastSeenAt = instant(c.lastSeenAt),
+        current = c.current,
     )
 
     // ---- status (API §5.2) ----

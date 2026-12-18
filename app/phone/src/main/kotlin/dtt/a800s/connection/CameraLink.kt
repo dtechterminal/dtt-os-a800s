@@ -11,12 +11,15 @@ import kotlinx.coroutines.flow.StateFlow
  * for it in the emulator, where there is no camera hotspot to find.
  */
 interface CameraLink {
-    /** CDM association with the anchored SSID filter (API §3.2 step 2). Throws [LinkException] on cancel or failure. */
-    suspend fun associate(ui: AssociationUi): Association
+    /**
+     * CDM association (API §3.2 step 3): exactly the SSID and BSSID from the QR code, or any DTT
+     * camera for the typed fallback. Throws [LinkException] on cancel or failure.
+     */
+    suspend fun associate(ui: AssociationUi, target: AssociationTarget): Association
 
     /**
-     * Requests the camera's hotspot as an app-only network: SSID + pinned BSSID (+ passphrase unless
-     * open). Suspends until `onAvailable`. The returned link's [JoinedLink.networkHandle] is handed
+     * Requests the camera's hotspot as an app-only network: SSID + pinned BSSID + passphrase (the
+     * hotspot never runs open, UI-12). Suspends until `onAvailable`. The returned link's [JoinedLink.networkHandle] is handed
      * to the repository for socket binding. Throws [LinkException] on `onUnavailable` or timeout.
      */
     suspend fun join(spec: JoinSpec): JoinedLink
@@ -29,14 +32,24 @@ interface CameraLink {
 
 data class Association(val id: Int?, val ssid: String, val bssid: String)
 
-data class JoinSpec(
+/** Which camera the CDM chooser looks for. */
+sealed interface AssociationTarget {
+    /** From the QR code: exactly this SSID and BSSID (any SSID, also the stock one in Phase 1). */
+    data class Exact(val ssid: String, val bssid: String) : AssociationTarget
+
+    /** The typed fallback: any camera named `DTT-A800S-XXXX`; the user picks the suffix the display shows. */
+    data object AnyDtt : AssociationTarget
+}
+
+class JoinSpec(
     val ssid: String,
     val bssid: String,
-    /** Null for the open network during the pairing window (API §3.1 A). */
-    val passphrase: String?,
+    val passphrase: String,
     val security: HotspotSecurity,
     val timeoutMs: Int = 30_000,
-)
+) {
+    override fun toString() = "JoinSpec($ssid, $bssid, ${security.wire}, passphrase=<redacted>)"
+}
 
 interface JoinedLink {
     /** `android.net.Network.getNetworkHandle()`. */

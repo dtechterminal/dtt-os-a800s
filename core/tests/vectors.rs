@@ -392,6 +392,66 @@ fn pairing_vectors() {
     assert_eq!(pairing::public_key_id(&dk), bundle.device_key_id);
     assert!(bundle.bssid_matches("02-3C-7A-91-3F-9A"));
     assert!(!format!("{bundle:?}").contains(&bundle.passphrase));
+
+    // API revision 1.1: the check code both screens show during the approval.
+    assert_eq!(hex(&ks.check_bytes()), s(&e["check_bytes_hex"]));
+    assert_eq!(ks.check_code(), s(&e["check_code"]));
+}
+
+// ---------------------------------------------------------------- pairing_qr.json
+
+#[test]
+fn pairing_qr_vectors() {
+    use dtt_core::encoding::{base45, unbase45};
+    use dtt_core::pairing_qr::{PairingQr, QrError};
+    let v = load("pairing_qr.json");
+    for c in arr(&v["base45_rfc9285"]) {
+        let plain = s(&c["plain_utf8"]).as_bytes();
+        assert_eq!(base45(plain), s(&c["base45"]));
+        assert_eq!(unbase45(s(&c["base45"])).as_deref(), Some(plain));
+    }
+    let valid = arr(&v["valid"]);
+    assert_eq!(valid.len(), 4);
+    for c in valid {
+        let name = s(&c["name"]);
+        let payload = s(&c["payload"]);
+        let e = &c["expected"];
+        assert!(
+            payload
+                .bytes()
+                .all(|b| dtt_core::encoding::BASE45_ALPHABET.contains(&b)),
+            "{name}: QR alphanumeric only"
+        );
+        let q = PairingQr::parse(payload).unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(q.camera_id, s(&e["camera_id"]), "{name}");
+        assert_eq!(hex(&*q.secret), s(&e["secret_hex"]), "{name}");
+        let pw = pairing::PairingPassword::Secret(q.secret.clone());
+        assert_eq!(hex(pw.bytes()), s(&e["spake2_password_hex"]), "{name}");
+        assert_eq!(q.bssid, s(&e["bssid"]), "{name}");
+        assert_eq!(q.security, s(&e["security"]), "{name}");
+        assert_eq!(q.ssid, s(&e["ssid"]), "{name}");
+        assert_eq!(&*q.passphrase, s(&e["passphrase"]), "{name}");
+        assert_eq!(q.ssid_suffix(), s(&e["ssid_suffix"]), "{name}");
+        assert_eq!(
+            hex(&unbase45(&payload[5..]).unwrap()),
+            s(&c["body_hex"]),
+            "{name}"
+        );
+        // Encoding gives back the same text.
+        assert_eq!(q.encode().unwrap(), payload, "{name}");
+    }
+    let reject = arr(&v["reject"]);
+    assert_eq!(reject.len(), 14);
+    for c in reject {
+        let name = s(&c["name"]);
+        let err = PairingQr::parse(s(&c["payload"])).expect_err(name);
+        let kind = match err {
+            QrError::NotDtt => "not_dtt",
+            QrError::BadBase45 => "bad_base45",
+            QrError::BadBody(_) => "bad_body",
+        };
+        assert_eq!(kind, s(&c["error"]), "{name}");
+    }
 }
 
 // ---------------------------------------------------------------- events.json

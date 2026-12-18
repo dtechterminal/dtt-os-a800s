@@ -112,9 +112,12 @@ class CoreHostSmokeTest {
         val h = repo(signed = false).hello()
         assertEquals("DTT-A800S-3F9A", h.ssid)
         assertEquals(
-            setOf(Feature.EVENTS, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE),
+            setOf(
+                Feature.EVENTS, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME,
+                Feature.NETWORK, Feature.CLIENTS, Feature.UPDATE,
+            ),
             h.features,
-            "only what the repository implements (no network, no clients list)",
+            "what the repository implements (network and clients for Paired phones, S9)",
         )
     }
 

@@ -44,6 +44,7 @@ import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.PicturePill
+import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.SubScreen
 
@@ -51,6 +52,8 @@ import dtt.a800s.ui.common.SubScreen
 fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, onOpen: (String) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // S9: deleting from the camera needs the phone's biometric or screen lock.
+    val gate = rememberUserGate()
     LaunchedEffect(vm) { vm.share.collect { context.startActivity(files.share(it, "video/mp4")) } }
     SubScreen(
         title = if (ui.selecting) "${ui.selected.size} selected" else "Library",
@@ -60,7 +63,7 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
             if (ui.selecting) {
                 IconButton(onClick = { vm.download(false) }) { Icon(DttIcons.Download, contentDescription = "Save to phone") }
                 IconButton(onClick = { vm.download(true) }) { Icon(DttIcons.Share, contentDescription = "Share") }
-                IconButton(onClick = vm::delete) { Icon(DttIcons.Delete, contentDescription = "Delete from camera") }
+                IconButton(onClick = { gate.check("Delete ${ui.selected.size} from the camera") { vm.delete() } }) { Icon(DttIcons.Delete, contentDescription = "Delete from camera") }
             }
         },
     ) {
