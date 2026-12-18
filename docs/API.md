@@ -444,7 +444,7 @@ repeat: [kind u8][length u32 big-endian][payload: length bytes]
 - **Client rules (normative).**
   - Start only on tap or sustained view (UI-10).
   - Stop when the sheet is raised, the app goes to the background or the screen turns off.
-  - In Android Auto, live video is parked-only (UI-7); that is an app-side rule.
+  - In Android Auto, live video may run while driving as a rear-view display (UI-11, replacing UI-7's parked-only rule). It is an app-side rule; the camera does not know where a viewer is shown. A rear-view client reconnects after `session_limit` while its view is still visible.
   - A client SHOULD hold one live stream at a time, and switch cameras by closing one stream and opening the other.
 
 ---
