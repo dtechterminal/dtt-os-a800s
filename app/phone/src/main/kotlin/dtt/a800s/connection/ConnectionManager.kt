@@ -34,7 +34,7 @@ sealed interface ConnectionState {
 }
 
 /** Why the app wants the camera link. The link is held while any reason is active (API §5.1). */
-enum class Want { UI, SERVICE, CAR }
+enum class Want { UI, SERVICE, CAR, MEDIA }
 
 /** What screens and system surfaces read. [ConnectionManager] implements it. */
 interface CameraSession {

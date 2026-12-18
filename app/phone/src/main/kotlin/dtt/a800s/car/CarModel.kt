@@ -27,7 +27,8 @@ enum class CarIconId { LOCK, PHOTO, MIC_ON, MIC_OFF, VIDEOCAM, STORAGE, HEAT, GP
 /**
  * The Home grid tiles in priority order. The host shows as many as its grid limit allows (at least
  * 6, `ConstraintManager.CONTENT_LIMIT_TYPE_GRID`), so the first six are the AutoHome board: state,
- * storage, heat, Photo, Mic and Camera view. Lock clip is the template's floating action button.
+ * storage, heat, Photo, Mic and Camera view (the live rear view, UI-11). Lock clip is the
+ * template's floating action button.
  *
  * Titles never change: a `GridTemplate` update counts as a refresh (not a new step of the
  * five-template limit) only while the number of items and every item title stay the same.
@@ -49,8 +50,6 @@ data class CarTile(
     val text: String,
     val icon: CarIconId,
     val command: CarCommand = CarCommand.NONE,
-    /** Only the host may run it, and only when the car is parked (`ParkedOnlyOnClickListener`). */
-    val parkedOnly: Boolean = false,
 ) {
     val title: String get() = key.title
 }
@@ -106,7 +105,7 @@ object CarModel {
         CarCommand.MARK -> Feature.MOMENTS
         CarCommand.PHOTO -> Feature.ACTIONS
         CarCommand.MIC -> Feature.SETTINGS
-        CarCommand.CAMERA_VIEW -> Feature.STILL
+        CarCommand.CAMERA_VIEW -> Feature.LIVE
         CarCommand.NOT_EVENT -> Feature.NOT_EVENT
         CarCommand.RECONNECT, CarCommand.NONE -> null
     }
@@ -128,7 +127,7 @@ object CarModel {
                 TileKey.MIC, gated(CarCommand.MIC, if (mic == null) dash else if (mic) "On" else "Muted"),
                 if (mic == false) CarIconId.MIC_OFF else CarIconId.MIC_ON, CarCommand.MIC,
             ),
-            CarTile(TileKey.CAMERA_VIEW, gated(CarCommand.CAMERA_VIEW, "When parked"), CarIconId.VIDEOCAM, CarCommand.CAMERA_VIEW, parkedOnly = true),
+            CarTile(TileKey.CAMERA_VIEW, gated(CarCommand.CAMERA_VIEW, "Live · rear"), CarIconId.VIDEOCAM, CarCommand.CAMERA_VIEW),
             CarTile(TileKey.NOT_EVENT, gated(CarCommand.NOT_EVENT, notEventText(i.lastImpact, i.zone)), CarIconId.EVENT, CarCommand.NOT_EVENT),
             CarTile(TileKey.GPS, s?.let(::gpsText) ?: dash, CarIconId.GPS),
             CarTile(TileKey.POWER, s?.let(::powerText) ?: dash, CarIconId.POWER),
@@ -198,6 +197,18 @@ object CarModel {
                 "$used% · $tail"
             }
         }
+    }
+
+    /**
+     * The rear view's card (UI-11): the Camera tile's status and "storage · heat step". No
+     * temperatures: they change every few seconds, and the host delays a template that refreshes
+     * too often ("too many refreshes"), which would hold back the live/reconnecting line too.
+     */
+    fun rearCard(i: CarInputs): Pair<String, String> {
+        val s = if (i.connection is ConnectionState.Connected) i.state else null
+        val storage = s?.let(::storageText) ?: "–"
+        val heat = s?.thermal?.let { "heat " + it.stepName.lowercase(Locale.getDefault()) } ?: "–"
+        return statusText(i) to "$storage · $heat"
     }
 
     fun heatText(s: CameraState): String {

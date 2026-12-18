@@ -40,6 +40,7 @@ import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingType
+import dtt.a800s.car.AutoMode
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
@@ -105,6 +106,17 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                 tiles, onChange = vm.prefs::setMapTiles,
             )
             NavRow(DttIcons.Bell, "Notification, tile and widget", "Quick ways to reach the camera", nav.system)
+            var autoMode by remember { mutableStateOf(AutoMode.current(context)) }
+            ToggleRow(
+                DttIcons.Car, "Android Auto: picture in the media card",
+                if (autoMode == AutoMode.MEDIA_CARD) "Rear camera pictures as album art beside Maps; the A800S app is hidden in the car"
+                else "Off: the A800S app shows live video beside Maps. Changes apply when Android Auto reconnects",
+                autoMode == AutoMode.MEDIA_CARD,
+            ) { on ->
+                val m = if (on) AutoMode.MEDIA_CARD else AutoMode.LIVE_VIEW
+                AutoMode.set(context, m)
+                autoMode = m
+            }
         }
 
         SectionTitle("Camera")

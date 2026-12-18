@@ -8,11 +8,10 @@ import androidx.car.app.model.GridTemplate
 import androidx.car.app.model.Header
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.MessageTemplate
-import androidx.car.app.model.OnClickListener
 import androidx.car.app.model.Pane
 import androidx.car.app.model.PaneTemplate
-import androidx.car.app.model.ParkedOnlyOnClickListener
 import androidx.car.app.model.Row
+import androidx.car.app.navigation.model.MapWithContentTemplate
 import dtt.a800s.camera.CameraSide
 import java.time.ZoneId
 
@@ -23,8 +22,8 @@ import java.time.ZoneId
  * as `androidx.car.app.minCarApiLevel`.
  *
  * Template budget (template-restrictions): Home is a `GridTemplate` refreshed in place, the
- * camera view a `PaneTemplate` refreshed in place, and Not an event a `MessageTemplate` that
- * pops back. The deepest task is Home → camera view or Home → confirm: two of the five steps.
+ * camera view a `MapWithContentTemplate` (a `PaneTemplate` card beside the live video) refreshed
+ * in place, and Not an event a `MessageTemplate` that pops back. The deepest task is Home → camera view or Home → confirm: two of the five steps.
  */
 class CarTemplates(private val icon: (CarIconId) -> CarIcon) {
 
@@ -33,7 +32,7 @@ class CarTemplates(private val icon: (CarIconId) -> CarIcon) {
         val items = ItemList.Builder()
         for (t in home.visibleTiles(gridLimit)) {
             val b = GridItem.Builder().setTitle(t.title).setText(t.text).setImage(icon(t.icon), GridItem.IMAGE_TYPE_ICON)
-            if (t.command != CarCommand.NONE) b.setOnClickListener(listener(t.parkedOnly) { onCommand(t.command) })
+            if (t.command != CarCommand.NONE) b.setOnClickListener { onCommand(t.command) }
             items.addItem(b.build())
         }
         val fab = Action.Builder()
@@ -75,45 +74,29 @@ class CarTemplates(private val icon: (CarIconId) -> CarIcon) {
             .build()
 
     /**
-     * AutoLive / AutoSplitLive boards, as far as templates go: a still picture (no video surface
-     * for this category), Front/Rear and Lock clip. [image] is drawn only when [gate] is OPEN.
-     * The header and row titles never change, so each new still is a refresh, not a new step.
+     * AutoLive / AutoSplitLive boards (UI-11): the live rear view on the car's map surface
+     * (`MapWithContentTemplate`, POI category, `MAP_TEMPLATES` + `ACCESS_SURFACE`), works while
+     * driving. The video is drawn by the app on the surface ([CarVideoSurface]); this template is
+     * the content card beside it: which camera and why it isn't live, the camera's status,
+     * storage and heat ([CarModel.rearCard]), Lock clip and the other camera. Header and row titles
+     * never change, so each update is a refresh, not a new step.
      */
-    fun cameraView(
-        gate: GateState,
-        side: CameraSide,
-        image: CarIcon?,
-        /** Why there is no picture although the gate is open (no signal, too hot, not connected). */
-        detail: String?,
-        onSwitch: () -> Unit,
-        onMark: () -> Unit,
-    ): PaneTemplate {
-        val where = if (side == CameraSide.FRONT) "Front" else "Rear"
-        val row = Row.Builder().setTitle(PARKED_ONLY).addText(ParkedGate.message(gate))
-        if (gate == GateState.OPEN) {
-            row.addText(
-                when {
-                    detail != null -> "$where camera · $detail"
-                    image == null -> "$where camera · loading…"
-                    else -> "$where camera · still picture"
-                },
-            )
-        }
-        val pane = Pane.Builder().addRow(row.build())
-        if (gate == GateState.OPEN && image != null) pane.setImage(image)
-        pane.addAction(Action.Builder().setTitle("Lock clip").setIcon(icon(CarIconId.LOCK)).setFlags(Action.FLAG_PRIMARY).setOnClickListener(onMark).build())
-        pane.addAction(Action.Builder().setTitle(if (side == CameraSide.FRONT) "Rear" else "Front").setOnClickListener(onSwitch).build())
-        return PaneTemplate.Builder(pane.build())
+    fun rearView(view: String, card: Pair<String, String>, side: CameraSide, onSwitch: () -> Unit, onMark: () -> Unit): MapWithContentTemplate {
+        val pane = Pane.Builder()
+            .addRow(Row.Builder().setTitle(LIVE_VIEW).addText(view).build())
+            .addRow(Row.Builder().setTitle(TileKey.STATUS.title).addText(card.first).build())
+            .addRow(Row.Builder().setTitle(STORAGE_HEAT).addText(card.second).build())
+            .addAction(Action.Builder().setTitle("Lock clip").setIcon(icon(CarIconId.LOCK)).setFlags(Action.FLAG_PRIMARY).setOnClickListener(onMark).build())
+            .addAction(Action.Builder().setTitle(if (side == CameraSide.FRONT) "Rear" else "Front").setOnClickListener(onSwitch).build())
+            .build()
+        val content = PaneTemplate.Builder(pane)
             .setHeader(Header.Builder().setTitle(TileKey.CAMERA_VIEW.title).setStartHeaderAction(Action.BACK).build())
             .build()
-    }
-
-    private fun listener(parkedOnly: Boolean, block: () -> Unit): OnClickListener {
-        val l = OnClickListener { block() }
-        return if (parkedOnly) ParkedOnlyOnClickListener.create(l) else l
+        return MapWithContentTemplate.Builder().setContentTemplate(content).build()
     }
 
     companion object {
-        const val PARKED_ONLY = "Parked only"
+        const val LIVE_VIEW = "Live view"
+        const val STORAGE_HEAT = "Storage · heat"
     }
 }

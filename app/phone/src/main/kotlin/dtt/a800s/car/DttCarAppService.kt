@@ -2,10 +2,13 @@ package dtt.a800s.car
 
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.util.Log
+import androidx.car.app.AppManager
 import androidx.car.app.CarAppService
 import androidx.car.app.CarContext
 import androidx.car.app.CarToast
 import androidx.car.app.Screen
+import androidx.car.app.ScreenManager
 import androidx.car.app.Session
 import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Template
@@ -18,36 +21,27 @@ import androidx.lifecycle.repeatOnLifecycle
 import dtt.a800s.AppContainer
 import dtt.a800s.DttApp
 import dtt.a800s.R
-import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraEvent
-import dtt.a800s.camera.CameraSide
-import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
-import dtt.a800s.camera.Still
-import dtt.a800s.camera.StillSize
 import dtt.a800s.connection.CameraConnectionService
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import java.time.ZoneId
 
 /**
- * Android Auto (UI-6, UI-7, UI-8): a templated IoT car app (Car App Library 1.8, Car API 7+).
- * Status, Mark this moment, Photo, Mic and Not an event while driving; alerts as heads-up
- * notifications; a parked-only camera view that shows still pictures, never video.
+ * Android Auto (UI-6, UI-8, UI-11): a templated car app in the POI category (Car App Library 1.8,
+ * Car API 7+), so it may draw on the car's map surface while Google Maps keeps its own pane.
+ * Status, Mark this moment, Photo, Mic and Not an event; alerts as heads-up notifications; the
+ * live rear view (camera view) on the map surface, while parked or driving.
  * See app/README.md "Android Auto" for the board mapping, the limits and the DHU steps.
  */
 class DttCarAppService : CarAppService() {
@@ -67,7 +61,6 @@ class CarEnv(val carContext: CarContext, val app: AppContainer) {
     val actions = CarActions(app.repository, session)
     val templates = CarTemplates(CarIcons.provider(carContext))
     val lastImpact = MutableStateFlow<LastImpact?>(null)
-    val speed = CarSpeedSource(carContext)
     val zone: ZoneId get() = ZoneId.systemDefault()
 
     fun toast(text: String) {
@@ -76,6 +69,17 @@ class CarEnv(val carContext: CarContext, val app: AppContainer) {
 }
 
 class DttCarSession : Session() {
+    /**
+     * The host sends the launch intent again when the app is opened from the car's launcher while
+     * this session is alive. The session and its screen stack outlive leaving the app (switching
+     * to Maps, the dashboard or the launcher), so without this the app reopened on whatever was
+     * last shown, e.g. the camera view, with no tap on its tile (seen in the DHU). Back to Home.
+     */
+    override fun onNewIntent(intent: Intent) {
+        Log.d("DttCar", "new intent ${intent.action} ${intent.component?.shortClassName}; back to Home")
+        carContext.getCarService(ScreenManager::class.java).popToRoot()
+    }
+
     override fun onCreateScreen(intent: Intent): Screen {
         val env = CarEnv(carContext, (carContext.applicationContext as DttApp).container)
         val session = env.session
@@ -175,15 +179,10 @@ class CarHomeScreen(private val env: CarEnv) : Screen(env.carContext) {
         }
     }
 
-    /** Runs only via ParkedOnlyOnClickListener, i.e. the host says the car is parked. */
+    /** UI-11: parked or driving. Not connected or no live feature: says why instead. */
     private fun openCameraView() {
         env.actions.blocker(CarCommand.CAMERA_VIEW)?.let { return env.toast(it) }
-        val screen = CarCameraViewScreen(env)
-        screenManager.push(screen)
-        if (!env.speed.permitted()) {
-            // Opens the permission dialog on the phone; the host only allows it while parked.
-            carContext.requestPermissions(listOf(CarSpeedSource.CAR_SPEED)) { _, _ -> screen.restartSpeed() }
-        }
+        screenManager.push(CarRearViewScreen(env))
     }
 
     private companion object {
@@ -222,92 +221,65 @@ class CarNotEventScreen(private val env: CarEnv, private val last: LastImpact) :
 }
 
 /**
- * UI-7 camera view (AutoLive): opened only while parked (host-enforced), shows a still picture
- * only while [ParkedGate] is OPEN, and closes itself when the car moves. Stills follow API §6:
- * every `Dtt-Refresh-S` (2–5 s), only while this screen is visible.
+ * UI-11 camera view (AutoLive): the live picture on the car's map surface, rear camera first,
+ * while parked or driving. The stream runs only while this screen is started and the host's
+ * Surface exists, and reconnects by itself ([RearViewFeed], [RearViewPolicy]).
  */
-@OptIn(ExperimentalCoroutinesApi::class)
-class CarCameraViewScreen(private val env: CarEnv) : Screen(env.carContext) {
-    private val gate = ParkedGate()
-    private val speedEpoch = MutableStateFlow(0)
-    private val side = MutableStateFlow(CameraSide.FRONT)
-    private var state = GateState.WAITING
-    private var image: androidx.car.app.model.CarIcon? = null
-    private var detail: String? = null
+class CarRearViewScreen(private val env: CarEnv) : Screen(env.carContext) {
+    private val video = CarVideoSurface(carContext)
+    private val feed = RearViewFeed(env.session, env.app.repository, video.player)
+    private val appManager = carContext.getCarService(AppManager::class.java)
 
     init {
+        appManager.setSurfaceCallback(video)
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                appManager.setSurfaceCallback(null)
+                video.release()
+            }
+        })
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { feed.run(video.available) }
+        }
+        lifecycleScope.launch {
+            feed.status.collect { s -> video.show(s.live, s.note, s.still) }
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                val speed = speedEpoch.flatMapLatest { env.speed.readings().map<SpeedReading, SpeedReading?> { it }.onStart { emit(null) } }
-                combine(speed, env.session.state) { r, s -> gate.evaluate(r, s) }
-                    .distinctUntilChanged()
-                    .combine(side) { g, sd -> g to sd }
-                    .collectLatest { (g, sd) ->
-                        state = g
-                        if (g != GateState.OPEN) {
-                            image = null // fail closed: drop the picture before anything else
-                            detail = null
-                            invalidate()
-                            if (g == GateState.MOVING) close()
-                            return@collectLatest
-                        }
-                        stills(sd)
-                    }
+                while (true) {
+                    delay(LATENCY_LOG_MS)
+                    video.player.latency()?.let { Log.i(TAG, "rear view latency p50 ${it.p50Ms} ms, p95 ${it.p95Ms} ms, max ${it.maxMs} ms, ${it.frames} frames, ${it.dropped} dropped; ${feed.streamsStarted} streams") }
+                }
             }
         }
-    }
-
-    fun restartSpeed() {
-        speedEpoch.value++
-    }
-
-    private fun close() {
-        env.toast("Camera view closed: the car is moving")
-        if (screenManager.top === this) screenManager.pop() else screenManager.remove(this)
-    }
-
-    private suspend fun stills(sd: CameraSide) {
-        var etag: String? = null
-        while (true) {
-            val wait = try {
-                when (val st = env.app.repository.still(sd, StillSize.SMALL, etag)) {
-                    is Still.Frame -> {
-                        etag = st.etag
-                        image = CarIcons.still(st.jpeg)
-                        detail = null
-                        invalidate()
-                        st.refreshS
-                    }
-                    is Still.NotModified -> st.refreshS
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CameraApiException) {
-                image = null
-                detail = when (e.code) {
-                    ErrorCodes.CAMERA_UNAVAILABLE -> "No signal from this camera"
-                    ErrorCodes.HEAT -> "Too hot for pictures"
-                    ErrorCodes.NOT_SUPPORTED -> CarModel.NOT_AVAILABLE
-                    else -> CarModel.NOT_CONNECTED
-                }
-                invalidate()
-                5
-            } catch (_: Exception) {
-                image = null
-                detail = CarModel.NOT_CONNECTED
-                invalidate()
-                5
+        lifecycleScope.launch {
+            // The host delays templates that refresh "too often" (seen in the DHU while driving), so
+            // the card changes only with its words and at most every few seconds.
+            combine(feed.status.map(RearViewFeed::describe), feed.side, env.session.connection, env.session.state) { a, b, c, d ->
+                listOf(a, b, CarModel.rearCard(CarInputs(c, d, env.session.features.value, null, env.zone)))
             }
-            delay(wait.coerceIn(2, 5) * 1_000L)
+                .distinctUntilChanged()
+                .conflate()
+                .collect {
+                    invalidate()
+                    delay(MIN_REFRESH_MS)
+                }
         }
     }
 
     override fun onGetTemplate(): Template {
-        val g = state
-        return env.templates.cameraView(
-            g, side.value, if (g == GateState.OPEN) image else null, detail,
-            onSwitch = { side.value = if (side.value == CameraSide.FRONT) CameraSide.REAR else CameraSide.FRONT },
+        val s = env.session
+        val card = CarModel.rearCard(CarInputs(s.connection.value, s.state.value, s.features.value, env.lastImpact.value, env.zone))
+        return env.templates.rearView(
+            RearViewFeed.describe(feed.status.value), card, feed.side.value,
+            onSwitch = { feed.switchSide() },
             onMark = { lifecycleScope.launch { env.toast(env.actions.run(CarCommand.MARK)) } },
         )
+    }
+
+    private companion object {
+        const val TAG = "DttLive"
+        const val MIN_REFRESH_MS = 4_000L
+        const val LATENCY_LOG_MS = 30_000L
     }
 }

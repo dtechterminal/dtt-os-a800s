@@ -20,6 +20,9 @@
     <!-- Triggers (UI-6) hold the link in a foreground service of type connectedDevice. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Android Auto media card (UI-11 variant A): Media3 keeps a "playing" session in the
+         foreground. No audio is ever played and audio focus is never requested. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- With a CDM association, lets car Bluetooth and Android Auto start the service from the background. -->
     <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
@@ -28,9 +31,11 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- Android Auto camera view (UI-7): the car's speed from the host (CarInfo), so the parked-only
-         view closes when the car moves. Requested from the car screen, only while parked. -->
-    <uses-permission android:name="com.google.android.gms.permission.CAR_SPEED" />
+    <!-- Android Auto rear view (UI-11): MapWithContentTemplate (POI category) and the map surface
+         the live video is drawn on. MAP_TEMPLATES, not NAVIGATION_TEMPLATES: this is not a
+         navigation app, so Google Maps keeps its own pane. -->
+    <uses-permission android:name="androidx.car.app.MAP_TEMPLATES" />
+    <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" />
 
     <application
         android:name=".DttApp"
@@ -95,7 +100,7 @@
                 android:resource="@xml/camera_widget_info" />
         </receiver>
 
-        <!-- Android Auto (UI-6/7/8): templated IoT car app; camera view parked-only. Exported without a
+        <!-- Android Auto (UI-6/8/11): templated POI car app; live rear view on the map surface. Exported without a
              permission by design: the car host binds it, and DttCarAppService's HostValidator
              accepts only the Android Auto host certificates in release builds. -->
         <service
@@ -106,7 +111,29 @@
             android:icon="@mipmap/ic_launcher">
             <intent-filter>
                 <action android:name="androidx.car.app.CarAppService" />
-                <category android:name="androidx.car.app.category.IOT" />
+                <category android:name="androidx.car.app.category.POI" />
+            </intent-filter>
+        </service>
+        <!-- Android Auto media source (UI-11 variant A): rear stills as the media card's album art.
+             Exported by design (Android Auto binds it); RearMediaService accepts only Android
+             Auto, system controllers and this app. Off by default: Android Auto shows one app per
+             package, so Settings › Android Auto turns this on and DttCarAppService off (AutoMode). -->
+        <service
+            android:name=".media.RearMediaService"
+            android:enabled="false"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback"
+            android:label="@string/media_app_name"
+            android:icon="@mipmap/ic_launcher"
+            tools:ignore="ExportedService">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+            <!-- Voice: "play the rear camera on A800S rear" (RearMedia.sideForQuery). -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
         <meta-data

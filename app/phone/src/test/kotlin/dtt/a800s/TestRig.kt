@@ -28,11 +28,13 @@ class TestRig(
     val scope: TestScope,
     pairingMode: Boolean = true,
     bssid: (() -> String)? = null,
+    liveSessionLimitMs: Long = 10 * 60_000L,
 ) {
     val clock: () -> Instant = { T0.plusMillis(scope.testScheduler.currentTime) }
     val fake = FakeCameraRepository(
         TestFrames, scope.backgroundScope, clock, ZONE,
-        FakeCameraRepository.Config(latencyMs = 0, simulateDriving = false, markWindowMs = 1_000, startInPairingMode = pairingMode),
+        FakeCameraRepository.Config(latencyMs = 0, simulateDriving = false, markWindowMs = 1_000, startInPairingMode = pairingMode,
+            liveSessionLimitMs = liveSessionLimitMs),
     )
     val link = SimulatedCameraLink(fake, joinDelayMs = 0, reportedBssid = bssid ?: { fake.bssid })
     val store = InMemoryPairingStore()

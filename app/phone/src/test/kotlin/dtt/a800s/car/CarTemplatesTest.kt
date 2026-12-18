@@ -5,6 +5,8 @@ import androidx.car.app.model.CarIcon
 import androidx.car.app.model.GridItem
 import androidx.car.app.model.GridTemplate
 import androidx.car.app.model.OnClickDelegate
+import androidx.car.app.model.PaneTemplate
+import androidx.car.app.navigation.model.MapWithContentTemplate
 import dtt.a800s.T0
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraState
@@ -82,10 +84,9 @@ class CarTemplatesTest {
     }
 
     @Test
-    fun onlyCameraViewIsParkedOnly() {
+    fun nothingIsParkedOnly() {
         val t = templates.home(home(), 100) { }
-        val parked = items(t).filter { it.onClickDelegate?.isParkedOnly == true }.map { it.title.toString() }
-        assertEquals(listOf("Camera view"), parked)
+        assertTrue(items(t).none { it.onClickDelegate?.isParkedOnly == true }, "UI-11: the camera view works while driving")
         assertFalse(t.actions.single().onClickDelegate!!.isParkedOnly, "Lock clip works while driving")
     }
 
@@ -98,28 +99,39 @@ class CarTemplatesTest {
         assertNull(items(templates.home(home(), 6) { }).first().onClickDelegate, "no action on the status tile when connected")
     }
 
+    private fun rear(side: CameraSide = CameraSide.REAR, onSwitch: () -> Unit = {}, onMark: () -> Unit = {}) =
+        templates.rearView("Rear camera · live", CarModel.rearCard(CarInputs(connected, recording, Feature.entries.toSet(), null, zone)), side, onSwitch, onMark)
+
     @Test
-    fun cameraViewShowsAPictureOnlyWhenTheGateIsOpen() {
-        for (g in GateState.entries) {
-            val p = templates.cameraView(g, CameraSide.FRONT, CarIcon.APP_ICON, null, {}, {})
-            if (g == GateState.OPEN) assertNotNull(p.pane!!.image) else assertNull(p.pane!!.image, "no imagery when $g")
-            assertEquals(CarTemplates.PARKED_ONLY, p.pane!!.rows.single().title.toString())
-            assertEquals("Camera view", p.header!!.title.toString())
-        }
+    fun cameraViewIsAPaneBesideTheLiveVideo() {
+        val t = rear()
+        val pane = t.contentTemplate as PaneTemplate
+        assertEquals("Camera view", pane.header!!.title.toString())
+        assertEquals(listOf(CarTemplates.LIVE_VIEW, "Camera", CarTemplates.STORAGE_HEAT), pane.pane!!.rows.map { it.title.toString() })
+        assertEquals("Rear camera · live", pane.pane!!.rows[0].texts.single().toString())
+        assertTrue(pane.pane!!.rows[1].texts.single().toString().startsWith("Recording"))
+        assertNull(pane.pane!!.image, "the picture is on the map surface, not in the card")
     }
 
     @Test
     fun cameraViewActionsAreLockClipAndTheOtherCamera() {
         var marked = 0
         var switched = 0
-        val p = templates.cameraView(GateState.OPEN, CameraSide.FRONT, CarIcon.APP_ICON, null, { switched++ }, { marked++ })
-        val (lock, other) = p.pane!!.actions
+        val (lock, other) = (rear(onSwitch = { switched++ }, onMark = { marked++ }).contentTemplate as PaneTemplate).pane!!.actions
         assertEquals("Lock clip", lock.title.toString())
-        assertEquals("Rear", other.title.toString())
+        assertEquals("Front", other.title.toString(), "rear by default: the button offers the front camera")
         click(lock.onClickDelegate)
         click(other.onClickDelegate)
         assertEquals(1 to 1, marked to switched)
-        assertEquals("Front", templates.cameraView(GateState.OPEN, CameraSide.REAR, null, null, {}, {}).pane!!.actions[1].title.toString())
+        assertEquals("Rear", (rear(CameraSide.FRONT).contentTemplate as PaneTemplate).pane!!.actions[1].title.toString())
+    }
+
+    @Test
+    fun cameraViewTitlesStayTheSameSoUpdatesAreRefreshes() {
+        fun titles(t: MapWithContentTemplate) = (t.contentTemplate as PaneTemplate).let { p -> listOf(p.header!!.title.toString()) + p.pane!!.rows.map { it.title.toString() } }
+        val a = titles(rear())
+        val b = titles(templates.rearView("Front · Reconnecting…", CarModel.rearCard(CarInputs(ConnectionState.Connecting(2), null, emptySet(), null, zone)), CameraSide.FRONT, {}, {}))
+        assertEquals(a, b)
     }
 
     @Test

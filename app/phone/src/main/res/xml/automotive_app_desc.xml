@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- template: the Car App Library app (DttCarAppService, POI). media: the rear-still media source
+     (RearMediaService, UI-11 variant A). -->
 <automotiveApp>
     <uses name="template" />
+    <uses name="media" />
 </automotiveApp>

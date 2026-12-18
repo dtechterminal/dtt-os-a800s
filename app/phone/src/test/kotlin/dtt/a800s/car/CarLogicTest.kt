@@ -8,6 +8,7 @@ import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.Feed
 import dtt.a800s.camera.FeedState
+import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Gps
 import dtt.a800s.camera.GpsFix
 import dtt.a800s.camera.Power
@@ -25,44 +26,84 @@ import kotlinx.coroutines.test.runTest
 import org.testng.annotations.Test
 import java.time.ZoneId
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class ParkedGateTest {
-    private val gate = ParkedGate()
+class RearViewPolicyTest {
+    private fun retry(code: String?, attempt: Int = 0) = RearViewPolicy.next(code, attempt) as RearViewPolicy.Next.Retry
 
     @Test
-    fun failsClosedOnAnythingButAKnownStop() {
-        assertEquals(GateState.WAITING, gate.evaluate(null), "no reading yet")
-        assertEquals(GateState.NO_SIGNAL, gate.evaluate(SpeedReading.Unknown))
-        assertEquals(GateState.NO_SIGNAL, gate.evaluate(SpeedReading.Unavailable))
-        assertEquals(GateState.NO_PERMISSION, gate.evaluate(SpeedReading.NoPermission))
-        assertEquals(GateState.MOVING, gate.evaluate(SpeedReading.Known(Float.NaN)))
-        assertEquals(GateState.OPEN, gate.evaluate(SpeedReading.Known(0f)))
+    fun plannedStopsReconnectAtOnce() {
+        for (code in listOf(ErrorCodes.SESSION_LIMIT, "recorder_restart", "stream_restart")) {
+            assertEquals(RearViewPolicy.PLANNED_RETRY_MS, retry(code).afterMs, code)
+            assertFalse(retry(code).stills, "no stills for a quarter of a second")
+        }
     }
 
     @Test
-    fun anyMotionCloses() {
-        assertEquals(GateState.MOVING, gate.evaluate(SpeedReading.Known(1.2f)))
-        assertEquals(GateState.MOVING, gate.evaluate(SpeedReading.Known(-0.8f)), "reversing is moving")
-        assertEquals(GateState.OPEN, gate.evaluate(SpeedReading.Known(0.2f)), "sensor noise at a standstill")
+    fun aDroppedLinkBacksOffShortly() {
+        assertEquals(listOf(500L, 1_000L, 2_000L, 4_000L, 8_000L, 8_000L), (0..5).map { retry(null, it).afterMs })
+        for (code in listOf(ErrorCodes.NOT_CONNECTED, ErrorCodes.SLOW_CLIENT, RearViewPolicy.STALLED)) {
+            assertEquals(500L, retry(code).afterMs, code)
+            assertEquals(RearViewPolicy.RECONNECTING, retry(code).note)
+        }
+        assertEquals(1_000L, retry(ErrorCodes.SESSION_LIMIT, attempt = 1).afterMs, "a planned stop that keeps failing backs off too")
     }
 
     @Test
-    fun theCameraGpsCanCloseButNeverOpen() {
-        val moving = CameraState(gps = Gps(GpsFix.FIX_3D, 9, 1.0, 2.0, speedMps = 8.0))
-        val parked = CameraState(gps = Gps(GpsFix.FIX_3D, 9, 1.0, 2.0, speedMps = 0.4))
-        val noFix = CameraState(gps = Gps(GpsFix.NONE, 0, speedMps = 30.0))
-        assertEquals(GateState.MOVING, gate.evaluate(SpeedReading.Known(0f), moving))
-        assertEquals(GateState.OPEN, gate.evaluate(SpeedReading.Known(0f), parked))
-        assertEquals(GateState.OPEN, gate.evaluate(SpeedReading.Known(0f), noFix), "a speed without a fix is ignored")
-        assertEquals(GateState.NO_SIGNAL, gate.evaluate(SpeedReading.Unavailable, parked), "a parked camera does not open the gate")
+    fun heatWaitsUntilTheCameraAllowsLive() {
+        val n = RearViewPolicy.next(ErrorCodes.HEAT, 0)
+        assertTrue(n is RearViewPolicy.Next.WaitForCool)
+        assertTrue(n.note.contains("hot"), n.note)
     }
 
     @Test
-    fun everyClosedStateSaysWhy() {
-        for (g in GateState.entries) assertTrue(ParkedGate.message(g).isNotBlank())
+    fun aRevokedKeyStopsAndSaysPairAgain() {
+        for (code in listOf(ErrorCodes.REVOKED, ErrorCodes.UNKNOWN_KEY, ErrorCodes.AUTH_REQUIRED, "session_expired")) {
+            assertEquals(RearViewPolicy.Next.Stop("Pair again on your phone"), RearViewPolicy.next(code, 0), code)
+        }
+    }
+
+    @Test
+    fun refusalsWaitForTheCameraAndShowStills() {
+        val busy = retry(ErrorCodes.TOO_MANY_VIEWERS)
+        assertEquals(5_000L, busy.afterMs, "Retry-After: 5")
+        assertTrue(busy.stills)
+        assertEquals(8_000L, retry(ErrorCodes.TOO_MANY_VIEWERS, 9).afterMs)
+        assertEquals(5_000L, retry(ErrorCodes.CAMERA_UNAVAILABLE).afterMs)
+        assertEquals(5_000L, retry("something_new").afterMs, "unknown codes retry, slowly")
+        assertTrue(RearViewPolicy.next(ErrorCodes.NOT_SUPPORTED, 0) is RearViewPolicy.Next.Stop)
+    }
+}
+
+class LetterboxTest {
+    @Test
+    fun widePictureInATallAreaGetsBarsTopAndBottom() {
+        assertEquals(Box(10, 155, 400, 225), Letterbox.fit(Box(10, 20, 400, 495), 640, 360))
+    }
+
+    @Test
+    fun widePictureInAWiderAreaGetsBarsLeftAndRight() {
+        assertEquals(Box(456, 8, 1100, 619), Letterbox.fit(Box(420, 8, 1172, 619), 1920, 1080))
+    }
+
+    @Test
+    fun neverStretchesAndStaysInside() {
+        for ((w, h) in listOf(640 to 360, 1920 to 1080, 640 to 480, 1080 to 1920, 3 to 1)) {
+            val area = Box(300, 40, 700, 560)
+            val b = Letterbox.fit(area, w, h)
+            assertTrue(b.left >= area.left && b.top >= area.top && b.left + b.width <= area.left + area.width && b.top + b.height <= area.top + area.height, "$w×$h → $b")
+            assertEquals(w.toDouble() / h, b.width.toDouble() / b.height, 0.01, "aspect kept for $w×$h")
+            assertTrue(b.width == area.width || b.height == area.height, "fills one side")
+        }
+    }
+
+    @Test
+    fun unknownSizeIsSixteenByNineAndEmptyAreasAreEmpty() {
+        assertEquals(Letterbox.fit(Box(0, 0, 800, 800), 16, 9), Letterbox.fit(Box(0, 0, 800, 800), 0, 0))
+        assertEquals(0, Letterbox.fit(Box(5, 5, 0, 300), 640, 360).width)
     }
 }
 
@@ -88,7 +129,7 @@ class CarModelTest {
         assertEquals("41° · Normal", text(h, TileKey.HEAT))
         assertEquals("Muted", text(h, TileKey.MIC))
         assertEquals(CarIconId.MIC_OFF, h.tiles.single { it.key == TileKey.MIC }.icon)
-        assertEquals("When parked", text(h, TileKey.CAMERA_VIEW))
+        assertEquals("Live · rear", text(h, TileKey.CAMERA_VIEW))
         assertEquals("3D fix · 9 sat", text(h, TileKey.GPS))
         assertEquals("Car power", text(h, TileKey.POWER))
         assertEquals("No recent impact", text(h, TileKey.NOT_EVENT))
@@ -118,11 +159,20 @@ class CarModelTest {
     }
 
     @Test
+    fun rearCardChangesOnlyWithItsWords() {
+        fun card(c: Double) = CarModel.rearCard(CarInputs(connected, state.copy(thermal = Thermal(0, "normal", 50.0, c, emptySet())), Feature.entries.toSet(), null, zone))
+        assertEquals(card(40.2), card(41.7), "temperatures drift every second; the host would delay the template")
+        assertTrue(card(40.0).second.endsWith("heat normal"), card(40.0).second)
+        assertTrue(card(40.0).first.startsWith("Recording"))
+        assertEquals("–", CarModel.rearCard(CarInputs(ConnectionState.Connecting(1), state, Feature.entries.toSet(), null, zone)).second.substringBefore(" "))
+    }
+
+    @Test
     fun missingFeaturesAreSaid() {
         val h = CarModel.home(CarInputs(connected, state, setOf(Feature.EVENTS, Feature.STILL, Feature.MOMENTS, Feature.SETTINGS), null, zone))
         assertEquals(CarModel.NOT_AVAILABLE, text(h, TileKey.PHOTO))
         assertEquals(CarModel.NOT_AVAILABLE, text(h, TileKey.NOT_EVENT))
-        assertEquals("When parked", text(h, TileKey.CAMERA_VIEW))
+        assertEquals(CarModel.NOT_AVAILABLE, text(h, TileKey.CAMERA_VIEW), "the camera view needs live, not stills")
     }
 
     @Test

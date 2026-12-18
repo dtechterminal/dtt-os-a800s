@@ -93,6 +93,10 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.car.app)
     implementation(libs.car.app.projected)
+    // Android Auto media card (UI-11 variant A): a MediaLibraryService whose artwork is the newest
+    // rear still. Media3 is Apache-2.0 and brings androidx.media and Guava (Apache-2.0).
+    implementation(libs.media3.session)
+    implementation(libs.media3.common)
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
     // Maps (README "Maps"): MapLibre Native, BSD-2-Clause. Brings OkHttp/Okio, Timber, Gson and

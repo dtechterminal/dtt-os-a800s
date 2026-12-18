@@ -17,6 +17,7 @@
     <string name="tap_to_connect">Tap to connect</string>
     <string name="tap_to_pair">Tap to pair</string>
     <string name="tile_label">A800S</string>
+    <string name="media_app_name">A800S rear</string>
     <string name="widget_description">Camera status and Connect</string>
     <string name="car_app_name">DTT A800S</string>
 </resources>
