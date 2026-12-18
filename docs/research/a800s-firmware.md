@@ -44,11 +44,11 @@ The only functional change: `libzkgui.so` raises the year cap from 2026 to 2037 
 
 ## Known images (checked 18 Dec 2026)
 
-70mai ships firmware only through its app's OTA; there is no official download page. Newest official version found: 2.2.31ww. Images are kept outside the repo.
+70mai ships firmware only through its app's OTA; there is no official download page. Newest official version found: 2.2.31ww (the 70mai app offered the same image on 18 Dec 2026). Images are kept outside the repo.
 
 | Build | PackTime | `FW_DR2800.bin` sha256 | Source |
 |---|---|---|---|
-| Stock 2.2.31ww (OTA capture) | 20260204112820 | `82f36778c2e80f1750edef8a31dd8f2bad3a89b8b0eeb9ae26d7579be677ef5c` | 350d repo `Firmware/FW_DR2800_2.2.31ww_OTA.zip` |
+| Stock 2.2.31ww (OTA capture) | 20260204112820 | `82f36778c2e80f1750edef8a31dd8f2bad3a89b8b0eeb9ae26d7579be677ef5c` | 350d repo `Firmware/FW_DR2800_2.2.31ww_OTA.zip`. **Confirmed stock on 18 Dec 2026:** byte-identical to the file the 70mai app (`com.banyac.midrive.app.intl`) downloaded for the owner's camera, `Android/data/…/files/ota/dashcam/OTA_1174_FULL_39001003user_2.3.31ww_full.bin` (the app labels it 2.3.31ww). |
 | 350d custom 2.2.31ww, 24 Aug 2026 (newest) | 20260824145138 | `fe932ca8ff964bf2d69d1d824f7544345018e5152f86b05a57905e4a07ad3707` | 350d repo `Firmware/FW_DR2800_2.2.31ww.zip` |
 | 350d custom 2.2.31ww, 21 Aug 2026 | 20260821121436 | `3bf2c8cd860d3655731a70e2ad474fa92ff295e7cd96d4e63a09233432feb5c2` | 350d GitHub release `2.2.31ww` |
 | hsnk2011 "official 2.2.31ww recovery" (modified, not stock) | 20261104191919 | `abb84b70c7a0c2bf680b32f31ea9e1638b1b6522cc350c7a89d84b3c79a36d51` | hsnk2011/70mai-a800s-map-firmware v3.9.1 |
