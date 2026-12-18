@@ -3,8 +3,8 @@
 //!
 //!   voicegen render [--lang en|hi] [--only ID[,ID..]] [--dry-run] [--gap-ms N]
 //!   voicegen render --import DIR --label NAME [--lang ..] [--only ..]
-//!   voicegen check [--allow-missing]
-//!   voicegen pack [--lang en|hi]     (after check passes: one DTTVOX01 pack per language)
+//!   voicegen check [--lang en|hi] [--allow-missing]
+//!   voicegen pack [--lang en|hi]     (after check passes for those languages: one DTTVOX01 pack each)
 //!   voicegen decode IN.wav OUT.wav
 
 mod audio;
@@ -275,14 +275,15 @@ fn save(root: &Path, man: &Manifest) -> Result<(), String> {
     std::fs::write(root.join("voice/clips/manifest.json"), s).map_err(|e| e.to_string())
 }
 
-/// Offline consistency check: every catalogue clip has a current, intact file.
-fn check(root: &Path, allow_missing: bool) -> Result<(), String> {
+/// Offline consistency check: every catalogue clip in `langs` has a current, intact file.
+fn check(root: &Path, langs: &[String], allow_missing: bool) -> Result<(), String> {
     let (cat, man) = load(root)?;
     let (mut missing, mut problems) = (Vec::new(), Vec::new());
     if !man.clips.is_empty() && man.format != FORMAT {
         problems.push(format!("manifest format {} is not {FORMAT}", man.format));
     }
-    for lang in LANGS {
+    for lang in langs {
+        let lang = lang.as_str();
         for c in &cat.clips {
             let Some(e) = man.clips.get(lang).and_then(|m| m.get(&c.id)) else {
                 missing.push(format!("{lang}/{}", c.id));
@@ -325,7 +326,7 @@ fn check(root: &Path, allow_missing: bool) -> Result<(), String> {
             }
         }
     }
-    let total = cat.clips.len() * LANGS.len();
+    let total = cat.clips.len() * langs.len();
     eprintln!(
         "{} of {total} clips present, {} missing, {} problems",
         total - missing.len(),
@@ -361,7 +362,7 @@ fn pack_path(root: &Path, cat: &Catalog, lang: &str) -> PathBuf {
 
 /// Builds `DTTVOX01` packs from the checked clips (API §10.6, dtt_core::voicepack).
 fn pack(root: &Path, langs: &[String]) -> Result<(), String> {
-    check(root, false)?;
+    check(root, langs, false)?;
     let (cat, man) = load(root)?;
     for lang in langs {
         let entries = &man.clips[lang.as_str()];
@@ -400,7 +401,7 @@ fn run() -> Result<(), String> {
     let o = parse_opts(rest)?;
     match cmd.as_str() {
         "render" => render(&find_root()?, &o),
-        "check" => check(&find_root()?, o.allow_missing),
+        "check" => check(&find_root()?, &o.langs, o.allow_missing),
         "pack" => pack(&find_root()?, &o.langs),
         "decode" => {
             let [inp, out] = o.rest.as_slice() else {
@@ -439,13 +440,14 @@ mod tests {
         d
     }
 
-    /// Import path end to end: synthetic 24 kHz "speech" for every clip, rendered, then checked.
-    #[test]
-    fn import_render_then_check_then_detect_stale_and_tamper() {
-        let root = tmp_root("import");
-        let src = root.join("import");
+    fn all_langs() -> Vec<String> {
+        LANGS.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Synthetic 24 kHz "speech" for every clip in `langs`, laid out the way `--import` reads it.
+    fn write_import(src: &Path, langs: &[&str]) {
         let cat = Catalog::parse(include_str!("../../../voice/catalog.toml")).unwrap();
-        for lang in LANGS {
+        for &lang in langs {
             std::fs::create_dir_all(src.join(lang)).unwrap();
             for (i, c) in cat.clips.iter().enumerate() {
                 let n = 24_000 / 2;
@@ -467,11 +469,21 @@ mod tests {
                 .unwrap();
             }
         }
+    }
+
+    /// Import path end to end: synthetic 24 kHz "speech" for every clip, rendered, then checked.
+    #[test]
+    fn import_render_then_check_then_detect_stale_and_tamper() {
+        let root = tmp_root("import");
+        let src = root.join("import");
+        let cat = Catalog::parse(include_str!("../../../voice/catalog.toml")).unwrap();
+        let all = all_langs();
+        write_import(&src, &LANGS);
         assert!(
-            check(&root, true).is_ok(),
+            check(&root, &all, true).is_ok(),
             "empty manifest is fine with --allow-missing"
         );
-        assert!(check(&root, false).is_err());
+        assert!(check(&root, &all, false).is_err());
 
         let o = parse_opts(&[
             "--import".into(),
@@ -481,7 +493,7 @@ mod tests {
         ])
         .unwrap();
         render(&root, &o).unwrap();
-        check(&root, false).unwrap();
+        check(&root, &all, false).unwrap();
         let man: Manifest =
             serde_json::from_slice(&std::fs::read(root.join("voice/clips/manifest.json")).unwrap())
                 .unwrap();
@@ -509,7 +521,7 @@ mod tests {
         let edited = include_str!("../../../voice/catalog.toml")
             .replace("Rear camera connected.", "Rear camera is back.");
         std::fs::write(root.join("voice/catalog.toml"), edited).unwrap();
-        let err = check(&root, false).unwrap_err();
+        let err = check(&root, &all, false).unwrap_err();
         assert!(
             err.contains("en/rear_back: stale") && !err.contains("hi/rear_back"),
             "{err}"
@@ -527,9 +539,45 @@ mod tests {
         b[n - 1] ^= 0x55;
         std::fs::write(&f, b).unwrap();
         assert!(
-            check(&root, false)
+            check(&root, &all, false)
                 .unwrap_err()
                 .contains("hi/digit_4.wav: sha256")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// One language on its own: English imported, checked and packed while Hindi has no clips.
+    #[test]
+    fn one_language_checks_and_packs_alone() {
+        let root = tmp_root("en-only");
+        let src = root.join("import");
+        write_import(&src, &["en"]);
+        let en = vec!["en".to_string()];
+        let mut o = parse_opts(&[
+            "--import".into(),
+            src.display().to_string(),
+            "--label".into(),
+            "kokoro-82m:test".into(),
+        ])
+        .unwrap();
+        o.langs = en.clone();
+        render(&root, &o).unwrap();
+        check(&root, &en, false).unwrap();
+        assert!(
+            check(&root, &all_langs(), false).is_err(),
+            "Hindi is missing"
+        );
+        assert!(pack(&root, &["hi".to_string()]).is_err());
+        pack(&root, &en).unwrap();
+        let p = dtt_core::voicepack::parse(
+            &std::fs::read(root.join("voice/packs/en.dttvoice")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(p.header.source, "import:kokoro-82m:test");
+        assert!(
+            !root
+                .join("app/phone/src/full/assets/voice/hi.dttvoice")
+                .exists()
         );
         let _ = std::fs::remove_dir_all(&root);
     }

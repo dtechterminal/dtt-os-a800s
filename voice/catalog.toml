@@ -15,10 +15,12 @@ sample_rate = 16000
 builtin = "en"
 
 # Same voices as the defaults (DEFAULT_IVR_FLASH_VOICE_EN / _HI).
+# For now the English clips are Kokoro-82M af_heart, imported (voice/README.md "Built-in voice"),
+# so the pack's label says so; set it back to "English · Simran" when Sarvam renders English.
 [engine.voices.en]
 language_code = "en-IN"
 speaker = "simran_en_customer"
-label = "English · Simran"
+label = "English · Kokoro Heart"
 pace = 1.0
 
 [engine.voices.hi]
