@@ -1,5 +1,7 @@
 package dtt.a800s.ui.settings
 
+import dtt.a800s.ui.haptics.rememberHaptics
+import dtt.a800s.ui.haptics.HapticEvent
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -277,7 +279,9 @@ private fun ToggleRow(
     enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
 ) {
-    InfoRow(icon, title, sub, modifier = Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)) {
+    val haptics = rememberHaptics()
+    val change: (Boolean) -> Unit = { haptics.perform(if (it) HapticEvent.ToggleOn else HapticEvent.ToggleOff); onChange(it) }
+    InfoRow(icon, title, sub, modifier = Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = change)) {
         Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }

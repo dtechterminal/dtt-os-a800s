@@ -1,12 +1,15 @@
 package dtt.a800s.ui.live
 
+import dtt.a800s.ui.haptics.rememberHaptics
+import dtt.a800s.ui.haptics.HapticEvent
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.AndroidEmbeddedExternalSurface
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -50,7 +53,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -92,19 +94,24 @@ fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
         }
     }
 
+    val haptics = rememberHaptics()
     Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val landscape = maxWidth > maxHeight
             ImmersiveWhile(landscape)
             val toolbar: @Composable () -> Unit = {
                 HorizontalFloatingToolbar(expanded = true) {
-                    IconButton(onClick = vm::swap) { Icon(DttIcons.Swap, contentDescription = "Swap cameras") }
-                    IconButton(onClick = vm::takePhoto) { Icon(DttIcons.Photo, contentDescription = "Photo") }
-                    IconButton(onClick = vm::lockClip) { Icon(DttIcons.Lock, contentDescription = "Lock clip") }
-                    IconToggleButton(checked = ui.mic, onCheckedChange = vm::setMic) {
+                    IconButton(onClick = { haptics.perform(HapticEvent.Tick); vm.swap() }) { Icon(DttIcons.Swap, contentDescription = "Swap cameras") }
+                    IconButton(onClick = { haptics.perform(HapticEvent.Press); vm.takePhoto() }) { Icon(DttIcons.Photo, contentDescription = "Photo") }
+                    IconButton(onClick = { haptics.perform(HapticEvent.Press); vm.lockClip() }) { Icon(DttIcons.Lock, contentDescription = "Lock clip") }
+                    IconToggleButton(checked = ui.mic, onCheckedChange = {
+                        haptics.perform(if (it) HapticEvent.ToggleOn else HapticEvent.ToggleOff)
+                        vm.setMic(it)
+                    }) {
                         Icon(if (ui.mic) DttIcons.Mic else DttIcons.MicOff, contentDescription = if (ui.mic) "Mic on" else "Mic off")
                     }
                     IconButton(onClick = {
+                        haptics.perform(HapticEvent.Press)
                         orientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     }) {
                         Icon(
@@ -156,7 +163,7 @@ fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
     }
 }
 
-/** The streaming camera: a [LivePlayer] on a SurfaceView (camera video, or the simulated camera's frames). */
+/** The streaming camera: a [LivePlayer] on an embedded surface (camera video, or the simulated camera's frames). */
 @Composable
 private fun BoxScope.MainPicture(vm: LiveViewModel, ui: LiveUi, description: String, landscape: Boolean) {
     val video = ui.video
@@ -169,40 +176,32 @@ private fun BoxScope.MainPicture(vm: LiveViewModel, ui: LiveUi, description: Str
 }
 
 /**
- * A SurfaceView with a [LivePlayer] while the surface exists. Rotation and leaving the screen
- * destroy the surface: the player goes, and a new one picks the stream up at the next key frame.
+ * A [LivePlayer] on an embedded surface (TextureView-backed) while the surface exists. Embedded,
+ * not a SurfaceView, because a SurfaceView is a separate window layer: it cannot follow the
+ * predictive-back scale, rounded corners and fade, so the video lagged and stayed square while the
+ * rest of the screen moved. The cost is one GPU copy per frame of the low-resolution live stream.
+ * Rotation and leaving the screen destroy the surface: the player goes, and a new one picks the
+ * stream up at the next key frame.
  */
 @Composable
 private fun LiveSurface(vm: LiveViewModel, modifier: Modifier) {
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            SurfaceView(ctx).apply {
-                holder.addCallback(object : SurfaceHolder.Callback {
-                    private var player: LivePlayer? = null
-
-                    override fun surfaceCreated(h: SurfaceHolder) {
-                        val p = LivePlayer(object : LivePlayer.Listener {
-                            override fun onError(message: String) { post { vm.videoFailed(message) } }
-                        })
-                        player = p
-                        vm.attachVideo(p)
-                    }
-
-                    override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
-                        player?.setSurface(h.surface, width, height)
-                    }
-
-                    override fun surfaceDestroyed(h: SurfaceHolder) {
-                        vm.attachVideo(null)
-                        player?.release()
-                        player = null
-                    }
-                })
+    AndroidEmbeddedExternalSurface(modifier) {
+        onSurface { surface, width, height ->
+            val player = LivePlayer(object : LivePlayer.Listener {
+                override fun onError(message: String) { mainHandler.post { vm.videoFailed(message) } }
+            })
+            vm.attachVideo(player)
+            player.setSurface(surface, width, height)
+            surface.onChanged { w, h -> player.setSurface(this, w, h) }
+            surface.onDestroyed {
+                vm.attachVideo(null)
+                player.release()
             }
-        },
-    )
+        }
+    }
 }
+
+private val mainHandler = Handler(Looper.getMainLooper())
 
 @Composable
 private fun TopBar(onBack: () -> Unit, label: String, modifier: Modifier = Modifier) {

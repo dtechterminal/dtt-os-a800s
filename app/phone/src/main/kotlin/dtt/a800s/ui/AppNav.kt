@@ -1,5 +1,10 @@
 package dtt.a800s.ui
 
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import androidx.navigationevent.NavigationEventTransitionState
+import androidx.compose.runtime.remember
+import dtt.a800s.ui.haptics.rememberHaptics
+import dtt.a800s.ui.haptics.HapticEvent
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
@@ -70,13 +75,39 @@ fun AppNav(c: AppContainer) {
             backStack.add(Routes.Pair)
         }
     }
-    fun go(k: NavKey) { backStack.add(k) }
-    fun back() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
+    val haptics = rememberHaptics()
+    val backHaptics = remember { BackGestureHaptics() }
+    val dispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher
+    LaunchedEffect(dispatcher) {
+        dispatcher?.transitionState?.collect { s ->
+            when (s) {
+                is NavigationEventTransitionState.InProgress ->
+                    backHaptics.onProgress(s.latestEvent.progress, SystemClock.uptimeMillis())?.let(haptics::perform)
+                NavigationEventTransitionState.Idle -> backHaptics.onIdle()
+            }
+        }
+    }
+    fun pop() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
+    // Taps that navigate buzz here, once for every screen; the back gesture has its own haptics
+    // (rememberPredictiveBackDecorator), so NavDisplay's onBack pops without one.
+    fun go(k: NavKey) { haptics.perform(HapticEvent.Press); backStack.add(k) }
+    fun back() { haptics.perform(HapticEvent.Press); pop() }
 
+    val motion = rememberNavMotion<NavKey>()
     NavDisplay(
         backStack = backStack,
-        onBack = { back() },
-        entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator(), rememberViewModelStoreNavEntryDecorator()),
+        onBack = {
+            backHaptics.onPop(SystemClock.uptimeMillis())?.let(haptics::perform)
+            pop()
+        },
+        entryDecorators = listOf(
+            rememberSaveableStateHolderNavEntryDecorator(),
+            rememberViewModelStoreNavEntryDecorator(),
+            rememberPredictiveBackDecorator(),
+        ),
+        transitionSpec = motion.push,
+        popTransitionSpec = motion.pop,
+        predictivePopTransitionSpec = motion.predictivePop,
         entryProvider = entryProvider {
             entry<Routes.Home> {
                 val vm = viewModel { HomeViewModel(session, c.repository, c.updates, c.trips, SystemClock::elapsedRealtime) }
@@ -124,6 +155,7 @@ fun AppNav(c: AppContainer) {
             entry<Routes.Pair> {
                 val vm = viewModel { PairingViewModel(c.repository, c.link, c.pairingStore, session, clientName()) }
                 PairScreen(vm, vm.associationUi, c.fakeCamera) {
+                    haptics.perform(HapticEvent.Success)
                     backStack.clear()
                     backStack.add(Routes.Home)
                 }

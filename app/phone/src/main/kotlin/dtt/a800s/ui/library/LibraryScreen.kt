@@ -1,5 +1,7 @@
 package dtt.a800s.ui.library
 
+import dtt.a800s.ui.haptics.rememberHaptics
+import dtt.a800s.ui.haptics.HapticEvent
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,14 +81,17 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
         } else if (ui.groups.isEmpty()) {
             Text("No clips here.", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        val haptics = rememberHaptics()
         LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
             ui.groups.forEach { g ->
                 item(key = "h:" + g.title) { SectionTitle(g.title) }
                 items(g.clips, key = { it.id }) { c ->
                     ClipRow(
                         c, selected = c.id in ui.selected, thumbnail = { vm.thumbnail(c) },
-                        onClick = { if (ui.selecting) vm.toggle(c.id) else onOpen(c.id) },
-                        onLongClick = { vm.toggle(c.id) },
+                        onClick = {
+                            if (ui.selecting) { haptics.perform(HapticEvent.Tick); vm.toggle(c.id) } else onOpen(c.id)
+                        },
+                        onLongClick = { haptics.perform(HapticEvent.LongPress); vm.toggle(c.id) },
                     )
                 }
             }
