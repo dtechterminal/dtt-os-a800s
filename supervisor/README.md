@@ -1,0 +1,133 @@
+# dtt-supervisor
+
+Starts, watches and stops every DTT OS service on the camera (PLAN §9 Phase 1, S14). It has two binaries:
+
+| Binary | What |
+|---|---|
+| `dtt-supervisor` | the service supervisor, plus `dtt-supervisor ctl OP [NAME]` (a socket client for scripts and inittab) |
+| `cardv-wrapper` | runs the stock recorder (`cardv`) in Phase 1: vendor bring-up once per boot, ordered stop |
+
+Nothing here has run on the camera (Phase 0 has not run). The tests start real processes on the host: `tests/runtime.rs` runs the real binaries with `sh` and `sleep`. `tests/core.rs` runs the state machine with fakes.
+
+## Init: busybox init + Rust supervisor (decision)
+
+**Decision: busybox `init` stays PID 1. `dtt-supervisor` is its single `::respawn:` entry.**
+
+| | busybox init + dtt-supervisor | Rust PID 1 |
+|---|---|---|
+| What PID 1 must do | reap orphans, never exit, handle SIGTERM/SIGUSR2 reboot and poweroff, run `::shutdown:` | the same, written and tested by us. A panic or bug is a kernel panic, and with `panic=5` a reboot loop |
+| If the supervisor crashes | init respawns it. Its services get SIGTERM from the kernel (`PR_SET_PDEATHSIG`), so the new supervisor starts them again without duplicates | the camera reboots |
+| Serial console | `console::askfirst:-/bin/sh`, independent of our code | we would have to provide it |
+| Shutdown, reboot | busybox `reboot`/`poweroff`, `::shutdown:` runs `dtt-supervisor ctl shutdown` then `sync` and `umount -a -r` | ours |
+| Cost | busybox is already in the image (GPL-2.0, unmodified) | none extra, but more code on the critical path |
+
+Busybox init is small, well known, and already handles the PID 1 edge cases. Everything specific to DTT OS (order, users, capabilities, restart policy, watchdog, health) lives in an ordinary process that can crash and come back. A Rust PID 1 can be reconsidered for Phase 5 (own kernel), when boot time matters more.
+
+Boot order: `::sysinit:` mounts `/proc` and `/sys`, then runs `/etc/init.d/rcS` (tmpfs, mdev, UBI volumes, `/data`, the vendor image, sysctls). Then `::respawn:/usr/bin/dtt-supervisor --config /etc/dtt/services.toml`. A reboot is `kill(1, SIGTERM)`. busybox init then runs the `::shutdown:` lines (supervisor stops services in reverse order, sync, unmount read-only) and reboots.
+
+## services.toml
+
+The shipped file is `os/board/a800s/rootfs_overlay/etc/dtt/services.toml`. `tests/core.rs` parses it and checks that camweb, netd and updater are not root.
+
+```toml
+[supervisor]
+socket = "/run/dtt/supervisor.sock"
+socket_group = "dtt-ctl"          # mode 0660
+watchdog = "/dev/watchdog"        # optional; PHASE0 whether it exists
+watchdog_interval_s = 5
+critical_down_reset_s = 300       # stop petting if a critical service is down this long
+pkg_dir = "/pkg"                  # updater overrides: /pkg/<slot>/bin/<name>
+
+[supervisor.control]              # who may change state (below)
+camweb = ["reboot", "restart:cardv"]
+
+[[service]]
+name = "camweb"
+exec = ["/usr/bin/camweb", "-data", "/data/camweb"]
+user = "camweb"                   # default root; root may not take capabilities
+group = "camweb"                  # default: the user's primary group
+supplementary_groups = ["dtt-ctl", "media"]
+capabilities = ["CAP_SYS_TIME"]   # ambient set; nothing else survives exec
+after = ["cardv"]                 # only earlier services: no cycles
+critical = true                   # never given up on; counts for the watchdog
+restart = "always"                # always | on-failure | never
+oneshot = false                   # true: must exit 0 before dependants start
+stop_signal = "SIGTERM"
+stop_timeout_s = 10               # then SIGKILL to the process group
+backoff_min_ms = 500              # doubles per quick failure, to backoff_max_ms
+backoff_max_ms = 60000
+stable_s = 30                     # running this long resets the backoff
+max_failures = 10                 # non-critical services stop being restarted
+pkg_override = true               # run /pkg/<slot>/bin/camweb if present
+env = ["RUST_LOG=info"]           # environment is cleared except PATH
+working_dir = "/"
+nice = 0
+```
+
+## Behaviour
+
+- **Start.** Services start in file order, each when its `after` list is up (oneshot: exited 0; others: running). A failed spawn counts as a failure.
+- **Restart.** Exits are restarted per `restart`, with exponential backoff. After `max_failures` quick failures a non-critical service is marked `failed`. A critical service keeps being retried at `backoff_max_ms`.
+- **Watchdog.** The supervisor writes to the watchdog every `watchdog_interval_s`. It stops when a critical service has been down for `critical_down_reset_s`, and the hardware then resets the camera. If the device is missing, it runs without one and says so on the console. The magic close `V` is never written, so the watchdog stays armed while the supervisor is restarted.
+- **Shutdown** (SIGTERM, or `ctl shutdown`). The supervisor stops services one by one in reverse file order: `stop_signal` to the process group, then SIGKILL after `stop_timeout_s`. It answers `ctl shutdown` when all are stopped, then exits 0. busybox init does not respawn during shutdown.
+- **Child setup** (in the forked child, before `exec`). This order is required on Linux 4.9: `setsid`; drop every capability not listed from the bounding set; `PR_SET_KEEPCAPS`; `setgroups`, `setresgid`, `setresuid`; `capset` (permitted = inheritable = effective = listed); raise the listed caps to the ambient set; `PR_SET_NO_NEW_PRIVS`; `PR_SET_PDEATHSIG` = SIGTERM. Ambient capabilities exist since 4.3. stdin is `/dev/null`; stdout and stderr are the supervisor's (the console).
+- **Slot.** `dtt.slot=` from `/proc/cmdline` picks `/pkg/<slot>/bin` overrides. A slot update therefore never runs binaries left over from the other slot.
+
+## Control socket
+
+`/run/dtt/supervisor.sock`, mode 0660, group `dtt-ctl`. One JSON request per line, one reply line.
+
+```
+{"op":"status"}                      → {"ok":true,"slot":"a","shutting_down":false,"watchdog_ok":true,
+                                        "services":[{"name":"camweb","state":"running","pid":312,"restarts":0,
+                                        "failures":0,"uptime_s":41,"critical":true}, ...]}
+{"op":"restart","name":"camweb"}     → {"ok":true}
+{"op":"start"|"stop","name":"..."}   → {"ok":true}
+{"op":"reboot"}                      → {"ok":true}      (then a clean shutdown and reboot)
+{"op":"shutdown"}                    → {"ok":true,"stopped":true}  (when everything has stopped)
+error                                → {"ok":false,"error":"not permitted" | "unknown service" | "bad request" | ...}
+```
+
+**Who may do what (S14).** The caller is identified by `SO_PEERCRED`.
+
+- Root, and the supervisor's own user, may do everything.
+- Any other user may call `status`. Everything else needs a rule in `[supervisor.control]`: `op` (any service) or `op:service`.
+- Shipped rules:
+  - camweb: `reboot` (`POST /api/v1/actions/reboot`) and `restart:cardv` (settings whose `apply` is `restart`).
+  - updater: `restart:camweb`, `restart:netd` and `reboot`.
+  - netd: nothing.
+
+## Users and capabilities (S14)
+
+| Service | User | Capabilities | Groups | Why |
+|---|---|---|---|---|
+| `cardv` (stock recorder, via cardv-wrapper) | **root** | all | — | The vendor bring-up `insmod`s the SigmaStar modules, creates `/dev/mi_*` nodes and writes sysfs. cardv opens root-only `/dev/mi*` and mounts the SD card. Vendor binary, cannot be changed. Gone in Phase 2 (`recorderd`) |
+| `stock-ui` (zkgui) | **root** | all | — | Vendor binary on the framebuffer and the stock overheat power-off (research §Heat). Must run until `powerd` (Phase 3) |
+| `wifi-driver` (oneshot) | **root** | all | — | `insmod` of the vendor Wi-Fi module |
+| `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | dtt-ctl | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these |
+| `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl | `PUT /api/v1/time` sets the clock. Port 8080 needs nothing |
+| `updater` | updater (1003) | none | dtt-ctl, mtdw, media, dtt-update | Writes only the slot partitions and ENV (`/dev/mtdN` group `mtdw`, set by `dtt-updater mtd-perms`) |
+| `dtt-supervisor` | root | all | — | PID 1's child; sets up the other services, writes the watchdog, signals init |
+
+Root in Phase 1 is limited to the vendor stack (cardv, zkgui, module loading). Those processes have no network listener of their own. Each one is a Phase 2 or Phase 3 replacement target. PHASE0: whether the stock `cardv` still opens network ports (RTSP on 554) when started with `-o -N 1`. If it does, those ports must be firewalled to loopback until `recorderd`.
+
+## cardv-wrapper
+
+```
+cardv-wrapper [--bringup SCRIPT] [--marker FILE] [--fifo PATH --stop-cmd TEXT] [--grace-s N] -- CARDV ARGS...
+```
+
+1. Runs the vendor bring-up script once per boot (`--marker`, default `/run/dtt/vendor-bringup.done`). The script is generated from the owner's firmware when the vendor image is built. It is not in this repository.
+2. Starts cardv in its own process group, with `PR_SET_PDEATHSIG`.
+3. On SIGTERM: writes the FIFO stop command (if given), waits `--grace-s`, sends SIGTERM to the group, waits 3 s, then SIGKILL. A recording is closed rather than cut.
+4. Exits with cardv's status, so the supervisor applies its restart policy.
+
+PHASE0: the stock FIFO (`/tmp/cardv_fifo`, CONTRACTS) stop command, and how long cardv takes to close a clip.
+
+## Checks
+
+```sh
+cargo test -p dtt-supervisor                 # 13 state-machine tests, 4 real-process tests
+cargo clippy -p dtt-supervisor --all-targets -- -D warnings
+cargo build --release --target armv7-unknown-linux-musleabihf -p dtt-supervisor
+```

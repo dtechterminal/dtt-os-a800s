@@ -1,0 +1,290 @@
+//! The real runtime with real processes (sh, sleep): start order, restart over
+//! the control socket, crash backoff, clean shutdown that leaves no process.
+//! Also cardv-wrapper's one-time bring-up and ordered stop.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn tmp(tag: &str) -> PathBuf {
+    // Short path: Unix socket paths are limited to ~100 bytes on macOS.
+    let d = PathBuf::from(format!("/tmp/dsup-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn call(sock: &Path, req: &str) -> serde_json::Value {
+    let mut s = UnixStream::connect(sock).unwrap();
+    writeln!(s, "{req}").unwrap();
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+fn wait_for<F: FnMut() -> bool>(what: &str, mut f: F) {
+    let start = Instant::now();
+    while !f() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn alive(pid: i64) -> bool {
+    // SAFETY: signal 0 only checks existence.
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+/// Kills the supervisor (and so, by process group, its children) if a test
+/// panics, so a failed run leaves nothing behind.
+struct Reap(std::process::Child);
+impl Drop for Reap {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            // SAFETY: plain signals to our own child; SIGTERM lets it stop services.
+            unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) };
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn svc<'a>(st: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    st["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == name)
+        .unwrap()
+}
+
+#[test]
+fn supervises_real_processes() {
+    let d = tmp("rt");
+    let sock = d.join("s.sock");
+    let log = d.join("order.log");
+    let conf = format!(
+        r#"
+[supervisor]
+socket = "{sock}"
+cmdline = "/nonexistent"
+
+[[service]]
+name = "setup"
+exec = ["/bin/sh", "-c", "echo setup >> {log}"]
+oneshot = true
+restart = "on-failure"
+
+[[service]]
+name = "long"
+exec = ["/bin/sh", "-c", "echo long >> {log}; exec sleep 60"]
+after = ["setup"]
+critical = true
+
+[[service]]
+name = "crashy"
+exec = ["/bin/sh", "-c", "exit 3"]
+backoff_min_ms = 100
+backoff_max_ms = 200
+max_failures = 3
+
+[[service]]
+name = "stubborn"
+exec = ["/bin/sh", "-c", "trap '' TERM; while ! grep -q long {log}; do sleep 0.05; done; echo stubborn >> {log}; while true; do sleep 1; done"]
+after = ["long"]
+stop_timeout_s = 1
+"#,
+        sock = sock.display(),
+        log = log.display()
+    );
+    let cfg = d.join("services.toml");
+    std::fs::write(&cfg, conf).unwrap();
+    let mut sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+
+    wait_for("socket", || sock.exists());
+    wait_for("all running", || {
+        let st = call(&sock, r#"{"op":"status"}"#);
+        svc(&st, "long")["state"] == "running" && svc(&st, "stubborn")["state"] == "running"
+    });
+    // `after` orders spawning, not readiness: a oneshot dependency must have
+    // exited 0, a long-running one must be running. "stubborn" waits for the
+    // "long" line itself so the log order is deterministic; "long" can only
+    // log "long" after "setup" exited, which is what the supervisor guarantees.
+    wait_for("start order logged", || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            == 3
+    });
+    let order = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        order.lines().collect::<Vec<_>>(),
+        ["setup", "long", "stubborn"]
+    );
+
+    // Crash loop: gives up after 3 failures (non-critical).
+    wait_for("crashy failed", || {
+        svc(&call(&sock, r#"{"op":"status"}"#), "crashy")["state"] == "failed"
+    });
+
+    // Restart over the socket gives a new pid.
+    let st = call(&sock, r#"{"op":"status"}"#);
+    let old = svc(&st, "long")["pid"].as_i64().unwrap();
+    assert_eq!(call(&sock, r#"{"op":"restart","name":"long"}"#)["ok"], true);
+    wait_for("new pid", || {
+        let st = call(&sock, r#"{"op":"status"}"#);
+        svc(&st, "long")["state"] == "running" && svc(&st, "long")["pid"].as_i64() != Some(old)
+    });
+    assert!(!alive(old));
+    let st = call(&sock, r#"{"op":"status"}"#);
+    let (long, stubborn) = (
+        svc(&st, "long")["pid"].as_i64().unwrap(),
+        svc(&st, "stubborn")["pid"].as_i64().unwrap(),
+    );
+
+    // Clean shutdown: replies when everything is stopped (stubborn gets SIGKILL
+    // after 1 s), then the supervisor exits 0.
+    let t = Instant::now();
+    let r = call(&sock, r#"{"op":"shutdown"}"#);
+    assert_eq!(r["stopped"], true);
+    assert!(
+        t.elapsed() >= Duration::from_millis(900),
+        "stubborn was given its stop timeout"
+    );
+    let status = sup.0.wait().unwrap();
+    assert!(status.success());
+    assert!(!alive(long) && !alive(stubborn), "no service process left");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn sigterm_to_the_supervisor_stops_everything() {
+    let d = tmp("term");
+    let sock = d.join("s.sock");
+    let conf = format!(
+        "[supervisor]\nsocket = \"{}\"\ncmdline = \"/nonexistent\"\n\n[[service]]\nname = \"a\"\nexec = [\"/bin/sleep\", \"60\"]\n",
+        sock.display()
+    );
+    let cfg = d.join("services.toml");
+    std::fs::write(&cfg, conf).unwrap();
+    let mut sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for("running", || {
+        sock.exists() && svc(&call(&sock, r#"{"op":"status"}"#), "a")["state"] == "running"
+    });
+    let pid = svc(&call(&sock, r#"{"op":"status"}"#), "a")["pid"]
+        .as_i64()
+        .unwrap();
+    // SAFETY: signal our own child.
+    unsafe { libc::kill(sup.0.id() as i32, libc::SIGTERM) };
+    assert!(sup.0.wait().unwrap().success());
+    assert!(!alive(pid));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn cardv_wrapper_brings_up_once_and_stops_in_order() {
+    let d = tmp("wrap");
+    let marker = d.join("done");
+    let count = d.join("count");
+    let script = d.join("bringup.sh");
+    std::fs::write(&script, format!("echo x >> {}\n", count.display())).unwrap();
+    let fake_cardv = d.join("cardv.sh");
+    std::fs::write(
+        &fake_cardv,
+        format!(
+            "trap 'echo stopped >> {}; exit 0' TERM\nwhile true; do sleep 0.1; done\n",
+            d.join("log").display()
+        ),
+    )
+    .unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_cardv-wrapper"))
+            .args([
+                "--bringup",
+                script.to_str().unwrap(),
+                "--marker",
+                marker.to_str().unwrap(),
+                "--grace-s",
+                "1",
+                "--",
+            ])
+            .args(["/bin/sh", fake_cardv.to_str().unwrap()])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    for _ in 0..2 {
+        let mut w = run();
+        std::thread::sleep(Duration::from_millis(400));
+        // SAFETY: signal our own child.
+        unsafe { libc::kill(w.id() as i32, libc::SIGTERM) };
+        let st = w.wait().unwrap();
+        assert!(st.success(), "{st:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&count).unwrap().lines().count(),
+        1,
+        "bring-up ran once"
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("log"))
+            .unwrap()
+            .lines()
+            .count(),
+        2,
+        "cardv got SIGTERM both times"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn control_socket_identifies_the_caller() {
+    // Running as one user, the test is the supervisor's own uid: privileged.
+    // An unprivileged peer cannot be faked without root; the permission rules
+    // themselves are tested in core.rs (control_rules_limit_unprivileged_callers).
+    let d = tmp("ctl");
+    let sock = d.join("s.sock");
+    let conf = format!(
+        "[supervisor]\nsocket = \"{}\"\ncmdline = \"/nonexistent\"\n[supervisor.control]\nnobody = [\"reboot\"]\n\n[[service]]\nname = \"a\"\nexec = [\"/bin/sleep\", \"60\"]\n",
+        sock.display()
+    );
+    let cfg = d.join("services.toml");
+    std::fs::write(&cfg, conf).unwrap();
+    let mut sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for("socket", || sock.exists());
+    wait_for("running", || {
+        svc(&call(&sock, r#"{"op":"status"}"#), "a")["state"] == "running"
+    });
+    assert_eq!(call(&sock, r#"{"op":"stop","name":"a"}"#)["ok"], true);
+    assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
+    assert!(sup.0.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -1,0 +1,21 @@
+# DTT OS inittab (busybox init is PID 1; os/README.md "Init").
+# busybox init only mounts, starts dtt-supervisor and gives the serial console.
+# dtt-supervisor starts and restarts every service (supervisor/README.md).
+
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/etc/init.d/rcS
+
+# The one supervised entry: busybox init restarts the supervisor if it ever exits.
+::respawn:/usr/bin/dtt-supervisor --config /etc/dtt/services.toml
+
+# Serial console: the only interactive way in (no telnet, no SSH). Physical
+# access already means full control (PLAN §11 S8), so it asks for Enter only.
+console::askfirst:-/bin/sh
+
+# Clean shutdown: the supervisor stops services in reverse order (cardv last
+# among the recorders so the open clip is closed), then unmount and sync.
+::shutdown:/usr/bin/dtt-supervisor --config /etc/dtt/services.toml ctl shutdown
+::shutdown:/bin/sync
+::shutdown:/bin/umount -a -r
+::restart:/sbin/init

@@ -1,0 +1,86 @@
+# cargo-deny policy (PLAN §11 S13; CI: .github/workflows/rust.yml).
+# Licences: MIT, Apache-2.0, BSD-2/3-Clause only. MPL-2.0 is allowed for the
+# UniFFI crates alone (the one approved exception). Run: cargo deny check
+
+[graph]
+# Check every optional feature too (dtt-core's `uniffi`/`bindgen` features).
+all-features = true
+targets = [
+    "armv7-unknown-linux-musleabihf",
+    "aarch64-linux-android",
+    "armv7-linux-androideabi",
+    "x86_64-linux-android",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+# Every RustSec advisory (vulnerable, unmaintained, unsound, yanked) fails.
+unmaintained = "all"
+yanked = "deny"
+# Each ignore names its reason; review when the owning crate updates.
+ignore = [
+    # curve25519-dalek 4.1.3 (via spake2 0.4.0 in dtt-core; no fixed 4.x, spake2
+    # 0.4.0 is the latest stable). Only the AVX-512 backend is wrong, and 4.x
+    # selects it only on a nightly compiler with avx512ifma at run time. We
+    # build on stable (rust-toolchain.toml) for ARM and Android targets.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only: nightly-only in 4.x; we build on stable for ARM" },
+    # basic-toml (unmaintained) via askama -> uniffi_bindgen: a host-only code
+    # generator for the Kotlin bindings, never in the camera or the app.
+    { id = "RUSTSEC-2026-0374", reason = "unmaintained, host-only via uniffi_bindgen; no safe upgrade" },
+]
+
+[licenses]
+# An SPDX expression passes when one alternative is fully allowed, e.g.
+# "MIT OR Apache-2.0 OR LGPL-2.1-or-later" passes on MIT.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+]
+confidence-threshold = 0.93
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "uniffi" },
+    { allow = ["MPL-2.0"], crate = "uniffi_bindgen" },
+    { allow = ["MPL-2.0"], crate = "uniffi_core" },
+    { allow = ["MPL-2.0"], crate = "uniffi_internal_macros" },
+    { allow = ["MPL-2.0"], crate = "uniffi_macros" },
+    { allow = ["MPL-2.0"], crate = "uniffi_meta" },
+    { allow = ["MPL-2.0"], crate = "uniffi_parse_rs" },
+    { allow = ["MPL-2.0"], crate = "uniffi_pipeline" },
+    { allow = ["MPL-2.0"], crate = "uniffi_udl" },
+    # OPEN DECISION (owner): two crates in the graph today are outside the
+    # policy and fail this check until decided:
+    #   unicode-ident: "(MIT OR Apache-2.0) AND Unicode-3.0" (Unicode data
+    #     tables; build-time only, via proc-macro2 -> serde_derive, so every
+    #     #[derive(Serialize)] needs it).
+    #   foldhash: "Zlib", via serde_json's `preserve_order` feature, enabled
+    #     only by contracts/vectors/gen (a host tool) but unified into every
+    #     workspace build.
+    # To accept them, uncomment:
+    # { allow = ["Unicode-3.0"], crate = "unicode-ident" },
+    # { allow = ["Zlib"], crate = "foldhash" },
+]
+
+[licenses.private]
+# Our own workspace crates (publish = false) carry no licence field.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # OpenSSL bindings: the product uses pure-Rust crypto only.
+    { crate = "openssl" },
+    { crate = "openssl-sys" },
+    # GPL/LGPL-only crates have no place in the product.
+    { crate = "gpl" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

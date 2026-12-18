@@ -1,0 +1,39 @@
+# DTT OS: busybox changes on top of Buildroot's default busybox.config.
+# PLAN §9 Phase 1 and §11: telnet and every other unauthenticated network
+# service are gone. The serial console is the debug path (os/README.md).
+# post-build.sh fails the build if any of these applets reappear.
+# CONFIG_TELNETD is not set
+# CONFIG_TELNET is not set
+# CONFIG_FTPD is not set
+# CONFIG_FTPGET is not set
+# CONFIG_FTPPUT is not set
+# CONFIG_TFTP is not set
+# CONFIG_TFTPD is not set
+# CONFIG_HTTPD is not set
+# CONFIG_INETD is not set
+# CONFIG_TCPSVD is not set
+# CONFIG_UDPSVD is not set
+# CONFIG_DNSD is not set
+# CONFIG_NC is not set
+# CONFIG_NC_SERVER is not set
+# CONFIG_FAKEIDENTD is not set
+# CONFIG_WGET is not set
+# CONFIG_SSL_CLIENT is not set
+# CONFIG_SENDMAIL is not set
+# CONFIG_ETHER_WAKE is not set
+# CONFIG_VCONFIG is not set
+# CONFIG_NAMEIF is not set
+# Raw physical-memory and flash writers: never needed by our services.
+# CONFIG_DEVMEM is not set
+# CONFIG_UBIRENAME is not set
+# CONFIG_FLASH_ERASEALL is not set
+# CONFIG_FLASH_LOCK is not set
+# CONFIG_FLASH_UNLOCK is not set
+# CONFIG_FLASHCP is not set
+# CONFIG_NANDWRITE is not set
+# CONFIG_NANDDUMP is not set
+# CONFIG_UBIUPDATEVOL is not set
+# Hotspot DHCP server and home Wi-Fi DHCP client for netd.
+CONFIG_UDHCPD=y
+# CONFIG_FEATURE_UDHCPD_WRITE_LEASES_EARLY is not set
+CONFIG_UDHCPC=y

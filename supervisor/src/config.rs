@@ -1,0 +1,232 @@
+//! `/etc/dtt/services.toml` (os/board/a800s/rootfs_overlay/etc/dtt/services.toml).
+
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub supervisor: SupervisorConfig,
+    #[serde(rename = "service", default)]
+    pub services: Vec<ServiceSpec>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupervisorConfig {
+    /// Control socket (supervisor/README.md "Control socket").
+    pub socket: PathBuf,
+    /// Group allowed to use the socket (mode 0660).
+    #[serde(default)]
+    pub socket_group: Option<String>,
+    /// Hardware watchdog device; absent: no hardware watchdog (PHASE0: whether the
+    /// stock kernel has one is unknown, PHASE0.md step 7 "Watchdog").
+    #[serde(default)]
+    pub watchdog: Option<PathBuf>,
+    #[serde(default = "default_watchdog_interval")]
+    pub watchdog_interval_s: u64,
+    /// Stop petting the watchdog (so the hardware resets the camera) when a
+    /// critical service has been down this long. 0 disables.
+    #[serde(default = "default_critical_down")]
+    pub critical_down_reset_s: u64,
+    /// Where service overrides installed by dtt-updater live: `<pkg_dir>/<slot>/bin/<name>`.
+    #[serde(default)]
+    pub pkg_dir: Option<PathBuf>,
+    /// Kernel command line (for `dtt.slot=`).
+    #[serde(default = "default_cmdline")]
+    pub cmdline: PathBuf,
+    /// Who may change state over the socket (supervisor/README.md "Control
+    /// socket"). Key: user name; value: allowed requests, each `op` (any
+    /// service) or `op:service`. Ops: restart, start, stop, reboot, shutdown.
+    /// `status` is open to every socket user; root and the supervisor's own
+    /// user may do everything.
+    #[serde(default)]
+    pub control: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+fn default_watchdog_interval() -> u64 {
+    5
+}
+fn default_critical_down() -> u64 {
+    300
+}
+fn default_cmdline() -> PathBuf {
+    "/proc/cmdline".into()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Restart {
+    Always,
+    OnFailure,
+    Never,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceSpec {
+    pub name: String,
+    /// argv; `exec[0]` is an absolute path.
+    pub exec: Vec<String>,
+    /// User to run as; `root` or absent keeps root (supervisor/README.md lists why).
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub supplementary_groups: Vec<String>,
+    /// Ambient capabilities for a non-root service (`CAP_NET_ADMIN`, ...).
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default = "default_restart")]
+    pub restart: Restart,
+    /// Runs to completion (setup step); dependents wait for its success.
+    #[serde(default)]
+    pub oneshot: bool,
+    /// Counts for the watchdog and for the updater's trial-boot confirmation.
+    #[serde(default)]
+    pub critical: bool,
+    /// Start after these are running (or, for oneshots, finished). Stop order is the reverse.
+    #[serde(default)]
+    pub after: Vec<String>,
+    #[serde(default = "default_stop_signal")]
+    pub stop_signal: String,
+    #[serde(default = "default_stop_timeout")]
+    pub stop_timeout_s: u64,
+    #[serde(default = "default_backoff_min")]
+    pub backoff_min_ms: u64,
+    #[serde(default = "default_backoff_max")]
+    pub backoff_max_ms: u64,
+    /// Running this long resets the failure count.
+    #[serde(default = "default_stable")]
+    pub stable_s: u64,
+    /// Non-critical services stop being restarted after this many failures in a
+    /// row (state `failed`); critical ones keep retrying at `backoff_max_ms`.
+    #[serde(default = "default_max_failures")]
+    pub max_failures: u32,
+    /// Use `<pkg_dir>/<slot>/bin/<basename of exec[0]>` when dtt-updater installed one.
+    #[serde(default)]
+    pub pkg_override: bool,
+    #[serde(default)]
+    pub env: Vec<String>,
+    #[serde(default)]
+    pub working_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub nice: i32,
+}
+
+fn default_restart() -> Restart {
+    Restart::Always
+}
+fn default_stop_signal() -> String {
+    "TERM".into()
+}
+fn default_stop_timeout() -> u64 {
+    10
+}
+fn default_backoff_min() -> u64 {
+    500
+}
+fn default_backoff_max() -> u64 {
+    60_000
+}
+fn default_stable() -> u64 {
+    30
+}
+fn default_max_failures() -> u32 {
+    10
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Config, String> {
+        let c: Config = toml::from_str(text).map_err(|e| format!("services.toml: {e}"))?;
+        c.check()?;
+        Ok(c)
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Config, String> {
+        Config::parse(
+            &std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?,
+        )
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let names: Vec<&str> = self.services.iter().map(|s| s.name.as_str()).collect();
+        for (user, rules) in &self.supervisor.control {
+            for r in rules {
+                let (op, svc) = r
+                    .split_once(':')
+                    .map_or((r.as_str(), None), |(o, s)| (o, Some(s)));
+                let ok = match op {
+                    "restart" | "start" | "stop" => svc.is_none_or(|s| names.contains(&s)),
+                    "reboot" | "shutdown" => svc.is_none(),
+                    _ => false,
+                };
+                if !ok {
+                    return Err(format!("control.{user}: bad rule {r:?}"));
+                }
+            }
+        }
+        for (i, s) in self.services.iter().enumerate() {
+            if s.name.is_empty()
+                || !s
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Err(format!("bad service name {:?}", s.name));
+            }
+            if names[..i].contains(&s.name.as_str()) {
+                return Err(format!("service {} defined twice", s.name));
+            }
+            if s.exec.first().is_none_or(|p| !p.starts_with('/')) {
+                return Err(format!("{}: exec[0] must be an absolute path", s.name));
+            }
+            for a in &s.after {
+                if !names.contains(&a.as_str()) {
+                    return Err(format!("{}: after unknown service {a}", s.name));
+                }
+                // Only earlier services: keeps start order a simple list, no cycles.
+                if !names[..i].contains(&a.as_str()) {
+                    return Err(format!(
+                        "{}: `after` must name a service defined earlier ({a})",
+                        s.name
+                    ));
+                }
+            }
+            if signal_number(&s.stop_signal).is_none() {
+                return Err(format!("{}: unknown stop_signal {}", s.name, s.stop_signal));
+            }
+            for c in &s.capabilities {
+                if crate::caps::number(c).is_none() {
+                    return Err(format!("{}: unknown capability {c}", s.name));
+                }
+            }
+            let root = s.user.as_deref().is_none_or(|u| u == "root");
+            if root && !s.capabilities.is_empty() {
+                return Err(format!(
+                    "{}: capabilities only apply to non-root services",
+                    s.name
+                ));
+            }
+            if s.backoff_min_ms == 0 || s.backoff_max_ms < s.backoff_min_ms {
+                return Err(format!("{}: bad backoff", s.name));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn signal_number(name: &str) -> Option<i32> {
+    Some(match name.trim_start_matches("SIG") {
+        "TERM" => libc::SIGTERM,
+        "INT" => libc::SIGINT,
+        "HUP" => libc::SIGHUP,
+        "QUIT" => libc::SIGQUIT,
+        "USR1" => libc::SIGUSR1,
+        "USR2" => libc::SIGUSR2,
+        "KILL" => libc::SIGKILL,
+        _ => return None,
+    })
+}

@@ -1,0 +1,49 @@
+#!/bin/sh
+# Build the DTT OS Phase 1 userland image in Docker (os/README.md).
+#
+#   os/build.sh                 # cargo-build our binaries, then Buildroot
+#   DTT_SKIP_CARGO=1 os/build.sh
+#
+# Output: os/out/ (images, sizes.txt, licence manifest). Buildroot's own output
+# and download cache live in the Docker volume dtt-os-br (case-sensitive, fast).
+set -eu
+cd "$(dirname "$0")"
+OS_DIR=$(pwd)
+REPO=$(cd .. && pwd)
+
+BR_VERSION=2026.11
+# From buildroot-2026.11.tar.xz.sign (signed by the Buildroot release key), checked 18 Dec 2026.
+BR_SHA256=55ca95e9c864403ebd87e346110a68d8c079644e9922cd886872674e4797d616
+TARGET=armv7-unknown-linux-musleabihf
+IMAGE=dtt-os-buildroot:${BR_VERSION}
+VOLUME=dtt-os-br
+
+BINS="$OS_DIR/out/bins"
+mkdir -p "$BINS" "$OS_DIR/out"
+if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
+	# Static musl binaries linked with rust-lld: no cross C toolchain needed.
+	(cd "$REPO" && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
+		cargo build --release --locked --target "$TARGET" \
+		-p dtt-supervisor -p dtt-updater -p camweb)
+	for b in dtt-supervisor cardv-wrapper dtt-updater camweb netd; do
+		f="${CARGO_TARGET_DIR:-$REPO/target}/$TARGET/release/$b"
+		[ -f "$f" ] && cp "$f" "$BINS/$b"
+	done
+fi
+
+docker build -q -t "$IMAGE" docker >/dev/null
+docker volume create "$VOLUME" >/dev/null
+# The volume is created root-owned; hand it to the build user once.
+docker run --rm -u 0 -v "$VOLUME:/build" "$IMAGE" chown 1000:1000 /build
+
+docker run --rm \
+	-v "$VOLUME:/build" \
+	-v "$OS_DIR:/os:ro" \
+	-v "$BINS:/bins:ro" \
+	-v "$OS_DIR/out:/out" \
+	-e BR_VERSION="$BR_VERSION" -e BR_SHA256="$BR_SHA256" \
+	-e DTT_PREBUILT_DIR=/bins \
+	-e DTT_RELEASE_VERSION="${DTT_RELEASE_VERSION:-0.0.0-dev}" \
+	-e DTT_RELEASE_COUNTER="${DTT_RELEASE_COUNTER:-0}" \
+	-e DTT_REQUIRE_ALL="${DTT_REQUIRE_ALL:-y}" \
+	"$IMAGE" sh /os/docker/inside.sh

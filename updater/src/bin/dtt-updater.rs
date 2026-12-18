@@ -1,0 +1,413 @@
+//! `dtt-updater`: the camera side of the updater (updater/README.md).
+//!
+//! ```text
+//! dtt-updater [--layout FILE] verify PACKAGE
+//! dtt-updater [--layout FILE] install PACKAGE [--no-reboot]
+//! dtt-updater [--layout FILE] status
+//! dtt-updater [--layout FILE] boot-check
+//! dtt-updater [--layout FILE] confirm
+//! dtt-updater [--layout FILE] arm --slot-a-len N --slot-a-sha256 HEX [--mtdparts S] [--extra ARGS]
+//! dtt-updater [--layout FILE] boot-script          print the U-Boot variables `arm` writes
+//! dtt-updater [--layout FILE] serve                the socket camweb uses (supervised service)
+//! dtt-updater [--layout FILE] mtd-perms            mdev helper (env MDEV, ACTION)
+//! ```
+//! Output is one JSON object per line; exit status 0 on success, 1 on failure,
+//! 2 on a usage error.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use dtt_updater::control::{ServiceControl, SupervisorClient};
+use dtt_updater::env::FwEnvTool;
+use dtt_updater::error::{Code, Result, UpdateError, err};
+use dtt_updater::flash::{MtdFlash, sysfs_partition};
+use dtt_updater::guard;
+use dtt_updater::install::{BootReport, Outcome, Updater};
+use dtt_updater::keys::Keyring;
+use dtt_updater::layout::Layout;
+use dtt_updater::slots;
+use dtt_updater::state::{FileState, ReleaseInfo};
+use serde_json::json;
+
+/// A trial boot must have every critical service up this long before it is confirmed.
+const CONFIRM_UPTIME_S: u64 = 60;
+/// If that has not happened this long after boot, reboot (uses up a try).
+const CONFIRM_DEADLINE_S: u64 = 300;
+
+struct Ctx {
+    layout: Layout,
+    flash: MtdFlash,
+    env: FwEnvTool,
+    state: FileState,
+    services: SupervisorClient,
+    release: ReleaseInfo,
+    cmdline: String,
+}
+
+impl Ctx {
+    fn load(layout_path: &Path) -> Result<Ctx> {
+        let layout = Layout::load(layout_path)?;
+        let release: ReleaseInfo =
+            serde_json::from_slice(&std::fs::read(&layout.paths.release)?)
+                .map_err(|e| UpdateError::new(Code::Io, format!("release.json: {e}")))?;
+        let cmdline = std::fs::read_to_string(&layout.paths.cmdline).unwrap_or_default();
+        Ok(Ctx {
+            state: FileState {
+                path: layout.paths.state.clone(),
+            },
+            layout,
+            flash: MtdFlash::default(),
+            env: FwEnvTool::default(),
+            services: SupervisorClient::default(),
+            release,
+            cmdline,
+        })
+    }
+
+    fn updater(&mut self) -> Updater<'_> {
+        Updater {
+            layout: self.layout.clone(),
+            keyring: Keyring::built_in(),
+            flash: &mut self.flash,
+            env: &mut self.env,
+            state: &mut self.state,
+            services: &mut self.services,
+            release: self.release.clone(),
+            cmdline: self.cmdline.clone(),
+            max_window: dtt_updater::delta::DEFAULT_MAX_WINDOW,
+        }
+    }
+}
+
+fn main() {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut layout = PathBuf::from("/etc/dtt/layout.toml");
+    if args.first().map(String::as_str) == Some("--layout") && args.len() >= 2 {
+        layout = PathBuf::from(&args[1]);
+        args.drain(..2);
+    }
+    let Some(cmd) = args.first().cloned() else {
+        usage()
+    };
+    let rest = &args[1..];
+    let result = match cmd.as_str() {
+        "mtd-perms" => mtd_perms(&layout),
+        "boot-script" => Layout::load(&layout).map(|l| {
+            for (k, v) in slots::boot_script(&l) {
+                println!("{k}={v}");
+            }
+        }),
+        _ => Ctx::load(&layout).and_then(|mut ctx| run(&mut ctx, &cmd, rest)),
+    };
+    if let Err(e) = result {
+        println!(
+            "{}",
+            json!({"ok": false, "code": e.code.as_str(), "error": e.message})
+        );
+        std::process::exit(1);
+    }
+}
+
+fn usage() -> ! {
+    eprintln!(
+        "usage: dtt-updater [--layout FILE] verify|install|status|boot-check|confirm|arm|boot-script|serve|mtd-perms ..."
+    );
+    std::process::exit(2)
+}
+
+fn flag(rest: &[String], name: &str) -> Option<String> {
+    rest.iter()
+        .position(|a| a == name)
+        .and_then(|i| rest.get(i + 1))
+        .cloned()
+}
+
+fn run(ctx: &mut Ctx, cmd: &str, rest: &[String]) -> Result<()> {
+    match cmd {
+        "verify" => {
+            let path = rest
+                .first()
+                .ok_or_else(|| UpdateError::new(Code::Io, "verify PACKAGE"))?;
+            let mut f = std::fs::File::open(path)?;
+            let v = ctx.updater().verify(&mut f)?;
+            let m = &v.package.manifest;
+            println!(
+                "{}",
+                json!({"ok": true, "state": "verified", "version": m.version, "counter": m.counter,
+                "key_id": v.package.key_id, "components": m.components.iter().map(|c| &c.name).collect::<Vec<_>>()})
+            );
+            Ok(())
+        }
+        "install" => {
+            let path = rest
+                .first()
+                .ok_or_else(|| UpdateError::new(Code::Io, "install PACKAGE"))?;
+            let no_reboot = rest.iter().any(|a| a == "--no-reboot");
+            let mut f = std::fs::File::open(path)?;
+            let outcome = ctx.updater().install(&mut f, &mut |s, p| {
+                println!(
+                    "{}",
+                    json!({"event": "progress", "state": s, "progress_pct": p})
+                );
+            })?;
+            report_outcome(ctx, outcome, no_reboot)
+        }
+        "status" => {
+            println!("{}", status_json(ctx)?);
+            Ok(())
+        }
+        "boot-check" => {
+            let r = ctx.updater().boot_check()?;
+            println!("{}", json!({"ok": true, "boot": format!("{r:?}")}));
+            Ok(())
+        }
+        "confirm" => {
+            let done = ctx.updater().confirm()?;
+            println!("{}", json!({"ok": true, "confirmed": done}));
+            Ok(())
+        }
+        "arm" => {
+            let len = flag(rest, "--slot-a-len")
+                .and_then(|v| parse_num(&v))
+                .ok_or_else(|| UpdateError::new(Code::Io, "--slot-a-len N"))?;
+            let sha = flag(rest, "--slot-a-sha256")
+                .ok_or_else(|| UpdateError::new(Code::Io, "--slot-a-sha256 HEX"))?;
+            let mtdparts = flag(rest, "--mtdparts");
+            let extra = flag(rest, "--extra").unwrap_or_else(|| "panic=5".into());
+            ctx.updater().arm(len, &sha, mtdparts.as_deref(), &extra)?;
+            println!("{}", json!({"ok": true, "armed": true}));
+            Ok(())
+        }
+        "serve" => serve(ctx),
+        _ => usage(),
+    }
+}
+
+fn parse_num(s: &str) -> Option<u64> {
+    match s.strip_prefix("0x") {
+        Some(h) => u64::from_str_radix(h, 16).ok(),
+        None => s.parse().ok(),
+    }
+}
+
+fn report_outcome(ctx: &mut Ctx, outcome: Outcome, no_reboot: bool) -> Result<()> {
+    match outcome {
+        Outcome::Restarted(names) => {
+            println!(
+                "{}",
+                json!({"ok": true, "state": "idle", "restarted": names})
+            );
+            Ok(())
+        }
+        Outcome::RebootRequired(slot) => {
+            println!(
+                "{}",
+                json!({"ok": true, "state": "restarting", "trial_slot": slot.letter()})
+            );
+            if !no_reboot {
+                ctx.services.reboot()?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn status_json(ctx: &mut Ctx) -> Result<serde_json::Value> {
+    let mut u = ctx.updater();
+    let (counter, floor, env, st) = u.counters()?;
+    let bs = slots::BootStatus::read(&env, &u.cmdline);
+    Ok(json!({"ok": true,
+        "current": {"version": if st.version.is_empty() { u.release.version.clone() } else { st.version.clone() }, "counter": counter},
+        "floor": floor, "armed": bs.armed, "running_slot": bs.running.letter(), "confirmed_slot": bs.confirmed.letter(),
+        "trial": bs.trial.map(|(s, n)| format!("{}{n}", s.letter())), "pending": st.pending, "code": st.last_error}))
+}
+
+// ---------------------------------------------------------------------------
+// serve: one JSON request per line on the socket, for camweb (API.md §11).
+// {"op":"status"} | {"op":"verify","path":P} | {"op":"install","path":P} | {"op":"confirm"}
+// install streams {"event":"progress",...} lines, then one result line.
+
+fn serve(ctx: &mut Ctx) -> Result<()> {
+    // Boot check first, then confirm a trial in the background of the loop.
+    let report = ctx.updater().boot_check()?;
+    eprintln!("dtt-updater: boot check: {report:?}");
+    let trial = matches!(report, BootReport::Trial(_));
+    let booted = Instant::now();
+
+    let sock = ctx.layout.paths.socket.clone();
+    if let Some(d) = sock.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let _ = std::fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock)?;
+    restrict_socket(&sock)?;
+    listener.set_nonblocking(true)?;
+    let mut confirmed = !trial;
+    loop {
+        if !confirmed {
+            if ctx
+                .services
+                .critical_healthy(CONFIRM_UPTIME_S)
+                .unwrap_or(false)
+            {
+                confirmed = ctx.updater().confirm().is_ok();
+                eprintln!("dtt-updater: trial slot confirmed: {confirmed}");
+            } else if booted.elapsed() > Duration::from_secs(CONFIRM_DEADLINE_S) {
+                eprintln!("dtt-updater: trial slot not healthy in time, rebooting");
+                let _ = ctx.services.reboot();
+                confirmed = true; // stop asking; the supervisor reboots us
+            }
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = handle(ctx, stream);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(500))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+fn restrict_socket(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
+    if let Some(gid) = group_id("dtt-update") {
+        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("path");
+        // SAFETY: plain chown(2) on a path we just created; uid -1 keeps the owner.
+        unsafe { libc::chown(c.as_ptr(), u32::MAX as libc::uid_t, gid) };
+    }
+    Ok(())
+}
+
+fn handle(ctx: &mut Ctx, stream: UnixStream) -> Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(4096)).read_line(&mut line)?;
+    let mut out = &stream;
+    let req: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+    let reply = match req["op"].as_str() {
+        Some("status") => status_json(ctx),
+        Some("confirm") => ctx
+            .updater()
+            .confirm()
+            .map(|d| json!({"ok": true, "confirmed": d})),
+        Some(op @ ("verify" | "install")) => staged_path(ctx, req["path"].as_str()).and_then(|p| {
+            let mut f = std::fs::File::open(&p)?;
+            if op == "verify" {
+                let v = ctx.updater().verify(&mut f)?;
+                Ok(json!({"ok": true, "state": "verified", "version": v.package.manifest.version}))
+            } else {
+                let outcome = ctx.updater().install(&mut f, &mut |s, pct| {
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        json!({"event": "progress", "state": s, "progress_pct": pct})
+                    );
+                })?;
+                match outcome {
+                    Outcome::Restarted(n) => {
+                        Ok(json!({"ok": true, "state": "idle", "restarted": n}))
+                    }
+                    Outcome::RebootRequired(s) => {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"ok": true, "state": "restarting", "trial_slot": s.letter()})
+                        );
+                        ctx.services.reboot()?;
+                        Ok(serde_json::Value::Null)
+                    }
+                }
+            }
+        }),
+        _ => err(Code::BadManifest, "unknown op"),
+    };
+    let v = match reply {
+        Ok(serde_json::Value::Null) => return Ok(()),
+        Ok(v) => v,
+        Err(e) => json!({"ok": false, "code": e.code.as_str(), "error": e.message}),
+    };
+    writeln!(out, "{v}")?;
+    Ok(())
+}
+
+/// A package path is accepted only inside a staging directory (no `..`, no
+/// symlink out): camweb cannot make the updater read anything else.
+fn staged_path(ctx: &Ctx, p: Option<&str>) -> Result<PathBuf> {
+    let p = p.ok_or_else(|| UpdateError::new(Code::BadManifest, "path missing"))?;
+    let real = std::fs::canonicalize(p)?;
+    for dir in &ctx.layout.paths.staging {
+        if let Ok(d) = std::fs::canonicalize(dir)
+            && real.starts_with(&d)
+            && real.is_file()
+        {
+            return Ok(real);
+        }
+    }
+    err(Code::Refused, "package is not in a staging directory")
+}
+
+fn group_id(name: &str) -> Option<libc::gid_t> {
+    let text = std::fs::read_to_string("/etc/group").ok()?;
+    text.lines().find_map(|l| {
+        let mut f = l.split(':');
+        (f.next()? == name).then_some(())?;
+        f.nth(1)?.parse().ok()
+    })
+}
+
+// ---------------------------------------------------------------------------
+// mtd-perms: mdev runs this for every mtdN / mtdblockN node (os/board/a800s/
+// rootfs_overlay/etc/mdev.conf). Decides by the partition's sysfs name.
+
+fn mtd_perms(layout_path: &Path) -> Result<()> {
+    let dev = std::env::var("MDEV").map_err(|_| UpdateError::new(Code::Io, "MDEV not set"))?;
+    if std::env::var("ACTION").as_deref() == Ok("remove") {
+        return Ok(());
+    }
+    let (index, block) = if let Some(n) = dev.strip_prefix("mtdblock") {
+        (n.parse::<u32>().ok(), true)
+    } else if let Some(n) = dev.strip_prefix("mtd") {
+        (n.parse::<u32>().ok(), false)
+    } else {
+        (None, false)
+    };
+    let Some(index) = index else { return Ok(()) };
+    let info = sysfs_partition(Path::new("/sys/class/mtd"), index)?;
+    let node = Path::new("/dev").join(&dev);
+    let protected = guard::is_forbidden_name(&info.name) && info.name != "ENV"
+        || info
+            .offset
+            .is_some_and(|o| guard::overlaps_boot_chain(o, info.size));
+    if protected {
+        // No writable node for the boot chain or KEY_CUST: /dev/mtdNro stays (root, read-only).
+        std::fs::remove_file(&node)?;
+        eprintln!("mtd-perms: removed {} ({})", node.display(), info.name);
+        return Ok(());
+    }
+    let writable: Vec<String> = match Layout::load(layout_path) {
+        Ok(l) => l
+            .writable_partitions()
+            .iter()
+            .map(|s| s.to_string())
+            .chain(["ENV".to_string()])
+            .collect(),
+        Err(_) => vec!["ENV".to_string()],
+    };
+    if !block
+        && writable.contains(&info.name)
+        && let Some(gid) = group_id("mtdw")
+    {
+        let c = std::ffi::CString::new(node.as_os_str().as_encoded_bytes()).expect("path");
+        // SAFETY: chown(2) on a device node mdev just created; we run as root here.
+        unsafe { libc::chown(c.as_ptr(), 0, gid) };
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o660))?;
+    }
+    Ok(())
+}

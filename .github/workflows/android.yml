@@ -1,0 +1,65 @@
+# Android app checks (app/README.md "Build"): both APK flavours, unit tests,
+# :camera tests and lint, on the real dtt-core libraries and bindings.
+# Actions pinned by commit SHA (checked 18 Dec 2026); the comment names the release.
+name: android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # app/core-bridge/build.gradle.kts and core/README.md.
+  NDK_VERSION: 30.0.16248370
+  CARGO_NDK_VERSION: 4.1.2
+
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # JDK 17: app/gradle/gradle-daemon-jvm.properties (AGP 9.5).
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      # Validates the Gradle wrapper checksum and caches Gradle.
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Rust Android targets, cargo-ndk, NDK
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install --locked "cargo-ndk@${CARGO_NDK_VERSION}"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - name: dtt-core libraries and Kotlin bindings (core/android)
+        working-directory: app
+        run: ./gradlew --no-configuration-cache :core-bridge:buildCore
+      - name: Build, test, lint
+        working-directory: app
+        run: ./gradlew assembleDebug testDebugUnitTest :camera:test lint
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-reports
+          path: |
+            app/*/build/reports/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apks-debug
+          path: |
+            app/phone/build/outputs/apk/full/debug/phone-full-debug.apk
+            app/phone/build/outputs/apk/live/debug/phone-live-debug.apk
+          if-no-files-found: error
