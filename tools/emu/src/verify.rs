@@ -88,7 +88,7 @@ fn sha(b: &[u8]) -> String {
         .collect()
 }
 
-fn env_diff(a: &EnvVars, b: &EnvVars) -> Vec<String> {
+pub(crate) fn env_diff(a: &EnvVars, b: &EnvVars) -> Vec<String> {
     let mut d = Vec::new();
     for (k, v) in b {
         match a.get(k) {
@@ -363,7 +363,7 @@ pub fn service_state<'a>(status: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// The card in every power-on: room for FW_DR2800.bin and the debug logs.
-const SD_CARD_SIZE: u64 = 192 << 20;
+pub(crate) const SD_CARD_SIZE: u64 = 192 << 20;
 /// In the slot image of a debug image (os/board/a800s/post-build.sh).
 const DEBUG_SDLOG_FLAG: &str = "etc/dtt/debug-sdlog";
 

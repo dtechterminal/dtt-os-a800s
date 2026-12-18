@@ -9,8 +9,9 @@ use emu::{linux_cmdline, phase0, stock, verify};
 const USAGE: &str = "usage:
   dtt-emu verify --backup DIR --bad N,N --image FW_DR2800.bin --kernel zImage --work DIR [--verbose] [--watchdog]
       the whole first install on a copy of the owner's flash, with a report
-  dtt-emu stock --backup DIR --bad N,N --kernel zImage --work DIR [--settle S] [--verbose]
-      the owner's flash unmodified, no SD card: boot, clean reboot, boot (the baseline)
+  dtt-emu stock --backup DIR --bad N,N --kernel zImage --work DIR [--image FW_DR2800.bin] [--settle S] [--verbose]
+      the owner's flash unmodified, no SD card: boot, clean reboot, boot (the baseline);
+      --image: U-Boot's SD update with that stock-userland test image first, the card in for both boots
   dtt-emu flash --backup DIR --bad N,N -o flash.nand
       a flash file from a Phase 0 backup (bad blocks: absolute erase blocks)
   dtt-emu sd-update FLASH FW_DR2800.bin [--force]
@@ -49,7 +50,7 @@ fn run(a: &[String]) -> Result<bool, String> {
             let o = verify::Opts {
                 backup: need(a, "--backup")?.into(),
                 bad: verify::parse_blocks(&need(a, "--bad")?)?,
-                image: PathBuf::new(),
+                image: flag(a, "--image").map(PathBuf::from).unwrap_or_default(),
                 kernel: need(a, "--kernel")?.into(),
                 work: need(a, "--work")?.into(),
                 qemu,

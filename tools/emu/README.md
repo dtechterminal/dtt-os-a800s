@@ -107,6 +107,22 @@ opens a root shell on a virtio console (`hvc0`, a Unix socket on the host,
 `shell-N.log`) that nothing in the firmware reads. The flash is not touched by
 the harness.
 
+With `--image FW_DR2800.bin` (a test image in our update format that keeps
+the stock userland, such as "stock + logger": the stock kernel, a stock rootfs
+plus a logger, the stock `customer.es`), `stock` first runs U-Boot's SD update
+from a card that then stays in. The update must run without `FORCEUPD.txt`,
+write only KERNEL, RECOVERY, rootfs and customer, and save its PackTime. Then
+both power-ons must say "current image is updated, return!", and Linux gets the
+card as `vdb` (`dtt.sdlog=vdb1,vdb`). If the rootfs carries
+`etc/init.d/dtt-stocklog`, its `dtt-log/stock-boot-<n>.txt` is read back after
+each boot (sections, fw_printenv PackTime, heartbeat schedule, no passphrases)
+and copied to `sdlog/`. Stock 2.2.31ww reboots the emulated board about 25 s
+into every boot ("Ui auth error": the UI authorization fails without the
+SigmaStar hardware, with an unmodified stock rootfs too). So in this mode the
+harness stops cardv and zkgui (SIGSTOP) as soon as they start, and the report
+says so. Use `--settle 660` to see the logger switch from 5 s to 30 s at
+uptime 600.
+
 The stock 2.2.31ww SD image is not emulated. Its script rewrites CIS, IPL and
 UBOOT (`writecis`) and erases and recreates UBI (`ubi part/create/write`),
 which the U-Boot model does not implement.
