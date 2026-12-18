@@ -90,6 +90,17 @@ Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 b
 | Keys | `adc-keys` evdev device; four soft keys under the screen (`k1`–`k4`, left to right) and power. Codes to confirm in Phase 0 (`shell probe-keys`) | shell, powerd |
 | shell settings | `/data/shell.json`: `driving_view`, `screen_off_s`, `speed_unit`, `forget_all_hold` (S10, off), `forget_all_key`, `keymap`, `backlight` | shell |
 
+## Voice prompts (UI-13)
+
+| Identifier | Value | Used by |
+|---|---|---|
+| Clips | `voice/clips/<lang>/<id>.wav`, 16 kHz mono IMA ADPCM (256-byte blocks), listed with sha256 in `voice/clips/manifest.json`; ids and text in `voice/catalog.toml`. Installed under `/pkg/<slot>/voice/` | recorderd (plays), voicegen (makes) |
+| Languages | `en`, `hi` | app, recorderd |
+| Settings | `voice.mode` `off`/`important`/`all` (default `important`); `voice.volume` 0–100 (default 70); `voice.language` `en`/`hi` (default `en`; the app sets it to its own language on every connect and when the app language changes; not shown as a form field); `voice.deter` bool (parked "this vehicle is being recorded", default off) | recorderd, app |
+| Say request | JSON line to the audio owner: `{"v":1,"say":["pair_request","digit_4","digit_7","digit_1","digit_9","pair_press"],"level":"important"}`. Unknown ids refuse the whole request. `important` pre-empts `all`; the same sequence is not repeated within 30 s; at most 3 queued | shell, powerd, netd, camweb → recorderd |
+| Recording | The mic track is muted while a prompt plays, so prompts never end up in clips | recorderd |
+| Sequences | Pairing: `pair_request` + four `digit_*` + `pair_press`. Parking summary: `parked_none`, or `parked_one`, or `parked_many_pre` + `digit_2`…`digit_9` or `more_than_nine` + `parked_many_post` | shell, recorderd |
+
 ## Recovery and Phase 1 only
 
 | Identifier | Value | Used by |

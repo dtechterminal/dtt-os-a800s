@@ -11,6 +11,7 @@ members = [
     "contracts/vectors/gen",
     "tools/phase0",
     "tools/firmware",
+    "tools/voicegen",
 ]
 
 [workspace.package]

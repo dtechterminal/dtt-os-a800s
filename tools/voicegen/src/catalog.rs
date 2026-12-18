@@ -1,0 +1,183 @@
+//! `voice/catalog.toml`: the engine settings and every clip, in every language.
+
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Languages the camera speaks. The app's language picks one (UI-13).
+pub const LANGS: [&str; 2] = ["en", "hi"];
+pub const GROUPS: [&str; 6] = [
+    "recording",
+    "confirm",
+    "security",
+    "parking",
+    "digits",
+    "system",
+];
+pub const LEVELS: [&str; 2] = ["important", "all"];
+/// Longest line we accept: the driver hears it once, at speed.
+pub const MAX_CHARS: usize = 120;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Catalog {
+    pub engine: Engine,
+    #[serde(rename = "clip")]
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Engine {
+    pub name: String,
+    pub model: String,
+    pub sample_rate: u32,
+    pub voices: BTreeMap<String, Voice>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Voice {
+    pub language_code: String,
+    pub speaker: String,
+    pub pace: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clip {
+    pub id: String,
+    pub group: String,
+    pub level: String,
+    pub en: String,
+    pub hi: String,
+}
+
+impl Clip {
+    pub fn text(&self, lang: &str) -> &str {
+        match lang {
+            "en" => &self.en,
+            "hi" => &self.hi,
+            other => panic!("unknown language {other}"),
+        }
+    }
+}
+
+impl Catalog {
+    pub fn parse(src: &str) -> Result<Catalog, String> {
+        let c: Catalog = toml::from_str(src).map_err(|e| format!("catalog: {e}"))?;
+        c.validate()?;
+        Ok(c)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.engine.sample_rate != crate::audio::RATE {
+            return Err("engine.sample_rate must be 16000 (the camera's audio-out rate)".into());
+        }
+        for lang in LANGS {
+            let v = self
+                .engine
+                .voices
+                .get(lang)
+                .ok_or(format!("engine.voices.{lang} missing"))?;
+            if v.speaker.trim().is_empty() || !(0.5..=2.0).contains(&v.pace) {
+                return Err(format!(
+                    "engine.voices.{lang}: speaker empty or pace outside 0.5..2"
+                ));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for c in &self.clips {
+            let ok_id = !c.id.is_empty()
+                && c.id.len() <= 32
+                && c.id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+            if !ok_id {
+                return Err(format!(
+                    "clip id {:?}: use a-z, 0-9 and _ (at most 32)",
+                    c.id
+                ));
+            }
+            if !seen.insert(c.id.as_str()) {
+                return Err(format!("clip id {} appears twice", c.id));
+            }
+            if !GROUPS.contains(&c.group.as_str()) {
+                return Err(format!("{}: unknown group {}", c.id, c.group));
+            }
+            if !LEVELS.contains(&c.level.as_str()) {
+                return Err(format!("{}: unknown level {}", c.id, c.level));
+            }
+            for lang in LANGS {
+                let t = c.text(lang);
+                if t.trim().is_empty() || t.trim() != t {
+                    return Err(format!(
+                        "{}: {lang} text is empty or has outer spaces",
+                        c.id
+                    ));
+                }
+                if t.chars().count() > MAX_CHARS {
+                    return Err(format!(
+                        "{}: {lang} text longer than {MAX_CHARS} characters",
+                        c.id
+                    ));
+                }
+            }
+        }
+        for d in 0..10 {
+            if !seen.contains(format!("digit_{d}").as_str()) {
+                return Err(format!(
+                    "digit_{d} missing (check codes need all ten digits)"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REAL: &str = include_str!("../../../voice/catalog.toml");
+
+    #[test]
+    fn the_real_catalog_is_valid() {
+        let c = Catalog::parse(REAL).unwrap();
+        assert!(c.clips.len() >= 40);
+        // Every clip the parking summary and pairing sequences use exists.
+        for id in [
+            "pair_request",
+            "pair_press",
+            "parked_many_pre",
+            "parked_many_post",
+            "more_than_nine",
+            "rear_lost",
+        ] {
+            assert!(c.clips.iter().any(|x| x.id == id), "{id}");
+        }
+        // Group 1 faults are always heard unless voice is off.
+        for id in [
+            "rec_stopped",
+            "card_missing",
+            "card_error",
+            "rear_lost",
+            "heat_shutdown",
+        ] {
+            assert_eq!(
+                c.clips.iter().find(|x| x.id == id).unwrap().level,
+                "important",
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicates_and_missing_digits_are_refused() {
+        let dup = REAL.replace("id = \"rec_stopped\"", "id = \"rec_started\"");
+        assert!(Catalog::parse(&dup).unwrap_err().contains("twice"));
+        let no7 = REAL.replace("id = \"digit_7\"", "id = \"digit_seven\"");
+        assert!(Catalog::parse(&no7).unwrap_err().contains("digit_7"));
+        let bad_level = REAL.replacen("level = \"all\"", "level = \"loud\"", 1);
+        assert!(Catalog::parse(&bad_level).is_err());
+    }
+}

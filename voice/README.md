@@ -1,0 +1,36 @@
+# Voice prompts (UI-13)
+
+What the camera says through its own speaker, in English and Hindi. The phone and the car are never used, so music and media controls are left alone. The language follows the app.
+
+- `catalog.toml`: every clip id, its group and level, and its text in each language, plus the voice settings.
+- `clips/<lang>/<id>.wav`: the rendered clips, 16 kHz mono IMA ADPCM (about 8 KB a second). ffmpeg and every WAV player read them.
+- `clips/manifest.json`: sha256, length and source of every clip, and a key over voice and text so a changed line shows up as stale.
+
+The camera-side player, the settings and the "say" request are in [docs/CONTRACTS.md](../docs/CONTRACTS.md#voice-prompts-ui-13). The player is recorderd's job from Phase 2. Until then the stock recorder owns the speaker.
+
+## Making the clips
+
+`tools/voicegen` renders only the clips whose text or voice changed. It runs on a computer, never on the camera.
+
+```sh
+cargo run -p voicegen -- render --dry-run        # what would be fetched, and how many characters
+SARVAM_API_KEY=… cargo run -p voicegen -- render # Sarvam Bulbul v4 Flash, 1 request every 3 s
+cargo run -p voicegen -- check                   # offline: every clip present, current and intact
+cargo run -p voicegen -- decode clips/hi/rear_lost.wav /tmp/rear_lost.wav   # plain PCM to listen to
+```
+
+- **Voices.** The voices are the defaults, `simran_en_customer` and `ritu_hi_customer`. The key is (`SARVAM_API_KEY` in its worker secrets). It is read from the environment only, never written to disk, and never printed. Sarvam's raw replies are cached in `target/voicegen-cache/`, so a rerun or a change to the clean-up costs nothing.
+- **Cost.** The whole catalogue is 2,347 characters across 86 clips in both languages. Bulbul v4 Flash costs ₹20 per 10,000 characters, so a full render costs about ₹5.
+- **Other engines.** Any engine works through `render --import DIR --label NAME`. Put `DIR/<lang>/<id>.wav` files there (16-bit PCM, any sample rate, for example Kokoro at 24 kHz). They are resampled to 16 kHz and go through the same clean-up.
+- **Clean-up.** Every clip gets:
+  - a 120 Hz high-pass, because the speaker is small;
+  - silence trimmed to 30 ms before and 80 ms after;
+  - 5 ms fades;
+  - the peak normalised to -1 dBFS.
+- **Rights.** Sarvam's EULA assigns the generated audio to the account that paid for it (the owner's) and allows commercial use on paid credits. Kokoro-82M is Apache-2.0.
+
+## Writing lines
+- Short and plain: the driver hears it once, at speed. The tool refuses lines over 120 characters.
+- `important` is for anything the driver must know: not recording, the rear camera lost, heat, security. Everything else is `all`.
+- Never put a code, a passphrase or a name in a clip. The pairing check code is spoken digit by digit from `digit_0`…`digit_9`.
+- Hindi is written the way people speak it. English loanwords stay in English (रिकॉर्डिंग, कार्ड, लाइव व्यू).

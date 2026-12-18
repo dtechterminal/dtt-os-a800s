@@ -1,0 +1,338 @@
+# Camera voice prompts (UI-13). One entry per clip; the camera plays a sequence of clip ids.
+# `tools/voicegen` renders every clip in every language below into voice/clips/<lang>/<id>.wav
+# (16 kHz mono IMA ADPCM) and records each in voice/clips/manifest.json.
+#
+# level: "important" plays when voice is set to Important or All; "all" only when set to All.
+# group: recording | confirm | security | parking | digits | system
+# Keep lines short: the driver hears them once, at speed. Never put a secret in a clip.
+
+[engine]
+name = "sarvam"
+model = "bulbul:v4-flash"
+sample_rate = 16000
+
+# Same voices as the defaults (DEFAULT_IVR_FLASH_VOICE_EN / _HI).
+[engine.voices.en]
+language_code = "en-IN"
+speaker = "simran_en_customer"
+pace = 1.0
+
+[engine.voices.hi]
+language_code = "hi-IN"
+speaker = "ritu_hi_customer"
+pace = 1.0
+
+# ---- Not recording, faults, heat (the reason the speaker matters) ----
+
+[[clip]]
+id = "rec_started"
+group = "recording"
+level = "all"
+en = "Recording started."
+hi = "रिकॉर्डिंग शुरू हो गई है।"
+
+[[clip]]
+id = "rec_stopped"
+group = "recording"
+level = "important"
+en = "Recording has stopped."
+hi = "रिकॉर्डिंग बंद हो गई है।"
+
+[[clip]]
+id = "card_missing"
+group = "recording"
+level = "important"
+en = "No memory card. Not recording."
+hi = "मेमोरी कार्ड नहीं है। रिकॉर्डिंग नहीं हो रही।"
+
+[[clip]]
+id = "card_error"
+group = "recording"
+level = "important"
+en = "Memory card error. Not recording. Please check the card."
+hi = "मेमोरी कार्ड में खराबी है। रिकॉर्डिंग नहीं हो रही। कृपया कार्ड जाँचें।"
+
+[[clip]]
+id = "card_slow"
+group = "recording"
+level = "important"
+en = "The memory card is too slow. Some video may be lost."
+hi = "मेमोरी कार्ड बहुत धीमा है। कुछ वीडियो छूट सकता है।"
+
+[[clip]]
+id = "card_full_locked"
+group = "recording"
+level = "important"
+en = "The memory card is full of locked clips. Please free some space."
+hi = "मेमोरी कार्ड लॉक की गई क्लिप से भर गया है। कृपया कुछ जगह खाली करें।"
+
+[[clip]]
+id = "card_formatted"
+group = "recording"
+level = "all"
+en = "Memory card formatted."
+hi = "मेमोरी कार्ड फ़ॉर्मैट हो गया है।"
+
+[[clip]]
+id = "rear_lost"
+group = "recording"
+level = "important"
+en = "Rear camera disconnected. Please check the cable."
+hi = "पीछे का कैमरा डिस्कनेक्ट हो गया है। कृपया केबल जाँचें।"
+
+[[clip]]
+id = "rear_back"
+group = "recording"
+level = "important"
+en = "Rear camera connected."
+hi = "पीछे का कैमरा जुड़ गया है।"
+
+[[clip]]
+id = "heat_live_off"
+group = "recording"
+level = "important"
+en = "The camera is hot. Live view is off. Recording continues."
+hi = "कैमरा गर्म है। लाइव व्यू बंद है। रिकॉर्डिंग जारी है।"
+
+[[clip]]
+id = "heat_fps"
+group = "recording"
+level = "important"
+en = "The camera is very hot. Recording at a lower frame rate."
+hi = "कैमरा बहुत गर्म है। रिकॉर्डिंग कम फ़्रेम रेट पर हो रही है।"
+
+[[clip]]
+id = "heat_shutdown"
+group = "recording"
+level = "important"
+en = "The camera is overheating and will turn off."
+hi = "कैमरा ज़्यादा गर्म हो गया है और बंद हो रहा है।"
+
+[[clip]]
+id = "power_low"
+group = "recording"
+level = "important"
+en = "Power is low. The camera will turn off."
+hi = "पावर कम है। कैमरा बंद हो रहा है।"
+
+# ---- Confirmations for hands-free actions ----
+
+[[clip]]
+id = "clip_saved"
+group = "confirm"
+level = "important"
+en = "Clip saved."
+hi = "क्लिप सेव हो गई।"
+
+[[clip]]
+id = "event_locked"
+group = "confirm"
+level = "important"
+en = "Event recorded. Clip locked."
+hi = "घटना रिकॉर्ड हो गई। क्लिप लॉक कर दी गई है।"
+
+[[clip]]
+id = "photo_taken"
+group = "confirm"
+level = "all"
+en = "Photo taken."
+hi = "फ़ोटो ले ली गई।"
+
+[[clip]]
+id = "mic_on"
+group = "confirm"
+level = "all"
+en = "Microphone on."
+hi = "माइक्रोफ़ोन चालू।"
+
+[[clip]]
+id = "mic_off"
+group = "confirm"
+level = "all"
+en = "Microphone off."
+hi = "माइक्रोफ़ोन बंद।"
+
+# ---- Pairing and security ----
+# pair_request is followed by the four check-code digits (digit_0..digit_9) and pair_press.
+# The check code is not secret (UI-12); the pairing code and passphrase are never spoken.
+
+[[clip]]
+id = "pair_request"
+group = "security"
+level = "important"
+en = "A phone wants to connect. Check that the code matches."
+hi = "एक फ़ोन जुड़ना चाहता है। कोड मिलाइए।"
+
+[[clip]]
+id = "pair_press"
+group = "security"
+level = "important"
+en = "Press the button on the camera to approve."
+hi = "मंज़ूरी देने के लिए कैमरे का बटन दबाइए।"
+
+[[clip]]
+id = "pair_done"
+group = "security"
+level = "important"
+en = "Phone paired."
+hi = "फ़ोन जुड़ गया।"
+
+[[clip]]
+id = "pair_denied"
+group = "security"
+level = "important"
+en = "Pairing cancelled."
+hi = "जोड़ना रद्द कर दिया गया।"
+
+[[clip]]
+id = "phones_forgotten"
+group = "security"
+level = "important"
+en = "All phones forgotten."
+hi = "सभी फ़ोन हटा दिए गए।"
+
+[[clip]]
+id = "auth_attack"
+group = "security"
+level = "important"
+en = "Repeated failed connection attempts. Someone may be trying to reach the camera."
+hi = "बार-बार गलत कनेक्शन की कोशिश हुई है। कोई कैमरे तक पहुँचने की कोशिश कर रहा हो सकता है।"
+
+[[clip]]
+id = "update_done"
+group = "system"
+level = "important"
+en = "Update installed. The camera is restarting."
+hi = "अपडेट इंस्टॉल हो गया। कैमरा रीस्टार्ट हो रहा है।"
+
+[[clip]]
+id = "shutting_down"
+group = "system"
+level = "all"
+en = "Camera turning off."
+hi = "कैमरा बंद हो रहा है।"
+
+# ---- Parking ----
+# Summary on return: parked_none, or parked_one, or parked_many_pre + count + parked_many_post.
+# The count is digit_2..digit_9, or more_than_nine.
+
+[[clip]]
+id = "parking_start"
+group = "parking"
+level = "all"
+en = "Parking mode on."
+hi = "पार्किंग मोड चालू।"
+
+[[clip]]
+id = "parked_none"
+group = "parking"
+level = "all"
+en = "Nothing happened while you were parked."
+hi = "पार्किंग के दौरान कुछ नहीं हुआ।"
+
+[[clip]]
+id = "parked_one"
+group = "parking"
+level = "important"
+en = "While you were parked, there was one event. The clip is saved."
+hi = "पार्किंग के दौरान एक घटना हुई। क्लिप सेव है।"
+
+[[clip]]
+id = "parked_many_pre"
+group = "parking"
+level = "important"
+en = "While you were parked, there were"
+hi = "पार्किंग के दौरान"
+
+[[clip]]
+id = "parked_many_post"
+group = "parking"
+level = "important"
+en = "events. The clips are saved."
+hi = "घटनाएँ हुईं। क्लिप सेव हैं।"
+
+[[clip]]
+id = "deter"
+group = "parking"
+level = "all"
+en = "This vehicle is being recorded."
+hi = "इस गाड़ी की रिकॉर्डिंग हो रही है।"
+
+# ---- Digits (check codes and counts) ----
+
+[[clip]]
+id = "digit_0"
+group = "digits"
+level = "important"
+en = "zero"
+hi = "शून्य"
+
+[[clip]]
+id = "digit_1"
+group = "digits"
+level = "important"
+en = "one"
+hi = "एक"
+
+[[clip]]
+id = "digit_2"
+group = "digits"
+level = "important"
+en = "two"
+hi = "दो"
+
+[[clip]]
+id = "digit_3"
+group = "digits"
+level = "important"
+en = "three"
+hi = "तीन"
+
+[[clip]]
+id = "digit_4"
+group = "digits"
+level = "important"
+en = "four"
+hi = "चार"
+
+[[clip]]
+id = "digit_5"
+group = "digits"
+level = "important"
+en = "five"
+hi = "पाँच"
+
+[[clip]]
+id = "digit_6"
+group = "digits"
+level = "important"
+en = "six"
+hi = "छह"
+
+[[clip]]
+id = "digit_7"
+group = "digits"
+level = "important"
+en = "seven"
+hi = "सात"
+
+[[clip]]
+id = "digit_8"
+group = "digits"
+level = "important"
+en = "eight"
+hi = "आठ"
+
+[[clip]]
+id = "digit_9"
+group = "digits"
+level = "important"
+en = "nine"
+hi = "नौ"
+
+[[clip]]
+id = "more_than_nine"
+group = "digits"
+level = "important"
+en = "more than nine"
+hi = "नौ से ज़्यादा"

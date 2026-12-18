@@ -1,0 +1,484 @@
+//! voicegen: renders voice/catalog.toml into voice/clips/<lang>/<id>.wav and keeps
+//! voice/clips/manifest.json in step. See voice/README.md.
+//!
+//!   voicegen render [--lang en|hi] [--only ID[,ID..]] [--dry-run] [--gap-ms N]
+//!   voicegen render --import DIR --label NAME [--lang ..] [--only ..]
+//!   voicegen check [--allow-missing]
+//!   voicegen decode IN.wav OUT.wav
+
+mod audio;
+mod catalog;
+mod sarvam;
+
+use catalog::{Catalog, LANGS};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+const FORMAT: &str = "ima-adpcm-16k-mono";
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Manifest {
+    format: String,
+    /// lang -> id -> entry
+    clips: BTreeMap<String, BTreeMap<String, Entry>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct Entry {
+    file: String,
+    sha256: String,
+    samples: u32,
+    ms: u32,
+    /// Where the audio came from, e.g. `sarvam:bulbul:v4-flash:simran_en_customer` or `import:kokoro-hf_alpha`.
+    source: String,
+    /// Hash of source + language + text: a changed line or voice makes the clip stale.
+    source_key: String,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+fn find_root() -> Result<PathBuf, String> {
+    let mut d = std::env::current_dir().map_err(|e| e.to_string())?;
+    loop {
+        if d.join("voice/catalog.toml").is_file() {
+            return Ok(d);
+        }
+        if !d.pop() {
+            return Err("voice/catalog.toml not found above the current directory".into());
+        }
+    }
+}
+
+struct Opts {
+    langs: Vec<String>,
+    only: Option<Vec<String>>,
+    dry_run: bool,
+    gap_ms: u64,
+    import: Option<PathBuf>,
+    label: Option<String>,
+    allow_missing: bool,
+    rest: Vec<String>,
+}
+
+fn parse_opts(args: &[String]) -> Result<Opts, String> {
+    let mut o = Opts {
+        langs: LANGS.iter().map(|s| s.to_string()).collect(),
+        only: None,
+        dry_run: false,
+        gap_ms: 3000,
+        import: None,
+        label: None,
+        allow_missing: false,
+        rest: vec![],
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--lang" => {
+                let l = val()?;
+                if !LANGS.contains(&l.as_str()) {
+                    return Err(format!("unknown language {l}"));
+                }
+                o.langs = vec![l];
+            }
+            "--only" => o.only = Some(val()?.split(',').map(str::to_string).collect()),
+            "--dry-run" => o.dry_run = true,
+            "--gap-ms" => o.gap_ms = val()?.parse().map_err(|_| "--gap-ms takes a number")?,
+            "--import" => o.import = Some(PathBuf::from(val()?)),
+            "--label" => o.label = Some(val()?),
+            "--allow-missing" => o.allow_missing = true,
+            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            s => o.rest.push(s.to_string()),
+        }
+    }
+    if o.import.is_some() != o.label.is_some() {
+        return Err("--import and --label go together".into());
+    }
+    Ok(o)
+}
+
+fn load(root: &Path) -> Result<(Catalog, Manifest), String> {
+    let cat = Catalog::parse(
+        &std::fs::read_to_string(root.join("voice/catalog.toml")).map_err(|e| e.to_string())?,
+    )?;
+    let mpath = root.join("voice/clips/manifest.json");
+    let man = if mpath.is_file() {
+        serde_json::from_slice(&std::fs::read(&mpath).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("manifest: {e}"))?
+    } else {
+        Manifest {
+            format: FORMAT.into(),
+            clips: BTreeMap::new(),
+        }
+    };
+    Ok((cat, man))
+}
+
+fn source_of(cat: &Catalog, lang: &str, label: Option<&str>) -> String {
+    match label {
+        Some(l) => format!("import:{l}"),
+        None => {
+            let v = &cat.engine.voices[lang];
+            format!(
+                "{}:{}:{}:pace{}",
+                cat.engine.name, cat.engine.model, v.speaker, v.pace
+            )
+        }
+    }
+}
+
+fn key_of(source: &str, lang: &str, rate: u32, text: &str) -> String {
+    sha256(format!("{source}\n{lang}\n{rate}\n{text}").as_bytes())
+}
+
+fn render(root: &Path, o: &Opts) -> Result<(), String> {
+    let (cat, mut man) = load(root)?;
+    if cat.engine.name != "sarvam" && o.import.is_none() {
+        return Err(format!(
+            "engine {} has no client; use --import",
+            cat.engine.name
+        ));
+    }
+    let cache = root.join("target/voicegen-cache");
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let rate = cat.engine.sample_rate;
+
+    // Work list: clips whose stored key differs from what the catalogue now asks for.
+    let mut todo = Vec::new();
+    for lang in &o.langs {
+        let source = source_of(&cat, lang, o.label.as_deref());
+        for c in &cat.clips {
+            if o.only.as_ref().is_some_and(|ids| !ids.contains(&c.id)) {
+                continue;
+            }
+            let key = key_of(&source, lang, rate, c.text(lang));
+            if man
+                .clips
+                .get(lang)
+                .and_then(|m| m.get(&c.id))
+                .is_some_and(|e| {
+                    e.source_key == key && root.join("voice/clips").join(&e.file).is_file()
+                })
+            {
+                continue;
+            }
+            todo.push((lang.clone(), c, source.clone(), key));
+        }
+    }
+    let fetch: Vec<_> = todo
+        .iter()
+        .filter(|(_, _, _, k)| !cache.join(format!("{k}.wav")).is_file())
+        .collect();
+    let chars: usize = fetch
+        .iter()
+        .map(|(l, c, _, _)| c.text(l).chars().count())
+        .sum();
+    eprintln!(
+        "{} clips to render, {} to fetch ({} characters)",
+        todo.len(),
+        fetch.len(),
+        chars
+    );
+    if o.dry_run {
+        for (l, c, _, _) in &todo {
+            eprintln!("  {l} {:<18} {}", c.id, c.text(l));
+        }
+        return Ok(());
+    }
+
+    let client = if o.import.is_none() && !fetch.is_empty() {
+        Some(sarvam::Client::from_env()?)
+    } else {
+        None
+    };
+    let mut first = true;
+    for (lang, c, source, key) in &todo {
+        let raw_path = cache.join(format!("{key}.wav"));
+        if !raw_path.is_file() {
+            let raw = if let Some(dir) = &o.import {
+                let p = dir.join(lang).join(format!("{}.wav", c.id));
+                std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?
+            } else {
+                if !first {
+                    std::thread::sleep(Duration::from_millis(o.gap_ms));
+                }
+                first = false;
+                let v = &cat.engine.voices[lang.as_str()];
+                let mut tries = 0;
+                loop {
+                    match client
+                        .as_ref()
+                        .unwrap()
+                        .speak(&cat.engine.model, v, rate, c.text(lang))
+                    {
+                        Ok(b) => break b,
+                        Err(sarvam::Failure::RateLimited(s)) if tries < 3 => {
+                            tries += 1;
+                            eprintln!("  rate limited, waiting {s} s");
+                            std::thread::sleep(Duration::from_secs(s));
+                        }
+                        Err(sarvam::Failure::RateLimited(_)) => {
+                            return Err("Sarvam kept rate limiting; stopped".into());
+                        }
+                        Err(sarvam::Failure::Fatal(m)) => {
+                            save(root, &man)?;
+                            return Err(format!("{lang}/{}: {m}", c.id));
+                        }
+                    }
+                }
+            };
+            audio::read_pcm_wav(&raw).map_err(|e| format!("{lang}/{}: {e}", c.id))?;
+            std::fs::write(&raw_path, &raw).map_err(|e| e.to_string())?;
+        }
+        let pcm = audio::read_pcm_wav(&std::fs::read(&raw_path).map_err(|e| e.to_string())?)?;
+        let pcm = audio::resample(&pcm, rate);
+        let pcm = audio::clean(&pcm).ok_or(format!("{lang}/{}: silent clip", c.id))?;
+        let wav = audio::encode_ima_wav(&pcm);
+        let file = format!("{lang}/{}.wav", c.id);
+        let out = root.join("voice/clips").join(&file);
+        std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&out, &wav).map_err(|e| e.to_string())?;
+        let samples = pcm.samples.len() as u32;
+        let ms = (samples as u64 * 1000 / rate as u64) as u32;
+        eprintln!("  {lang} {:<18} {:>5} ms {:>6} B", c.id, ms, wav.len());
+        man.clips.entry(lang.clone()).or_default().insert(
+            c.id.clone(),
+            Entry {
+                file,
+                sha256: sha256(&wav),
+                samples,
+                ms,
+                source: source.clone(),
+                source_key: key.clone(),
+            },
+        );
+        save(root, &man)?;
+    }
+    save(root, &man)
+}
+
+fn save(root: &Path, man: &Manifest) -> Result<(), String> {
+    let mut s = serde_json::to_string_pretty(man).unwrap();
+    s.push('\n');
+    std::fs::write(root.join("voice/clips/manifest.json"), s).map_err(|e| e.to_string())
+}
+
+/// Offline consistency check: every catalogue clip has a current, intact file.
+fn check(root: &Path, allow_missing: bool) -> Result<(), String> {
+    let (cat, man) = load(root)?;
+    let (mut missing, mut problems) = (Vec::new(), Vec::new());
+    if !man.clips.is_empty() && man.format != FORMAT {
+        problems.push(format!("manifest format {} is not {FORMAT}", man.format));
+    }
+    for lang in LANGS {
+        for c in &cat.clips {
+            let Some(e) = man.clips.get(lang).and_then(|m| m.get(&c.id)) else {
+                missing.push(format!("{lang}/{}", c.id));
+                continue;
+            };
+            let src = if e.source.starts_with("import:") {
+                e.source.clone()
+            } else {
+                source_of(&cat, lang, None)
+            };
+            if e.source_key != key_of(&src, lang, cat.engine.sample_rate, c.text(lang)) {
+                problems.push(format!(
+                    "{lang}/{}: stale (text or voice changed; run render)",
+                    c.id
+                ));
+            }
+            match std::fs::read(root.join("voice/clips").join(&e.file)) {
+                Err(_) => problems.push(format!("{}: file missing", e.file)),
+                Ok(b) if sha256(&b) != e.sha256 => {
+                    problems.push(format!("{}: sha256 differs from manifest", e.file))
+                }
+                Ok(b) => match audio::decode_ima_wav(&b) {
+                    Ok(p)
+                        if p.rate == cat.engine.sample_rate
+                            && p.samples.len() as u32 == e.samples => {}
+                    _ => problems.push(format!(
+                        "{}: does not decode to {} samples at 16 kHz",
+                        e.file, e.samples
+                    )),
+                },
+            }
+        }
+    }
+    for (lang, m) in &man.clips {
+        for id in m.keys() {
+            if !cat.clips.iter().any(|c| &c.id == id) {
+                problems.push(format!(
+                    "{lang}/{id}: in the manifest but not the catalogue"
+                ));
+            }
+        }
+    }
+    let total = cat.clips.len() * LANGS.len();
+    eprintln!(
+        "{} of {total} clips present, {} missing, {} problems",
+        total - missing.len(),
+        missing.len(),
+        problems.len()
+    );
+    for p in &problems {
+        eprintln!("  {p}");
+    }
+    if !missing.is_empty() && !allow_missing {
+        problems.push(format!(
+            "{} clips missing, e.g. {}",
+            missing.len(),
+            missing[0]
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (cmd, rest) = args
+        .split_first()
+        .ok_or("usage: voicegen render|check|decode …")?;
+    let o = parse_opts(rest)?;
+    match cmd.as_str() {
+        "render" => render(&find_root()?, &o),
+        "check" => check(&find_root()?, o.allow_missing),
+        "decode" => {
+            let [inp, out] = o.rest.as_slice() else {
+                return Err("usage: voicegen decode IN.wav OUT.wav".into());
+            };
+            let p = audio::decode_ima_wav(&std::fs::read(inp).map_err(|e| e.to_string())?)?;
+            std::fs::write(out, audio::write_pcm_wav(&p)).map_err(|e| e.to_string())
+        }
+        other => Err(format!("unknown command {other}")),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("voicegen: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_root(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("voicegen-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("voice/clips")).unwrap();
+        std::fs::write(
+            d.join("voice/catalog.toml"),
+            include_str!("../../../voice/catalog.toml"),
+        )
+        .unwrap();
+        d
+    }
+
+    /// Import path end to end: synthetic 24 kHz "speech" for every clip, rendered, then checked.
+    #[test]
+    fn import_render_then_check_then_detect_stale_and_tamper() {
+        let root = tmp_root("import");
+        let src = root.join("import");
+        let cat = Catalog::parse(include_str!("../../../voice/catalog.toml")).unwrap();
+        for lang in LANGS {
+            std::fs::create_dir_all(src.join(lang)).unwrap();
+            for (i, c) in cat.clips.iter().enumerate() {
+                let n = 24_000 / 2;
+                let mut s = vec![0i16; 2400];
+                s.extend((0..n).map(|k| {
+                    (8000.0
+                        * (2.0 * std::f64::consts::PI * (300.0 + 10.0 * i as f64) * k as f64
+                            / 24_000.0)
+                            .sin()) as i16
+                }));
+                s.extend(vec![0i16; 4800]);
+                std::fs::write(
+                    src.join(lang).join(format!("{}.wav", c.id)),
+                    audio::write_pcm_wav(&audio::Pcm {
+                        rate: 24_000,
+                        samples: s,
+                    }),
+                )
+                .unwrap();
+            }
+        }
+        assert!(
+            check(&root, true).is_ok(),
+            "empty manifest is fine with --allow-missing"
+        );
+        assert!(check(&root, false).is_err());
+
+        let o = parse_opts(&[
+            "--import".into(),
+            src.display().to_string(),
+            "--label".into(),
+            "test".into(),
+        ])
+        .unwrap();
+        render(&root, &o).unwrap();
+        check(&root, false).unwrap();
+        let man: Manifest =
+            serde_json::from_slice(&std::fs::read(root.join("voice/clips/manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(man.clips["hi"].len(), cat.clips.len());
+        let e = &man.clips["en"]["rear_lost"];
+        assert!((500..700).contains(&e.ms), "{}", e.ms);
+
+        // Changing a line makes exactly that clip stale.
+        let edited = include_str!("../../../voice/catalog.toml")
+            .replace("Rear camera connected.", "Rear camera is back.");
+        std::fs::write(root.join("voice/catalog.toml"), edited).unwrap();
+        let err = check(&root, false).unwrap_err();
+        assert!(
+            err.contains("en/rear_back: stale") && !err.contains("hi/rear_back"),
+            "{err}"
+        );
+
+        // A changed file is caught.
+        std::fs::write(
+            root.join("voice/catalog.toml"),
+            include_str!("../../../voice/catalog.toml"),
+        )
+        .unwrap();
+        let f = root.join("voice/clips/hi/digit_4.wav");
+        let mut b = std::fs::read(&f).unwrap();
+        let n = b.len();
+        b[n - 1] ^= 0x55;
+        std::fs::write(&f, b).unwrap();
+        assert!(
+            check(&root, false)
+                .unwrap_err()
+                .contains("hi/digit_4.wav: sha256")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn options() {
+        assert!(parse_opts(&["--lang".into(), "fr".into()]).is_err());
+        assert!(parse_opts(&["--import".into(), "x".into()]).is_err());
+        let o = parse_opts(&["--only".into(), "a,b".into(), "--lang".into(), "hi".into()]).unwrap();
+        assert_eq!(o.only.unwrap(), ["a", "b"]);
+        assert_eq!(o.langs, ["hi"]);
+    }
+}
