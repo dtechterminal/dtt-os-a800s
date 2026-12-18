@@ -35,6 +35,10 @@ if [ "$mods" != "./drivers/mtd/nand/raw/nandsim.ko ./drivers/mtd/ubi/ubi.ko ./fs
 fi
 # Second pass: the same kernel with preinit and the modules built in as initramfs.
 cat > /build/initramfs.list <<LIST
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/null 0666 0 0 c 1 3
+nod /dev/hvc0 0600 0 0 c 229 0
 dir /emu 0755 0 0
 file /emu/preinit /guest/preinit 0755 0 0
 file /emu/nandsim.ko /build/obj/drivers/mtd/nand/raw/nandsim.ko 0644 0 0

@@ -11,6 +11,7 @@ pub mod mtdparts;
 pub mod nand;
 pub mod phase0;
 pub mod qemu;
+pub mod stock;
 pub mod uboot;
 pub mod uimage;
 pub mod verify;
@@ -27,7 +28,8 @@ pub fn linux_cmdline(bootargs: &str, protect_blocks: Option<&str>, verbose: bool
     v.push("console=ttyAMA0".into());
     v.push("rdinit=/emu/preinit".into());
     // The emulator logs every erase; keep the boot log (UBI attach, rcS) too.
-    v.push("log_buf_len=8M".into());
+    // Not more: printk keeps three times this again as metadata, out of RAM.
+    v.push("log_buf_len=1M".into());
     v.push("nandsim.mtd_name=nand0".into());
     v.push("nandsim.no_ecc=1".into());
     v.push("nandsim.cache_persist=1".into());

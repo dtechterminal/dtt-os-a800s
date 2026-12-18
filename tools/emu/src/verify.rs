@@ -30,17 +30,17 @@ pub struct Opts {
 
 #[derive(Default)]
 pub struct Report {
-    out: String,
+    pub(crate) out: String,
     pub pass: u32,
     pub fail: u32,
 }
 
 impl Report {
-    fn section(&mut self, t: &str) {
+    pub(crate) fn section(&mut self, t: &str) {
         println!("\n== {t}");
         self.out.push_str(&format!("\n## {t}\n\n"));
     }
-    fn check(&mut self, ok: bool, what: &str, detail: &str) -> bool {
+    pub(crate) fn check(&mut self, ok: bool, what: &str, detail: &str) -> bool {
         let tag = if ok { "PASS" } else { "FAIL" };
         if ok {
             self.pass += 1;
@@ -62,7 +62,7 @@ impl Report {
         }
         ok
     }
-    fn note(&mut self, what: &str, detail: &str) {
+    pub(crate) fn note(&mut self, what: &str, detail: &str) {
         println!("info  {what}");
         self.out.push_str(&format!("- {what}\n"));
         if !detail.trim().is_empty() {
@@ -107,7 +107,10 @@ fn env_diff(a: &EnvVars, b: &EnvVars) -> Vec<String> {
 
 /// Region hashes of the whole flash by U-Boot partition, plus the area before
 /// the first partition (CIS).
-fn region_hashes(f: &Nand, parts: &[mtdparts::Part]) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn region_hashes(
+    f: &Nand,
+    parts: &[mtdparts::Part],
+) -> Result<Vec<(String, String)>, String> {
     let mut v = vec![(
         "CIS".to_string(),
         sha(&f
@@ -126,7 +129,7 @@ fn region_hashes(f: &Nand, parts: &[mtdparts::Part]) -> Result<Vec<(String, Stri
 }
 
 /// The newc cpio member names of a gzip stream (the initramfs U-Boot loaded).
-fn cpio_names(gz: &[u8]) -> Result<Vec<String>, String> {
+pub(crate) fn cpio_names(gz: &[u8]) -> Result<Vec<String>, String> {
     use std::io::Read;
     let mut raw = Vec::new();
     GzDecoder::new(gz)
@@ -154,12 +157,18 @@ fn cpio_names(gz: &[u8]) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-struct Boot {
-    q: Qemu,
-    booted: Booted,
+pub(crate) struct Boot {
+    pub(crate) q: Qemu,
+    pub(crate) booted: Booted,
 }
 
-fn power_on(o: &Opts, flash: &Path, n: u32, r: &mut Report) -> Result<Option<Boot>, String> {
+pub(crate) fn power_on(
+    o: &Opts,
+    flash: &Path,
+    n: u32,
+    emu_shell: bool,
+    r: &mut Report,
+) -> Result<Option<Boot>, String> {
     let nandf = Nand::open(flash).map_err(|e| e.to_string())?;
     let mut ub = UBoot::power_on(&nandf)?;
     r.check(
@@ -183,7 +192,12 @@ fn power_on(o: &Opts, flash: &Path, n: u32, r: &mut Report) -> Result<Option<Boo
     );
     let initrd = o.work.join(format!("initrd-{n}.img"));
     std::fs::write(&initrd, &b.initrd).map_err(|e| e.to_string())?;
-    let cmdline = linux_cmdline(&b.bootargs, None, o.verbose);
+    let mut cmdline = linux_cmdline(&b.bootargs, None, o.verbose);
+    let shell_socket = emu_shell.then(|| o.work.join(format!("shell-{n}.sock")));
+    if let Some(p) = &shell_socket {
+        cmdline.push_str(" dtt_emu.shell=1");
+        let _ = std::fs::remove_file(p);
+    }
     r.note(
         &format!("power-on {n}: kernel command line (U-Boot bootargs + emulator options)"),
         &cmdline,
@@ -195,16 +209,29 @@ fn power_on(o: &Opts, flash: &Path, n: u32, r: &mut Report) -> Result<Option<Boo
             initrd,
             flash: flash.to_path_buf(),
             cmdline,
-            mem_mb: 128,
+            mem_mb: crate::qemu::GUEST_MEM_MB,
             watchdog: o.watchdog,
+            shell_socket: shell_socket.clone(),
         },
         &o.work.join(format!("console-{n}.log")),
     )
     .map_err(|e| format!("qemu: {e}"))?;
+    let mut q = q;
+    if let Some(p) = &shell_socket {
+        q.use_virtconsole(p, &o.work.join(format!("shell-{n}.log")))?;
+    }
     Ok(Some(Boot { q, booted: b }))
 }
 
-fn sh(q: &mut Qemu, cmd: &str) -> (i32, String) {
+/// A transcript line without the harness's output prefix (`@P<n>|`).
+pub(crate) fn strip_marker(l: &str) -> &str {
+    match l.strip_prefix("@P").and_then(|t| t.split_once('|')) {
+        Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) => rest,
+        _ => l,
+    }
+}
+
+pub(crate) fn sh(q: &mut Qemu, cmd: &str) -> (i32, String) {
     q.sh(cmd, Duration::from_secs(400))
         .unwrap_or_else(|e| (-1, e))
 }
@@ -331,7 +358,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     }
 
     r.section("3. First boot: U-Boot (stock bootcmd)");
-    let Some(mut b1) = power_on(o, &flash, 1, &mut r)? else {
+    let Some(mut b1) = power_on(o, &flash, 1, false, &mut r)? else {
         return Ok(r);
     };
     r.check(
@@ -469,7 +496,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     );
     let (_, erases) = sh(
         q,
-        "dmesg | grep 'dtt-emu: erase' | sed -E 's/.*dtt-emu: erase (eb=[0-9]+ mode=.) by ([^[]*).*/\\1 \\2/' | sort | uniq -c | sort -rn | head -30",
+        "dmesg | grep 'dtt-emu: erase' | sed -r 's/.*dtt-emu: erase (eb=[0-9]+ mode=.) by ([^[]*).*/\\1 \\2/' | sort | uniq -c | sort -rn | head -30",
     );
     r.note(
         "erases during first boot (block, mode, process; counted)",
@@ -536,7 +563,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         st.as_ref().err().map_or("", |e| e.as_str()),
     );
     drop(b1);
-    let Some(mut b2) = power_on(o, &flash, 2, &mut r)? else {
+    let Some(mut b2) = power_on(o, &flash, 2, false, &mut r)? else {
         return Ok(r);
     };
     if armed {
@@ -586,7 +613,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     std::thread::sleep(Duration::from_secs(3));
     q.kill();
     drop(b2);
-    let Some(mut b3) = power_on(o, &flash, 3, &mut r)? else {
+    let Some(mut b3) = power_on(o, &flash, 3, false, &mut r)? else {
         return Ok(r);
     };
     let q = &mut b3.q;

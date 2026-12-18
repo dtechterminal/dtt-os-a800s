@@ -17,6 +17,15 @@ insmod /emu/nandsim.ko cache_file=/emu/flash $(params nandsim) || echo "dtt-emu 
 # shellcheck disable=SC2046
 insmod /emu/ubi.ko $(params ubi) || echo "dtt-emu preinit: ubi failed" > /dev/console
 insmod /emu/ubifs.ko || echo "dtt-emu preinit: ubifs failed" > /dev/console
+# dtt_emu.shell=1 (dtt-emu stock): a root shell on the console for the harness,
+# for firmware whose inittab offers none (the stock one runs only /etc/ui.sh).
+# It is on the virtio console hvc0, which nothing in the firmware reads (the
+# stock cardv reads the serial console), through cat with echo off like the
+# harness's shell on our image, and announces itself.
+if grep -qw 'dtt_emu.shell=1' /proc/cmdline; then
+	( stty -echo 2>/dev/null; echo "@@DTTEMU-""SHELL@@"; exec sh -c 'cat | exec sh 2>&1' ) \
+		</dev/hvc0 >/dev/hvc0 2>&1 &
+fi
 umount /sys
 umount /proc
 exec /init "$@"

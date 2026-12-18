@@ -8,7 +8,7 @@ goes onto the camera.
 |---|---|---|---|
 | Flash | One file, 128 MiB SPI-NAND geometry (128 KiB blocks, 2 KiB pages, 64 B OOB), the camera's bad blocks. Built from the Phase 0 backup. | the owner's bytes in every partition, bad-block skipping | ECC, bit flips, SPI-NAND on-die ECC |
 | U-Boot | Host model (`src/uboot.rs`): ENV0 with CRC, the SD update script, `bootcmd` with the simple parser, `nand read.e/write.e/erase.part`, `fatload`, `bootm` (uImage magic + CRCs). | the commands our image and our boot script use; update rules from U-Boot's strings (PHASE0.md §8) | the real U-Boot binary; DC-power check; boot logo |
-| Kernel | Linux 7.3.9 for QEMU `virt` (Cortex-A7, 2 cores, 128 MiB). The stock uImage is checked by `bootm` but cannot run in QEMU (SigmaStar SoC). | the bootargs U-Boot passes, incl. `mtdparts=` and `ubi.mtd=` | the stock 4.9 kernel and its drivers |
+| Kernel | Linux 7.3.9 for QEMU `virt` (Cortex-A7, 2 cores, 160 MiB: about the 110 MiB the camera leaves its userland, since this kernel is larger than the stock one). The stock uImage is checked by `bootm` but cannot run in QEMU (SigmaStar SoC). | the bootargs U-Boot passes, incl. `mtdparts=` and `ubi.mtd=` | the stock 4.9 kernel and its drivers |
 | NAND in Linux | nandsim, patched (`kernel/patches/`): named `nand0`, no ECC (a data-only page program leaves the OOB as it was, as a real chip does), the flash file as backing store with every write durable at once. | partition names and numbers, MTD ioctls, mtdblock, UBI/UBIFS on the real UBI image | — |
 | Write protect | The patch adds `/dev/apk_nand_protect`: it keeps the last value and logs every erase with that value and the process. `nandsim.protect_blocks=a-b,...` refuses those blocks unless the value is `0`. | that our code lowers it around its writes | what the real driver protects (unknown) |
 | Watchdog | i6300esb, with `--watchdog` (off by default in `verify`); a reset ends QEMU and the next power-on goes through U-Boot again. | supervisor petting and reset | Off by default because cardv and zkgui cannot run here, so the supervisor would let it reset the board 300 s into every boot. |
@@ -36,7 +36,9 @@ into the kernel's built-in initramfs.
 
 `guest/preinit` runs first as PID 1. It loads nandsim on the flash file, and
 UBI with the `ubi.*` parameters from the command line, as the camera's
-built-in UBI does. Then it `exec`s the image's own `/init`. It is part of the
+built-in UBI does. Then it `exec`s the image's own `/init`. The initramfs also
+holds `/dev/console`, `/dev/null` and `/dev/hvc0`, like a stock kernel's
+default initramfs, because the stock rootfs ships an empty `/dev`. It is part of the
 emulator kernel, never of `slot.img`.
 
 ## Run
@@ -66,6 +68,32 @@ boot:
 6. A clean reboot, then power-on 2 (our boot script if armed). `/data` must
    persist.
 7. A power cut during a `/data` write, then power-on 3. `/data` must mount.
+
+### The stock baseline
+
+```
+target/release/dtt-emu stock \
+    --backup ~/a800s-phase0/20261218-combined --bad 186,768 \
+    --kernel ~/a800s-dtt-build/emu/zImage --work ~/a800s-dtt-build/emu-stock [--settle 90]
+```
+
+`stock` powers on the owner's flash exactly as it is, with no SD card, then
+does a clean `reboot` and powers on again. It checks the partitions and the
+stock mounts (`/customer`, `/config`, `/misc`). It also checks that a stock boot
+leaves CIS, IPL, UBOOT, ENV0, KERNEL, RECOVERY and rootfs untouched. The report
+lists processes, erases, and the console errors that come from missing
+SigmaStar hardware and 4.9.84 modules. Run it first: anything that fails under
+both stock and our image is the emulator, not us.
+
+The stock inittab gives no console shell, and the stock cardv reads the serial
+console. So for this mode the emulator kernel's preinit (`dtt_emu.shell=1`)
+opens a root shell on a virtio console (`hvc0`, a Unix socket on the host,
+`shell-N.log`) that nothing in the firmware reads. The flash is not touched by
+the harness.
+
+The stock 2.2.31ww SD image is not emulated. Its script rewrites CIS, IPL and
+UBOOT (`writecis`) and erases and recreates UBI (`ubi part/create/write`),
+which the U-Boot model does not implement.
 
 Other commands: `flash`, `sd-update`, and `boot`. `boot` is interactive: the
 console is on your terminal, and Ctrl-A X quits.

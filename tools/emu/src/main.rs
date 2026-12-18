@@ -4,11 +4,13 @@ use std::process::ExitCode;
 use emu::nand::Nand;
 use emu::qemu::Launch;
 use emu::uboot::{SdCard, UBoot};
-use emu::{linux_cmdline, phase0, verify};
+use emu::{linux_cmdline, phase0, stock, verify};
 
 const USAGE: &str = "usage:
   dtt-emu verify --backup DIR --bad N,N --image FW_DR2800.bin --kernel zImage --work DIR [--verbose] [--watchdog]
       the whole first install on a copy of the owner's flash, with a report
+  dtt-emu stock --backup DIR --bad N,N --kernel zImage --work DIR [--settle S] [--verbose]
+      the owner's flash unmodified, no SD card: boot, clean reboot, boot (the baseline)
   dtt-emu flash --backup DIR --bad N,N -o flash.nand
       a flash file from a Phase 0 backup (bad blocks: absolute erase blocks)
   dtt-emu sd-update FLASH FW_DR2800.bin [--force]
@@ -42,6 +44,23 @@ fn run(a: &[String]) -> Result<bool, String> {
                 watchdog: a.iter().any(|x| x == "--watchdog"),
             };
             Ok(verify::run(&o)?.fail == 0)
+        }
+        Some("stock") => {
+            let o = verify::Opts {
+                backup: need(a, "--backup")?.into(),
+                bad: verify::parse_blocks(&need(a, "--bad")?)?,
+                image: PathBuf::new(),
+                kernel: need(a, "--kernel")?.into(),
+                work: need(a, "--work")?.into(),
+                qemu,
+                verbose: a.iter().any(|x| x == "--verbose"),
+                watchdog: false,
+            };
+            let settle = flag(a, "--settle")
+                .map(|s| s.parse::<u64>().map_err(|e| format!("--settle: {e}")))
+                .transpose()?
+                .unwrap_or(90);
+            Ok(stock::run(&o, std::time::Duration::from_secs(settle))?.fail == 0)
         }
         Some("flash") => {
             let out = PathBuf::from(need(a, "-o")?);
@@ -93,22 +112,15 @@ fn run(a: &[String]) -> Result<bool, String> {
                 initrd,
                 flash: fl,
                 cmdline: linux_cmdline(&b.bootargs, None, a.iter().any(|x| x == "--verbose")),
-                mem_mb: 128,
+                mem_mb: emu::qemu::GUEST_MEM_MB,
                 watchdog: true,
+                shell_socket: None,
             };
             eprintln!("linux> {}", l.cmdline);
             // Interactive: QEMU with the console on this terminal.
             let st = std::process::Command::new(&l.qemu)
-                .args([
-                    "-M",
-                    "virt,highmem=off",
-                    "-cpu",
-                    "cortex-a7",
-                    "-smp",
-                    "2",
-                    "-m",
-                    "128M",
-                ])
+                .args(["-M", "virt,highmem=off", "-cpu", "cortex-a7", "-smp", "2"])
+                .args(["-m", &format!("{}M", l.mem_mb)])
                 .arg("-kernel")
                 .arg(&l.kernel)
                 .arg("-initrd")
