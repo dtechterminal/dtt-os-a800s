@@ -1,0 +1,23 @@
+config BR2_PACKAGE_DTT_BINS
+	bool "dtt-bins (prebuilt DTT OS Rust binaries)"
+	help
+	  Installs the DTT OS Rust binaries (static ARMv7 musl, built
+	  with cargo outside Buildroot, see os/README.md): dtt-supervisor,
+	  cardv-wrapper, dtt-updater, camweb and, once they exist, netd.
+	  The directory comes from the DTT_PREBUILT_DIR environment variable
+	  or BR2_PACKAGE_DTT_BINS_DIR.
+
+if BR2_PACKAGE_DTT_BINS
+
+config BR2_PACKAGE_DTT_BINS_DIR
+	string "directory with the prebuilt binaries"
+	default "$(DTT_PREBUILT_DIR)"
+
+config BR2_PACKAGE_DTT_BINS_REQUIRE_ALL
+	bool "fail when a Phase 1 binary is missing"
+	default y
+	help
+	  Off only for toolchain or layout test builds. A release image
+	  must contain every Phase 1 binary.
+
+endif

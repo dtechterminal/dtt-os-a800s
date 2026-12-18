@@ -1,0 +1,58 @@
+#!/bin/sh
+# DTT OS early boot (busybox sh). Everything long-running is started by
+# dtt-supervisor, not here. Steps that need Phase 0 facts are marked PHASE0.
+set -u
+
+mkdir -p /dev/pts /dev/shm /run /tmp /var/lock
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || mount -t tmpfs -o mode=0755,nosuid mdev /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts -o gid=5,mode=620,ptmxmode=0666 devpts /dev/pts
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+# Control sockets (supervisor, updater, camweb): services in dtt-ctl create their
+# own; the sticky bit stops one from removing another's.
+mkdir -p /run/dtt && chown root:dtt-ctl /run/dtt && chmod 1775 /run/dtt
+
+# /dev via mdev; mdev.conf runs `dtt-updater mtd-perms` for every MTD node, which
+# removes writable nodes of the boot chain and KEY_CUST (updater/README.md).
+echo /sbin/mdev > /proc/sys/kernel/hotplug
+mdev -s
+
+# UBI: the stock kernel command line already attaches it (`ubi.mtd=UBI,2048`,
+# PHASE0.md step 3). Create our volumes on first boot, then mount them.
+# PHASE0: free space (predicted 40 MiB, of which edog 16 MiB + miservice 10 MiB).
+for vol in data:4MiB pkg:8MiB; do
+	name=${vol%%:*}
+	ubinfo -d 0 -N "$name" >/dev/null 2>&1 || ubimkvol /dev/ubi0 -N "$name" -s "${vol#*:}" \
+		|| echo "rcS: cannot create UBI volume $name" > /dev/console
+done
+mkdir -p /data /pkg /config
+mount -t ubifs -o nosuid,nodev,noexec ubi0:data /data || echo "rcS: /data not mounted" > /dev/console
+mount -t ubifs -o nosuid,nodev ubi0:pkg /pkg || echo "rcS: /pkg not mounted" > /dev/console
+# Stock settings for the stock recorder (Phase 1 only, CONTRACTS "nvconf").
+mount -t ubifs -o nosuid,nodev ubi0:miservice /config || true
+
+# Keys and state live only on /data (PLAN §11 S6), never on the SD card.
+mkdir -p /data/camweb /data/netd /data/updater
+chown camweb:camweb /data/camweb && chmod 0700 /data/camweb
+chown netd:netd /data/netd && chmod 0700 /data/netd
+chown updater:updater /data/updater && chmod 0700 /data/updater
+
+# Vendor read-only image (stock media stack, Wi-Fi driver, stock UI): built on
+# the owner's computer from the owner's own firmware, never distributed
+# (os/README.md "Vendor image").
+mkdir -p /customer
+VENDOR_MTD=$(grep '"customer"' /proc/mtd | cut -d: -f1 | tr -dc 0-9)
+mount -t squashfs -o ro "/dev/mtdblock$VENDOR_MTD" /customer || echo "rcS: vendor image not mounted" > /dev/console
+
+# Kernel hardening that the 4.9 kernel supports.
+echo 2 > /proc/sys/kernel/kptr_restrict 2>/dev/null
+echo 1 > /proc/sys/kernel/dmesg_restrict 2>/dev/null
+echo 1 > /proc/sys/fs/protected_symlinks 2>/dev/null
+echo 1 > /proc/sys/fs/protected_hardlinks 2>/dev/null
+# A kernel panic reboots (and so counts as a failed trial boot, updater/README.md).
+echo 5 > /proc/sys/kernel/panic
+
+hostname -F /etc/hostname
+exit 0

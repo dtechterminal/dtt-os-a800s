@@ -16,3 +16,4 @@ __pycache__/
 target/
 # dtt-core Android build outputs (jniLibs + generated Kotlin; see core/README.md)
 core/android/
+os/out/

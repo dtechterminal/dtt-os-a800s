@@ -1,0 +1,25 @@
+[package]
+name = "dtt-supervisor"
+version = "0.1.0"
+description = "DTT OS service supervisor (busybox init is PID 1) and the Phase 1 cardv wrapper."
+license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dtt_supervisor"
+
+[[bin]]
+name = "dtt-supervisor"
+path = "src/bin/dtt-supervisor.rs"
+
+[[bin]]
+name = "cardv-wrapper"
+path = "src/bin/cardv-wrapper.rs"
+
+[dependencies]
+libc = "0.2.191"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

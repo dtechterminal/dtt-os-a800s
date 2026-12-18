@@ -1,0 +1,91 @@
+# DTT OS Phase 1 services, started by dtt-supervisor (supervisor/README.md).
+# Order matters: `after` names earlier services; shutdown stops them in reverse.
+# Root is kept only where the stock (vendor) code or the kernel needs it; see
+# supervisor/README.md "Users and capabilities". Lines marked PHASE0 depend on
+# facts PHASE0.md has not confirmed yet.
+
+[supervisor]
+socket = "/run/dtt/supervisor.sock"
+socket_group = "dtt-ctl"
+# PHASE0: whether the stock kernel exposes a watchdog (PHASE0.md step 7). If the
+# device is missing, the supervisor runs without one and says so on the console.
+watchdog = "/dev/watchdog"
+watchdog_interval_s = 5
+critical_down_reset_s = 300
+pkg_dir = "/pkg"
+
+# Who may change state over the socket (supervisor/README.md "Control socket").
+# Every dtt-ctl member may ask for `status`; nothing else unless listed here.
+[supervisor.control]
+# POST /api/v1/actions/reboot; settings whose `apply` is "restart" (API.md §10).
+camweb = ["reboot", "restart:cardv"]
+# Service-scope updates restart what they replaced; slot updates reboot.
+updater = ["restart:camweb", "restart:netd", "reboot"]
+
+# Stock recorder (Phase 1 keeps it; Phase 2 replaces it with recorderd).
+# Root: the vendor bring-up loads kernel modules, creates /dev/mi_poll and writes
+# sysfs; cardv opens the SigmaStar /dev/mi* devices, which are root-only.
+[[service]]
+name = "cardv"
+exec = ["/usr/bin/cardv-wrapper", "--bringup", "/customer/.vendor/bringup.sh",
+        "--", "/bootconfig/bin/cardv", "-o", "-N", "1"]
+env = ["LD_LIBRARY_PATH=/customer/.vendor/lib"]
+critical = true
+stop_timeout_s = 15
+
+# Stock camera display UI. Root (vendor). It also holds the stock overheat
+# power-off (NTC > 84 °C for more than 10 checks, research §Heat), so it must run
+# until powerd (Phase 3) takes that over.
+[[service]]
+name = "stock-ui"
+exec = ["/customer/UI/bin/zkgui"]
+env = ["LD_LIBRARY_PATH=/customer/.vendor/lib:/customer/UI/lib"]
+after = ["cardv"]
+critical = true
+
+# Wi-Fi driver (vendor ssv6x5x module), loaded once. Root: insmod.
+# PHASE0: the script is generated from the stock rcInsDriver.sh when the vendor
+# image is built (os/README.md "Vendor image").
+[[service]]
+name = "wifi-driver"
+exec = ["/bin/sh", "/customer/.vendor/wifi-driver.sh"]
+oneshot = true
+restart = "on-failure"
+
+# netd (separate component, not built yet): hotspot, home Wi-Fi, mDNS.
+# Network configuration needs CAP_NET_ADMIN; DHCP needs CAP_NET_RAW and port 67
+# needs CAP_NET_BIND_SERVICE. hostapd/wpa_supplicant inherit them as children.
+[[service]]
+name = "netd"
+exec = ["/usr/bin/netd"]
+user = "netd"
+supplementary_groups = ["dtt-ctl"]
+capabilities = ["CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_NET_BIND_SERVICE"]
+after = ["wifi-driver"]
+critical = true
+pkg_override = true
+
+# camweb: the only network surface (API port 8080, no capability needed for it).
+# CAP_SYS_TIME for PUT /api/v1/time. Group media: SD card. In Phase 1 the stock
+# recorder mounts the card itself; with vfat defaults files are world-readable
+# but only root can delete (PHASE0: mount options, os/README.md "SD card
+# access"). Group cardv-ctl: the stock control FIFO and nvconf store (Phase 1).
+[[service]]
+name = "camweb"
+exec = ["/usr/bin/camweb", "-data", "/data/camweb", "-ctl-socket", "/run/dtt/camweb.ctl"]
+user = "camweb"
+supplementary_groups = ["dtt-ctl", "media", "dtt-update", "cardv-ctl"]
+capabilities = ["CAP_SYS_TIME"]
+after = ["cardv"]
+critical = true
+pkg_override = true
+
+# Updater: verifies and installs packages camweb staged (updater/README.md).
+# No capabilities: writes only the slot partitions and ENV (device nodes group
+# mtdw, set by mdev), asks the supervisor to restart services or reboot.
+[[service]]
+name = "updater"
+exec = ["/usr/bin/dtt-updater", "serve"]
+user = "updater"
+supplementary_groups = ["dtt-ctl", "mtdw", "media", "dtt-update"]
+after = ["camweb"]

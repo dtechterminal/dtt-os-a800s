@@ -1,0 +1,6 @@
+# makedevs table, applied after Buildroot's package permissions (defconfig
+# BR2_ROOTFS_DEVICE_TABLE). Buildroot installs /bin/busybox setuid root for
+# su/passwd; nobody logs in on DTT OS (serial console is root already), so the
+# setuid bit only adds attack surface.
+# name           type mode uid gid major minor start inc count
+/bin/busybox     f    755  0   0   -     -     -     -   -

@@ -1,0 +1,521 @@
+//! The supervisor's state machine, free of I/O: the runtime feeds it process
+//! exits, control requests and the clock; it answers with spawns, signals and
+//! watchdog pets through traits. Tests drive it with fakes.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::config::{Config, Restart, ServiceSpec, SupervisorConfig, signal_number};
+
+pub trait Spawner {
+    /// Starts `exec` for service `spec`; returns the pid (also its process group).
+    fn spawn(&mut self, spec: &ServiceSpec, exec: &[String]) -> Result<u32, String>;
+    /// Sends `sig` to the service's whole process group.
+    fn signal(&mut self, pid: u32, sig: i32);
+}
+
+pub trait Watchdog {
+    fn pet(&mut self);
+}
+
+pub trait System {
+    /// Clean reboot through init (busybox init: SIGTERM to PID 1 runs the
+    /// `::shutdown:` actions, which stop us, then reboots).
+    fn reboot(&mut self);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exit {
+    Code(i32),
+    Signal(i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Not started yet (or asked to start): starts when its `after` list is up.
+    Waiting,
+    Running {
+        pid: u32,
+        since: u64,
+    },
+    Backoff {
+        until: u64,
+    },
+    Stopping {
+        pid: u32,
+        deadline: u64,
+        restart: bool,
+        killed: bool,
+    },
+    /// Stopped on request, or `restart = never` and it exited.
+    Stopped,
+    /// A oneshot that finished successfully.
+    Done,
+    /// Gave up (non-critical, too many failures in a row).
+    Failed,
+}
+
+impl State {
+    pub fn name(&self) -> &'static str {
+        match self {
+            State::Waiting => "waiting",
+            State::Running { .. } => "running",
+            State::Backoff { .. } => "backoff",
+            State::Stopping { .. } => "stopping",
+            State::Stopped => "stopped",
+            State::Done => "done",
+            State::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Service {
+    pub spec: ServiceSpec,
+    pub state: State,
+    /// Failures in a row (reset after `stable_s` of running).
+    pub failures: u32,
+    /// Times it was started again after the first start.
+    pub restarts: u32,
+    started_once: bool,
+    /// For critical services: since when it has not been running.
+    pub down_since: Option<u64>,
+}
+
+pub struct Supervisor {
+    pub cfg: SupervisorConfig,
+    pub services: Vec<Service>,
+    pub shutting_down: bool,
+    last_pet: Option<u64>,
+    /// `a` or `b`: which slot's service overrides apply.
+    pub slot: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Request {
+    pub op: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// What the runtime must do after a request.
+#[derive(Debug, PartialEq, Eq)]
+pub enum After {
+    Reply(String),
+    /// Reply once shutdown has finished (the `ctl shutdown` client waits).
+    ReplyWhenStopped,
+}
+
+impl Supervisor {
+    pub fn new(config: Config, slot: &str, now: u64) -> Supervisor {
+        Supervisor {
+            cfg: config.supervisor,
+            services: config
+                .services
+                .into_iter()
+                .map(|spec| Service {
+                    spec,
+                    state: State::Waiting,
+                    failures: 0,
+                    restarts: 0,
+                    started_once: false,
+                    down_since: Some(now),
+                })
+                .collect(),
+            shutting_down: false,
+            last_pet: None,
+            slot: slot.into(),
+        }
+    }
+
+    /// `exec` with `exec[0]` replaced by an installed override, if any.
+    pub fn exec_for(&self, spec: &ServiceSpec) -> Vec<String> {
+        let mut exec = spec.exec.clone();
+        if spec.pkg_override
+            && let Some(dir) = &self.cfg.pkg_dir
+        {
+            let base = Path::new(&exec[0])
+                .file_name()
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            let o = dir.join(&self.slot).join("bin").join(base);
+            if o.is_file() {
+                exec[0] = o.to_string_lossy().into_owned();
+            }
+        }
+        exec
+    }
+
+    fn index(&self, name: &str) -> Option<usize> {
+        self.services.iter().position(|s| s.spec.name == name)
+    }
+
+    fn deps_up(&self, i: usize) -> bool {
+        self.services[i].spec.after.iter().all(|d| {
+            self.index(d)
+                .map(|j| {
+                    let s = &self.services[j];
+                    if s.spec.oneshot {
+                        s.state == State::Done
+                    } else {
+                        matches!(s.state, State::Running { .. })
+                    }
+                })
+                .unwrap_or(false)
+        })
+    }
+
+    fn start(&mut self, i: usize, now: u64, sp: &mut dyn Spawner) {
+        let exec = self.exec_for(&self.services[i].spec);
+        let s = &mut self.services[i];
+        match sp.spawn(&s.spec, &exec) {
+            Ok(pid) => {
+                if s.started_once {
+                    s.restarts += 1;
+                }
+                s.started_once = true;
+                s.state = State::Running { pid, since: now };
+                s.down_since = None;
+            }
+            Err(e) => {
+                eprintln!("dtt-supervisor: {}: cannot start: {e}", s.spec.name);
+                s.failures += 1;
+                s.state = Self::after_failure(s, now);
+            }
+        }
+    }
+
+    fn backoff_ms(spec: &ServiceSpec, failures: u32) -> u64 {
+        let shift = failures.saturating_sub(1).min(20);
+        spec.backoff_min_ms
+            .saturating_mul(1u64 << shift)
+            .min(spec.backoff_max_ms)
+    }
+
+    fn after_failure(s: &Service, now: u64) -> State {
+        if !s.spec.critical && s.failures >= s.spec.max_failures {
+            eprintln!(
+                "dtt-supervisor: {}: giving up after {} failures",
+                s.spec.name, s.failures
+            );
+            State::Failed
+        } else {
+            State::Backoff {
+                until: now + Self::backoff_ms(&s.spec, s.failures),
+            }
+        }
+    }
+
+    /// A child exited (reaped by the runtime). Unknown pids are ignored.
+    pub fn on_exit(&mut self, pid: u32, exit: Exit, now: u64) {
+        let shutting_down = self.shutting_down;
+        let Some(s) = self.services.iter_mut().find(|s| match s.state {
+            State::Running { pid: p, .. } | State::Stopping { pid: p, .. } => p == pid,
+            _ => false,
+        }) else {
+            return;
+        };
+        let critical = s.spec.critical;
+        match s.state {
+            State::Stopping { restart, .. } => {
+                s.state = if restart && !shutting_down {
+                    State::Waiting
+                } else {
+                    State::Stopped
+                };
+            }
+            State::Running { since, .. } => {
+                if now.saturating_sub(since) >= s.spec.stable_s * 1000 {
+                    s.failures = 0;
+                }
+                let success = exit == Exit::Code(0);
+                if !success {
+                    s.failures += 1;
+                    eprintln!("dtt-supervisor: {} exited: {exit:?}", s.spec.name);
+                }
+                let again = !shutting_down
+                    && match s.spec.restart {
+                        Restart::Always => !(s.spec.oneshot && success),
+                        Restart::OnFailure => !success,
+                        Restart::Never => false,
+                    };
+                s.state = if again {
+                    Self::after_failure(s, now)
+                } else if success && s.spec.oneshot {
+                    State::Done
+                } else {
+                    State::Stopped
+                };
+            }
+            _ => {}
+        }
+        if critical
+            && s.state != State::Done
+            && !matches!(s.state, State::Running { .. })
+            && s.down_since.is_none()
+        {
+            s.down_since = Some(now);
+        }
+    }
+
+    /// Advances timers; returns the time of the next deadline (ms).
+    pub fn tick(&mut self, now: u64, sp: &mut dyn Spawner, wd: &mut dyn Watchdog) -> u64 {
+        let mut next = now + 60_000;
+        if self.shutting_down {
+            self.shutdown_step(now, sp);
+        } else {
+            for i in 0..self.services.len() {
+                let due = match self.services[i].state {
+                    State::Waiting => true,
+                    State::Backoff { until } => until <= now,
+                    _ => false,
+                };
+                if due && self.deps_up(i) {
+                    self.start(i, now, sp);
+                }
+            }
+        }
+        for s in &mut self.services {
+            match &mut s.state {
+                State::Stopping {
+                    pid,
+                    deadline,
+                    killed,
+                    ..
+                } if *deadline <= now && !*killed => {
+                    eprintln!(
+                        "dtt-supervisor: {} did not stop in time, killing",
+                        s.spec.name
+                    );
+                    sp.signal(*pid, libc::SIGKILL);
+                    *killed = true;
+                }
+                State::Stopping {
+                    deadline,
+                    killed: false,
+                    ..
+                } => next = next.min(*deadline),
+                State::Backoff { until } => next = next.min(*until),
+                _ => {}
+            }
+        }
+        if self.cfg.watchdog.is_some() {
+            let interval = self.cfg.watchdog_interval_s * 1000;
+            if self.watchdog_ok(now) && self.last_pet.is_none_or(|t| now >= t + interval) {
+                wd.pet();
+                self.last_pet = Some(now);
+            }
+            next = next.min(self.last_pet.unwrap_or(now) + interval);
+        }
+        next.max(now + 10)
+    }
+
+    /// False when a critical service has been down longer than
+    /// `critical_down_reset_s`: we stop petting and the hardware resets us.
+    pub fn watchdog_ok(&self, now: u64) -> bool {
+        let limit = self.cfg.critical_down_reset_s * 1000;
+        if limit == 0 || self.shutting_down {
+            return true;
+        }
+        !self
+            .services
+            .iter()
+            .any(|s| s.spec.critical && s.down_since.is_some_and(|d| now.saturating_sub(d) > limit))
+    }
+
+    fn stop(&mut self, i: usize, now: u64, restart: bool, sp: &mut dyn Spawner) {
+        let s = &mut self.services[i];
+        match s.state {
+            State::Running { pid, .. } => {
+                let sig = signal_number(&s.spec.stop_signal).unwrap_or(libc::SIGTERM);
+                sp.signal(pid, sig);
+                s.state = State::Stopping {
+                    pid,
+                    deadline: now + s.spec.stop_timeout_s * 1000,
+                    restart,
+                    killed: false,
+                };
+            }
+            State::Stopping {
+                pid,
+                deadline,
+                killed,
+                ..
+            } => {
+                s.state = State::Stopping {
+                    pid,
+                    deadline,
+                    restart,
+                    killed,
+                };
+            }
+            _ => {
+                s.state = if restart {
+                    State::Waiting
+                } else {
+                    State::Stopped
+                };
+                if restart {
+                    s.failures = 0;
+                }
+            }
+        }
+    }
+
+    /// Stops services one at a time, last started first (cardv after camweb and
+    /// netd in the Phase 1 order, so the recorder closes its clip with nothing
+    /// else competing for the SD card).
+    fn shutdown_step(&mut self, now: u64, sp: &mut dyn Spawner) {
+        if self
+            .services
+            .iter()
+            .any(|s| matches!(s.state, State::Stopping { .. }))
+        {
+            return;
+        }
+        for s in &mut self.services {
+            if matches!(s.state, State::Waiting | State::Backoff { .. }) {
+                s.state = State::Stopped;
+            }
+        }
+        if let Some(i) = self
+            .services
+            .iter()
+            .rposition(|s| matches!(s.state, State::Running { .. }))
+        {
+            self.stop(i, now, false, sp);
+        }
+    }
+
+    pub fn begin_shutdown(&mut self, now: u64, sp: &mut dyn Spawner) {
+        if !self.shutting_down {
+            eprintln!("dtt-supervisor: stopping all services");
+            self.shutting_down = true;
+        }
+        self.shutdown_step(now, sp);
+    }
+
+    pub fn shutdown_complete(&self) -> bool {
+        self.shutting_down
+            && self
+                .services
+                .iter()
+                .all(|s| !matches!(s.state, State::Running { .. } | State::Stopping { .. }))
+    }
+
+    pub fn status(&self, now: u64) -> Value {
+        let services: Vec<Value> = self
+            .services
+            .iter()
+            .map(|s| {
+                let (pid, uptime) = match s.state {
+                    State::Running { pid, since } => (Some(pid), Some(now.saturating_sub(since) / 1000)),
+                    State::Stopping { pid, .. } => (Some(pid), None),
+                    _ => (None, None),
+                };
+                json!({"name": s.spec.name, "state": s.state.name(), "pid": pid, "restarts": s.restarts,
+                       "failures": s.failures, "uptime_s": uptime, "critical": s.spec.critical})
+            })
+            .collect();
+        json!({"ok": true, "slot": self.slot, "shutting_down": self.shutting_down, "watchdog_ok": self.watchdog_ok(now),
+               "services": services})
+    }
+
+    /// A request from a privileged caller (root or the supervisor's own user).
+    pub fn request(
+        &mut self,
+        line: &str,
+        now: u64,
+        sp: &mut dyn Spawner,
+        sys: &mut dyn System,
+    ) -> After {
+        self.request_as(None, line, now, sp, sys)
+    }
+
+    /// Whether `user` may make this request: `status` always; anything else
+    /// only if `[supervisor.control]` lists `op` or `op:name` for the user.
+    pub fn permitted(&self, user: &str, req: &Request) -> bool {
+        if req.op == "status" {
+            return true;
+        }
+        let rules = self
+            .cfg
+            .control
+            .get(user)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        rules
+            .iter()
+            .any(|r| match (r.split_once(':'), req.name.as_deref()) {
+                (None, _) => r == &req.op,
+                (Some((op, svc)), Some(name)) => op == req.op && svc == name,
+                (Some(_), None) => false,
+            })
+    }
+
+    /// A request from `caller`: `None` is privileged, `Some(user)` is checked
+    /// with [`Supervisor::permitted`] (an unknown uid passes its number).
+    pub fn request_as(
+        &mut self,
+        caller: Option<&str>,
+        line: &str,
+        now: u64,
+        sp: &mut dyn Spawner,
+        sys: &mut dyn System,
+    ) -> After {
+        let fail = |e: &str| After::Reply(json!({"ok": false, "error": e}).to_string());
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return fail("bad request");
+        };
+        if let Some(user) = caller
+            && !self.permitted(user, &req)
+        {
+            return fail("not permitted");
+        }
+        let target = req.name.as_deref().and_then(|n| self.index(n));
+        match (req.op.as_str(), target) {
+            ("status", _) => After::Reply(self.status(now).to_string()),
+            ("restart" | "stop" | "start", None) => fail("unknown service"),
+            (_, _) if self.shutting_down && req.op != "shutdown" => fail("shutting down"),
+            ("restart", Some(i)) => {
+                self.stop(i, now, true, sp);
+                After::Reply(json!({"ok": true}).to_string())
+            }
+            ("start", Some(i)) => {
+                if !matches!(
+                    self.services[i].state,
+                    State::Running { .. } | State::Stopping { .. }
+                ) {
+                    self.services[i].state = State::Waiting;
+                    self.services[i].failures = 0;
+                }
+                After::Reply(json!({"ok": true}).to_string())
+            }
+            ("stop", Some(i)) => {
+                self.stop(i, now, false, sp);
+                After::Reply(json!({"ok": true}).to_string())
+            }
+            ("shutdown", _) => {
+                self.begin_shutdown(now, sp);
+                After::ReplyWhenStopped
+            }
+            ("reboot", _) => {
+                sys.reboot();
+                After::Reply(json!({"ok": true}).to_string())
+            }
+            _ => fail("unknown op"),
+        }
+    }
+}
+
+/// `dtt.slot=` from the kernel command line (a when absent).
+pub fn slot_from_cmdline(cmdline: &str) -> String {
+    cmdline
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix("dtt.slot="))
+        .filter(|s| *s == "a" || *s == "b")
+        .unwrap_or("a")
+        .to_string()
+}

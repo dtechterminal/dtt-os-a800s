@@ -12,6 +12,9 @@ members = [
     "tools/phase0",
     "tools/firmware",
     "tools/voicegen",
+    "updater",
+    "updater/release",
+    "supervisor",
 ]
 
 [workspace.package]

@@ -1,0 +1,100 @@
+# Rust checks (PLAN §11 S13). Actions are pinned by commit SHA (checked 18 Dec
+# 2026 against each action's latest release); the comment names the release.
+name: rust
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Static ARMv7 musl binaries linked with rust-lld: no cross C toolchain.
+  CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: rust-lld
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup reads rust-toolchain.toml (1.100.1, rustfmt, clippy, armv7 target).
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The device crates again for the camera target (Linux-only code paths).
+      # camweb is not listed yet: on 32-bit ARM it trips clippy::result_large_err
+      # (camweb owner to fix; see the Phase 1 OS report).
+      - run: cargo clippy --locked --target armv7-unknown-linux-musleabihf -p dtt-updater -p dtt-supervisor -- -D warnings
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked --workspace
+      # The boot-chain refusal tests by name, so a rename cannot drop them silently.
+      - run: cargo test --locked -p dtt-updater --test boot_chain
+
+  deny:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3
+      # Policy in deny.toml: MIT/Apache/BSD, MPL-2.0 for UniFFI only.
+      - run: cargo deny --locked check advisories bans sources
+      - run: cargo deny --locked check licenses
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-audit@0.23.0
+      # Ignores (with reasons) in .cargo/audit.toml.
+      - run: cargo audit --deny warnings
+
+  armv7:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --release --target armv7-unknown-linux-musleabihf -p camweb -p dtt-supervisor -p dtt-updater
+      - name: Sizes
+        run: ls -l target/armv7-unknown-linux-musleabihf/release/{camweb,dtt-supervisor,cardv-wrapper,dtt-updater} | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: armv7-bins
+          path: |
+            target/armv7-unknown-linux-musleabihf/release/camweb
+            target/armv7-unknown-linux-musleabihf/release/dtt-supervisor
+            target/armv7-unknown-linux-musleabihf/release/cardv-wrapper
+            target/armv7-unknown-linux-musleabihf/release/dtt-updater
+          if-no-files-found: error

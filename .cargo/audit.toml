@@ -1,0 +1,6 @@
+# cargo-audit (CI: .github/workflows/rust.yml). Same reasons as deny.toml.
+[advisories]
+ignore = [
+    "RUSTSEC-2026-0620", # curve25519-dalek 4.1.3 via spake2: AVX-512 backend, nightly-only in 4.x
+    "RUSTSEC-2026-0374", # basic-toml unmaintained: host-only, via uniffi_bindgen
+]

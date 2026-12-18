@@ -1,0 +1,24 @@
+#!/bin/sh
+# Runs inside the build container (os/build.sh). /build is the Docker volume.
+set -eu
+cd /build
+if [ ! -d "buildroot-$BR_VERSION" ]; then
+	wget -q "https://buildroot.org/downloads/buildroot-$BR_VERSION.tar.xz"
+	echo "$BR_SHA256  buildroot-$BR_VERSION.tar.xz" | sha256sum -c -
+	tar xJf "buildroot-$BR_VERSION.tar.xz"
+	rm "buildroot-$BR_VERSION.tar.xz"
+fi
+mkdir -p dl output
+make -C "buildroot-$BR_VERSION" O=/build/output BR2_EXTERNAL=/os BR2_DL_DIR=/build/dl dtt_a800s_defconfig
+if [ "$DTT_REQUIRE_ALL" != y ]; then
+	sed -i 's/^BR2_PACKAGE_DTT_BINS_REQUIRE_ALL=y/# BR2_PACKAGE_DTT_BINS_REQUIRE_ALL is not set/' output/.config
+	make -C output olddefconfig
+fi
+# Our binaries change on every build: always reinstall them.
+make -C output dtt-bins-dirclean
+make -C output -j"$(nproc)"
+make -C output legal-info >/dev/null
+cp output/images/rootfs.cpio.gz output/images/slot.img output/images/sizes.txt /out/
+cp output/legal-info/manifest.csv /out/legal-manifest.csv
+cp output/legal-info/host-manifest.csv /out/legal-host-manifest.csv
+echo "done: /out"

@@ -1,0 +1,31 @@
+[package]
+name = "dtt-updater"
+version = "0.1.0"
+description = "DTT OS updater (PLAN §5, D4, D5): signed manifest, anti-rollback counter, zstd deltas, restart scopes, A/B slots via the U-Boot environment only."
+license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dtt_updater"
+
+[[bin]]
+name = "dtt-updater"
+path = "src/bin/dtt-updater.rs"
+
+[dependencies]
+# Signature verification only (verify_strict). Already in the lockfile through dtt-core.
+ed25519-dalek = "3.0.0"
+libc = "0.2.191"
+# Pure-Rust zstd decoder (MIT): no C code on the camera, no cross C compiler.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+# Test fixtures only: signing test packages and making zstd deltas the way
+# dtt-release does (host C libzstd; never on the camera).
+zstd = { version = "0.14.5", default-features = false }

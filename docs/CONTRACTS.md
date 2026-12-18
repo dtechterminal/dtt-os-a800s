@@ -71,6 +71,22 @@ Names every component and the app agree on. Change them here first. The API that
 | Key ids (device and release) | First 8 bytes of SHA-256(public key), as 16 lowercase hex characters | recorderd, updater, core |
 | Release key | Ed25519, held offline by the owner; signs `dtt-update-manifest-v1`. Public key built into the updater | updater |
 | Format names | `dtt-incident-manifest-v1`, `dtt-incident-pack-v1`, `dtt-update-manifest-v1` | recorderd, updater, core, app |
+| Update signature | Ed25519 (`verify_strict`) over `"dtt-update-manifest-v1\0" ‖ SHA-512(manifest bytes)` (87 bytes); container `DTTUPD01` (updater/README.md "Package format") | updater |
+
+## Camera services and updater
+
+| Identifier | Value | Used by |
+|---|---|---|
+| Supervisor socket | `/run/dtt/supervisor.sock` (0660, group `dtt-ctl`), JSON lines: `status`, `restart`/`start`/`stop` + `name`, `reboot`, `shutdown`. Callers other than root need a `[supervisor.control]` rule (supervisor/README.md) | supervisor, updater, camweb |
+| Updater socket | `/run/dtt/updater.sock` (0660, group `dtt-update`), JSON lines: `status`, `verify`/`install` + `path`, `confirm` (updater/README.md "Socket") | updater, camweb |
+| Update staging | `/mnt/mmc/.dtt-update/<package sha256>` (or `/data/update/`); the updater accepts no other path | camweb, updater |
+| Update failure codes (proposed additions) | `bad_manifest`, `delta_base`, `refused`, `busy`, `unhealthy`, `not_armed`, `io`; `status.code` `rolled_back` | updater, camweb, app |
+| Service users | `camweb` 1001, `netd` 1002, `updater` 1003; groups `dtt-ctl` (control sockets), `media` (SD card), `dtt-update` (updater socket), `mtdw` (slot and ENV flash nodes), `cardv-ctl` (Phase 1 stock FIFO and nvconf) | os, supervisor |
+| Per-service data | `/data/camweb`, `/data/netd`, `/data/updater` (0700, owned by the service user) | camweb, netd, updater |
+| Service overrides | `/pkg/<a\|b>/bin/<name>` (UBI `pkg` volume), run instead of `/usr/bin/<name>` when present | updater, supervisor |
+| Running slot | `dtt.slot=a\|b` on the kernel command line | updater, supervisor |
+| U-Boot variables (ours) | `bootcmd`, `dtt_*` only (`dtt_slot`, `dtt_try`, `dtt_len_a/b`, `dtt_counter`, `dtt_floor`, `dtt_args`, `dtt_boot_a/b`, `dtt_t_*`, `dtt_stock_bootcmd`) | updater |
+| Release identity | `/etc/dtt/release.json` `{"product","version","counter"}` in every image | os, updater |
 
 ## Local services (camera only)
 

@@ -1,0 +1,35 @@
+# Flash layout for dtt-updater (updater/README.md). Every number here is a
+# prediction from the 2.2.31ww image (PHASE0.md step 5, Evidence E1/E2) and must be
+# checked against the owner's /proc/mtd and fw_printenv before the first install.
+hardware = "A800S-1"
+
+[boot]
+kernel_addr = 0x22000000   # stock bootcmd: nand read.e 0x22000000 KERNEL 0x240000
+initrd_addr = 0x21000000   # stock bootargs: initrd=0x21000000,0x900000
+kernel_read = 0x240000     # the stock kernel uImage is 0x215217 bytes (2.2.31ww)
+tries = 3
+
+# Slot A: the stock rootfs partition (9 MiB at 0xBC0000). The stock bootcmd also
+# boots it, so a lost environment still boots slot A.
+[slot.a]
+partition = "rootfs"
+uboot_source = "rootfs"
+kernel = "KERNEL"
+max_bytes = 0x8C0000       # 9 MiB minus 2 erase blocks for bad blocks
+
+# Slot B: proposed ROOTFS_B, the last 9 MiB of the 62 MiB customer partition
+# (0x4EE0000..0x57E0000; the stock customer squashfs uses 39.2 MiB). Linux sees it
+# through our kernel mtdparts (os/README.md "Flash layout"); U-Boot reads it by
+# absolute offset, so U-Boot's own mtdparts variable is never changed.
+[slot.b]
+partition = "ROOTFS_B"
+uboot_source = "0x4EE0000"
+kernel = "RECOVERY"
+max_bytes = 0x8C0000
+
+[pkg]
+dir = "/pkg"
+builtin_dir = "/usr/bin"
+components = ["camweb", "netd"]
+health_window_s = 20
+max_bytes = 0x600000

@@ -1,0 +1,498 @@
+//! End to end on a file-backed camera: arm, slot install, trial boots run by a
+//! U-Boot simulator, confirm, automatic fallback, anti-rollback, service scope,
+//! deltas.
+mod common;
+
+use std::fs::File;
+
+use common::*;
+use dtt_updater::error::Code;
+use dtt_updater::install::{BootReport, Outcome};
+use dtt_updater::slots::{self, Slot};
+
+const A_SRC: &str = "rootfs";
+const B_SRC: &str = "0x5460000";
+
+/// A camera running slot A (image `img_a`) with our boot script armed.
+fn armed_cam(tag: &str, key: &ed25519_dalek::SigningKey, img_a: &[u8]) -> Cam {
+    let mut cam = Cam::new(tag, key);
+    cam.cmdline = "console=ttyS0".into(); // first boot: stock bootcmd, no dtt.slot
+    cam.put_slot_a(img_a);
+    cam.updater()
+        .arm(
+            img_a.len() as u64,
+            &sha(img_a),
+            None,
+            "panic=5 console=ttyS0,115200",
+        )
+        .unwrap();
+    cam.env.writes = 0;
+    cam.cmdline = "dtt.slot=a".into();
+    cam
+}
+
+fn inst(
+    cam: &mut Cam,
+    key: &ed25519_dalek::SigningKey,
+    m: &dtt_updater::manifest::Manifest,
+    p: &[Vec<u8>],
+) -> Result<Outcome, dtt_updater::UpdateError> {
+    let path = package(&cam.dir, key, m, p);
+    install(cam, &path)
+}
+
+fn install(cam: &mut Cam, path: &std::path::Path) -> Result<Outcome, dtt_updater::UpdateError> {
+    cam.updater()
+        .install(&mut File::open(path).unwrap(), &mut |_, _| {})
+}
+
+#[test]
+fn arm_writes_our_boot_script_once_and_keeps_the_stock_values() {
+    let key = test_key(1);
+    let img_a = image(1, 300_000);
+    let mut cam = Cam::new("arm", &key);
+    cam.cmdline = String::new();
+    cam.put_slot_a(&img_a);
+    // Wrong hash: nothing written.
+    assert_eq!(
+        cam.updater()
+            .arm(img_a.len() as u64, &sha(b"x"), None, "panic=5")
+            .unwrap_err()
+            .code,
+        Code::BadHash
+    );
+    assert_eq!(cam.env.writes, 0);
+    cam.updater()
+        .arm(img_a.len() as u64, &sha(&img_a), None, "panic=5")
+        .unwrap();
+    assert_eq!(cam.env.writes, 1);
+    let env = cam.env_vars();
+    assert_eq!(env["bootcmd"], slots::BOOTCMD);
+    assert_eq!(env["dtt_stock_bootcmd"], STOCK_BOOTCMD);
+    assert_eq!(env["bootargs"], STOCK_BOOTARGS, "bootargs untouched");
+    assert_eq!(env["PackTime"], "20260204112820", "PackTime untouched");
+    assert_eq!(env["dtt_slot"], "a");
+    assert_eq!(env["dtt_len_a"], format!("{:#x}", img_a.len()));
+    assert!(!env["dtt_args"].contains("initrd="));
+    assert!(env["dtt_args"].ends_with("panic=5"));
+    // Second arm is a no-op.
+    cam.updater()
+        .arm(img_a.len() as u64, &sha(&img_a), None, "panic=5")
+        .unwrap();
+    assert_eq!(cam.env.writes, 1);
+
+    // U-Boot now boots slot A with the exact image length.
+    let booted = UBoot::power_on(&mut cam.env, &|_| true).unwrap();
+    assert_eq!(booted.initrd_source, A_SRC);
+    assert_eq!(booted.kernel, "KERNEL");
+    assert_eq!(booted.initrd_len, format!("{:#x}", img_a.len()));
+    assert!(booted.bootargs.contains("dtt.slot=a"));
+    assert!(
+        booted
+            .bootargs
+            .contains(&format!("initrd=0x21000000,{:#x}", img_a.len()))
+    );
+}
+
+#[test]
+fn slot_update_trial_then_confirm() {
+    let key = test_key(1);
+    let img_a = image(1, 300_000);
+    let img_b = image(2, 350_000);
+    let mut cam = armed_cam("confirm", &key, &img_a);
+    let before = cam.protected_snapshot();
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 11, &[slot_part(img_b.clone())]);
+    let pkg = package(&cam.dir, &key, &m, &p);
+
+    assert_eq!(
+        install(&mut cam, &pkg).unwrap(),
+        Outcome::RebootRequired(Slot::B)
+    );
+    assert_eq!(cam.flash.writes, vec!["ROOTFS_B".to_string()]);
+    assert_eq!(
+        &cam.flash.raw("ROOTFS_B").unwrap()[..img_b.len()],
+        &img_b[..]
+    );
+    assert_eq!(cam.env.writes, 1, "one environment write arms the trial");
+    assert_eq!(cam.env_vars()["dtt_try"], "b3");
+    assert_eq!(
+        cam.protected_snapshot(),
+        before,
+        "boot chain, KEY_CUST, kernels untouched"
+    );
+
+    // Power cycle: U-Boot uses one try and boots B.
+    let booted = UBoot::power_on(&mut cam.env, &|_| true).unwrap();
+    assert_eq!(
+        (booted.initrd_source.as_str(), booted.kernel.as_str()),
+        (B_SRC, "RECOVERY")
+    );
+    assert_eq!(cam.env_vars()["dtt_try"], "b2");
+
+    // Linux on B: trial detected, a second install is refused until confirmed.
+    cam.cmdline = "dtt.slot=b".into();
+    cam.release.counter = 11;
+    assert_eq!(
+        cam.updater().boot_check().unwrap(),
+        BootReport::Trial(Slot::B)
+    );
+    let (m2, p2) = manifest_for(&key, "1.2.0", 12, 0, &[slot_part(image(3, 1000))]);
+    let pkg2 = package(&cam.dir, &key, &m2, &p2);
+    assert_eq!(install(&mut cam, &pkg2).unwrap_err().code, Code::Busy);
+
+    assert!(cam.updater().confirm().unwrap());
+    let env = cam.env_vars();
+    assert_eq!(env["dtt_slot"], "b");
+    assert!(!env.contains_key("dtt_try"));
+    assert_eq!(env["dtt_counter"], "11");
+    assert_eq!(env["dtt_floor"], "11", "min_counter became the floor");
+    // Next power cycles boot B directly, with no environment write.
+    let saves_before = cam.env.writes;
+    let booted = UBoot::power_on(&mut cam.env, &|_| true).unwrap();
+    assert_eq!(booted.initrd_source, B_SRC);
+    assert_eq!(cam.env.writes, saves_before);
+    assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+    assert_eq!(cam.protected_snapshot(), before);
+}
+
+#[test]
+fn hanging_slot_uses_its_tries_then_falls_back() {
+    let key = test_key(1);
+    let img_a = image(1, 300_000);
+    let mut cam = armed_cam("hang", &key, &img_a);
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[slot_part(image(2, 200_000))]);
+    let pkg = package(&cam.dir, &key, &m, &p);
+    install(&mut cam, &pkg).unwrap();
+
+    // B "boots" but hangs every time (never confirmed): 3 tries, then A.
+    for left in ["b2", "b1"] {
+        assert_eq!(
+            UBoot::power_on(&mut cam.env, &|_| true)
+                .unwrap()
+                .initrd_source,
+            B_SRC
+        );
+        assert_eq!(cam.env_vars()["dtt_try"], left);
+    }
+    assert_eq!(
+        UBoot::power_on(&mut cam.env, &|_| true)
+            .unwrap()
+            .initrd_source,
+        B_SRC
+    );
+    assert!(!cam.env_vars().contains_key("dtt_try"));
+    assert_eq!(
+        UBoot::power_on(&mut cam.env, &|_| true)
+            .unwrap()
+            .initrd_source,
+        A_SRC
+    );
+
+    // Linux on A sees the failed trial.
+    cam.cmdline = "dtt.slot=a".into();
+    assert_eq!(
+        cam.updater().boot_check().unwrap(),
+        BootReport::RolledBack {
+            failed_slot: Slot::B,
+            version: "1.1.0".into()
+        }
+    );
+    let st = cam.updater().counters().unwrap().3;
+    assert_eq!(st.last_error.as_deref(), Some("rolled_back"));
+    assert!(st.pending.is_none());
+    assert_eq!(
+        cam.updater().counters().unwrap().0,
+        10,
+        "counter unchanged by a failed trial"
+    );
+}
+
+#[test]
+fn unbootable_slot_falls_back_in_the_same_power_cycle() {
+    let key = test_key(1);
+    let img_a = image(1, 300_000);
+    let mut cam = armed_cam("badimg", &key, &img_a);
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[slot_part(image(2, 200_000))]);
+    inst(&mut cam, &key, &m, &p).unwrap();
+    // bootm refuses the B image: U-Boot goes on to A at once.
+    let booted = UBoot::power_on(&mut cam.env, &|src| src != B_SRC).unwrap();
+    assert_eq!(booted.initrd_source, A_SRC);
+    assert_eq!(cam.env_vars()["dtt_try"], "b2");
+    cam.cmdline = "dtt.slot=a".into();
+    assert!(matches!(
+        cam.updater().boot_check().unwrap(),
+        BootReport::RolledBack { .. }
+    ));
+    assert!(
+        !cam.env_vars().contains_key("dtt_try"),
+        "leftover tries cleared"
+    );
+}
+
+#[test]
+fn anti_rollback() {
+    let key = test_key(1);
+    let img_a = image(1, 300_000);
+    let mut cam = armed_cam("rollback", &key, &img_a);
+    // Running release counter is 10.
+    for c in [9, 10] {
+        let (m, p) = manifest_for(
+            &key,
+            "0.9.0",
+            c,
+            0,
+            &[service_part("camweb", image(5, 1000))],
+        );
+        assert_eq!(
+            inst(&mut cam, &key, &m, &p).unwrap_err().code,
+            Code::Rollback,
+            "{c}"
+        );
+    }
+    // Service update to 12 with min_counter 12 raises the floor.
+    let (m, p) = manifest_for(
+        &key,
+        "1.2.0",
+        12,
+        12,
+        &[service_part("camweb", image(5, 1000))],
+    );
+    inst(&mut cam, &key, &m, &p).unwrap();
+    let (cur, floor, _, _) = cam.updater().counters().unwrap();
+    assert_eq!((cur, floor), (12, 12));
+    let (m, p) = manifest_for(
+        &key,
+        "1.1.5",
+        11,
+        0,
+        &[service_part("camweb", image(6, 1000))],
+    );
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::Rollback
+    );
+
+    // /data wiped: the environment still remembers (dtt_counter / dtt_floor).
+    let mut env = cam.env_vars();
+    env.insert("dtt_counter".into(), "20".into());
+    env.insert("dtt_floor".into(), "18".into());
+    cam.env.write_vars(&env).unwrap();
+    std::fs::remove_file(&cam.state.path).unwrap();
+    let (m, p) = manifest_for(
+        &key,
+        "1.3.0",
+        19,
+        0,
+        &[service_part("camweb", image(7, 1000))],
+    );
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::Rollback
+    );
+    let (m, p) = manifest_for(
+        &key,
+        "1.4.0",
+        21,
+        0,
+        &[service_part("camweb", image(7, 1000))],
+    );
+    assert!(inst(&mut cam, &key, &m, &p).is_ok());
+}
+
+#[test]
+fn product_and_hardware_checks() {
+    let key = test_key(1);
+    let mut cam = armed_cam("product", &key, &image(1, 1000));
+    let (mut m, p) = manifest_for(
+        &key,
+        "1.1.0",
+        11,
+        0,
+        &[service_part("camweb", image(5, 1000))],
+    );
+    m.product = "dtt-os-m3".into();
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::WrongProduct
+    );
+    let (mut m, p) = manifest_for(
+        &key,
+        "1.1.0",
+        11,
+        0,
+        &[service_part("camweb", image(5, 1000))],
+    );
+    m.hardware = vec!["A800".into()];
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::WrongProduct
+    );
+    let (m, p) = manifest_for(
+        &key,
+        "1.1.0",
+        11,
+        0,
+        &[service_part("recorderd", image(5, 1000))],
+    );
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::BadManifest
+    );
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[slot_part(image(5, 0xC0001))]);
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::NoSpace
+    );
+    assert!(cam.flash.writes.is_empty());
+}
+
+#[test]
+fn slot_install_needs_our_boot_script() {
+    let key = test_key(1);
+    let mut cam = Cam::new("notarmed", &key);
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[slot_part(image(2, 1000))]);
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::NotArmed
+    );
+    assert!(cam.flash.writes.is_empty());
+    assert_eq!(cam.env.writes, 0);
+}
+
+#[test]
+fn service_scope_restart_and_rollback_on_crash() {
+    let key = test_key(1);
+    let mut cam = armed_cam("service", &key, &image(1, 1000));
+    let v1 = image(10, 40_000);
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[service_part("camweb", v1.clone())]);
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap(),
+        Outcome::Restarted(vec!["camweb".into()])
+    );
+    let bin = cam.dir.join("pkg/a/bin/camweb");
+    assert_eq!(std::fs::read(&bin).unwrap(), v1);
+    assert_eq!(cam.services.restarts, vec!["camweb".to_string()]);
+    assert_eq!(
+        cam.env.writes, 0,
+        "service updates never touch the environment"
+    );
+    assert!(cam.flash.writes.is_empty());
+
+    // v2 crashes: v1 comes back and is restarted again.
+    cam.services.crashing = vec!["camweb".into()];
+    let (m, p) = manifest_for(
+        &key,
+        "1.2.0",
+        12,
+        0,
+        &[service_part("camweb", image(11, 40_000))],
+    );
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::Unhealthy
+    );
+    assert_eq!(std::fs::read(&bin).unwrap(), v1);
+    assert_eq!(cam.services.restarts.len(), 3);
+    assert_eq!(
+        cam.updater().counters().unwrap().0,
+        11,
+        "counter not raised by a failed update"
+    );
+
+    // A first override that crashes is removed (the image's own binary runs again).
+    let mut cam = armed_cam("service2", &key, &image(1, 1000));
+    cam.services.crashing = vec!["netd".into()];
+    let (m, p) = manifest_for(
+        &key,
+        "1.1.0",
+        11,
+        0,
+        &[service_part("netd", image(12, 1000))],
+    );
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::Unhealthy
+    );
+    assert!(!cam.dir.join("pkg/a/bin/netd").exists());
+}
+
+#[test]
+fn slot_delta_from_the_running_image() {
+    let key = test_key(1);
+    let img_a = image(1, 400_000);
+    let mut cam = armed_cam("delta", &key, &img_a);
+    let mut img_b = img_a.clone();
+    img_b[1000..1100].copy_from_slice(&[7u8; 100]);
+    img_b.extend_from_slice(&image(9, 20_000));
+    let mut part = slot_part(img_b.clone());
+    part.base = Some(img_a.clone());
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[part]);
+    assert!(p[0].len() < 40_000, "delta is small: {} bytes", p[0].len());
+    inst(&mut cam, &key, &m, &p).unwrap();
+    assert_eq!(
+        &cam.flash.raw("ROOTFS_B").unwrap()[..img_b.len()],
+        &img_b[..]
+    );
+
+    // A delta against something else is refused before any write.
+    let mut cam = armed_cam("delta2", &key, &img_a);
+    let mut part = slot_part(img_b.clone());
+    part.base = Some(image(77, 400_000));
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[part]);
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap_err().code,
+        Code::DeltaBase
+    );
+    assert!(cam.flash.writes.is_empty());
+}
+
+#[test]
+fn service_delta_from_the_builtin_binary() {
+    let key = test_key(1);
+    let mut cam = armed_cam("sdelta", &key, &image(1, 1000));
+    let old = image(20, 200_000);
+    std::fs::write(cam.dir.join("bin/camweb"), &old).unwrap();
+    let mut new = old.clone();
+    new[5000] ^= 0xff;
+    let mut part = service_part("camweb", new.clone());
+    part.base = Some(old);
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[part]);
+    inst(&mut cam, &key, &m, &p).unwrap();
+    assert_eq!(
+        std::fs::read(cam.dir.join("pkg/a/bin/camweb")).unwrap(),
+        new
+    );
+}
+
+#[test]
+fn bad_blocks_are_skipped_like_uboot_does() {
+    let key = test_key(1);
+    let img_a = image(1, 1000);
+    let mut cam = armed_cam("badblk", &key, &img_a);
+    let mut parts = predicted_partitions();
+    parts
+        .iter_mut()
+        .find(|p| p.name == "ROOTFS_B")
+        .unwrap()
+        .bad_blocks = vec![0, 2];
+    // Rebuild the flash with bad blocks in slot B, keeping slot A's content.
+    cam.flash = dtt_updater::flash::FileFlash::create(&cam.dir.join("flash3"), parts).unwrap();
+    let i = predicted_partitions()
+        .iter()
+        .position(|p| p.name == "rootfs")
+        .unwrap();
+    let mut raw = std::fs::read(cam.dir.join("flash3").join(format!("{i}.img"))).unwrap();
+    raw[..img_a.len()].copy_from_slice(&img_a);
+    std::fs::write(cam.dir.join("flash3").join(format!("{i}.img")), raw).unwrap();
+    let img_b = image(2, 3 * ERASE as usize + 10);
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[slot_part(img_b.clone())]);
+    inst(&mut cam, &key, &m, &p).unwrap();
+    let raw = cam.flash.raw("ROOTFS_B").unwrap();
+    let e = ERASE as usize;
+    assert_eq!(
+        &raw[e..2 * e],
+        &img_b[..e],
+        "block 0 bad: data starts in block 1"
+    );
+    assert_eq!(&raw[3 * e..4 * e], &img_b[e..2 * e], "block 2 bad: skipped");
+}

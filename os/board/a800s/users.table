@@ -1,0 +1,6 @@
+# Buildroot makeusers table: username uid group gid password home shell groups comment
+# Services run as these users (supervisor/README.md "Users and capabilities").
+# Passwords are locked (*); nobody logs in as them.
+camweb  1001 camweb  1001 * /var/empty /bin/false dtt-ctl,media,dtt-update,cardv-ctl camweb API and web UI
+netd    1002 netd    1002 * /var/empty /bin/false dtt-ctl                   netd Wi-Fi and mDNS
+updater 1003 updater 1003 * /var/empty /bin/false dtt-ctl,mtdw,media,dtt-update dtt-updater

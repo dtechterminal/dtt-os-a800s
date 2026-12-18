@@ -1,0 +1,44 @@
+#!/bin/sh
+# Buildroot post-build script (os/README.md). $1 = target dir.
+# Fails the build if anything PLAN §9 Phase 1 says must be gone is present.
+set -eu
+TARGET_DIR=$1
+fail() { echo "post-build: $*" >&2; exit 1; }
+
+# 1. Busybox applets that must not be compiled in (busybox.fragment).
+BB_CONFIG=$(ls -d "$BUILD_DIR"/busybox-*/.config | head -n 1)
+for opt in TELNETD TELNET FTPD TFTPD HTTPD INETD TCPSVD UDPSVD NC_SERVER DEVMEM \
+	FLASH_ERASEALL FLASHCP NANDWRITE UBIUPDATEVOL; do
+	if grep -q "^CONFIG_$opt=y" "$BB_CONFIG"; then fail "busybox CONFIG_$opt is enabled"; fi
+done
+
+# 2. No remote shells, no generic flash writers, no shared SSH host keys.
+for f in telnetd utelnetd sshd dropbear dropbearkey ftpd tcpsvd inetd vsftpd \
+	flash_erase flash_eraseall nandwrite flashcp mtd_debug flash_unlock ubiupdatevol devmem; do
+	for d in bin sbin usr/bin usr/sbin; do
+		[ -e "$TARGET_DIR/$d/$f" ] && fail "forbidden program $d/$f"
+	done
+done
+if find "$TARGET_DIR" -name 'ssh_host_*' | grep -q .; then fail "SSH host keys in the image"; fi
+if [ -d "$TARGET_DIR/etc/ssh" ] || [ -d "$TARGET_DIR/etc/dropbear" ]; then fail "SSH configuration in the image"; fi
+
+# 3. Buildroot's sysv scripts: our rcS runs instead (inittab), and
+#    dtt-supervisor starts every daemon. Remove them so nothing starts twice.
+rm -f "$TARGET_DIR"/etc/init.d/S[0-9][0-9]* "$TARGET_DIR/etc/init.d/rcK"
+
+# 3b. Samples and modules nothing uses: hostapd's 150 KB example config (netd
+#     writes the real one under /run), OpenSSL's legacy-algorithm provider.
+rm -f "$TARGET_DIR/etc/hostapd.conf" "$TARGET_DIR/etc/wpa_supplicant.conf"
+rm -rf "$TARGET_DIR/usr/lib/ossl-modules/legacy.so"
+
+# 4. Paths the stock recorder expects (Phase 1 runs stock cardv, os/README.md
+#    "Vendor image"). They point into the vendor image mounted at /customer.
+ln -sfn /customer/.vendor/bootconfig "$TARGET_DIR/bootconfig"
+ln -sfn /customer/.vendor/lib/ld-linux-armhf.so.3 "$TARGET_DIR/lib/ld-linux-armhf.so.3"
+mkdir -p "$TARGET_DIR/var/empty" "$TARGET_DIR/mnt/mmc" "$TARGET_DIR/misc"
+
+# 5. Release identity read by dtt-updater (current version and counter).
+mkdir -p "$TARGET_DIR/etc/dtt"
+cat > "$TARGET_DIR/etc/dtt/release.json" <<JSON
+{"product": "dtt-os-a800s", "version": "${DTT_RELEASE_VERSION:-0.0.0-dev}", "counter": ${DTT_RELEASE_COUNTER:-0}}
+JSON

@@ -1,0 +1,23 @@
+[package]
+name = "dtt-release"
+version = "0.1.0"
+description = "Host-side release tool for DTT OS updates: build manifests and zstd deltas, sign offline (key file or SSH agent), pack and verify packages."
+license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dtt-release"
+path = "src/main.rs"
+
+[dependencies]
+dtt-updater = { path = ".." }
+ed25519-dalek = "3.0.0"
+getrandom = "0.4.4"
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+zeroize = "1.9.2"
+# Host only (C libzstd, BSD-3-Clause, built with the host C compiler): the
+# encoder for payloads and `--patch-from` deltas. The camera decodes with ruzstd.
+zstd = { version = "0.14.5", default-features = false }
