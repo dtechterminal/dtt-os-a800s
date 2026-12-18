@@ -22,7 +22,7 @@ fn vend(n: usize) -> Vec<u8> {
 }
 
 fn packed() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
-    let (k, s, v) = (kernel(0x215217), slot(0x6A7000 + 5), vend(0x2900123));
+    let (k, s, v) = (kernel(0x215217), slot(0x6A7000 + 5), vend(0x2700123));
     let img = image::pack(&Inputs {
         kernel: &k,
         slot: &s,
@@ -445,4 +445,37 @@ fn voice_pack_refuses_bad_packs_and_a_stock_dtt() {
     assert!(vendor::add_voice(d.path(), &pack).is_err());
     assert!(!d.path().join(".dtt/voice").exists());
     assert_eq!(std::fs::read(d.path().join(".dtt/x")).unwrap(), b"stock");
+}
+
+/// U-Boot loads each payload at 0x21000000 and its stack starts at 0x23AE6ED0: a
+/// load that reaches it crashes U-Boot mid-update (the 0x2C94000 vendor image did).
+#[test]
+fn every_load_ends_below_uboots_stack() {
+    let fits = 0x23A0_0000u64 - 0x2100_0000;
+    let line = |n: u64| {
+        format!(
+            "#PackTime 20261218203000,spinand\nfatload mmc 0 0x21000000 $(SdUpgradeImage) {n:#x} 0x4000\n"
+        )
+    };
+    assert!(image::check_script(&line(fits)).is_ok());
+    assert!(image::check_script(&line(fits + 1)).is_err());
+    assert!(image::check_script(&line(0x2C94000)).is_err());
+    assert!(0x2100_0000 + image::VENDOR_MAX as u64 <= image::LOAD_END_MAX);
+}
+
+#[test]
+fn stock_prompts_are_trimmed_to_the_kept_languages() {
+    let d = tempfile::tempdir().unwrap();
+    for lang in ["eng", "jap", "rus"] {
+        let p = d.path().join("audios").join(lang);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("a.wav"), vec![0u8; 100]).unwrap();
+    }
+    assert_eq!(vendor::trim_audios(d.path(), &["eng"]).unwrap(), (2, 200));
+    let left: Vec<_> = std::fs::read_dir(d.path().join("audios"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, vec![std::ffi::OsString::from("eng")]);
+    assert!(vendor::trim_audios(d.path(), &["kor"]).is_err());
 }

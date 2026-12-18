@@ -77,6 +77,7 @@ fn cmd_vendor(src: &str, out: &str, voice: Option<&str>) -> Result<(), String> {
     if std::fs::symlink_metadata(tree.join(vendor::DTT_DIR)).is_ok() {
         return Err("the stock customer already has a .dtt directory".into());
     }
+    let (dropped, freed) = vendor::trim_audios(&tree, vendor::KEEP_AUDIOS)?;
     let rootfs = vendor::read_cpio_gz(image::payload(&img, &p, "rootfs.es")?)?;
     let nlib = vendor::extract_subtree(&rootfs, "lib", &v.join("lib"))?;
     let nbc = vendor::extract_subtree(&rootfs, "bootconfig", &v.join("bootconfig"))?;
@@ -136,6 +137,10 @@ fn cmd_vendor(src: &str, out: &str, voice: Option<&str>) -> Result<(), String> {
     println!("  from PackTime {} sha256 {}", p.packtime, sha256(&img));
     println!(
         "  .vendor/lib {nlib} entries, .vendor/bootconfig {nbc} entries, bringup.sh, wifi-driver.sh"
+    );
+    println!(
+        "  stock voice prompts: kept audios/{}, dropped {dropped} other languages ({freed} bytes)",
+        vendor::KEEP_AUDIOS.join(", audios/")
     );
     match &voice {
         Some((v, len)) => println!(

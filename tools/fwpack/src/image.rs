@@ -20,8 +20,15 @@ pub const END_OF_SCRIPT: &str = "% <- this is end of script symbol\n";
 /// `bootcmd` (`nand read.e … KERNEL 0x240000`, `… rootfs 0x780000`).
 pub const KERNEL_MAX: usize = 0x240000;
 pub const SLOT_MAX: usize = 0x780000;
-/// customer is 0x3E00000; its last 9 MiB are kept free for slot B (os/README.md).
-pub const VENDOR_MAX: usize = 0x3500000;
+/// The largest customer payload: stock 2.2.31ww's own, 0x2738000. U-Boot loads
+/// every payload at 0x21000000 in one piece, and its stack starts at 0x23AE6ED0
+/// with its heap above (U-Boot memory map, 2.2.31ww and 1.0.19ww). A 0x2C94000
+/// payload ran over the stack: U-Boot crashed, reset, and re-ran the update at
+/// every power-on without reaching the end of the script (19 Dec 2026).
+/// customer itself is 0x3E00000; its last 9 MiB are kept free for slot B.
+pub const VENDOR_MAX: usize = 0x2738000;
+/// Every `fatload` must end at or below this, about 900 KiB under U-Boot's stack.
+pub const LOAD_END_MAX: u64 = 0x23A0_0000;
 
 /// Partitions this tool may write. Everything else (CIS, IPL*, UBOOT*, ENV
 /// layout, KEY_CUST, MISC, UBI) is never written by our images (PLAN §8).
@@ -173,7 +180,9 @@ pub fn check_script(script: &str) -> Result<(), String> {
         }
         let w: Vec<&str> = l.split_whitespace().collect();
         let ok = match w.as_slice() {
-            ["fatload", "mmc", "0", addr, "$(SdUpgradeImage)", _, _] => *addr == LOAD_ADDR,
+            ["fatload", "mmc", "0", addr, "$(SdUpgradeImage)", size, _] => {
+                *addr == LOAD_ADDR && load_fits(size)
+            }
             ["nand", "erase.part", t] => ALLOWED_TARGETS.contains(t),
             ["nand", "write.e", addr, t, _] => *addr == LOAD_ADDR && ALLOWED_TARGETS.contains(t),
             ["setenv", "initrd_high", "0x21000000"] => true,
@@ -188,6 +197,14 @@ pub fn check_script(script: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether a `fatload` of `size` bytes at LOAD_ADDR ends below U-Boot's stack.
+fn load_fits(size: &str) -> bool {
+    let start = u64::from_str_radix(LOAD_ADDR.trim_start_matches("0x"), 16).unwrap_or(u64::MAX);
+    size.strip_prefix("0x")
+        .and_then(|h| u64::from_str_radix(h, 16).ok())
+        .is_some_and(|n| start.saturating_add(n) <= LOAD_END_MAX)
 }
 
 fn header_packtime(script: &str) -> Option<&str> {

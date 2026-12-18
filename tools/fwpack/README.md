@@ -51,7 +51,7 @@ is `voice/packs/en.dttvoice` (`voicegen pack`, voice/README.md).
 |---|---|---|
 | `kernel.es` | stock uImage (≤ 0x240000, the bootcmd read) | KERNEL, RECOVERY |
 | `rootfs.es` | our `os/out/slot.img` (≤ 0x780000) | rootfs (slot A) |
-| `customer.es` | vendor squashfs (≤ 0x3500000) | customer |
+| `customer.es` | vendor squashfs (≤ 0x2738000, the largest load U-Boot survives) | customer |
 | `set_config` | — | `setenv PackTime <the image's>`, then `saveenv` (initrd_high/size/block as stock) |
 
 Unlike a stock image, ours never writes CIS, IPL\*, UBOOT\*, KEY_CUST, MISC or

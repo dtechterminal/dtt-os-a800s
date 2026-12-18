@@ -346,3 +346,52 @@ pub fn add_voice(tree: &Path, pack: &[u8]) -> Result<dtt_core::voicepack::Pack, 
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
     Ok(p)
 }
+
+/// Stock voice-prompt languages kept in the vendor image (`audios/<lang>`). The other
+/// ten languages are about 42 MB unpacked; without them the vendor image fits
+/// `image::VENDOR_MAX`, the size U-Boot can load (owner's choice, 19 Dec 2026).
+/// The stock recorder only plays the language set in its menu.
+pub const KEEP_AUDIOS: &[&str] = &["eng"];
+
+/// Removes every `audios/<lang>` directory not in `keep`. Returns how many were
+/// removed and their size. Fails if a kept language is missing, so the stock
+/// recorder is never left without prompts.
+pub fn trim_audios(tree: &Path, keep: &[&str]) -> Result<(usize, u64), String> {
+    let dir = tree.join("audios");
+    for k in keep {
+        if !dir.join(k).is_dir() {
+            return Err(format!("the stock customer has no audios/{k}"));
+        }
+    }
+    let mut n = 0;
+    let mut bytes = 0;
+    for e in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let e = e.map_err(|e| e.to_string())?;
+        let name = e.file_name().to_string_lossy().to_string();
+        if keep.contains(&name.as_str()) {
+            continue;
+        }
+        let p = e.path();
+        bytes += tree_size(&p);
+        if e.file_type().map_err(|e| e.to_string())?.is_dir() {
+            fs::remove_dir_all(&p)
+        } else {
+            fs::remove_file(&p)
+        }
+        .map_err(|x| format!("{}: {x}", p.display()))?;
+        n += 1;
+    }
+    Ok((n, bytes))
+}
+
+fn tree_size(p: &Path) -> u64 {
+    let Ok(m) = fs::symlink_metadata(p) else {
+        return 0;
+    };
+    if !m.is_dir() {
+        return m.len();
+    }
+    fs::read_dir(p)
+        .map(|it| it.flatten().map(|e| tree_size(&e.path())).sum())
+        .unwrap_or(0)
+}

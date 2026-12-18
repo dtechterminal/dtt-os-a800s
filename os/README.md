@@ -125,7 +125,7 @@ The owner builds one read-only squashfs on their own computer from their own fir
 
 Our image provides `/bootconfig` → `/customer/.vendor/bootconfig` and `/lib/ld-linux-armhf.so.3` → the vendor loader as symlinks, so the stock binaries run unchanged next to musl.
 
-PHASE0: the tool that builds this squashfs (a `fwtool` subcommand, reading the owner's `FW_DR2800.bin`) is not written yet. Its size must fit 53 MiB: the stock customer squashfs uses 39.2 MiB, and the vendor `/lib` plus `/bootconfig` are about 14 MB unpacked before compression.
+`dtt-fwpack vendor` builds this squashfs from the owner's `FW_DR2800.bin`. It must be at most 0x2738000 bytes (stock's own customer size): U-Boot loads it at 0x21000000 in one piece, and a larger load runs over U-Boot's stack at 0x23AE6ED0, so U-Boot crashes and the update re-runs at every power-on (seen on the camera, 19 Dec 2026). To fit, it keeps only the English stock voice prompts (`audios/eng`); the other ten languages were about 42 MB unpacked.
 
 ## First install (outline only; PHASE0)
 
