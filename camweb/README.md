@@ -23,7 +23,7 @@ has no second implementation of any of it. The old unauthenticated routes (`/api
 | Area | Endpoints | Phase 1 (stock `cardv`) | Mock mode |
 |---|---|---|---|
 | Discovery | `hello` | yes | yes |
-| Pairing | `pair/start`, `pair/finish`, `pair/confirm` (open window, hotspot only) | yes | yes |
+| Pairing | `pair/start`, `pair/finish`, `pair/confirm` (QR code or code, button approval; hotspot only) | yes | yes |
 | Browser sign-in | `web/login`, `web/logout` (cookie session) | yes | yes |
 | Status | `status`, `events` (WebSocket), `events/history` | yes (sampled from the stock recorder) | yes |
 | Live | `live/{front,rear}` | yes (stock RTSP) | yes (fake RTSP) |
@@ -48,27 +48,63 @@ out. So Phase 1 reports `still` as absent (501 `not_supported`); clients use liv
 once with ffmpeg and cycles through them, one per second while recording, with the §6 headers
 (`ETag "<counter>-<size>"`, `Dtt-Captured-At`, `Dtt-Refresh-S`, 304).
 
-### Signing in and the codes on the camera display
+### Pairing, sign-in and the camera display
 
-Phones pair with the 6-digit code through the pairing window (API.md §3) and sign every request.
-Browsers have no WebCrypto on a plain-HTTP page, so they sign in with a separate 6-digit code and get
-an `HttpOnly; SameSite=Strict` cookie (§4.6); the camera stores only its SHA-256.
+Phones pair by scanning the QR code on the camera display, or by typing the 6-digit code and the
+passphrase shown under it; the camera then asks for a button press to approve the named phone,
+showing a 4-digit check code the phone shows too (API.md §3, UI-12). The hotspot keeps its
+passphrase throughout. Phones sign every request. Browsers have no WebCrypto on a plain-HTTP page,
+so they sign in with a separate 6-digit code and get an `HttpOnly; SameSite=Strict` cookie (§4.6);
+the camera stores only its SHA-256.
 
-Both codes must be shown on the camera display, but there is no display service (`shell`) yet.
-camweb exposes them through two local-only mechanisms that `shell` can use:
+**Hotspot details.** The QR code and the pairing bundle carry the hotspot's SSID, BSSID, passphrase
+and security type. camweb gets them through the `HotspotSource` trait (`src/hotspot.rs`), which
+`netd` will implement over its socket. Until then `StaticHotspot` reads them once at start: from
+`-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security` (`wpa2-psk`, `wpa3-sae-transition`,
+`wpa3-sae`; default `wpa2-psk`) and `-hotspot-passphrase-file` (a file, so the passphrase is not
+visible in `ps`), else from the stock configuration (`nvconf` `wireless.ap.ssid` and
+`wireless.ap.wpa.psk`, `/sys/class/net/wlan0/address`), else (mock) a stable fake derived from
+`camera_id`. Without a BSSID or passphrase there is no QR code (`qr_error` says which flag is
+missing) and only the typed code works.
+
+There is no display service (`shell`) yet, so camweb exposes what the display shows through two
+local-only mechanisms that `shell` will use:
 
 - **Display file** `/tmp/camweb-display.json` (`-display-file`; mode 0600, replaced atomically),
   rewritten every second while a window is open and once when both close:
-  `{"pairing": {"state": "open", "code": "123456", "code_expires_in_s": 87, "attempts_left": 5},
-  "web_login": {"state": "closed"}, "ssid": "DTT-A800S-3F9A", "uptime_ms": …}`.
-  `pairing.state` is `open`, `closing` (3 s after a confirm) or `closed`.
-- **Control socket** `/tmp/camweb.ctl` (`-ctl-socket`; Unix stream socket, mode 0600). One command
-  per line, one JSON line back: `pair-open`, `pair-close`, `login-open`, `login-close`, `status`,
-  `clients`, `revoke <kid>`, `forget-all`. `camweb -ctl pair-open` sends one command from a shell.
 
-Until `shell` exists, open a window with `camweb -ctl login-open` (telnet) and read the code from
-the reply. In mock mode the codes are also logged, and `POST /api/v1/debug/pairing/open` and
-`/api/v1/debug/web-login/open` (loopback only) open the windows and return the code.
+  ```json
+  {"pairing": {"state": "open", "qr": "DTT1:…", "code": "123456", "code_expires_in_s": 87,
+               "attempts_left": 5, "ssid_suffix": "3F9A", "passphrase": "k7m2p-xq4rt-9hnwe-c3vja"},
+   "web_login": {"state": "closed"}, "ssid": "DTT-A800S-3F9A", "uptime_ms": 123456}
+  ```
+
+  While a phone waits for the button, `pairing` is `{"state": "open", "ssid_suffix": "3F9A",
+  "approval": {"state": "pending", "client_name": "Pixel 9 Pro", "check_code": "4821",
+  "expires_in_s": 52}}` (`approved` once pressed, until the phone confirms). After a confirm,
+  denial or timeout it is `{"state": "closing", "closes_in_s": 3, "approval": {…, "state":
+  "approved" | "denied" | "timeout"}}` for 3 s (5 s after a denial or timeout), then `closed`.
+  `qr` is missing (with `qr_error`) when the hotspot details are incomplete. Extensions beyond the
+  shape agreed with `shell`: `passphrase` (the typed fallback needs it on screen), `qr_error`, and
+  `approval.expires_in_s`.
+- **Control socket** `/tmp/camweb.ctl` (`-ctl-socket`; Unix stream socket, mode 0600). One command
+  per line, one JSON line back: `pair-open` (`{"ok", "qr", "code", "ssid", "passphrase",
+  "expires_in_s"}`), `pair-approve` and `pair-deny` (the camera's button), `pair-close`,
+  `login-open`, `login-close`, `status` (the display file's content), `clients`, `revoke <kid>`,
+  `forget-all`.
+
+Until `shell` exists, pair over telnet: `camweb -ctl pair-open` prints the QR code in UTF-8 half
+blocks (light modules drawn, so it scans from a dark terminal), the fallback code and the
+passphrase; scan it from the app, check the check code in `camweb -ctl status`, then
+`camweb -ctl pair-approve` (or `pair-deny`). Browser sign-in: `camweb -ctl login-open`. In mock
+mode the codes and the QR payload are also logged, and `POST /api/v1/debug/pairing/open` (returns
+`code` and `qr`), `/debug/pairing/approve`, `/debug/pairing/deny` and `/debug/web-login/open`
+(loopback only) stand in for the display.
+
+**Back-off.** 10 failed signatures (`bad_signature`, `unknown_key`) from one source address within
+60 s block that address for 30 s, doubling per block up to 15 min; blocked addresses get 429
+`rate_limited` with `Retry-After` on every signed request (API.md §4.7, `SourceLimiter` in
+`src/v1/auth.rs`).
 
 ### Data directory
 
@@ -144,15 +180,16 @@ camweb is Rust (owner decision D3), one crate in the repository's Cargo workspac
 ```sh
 cargo run -p camweb -- -mock -listen 127.0.0.1:8080   # simulated camera: ffmpeg-made SD card + fake RTSP (H.264 front, H.265 rear)
 camweb -ctl login-open -ctl-socket <path>             # (or POST /api/v1/debug/web-login/open) sign-in code for the UI
-cargo test -p camweb --all-features                   # 40 tests; the media/live ones need ffmpeg and ffprobe
+cargo test -p camweb --all-features                   # 56 tests; the media/live ones need ffmpeg and ffprobe
 cargo clippy -p camweb --all-targets --all-features -- -D warnings
 cargo fmt -p camweb --check
 ./build.sh                                             # release build for the camera
 ```
 
 The end-to-end tests (`tests/api.rs`, `tests/api_files.rs`) drive camweb in mock mode with
-dtt-core's own blocking client (feature `client`): pairing through the window and its attempt
-limits, signed requests and their rejections (replay, stale epoch, skew, bad body hash), epoch
+dtt-core's own blocking client (feature `client`): pairing with the QR code and with the typed
+code, button approval and denial through the control socket, the display file, the attempt limits
+and the bad-signature back-off (`tests/pairing_qr.rs`), signed requests and their rejections (replay, stale epoch, skew, bad body hash), epoch
 rotation, events with resume and replacement, revocation closing sockets with 4002, browser sign-in
 with cookie, CSRF and Origin checks, live, Range and If-Range downloads, download slots and SD
 latency, delete rules, GPS, settings, actions, network, update and factory reset, and the
@@ -165,8 +202,9 @@ before v1, the difference is mostly dtt-core's cryptography) and `dist/autorun_c
 
 Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-mock`, `-mock-dir`,
 and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
-bundle's address and an allowed `Host`), `-ctl-socket`, `-display-file`, `-ctl <command>` (send one
-control command and exit) and `-mock-phase1`. `-password` is gone.
+bundle's address and an allowed `Host`), `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security`,
+`-hotspot-passphrase-file` (see *Hotspot details*), `-ctl-socket`, `-display-file`, `-ctl <command>`
+(send one control command and exit) and `-mock-phase1`. `-password` is gone.
 
 ### Layout
 
@@ -175,7 +213,8 @@ control command and exit) and `-mock-phase1`. `-password` is gone.
 | `src/main.rs`, `src/cli.rs`, `src/lib.rs` | flags (Go `flag` syntax and usage text), logging, runtime, start-up |
 | `src/server.rs`, `src/router.rs` | HTTP server, security headers/CSP, Host allowlist, Origin and `X-Camweb` checks, routing |
 | `src/v1/` | the v1 API: `mod.rs` (state, routes, dispatch with `Dtt-Time`/`Dtt-Epoch`, clock watch), `auth.rs` (HMAC via `dtt_core::auth::Verifier`, cookie sessions), `pairing.rs`, `events.rs` (hub, WebSocket connections, status sampler), `files.rs`, `control.rs` (status, history, live, settings, actions, time, network, clients), `update.rs`, `mockrec.rs` (mock-only recorderd features and debug routes), `store.rs` (data directory), `ws.rs` (RFC 6455 framing), `http.rs` (error objects) |
-| `src/ctl.rs` | the local control socket |
+| `src/ctl.rs` | the local control socket, and the QR code as terminal text |
+| `src/hotspot.rs` | `HotspotSource` (hotspot SSID, BSSID, passphrase, security) and its Phase 1 implementation |
 | `src/state.rs` | shared state passed to handlers (no globals) |
 | `src/device/` | camera access: `real.rs` (nvconf, cardv FIFO, `/proc/mounts`, …), `mock.rs` (simulated camera), `nvconf.rs` (output parsing) |
 | `src/live/` | RTSP client (TCP-interleaved), RTP depacketizer, SPS parsing, fMP4 muxer, live manager (viewer limit, `rtsp 1/0` with 20 s off-delay, v1 stop rules), fake RTSP server for mock mode and tests |
@@ -183,7 +222,7 @@ control command and exit) and `-mock-phase1`. `-password` is gone.
 | `src/serve_content.rs`, `src/static_files.rs` | file responses with Range/If-Range and the conditional headers; embedded UI |
 | `src/httputil.rs`, `src/sys.rs` | JSON output, query parsing, time and syscalls |
 | `web/` | the UI: sign-in screen, events WebSocket with resume and backoff, live, album, settings, device (time, storage, GPS, Wi-Fi, update, phones and browsers) |
-| `tests/` | `api.rs`, `api_files.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs` |
+| `tests/` | `api.rs`, `api_files.rs`, `client_v1.rs`, `pairing_qr.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs` |
 
 ### HTTP stack and memory
 
@@ -194,7 +233,7 @@ grow with file size or viewer speed. The events WebSocket is a small RFC 6455 se
 `src/v1/ws.rs` (text frames out, control frames in), so no WebSocket crate is linked into the
 camera binary; tungstenite is a dev-dependency for the browser-style tests. Every dependency is MIT
 or Apache-2.0 (or dual-licensed with one of them): base64, dtt-core (path), hyper, hyper-util,
-libc, serde, serde_json, sha1 0.11.0 (WebSocket accept key), sha2 0.11.3 (update package and
+libc, qrcodegen 1.8.0 (MIT, no dependencies; the terminal QR code), serde, serde_json, sha1 0.11.0 (WebSocket accept key), sha2 0.11.3 (update package and
 upload hashing), tokio, zeroize 1.9.2, and their dependencies.
 
 Measured peak RSS (release build, macOS arm64, mock mode, 18 Dec 2026): **16.8 to 18.6 MiB** over
@@ -208,10 +247,12 @@ includes mock mode's in-process fake RTSP server and its test video. The Go-pari
 Where API.md left room, camweb does this:
 
 * `network` and `update` are in API.md's Phase 1 example `features`, but Phase 1 has no `netd` and
-  no updater, so the real camera reports them absent (501). Pairing does not switch hostapd to an
-  open network either (`netd`'s job): the phone has to be on the WPA2 hotspot already.
-* `hello.pairing.state` can also be `closing` (the 3 s after a confirm); the pairing gate (503
-  `pairing_mode`) applies while it is `open` or `closing`.
+  no updater, so the real camera reports them absent (501). Without `network`, *Forget all* cannot
+  rotate the passphrase (logged).
+* `hello.pairing.state` can also be `closing` (the 3 s after a confirm, 5 s after a denial or
+  timeout); the pairing gate (503 `pairing_mode`, `Retry-After` the seconds left) applies while it
+  is `open`, waiting for approval or `closing`. While waiting, `hello.pairing` adds `approval` and
+  `approval_expires_in_s`.
 * A wrong browser sign-in code is 401 `bad_signature`, a closed sign-in window 409
   `pairing_closed`, the fifth failure 429 `too_many_attempts` (the window closes), more than one
   attempt per second 429 `rate_limited`, a ninth browser session 409 `busy` with `details.limit`.
@@ -296,7 +337,9 @@ Differences that remain, all deliberate or outside what clients see:
 * Phase 1 status is sampled from the stock recorder: no `gps`, `power` or real `write_latency_ms`
   sections or `gsensor`/`heat`/`power` events (they need `recorderd`/`powerd`); `clip_saved` comes
   from polling the Event and Photo folders.
-* Until `shell` exists, sign-in and pairing codes have to be read with `camweb -ctl` over telnet.
+* Until `shell` exists, the pairing QR code, codes and the approval button go through `camweb -ctl`
+  over telnet. The QR rendering was checked by parsing its payload, not by scanning a terminal with
+  a phone.
 * The web UI's update card hashes the package in JavaScript (no WebCrypto on plain HTTP), which
   takes a few seconds for large packages.
 * ADAS calibration still has to be done on the camera's screen.

@@ -6,21 +6,28 @@ Names every component and the app agree on. Change them here first. The API that
 
 | Identifier | Value | Used by |
 |---|---|---|
-| Camera hotspot SSID | `DTT-A800S-XXXX` (last 4 hex of the Wi-Fi MAC) | netd, app (CDM filter), shell (pairing screen) |
-| CDM SSID filter | `^DTT-A800S-[0-9A-F]{4}$` (anchored: CDM matches with `find()`) | app |
-| Hotspot BSSID | Fixed per camera (no MAC randomisation), the same on 5 GHz and on the 2.4 GHz fallback, and unchanged during the pairing window. The app pins it in every `WifiNetworkSpecifier` (CDM bypass needs SSID + exact BSSID) | netd, app |
+| Camera hotspot SSID | `DTT-A800S-XXXX` (last 4 hex of the Wi-Fi MAC). Phase 1 may keep the stock `70mai_…` SSID: the QR code carries whatever SSID the hotspot uses | netd, app, shell (pairing screen) |
+| CDM filter | With a QR code: exactly the SSID (`^` + quoted SSID + `$`) and the BSSID from the QR code. Fallback without a QR code: `^DTT-A800S-[0-9A-F]{4}$` (anchored: CDM matches with `find()`) | app |
+| Hotspot BSSID | Fixed per camera (no MAC randomisation), the same on 5 GHz and on the 2.4 GHz fallback. The app pins it in every `WifiNetworkSpecifier` (CDM bypass needs SSID + exact BSSID) | netd, app |
 | Hotspot band | 5 GHz, channels 36–48 (FCC grant 5180–5240 MHz); 2.4 GHz fallback channels 1–11 | netd |
-| Hotspot security | WPA2/WPA3-PSK, CCMP only, per-camera passphrase exchanged at pairing. *(proposed, Q1)* Exception: open, with the same SSID and BSSID, only while the pairing window is open | netd, app |
+| Hotspot security | WPA2/WPA3-PSK, CCMP only, per-camera passphrase, carried by the pairing QR code and bundle. Never open, also not while pairing (UI-12). Names: `wpa2-psk`, `wpa3-sae-transition`, `wpa3-sae` | netd, app |
 | Hotspot passphrase | 4 groups of 5 characters from `23456789abcdefghjkmnpqrstuvwxyz`, joined by `-` (e.g. `k7m2p-xq4rt-9hnwe-c3vja`, about 99 bits). Random per camera at first boot; rotated by API or *Forget all* | netd, camweb, app |
 | Camera address | `192.168.1.1` on the hotspot; `dashcam.local` via mDNS on home Wi-Fi | netd, app, camweb |
 | API port | `8080` (camweb) | camweb, app |
 | Allowed `Host` values | `192.168.1.1`, `dashcam.local`, the current home-Wi-Fi IPv4, each with or without `:8080` | camweb |
-| Pairing code | 6 digits, valid 2:00, shown on the camera display. Used only as the SPAKE2 password; a new code after each failed attempt; at most 5 failures per window | shell, camweb, app |
+| Pairing QR code | `DTT1:` + Base45 (RFC 9285) of `camera_id`(8) ‖ secret(16) ‖ BSSID(6) ‖ security(1: 0 wpa2-psk, 1 wpa3-sae-transition, 2 wpa3-sae) ‖ SSID length(1) ‖ SSID ‖ passphrase length(1) ‖ passphrase (API.md §3.1). Alphanumeric mode, ECC level M. Shown on the camera display only while the pairing window is open | shell, camweb, core, app |
+| Pairing secret | 16 random bytes, new for every window and after every failed attempt, valid 2:00; the SPAKE2 password of method `qr` | camweb, core |
+| Pairing code | 6 digits, valid 2:00, shown under the QR code with the passphrase (the typed fallback). The SPAKE2 password of method `code`; a new code (and secret) after each failed attempt; at most 5 failures per window | shell, camweb, app |
+| Pairing approval | After `pair/finish` the camera display asks to approve `client_name` for 60 s, showing the check code; the phone then has 30 s to confirm. States `pending`, `approved`, `denied`, `timeout` | shell, camweb, core, app |
+| Check code | 4 digits: `HKDF-Expand(PRK, "dtt-pair-v1 check", 4)` as a big-endian u32 mod 10000, shown on the camera and the phone | core, camweb, shell, app |
 | Browser sign-in code | 6 digits, valid 2:00, shown on the camera display under *Sign in a browser*; separate from the pairing code | shell, camweb, web UI |
 | `camera_id` | 16 lowercase hex characters, random at first boot, kept in `/data` | camweb, app |
 | Pairing SPAKE2 | `spake2` crate, `Ed25519Group`. Camera = side A, identity `dtt-a800s camera <camera_id>`; client = side B, identity `dtt-a800s client` | core, camweb |
-| Pairing key labels | HKDF-SHA256 with salt = session id; info `dtt-pair-v1 confirm`, `dtt-pair-v1 seal`, `dtt-pair-v1 api-key`. Confirm tag over `lv_cat("client", sid, msg_a, msg_b, client_name)`; bundle AAD `lv_cat("bundle", sid, kid)` | core, camweb |
+| Pairing key labels | HKDF-SHA256 with salt = session id; info `dtt-pair-v1 confirm`, `dtt-pair-v1 seal`, `dtt-pair-v1 api-key`, `dtt-pair-v1 check`. Confirm tag over `lv_cat("client", sid, msg_a, msg_b, client_name)`; bundle AAD `lv_cat("bundle", sid, kid)` | core, camweb |
 | Client limits | 8 phone keys and 8 browser sessions per camera | camweb |
+| Bad-signature back-off | 10 failed signatures (`bad_signature`, `unknown_key`) from one address in 60 s block it for 30 s, doubling to 15 min (API.md §4.7) | camweb |
+| Display file | `/tmp/camweb-display.json` (mode 0600), written by camweb for `shell`: `pairing` (`state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `passphrase`, `approval` {`state`, `client_name`, `check_code`, `expires_in_s`}), `web_login`, `ssid`, `uptime_ms` (camweb README) | camweb, shell |
+| Control socket | `/tmp/camweb.ctl` (mode 0600): `pair-open`, `pair-approve`, `pair-deny`, `pair-close`, `login-open`, `login-close`, `status`, `clients`, `revoke <kid>`, `forget-all` (camweb README) | camweb, shell |
 
 ## API
 

@@ -24,7 +24,7 @@ Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication �
 | Auth | Phones: HMAC-SHA256 request signatures with a per-phone key from pairing (§4). Browsers: a session cookie from a sign-in code (§4.6) |
 | Telemetry | None. The camera makes no outbound connections for the API, and the API has no analytics fields. |
 
-**Versioning.** The major version is in the path. v1 changes are additive only: new endpoints, new optional fields, new enum values, new event kinds. Clients MUST ignore unknown fields and MUST treat unknown enum values as "unknown" rather than failing. A breaking change means `/api/v2`, served alongside v1 for at least one release. `api_revision` (`"1.0"`, `"1.1"`, …) in `hello` and `status` names the additive revision.
+**Versioning.** The major version is in the path. v1 changes are additive only: new endpoints, new optional fields, new enum values, new event kinds. Clients MUST ignore unknown fields and MUST treat unknown enum values as "unknown" rather than failing. A breaking change means `/api/v2`, served alongside v1 for at least one release. `api_revision` (`"1.0"`, `"1.1"`, …) in `hello` and `status` names the additive revision. Revision 1.1 (18 Dec 2026): QR pairing with button approval (§3, UI-12) and the bad-signature back-off (§4.7).
 
 **Feature flags.** Not every build can do everything: Phase 1 runs our OS with the stock recorder `cardv` (PLAN §9), which has no still-picture source, no hashing and no marks. `GET /api/v1/hello` returns `features`, and clients MUST hide what is absent. An endpoint for an absent feature returns 501 `not_supported`.
 
@@ -73,9 +73,9 @@ Any status ≥ 400 that has a body uses:
 |---|---|
 | 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting` |
 | 401 | `auth_required`, `unknown_key`, `bad_signature`, `stale_epoch`, `clock_skew`, `replay`, `session_expired` |
-| 403 | `csrf_header_missing`, `origin_mismatch`, `host_not_allowed`, `not_on_hotspot` |
+| 403 | `csrf_header_missing`, `origin_mismatch`, `host_not_allowed`, `not_on_hotspot`, `pairing_denied` |
 | 404 | `not_found`, `no_thumbnail`, `not_hashed` |
-| 409 | `busy`, `pairing_closed`, `session_replaced`, `upload_offset_mismatch`, `file_in_use`, `protected`, `confirm_required` |
+| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `confirm_required` |
 | 413 | `too_large` |
 | 416 | (no body) range not satisfiable |
 | 429 | `too_many_attempts`, `rate_limited` |
@@ -96,7 +96,7 @@ Lists that can grow use cursors: `?limit=` (default 50, max 200) and `?cursor=`.
 
 ---
 
-## 3. Pairing (D10, UI-3)
+## 3. Pairing (D10, UI-12)
 
 Pairing gives a phone what it needs to reach the camera on its own afterwards:
 
@@ -108,69 +108,94 @@ Pairing gives a phone what it needs to reach the camera on its own afterwards:
 | Hotspot BSSID | Pinned in every `WifiNetworkSpecifier` request, because the CDM bypass only applies to SSID+exact-BSSID requests (spikes/connect findings) |
 | `camera_id` and the camera's device public key (Ed25519) | Identifying the camera, and verifying Incident packs (§9.3) |
 
-The 6-digit code (shown on the camera display, valid 2:00, CONTRACTS) has about 20 bits of entropy. It is used only as the password input of a PAKE, so a recorded exchange gives no offline test of guesses, and each online attempt tests one guess.
+The camera display shows a QR code (UI-12). It carries the hotspot details and a one-time 128-bit pairing secret, which is the password of a PAKE (§3.3). Under the QR code the display shows a 6-digit code and the passphrase as text, for phones that cannot scan. After the PAKE the camera asks its user to approve the named phone with a button press, showing a 4-digit check code that the phone shows too. The hotspot keeps its passphrase throughout: it never runs open.
 
-### 3.1 Bootstrap: reaching the camera before knowing the passphrase (decided, Q1)
+### 3.1 Bootstrap and the QR payload (decided, Q1)
 
-The phone must talk to the camera before it knows the hotspot passphrase. Options considered:
+The phone must join the hotspot before it can talk to the camera. Options:
 
 | Option | Verdict |
 |---|---|
-| **A. Pairing window: for the duration of pairing, the hotspot runs open (no passphrase) with the same SSID and BSSID. Only `hello` and `pair/*` are served.** | **Recommended.** One code to type (UI-3). The PAKE protects the exchange on the open network. |
-| B. Camera display shows the passphrase (about 23 characters) and the user types it into the app as well as the code | Fallback if A fails on the hardware. Clumsy, and error-prone in a car. |
-| C. QR code on the camera display | Rejected by UI-3. |
-| D. Fixed factory passphrase (like stock `12345678`) | Rejected: one secret shared by every unit. |
-| E. Derive the passphrase from the code | Rejected: a captured WPA2 handshake allows offline brute force of 10^6 codes in seconds. |
-| F. Pair over home Wi-Fi first | Rejected as the default: it needs the camera on home Wi-Fi before any phone is paired. |
+| **QR code on the camera display** with SSID, BSSID, passphrase, security, `camera_id` and a one-time secret | **Decided** (UI-12, 18 Dec 2026). One scan; the phone joins the WPA2 network directly. |
+| Type the passphrase (about 23 characters) and the 6-digit code shown on the display | The fallback when scanning fails. |
+| Open hotspot during a pairing window | Was the v1.0 choice (D15). Dropped by UI-12: anyone in range could join, and hostapd had to switch security without changing the BSSID. |
+| Fixed factory passphrase; passphrase derived from the code; pairing over home Wi-Fi first | Rejected: one secret shared by every unit; offline brute force of a captured handshake; needs home Wi-Fi before any phone is paired. |
+| Standard `WIFI:` QR, Wi-Fi Easy Connect (DPP), WPS, Wi-Fi Aware, Bluetooth, NFC | Rejected (UI-12): no secret for the PAKE, or not available on the camera. |
 
-Trade-offs of A:
-- For at most the code lifetime, anyone in range can join the open network. They reach only `hello` and `pair/*`, get one guess per attempt, and at most 5 attempts per window.
-- An attacker can disrupt pairing by starting sessions (denial of service only). The user retries.
-- Phones that are already paired lose the hotspot for the duration of the window. Recording continues.
-- `netd` must switch hostapd between open and WPA2 within a few seconds while keeping the BSSID unchanged, and that has to be verified on the SSV6006 driver in Phase 1. If the BSSID changed, the CDM association (which stores the BSSID seen during pairing) would no longer match.
-- CONTRACTS "Hotspot security: WPA2/WPA3-PSK" gains an exception for the pairing window.
+**QR payload.** The text is `DTT1:` followed by the Base45 encoding (RFC 9285) of a binary body. Every character is in the QR alphanumeric set, so encoders SHOULD use alphanumeric mode with error correction level M.
 
-The rest of §3 assumes A. With B, §3.2 is unchanged except that the phone joins the WPA2 network first.
+| Offset | Bytes | Field |
+|---|---|---|
+| 0 | 8 | `camera_id` (its 16 hex digits as bytes) |
+| 8 | 16 | Pairing secret: random, new for every window and after every failed attempt |
+| 24 | 6 | Hotspot BSSID |
+| 30 | 1 | Security: 0 `wpa2-psk`, 1 `wpa3-sae-transition`, 2 `wpa3-sae` |
+| 31 | 1 | SSID length *n*, 1–32 |
+| 32 | *n* | SSID, UTF-8 |
+| 32+*n* | 1 | Passphrase length *m*, 8–63 |
+| 33+*n* | *m* | Passphrase, printable ASCII (0x20–0x7E) |
+
+There are no trailing bytes. Parsers MUST reject any other prefix (`qr_not_dtt`), invalid Base45 (including lowercase letters, which some scanners produce by case-folding), other security values, lengths out of range and trailing bytes (`qr_invalid`). A later format uses a new prefix (`DTT2:`). The body is 33 + *n* + *m* bytes: with a `DTT-A800S-3F9A` SSID and a 23-character passphrase the text has 110 characters (QR version 5-M); the largest possible payload has 197 (version 8-M). Vectors: `contracts/vectors/pairing_qr.json`.
+
+The SSID is whatever the hotspot uses, so in Phase 1 the QR code also works with the stock `70mai_…` SSID. Camera-side, `camweb` learns the SSID, BSSID and passphrase from `netd` (Phase 1: command-line flags or the stock configuration; camweb README).
+
+The QR code holds the passphrase and the secret, so it is shown only on the camera display, only while the window is open, and never served over HTTP. Someone who photographs it can try to pair within the window: the button approval (§3.2) stops them.
 
 ### 3.2 Flow
 
-1. **Camera:** the user chooses *Pair a phone* on the camera display, or the first-run screen offers it. The camera opens the pairing window: hotspot open, same SSID and BSSID, code and SSID suffix shown with a 2:00 countdown. While the window is open, every endpoint except `hello` and `pair/*` returns 503 `pairing_mode`.
-2. **App:** runs the Companion Device Manager association with `WifiDeviceFilter` `^DTT-A800S-[0-9A-F]{4}$`. The user picks the camera whose suffix matches the display, and CDM records its BSSID.
-3. **App:** requests the open network with SSID + exact BSSID (no dialog, CDM bypass), then calls `GET /api/v1/hello` to learn `camera_id`, `epoch` and `time`, and to confirm `pairing.state == "open"`.
-4. **App:** the user types the code. `POST /api/v1/pair/start` (§3.4).
-5. **App:** `POST /api/v1/pair/finish` with its key confirmation. The camera checks it and returns `kid` and the sealed bundle.
-6. **App:** opens the bundle and checks that `bundle.bssid` equals the CDM association's MAC address (a mismatch aborts pairing). It then sends `POST /api/v1/pair/confirm`, signed with the new key (§4). Only this activates the key on the camera. A key that is not confirmed before the window closes is discarded, which covers a lost `finish` response.
-7. **Camera:** closes the window 3 s after answering `pair/confirm` and returns the hotspot to WPA2.
-8. **App:** releases the open request and requests SSID + BSSID + passphrase (no dialog, CDM bypass), then opens `GET /api/v1/events`.
+1. **Camera:** the user chooses *Pair a phone* on the camera display, or the first-run screen offers it. The camera opens the pairing window for 2:00 with a fresh secret and code, and shows the QR code, the SSID suffix, the code and the passphrase. While the window is open, every endpoint except `hello` and `pair/*` returns 503 `pairing_mode`.
+2. **App:** scans the QR code and parses it (§3.1).
+3. **App:** runs the Companion Device Manager association with a `WifiDeviceFilter` for exactly the SSID and BSSID from the QR code. Only that camera matches, so the user just confirms it.
+4. **App:** requests SSID + BSSID + passphrase with `WifiNetworkSpecifier` (no dialog, CDM bypass), then calls `GET /api/v1/hello` and checks that `camera_id` equals the QR code's and that `pairing.state == "open"`.
+5. **App:** `POST /api/v1/pair/start` with `"method": "qr"`, then `POST /api/v1/pair/finish` with its key confirmation (§3.4). The camera checks it and returns `kid` and the sealed bundle.
+6. **Camera:** asks *Pair "Pixel 9 Pro"? 4821* with *Approve* and *Deny* for 60 s. `4821` is the check code (§3.3).
+7. **App:** opens the bundle and checks that `bssid` and `ssid` equal the QR code's (a mismatch aborts pairing). It shows the same check code and asks the user to press *Approve* on the camera, and meanwhile sends `POST /api/v1/pair/confirm`, signed with the new key (§4), every second while it answers 202.
+8. **Camera:** *Approve* lets the next `pair/confirm` activate the key (200). *Deny* answers 403 `pairing_denied`; no answer within 60 s, or no `pair/confirm` within 30 s of approval, answers 409 `approval_timeout`. In both cases the issued key is discarded. The window closes 3 s after the key is activated, or 5 s after a denial or timeout.
+9. **App:** stores the key, passphrase and BSSID, and opens `GET /api/v1/events`.
+
+**Fallback (no QR code).** The user types the 6-digit code and the passphrase shown on the display. The app's CDM filter is then `^DTT-A800S-[0-9A-F]{4}$` and the user picks the camera whose suffix matches the display; the app joins with the typed passphrase, sends `"method": "code"`, and checks that `bundle.bssid` equals the BSSID of the CDM association. Steps 6–9 are the same. This filter does not match the stock SSID, so in Phase 1 the fallback needs the hotspot renamed (or the QR code).
+
+Approval states, as the display and `hello` show them:
+
+| State | Meaning | `pair/confirm` answers |
+|---|---|---|
+| `pending` | The display asks; up to 60 s | 202 `{"state": "pending", "expires_in_s": 41}`, `Retry-After: 1` |
+| `approved` | *Approve* pressed; the phone has 30 s to confirm | 200 `{"ok": true, "state": "approved"}` (activates the key) |
+| `denied` | *Deny* pressed | 403 `pairing_denied` |
+| `timeout` | Nobody answered, or the phone did not confirm | 409 `approval_timeout` |
 
 ### 3.3 Cryptography
 
 | Step | Choice | Why |
 |---|---|---|
-| PAKE | SPAKE2 over Ed25519 from the RustCrypto `spake2` crate (`Ed25519Group`). Camera = side A, client = side B. Password = the 6 ASCII digits. Identity A = `"dtt-a800s camera " + camera_id`, identity B = `"dtt-a800s client"` | A balanced PAKE built for short one-time codes. The crate is the mature, widely deployed Rust implementation, and both ends use it, so interop is by construction. |
-| Key schedule | `PRK = HKDF-Extract(salt = sid, IKM = K)`, where K is the 32-byte SPAKE2 output. `K_confirm = Expand(PRK, "dtt-pair-v1 confirm", 32)`, `K_seal = Expand(PRK, "dtt-pair-v1 seal", 32)`, `api_key = Expand(PRK, "dtt-pair-v1 api-key", 32)`. HKDF-SHA256 throughout | Standard KDF, the same hash as request signing, and separate keys per purpose. |
-| Key confirmation | `client_confirm = HMAC-SHA256(K_confirm, lv_cat("client", sid, msg_a, msg_b, client_name_utf8))`. `lv_cat` prefixes each part with its LEB128 length | The camera must see proof of the code before it reveals anything. The tag also binds the transcript and the client name. |
+| PAKE | SPAKE2 over Ed25519 from the RustCrypto `spake2` crate (`Ed25519Group`). Camera = side A, client = side B. Password = the 16 raw bytes of the QR secret (method `qr`) or the 6 ASCII digits of the code (method `code`). Identity A = `"dtt-a800s camera " + camera_id`, identity B = `"dtt-a800s client"` | A balanced PAKE: a recorded exchange gives no offline test of guesses, and each online attempt tests one guess. The crate is the mature, widely deployed Rust implementation, and both ends use it, so interop is by construction. |
+| Key schedule | `PRK = HKDF-Extract(salt = sid, IKM = K)`, where K is the 32-byte SPAKE2 output. `K_confirm = Expand(PRK, "dtt-pair-v1 confirm", 32)`, `K_seal = Expand(PRK, "dtt-pair-v1 seal", 32)`, `api_key = Expand(PRK, "dtt-pair-v1 api-key", 32)`. HKDF-SHA256 throughout | Standard KDF, the same hash as request signing, and separate keys per purpose. Unchanged from v1.0. |
+| Check code | `check = Expand(PRK, "dtt-pair-v1 check", 4)` read as a big-endian u32, modulo 10000, as 4 digits with leading zeros | Both sides derive it from the same transcript, so the user can see on the camera that the phone asking is the one in their hand. It is not secret. |
+| Key confirmation | `client_confirm = HMAC-SHA256(K_confirm, lv_cat("client", sid, msg_a, msg_b, client_name_utf8))`. `lv_cat` prefixes each part with its LEB128 length | The camera must see proof of the password before it reveals anything. The tag also binds the transcript and the client name. |
 | Bundle | `sealed = ChaCha20-Poly1305(K_seal, nonce = 12 zero bytes, aad = lv_cat("bundle", sid, kid_ascii), bundle_json)` | An AEAD with no AES (PLAN §7). A zero nonce is safe because each `K_seal` is used for exactly one message. Decryption also authenticates the camera to the phone. |
 | API key | Derived on both sides and never transmitted. Stored on the camera in the `data` volume, and on the phone in Android Keystore-wrapped storage | Nothing secret crosses the network after the PAKE. |
 
-`sid` is 16 random bytes chosen by the camera per session. The vectors in `contracts/vectors/pairing.json` start from K and cover every later step.
+`sid` is 16 random bytes chosen by the camera per session. The vectors in `contracts/vectors/pairing.json` start from K and cover every later step, including the check code.
+
+Guessing: with the QR secret an attacker's chance per attempt is 2^-128. With the code it is about 10^-6, at most 5 attempts per window, and every window needs someone at the camera. Either way a successful guess still needs the button.
 
 ### 3.4 Endpoints
 
-All three are open (unauthenticated), served only on the hotspot interface (403 `not_on_hotspot` on home Wi-Fi), and need `X-Camweb: 1`.
+All three are served only on the hotspot interface (403 `not_on_hotspot` on home Wi-Fi) and need `X-Camweb: 1`. `start` and `finish` are open (unauthenticated).
 
 `POST /api/v1/pair/start`
 ```json
-{"client_name": "Pixel 9 Pro", "client_kind": "phone", "msg_b": "<b64u, 33 bytes>"}
+{"client_name": "Pixel 9 Pro", "client_kind": "phone", "method": "qr", "msg_b": "<b64u, 33 bytes>"}
 ```
 → 200
 ```json
 {"session": "<b64u sid>", "msg_a": "<b64u, 33 bytes>", "expires_in_s": 30}
 ```
-- `client_name`: 1–64 bytes of UTF-8, shown in the client list.
+- `client_name`: 1–64 bytes of UTF-8, shown on the camera display and in the client list.
+- `method`: `qr` or `code` (absent means `code`, as in v1.0). Anything else is 400 `invalid_value`. A phone that uses the wrong password for its method fails at `finish` like a wrong code.
 - The camera computes K right away. A session expires 30 s after `start` or when the code expires, whichever is first.
 - There is one session at a time. A new `start` replaces an unfinished one (the old one gets 409 `session_replaced`).
-- At most 1 `start` per second (429 `rate_limited`). Outside a window: 409 `pairing_closed`.
+- At most 1 `start` per second (429 `rate_limited`). Outside a window: 409 `pairing_closed`. While a phone waits for approval: 409 `approval_pending`.
 
 `POST /api/v1/pair/finish`
 ```json
@@ -180,9 +205,9 @@ All three are open (unauthenticated), served only on the hotspot interface (403 
 ```json
 {"kid": "4f0efcf031324339", "sealed": "<b64u>"}
 ```
-- A wrong `confirm` counts as one failed attempt: 401 `bad_signature`, the session is discarded, and the camera shows a **new** code with a new 2:00 countdown.
+- A correct `confirm` starts the approval (§3.2 step 6). The window then accepts no other session.
+- A wrong `confirm` counts as one failed attempt: 401 `bad_signature`, the session is discarded, and the camera shows a **new** QR code (new secret) and a **new** code with a new 2:00 countdown.
 - After 5 failed attempts in one window, the window closes (429 `too_many_attempts`). The user must start pairing again on the camera.
-- An attacker's chance is at most 5 × 10^-6 per window, and every window needs someone at the camera.
 
 The bundle (plaintext of `sealed`):
 ```json
@@ -190,9 +215,11 @@ The bundle (plaintext of `sealed`):
  "passphrase":"k7m2p-xq4rt-9hnwe-c3vja","security":"wpa2-psk","bssid":"02:3c:7a:91:3f:9a",
  "address":"192.168.1.1","port":8080,"device_key":"<b64u Ed25519 public key>","device_key_id":"…"}
 ```
-`security` is `wpa2-psk`, or `wpa3-sae-transition` if `netd` supports it. Clients MUST ignore unknown fields.
+`security` is `wpa2-psk`, or `wpa3-sae-transition`/`wpa3-sae` if `netd` supports it. Clients MUST ignore unknown fields.
 
-`POST /api/v1/pair/confirm`: HMAC-signed with the new key (§4), empty body → 200 `{"ok": true}`. This activates the key.
+`POST /api/v1/pair/confirm`: HMAC-signed with the new key (§4), empty body. Answers as in the approval table of §3.2: 202 while pending (the client re-signs with a new nonce and asks again after `Retry-After`), 200 `{"ok": true, "state": "approved"}` once approved, which activates the key, and 403 `pairing_denied` or 409 `approval_timeout`. A repeated `confirm` within the 3 s close delay (a lost response) is answered 200 again. A key that is not activated before the window closes is discarded. A v1.0 client that treats any 2xx as success MUST NOT be used with a v1.1 camera: it would store a key the camera never activates (`api_revision` `"1.1"` signals the approval step).
+
+`GET /api/v1/hello` shows the approval as `pairing.approval` while the window is in it: `{"state": "open", "approval": "pending", "approval_expires_in_s": 41}`. The code, secret, QR payload and check code never appear in `hello`.
 
 ### 3.5 Unpairing and revocation
 
@@ -200,6 +227,8 @@ The bundle (plaintext of `sealed`):
 - The camera display can list clients, revoke one, or *Forget all*. *Forget all* revokes every key and session and rotates the hotspot passphrase.
 - Revoking a key immediately closes that client's event socket (close code 4002), live streams and downloads.
 - A revoked phone still knows the passphrase and can join the hotspot, but cannot use the API. To keep it off the network as well, rotate the passphrase (§10.4). Phones that are offline at that moment must then pair again.
+- The app's *Paired phones* screen lists the clients, revokes one, and offers *Forget all others*: it revokes every other client and, where the camera has the `network` feature, rotates the passphrase while staying paired itself. The app asks for the phone's biometric or device credential first (PLAN §11 S9).
+- A client that gets 401 `unknown_key` MUST stop using that key: repeated failures from one address are blocked (§4.7).
 - Limits: 8 phone keys and 8 browser sessions. Pairing a 9th phone fails until one is revoked (409 `busy`, with `details.limit`).
 
 ---
@@ -220,7 +249,7 @@ All authenticated clients have the same rights in v1.
 
 `GET /api/v1/hello` → 200 (open; reveals nothing secret):
 ```json
-{"api": 1, "api_revision": "1.0", "product": "dtt-os-a800s", "model": "A800S",
+{"api": 1, "api_revision": "1.1", "product": "dtt-os-a800s", "model": "A800S",
  "camera_id": "3f9a1c0e5b7d2468", "ssid": "DTT-A800S-3F9A",
  "epoch": "5e560bcdeef6592b", "time": "2026-12-18T09:00:00Z", "time_valid": false,
  "paired": true, "pairing": {"state": "open", "code_expires_in_s": 87, "attempts_left": 5},
@@ -270,6 +299,7 @@ DTT1-HMAC-SHA256
 - **Not signed:** the host (it differs between hotspot and home Wi-Fi), `Range`, `If-*`, `Accept`. They only shape reads of content that is already authorised.
 
 The server checks in this order:
+0. Source address blocked after repeated bad signatures → 429 `rate_limited` with `Retry-After` (§4.7).
 1. Malformed headers → 400 `bad_request`.
 2. Unknown or revoked `kid` → 401 `unknown_key`.
 3. Wrong epoch → 401 `stale_epoch`.
@@ -304,7 +334,7 @@ The camera clock may be wrong at boot, and may later be stepped by the phone, GP
 
 Browsers cannot hold a phone key comfortably. More importantly, they have no WebCrypto (`crypto.subtle`) on a plain-HTTP origin, because that is not a secure context, so they cannot run the PAKE or HMAC without shipping crypto in JavaScript. v1 therefore uses a sign-in code and a cookie:
 
-1. On the camera display, *Sign in a browser* shows a separate 6-digit code (valid 2:00). The hotspot stays WPA2: browser sign-in never uses the open pairing window.
+1. On the camera display, *Sign in a browser* shows a separate 6-digit code (valid 2:00). The hotspot keeps its passphrase, as it always does.
 2. The browser loads `http://192.168.1.1:8080/` and sends `POST /api/v1/web/login {"code": "492817", "name": "Laptop"}` with `X-Camweb: 1`.
 3. → 200 with `Set-Cookie: dtt_session=<43-char base64url of 32 random bytes>; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` and body `{"kid": "…"}`. The camera stores only SHA-256 of the token. The session appears in `GET /api/v1/clients` as `kind: "browser"` and can be revoked there.
 4. A wrong code counts as a failure. After 5 failures, or when the code expires, sign-in closes. At most 1 attempt per second.
@@ -318,6 +348,20 @@ Trade-offs:
 - Where a browser user gets the hotspot passphrase is Q3. The recommendation is a *Wi-Fi details* screen on the camera display (physical access is the root of trust), plus *Share* in the app.
 
 CSRF protection for cookie requests is `SameSite=Strict`, plus the required `X-Camweb: 1` on non-GET requests, plus the `Origin` check (§2.5). WebSocket upgrades from browsers are authorised by cookie plus a matching `Origin`. Media elements (`<img>`, `<video>`) work because the cookie is sent with them.
+
+### 4.7 Back-off after bad signatures (PLAN §11 S5)
+
+The camera counts failed signed requests per source IP address: 401 `bad_signature` and `unknown_key` (also on `pair/confirm`). Stale epochs, clock skew and replays do not count, because honest clients cause them and recover by themselves.
+
+| Rule | Value |
+|---|---|
+| Failures that start a block | 10 within 60 s |
+| First block | 30 s; each further block doubles, up to 15 min |
+| While blocked | Every signed request from that address gets 429 `rate_limited` with `Retry-After`, before its signature is checked. Unsigned endpoints (`hello`, `pair/start`, `pair/finish`, `web/login`, which have their own limits) and cookie requests are not affected |
+| Forgetting | An address with no failures for 10 min after its last block ends starts again at 30 s |
+| Table size | 256 addresses; the least recently failing one is dropped beyond that |
+
+On the hotspot every phone has its own address. On home Wi-Fi a NAT could put several devices behind one address; that is accepted, because only clients that keep sending bad signatures cause blocks.
 
 ---
 
@@ -703,7 +747,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 |---|---|---|
 | `GET /api/v1/hello` | open | 4.1 |
 | `POST /api/v1/pair/start`, `/pair/finish` | open, hotspot, pairing window | 3.4 |
-| `POST /api/v1/pair/confirm` | HMAC (new key) | 3.4 |
+| `POST /api/v1/pair/confirm` | HMAC (new key); 202 until approved on the camera | 3.4 |
 | `POST /api/v1/web/login` | open, hotspot | 4.6 |
 | `POST /api/v1/web/logout` | cookie | 4.6 |
 | `GET /api/v1/status` | auth | 5.2 |
@@ -726,6 +770,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `GET /api/v1/clients`, `DELETE /api/v1/clients/{kid}` | auth | 10.5 |
 | `GET /api/v1/update`, `PUT`/`GET`/`DELETE /api/v1/update/package/{sha256}`, `POST /api/v1/update/install` | auth | 11 |
 | `GET /api/v1/debug/*` | auth, development builds only | 13 |
+| `POST /api/v1/debug/pairing/open`, `/pairing/approve`, `/pairing/deny`, `/web-login/open` | mock only, loopback only, no auth (stand-ins for the camera display) | camweb README |
 
 ---
 
@@ -792,6 +837,7 @@ The old routes are unauthenticated, so they are removed in the same release that
 | Upload chunks | ≤ 4 MiB each, streamed to storage |
 | HMAC verification | One SHA-256 pass over the body |
 | Pairing | Rare; two scalar multiplications |
+| Bad-signature back-off | ≤ 256 source addresses, a few KB |
 | Hashing of event and marked clips | SHA-256 at the clip bit rate, in `recorderd` |
 
 The SHA-256 hashing is the largest CPU cost here. Measure it in Phase 2 against the PLAN §7 budget of 15%.
@@ -808,7 +854,7 @@ Decided 18 Dec 2026 under the owner's blanket approval, taking each recommendati
 
 | # | Decision |
 |---|---|
-| Q1 Bootstrap | Open pairing window (§3.1 A). Phase 1 must verify that hostapd on the SSV6006 switches between open and WPA2 within seconds without changing the BSSID. If it cannot, fall back to B (type the passphrase). |
+| Q1 Bootstrap | QR code on the camera display with a one-time secret, then button approval (§3.1, UI-12). Fallback: type the code and the passphrase. The open pairing window decided first (D15) is dropped: the hotspot never runs open. |
 | Q2 Browser sign-in | Code-based session cookie (§4.6). Web UI on home Wi-Fi: off by default, setting `web_on_home_wifi`. |
 | Q3 Passphrase for browsers | Yes, a *Wi-Fi details* screen on the camera display, plus *Share* in the app. |
 | Q4 PAKE crate | `spake2` 0.4.0 now. Move to 0.5 when it ships, and measure the duplicate-dependency size on ARMv7 in Phase 1. |
@@ -832,6 +878,7 @@ Still open, waiting for Phase 0 data from a real card:
 | `hmac.json` | Canonical path and query, canonical string, signature, headers; reject and verify cases |
 | `clip_names.json` | Parse and format: v1 result and the Go camweb's current result |
 | `gps_lines.json` | Line parse: v1 result and the Go camweb's current result |
-| `pairing.json` | HKDF key schedule, key confirmation, sealed bundle (from the SPAKE2 output on) |
+| `pairing.json` | HKDF key schedule, key confirmation, check code, sealed bundle (from the SPAKE2 output on) |
+| `pairing_qr.json` | QR payloads (`DTT1:` + Base45 body), rejected payloads, RFC 9285 Base45 cases |
 | `events.json` | Event socket messages |
 | `incident_manifest.json` | Manifest, signature, fragment hashes, tampered cases |

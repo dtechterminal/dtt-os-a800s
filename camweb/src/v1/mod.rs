@@ -52,7 +52,7 @@ use crate::router::{Handler, Match, Req, Router};
 use crate::server::App;
 use crate::state::AppState;
 
-pub const API_REVISION: &str = "1.0";
+pub const API_REVISION: &str = "1.1";
 pub const PRODUCT: &str = "dtt-os-a800s";
 pub const MODEL: &str = "A800S";
 /// JSON request bodies (API.md §2.1).
