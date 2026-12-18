@@ -141,7 +141,7 @@ Already in the design: a random per-camera hotspot passphrase, HMAC-signed reque
 | S7 | Camera or SD card stolen | Optional encrypted recordings (ChaCha20, no AES instructions), off by default; cost measured first | 2 |
 | S8 | Camera or SD card stolen | No secure boot is possible (stock U-Boot checks only an MD5 trailer and is never rewritten): physical access means full control. Documented, not hidden | — |
 | S9 | Phone lost | *Paired phones* screen (list, revoke, *Forget all*); biometric or device credential for format, factory reset, delete, revoke and settings. Viewing stays possible on a locked phone (Android Auto) | 4 |
-| S10 | Phone lost | 10-second Wi-Fi-button hold as *Forget all* on the camera (waiting for the owner) | 3 |
+| S10 | Phone lost | 10-second Wi-Fi-button hold as *Forget all* on the camera. Built in `shell` behind the `forget_all_hold` setting, off by default; waiting for the owner to name the physical button | 3 |
 | S11 | Evidence disputes | Hash-chained activity log (deletes, formats, settings changes); GPS time beside the camera clock in Incident packs; locked clips need the phone credential plus a camera button press to delete | 2–3 |
 | S12 | Privacy | GPS-log retention setting; strip location from exported clips; microphone indicator on the camera display | 2–4 |
 | S13 | Supply chain | Update-signing and APK-signing keys kept offline (hardware key), never in CI secrets; `cargo-deny` and `cargo-audit` in CI; build provenance on GitHub releases; reproducible builds | 1 |

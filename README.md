@@ -11,9 +11,11 @@ Our own firmware and companion app for the 70mai A800S dash cam (A800S-1 with th
 | `app/` | §6, §7, D12 | Android app (Kotlin, Compose, Material 3 Expressive): Draft 3 screens, connection layer (CDM, pinned-BSSID Wi-Fi, foreground service, tile, widget), Android Auto session; real camera via `dtt-core`, simulated camera for development. | 67 tests, lint clean. Not yet run on a phone. |
 | `spikes/connect/` | §6, §10 | Throwaway Android app that checks two things on the owner's phones: whether pairing lets later connections skip the prompt (CDM), and whether the phone can stay on its own Wi-Fi at the same time (STA+STA). | Builds (latest stable toolchain, 70 logic checks pass). Not yet run on a phone. |
 | `docs/PHASE0.md`, `tools/phase0/` | §9, §10 | Phase 0 checklist for the owner. A read-only collection script for the camera (backup, system facts, budget sampling; refuses to run if it contains a flash-writing command) and a computer-side helper to verify the backup and summarise the samples. | Host tools in Rust (`phase0-host`); 17 tests pass against a fake camera (sh, dash, busybox 1.36). Not yet run on the camera (busybox 1.20). |
+| `shell/` | §5, UI-12 | Camera display UI on the 896×512 screen: driving view with rear picture, menus, QR pairing and approval, paired phones, alerts. Simulator writes PNGs. | 35 tests; static ARMv7 build 1.6 MB, peak heap about 2.7 MB. Key codes, display format and backlight wait for Phase 0. |
+| `powerd/` | §5, D18 | Temperatures, battery, ACC and parking, heat steps, watchdog, clean shutdown with a handshake to other services; state on `/tmp/powerd.sock`. Never turns the rear camera off. | 20 tests; static ARMv7 build 0.5 MB. Power-chip sysfs paths wait for Phase 0 (`powerd probe`). |
 | `tools/firmware/` | §2 | `fwtool` (Rust): firmware split and ARM disassembly helpers used for the research. | Working; output matches the former Python scripts on real images. |
 
-Planned components (not started): `recorderd/` (Rust recorder), `netd/`, `shell/` (camera display), `powerd/`, `updater/`.
+Planned components (not started): `recorderd/` (Rust recorder), `netd/`, `updater/`.
 
 Rules for everyone working here:
 - Never write the boot chain (IPL, IPL_CUST, UBOOT, CIS). It holds the SD-card recovery.
