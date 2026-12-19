@@ -35,7 +35,8 @@ MI device open):
 
 ```sh
 recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--seconds N] \
-    [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none]
+    [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none] [--sd-quota-mb N]
+                                                          # quota: loop tests in a test folder
 recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic]
                                                           # bench capture of every stream
 recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S] [--seconds N]
