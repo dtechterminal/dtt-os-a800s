@@ -10,6 +10,11 @@
 //! category (`Normal`, `Parking`, `Lapse`), no file of the set open, and not protected. Event
 //! (`EV`, `MK`) and Photo are never deleted by the loop; when only they are left, `loop_ok`
 //! turns false and recording stops at the floor instead of overwriting evidence.
+//!
+//! Stock cardv writes the same names into the same folders. Its clips (anything that is not
+//! recorderd's own fMP4, [`set_is_own`]) are loop footage only in `Normal`, where the loop
+//! deletes them oldest first as cardv does; in every other folder they are never deleted
+//! (CAMERA-ISSUES R12).
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io;
@@ -65,13 +70,31 @@ impl ClipSet {
         format!("{}/{}", self.category.folder(), self.base)
     }
 
-    /// Whether the loop may delete it.
+    /// Whether the loop may delete it, if it is recorderd's own.
     pub fn loopable(&self) -> bool {
         matches!(
             self.category,
             Category::Normal | Category::Parking | Category::Lapse
         ) && !matches!(self.type_code.as_str(), "EV" | "MK")
     }
+
+    /// Whether the loop may delete it, given whether it is recorderd's own: another
+    /// recorder's clips go only from the `Normal` loop folders.
+    pub fn deletable(&self, own: bool) -> bool {
+        self.loopable() && (own || self.category == Category::Normal)
+    }
+}
+
+/// Whether a clip set is recorderd's own: it holds at least one `.mp4` and every `.mp4` of it
+/// starts with recorderd's `ftyp` ([`crate::recovery::is_own_clip`]). A set of sidecars or
+/// pictures only counts as foreign.
+pub fn set_is_own(root: &Path, set: &ClipSet) -> bool {
+    let mut mp4s = set
+        .files
+        .iter()
+        .filter(|f| f.to_ascii_lowercase().ends_with(".mp4"))
+        .peekable();
+    mp4s.peek().is_some() && mp4s.all(|f| crate::recovery::is_own_clip(&root.join(f)))
 }
 
 /// Parses a sidecar or media name back to its clip name: `X.mp4`, `XF.jpg` (thumbnail),
@@ -184,6 +207,10 @@ pub fn make_room(
         if !set.loopable() || set.files.iter().any(|f| open.contains(f)) {
             continue;
         }
+        // Ownership is read only where it decides (a file header per clip).
+        if set.category != Category::Normal && !set.deletable(set_is_own(&root, &set)) {
+            continue;
+        }
         let mut dirs = HashSet::new();
         for f in &set.files {
             let p = root.join(f);
@@ -281,13 +308,26 @@ impl Storage for CardStorage {
     }
 
     fn mounted(&self) -> bool {
-        let want = self.root.to_string_lossy();
-        std::fs::read_to_string("/proc/mounts")
-            .map(|m| {
-                m.lines()
-                    .any(|l| l.split(' ').nth(1) == Some(want.as_ref()))
-            })
-            .unwrap_or_else(|_| self.root.is_dir())
+        match std::fs::read_to_string("/proc/mounts") {
+            Ok(m) => mounted_in(&m, &self.root),
+            Err(_) => self.root.is_dir(),
+        }
+    }
+}
+
+/// Whether `root` is a mount point other than `/`, or a directory inside one: the lab runs
+/// record into `/mnt/mmc/dtt-test/<run>` on the owner's card, never the card root.
+fn mounted_in(mounts: &str, root: &Path) -> bool {
+    let mount = mounts
+        .lines()
+        .filter_map(|l| l.split(' ').nth(1))
+        .map(Path::new)
+        .filter(|m| root.starts_with(m))
+        .max_by_key(|m| m.components().count());
+    match mount {
+        Some(m) if m == root => true,
+        Some(m) if m != Path::new("/") => root.is_dir(),
+        _ => false,
     }
 }
 
@@ -307,6 +347,23 @@ pub fn dir_bytes(p: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_subdirectories_count_as_mounted() {
+        let mounts = "ubi0:rootfs / ubifs rw 0 0\n/dev/mmcblk0p1 /mnt/mmc vfat rw 0 0\n";
+        assert!(mounted_in(mounts, Path::new("/mnt/mmc")));
+        // A directory of the root file system is not a card, even below /mnt.
+        assert!(!mounted_in(mounts, Path::new("/mnt/other")));
+        assert!(!mounted_in(
+            "ubi0:rootfs / ubifs rw 0 0\n",
+            Path::new("/mnt/mmc")
+        ));
+        // Inside the card: mounted when the directory exists.
+        let tmp = std::env::temp_dir();
+        let m = format!("/dev/x {} tmpfs rw 0 0\n", tmp.display());
+        assert!(mounted_in(&m, &tmp.join(".")));
+        assert!(!mounted_in(&m, &tmp.join("no-such-dir-recorderd")));
+    }
 
     #[test]
     fn p95() {

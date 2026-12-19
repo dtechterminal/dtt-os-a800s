@@ -6,7 +6,10 @@
 //! - [`run_threads`]: the camera. One thread per source pushes into a bounded queue (the
 //!   encoder's ring buffer is the real back-pressure; a full queue drops the access unit and
 //!   counts it), a ticker adds one tick per second, and the engine thread consumes. Socket
-//!   commands use the same queue.
+//!   commands use the same queue. The camera starts the video and audio feeds with
+//!   [`start_media_feeds`] right after the bring-up, before the engine opens, so the encoders
+//!   are drained from their first frame: the queue holds up to [`QUEUE_BYTES`] of media
+//!   meanwhile (CAMERA-ISSUES R12: without it the VENC dropped the first 11–19 s).
 
 use std::io;
 use std::sync::Arc;
@@ -160,8 +163,25 @@ pub fn run_merged(
 /// Access units dropped because the engine queue was full.
 pub static DROPPED: AtomicU64 = AtomicU64::new(0);
 
-/// Queue depth of the engine (inputs). About 2 s of three video streams plus audio.
-pub const QUEUE: usize = 512;
+/// Queue depth of the engine (inputs): about 30 s of four video streams plus audio, so the
+/// byte limit is what bounds it.
+pub const QUEUE: usize = 4096;
+
+/// Media bytes the queue holds before access units are dropped: about 5 s of every stream at
+/// 4K30 (front main 14.7 Mb/s, low, rear, audio), covering the engine's start-up.
+pub const QUEUE_BYTES: u64 = 16 << 20;
+
+/// Media bytes in the queue now.
+pub static QUEUED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Payload bytes of a media input (0 for the rest).
+fn media_bytes(i: &Input) -> u64 {
+    match i {
+        Input::Video(a) => a.data.len() as u64,
+        Input::Audio(f) => f.data.len() as u64,
+        _ => 0,
+    }
+}
 
 fn feed<T: Send + 'static>(
     tx: SyncSender<Input>,
@@ -173,9 +193,17 @@ fn feed<T: Send + 'static>(
         while let Ok(Some(item)) = next() {
             let input = wrap(item);
             if droppable {
+                let n = media_bytes(&input);
+                // Counted before the send so the engine's subtraction never runs ahead.
+                if QUEUED_BYTES.fetch_add(n, Ordering::Relaxed) + n > QUEUE_BYTES {
+                    QUEUED_BYTES.fetch_sub(n, Ordering::Relaxed);
+                    DROPPED.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 match tx.try_send(input) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => {
+                        QUEUED_BYTES.fetch_sub(n, Ordering::Relaxed);
                         DROPPED.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(TrySendError::Disconnected(_)) => return,
@@ -185,6 +213,22 @@ fn feed<T: Send + 'static>(
             }
         }
     });
+}
+
+/// Starts the video and audio feeds into the engine queue. The camera calls this right after
+/// the bring-up and the microphone start, before the engine opens; [`run_threads`] then gets
+/// sources without them.
+pub fn start_media_feeds(
+    video: Vec<Box<dyn VideoSource>>,
+    audio: Option<Box<dyn AudioSource>>,
+    tx: &SyncSender<Input>,
+) {
+    for mut v in video {
+        feed(tx.clone(), move || v.next_au(), Input::Video, true);
+    }
+    if let Some(mut a) = audio {
+        feed(tx.clone(), move || a.next_frame(), Input::Audio, true);
+    }
 }
 
 /// Runs the engine on the camera until the queue closes or `stop` is set (checked at least
@@ -198,12 +242,7 @@ pub fn run_threads(
     rx: Receiver<Input>,
     stop: &AtomicBool,
 ) {
-    for mut v in src.video {
-        feed(tx.clone(), move || v.next_au(), Input::Video, true);
-    }
-    if let Some(mut a) = src.audio {
-        feed(tx.clone(), move || a.next_frame(), Input::Audio, true);
-    }
+    start_media_feeds(src.video, src.audio, &tx);
     if let Some(mut g) = src.gps {
         feed(
             tx.clone(),
@@ -236,7 +275,10 @@ pub fn run_threads(
     crate::sys::set_io_priority(crate::sys::IoPriority::Recording);
     while !stop.load(Ordering::SeqCst) {
         match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(input) => engine.handle(input),
+            Ok(input) => {
+                QUEUED_BYTES.fetch_sub(media_bytes(&input), Ordering::Relaxed);
+                engine.handle(input);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }

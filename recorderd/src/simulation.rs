@@ -171,6 +171,7 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
         writer: default_writer(fps),
         streams,
         audio: audio.as_ref().map(|a| a.config()),
+        recovered: None,
     };
     let engine = Engine::open(
         cfg,
