@@ -9,6 +9,9 @@ use camweb::server::{App, serve};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let prog = args.first().cloned().unwrap_or_else(|| "camweb".into());
+    if args.get(1).map(String::as_str) == Some("rearfix") {
+        return camweb::rearfix::run(&args[2..]);
+    }
     let cfg = match cli::parse(&args[1..]) {
         Ok(c) => c,
         Err(CliError::Help) => {

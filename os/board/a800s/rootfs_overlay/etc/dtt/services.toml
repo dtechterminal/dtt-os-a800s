@@ -116,6 +116,19 @@ after = ["cardv"]
 critical = true
 pkg_override = true
 
+# Rear-clip fix (camweb/src/rearfix.rs, CAMERA-ISSUES R3): hides the stock rear clip's
+# disabled 640x360 track (4 bytes, in place) so macOS Quick Look plays it. A mode of the camweb
+# binary with no network: camweb's own user cannot write the card, which the stock recorder
+# mounts root-only. CAP_DAC_OVERRIDE to write those files, CAP_FOWNER to put their modified
+# time back. Not critical: a failure only leaves rear clips as recorded.
+[[service]]
+name = "rearfix"
+exec = ["/usr/bin/camweb", "rearfix", "--sd", "/mnt/mmc"]
+user = "sdfix"
+supplementary_groups = ["media"]
+capabilities = ["CAP_DAC_OVERRIDE", "CAP_FOWNER"]
+after = ["cardv"]
+
 # Updater: verifies and installs packages camweb staged (updater/README.md).
 # No capabilities: writes only the slot partitions and ENV (device nodes group
 # mtdw, set by mdev), asks the supervisor to restart services or reboot.

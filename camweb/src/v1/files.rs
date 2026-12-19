@@ -503,6 +503,7 @@ async fn stream(
     tx: mpsc::Sender<Bytes>,
     mut cancel: tokio::sync::watch::Receiver<bool>,
     slot: DownloadSlot,
+    patches: Vec<u64>,
 ) {
     let _slot = slot;
     let res =
@@ -529,8 +530,9 @@ async fn stream(
         }
         let n = CHUNK.min(left as usize);
         let res = tokio::task::spawn_blocking(move || read_chunk(&mut f, n).map(|b| (f, b))).await;
-        let Ok(Ok((f2, buf))) = res else { return };
+        let Ok(Ok((f2, mut buf))) = res else { return };
         f = f2;
+        crate::rearfix::apply(&mut buf, part.start + (part.length - left), &patches);
         if buf.is_empty() {
             return; // truncated: the client sees a short body
         }
@@ -574,11 +576,11 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
         };
         let opened = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
             sd_ok(&st.v1)?;
-            if let Some((category, name)) = rear_fix {
-                // Quick Look on macOS needs the stock rear file's extra track hidden.
-                let (rec, _) = st.v1.dev.recording();
-                crate::rearfix::fix_if_due(st.v1.dev.sd_root(), category, Camera::Rear, &name, rec);
-            }
+            // Quick Look on macOS needs the stock rear file's extra track hidden; camweb
+            // cannot write the card, so the download gets it hidden in the stream.
+            let patches = rear_fix.map_or_else(Vec::new, |(category, name)| {
+                crate::rearfix::download_patches(st.v1.dev.sd_root(), category, Camera::Rear, &name)
+            });
             let f = File::open(&full).map_err(|_| not_found("no such media file"))?;
             let md = f.metadata().map_err(|_| not_found("no such media file"))?;
             if !md.is_file() {
@@ -586,11 +588,11 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
             }
             let (rec, _) = st.v1.dev.recording();
             let grow = growing(&md, rec);
-            Ok((f, md, rec, grow))
+            Ok((f, md, rec, grow, patches))
         })
         .await
         .map_err(|_| super::http::internal("internal error"))??;
-        let (f, md, recording, grow) = opened;
+        let (f, md, recording, grow, patches) = opened;
         let slot = take_slot(&s)?;
         if sd_slow(v1) {
             return Err(
@@ -623,7 +625,7 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
         let st = s.clone();
         let src = Source::Lazy(Box::new(move |part: HttpRange| {
             let (tx, rx) = mpsc::channel::<Bytes>(2);
-            tokio::spawn(stream(st, f, part, tx, cancel, slot));
+            tokio::spawn(stream(st, f, part, tx, cancel, slot, patches));
             Body::Chan(rx)
         }));
         let r = serve_content(req.method(), req.headers(), h, &name, modtime, size, src).await;
