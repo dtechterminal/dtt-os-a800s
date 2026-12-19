@@ -98,7 +98,7 @@ local-only mechanisms that `shell` will use:
   `forget-all`, `wifi-details` (`{"ok", "ssid", "passphrase"}` for shell's *Wi-Fi details*, which
   shows the passphrase for joining; from netd's `hotspot` answer, else the flags or the stock
   configuration; `{"ok":false,"error":"unavailable"}` while the SSID or passphrase is unknown),
-  `watermark` (`{"ok", "on"}`) and `watermark on|off` (`{"ok", "on", "restarted"}`) for shell's
+  `watermark` (`{"ok", "on"}`) and `watermark on|off` (`{"ok", "on", "changed"}`) for shell's
   *DTT OS logo* row (the `watermark` setting below).
 
 Until `shell` exists, pair over telnet: `camweb -ctl pair-open` prints the QR code in UTF-8 half
@@ -285,8 +285,9 @@ Where API.md left room, camweb does this:
 * `watermark` (`ON`/`OFF`, `apply: restart`, owned by camweb): the DTT OS logo cardv burns into
   every clip. The choice is `<data dir>/watermark` (`dtt` or `off`, missing = `dtt`), which
   `/usr/sbin/dtt-watermark` reads each time the supervisor starts cardv. cardv reads the bitmaps
-  only when it starts, so a change asks dtt-supervisor to restart `cardv` (front and rear stop
-  together and come back; D18). The schema has no ADAS, LDWS, FCWS or SAG settings: the camera's
+  only when it starts, so a change takes effect the next time the camera starts. camweb does not
+  restart cardv: a second cardv start in one boot fails to mount the SD card and the camera reset
+  (docs/CAMERA-ISSUES.md R4). The schema has no ADAS, LDWS, FCWS or SAG settings: the camera's
   ADAS is not used and its data are not in the image.
 * The files listing adds `total`. Clip ids use the folder's category. `reason` is only filled
   where it is known: `marked` for `MK`, `gsensor` for `EV` only with `recorderd` (mock), so Phase 1

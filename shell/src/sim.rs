@@ -304,9 +304,9 @@ impl Fakes {
                 None => json!({"ok": true, "on": self.watermark}),
                 Some(w @ ("on" | "off")) => {
                     let on = w == "on";
-                    let restarted = on != self.watermark;
+                    let changed = on != self.watermark;
                     self.watermark = on;
-                    json!({"ok": true, "on": on, "restarted": restarted})
+                    json!({"ok": true, "on": on, "changed": changed})
                 }
                 Some(_) => json!({"ok": false, "error": "unknown command"}),
             },

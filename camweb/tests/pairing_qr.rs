@@ -283,7 +283,7 @@ fn wifi_details_for_the_display() {
 }
 
 /// The display's watermark row (`ctl watermark [on|off]`): the DTT OS logo by default, the
-/// choice kept in the data directory for `dtt-watermark`, a recorder restart only on a change.
+/// choice kept in the data directory for `dtt-watermark` (read at the next camera start).
 #[test]
 fn watermark_over_the_control_socket() {
     if !need_ffmpeg() {
@@ -294,16 +294,16 @@ fn watermark_over_the_control_socket() {
     assert_eq!(ctl(&sock, "watermark"), json!({"ok": true, "on": true}));
     assert_eq!(
         ctl(&sock, "watermark on"),
-        json!({"ok": true, "on": true, "restarted": false})
+        json!({"ok": true, "on": true, "changed": false})
     );
     assert_eq!(
         ctl(&sock, "watermark off"),
-        json!({"ok": true, "on": false, "restarted": true})
+        json!({"ok": true, "on": false, "changed": true})
     );
     assert_eq!(ctl(&sock, "watermark"), json!({"ok": true, "on": false}));
     let file = ts.state.v1.cfg.data_dir.join("watermark");
     assert_eq!(std::fs::read_to_string(&file).expect("file"), "off\n");
     assert_eq!(ctl(&sock, "watermark blank")["ok"], false);
-    assert_eq!(ctl(&sock, "watermark on")["restarted"], true);
+    assert_eq!(ctl(&sock, "watermark on")["changed"], true);
     assert_eq!(std::fs::read_to_string(&file).expect("file"), "dtt\n");
 }

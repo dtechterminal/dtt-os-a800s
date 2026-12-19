@@ -435,7 +435,7 @@ impl DttClient {
     }
 
     /// Turns the DTT OS logo on clips on or off; returns `applied` as JSON
-    /// (`{"watermark":"restart"}`: recording stops for a few seconds while the recorder restarts).
+    /// (`{"watermark":"restart"}`: it takes effect the next time the camera starts).
     pub fn set_watermark(&self, on: bool) -> Result<String, DttError> {
         let applied = self.inner.set_watermark(on)?;
         Ok(serde_json::Value::Object(applied).to_string())
