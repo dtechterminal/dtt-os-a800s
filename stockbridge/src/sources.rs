@@ -37,7 +37,9 @@ pub const REC_STATUS: &str = "tmp/rec_status";
 /// cardv's command FIFO.
 pub const CARDV_FIFO: &str = "tmp/cardv_fifo";
 /// The stock settings store (nvconf type 0): `key=value;;` lines after a binary header.
-pub const NV_STORE: &str = "config/cgi_config.bin";
+/// nvconf edits the RAM copy in `/tmp`; `/config` is the persisted one (camera: after
+/// `nvconf set` only `/tmp/cgi_config.bin` changed). Read the RAM copy, else `/config`.
+pub const NV_STORES: [&str; 2] = ["tmp/cgi_config.bin", "config/cgi_config.bin"];
 /// SD card mount point.
 pub const SD: &str = "mnt/mmc";
 /// IP6303 attributes (powerd/README.md "Hardware paths").
@@ -117,33 +119,57 @@ pub struct RecInput {
     pub nv: BTreeMap<String, String>,
 }
 
-/// The recording flag: cardv writes `1\0` or `0\0` (camera).
-pub fn rec_flag(i: &RecInput) -> Option<bool> {
+/// cardv's recording flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecFlag {
+    /// `0`.
+    Stopped,
+    /// `1`.
+    Recording,
+    /// `2`: recording a locked (event) clip; camera: `2` for the 30 s after `lock 1`.
+    Event,
+}
+
+impl RecFlag {
+    /// Recording in either form.
+    pub fn recording(self) -> bool {
+        self != RecFlag::Stopped
+    }
+}
+
+/// The recording flag: cardv writes `1\0`, `0\0` or `2\0` (camera).
+pub fn rec_flag(i: &RecInput) -> Option<RecFlag> {
     match i
         .rec_status
         .as_deref()?
         .trim_matches(|c: char| c == '\0' || c.is_whitespace())
     {
-        "1" => Some(true),
-        "0" => Some(false),
+        "0" => Some(RecFlag::Stopped),
+        "1" => Some(RecFlag::Recording),
+        "2" => Some(RecFlag::Event),
         _ => None,
     }
 }
 
-/// `recording` section. `since` is the mtime of `rec_status`, which cardv rewrites when the
+/// `recording` section. `since` is the start of the current recording: the caller keeps it
+/// across `1` ↔ `2`, since cardv rewrites the file (and its mtime) at each change. `since` is the mtime of `rec_status`, which cardv rewrites when the
 /// state changes (camera: mtime 01:30:32 = the `rec 0` at 74.66 s uptime; 01:32:39 = resume).
-pub fn recording_section(i: &RecInput) -> Value {
-    let state = match rec_flag(i) {
-        Some(true) => "recording",
-        Some(false) => "stopped",
+pub fn recording_section(i: &RecInput, since: Option<i64>) -> Value {
+    let flag = rec_flag(i);
+    let state = match flag {
+        Some(f) if f.recording() => "recording",
+        Some(_) => "stopped",
         None => "unknown",
     };
     let mut m = Map::new();
     m.insert("state".into(), json!(state));
     if state == "recording"
-        && let Some(t) = i.rec_changed
+        && let Some(t) = since
     {
         m.insert("since".into(), json!(rfc3339(t)));
+    }
+    if let Some(f) = flag {
+        m.insert("event_active".into(), json!(f == RecFlag::Event));
     }
     if let Some(t) = i.nv.get("Camera.Menu.Timelapse") {
         m.insert(
@@ -164,7 +190,7 @@ pub fn recording_section(i: &RecInput) -> Value {
 /// (`CONNECT`/`DISCONNECT`, written by cardv). D18: nothing here can turn a camera off.
 pub fn cameras_section(i: &RecInput) -> Value {
     let mut front = Map::new();
-    if rec_flag(i) == Some(true) {
+    if rec_flag(i).is_some_and(RecFlag::recording) {
         front.insert("state".into(), json!("ok"));
     }
     if let Some((res, fps)) = i.nv.get("Camera.Menu.VideoRes").and_then(|v| video_res(v)) {
@@ -415,7 +441,9 @@ pub fn read_rec(p: &Paths) -> RecInput {
             .and_then(|m| m.modified())
             .ok()
             .and_then(unix_of),
-        nv: std::fs::read(p.at(NV_STORE))
+        nv: NV_STORES
+            .iter()
+            .find_map(|f| std::fs::read(p.at(f)).ok())
             .map(|b| parse_nv_store(&b))
             .unwrap_or_default(),
     }
@@ -550,16 +578,26 @@ mod tests {
             nv,
         };
         assert_eq!(
-            recording_section(&i),
-            json!({"state":"recording","since":"2026-12-19T01:30:32Z","mode":"normal","audio":false})
+            recording_section(&i, i.rec_changed),
+            json!({"state":"recording","since":"2026-12-19T01:30:32Z","event_active":false,"mode":"normal","audio":false})
         );
+        let ev = RecInput {
+            rec_status: Some("2\0".into()),
+            ..i.clone()
+        };
+        let r = recording_section(&ev, Some(1_797_643_800));
+        assert_eq!(
+            (r["state"].as_str(), r["event_active"].as_bool()),
+            (Some("recording"), Some(true))
+        );
+        assert_eq!(cameras_section(&ev)["front"]["state"], "ok");
         let c = cameras_section(&i);
         assert_eq!(c["front"]["state"], "ok");
         assert_eq!(c["front"]["resolution"], "2160p");
         assert_eq!(c["rear"]["state"], "absent");
         // Not recording, store unreadable: nothing is claimed.
         let none = RecInput::default();
-        assert_eq!(recording_section(&none), json!({"state":"unknown"}));
+        assert_eq!(recording_section(&none, None), json!({"state":"unknown"}));
         assert_eq!(cameras_section(&none), json!({"front":{},"rear":{}}));
     }
 

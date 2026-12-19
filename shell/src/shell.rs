@@ -1512,6 +1512,11 @@ impl Shell {
             wifi: st.wifi.as_ref().and_then(|w| w.clients).unwrap_or(0) > 0
                 || self.df.pairing_active(),
             clock: self.clock.clone(),
+            toast: self
+                .toast
+                .as_ref()
+                .map(|(b, _)| b.clone())
+                .filter(|t| self.banner().as_ref() != Some(t)),
             temp: st.thermal.as_ref().and_then(|t| {
                 t.battery_c
                     .or(t.soc_c)
@@ -1923,6 +1928,41 @@ mod tests {
         assert!((s.shell.shown_speed.unwrap() - 13.89).abs() < 1e-9);
         // An unset clock shows no time.
         assert_eq!(clock_text(1_000), None);
+    }
+
+    /// Camera, 19 Dec 2026: with the rear camera absent the fault banner stays up, and the
+    /// Photo/Lock/Mic toasts were hidden behind it. They now show under it.
+    #[test]
+    fn toast_shows_under_a_standing_fault() {
+        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+        let t = Now {
+            mono_ms: 1000,
+            unix_s: 1_797_643_900,
+        };
+        s.shell.on_status(
+            &json!({"cameras": {"front": {"state": "ok"}, "rear": {"state": "absent"}}}),
+            t,
+        );
+        s.shell
+            .toast(Tone::Neutral, Icon::PhotoCamera, "Taking a photo");
+        let w = s.shell.driving_widgets();
+        let texts: Vec<String> = w
+            .iter()
+            .filter_map(|w| match &w.kind {
+                crate::widget::Kind::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Rear camera not connected")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Taking a photo")),
+            "{texts:?}"
+        );
     }
 
     #[test]

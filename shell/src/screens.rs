@@ -201,12 +201,16 @@ pub fn pill(x: i32, y: i32, p: &PillSpec, out: &mut Vec<Widget>) -> i32 {
 
 /// Adds a banner centred under the status row.
 pub fn banner(b: &Banner, out: &mut Vec<Widget>) {
+    banner_at(b, 68, out);
+}
+
+/// A banner whose top edge is at `y` (a toast under a standing fault banner uses 128).
+pub fn banner_at(b: &Banner, y: i32, out: &mut Vec<Widget>) {
     let (bg, fg) = b.tone.colors();
     let t = text::fit(Font::B26, &b.text, W - 32 - 80);
     let tw = text::measure(Font::B26, &t);
     let w = 24 + 32 + 12 + tw + 28;
     let x = (W - w) / 2;
-    let y = 68;
     let h = 52;
     out.push(Widget::new(
         Rect::new(x, y, w, h),
@@ -264,6 +268,9 @@ pub struct Driving {
     pub minimal: bool,
     /// Camera clock `HH:MM`; `None` when the clock is not set.
     pub clock: Option<String>,
+    /// A toast shown under `banner` when the banner is a standing fault (so a fault that does
+    /// not go away, such as no rear camera, never hides the feedback of a key press).
+    pub toast: Option<Banner>,
 }
 
 /// The driving overlay (transparent background, video below).
@@ -345,6 +352,9 @@ pub fn driving(d: &Driving, keys: Option<&[Option<Soft>; 4]>) -> Vec<Widget> {
     }
     if let Some(b) = &d.banner {
         banner(b, &mut out);
+    }
+    if let Some(t) = &d.toast {
+        banner_at(t, 128, &mut out);
     }
     if let Some((num, unit)) = &d.speed {
         let numw = text::measure(Font::B64, "188");
@@ -1034,6 +1044,11 @@ mod tests {
             }),
             minimal: false,
             clock: Some("23:59".into()),
+            toast: Some(Banner {
+                tone: Tone::Neutral,
+                icon: Icon::Lock,
+                text: "Marking this moment".into(),
+            }),
         };
         inside(&driving(
             &d,

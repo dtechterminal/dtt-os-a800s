@@ -190,6 +190,8 @@ pub struct Bridge {
     last_feed: Option<Instant>,
     netd_down_logged: bool,
     start: Instant,
+    rec_since: Option<i64>,
+    was_recording: bool,
 }
 
 /// Seconds between the heat power-off decision and the power-off (time for the screen).
@@ -217,6 +219,8 @@ impl Bridge {
             last_feed: None,
             netd_down_logged: false,
             start: Instant::now(),
+            rec_since: None,
+            was_recording: false,
             cfg,
         }
     }
@@ -277,13 +281,15 @@ impl Bridge {
                 }
                 r(res)
             }
-            // As Config.cgi: the nvconf value, then `MenuSet` (cardv runs `SET SoundRecord`
-            // and logs `audio mute`/`audio un-mute`).
+            // The stored setting (what the stock UI and camweb read), then cardv's own command:
+            // `audiorec 0` un-mutes, `audiorec 1` mutes (cardv logs `audio un-mute`/`audio
+            // mute`; it is what the stock CGI script sends after `MenuSet ApkSetMic`, which
+            // cardv ignored once, during a lock: camera, 19 Dec 2026).
             "mic on" | "mic off" => {
-                let v = if cmd == "mic on" { "ON" } else { "OFF" };
+                let on = cmd == "mic on";
                 let res = self
-                    .nvconf_set("Camera.Menu.ApkGetMic", v)
-                    .and_then(|()| self.fifo(&format!("MenuSet ApkSetMic={v}")));
+                    .nvconf_set("Camera.Menu.ApkGetMic", if on { "ON" } else { "OFF" })
+                    .and_then(|()| self.fifo(if on { "audiorec 0" } else { "audiorec 1" }));
                 r(res)
             }
             c if c.starts_with("video ") => {
@@ -401,7 +407,16 @@ impl Bridge {
             self.last_1s = Some(now);
             let unix = unix_now();
             let ri = sources::read_rec(&self.paths);
-            rec.publish("recording", sources::recording_section(&ri));
+            // `since`: kept while cardv records (1 ↔ 2 rewrites the file); new when recording
+            // starts; at our own start the file's mtime is the best there is.
+            let recording = sources::rec_flag(&ri).map(sources::RecFlag::recording);
+            self.rec_since = match (recording, self.rec_since) {
+                (Some(true), Some(t)) if self.was_recording => Some(t),
+                (Some(true), _) => ri.rec_changed,
+                _ => None,
+            };
+            self.was_recording = recording == Some(true);
+            rec.publish("recording", sources::recording_section(&ri, self.rec_since));
             rec.publish("cameras", sources::cameras_section(&ri));
             let line = self
                 .gps_log

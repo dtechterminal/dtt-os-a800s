@@ -29,7 +29,7 @@ fn fake_camera() -> PathBuf {
     w(&root, "tmp/cardv_fifo", "");
     w(
         &root,
-        "config/cgi_config.bin",
+        "tmp/cgi_config.bin",
         "\x01\x00RearCamStatus=DISCONNECT;;\nCamera.Menu.ApkGetMic=OFF;;\nCamera.Menu.VideoRes=3840x2160P30;;\nCamera.Menu.Timelapse=OFF;;\n",
     );
     w(
@@ -63,7 +63,7 @@ fn fake_camera() -> PathBuf {
     w(&root, "sys/class/power_supply/battery/capacity", "81\n");
     w(&root, "sys/class/mstar/msys/TEMP_R", "Temperature 81\n");
     // nvconf: `set 0 KEY VAL` rewrites the store like the real one.
-    let store = root.join("config/cgi_config.bin");
+    let store = root.join("tmp/cgi_config.bin");
     w(
         &root,
         "bin/nvconf",
@@ -175,7 +175,7 @@ fn feeds_and_commands() {
     assert_eq!(c.cmd("bogus")["error"], "unknown_command");
     assert_eq!(c.cmd("mark")["ok"], true);
     let fifo = std::fs::read_to_string(root.join("tmp/cardv_fifo")).unwrap();
-    assert_eq!(fifo, "capture\nMenuSet ApkSetMic=ON\nlock 1\n");
+    assert_eq!(fifo, "capture\naudiorec 0\nlock 1\n");
     // cardv moves the clip to Event: a moment_marked event follows; the mic change shows up.
     w(
         &root,
@@ -220,6 +220,21 @@ fn feeds_and_commands() {
     assert_eq!(s["data"]["wifi"]["home"]["ip"], "10.85.62.195");
     let wd = Conn::open(&sock("netd")).cmd("wifi-details");
     assert_eq!(wd["passphrase"], "k7m2p-xq4rt-9hnwe-c3vja");
+
+    // A lock: cardv writes `2` (and a new mtime); still recording, `since` unchanged.
+    let since = d["recording"]["since"].clone();
+    std::thread::sleep(Duration::from_millis(1100));
+    w(&root, "tmp/rec_status", "2\0");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let m = rec.line();
+        if m["type"] == "state" && m["data"]["recording"]["event_active"] == true {
+            assert_eq!(m["data"]["recording"]["state"], "recording");
+            assert_eq!(m["data"]["recording"]["since"], since);
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
 
     // Recording stops: the feed says so and `since` goes.
     w(&root, "tmp/rec_status", "0");
