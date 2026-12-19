@@ -1627,6 +1627,16 @@ impl ApiClient {
     /// `cursor` when it has seen a snapshot. Reads time out after 40 s without a message
     /// ([`events::LIVENESS_TIMEOUT`]); reconnect with [`events::reconnect_delay`].
     pub fn open_events(&self, cursor: Option<&ResumeCursor>) -> Result<EventSocket, ClientError> {
+        self.open_events_with(cursor, false)
+    }
+
+    /// [`Self::open_events`]; with `performance`, the socket also carries the live
+    /// `performance` frames (API.md §17.2; read them with [`Message::performance`]).
+    pub fn open_events_with(
+        &self,
+        cursor: Option<&ResumeCursor>,
+        performance: bool,
+    ) -> Result<EventSocket, ClientError> {
         if self.session().signer.is_none() {
             return Err(ClientError::NotPaired);
         }
@@ -1634,7 +1644,15 @@ impl ApiClient {
             self.hello()?;
         }
         let path = api_path(&["events"]);
-        let query = cursor.and_then(ResumeCursor::query).unwrap_or_default();
+        let mut parts: Vec<String> = cursor
+            .and_then(ResumeCursor::query)
+            .map(|q| q.split('&').map(str::to_owned).collect())
+            .unwrap_or_default();
+        if performance {
+            parts.push("performance=1".into());
+        }
+        parts.sort();
+        let query = parts.join("&");
         let addr = self.socket_addr()?;
         let mut signer = {
             let s = self.session();
@@ -1859,3 +1877,181 @@ const _: () = {
     send::<LiveStream>();
     send_sync::<SocketCloser>();
 };
+
+/// Performance mode (API.md §17) and clip telemetry (§8.7).
+impl ApiClient {
+    /// `GET /api/v1/performance`.
+    pub fn performance(&self) -> Result<crate::events::PerformanceSection, ClientError> {
+        self.json_call("GET", &["performance"], &[], None)
+    }
+
+    /// `GET /api/v1/performance/presets`.
+    pub fn performance_presets(&self) -> Result<Vec<crate::performance::Preset>, ClientError> {
+        let v: Value = self.json_call("GET", &["performance", "presets"], &[], None)?;
+        serde_json::from_value(v["items"].clone()).map_err(|e| ClientError::Protocol(e.to_string()))
+    }
+
+    /// `PUT /api/v1/performance/test`: the setup as the camera stored it.
+    pub fn set_performance_test(
+        &self,
+        setup: &crate::performance::TestSetup,
+    ) -> Result<crate::performance::TestSetup, ClientError> {
+        let body = serde_json::to_value(setup).expect("setup serialises");
+        self.json_call("PUT", &["performance", "test"], &[], Some(&body))
+    }
+
+    /// `POST /api/v1/performance/arm` (with a new setup, or the current one).
+    pub fn performance_arm(
+        &self,
+        setup: Option<&crate::performance::TestSetup>,
+    ) -> Result<(), ClientError> {
+        let body = setup.map(|s| serde_json::to_value(s).expect("setup serialises"));
+        self.ok_call("POST", &["performance", "arm"], body.as_ref())
+    }
+
+    /// `POST /api/v1/performance/cancel`.
+    pub fn performance_cancel(&self) -> Result<(), ClientError> {
+        self.ok_call("POST", &["performance", "cancel"], None)
+    }
+
+    /// `POST /api/v1/performance/speed/reset`.
+    pub fn performance_speed_reset(&self) -> Result<(), ClientError> {
+        self.ok_call("POST", &["performance", "speed", "reset"], None)
+    }
+
+    /// `PUT /api/v1/performance/gps`: the GNSS constellation mode (`chip`, `gps`, `bds`,
+    /// `gps_bds`, `glonass`, `gps_glonass`, `bds_glonass`, `gps_bds_glonass`). The camera keeps
+    /// it across restarts; the current one is `performance.gps.mode`.
+    pub fn set_performance_gps_mode(&self, mode: &str) -> Result<(), ClientError> {
+        self.ok_call(
+            "PUT",
+            &["performance", "gps"],
+            Some(&serde_json::json!({ "mode": mode })),
+        )
+    }
+
+    /// `POST /api/v1/performance/lap/line`: `line` sets it explicitly; without it the camera
+    /// takes its current position and heading (`width_m` optional).
+    pub fn lap_line_set(
+        &self,
+        line: Option<&crate::performance::LapLine>,
+        width_m: Option<f64>,
+    ) -> Result<crate::performance::LapLine, ClientError> {
+        let body = match (line, width_m) {
+            (Some(l), _) => Some(serde_json::to_value(l).expect("line serialises")),
+            (None, Some(w)) => Some(serde_json::json!({ "width_m": w })),
+            (None, None) => None,
+        };
+        self.json_call("POST", &["performance", "lap", "line"], &[], body.as_ref())
+    }
+
+    /// `DELETE /api/v1/performance/lap/line`.
+    pub fn lap_line_clear(&self) -> Result<(), ClientError> {
+        self.ok_call("DELETE", &["performance", "lap", "line"], None)
+    }
+
+    /// `POST /api/v1/performance/lap/start`.
+    pub fn lap_start(&self) -> Result<(), ClientError> {
+        self.ok_call("POST", &["performance", "lap", "start"], None)
+    }
+
+    /// `POST /api/v1/performance/lap/stop`: the saved session's id (none without a lap).
+    pub fn lap_stop(&self) -> Result<Option<String>, ClientError> {
+        let v: Value = self.json_call("POST", &["performance", "lap", "stop"], &[], None)?;
+        Ok(v["result_id"].as_str().map(str::to_owned))
+    }
+
+    /// `PUT /api/v1/performance/lap/reference`: a lap of a saved session (its best without
+    /// `lap`).
+    pub fn lap_reference_set(&self, result_id: &str, lap: Option<u32>) -> Result<(), ClientError> {
+        let body = serde_json::json!({ "result_id": result_id, "lap": lap });
+        self.ok_call("PUT", &["performance", "lap", "reference"], Some(&body))
+    }
+
+    /// `DELETE /api/v1/performance/lap/reference`.
+    pub fn lap_reference_clear(&self) -> Result<(), ClientError> {
+        self.ok_call("DELETE", &["performance", "lap", "reference"], None)
+    }
+
+    /// `GET /api/v1/performance/results`.
+    pub fn performance_results(
+        &self,
+        limit: Option<u32>,
+        cursor: Option<&str>,
+    ) -> Result<crate::performance::ResultsPage, ClientError> {
+        let mut q: Vec<(&str, String)> = Vec::new();
+        if let Some(l) = limit {
+            q.push(("limit", l.to_string()));
+        }
+        if let Some(c) = cursor {
+            q.push(("cursor", c.to_owned()));
+        }
+        self.json_call("GET", &["performance", "results"], &q, None)
+    }
+
+    /// `GET /api/v1/performance/results/{id}`, the trace downsampled to `max` points.
+    pub fn performance_result(
+        &self,
+        id: &str,
+        max: Option<u32>,
+    ) -> Result<crate::performance::ResultDetail, ClientError> {
+        let q: Vec<(&str, String)> = max.map(|m| ("max", m.to_string())).into_iter().collect();
+        self.json_call("GET", &["performance", "results", id], &q, None)
+    }
+
+    /// `DELETE /api/v1/performance/results/{id}`.
+    pub fn delete_performance_result(&self, id: &str) -> Result<(), ClientError> {
+        self.ok_call("DELETE", &["performance", "results", id], None)
+    }
+
+    fn text_call(
+        &self,
+        segments: &[&str],
+        query: &[(&str, String)],
+    ) -> Result<String, ClientError> {
+        let mut r = Req::new("GET", api_path(segments));
+        r.query = query_of(query);
+        let mut resp = self.signed_call(&r)?;
+        let bytes = resp
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024 * 1024)
+            .read_to_vec()?;
+        String::from_utf8(bytes).map_err(|e| ClientError::Protocol(e.to_string()))
+    }
+
+    /// `GET /api/v1/performance/results/{id}/export?format=csv|vbo`.
+    pub fn export_performance_result(&self, id: &str, format: &str) -> Result<String, ClientError> {
+        self.text_call(
+            &["performance", "results", id, "export"],
+            &[("format", format.to_owned())],
+        )
+    }
+
+    /// `GET /api/v1/telemetry/{clip_id}` as text: `jsonl` (the sidecar) or `srt` (SubRip;
+    /// `mph` picks the speed unit).
+    pub fn clip_telemetry_text(
+        &self,
+        clip_id: &str,
+        format: &str,
+        mph: bool,
+    ) -> Result<String, ClientError> {
+        let mut segs = vec!["telemetry"];
+        segs.extend(clip_id.split('/'));
+        let mut q = vec![("format", format.to_owned())];
+        if mph {
+            q.push(("units", "mph".to_owned()));
+        }
+        self.text_call(&segs, &q)
+    }
+
+    /// `GET /api/v1/telemetry/{clip_id}`, parsed.
+    pub fn clip_telemetry(
+        &self,
+        clip_id: &str,
+    ) -> Result<crate::telemetry::Telemetry, ClientError> {
+        Ok(crate::telemetry::parse(
+            &self.clip_telemetry_text(clip_id, "jsonl", false)?,
+        ))
+    }
+}

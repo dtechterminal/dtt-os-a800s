@@ -38,6 +38,7 @@ the owner presses each button). Lab images: `shell stockbridge` (the Phase 1 fee
 | Paired phones | Clients from `clients`, then *Forget all*; Remove asks first | Up · Down · Remove · Back |
 | Sign in a browser, *Wi-Fi details* | Browser code with countdown; SSID and passphrase | Cancel / Back |
 | Alerts | Switching off: power lost, too hot (`CamOverheat`), parking time over, battery low | none |
+| Performance (API.md §17; *Recording → Performance*) | Own module `src/perf.rs`, Dots style (black, big numerals, headlines, four key labels with bars). Live speed with max, average and GPS rate; test picker (three presets in the display unit first, one per key); the test screen (STOP / SLOW DOWN / SPEED UP / NO GPS / CALIBRATE in amber, READY in green, live speed in blue while timing, the result with its quality); lap timing (line, lap clock, delta to the reference, last and best); history (perfd `results`). Four state lights in the top bar: GPS quality, waiting, armed, timing (white after a result). Errors and confirmations show in the top bar for 3 s | Live: Test · Laps · History (hold: reset max and average) · Back. Test: Arm/Cancel · Tests · – · Back (Back disarms). Laps: Set line · Start/Stop · – · Back |
 
 Design: the Claude Design boards `CamRecording`, `CamMenu`, `CamPair`, `CamHeat`, `CamOverheat`
 at 2× (896×512), with their tokens: pills `#121318`, tiles `#292a2f`, text `#e4e1e9`, selection
@@ -88,6 +89,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
 | recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front\|off` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
 | netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
+| perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live`; `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (stored at once, drawn once a second), `performance_result` events (CONTRACTS "perfd socket") |
 | Settings | `/data/shell.json` | read/write (atomic) | below |
 
 Status feeds use the local service protocol in CONTRACTS.md: `subscribe`, then
@@ -190,11 +192,15 @@ pre-rendered glyphs · `src/widget.rs` widgets and the damage-tracking composito
 `src/input.rs` short/long/hold gestures · `src/model.rs` status sections, display file, settings ·
 `src/device.rs` frame buffer, evdev, sockets, main loop · `src/sim.rs` fakes, script runner,
 bench · `src/png_out.rs` simulator PNGs and the U-Boot logo · `src/jpeg.rs` baseline JPEG
-encoder for that logo (simulator only, T.81 Annex K tables) · `sim/screens.script` every screen.
+encoder for that logo (simulator only, T.81 Annex K tables) · `src/perf.rs` Performance screens
+(model, views, keys, layouts; `perf::style` is their only font and colour table) ·
+`sim/screens.script` every screen · `sim/performance.script` the Performance screens
+(`cargo run -p shell --bin shell-sim -- shell/sim/performance.script OUTDIR`; five in
+[`screens/`](screens/) as `perf-*.png`).
 
 Simulator script lines: `at <ms> key k1|k2|k3|k4|power [hold_ms]`, `at <ms> status <json>`,
-`at <ms> event <json>`, `at <ms> phone-pair <name> <check>`, `at <ms> phone-fail`,
-`at <ms> down|up camweb|recorderd|powerd`, `at <ms> boot`, `at <ms> snap <name>`. The fake camweb behaves like the
+`at <ms> event <json>`, `at <ms> sample <json>` (a perfd live sample), `at <ms> phone-pair <name> <check>`, `at <ms> phone-fail`,
+`at <ms> down|up camweb|recorderd|powerd|perfd`, `at <ms> boot`, `at <ms> snap <name>`. The fake camweb behaves like the
 display-file contract (countdown, new code after a failure, `closing` after approval).
 
 ## Boot screen

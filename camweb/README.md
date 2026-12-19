@@ -35,6 +35,7 @@ has no second implementation of any of it. The old unauthenticated routes (`/api
 | Incident hashes | `manifest/{path}` | no: `incident` absent, 501 | signed manifests (all fragments `catch_up`) |
 | Network | `network`, `network/home`, `network/hotspot/rotate` | no: `network` absent, 501 (needs `netd`) | simulated |
 | Update | `update`, `update/package/{sha256}`, `update/install` | no: `update` absent, 501 (needs the updater) | simulated |
+| Performance, telemetry | `performance/*`, `telemetry/{clip_id}` (API.md §17, §8.7) | with `-perfd-socket /tmp/perfd.sock`: proxied to perfd (perf/README.md); off without it | perfd and a simulated GPS run in-process (off with `-mock-phase1`) |
 
 `hello.features` lists what the build can do and clients hide the rest. `-mock-phase1` runs the
 simulator with only the Phase 1 features, to develop against what the real camera will report.
@@ -214,7 +215,7 @@ before v1, the difference is mostly dtt-core's cryptography) and `dist/autorun_c
 Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-mock`, `-mock-dir`,
 and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
 bundle's address and an allowed `Host`), `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security`,
-`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-ctl-socket`, `-display-file`, `-ctl <command>`
+`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-ctl-socket`, `-display-file`, `-ctl <command>`
 (send one control command and exit), `-mock-phase1` and `-voice-builtin`. `-password` is gone.
 
 `-features LIST` (real camera only) replaces `hello.features` with a comma-separated subset of

@@ -48,6 +48,8 @@ enum Out {
 
 struct Conn {
     id: u64,
+    /// Opened with `?performance=1` (API.md §17.2): gets the live `performance` frames.
+    perf: bool,
     tx: mpsc::UnboundedSender<Out>,
     queued: Arc<AtomicUsize>,
     kill: watch::Sender<Option<u16>>,
@@ -80,7 +82,17 @@ fn diff(cur: &Status, changed: &Status) -> Status {
         )*};
     }
     sec!(
-        device, recording, cameras, sd, gps, thermal, power, wifi, activity, update
+        device,
+        recording,
+        cameras,
+        sd,
+        gps,
+        thermal,
+        power,
+        wifi,
+        activity,
+        update,
+        performance
     );
     d
 }
@@ -160,6 +172,30 @@ impl Hub {
             self.history.pop_front();
         }
         Some(v)
+    }
+
+    /// Connections that asked for live performance frames.
+    pub fn performance_listeners(&self) -> usize {
+        self.conns.values().filter(|c| c.perf).count()
+    }
+
+    /// Sends a live `performance` frame (unnumbered, not kept) to the connections that asked
+    /// for it. A connection with more than half the backlog limit waiting skips the frame
+    /// instead of queueing it: live samples are dropped, never a reason to close.
+    pub fn push_performance(&mut self, time: &str, sample: &dtt_core::performance::LiveSample) {
+        if self.performance_listeners() == 0 {
+            return;
+        }
+        let text: Arc<str> = self.stream.performance(time, sample).into();
+        for c in self.conns.values().filter(|c| c.perf) {
+            if c.queued.load(Ordering::Acquire) + text.len() > MAX_BACKLOG / 2 {
+                continue;
+            }
+            c.queued.fetch_add(text.len(), Ordering::AcqRel);
+            if c.tx.send(Out::Text(text.clone())).is_err() {
+                c.queued.fetch_sub(text.len(), Ordering::AcqRel);
+            }
+        }
     }
 
     /// Closes the connection of `kid` with `code`.
@@ -252,6 +288,13 @@ pub fn events(s: Arc<AppState>, req: Request<Incoming>, _: Params) -> BoxFut {
             return upgrade_error(bad_request(format!("subprotocol {SUBPROTOCOL} required")));
         }
         let resume = parse_resume_query(req.uri().query().unwrap_or(""));
+        let perf = s.v1.has("performance")
+            && req
+                .uri()
+                .query()
+                .unwrap_or("")
+                .split('&')
+                .any(|p| p == "performance=1");
         let (id, rx, queued, kill) = {
             let v1 = &s.v1;
             let mut g = v1.lock();
@@ -283,6 +326,7 @@ pub fn events(s: Arc<AppState>, req: Request<Incoming>, _: Params) -> BoxFut {
                 auth.kid.clone(),
                 Conn {
                     id,
+                    perf,
                     tx: tx.clone(),
                     queued: queued.clone(),
                     kill,
@@ -734,6 +778,7 @@ pub fn update_activity(v1: &V1) {
 
 /// Starts the 1 s ticker (windows, display file, clock watch) and the 2 s sampler.
 pub fn start(state: Arc<AppState>) {
+    super::performance::start(&state.v1);
     let s = state.clone();
     tokio::spawn(async move {
         let mut iv = tokio::time::interval(Duration::from_secs(1));

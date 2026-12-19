@@ -93,12 +93,12 @@ const FONTS: &[FontSpec] = &[
         px: 80.0,
         chars: Charset::Only("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz -:"),
     },
-    // Pairing and sign-in codes.
+    // Pairing and sign-in codes; Performance numerals (speed, times: `.`, `:`, `–`).
     FontSpec {
         name: "B104",
         file: "Roboto-Bold-subset.ttf",
         px: 104.0,
-        chars: Charset::Only("0123456789 -"),
+        chars: Charset::Only("0123456789 -.:–"),
     },
     // "DTT OS" on the boot screen (the M3 lockup: Google Sans 700 and 400, 24 px at 240 lines).
     FontSpec {

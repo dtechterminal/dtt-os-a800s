@@ -90,6 +90,18 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         ("", false) => Some(PathBuf::from(hotspot::NETD_SOCKET)),
         (p, false) => Some(PathBuf::from(p)),
     };
+    match (cfg.perfd_socket.as_str(), cfg.mock) {
+        ("none", _) | ("", false) => {}
+        ("", true) if cfg.mock_phase1 => {}
+        ("", true) => v.enable_performance(v1::performance::PerfdCfg {
+            socket: v.data_dir.join("perfd.sock"),
+            mock_speed: Some(1.0),
+        }),
+        (p, _) => v.enable_performance(v1::performance::PerfdCfg {
+            socket: PathBuf::from(p),
+            mock_speed: None,
+        }),
+    }
     v.hotspot = hotspot::HotspotFlags {
         ssid: cfg.hotspot_ssid.clone(),
         bssid: cfg.hotspot_bssid.clone(),

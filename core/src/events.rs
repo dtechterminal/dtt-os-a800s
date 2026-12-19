@@ -62,6 +62,10 @@ pub enum MessageType {
     Event,
     /// Keep-alive with the current `seq`.
     Heartbeat,
+    /// A performance live sample (API.md §17.2): not numbered, never replayed, only on
+    /// connections that asked for `performance=1`. `seq` is the current one, as in
+    /// `heartbeat`.
+    Performance,
     /// A type this client does not know.
     #[serde(other)]
     Unknown,
@@ -107,6 +111,17 @@ impl Message {
             MessageType::Snapshot | MessageType::State => {
                 self.data.as_ref().map(Status::deserialize)
             }
+            _ => None,
+        }
+    }
+
+    /// The live sample of a `performance` message (API.md §17.2).
+    pub fn performance(&self) -> Option<Result<crate::performance::LiveSample, serde_json::Error>> {
+        match self.msg_type {
+            MessageType::Performance => self
+                .data
+                .as_ref()
+                .map(crate::performance::LiveSample::deserialize),
             _ => None,
         }
     }
@@ -160,6 +175,8 @@ section!(
         activity: ActivitySection,
         /// `update`.
         update: UpdateSection,
+        /// `performance` (API.md §17.1).
+        performance: PerformanceSection,
     }
 );
 
@@ -170,7 +187,17 @@ impl Status {
             ($($f:ident),*) => { $( if changed.$f.is_some() { self.$f = changed.$f; } )* };
         }
         take!(
-            device, recording, cameras, sd, gps, thermal, power, wifi, activity, update
+            device,
+            recording,
+            cameras,
+            sd,
+            gps,
+            thermal,
+            power,
+            wifi,
+            activity,
+            update,
+            performance
         );
     }
 }
@@ -377,6 +404,96 @@ section!(
     }
 );
 
+section!(
+    /// `performance` section (API.md §17.1). Changes when the mode, the test state, the GPS or
+    /// accelerometer quality bucket or the lap session changes; live values go in
+    /// [`crate::performance::LiveSample`] instead.
+    PerformanceSection {
+        /// `inactive` (nothing holds performance mode: GPS at its default rate, no samples),
+        /// `idle`, `waiting` (a test is armed but its start condition is not met), `armed`
+        /// (ready: the test starts on the next start condition), `running`, `done`.
+        state: String,
+        /// While `waiting`: `stop`, `slow_down`, `speed_up`, `gps` or `accel_axis`.
+        waiting_for: String,
+        /// The current test setup.
+        test: crate::performance::TestSetup,
+        /// GPS quality.
+        gps: PerfGpsSection,
+        /// Accelerometer.
+        accel: PerfAccelSection,
+        /// Lap timing.
+        lap: PerfLapSection,
+        /// The newest saved result.
+        last_result_id: String,
+    }
+);
+
+section!(
+    /// `performance.gps`.
+    PerfGpsSection {
+        /// Measured fix rate, rounded to 0.5 Hz.
+        rate_hz: f64,
+        /// `none`/`2d`/`3d`.
+        fix: String,
+        /// Satellites in use.
+        satellites: u32,
+        /// `good`, `fair`, `poor` or `none` (§17.4).
+        quality: String,
+        /// Constellation setting (§17.7): `chip` (the chip's own, not changed) or a mode name.
+        mode: String,
+        /// Satellites used per system.
+        used: PerfSatSystems,
+    }
+);
+
+section!(
+    /// `performance.gps.used`: satellites used per system.
+    PerfSatSystems {
+        /// GPS.
+        gps: u32,
+        /// GLONASS.
+        glonass: u32,
+        /// Galileo.
+        galileo: u32,
+        /// BeiDou.
+        bds: u32,
+    }
+);
+
+section!(
+    /// `performance.accel`.
+    PerfAccelSection {
+        /// `absent`, `calibrating` (needs the car standing still), `ready`.
+        state: String,
+        /// Full scale, ±g.
+        range_g: f64,
+        /// Output data rate.
+        rate_hz: f64,
+        /// The forward axis has been learned from GPS (needed for `trigger: accel`).
+        axis_learned: bool,
+    }
+);
+
+section!(
+    /// `performance.lap`.
+    PerfLapSection {
+        /// `off`, `waiting` (session started, before the first crossing), `timing`.
+        state: String,
+        /// The start/finish line, when set.
+        line: crate::performance::LapLine,
+        /// Completed laps in this session.
+        laps: u32,
+        /// Last completed lap.
+        last_lap_s: f64,
+        /// Best lap of this session.
+        best_lap_s: f64,
+        /// The lap the running delta compares with.
+        reference_lap_s: f64,
+        /// `session_best` or `result` (a lap of a saved session).
+        reference: String,
+    }
+);
+
 /// An event (§5.3): the optional history id plus the kind-specific fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -491,6 +608,18 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<String>,
     },
+    /// A performance result was saved (API.md §17.6).
+    PerformanceResult {
+        /// Result id.
+        result_id: String,
+        /// `accel`, `decel` or `lap`.
+        result_kind: String,
+        /// Test time or best lap.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_s: Option<f64>,
+        /// `good`, `fair` or `poor`.
+        quality: String,
+    },
     /// A kind this client does not know.
     #[serde(other)]
     Unknown,
@@ -586,6 +715,14 @@ impl EventStream {
     /// A `heartbeat` frame with the current `seq`.
     pub fn heartbeat(&self, time: &str) -> String {
         self.message(MessageType::Heartbeat, self.last_seq, time, None)
+            .to_json()
+    }
+
+    /// A `performance` frame (API.md §17.2): not numbered, not kept for resume; `seq` is the
+    /// current one.
+    pub fn performance(&self, time: &str, sample: &crate::performance::LiveSample) -> String {
+        let data = serde_json::to_value(sample).expect("sample serialises");
+        self.message(MessageType::Performance, self.last_seq, time, Some(data))
             .to_json()
     }
 
@@ -714,7 +851,7 @@ impl ResumeCursor {
             MessageType::Heartbeat => CursorStep::Heartbeat {
                 behind: !same_stream || self.last_seq.is_none_or(|l| msg.seq > l),
             },
-            MessageType::Unknown => CursorStep::Ignore,
+            MessageType::Performance | MessageType::Unknown => CursorStep::Ignore,
         }
     }
 }
@@ -735,6 +872,34 @@ mod tests {
         assert_eq!(e.kind, EventKind::Unknown);
         let m = Message::parse(r#"{"type":"later","stream":"s","seq":1,"time":"t"}"#).unwrap();
         assert_eq!(m.msg_type, MessageType::Unknown);
+    }
+
+    #[test]
+    fn performance_frames_are_not_numbered() {
+        let mut s = EventStream::with_id("9b4016925a383755".into(), 4);
+        let a = s.push_event(
+            "t",
+            &Event {
+                history_id: None,
+                kind: EventKind::Unknown,
+            },
+        );
+        let sample = crate::performance::LiveSample {
+            speed_mps: 12.5,
+            ..Default::default()
+        };
+        let p = Message::parse(&s.performance("t", &sample)).unwrap();
+        assert_eq!(p.msg_type, MessageType::Performance);
+        assert_eq!(p.seq, 1);
+        assert_eq!(p.performance().unwrap().unwrap().speed_mps, 12.5);
+        let mut c = ResumeCursor::default();
+        c.on_message(&Message::parse(&s.snapshot("t", &Status::default(), false)).unwrap());
+        assert_eq!(c.on_message(&p), CursorStep::Ignore);
+        assert_eq!(c.last_seq, Some(1));
+        // Resume replays only numbered messages.
+        let r = s.connect(Some(("9b4016925a383755", 0)), "t", Status::default);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[1], a);
     }
 
     #[test]

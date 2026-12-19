@@ -29,14 +29,76 @@ Source: official `FW_DR2800.bin` 2.2.30ww and 2.2.31ww (packed 2026-02-04), spli
 
 ## GPS and motion sensors (measured on the owner's A800S, 19 Dec 2026, lab11)
 
-- GPS: on `/dev/ttyS3` at 115200 baud, held by `cardv`. It answers `$PCAS06` with `$GPTXT,01,01,02,SW=URANUS5,V5.3.0.0` (Unicore firmware; CASIC-style `$PCAS` commands).
+- GPS: on `/dev/ttyS3` at 115200 baud, held by `cardv`. It answers `$PCAS06` with `$GPTXT,01,01,02,SW=URANUS5,V5.3.0.0`. **Corrected 19 Dec 2026:** an earlier version of this page said "Unicore firmware". The evidence points to a CASIC-protocol receiver instead. `$PCAS02` (rate), `$PCAS04` (constellations) and `$PCAS06` (identity) are commands of the CASIC multi-mode receiver protocol of Hangzhou Zhongke Microelectronics, which the AT6558 chip family and modules such as the ATGM336H use; their datasheets point to that protocol document. Unicore's receivers use their own `$CFG…` command set. So this is most likely an AT6558-class chip (ATGM336H-type module), not Unicore. Not confirmed: the chip's boot banner (`$GPTXT` lines with `MA=`, `IC=`, `MO=`) or the other `$PCAS06,<n>` replies would settle it. That is a camera check, below.
 - Default output: NMEA 4.1 at **2 Hz** (`hhmmss.000` / `.500`), with GPS + BeiDou (`$GNRMC`, `$GNGGA`, `$GNGLL`, two `$GNGSA` with system IDs 1 and 4, `$GPGSV`, `$BDGSV`). That is about 235 bytes an epoch with no fix.
 - `$PCAS02,100*1E` switched it to **10 Hz**: a steady 10 fixes a second for 10 s, measured without a fix. `$PCAS02,500*1A` put it back to 2 Hz. Nothing was saved (`$PCAS00` was not sent), so a power cycle restores the default. 10 Hz with a fix and moving is not measured yet.
 - The stock GPS log (`GPSData*.txt`) records once a second, in whole seconds, so it uses half the chip's default rate.
-- Accelerometer: **mCube MC3413** on i2c-2 at 0x4c (product code `0x3B` = 0x10; mode `0x07` = 0xc1, rate `0x08` = 0x00, output config `0x20` = 0x04, not yet decoded against the datasheet). It is driven by `comGsnr.ko` (`/dev/gsensor`, `I2C_NUM=2`, `LEVEL=1`).
+- Accelerometer: **mCube MC3413** on i2c-2 at 0x4c (product code `0x3B` = 0x10). It is driven by `comGsnr.ko` (`/dev/gsensor`, `I2C_NUM=2`, `LEVEL=1`). Decoded against the MC3413 datasheet (APS-048-0029 v1.7 §11; `perf/src/accel.rs`):
+  - MODE `0x07` = 0xc1: WAKE, interrupt pin push-pull, active high.
+  - SRTFR `0x08` = 0x00: **32 Hz** output data rate, tap detection off.
+  - OUTCFG `0x20` = 0x04: **±2 g, 12 bits, 1024 LSB/g**.
+  - Samples are in `0x0D`–`0x12`, little-endian 16-bit.
+
+  ±2 g clips any axis above 2 g. That is enough for braking and cornering plus gravity, but not for kerb strikes.
 - The `da380_acc` entry at i2c-2 0x27 is a driver candidate with no chip behind it: reads time out and `i2cdetect` sees nothing there.
 - No gyro chip answers on I2C. `mi_gyro.ko` and `/dev/mi_gyro` are loaded anyway.
 - Other I2C devices: GT911 touch at i2c-0 0x5d, and the IP6303 power chip at i2c-2 0x30 (in use).
+
+## Performance mode: camera checks (planned, not yet run)
+
+perfd and the GPS mux (DECISIONS D20, proposed) need these measured on the camera. Nothing below has been run yet; each item says what will be run. Rules: no `$PCAS00` (save to flash) at any point, and no writes to the MC3413.
+
+**GPS identity.**
+- Send `$PCAS06,0` … `$PCAS06,5` through the mux socket and record the `$GPTXT` replies.
+- Catch the boot banner by reading the UART during a cold power-up.
+- Expected for a CASIC chip: `MA=CASIC`, `IC=AT6558…`, `SW=URANUS5…`.
+
+**10 Hz under load.** With a fix and moving, check four things at `$PCAS02,100`:
+- that 10 Hz holds (`perfd gps --rate 10 --seconds 60`);
+- the bytes per epoch;
+- that the 115200 baud UART keeps up (it carries about 11.5 KB/s; GSV for three constellations at 10 Hz is the risk);
+- that cardv's log still gets its 1 Hz from the 2 Hz decimated copy.
+
+**pty sharing with cardv.**
+- Check that `devpts` is mounted.
+- Check that `/dev/ttyS3` can be renamed and symlinked.
+- Check that cardv opens the pty and keeps logging (`ls -l /proc/<cardv>/fd`, `GPSData*.txt` growing).
+- Check that the burnt-in speed still updates.
+- Check that removing the mux restores the node.
+
+**Accelerometer rate.**
+- Read `0x0D`–`0x12` in a loop with combined `I2C_RDWR` transfers, alongside `comGsnr`. Count distinct samples a second (duplicates mean the loop outran the 32 Hz ODR).
+- Record the transfer time and any EBUSY or NAK errors while cardv's driver polls.
+- No register writes: the rate cannot go above 32 Hz without changing SRTFR, which belongs to cardv's G-sensor.
+- So fused output runs at 32 Hz, not the 100 Hz first asked for.
+
+## Constellations
+
+**Observed (bench, no fix, 19 Dec 2026):** GPS + BeiDou. Two `$GNGSA` with system ids 1 and 4, `$GPGSV` and `$BDGSV`, and no `$GLGSV`.
+
+CASIC `$PCAS04,<n>` selects the constellations, and the change is volatile when `$PCAS00` is not sent:
+
+| n | Constellations |
+|---|---|
+| 1 | GPS |
+| 2 | BeiDou |
+| 3 | GPS + BeiDou (the power-on mode here) |
+| 4 | GLONASS |
+| 5 | GPS + GLONASS |
+| 6 | BeiDou + GLONASS |
+| 7 | GPS + BeiDou + GLONASS |
+
+No Galileo value is known for this firmware.
+
+**Planned check (bench, through the mux):**
+1. Record the current mode (the GSA system ids and GSV talkers).
+2. `mode 7`: check whether `$GLGSV` and a GSA with system id 2 appear, and whether 10 Hz still holds.
+3. Try `$PCAS04` values above 7 for a Galileo option, looking for `$GAGSV` or system id 3.
+4. Restore with `mode chip` (`$PCAS04,3`).
+
+**Drive (needs the owner):**
+- Run `perfd gps --rate 10 --alternate gps_bds,gps_bds_glonass --every 60 --seconds 1800 --log /mnt/mmc/DTT/gnss.csv`. It logs a row a second with satellites used and in view per system, HDOP, GST accuracy and the time to the first valid fix after each switch.
+- The mode with more satellites used and lower HDOP, while still holding 10 Hz, becomes the Performance default (API.md §17.7). Until then the default is `chip`.
 
 ## Display
 

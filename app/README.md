@@ -649,6 +649,74 @@ Where a later decision differs from a board, the decision wins:
 - **Widget** is 2×2: recording, storage and heat when connected, last seen and Connect when not. It
   uses the launcher's font and follows the phone's dark or light mode.
 
+## Performance and video overlays (plan, not built)
+
+The camera side is done and host-tested; nothing here is built in the app yet:
+- API.md §17 (Performance) and §8.7 (clip telemetry);
+- dtt-core has every call (`performance*`, `lap_*`, `performance_results`, `export_performance_result`, `clip_telemetry*`, `set_performance_gps_mode`, `open_events_performance`) with UniFFI wrappers;
+- camweb in mock mode runs perfd with a simulated drive, so every screen can be built against it.
+
+The name is "Performance" and the look is Draft 3. No third-party product names, logos or styling.
+
+**Where it lives.**
+- A *Performance* entry on the Home hub, as a grouped row with a blob icon (`rocket_launch`). It shows only when `hello.features` has `performance`.
+- Four screens:
+  - Live;
+  - Tests (presets plus custom speeds in the user's unit);
+  - Laps;
+  - Results (list, detail, export).
+
+**Live.**
+- A big Google Sans Flex numeral for speed (wide, heavy optical size), with max and average under it.
+- `g_long`/`g_lat` as a small friction circle once `g_source` is `accel`.
+- GPS rate and satellites as a chip.
+- The four test-state colours from API.md §17.4 (waiting amber, armed green, running blue, done white, poor red) on one status pill, in the same places as on the camera.
+- Data comes from `open_events_performance()` frames. The app holds performance mode just by having that socket open while the screen is visible (UI-10 lifecycle rules: nothing in the background).
+
+**Tests.**
+- Preset cards, plus a custom sheet: kind, start and end speed, rollout, and the trigger (speed or accelerometer).
+- `set_performance_test` and `performance_arm`.
+- While armed, the screen follows `performance.state` and `waiting_for` with the camera's wording (STOP, SLOW DOWN, SPEED UP, NO GPS, CALIBRATE, READY).
+- The result card shows time, distance, MFDD (deceleration), quality with its notes, and `timing` (GPS or fused).
+
+**Laps.**
+- Set the line here or from a saved line; start and stop.
+- The current lap clock, delta bar (ahead green, behind red), and last and best laps.
+- The reference picker comes from saved sessions (`lap_reference_set`).
+
+**Results.**
+- A paged list (`performance_results`).
+- Detail: the speed–time and speed–distance trace (`performance_result(id, 2000)`), laps, and the clips it covers. Tapping a clip opens the Viewer at `clip_from_s`.
+- Export to CSV or VBO through the share sheet.
+- Delete asks for the S9 check.
+
+**Overlays (burnt in on the phone).** The four presets: Clean, Evidence, Performance and Trip.
+- Data: `clip_telemetry(clip_id)`, the parsed sidecar with records, marks and fused samples. Map each record to clip time with `t_ms + offset_ms − clip_start_local`. Interpolate between fixes for each video frame; use the fused lines for speed and g when present.
+- Evidence:
+  - date and time from the camera clock;
+  - position;
+  - speed;
+  - heading;
+  - satellites and accuracy;
+  - the clip id.
+- Performance:
+  - speed;
+  - g;
+  - the test timer from `test_start`/`test_end` marks;
+  - lap time and delta from `lap` marks.
+- Trip: speed, distance and a small map trace.
+- Clean: none.
+- The export is a Media3 Transformer composition with an overlay effect, and the original clip is never changed.
+
+**Not planned for the first cut.**
+- Sector times (not in API v1).
+- Editing lines on a map.
+- Comparing two sessions side by side.
+
+**Needs.**
+- A phone for everything above.
+- A drive for real data (the simulated drive covers the UI).
+
 ## Material 3 Expressive (material3 1.5.0)
 
 Checked against the release notes

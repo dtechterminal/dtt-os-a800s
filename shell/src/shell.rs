@@ -27,6 +27,8 @@ pub enum Service {
     Powerd,
     /// The netd feed (proposed `/tmp/netd.sock`; Phase 1: stockbridge): `wifi-details`.
     Netd,
+    /// perfd (`/tmp/perfd.sock`, CONTRACTS "perfd socket"): Performance mode.
+    Perfd,
 }
 
 /// One-line commands with one JSON line back.
@@ -132,7 +134,7 @@ pub struct Msg {
 }
 
 /// Screens on the navigation stack.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
     /// Driving overlay.
     Driving,
@@ -173,6 +175,8 @@ pub enum Screen {
         /// Auto-close time (monotonic ms).
         until: Option<u64>,
     },
+    /// Performance mode ([`crate::perf`]).
+    Performance(crate::perf::View),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +203,7 @@ enum RowAction {
     ForgetAll,
     LoginOpen,
     WifiDetails,
+    Performance,
 }
 
 /// Time as the controller sees it.
@@ -273,6 +278,10 @@ pub struct Shell {
     pair_cancelled: bool,
     clock: Option<String>,
     boot: Option<Boot>,
+    /// Performance mode data (perfd's feed).
+    pub perf: crate::perf::Model,
+    /// When the last `hold` went to perfd (monotonic ms) while a Performance screen shows.
+    perf_hold_at: Option<u64>,
     /// Lines describing what happened (simulator trace).
     pub log: Vec<String>,
 }
@@ -325,6 +334,8 @@ impl Shell {
             pair_cancelled: false,
             clock: None,
             boot: None,
+            perf: crate::perf::Model::default(),
+            perf_hold_at: None,
             log: Vec::new(),
         }
     }
@@ -556,6 +567,7 @@ impl Shell {
             .and_then(|p| p.shutdown_in_s)
             .is_some();
         self.status.merge(data);
+        self.perf.merge(data);
         if !before_shutdown && self.overlay() == Some(Overlay::Shutdown) {
             self.wake();
         }
@@ -563,9 +575,26 @@ impl Shell {
         self.render();
     }
 
+    /// A live Performance sample from perfd's feed (drawn at the next second, not now).
+    pub fn on_perf_sample(&mut self, sample: &Value, now: Now) {
+        self.now = now;
+        self.perf.on_sample(sample);
+    }
+
+    /// A feed went away: forget its section, so no stale value stays on screen.
+    pub fn forget(&mut self, section: &str) {
+        self.status.clear(section);
+        if section == "performance" {
+            self.perf.forget();
+        }
+    }
+
     /// An event from a local service (API §5.3 `data`).
     pub fn on_event(&mut self, ev: &Value, now: Now) {
         self.now = now;
+        if self.perf.on_event(ev) && matches!(self.screen(), Screen::Performance(_)) {
+            self.wake();
+        }
         match ev["kind"].as_str().unwrap_or("") {
             "gsensor" => self.toast(Tone::Neutral, Icon::Lock, "Event recorded"),
             "moment_marked" => self.toast(Tone::Neutral, Icon::Lock, "Moment saved"),
@@ -736,6 +765,67 @@ impl Shell {
             .and_then(parse_rfc3339)
             .map(|s| (self.now.unix_s - s).max(0));
         self.clock = clock_text(self.now.unix_s);
+        self.perf.second();
+        self.perf_hold();
+    }
+
+    /// While a Performance screen shows, perfd keeps the GPS at 10 Hz (`hold`, renewed every
+    /// 10 s for 30 s); leaving lets it go back to the recorder's rate.
+    fn perf_hold(&mut self) {
+        let on = matches!(self.screen(), Screen::Performance(_)) && self.screen_on;
+        let now = self.now.mono_ms;
+        match (on, self.perf_hold_at) {
+            (true, Some(t)) if now.saturating_sub(t) < 10_000 => {}
+            (true, _) => {
+                self.perf_hold_at = Some(now);
+                let _ = self.call(Service::Perfd, "hold shell 30");
+            }
+            (false, Some(_)) => {
+                self.perf_hold_at = None;
+                let _ = self.call(Service::Perfd, "release shell");
+            }
+            (false, None) => {}
+        }
+    }
+
+    /// Carries out what a Performance key asked for.
+    fn perf_effects(&mut self, effects: Vec<crate::perf::Effect>) {
+        use crate::perf::{Effect, View};
+        for e in effects {
+            match e {
+                Effect::Send { cmd, ok } => match self.call(Service::Perfd, &cmd) {
+                    Ok(_) => {
+                        if let Some(n) = ok {
+                            self.toast(Tone::Neutral, Icon::Check, n);
+                        }
+                    }
+                    Err(code) => {
+                        self.toast(Tone::Amber, Icon::Warning, crate::perf::error_text(&code));
+                        return;
+                    }
+                },
+                Effect::Push(v) => self.push(Screen::Performance(v)),
+                Effect::Replace(v) => self.set_top(Screen::Performance(v)),
+                Effect::Pop => self.pop(),
+                Effect::History => match self.call(Service::Perfd, "results 8") {
+                    Ok(v) => {
+                        let items = v["items"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|i| serde_json::from_value(i.clone()).ok())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        self.push(Screen::Performance(View::History { items, sel: 0 }));
+                    }
+                    Err(code) => {
+                        self.toast(Tone::Amber, Icon::Warning, crate::perf::error_text(&code))
+                    }
+                },
+            }
+        }
+        self.perf_hold();
     }
 
     /// The next time [`Shell::on_timer`] must run (monotonic ms).
@@ -803,6 +893,15 @@ impl Shell {
         }
         match self.screen().clone() {
             Screen::Driving => self.driving_gesture(g),
+            Screen::Performance(v) => {
+                let unit = self.settings.speed_unit;
+                let e = match g {
+                    Gesture::Short(k) => crate::perf::on_key(&v, k, false, &self.perf, unit),
+                    Gesture::Long(k) => crate::perf::on_key(&v, k, true, &self.perf, unit),
+                    _ => Vec::new(),
+                };
+                self.perf_effects(e);
+            }
             Screen::Menu { sel } => {
                 if let Gesture::Short(k) = g {
                     match k {
@@ -1194,6 +1293,10 @@ impl Shell {
                     None,
                 ),
             },
+            RowAction::Performance => {
+                self.push(Screen::Performance(crate::perf::View::Live));
+                self.perf_hold();
+            }
             RowAction::WifiDetails => {
                 self.fetch_passphrase();
                 self.push(Screen::WifiDetails);
@@ -1248,6 +1351,7 @@ impl Shell {
                         row("Rear camera", cam(st.cameras.as_ref().map(|c| &c.rear))),
                         RowAction::None,
                     ),
+                    (row("Performance", String::new()), RowAction::Performance),
                     (
                         row(
                             "DTT OS logo",
@@ -1795,6 +1899,20 @@ impl Shell {
         }
         match self.screen() {
             Screen::Driving => (self.driving_widgets(), Rgba::CLEAR, false),
+            Screen::Performance(v) => {
+                let note = self.toast.as_ref().map(|(b, _)| b.text.as_str());
+                (
+                    crate::perf::widgets(
+                        v,
+                        &self.perf,
+                        self.settings.speed_unit,
+                        self.clock.as_deref(),
+                        note,
+                    ),
+                    crate::perf::style::BG,
+                    true,
+                )
+            }
             Screen::Menu { sel } => {
                 let tiles: Vec<Tile> = TILES
                     .iter()
