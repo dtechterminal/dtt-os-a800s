@@ -19,6 +19,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.testng.annotations.AfterMethod
 import org.testng.annotations.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -59,6 +60,33 @@ class TripsViewModelTest {
         }
         assertFalse(vm.ui.value.loading)
         assertTrue(vm.ui.value.trips.isNotEmpty())
+        rig.manager.release(Want.UI)
+        advanceUntilIdle()
+    }
+
+    /** A reconnect redoes the trips without fetching the unchanged logs again. */
+    @Test
+    fun unchangedLogsAreFetchedOnce() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        val fetched = mutableListOf<String>()
+        val counting = object : CameraRepository by rig.fake {
+            override suspend fun gpsTrack(name: String): List<GpsLines.Line.Point> = rig.fake.gpsTrack(name).also { fetched += name }
+        }
+        val trips = TripsRepository(counting, rig.manager, backgroundScope)
+        rig.manager.want(Want.UI)
+        advanceTimeBy(100)
+        val first = trips.trips()
+        val logs = rig.fake.gpsLogs().size
+        assertEquals(logs, fetched.size)
+        rig.manager.release(Want.UI)
+        advanceTimeBy(20_000)
+        rig.manager.want(Want.UI)
+        advanceTimeBy(100)
+        assertIs<ConnectionState.Connected>(rig.manager.connection.value)
+        assertEquals(first.map { it.start }, trips.trips().map { it.start })
+        assertEquals(logs, fetched.size, "nothing fetched again")
         rig.manager.release(Want.UI)
         advanceUntilIdle()
     }
