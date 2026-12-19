@@ -630,9 +630,12 @@ const FRONT_VPE_IN: ChnPort = ChnPort {
     chn: 0,
     port: 0,
 };
+/// The rear's VIF output as a bind source. The device is the VIF device (2), not 0: cardv binds
+/// `{VIF, 2, 8, 0}` (its MI trace, CAMERA-ISSUES R7); with device 0 the port never got a VIF
+/// pipe ("chn 8 pipe 255") and every rear frame failed.
 const REAR_VIF: ChnPort = ChnPort {
     module: module::VIF,
-    dev: 0,
+    dev: 2,
     chn: 8,
     port: 0,
 };
@@ -971,6 +974,15 @@ pub fn set_rear_mirror(a: &Api, mirror: bool) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::policy::targets;
+
+    #[test]
+    fn rear_binds_from_vif_device_2() {
+        // As cardv does (MI trace, CAMERA-ISSUES R7); the VIF device of the rear pad is 2.
+        assert_eq!(
+            (REAR_VIF.module, REAR_VIF.dev, REAR_VIF.chn, REAR_VIF.port),
+            (module::VIF, 2, 8, 0)
+        );
+    }
 
     #[test]
     fn front_modes() {
