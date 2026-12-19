@@ -1,0 +1,354 @@
+//! The recorder switch (supervisor/README.md "Recorder switch") and `reboot_on_exit`.
+
+use std::path::{Path, PathBuf};
+
+use dtt_supervisor::config::{Config, ServiceSpec};
+use dtt_supervisor::core::{After, Exit, Spawner, State, Supervisor, System, Watchdog};
+use dtt_supervisor::recorder::{Choice, choose, select, value};
+
+#[derive(Default)]
+struct Fake {
+    next: u32,
+    spawned: Vec<String>,
+}
+impl Spawner for Fake {
+    fn spawn(&mut self, spec: &ServiceSpec, _exec: &[String]) -> Result<u32, String> {
+        self.next += 1;
+        self.spawned.push(spec.name.clone());
+        Ok(100 + self.next)
+    }
+    fn signal(&mut self, _pid: u32, _sig: i32) {}
+}
+impl Watchdog for Fake {
+    fn pet(&mut self) {}
+}
+#[derive(Default)]
+struct Reboots(u32);
+impl System for Reboots {
+    fn reboot(&mut self) {
+        self.0 += 1;
+    }
+}
+
+const ONCE: &str = r#"
+[supervisor]
+socket = "/run/x.sock"
+
+[[service]]
+name = "recorderd"
+exec = ["/bin/sh", "/usr/sbin/dtt-recorderd"]
+critical = true
+restart = "never"
+reboot_on_exit = true
+stable_s = 120
+
+[[service]]
+name = "camweb"
+exec = ["/usr/bin/camweb"]
+"#;
+
+fn pid(s: &Supervisor, name: &str) -> u32 {
+    match s
+        .services
+        .iter()
+        .find(|x| x.spec.name == name)
+        .unwrap()
+        .state
+    {
+        State::Running { pid, .. } | State::Stopping { pid, .. } => pid,
+        st => panic!("{name} is {st:?}"),
+    }
+}
+
+#[test]
+fn switch_values_and_choices() {
+    let text = "# lab\n recorder = recorderd \nsd=/mnt/mmc/dtt-test/v16\n";
+    assert_eq!(value(text, "recorder"), Some("recorderd"));
+    assert_eq!(value(text, "sd"), Some("/mnt/mmc/dtt-test/v16"));
+    assert_eq!(value("#recorder=recorderd", "recorder"), None);
+
+    let on = Some("recorder=recorderd\n");
+    assert_eq!(choose(None, None, 2), Choice::Stock(None));
+    assert_eq!(choose(Some("recorder=cardv"), None, 2), Choice::Stock(None));
+    assert_eq!(choose(Some(""), Some("0"), 2), Choice::Stock(None));
+    assert_eq!(choose(on, None, 2), Choice::Recorderd(1));
+    assert_eq!(choose(on, Some("1\n"), 2), Choice::Recorderd(2));
+    assert!(matches!(choose(on, Some("2"), 2), Choice::Stock(Some(_))));
+    // An unreadable count is the safe side: cardv.
+    assert!(matches!(choose(on, Some("x"), 2), Choice::Stock(Some(_))));
+}
+
+#[test]
+fn an_exit_of_a_once_per_boot_service_reboots_but_a_requested_stop_does_not() {
+    let mut s = Supervisor::new(Config::parse(ONCE).unwrap(), "a", 0);
+    let (mut sp, mut wd) = (Fake::default(), Fake::default());
+    s.tick(0, &mut sp, &mut wd);
+    assert!(!s.take_reboot());
+    // A crash: one reboot, and no second start.
+    s.on_exit(pid(&s, "recorderd"), Exit::Signal(11), 5_000);
+    assert!(s.take_reboot());
+    assert!(!s.take_reboot(), "asked once");
+    s.tick(100_000, &mut sp, &mut wd);
+    assert_eq!(sp.spawned.iter().filter(|n| *n == "recorderd").count(), 1);
+    assert_eq!(
+        s.services
+            .iter()
+            .find(|x| x.spec.name == "recorderd")
+            .unwrap()
+            .state,
+        State::Stopped
+    );
+
+    // A clean exit 0 counts too: the recorder must run.
+    let mut s = Supervisor::new(Config::parse(ONCE).unwrap(), "a", 0);
+    s.tick(0, &mut sp, &mut wd);
+    s.on_exit(pid(&s, "recorderd"), Exit::Code(0), 5_000);
+    assert!(s.take_reboot());
+
+    // Shutdown stops it: no reboot from the supervisor (init is already rebooting).
+    let mut s = Supervisor::new(Config::parse(ONCE).unwrap(), "a", 0);
+    s.tick(0, &mut sp, &mut wd);
+    let p = pid(&s, "camweb");
+    s.begin_shutdown(1_000, &mut sp);
+    s.on_exit(p, Exit::Signal(15), 1_100);
+    s.tick(1_100, &mut sp, &mut wd);
+    s.on_exit(pid(&s, "recorderd"), Exit::Signal(15), 1_200);
+    assert!(!s.take_reboot());
+    assert!(s.shutdown_complete());
+}
+
+#[test]
+fn a_once_per_boot_service_refuses_start_and_restart_requests() {
+    let mut s = Supervisor::new(Config::parse(ONCE).unwrap(), "a", 0);
+    let (mut sp, mut wd, mut sys) = (Fake::default(), Fake::default(), Reboots::default());
+    s.tick(0, &mut sp, &mut wd);
+    for op in ["restart", "start"] {
+        let line = format!(r#"{{"op":"{op}","name":"recorderd"}}"#);
+        let After::Reply(r) = s.request(&line, 10, &mut sp, &mut sys) else {
+            panic!("{op}");
+        };
+        assert!(r.contains("once per boot"), "{op}: {r}");
+    }
+    assert_eq!(sp.spawned.iter().filter(|n| *n == "recorderd").count(), 1);
+    // Other services restart as before.
+    let After::Reply(r) = s.request(r#"{"op":"restart","name":"camweb"}"#, 10, &mut sp, &mut sys)
+    else {
+        panic!()
+    };
+    assert!(r.contains("true"), "{r}");
+    assert_eq!(sys.0, 0);
+}
+
+#[test]
+fn reboot_on_exit_needs_restart_never() {
+    let bad = ONCE.replace("restart = \"never\"\n", "");
+    assert!(Config::parse(&bad).unwrap_err().contains("reboot_on_exit"));
+}
+
+/// A switch on files in a temporary directory; returns (primary config, dir).
+fn switch_files(tag: &str, alt: &str) -> (Config, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("recorder-switch-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("services-recorderd.toml"), alt).unwrap();
+    let primary = format!(
+        r#"
+[supervisor]
+socket = "/run/x.sock"
+[supervisor.recorder]
+file = "{d}/recorder"
+config = "{d}/services-recorderd.toml"
+attempts = "{d}/recorder.attempts"
+
+[[service]]
+name = "cardv"
+exec = ["/usr/bin/cardv-wrapper"]
+critical = true
+"#,
+        d = dir.display()
+    );
+    (Config::parse(&primary).unwrap(), dir)
+}
+
+fn names(c: &Config) -> Vec<&str> {
+    c.services.iter().map(|s| s.name.as_str()).collect()
+}
+
+fn read(p: &Path) -> Option<String> {
+    std::fs::read_to_string(p).ok()
+}
+
+#[test]
+fn select_counts_attempts_falls_back_and_clears_once_settled() {
+    let (primary, dir) = switch_files("count", ONCE);
+    let attempts = dir.join("recorder.attempts");
+
+    // No switch file: cardv, nothing written.
+    let (c, w) = select(primary.clone());
+    assert_eq!(names(&c), ["cardv"]);
+    assert!(w.is_none());
+    assert!(read(&attempts).is_none());
+
+    std::fs::write(dir.join("recorder"), "recorder=recorderd\n").unwrap();
+    let (c, w) = select(primary.clone());
+    assert_eq!(names(&c), ["recorderd", "camweb"]);
+    assert_eq!(read(&attempts).as_deref(), Some("1\n"));
+    let w = w.unwrap();
+    assert_eq!(w.service, "recorderd");
+    assert_eq!(w.stable_ms, 120_000);
+
+    // Not settled yet: the count stays, and the runtime wakes when it may be.
+    let mut wake = u64::MAX;
+    assert!(!w.check(Some(100_000), 200_000, &mut wake));
+    assert_eq!(wake, 220_000);
+    assert!(!w.check(None, 200_000, &mut wake));
+    assert_eq!(read(&attempts).as_deref(), Some("1\n"));
+
+    // The next boot is attempt 2, then cardv until someone removes the count.
+    let (c, _) = select(primary.clone());
+    assert_eq!(names(&c), ["recorderd", "camweb"]);
+    assert_eq!(read(&attempts).as_deref(), Some("2\n"));
+    let (c, w) = select(primary.clone());
+    assert_eq!(names(&c), ["cardv"]);
+    assert!(w.is_none());
+    assert_eq!(read(&attempts).as_deref(), Some("2\n"));
+
+    // Settled: the count goes, so the next boot starts from attempt 1 again.
+    std::fs::remove_file(&attempts).unwrap();
+    let (_, w) = select(primary.clone());
+    let mut wake = u64::MAX;
+    assert!(w.unwrap().check(Some(120_000), 130_000, &mut wake));
+    assert!(read(&attempts).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn select_keeps_cardv_when_recorderds_file_is_bad() {
+    // Invalid file.
+    let (primary, dir) = switch_files("bad", "not toml [");
+    std::fs::write(dir.join("recorder"), "recorder=recorderd\n").unwrap();
+    let (c, w) = select(primary);
+    assert_eq!(names(&c), ["cardv"]);
+    assert!(w.is_none());
+    assert!(read(&dir.join("recorder.attempts")).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A file without the recorderd service.
+    let (primary, dir) = switch_files("nosvc", &ONCE.replace("\"recorderd\"", "\"other\""));
+    std::fs::write(dir.join("recorder"), "recorder=recorderd\n").unwrap();
+    let (c, _) = select(primary);
+    assert_eq!(names(&c), ["cardv"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The image's services.toml and the services-recorderd.toml post-build.sh makes from it with
+/// os/board/a800s/recorder-services: the switch points at it, and it runs recorderd once per
+/// boot in place of cardv, with everything else the same.
+#[test]
+fn image_switch_file_runs_recorderd_in_place_of_cardv() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let path = format!("{os}/rootfs_overlay/etc/dtt/services.toml");
+    let stock = Config::load(Path::new(&path)).unwrap();
+    let sw = stock.supervisor.recorder.as_ref().expect("switch");
+    assert_eq!(sw.file, Path::new("/data/recorder"));
+    assert_eq!(sw.config, Path::new("/etc/dtt/services-recorderd.toml"));
+    assert_eq!(sw.service, "recorderd");
+    assert_eq!(sw.max_attempts, 2);
+
+    let out = std::process::Command::new("sh")
+        .arg(format!("{os}/recorder-services"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let c = Config::parse(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    assert!(c.supervisor.recorder.is_none());
+    assert_eq!(c.supervisor.socket, stock.supervisor.socket);
+    let rec = c.services.iter().find(|s| s.name == "recorderd").unwrap();
+    assert!(rec.critical && rec.reboot_on_exit);
+    assert_eq!(rec.exec, ["/bin/sh", "/usr/sbin/dtt-recorderd"]);
+    assert_eq!(rec.env, ["LD_LIBRARY_PATH=/customer/.vendor/lib"]);
+    // Same services, same order, with recorderd where cardv was and no stockbridge.
+    let want: Vec<&str> = names(&stock)
+        .into_iter()
+        .filter(|n| *n != "stockbridge")
+        .map(|n| if n == "cardv" { "recorderd" } else { n })
+        .collect();
+    assert_eq!(names(&c), want);
+    let web = c.services.iter().find(|s| s.name == "camweb").unwrap();
+    assert_eq!(
+        &web.exec[..3],
+        ["/usr/bin/camweb", "-recorderd-live", "/tmp/recorderd.sock"]
+    );
+    assert!(
+        c.services
+            .iter()
+            .all(|s| !s.after.iter().chain(&s.requires).any(|a| a == "cardv"))
+    );
+    let camweb_rules = &c.supervisor.control["camweb"];
+    assert!(camweb_rules.contains(&"reboot".to_string()));
+    assert!(
+        camweb_rules
+            .iter()
+            .all(|r| !r.contains("cardv") && !r.contains("recorderd"))
+    );
+}
+
+/// dtt-recorderd records where /data/recorder's `sd=` says, only on the card.
+#[test]
+fn recorderd_wrapper_records_on_the_card_only() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    // The SD lines of the script, run on their own against a switch file.
+    let start = script
+        .find("if [ -z \"$SD\" ] && [ -f \"$SWITCH\" ]")
+        .unwrap();
+    let end = script
+        .find("if mountpoint -q /mnt/mmc; then\n\tmkdir")
+        .unwrap();
+    let part = &script[start..end];
+    let dir = std::env::temp_dir().join(format!("recorderd-sd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sw = dir.join("recorder");
+    let cases = [
+        (None, "", "/mnt/mmc"),
+        (Some("recorder=recorderd\n"), "", "/mnt/mmc"),
+        (
+            Some("recorder=recorderd\nsd = /mnt/mmc/dtt-test/v16\n"),
+            "",
+            "/mnt/mmc/dtt-test/v16",
+        ),
+        (Some("sd=/etc\n"), "", "/mnt/mmc"),
+        (Some("sd=/mnt/mmc/../etc\n"), "", "/mnt/mmc"),
+        (Some("sd=/mnt/mmcblk\n"), "", "/mnt/mmc"),
+        (
+            Some("sd=/mnt/mmc/x\n"),
+            "/mnt/mmc/dtt-test/lab",
+            "/mnt/mmc/dtt-test/lab",
+        ),
+    ];
+    for (text, arg, want) in cases {
+        let _ = std::fs::remove_file(&sw);
+        if let Some(t) = text {
+            std::fs::write(&sw, t).unwrap();
+        }
+        let prog = format!(
+            "SD='{arg}'; SWITCH='{}'\n{part}echo \"=$SD\"\n",
+            sw.display()
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let got = stdout.lines().last().unwrap_or("").trim_start_matches('=');
+        assert_eq!(got, want, "{text:?} {arg:?}: {stdout}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

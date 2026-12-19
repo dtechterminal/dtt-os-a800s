@@ -1,0 +1,91 @@
+#!/bin/sh
+# recorder-services [--lab] SERVICES_TOML: prints SERVICES_TOML with recorderd recording in
+# place of cardv (docs/RECORDERD-VALIDATION.md G6, os/README.md "Recorder switch").
+#
+# Without --lab: /etc/dtt/services-recorderd.toml of every image, the file the recorder switch
+# (supervisor/README.md "Recorder switch") runs when /data/recorder selects recorderd. The
+# `recorderd` service (/usr/sbin/dtt-recorderd, recorderd from the image) is critical and
+# `reboot_on_exit`: it starts once per boot (a second MI start in one boot is not known to be
+# safe, docs/CAMERA-ISSUES.md R5, R8), and if it exits the supervisor reboots the camera; the
+# switch falls back to cardv after two boots in a row in which it did not settle.
+#
+# With --lab: images built with DTT_LAB_RECORDER=1 (os/README.md "Debug image: lab access"):
+# the service runs /usr/sbin/dtt-lab-recorderd (recorderd from the card, recording under
+# /mnt/mmc/dtt-test/), is not critical and is never restarted, and nothing reboots: the camera
+# stays reachable over SSH while it is down.
+#
+# Both:
+# - LD_LIBRARY_PATH as cardv's (libmi_ai opens its voice library by bare name).
+# - `stockbridge` (Phase 1 stand-in that serves /tmp/recorderd.sock from cardv's files) goes:
+#   recorderd serves that socket itself.
+# - `after = ["cardv"]` follows the rename. camweb's `restart:cardv` control rule goes (not
+#   renamed: restarting recorderd would be a second MI start).
+# - camweb's live view relays recorderd's frames (`-recorderd-live`): there is no cardv RTSP
+#   stream (docs/RECORDERD-VALIDATION.md G1).
+# - The `[supervisor.recorder]` table goes: the switch is read from the cardv file only.
+# Comment lines directly above a dropped block go with it. POSIX awk only (the tests run it on
+# the build machine).
+set -eu
+LAB=0
+if [ "${1:-}" = "--lab" ]; then
+	LAB=1
+	shift
+fi
+[ $# -eq 1 ] || { echo "usage: $0 [--lab] SERVICES_TOML" >&2; exit 2; }
+awk -v lab="$LAB" '
+function flush() {
+	if (blk != "") {
+		if (name == "cardv") {
+			printf "%s", rec
+		} else if (name != "stockbridge" && name != "-switch") {
+			printf "%s", blk
+		}
+	}
+	blk = ""; name = ""
+}
+BEGIN {
+	if (lab) {
+		rec = "\n# Lab image with DTT_LAB_RECORDER=1 (recorder-services --lab): recorderd records\n"
+		rec = rec "# instead of cardv, from the card (/mnt/mmc/dtt-lab/recorderd).\n"
+		rec = rec "[[service]]\n"
+		rec = rec "name = \"recorderd\"\n"
+		rec = rec "exec = [\"/bin/sh\", \"/usr/sbin/dtt-lab-recorderd\"]\n"
+		rec = rec "env = [\"LD_LIBRARY_PATH=/customer/.vendor/lib\"]\n"
+		rec = rec "restart = \"never\"\n"
+		rec = rec "stop_timeout_s = 15\n"
+	} else {
+		rec = "\n# recorderd in place of cardv (recorder-services): the vendor bring-up, the SD mount,\n"
+		rec = rec "# then recorderd from the image. Starts once per boot; an exit reboots the camera.\n"
+		rec = rec "# Settles after stable_s, which clears the recorder switch attempts count.\n"
+		rec = rec "[[service]]\n"
+		rec = rec "name = \"recorderd\"\n"
+		rec = rec "exec = [\"/bin/sh\", \"/usr/sbin/dtt-recorderd\"]\n"
+		rec = rec "env = [\"LD_LIBRARY_PATH=/customer/.vendor/lib\"]\n"
+		rec = rec "critical = true\n"
+		rec = rec "restart = \"never\"\n"
+		rec = rec "reboot_on_exit = true\n"
+		rec = rec "stable_s = 120\n"
+		rec = rec "stop_timeout_s = 15\n"
+	}
+}
+/^\[\[service\]\]/ { flush(); blk = pend $0 "\n"; pend = ""; next }
+/^\[/ {
+	flush(); blk = pend $0 "\n"; pend = ""
+	name = ($0 ~ /^\[supervisor\.recorder\]/) ? "-switch" : "-table"
+	next
+}
+/^[ \t]*#/ || /^[ \t]*$/ { pend = pend $0 "\n"; next }
+{
+	blk = blk pend; pend = ""
+	if ($0 ~ /^name = "[^"]*"$/ && name == "") {
+		name = $0; sub(/^name = "/, "", name); sub(/"$/, "", name)
+	}
+	gsub(/after = \["cardv"\]/, "after = [\"recorderd\"]")
+	gsub(/"restart:cardv", /, "")
+	gsub(/, "restart:cardv"/, "")
+	if (name == "camweb")
+		sub(/"\/usr\/bin\/camweb", /, "\"/usr/bin/camweb\", \"-recorderd-live\", \"/tmp/recorderd.sock\", ")
+	blk = blk $0 "\n"
+}
+END { flush(); printf "%s", pend }
+' "$1"

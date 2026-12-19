@@ -132,11 +132,11 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 			grep -q '^ *"/usr/bin/cardv-wrapper", "--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml" ||
 				fail "lab: --gps-mux not added to cardv"
 		fi
-		# recorderd in place of cardv (debug-sdlog/lab-recorder-services; CAMERA-ISSUES R8: burn-in
-		# only in a boot where cardv never ran). recorderd itself comes from the card, not the image.
+		# recorderd in place of cardv (recorder-services --lab; CAMERA-ISSUES R8: burn-in only in
+		# a boot where cardv never ran). recorderd itself comes from the card, not the image.
 		if [ "${DTT_LAB_RECORDER:-0}" = 1 ]; then
 			install -m 0755 "$DBG_DIR/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-recorderd"
-			sh "$DBG_DIR/lab-recorder-services" "$TARGET_DIR/etc/dtt/services.toml" > "$TARGET_DIR/etc/dtt/services.toml.new"
+			sh "$(dirname "$0")/recorder-services" --lab "$TARGET_DIR/etc/dtt/services.toml" > "$TARGET_DIR/etc/dtt/services.toml.new"
 			mv "$TARGET_DIR/etc/dtt/services.toml.new" "$TARGET_DIR/etc/dtt/services.toml"
 			grep -q '^name = "recorderd"$' "$TARGET_DIR/etc/dtt/services.toml" &&
 				! grep -q '^name = "cardv"$' "$TARGET_DIR/etc/dtt/services.toml" ||
@@ -184,6 +184,27 @@ if [ $LAB = 0 ]; then
 	if grep -q '^name = "recorderd"$' "$TARGET_DIR/etc/dtt/services.toml"; then
 		fail "recorderd replaces cardv in an image that is not a lab image"
 	fi
+fi
+
+# 4c. The recorder switch (os/README.md "Recorder switch"; supervisor/README.md): the services
+#     file /data/recorder can select, made from the final services.toml (lab services included)
+#     with recorderd in place of cardv. Not in a DTT_LAB_RECORDER image, whose services.toml
+#     already runs recorderd and has no switch; not without /usr/bin/recorderd (dtt-bins
+#     without REQUIRE_ALL; with it, dtt-bins fails first), where the switch then finds no file
+#     and keeps cardv.
+rm -f "$TARGET_DIR/etc/dtt/services-recorderd.toml"
+if grep -q '^\[supervisor\.recorder\]$' "$TARGET_DIR/etc/dtt/services.toml"; then
+	if [ -x "$TARGET_DIR/usr/bin/recorderd" ]; then
+		sh "$(dirname "$0")/recorder-services" "$TARGET_DIR/etc/dtt/services.toml" \
+			> "$TARGET_DIR/etc/dtt/services-recorderd.toml"
+		f=$TARGET_DIR/etc/dtt/services-recorderd.toml
+		grep -q '^name = "recorderd"$' "$f" && ! grep -q '^name = "cardv"$' "$f" &&
+			grep -q '^reboot_on_exit = true$' "$f" && grep -q '"/usr/sbin/dtt-recorderd"' "$f" &&
+			! grep -q '^\[supervisor\.recorder\]$' "$f" ||
+			fail "recorder switch: services-recorderd.toml is not cardv's file with recorderd"
+	fi
+elif [ "${DTT_LAB_RECORDER:-0}" != 1 ]; then
+	fail "services.toml has no [supervisor.recorder] switch"
 fi
 
 # 5. Release identity read by dtt-updater (current version and counter).

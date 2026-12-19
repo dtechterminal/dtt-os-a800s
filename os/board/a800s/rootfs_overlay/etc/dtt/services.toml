@@ -30,6 +30,18 @@ camweb = ["reboot", "restart:cardv", "start:updater"]
 # Service-scope updates restart what they replaced; slot updates reboot.
 updater = ["restart:camweb", "restart:netd", "reboot"]
 
+# Recorder switch (supervisor/README.md "Recorder switch", docs/RECORDERD-VALIDATION.md G6):
+# this file runs cardv; `recorder=recorderd` in /data/recorder runs services-recorderd.toml
+# instead (the same services with recorderd in place of cardv, made at build time by
+# os/board/a800s/recorder-services). A boot that picks recorderd counts an attempt; recorderd
+# running for its stable_s clears the count. After 2 boots in a row without that, cardv records
+# again until /data/recorder.attempts is removed. No /data/recorder (every camera today): cardv.
+[supervisor.recorder]
+file = "/data/recorder"
+config = "/etc/dtt/services-recorderd.toml"
+attempts = "/data/recorder.attempts"
+max_attempts = 2
+
 # powerd (powerd/README.md), from the shell binary (slot size): the heat power-off (NTC above
 # 84 °C for more than 10 one-second checks, then 5 s: the stock UI's rule) and the IP6303
 # software watchdog feed (the PMU resets the board ~30 s after its driver loads unless SWWDOG

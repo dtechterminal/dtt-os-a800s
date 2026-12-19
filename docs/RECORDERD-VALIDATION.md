@@ -41,6 +41,7 @@ Owner decisions this plan follows (19–20 Dec 2026):
 | lab17b | lab access, `DTT_LAB_RECORDER=1` | recorderd records instead of cardv; cardv never runs in the boot |
 | final | lab access, no lab switches | the normal image every turn ends on |
 | `dtt-lab/recorderd` on the card | `recorderd/build.sh` | the recorderd that lab17b's service and the manual runs use |
+| recorder switch | every image from G6 on: `/usr/bin/recorderd` plus `/etc/dtt/services-recorderd.toml` | `recorder=recorderd` (and `sd=/mnt/mmc/dtt-test/<run>`) in `/data/recorder`, then reboot: recorderd is the service in a normal image (os/README.md "Recorder switch") |
 
 ## Checks
 
@@ -67,7 +68,7 @@ access) or car.
 | V16 | Coexistence | camweb, shell, netd, perfd, powerd, supervisor with recorderd as the service | No restarts in 3 h; camweb file list shows durations (A36); app pairing and downloads work; `open_files` refuses downloads of open clips | yes | bench |
 | V17 | Rear picture | Real rear camera: picture, 25 fps, 30/30 bind and second DIVP parity, burn-in, PiP | Picture correct and stable; rear never below 15 fps | yes | **car, at the end** |
 | V18 | Power cut | Owner decision (one unclean reset left). Until then: `tests/power_cut.rs` (every truncation class, playable result) | If run: every clip plays after the cut; recovery cuts only the open set | owner decision | car or bench |
-| V19 | Fallback to cardv | Switch the service back to cardv (G6) and boot | cardv records; recorderd's clips stay readable by camweb and the app | yes | bench |
+| V19 | Fallback to cardv | (a) Switch on (`/data/recorder`), boot: recorderd records, `/data/recorder.attempts` is gone after 120 s. (b) `kill -9` recorderd once it has settled: the supervisor reboots (no second MI start); the next boot is recorderd again. (c) Remove `/data/recorder`, boot. The crash-loop fall-back (2 boots without settling, then cardv) is covered by `supervisor/tests/recorder.rs`; on the camera only if a turn allows two short crash boots | (a) and (b) as described, no Oops; (c) cardv records; recorderd's clips stay readable by camweb and the app | yes | bench |
 | V20 | Parking | powerd's parking signal (`power.parking`) with recorderd connected to powerd (G4) | Rates drop to the parking row of the D18 table; Event on a parking tap | yes, or a documented deferral (cardv is never told to park on this camera either) | car |
 
 ## Order of camera turns
@@ -90,7 +91,8 @@ Estimates are engineering days offline plus the camera turns needed to prove the
 | G3 | Sounds (MI_AO) | cardv plays the stock prompts. recorderd plays nothing; camweb stores voice packs (`dttvoice`) but nothing plays them | MI_AO player in recorderd: IMA ADPCM decode, the catalog's triggers, volume and mute settings; trace cardv's MI_AO setup (hooks in `tools/mitrace`, same trace boot as G2) | 2 days + 1 turn |
 | G4 | Parking and powerd | recorderd maps powerd's `parking`/`acc` and heat steps, but the lab service starts it without `--powerd` | Pass `--powerd /tmp/powerd.sock` in the recorderd service. **Done** for the lab recorder service (`dtt-lab-recorderd`); test in the car | car |
 | G5 | Settings store | camweb's settings read and write cardv's nvconf store (A42, saved to flash by cardv-wrapper, A43). recorderd keeps its own `/data/recorderd.json` (`settings_get`/`settings_patch`) | camweb routes settings, actions (record start/stop, photo, format), `mark`, `delete`, `open_files` and stills to recorderd's socket. One-time migration of the owner's nvconf values (clip length, audio, G-sensor, burn-in, watermark) into `recorderd.json` | 3 days + V10 |
-| G6 | Service switch and cardv fallback | The normal image runs cardv; recorderd only in lab images, from the card | recorderd in the image (about 750 KB of slot), a `recorderd` service in `services.toml`, and a fallback: after repeated recorderd failures in a boot, flag it and reboot into cardv (no second MI start in the boot, R5) | 1.5 days + V19 |
+| G6 | Service switch and cardv fallback | The normal image runs cardv; recorderd only in lab images, from the card | **Done offline**: `/usr/bin/recorderd` in every image; the recorder switch (`/data/recorder`) runs `services-recorderd.toml`, made at build time from `services.toml`; the `recorderd` service starts once per boot and reboots on exit (`reboot_on_exit`, R5); 2 boots in a row in which it does not settle (120 s) fall back to cardv (supervisor/README.md "Recorder switch") | V19 |
+| G8 | Card hot-plug | cardv mounts the card itself, also when it is inserted after boot | `dtt-recorderd` mounts the card once at start (20 s); a card inserted later is not mounted, and a removed card is not unmounted cleanly. Needs an mdev hook or a recorderd-side mount watcher | 0.5 day + bench |
 | G7 | Rear parity | rear bound 30/30 into one DIVP; cardv binds into DIVP 1 and 4 (R7 notes) | Match cardv's rear binds | 1 day + car |
 
 Not gaps (recorderd already does them): stills and photos (`still`, `action photo`), Event lock

@@ -387,8 +387,8 @@ fn shipped_phase1_services_file_parses() {
     }
 }
 
-/// The DTT_LAB_RECORDER=1 lab image (os/board/a800s/debug-sdlog/lab-recorder-services):
-/// recorderd in place of cardv, no stockbridge, and a file the supervisor accepts.
+/// The DTT_LAB_RECORDER=1 lab image (os/board/a800s/recorder-services --lab):
+/// recorderd in place of cardv, no stockbridge, no switch, and a file the supervisor accepts.
 #[test]
 fn lab_recorder_services_file_parses() {
     let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
@@ -400,7 +400,8 @@ fn lab_recorder_services_file_parses() {
     let input = dir.join("services.toml");
     std::fs::write(&input, text).unwrap();
     let out = std::process::Command::new("sh")
-        .arg(format!("{os}/debug-sdlog/lab-recorder-services"))
+        .arg(format!("{os}/recorder-services"))
+        .arg("--lab")
         .arg(&input)
         .output()
         .unwrap();
@@ -420,7 +421,17 @@ fn lab_recorder_services_file_parses() {
     }
     let rec = c.services.iter().find(|s| s.name == "recorderd").unwrap();
     assert!(!rec.critical);
+    assert!(!rec.reboot_on_exit);
     assert_eq!(rec.exec, ["/bin/sh", "/usr/sbin/dtt-lab-recorderd"]);
+    assert!(c.supervisor.recorder.is_none());
+    // Restarting recorderd would be a second MI start in the boot (R5).
+    assert!(
+        c.supervisor
+            .control
+            .values()
+            .flatten()
+            .all(|r| !r.contains("cardv") && r != "restart:recorderd")
+    );
     let web = c.services.iter().find(|s| s.name == "camweb").unwrap();
     assert_eq!(
         &web.exec[..3],
