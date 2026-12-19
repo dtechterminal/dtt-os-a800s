@@ -9,9 +9,9 @@ Timed driving tests from the camera's GPS and accelerometer:
 - live, average and maximum speed;
 - per-clip telemetry sidecars for the app's video overlays.
 
-The contract is API.md §17 (Performance) and §8.7 (telemetry). The GPS sharing is DECISIONS D20 (proposed). The look is our own and the name is "Performance": no third-party product names, logos or styling.
+The contract is API.md §17 (Performance) and §8.7 (telemetry). The GPS sharing is DECISIONS D20. The look is our own and the name is "Performance": no third-party product names, logos or styling.
 
-Status (19 Dec 2026): built and tested on the host against a simulated GPS chip only. **Nothing here has run on a camera yet.** See "Camera checks" below.
+Status (20 Dec 2026): in every image. The GPS mux runs in cardv-wrapper from boot (it ran with cardv recording in lab15b, lab16a, lab16a2 and lab17a), and perfd runs **on demand** (below, "On the camera"). Everything that needs a fix is still to be checked on a drive; see "Camera checks".
 
 ## Pieces
 
@@ -67,7 +67,19 @@ On exit it puts the mux back in its previous mode.
 
 ## perfd
 
-The socket is `/tmp/perfd.sock`, mode 0600, and follows the CONTRACTS local-service protocol. Its commands are listed in CONTRACTS "perfd socket".
+The socket is `/tmp/perfd.sock`, mode 0600 (`--socket-mode 660 --socket-group dtt-ctl` on the camera), and follows the CONTRACTS local-service protocol. Its commands are listed in CONTRACTS "perfd socket". `perfd ctl COMMAND...` sends one and prints the reply line (exit 1 when perfd is not there or answers `ok: false`), e.g. `perfd ctl status` over SSH.
+
+### On the camera: on demand
+
+perfd is linked into `/usr/bin/dtt` (`/usr/bin/perfd` is a link to it), like every daemon. Nothing the camera needs to record depends on it, so it does not start at boot (docs/BOOT-TIERS.md). services.toml:
+
+- camweb (`-perfd-on-demand`) asks the supervisor `start:perfd` when Performance is wanted and perfd's socket does not answer: an events connection with `?performance=1` (the app's Performance screen), a Performance request in the last minute, or perfd reporting an armed test or a lap session. Otherwise camweb drops its subscription.
+- `perfd run --idle-exit-s 120` exits 0 once 120 s pass with no client, no hold, no armed or running test and no lap session; `restart = "on-failure"` leaves it stopped until camweb asks again. A crash is restarted, at most 3 times in a row (`max_failures`).
+- Not critical: a perfd failure never resets the board, and perfd never touches cardv itself (the GPS rate goes through the mux lease; a clip lock is a `mark` to stockbridge).
+- `--sidecars off`: telemetry sidecars would need perfd running whenever cardv records, which is always on. They stay off until cardv's tolerance of `.tlm` folders has been checked on the camera and the owner wants that resident process; camweb then offers only `performance`, not `telemetry`.
+- Root: `/dev/i2c-2` (read only), cardv-wrapper's 0600 `/tmp/gps.sock`, and `/mnt/mmc` (results).
+
+Which features would need it always on: telemetry sidecars (they cover a clip only while perfd runs) and clip locks for runs nobody watches. Timed runs, lap timing and live speed only need it while the app is on Performance or a test or lap session is armed, which keeps it running.
 
 **Sensors only when wanted.** The GPS lease is 10 Hz only while one of these holds:
 - a `hold <name> <s>` is live (camweb holds while a client watches);
@@ -121,9 +133,9 @@ The file is `<Category>/.tlm/<clip base>.jsonl` (API.md §8.7, `core::telemetry`
 
 **Camera check.** Whether cardv tolerates a `.tlm` folder inside its category folders still needs checking on the camera (cardv may scan those folders). If it doesn't, the folder moves under `DTT/`, and only `core::telemetry::sidecar_path` changes.
 
-## GPS mux (proposed, D20)
+## GPS mux (D20)
 
-The chip (`/dev/ttyS3`) has one reader, and cardv must keep getting NMEA for its GPS log and its burnt-in speed. `cardv-wrapper --gps-mux` sets up the sharing before it starts cardv:
+The chip (`/dev/ttyS3`) has one reader, and cardv must keep getting NMEA for its GPS log and its burnt-in speed. `cardv-wrapper --gps-mux` (in every image's services.toml since 20 Dec 2026; `post-build.sh` checks the line) sets up the sharing before it starts cardv:
 1. It renames the UART node to `/dev/dtt-gps-uart`.
 2. It opens a raw pty and atomically symlinks `/dev/ttyS3` to the pty slave.
 3. It serves `/tmp/gps.sock`.
@@ -138,7 +150,7 @@ Once running:
 
 ## Camera checks
 
-Run on lab15b (bench, no fix): docs/research/a800s-firmware.md, "Performance mode: camera checks". Results:
+Run on lab15b (bench, no fix): docs/research/a800s-firmware.md, "Performance mode: camera checks". lab16a (the first multi-call image), lab16a2 and lab17a ran `--gps-mux` too, with cardv recording, 0 restarts and no Oops. Results:
 - the pty and cardv's GPS log work;
 - 2 Hz by default and 10 Hz on a lease;
 - the chip is an AT6558R;

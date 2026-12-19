@@ -42,6 +42,7 @@ impl Rig {
             powerd_socket: Some(dir.join("powerd.sock")),
             socket_mode: 0o600,
             socket_group: None,
+            idle_exit_s: 0,
         };
         let s2 = stop.clone();
         let d = std::thread::spawn(move || {
