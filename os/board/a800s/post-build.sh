@@ -43,6 +43,20 @@ rm -f "$TARGET_DIR"/etc/init.d/S[0-9][0-9]* "$TARGET_DIR/etc/init.d/rcK"
 #     writes the real one under /run), OpenSSL's legacy-algorithm provider.
 rm -f "$TARGET_DIR/etc/hostapd.conf" "$TARGET_DIR/etc/wpa_supplicant.conf"
 rm -rf "$TARGET_DIR/usr/lib/ossl-modules/legacy.so"
+# libnl's route, netfilter, xfrm and idiag libraries (1.3 MB) and the hostapd/wpa
+# control CLIs: hostapd, wpa_supplicant and iw need only libnl-3 and libnl-genl-3,
+# and netd talks to neither daemon's control socket (docs/CAMERA-ISSUES.md S9).
+rm -f "$TARGET_DIR"/usr/lib/libnl-route-3.so* "$TARGET_DIR"/usr/lib/libnl-nf-3.so* \
+	"$TARGET_DIR"/usr/lib/libnl-xfrm-3.so* "$TARGET_DIR"/usr/lib/libnl-idiag-3.so* \
+	"$TARGET_DIR/usr/sbin/wpa_cli" "$TARGET_DIR/usr/bin/wpa_cli" \
+	"$TARGET_DIR/usr/bin/hostapd_cli" "$TARGET_DIR/usr/sbin/hostapd_cli" \
+	"$TARGET_DIR/usr/sbin/wpa_passphrase" "$TARGET_DIR/usr/bin/wpa_passphrase"
+for f in "$TARGET_DIR"/usr/sbin/* "$TARGET_DIR"/usr/bin/* "$TARGET_DIR"/usr/lib/*.so*; do
+	[ -f "$f" ] || continue
+	if grep -aqE 'libnl-(route|nf|xfrm|idiag)-3\.so' "$f"; then
+		fail "$f needs a libnl library removed in 3b"
+	fi
+done
 
 # 4. Paths the stock recorder expects (Phase 1 runs stock cardv, os/README.md
 #    "Vendor image"). They point into the vendor image mounted at /customer.
