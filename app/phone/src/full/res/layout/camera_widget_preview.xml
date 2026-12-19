@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  What the launcher shows in its widget picker and pin prompt (android:previewLayout, API 31+).
+  Without it the S23's launcher drew "Couldn't add widget." there: it has no bound widget to ask
+  Glance for, and Glance's loading layout is not meant as a preview (A41). A fixed picture of the
+  connected card, like the widget itself: REC, storage, heat. RemoteViews inflates only its own
+  view classes (LinearLayout, TextView, ...), not a plain View; the launcher inflates it without
+  AppCompat, so the dot is a platform drawableStart.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/camera_widget_preview_bg"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:drawablePadding="8dp"
+        android:gravity="center_vertical"
+        android:text="@string/widget_preview_title"
+        android:textColor="@color/widget_preview_on"
+        android:textSize="13sp"
+        android:drawableStart="@drawable/camera_widget_preview_dot"
+        tools:ignore="UseCompatTextViewDrawableXml" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/widget_preview_storage"
+            android:textColor="@color/widget_preview_sub"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/widget_preview_storage_value"
+            android:textColor="@color/widget_preview_on"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/widget_preview_heat"
+        android:textColor="@color/widget_preview_on"
+        android:textSize="16sp" />
+</LinearLayout>

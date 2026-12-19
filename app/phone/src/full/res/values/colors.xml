@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widget preview's card (layout/camera_widget_preview.xml); the widget itself uses GlanceTheme. -->
+<resources>
+    <color name="widget_preview_bg">#FFF1F2FA</color>
+    <color name="widget_preview_on">#FF1A1C23</color>
+    <color name="widget_preview_sub">#FF454752</color>
+</resources>

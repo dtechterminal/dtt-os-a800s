@@ -3,4 +3,9 @@
 <resources>
     <string name="media_app_name">A800S rear</string>
     <string name="widget_description">Camera status and Connect</string>
+    <!-- The widget's picture in the launcher's picker (sample values). -->
+    <string name="widget_preview_title">REC · A800S</string>
+    <string name="widget_preview_storage">Storage</string>
+    <string name="widget_preview_storage_value">21%</string>
+    <string name="widget_preview_heat">Heat 52°</string>
 </resources>
