@@ -15,6 +15,8 @@ use std::path::Path;
 
 use dtt_core::media::Camera;
 
+#[cfg(unix)]
+pub mod devices;
 pub mod sim;
 
 #[cfg(feature = "sigmastar")]
@@ -235,6 +237,153 @@ pub trait EncoderControl: Send {
     fn set_rate(&mut self, stream: StreamId, max_bitrate_bps: u32, fps: u32) -> io::Result<()>;
     /// Re-initialises a stream whose output stopped (a fault, never a policy choice).
     fn restart(&mut self, stream: StreamId) -> io::Result<()>;
+    /// Applies the picture and encoder settings that can change while recording. Returns
+    /// the items that could not be applied as `(setting id, reason)`; the rest took effect.
+    /// The default (simulation) accepts everything.
+    fn tune(&mut self, _t: &CameraTuning) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// Updates the burned-in overlay (called once a second while recording). The default
+    /// (simulation) draws nothing.
+    fn overlay(&mut self, _f: &OverlayFrame) {}
+}
+
+/// Background of the burned-in elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    /// Black at about 10/15 alpha (Dots).
+    Translucent,
+    /// Opaque black.
+    Solid,
+    /// No card: text with a thin dark outline.
+    None,
+}
+
+/// Date style of the stamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DateStyle {
+    /// 2026-12-19
+    Ymd,
+    /// 19/12/2026
+    Dmy,
+    /// 12/19/2026
+    Mdy,
+    /// Sat 19 Dec 2026 (the Dots render)
+    Text,
+}
+
+/// What is burned into the main streams (each element its own setting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct BurnIn {
+    /// DTT logo.
+    pub logo: bool,
+    /// Date and time.
+    pub datetime: bool,
+    /// Speed.
+    pub speed: bool,
+    /// GPS coordinates.
+    pub gps: bool,
+    /// Card style.
+    pub background: Background,
+    /// Date style.
+    pub date: DateStyle,
+    /// 12-hour clock with AM/PM.
+    pub time_12h: bool,
+    /// Miles per hour instead of km/h.
+    pub mph: bool,
+}
+
+/// One second of overlay content.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct OverlayFrame {
+    /// Elements and styles.
+    pub burnin: BurnIn,
+    /// Local wall time, Unix seconds already shifted by the UTC offset; `None` while the
+    /// clock is not set (the stamp then shows no date rather than a wrong one).
+    pub local_s: Option<i64>,
+    /// Ground speed, m/s (`None` without a fix).
+    pub speed_mps: Option<f64>,
+    /// Latitude, longitude in degrees (`None` without a fix).
+    pub position: Option<(f64, f64)>,
+}
+
+/// Encoder settings of one stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct EncoderTuning {
+    /// Bit-rate cap (VBR/AVBR) or target (CBR), bit/s.
+    pub bitrate_bps: u32,
+    /// Rate control.
+    pub rc: RateControl,
+    /// Key-frame interval, frames.
+    pub gop: u32,
+    /// QP range (`min`, `max`) for VBR and AVBR.
+    pub qp: (u32, u32),
+}
+
+/// Encoder rate control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RateControl {
+    /// Variable bit rate, capped.
+    Vbr,
+    /// Constant bit rate.
+    Cbr,
+    /// Adaptive VBR (bit rate follows scene complexity under the cap).
+    Avbr,
+}
+
+/// Mains anti-flicker for the auto exposure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum AntiFlicker {
+    /// None.
+    Off,
+    /// 50 Hz mains.
+    Hz50,
+    /// 60 Hz mains.
+    Hz60,
+}
+
+/// Front ISP settings. Strength values are 0–100 with 50 meaning "as the IQ file has it";
+/// the backend scales the IQ file's own per-gain tables, so the ISP keeps adapting to light.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct PictureTuning {
+    /// Edge enhancement.
+    pub sharpness: u8,
+    /// Colour saturation.
+    pub saturation: u8,
+    /// Contrast.
+    pub contrast: u8,
+    /// Brightness.
+    pub brightness: u8,
+    /// Temporal noise reduction (3DNR).
+    pub denoise_temporal: u8,
+    /// Exposure compensation in 1/3 EV steps (−6 to 6).
+    pub ev_comp_thirds: i8,
+    /// Anti-flicker.
+    pub anti_flicker: AntiFlicker,
+    /// Longest shutter the auto exposure may use, µs (shorter = less motion blur, darker).
+    pub ae_max_shutter_us: u32,
+    /// Highest total gain the auto exposure may use, ×1 = 1024 (more = brighter, noisier).
+    pub ae_max_gain_x1024: u32,
+}
+
+/// Everything [`EncoderControl::tune`] applies.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct CameraTuning {
+    /// Front main stream.
+    pub front: EncoderTuning,
+    /// Rear main stream.
+    pub rear: EncoderTuning,
+    /// Front picture.
+    pub picture: PictureTuning,
+    /// Front mirror (left-right).
+    pub front_mirror: bool,
+    /// Front flip (upside down, for a camera mounted the other way).
+    pub front_flip: bool,
+    /// Rear mirror (a rear camera shows a mirror image by default, like a mirror does).
+    pub rear_mirror: bool,
 }
 
 /// NMEA lines from the GPS receiver (`/dev/ttyS3`).

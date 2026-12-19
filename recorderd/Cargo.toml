@@ -18,6 +18,8 @@ path = "src/main.rs"
 [dependencies]
 # Media names, events and state sections, Incident manifests and the device key: docs/API.md.
 dtt-core = { path = "../core" }
+# The GPS mux (DECISIONS D20) and the MC3413 reader, shared with perfd and cardv-wrapper.
+perf = { path = "../perf" }
 # Activity-log checkpoint verification (already in the lockfile through dtt-core).
 ed25519-dalek = "3.0.0"
 libc = "0.2.191"
@@ -30,9 +32,16 @@ hkdf = { version = "0.13.0", optional = true }
 # Wipes the device key seed read from /data (already in the lockfile through dtt-core).
 zeroize = "1.9.2"
 
+# Build-time rasterisation of the burn-in glyphs and logo (feature `sigmastar`, build.rs);
+# the same versions the shell uses, latest on crates.io 19 Dec 2026.
+[build-dependencies]
+ab_glyph = { version = "0.2.33", optional = true }
+svgtypes = { version = "0.16.2", optional = true }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"], optional = true }
+
 [features]
 default = []
 # S7: per-fragment ChaCha20-Poly1305 for clips (design prototype, off by default).
 encryption = ["dep:chacha20poly1305", "dep:hkdf"]
-# The SigmaStar MI backend. A stub until the SDK headers are available (README, "SigmaStar").
-sigmastar = []
+# The SigmaStar MI backend: dlopens the camera's MI libraries (README, "SigmaStar integration").
+sigmastar = ["dep:ab_glyph", "dep:svgtypes", "dep:tiny-skia"]

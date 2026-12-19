@@ -6,11 +6,13 @@ loops the SD card, detects impacts, protects and hashes Event clips (Incident ma
 the device key), keeps the hash-chained activity log (S11), writes the GPS log and thumbnails,
 and serves camweb and shell over a local socket.
 
-Status: everything above the media hardware is built and tested against simulated hardware
-(ffmpeg-made H.265 and audio, scripted GPS, G-sensor and power traces). The SigmaStar backend is
-a stub (`hal::sigmastar`, feature `sigmastar`) until the MI headers are available; see
-[SigmaStar integration](#sigmastar-integration). `recorderd run` therefore exits with "no
-camera backend".
+Status (19 Dec 2026): everything above the media hardware is built and tested against
+simulated hardware (ffmpeg-made H.265 and audio, scripted GPS, G-sensor and power traces). The
+SigmaStar backend (`hal::sigmastar`, feature `sigmastar`) has front first light on the owner's
+camera: 4K30 H.265 main plus a low-res stream, the stock IQ file loaded, both streams decode
+cleanly. The rear (TP9950) is brought up but delivers no frames yet, and the rear camera is not
+on the bench. `recorderd run`, the live settings, the picture controls and the burn-in are built
+and unit-tested but not yet run on the camera. See [SigmaStar integration](#sigmastar-integration).
 
 ## Build and test
 
@@ -18,11 +20,25 @@ camera backend".
 cargo test -p recorderd                      # unit + integration tests (ffmpeg/ffprobe needed)
 cargo test -p recorderd --all-features       # adds the S7 encryption test
 cargo clippy -p recorderd --all-targets --all-features -- -D warnings
-recorderd/build.sh                           # static ARMv7 musl binary (build check)
+cargo test -p recorderd --features sigmastar # adds the backend's pure parts (burn-in, tuning maths)
+recorderd/build.sh                           # the camera binary (sigmastar, glibc 2.30, zigbuild)
+recorderd/build.sh --musl                    # static ARMv7 musl binary without cameras (build check)
 cargo run --release -p recorderd -- sim --sd /tmp/sd --data /tmp/data --seconds 300 \
     --impact 70:3.0 [--socket /tmp/recorderd.sock] [--powerd /tmp/powerd.sock] [--speed 1]
 cargo run --release -p recorderd -- recover --sd DIR        # the boot recovery pass on a card copy
 cargo run --release -p recorderd -- verify-log --data DIR   # check activity.jsonl
+cargo run --release -p recorderd -- ab-crops --in DIR       # side-by-side crops of an ab-test run
+```
+
+On the camera (cardv stopped first; recorderd refuses to start while another process has an
+MI device open):
+
+```sh
+recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--seconds N] \
+    [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none]
+recorderd hw-test [--seconds N] [--out DIR] [--no-iq]     # bench capture of every stream
+recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S] [--seconds N]
+recorderd mi-probe [--sys-init]                           # read-only MI structure check
 ```
 
 The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the paths; default
@@ -258,62 +274,199 @@ camera) and one fragment per open file.
 
 ## SigmaStar integration
 
-Nothing in this repository comes from the SigmaStar SDK or from 70mai firmware. Evidence below
-is from reading the stock firmware image read-only (`~/a800s-firmware/`, split with
-`tools/firmware`), not copied.
+Nothing in this repository comes from the SigmaStar SDK or from 70mai firmware. The MI
+structures are hand-written `#[repr(C)]` declarations (`hal/sigmastar/types.rs`) for only the
+calls recorderd makes, written with reference to OpenIPC divinus (`src/hal/star/i6_*.h`, MIT,
+commit 72ba36f; attribution in the file header), with field names of our own. The camera's own
+libraries are opened at run time with `dlopen` from `/customer/.vendor/lib` (`dl.rs`); nothing
+vendor-made is linked, copied or committed. No SigmaStar header and no GPL source was used
+(OpenIPC/research `star/include/infinity6e` holds SigmaStar's headers: cited, never read for
+this). Evidence about the stock recorder comes from the stock image read read-only and from the
+live camera (`mi-probe`, `/proc/mi_modules`, cardv's memory read through `/proc/PID/mem`).
 
-**What the stock recorder uses.** `cardv` (rootfs `/bootconfig/bin/cardv`) links
-`libmi_sys`, `libmi_sensor`, `libmi_vif`, `libmi_isp`, `libmi_vpe`, `libmi_divp`,
-`libmi_venc`, `libmi_ai`, `libmi_ao`, `libmi_rgn`, `libmi_disp`, `libmi_vdisp`, `libmi_panel`,
-`libmi_iqserver`, `libmi_common`, `libcus3a`, `libispalgo`, plus ffmpeg's `libavformat`/
-`libavcodec`, `libfdk-aac` and `libg711`. Kernel modules (`/bootconfig/modules/4.9.84`):
-`mhal.ko` (names the chip family infinity6e), `mi_*.ko`, `imx415_MIPI.ko`, `tp9950_MIPI.ko`,
-`comGsnr.ko` (SC7A20 or MC3413/MC3416 G-sensor over I2C, reported as input events),
-`ip6303_battery.ko`, `adc-keys.ko`. GPS is NMEA on `/dev/ttyS3`.
+**Libc and build.** The MI libraries are glibc 2.30 armhf, so the camera binary is a dynamic
+glibc build: `cargo zigbuild --target armv7-unknown-linux-gnueabihf.2.30`, `-C
+target-cpu=cortex-a7`, rpath `/customer/.vendor/lib` (`build.sh`). It needs only `libc`,
+`libpthread` and `libdl` itself. The musl build stays as the no-camera build check.
 
-**MI modules recorderd needs** (Infinity6E naming; the "SCL" and "JPE" modules of newer
-families do not exist here):
+**Load order** (`dl::LIBS`): `libcam_os_wrapper`, `libmi_common`, `libmi_sys`, `libispalgo`,
+`libcus3a` (global scope before the ISP library resolves its imports), `libmi_isp`,
+`libmi_sensor`, `libmi_vif`, `libmi_vpe`, `libmi_divp`, `libmi_venc`, `libmi_ai`,
+`libmi_disp`, `libmi_rgn`.
 
-| Need | Module | Notes |
+**Structures.** Sizes are pinned by `const` assertions for the 32-bit build and were checked on
+the camera with `mi-probe` (cardv's live configuration read through the MI getters into
+sentinel-filled buffers) and by first light:
+
+| Structure | Size | Notes |
 |---|---|---|
-| init, binding, PTS | SYS | bind VIF→VPE→VENC, PTS base synced to `CLOCK_MONOTONIC` |
-| sensor modes | SNR | IMX415 4K30 (and the other modes for heat step 3 / parking); TP9950 as an analog decoder source |
-| capture | VIF | two devices: MIPI (front), MIPI/BT.656 from TP9950 (rear) |
-| ISP and IQ | ISP + `libcus3a`/`libispalgo` | load the stock IQ bin at start; AE limits (picture-quality.md §4) |
-| scaling | VPE (+ DIVP) | main and low-res outputs per camera |
-| H.265 and JPEG | VENC | H.265 channels per stream, `MI_VENC_GetFd`+`select`, rate control at run time (`set_rate`), `RequestIdr`; JPEG as a VENC channel type |
-| microphone | AI | 16 kHz mono PCM; AAC needs an encoder that meets the licence rule (fdk-aac does not; see Audio) |
-| screen video layer | DISP (+ VDISP, PANEL) | shell's `video` layouts, rear picture-in-picture |
+| `ChnPort` | 16 | module, dev, chn, port |
+| `SnrRes` / `SnrPad` / `SnrPlane` | 52 / 52 / 72 | `GetPadInfo` gives the VIF interface and the MIPI YUV order |
+| `VifDev` / `VifPadMux` / `VifPort` | 52 / 8 / 32 | dev attr filled as cardv does: interface from the pad, edge 2, tail 0 (tail 1 → "workmode 3, multidevmap 1, not support") |
+| `VpeChn` | 108 | the i6 layout: run mode at 24 (real-time 0x18), sensor 1-based at 12, ISP block at 28–36, LDC at 100, port mode at 104. `MI_VPE_GetChannelAttr` returns a different, shifted layout: a read-back is not a create template |
+| `VpeParam` / `VpePort` | 28 / 16 | 3DNR level in the parameters |
+| `DivpChn` / `DivpPort` | 32 / 16 | rear scaler |
+| `VencChn` (`VencAttr` 40 + `VencRc` 36) | 76 | H.265 CBR/VBR/AVBR layouts |
+| `VencStream` / `VencPack` / `VencStat` | 64 / 168 / 40 | packets read with `GetFd` + `poll` |
+| `VencJpegAttr` (in `VencAttr`) / `VencJpegParam` | 32 / 136 | JPEG channels: fixed quality 60 |
+| `IspExpoLimit` | 32 | AE limits |
+| `AiAttr` | 44 | cardv's live attributes (`mi-probe`); the frame structure is picked at run time (Audio) |
+| `RgnAttr` / `RgnBitmap` / `RgnChnAttr` / `RgnPalette` | 16 / 16 / 40 / 1024 | burn-in; **not yet checked on the camera** |
 
-**Bindings, once headers are available.** Two routes, both keeping SigmaStar files out of the
-repository:
+**Pipeline** (`pipeline.rs`). Pad map `[{0,0xff},{0xff,0xff},{1,0xff}]` (VIF dev 0 = front pad
+0, VIF dev 2 = rear pad 1), the same as cardv's `g_vifParam` (read from its memory: front
+real-time RGB at 30 fps; rear camera index 1, VIF dev 2, pad 1, frame mode, VIF chn 8, 25 fps,
+UYVY). Front: SNR 0 (IMX415, mode by size and fps) → VIF dev 0 → VPE chn 0 real-time → port 0
+main (VENC 0) and port 2 low-res (VENC 2). The front must start first (its real-time VIF needs
+pipe 0; rear first gives "_mi_vif_GetFreePipeId: chn0, need use pipe 0"). The IQ file
+(`/bootconfig/iqfile/imx415_api.bin`) loads once the ISP has processed frames
+(`load_iq_when_ready`). Rear: SNR 1 (TP9950) → VIF dev 2 chn 8 → DIVP chn 1 → VENC 1.
 
-1. The owner supplies the MI headers for Infinity6E locally (from an SDK they are licensed to
-   use). A `build.rs` behind feature `sigmastar` runs `bindgen` against a path from an
-   environment variable (`DTT_MI_INCLUDE`), with an allowlist of the functions above; the
-   generated file lives in `OUT_DIR` only. The libraries are opened at run time with
-   `dlopen` from the camera's own `/bootconfig/lib`, so nothing vendor-made is linked or shipped.
-2. Hand-written `#[repr(C)]` declarations for only the structs and functions used, checked
-   against a licence-compatible independent description. OpenIPC's divinus (MIT) declares the
-   Infinity6/6E MI structs itself (`src/hal/star/i6_*.h`) and also loads `libmi_*.so` with
-   `dlopen`; its snapshot path uses a VENC MJPEG channel, matching JPEG-on-VENC above.
-   Declarations would be written from such sources, struct sizes checked on the device in a
-   Phase 0 probe (read-only), not copied from vendor headers.
+**Stills** (`jpeg.rs`), after cardv's JPEG channels (it has four, quality 50–60): VENC 4 on
+the 640×360 port (small stills and clip thumbnails; thumbnails are not scaled further), VENC 5
+on VPE port 1 at 1280×720 (large stills), VENC 6 on the 4K port (photos, with the burn-in), VENC
+7 on the rear DIVP output (every rear size, 1080p). Each is bound but only receives pictures
+while a still is taken (start, one picture, stop; 1.5 s deadline). A JPEG channel that fails
+costs stills only. `hw-test` takes one of each. Not yet run on the camera.
 
-**OpenIPC, research only** (licences from the GitHub API, 18 Dec 2026):
+**First light** (bench, 19 Dec, run7–run13 in `~/a800s-dtt-build/recorderd-hw/`): front 4K
+H.265 at 29.9–30 fps and about 36 Mbit/s, low-res 0.65–0.8 Mbit/s, 603 frames each decoded
+cleanly by ffprobe, colour right and upright (`run7/front-main-300.png`); IQ load on the first
+try; bring-up 540–670 ms; CPU about 25–29 % system, a third of one core for the process; SoC
+74–77 °C, NTC 45–46 °C.
 
-| Repository | Licence | Relevance |
-|---|---|---|
-| OpenIPC/divinus | MIT | Own MI declarations for Infinity6/6E; dlopen of `libmi_*.so`; usable as a reference under MIT |
-| OpenIPC/firmware | MIT (repository) | `sigmastar-osdrv-infinity6e` package ships vendor kernel modules and libraries as blobs; those blobs are SigmaStar's, not MIT |
-| OpenIPC/opensigmastar | GPL-3.0 | Kernel and MI headers for other families (infinity2m, iford, …), not Infinity6E; GPL, so not usable here |
-| OpenIPC/linux | GPL-3.0 | Kernel trees |
-| OpenIPC/majestic | no licence (closed) | Streamer, not usable |
-| OpenIPC/research | MIT (repository) | `star/include/infinity6e` holds SigmaStar headers with SigmaStar's copyright: cite, do not copy |
+**Rear (open).** VIF dev 2 takes interrupts but every frame fails (`FailCount` = frames,
+`BarCnt` 0), and mi_sys shows VIF chn 8's output port disabled while cardv's shows it enabled.
+`DisableChnPort` reports "chn 8 pipe 255, over range max 8": no VIF pipe is assigned to chn 8.
+cardv gets rear frames even with no rear camera connected (DIVP 1 at 25 fps), so a missing
+signal is not the whole story. Ruled out: start order, TP9950 init order, re-enabling the port
+after binding, plane 0xff, the dev attr tail. Next: what assigns a pipe to a frame-mode VIF
+channel (`mi_vif.ko`'s pipe allocation), and rear detection through `MI_SNR_GetAnadecSrcAttr`
+as cardv's `vifDetectTask` does. Design: the rear may appear or vanish at any time; a missing
+rear is a reported fault (D18: event, `cameras.rear.state`, retry every 5 s) while the front
+keeps recording, and its burn-in regions come back with it.
+
+### GPS and G-sensor
+
+`recorderd run` takes over the GPS UART the way DECISIONS D20 plans for Phase 2: it runs the
+same mux cardv-wrapper runs in Phase 1 (`perf::muxd`, 115200 8N1, without a cardv pty), which
+serves `/tmp/gps.sock` to perfd and holds the fix-rate leases, and reads NMEA from that socket
+like any other client with a lease of its own (10 Hz by default: `$PCAS02,100`; never
+`$PCAS00`). A `/dev/ttyS3` left moved by a cardv-wrapper that died is put back first. The
+G-sensor is the MC3413 on i2c-2 at 0x4c, read the way perfd reads it (`perf::accel::i2c`):
+sample registers only, never a write, because `comGsnr.ko` owns its configuration (32 Hz,
+±2 g, the parking wake interrupt). Either failing leaves recording running without it. Both are
+built and host-tested (the socket client) but not yet run on the camera.
+
+### Live settings
+
+Settings are served on the socket (`settings` / `settings_patch`; camweb proxies them). Each
+has `apply: live` or `restart` in the schema. A patch answers `{"applied": {id:
+live|restart|failed}, "failed": {id: reason}}`; a camera-tuning change is pushed to the encoder
+and ISP at once (`EncoderControl::tune`). Heat steps and parking still lower the bit rate below
+the user's ceiling; the rear never drops below 2 Mbit/s and has no off switch (D18).
+
+| Group | Setting | Apply | How |
+|---|---|---|---|
+| Video | `front_mode` (2160p30, 1440p30, 1080p60) | restart | sensor mode at bring-up |
+| Video | `front_bitrate_mbps` (8–80, default 45), `front_rate_control` (vbr/cbr/avbr), `front_gop` (15/30/60), `front_qp_min`/`front_qp_max` | live | `MI_VENC_SetChnAttr` rate control |
+| Video | `front_mirror`, `front_flip` | live | `MI_SNR_SetOrien` |
+| Video | `rear_bitrate_mbps` (2–16, default 8), `rear_rate_control`, `rear_gop` (25/50), `rear_mirror` | live (while the rear runs) | VENC 1, DIVP mirror |
+| Picture | `picture_preset` (stock/sharper/night/custom) | live | sets the values below; changing one of them makes it `custom` |
+| Picture | `sharpness`, `saturation`, `contrast`, `brightness` (0–100, 50 = the IQ file's own value) | live | scales the ISP IQ tables read after the IQ load (`isp.rs`) |
+| Picture | `denoise_temporal` | live | VPE 3DNR level (50 = cardv's level 1) |
+| Picture | `ev_comp` (±6 thirds), `anti_flicker`, `ae_max_shutter_us`, `ae_max_gain` | live | AE: EV compensation, flicker, exposure limit |
+| Burn-in | `burnin_logo`, `burnin_datetime`, `burnin_speed`, `burnin_gps`, `burnin_background`, `burnin_date_format`, `burnin_time_format`, `burnin_speed_unit` | live | redrawn at the next second |
+| Recording | `clip_length_s`, `audio` | live (next clip) | |
+| Events, Privacy | sensitivities, protect windows, `gps_log_days` | live | |
+
+Not exposed: spatial NR, WDR and gamma. Their IQ tables are readable (`ab-test` writes all of
+them to `isp-tables.json`) but which bytes are the strengths is not known yet; they get settings
+once an A/B run shows it. The byte positions used for sharpness (bytes 0–1 of each 74-byte set)
+and saturation (byte 0 of each 24-byte set) are provisional until an A/B run confirms them.
+
+### Picture quality
+
+Stock cardv records the front as H.265 VBR, 30 Mbit/s maximum, QP 20–44, GOP 30 (VENC 0
+attributes read live). Its clip `lab11-082638F.mp4` averages **20.2 Mbit/s** (median I frame
+258 kB, P frame 77 kB). Our first-light clips average **36.2 Mbit/s** with a 45 Mbit/s ceiling
+(median I 408 kB, P 127 kB); the scenes differ, so this is not yet a like-for-like comparison.
+The default ceiling (45 vs stock 30) is an owner decision; the SD write budget holds it.
+
+What tuning can win and what it cannot (expectations until a distant-scene A/B run measures
+them): the IMX415 is 1/2.8" with 1.45 µm pixels, so low-light noise, dynamic range and the
+lens's corner softness are fixed by the hardware. Tuning can win in encoder bit rate and QP
+limits (fine texture in motion, which the stock QP 44 ceiling gives away), in the balance of
+sharpening against noise reduction (less smearing of plates and signs in daylight, at the cost
+of grain), and at night in a shorter longest exposure (less motion blur, more noise). The bench
+camera faces a mat a few centimetres away, which says nothing about sharpness: the A/B harness
+needs a distant, detailed scene.
+
+**A/B harness.** `recorderd ab-test` (camera, cardv stopped) brings the front up once, writes
+the IQ tables to `isp-tables.json`, then records each variant for `--seconds` after `--settle`
+seconds as `<n>-<name>.h265` (presets, or `label:id=v,id=v` with setting ids). `recorderd
+ab-crops --in DIR` (Mac, ffmpeg) extracts frame N of each clip and puts 640×360 crops at 100 %
+side by side: centre, left edge and top-right corner (`crops-*.png`, `crops.json`).
+
+### Burn-in (hardware OSD)
+
+The stamp and the logo are burned into the **main** streams through MI_RGN: front on VPE chn 0
+port 0, rear on the rear DIVP channel. The low-res streams stay clean: they feed the live view
+and the phone, which draws its own overlay, so a burned-in stamp would show twice.
+
+- **Look**: the Dots "Clean" render. A rounded card at the bottom left with the speed (big
+  numerals, unit beside), a divider, then time over date and, when on, the position; the DTT
+  lockup (mark, "DTT", "OS" in blue) in its own card at the bottom right. Background
+  Translucent (black at 10/15 alpha, default), Solid, or None (text with a thin dark outline).
+  Drawn for 1080p (rear), at twice the size for the 4K front.
+- **Elements** are separate settings: logo and date/time on, speed and coordinates off by
+  default (owner decision pending). Date `text` ("Sat 19 Dec 2026", default), `ymd`, `dmy`,
+  `mdy`; time 24 h (default) or 12 h; km/h or mph. No clock: "--:--:--" and "Clock not set";
+  no fix: "--" and "No GPS fix".
+- **Font**: Google Sans Flex (OFL, the app's font) and the shell's Google Sans lockup,
+  rasterised at build time (`build.rs`, ab_glyph + tiny-skia) into a 192 KB table; digits use
+  a fixed advance so the stamp does not jitter. The camera never rasterises a font.
+- **Drawing**: ARGB4444 on the CPU, on an `osd` thread (the engine only posts a frame). It
+  redraws when the text changes (once a second). A region grows to the largest card seen and is
+  recreated only on growth or a settings change. Regions are removed before their channel stops
+  or restarts (CAMERA-ISSUES R5) and come back after; any RGN failure loses the burn-in only.
+- **To measure on the camera**: the RGN structure sizes, x/y alignment rules (x is kept a
+  multiple of 16, y even), region count and size limits per channel, and the CPU cost of a
+  4K redraw. The performance overlay (G-circle, lap timer) is not built yet.
+
+### Cutover: what can go once recorderd replaces cardv
+
+From the vendor tree (`/customer/.vendor`, built by `dtt-fwpack vendor`):
+
+| Delete | Size (2.2.31ww) |
+|---|---|
+| `bootconfig/bin/cardv`, `apkkmsg`, `panel_probe.sh`, `riu_w` | 708 KB + small |
+| ADAS: `libADAS_LINUX.so`, `libadas.so`, `libAPC_LINUX.so`, `libMD_LINUX.so`, `libaiengine.so`, `libmi_ipu.so` + `mi_ipu.ko`, `libmi_ive.so`, `libmi_vdf.so` (ADAS data `adas.dat`, `adas/` already left out) | about 1.7 MB |
+| ffmpeg: `libavcodec`, `libavformat`, `libavutil`, `libswresample`, `libswscale` | about 1.8 MB |
+| audio codecs: `libfdk-aac`, `libg711`, `libg726` | 451 KB |
+| stamp: the seven `bootconfig/bin/70mai*.bmp` links, `/usr/sbin/dtt-watermark`, `/usr/share/dtt/watermark`, cardv's stamp font `bootconfig/bin/font/` (`HZ8/12/16.mz`, `ascii_24x24.mz`, `ascii_32x32.mz`) | 295 KB + ours |
+| other cardv-only libraries: `libDCF.so`, `libIPC_msg.so`, `libexif`, `libfbc_decode.so`, `libcam_fs_wrapper.so`, `libmi_iqserver.so`, `libmi_shadow.so`, `libmi_mipitx.so`, `libsigma3a.so`, `libpcprofile.so`, `libstdc++`, `libm`, `librt`, `libresolv` | about 1.7 MB; confirm nothing else of ours links them |
+| `bootconfig/iqfile/isp_api.xml` (IQ server description) | 137 KB |
+| camweb's `watermark` setting (API.md §10.1) | replaced by the `burnin_*` settings |
+
+| Keep | Why |
+|---|---|
+| `ld-2.30`, `libc`, `libpthread`, `libdl`, `libgcc_s` | recorderd and `libcam_os_wrapper` need them |
+| `libcam_os_wrapper`, `libmi_common`, `libmi_sys`, `libmi_isp`, `libcus3a`, `libispalgo`, `libmi_sensor`, `libmi_vif`, `libmi_vpe`, `libmi_divp`, `libmi_venc`, `libmi_rgn`, `libmi_ai`, `libmi_disp` | `dl::LIBS` |
+| `libmi_ao`, `libmi_panel`, `libmi_vdisp` | voice prompts and the screen (shell) |
+| `libfuse` + `bin/lfs` | `/misc` |
+| modules: `mhal`, `mi_common`, `mi_sys`, `mi_sensor`, `mi_vif`, `mi_vpe`, `mi_divp`, `mi_venc` (+ `venc_fw/chagall.bin`), `mi_rgn`, `mi_ai`, `mi_ao`, `mi_disp`, `mi_panel`, `mi_vdisp`, `fbdev_video`, `imx415_MIPI`, `tp9950_MIPI`, `comGsnr`, `ip6303_battery`, `adc-keys`, `apk_misc` | pipeline, screen, sensors, power, keys |
+| `bootconfig/iqfile/imx415_api.bin` (+ `imx415_iqfile.bin` and its links), `mmap.ini`, `board.ini`, `model/Customer.ini` | IQ and MI memory layout |
+| to check before removal | `mi_ldc.ko`/`libmi_ldc`, `mi_gyro.ko`/`libmi_gyro`: unused by recorderd, but `mmap.ini` may reserve memory for them |
 
 ### Audio
 
-The stock firmware encodes AAC with fdk-aac, whose licence is not MIT, Apache or BSD, so it
+`recorderd run` captures the microphone through MI_AI (`hal/sigmastar/audio.rs`) with cardv's
+own device attributes, read live: 16 kHz, 16 bit, mono, frames of 1024 samples. The structure
+`MI_AI_GetFrame` fills is not measured yet: it is read from an oversized buffer and the layout
+is picked by the first channel's length (2048 bytes) among divinus's Infinity6 layout and a
+2-channel variant; neither matching stops audio (with a dump) and the video records on.
+`hw-test` writes `mic.pcm` to check it. Not yet run on the camera. The stock firmware encodes AAC with fdk-aac, whose licence is not MIT, Apache or BSD, so it
 cannot be used. recorderd records PCM (`sowt`, 16 kHz mono, about 256 kbit/s) by default on the
 hardware path; AAC support is in the muxer for when an encoder that meets the licence rule is
 found (open question). ffmpeg plays `sowt` in MP4 (tested); playback in the app's player is to be checked.
@@ -345,10 +498,16 @@ All already in the workspace lockfile; versions checked as latest stable on crat
 (18 Dec 2026): `serde` 1.0.230, `serde_json` 1.0.157 (MIT/Apache-2.0), `sha2` 0.11.3,
 `hkdf` 0.13.0, `chacha20poly1305` 0.11.0 (MIT/Apache-2.0), `ed25519-dalek` 3.0.0
 (BSD-3-Clause), `libc` 0.2.191 (MIT/Apache-2.0), `zeroize` 1.9.2 (MIT/Apache-2.0), and
-`dtt-core` from this repository.
+`dtt-core` from this repository. Build-only, with feature `sigmastar` (checked 19 Dec 2026):
+`ab_glyph` 0.2.33 (Apache-2.0), `tiny-skia` 0.12.0 (BSD-3-Clause), `svgtypes` 0.16.2
+(MIT/Apache-2.0) and their dependencies (permissive), for the burn-in glyphs; none of them is
+in the camera binary.
 
 ## Open questions
 
+- The MC3413 runs at ±2 g (set by `comGsnr.ko`): each axis clips at 2 g, so impacts above that
+  are under-read. Changing the range means writing the chip's configuration, which the driver
+  owns.
 - G-sensor thresholds and axes, the GPS log's columns 7–9 on the stock camera (API.md Q8), and
   the G-sensor's real sample rate: Phase 0 traces.
 - FAT and fsync on this kernel's SD driver: whether `fdatasync` every 2 fragments holds the
@@ -357,4 +516,7 @@ All already in the workspace lockfile; versions checked as latest stable on crat
   once.
 - An AAC encoder under MIT/Apache/BSD, or keep PCM.
 - Key management for S7, if S7 is wanted.
-- The MI header source the owner is comfortable with (route 1 or 2 above).
+- The rear VIF pipe assignment (see SigmaStar integration).
+- Owner decisions: burn-in defaults (logo and date/time on, speed and coordinates off), the
+  date default (`text`), the front ceiling (45 Mbit/s vs stock 30), and whether
+  `burnin_speed_unit` should follow the shell's own unit setting instead of being separate.

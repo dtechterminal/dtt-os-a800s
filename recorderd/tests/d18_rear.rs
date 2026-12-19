@@ -278,9 +278,28 @@ fn only_a_whole_camera_stop_stops_the_rear() {
     )
     .unwrap();
 
-    // No setting names the rear camera, and a patch that tries is refused.
-    let schema = recorderd::settings::schema().to_string();
-    assert!(!schema.contains("rear"), "{schema}");
+    // The only settings that name the rear camera are tuning ones (bit rate with a floor,
+    // rate control, key-frame interval, mirror): none can switch it off, and a patch that
+    // tries is refused.
+    let schema = recorderd::settings::schema();
+    let rear: Vec<&Value> = schema
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s.to_string().to_lowercase().contains("rear"))
+        .collect();
+    let ids: Vec<&str> = rear.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids,
+        [
+            "rear_bitrate_mbps",
+            "rear_rate_control",
+            "rear_gop",
+            "rear_mirror"
+        ],
+        "{schema}"
+    );
+    assert!(rear[0]["min"].as_i64().unwrap() >= 2, "{schema}");
     let mut values = serde_json::Map::new();
     values.insert("rear_enabled".into(), Value::Bool(false));
     let r = engine.command(Command::SettingsPatch { values, by: None });

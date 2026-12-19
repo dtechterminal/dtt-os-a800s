@@ -10,7 +10,7 @@
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -187,14 +187,16 @@ fn feed<T: Send + 'static>(
     });
 }
 
-/// Runs the engine on the camera until the queue closes. `tx`/`rx` is the engine queue
-/// (made with [`queue`]); the socket server sends commands into `tx` too.
+/// Runs the engine on the camera until the queue closes or `stop` is set (checked at least
+/// every 200 ms). `tx`/`rx` is the engine queue (made with [`queue`]); the socket server sends
+/// commands into `tx` too. The caller shuts the engine down afterwards.
 pub fn run_threads(
     engine: &mut Engine,
     clock: Arc<dyn Clock>,
     src: Sources,
     tx: SyncSender<Input>,
     rx: Receiver<Input>,
+    stop: &AtomicBool,
 ) {
     for mut v in src.video {
         feed(tx.clone(), move || v.next_au(), Input::Video, true);
@@ -232,8 +234,12 @@ pub fn run_threads(
     });
     drop(tx);
     crate::sys::set_io_priority(crate::sys::IoPriority::Recording);
-    for input in rx {
-        engine.handle(input);
+    while !stop.load(Ordering::SeqCst) {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(input) => engine.handle(input),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
     }
 }
 

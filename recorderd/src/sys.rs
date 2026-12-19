@@ -124,3 +124,23 @@ pub fn usage() -> Usage {
         max_rss_bytes: rss,
     }
 }
+
+/// Set by SIGTERM or SIGINT once [`install_stop_signals`] ran.
+pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_stop_signal(_sig: libc::c_int) {
+    // Only an atomic store: async-signal-safe.
+    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Makes SIGTERM (supervisor stop) and SIGINT set [`STOP`] instead of killing the process,
+/// so the camera run can close its files and tear the MI pipelines down.
+pub fn install_stop_signals() {
+    let handler: extern "C" fn(libc::c_int) = on_stop_signal;
+    for sig in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: installs a handler that only stores to an atomic.
+        unsafe {
+            libc::signal(sig, handler as libc::sighandler_t);
+        }
+    }
+}

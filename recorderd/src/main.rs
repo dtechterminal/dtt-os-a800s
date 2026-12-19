@@ -2,12 +2,19 @@
 //!
 //! ```text
 //! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock]
-//!               [--powerd /tmp/powerd.sock]
+//!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
+//!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
+//!               [--gsensor /dev/i2c-2|none]                     (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
 //!               [--impact SECONDS:G]... [--power-loss SECONDS]
 //! recorderd recover --sd DIR
 //! recorderd verify-log --data DIR
+//! recorderd mi-probe [--lib DIR] [--sys-init]      (feature `sigmastar`, read-only)
+//! recorderd hw-test [--seconds N] [--out DIR] [--lib DIR] [--no-iq]   (feature `sigmastar`)
+//! recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S]
+//!                   [--seconds N] [--out DIR] [--lib DIR]           (feature `sigmastar`)
+//! recorderd ab-crops [--in DIR] [--frame N] [--width W] [--height H]   (on the Mac)
 //! ```
 
 use std::path::PathBuf;
@@ -28,7 +35,13 @@ fn usage() -> ExitCode {
                      [--audio aac|pcm|none]\n\
                      [--capacity-mb N] [--impact SECONDS:G]... [--power-loss SECONDS]\n\
          recover     run the boot-time recovery on a card: --sd DIR\n\
-         verify-log  check the activity log: --data DIR"
+         verify-log  check the activity log: --data DIR\n\
+         mi-probe    (sigmastar builds) read-only check of the MI structures: [--lib DIR]\n\
+         hw-test     (sigmastar builds) bench capture of every stream, cardv stopped:\n\
+                     [--seconds N] [--out DIR] [--no-iq]\n\
+         ab-test     (sigmastar builds) picture A/B clips, cardv stopped:\n\
+                     [--variants LIST] [--settle S] [--seconds N] [--out DIR]\n\
+         ab-crops    side-by-side 100% crops of an ab-test run: [--in DIR] [--frame N]"
     );
     ExitCode::from(2)
 }
@@ -59,11 +72,92 @@ fn main() -> ExitCode {
     };
     let a = Args(argv[1..].to_vec());
     let res = match cmd.as_str() {
+        #[cfg(feature = "sigmastar")]
+        "run" => camera::run(&a),
+        #[cfg(not(feature = "sigmastar"))]
         "run" => Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "this build has no camera backend: the SigmaStar MI layer needs the SDK headers (README, \"SigmaStar integration\"); use `recorderd sim`",
+            "this build has no camera backend: build with `--features sigmastar` (README, \"SigmaStar integration\"); use `recorderd sim`",
         )),
         "sim" => sim(&a),
+        #[cfg(feature = "sigmastar")]
+        "mi-probe" => {
+            let lib = a
+                .value("--lib")
+                .unwrap_or_else(|| recorderd::hal::sigmastar::dl::DEFAULT_LIB_DIR.into());
+            recorderd::hal::sigmastar::probe::run(
+                std::path::Path::new(&lib),
+                a.0.iter().any(|x| x == "--sys-init"),
+            )
+            .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+        }
+        "ab-crops" => {
+            let dir = PathBuf::from(a.value("--in").unwrap_or_else(|| ".".into()));
+            let num = |f: &str, d: u32| a.value(f).and_then(|s| s.parse().ok()).unwrap_or(d);
+            recorderd::abcrops::run(
+                &dir,
+                num("--frame", 60),
+                num("--width", 3840),
+                num("--height", 2160),
+            )
+            .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+        }
+        #[cfg(feature = "sigmastar")]
+        "ab-test" => {
+            use recorderd::hal::sigmastar::ab;
+            let list = a
+                .value("--variants")
+                .unwrap_or_else(|| "stock,sharper,night".into());
+            let variants: Result<Vec<_>, _> = list
+                .split(' ')
+                .filter(|x| !x.is_empty())
+                .flat_map(|g| {
+                    // Presets may be comma-separated; custom variants (with ':') are separated by spaces.
+                    if g.contains(':') {
+                        vec![ab::parse_variant(g)]
+                    } else {
+                        g.split(',').map(ab::parse_variant).collect()
+                    }
+                })
+                .collect();
+            match variants {
+                Ok(v) => {
+                    let mut cfg = recorderd::hal::sigmastar::BackendConfig::default();
+                    if let Some(l) = a.value("--lib") {
+                        cfg.lib_dir = l.into();
+                    }
+                    let num =
+                        |f: &str, d: u64| a.value(f).and_then(|s| s.parse().ok()).unwrap_or(d);
+                    let out = a.value("--out").unwrap_or_else(|| "/tmp/ab-test".into());
+                    ab::run(
+                        cfg,
+                        &v,
+                        num("--settle", 3),
+                        num("--seconds", 4),
+                        std::path::Path::new(&out),
+                    )
+                    .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+                }
+                Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)),
+            }
+        }
+        #[cfg(feature = "sigmastar")]
+        "hw-test" => {
+            let mut cfg = recorderd::hal::sigmastar::BackendConfig::default();
+            if let Some(l) = a.value("--lib") {
+                cfg.lib_dir = l.into();
+            }
+            if a.0.iter().any(|x| x == "--no-iq") {
+                cfg.front.iq_file = None;
+            }
+            let secs = a
+                .value("--seconds")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(10);
+            let out = a.value("--out").unwrap_or_else(|| "/tmp/hw-test".into());
+            recorderd::hal::sigmastar::hwtest::run(cfg, secs, std::path::Path::new(&out))
+                .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+        }
         "recover" => match a.value("--sd") {
             Some(sd) => recorderd::recovery::recover_card(&PathBuf::from(sd))
                 .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default())),
@@ -192,4 +286,189 @@ fn sim(a: &Args) -> std::io::Result<()> {
         serde_json::to_string_pretty(&report).unwrap_or_default()
     );
     Ok(())
+}
+
+#[cfg(feature = "sigmastar")]
+mod camera {
+    //! `recorderd run`: the engine on the SigmaStar backend.
+
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    use recorderd::engine::{Config, Engine, default_writer};
+    use recorderd::hal::devices;
+    use recorderd::hal::sigmastar::{AiSource, Backend, BackendConfig, audio};
+    use recorderd::hal::sim::SystemClock;
+    use recorderd::hal::{AudioSource, Clock, GpsPort, MotionSensor};
+    use recorderd::ipc::{Ctx, Server, StillCache};
+    use recorderd::runner::{Sources, queue, run_threads};
+    use recorderd::storage::CardStorage;
+
+    use super::Args;
+
+    pub fn run(a: &Args) -> std::io::Result<()> {
+        let sd = PathBuf::from(a.value("--sd").unwrap_or_else(|| "/mnt/mmc".into()));
+        let data = PathBuf::from(a.value("--data").unwrap_or_else(|| "/data".into()));
+        let seconds: Option<u64> = a.value("--seconds").and_then(|s| s.parse().ok());
+        std::fs::create_dir_all(&sd)?;
+        std::fs::create_dir_all(&data)?;
+        // The sensor mode is fixed at bring-up (`front_mode` applies on restart); everything
+        // else the engine pushes live right after opening (EncoderControl::tune).
+        let settings = recorderd::settings::Settings::load(&data.join("recorderd.json"))?;
+        let mut bcfg = BackendConfig {
+            front: recorderd::hal::sigmastar::FrontConfig::for_mode(&settings.front_mode),
+            ..BackendConfig::default()
+        };
+        bcfg.front.mirror = settings.front_mirror;
+        bcfg.front.flip = settings.front_flip;
+        bcfg.rear.mirror = settings.rear_mirror;
+        if let Some(l) = a.value("--lib") {
+            bcfg.lib_dir = l.into();
+        }
+        recorderd::sys::install_stop_signals();
+        let clock: Arc<SystemClock> = Arc::new(SystemClock::default());
+        let t0 = Instant::now();
+        let backend = Backend::start(bcfg, clock.as_ref())?;
+        let bringup_ms = t0.elapsed().as_millis();
+        let video = backend.video_sources();
+        let streams = video.iter().map(|v| v.info()).collect();
+        let fps = f64::from(backend.config().front.main.fps);
+        let dyn_clock: Arc<dyn Clock> = clock.clone();
+        // The microphone: a failure records without sound (the `audio` setting still decides
+        // whether a started microphone is recorded).
+        let mic = match audio::start(backend.api()) {
+            Ok(()) => Some(AiSource::new(
+                backend.api(),
+                dyn_clock.clone(),
+                &recorderd::sys::STOP,
+            )),
+            Err(e) => {
+                eprintln!("recorderd: microphone: {e} (recording without sound)");
+                None
+            }
+        };
+        let cfg = Config {
+            sd_root: sd.clone(),
+            data_dir: data,
+            writer: default_writer(fps),
+            streams,
+            audio: mic.as_ref().map(AudioSource::config),
+        };
+        let mut engine = Engine::open(
+            cfg,
+            Arc::new(CardStorage::new(&sd)),
+            dyn_clock.clone(),
+            Box::new(backend.jpeg()),
+            Box::new(backend.control()),
+        )?;
+        // GPS: the mux on the UART (also serving perfd), recorderd one of its clients.
+        let gps_socket = PathBuf::from(
+            a.value("--gps-socket")
+                .unwrap_or_else(|| "/tmp/gps.sock".into()),
+        );
+        let gps_uart = a.value("--gps").unwrap_or_else(|| "/dev/ttyS3".into());
+        let gps: Option<Box<dyn GpsPort>> = if gps_uart == "none" {
+            None
+        } else {
+            if let Err(e) = devices::start_gps_mux(
+                std::path::Path::new(&gps_uart),
+                &gps_socket,
+                &recorderd::sys::STOP,
+            ) {
+                eprintln!("recorderd: GPS {gps_uart}: {e} (recording without GPS)");
+            }
+            let hz = a
+                .value("--gps-hz")
+                .and_then(|s| s.parse().ok())
+                .filter(|h| [2, 5, 10].contains(h))
+                .unwrap_or(10);
+            Some(Box::new(devices::GpsSocket::new(
+                &gps_socket,
+                hz,
+                dyn_clock.clone(),
+                &recorderd::sys::STOP,
+            )))
+        };
+        let gsensor = a.value("--gsensor").unwrap_or_else(|| "/dev/i2c-2".into());
+        let motion: Option<Box<dyn MotionSensor>> = if gsensor == "none" {
+            None
+        } else {
+            match devices::Mc3413::open(&gsensor, dyn_clock.clone(), &recorderd::sys::STOP) {
+                Ok(m) => Some(Box::new(m)),
+                Err(e) => {
+                    eprintln!("recorderd: G-sensor {gsensor}: {e} (no impact detection)");
+                    None
+                }
+            }
+        };
+        let (tx, rx) = queue();
+        if let Some(p) = a.value("--powerd") {
+            recorderd::powerd::spawn(PathBuf::from(p), tx.clone(), dyn_clock.clone());
+        }
+        let socket = a
+            .value("--socket")
+            .unwrap_or_else(|| "/tmp/recorderd.sock".into());
+        let stills = Arc::new(StillCache::new(
+            engine.jpeg(),
+            engine.clock(),
+            engine.shared.clone(),
+        ));
+        let _server = Server::start(
+            &PathBuf::from(socket),
+            Ctx {
+                tx: tx.clone(),
+                bus: engine.bus.clone(),
+                live: engine.live.clone(),
+                stills,
+            },
+        )?;
+        if let Some(s) = seconds {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(s));
+                recorderd::sys::STOP.store(true, Ordering::SeqCst);
+            });
+        }
+        eprintln!("recorderd: recording (bring-up {bringup_ms} ms)");
+        let before = recorderd::sys::usage();
+        let run0 = Instant::now();
+        run_threads(
+            &mut engine,
+            dyn_clock,
+            Sources {
+                video,
+                audio: mic.map(|m| Box::new(m) as Box<dyn AudioSource>),
+                gps,
+                motion,
+                ..Sources::default()
+            },
+            tx,
+            rx,
+            &recorderd::sys::STOP,
+        );
+        engine.shutdown();
+        let after = recorderd::sys::usage();
+        let run_s = run0.elapsed().as_secs_f64();
+        let cpu = (after.user_s - before.user_s) + (after.sys_s - before.sys_s);
+        let report = serde_json::json!({
+            "bringup_ms": bringup_ms,
+            "run_s": (run_s * 100.0).round() / 100.0,
+            "cpu_pct_of_one_core": (cpu / run_s.max(0.001) * 1e4).round() / 100.0,
+            "max_rss_mib": (after.max_rss_bytes as f64 / 1048576.0 * 10.0).round() / 10.0,
+            "dropped_aus": recorderd::runner::DROPPED.load(Ordering::Relaxed),
+            "rear_error": backend.rear_error.lock().ok().and_then(|e| e.clone()),
+            "iq_load": format!("{:?}", backend.iq.lock().ok().and_then(|i| i.clone())),
+            "counters": engine.counters,
+            "status": engine.status(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+        audio::stop(backend.api());
+        backend.stop();
+        // Feeder threads still sit in poll on encoder descriptors that are gone; leave now.
+        std::process::exit(0)
+    }
 }
