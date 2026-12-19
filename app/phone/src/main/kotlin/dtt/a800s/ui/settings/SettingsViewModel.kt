@@ -13,6 +13,7 @@ import dtt.a800s.camera.SettingsDoc
 import dtt.a800s.camera.logic.PairingRules
 import dtt.a800s.connection.AssociationTarget
 import dtt.a800s.connection.CameraLink
+import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.LinkException
@@ -186,8 +187,10 @@ class SettingsViewModel(
                     current == null -> null // unpaired meanwhile
                     !PairingRules.bssidMatches(current.bssid, a.bssid) -> "Android chose a different network. Try again."
                     else -> {
-                        store.save(current.withAssociation(a.id))
+                        val kept = current.withAssociation(a.id)
+                        store.save(kept)
                         session.reloadPairing()
+                        CdmAssociations.stale(link.associations(), kept.associationId, kept.bssid).forEach(link::disassociate)
                         "Done. The car can now start the connection."
                     }
                 }

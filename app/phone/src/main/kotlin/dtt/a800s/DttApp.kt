@@ -22,6 +22,7 @@ class DttApp : Application() {
         Notifications.createChannels(this)
         AndroidAutoTrigger(this).start()
         container.voice.start()
+        container.scope.launch { container.tidyAssociations() }
         // Keep the widget in step with the connection (Glance sessions end after ~45 s).
         container.scope.launch {
             combine(container.connection.connection, container.connection.state) { c, s ->
