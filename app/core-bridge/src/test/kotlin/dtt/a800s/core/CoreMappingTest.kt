@@ -28,6 +28,12 @@ import uniffi.dtt_core.DttException
 import uniffi.dtt_core.Event
 import uniffi.dtt_core.EventKind
 import uniffi.dtt_core.FileEntry
+import uniffi.dtt_core.PerfGpsSection
+import uniffi.dtt_core.PerfLapSection
+import uniffi.dtt_core.PerfSatSystems
+import uniffi.dtt_core.ResultDetail
+import uniffi.dtt_core.ResultSummary
+import uniffi.dtt_core.TestSetup as CoreTestSetup
 import uniffi.dtt_core.FilesPage
 import uniffi.dtt_core.GpsSection
 import uniffi.dtt_core.PerformanceSection
@@ -69,13 +75,13 @@ class CoreMappingTest {
             Hello(
                 1u, "1.0", "dtt-os-a800s", "A800S", "7f2c1c0e5b7d2468", "DTT-A800S-7F2C", "e1",
                 "2026-12-17T10:15:00+05:30", true, false, PairingInfo("open", 87u, 5u, "pending"),
-                listOf("events", "still", "live", "files", "gps", "moments", "incident", "settings", "time", "update", "clients", "network", "brand_new"),
+                listOf("events", "still", "live", "files", "gps", "moments", "incident", "settings", "time", "update", "clients", "network", "performance", "brand_new"),
             ),
         )
         assertEquals(
             setOf(
                 Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.MOMENTS, Feature.INCIDENT,
-                Feature.SETTINGS, Feature.TIME, Feature.UPDATE, Feature.CLIENTS, Feature.NETWORK,
+                Feature.SETTINGS, Feature.TIME, Feature.UPDATE, Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE,
             ),
             h.features,
             "unknown flags dropped",
@@ -103,12 +109,12 @@ class CoreMappingTest {
     }
 
     @Test
-    fun performanceSectionSurvivesMergesAndResultsAreIgnored() {
+    fun performanceSectionSurvivesMergesAndResultsMap() {
         val perf = PerformanceSection("armed", "gps_fix", null, null, null, null, "r1")
         val merged = CoreMapping.merge(status(performance = perf), status(sd = SdSection("ok", 1u, 1u, null, null, null)))
         assertEquals(perf, merged.performance, "a delta without the section keeps it")
         val e = CoreMapping.event(EventKind.PerformanceResult("r1", "accel", 4.2, "good"), Instant.EPOCH, 3)
-        assertEquals(CameraEvent.Unknown(Instant.EPOCH, 3, "performance_result"), e)
+        assertEquals(CameraEvent.PerformanceResult(Instant.EPOCH, 3, "r1", "accel", 4.2, "good"), e)
     }
 
     @Test
@@ -254,5 +260,48 @@ class CoreMappingTest {
         val notBound = assertFailsWith<CameraApiException> { runBlocking { repo.hello() } }
         assertEquals(ErrorCodes.NOT_CONNECTED, notBound.code)
         assertNull(CoreMapping.instant("not a time"))
+    }
+
+    // ---- performance (API §17) ----
+
+    private val quarter = CoreTestSetup("accel", "custom", 0.0, 0.0, true, null, null, "mph", 402.336)
+
+    @Test
+    fun performanceSectionMergesAndMaps() {
+        val perf = PerformanceSection(
+            "armed", null, quarter, PerfGpsSection(10.0, "3d", 14u, "good", "chip", PerfSatSystems(8u, null, 2u, 4u)), null,
+            PerfLapSection("off", null, 0u, null, null, null, null), "20261217-101500-a",
+        )
+        val first = status(performance = perf)
+        val merged = CoreMapping.state(CoreMapping.merge(first, status(sd = SdSection("ok", 1u, 1u, null, null, null))))
+        val p = merged.performance!!
+        assertEquals("armed", p.state)
+        assertEquals(402.336, p.test?.endDistanceM)
+        assertEquals(mapOf("gps" to 8, "galileo" to 2, "bds" to 4), p.gps?.used)
+        assertEquals("20261217-101500-a", p.lastResultId)
+        assertNull(CoreMapping.state(status()).performance)
+    }
+
+    @Test
+    fun performanceResultEventAndRecordsMap() {
+        val e = CoreMapping.event(EventKind.PerformanceResult("20261217-101500-a", "accel", 12.81, "good"), Instant.EPOCH, 3)
+        assertEquals(CameraEvent.PerformanceResult(Instant.EPOCH, 3, "20261217-101500-a", "accel", 12.81, "good"), e)
+        val app = CorePerfMapping.test(quarter)
+        assertEquals(quarter, CorePerfMapping.test(app), "a setup goes to the camera as it came")
+        val r = CorePerfMapping.result(
+            ResultSummary(
+                "20261217-101500-a", "accel", quarter, "2026-12-17T04:45:00Z", "2026-12-17T10:15:00", 12.81, 402.34, 0.0, null, null, 0.61,
+                49.2, -1.2, -0.3, "fair", listOf("gap"), "gps", 10.0, 0.4, 9u, 1.1, null, emptyList(),
+            ),
+        )
+        assertEquals(Instant.parse("2026-12-17T04:45:00Z"), r.startedAt)
+        assertEquals(49.2, r.trapSpeedMps)
+        assertEquals(-0.3, r.slopePct)
+        assertEquals(listOf("gap"), r.qualityNotes)
+        val d = CorePerfMapping.detail(ResultDetail(ResultSummary(
+            "x", "lap", null, "2026-12-17T04:45:00Z", null, 25.1, 1500.0, null, null, null, null, null, null, null, "good", emptyList(), "gps", 10.0, 0.1, null, null, 3u, emptyList(),
+        ), emptyList(), null, listOf(uniffi.dtt_core.TracePoint(-0.5, 0.0, 0.0, null, null, null, null, 921.5))))
+        assertEquals(3, d.result.laps)
+        assertEquals(921.5, d.trace.single().altM)
     }
 }

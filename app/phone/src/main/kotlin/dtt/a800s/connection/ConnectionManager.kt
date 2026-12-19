@@ -10,9 +10,11 @@ import dtt.a800s.camera.logic.TimeSyncPolicy
 import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.camera.perf.LiveSample
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -22,7 +24,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import java.time.Instant
 import java.time.ZoneId
 
@@ -69,6 +73,17 @@ interface CameraSession {
 
     /** Drops any backoff wait and tries again now ("Connect" on Home, the tile, the widget). */
     fun reconnect()
+
+    /** Live Performance samples (API §17.2), flowing while someone holds [holdPerformance]. Display only. */
+    val performance: SharedFlow<LiveSample>
+
+    /**
+     * The Performance screens hold this while visible. The camera keeps one events socket per
+     * key, so instead of a second socket the events stream is reopened with `performance=1`
+     * (and back without it once the last hold goes): that is what puts the camera in
+     * performance mode (API §17.1).
+     */
+    fun holdPerformance(on: Boolean)
 }
 
 data class TempSample(val at: Instant, val socC: Double?, val batteryC: Double?)
@@ -107,6 +122,15 @@ class ConnectionManager(
 
     private val _temps = MutableStateFlow<List<TempSample>>(emptyList())
     override val temperatures: StateFlow<List<TempSample>> = _temps.asStateFlow()
+
+    private val _performance = MutableSharedFlow<LiveSample>(extraBufferCapacity = 64)
+    override val performance: SharedFlow<LiveSample> = _performance.asSharedFlow()
+
+    private val perfHolds = MutableStateFlow(0)
+
+    override fun holdPerformance(on: Boolean) {
+        perfHolds.update { maxOf(0, it + if (on) 1 else -1) }
+    }
 
     private val wants = mutableSetOf<Want>()
     private var job: Job? = null
@@ -218,7 +242,7 @@ class ConnectionManager(
                     throw LinkException(LinkException.Reason.UNAVAILABLE, "The camera's Wi-Fi was lost.")
                 }
                 var first = true
-                repo.events().collect { u ->
+                streamEvents { u ->
                     onUpdate(u)
                     if (first) {
                         first = false
@@ -234,6 +258,22 @@ class ConnectionManager(
         }
     }
 
+    /**
+     * The events stream until it ends, reopened with or without `performance=1` whenever the
+     * Performance hold changes. The old socket closes before the new one opens.
+     */
+    private suspend fun streamEvents(each: suspend (CameraUpdate) -> Unit) {
+        while (true) {
+            val on = perfHolds.value > 0
+            val ended = coroutineScope {
+                val switch = async { perfHolds.first { (it > 0) != on }; false }
+                val stream = async { repo.events(performance = on).collect { each(it) }; true }
+                select { switch.onAwait { it }; stream.onAwait { it } }.also { switch.cancel(); stream.cancel() }
+            }
+            if (ended) return
+        }
+    }
+
     private fun onUpdate(u: CameraUpdate) {
         _state.value = u.state
         u.state.thermal?.let { t ->
@@ -245,6 +285,7 @@ class ConnectionManager(
             }
         }
         if (u is CameraUpdate.Event) _events.tryEmit(u.event)
+        if (u is CameraUpdate.Performance) _performance.tryEmit(u.sample)
     }
 
     private suspend fun maybeSetTime(s: CameraState) {

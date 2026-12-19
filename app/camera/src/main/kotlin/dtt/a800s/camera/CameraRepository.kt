@@ -1,6 +1,13 @@
 package dtt.a800s.camera
 
 import dtt.a800s.camera.logic.GpsLines
+import dtt.a800s.camera.perf.LapLine
+import dtt.a800s.camera.perf.PerfExport
+import dtt.a800s.camera.perf.PerfPreset
+import dtt.a800s.camera.perf.PerfResultDetail
+import dtt.a800s.camera.perf.PerfResultsPage
+import dtt.a800s.camera.perf.PerfState
+import dtt.a800s.camera.perf.TestSetup
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
 
@@ -82,8 +89,14 @@ interface CameraRepository {
 
     // ---- §5 Status push ----
 
-    /** `GET /api/v1/events` (WebSocket, resume, heartbeat and backoff inside). The merged state plus events. */
-    fun events(): Flow<CameraUpdate>
+    /**
+     * `GET /api/v1/events` (WebSocket, resume, heartbeat and backoff inside). The merged state plus
+     * events. With [performance] the stream is opened with `?performance=1` and also carries the
+     * live [CameraUpdate.Performance] samples (§17.2); that keeps the camera's performance mode on
+     * while it is collected. The camera keeps one events socket per phone, so the app never opens
+     * a second one: the connection layer reopens this one with the flag instead.
+     */
+    fun events(performance: Boolean = false): Flow<CameraUpdate>
 
     /** `GET /api/v1/status`: one-off read (widget refresh), not for polling. */
     suspend fun status(): CameraState
@@ -157,6 +170,56 @@ interface CameraRepository {
     /** `PUT /api/v1/time` (rotates the epoch). */
     suspend fun setTime(utc: Instant, utcOffsetS: Int): TimeResult
 
+    // ---- §17 Performance (feature `performance`) ----
+
+    /** `GET /api/v1/performance`. */
+    suspend fun performance(): PerfState = notSupported("performance")
+
+    /** `GET /api/v1/performance/presets`. */
+    suspend fun performancePresets(): List<PerfPreset> = notSupported("performance")
+
+    /** `PUT /api/v1/performance/test`: the setup as the camera stored it (presets filled in). Throws `invalid_value`. */
+    suspend fun setPerformanceTest(setup: TestSetup): TestSetup = notSupported("performance")
+
+    /** `POST /api/v1/performance/arm`, optionally setting the test first. Re-arms after every result. Throws `heat`, `busy`. */
+    suspend fun performanceArm(setup: TestSetup? = null): Unit = notSupported("performance")
+
+    /** `POST /api/v1/performance/cancel`. */
+    suspend fun performanceCancel(): Unit = notSupported("performance")
+
+    /** `POST /api/v1/performance/speed/reset`: max, average, trip distance and time from zero. */
+    suspend fun performanceSpeedReset(): Unit = notSupported("performance")
+
+    /** `PUT /api/v1/performance/gps` (§17.7). */
+    suspend fun setPerformanceGpsMode(mode: String): Unit = notSupported("performance")
+
+    /** `POST /api/v1/performance/lap/line`: [line], or through the current position and heading. Throws `no_fix`, `no_heading`. */
+    suspend fun lapLineSet(line: LapLine? = null, widthM: Double? = null): LapLine = notSupported("performance")
+
+    suspend fun lapLineClear(): Unit = notSupported("performance")
+
+    /** Throws `no_line`, `heat`. */
+    suspend fun lapStart(): Unit = notSupported("performance")
+
+    /** The saved session's result id, or null when no lap was completed. */
+    suspend fun lapStop(): String? = notSupported("performance")
+
+    /** `PUT /api/v1/performance/lap/reference` (a lap of a saved session; null = its best). */
+    suspend fun lapReferenceSet(resultId: String, lap: Int? = null): Unit = notSupported("performance")
+
+    suspend fun lapReferenceClear(): Unit = notSupported("performance")
+
+    /** `GET /api/v1/performance/results`, newest first. */
+    suspend fun performanceResults(limit: Int = 50, cursor: String? = null): PerfResultsPage = notSupported("performance")
+
+    /** `GET /api/v1/performance/results/{id}?max=`. Throws `not_found`. */
+    suspend fun performanceResult(id: String, maxPoints: Int = 2000): PerfResultDetail = notSupported("performance")
+
+    suspend fun deletePerformanceResult(id: String): Unit = notSupported("performance")
+
+    /** `GET /api/v1/performance/results/{id}/export`: the file's text (CSV or VBO). */
+    suspend fun exportPerformanceResult(id: String, format: PerfExport): String = notSupported("performance")
+
     // ---- §11 Updates ----
 
     suspend fun updateStatus(): UpdateStatus
@@ -212,6 +275,10 @@ object ErrorCodes {
     /** A voice pack the camera refused (API §10.6); `details.reason` says why. */
     const val BAD_VOICE_PACK = "bad_voice_pack"
     const val TOO_LARGE = "too_large"
+    /** §17.5: lap timing needs a fix, movement, or a line first. */
+    const val NO_FIX = "no_fix"
+    const val NO_HEADING = "no_heading"
+    const val NO_LINE = "no_line"
 }
 
 private fun notSupported(feature: String): Nothing =
