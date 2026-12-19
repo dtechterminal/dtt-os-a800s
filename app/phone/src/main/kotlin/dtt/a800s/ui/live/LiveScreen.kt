@@ -162,7 +162,7 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
                 if (ui.streaming) PicturePill("LIVE", dot = fixed.recording)
                 PicturePill(mainName)
                 Spacer(Modifier.weight(1f))
-                if (ui.recording == RecordingState.STOPPED) Badge("Not recording", fixed.heatContainer, fixed.onHeatContainer)
+                if (ui.recording == RecordingState.STOPPED) Badge("Not recording", fixed.heatContainer, fixed.onHeatContainer, style = Dt.style(12.5f, 700))
                 PictureIconButton(
                     if (landscape) DttIcons.ExitFullScreen else DttIcons.FullScreen,
                     if (landscape) "Leave full screen" else "Full screen, landscape",

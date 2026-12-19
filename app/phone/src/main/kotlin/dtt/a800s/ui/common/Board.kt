@@ -102,9 +102,9 @@ fun BlobIcon(icon: ImageVector, shape: Shape, tone: BlobTone) {
 
 /** A small status badge ("Connected", "Normal", "Always on"): 11.5 sp bold on an 8 dp rounded tile. */
 @Composable
-fun Badge(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
+fun Badge(text: String, container: Color, content: Color, modifier: Modifier = Modifier, style: androidx.compose.ui.text.TextStyle = BoardText.badge) {
     Txt(
-        text, style = BoardText.badge, color = content, maxLines = 1,
+        text, style = style, color = content, maxLines = 1,
         modifier = modifier.clip(RoundedCornerShape(8.dp)).background(container).padding(horizontal = 8.dp, vertical = 2.dp),
     )
 }
