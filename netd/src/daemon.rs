@@ -3,7 +3,8 @@
 //!
 //! All state changes go through one mutex. [`Netd::tick`] runs once a second: it applies a
 //! pending rotation when due, restarts hostapd if it died (falling back to the next channel or
-//! to 2.4 GHz after 3 failures in a row), and follows the home address for mDNS.
+//! to 2.4 GHz after 3 failures in a row), moves the hotspot to the home network's channel in
+//! concurrent mode ([`Netd::follow_home`]), and follows the home address for mDNS.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
@@ -16,10 +17,11 @@ use serde_json::{Value, json};
 use crate::caps::{Capabilities, ProbePaths};
 use crate::dhcp::{self, DhcpParams};
 use crate::firewall::{self, Policy, Role};
-use crate::hostapd::{self, HotspotParams, HotspotPrefs, Plan, Security};
+use crate::hostapd::{self, Band, ChannelBlock, HotspotParams, HotspotPrefs, Plan, Security};
 use crate::identity::Mac;
 use crate::mdns;
 use crate::passphrase::Passphrase;
+use crate::scan::{self, Bss, Link};
 use crate::state::{self, Mode, Origin, State};
 use crate::supplicant::{self, HomeNetwork};
 use crate::sys::{Cmd, Sys};
@@ -107,11 +109,67 @@ impl HotspotState {
     }
 }
 
+/// Timers of the concurrent-mode channel follower, in seconds (README "Concurrent home Wi-Fi").
+pub mod follow {
+    /// How often the station's link is checked (`iw dev wlan1 link`).
+    pub const LINK_EVERY_S: u64 = 10;
+    /// The station must have been unconnected this long before the first scan.
+    pub const GRACE_S: u64 = 20;
+    /// At most one scan for the home network per this many seconds.
+    pub const SCAN_EVERY_S: u64 = 60;
+    /// At most one hotspot move per this many seconds.
+    pub const MOVE_EVERY_S: u64 = 300;
+    /// With a phone on the hotspot (or when that is unknown), the station must have been
+    /// failing this long before the hotspot moves.
+    pub const PHONE_WAIT_S: u64 = 600;
+    /// A channel hostapd failed on is not followed again for this long.
+    pub const FAILED_BACKOFF_S: u64 = 1800;
+    /// The home network is on the hotspot's channel but the station has not joined for this
+    /// long: wpa_supplicant is restarted (stale BSS, temporary disable) ...
+    pub const STUCK_S: u64 = 120;
+    /// ... at most once per this many seconds.
+    pub const KICK_EVERY_S: u64 = 300;
+    /// A BSS on the hotspot's channel this close (dB) to the strongest one keeps the hotspot
+    /// where it is (two access points of one network on different channels).
+    pub const STAY_MARGIN_DB: f32 = 10.0;
+}
+
+/// Why the hotspot does not follow the home network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Blocked {
+    band: Band,
+    channel: u8,
+    reason: &'static str,
+}
+
+/// State of the concurrent-mode channel follower.
+#[derive(Debug, Default)]
+struct Follow {
+    /// The home network's band and channel, from the link or the last scan.
+    home: Option<(Band, u8)>,
+    blocked: Option<Blocked>,
+    next_link: u64,
+    next_scan: u64,
+    /// Since when the station has not been connected.
+    down_since: Option<u64>,
+    last_move: Option<u64>,
+    last_kick: Option<u64>,
+    /// A channel hostapd failed on and when it may be tried again.
+    failed: Option<(Band, u8, u64)>,
+    /// The last deferral logged, so it is logged once.
+    note: Option<String>,
+    /// Whether the last scan found the home network (logged on change).
+    seen: Option<bool>,
+}
+
 struct Inner {
     st: State,
     caps: Capabilities,
     security: Security,
     pmf: bool,
+    /// Channel plans from the preferences and the driver.
+    base_plans: Vec<Plan>,
+    /// What hostapd tries: `base_plans`, led by the home network's channel once followed.
     plans: Vec<Plan>,
     plan_idx: usize,
     hotspot: HotspotState,
@@ -123,7 +181,10 @@ struct Inner {
     /// Unix time of the next attempt after every plan failed.
     retry_at: Option<u64>,
     supplicant: Option<u32>,
+    /// The `freq_list` wpa_supplicant was started with.
+    supplicant_freq: Option<u32>,
     udhcpc: Option<u32>,
+    follow: Follow,
     home_ip: Option<(Ipv4Addr, u8)>,
     mdns: Option<mdns::Responder>,
     firewall: firewall::Status,
@@ -187,6 +248,7 @@ impl Netd {
                 caps,
                 security,
                 pmf,
+                base_plans: plans.clone(),
                 plans,
                 plan_idx: 0,
                 hotspot: HotspotState::Down,
@@ -196,7 +258,9 @@ impl Netd {
                 pending: None,
                 retry_at: None,
                 supplicant: None,
+                supplicant_freq: None,
                 udhcpc: None,
+                follow: Follow::default(),
                 home_ip: None,
                 mdns: None,
                 firewall: firewall::Status::NotApplied,
@@ -483,6 +547,10 @@ impl Netd {
         if let Some(h) = &g.st.home {
             v["ssid"] = json!(h.ssid);
         }
+        if let Some((band, ch)) = g.follow.home {
+            v["band"] = json!(band.api());
+            v["channel"] = json!(ch);
+        }
         if let Some((ip, _)) = g.home_ip {
             v["ip"] = json!(ip.to_string());
             v["mdns"] = json!(g.mdns.is_some());
@@ -515,7 +583,8 @@ impl Netd {
             }
         }
         let conf = self.cfg.run_dir.join("wpa_supplicant.conf");
-        let text = supplicant::render(&home, &g.caps, None);
+        let freq = self.hotspot_freq(g);
+        let text = supplicant::render(&home, &g.caps, None, freq);
         if let Err(e) = self.sys().write_atomic(&conf, text.as_bytes(), 0o600) {
             g.log.push(format!("home: {}: {e}", conf.display()));
             return;
@@ -537,9 +606,17 @@ impl Netd {
             &self.cfg.bins.udhcpc_script.display().to_string(),
         ]);
         g.supplicant = self.sys().spawn(&sup).ok();
+        g.supplicant_freq = freq;
         g.udhcpc = self.sys().spawn(&dh).ok();
-        g.log
-            .push(format!("home: joining {:?} on {ifc}", home.ssid));
+        match freq {
+            Some(f) => g.log.push(format!(
+                "home: joining {:?} on {ifc} (only at {f} MHz, the hotspot's channel)",
+                home.ssid
+            )),
+            None => g
+                .log
+                .push(format!("home: joining {:?} on {ifc}", home.ssid)),
+        }
     }
 
     fn stop_home(&self, g: &mut Inner) {
@@ -553,6 +630,7 @@ impl Netd {
             self.ip(&["addr", "flush", "dev", &ifc]);
         }
         g.home_ip = None;
+        g.supplicant_freq = None;
     }
 
     /// `inet 192.168.0.50/24` from `ip -4 -o addr show dev IF`.
@@ -586,6 +664,7 @@ impl Netd {
             .map_err(|e| ("unavailable", e.to_string()))?;
         g.st = st;
         self.stop_home(&mut g);
+        Self::reset_follow(&mut g);
         if g.st.mode == Mode::Home || self.concurrent(&g) {
             self.start_home(&mut g);
         }
@@ -606,6 +685,7 @@ impl Netd {
         let back_to_hotspot = g.st.mode == Mode::Home;
         g.st = st;
         self.stop_home(&mut g);
+        Self::reset_follow(&mut g);
         if back_to_hotspot {
             self.bring_up_hotspot(&mut g, 0);
         }
@@ -662,9 +742,309 @@ impl Netd {
                 "wpa3": g.caps.hotspot_sae(),
                 "pmf": g.caps.hotspot_pmf(),
                 "concurrent_home": self.concurrent(&g),
+                "concurrent_blocked": g.follow.blocked.map(|b| json!({
+                    "band": b.band.api(),
+                    "channel": b.channel,
+                    "reason": b.reason,
+                })),
                 "netfilter": g.caps.netfilter.ip_tables,
             },
         })
+    }
+
+    // ------------------------------------------------------------------ follow
+
+    /// The hotspot's frequency while it runs and shares the radio with home Wi-Fi: the only
+    /// frequency the station can join on.
+    fn hotspot_freq(&self, g: &Inner) -> Option<u32> {
+        if !self.concurrent(g) || g.hotspot != HotspotState::Up {
+            return None;
+        }
+        g.plans
+            .get(g.plan_idx)
+            .map(|p| hostapd::freq_mhz(p.band, p.channel))
+    }
+
+    /// A new or no home network: start over, but keep the move limit.
+    fn reset_follow(g: &mut Inner) {
+        g.follow = Follow {
+            last_move: g.follow.last_move,
+            ..Follow::default()
+        };
+    }
+
+    fn iw(&self, args: &[&str]) -> Option<String> {
+        let cmd = Cmd::new(self.cfg.bins.iw.display().to_string()).args(args.iter().copied());
+        self.sys()
+            .run(&cmd)
+            .ok()
+            .filter(|o| o.ok())
+            .map(|o| o.text())
+    }
+
+    /// Logs a deferral once (until another one, a move or a join).
+    fn note(g: &mut Inner, msg: String) {
+        if g.follow.note.as_deref() != Some(msg.as_str()) {
+            g.log.push(msg.clone());
+            g.follow.note = Some(msg);
+        }
+    }
+
+    fn here(g: &Inner) -> String {
+        g.plans.get(g.plan_idx).map_or_else(
+            || "its channel".into(),
+            |p| format!("{} channel {}", p.band.api(), p.channel),
+        )
+    }
+
+    /// Sets the status field, logging only changes.
+    fn set_blocked(g: &mut Inner, b: Option<Blocked>) {
+        if g.follow.blocked == b {
+            return;
+        }
+        match b {
+            Some(b) => {
+                let why = match b.reason {
+                    "dfs" => "it needs radar detection (DFS), where an access point cannot start",
+                    "outside_contract" => {
+                        "it is outside the hotspot's channels (5 GHz 36-48, 2.4 GHz 1-11)"
+                    }
+                    "driver" => {
+                        "the driver does not allow an access point there (disabled or no-IR)"
+                    }
+                    _ => "hostapd failed there; not tried again for 30 min",
+                };
+                let msg = format!(
+                    "hotspot: not following home network to {} channel {}: {why}; the hotspot stays on {}, home Wi-Fi cannot connect",
+                    b.band.api(),
+                    b.channel,
+                    Self::here(g)
+                );
+                g.log.push(msg);
+            }
+            None => g
+                .log
+                .push("hotspot: home network channel no longer blocked".into()),
+        }
+        g.follow.blocked = b;
+    }
+
+    /// A new wpa_supplicant: `freq_list` for the hotspot's current channel, and no stale BSS,
+    /// ignore list or temporary disable from failed attempts (netd has no wpa_cli).
+    fn restart_home(&self, g: &mut Inner, why: &str) {
+        g.log
+            .push(format!("home: restarting wpa_supplicant ({why})"));
+        self.stop_home(g);
+        self.start_home(g);
+    }
+
+    /// BSSes of the home network: the kernel's scan cache first (wpa_supplicant scans all
+    /// channels anyway), a scan of our own when it has none.
+    fn scan_home(&self, ifc: &str, ssid: &str) -> Vec<Bss> {
+        let cached = self
+            .iw(&["dev", ifc, "scan", "dump"])
+            .map(|t| scan::parse_scan(&t, ssid))
+            .unwrap_or_default();
+        if !cached.is_empty() {
+            return cached;
+        }
+        self.iw(&["dev", ifc, "scan"])
+            .map(|t| scan::parse_scan(&t, ssid))
+            .unwrap_or_default()
+    }
+
+    /// Concurrent mode only. The driver runs the hotspot and the station on one channel, so a
+    /// home network on another channel can never be joined: move the hotspot to it when an
+    /// access point may run there, else report why not. Rules and timers: [`follow`] and README
+    /// "Concurrent home Wi-Fi".
+    fn follow_home(&self, g: &mut Inner, now: u64) {
+        use follow::*;
+        let Some(ssid) = g.st.home.as_ref().map(|h| h.ssid.clone()) else {
+            return;
+        };
+        if !self.concurrent(g)
+            || g.supplicant.is_none()
+            || g.hotspot != HotspotState::Up
+            || g.hostapd.is_none()
+        {
+            g.follow.down_since = None;
+            return;
+        }
+        if now < g.follow.next_link {
+            return;
+        }
+        g.follow.next_link = now + LINK_EVERY_S;
+        let Some(cur) = g.plans.get(g.plan_idx).copied() else {
+            return;
+        };
+        // The followed channel was left (hostapd died there 3 times): don't go back soon.
+        if g.plans.first() != g.base_plans.first()
+            && g.plan_idx != 0
+            && let Some(t) = g.plans.first().copied()
+            && !g
+                .follow
+                .failed
+                .is_some_and(|(b, c, _)| (b, c) == (t.band, t.channel))
+        {
+            g.follow.failed = Some((t.band, t.channel, now + FAILED_BACKOFF_S));
+        }
+        let ifc = self.cfg.home_iface.clone();
+        let link = self
+            .iw(&["dev", &ifc, "link"])
+            .and_then(|t| scan::parse_link(&t))
+            .unwrap_or(if g.home_ip.is_some() {
+                Link::Connected(None)
+            } else {
+                Link::NotConnected
+            });
+        if let Link::Connected(freq) = link {
+            if let Some(hc) = freq.and_then(hostapd::channel_of) {
+                g.follow.home = Some(hc);
+            }
+            g.follow.down_since = None;
+            g.follow.note = None;
+            Self::set_blocked(g, None);
+            return;
+        }
+        let since = *g.follow.down_since.get_or_insert(now);
+        let cur_freq = hostapd::freq_mhz(cur.band, cur.channel);
+        // The hotspot fell back by itself: wpa_supplicant still looks at the old frequency.
+        if g.supplicant_freq.is_some_and(|f| f != cur_freq) {
+            self.restart_home(g, &format!("the hotspot is now at {cur_freq} MHz"));
+            return;
+        }
+        if now < since + GRACE_S || now < g.follow.next_scan {
+            return;
+        }
+        g.follow.next_scan = now + SCAN_EVERY_S;
+        let seen: Vec<(Band, u8, f32)> = self
+            .scan_home(&ifc, &ssid)
+            .iter()
+            .filter_map(|b| hostapd::channel_of(b.freq).map(|(band, ch)| (band, ch, b.signal)))
+            .collect();
+        let Some(best) = seen.iter().copied().max_by(|a, b| a.2.total_cmp(&b.2)) else {
+            if g.follow.seen != Some(false) {
+                g.follow.seen = Some(false);
+                let msg = format!(
+                    "home: {ssid:?} not seen in a scan; the hotspot stays on {}",
+                    Self::here(g)
+                );
+                g.log.push(msg);
+            }
+            return;
+        };
+        g.follow.seen = Some(true);
+        // A BSS on the hotspot's channel about as strong as the best: stay, the station can
+        // join it. If it does not, wpa_supplicant may hold a stale BSS or a temporary disable.
+        if seen.iter().any(|&(band, ch, sig)| {
+            (band, ch) == (cur.band, cur.channel) && sig >= best.2 - STAY_MARGIN_DB
+        }) {
+            g.follow.home = Some((cur.band, cur.channel));
+            Self::set_blocked(g, None);
+            if now >= since + STUCK_S && g.follow.last_kick.is_none_or(|t| now >= t + KICK_EVERY_S)
+            {
+                g.follow.last_kick = Some(now);
+                let why = format!(
+                    "{ssid:?} is on the hotspot's channel {} but the station has not joined for {} s",
+                    cur.channel,
+                    now - since
+                );
+                self.restart_home(g, &why);
+            }
+            return;
+        }
+        // The strongest BSS the hotspot may move to.
+        let check = |band: Band, ch: u8| -> Result<Plan, &'static str> {
+            if g.follow
+                .failed
+                .is_some_and(|(b, c, until)| (b, c) == (band, ch) && now < until)
+            {
+                return Err("hostapd_failed");
+            }
+            hostapd::plan_for(&g.caps, band, ch).map_err(ChannelBlock::api)
+        };
+        let target = seen
+            .iter()
+            .filter_map(|&(band, ch, sig)| check(band, ch).ok().map(|p| (p, sig)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(p, _)| p);
+        let best_block = check(best.0, best.1).err();
+        let Some(plan) = target else {
+            g.follow.home = Some((best.0, best.1));
+            Self::set_blocked(
+                g,
+                best_block.map(|reason| Blocked {
+                    band: best.0,
+                    channel: best.1,
+                    reason,
+                }),
+            );
+            return;
+        };
+        g.follow.home = Some((plan.band, plan.channel));
+        Self::set_blocked(g, None);
+        let to = format!("{} channel {}", plan.band.api(), plan.channel);
+        if let Some(t) = g.follow.last_move
+            && now < t + MOVE_EVERY_S
+        {
+            Self::note(
+                g,
+                format!(
+                    "hotspot: home network {ssid:?} is on {to}; waiting (at most one move per {MOVE_EVERY_S} s)"
+                ),
+            );
+            return;
+        }
+        let hs = self.cfg.hotspot_iface.clone();
+        let phones = self
+            .iw(&["dev", &hs, "station", "dump"])
+            .map(|t| scan::count_stations(&t));
+        if phones != Some(0) && now < since + PHONE_WAIT_S {
+            let who = if phones.is_some() {
+                "a phone is on the hotspot"
+            } else {
+                "phones on the hotspot unknown"
+            };
+            Self::note(
+                g,
+                format!(
+                    "hotspot: home network {ssid:?} is on {to}; {who}, so the hotspot moves once home Wi-Fi has failed for {PHONE_WAIT_S} s"
+                ),
+            );
+            return;
+        }
+        g.log.push(format!(
+            "hotspot: following home network to channel {} ({}; {ssid:?}, was {})",
+            plan.channel,
+            plan.band.api(),
+            Self::here(g)
+        ));
+        g.plans = std::iter::once(plan)
+            .chain(
+                g.base_plans
+                    .iter()
+                    .copied()
+                    .filter(|p| (p.band, p.channel) != (plan.band, plan.channel)),
+            )
+            .collect();
+        g.failures = 0;
+        g.follow.last_move = Some(now);
+        g.follow.last_kick = Some(now);
+        g.follow.note = None;
+        // Falls back along the usual order when hostapd will not start there.
+        self.bring_up_hotspot(g, 0);
+        if g.hotspot != HotspotState::Up || g.plan_idx != 0 {
+            g.follow.failed = Some((plan.band, plan.channel, now + FAILED_BACKOFF_S));
+            Self::set_blocked(
+                g,
+                Some(Blocked {
+                    band: plan.band,
+                    channel: plan.channel,
+                    reason: "hostapd_failed",
+                }),
+            );
+        }
+        self.restart_home(g, "the hotspot moved");
     }
 
     // ------------------------------------------------------------------ timer
@@ -707,6 +1087,7 @@ impl Netd {
         {
             self.bring_up_hotspot(&mut g, 0);
         }
+        self.follow_home(&mut g, now);
         if g.supplicant.is_some() {
             let addr = self.home_addr();
             if addr != g.home_ip {

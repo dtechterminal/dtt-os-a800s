@@ -88,46 +88,115 @@ pub struct Plan {
     pub ht40: bool,
 }
 
+/// Why the hotspot cannot run on a channel ([`plan_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelBlock {
+    /// Radar detection (DFS) is required there: an access point cannot start on it
+    /// (5 GHz 52–144 everywhere, or flagged by the driver).
+    Dfs,
+    /// Outside the contract channels (5 GHz 36–48, 2.4 GHz 1–11).
+    OutsideContract,
+    /// The driver reports it disabled, no-IR or passive.
+    Driver,
+}
+
+impl ChannelBlock {
+    /// Status name (`capabilities.concurrent_blocked.reason`).
+    pub fn api(self) -> &'static str {
+        match self {
+            ChannelBlock::Dfs => "dfs",
+            ChannelBlock::OutsideContract => "outside_contract",
+            ChannelBlock::Driver => "driver",
+        }
+    }
+}
+
+/// Centre frequency in MHz of a channel.
+pub fn freq_mhz(band: Band, channel: u8) -> u32 {
+    match (band, channel) {
+        (Band::Ghz24, 14) => 2484,
+        (Band::Ghz24, c) => 2407 + 5 * u32::from(c),
+        (Band::Ghz5, c) => 5000 + 5 * u32::from(c),
+    }
+}
+
+/// Band and channel of a frequency in MHz (`iw` prints `5180` or `5180.0`).
+pub fn channel_of(freq: u32) -> Option<(Band, u8)> {
+    match freq {
+        2484 => Some((Band::Ghz24, 14)),
+        2412..=2472 if (freq - 2407).is_multiple_of(5) => {
+            Some((Band::Ghz24, ((freq - 2407) / 5) as u8))
+        }
+        5000..=5895 if freq.is_multiple_of(5) => Some((Band::Ghz5, ((freq - 5000) / 5) as u8)),
+        _ => None,
+    }
+}
+
+/// The plan for one band and channel, if the hotspot may run there: a contract channel the
+/// driver reports usable for an access point (not disabled, no-IR, passive or radar). 5 GHz uses
+/// HT40 on the pairs 36+40 and 44+48 when the driver offers it and the partner is usable too.
+pub fn plan_for(caps: &Capabilities, band: Band, channel: u8) -> Result<Plan, ChannelBlock> {
+    let d = &caps.driver;
+    let ok5 = |ch: u8| CHANNELS_5GHZ.contains(&ch) && (!d.known || d.channels_5ghz.contains(&ch));
+    match band {
+        Band::Ghz5 => {
+            if (52..=144).contains(&channel) || d.radar_5ghz.contains(&channel) {
+                return Err(ChannelBlock::Dfs);
+            }
+            if !CHANNELS_5GHZ.contains(&channel) {
+                return Err(ChannelBlock::OutsideContract);
+            }
+            if !ok5(channel) {
+                return Err(ChannelBlock::Driver);
+            }
+            let partner = if channel % 8 == 4 {
+                channel + 4
+            } else {
+                channel - 4
+            };
+            Ok(Plan {
+                band,
+                channel,
+                ht40: d.known && d.ht40_5ghz && ok5(partner),
+            })
+        }
+        Band::Ghz24 => {
+            if !CHANNELS_24GHZ.contains(&channel) {
+                return Err(ChannelBlock::OutsideContract);
+            }
+            if d.known && !d.channels_24ghz.contains(&channel) {
+                return Err(ChannelBlock::Driver);
+            }
+            Ok(Plan {
+                band,
+                channel,
+                ht40: false,
+            })
+        }
+    }
+}
+
 /// Band and channel candidates in order: the preferred 5 GHz channel, the other 5 GHz contract
 /// channels, then the 2.4 GHz fallback.
 pub fn plans(caps: &Capabilities, prefs: &HotspotPrefs) -> Vec<Plan> {
-    let d = &caps.driver;
-    let ok5 = |ch: u8| CHANNELS_5GHZ.contains(&ch) && (!d.known || d.channels_5ghz.contains(&ch));
-    let ok24 =
-        |ch: u8| CHANNELS_24GHZ.contains(&ch) && (!d.known || d.channels_24ghz.contains(&ch));
-    let mut out = Vec::new();
-    let mut five: Vec<u8> = Vec::new();
-    if ok5(prefs.channel_5ghz) {
-        five.push(prefs.channel_5ghz);
-    }
-    five.extend(
-        CHANNELS_5GHZ
-            .iter()
-            .copied()
-            .filter(|c| *c != prefs.channel_5ghz && ok5(*c)),
-    );
-    for ch in five {
-        // HT40 pairs inside the grant: 36+40 and 44+48.
-        let partner = if ch % 8 == 4 { ch + 4 } else { ch - 4 };
-        let ht40 = d.known && d.ht40_5ghz && ok5(partner);
-        out.push(Plan {
-            band: Band::Ghz5,
-            channel: ch,
-            ht40,
+    let mut out: Vec<Plan> = std::iter::once(prefs.channel_5ghz)
+        .chain(
+            CHANNELS_5GHZ
+                .iter()
+                .copied()
+                .filter(|c| *c != prefs.channel_5ghz),
+        )
+        .filter_map(|ch| plan_for(caps, Band::Ghz5, ch).ok())
+        .collect();
+    let ch24 = plan_for(caps, Band::Ghz24, prefs.channel_24ghz)
+        .ok()
+        .or_else(|| {
+            CHANNELS_24GHZ
+                .clone()
+                .find_map(|c| plan_for(caps, Band::Ghz24, c).ok())
         });
-    }
-    let ch24 = if ok24(prefs.channel_24ghz) {
-        Some(prefs.channel_24ghz)
-    } else {
-        CHANNELS_24GHZ.clone().find(|c| ok24(*c))
-    };
-    if let Some(ch) = ch24 {
-        out.push(Plan {
-            band: Band::Ghz24,
-            channel: ch,
-            ht40: false,
-        });
-    }
+    out.extend(ch24);
     out
 }
 
@@ -429,6 +498,56 @@ mod tests {
         assert!(
             text.contains("bssid=02:3c:7a:91:3f:9a\n"),
             "same BSSID on 2.4 GHz"
+        );
+    }
+
+    #[test]
+    fn channels_a_followed_home_network_may_use() {
+        assert_eq!(freq_mhz(Band::Ghz5, 40), 5200);
+        assert_eq!(freq_mhz(Band::Ghz24, 11), 2462);
+        assert_eq!(freq_mhz(Band::Ghz24, 14), 2484);
+        assert_eq!(channel_of(5200), Some((Band::Ghz5, 40)));
+        assert_eq!(channel_of(2412), Some((Band::Ghz24, 1)));
+        assert_eq!(channel_of(2484), Some((Band::Ghz24, 14)));
+        assert_eq!(channel_of(2413), None);
+        assert_eq!(channel_of(60_480), None);
+        let c = caps(false, false, crate::caps::tests::IW_LIST);
+        let p = plan_for(&c, Band::Ghz5, 48).unwrap();
+        assert!(p.ht40, "48 pairs with 44");
+        let text = render(&HotspotParams {
+            plan: p,
+            ..params(&c)
+        });
+        check(&text).unwrap();
+        assert!(text.contains("channel=48\n") && text.contains("[HT40-]"));
+        assert_eq!(
+            plan_for(&c, Band::Ghz24, 11),
+            Ok(Plan {
+                band: Band::Ghz24,
+                channel: 11,
+                ht40: false
+            })
+        );
+        // 52 is flagged radar in IW_LIST; 100 is DFS in every regulatory domain.
+        assert_eq!(plan_for(&c, Band::Ghz5, 52), Err(ChannelBlock::Dfs));
+        assert_eq!(
+            plan_for(&Capabilities::default(), Band::Ghz5, 100),
+            Err(ChannelBlock::Dfs)
+        );
+        assert_eq!(
+            plan_for(&c, Band::Ghz5, 149),
+            Err(ChannelBlock::OutsideContract)
+        );
+        assert_eq!(
+            plan_for(&c, Band::Ghz24, 12),
+            Err(ChannelBlock::OutsideContract)
+        );
+        let iw = crate::caps::tests::IW_LIST.replace("[44] (20.0 dBm)", "[44] (no IR)");
+        let c = caps(false, false, &iw);
+        assert_eq!(plan_for(&c, Band::Ghz5, 44), Err(ChannelBlock::Driver));
+        assert!(
+            !plan_for(&c, Band::Ghz5, 48).unwrap().ht40,
+            "partner 44 unusable"
         );
     }
 

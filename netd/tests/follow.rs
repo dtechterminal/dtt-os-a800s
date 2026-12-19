@@ -1,0 +1,356 @@
+//! Concurrent mode: the hotspot follows the home network's channel (CAMERA-ISSUES A29). The
+//! driver runs AP and station on one channel only, so a home network elsewhere cannot be joined.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use common::{camera, cmds};
+use netd::daemon::{Config, Netd, follow};
+use netd::fake::FakeSys;
+use netd::sys::CmdOutput;
+
+const CONF: &str = "/run/netd/hostapd.conf";
+const WPA: &str = "/run/netd/wpa_supplicant.conf";
+
+struct Cam {
+    sys: Arc<FakeSys>,
+    n: Arc<Netd>,
+    /// `iw dev wlan1 scan dump` output.
+    scan: Arc<Mutex<String>>,
+    /// `iw dev wlan1 link` output.
+    link: Arc<Mutex<String>>,
+    /// `iw dev wlan0 station dump` output.
+    stations: Arc<Mutex<String>>,
+    log: Vec<String>,
+}
+
+fn answer(sys: &FakeSys, prefix: &str, init: &str) -> Arc<Mutex<String>> {
+    let v = Arc::new(Mutex::new(init.to_string()));
+    let c = v.clone();
+    sys.on(prefix, move |_| {
+        CmdOutput::success(c.lock().unwrap().clone())
+    });
+    v
+}
+
+/// One BSS of `iw` scan output.
+fn bss(mac: &str, freq: u32, signal: i32, ssid: &str) -> String {
+    format!(
+        "BSS {mac}(on wlan1)\n\tlast seen: 500 ms ago\n\tfreq: {freq}\n\tsignal: {signal}.00 dBm\n\tSSID: {ssid}\n"
+    )
+}
+
+impl Cam {
+    /// AP + station camera, hotspot up, home network "Home" configured and not connected.
+    fn new() -> Cam {
+        let sys = camera(true);
+        sys.on_ok("/usr/sbin/iw dev wlan0 interface add", "");
+        let scan = answer(&sys, "/usr/sbin/iw dev wlan1 scan dump", "");
+        let link = answer(&sys, "/usr/sbin/iw dev wlan1 link", "Not connected.\n");
+        let stations = answer(&sys, "/usr/sbin/iw dev wlan0 station dump", "");
+        let n = Arc::new(Netd::new(sys.clone(), Config::default()).unwrap());
+        n.start();
+        n.home_set("Home", "correct horse battery").unwrap();
+        let mut c = Cam {
+            sys,
+            n,
+            scan,
+            link,
+            stations,
+            log: Vec::new(),
+        };
+        c.drain();
+        assert_eq!(c.channel(), ("5ghz".into(), 36));
+        c
+    }
+
+    fn home_on(&self, freq: u32) {
+        *self.scan.lock().unwrap() = bss("11:22:33:44:55:66", freq, -50, "Home");
+    }
+
+    fn drain(&mut self) {
+        self.log.extend(self.n.take_log());
+    }
+
+    /// One tick per second.
+    fn run(&mut self, secs: u64) {
+        for _ in 0..secs {
+            self.sys.advance(1);
+            self.n.tick();
+        }
+        self.drain();
+    }
+
+    fn channel(&self) -> (String, u64) {
+        let h = self.n.status()["hotspot"].clone();
+        assert_eq!(h["state"], "up", "{h}");
+        (
+            h["band"].as_str().unwrap().to_string(),
+            h["channel"].as_u64().unwrap(),
+        )
+    }
+
+    fn conf(&self, file: &str, key: &str) -> Option<String> {
+        self.sys.get_string(file)?.lines().find_map(|l| {
+            l.trim_start()
+                .strip_prefix(&format!("{key}="))
+                .map(String::from)
+        })
+    }
+
+    fn hostapd_starts(&self) -> usize {
+        cmds(&self.sys, "spawn: /usr/sbin/hostapd").len()
+    }
+
+    fn logged(&self, needle: &str) -> usize {
+        self.log.iter().filter(|l| l.contains(needle)).count()
+    }
+
+    fn running(&self, prefix: &str) -> usize {
+        self.sys
+            .running()
+            .iter()
+            .filter(|(_, l)| l.starts_with(prefix))
+            .count()
+    }
+}
+
+#[test]
+fn home_on_40_moves_the_hotspot_to_40() {
+    let mut c = Cam::new();
+    // Until it moves, the station may only pick a BSS on the hotspot's channel.
+    assert_eq!(c.conf(WPA, "freq_list").as_deref(), Some("5180"));
+    c.home_on(5200);
+    c.run(follow::GRACE_S - 2);
+    assert_eq!(c.channel().1, 36, "grace period first");
+    c.run(3);
+    assert_eq!(c.channel(), ("5ghz".into(), 40));
+    assert_eq!(c.conf(CONF, "channel").as_deref(), Some("40"));
+    assert_eq!(
+        c.conf(CONF, "ht_capab").as_deref(),
+        Some("[HT40-][SHORT-GI-20][SHORT-GI-40]"),
+        "HT40 pairing kept"
+    );
+    assert_eq!(c.logged("hotspot: following home network to channel 40"), 1);
+    // A fresh wpa_supplicant for the new channel: no stale BSS or temporary disable.
+    assert_eq!(c.conf(WPA, "freq_list").as_deref(), Some("5200"));
+    assert_eq!(c.running("/usr/sbin/wpa_supplicant -i wlan1"), 1);
+    assert_eq!(c.running("/sbin/udhcpc -f -i wlan1"), 1);
+    assert_eq!(
+        c.logged("home: restarting wpa_supplicant (the hotspot moved)"),
+        1,
+        "{:?}",
+        c.log
+    );
+    let st = c.n.status();
+    assert_eq!(st["home"]["channel"], 40);
+    assert!(st["capabilities"]["concurrent_blocked"].is_null());
+
+    // The station joins: nothing else happens.
+    *c.link.lock().unwrap() =
+        "Connected to 11:22:33:44:55:66 (on wlan1)\n\tSSID: Home\n\tfreq: 5200\n".into();
+    c.sys.clear_log();
+    c.run(600);
+    assert_eq!(c.hostapd_starts(), 0);
+    assert!(cmds(&c.sys, "run: /usr/sbin/iw dev wlan1 scan").is_empty());
+}
+
+#[test]
+fn home_on_dfs_100_keeps_the_hotspot_and_says_why() {
+    let mut c = Cam::new();
+    c.home_on(5500);
+    let starts = c.hostapd_starts();
+    c.run(follow::GRACE_S + 1);
+    assert_eq!(c.channel().1, 36);
+    let b = c.n.status()["capabilities"]["concurrent_blocked"].clone();
+    assert_eq!(b["channel"], 100, "{b}");
+    assert_eq!(b["reason"], "dfs");
+    assert_eq!(b["band"], "5ghz");
+    assert_eq!(c.n.status()["home"]["channel"], 100);
+    // Logged once, never moved, over many scans.
+    c.run(1800);
+    assert_eq!(c.channel().1, 36);
+    assert_eq!(c.hostapd_starts(), starts);
+    assert_eq!(
+        c.logged("hotspot: not following home network to 5ghz channel 100"),
+        1
+    );
+    assert!(c.logged("radar detection (DFS)") == 1);
+    assert!(cmds(&c.sys, "run: /usr/sbin/iw dev wlan1 scan dump").len() >= 30);
+
+    // 149 is fine for the driver but outside the FCC grant (5180-5240 MHz).
+    c.home_on(5745);
+    c.run(follow::SCAN_EVERY_S);
+    assert_eq!(
+        c.n.status()["capabilities"]["concurrent_blocked"]["reason"],
+        "outside_contract"
+    );
+    assert_eq!(c.channel().1, 36);
+}
+
+#[test]
+fn home_on_24ghz_11_moves_the_hotspot_to_24ghz_11() {
+    let mut c = Cam::new();
+    c.home_on(2462);
+    c.run(follow::GRACE_S + 1);
+    assert_eq!(c.channel(), ("2.4ghz".into(), 11));
+    assert_eq!(c.conf(CONF, "hw_mode").as_deref(), Some("g"));
+    assert_eq!(c.conf(CONF, "channel").as_deref(), Some("11"));
+    assert_eq!(c.conf(WPA, "freq_list").as_deref(), Some("2462"));
+    assert_eq!(c.logged("following home network to channel 11 (2.4ghz"), 1);
+}
+
+#[test]
+fn a_dual_band_network_on_dfs_is_followed_on_24ghz() {
+    let mut c = Cam::new();
+    *c.scan.lock().unwrap() = bss("11:22:33:44:55:66", 5500, -45, "Home")
+        + &bss("11:22:33:44:55:67", 2437, -60, "Home")
+        + &bss("aa:22:33:44:55:66", 5200, -30, "Neighbour");
+    c.run(follow::GRACE_S + 1);
+    assert_eq!(c.channel(), ("2.4ghz".into(), 6));
+}
+
+#[test]
+fn no_flapping() {
+    let mut c = Cam::new();
+    // Two access points of one network: one on the hotspot's channel, about as strong as the
+    // other. The hotspot stays.
+    *c.scan.lock().unwrap() =
+        bss("11:22:33:44:55:66", 5180, -58, "Home") + &bss("11:22:33:44:55:77", 5200, -50, "Home");
+    c.run(200);
+    assert_eq!(c.channel().1, 36);
+    assert_eq!(c.logged("following home network"), 0);
+
+    // The router moves to 40: followed once.
+    c.home_on(5200);
+    c.run(follow::SCAN_EVERY_S + 1);
+    assert_eq!(c.channel().1, 40);
+    let starts = c.hostapd_starts();
+    // ...and at once to 44: at most one move per MOVE_EVERY_S.
+    c.home_on(5220);
+    c.run(follow::MOVE_EVERY_S - follow::SCAN_EVERY_S - 5);
+    assert_eq!(c.channel().1, 40);
+    assert_eq!(c.hostapd_starts(), starts);
+    assert_eq!(c.logged("waiting (at most one move per"), 1, "{:?}", c.log);
+    c.run(follow::SCAN_EVERY_S + 10);
+    assert_eq!(c.channel().1, 44);
+    assert_eq!(c.logged("following home network"), 2);
+}
+
+#[test]
+fn a_phone_on_the_hotspot_delays_the_move() {
+    let mut c = Cam::new();
+    *c.stations.lock().unwrap() =
+        "Station 4a:11:22:33:44:55 (on wlan0)\n\tsignal: -40 dBm\n".into();
+    c.home_on(5200);
+    c.run(follow::PHONE_WAIT_S - 30);
+    assert_eq!(c.channel().1, 36, "the phone app keeps its hotspot");
+    assert_eq!(c.logged("a phone is on the hotspot"), 1);
+    c.run(follow::SCAN_EVERY_S + 30);
+    assert_eq!(c.channel().1, 40, "home Wi-Fi failing for 10 min wins");
+
+    // When iw cannot tell, netd assumes a phone may be there.
+    let mut c = Cam::new();
+    c.sys.on("/usr/sbin/iw dev wlan0 station dump", |_| {
+        CmdOutput::failure(1, "no")
+    });
+    c.home_on(5200);
+    c.run(follow::GRACE_S + follow::SCAN_EVERY_S);
+    assert_eq!(c.channel().1, 36);
+    assert_eq!(c.logged("phones on the hotspot unknown"), 1);
+}
+
+#[test]
+fn a_channel_hostapd_fails_on_falls_back_and_is_not_retried_soon() {
+    let mut c = Cam::new();
+    let s = Arc::downgrade(&c.sys);
+    c.sys
+        .on("/usr/sbin/hostapd /run/netd/hostapd.conf", move |_| {
+            let conf = s
+                .upgrade()
+                .and_then(|s| s.get_string(CONF))
+                .unwrap_or_default();
+            if conf.contains("\nchannel=40\n") {
+                CmdOutput::failure(1, "nl80211: Could not set channel for kernel driver")
+            } else {
+                CmdOutput::success("")
+            }
+        });
+    c.home_on(5200);
+    c.run(follow::GRACE_S + 1);
+    assert_eq!(c.channel().1, 36, "back on the usual order");
+    let b = c.n.status()["capabilities"]["concurrent_blocked"].clone();
+    assert_eq!(
+        (b["channel"].as_u64(), b["reason"].as_str()),
+        (Some(40), Some("hostapd_failed"))
+    );
+    assert_eq!(c.conf(WPA, "freq_list").as_deref(), Some("5180"));
+    let starts = c.hostapd_starts();
+    c.run(follow::FAILED_BACKOFF_S - 100);
+    assert_eq!(
+        c.hostapd_starts(),
+        starts,
+        "not retried within the back-off"
+    );
+    assert_eq!(c.logged("hostapd failed there"), 1);
+    c.run(200);
+    assert!(
+        c.hostapd_starts() > starts,
+        "tried again after the back-off"
+    );
+    assert_eq!(c.channel().1, 36);
+}
+
+#[test]
+fn a_station_stuck_on_the_right_channel_gets_a_fresh_wpa_supplicant() {
+    let mut c = Cam::new();
+    c.home_on(5180);
+    c.run(follow::STUCK_S - 10);
+    assert_eq!(c.logged("home: restarting wpa_supplicant"), 0);
+    c.run(follow::SCAN_EVERY_S);
+    assert_eq!(c.logged("but the station has not joined"), 1);
+    c.run(follow::KICK_EVERY_S - follow::SCAN_EVERY_S);
+    assert_eq!(c.logged("but the station has not joined"), 1, "bounded");
+    assert_eq!(c.channel().1, 36);
+    assert_eq!(c.running("/usr/sbin/wpa_supplicant -i wlan1"), 1);
+}
+
+#[test]
+fn hotspot_only_and_single_interface_are_unchanged() {
+    // AP + station driver, no home network: no scans, no link checks, hotspot stays on 36.
+    let sys = camera(true);
+    let n = Netd::new(sys.clone(), Config::default()).unwrap();
+    n.start();
+    sys.clear_log();
+    for _ in 0..600 {
+        sys.advance(1);
+        n.tick();
+    }
+    assert!(cmds(&sys, "run: /usr/sbin/iw").is_empty());
+    assert!(cmds(&sys, "spawn:").is_empty());
+    let st = n.status();
+    assert_eq!(st["hotspot"]["channel"], 36);
+    assert!(st["capabilities"]["concurrent_blocked"].is_null());
+    assert!(st["home"].get("channel").is_none());
+
+    // One interface: home Wi-Fi configured but not concurrent; nothing follows either.
+    let sys = camera(false);
+    let n = Netd::new(
+        sys.clone(),
+        Config {
+            home_iface: "wlan0".into(),
+            ..Config::default()
+        },
+    )
+    .unwrap();
+    n.start();
+    n.home_set("Home", "correct horse battery").unwrap();
+    sys.clear_log();
+    for _ in 0..600 {
+        sys.advance(1);
+        n.tick();
+    }
+    assert!(cmds(&sys, "run: /usr/sbin/iw").is_empty());
+    assert_eq!(n.status()["hotspot"]["channel"], 36);
+}
