@@ -11,6 +11,7 @@
 pub mod depack;
 pub mod fmp4;
 pub mod h26x;
+pub mod recorderd;
 pub mod rtsp;
 pub mod rtspfake;
 
@@ -55,6 +56,8 @@ pub struct LiveManager {
     control: bool,
     max_viewers: usize,
     off_delay: Duration,
+    /// recorderd's socket: relay its live frames instead of cardv's RTSP stream.
+    recorderd: Option<std::path::PathBuf>,
     inner: Mutex<ManagerInner>,
 }
 
@@ -81,6 +84,26 @@ impl LiveManager {
             control,
             max_viewers,
             off_delay,
+            recorderd: None,
+            inner: Mutex::new(ManagerInner {
+                viewers: 0,
+                generation: 0,
+            }),
+        })
+    }
+
+    /// Live view from recorderd's socket (`-recorderd-live`): no RTSP streamer to switch.
+    pub fn from_recorderd(
+        dev: Arc<dyn Device>,
+        max_viewers: usize,
+        socket: std::path::PathBuf,
+    ) -> Arc<LiveManager> {
+        Arc::new(LiveManager {
+            dev,
+            control: false,
+            max_viewers,
+            off_delay: RTSP_OFF_DELAY,
+            recorderd: Some(socket),
             inner: Mutex::new(ManagerInner {
                 viewers: 0,
                 generation: 0,
@@ -428,6 +451,81 @@ async fn live_task(
     drop(guard);
 }
 
+/// Relays recorderd's live frames for one viewer. Before the first frame a failure is the
+/// request's error; after it the stream ends with a kind 4 error and the client reconnects.
+/// The stop rules end it as for RTSP.
+async fn recorderd_task(
+    socket: std::path::PathBuf,
+    cam: &'static str,
+    tx: mpsc::Sender<Bytes>,
+    started: oneshot::Sender<Result<(), String>>,
+    guard: ViewerGuard,
+    ctl: LiveCtl,
+) {
+    let mut started = Some(started);
+    let write_timeout = ctl.write_timeout;
+    let reason = Arc::new(Mutex::new(None));
+    let stop = stop_rule(ctl, reason.clone());
+    tokio::pin!(stop);
+    let relay = async {
+        let mut s = recorderd::open_live(&socket, cam).await?;
+        loop {
+            let (kind, payload) = match recorderd::read_frame(&mut s).await {
+                Ok(Some(f)) => f,
+                Ok(None) => return Err("recorderd ended the stream".to_string()),
+                Err(e) => return Err(format!("recorderd: {e}")),
+            };
+            if kind == LIVE_ERROR {
+                return Err(recorderd::error_message(&payload));
+            }
+            if !(LIVE_META..=LIVE_KEY_FRAG).contains(&kind) {
+                continue;
+            }
+            if let Some(s) = started.take() {
+                let _ = s.send(Ok(()));
+            }
+            match tokio::time::timeout(write_timeout, tx.send(Bytes::from(frame(kind, &payload))))
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return Ok(()),
+                Err(_) => return Err("slow client".to_string()),
+            }
+        }
+    };
+    let result = tokio::select! {
+        r = relay => r,
+        _ = &mut stop => Ok(()),
+        _ = tx.closed() => Ok(()),
+    };
+    let stopped = *reason.lock().unwrap_or_else(|e| e.into_inner());
+    let (code, message) = match (stopped, &result) {
+        (Some(r), _) => (r.code(), r.message().to_string()),
+        (None, Err(e)) if e == "slow client" => {
+            log(&format!("live {cam}: client stopped reading"));
+            drop(guard);
+            return;
+        }
+        (None, Err(e)) => ("unavailable", e.clone()),
+        (None, Ok(())) => {
+            drop(guard);
+            return;
+        }
+    };
+    if let Some(s) = started.take() {
+        let _ = s.send(Err(if stopped.is_some() {
+            code.into()
+        } else {
+            message
+        }));
+    } else if !tx.is_closed() {
+        log(&format!("live {cam}: {message}"));
+        let msg = frame(LIVE_ERROR, &error_payload(code, &message));
+        let _ = tokio::time::timeout(write_timeout, tx.send(Bytes::from(msg))).await;
+    }
+    drop(guard);
+}
+
 /// Why a stream could not start.
 #[derive(Debug)]
 pub enum LiveError {
@@ -446,10 +544,17 @@ pub async fn handle_live(
 ) -> Result<Resp, LiveError> {
     let cam: &'static str = if cam == "rear" { "rear" } else { "front" };
     let guard = live.acquire().map_err(|_| LiveError::TooManyViewers)?;
-    let url = dev.rtsp_url(cam);
     let (tx, rx) = mpsc::channel::<Bytes>(8);
     let (started_tx, started_rx) = oneshot::channel();
-    tokio::spawn(live_task(url, cam, tx, started_tx, guard, ctl));
+    match live.recorderd.clone() {
+        Some(socket) => {
+            tokio::spawn(recorderd_task(socket, cam, tx, started_tx, guard, ctl));
+        }
+        None => {
+            let url = dev.rtsp_url(cam);
+            tokio::spawn(live_task(url, cam, tx, started_tx, guard, ctl));
+        }
+    }
     match started_rx.await {
         Ok(Ok(())) => {
             let mut h = hyper::HeaderMap::new();

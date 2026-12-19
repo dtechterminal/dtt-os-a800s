@@ -159,7 +159,15 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
         (Arc::new(RealDevice::new(&cfg.sd, &cfg.rtsp)), None)
     };
     let max_viewers = usize::try_from(cfg.max_viewers).unwrap_or(0);
-    let live = LiveManager::new(dev.clone(), cfg.rtsp_control && !cfg.mock, max_viewers);
+    let live = if cfg.recorderd_live.is_empty() || cfg.mock {
+        LiveManager::new(dev.clone(), cfg.rtsp_control && !cfg.mock, max_viewers)
+    } else {
+        logx::log(&format!(
+            "live view from recorderd at {}",
+            cfg.recorderd_live
+        ));
+        LiveManager::from_recorderd(dev.clone(), max_viewers, cfg.recorderd_live.clone().into())
+    };
     let state = Arc::new(AppState::new(dev, mock, live, v1_config(cfg)?)?);
     v1::mockrec::init(&state.v1);
     logx::log(&format!(
