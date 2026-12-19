@@ -144,11 +144,34 @@ fn peek(addr: usize) -> Option<Vec<u8>> {
         iov_len: DUMP,
     };
     // SAFETY: reads this process's own memory into `buf`; an unmapped address is an error.
-    let n = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+    let mut n = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+    if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS) {
+        // The camera's kernel has no CONFIG_CROSS_MEMORY_ATTACH: read /proc/self/mem instead.
+        n = read_self_mem(addr, &mut buf);
+    }
     (n > 0).then(|| {
         buf.truncate(n as usize);
         buf
     })
+}
+
+/// pread64 of `/proc/self/mem` at `addr` (64-bit offset: stack addresses are above 2 GiB).
+#[cfg(target_os = "linux")]
+fn read_self_mem(addr: usize, buf: &mut [u8]) -> isize {
+    use std::os::fd::AsRawFd;
+    static MEM: OnceLock<Option<std::fs::File>> = OnceLock::new();
+    let Some(f) = MEM.get_or_init(|| std::fs::File::open("/proc/self/mem").ok()) else {
+        return -1;
+    };
+    // SAFETY: reads into `buf`, at most its length; an unmapped address is an error.
+    unsafe {
+        libc::pread64(
+            f.as_raw_fd(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            addr as i64,
+        )
+    }
 }
 
 fn words(b: &[u8]) -> String {
@@ -291,6 +314,15 @@ mod tests {
         assert_eq!(b.len(), DUMP);
         assert!(b.iter().all(|&x| x == 7));
         assert!(peek(0x438).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn self_mem_fallback_reads_own_memory() {
+        let v = [9u8; 128];
+        let mut b = vec![0u8; DUMP];
+        assert_eq!(read_self_mem(v.as_ptr() as usize, &mut b), DUMP as isize);
+        assert!(b.iter().all(|&x| x == 9));
     }
 
     #[test]

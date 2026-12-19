@@ -1,6 +1,9 @@
 #!/bin/sh
-# dtt-lab-mitrace CMD...: lab images built with DTT_LAB_MI_TRACE=1 start cardv's service through
-# this (os/README.md "Debug image: lab access"). It runs CMD with the MI call tracer
+# dtt-lab-mitrace CMD...: lab images built with DTT_LAB_MI_TRACE=1 start cardv through this,
+# after cardv-wrapper's `--` (os/README.md "Debug image: lab access"): the card only appears
+# once the wrapper's vendor bring-up has loaded the SD driver, so this cannot come before it
+# (the first lab16a boot waited here for a card the bring-up had not loaded yet, 19 Dec 2026).
+# It runs CMD with the MI call tracer
 # (tools/mitrace) preloaded, so cardv's MI set-up calls are logged from boot (cardv cannot be
 # restarted within a boot, CAMERA-ISSUES R4). The library comes from the card, not the image:
 # dtt-lab/mitrace.so, read through dtt-sdlog's mount (noexec, so it is copied to /run/dtt).

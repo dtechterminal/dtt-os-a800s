@@ -90,6 +90,14 @@ boot:
 
 The card's logs are copied to `sdlog/` in the work directory.
 
+Known gap (follow-up, 19 Dec 2026): with a debug image, step 4 waits for cardv's exit 139
+before it stops cardv. With the current vendor image (no ADAS data) cardv no longer crashes
+early: it runs on until the stock UI authorization check reboots the emulated board ("Ui auth
+error", about 30 s in, the same as in `stock` mode). The console channel then breaks and every
+later check fails with "Broken pipe" (lab9 and lab16a runs). Booting the installed flash by hand
+with cardv stopped as soon as it runs shows the image itself fine. The harness should not wait
+for that exit; the authorization check itself stays untouched.
+
 ### The stock baseline
 
 ```

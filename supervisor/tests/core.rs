@@ -438,8 +438,8 @@ fn lab_mi_trace_and_gps_mux_edit_cardv() {
     let post = std::fs::read_to_string(format!("{os}/post-build.sh")).unwrap();
     let edits = [
         (
-            r#"exec = ["/bin/sh", "/usr/sbin/dtt-watermark","#,
-            r#"exec = ["/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bin/sh", "/usr/sbin/dtt-watermark","#,
+            r#""--", "/bootconfig/bin/cardv","#,
+            r#""--", "/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bootconfig/bin/cardv","#,
         ),
         (
             r#""/usr/bin/cardv-wrapper", "--bringup""#,
@@ -457,16 +457,24 @@ fn lab_mi_trace_and_gps_mux_edit_cardv() {
     let c = Config::parse(&out).unwrap();
     let cardv = c.services.iter().find(|s| s.name == "cardv").unwrap();
     assert_eq!(
-        cardv.exec[..5],
+        cardv.exec[..4],
+        [
+            "/bin/sh",
+            "/usr/sbin/dtt-watermark",
+            "/usr/bin/cardv-wrapper",
+            "--gps-mux"
+        ]
+    );
+    // The tracer starts cardv itself, after the wrapper's bring-up has loaded the SD driver.
+    let dashes = cardv.exec.iter().position(|a| a == "--").unwrap();
+    assert_eq!(
+        cardv.exec[dashes + 1..dashes + 4],
         [
             "/bin/sh",
             "/usr/sbin/dtt-lab-mitrace",
-            "/bin/sh",
-            "/usr/sbin/dtt-watermark",
-            "/usr/bin/cardv-wrapper"
+            "/bootconfig/bin/cardv"
         ]
     );
-    assert_eq!(cardv.exec[5], "--gps-mux");
 }
 
 #[test]
