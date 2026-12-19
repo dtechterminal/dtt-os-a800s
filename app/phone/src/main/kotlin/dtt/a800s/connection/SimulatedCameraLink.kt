@@ -23,6 +23,15 @@ class SimulatedCameraLink(
     associated: Collection<String> = emptyList(),
 ) : CameraLink {
     private var nextHandle = 1000L
+
+    private val radioState = MutableStateFlow(WifiRadio(enabled = true))
+    override val radio: StateFlow<WifiRadio> = radioState
+
+    /** The phone's Wi-Fi switched (tests, emulator): turning it off drops the link, as on a phone. */
+    fun setRadio(r: WifiRadio) {
+        radioState.value = r
+        if (!r.enabled) dropAll()
+    }
     private val links = mutableMapOf<Long, MutableStateFlow<Boolean>>()
 
     /** Like CDM: every association gets a new id, and nothing stops two for one camera. */

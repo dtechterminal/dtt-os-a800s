@@ -22,13 +22,24 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.ZoneId
 
 sealed interface ConnectionState {
     data object NotPaired : ConnectionState
-    data class Disconnected(val lastSeen: Instant?, val problem: String? = null) : ConnectionState {
+    /**
+     * Not linked. [wifiOff]: the phone's Wi-Fi is off, so the app waits for it instead of trying
+     * (A34); [hotspotOn]: the phone hosts a hotspot meanwhile.
+     */
+    data class Disconnected(
+        val lastSeen: Instant?,
+        val problem: String? = null,
+        val wifiOff: Boolean = false,
+        val hotspotOn: Boolean = false,
+    ) : ConnectionState {
         /** The camera no longer knows this phone's key: only pairing again helps. */
         val needsPairing: Boolean get() = isPairingProblem(problem)
     }
@@ -178,6 +189,14 @@ class ConnectionManager(
         try {
             while (true) {
                 val p = _paired.value ?: return
+                if (!link.radio.value.enabled) {
+                    // Joining can't work with Wi-Fi off: say so and wait for it, no retries (A34).
+                    link.radio.takeWhile { !it.enabled }.collect { r ->
+                        _connection.value = ConnectionState.Disconnected(lastSeen(), wifiOff = true, hotspotOn = r.hotspotOn)
+                    }
+                    attempt = 0
+                    continue
+                }
                 attempt++
                 _connection.value = ConnectionState.Connecting(attempt)
                 val problem = try {
@@ -193,7 +212,8 @@ class ConnectionManager(
                 // Removed on the camera (its screen, another phone, Forget all): every retry would
                 // join the camera's Wi-Fi only to be refused. Wait for Pair again or Connect.
                 if (isPairingProblem(problem)) return
-                delay(backoffMs(attempt))
+                // Wi-Fi switched off during the wait: go straight to waiting for it.
+                withTimeoutOrNull(backoffMs(attempt)) { link.radio.first { !it.enabled } }
             }
         } finally {
             val c = _connection.value

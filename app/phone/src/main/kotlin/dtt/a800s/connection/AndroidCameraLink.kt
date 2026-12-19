@@ -5,7 +5,10 @@ import android.companion.AssociationInfo
 import android.companion.AssociationRequest
 import android.companion.CompanionDeviceManager
 import android.companion.WifiDeviceFilter
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.IntentSender
 import android.net.ConnectivityManager
 import android.net.MacAddress
@@ -13,18 +16,22 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.ScanResult
+import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import dtt.a800s.camera.HotspotSecurity
 import dtt.a800s.camera.logic.PairingRules
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.regex.Pattern
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -49,6 +56,36 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
     private val cdm: CompanionDeviceManager? = context.getSystemService(CompanionDeviceManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private val active = mutableMapOf<Long, ConnectivityManager.NetworkCallback>()
+    private val wifi: WifiManager? = context.getSystemService(WifiManager::class.java)
+
+    private val radioState = MutableStateFlow(readRadio(null))
+    override val radio: StateFlow<WifiRadio> = radioState
+
+    init {
+        // Wi-Fi on/off is sticky; the hotspot's state is not (HotspotDetect), so it starts as a guess.
+        val filter = IntentFilter().apply {
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(HotspotDetect.ACTION_AP_STATE)
+        }
+        ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                radioState.value = readRadio(intent).also { if (it != radioState.value) Log.i(TAG, "radio $it") }
+            }
+        }, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    private fun readRadio(intent: Intent?): WifiRadio {
+        val on = wifi?.isWifiEnabled != false
+        val ap = intent?.takeIf { it.action == HotspotDetect.ACTION_AP_STATE }
+            ?.let { HotspotDetect.fromApState(it.getIntExtra(HotspotDetect.EXTRA_AP_STATE, -1)) }
+        return WifiRadio(on, ap ?: HotspotDetect.fromInterfaces(on, ipv4Interfaces()))
+    }
+
+    private fun ipv4Interfaces(): List<String> = runCatching {
+        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .filter { it.isUp && it.inetAddresses.toList().any { a -> a is Inet4Address } }
+            .map { it.name }
+    }.getOrDefault(emptyList())
 
     override suspend fun associate(ui: AssociationUi, target: AssociationTarget): Association {
         val c = cdm ?: throw LinkException(LinkException.Reason.NOT_SUPPORTED, "This phone has no Companion Device Manager.")

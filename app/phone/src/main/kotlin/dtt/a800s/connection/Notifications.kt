@@ -55,7 +55,7 @@ object Notifications {
         val b = NotificationCompat.Builder(context, CHANNEL_LINK)
             .setSmallIcon(R.drawable.ic_stat_camera)
             .setContentTitle(title)
-            .setContentText(context.getString(R.string.link_explainer))
+            .setContentText(if (connection is ConnectionState.Disconnected && connection.wifiOff) WifiOffWords.TITLE else context.getString(R.string.link_explainer))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
