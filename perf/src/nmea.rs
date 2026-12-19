@@ -138,6 +138,9 @@ pub struct Fix {
     pub alt_m: Option<f64>,
     /// GSA fix type: 1 none, 2 2D, 3 3D.
     pub fix_type: Option<u8>,
+    /// Horizontal accuracy, 1σ metres, from `GST` (latitude and longitude errors combined),
+    /// when the receiver sends it.
+    pub acc_m: Option<f64>,
 }
 
 impl Fix {
@@ -172,6 +175,8 @@ pub struct Assembler {
     /// GSA comes after RMC and GGA, so a fix carries the previous epoch's fix type.
     last_fix_type: Option<u8>,
     gsa_seen: bool,
+    /// GST, like GSA, may follow the epoch's RMC and GGA.
+    last_acc: Option<f64>,
     /// Sentences with a bad checksum (diagnostics).
     pub bad_checksums: u64,
 }
@@ -200,6 +205,7 @@ impl Assembler {
             self.cur = Fix {
                 t_ms: t as i64,
                 fix_type: self.last_fix_type,
+                acc_m: self.last_acc,
                 ..Fix::default()
             };
             self.gsa_seen = false;
@@ -230,6 +236,18 @@ impl Assembler {
                     && let Some(h) = f.get(16).and_then(|v| v.parse::<f64>().ok())
                 {
                     self.cur.hdop = Some(h);
+                }
+            }
+            "GST" if f.len() >= 8 => {
+                let e = |i: usize| {
+                    f[i].parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                };
+                if let (Some(a), Some(b)) = (e(6), e(7)) {
+                    let acc = (a * a + b * b).sqrt();
+                    self.last_acc = Some(acc);
+                    self.cur.acc_m = Some(acc);
                 }
             }
             _ => {}
@@ -381,6 +399,7 @@ mod tests {
             "GNGGA,101500.100,5231.2000,N,01324.3000,E,1,11,0.8,34.5,M,0.0,M,,",
             "GNGSA,A,3,01,02,03,,,,,,,,,,1.2,0.8,0.9,1",
             "GNGSA,A,3,21,22,,,,,,,,,,,1.2,0.8,0.9,4",
+            "GNGST,101500.100,1.1,2.0,1.5,30.0,1.2,1.6,2.5",
             "GNRMC,101500.200,A,5231.2010,N,01324.3000,E,19.500,90.40,191226,,,A,V",
         ];
         let mut out = vec![];
@@ -398,6 +417,8 @@ mod tests {
         assert_eq!(f.fix_name(), "2d");
         let last = a.finish().unwrap();
         assert_eq!(last.t_ms - f.t_ms, 100);
+        assert_eq!(f.acc_m, None);
+        assert!((last.acc_m.unwrap() - 2.0).abs() < 1e-9, "GST carried over");
         assert_eq!(
             last.fix_name(),
             "3d",

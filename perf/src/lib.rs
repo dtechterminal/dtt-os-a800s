@@ -15,8 +15,11 @@
 
 pub mod accel;
 pub mod engine;
+pub mod export;
 pub mod kin;
 pub mod lap;
 pub mod mux;
 pub mod nmea;
 pub mod run;
+pub mod sidecar;
+pub mod store;

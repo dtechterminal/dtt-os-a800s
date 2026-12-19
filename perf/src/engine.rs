@@ -15,6 +15,7 @@ use crate::kin::{self, Pt};
 use crate::lap::{self, LapPt, LapState, LapTimer, Reference};
 use crate::nmea::Fix;
 use crate::run::{self, Phase, Run};
+use dtt_core::telemetry::Record;
 
 /// One stored fix (saved traces, CSV and VBO export).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -76,6 +77,8 @@ pub enum Out {
     Save(Box<Saved>),
     /// A lap completed (the session is saved again too).
     LapDone(Lap),
+    /// The telemetry record of this fix (every fix, active or not).
+    Record(Record),
 }
 
 /// Command errors, with the API error code.
@@ -160,7 +163,7 @@ pub struct Engine {
     session_stride: usize,
     session_skip: usize,
     recent: VecDeque<Row>,
-    last_local: Option<(f64, i64)>,
+    local_offs: VecDeque<i64>,
     last_result_id: Option<String>,
 }
 
@@ -195,7 +198,7 @@ impl Engine {
             session_stride: 1,
             session_skip: 0,
             recent: VecDeque::new(),
-            last_local: None,
+            local_offs: VecDeque::new(),
             last_result_id: None,
         }
     }
@@ -377,16 +380,28 @@ impl Engine {
 
     // ------------------------------------------------------------------ inputs
 
-    /// A GPS fix that arrived at monotonic time `mono` (seconds); `local_now` is the camera's
-    /// wall clock then (Unix seconds of local time, as clip names use).
-    pub fn on_fix(&mut self, f: &Fix, mono: f64, local_now: Option<i64>) -> Vec<Out> {
+    /// A GPS fix that arrived at monotonic time `mono` (seconds); `local_now_ms` is the
+    /// camera's wall clock then (milliseconds of local time read as UTC, the clock clip names
+    /// use).
+    pub fn on_fix(&mut self, f: &Fix, mono: f64, local_now_ms: Option<i64>) -> Vec<Out> {
         let t = f.t();
         if self.last_fix.as_ref().is_some_and(|l| t <= l.t()) {
             return Vec::new();
         }
         let mut out = Vec::new();
-        if let Some(l) = local_now {
-            self.last_local = Some((t, l));
+        // Camera clock − GPS time: the smallest of the last 20 (arrival delay is positive);
+        // a clock step of more than a second starts over.
+        if let Some(l) = local_now_ms
+            && f.dated
+        {
+            let o = l - f.t_ms;
+            if self.clock_offset_ms().is_some_and(|m| (o - m).abs() > 1000) {
+                self.local_offs.clear();
+            }
+            self.local_offs.push_back(o);
+            if self.local_offs.len() > 20 {
+                self.local_offs.pop_front();
+            }
         }
         // GPS time ↔ monotonic offset: the smallest arrival delay of the last 20 fixes.
         self.offsets.push_back(mono - t);
@@ -471,6 +486,28 @@ impl Engine {
             hdop: f.hdop,
             g_long,
         };
+        out.push(Out::Record(Record {
+            t_ms: f.t_ms,
+            offset_ms: self.clock_offset_ms().unwrap_or(0),
+            lat: f.lat.filter(|_| f.valid),
+            lon: f.lon.filter(|_| f.valid),
+            speed_mps: f.valid.then_some(f.speed_mps),
+            heading_deg: f.heading_deg.filter(|_| f.valid),
+            alt_m: f.alt_m.filter(|_| f.valid),
+            fix: match f.fix_name() {
+                "3d" => 3,
+                "2d" => 2,
+                _ => 0,
+            },
+            sats: f.satellites,
+            hdop: f.hdop,
+            acc_m: f.acc_m,
+            ax: acc_mean.map(|a| a[0]),
+            ay: acc_mean.map(|a| a[1]),
+            az: acc_mean.map(|a| a[2]),
+            g_long: accel_g.map(|g| g.0),
+            g_lat: accel_g.map(|g| g.1),
+        }));
         self.recent.push_back(row);
         while self.recent.len() > RECENT_ROWS {
             self.recent.pop_front();
@@ -677,9 +714,14 @@ impl Engine {
 
     // ------------------------------------------------------------------ results
 
+    /// Camera clock minus GPS time, ms (camera local ms = GPS Unix ms + this).
+    pub fn clock_offset_ms(&self) -> Option<i64> {
+        self.local_offs.iter().copied().min()
+    }
+
     fn local_at(&self, t: f64) -> Option<String> {
-        self.last_local
-            .map(|(tl, l)| fmt_local(l - (tl - t).round() as i64))
+        self.clock_offset_ms()
+            .map(|o| fmt_local(((t * 1000.0).round() as i64 + o).div_euclid(1000)))
     }
 
     fn push_session_row(&mut self, r: Row) {
@@ -726,7 +768,7 @@ impl Engine {
             min_satellites: o.quality.min_sats,
             max_hdop: o.quality.max_hdop,
             laps: None,
-            clip_ids: Vec::new(),
+            clips: Vec::new(),
         };
         Saved {
             detail: ResultDetail {
@@ -765,7 +807,7 @@ impl Engine {
             min_satellites: q.min_sats,
             max_hdop: q.max_hdop,
             laps: Some(laps.len() as u32),
-            clip_ids: Vec::new(),
+            clips: Vec::new(),
         };
         Some(Saved {
             detail: ResultDetail {
@@ -860,6 +902,7 @@ mod tests {
             hdop: Some(0.7),
             alt_m: Some(40.0),
             fix_type: Some(3),
+            acc_m: None,
         }
     }
 
@@ -883,6 +926,7 @@ mod tests {
         assert_eq!(e.section().state.as_deref(), Some("waiting"));
         let mut saved = vec![];
         let mut samples = 0;
+        let mut records = vec![];
         let mut t = T0;
         let mut v: f64 = 0.0;
         for i in 0..200 {
@@ -892,11 +936,12 @@ mod tests {
             for o in e.on_fix(
                 &fix(t, v),
                 t - T0 + 0.05,
-                Some(1_797_588_000 + (t - T0) as i64),
+                Some(((t + 3600.05) * 1000.0) as i64),
             ) {
                 match o {
                     Out::Save(s) => saved.push(s),
                     Out::Sample(_) => samples += 1,
+                    Out::Record(r) => records.push(r),
                     Out::LapDone(_) => {}
                 }
             }
@@ -906,6 +951,13 @@ mod tests {
             t += 0.1;
         }
         assert_eq!(samples, 200);
+        assert_eq!(records.len(), 200);
+        assert!(
+            (records[150].offset_ms - 3_600_050).abs() <= 1,
+            "{:?}",
+            records[150]
+        );
+        assert_eq!(records[150].fix, 3);
         assert_eq!(saved.len(), 1);
         let s = &saved[0].detail.summary;
         assert!(
