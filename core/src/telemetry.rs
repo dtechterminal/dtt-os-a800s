@@ -135,6 +135,7 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 
 /// The GPS receiver of a sidecar.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct GpsInfo {
     /// Receiver, e.g. `URANUS5`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +146,7 @@ pub struct GpsInfo {
 
 /// The accelerometer of a sidecar.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AccelInfo {
     /// Chip, e.g. `MC3413`.
     pub chip: String,
@@ -158,6 +160,7 @@ pub struct AccelInfo {
 
 /// The first line of a sidecar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Header {
     /// Always [`FORMAT`].
     pub format: String,
@@ -358,6 +361,7 @@ pub struct Mark {
 
 /// A parsed sidecar.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Telemetry {
     /// Header (None when the first line is missing or not a header).
     pub header: Option<Header>,

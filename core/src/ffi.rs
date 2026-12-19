@@ -235,6 +235,8 @@ pub struct EventMessage {
     pub status: Option<Status>,
     /// `event`: the event.
     pub event: Option<Event>,
+    /// `performance`: the live sample (API.md §17.2).
+    pub performance: Option<crate::performance::LiveSample>,
 }
 
 impl From<Message> for EventMessage {
@@ -242,6 +244,7 @@ impl From<Message> for EventMessage {
         Self {
             status: m.status().and_then(Result::ok),
             event: m.event().and_then(Result::ok),
+            performance: m.performance().and_then(Result::ok),
             msg_type: m.msg_type,
             stream: m.stream,
             seq: m.seq,
@@ -449,6 +452,130 @@ impl DttClient {
         source: String,
     ) -> Result<client::TimeSet, DttError> {
         Ok(self.inner.set_time(&utc, utc_offset_s, &source)?)
+    }
+
+    /// Opens the events socket with the live `performance` frames (API.md §17.2).
+    pub fn open_events_performance(
+        &self,
+        cursor: Option<ResumeCursor>,
+    ) -> Result<Arc<DttEventSocket>, DttError> {
+        let sock = self.inner.open_events_with(cursor.as_ref(), true)?;
+        Ok(Arc::new(DttEventSocket {
+            closer: sock.closer(),
+            inner: Mutex::new(sock),
+        }))
+    }
+
+    /// `GET /api/v1/performance`.
+    pub fn performance(&self) -> Result<crate::events::PerformanceSection, DttError> {
+        Ok(self.inner.performance()?)
+    }
+
+    /// `GET /api/v1/performance/presets`.
+    pub fn performance_presets(&self) -> Result<Vec<crate::performance::Preset>, DttError> {
+        Ok(self.inner.performance_presets()?)
+    }
+
+    /// `PUT /api/v1/performance/test`.
+    pub fn set_performance_test(
+        &self,
+        setup: crate::performance::TestSetup,
+    ) -> Result<crate::performance::TestSetup, DttError> {
+        Ok(self.inner.set_performance_test(&setup)?)
+    }
+
+    /// `POST /api/v1/performance/arm`.
+    pub fn performance_arm(
+        &self,
+        setup: Option<crate::performance::TestSetup>,
+    ) -> Result<(), DttError> {
+        Ok(self.inner.performance_arm(setup.as_ref())?)
+    }
+
+    /// `POST /api/v1/performance/cancel`.
+    pub fn performance_cancel(&self) -> Result<(), DttError> {
+        Ok(self.inner.performance_cancel()?)
+    }
+
+    /// `POST /api/v1/performance/speed/reset`.
+    pub fn performance_speed_reset(&self) -> Result<(), DttError> {
+        Ok(self.inner.performance_speed_reset()?)
+    }
+
+    /// `POST /api/v1/performance/lap/line`.
+    pub fn lap_line_set(
+        &self,
+        line: Option<crate::performance::LapLine>,
+        width_m: Option<f64>,
+    ) -> Result<crate::performance::LapLine, DttError> {
+        Ok(self.inner.lap_line_set(line.as_ref(), width_m)?)
+    }
+
+    /// `DELETE /api/v1/performance/lap/line`.
+    pub fn lap_line_clear(&self) -> Result<(), DttError> {
+        Ok(self.inner.lap_line_clear()?)
+    }
+
+    /// `POST /api/v1/performance/lap/start`.
+    pub fn lap_start(&self) -> Result<(), DttError> {
+        Ok(self.inner.lap_start()?)
+    }
+
+    /// `POST /api/v1/performance/lap/stop`.
+    pub fn lap_stop(&self) -> Result<Option<String>, DttError> {
+        Ok(self.inner.lap_stop()?)
+    }
+
+    /// `PUT /api/v1/performance/lap/reference`.
+    pub fn lap_reference_set(&self, result_id: String, lap: Option<u32>) -> Result<(), DttError> {
+        Ok(self.inner.lap_reference_set(&result_id, lap)?)
+    }
+
+    /// `DELETE /api/v1/performance/lap/reference`.
+    pub fn lap_reference_clear(&self) -> Result<(), DttError> {
+        Ok(self.inner.lap_reference_clear()?)
+    }
+
+    /// `GET /api/v1/performance/results`.
+    pub fn performance_results(
+        &self,
+        limit: Option<u32>,
+        cursor: Option<String>,
+    ) -> Result<crate::performance::ResultsPage, DttError> {
+        Ok(self.inner.performance_results(limit, cursor.as_deref())?)
+    }
+
+    /// `GET /api/v1/performance/results/{id}`.
+    pub fn performance_result(
+        &self,
+        id: String,
+        max: Option<u32>,
+    ) -> Result<crate::performance::ResultDetail, DttError> {
+        Ok(self.inner.performance_result(&id, max)?)
+    }
+
+    /// `DELETE /api/v1/performance/results/{id}`.
+    pub fn delete_performance_result(&self, id: String) -> Result<(), DttError> {
+        Ok(self.inner.delete_performance_result(&id)?)
+    }
+
+    /// `GET /api/v1/performance/results/{id}/export` (`csv` or `vbo`).
+    pub fn export_performance_result(
+        &self,
+        id: String,
+        format: String,
+    ) -> Result<String, DttError> {
+        Ok(self.inner.export_performance_result(&id, &format)?)
+    }
+
+    /// `GET /api/v1/telemetry/{clip_id}`, parsed (API.md §8.7).
+    pub fn clip_telemetry(&self, clip_id: String) -> Result<crate::telemetry::Telemetry, DttError> {
+        Ok(self.inner.clip_telemetry(&clip_id)?)
+    }
+
+    /// `GET /api/v1/telemetry/{clip_id}?format=srt`.
+    pub fn clip_telemetry_srt(&self, clip_id: String, mph: bool) -> Result<String, DttError> {
+        Ok(self.inner.clip_telemetry_text(&clip_id, "srt", mph)?)
     }
 
     /// Opens the events socket, resuming from `cursor` if it has seen a snapshot.
