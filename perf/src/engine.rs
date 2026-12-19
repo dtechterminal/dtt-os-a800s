@@ -1151,7 +1151,7 @@ mod tests {
             let mono = t + 0.05;
             e.on_accel(g_vec(a), mono);
             traj.push((t, v));
-            if k % 16 == 0 {
+            if k.is_multiple_of(16) {
                 // 2 Hz fix, arriving 50 ms after its epoch.
                 for o in e.on_fix(&fix(T0 + t, v), mono, None) {
                     if let Out::Save(s) = o {
