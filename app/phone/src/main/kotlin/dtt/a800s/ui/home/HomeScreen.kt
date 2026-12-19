@@ -1,8 +1,13 @@
 package dtt.a800s.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -11,78 +16,100 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.Clip
-import dtt.a800s.live.LivePlayer
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.Feature
+import dtt.a800s.camera.FeedState
 import dtt.a800s.camera.GpsFix
 import dtt.a800s.camera.PowerSource
 import dtt.a800s.camera.RecordingState
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.ConnectionState
-import androidx.compose.ui.platform.LocalContext
-import dtt.a800s.ui.common.BigNumber
-import dtt.a800s.ui.common.LocalNetwork
-import dtt.a800s.ui.common.rememberLocalNetworkGate
-import dtt.a800s.ui.common.CardGroup
+import dtt.a800s.live.LivePlayer
+import dtt.a800s.ui.common.BigButton
+import dtt.a800s.ui.common.BlobIcon
+import dtt.a800s.ui.common.BlobShapes
+import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.Format
-import dtt.a800s.ui.common.rememberUserGate
-import dtt.a800s.ui.common.InfoRow
+import dtt.a800s.ui.common.GoodBadge
+import dtt.a800s.ui.common.Badge
+import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.JpegImage
+import dtt.a800s.ui.common.LocalNetwork
+import dtt.a800s.ui.common.PictureIconButton
 import dtt.a800s.ui.common.PicturePill
-import dtt.a800s.ui.common.SectionTitle
+import dtt.a800s.ui.common.rememberLocalNetworkGate
+import dtt.a800s.ui.common.rememberUserGate
+import dtt.a800s.ui.library.clipLabel
+import dtt.a800s.ui.theme.Dt
+import dtt.a800s.ui.theme.Txt
 import dtt.a800s.ui.theme.LocalFixedColors
 import java.time.LocalDate
 
@@ -97,7 +124,21 @@ class HomeNav(
     val pair: () -> Unit,
 )
 
-/** Home (UI-1): the picture on top, one sheet below with the controls and the numbers. */
+/*
+ * Home (Main, HomeSheet and HomeLight boards): the camera picture fills the screen behind the
+ * status bar, the camera's name over it, and one sheet below. Resting, the sheet wraps its content
+ * (actions, the figure row, the update card, Library and Trips) and the picture fills the rest;
+ * raised, the picture shrinks to a 148 dp strip (dimmed, picture stops per UI-10) and the sheet
+ * shows the big Storage and Heat readouts, GPS and power rows and the recent event thumbnails.
+ * Board y values count a 28 dp status bar; here they are offsets from the real one.
+ */
+
+/** How far the sheet's rounded top overlaps the picture (board: 28 dp). */
+private val SheetOverlap = 28.dp
+
+/** Raised: the sheet's top 120 dp from the board's top, i.e. 92 dp below the status bar. */
+private val RaisedTopBelowStatus = 92.dp
+
 @Composable
 fun HomeScreen(vm: HomeViewModel, nav: HomeNav) {
     val ui by vm.ui.collectAsStateWithLifecycle()
@@ -117,45 +158,57 @@ fun HomeScreen(vm: HomeViewModel, nav: HomeNav) {
     LaunchedEffect(raised) { vm.setSheetRaised(raised) }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
 
-    Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
+    val density = LocalDensity.current
+    val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+    val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val full = maxHeight
-            val density = LocalDensity.current
-            // The bottom of the 16:9 picture: the resting sheet starts there (overlapping its rounded
-            // corners), so no black band is left between the picture and the sheet.
-            var pictureBottom by remember { mutableStateOf(0.dp) }
-            Column(Modifier.fillMaxWidth().statusBarsPadding().onSizeChanged { pictureBottom = with(density) { it.height.toDp() } }) {
-                TopRow(ui, nav.settings)
-                Hero(ui, picture, onTap = { vm.picture.setLiveTapped(true) }, onFullScreen = nav.live, video = vm.picture)
-            }
-            val top = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
-            val restingHeight = if (pictureBottom > 0.dp) (full - top - pictureBottom + SheetOverlap).coerceAtLeast(full * 0.4f)
-            else (full - (full * 0.42f)).coerceAtLeast(320.dp)
-            val sheetHeight by animateDpAsState(if (raised) full * 0.9f else restingHeight, label = "sheet")
+            // The resting sheet's content height (measured; the board's is 364 dp).
+            var restingContent by remember { mutableStateOf(0.dp) }
+            val resting = (if (restingContent > 0.dp) restingContent else 364.dp) + navBottom
+            val raisedHeight = full - statusTop - RaisedTopBelowStatus
+            val spec = spring<Dp>(dampingRatio = 0.75f, stiffness = 380f)
+            val sheetHeight by animateDpAsState(if (raised) raisedHeight else resting.coerceAtMost(full * 0.75f), spec, label = "sheet")
+            val pictureHeight = full - sheetHeight + SheetOverlap
+
+            Hero(
+                ui, picture, raised,
+                onTap = { if (picture.mode == PictureRules.Mode.LIVE) nav.live() else vm.picture.setLiveTapped(true) },
+                video = vm.picture,
+                modifier = Modifier.fillMaxWidth().height(pictureHeight),
+            )
+            Title(ui, statusTop, nav.settings)
             Sheet(
-                ui = ui,
-                raised = raised,
-                onRaise = { raised = it },
-                vm = vm,
-                nav = nav,
+                ui = ui, raised = raised, onRaise = { raised = it }, vm = vm, nav = nav,
+                onContentHeight = { if (!raised) restingContent = it },
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(sheetHeight),
             )
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 8.dp))
         }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 8.dp))
     }
 }
 
-/** How far the resting sheet's rounded top overlaps the picture (the Home board: 28 dp). */
-private val SheetOverlap = 28.dp
+/** The camera's name as the boards title it: the model ("A800S"), its hotspot name below in Settings. */
+internal fun homeTitle(name: String): String = if (Regex("^DTT-A800S-[0-9A-F]{4}$").matches(name)) "A800S" else name
 
 @Composable
-private fun TopRow(ui: HomeUi, onSettings: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(ui.cameraName, style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = FontWeight.SemiBold)
-            Text(connectionLine(ui), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f))
+private fun Title(ui: HomeUi, statusTop: Dp, onSettings: () -> Unit) {
+    val fixed = LocalFixedColors.current
+    Box(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(start = 20.dp, end = 76.dp, top = statusTop + 10.dp)) {
+            Txt(
+                homeTitle(ui.cameraName), style = Dt.style(34f, 500, width = 112, lineHeight = 1.1f, tracking = -0.01f), color = Color.White,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() },
+            )
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (ui.connection is ConnectionState.Connected && ui.state?.recording?.state == RecordingState.RECORDING) {
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(fixed.recording))
+                }
+                Txt(connectionLine(ui), style = Dt.style(14f, 500), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        IconButton(onClick = onSettings) { Icon(DttIcons.Settings, contentDescription = "Settings", tint = Color.White) }
+        PictureIconButton(DttIcons.Settings, "Settings", onSettings, Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = statusTop + 6.dp))
     }
 }
 
@@ -194,8 +247,11 @@ private fun HeroVideo(controller: PictureController, modifier: Modifier) {
 
 private val heroHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
+/** The board crops the 16:9 picture to fill the tall area, centred, 30 % from the top. */
+private val PictureAlign = BiasAlignment(0f, -0.4f)
+
 @Composable
-private fun Hero(ui: HomeUi, p: PictureController.Picture, onTap: () -> Unit, onFullScreen: () -> Unit, video: PictureController) {
+private fun Hero(ui: HomeUi, p: PictureController.Picture, raised: Boolean, onTap: () -> Unit, video: PictureController, modifier: Modifier) {
     val fixed = LocalFixedColors.current
     val connected = ui.connection is ConnectionState.Connected
     val description = when (p.mode) {
@@ -203,150 +259,126 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, onTap: () -> Unit, on
         PictureRules.Mode.STILL -> "Front camera, still picture" + (p.capturedAt?.let { " from ${Format.time(it)}" } ?: "")
         PictureRules.Mode.OFF -> "Front camera picture, paused"
     }
-    Box(
-        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clickable(enabled = connected, onClickLabel = "Watch live", role = Role.Button, onClick = onTap)
+    BoxWithConstraints(
+        modifier.clipToBounds()
+            .clickable(enabled = connected && !raised, onClickLabel = if (p.mode == PictureRules.Mode.LIVE) "Full-screen live view" else "Watch live", role = Role.Button, onClick = onTap)
             .semantics { contentDescription = description },
     ) {
         if (p.mode == PictureRules.Mode.LIVE && p.video) {
-            HeroVideo(video, Modifier.fillMaxSize())
+            // The video keeps its 16:9 frame, cropped by this box like the still.
+            val h = maxHeight
+            val w = maxOf(maxWidth, h * 16f / 9f)
+            HeroVideo(video, Modifier.requiredSize(w, maxOf(h, w * 9f / 16f)).align(PictureAlign))
         } else {
-            JpegImage(p.front, contentDescription = null, modifier = Modifier.fillMaxSize())
+            JpegImage(p.front, contentDescription = null, modifier = Modifier.fillMaxSize(), alignment = PictureAlign)
         }
-        if (p.rearAvailable && p.rear != null) {
-            JpegImage(
-                p.rear, contentDescription = "Rear camera",
-                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)),
-            )
-        }
-        Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = SheetOverlap + 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Last-known values are not shown as current while the camera is away.
-            if (connected && ui.state?.recording?.state == RecordingState.RECORDING) PicturePill("REC", dot = fixed.recording)
-            when (p.mode) {
-                PictureRules.Mode.LIVE -> PicturePill("LIVE")
-                PictureRules.Mode.STILL -> PicturePill("Still · every ${p.refreshS} s")
-                PictureRules.Mode.OFF -> Unit
+        // Shade behind the title: 170 dp from rgba(8,9,14,.76) to clear.
+        Box(Modifier.fillMaxWidth().height(170.dp).background(Brush.verticalGradient(listOf(fixed.pictureShade, Color.Transparent))))
+        AnimatedVisibility(raised, enter = fadeIn(), exit = fadeOut()) { Box(Modifier.fillMaxSize().background(fixed.pictureDim)) }
+        if (!raised) {
+            Column(
+                Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 44.dp, end = 168.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (connected) {
+                    when (p.mode) {
+                        PictureRules.Mode.LIVE -> PicturePill("Live · tap for full screen", dot = fixed.recording)
+                        PictureRules.Mode.STILL -> PicturePill("Still · ${p.refreshS} s · tap for live", icon = BoardIcons.Clock)
+                        PictureRules.Mode.OFF -> Unit
+                    }
+                    p.note?.let { PicturePill(it) }
+                    // Last-known values are not shown as current while the camera is away.
+                    if (ui.state?.recording?.state == RecordingState.RECORDING) PicturePill(recLabel(ui), dot = fixed.recording)
+                }
             }
-            if (connected) p.note?.let { PicturePill(it) }
-        }
-        if (connected) {
-            IconButton(onClick = onFullScreen, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = SheetOverlap)) {
-                Icon(DttIcons.Camera, contentDescription = "Open full-screen live view", tint = Color.White)
+            if (p.rearAvailable && p.rear != null) {
+                JpegImage(
+                    p.rear, contentDescription = "Rear camera",
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 44.dp).width(136.dp).aspectRatio(16f / 9f)
+                        .border(2.dp, Color.White, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)),
+                )
             }
         }
         if (!connected) {
             Column(Modifier.align(Alignment.Center).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (ui.connection is ConnectionState.Connecting) {
-                    CircularWavyProgressIndicator(Modifier.size(40.dp))
+                    CircularWavyProgressIndicator(Modifier.size(40.dp), color = Color.White)
                     Spacer(Modifier.height(8.dp))
                 }
-                Text(connectionLine(ui), color = Color.White, style = MaterialTheme.typography.titleMedium)
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** "REC 4K + 1080p" from the feeds the camera reports; plain "REC" when it reports none. */
+private fun recLabel(ui: HomeUi): String {
+    val cams = ui.state?.cameras.orEmpty()
+    val parts = listOf(CameraSide.FRONT, CameraSide.REAR).mapNotNull { side ->
+        cams[side]?.takeIf { it.state == FeedState.OK }?.let { Format.resolution(it.resolution) }
+    }
+    return if (parts.isEmpty()) "REC" else "REC " + parts.joinToString(" + ")
+}
+
 @Composable
-private fun Sheet(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: HomeViewModel, nav: HomeNav, modifier: Modifier) {
-    val s = ui.state
+private fun Sheet(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: HomeViewModel, nav: HomeNav, onContentHeight: (Dp) -> Unit, modifier: Modifier) {
     val connected = ui.connection is ConnectionState.Connected
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    val density = LocalDensity.current
+    Column(
+        modifier.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(MaterialTheme.colorScheme.surface)
+            .verticalScroll(rememberScrollState()),
     ) {
-        Column(Modifier.fillMaxSize()) {
-            // Drag handle: tap or drag to raise/lower. Raising stops the picture (UI-10).
+        SheetContent(ui, raised, onRaise, vm, nav, connected, Modifier.onSizeChanged { onContentHeight(with(density) { it.height.toDp() }) })
+        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+    }
+}
+
+@Composable
+private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: HomeViewModel, nav: HomeNav, connected: Boolean, measure: Modifier) {
+    run {
+        Column(
+            Modifier.fillMaxWidth().then(measure).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // Handle: a 44 dp target that takes 32 dp (board margin −12); tap or drag to raise or
+            // lower (raising stops the picture, UI-10).
             Box(
-                Modifier.fillMaxWidth().height(32.dp)
+                Modifier.fillMaxWidth().layout { m, c ->
+                    val p = m.measure(c.copy(minHeight = 44.dp.roundToPx(), maxHeight = 44.dp.roundToPx()))
+                    layout(p.width, p.height - 12.dp.roundToPx()) { p.place(0, 0) }
+                }
                     .draggable(rememberDraggableState { d -> if (d < -8) onRaise(true) else if (d > 8) onRaise(false) }, Orientation.Vertical)
-                    .clickable(onClickLabel = if (raised) "Lower details" else "Show details", role = Role.Button) { onRaise(!raised) }
+                    .clickable(onClickLabel = if (raised) "Lower the sheet" else "Raise the sheet for details", role = Role.Button) { onRaise(!raised) }
                     .semantics { stateDescription = if (raised) "Details shown" else "Details hidden" },
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.size(width = 32.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)))
+                Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.outline))
             }
-            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-                when (ui.connection) {
-                    ConnectionState.NotPaired -> NotConnected("No camera paired yet.", "Pair camera", nav.pair)
-                    is ConnectionState.Disconnected -> if (ui.connection.needsPairing) {
-                        NotConnected("This phone was removed from the camera. Pair it again to use the camera.", "Pair again", nav.pair)
-                    } else {
-                        NotConnected("The camera isn't in range, or it is off.", "Connect", vm::reconnect)
-                    }
-                    else -> Unit
+            when (ui.connection) {
+                ConnectionState.NotPaired -> NotConnected("No camera paired yet.", "Pair camera", nav.pair)
+                is ConnectionState.Disconnected -> if (ui.connection.needsPairing) {
+                    NotConnected("This phone was removed from the camera. Pair it again to use the camera.", "Pair again", nav.pair)
+                } else {
+                    NotConnected("The camera isn't in range, or it is off.", "Connect", vm::reconnect)
                 }
-                if (ui.connection != ConnectionState.NotPaired) LocalNetworkPrompt(vm::reconnect)
-                if (connected) {
-                    Actions(ui, vm)
-                    FlowRow(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
-                            .clickable(onClickLabel = "Open health", onClick = nav.health),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        val sd = s?.sd
-                        BigNumber(sd?.let { Format.percent(100 - (it.freeBytes * 100 / it.totalBytes.coerceAtLeast(1)).toInt()) } ?: "–", "Storage")
-                        val t = s?.thermal
-                        BigNumber(
-                            t?.shownC?.let { Format.degrees(it) } ?: "–",
-                            t?.stepName?.replaceFirstChar(Char::uppercase) ?: if (t?.shownIsChip == true) "Chip" else "Heat",
-                            color = if ((t?.step ?: 0) >= 2) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
-                        )
-                        BigNumber(
-                            when (s?.gps?.fix) { GpsFix.FIX_3D, GpsFix.FIX_2D -> "${s.gps?.satellites}"; null -> "–"; else -> "0" },
-                            when (s?.gps?.fix) { GpsFix.FIX_3D, GpsFix.FIX_2D -> "GPS sats"; null -> "GPS"; else -> "No GPS fix" },
-                        )
-                        BigNumber(
-                            when (s?.power?.source) { PowerSource.ACC -> "Car"; PowerSource.USB -> "USB"; PowerSource.BATTERY -> "Battery"; else -> "–" },
-                            if (s?.power?.parking == true) "Parking mode" else "Power",
-                        )
-                    }
-                }
-                ui.update?.let { u ->
-                    CardGroup(Modifier.padding(top = 8.dp)) {
-                        InfoRow(DttIcons.Update, "Update ${u.version} available", "Recording continues while it copies", modifier = Modifier.clickable(onClick = nav.update)) {
-                            Icon(DttIcons.ChevronRight, contentDescription = null)
-                        }
-                    }
-                }
-                SectionTitle("Your recordings")
-                CardGroup {
-                    InfoRow(DttIcons.Library, "Library", "Event, parking and normal clips", modifier = Modifier.clickable { nav.library(null) }) {
-                        Icon(DttIcons.ChevronRight, contentDescription = null)
-                    }
-                    InfoRow(DttIcons.Route, "Trips", ui.weekDistanceM?.let { "${Format.km(it)} this week" } ?: "From the camera's GPS logs", modifier = Modifier.clickable(onClick = nav.trips)) {
-                        Icon(DttIcons.ChevronRight, contentDescription = null)
-                    }
-                }
-                if (raised || ui.recentEvents.isNotEmpty()) {
-                    SectionTitle("Recent events")
-                    if (ui.recentEvents.isEmpty()) {
-                        Text("No events.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        CardGroup { ui.recentEvents.forEach { EventRow(it) { nav.viewer(it.id) } } }
-                    }
-                }
-                if (raised && s != null) {
-                    SectionTitle("Camera")
-                    CardGroup {
-                        s.recording?.since?.let { InfoRow(null, "Recording since", Format.time(it)) }
-                        s.wifi?.let { InfoRow(DttIcons.Wifi, "Wi-Fi", "${it.band} GHz · channel ${it.channel} · ${it.clients} connected") }
-                        s.activity?.let { InfoRow(DttIcons.Info, "Activity", "${it.liveViewers} watching live · ${it.downloads} downloading") }
-                        s.device?.let { InfoRow(DttIcons.Info, "Software", "${it.model} · ${it.osVersion}") }
-                    }
-                }
-                Spacer(Modifier.height(24.dp))
+                else -> Unit
             }
+            if (ui.connection != ConnectionState.NotPaired) LocalNetworkPrompt(vm::reconnect)
+            if (connected) {
+                Actions(ui, vm)
+                if (raised) Details(ui, nav.health) else Figures(ui, nav.health)
+            }
+            ui.update?.let { u -> UpdateCard(u.version, listOfNotNull(if (u.signatureValid) "Signed" else null, Format.bytes(u.sizeBytes)).joinToString(" · "), nav.update) }
+            Sections(ui, nav)
+            if (raised) RecentEvents(ui, vm, nav)
         }
     }
 }
 
 @Composable
 private fun NotConnected(text: String, action: String, onAction: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(text, style = MaterialTheme.typography.bodyLarge)
-        Button(onClick = onAction, modifier = Modifier.heightIn(min = 56.dp)) { Text(action) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Txt(text, style = BoardText.body, color = MaterialTheme.colorScheme.onSurface)
+        BigButton(action, onAction)
     }
 }
 
@@ -365,6 +397,7 @@ private fun LocalNetworkPrompt(onGranted: () -> Unit) {
     ) { lan { granted = true; onGranted() } }
 }
 
+/** Photo · Lock clip · Mic: one connected row, 56 dp, outer corners 28, inner 8 (Main board). */
 @Composable
 private fun Actions(ui: HomeUi, vm: HomeViewModel) {
     // Unknown until the camera reports it: the toggle is off-limits rather than guessing.
@@ -374,34 +407,263 @@ private fun Actions(ui: HomeUi, vm: HomeViewModel) {
     val gate = rememberUserGate()
     val canMark = Feature.MOMENTS in ui.features
     val canAct = Feature.ACTIONS in ui.features
-    // Expressive button group (stable in Material 3 1.5): Photo · Lock clip · Mic.
-    ButtonGroup(
-        overflowIndicator = { state ->
-            IconButton(onClick = { state.show() }) { Icon(DttIcons.More, contentDescription = "More actions") }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        GroupButton("Photo", BoardIcons.Photo, vm::takePhoto, 0, 3, primary = true, enabled = canAct)
+        GroupButton("Lock clip", BoardIcons.Lock, vm::lockClip, 1, 3, enabled = canMark)
+        GroupButton(
+            when (audio) { true -> "Mic on"; false -> "Mic off"; null -> "Mic" },
+            if (audio == false) BoardIcons.MicOff else BoardIcons.Mic,
+            { gate.check(if (!mic) "Turn the camera's mic on" else "Turn the camera's mic off") { vm.setMic(!mic) } },
+            2, 3, enabled = audio != null, checked = mic,
+        )
+    }
+}
+
+private fun usedPercent(ui: HomeUi): Int? = ui.state?.sd?.takeIf { it.totalBytes > 0 }?.let { 100 - (it.freeBytes * 100 / it.totalBytes).toInt() }
+
+/** The resting figure row: Storage, Heat, GPS, Power, with hairlines between (Main board). */
+@Composable
+private fun Figures(ui: HomeUi, onHealth: () -> Unit) {
+    val s = ui.state
+    val t = s?.thermal
+    val heatLabel = listOfNotNull(if (t?.shownIsChip == true) "Chip" else "Heat", t?.stepName).joinToString(" · ")
+    val gps = s?.gps
+    val power = s?.power
+    val cells = listOf(
+        Triple(usedPercent(ui)?.let { Format.percent(it) } ?: "–", "Storage", 1f),
+        Triple(t?.shownC?.let { Format.degrees(it) } ?: "–", heatLabel, 1f),
+        when (gps?.fix) {
+            GpsFix.FIX_3D, GpsFix.FIX_2D -> Triple("${gps.satellites}", "GPS sats", 0.75f)
+            null, GpsFix.UNKNOWN -> Triple("–", "GPS", 0.75f)
+            GpsFix.NONE -> Triple("0", "No GPS fix", 0.75f)
         },
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        if (power?.parking == true) Triple("On", "Parking", 1.2f)
+        else Triple(powerSource(power?.source) ?: "–", "Power", 1.2f),
+    )
+    val line = MaterialTheme.colorScheme.outlineVariant
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open device health", onClick = onHealth).padding(horizontal = 4.dp, vertical = 2.dp)) {
+        cells.forEachIndexed { i, (value, label, weight) ->
+            // CSS flex: the hairline and 14 dp padding sit outside each column's share.
+            if (i > 0) Spacer(Modifier.width(15.dp))
+            Column(
+                Modifier.weight(weight).drawBehind {
+                    if (i > 0) {
+                        val x = -14.5.dp.toPx()
+                        drawLine(line, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+                    }
+                },
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Txt(value, style = Dt.style(26f, 750, width = 122, lineHeight = 1f), color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                Txt(label, style = BoardText.figureLabel, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+private fun powerSource(p: PowerSource?): String? = when (p) {
+    PowerSource.ACC -> "Car"
+    PowerSource.USB -> "USB"
+    PowerSource.BATTERY -> "Battery"
+    else -> null
+}
+
+/** Raised sheet: big Storage and Heat readouts, then GPS and power rows (HomeSheet board). */
+@Composable
+private fun Details(ui: HomeUi, onHealth: () -> Unit) {
+    val s = ui.state
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val big = Dt.style(56f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Column(Modifier.weight(1.3f).clickable(onClickLabel = "Open device health", onClick = onHealth), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReadoutLabel(BoardIcons.Storage, "Storage")
+                val used = usedPercent(ui)
+                Txt(used?.let { Format.percent(it) } ?: "–", style = big, color = MaterialTheme.colorScheme.onSurface)
+                if (used != null) {
+                    LinearWavyProgressIndicator(
+                        progress = { used / 100f },
+                        modifier = Modifier.fillMaxWidth().height(14.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.secondaryContainer,
+                        stroke = meterStroke(),
+                        trackStroke = meterStroke(),
+                        gapSize = 4.dp,
+                        stopSize = 4.dp,
+                        amplitude = { 0.6f },
+                        wavelength = 30.dp,
+                    )
+                }
+                s?.sd?.let { sd ->
+                    Txt("${Format.bytes(sd.totalBytes)} · ${Format.bytes(sd.freeBytes)} free", style = BoardText.rowSub, color = muted)
+                }
+            }
+            Column(Modifier.weight(1f).clickable(onClickLabel = "Open device health", onClick = onHealth), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val t = s?.thermal
+                // The board puts the badge beside the number, where it runs past the screen edge
+                // ("Norma"); beside the label it reads whole.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ReadoutLabel(BoardIcons.Heat, "Heat")
+                    t?.stepName?.let { name ->
+                        val label = name.replaceFirstChar(Char::uppercase)
+                        if ((t.step ?: 0) >= 2) Badge(label, LocalFixedColors.current.heatContainer, LocalFixedColors.current.onHeatContainer) else GoodBadge(label)
+                    }
+                }
+                Txt(t?.shownC?.let { Format.degrees(it) } ?: "–", style = big, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                val parts = listOfNotNull(t?.socC?.let { "chip ${Format.degrees(it)}" }, t?.batteryC?.let { "battery ${Format.degrees(it)}" })
+                if (parts.isNotEmpty()) Txt(parts.joinToString(" · "), style = BoardText.rowSub, color = muted)
+            }
+        }
+        Column(Modifier.fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+            val gps = s?.gps
+            if (gps != null) {
+                val fix = when (gps.fix) { GpsFix.FIX_3D -> "fix"; GpsFix.FIX_2D -> "2D fix"; GpsFix.NONE -> "no fix"; GpsFix.UNKNOWN -> null }
+                val synced = if (s.device?.timeValid == true) "time synced" else null
+                DetailRow(BoardIcons.Target, "GPS", listOfNotNull("${gps.satellites} sats", fix, synced).joinToString(" · "))
+            }
+            s?.power?.let { p ->
+                val value = listOfNotNull(
+                    powerSource(p.source),
+                    if (p.parking) "parking mode on" else null,
+                    p.supplyMv?.let { String.format(java.util.Locale.getDefault(), "%.1f V", it / 1000.0) },
+                ).joinToString(" · ")
+                if (value.isNotEmpty()) DetailRow(BoardIcons.Parking, if (p.parking) "Parking" else "Power", value)
+            }
+        }
+    }
+}
+
+/** The board's wave meter: 4 dp round strokes. */
+@Composable
+internal fun meterStroke(): Stroke = with(LocalDensity.current) { Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round) }
+
+@Composable
+private fun ReadoutLabel(icon: ImageVector, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        Txt(text, style = Dt.style(13f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun DetailRow(icon: ImageVector, label: String, value: String) {
+    Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        Txt(label, style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.weight(1f))
+        Txt(value, style = Dt.style(14f), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** The accent card (tertiary container, 24 dp corners): "DTT OS 0.3.0 is ready · Signed · 6.2 MB". */
+@Composable
+private fun UpdateCard(version: String, detail: String, onClick: () -> Unit) {
+    val s = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(s.tertiaryContainer)
+            .clickable(onClickLabel = "Open update", role = Role.Button, onClick = onClick)
+            .heightIn(min = 60.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        clickableItem(onClick = vm::takePhoto, label = "Photo", icon = { Icon(DttIcons.Photo, contentDescription = null) }, weight = 1f, enabled = canAct)
-        clickableItem(onClick = vm::lockClip, label = "Lock clip", icon = { Icon(DttIcons.Lock, contentDescription = null) }, weight = 1.3f, enabled = canMark)
-        toggleableItem(
-            checked = mic, label = when (audio) { true -> "Mic on"; false -> "Mic off"; null -> "Mic" }, enabled = audio != null, onCheckedChange = { on -> gate.check(if (on) "Turn the camera's mic on" else "Turn the camera's mic off") { vm.setMic(on) } },
-            icon = { Icon(if (mic) DttIcons.Mic else DttIcons.MicOff, contentDescription = null) }, weight = 1f,
+        Icon(BoardIcons.PhoneUpdate, contentDescription = null, tint = s.onTertiaryContainer, modifier = Modifier.size(26.dp))
+        Column(Modifier.weight(1f)) {
+            Txt("DTT OS $version is ready", style = Dt.style(14.5f, 600), color = s.onTertiaryContainer, maxLines = 1)
+            Txt(detail, style = BoardText.rowSub, color = s.onTertiaryContainer, maxLines = 1)
+        }
+        Icon(BoardIcons.ChevronRight, contentDescription = null, tint = s.onTertiaryContainer, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** Library and Trips: two touching 76 dp tiles with blob icons (Main board). */
+@Composable
+private fun Sections(ui: HomeUi, nav: HomeNav) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        SectionTile("Library", "Clips by trip", BoardIcons.Clips, BlobShapes.Cookie, RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 8.dp), { nav.library(null) })
+        SectionTile(
+            "Trips", ui.weekDistanceM?.let { "${Format.kmWhole(it)} this week" } ?: "From the GPS logs", BoardIcons.Route, BlobShapes.Clover,
+            RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 28.dp, bottomEnd = 28.dp), nav.trips,
         )
     }
 }
 
 @Composable
-private fun EventRow(c: Clip, onClick: () -> Unit) {
-    val what = when {
-        c.category == ClipCategory.PARKING -> "Parking event"
-        c.reason == "marked" || c.type == "MK" -> "Locked by you"
-        // Phase 1 cameras give no reason for EV clips (G-sensor or the camera's own lock button).
-        c.reason == "gsensor" || c.gPeak != null -> "Impact" + (c.gPeak?.let { " · ${Format.g(it)}" } ?: "")
+private fun androidx.compose.foundation.layout.RowScope.SectionTile(title: String, sub: String, icon: ImageVector, blob: androidx.compose.ui.graphics.Shape, shape: RoundedCornerShape, onClick: () -> Unit) {
+    Row(
+        Modifier.weight(1f).height(76.dp).clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        BlobIcon(icon, blob)
+        Column(Modifier.weight(1f)) {
+            Txt(title, style = BoardText.tileTitle, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+            Txt(sub, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Recent events: camera thumbnails in a row, 160 dp high (HomeSheet board), then a stub to Library. */
+@Composable
+private fun RecentEvents(ui: HomeUi, vm: HomeViewModel, nav: HomeNav) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Txt(
+            "Recent events", style = BoardText.section, color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp).semantics { heading() },
+        )
+        if (ui.recentEvents.isEmpty()) {
+            Txt("No events.", BoardText.body, Modifier.padding(horizontal = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(ui.recentEvents.take(2).withIndex().toList(), key = { it.value.id }) { (i, c) ->
+                    EventThumb(c, if (i == 0) 200.dp else 116.dp, { vm.thumbnail(c) }) { nav.viewer(c.id) }
+                }
+                item(key = "more") {
+                    val next = ui.recentEvents.getOrNull(2)
+                    val thumb by produceState<ByteArray?>(null, next?.id) { value = next?.let { vm.thumbnail(it) } }
+                    Box(
+                        Modifier.width(48.dp).height(160.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable(onClickLabel = "All events in Library", role = Role.Button) { nav.library(ClipCategory.EVENT) }
+                            .semantics { contentDescription = "All events in Library" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (thumb != null) JpegImage(thumb, contentDescription = null, modifier = Modifier.fillMaxSize())
+                        else Icon(BoardIcons.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EventThumb(c: Clip, width: Dp, thumbnail: suspend () -> ByteArray?, onClick: () -> Unit) {
+    val fixed = LocalFixedColors.current
+    val thumb by produceState<ByteArray?>(null, c.id) { value = thumbnail() }
+    val kind = when {
+        c.category == ClipCategory.PARKING -> "Parked"
+        c.type == "MK" || c.reason == "marked" -> "Locked"
         else -> "Event"
     }
-    InfoRow(
-        if (c.category == ClipCategory.PARKING) DttIcons.Parking else DttIcons.Bolt,
-        what, Format.dayTime(c.localTime, LocalDate.now()),
-        modifier = Modifier.clickable(onClickLabel = "Open clip", onClick = onClick),
-    ) { Icon(DttIcons.ChevronRight, contentDescription = null) }
+    val stamp = listOfNotNull(Format.dayTime(c.localTime, LocalDate.now()), c.gPeak?.let { Format.g(it) }).joinToString(" · ")
+    Box(
+        Modifier.width(width).height(160.dp).clip(RoundedCornerShape(24.dp)).background(Color.Black)
+            .clickable(onClickLabel = "Open clip", role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "${clipLabel(c)}, $stamp" },
+    ) {
+        if (thumb != null) JpegImage(thumb, contentDescription = null, modifier = Modifier.fillMaxSize())
+        Row(
+            Modifier.align(Alignment.TopStart).padding(10.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim).padding(start = 5.dp, end = 7.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(if (kind == "Locked") BoardIcons.Lock else BoardIcons.Bolt, contentDescription = null, tint = fixed.eventIcon, modifier = Modifier.size(14.dp))
+            Txt(kind, style = Dt.style(11f, 700), color = fixed.onScrim)
+        }
+        Txt(
+            stamp, style = Dt.style(11f, 700), color = fixed.onScrim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.BottomStart).padding(10.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim).padding(horizontal = 7.dp, vertical = 2.dp),
+        )
+    }
 }

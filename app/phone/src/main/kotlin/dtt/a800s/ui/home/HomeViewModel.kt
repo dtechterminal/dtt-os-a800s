@@ -100,6 +100,9 @@ class HomeViewModel(
         extras.value = extras.value.copy(recentEvents = ev)
     }
 
+    /** The clip's camera thumbnail (Recent events row); null when the camera has none. */
+    suspend fun thumbnail(c: Clip): ByteArray? = c.files.firstOrNull { it.thumb }?.let { f -> runCatching { repo.thumbnail(f.path) }.getOrNull() }
+
     fun setForeground(v: Boolean) = picture.setForeground(v)
     fun setSheetRaised(v: Boolean) = picture.setSheetRaised(v)
     fun setOnScreen(v: Boolean) = picture.setOnScreen(v)
