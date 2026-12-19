@@ -150,6 +150,111 @@ fn mp4_duration_32_and_64_bit_boxes() {
 }
 
 #[test]
+fn mp4_duration_of_fragmented_clips() {
+    // recorderd's clips: mvhd duration 0, then moof+mdat pairs (ffprobe reads 60 s; camweb
+    // showed 0:00, CAMERA-ISSUES R12 follow-up). Video 90 kHz with per-sample durations,
+    // PCM 16 kHz with tfhd default durations, decode times not starting at 0, a torn tail.
+    let d = TempDir::new();
+    let bx = |typ: &[u8; 4], payload: &[u8]| -> Vec<u8> {
+        let mut b = ((8 + payload.len()) as u32).to_be_bytes().to_vec();
+        b.extend_from_slice(typ);
+        b.extend_from_slice(payload);
+        b
+    };
+    let full = |typ: &[u8; 4], version: u8, flags: u32, body: &[u8]| -> Vec<u8> {
+        let mut p = (u32::from(version) << 24 | flags).to_be_bytes().to_vec();
+        p.extend_from_slice(body);
+        bx(typ, &p)
+    };
+    let be = |v: u32| v.to_be_bytes().to_vec();
+    let mut mvhd = vec![0u8; 96];
+    mvhd[8..12].copy_from_slice(&1000u32.to_be_bytes());
+    let trak = |id: u32, ts: u32| {
+        let mut tkhd = vec![0u8; 80];
+        tkhd[8..12].copy_from_slice(&id.to_be_bytes());
+        let mut mdhd = vec![0u8; 20];
+        mdhd[8..12].copy_from_slice(&ts.to_be_bytes());
+        bx(
+            b"trak",
+            &[
+                full(b"tkhd", 0, 7, &tkhd),
+                bx(b"mdia", &full(b"mdhd", 0, 0, &mdhd)),
+            ]
+            .concat(),
+        )
+    };
+    let trex = |id: u32, dur: u32| {
+        full(
+            b"trex",
+            0,
+            0,
+            &[be(id), be(1), be(dur), be(0), be(0)].concat(),
+        )
+    };
+    let moov = bx(
+        b"moov",
+        &[
+            full(b"mvhd", 0, 0, &mvhd),
+            trak(1, 90_000),
+            trak(2, 16_000),
+            bx(b"mvex", &[trex(1, 0), trex(2, 0)].concat()),
+        ]
+        .concat(),
+    );
+    let fragment = |seq: u32, video_base: u64, audio_base: u64| {
+        let mut vrun = [be(30), be(0)].concat();
+        for _ in 0..30 {
+            vrun.extend_from_slice(&[be(3000), be(100)].concat());
+        }
+        let video = bx(
+            b"traf",
+            &[
+                full(b"tfhd", 0, 0x02_0000, &be(1)),
+                full(b"tfdt", 1, 0, &video_base.to_be_bytes()),
+                full(b"trun", 0, 0x301, &vrun),
+            ]
+            .concat(),
+        );
+        let audio = bx(
+            b"traf",
+            &[
+                full(b"tfhd", 0, 0x02_0018, &[be(2), be(1), be(2)].concat()),
+                full(b"tfdt", 0, 0, &be(audio_base as u32)),
+                full(b"trun", 0, 0x001, &[be(16_000), be(0)].concat()),
+            ]
+            .concat(),
+        );
+        [
+            bx(
+                b"moof",
+                &[full(b"mfhd", 0, 0, &be(seq)), video, audio].concat(),
+            ),
+            bx(b"mdat", &[0u8; 32]),
+        ]
+        .concat()
+    };
+    let start = 900_000u64;
+    let mut clip = [full(b"ftyp", 0, 0, b"iso5"), moov].concat();
+    for i in 0..3u64 {
+        clip.extend_from_slice(&fragment(
+            i as u32 + 1,
+            start + i * 90_000,
+            160_000 + i * 16_000,
+        ));
+    }
+    // A torn last box (size past the end of the file).
+    clip.extend_from_slice(&[0, 0, 0x10, 0, b'm', b'o', b'o', b'f', 0, 0]);
+    let f = d.path().join("frag.mp4");
+    std::fs::write(&f, &clip).expect("write");
+    assert_eq!(mp4_duration(&f).expect("duration"), 3.0);
+
+    // No fragments yet: 0.
+    let f = d.path().join("init-only.mp4");
+    std::fs::write(&f, &clip[..clip.len() - 3 * fragment(1, 0, 0).len() - 10]).expect("write");
+    assert_eq!(mp4_duration(&f).expect("duration"), 0.0);
+}
+
+#[test]
 fn range_header_parsing() {
     let r = |s, l| HttpRange {
         start: s,
