@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use camweb::device::mock::{MockDevice, ffmpeg, have_ffmpeg};
+use camweb::hotspot::HotspotSource;
 use camweb::live::LiveManager;
 use camweb::live::fmp4::ParamSets;
 use camweb::live::h26x::{Codec, nal_type};
@@ -139,11 +140,13 @@ pub struct TestServer {
 }
 
 /// Test server options.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Opts {
     pub max_viewers: usize,
     /// Only the Phase 1 features (as on the camera with the stock recorder).
     pub phase1: bool,
+    /// Where the hotspot details come from (`None`: the mock's).
+    pub hotspot: Option<Arc<dyn HotspotSource>>,
 }
 
 impl Default for Opts {
@@ -151,6 +154,7 @@ impl Default for Opts {
         Opts {
             max_viewers: 2,
             phase1: false,
+            hotspot: None,
         }
     }
 }
@@ -166,6 +170,7 @@ pub fn test_server_opts(o: Opts) -> TestServer {
     if o.phase1 {
         cfg.features = FEATURES_PHASE1.to_vec();
     }
+    cfg.hotspot_source = o.hotspot;
     cfg.display_file = Some(dir.path().join("display.json"));
     // Absent until a test writes it, as on today's camera (see [`TestServer::voice_builtin`]).
     cfg.voice_builtin = Some(dir.path().join("pkg-voice-en.dttvoice"));

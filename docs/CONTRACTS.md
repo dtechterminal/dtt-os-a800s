@@ -30,7 +30,7 @@ Names every component and the app agree on. Change them here first. The API that
 | Client limits | 8 phone keys and 8 browser sessions per camera | camweb |
 | Bad-signature back-off | 10 failed signatures (`bad_signature`, `unknown_key`) from one address in 60 s block it for 30 s, doubling to 15 min (API.md §4.7) | camweb |
 | Display file | `/tmp/camweb-display.json` (mode 0600), written by camweb for `shell`: `pairing` (`state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `passphrase`, `approval` {`state`, `client_name`, `check_code`, `expires_in_s`}), `web_login`, `ssid`, `uptime_ms` (camweb README) | camweb, shell |
-| Control socket | `/tmp/camweb.ctl` (mode 0600): `pair-open`, `pair-approve`, `pair-deny`, `pair-close`, `login-open`, `login-close`, `status`, `clients`, `revoke <kid>`, `forget-all` (camweb README) | camweb, shell |
+| Control socket | `/tmp/camweb.ctl` (mode 0600): `pair-open`, `pair-approve`, `pair-deny`, `pair-close`, `login-open`, `login-close`, `status`, `clients`, `revoke <kid>`, `forget-all`, `wifi-details` (camweb README) | camweb, shell |
 
 ## API
 
@@ -109,7 +109,7 @@ Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 b
 | recorderd as powerd client | `participate recorderd` and `subscribe` on powerd's socket: `thermal.step` lowers bitrate and frame rate on both channels (D18), `power.parking`/`power.acc` switch parking recording; `prepare_shutdown` closes and syncs every file, then `ready` | recorderd, powerd |
 | netd socket | *(proposed)* `/tmp/netd.sock`: `subscribe` (section `wifi`, plus the additive `hotspot` {`ssid`, `state`} and `home.ip`), `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}`. Phase 1: served by stockbridge from netd's `/run/netd/netd.sock` | netd, shell, stockbridge |
 | camweb display file | `/tmp/camweb-display.json`: `pairing.state` (`open`/`closing`/`closed`), `pairing.qr`, `pairing.code`, `pairing.code_expires_in_s`, `pairing.attempts_left`, `pairing.ssid_suffix`, `pairing.approval` (`state` `pending`/`approved`/`denied`/`timeout`, `client_name`, `check_code`), `web_login`, `ssid`, `uptime_ms` | camweb, shell |
-| camweb control socket | `/tmp/camweb.ctl`: `pair-open`, `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `status`, `clients`, `revoke <kid>`, `forget-all`; *(proposed)* `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` for the pairing code view and *Wi-Fi details* | camweb, shell |
+| camweb control socket | `/tmp/camweb.ctl`: `pair-open`, `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `status`, `clients`, `revoke <kid>`, `forget-all`, `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` for the pairing code view and *Wi-Fi details* (the passphrase is shown for joining the hotspot), or `{"ok":false,"error":"unavailable","message":…}` while camweb doesn't know the SSID or passphrase (shell then asks the netd feed) | camweb, shell |
 
 ## Camera display
 

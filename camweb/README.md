@@ -95,7 +95,9 @@ local-only mechanisms that `shell` will use:
   per line, one JSON line back: `pair-open` (`{"ok", "qr", "code", "ssid", "passphrase",
   "expires_in_s"}`), `pair-approve` and `pair-deny` (the camera's button), `pair-close`,
   `login-open`, `login-close`, `status` (the display file's content), `clients`, `revoke <kid>`,
-  `forget-all`.
+  `forget-all`, `wifi-details` (`{"ok", "ssid", "passphrase"}` for shell's *Wi-Fi details*, which
+  shows the passphrase for joining; from netd's `hotspot` answer, else the flags or the stock
+  configuration; `{"ok":false,"error":"unavailable"}` while the SSID or passphrase is unknown).
 
 Until `shell` exists, pair over telnet: `camweb -ctl pair-open` prints the QR code in UTF-8 half
 blocks (light modules drawn, so it scans from a dark terminal), the fallback code and the

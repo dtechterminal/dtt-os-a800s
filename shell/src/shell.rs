@@ -903,8 +903,8 @@ impl Shell {
     }
 
     fn fetch_passphrase(&mut self) {
-        // Proposed camweb ctl command (CONTRACTS.md, "Camera display").
-        // camweb's is proposed; in Phase 1 stockbridge answers it from netd's `hotspot`.
+        // camweb's ctl command (CONTRACTS.md, "Camera display"); when camweb can't answer, the
+        // netd feed's (in Phase 1 stockbridge answers it from netd's `hotspot`).
         self.passphrase = self
             .call(Service::Camweb, "wifi-details")
             .or_else(|_| self.call(Service::Netd, "wifi-details"))
