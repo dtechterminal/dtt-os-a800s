@@ -108,7 +108,7 @@ cardv's, which still governs in Phase 1).
 
 | Feed | Section | Phase 1 source (checked on the camera) |
 |---|---|---|
-| recorderd | `recording` | `/tmp/rec_status` (`0`, `1`, `2` = event lock; NUL after it), `since` = its mtime when recording starts (kept through locks); `audio` from nvconf `Camera.Menu.ApkGetMic`; `mode` from `Camera.Menu.Timelapse` |
+| recorderd | `recording` | `/tmp/rec_status` (`0`, `1`, `2` = event lock; NUL after it), `since` = its mtime when recording starts (kept through locks; moved with the clock when a phone sets it, Phase 1 local time); `audio` from nvconf `Camera.Menu.ApkGetMic`; `mode` from `Camera.Menu.Timelapse` |
 | recorderd | `cameras` | front `ok` while cardv records, `Camera.Menu.VideoRes`/`EnCodingFormat`; rear from nvconf `RearCamStatus` (`DISCONNECT` → `absent`, shown as *Rear camera not connected*). Never set by us (D18) |
 | recorderd | `sd` | `/mnt/mmc` in `/proc/mounts`, statvfs; not mounted: IP6303 `SDINSERT` tells `error` from `missing` |
 | recorderd | `gps` | last line of the newest `GPSData*.txt` (heading 1/100°, speed cm/s; flushed every ~4 s, so speed lags that much). `A` → `fix: 2d` (the log has no fix type or satellites) |
