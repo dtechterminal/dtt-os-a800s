@@ -15,6 +15,8 @@ struct Rig {
     stop: Arc<AtomicBool>,
     clock: Arc<std::sync::atomic::AtomicI64>,
     threads: Vec<std::thread::JoinHandle<()>>,
+    /// A stand-in for powerd's socket.
+    powerd: std::os::unix::net::UnixListener,
 }
 
 impl Rig {
@@ -25,6 +27,7 @@ impl Rig {
         let stop = Arc::new(AtomicBool::new(false));
         let sim = perf::sim::spawn(&dir.join("gps.sock"), speed, stop.clone()).unwrap();
         let clock = sim.gps_ms.clone();
+        let powerd = std::os::unix::net::UnixListener::bind(dir.join("powerd.sock")).unwrap();
         let opts = Opts {
             sd: dir.join("sd"),
             socket: dir.join("perfd.sock"),
@@ -36,6 +39,7 @@ impl Rig {
             receiver: None,
             clock: Some(clock.clone()),
             settings: Some(dir.join("perfd.json")),
+            powerd_socket: Some(dir.join("powerd.sock")),
         };
         let s2 = stop.clone();
         let d = std::thread::spawn(move || {
@@ -47,6 +51,7 @@ impl Rig {
             stop,
             threads: vec![sim.thread, d],
             clock,
+            powerd,
         };
         let end = Instant::now() + Duration::from_secs(5);
         while !r.dir.join("perfd.sock").exists() {
@@ -224,4 +229,70 @@ fn accel_test_result_sidecar_and_laps() {
         call(&mut c, &mut cr, &format!("delete {sid}"))["error"],
         "not_found"
     );
+}
+
+/// powerd's heat step: step 3 ends an armed test and refuses new ones; step 2 stops a watcher's
+/// hold from keeping performance mode on; cooling down lifts both.
+#[test]
+fn heat_rules() {
+    let rig = Rig::new("heat", 1.0);
+    // perfd subscribes to powerd at start.
+    let (mut p, _) = rig.powerd.accept().unwrap();
+    let mut line = String::new();
+    BufReader::new(p.try_clone().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "subscribe");
+    let (mut c, mut cr) = rig.connect();
+    let state = |c: &mut UnixStream, cr: &mut BufReader<UnixStream>| {
+        call(c, cr, "status")["data"]["performance"]["state"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let wait_state = |c: &mut UnixStream, cr: &mut BufReader<UnixStream>, want: &str| {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let s = state(c, cr);
+            if s == want {
+                return;
+            }
+            assert!(Instant::now() < end, "state {s}, want {want}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert_eq!(call(&mut c, &mut cr, "arm")["ok"], true);
+    assert_ne!(state(&mut c, &mut cr), "inactive");
+    writeln!(
+        p,
+        r#"{{"type":"snapshot","data":{{"thermal":{{"step":3,"step_name":"critical","actions":["screen_dim","live_off","downloads_paused","fps_reduced"]}}}}}}"#
+    )
+    .unwrap();
+    wait_state(&mut c, &mut cr, "inactive");
+    let r = call(&mut c, &mut cr, "arm");
+    assert_eq!(r["error"], "heat", "{r}");
+    // Step 2: tests are allowed, but a hold alone no longer keeps performance mode on.
+    writeln!(
+        p,
+        r#"{{"type":"state","data":{{"thermal":{{"step":2,"actions":[]}}}}}}"#
+    )
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while call(&mut c, &mut cr, "hold test 30")["ok"] == true
+        && state(&mut c, &mut cr) != "inactive"
+    {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(state(&mut c, &mut cr), "inactive");
+    assert_eq!(call(&mut c, &mut cr, "arm")["ok"], true);
+    assert_ne!(state(&mut c, &mut cr), "inactive");
+    // Cool again: the hold counts.
+    assert_eq!(call(&mut c, &mut cr, "cancel")["ok"], true);
+    writeln!(
+        p,
+        r#"{{"type":"state","data":{{"thermal":{{"step":0,"actions":[]}}}}}}"#
+    )
+    .unwrap();
+    wait_state(&mut c, &mut cr, "idle");
 }

@@ -78,6 +78,7 @@ pub fn start(v1: &Arc<V1>) {
                     receiver: None,
                     clock: (speed != 1.0).then_some(sim.gps_ms),
                     settings: Some(cfg.socket.with_file_name("perfd.json")),
+                    powerd_socket: None,
                 };
                 std::thread::spawn(move || match perf::daemon::Daemon::new(opts) {
                     Ok(mut d) => d.run(&stop),
@@ -209,6 +210,7 @@ fn call(v1: &V1, cmd: &str) -> Result<Value, ApiError> {
         "no_line" => ApiError::new(409, "no_line", msg),
         "no_session" => ApiError::new(409, "no_session", msg),
         "busy" => ApiError::new(409, "busy", msg),
+        "heat" => ApiError::new(503, "heat", msg).retry_after(60),
         _ => ApiError::new(500, "internal", format!("{code}: {msg}")),
     })
 }

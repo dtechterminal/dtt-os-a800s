@@ -9,7 +9,7 @@
 //! - Telemetry sidecars for the recorder's clips ([`Sidecars`], [`Watcher`]).
 //! - Results to `DTT/Performance` ([`Store`]); after a test (and a new best lap) it asks the
 //!   recorder to lock the current clip (`mark` on `/tmp/recorderd.sock`; in Phase 1
-//!   stockbridge answers it with cardv's `lock 1`), unless `--lock-clips off`.
+//!   stockbridge answers it with cardv's `lock 1`), unless `--recorder-socket none`.
 //! - Socket `/tmp/perfd.sock` (mode 0600): CONTRACTS local-service protocol; commands in
 //!   [`Daemon::command`]. `subscribe live` also gets `{"type":"sample","data":LiveSample}` for
 //!   every fix while performance mode is active.
@@ -63,6 +63,8 @@ pub struct Opts {
     pub clock: Option<std::sync::Arc<std::sync::atomic::AtomicI64>>,
     /// Settings file (`/data/perfd.json`; None: not kept).
     pub settings: Option<PathBuf>,
+    /// powerd's socket for the heat step (None: no heat rules).
+    pub powerd_socket: Option<PathBuf>,
 }
 
 /// perfd's settings.
@@ -96,6 +98,7 @@ impl Default for Opts {
             receiver: None,
             clock: None,
             settings: Some("/data/perfd.json".into()),
+            powerd_socket: Some("/tmp/powerd.sock".into()),
         }
     }
 }
@@ -127,6 +130,18 @@ struct Gps {
     lease: u32,
 }
 
+/// A `subscribe` connection to powerd, for `thermal`.
+struct Power {
+    stream: UnixStream,
+    inbuf: Vec<u8>,
+}
+
+/// Heat step from which watching alone no longer raises the GPS to 10 Hz (powerd step 2,
+/// `hot`; API.md §5.2 `thermal`).
+pub const HEAT_NO_WATCH: u8 = 2;
+/// Heat step from which tests and lap sessions end and are refused (step 3, `critical`).
+pub const HEAT_NO_TESTS: u8 = 3;
+
 #[cfg(target_os = "linux")]
 type Chip = crate::accel::i2c::Chip;
 
@@ -141,6 +156,10 @@ pub struct Daemon {
     clients: Vec<Client>,
     gps: Option<Gps>,
     gps_retry: Option<Instant>,
+    power: Option<Power>,
+    power_retry: Option<Instant>,
+    heat_step: u8,
+    shutdown_pending: bool,
     asm: Assembler,
     last_line: Option<Instant>,
     holds: HashMap<String, Instant>,
@@ -239,6 +258,10 @@ impl Daemon {
             clients: Vec::new(),
             gps: None,
             gps_retry: None,
+            power: None,
+            power_retry: None,
+            heat_step: 0,
+            shutdown_pending: false,
             asm: Assembler::default(),
             last_line: None,
             holds: HashMap::new(),
@@ -331,7 +354,113 @@ impl Daemon {
     fn update_active(&mut self) {
         let now = Instant::now();
         self.holds.retain(|_, until| *until > now);
-        self.engine.set_active(!self.holds.is_empty());
+        self.engine
+            .set_active(!self.holds.is_empty() && self.heat_step < HEAT_NO_WATCH);
+    }
+
+    /// Tests and lap sessions are refused while hot.
+    fn too_hot(&self) -> bool {
+        self.heat_step >= HEAT_NO_TESTS || self.shutdown_pending
+    }
+
+    fn power_connect(&mut self) {
+        if self.power.is_some()
+            || self
+                .power_retry
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+        {
+            return;
+        }
+        self.power_retry = Some(Instant::now());
+        let Some(p) = &self.opts.powerd_socket else {
+            return;
+        };
+        let Ok(mut st) = UnixStream::connect(p) else {
+            return;
+        };
+        if st.write_all(b"subscribe\n").is_err() || st.set_nonblocking(true).is_err() {
+            return;
+        }
+        self.power = Some(Power {
+            stream: st,
+            inbuf: Vec::new(),
+        });
+    }
+
+    fn power_read(&mut self) {
+        let Some(p) = self.power.as_mut() else {
+            return;
+        };
+        let mut buf = [0u8; 2048];
+        let mut dead = false;
+        loop {
+            match p.stream.read(&mut buf) {
+                Ok(0) => {
+                    dead = true;
+                    break;
+                }
+                Ok(n) => p.inbuf.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    dead = true;
+                    break;
+                }
+            }
+        }
+        let mut thermal = None;
+        while let Some(i) = p.inbuf.iter().position(|b| *b == b'\n') {
+            let raw: Vec<u8> = p.inbuf.drain(..=i).collect();
+            if let Ok(v) = serde_json::from_slice::<Value>(&raw)
+                && v["data"]["thermal"].is_object()
+            {
+                thermal = Some(v["data"]["thermal"].clone());
+            }
+        }
+        if p.inbuf.len() > 64 * 1024 {
+            dead = true;
+        }
+        if dead {
+            // Without powerd the last known step stays (powerd restarts quickly).
+            self.power = None;
+        }
+        if let Some(t) = thermal {
+            let step = t["step"].as_u64().unwrap_or(0).min(3) as u8;
+            let pending = t["actions"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == "shutdown_pending"));
+            self.on_heat(step, pending);
+        }
+    }
+
+    /// Applies powerd's heat step: step 2 stops watching from holding 10 Hz, step 3 (or a
+    /// pending shutdown) ends tests and lap sessions (a session's laps are saved) and closes
+    /// the telemetry sidecar's buffers to the card.
+    pub fn on_heat(&mut self, step: u8, shutdown_pending: bool) {
+        if step == self.heat_step && shutdown_pending == self.shutdown_pending {
+            return;
+        }
+        eprintln!(
+            "perfd: heat step {step}{}",
+            if shutdown_pending {
+                ", shutdown pending"
+            } else {
+                ""
+            }
+        );
+        self.heat_step = step;
+        self.shutdown_pending = shutdown_pending;
+        if self.too_hot() {
+            self.engine.cancel();
+            if let Some(saved) = self.engine.lap_stop() {
+                self.save(saved);
+            }
+            self.session_id = None;
+            if let Some(sc) = self.sidecars.as_mut() {
+                sc.flush();
+            }
+        }
+        self.update_active();
+        self.publish_state(false);
     }
 
     /// Handles one command line; the reply.
@@ -363,6 +492,9 @@ impl Daemon {
                 },
                 Err(e) => bad(&e.to_string()),
             },
+            "arm" | "lap" if self.too_hot() && (verb == "arm" || rest == "start") => {
+                json!({"ok": false, "error": "heat", "message": "the camera is too hot for tests"})
+            }
             "arm" => {
                 let s = if rest.is_empty() {
                     Ok(None)
@@ -930,6 +1062,7 @@ impl Daemon {
     /// One loop round, at most `max_ms`.
     pub fn step(&mut self, max_ms: u64) {
         self.gps_connect();
+        self.power_connect();
         self.update_active();
         self.gps_lease();
         let now = Instant::now();
@@ -946,6 +1079,14 @@ impl Daemon {
         let gps_i = self.gps.as_ref().map(|g| {
             fds.push(libc::pollfd {
                 fd: g.stream.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            fds.len() - 1
+        });
+        let power_i = self.power.as_ref().map(|p| {
+            fds.push(libc::pollfd {
+                fd: p.stream.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             });
@@ -977,6 +1118,9 @@ impl Daemon {
         }
         if gps_i.is_some_and(|i| fds[i].revents != 0) {
             self.gps_read();
+        }
+        if power_i.is_some_and(|i| fds[i].revents != 0) {
+            self.power_read();
         }
         if watch_i.is_some_and(|i| fds[i].revents != 0)
             && let Some(w) = self.watcher.as_mut()

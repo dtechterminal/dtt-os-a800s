@@ -291,6 +291,12 @@ impl Sidecars {
         }
     }
 
+    /// Writes buffered lines to the card now (a pending shutdown).
+    pub fn flush(&mut self) {
+        let r = self.writer.flush();
+        self.io(r);
+    }
+
     /// Once a second: flushes, and ends the clip when its file stopped growing.
     pub fn tick(&mut self, now_ms: i64) {
         let r = self.writer.flush();
