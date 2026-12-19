@@ -7,6 +7,7 @@ import dtt.a800s.camera.fake.FakeCameraRepository
 import dtt.a800s.camera.fake.FakeUpdateSource
 import dtt.a800s.connection.AndroidCameraLink
 import dtt.a800s.connection.CameraLink
+import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionManager
 import dtt.a800s.connection.SimulatedCameraLink
@@ -67,6 +68,18 @@ class AppContainer(context: Context) {
 
     /** The phone's default network (maps only; the camera link is never the default network). */
     val internet = InternetMonitor(app)
+
+    /**
+     * A31: removes this app's duplicate CDM associations for the paired camera (older builds made
+     * one per pairing attempt), keeping the one the pairing uses. Once per start, off the main thread.
+     */
+    fun tidyAssociations() {
+        val p = pairingStore.load() ?: return
+        CdmAssociations.tidy(link, p)?.let {
+            pairingStore.save(it)
+            connectionManager.reloadPairing()
+        }
+    }
 
     init {
         // The simulated camera forgets everything when the process dies; the phone's stored

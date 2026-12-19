@@ -10,9 +10,11 @@ import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingsDoc
+import dtt.a800s.camera.logic.OnTheVideo
 import dtt.a800s.camera.logic.PairingRules
 import dtt.a800s.connection.AssociationTarget
 import dtt.a800s.connection.CameraLink
+import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.LinkException
@@ -50,9 +52,9 @@ data class SettingsUi(
     /** The camera link is up (the board's Connected badge). */
     val connected: Boolean = false,
 ) {
-    /** Schema groups in the camera's order (API §10.1). */
+    /** Schema groups in the camera's order (API §10.1), with the camera screen's "On the video" group. */
     val groups: List<Pair<String, List<SettingSpec>>>
-        get() = doc?.schema?.groupBy { it.group }?.toList().orEmpty()
+        get() = doc?.schema?.let(OnTheVideo::regroup).orEmpty()
 }
 
 class SettingsViewModel(
@@ -97,8 +99,8 @@ class SettingsViewModel(
         viewModelScope.launch {
             try {
                 val applied = repo.updateSettings(mapOf(id to value))
-                val restart = applied.values.any { it == ApplyMode.RESTART }
-                _ui.update { it.copy(pending = it.pending - id, message = if (restart) "Applies after the camera restarts recording" else null) }
+                val nextStart = OnTheVideo.appliesAtNextStart(id, applied[id]) || applied.values.any { it == ApplyMode.RESTART }
+                _ui.update { it.copy(pending = it.pending - id, message = if (nextStart) OnTheVideo.NEXT_START else null) }
             } catch (e: CameraApiException) {
                 _ui.update { it.copy(doc = before, pending = it.pending - id, message = e.message ?: "Not saved (${e.code})") }
             }
@@ -186,8 +188,10 @@ class SettingsViewModel(
                     current == null -> null // unpaired meanwhile
                     !PairingRules.bssidMatches(current.bssid, a.bssid) -> "Android chose a different network. Try again."
                     else -> {
-                        store.save(current.withAssociation(a.id))
+                        val kept = current.withAssociation(a.id)
+                        store.save(kept)
                         session.reloadPairing()
+                        CdmAssociations.stale(link.associations(), kept.associationId, kept.bssid).forEach(link::disassociate)
                         "Done. The car can now start the connection."
                     }
                 }

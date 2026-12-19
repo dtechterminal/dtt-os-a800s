@@ -230,6 +230,7 @@ object CoreMapping {
         wifi = changed.wifi ?: old.wifi,
         activity = changed.activity ?: old.activity,
         update = changed.update ?: old.update,
+        performance = changed.performance ?: old.performance,
     )
 
     fun state(s: CoreStatus): CameraState = CameraState(
@@ -305,6 +306,8 @@ object CoreMapping {
         is EventKind.Client -> CameraEvent.Client(time, historyId, kind.change, kind.kid, kind.name, kind.clientKind)
         is EventKind.EpochChanged -> CameraEvent.EpochChanged(time, historyId, kind.epoch, kind.reason)
         is EventKind.Update -> CameraEvent.Update(time, historyId, enumOf(kind.state, UpdateState.UNKNOWN), kind.version, kind.code)
+        // Performance results have no app event yet (the Performance screen is not built): ignored.
+        is EventKind.PerformanceResult -> CameraEvent.Unknown(time, historyId, "performance_result")
         EventKind.Unknown -> CameraEvent.Unknown(time, historyId, "unknown")
     }
 

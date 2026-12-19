@@ -20,6 +20,7 @@ import dtt.a800s.connection.AssociationTarget
 import dtt.a800s.connection.AssociationUi
 import dtt.a800s.connection.CameraLink
 import dtt.a800s.connection.CameraSession
+import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.JoinSpec
 import dtt.a800s.connection.JoinedLink
 import dtt.a800s.connection.LinkException
@@ -87,6 +88,12 @@ class PairingViewModel(
     val step: StateFlow<PairStep> = _step.asStateFlow()
 
     private var association: Association? = null
+
+    /**
+     * The association this flow made (not one it reused) while no pairing owns it yet: removed if
+     * the attempt fails or is abandoned, so attempts leave no associations behind (A31).
+     */
+    private var created: Association? = null
     private var joined: JoinedLink? = null
     private var job: Job? = null
 
@@ -202,6 +209,7 @@ class PairingViewModel(
                     joinAndCheck(a, passphrase, HotspotSecurity.WPA2_PSK, expectCameraId = null)
                 } catch (_: LinkException) {
                     association = null
+                    discardCreated()
                     _step.value = form.copy(
                         ssid = a.ssid, busy = false,
                         error = "Couldn't join ${a.ssid}. Check the Wi-Fi passphrase on the camera display.",
@@ -241,11 +249,24 @@ class PairingViewModel(
         dropLink()
         association = null
         return try {
-            link.associate(associationUi, target).also { association = it }
+            link.associate(associationUi, target).also { a ->
+                // The link may hand back the one an earlier attempt made (a new QR code, same camera).
+                if (created?.id != a.id) discardCreated()
+                if (!a.reused) created = a
+                association = a
+            }
         } catch (e: LinkException) {
+            discardCreated()
             _step.value = onError(e)
             null
         }
+    }
+
+    /** Removes [created] unless a pairing may still need it ([CdmAssociations.discardable]). */
+    private fun discardCreated() {
+        val a = created ?: return
+        created = null
+        if (CdmAssociations.discardable(a, session.paired.value?.bssid)) link.disassociate(a)
     }
 
     /**
@@ -299,9 +320,12 @@ class PairingViewModel(
         }
         val saved = PairedCamera.from(bundle, a.id)
         store.save(saved)
+        created = null // the pairing owns it now
         dropLink()
         session.reloadPairing()
-        keepAssociation(saved)
+        val kept = keepAssociation(saved)
+        // One camera at a time: associations for an earlier pairing or attempts are stale.
+        CdmAssociations.stale(link.associations(), kept.associationId, kept.bssid).forEach(link::disassociate)
         _step.value = PairStep.Done(bundle.cameraName)
     }
 
@@ -311,20 +335,23 @@ class PairingViewModel(
      * it is gone by now, ask once more while the camera is surely nearby. If that fails too, the
      * pairing stands and Settings offers it again ("Let the car start the connection").
      */
-    private suspend fun keepAssociation(saved: PairedCamera) {
-        if (link.hasAssociation(saved.bssid)) return
+    private suspend fun keepAssociation(saved: PairedCamera): PairedCamera {
+        if (link.hasAssociation(saved.bssid)) return saved
         _step.value = PairStep.Finding(exact = true)
         try {
             val again = link.associate(associationUi, AssociationTarget.Exact(saved.ssid, saved.bssid))
             if (PairingRules.bssidMatches(saved.bssid, again.bssid)) {
-                store.save(saved.withAssociation(again.id))
+                val kept = saved.withAssociation(again.id)
+                store.save(kept)
                 session.reloadPairing()
+                return kept
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // Cancelled or not found: paired all the same; Settings shows the row.
         }
+        return saved
     }
 
     private fun failFor(e: CameraApiException) = when (e.code) {
@@ -349,11 +376,13 @@ class PairingViewModel(
         job = null
         dropLink()
         association = null
+        discardCreated()
     }
 
     private fun fail(title: String, message: String) {
         dropLink()
         association = null
+        discardCreated()
         _step.value = PairStep.Failed(title, message)
     }
 
@@ -367,6 +396,7 @@ class PairingViewModel(
 
     override fun onCleared() {
         dropLink()
+        discardCreated()
     }
 
     companion object {

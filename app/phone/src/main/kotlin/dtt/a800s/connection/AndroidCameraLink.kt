@@ -55,6 +55,11 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
         val (filter, single) = when (target) {
             is AssociationTarget.Exact -> {
                 if (!PairingRules.isPinnableBssid(target.bssid)) throw LinkException(LinkException.Reason.BAD_DEVICE, "BSSID ${target.bssid} cannot be pinned.")
+                // CDM would add another association for the same camera (A31): reuse the one held.
+                CdmAssociations.reusable(associations(), target)?.let { held ->
+                    Log.i(TAG, "reusing association ${held.id}")
+                    return held.copy(ssid = held.ssid.ifEmpty { target.ssid }, reused = true)
+                }
                 val b = WifiDeviceFilter.Builder().setNamePattern(Pattern.compile(PairingRules.exactSsidPattern(target.ssid)))
                 // Android 10 has no BSSID filter: the exact SSID only, and the view model refuses an
                 // association whose BSSID differs from the QR code.
@@ -181,16 +186,36 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
         }
     }
 
-    override fun hasAssociation(bssid: String): Boolean {
-        val c = cdm ?: return false
-        val macs: List<String?> = runCatching {
+    override fun hasAssociation(bssid: String): Boolean =
+        PairingRules.associationCovers(bssid, associations().map { it.bssid })
+
+    override fun associations(): List<Association> {
+        val c = cdm ?: return emptyList()
+        return runCatching {
             if (Build.VERSION.SDK_INT >= 33) {
-                c.myAssociations.map { it.deviceMacAddress?.toString() }
+                c.myAssociations.mapNotNull { info ->
+                    PairingRules.normalizeBssid(info.deviceMacAddress?.toString())
+                        ?.let { Association(info.id, info.displayName?.toString().orEmpty(), it) }
+                }
             } else {
-                @Suppress("DEPRECATION") c.associations
+                @Suppress("DEPRECATION")
+                c.associations.mapNotNull { mac -> PairingRules.normalizeBssid(mac)?.let { Association(null, "", it) } }
             }
         }.getOrDefault(emptyList())
-        return PairingRules.associationCovers(bssid, macs)
+    }
+
+    override fun disassociate(association: Association) {
+        val c = cdm ?: return
+        // One the user already removed in system settings throws; that is fine here.
+        runCatching {
+            val id = association.id
+            if (Build.VERSION.SDK_INT >= 33 && id != null) {
+                c.disassociate(id)
+            } else if (Build.VERSION.SDK_INT < 33) {
+                @Suppress("DEPRECATION") c.disassociate(association.bssid)
+            }
+        }
+        Log.i(TAG, "removed association ${association.id}")
     }
 
     private companion object {

@@ -1,0 +1,244 @@
+# App end-to-end test against the real camera (run 2)
+
+The plan for the second end-to-end run of the Android app (`-Pdtt.camera=core`) against the
+owner's A800S on the S23 (Android 17, API 37). The first run is in app/README.md, "Against the
+real camera", with rows A1–A30 in [CAMERA-ISSUES.md](CAMERA-ISSUES.md). Results go in the
+table at the end. Failures become new A-rows there, numbered from A31.
+
+The run waits for the coordinator's go and uses one final lab image built from api-core head.
+Its PackTime and md5 are recorded under "Image" below.
+
+## Rules
+
+- **The owner's apps.** Never install over, uninstall, `pm clear` or open `dtt.a800s` or
+  `dtt.a800s.live`, and never revoke their pairing. The test app is a separate package,
+  `dtt.a800s.e2e`, and it is the only package uninstalled at the end.
+- **cardv.** Never restart it within a boot (R4). End every camera batch with
+  `dtt-supervisor ctl reboot`, after `ls /mnt/mmc/FW_*.bin` shows nothing.
+- **No flashing**, no `EUIAUTH.txt` on the card, no key code 116 while the stock UI runs, and
+  no clip deletes.
+- **Gated actions** (a settings change, mic on, delete) ask for the phone's biometric (S9). The
+  agent stops and asks the coordinator, who asks the owner. The agent never enters credentials.
+- **Privacy.** Clips, GPS logs, pairing codes, passphrases and screenshots of trips or pairing
+  stay under `~/a800s-dtt-build/app-e2e2/`. None of it goes into the repo, into logs, or to an
+  external service. Secrets are read into shell variables and never echoed.
+
+## Test build (side by side)
+
+The suffix lives in a local Gradle init script, not in the repo:
+`~/a800s-dtt-build/app-e2e2/build-config/e2e.init.gradle`, with its overlay next to it.
+
+```sh
+cd app
+./gradlew :core-bridge:buildCore          # core/android/ from this worktree's core
+./gradlew -I ~/a800s-dtt-build/app-e2e2/build-config/e2e.init.gradle -Pdtt.camera=core :phone:assembleFullDebug
+adb install phone/build/outputs/apk/full/debug/phone-full-debug.apk
+adb shell am start -n dtt.a800s.e2e/dtt.a800s.MainActivity
+```
+
+The script changes four things:
+
+- It adds the suffix `.e2e` to the full flavour's applicationId and `-e2e` to its versionName.
+- It adds a `fullDebug` manifest overlay. The two hardcoded provider authorities become
+  `dtt.a800s.e2e.media.art` and `dtt.a800s.e2e.live.bridge`. The custom permission
+  `dtt.a800s.permission.LIVE_BRIDGE` is replaced by `dtt.a800s.e2e.permission.LIVE_BRIDGE`.
+- The launcher label becomes "DTT e2e" and the QS tile label "A800S e2e".
+- Everything else is per package already: app data and the Keystore pairing, CDM associations,
+  notification channels (`link`, `events`), the QS tile, the widget, and the FileProvider
+  (`${applicationId}.files`).
+
+Checked on 19 Dec (aapt2 dump, then `adb install`):
+
+- The package is `dtt.a800s.e2e` 0.1.0-e2e. Every authority is unique.
+- `androidx.car.app.connection` appears only in a `<queries>` entry; the provider belongs to
+  Android Auto.
+- The install succeeded beside the owner's apps. Their `lastUpdateTime`, `pairing.bin` and
+  CDM associations were unchanged afterwards.
+
+Not covered by the test build:
+
+- **Android Auto.** `MediaArtProvider.AUTHORITY` is a compile-time constant, so the e2e build's
+  artwork URIs still name the owner's authority. Android Auto is out of scope for this run.
+- **The live package.** It reads only `dtt.a800s.live.bridge`, so it never talks to the e2e
+  build.
+
+**Build blocker, fixed.** On api-core a159b5d the `core-bridge` module did not compile against
+freshly built bindings: core gained the performance API in bc1e4ff (`Status.performance`,
+`EventKind.PerformanceResult`). Fixed in 07d3e47.
+
+## Baseline: the owner's install (19 Dec 2026, 18:10 IST)
+
+| | `dtt.a800s` | `dtt.a800s.live` |
+|---|---|---|
+| version | 0.1.0 (code 1), debug, full | 0.1.0 (code 1), debug |
+| backend | `CAMERA_BACKEND=core` (BuildConfig in the APK) | – |
+| installed / updated | 18 Dec 04:20 / 19 Dec 14:58:48 | 18 Dec 07:53 / 18 Dec 16:54:45 |
+| APK SHA-256 | `767e89d3…22365` | – |
+| signer | Android Debug, cert SHA-256 `df79e1a7…831931` (same key as this machine's debug keystore) | same |
+| paired | yes: `no_backup/pairing.bin` 486 B, written 19 Dec 12:58:36 (the A30 re-pair) | – |
+| permissions | Nearby devices (`ACCESS_LOCAL_NETWORK`) and notifications granted | – |
+| CDM | 7 associations (ids 4–10), all the same SSID `DTT-A800S-7F2C` and BSSID, approved 07:08–07:16 and 12:57 | – |
+| widget | no instance placed | – |
+
+The raw records (dumpsys output, the pulled APK, CDM output with MACs) are in
+`~/a800s-dtt-build/app-e2e2/prep/`.
+
+## Hypotheses, now fixed in code; check on the phone
+
+- **H1, A31: CDM associations piled up**, one per pairing attempt (the owner's 7). Fixed in
+  68330b0, with the owner's approval:
+  - pairing reuses the association it holds for the camera;
+  - a failed or abandoned attempt removes the one it made;
+  - at every start the app removes its own duplicates for the paired camera and keeps the one
+    in use.
+
+  Check: count `dtt.a800s.e2e` associations in `dumpsys companiondevice` before and after
+  each pairing attempt (expect at most 1). If the owner's app has been updated to a build with
+  the fix, its count after the next start should be 1, and that one should be the pairing's
+  (compare with the baseline). Never from adb.
+- **H2, A32: wrong wording.** The app said "Applies after the camera restarts recording". It
+  now says "Applies at next camera start" (ed3121c). Check the text on the phone after each
+  On the video change.
+- **H3, A33: no "On the video" group.** The app now has Logo, Speed and Place, as on the
+  camera's screen (ed3121c). Check that the group shows on the real schema and that each row
+  writes camweb's `watermark`, `SpeedStamp` or `GpsStamp` (`GET /api/v1/settings` before and
+  after).
+- **H4: are the stamps really live?** camweb reports `apply: live` for `SpeedStamp` and
+  `GpsStamp`. The camera's screen and now the app say "at next start", because no one has
+  checked whether cardv redraws the stamps without a restart. Check:
+  1. turn Speed off;
+  2. wait for the next clip to start;
+  3. read a frame with ffmpeg;
+  4. confirm that cardv's pid is unchanged.
+
+  If the stamp changes live, camweb is right and the app's wording for the stamps can follow
+  camweb.
+
+## Before the run
+
+1. Record the image: PackTime, md5, `uname -a`, `dtt-supervisor ctl status`, whether perfd and
+   rearfix run, and the camweb version from `hello`.
+2. Rebuild the `.e2e` APK from the worktree at the final api-core head. Record the commit, the
+   APK SHA-256 and the `adb install` output.
+3. Phone state:
+   - the dtt-lab keeper loop on 5180 MHz;
+   - Wi-Fi station state;
+   - auto-join restriction;
+   - `stay_on_while_plugged_in`;
+   - the owner app's `lastUpdateTime`, `pairing.bin` stat and association count (as in the
+     baseline).
+4. Camera: `camweb -ctl clients` (`kid`, kind, name; never `clients.json`, which holds the keys). The
+   owner's `kid` must be there before and after. Also `pidof cardv`, uptime and
+   `ls /mnt/mmc/FW_*.bin`.
+
+## Steps
+
+Each step gets PASS, FAIL or BLOCKED with evidence: a screenshot (`adb exec-out screencap -p`), a
+logcat extract (`adb logcat -d --pid=$(pidof dtt.a800s.e2e)`), a camera log line or an API
+response. Evidence goes in `~/a800s-dtt-build/app-e2e2/run/NN-name.*`. The UI is driven with
+`uiautomator dump` and `input tap`/`input text`. The phone must stay unlocked, because the CDM
+chooser cannot show over the keyguard (A19).
+
+### 1. Pair as an additional phone
+
+1. Count the `.e2e` CDM associations (expect 0). Save `camweb -ctl clients`.
+2. Open the `.e2e` app, go to Pair, and grant Nearby devices from the app's own prompt.
+3. On the camera, run `camweb -ctl pair-open -ctl-socket /run/dtt/camweb.ctl`. Read `code` from
+   `/tmp/camweb-display.json` as root into a variable.
+4. In the app, choose **Enter the code instead**, then type the code and the hotspot
+   passphrase (from `camweb -ctl wifi-details`, held in a variable), and choose the camera in
+   the chooser.
+5. When the check code shows, compare the app's number with the display file's, then run
+   `camweb -ctl pair-approve`.
+6. PASS when:
+   - the app reaches PairDone;
+   - Home shows "Recording · connected";
+   - `camweb -ctl clients` has one new phone `kid` and still the owner's `kid`;
+   - the owner app's `pairing.bin` is unchanged.
+
+   Also record the `.e2e` association count (H1).
+
+### 2. Connection
+
+1. **Connect and time sync.** On connect, the app sets the time when `time_valid` is false, or
+   the clock is off by more than 2 s, or the UTC offset differs. Check camera `date` against
+   phone `date`, and the `PUT /time` in camweb's log, if any.
+2. **The hotspot drops.** Kill hostapd on the camera; netd restarts it on channel 36. Record the
+   app's states over time (screenshots every 5 s), the time until "connected" again, and any
+   error text. PASS if it reconnects by itself within the grace and backoff the app documents.
+3. **Camera reboot.** First `ls /mnt/mmc/FW_*.bin` must print nothing. Then run
+   `dtt-supervisor ctl reboot`. Record what the app shows while the camera is away, and the time
+   from the camera being back to the app being "connected". Check the events resume (no
+   duplicate or lost events in the app's list) and that time sync runs again after boot (the RTC
+   gives UTC, U10).
+
+### 3. Live and media
+
+1. **Home and Live, front.**
+   - The Home picture goes live after a tap or the 8 s dwell.
+   - Live screen: measure latency by photographing the burned-in time stamp against phone time
+     (screenshots against `date +%s.%N` on the phone, three samples).
+   - Over 2 min, count stalls (LivePlayer late or dropped frames in logcat, frozen frames in a
+     screenshot series).
+   - Swap stays disabled (no rear camera, R1).
+2. **Library.** Time from connect to a full list. Front clip thumbnails show.
+3. **Viewer.** Open a front clip; check what plays. The first run found no playhead; record
+   what the current build does.
+4. **Download a front clip.** Use Viewer › Save. Record the time and throughput. Pull the file
+   and compare its md5 with the camera's file.
+5. **Download an older rear clip (R3).** Use a clip from 13 Dec, recorded in the car.
+   - Pull the file. Check that its second `trak` is now `free`: a box walk, plus ffprobe showing
+     one video stream.
+   - Open it in macOS Quick Look (`qlmanage -p`) and QuickTime Player. Screen-capture two
+     moments a few seconds apart: PASS if the picture moves in both.
+   - Compare with the camera's original: the streamed patch must change only the 4 bytes of
+     the box type.
+
+### 4. Data and settings
+
+1. **Trips and GPS logs.** Check the list, one trip's map and its numbers (speeds in km/h, A20),
+   and the time to load (A22). Screenshots are private.
+2. **Health.** Card, temperatures, recording state. Note anything shown as unknown and whether
+   it should be known on this image.
+3. **Settings readout.** Every group renders, and the values match `GET /api/v1/settings`.
+4. **On the video settings** (gated, so ask first). Change three settings:
+   - logo watermark on → off → on;
+   - SpeedStamp;
+   - GpsStamp.
+
+   Record `pidof cardv` before and after each change; PASS needs the same pid (no restart, R4).
+   The app must say the change applies at the next start (H2). Restore every value to what it
+   was.
+5. **Performance API.** If perfd runs, `GET /api/v1/performance` and the events with
+   `?performance=1` should give live samples. Record their rate and fields, and what the app's
+   Performance screen shows if the final build has one.
+
+### 5. Gated actions
+
+A settings change (step 4.4), mic on and back off: ask the coordinator first. Delete is not
+tested (rule).
+
+### 6. Notifications and widget
+
+1. While connected, check the `link` notification's text and actions. Pin the `.e2e` widget
+   (the system pin prompt), then take a screenshot.
+2. After a disconnect (camera hostapd down, or Disconnect in the app), check that the
+   notification and widget show the disconnected state and no stale REC (A14).
+
+### End of the batch
+
+1. Check `ls /mnt/mmc/FW_*.bin` (expect nothing), then run `dtt-supervisor ctl reboot`.
+2. The owner app's `lastUpdateTime`, `pairing.bin` and association count must match the
+   baseline, and the owner's `kid` must still be in `camweb -ctl clients`.
+3. Remove the `.e2e` pairing from the camera with `camweb -ctl revoke <e2e kid>`, only that
+   `kid`. Then `adb uninstall dtt.a800s.e2e`. The `.e2e` CDM associations go with the package.
+
+## Image
+
+(filled in at the go)
+
+## Results
+
+| Step | Result | Evidence |
+|---|---|---|
+| (filled in during the run) | | |

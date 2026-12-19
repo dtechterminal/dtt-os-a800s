@@ -30,6 +30,8 @@ class TestRig(
     bssid: (() -> String)? = null,
     liveSessionLimitMs: Long = 10 * 60_000L,
     otherClients: List<Pair<String, String>> = emptyList(),
+    /** BSSIDs the simulated CDM already holds associations for (ids 1, 2, …). */
+    associated: List<String> = emptyList(),
 ) {
     val clock: () -> Instant = { T0.plusMillis(scope.testScheduler.currentTime) }
     val fake = FakeCameraRepository(
@@ -37,7 +39,7 @@ class TestRig(
         FakeCameraRepository.Config(latencyMs = 0, simulateDriving = false, markWindowMs = 1_000, startInPairingMode = pairingMode,
             liveSessionLimitMs = liveSessionLimitMs, otherClients = otherClients),
     )
-    val link = SimulatedCameraLink(fake, joinDelayMs = 0, reportedBssid = bssid ?: { fake.bssid })
+    val link = SimulatedCameraLink(fake, joinDelayMs = 0, reportedBssid = bssid ?: { fake.bssid }, associated = associated)
     val store = InMemoryPairingStore()
     val prefs = InMemoryPrefs()
     val manager = ConnectionManager(fake, link, store, prefs, scope.backgroundScope, clock, { ZONE }, releaseGraceMs = 10_000)
