@@ -524,3 +524,346 @@ exec = ["/bin/camweb"]
         assert!(Config::parse(&text).is_err(), "{bad}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Boot tiers: first-start gates (`wait_for_file`, `wait_for_timeout_s`,
+// `start_delay_s`) and on-demand services (`on_demand`, `boot_if_file`).
+
+const TIERS: &str = r#"
+[supervisor]
+socket = "/run/dtt/supervisor.sock"
+watchdog = "/dev/watchdog"
+watchdog_interval_s = 5
+critical_down_reset_s = 300
+
+[[service]]
+name = "cardv"
+exec = ["/usr/bin/cardv-wrapper"]
+critical = true
+
+[[service]]
+name = "wifi-driver"
+exec = ["/bin/sh", "/usr/sbin/dtt-wifi-driver"]
+oneshot = true
+restart = "on-failure"
+max_failures = 2
+wait_for_file = "/tmp/cardv_rec"
+wait_for_timeout_s = 20
+start_delay_s = 2
+
+[[service]]
+name = "netd"
+exec = ["/usr/bin/netd"]
+critical = true
+after = ["wifi-driver"]
+
+[[service]]
+name = "camweb"
+exec = ["/usr/bin/camweb"]
+critical = true
+after = ["cardv"]
+wait_for_file = "/tmp/cardv_rec"
+wait_for_timeout_s = 20
+start_delay_s = 2
+
+[[service]]
+name = "rearfix"
+exec = ["/usr/bin/camweb", "rearfix", "--once"]
+oneshot = true
+restart = "never"
+after = ["cardv"]
+wait_for_file = "/tmp/cardv_rec"
+start_delay_s = 120
+
+[[service]]
+name = "updater"
+exec = ["/usr/bin/dtt-updater", "serve"]
+restart = "on-failure"
+after = ["camweb"]
+on_demand = true
+boot_if_file = "/data/updater/pending"
+"#;
+
+type Files = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+fn tiers(files: &[&str]) -> (Supervisor, FakeSpawner, FakeWatchdog, Files) {
+    let f: Files = std::rc::Rc::new(std::cell::RefCell::new(
+        files.iter().map(|s| s.to_string()).collect(),
+    ));
+    let probe = f.clone();
+    let s = Supervisor::with_probe(
+        Config::parse(TIERS).unwrap(),
+        "a",
+        0,
+        Box::new(move |p| probe.borrow().iter().any(|x| p == std::path::Path::new(x))),
+    );
+    (s, FakeSpawner::default(), FakeWatchdog::default(), f)
+}
+
+fn spawned(sp: &FakeSpawner) -> Vec<&str> {
+    sp.spawned.iter().map(|x| x.0.as_str()).collect()
+}
+
+fn status_of(s: &Supervisor, now: u64, name: &str) -> serde_json::Value {
+    s.status(now)["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == name)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn delayed_services_wait_for_the_recording_file_then_the_delay() {
+    let (mut s, mut sp, mut wd, files) = tiers(&[]);
+    let next = s.tick(0, &mut sp, &mut wd);
+    // Recording first, nothing else: Wi-Fi and camweb wait, the updater is on demand.
+    assert_eq!(spawned(&sp), ["cardv"]);
+    assert!(next <= 200, "the gate polls its file: next {next}");
+    assert_eq!(status_of(&s, 0, "camweb")["waiting_for"], "/tmp/cardv_rec");
+    assert_eq!(status_of(&s, 0, "updater")["state"], "stopped");
+    assert_eq!(status_of(&s, 0, "updater")["on_demand"], true);
+
+    s.tick(5000, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp), ["cardv"]);
+
+    // cardv records at 6 s: the delay (2 s) starts.
+    files.borrow_mut().push("/tmp/cardv_rec".into());
+    let next = s.tick(6000, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp), ["cardv"]);
+    assert_eq!(next, 8000);
+    assert!(status_of(&s, 6000, "camweb").get("waiting_for").is_none());
+    s.tick(7999, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp), ["cardv"]);
+    s.tick(8000, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp), ["cardv", "wifi-driver", "camweb"]);
+
+    // netd follows the driver at once (no gate of its own).
+    let drv = pid_of(&s, "wifi-driver").unwrap();
+    s.on_exit(drv, Exit::Code(0), 11_000);
+    s.tick(11_000, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp), ["cardv", "wifi-driver", "camweb", "netd"]);
+
+    // rearfix: once, 120 s after recording was confirmed.
+    s.tick(125_999, &mut sp, &mut wd);
+    assert!(!spawned(&sp).contains(&"rearfix"));
+    s.tick(126_000, &mut sp, &mut wd);
+    assert!(spawned(&sp).contains(&"rearfix"));
+    s.on_exit(pid_of(&s, "rearfix").unwrap(), Exit::Code(0), 130_000);
+    assert_eq!(state(&s, "rearfix"), State::Done);
+    s.tick(400_000, &mut sp, &mut wd);
+    assert_eq!(
+        spawned(&sp).iter().filter(|n| **n == "rearfix").count(),
+        1,
+        "once per boot"
+    );
+    assert!(!spawned(&sp).contains(&"updater"), "never asked for");
+}
+
+#[test]
+fn restarts_do_not_wait_for_the_gate_again() {
+    let (mut s, mut sp, mut wd, files) = tiers(&["/tmp/cardv_rec"]);
+    s.tick(0, &mut sp, &mut wd);
+    s.tick(2000, &mut sp, &mut wd);
+    assert!(spawned(&sp).contains(&"camweb"));
+    // cardv stops writing the file later (a full card): camweb's restart is not held back.
+    files.borrow_mut().clear();
+    s.on_exit(pid_of(&s, "camweb").unwrap(), Exit::Code(1), 50_000);
+    s.tick(50_500, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp).iter().filter(|n| **n == "camweb").count(), 2);
+}
+
+#[test]
+fn without_the_file_the_gate_times_out_and_starts_anyway() {
+    // No SD card: cardv never writes /tmp/cardv_rec. Wi-Fi still comes up, so the phone can
+    // see why, 20 s after the supervisor started plus the delay.
+    let (mut s, mut sp, mut wd, _) = tiers(&[]);
+    let mut next = s.tick(0, &mut sp, &mut wd);
+    let mut t = 0;
+    while !spawned(&sp).contains(&"camweb") {
+        assert!(next > t && next - t <= 200, "polls: {t} -> {next}");
+        t = next;
+        next = s.tick(t, &mut sp, &mut wd);
+    }
+    assert_eq!(t, 22_000);
+    assert_eq!(spawned(&sp), ["cardv", "wifi-driver", "camweb"]);
+}
+
+#[test]
+fn a_gated_or_on_demand_service_is_not_down_for_the_watchdog() {
+    // A critical service waiting for its gate, or for a dependency that gave up, never stops
+    // the watchdog: resetting the board would cut the recording for the sake of Wi-Fi.
+    let text = TIERS.replace(
+        "wait_for_timeout_s = 20\nstart_delay_s = 2\n\n[[service]]\nname = \"rearfix\"",
+        "start_delay_s = 2\n\n[[service]]\nname = \"rearfix\"",
+    );
+    let mut s = Supervisor::with_probe(Config::parse(&text).unwrap(), "a", 0, Box::new(|_| false));
+    let (mut sp, mut wd) = (FakeSpawner::default(), FakeWatchdog::default());
+    sp.fail.push("wifi-driver".into()); // driver missing: netd can never start
+    let mut t = 0;
+    while t <= 1_000_000 {
+        wd.1 = t;
+        s.tick(t, &mut sp, &mut wd);
+        t += 1000;
+    }
+    assert_eq!(state(&s, "wifi-driver"), State::Failed);
+    assert_eq!(state(&s, "netd"), State::Waiting);
+    assert_eq!(state(&s, "camweb"), State::Waiting, "no file, no timeout");
+    assert!(s.watchdog_ok(t));
+    assert!(*wd.0.last().unwrap() >= 995_000, "still petting");
+}
+
+#[test]
+fn a_critical_service_that_cannot_start_once_due_still_resets_the_board() {
+    let (mut s, mut sp, mut wd, _) = tiers(&["/tmp/cardv_rec"]);
+    sp.fail.push("camweb".into());
+    let mut t = 0;
+    while t <= 400_000 {
+        wd.1 = t;
+        s.tick(t, &mut sp, &mut wd);
+        t += 1000;
+    }
+    // Due at 2 s (the delay), down from then: no pets after 2 s + 300 s.
+    let last = *wd.0.last().unwrap();
+    assert!((300_000..=305_000).contains(&last), "last pet {last}");
+    assert!(!s.watchdog_ok(t));
+}
+
+#[test]
+fn an_explicit_start_skips_the_gate() {
+    let (mut s, mut sp, mut wd, _) = tiers(&[]);
+    let mut sys = FakeSystem::default();
+    s.tick(0, &mut sp, &mut wd);
+    assert_eq!(
+        s.request(r#"{"op":"start","name":"camweb"}"#, 100, &mut sp, &mut sys),
+        After::Reply(r#"{"ok":true}"#.into())
+    );
+    s.tick(100, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp), ["cardv", "camweb"]);
+}
+
+#[test]
+fn on_demand_services_start_only_when_asked_and_may_exit_when_idle() {
+    let (mut s, mut sp, mut wd, _) = tiers(&["/tmp/cardv_rec"]);
+    let mut sys = FakeSystem::default();
+    for t in (0..=60_000).step_by(1000) {
+        s.tick(t, &mut sp, &mut wd);
+    }
+    assert!(!spawned(&sp).contains(&"updater"));
+    // camweb (a permitted caller in the shipped file) asks for it.
+    s.request(
+        r#"{"op":"start","name":"updater"}"#,
+        60_000,
+        &mut sp,
+        &mut sys,
+    );
+    s.tick(60_000, &mut sp, &mut wd);
+    assert!(spawned(&sp).contains(&"updater"));
+    // Idle exit (status 0, restart on-failure): stopped, not restarted, not a failure.
+    s.on_exit(pid_of(&s, "updater").unwrap(), Exit::Code(0), 200_000);
+    assert_eq!(state(&s, "updater"), State::Stopped);
+    s.tick(300_000, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp).iter().filter(|n| **n == "updater").count(), 1);
+    // Asked again later: starts again.
+    s.request(
+        r#"{"op":"start","name":"updater"}"#,
+        400_000,
+        &mut sp,
+        &mut sys,
+    );
+    s.tick(400_000, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp).iter().filter(|n| **n == "updater").count(), 2);
+}
+
+#[test]
+fn boot_if_file_starts_an_on_demand_service_at_boot() {
+    // A slot install waits for its trial boot: the updater must run to confirm it.
+    let (mut s, mut sp, mut wd, _) = tiers(&["/tmp/cardv_rec", "/data/updater/pending"]);
+    s.tick(0, &mut sp, &mut wd);
+    s.tick(2000, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp), ["cardv", "wifi-driver", "camweb", "updater"]);
+}
+
+#[test]
+fn boot_tier_config_validation() {
+    let bad = [
+        // a timeout without a file
+        TIERS.replace(
+            "name = \"netd\"\nexec = [\"/usr/bin/netd\"]",
+            "name = \"netd\"\nexec = [\"/usr/bin/netd\"]\nwait_for_timeout_s = 5",
+        ),
+        // relative paths
+        TIERS.replace(
+            "wait_for_file = \"/tmp/cardv_rec\"\nstart_delay_s = 120",
+            "wait_for_file = \"cardv_rec\"\nstart_delay_s = 120",
+        ),
+        TIERS.replace(
+            "boot_if_file = \"/data/updater/pending\"",
+            "boot_if_file = \"pending\"",
+        ),
+        // boot_if_file without on_demand
+        TIERS.replace("on_demand = true\n", ""),
+        // on_demand with a gate, or critical
+        TIERS.replace(
+            "on_demand = true\n",
+            "on_demand = true\nstart_delay_s = 3\n",
+        ),
+        TIERS.replace("on_demand = true\n", "on_demand = true\ncritical = true\n"),
+        // a service that depends on an on-demand one could never start at boot
+        format!("{TIERS}\n[[service]]\nname = \"x\"\nexec = [\"/bin/x\"]\nafter = [\"updater\"]\n"),
+    ];
+    for b in bad {
+        assert!(Config::parse(&b).is_err(), "{b}");
+    }
+}
+
+#[test]
+fn shipped_boot_tiers() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../os/board/a800s/rootfs_overlay/etc/dtt/services.toml"
+    ))
+    .unwrap();
+    let c = Config::parse(&text).unwrap();
+    let svc = |n: &str| c.services.iter().find(|s| s.name == n).unwrap();
+    // Always at boot, waiting for nothing: power, recorder.
+    for n in ["powerd", "cardv"] {
+        let s = svc(n);
+        assert!(
+            s.after.is_empty() && s.wait_for_file.is_none() && s.start_delay_s == 0 && !s.on_demand,
+            "{n} must start at once"
+        );
+    }
+    // Recording never waits on Wi-Fi: nothing cardv needs comes after the Wi-Fi tier.
+    // Wi-Fi and camweb: first start gated on the recording file, with a timeout.
+    for n in ["wifi-driver", "camweb"] {
+        let s = svc(n);
+        assert_eq!(
+            s.wait_for_file.as_deref(),
+            Some(std::path::Path::new("/tmp/cardv_rec")),
+            "{n}"
+        );
+        assert!(
+            s.wait_for_timeout_s > 0 && s.wait_for_timeout_s <= 30,
+            "{n}"
+        );
+        assert!(s.start_delay_s <= 5, "{n}: keep the phone's wait short");
+    }
+    assert_eq!(svc("netd").after, ["wifi-driver"]);
+    // On demand: the updater (at boot only for a pending trial), rearfix once per boot.
+    let u = svc("updater");
+    assert!(u.on_demand && u.boot_if_file.is_some());
+    assert!(u.exec.iter().any(|a| a == "--idle-exit-s"));
+    let r = svc("rearfix");
+    assert!(r.oneshot && r.exec.iter().any(|a| a == "--once"));
+    assert!(r.wait_for_file.is_some() && r.start_delay_s >= 60);
+    // camweb may start the updater; nothing new may touch cardv (R4).
+    let rules = &c.supervisor.control;
+    assert!(rules["camweb"].iter().any(|r| r == "start:updater"));
+    assert!(
+        !rules["updater"]
+            .iter()
+            .any(|r| r.ends_with(":cardv") || r == "restart")
+    );
+}

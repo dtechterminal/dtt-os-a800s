@@ -35,6 +35,18 @@ if [ "$(cat output/.dtt-debug-sdlog 2>/dev/null)" != "$DEBUG_SDLOG" ]; then
 	make -C output busybox-dirclean
 	echo "$DEBUG_SDLOG" > output/.dtt-debug-sdlog
 fi
+# Wi-Fi crypto (defconfig: internal, no OpenSSL). Buildroot does not rebuild a package when
+# its options change, and hostapd/wpa_supplicant pick OpenSSL whenever it was built: a volume
+# that last built them with OpenSSL rebuilds them once, and OpenSSL's files leave the target.
+if [ "$(cat output/.dtt-wifi-crypto 2>/dev/null)" != internal ]; then
+	make -C output hostapd-dirclean wpa_supplicant-dirclean
+	rm -rf output/build/libopenssl-* output/build/openssl* output/build/libzlib-* output/build/zlib
+	# zlib came only with OpenSSL; nothing else in the image links it.
+	rm -f output/target/usr/lib/libcrypto.so* output/target/usr/lib/libssl.so* output/target/usr/bin/openssl
+	rm -f output/target/usr/lib/libz.so*
+	rm -rf output/target/usr/lib/ossl-modules output/target/usr/lib/engines-3 output/target/etc/ssl
+	echo internal > output/.dtt-wifi-crypto
+fi
 # Our binaries change on every build: always reinstall them.
 make -C output dtt-bins-dirclean
 make -C output -j"$(nproc)"

@@ -5,6 +5,7 @@
 //! | Test | Waits for | Starts | Ends |
 //! |---|---|---|---|
 //! | standing accel (start 0) | still: speed < 0.3 m/s for 0.3 s | first movement (speed > 0.5 m/s), the launch instant extrapolated back to 0 m/s; with rollout, when 1 ft has been travelled | speed crosses the end speed upward |
+//! | distance (standing, `end_distance_m`) | as standing accel | as standing accel | the distance since the start reaches `end_distance_m`, interpolated within the segment |
 //! | rolling accel | speed 3 km/h below the start speed | speed crosses the start speed upward | speed crosses the end speed upward |
 //! | decel, `trigger: speed` | speed 2 km/h above the start speed | speed crosses the start speed downward | speed crosses the end speed downward; at an end speed of 0, speed < 0.3 m/s, the stop extrapolated to 0 m/s |
 //! | decel, `trigger: accel` | as above | the accelerometer trigger | as above |
@@ -21,6 +22,9 @@ use crate::kin::{self, Pt, Quality};
 pub const STILL_MPS: f64 = 0.3;
 /// Above this a standing car has launched.
 pub const LAUNCH_MPS: f64 = 0.5;
+/// At or below this a fix is standing still for the launch extrapolation (GPS speed jitter at
+/// rest is a few cm/s).
+const STILL_V_MPS: f64 = 0.1;
 /// How long the car must stand before a standing start is armed.
 pub const STILL_S: f64 = 0.3;
 /// Gap between valid fixes that aborts a running test.
@@ -303,7 +307,15 @@ impl Run {
                 return None;
             }
             self.below_since = None;
-            let end = kin::crossing(&a, &p, s1, true)?;
+            let end = match self.setup.end_distance_m {
+                Some(d) => {
+                    let (launch, t_start) = self.launch(self.t_start.unwrap_or(p.t));
+                    let mut prof = vec![launch];
+                    prof.extend(self.pts.iter().filter(|q| q.t > launch.t));
+                    kin::time_at_distance(&prof, t_start, d)?
+                }
+                None => kin::crossing(&a, &p, s1, true)?,
+            };
             return Some(self.finish_accel_standing(end));
         }
         if !self.decel() {
@@ -354,10 +366,10 @@ impl Run {
         Some(self.finish(t0, end, None, None))
     }
 
-    fn finish_accel_standing(&mut self, end: f64) -> Outcome {
-        // The launch: first point above LAUNCH_MPS after the last still point, extrapolated
-        // back to 0 m/s along the first moving segment.
-        let t_still = self.t_start.unwrap_or(end);
+    /// The launch of a standing start (the first point above [`LAUNCH_MPS`] after the last
+    /// still point `t_still`, extrapolated back to 0 m/s along the first moving segment) and
+    /// the start of timing (after the first foot with rollout).
+    fn launch(&self, t_still: f64) -> (Pt, f64) {
         let i = self
             .pts
             .iter()
@@ -371,8 +383,18 @@ impl Run {
             }
             _ => 0.0,
         };
+        // Not before the car was really still: the last point up to `t_still` at no more than
+        // STILL_V_MPS. `t_still` itself may already be rolling (anything under the 0.3 m/s
+        // "still" speed counts there): at 20 Hz, or a gentle launch at 10 Hz, clamping to it
+        // started the clock one fix late.
+        let floor = self
+            .pts
+            .iter()
+            .rev()
+            .find(|q| q.t <= t_still && q.v <= STILL_V_MPS)
+            .map_or(t_still, |q| q.t);
         let t_launch = if slope > 0.0 {
-            (p1.t - p1.v / slope).clamp(t_still, p1.t)
+            (p1.t - p1.v / slope).clamp(floor.min(t_still), p1.t)
         } else {
             t_still
         };
@@ -388,6 +410,12 @@ impl Run {
         } else {
             t_launch
         };
+        (launch, t_start)
+    }
+
+    fn finish_accel_standing(&mut self, end: f64) -> Outcome {
+        let (launch, t_start) = self.launch(self.t_start.unwrap_or(end));
+        let t_launch = launch.t;
         let mut o = self.finish(t_start, end, Some(launch), Some(t_launch));
         o.t_launch = Some(t_launch);
         o
@@ -498,12 +526,12 @@ mod tests {
     }
 
     #[test]
-    fn zero_to_hundred_at_10hz_and_2hz() {
-        // Stand 2 s, then 5 m/s² (0–100 km/h in 5.556 s), then cruise.
-        let a = 5.0;
-        let want = 100.0 * KMH / a;
-        for dt in [0.1, 0.5] {
-            let pts = drive(0.0, dt, &[(2.0, 0.0), (8.0, a), (2.0, 0.0)]);
+    fn zero_to_hundred_at_25_20_10_and_2hz() {
+        // Stand 2 s, then 5 m/s² (0–100 km/h in 5.556 s) or a gentle 2 m/s², then cruise. At
+        // 20 Hz, and gently at 10 Hz, the first rolling fix is under the 0.3 m/s "still" speed.
+        for (a, dt) in [(5.0, 0.04), (5.0, 0.05), (5.0, 0.1), (5.0, 0.5), (2.0, 0.1)] {
+            let want = 100.0 * KMH / a;
+            let pts = drive(0.0, dt, &[(2.0, 0.0), (16.0, a), (2.0, 0.0)]);
             let mut r = Run::new(preset_setup("0_100_kmh").unwrap(), false);
             assert_eq!(r.phase(), Phase::Waiting("gps"));
             let out = run_all(&mut r, &pts);
@@ -518,7 +546,7 @@ mod tests {
             assert!((o.time_s - want).abs() < 1e-6, "dt {dt}: {}", o.time_s);
             let d = 0.5 * a * want * want;
             assert!((o.distance_m - d).abs() < 1e-6, "{} vs {d}", o.distance_m);
-            assert_eq!(o.quality.level, if dt == 0.1 { "good" } else { "fair" });
+            assert_eq!(o.quality.level, if dt <= 0.1 { "good" } else { "fair" });
             assert_eq!(r.phase(), Phase::Waiting("stop"), "re-armed, car is moving");
         }
     }
@@ -535,6 +563,39 @@ mod tests {
         assert!((o.time_s - want).abs() < 1e-6, "{} vs {want}", o.time_s);
         let d = 0.5 * a * (s.end_speed_mps / a).powi(2) - ROLLOUT_M;
         assert!((o.distance_m - d).abs() < 1e-6);
+    }
+
+    #[test]
+    fn quarter_mile_ends_at_the_distance() {
+        // Stand 1 s, then 4 m/s² for long enough to cover the quarter mile.
+        let a = 4.0;
+        let quarter = dtt_core::performance::MILE_M / 4.0;
+        for (dt, rollout) in [(0.1, false), (0.1, true), (0.5, false)] {
+            let pts = drive(0.0, dt, &[(1.0, 0.0), (20.0, a)]);
+            let mut s = preset_setup("0_100_kmh").unwrap();
+            s.end_speed_mps = 0.0;
+            s.end_distance_m = Some(quarter);
+            s.rollout = rollout;
+            s.validate().unwrap();
+            let o = run_all(&mut Run::new(s, false), &pts).remove(0);
+            // From rest: d = a t²/2 counted from the launch (plus the foot with rollout).
+            let extra = if rollout { ROLLOUT_M } else { 0.0 };
+            let t_end = (2.0 * (quarter + extra) / a).sqrt();
+            let t_roll = if rollout {
+                (2.0 * ROLLOUT_M / a).sqrt()
+            } else {
+                0.0
+            };
+            let want = t_end - t_roll;
+            assert!(
+                (o.time_s - want).abs() < 1e-6,
+                "dt {dt}: {} vs {want}",
+                o.time_s
+            );
+            assert!((o.distance_m - quarter).abs() < 1e-6, "{}", o.distance_m);
+            let trap = kin::speed_at(&o.trace, o.t_end);
+            assert!((trap - a * t_end).abs() < 1e-6, "trap {trap}");
+        }
     }
 
     #[test]
@@ -574,6 +635,7 @@ mod tests {
             trigger: None,
             accel_trigger_g: None,
             unit: Some("kmh".into()),
+            end_distance_m: None,
         };
         // Start above 80: must slow down first.
         let pts = drive(90.0 * KMH, 0.1, &[(3.0, -2.0), (10.0, 2.5)]);

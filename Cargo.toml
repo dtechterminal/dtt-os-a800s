@@ -23,6 +23,7 @@ members = [
     "perf",
     "tools/bench",
     "tools/mitrace",
+    "dtt",
 ]
 
 [workspace.package]

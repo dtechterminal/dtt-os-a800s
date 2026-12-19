@@ -115,6 +115,11 @@ fn slot_update_trial_then_confirm() {
     );
     assert_eq!(cam.env.writes, 1, "one environment write arms the trial");
     assert_eq!(cam.env_vars()["dtt_try"], "b3");
+    // The marker the supervisor starts the on-demand updater by at boot (boot_if_file).
+    assert!(
+        cam.state.marker().exists(),
+        "pending marker written before the trial"
+    );
     assert_eq!(
         cam.protected_snapshot(),
         before,
@@ -140,7 +145,12 @@ fn slot_update_trial_then_confirm() {
     let pkg2 = package(&cam.dir, &key, &m2, &p2);
     assert_eq!(install(&mut cam, &pkg2).unwrap_err().code, Code::Busy);
 
+    assert!(cam.state.marker().exists());
     assert!(cam.updater().confirm().unwrap());
+    assert!(
+        !cam.state.marker().exists(),
+        "confirmed: no updater at the next boot"
+    );
     let env = cam.env_vars();
     assert_eq!(env["dtt_slot"], "b");
     assert!(!env.contains_key("dtt_try"));
@@ -200,6 +210,10 @@ fn hanging_slot_uses_its_tries_then_falls_back() {
     let st = cam.updater().counters().unwrap().3;
     assert_eq!(st.last_error.as_deref(), Some("rolled_back"));
     assert!(st.pending.is_none());
+    assert!(
+        !cam.state.marker().exists(),
+        "fallback recorded: marker gone"
+    );
     assert_eq!(
         cam.updater().counters().unwrap().0,
         10,

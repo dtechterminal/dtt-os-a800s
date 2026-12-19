@@ -20,7 +20,9 @@ enum class CameraSide(val wire: String) {
 enum class Feature(val wire: String) {
     EVENTS("events"), STILL("still"), LIVE("live"), FILES("files"), GPS("gps"), THUMBS("thumbs"),
     MOMENTS("moments"), NOT_EVENT("not_event"), INCIDENT("incident"), SETTINGS("settings"),
-    ACTIONS("actions"), TIME("time"), NETWORK("network"), CLIENTS("clients"), UPDATE("update"), VOICE("voice");
+    ACTIONS("actions"), TIME("time"), NETWORK("network"), CLIENTS("clients"), UPDATE("update"), VOICE("voice"),
+    /** API §17: timed tests, laps and results (perfd). */
+    PERFORMANCE("performance");
 
     companion object {
         fun parse(values: Iterable<String>): Set<Feature> =
@@ -256,6 +258,8 @@ data class CameraState(
     val wifi: WifiStatus? = null,
     val activity: Activity? = null,
     val update: UpdateBrief? = null,
+    /** API §17.1 (feature `performance`). */
+    val performance: dtt.a800s.camera.perf.PerfState? = null,
 )
 
 // ---- Events (API §5.3) ----
@@ -312,6 +316,12 @@ sealed interface CameraEvent {
     data class Update(override val time: Instant, override val historyId: Long?, val state: UpdateState, val version: String?, val code: String?) :
         CameraEvent
 
+    /** API §17.2: a test or lap session was saved. */
+    data class PerformanceResult(
+        override val time: Instant, override val historyId: Long?,
+        val resultId: String, val resultKind: String, val timeS: Double?, val quality: String?,
+    ) : CameraEvent
+
     /** A kind this client does not know (API §1: MUST be ignored, not fail). */
     data class Unknown(override val time: Instant, override val historyId: Long?, val kind: String) : CameraEvent
 }
@@ -324,6 +334,9 @@ sealed interface CameraUpdate {
     data class State(override val state: CameraState, val lost: Boolean = false) : CameraUpdate
 
     data class Event(val event: CameraEvent, override val state: CameraState) : CameraUpdate
+
+    /** A live Performance sample (API §17.2), only on a stream opened with `performance = true`. */
+    data class Performance(val sample: dtt.a800s.camera.perf.LiveSample, override val state: CameraState) : CameraUpdate
 }
 
 // ---- Still picture (API §6) ----

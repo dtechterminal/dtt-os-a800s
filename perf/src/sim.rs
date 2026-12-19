@@ -4,7 +4,8 @@
 //!
 //! The drive repeats: stand 6 s; 0 → 120 km/h at 4.5 m/s²; cruise 4 s; brake to 0 at 8 m/s²;
 //! stand 6 s; up to 72 km/h and four laps of a circle of 80 m radius; brake; stand 8 s. No real
-//! GPS logs are used.
+//! GPS logs are used. The straight (acceleration, cruise and braking) falls at [`GRADE`], so
+//! results carry a slope; the circle is level.
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -21,6 +22,10 @@ pub const ORIGIN: (f64, f64) = (52.5200, 13.4050);
 const R_EARTH: f64 = 6_371_000.0;
 const LAP_RADIUS: f64 = 80.0;
 const LAPS: u32 = 4;
+/// Altitude at the start of the drive, metres.
+pub const ALT0: f64 = 42.0;
+/// Grade of the straight: −1 % (downhill).
+pub const GRADE: f64 = -0.01;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
@@ -48,6 +53,8 @@ pub struct Drive {
     pub v: f64,
     /// Degrees.
     pub heading: f64,
+    /// Metres above mean sea level.
+    pub alt: f64,
     phase: Phase,
     phase_t: f64,
     turned: f64,
@@ -61,6 +68,7 @@ impl Default for Drive {
             lon: ORIGIN.1,
             v: 0.0,
             heading: 90.0,
+            alt: ALT0,
             phase: Phase::Stand1,
             phase_t: 0.0,
             turned: 0.0,
@@ -127,6 +135,9 @@ impl Drive {
             _ => {}
         }
         let d = self.v * dt;
+        if matches!(self.phase, Phase::Accel | Phase::Cruise | Phase::Brake) {
+            self.alt += GRADE * d;
+        }
         let h = self.heading.to_radians();
         self.lat += (d * h.cos() / R_EARTH).to_degrees();
         self.lon += (d * h.sin() / (R_EARTH * self.lat.to_radians().cos())).to_degrees();
@@ -154,7 +165,8 @@ impl Drive {
                 self.heading
             )),
             nmea::sentence(&format!(
-                "GNGGA,{hms},{lat},N,{lon},E,1,14,0.7,42.0,M,0.0,M,,"
+                "GNGGA,{hms},{lat},N,{lon},E,1,14,0.7,{:.1},M,0.0,M,,",
+                self.alt
             )),
             nmea::sentence("GNGSA,A,3,01,02,03,04,05,06,07,,,,,,1.2,0.7,1.0,1"),
             nmea::sentence(&format!("GNGST,{hms},1.0,1.5,1.2,40.0,0.9,1.1,2.0")),
@@ -193,6 +205,8 @@ pub struct Sim {
 pub fn spawn(socket: &Path, speed: f64, stop: Arc<AtomicBool>) -> io::Result<Sim> {
     let (mut chip, uart, _) = open_pty().map_err(io::Error::other)?;
     let mut mux = Mux::new(uart, None, socket)?;
+    // As on the camera once cardv's `$PCAS01,5` went through (the high-rate profile needs it).
+    mux.set_baud(115_200);
     let speed = speed.clamp(0.1, 100.0);
     let clock = Arc::new(AtomicI64::new(0));
     let gps_clock = clock.clone();
@@ -231,7 +245,9 @@ pub fn spawn(socket: &Path, speed: f64, stop: Arc<AtomicBool>) -> io::Result<Sim
                     .and_then(|v| v.parse::<u32>().ok())
                     && ms > 0
                 {
-                    rate_hz = (1000 / ms).clamp(1, 10);
+                    // Like the camera's chip as far as checked: up to 10 Hz; 20 and 25 Hz
+                    // obeyed too here, as the high-rate profile hopes (not confirmed).
+                    rate_hz = (1000 / ms).clamp(1, 25);
                     // Stay on the new rate's grid.
                     let step = i64::from(1000 / rate_hz);
                     gps_ms -= gps_ms.rem_euclid(step);

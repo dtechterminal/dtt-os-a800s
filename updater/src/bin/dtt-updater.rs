@@ -8,7 +8,8 @@
 //! dtt-updater [--layout FILE] confirm
 //! dtt-updater [--layout FILE] arm --slot-a-len N --slot-a-sha256 HEX [--mtdparts S] [--extra ARGS]
 //! dtt-updater [--layout FILE] boot-script          print the U-Boot variables `arm` writes
-//! dtt-updater [--layout FILE] serve                the socket camweb uses (supervised service)
+//! dtt-updater [--layout FILE] serve [--idle-exit-s N]   the socket camweb uses (supervised,
+//!                                                       on demand: exits 0 after N s idle)
 //! dtt-updater [--layout FILE] mtd-perms            mdev helper (env MDEV, ACTION)
 //! ```
 //! Output is one JSON object per line; exit status 0 on success, 1 on failure,
@@ -28,7 +29,7 @@ use dtt_updater::install::{BootReport, Outcome, Updater};
 use dtt_updater::keys::Keyring;
 use dtt_updater::layout::Layout;
 use dtt_updater::slots;
-use dtt_updater::state::{FileState, ReleaseInfo};
+use dtt_updater::state::{FileState, ReleaseInfo, StateStore};
 use serde_json::json;
 
 /// A trial boot must have every critical service up this long before it is confirmed.
@@ -81,7 +82,8 @@ impl Ctx {
     }
 }
 
-fn main() {
+// pub(crate): dtt/ (the camera's multi-call binary) includes this file as a module.
+pub(crate) fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut layout = PathBuf::from("/etc/dtt/layout.toml");
     if args.first().map(String::as_str) == Some("--layout") && args.len() >= 2 {
@@ -180,7 +182,15 @@ fn run(ctx: &mut Ctx, cmd: &str, rest: &[String]) -> Result<()> {
             println!("{}", json!({"ok": true, "armed": true}));
             Ok(())
         }
-        "serve" => serve(ctx),
+        "serve" => {
+            let idle = match flag(rest, "--idle-exit-s") {
+                Some(v) => v
+                    .parse()
+                    .map_err(|_| UpdateError::new(Code::Io, "--idle-exit-s N"))?,
+                None => 0,
+            };
+            serve(ctx, idle)
+        }
         _ => usage(),
     }
 }
@@ -229,12 +239,21 @@ fn status_json(ctx: &mut Ctx) -> Result<serde_json::Value> {
 // {"op":"status"} | {"op":"verify","path":P} | {"op":"install","path":P} | {"op":"confirm"}
 // install streams {"event":"progress",...} lines, then one result line.
 
-fn serve(ctx: &mut Ctx) -> Result<()> {
+/// `idle_exit_s` > 0: exit 0 once no trial waits for confirmation and no request has come in
+/// for that long (the supervisor runs the updater on demand; updater/README.md "On demand").
+fn serve(ctx: &mut Ctx, idle_exit_s: u64) -> Result<()> {
     // Boot check first, then confirm a trial in the background of the loop.
     let report = ctx.updater().boot_check()?;
     eprintln!("dtt-updater: boot check: {report:?}");
     let trial = matches!(report, BootReport::Trial(_));
+    if !trial {
+        // A marker left without a pending install (a cut between the two writes) would
+        // start the updater on every boot.
+        let st = ctx.state.load()?;
+        ctx.state.sync_marker(&st)?;
+    }
     let booted = Instant::now();
+    let mut last_activity = Instant::now();
 
     let sock = ctx.layout.paths.socket.clone();
     if let Some(d) = sock.parent() {
@@ -254,6 +273,7 @@ fn serve(ctx: &mut Ctx) -> Result<()> {
             {
                 confirmed = ctx.updater().confirm().is_ok();
                 eprintln!("dtt-updater: trial slot confirmed: {confirmed}");
+                last_activity = Instant::now();
             } else if booted.elapsed() > Duration::from_secs(CONFIRM_DEADLINE_S) {
                 eprintln!("dtt-updater: trial slot not healthy in time, rebooting");
                 let _ = ctx.services.reboot();
@@ -263,8 +283,18 @@ fn serve(ctx: &mut Ctx) -> Result<()> {
         match listener.accept() {
             Ok((stream, _)) => {
                 let _ = handle(ctx, stream);
+                last_activity = Instant::now();
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if confirmed
+                    && idle_exit_s > 0
+                    && last_activity.elapsed() >= Duration::from_secs(idle_exit_s)
+                {
+                    // Clients that find no socket ask the supervisor to start us again.
+                    let _ = std::fs::remove_file(&sock);
+                    eprintln!("dtt-updater: idle for {idle_exit_s} s, exiting");
+                    return Ok(());
+                }
                 std::thread::sleep(Duration::from_millis(500))
             }
             Err(e) => return Err(e.into()),

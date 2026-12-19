@@ -67,8 +67,42 @@ pub trait StateStore {
 }
 
 /// JSON file, replaced atomically (write, fsync, rename, fsync the directory).
+///
+/// Beside it, `pending` (an empty file) exists exactly while a slot install waits for its
+/// trial boot. The supervisor starts the on-demand updater at boot only when it is there
+/// (services.toml `boot_if_file`), so a trial is confirmed, or a fallback recorded, without
+/// the updater running on every boot.
 pub struct FileState {
     pub path: PathBuf,
+}
+
+impl FileState {
+    /// `pending` next to the state file.
+    pub fn marker(&self) -> PathBuf {
+        self.path.with_file_name("pending")
+    }
+
+    /// Makes the marker match `s.pending`. Written durably before the install arms the
+    /// trial (the caller saves state before the environment write).
+    pub fn sync_marker(&self, s: &State) -> Result<()> {
+        let m = self.marker();
+        if s.pending.is_some() {
+            if !m.exists() {
+                write_atomic(&m, b"")?;
+            }
+        } else {
+            match std::fs::remove_file(&m) {
+                Ok(()) => {
+                    if let Some(d) = m.parent().and_then(|d| std::fs::File::open(d).ok()) {
+                        let _ = d.sync_all();
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
 }
 
 impl StateStore for FileState {
@@ -85,7 +119,8 @@ impl StateStore for FileState {
         write_atomic(
             &self.path,
             &serde_json::to_vec_pretty(s).expect("serialise"),
-        )
+        )?;
+        self.sync_marker(s)
     }
 }
 

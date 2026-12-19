@@ -118,6 +118,55 @@ No Galileo value is known for this firmware.
 - Run `perfd gps --rate 10 --alternate gps_bds,gps_bds_glonass --every 60 --seconds 1800 --log /mnt/mmc/DTT/gnss.csv`. It logs a row a second with satellites used and in view per system, HDOP, GST accuracy and the time to the first valid fix after each switch.
 - The mode with more satellites used and lower HDOP, while still holding 10 Hz, becomes the Performance default (API.md §17.7). Until then the default is `chip`.
 
+## Above 10 Hz (GPS only?)
+
+The owner heard that the chip "goes past 10 Hz on GPS only". What the sources say (19 Dec 2026):
+- **Confirmed (vendor documents).** The AT6558R datasheet gives "定位更新率 1Hz (最大 10Hz)", and the AT6558 datasheet gives "Maximum 10Hz". The CASIC protocol specification lists `$PCAS02` intervals 1000, 500, 250, 200 and 100 ms only, and says nothing about a faster rate with fewer constellations. Its `$PCAS03` has eight fields (GGA, GLL, GSA, GSV, RMC, VTG, ZDA, TXT) and no GST.
+- **Hearsay.** A Bangle.js 2 forum user (AT6558, firmware V4.2.0.3, not our URANUS5 V5.3.0.0) reports that the binary CFG-RATE command accepted 1000, 500, 200, 100 and 50 ms ("yes, 20Hz!") and NACKed everything else. That is an ACK only: nobody counted 20 fixes a second.
+- **The likely source of "past 10 Hz on GPS only".** That rule is u-blox's. The M8 family is up to 18 Hz on one GNSS and 10 Hz on several. Nothing found says the same for CASIC chips.
+- **So:** possible, undocumented, and to be measured (on the bench the chip ignores `$PCAS02` at 50 and 40 ms: "Bench result" below). perf supports 20 and 25 Hz as an explicit profile (`rate 20|25 gps` on the mux, `gps rate 20|25` on perfd). It is GPS only and puts everything back afterwards. The mux's `measured_hz` shows whether the chip obeys.
+
+**Line load at 115200 baud (about 11,500 bytes/s)**, with a fix and estimated sentence lengths (GGA ~78, GLL ~50, GSA ~65 per system, RMC ~72 bytes, GSV ~70 per four satellites):
+
+| Sentences | Per epoch | 10 Hz | 20 Hz | 25 Hz |
+|---|---|---|---|---|
+| cardv's set, GPS + BeiDou (GSV every 2nd epoch) | ~540 B | 5.4 KB/s (47%) | 10.8 KB/s (94%) | too much |
+| cardv's set, GPS only | ~370 B | 3.7 KB/s | 7.4 KB/s (64%) | 9.3 KB/s (80%) |
+| high-rate profile: GGA, GSA, RMC, GSV every 5th epoch, GPS only | ~260 B | 2.6 KB/s | 5.2 KB/s (45%) | 6.5 KB/s (56%) |
+
+cardv's decimated copy is two epochs a second whatever the rate (`.000` and `.500`; at 25 Hz, `.000` only, since `.500` is not an epoch). It goes over the pty, which has no baud limit. GSV every fifth epoch still reaches cardv at 20 Hz. Without a fix the epochs carry no time; the mux then keeps one in rate/2, so cardv still gets about 2 Hz.
+
+**Bench check (`perf/camera/high-rate-check.sh`; result below).** Ten seconds each of 10 Hz in the chip's mode, 10 Hz GPS only, 20 Hz and 25 Hz in the profile, counting RMC a second, bytes a second and the mux's status. Then it checks that 2 Hz and `MO=GB` came back. The reboot afterwards is `dtt-supervisor ctl reboot`, after checking that there is no `FW_*.bin` on the card. The settings are volatile anyway.
+
+On lab15b, whose cardv-wrapper has the old mux, the check runs without a flash: `perf/camera/high-rate-standalone.sh`.
+1. Copy `/tmp/perfd`, the check and the runner first.
+2. Run `dtt-supervisor ctl stop cardv`. Stop only; never restart cardv in the same boot (CAMERA-ISSUES R4).
+3. The runner waits until cardv and cardv-wrapper are gone and `/dev/ttyS3` is the plain UART again.
+4. It starts `perfd mux`, a mux of its own. That mux sends `$PCAS01,5` at 9600 and moves to 115200, as cardv does.
+5. It runs the check, logging the SoC temperature (`TEMP_R`) before each step.
+6. It stops the mux, which puts back 2 Hz, cardv's sentence set and `$PCAS04,3`, then removes the `/tmp` files.
+7. Then `dtt-supervisor ctl reboot`.
+
+cardv is critical, so the supervisor lets the watchdog reset the board 300 s after it stops (`critical_down_reset_s`). From stop to reboot must therefore stay well under that: the runner waits at most 30 s and runs the mux for at most 120 s. cardv does not record meanwhile.
+
+**Is the no-fix rate a valid proxy?** Only one way round:
+- If the chip ignores `$PCAS02,50` without a fix, it is very unlikely to take it with one, because command parsing does not depend on the fix.
+- If it does output 20 epochs a second without a fix, that shows the command is taken and the mux, the line and cardv's copy cope. It does not show 20 real fixes a second. Without a fix the chip is not solving positions (no tracking or PVT load), and the sentences are about half as long.
+- A drive is needed. It has to show RMC a second with a valid fix, and that consecutive fixes are independent: speeds that change each epoch, not interpolated steps. It also has to measure bytes a second with full sentences.
+
+**Bench result (lab15b, 19 Dec 2026, 14:13 UTC; standalone runner, no fix, open antenna).** The chip ignores 50 and 40 ms. Stop to reboot took 75 s.
+
+| Step | RMC/s | Bytes/s | Lines/s | Mux status |
+|---|---|---|---|---|
+| before (`PCAS06,2`) | 2 | 470 | 12 | rate 2, `MO=GB` |
+| 10 Hz, chip's mode | 10 | 2,350 | 60 | measured 10.0 |
+| 10 Hz, GPS only | 10 | 1,810 | 45 | measured 10.0, constellation 1 |
+| 20 Hz, profile (`$PCAS02,50`) | 2 (4 in the first second) | 258–302 | 6–7 | measured 2.0, profile `gps_high_rate` |
+| 25 Hz, profile (`$PCAS02,40`) | 2 | 258–302 | 6–7 | measured 2.0, profile `gps_high_rate` |
+| after (`PCAS06,2`) | 2 | 470 | 12 | rate 2, `MO=GB`, profile `normal` |
+
+In the profile, the trimmed sentence set took (6–7 lines a second at 2 Hz: GGA, GSA and RMC each epoch, GSV every fifth), but the rate stayed at the 500 ms set before it. By the proxy argument above, `$PCAS02` below 100 ms is not worth a drive on this firmware (URANUS5 V5.3.0.0). The binary CFG-RATE that the Bangle.js report used is untried. With cardv stopped, the SoC went from 88 °C to 81 °C in 10 s and to 79 °C at 65 s.
+
 ## Display
 
 - `fbdev.ini`: 896×512, two buffers, GOP overlay; formats ARGB8888/4444/1555 with colour key.

@@ -13,9 +13,20 @@ import kotlinx.coroutines.flow.StateFlow
 interface CameraLink {
     /**
      * CDM association (API §3.2 step 3): exactly the SSID and BSSID from the QR code, or any DTT
-     * camera for the typed fallback. Throws [LinkException] on cancel or failure.
+     * camera for the typed fallback. For an exact target, an association this app already holds
+     * for that camera is returned with [Association.reused] set, without asking again
+     * ([CdmAssociations.reusable]). Throws [LinkException] on cancel or failure.
      */
     suspend fun associate(ui: AssociationUi, target: AssociationTarget): Association
+
+    /**
+     * This app's CDM associations. API 33+ gives ids and SSIDs; API 29–32 only the MAC addresses
+     * (id null, SSID empty).
+     */
+    fun associations(): List<Association>
+
+    /** Removes one of this app's associations; one that is already gone is ignored. */
+    fun disassociate(association: Association)
 
     /**
      * Requests the camera's hotspot as an app-only network: SSID + pinned BSSID + passphrase (the
@@ -37,7 +48,8 @@ interface CameraLink {
     fun hasAssociation(bssid: String): Boolean
 }
 
-data class Association(val id: Int?, val ssid: String, val bssid: String)
+/** A CDM association. [reused]: [CameraLink.associate] returned one the app already held. */
+data class Association(val id: Int?, val ssid: String, val bssid: String, val reused: Boolean = false)
 
 /** Which camera the CDM chooser looks for. */
 sealed interface AssociationTarget {

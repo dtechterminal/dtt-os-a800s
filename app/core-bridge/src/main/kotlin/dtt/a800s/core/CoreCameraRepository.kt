@@ -41,6 +41,13 @@ import dtt.a800s.camera.UpdatePackage
 import dtt.a800s.camera.UpdateState
 import dtt.a800s.camera.UpdateStatus
 import dtt.a800s.camera.VoiceStatus
+import dtt.a800s.camera.perf.LapLine
+import dtt.a800s.camera.perf.PerfExport
+import dtt.a800s.camera.perf.PerfPreset
+import dtt.a800s.camera.perf.PerfResultDetail
+import dtt.a800s.camera.perf.PerfResultsPage
+import dtt.a800s.camera.perf.PerfState
+import dtt.a800s.camera.perf.TestSetup
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.IncidentZip
 import dtt.a800s.camera.logic.PictureRules
@@ -227,12 +234,13 @@ class CoreCameraRepository(
 
     // ---- events (API §5) ----
 
-    override fun events(): Flow<CameraUpdate> = flow {
+    override fun events(performance: Boolean): Flow<CameraUpdate> = flow {
         var cursor = ResumeCursor(null, null)
         var status: Status? = null
         var failures = 0
         while (true) {
-            val socket: DttEventSocket = call { it.openEvents(cursor.takeIf { c -> c.stream != null }) }
+            val resume = cursor.takeIf { c -> c.stream != null }
+            val socket: DttEventSocket = call { if (performance) it.openEventsPerformance(resume) else it.openEvents(resume) }
             var reconnectNow = false
             try {
                 while (!reconnectNow) {
@@ -242,7 +250,7 @@ class CoreCameraRepository(
                     cursor = step.cursor
                     when (val s = step.step) {
                         is CursorStep.Snapshot -> {
-                            status = m.status ?: Status(null, null, null, null, null, null, null, null, null, null)
+                            status = m.status ?: Status(null, null, null, null, null, null, null, null, null, null, null)
                             emit(CameraUpdate.State(CoreMapping.state(status), lost = s.lost))
                         }
                         CursorStep.Apply -> when (m.msgType) {
@@ -253,6 +261,9 @@ class CoreCameraRepository(
                             MessageType.EVENT -> m.event?.let { e ->
                                 val at = CoreMapping.instant(m.time) ?: clock()
                                 emit(CameraUpdate.Event(CoreMapping.event(e.kind, at, e.historyId?.toLong()), status?.let(CoreMapping::state) ?: CameraState()))
+                            }
+                            MessageType.PERFORMANCE -> m.performance?.let { p ->
+                                emit(CameraUpdate.Performance(CorePerfMapping.sample(p), status?.let(CoreMapping::state) ?: CameraState()))
                             }
                             else -> Unit
                         }
@@ -279,6 +290,46 @@ class CoreCameraRepository(
     }
 
     override suspend fun status(): CameraState = call { CoreMapping.state(it.status()) }
+
+    // ---- performance (API §17) ----
+
+    override suspend fun performance(): PerfState = call { CorePerfMapping.section(it.performance()) }
+
+    override suspend fun performancePresets(): List<PerfPreset> = call { c -> c.performancePresets().map(CorePerfMapping::preset) }
+
+    override suspend fun setPerformanceTest(setup: TestSetup): TestSetup =
+        call { CorePerfMapping.test(it.setPerformanceTest(CorePerfMapping.test(setup))) }
+
+    override suspend fun performanceArm(setup: TestSetup?) = call { it.performanceArm(setup?.let(CorePerfMapping::test)) }
+
+    override suspend fun performanceCancel() = call { it.performanceCancel() }
+
+    override suspend fun performanceSpeedReset() = call { it.performanceSpeedReset() }
+
+    override suspend fun setPerformanceGpsMode(mode: String) = call { it.setPerformanceGpsMode(mode) }
+
+    override suspend fun lapLineSet(line: LapLine?, widthM: Double?): LapLine =
+        call { CorePerfMapping.line(it.lapLineSet(line?.let(CorePerfMapping::line), widthM)) }
+
+    override suspend fun lapLineClear() = call { it.lapLineClear() }
+
+    override suspend fun lapStart() = call { it.lapStart() }
+
+    override suspend fun lapStop(): String? = call { it.lapStop() }
+
+    override suspend fun lapReferenceSet(resultId: String, lap: Int?) = call { it.lapReferenceSet(resultId, lap?.toUInt()) }
+
+    override suspend fun lapReferenceClear() = call { it.lapReferenceClear() }
+
+    override suspend fun performanceResults(limit: Int, cursor: String?): PerfResultsPage =
+        call { CorePerfMapping.page(it.performanceResults(limit.coerceIn(1, 200).toUInt(), cursor)) }
+
+    override suspend fun performanceResult(id: String, maxPoints: Int): PerfResultDetail =
+        call { CorePerfMapping.detail(it.performanceResult(id, maxPoints.coerceAtLeast(2).toUInt())) }
+
+    override suspend fun deletePerformanceResult(id: String) = call { it.deletePerformanceResult(id) }
+
+    override suspend fun exportPerformanceResult(id: String, format: PerfExport): String = call { it.exportPerformanceResult(id, format.wire) }
 
     /** `GET /api/v1/events/history`, paged oldest first by the camera; returns the newest [limit] after [afterId]. */
     override suspend fun eventHistory(afterId: Long?, limit: Int): List<CameraEvent> = call { c ->

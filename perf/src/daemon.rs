@@ -77,15 +77,37 @@ pub struct Settings {
     /// Constellation mode name ([`crate::mux::MODES`]) or `chip`.
     #[serde(default = "chip")]
     pub gps_mode: String,
+    /// GPS rate while performance mode holds the chip: 10, or 20/25 for the mux's "GPS only,
+    /// high rate" profile (`rate N gps`; GPS only while held, `gps_mode` again afterwards).
+    #[serde(default = "ten")]
+    pub gps_rate_hz: u32,
 }
 
 fn chip() -> String {
     "chip".into()
 }
 
+fn ten() -> u32 {
+    10
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        Settings { gps_mode: chip() }
+        Settings {
+            gps_mode: chip(),
+            gps_rate_hz: ten(),
+        }
+    }
+}
+
+impl Settings {
+    /// The lease line for the mux (`rate 10`, `rate 20 gps`).
+    pub fn lease(&self) -> String {
+        if crate::mux::is_high_rate(self.gps_rate_hz) {
+            format!("rate {} gps", self.gps_rate_hz)
+        } else {
+            "rate 10".into()
+        }
     }
 }
 
@@ -612,23 +634,34 @@ impl Daemon {
                 match sub {
                     "mode" if arg == "chip" || crate::mux::mode_number(arg).is_some() => {
                         self.settings.gps_mode = arg.into();
-                        self.engine.set_gps_mode(arg);
-                        if let Some(p) = &self.opts.settings
-                            && let Ok(b) = serde_json::to_vec(&self.settings)
-                        {
-                            let tmp = p.with_extension("tmp");
-                            if std::fs::write(&tmp, b)
-                                .and_then(|()| std::fs::rename(&tmp, p))
-                                .is_err()
-                            {
-                                eprintln!("perfd: cannot save {}", p.display());
-                            }
+                        let high = self
+                            .gps
+                            .as_ref()
+                            .is_some_and(|g| crate::mux::is_high_rate(g.lease));
+                        if !high {
+                            self.engine.set_gps_mode(arg);
                         }
+                        self.save_settings();
                         self.gps_send_mode();
                         ok
                     }
+                    "rate" => match arg.parse::<u32>() {
+                        Ok(hz) if hz == 10 || crate::mux::is_high_rate(hz) => {
+                            self.settings.gps_rate_hz = hz;
+                            self.save_settings();
+                            // A held lease is sent again at the new rate.
+                            if let Some(g) = self.gps.as_mut()
+                                && g.lease != 0
+                            {
+                                g.lease = 1;
+                            }
+                            self.gps_lease();
+                            json!({"ok": true, "rate_hz": hz})
+                        }
+                        _ => bad("gps rate 10|20|25 (20 and 25: GPS only while held)"),
+                    },
                     _ => bad(
-                        "gps mode chip|gps|bds|gps_bds|glonass|gps_glonass|bds_glonass|gps_bds_glonass",
+                        "gps mode chip|gps|bds|gps_bds|glonass|gps_glonass|bds_glonass|gps_bds_glonass, or gps rate 10|20|25",
                     ),
                 }
             }
@@ -862,17 +895,44 @@ impl Daemon {
     }
 
     fn gps_lease(&mut self) {
-        let want = if self.engine.wants_sensors() { 10 } else { 0 };
+        let want = if self.engine.wants_sensors() {
+            self.settings.gps_rate_hz
+        } else {
+            0
+        };
         if let Some(g) = self.gps.as_mut()
             && g.lease != want
         {
-            if g.stream
-                .write_all(format!("rate {want}\n").as_bytes())
-                .is_ok()
-            {
+            let line = if want == 0 {
+                "rate 0".to_string()
+            } else {
+                self.settings.lease()
+            };
+            if g.stream.write_all(format!("{line}\n").as_bytes()).is_ok() {
                 g.lease = want;
+                // The section shows what the chip runs: GPS only while the high-rate lease holds.
+                let shown = if crate::mux::is_high_rate(want) {
+                    "gps"
+                } else {
+                    self.settings.gps_mode.as_str()
+                };
+                self.engine.set_gps_mode(shown);
             } else {
                 self.gps = None;
+            }
+        }
+    }
+
+    fn save_settings(&self) {
+        if let Some(p) = &self.opts.settings
+            && let Ok(b) = serde_json::to_vec(&self.settings)
+        {
+            let tmp = p.with_extension("tmp");
+            if std::fs::write(&tmp, b)
+                .and_then(|()| std::fs::rename(&tmp, p))
+                .is_err()
+            {
+                eprintln!("perfd: cannot save {}", p.display());
             }
         }
     }

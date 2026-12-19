@@ -40,6 +40,7 @@ fn performance_end_to_end() {
             trigger: None,
             accel_trigger_g: None,
             unit: None,
+            end_distance_m: None,
         })
         .unwrap();
     assert_eq!(t.kind, "accel");
@@ -49,6 +50,32 @@ fn performance_end_to_end() {
         api_code(c.lap_start().unwrap_err()),
         (409, "no_line".into())
     );
+    // A distance test (API.md §17.3): the quarter mile from a standing start.
+    let q = c
+        .set_performance_test(&TestSetup {
+            kind: "accel".into(),
+            preset: Some("custom".into()),
+            start_speed_mps: 0.0,
+            end_speed_mps: 0.0,
+            rollout: true,
+            trigger: None,
+            accel_trigger_g: None,
+            unit: Some("mph".into()),
+            end_distance_m: Some(402.336),
+        })
+        .unwrap();
+    assert_eq!(q.end_distance_m, Some(402.336));
+    assert_eq!(q.label(), "1/4 mile");
+    let rolling = TestSetup {
+        start_speed_mps: 10.0,
+        rollout: false,
+        ..q.clone()
+    };
+    assert_eq!(
+        api_code(c.set_performance_test(&rolling).unwrap_err()).0,
+        400
+    );
+    let t = c.set_performance_test(&t).unwrap();
     // Bad custom setup.
     let bad = TestSetup {
         kind: "accel".into(),
@@ -114,6 +141,12 @@ fn performance_end_to_end() {
     assert_eq!(item.quality, "good");
     let d = c.performance_result(&id, Some(50)).unwrap();
     assert!(d.trace.len() <= 50 && d.trace.len() > 10);
+    // The simulated straight falls 1 % (perf::sim::GRADE), and the trace carries altitude.
+    let slope = item.slope_pct.expect("slope");
+    assert!((slope + 1.0).abs() < 0.3, "slope {slope}");
+    assert!(item.elevation_change_m.unwrap() < 0.0);
+    assert!(item.trap_speed_mps.is_none());
+    assert!(d.trace.iter().all(|p| p.alt_m.is_some()));
     let csv = c.export_performance_result(&id, "csv").unwrap();
     assert!(csv.starts_with("time_utc,t_s,distance_m,"));
     let vbo = c.export_performance_result(&id, "vbo").unwrap();

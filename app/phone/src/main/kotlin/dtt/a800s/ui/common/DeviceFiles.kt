@@ -15,6 +15,8 @@ import java.io.File
 class DeviceFiles(private val context: Context) {
     val downloads: File get() = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir, "DTT").apply { mkdirs() }
     val packs: File get() = File(context.cacheDir, "packs").apply { mkdirs() }
+    /** Performance result cards and CSV/VBO exports, before they go to the share sheet. */
+    val perf: File get() = File(context.cacheDir, "perf").apply { mkdirs() }
 
     fun sink(file: File): ByteSink = FileSink(file)
 

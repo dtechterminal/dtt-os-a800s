@@ -45,10 +45,9 @@ rm -f "$TARGET_DIR/usr/sbin/dtt-lab-ui" "$TARGET_DIR/usr/sbin/dtt-stock-ui" "$TA
 #    dtt-supervisor starts every daemon. Remove them so nothing starts twice.
 rm -f "$TARGET_DIR"/etc/init.d/S[0-9][0-9]* "$TARGET_DIR/etc/init.d/rcK"
 
-# 3b. Samples and modules nothing uses: hostapd's 150 KB example config (netd
-#     writes the real one under /run), OpenSSL's legacy-algorithm provider.
+# 3b. Samples nothing uses: hostapd's 150 KB example config (netd writes the real one
+#     under /run).
 rm -f "$TARGET_DIR/etc/hostapd.conf" "$TARGET_DIR/etc/wpa_supplicant.conf"
-rm -rf "$TARGET_DIR/usr/lib/ossl-modules/legacy.so"
 # libnl's route, netfilter, xfrm and idiag libraries (1.3 MB) and the hostapd/wpa
 # control CLIs: hostapd, wpa_supplicant and iw need only libnl-3 and libnl-genl-3,
 # and netd talks to neither daemon's control socket (docs/CAMERA-ISSUES.md S9).
@@ -62,6 +61,25 @@ for f in "$TARGET_DIR"/usr/sbin/* "$TARGET_DIR"/usr/bin/* "$TARGET_DIR"/usr/lib/
 	if grep -aqE 'libnl-(route|nf|xfrm|idiag)-3\.so' "$f"; then
 		fail "$f needs a libnl library removed in 3b"
 	fi
+done
+
+# 3c. No OpenSSL and no WPA3 (owner, 19 Dec 2026): hostapd and wpa_supplicant use hostap's
+#     internal crypto, WPA2-PSK only. Nothing may link libssl or libcrypto, and neither daemon
+#     may have SAE. The markers are netd's (HOSTAPD_SAE_MARKER and SUPPLICANT_SAE_MARKER in
+#     netd/src/caps.rs): messages only SAE code prints. `sae_password` alone is no sign, 2.12
+#     names it without SAE too.
+if [ -n "$(ls "$TARGET_DIR"/usr/lib/libssl.so* "$TARGET_DIR"/usr/lib/libcrypto.so* 2>/dev/null)" ] ||
+	[ -e "$TARGET_DIR/usr/bin/openssl" ] || [ -d "$TARGET_DIR/etc/ssl" ]; then
+	fail "OpenSSL in the image (os/docker/inside.sh rebuilds the Wi-Fi daemons without it)"
+fi
+for f in "$TARGET_DIR"/usr/sbin/* "$TARGET_DIR"/usr/bin/* "$TARGET_DIR"/usr/lib/*.so* "$TARGET_DIR"/lib/*.so*; do
+	[ -f "$f" ] || continue
+	if grep -aqE 'lib(ssl|crypto)\.so\.[0-9]' "$f"; then fail "$f needs OpenSSL"; fi
+done
+for pair in "hostapd:Line %d: Invalid sae_password" "wpa_supplicant:RSN: using KEY_MGMT SAE"; do
+	f=$TARGET_DIR/usr/sbin/${pair%%:*}
+	[ -f "$f" ] || fail "$f missing"
+	if grep -aqF "${pair#*:}" "$f"; then fail "$f has WPA3-SAE (the image is WPA2-PSK only)"; fi
 done
 
 # 4. Paths the stock recorder expects (Phase 1 runs stock cardv, os/README.md

@@ -2,7 +2,9 @@
 
 Timed driving tests from the camera's GPS and accelerometer:
 - acceleration;
+- distance from a standing start (1/8, 1/4, 1/2 mile, custom), with the trap speed;
 - deceleration, with stopping distance and MFDD;
+- the road grade of each test from GPS altitude;
 - lap timing against a reference lap;
 - live, average and maximum speed;
 - per-clip telemetry sidecars for the app's video overlays.
@@ -17,7 +19,8 @@ Status (19 Dec 2026): built and tested on the host against a simulated GPS chip 
 |---|---|
 | `nmea` | NMEA parsing and the epoch assembler. RMC, GGA, GSA (per-system satellites used), GSV (in view), GST (accuracy) become one `Fix` per epoch |
 | `kin` | Pure kinematics: interpolated crossings, distance, quality grading (API.md §17.4) |
-| `run` | Pure acceleration and deceleration test logic: arming, start and end detection, rollout, the ECE R13 MFDD |
+| `run` | Pure acceleration, deceleration and distance test logic: arming, start and end detection, rollout, the ECE R13 MFDD |
+| `grade` | Road grade of a test from GPS altitude: `elevation_change_m`, `slope_pct` (API.md §17.3) |
 | `lap` | Pure lap timing: line crossings on a local tangent plane, best lap, the running delta at equal distance |
 | `accel` | The MC3413: register decode and a read-only `I2C_RDWR` reader. Mounting calibration: gravity at rest, then the forward axis from GPS acceleration |
 | `fusion` | GPS + accelerometer speed fusion, and re-timing on the fused trace |
@@ -83,7 +86,7 @@ Otherwise the chip stays at 2 Hz and the accelerometer is read at 8 Hz, only for
 
 **Results.** Stored as `DTT/Performance/<id>.json` plus `<id>.rows.csv`, written atomically. Never under the 70mai folders.
 
-**Settings.** Kept in `/data/perfd.json`, holding `gps_mode` (API.md §17.7).
+**Settings.** Kept in `/data/perfd.json`, holding `gps_mode` (API.md §17.7) and `gps_rate_hz` (10, or 20/25 for the GPS-only high-rate profile: `gps rate N` on the socket; GPS only only while performance mode holds the chip). Above 10 Hz, the fusion weighs each GPS speed by √(0.1 s / interval), so a second of 20 Hz fixes counts like a second of 10 Hz ones: the chip may interpolate above 10 Hz, and its fixes would then not be independent.
 
 ## Fusion
 
@@ -98,7 +101,7 @@ It improves the timing of speed crossings between GPS fixes. That matters most a
 
 What it does **not** do, without a gyroscope:
 - No better position, heading or lap-line crossings (laps use GPS positions).
-- No road-grade compensation: a slope reads as a little acceleration until the GPS update corrects it.
+- No road-grade compensation in the filter: a slope reads as a little acceleration until the GPS update corrects it. The grade of a saved test comes from GPS altitude instead (`grade`), and is reported, not applied.
 - It assumes the camera is fixed in its mount. A large change of the gravity vector (about 5°) makes it learn the axis again, and fusion is off until it has.
 - The output rate is the chip's ODR, 32 Hz, not the 100 Hz first asked for. Going faster would mean changing SRTFR, which belongs to cardv.
 - ±2 g full scale: kerb strikes clip.
@@ -130,6 +133,8 @@ Once running:
 - cardv's own `$P…` commands pass to the chip, except `$PCAS00`, `$PCAS02` and `$PCAS04`.
 - Every step rolls back on failure, so cardv keeps the real UART. The node is restored on exit.
 - Line speed: the chip starts at 9600 baud after power-on, and cardv switches it to 115200 with `$PCAS01,5` soon after it starts. The mux opens the UART at 9600, forwards cardv's `$PCAS01` at the old speed, then follows it. If no line with a good checksum arrives for 3 s, it tries the other of 9600 and 115200. The first lab15 image opened the UART at 115200: the mux got no lines, cardv got no GPS, and the chip never got the 2 Hz rate.
+
+`perfd mux` runs a mux of its own on the plain UART, for checks while cardv is stopped (`perf/camera/high-rate-standalone.sh`). It refuses while another mux or any process has the GPS, moves the chip to 115200 baud and serves `/tmp/gps.sock`. At most `--seconds` (default 150) later, or on SIGTERM, it puts back 2 Hz, cardv's sentence set and the chip's constellation mode.
 
 ## Camera checks
 

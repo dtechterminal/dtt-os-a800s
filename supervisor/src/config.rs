@@ -90,6 +90,27 @@ pub struct ServiceSpec {
     /// Start after these are running (or, for oneshots, finished). Stop order is the reverse.
     #[serde(default)]
     pub after: Vec<String>,
+    /// First start waits until this file exists (a readiness file, e.g. the recorder's
+    /// `/tmp/cardv_rec`), or until `wait_for_timeout_s` after the supervisor started.
+    /// Restarts and explicit `start`/`restart` requests do not wait for it.
+    #[serde(default)]
+    pub wait_for_file: Option<PathBuf>,
+    /// Give up waiting for `wait_for_file` this long after the supervisor started and
+    /// start anyway (0: wait as long as it takes).
+    #[serde(default)]
+    pub wait_for_timeout_s: u64,
+    /// First start waits this long after its `after` list is up and `wait_for_file`
+    /// has appeared (or timed out). Restarts do not wait again.
+    #[serde(default)]
+    pub start_delay_s: u64,
+    /// Not started at boot: only by `ctl start`/`restart` (from a caller with a
+    /// `[supervisor.control]` rule), or at boot when `boot_if_file` exists then.
+    #[serde(default)]
+    pub on_demand: bool,
+    /// For `on_demand` services: start at boot after all when this file exists when the
+    /// supervisor starts (dtt-updater: a slot install waiting for its trial boot).
+    #[serde(default)]
+    pub boot_if_file: Option<PathBuf>,
     #[serde(default = "default_stop_signal")]
     pub stop_signal: String,
     #[serde(default = "default_stop_timeout")]
@@ -212,6 +233,42 @@ impl Config {
             }
             if s.backoff_min_ms == 0 || s.backoff_max_ms < s.backoff_min_ms {
                 return Err(format!("{}: bad backoff", s.name));
+            }
+            if s.wait_for_timeout_s > 0 && s.wait_for_file.is_none() {
+                return Err(format!(
+                    "{}: wait_for_timeout_s needs wait_for_file",
+                    s.name
+                ));
+            }
+            if s.wait_for_file.as_ref().is_some_and(|p| !p.is_absolute())
+                || s.boot_if_file.as_ref().is_some_and(|p| !p.is_absolute())
+            {
+                return Err(format!("{}: file paths must be absolute", s.name));
+            }
+            if s.boot_if_file.is_some() && !s.on_demand {
+                return Err(format!("{}: boot_if_file needs on_demand", s.name));
+            }
+            if s.on_demand && (s.wait_for_file.is_some() || s.start_delay_s > 0) {
+                // An explicit start means now; a boot_if_file start has its own file.
+                return Err(format!(
+                    "{}: on_demand services take no wait_for_file or start_delay_s",
+                    s.name
+                ));
+            }
+            if s.on_demand && s.critical {
+                // A critical service that is not running counts against the watchdog.
+                return Err(format!(
+                    "{}: an on_demand service cannot be critical",
+                    s.name
+                ));
+            }
+            for a in &s.after {
+                if self.services.iter().any(|o| &o.name == a && o.on_demand) {
+                    return Err(format!(
+                        "{}: `after` names on_demand service {a}, which may never start",
+                        s.name
+                    ));
+                }
             }
         }
         Ok(())

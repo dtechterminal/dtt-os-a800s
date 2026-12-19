@@ -92,13 +92,30 @@ dtt_stock_bootcmd = <the stock bootcmd, kept for reference and manual recovery>
 ```
 
 - **Trial.** With `dtt_try=b3`, each boot decrements and saves the counter, then boots B. When it reaches empty, `dtt_t_` is a no-op and `run dtt_boot_${dtt_slot}` boots the confirmed slot. A slot that hangs uses its 3 tries, then falls back. A slot that fails to load (`bootm` returns) falls through to the next `run` in the same power cycle. A kernel panic reboots (`panic=5`).
-- **Confirm.** Linux knows its slot from `dtt.slot=` on the command line. `dtt-updater serve` confirms a trial when every critical service has been up for 60 s: one environment write sets `dtt_slot`, clears `dtt_try`, and records `dtt_counter`/`dtt_floor`. If the trial is not healthy after 300 s, it asks the supervisor to reboot, which spends a try.
+- **Confirm.** Linux knows its slot from `dtt.slot=` on the command line. The supervisor starts the updater at boot for this (see "On demand"). `dtt-updater serve` confirms a trial when every critical service has been up for 60 s: one environment write sets `dtt_slot`, clears `dtt_try`, and records `dtt_counter`/`dtt_floor`. If the trial is not healthy after 300 s, it asks the supervisor to reboot, which spends a try.
 - **Fallback.** `boot-check` at service start sees "running slot ≠ trial slot, no tries left", clears `pending` and reports `rolled_back` in `status`.
 - **Kernel.** Slot A boots the stock kernel in KERNEL, slot B the identical copy in RECOVERY (both 4 MiB; the uImage is 0x215217 bytes; the stock 0x240000 read stays). The kernel read length is not changed (D4).
 - **Never saved:** `bootargs` (built per boot). The env guard refuses any script that `saveenv`s after `setenv bootargs`.
 - **Environment writes.** There is a single environment copy (`fw_env.config`: `/dev/mtd5 0x0 0x20000 0x40000`, no redundant copy), so writes are kept to the minimum: `arm` once, one write per install, one per confirm. Each trial boot also writes once (U-Boot `saveenv`). Writes go through `fw_setenv -s` (one script, one write), after `FwEnvTool` checks that `fw_env.config` names the environment partition, and only that: sysfs name `ENV0`, 0x40000 bytes at 0x380000 (`guard::is_env_partition`). `fw_printenv` and `fw_setenv` keep their lock file in the updater's own `/run/dtt/updater` (`-l`), not in `/run`, which the updater cannot write.
 - **Lost environment.** U-Boot's built-in default environment has **no** `bootcmd` (`bootdelay=0 baudrate=115200 mtdids=... mtdparts=...`). A CRC failure means no autoboot, but the compiled-in SD-card upgrade check (`FW_DR2800.bin` + `FORCEUPD.txt`) still runs, so SD recovery still works (PLAN §8). PHASE0: confirm.
 - **`arm`** (first install only, run by the maintainer over the serial console or by the first slot update). It checks that slot A holds the image it was told (length and SHA-256), keeps the stock `bootcmd` in `dtt_stock_bootcmd`, and writes the variables above in one write.
+
+**Deferred: the exact-length rootfs read on SD install** (owner, 19 Dec 2026: not now; ENV is
+left alone). Until `arm` runs, the camera boots with the `bootcmd` 70mai's update script
+saved, which reads 0x780000 of `rootfs`, so the slot must stay under it (os/README.md "Sizes").
+The design, for when the slot needs more: our `FW_DR2800.bin` script (tools/fwpack `pack`)
+sets `bootcmd` the way 70mai's own script does (`setenv bootcmd '…; nand read.e 0x21000000
+rootfs <len>; …'`, the stock command with the slot's exact 2048-padded length in both reads)
+just before the `saveenv` it already does for `PackTime`: no extra write, ENV0 only, nothing
+of IPL, IPL_CUST, UBOOT, CIS or KEY_CUST. The stock `bootargs` already pass
+`initrd=0x21000000,0x900000`. The limit becomes the partition less two erase blocks for
+bad-block skipping, 0x8C0000 (+1.25 MiB), not 0x900000. The risk is the one every `saveenv`
+has: there is one environment copy, and power lost during the write leaves a bad CRC, so no
+autoboot (U-Boot's default environment has no `bootcmd`); the SD-card update check still
+runs, so an SD install recovers it. The same change from Linux (`arm`) would be one
+`fw_setenv -s`, then `fw_printenv` read back (CRC checked) and compared before any reboot,
+on DC power. D4 approves environment writes "from Linux", so the SD-script write needs the
+owner's approval; `tools/emu` must also check it against the stock U-Boot command parser.
 
 The U-Boot simulator in `tests/common/mod.rs` runs these variables exactly as the stock parser would (it panics on any other command). `tests/flow.rs` covers trial and confirm, a slot that hangs (3 tries then fallback), a slot that does not load (fallback in the same power cycle), and a data wipe.
 
@@ -186,6 +203,17 @@ Recommendation: generate the key on the offline computer, write an encrypted bac
 | `not_armed` | a slot update before the boot script is in the environment |
 | `io` | flash, file or environment I/O |
 | `rolled_back` | (`status.code` only) the last trial boot fell back |
+
+## On demand
+
+The updater does not run on a normal boot (supervisor/README.md "Boot tiers"). The supervisor starts `dtt-updater serve --idle-exit-s 120`:
+
+- when camweb asks for it (`{"op":"start","name":"updater"}`, rule `start:updater`) before it talks to the socket. camweb waits for `/run/dtt/updater.sock` to appear, and starts it again if a later connection fails;
+- at boot, when `/data/updater/pending` exists. `FileState` keeps that empty file exactly while `state.json` has `pending` (written, fsynced, before the environment write that arms the trial; removed when the trial is confirmed or its fallback recorded). `serve` also removes a marker left without a pending install.
+
+`--idle-exit-s N`: once no trial waits for confirmation and no request came in for N s, `serve` removes its socket and exits 0; `restart = "on-failure"` leaves it stopped. Without the flag it never exits (as before).
+
+If `/data` is lost during a trial (no marker, but `dtt_try` set), the updater does not start, the trial is not confirmed, and U-Boot falls back to the confirmed slot after its 3 tries: the safe direction.
 
 ## Socket (for camweb)
 

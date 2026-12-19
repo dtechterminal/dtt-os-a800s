@@ -1,15 +1,27 @@
 //! `perfd`: the Performance daemon (perf/README.md).
 //!
 //! ```text
-//! perfd [run] [--sd DIR] [--socket P] [--gps-socket P] [--recorder-socket P|none]
+//! perfd run [--sd DIR] [--socket P] [--gps-socket P] [--recorder-socket P|none]
 //!             [--powerd-socket P|none] [--settings F|none] [--socket-mode 660 --socket-group G]
 //!             [--accel on|off] [--sidecars on|off] [--clock-offset-s N]
+//!                                             the daemon; `run` is required: a bare `perfd`
+//!                                             prints usage (it once started the daemon against
+//!                                             cardv's mux when only a check was meant)
 //! perfd sim [--gps-socket P] [--speed X]     a simulated chip and mux (host development)
-//! perfd gps [--gps-socket P] [--rate 2|5|10] [--seconds N]
+//! perfd gps [--gps-socket P] [--rate 2|5|10|20|25] [--seconds N]
 //!           [--mode M | --alternate M1,M2 --every S] [--log FILE.csv] [--pcas BODY]...
 //!                                             fix rate, satellites and validity once a second;
 //!                                             cycles constellation modes and logs a CSV row a
-//!                                             second for comparing them on a drive
+//!                                             second for comparing them on a drive; 20 and
+//!                                             25 are the mux's GPS-only high-rate profile
+//!                                             (`rate N gps`), put back when perfd exits
+//! perfd mux [--uart /dev/ttyS3] [--gps-socket P] [--seconds N]
+//!                                             a GPS mux of its own on the plain UART, for checks
+//!                                             while cardv is stopped: the chip to 115200 baud,
+//!                                             serves the socket, puts back 2 Hz, cardv's
+//!                                             sentences and the chip's mode at the end (at most
+//!                                             --seconds, default 150: a stopped cardv resets the
+//!                                             board after 300 s)
 //! perfd accel [--rate HZ] [--seconds N]      MC3413 read rate: distinct samples a second,
 //!                                             transfer time, errors (read only)
 //! ```
@@ -33,12 +45,13 @@ extern "C" fn on_stop(_: libc::c_int) {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: perfd [run|sim|gps|accel] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
+        "usage: perfd run|sim|gps|mux|accel [--uart P] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
     );
     ExitCode::from(2)
 }
 
-fn main() -> ExitCode {
+// pub(crate): dtt/ (the camera's multi-call binary) includes this file as a module.
+pub(crate) fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut o = Opts::default();
     let mut pos = Vec::new();
@@ -49,6 +62,8 @@ fn main() -> ExitCode {
     let mut every = 60u64;
     let mut log = None;
     let mut pcas = Vec::new();
+    let mut uart = PathBuf::from("/dev/ttyS3");
+    let mut seconds_given = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -88,9 +103,13 @@ fn main() -> ExitCode {
                 Err(_) => return usage(),
             },
             "seconds" => match v.parse() {
-                Ok(n) => seconds = n,
+                Ok(n) => {
+                    seconds = n;
+                    seconds_given = true;
+                }
                 Err(_) => return usage(),
             },
+            "uart" => uart = v.into(),
             "mode" => modes = vec![v.clone()],
             "alternate" => modes = v.split(',').map(str::to_string).collect(),
             "every" => match v.parse() {
@@ -107,7 +126,10 @@ fn main() -> ExitCode {
         // SAFETY: the handler only stores to an atomic.
         unsafe { libc::signal(sig, on_stop as *const () as libc::sighandler_t) };
     }
-    match pos.first().map(String::as_str).unwrap_or("run") {
+    let Some(cmd) = pos.first() else {
+        return usage();
+    };
+    match cmd.as_str() {
         "run" => match Daemon::new(o) {
             Ok(mut d) => {
                 d.run(&STOP);
@@ -136,6 +158,11 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "accel" => accel(rate, seconds),
+        "mux" => mux(
+            uart,
+            o.gps_socket,
+            if seconds_given { seconds } else { 150 },
+        ),
         "gps" => gps(
             &o.gps_socket,
             &GpsOpts {
@@ -149,6 +176,34 @@ fn main() -> ExitCode {
         ),
         _ => usage(),
     }
+}
+
+/// `perfd mux`: [`perf::muxd::standalone`] until a signal or `seconds`, then
+/// [`perf::muxd::Mux::put_back`].
+fn mux(uart: PathBuf, socket: PathBuf, seconds: u64) -> ExitCode {
+    let cfg = perf::muxd::Config {
+        uart,
+        socket,
+        ..perf::muxd::Config::default()
+    };
+    let mut m = match perf::muxd::standalone(&cfg) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("perfd mux: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!(
+        "perfd mux: {} at 115200 baud, serving {} for at most {seconds} s",
+        cfg.uart.display(),
+        cfg.socket.display()
+    );
+    let end = Instant::now() + Duration::from_secs(seconds);
+    while !STOP.load(Ordering::Relaxed) && Instant::now() < end {
+        m.step(200);
+    }
+    m.put_back();
+    ExitCode::SUCCESS
 }
 
 /// Measures how fast the MC3413 can be read next to cardv's driver: polls the sample registers
@@ -310,7 +365,12 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
     };
     let mut cmd = String::from("subscribe\n");
     if o.rate > 0 {
-        cmd.push_str(&format!("rate {}\n", o.rate));
+        let profile = if perf::mux::is_high_rate(o.rate) {
+            " gps"
+        } else {
+            ""
+        };
+        cmd.push_str(&format!("rate {}{profile}\n", o.rate));
     }
     for p in &o.pcas {
         cmd.push_str(&format!("pcas {p}\n"));
@@ -328,13 +388,15 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
     let start = Instant::now();
     let mut next = start + Duration::from_secs(1);
     let (mut fixes, mut valid, mut bytes, mut lines) = (0u32, 0u32, 0usize, 0u32);
+    // RMC sentences a second: the chip's epoch rate, with or without a fix.
+    let mut rmc = 0u32;
     let mut last = None;
     // Mode cycling: index into `o.modes`, when it was switched, and the first valid fix after.
     let mut mode_i = None::<usize>;
     let mut switched = start;
     let mut ttf: Option<f64> = None;
     let every = Duration::from_secs(o.every.max(1));
-    println!("s mode fixes valid sats hdop acc_m bytes lines");
+    println!("s mode rmc fixes valid sats hdop acc_m bytes lines");
     while start.elapsed() < Duration::from_secs(o.seconds) && !STOP.load(Ordering::Relaxed) {
         if !o.modes.is_empty() && (mode_i.is_none() || switched.elapsed() >= every) {
             let i = mode_i.map_or(0, |i| (i + 1) % o.modes.len());
@@ -359,6 +421,7 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
                 }
                 bytes += n + 1;
                 lines += 1;
+                rmc += u32::from(l.get(3..6) == Some("RMC"));
                 if let Some(f) = asm.push(l.trim()) {
                     fixes += 1;
                     valid += u32::from(f.valid);
@@ -382,7 +445,7 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
                 .and_then(|f| f.acc_m)
                 .map_or("-".into(), |v| format!("{v:.1}"));
             println!(
-                "{} {mode} {fixes} {valid} {sats} {hdop} {acc} {bytes} {lines}",
+                "{} {mode} {rmc} {fixes} {valid} {sats} {hdop} {acc} {bytes} {lines}",
                 start.elapsed().as_secs(),
             );
             if let Some(file) = log.as_mut() {
@@ -405,8 +468,19 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
                 }
                 let _ = writeln!(file, "{row}");
             }
-            (fixes, valid, bytes, lines) = (0, 0, 0, 0);
+            (fixes, valid, bytes, lines, rmc) = (0, 0, 0, 0, 0);
             next += Duration::from_secs(1);
+        }
+    }
+    // The mux's own view of the run (measured rate, profile, what cardv got), on stderr.
+    if w.write_all(b"status\n").is_ok() {
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
+            let mut l = String::new();
+            if matches!(r.read_line(&mut l), Ok(n) if n > 0) && l.starts_with("{\"data\"") {
+                eprintln!("mux: {}", l.trim());
+                break;
+            }
         }
     }
     // Leave the mux in the mode it was in (`chip` re-sends the power-on mode).

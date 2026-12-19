@@ -73,6 +73,14 @@ import dtt.a800s.camera.logic.IncidentZip
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.camera.logic.VoicePacks
 import dtt.a800s.camera.logic.fmt
+import dtt.a800s.camera.perf.ClipRange
+import dtt.a800s.camera.perf.LapLine
+import dtt.a800s.camera.perf.PerfExport
+import dtt.a800s.camera.perf.PerfPreset
+import dtt.a800s.camera.perf.PerfResultDetail
+import dtt.a800s.camera.perf.PerfResultsPage
+import dtt.a800s.camera.perf.PerfState
+import dtt.a800s.camera.perf.TestSetup
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
@@ -201,6 +209,9 @@ class FakeCameraRepository(
     private val history = mutableListOf<CameraEvent>()
 
     private val clips: MutableList<Clip> = data.initialClips()
+
+    /** API §17: the simulated Performance service (perfd's stand-in). */
+    val perf = FakePerformance(scope, clock, zone, clipsAt = ::clipsAt)
     private val settingsValues = data.initialValues.toMutableMap()
     private var momentId = 6L
     private var updateStatus = UpdateStatus(UpdateState.IDLE, "0.2.4", 2)
@@ -208,6 +219,13 @@ class FakeCameraRepository(
     private var stillCounter = 0L
 
     init {
+        // The `performance` section follows the service; each saved result is a stored event.
+        scope.launch { perf.state.collect { p -> setSection { it.copy(performance = p) } } }
+        scope.launch {
+            perf.saved.collect { r ->
+                emitEvent(CameraEvent.PerformanceResult(clock(), ++historyId, r.id, r.kind, r.timeS, r.quality))
+            }
+        }
         for ((name, kind) in config.otherClients) {
             val kid = hex(8)
             clients[kid] = random.nextBytes(32)
@@ -523,8 +541,12 @@ class FakeCameraRepository(
         if (_display.value.pairingOpen) closePairingWindow()
     }
 
-    override fun events(): Flow<CameraUpdate> = channelFlow {
+    override fun events(performance: Boolean): Flow<CameraUpdate> = channelFlow {
         call(needsAuth = true)
+        if (performance && Feature.PERFORMANCE in features) {
+            perf.listen(true)
+            launch(start = CoroutineStart.UNDISPATCHED) { perf.samples.collect { send(CameraUpdate.Performance(it, _state.value)) } }
+        }
         setSection { it.copy(activity = it.activity!!.copy(eventClients = it.activity.eventClients + 1)) }
         // Subscribe before the snapshot goes out, so changes made in reaction to it are not lost.
         val relay = launch(start = CoroutineStart.UNDISPATCHED) { updates.collect { send(it) } }
@@ -539,7 +561,46 @@ class FakeCameraRepository(
             relay.cancel()
             ticker?.cancel()
             setSection { it.copy(activity = it.activity!!.copy(eventClients = max(0, it.activity.eventClients - 1))) }
+            if (performance && Feature.PERFORMANCE in features) perf.listen(false)
         }
+    }
+
+    // ---- §17 Performance ----
+
+    private suspend fun perfCall() {
+        call(needsAuth = true)
+        requireFeature(Feature.PERFORMANCE)
+    }
+
+    override suspend fun performance(): PerfState { perfCall(); return perf.state.value }
+    override suspend fun performancePresets(): List<PerfPreset> { perfCall(); return perf.presets() }
+    override suspend fun setPerformanceTest(setup: TestSetup): TestSetup { perfCall(); return perf.setTest(setup) }
+    override suspend fun performanceArm(setup: TestSetup?) { perfCall(); perf.arm(setup) }
+    override suspend fun performanceCancel() { perfCall(); perf.cancel() }
+    override suspend fun performanceSpeedReset() { perfCall(); perf.speedReset() }
+    override suspend fun setPerformanceGpsMode(mode: String) { perfCall(); perf.setGpsMode(mode) }
+    override suspend fun lapLineSet(line: LapLine?, widthM: Double?): LapLine { perfCall(); return perf.lineSet(line, widthM) }
+    override suspend fun lapLineClear() { perfCall(); perf.lineClear() }
+    override suspend fun lapStart() { perfCall(); perf.lapStart() }
+    override suspend fun lapStop(): String? { perfCall(); return perf.lapStop() }
+    override suspend fun lapReferenceSet(resultId: String, lap: Int?) { perfCall(); perf.referenceSet(resultId, lap) }
+    override suspend fun lapReferenceClear() { perfCall(); perf.referenceClear() }
+    override suspend fun performanceResults(limit: Int, cursor: String?): PerfResultsPage { perfCall(); return perf.list(limit, cursor) }
+    override suspend fun performanceResult(id: String, maxPoints: Int): PerfResultDetail { perfCall(); return perf.detail(id, maxPoints) }
+    override suspend fun deletePerformanceResult(id: String) { perfCall(); perf.delete(id) }
+    override suspend fun exportPerformanceResult(id: String, format: PerfExport): String { perfCall(); return perf.export(id, format) }
+
+    /** The newest front clip covering [start] (or the newest Normal clip): where a result is on video. */
+    private fun clipsAt(start: Instant, durationS: Double): List<ClipRange> {
+        val local = LocalDateTime.ofInstant(start, zone)
+        val all = synchronized(lock) { clips.toList() }
+        val clip = all.filter { it.category == ClipCategory.NORMAL }
+            .firstOrNull { c -> !local.isBefore(c.localTime) && local.isBefore(c.localTime.plusSeconds((c.durationS ?: 60.0).toLong())) }
+            ?: all.filter { it.category == ClipCategory.NORMAL }.maxByOrNull { it.localTime }
+            ?: return emptyList()
+        val from = Duration.between(clip.localTime, local).toMillis() / 1000.0
+        val inClip = if (from in 0.0..(clip.durationS ?: 60.0)) from else 10.0
+        return listOf(ClipRange(clip.id, maxOf(0.0, inClip - 2.0), minOf(clip.durationS ?: 60.0, inClip + durationS), -minOf(2.0, inClip)))
     }
 
     override suspend fun status(): CameraState {
