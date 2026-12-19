@@ -5,6 +5,7 @@
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
 //!               [--gsensor /dev/i2c-2|none] [--no-osd] [--lab-restart-front S]
+//!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
@@ -383,7 +384,12 @@ mod camera {
         std::fs::create_dir_all(&data)?;
         // The sensor mode is fixed at bring-up (`front_mode` applies on restart); everything
         // else the engine pushes live right after opening (EncoderControl::tune).
-        let settings = recorderd::settings::Settings::load(&data.join("recorderd.json"))?;
+        let mut settings = recorderd::settings::Settings::load(&data.join("recorderd.json"))?;
+        // Bench only: a sensor mode the settings do not offer (1080p60 while R11 is open).
+        if let Some(m) = a.value("--lab-front-mode") {
+            eprintln!("recorderd: --lab-front-mode {m}");
+            settings.front_mode = m;
+        }
         let mut bcfg = BackendConfig {
             front: recorderd::hal::sigmastar::FrontConfig::for_mode(&settings.front_mode),
             ..BackendConfig::default()
