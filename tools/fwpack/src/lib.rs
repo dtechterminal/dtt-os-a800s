@@ -2,4 +2,5 @@
 //! (tools/fwpack/README.md).
 
 pub mod image;
+pub mod lfs;
 pub mod vendor;

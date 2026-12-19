@@ -27,12 +27,16 @@ pub const SLOT_MAX: usize = 0x780000;
 /// every power-on without reaching the end of the script (19 Dec 2026).
 /// customer itself is 0x3E00000; its last 9 MiB are kept free for slot B.
 pub const VENDOR_MAX: usize = 0x2738000;
+/// The MISC partition (littlefs: U-Boot's boot logo and update pictures, `config.ini`).
+pub const MISC_MAX: usize = 0x480000;
 /// Every `fatload` must end at or below this, about 900 KiB under U-Boot's stack.
 pub const LOAD_END_MAX: u64 = 0x23A0_0000;
 
 /// Partitions this tool may write. Everything else (CIS, IPL*, UBOOT*, ENV
-/// layout, KEY_CUST, MISC, UBI) is never written by our images (PLAN §8).
-pub const ALLOWED_TARGETS: [&str; 4] = ["KERNEL", "RECOVERY", "rootfs", "customer"];
+/// layout, KEY_CUST, UBI) is never written by our images (PLAN §8). MISC only
+/// when the image carries a `misc.es` (our boot logo, owner 19 Dec 2026): every
+/// stock update rewrites MISC too, so stock firmware puts it back.
+pub const ALLOWED_TARGETS: [&str; 5] = ["KERNEL", "RECOVERY", "rootfs", "MISC", "customer"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
@@ -137,6 +141,8 @@ pub struct Inputs<'a> {
     pub slot: &'a [u8],
     /// The owner-local vendor squashfs (`dtt-fwpack vendor`).
     pub vendor: &'a [u8],
+    /// A littlefs image for MISC (`dtt-fwpack misc`), or `None` to leave MISC alone.
+    pub misc: Option<&'a [u8]>,
     /// 14 digits, YYYYMMDDhhmmss. Must be newer than the installed PackTime,
     /// or FORCEUPD.txt must be on the card.
     pub packtime: &'a str,
@@ -155,16 +161,43 @@ fn check_inputs(i: &Inputs) -> Result<(), String> {
     if i.vendor.get(..4) != Some(b"hsqs") {
         return Err("vendor image is not a squashfs".into());
     }
+    if let Some(m) = i.misc {
+        check_misc(m)?;
+    }
     for (what, len, max) in [
         ("kernel", i.kernel.len(), KERNEL_MAX),
         ("slot image", i.slot.len(), SLOT_MAX),
         ("vendor image", i.vendor.len(), VENDOR_MAX),
+        ("MISC image", i.misc.map_or(0, <[u8]>::len), MISC_MAX),
     ] {
         if len > max {
             return Err(format!("{what} is {len:#x} bytes, more than {max:#x}"));
         }
     }
     Ok(())
+}
+
+/// A MISC image must be littlefs our reader takes, with U-Boot's `config.ini` and the boot
+/// logo it names (`m_sLogoFile0`) present.
+pub fn check_misc(m: &[u8]) -> Result<(), String> {
+    let files = crate::lfs::read(m).map_err(|e| format!("MISC image: {e}"))?;
+    let ini = files
+        .get("config.ini")
+        .ok_or("MISC image has no config.ini (U-Boot's panel and logo settings)")?;
+    let ini = String::from_utf8_lossy(ini);
+    let logo = ini
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("m_sLogoFile0"))
+        .and_then(|r| r.trim().strip_prefix('='))
+        .map(|r| r.split(['#', ';']).next().unwrap_or("").trim().to_string())
+        .ok_or("MISC config.ini names no m_sLogoFile0")?;
+    match files.get(&logo) {
+        Some(j) if j.starts_with(&[0xff, 0xd8, 0xff]) => Ok(()),
+        Some(_) => Err(format!("MISC {logo} is not a JPEG")),
+        None => Err(format!(
+            "MISC has no {logo}, the boot logo config.ini names"
+        )),
+    }
 }
 
 /// The script must write only the allowed partitions and never touch the boot
@@ -238,14 +271,16 @@ pub fn check_packtime(script: &str) -> Result<(), String> {
 }
 
 /// Build an SD update image that writes the stock kernel to KERNEL and RECOVERY,
-/// our slot image to rootfs (slot A) and the vendor image to customer.
+/// our slot image to rootfs (slot A), the MISC image if given, and the vendor
+/// image to customer (the stock order).
 pub fn pack(i: &Inputs) -> Result<Vec<u8>, String> {
     check_inputs(i)?;
-    let parts: [(&str, &[u8]); 3] = [
-        ("kernel.es", i.kernel),
-        ("rootfs.es", i.slot),
-        ("customer.es", i.vendor),
-    ];
+    let mut parts: Vec<(&str, &[u8])> = vec![("kernel.es", i.kernel), ("rootfs.es", i.slot)];
+    if let Some(m) = i.misc {
+        parts.push(("misc.es", m));
+    }
+    parts.push(("customer.es", i.vendor));
+    let customer = parts.len() - 1;
     let mut offsets = Vec::new();
     let mut off = SCRIPT_AREA;
     for (_, d) in &parts {
@@ -276,8 +311,16 @@ pub fn pack(i: &Inputs) -> Result<Vec<u8>, String> {
         i.slot.len()
     );
     s += "setenv initrd_high 0x21000000\nsetenv initrd_size ${filesize}\nsetenv initrd_block 110\n";
+    if let Some(m) = i.misc {
+        s += "# File Partition: misc.es\n";
+        s += &load(2, 2);
+        s += &format!(
+            "nand erase.part MISC\nnand write.e {LOAD_ADDR} MISC {:#X}\n",
+            m.len()
+        );
+    }
     s += "# File Partition: customer.es\n";
-    s += &load(2, 2);
+    s += &load(customer, customer);
     s += &format!(
         "nand erase.part customer\nnand write.e {LOAD_ADDR} customer {:#X}\n",
         i.vendor.len()

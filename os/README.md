@@ -95,7 +95,7 @@ A later saving is to build hostapd and wpa_supplicant as one multicall binary, o
 | 7 | RECOVERY | 0x07C0000 | 4 MiB | stock kernel (identical copy), unchanged; boots slot B |
 | 8 | rootfs | 0x0BC0000 | 9 MiB | **slot A** (`slot.img`). The stock `bootcmd` boots it too |
 | 9 | KEY_CUST | 0x14C0000 | 0xA0000 | **never written** (per-unit factory data) |
-| 10 | MISC | 0x1560000 | 0x480000 | stock boot logo; untouched |
+| 10 | MISC | 0x1560000 | 0x480000 | littlefs: U-Boot's logos and `config.ini`; our power-on logo when packed with `--misc` (tools/fwpack/README.md), else untouched |
 | 11 | customer | 0x19E0000 | 53 MiB (of 62) | vendor read-only image (below) |
 | 12 | ROOTFS_B | 0x4EE0000 | 9 MiB | **slot B**: new, the last 9 MiB of the stock customer partition |
 | 13 | UBI | 0x57E0000 | 40 MiB | UBI: stock `edog`, `miservice`; new `dtt` (76 LEBs, 9.2 MiB; `/data` and `/pkg`) |

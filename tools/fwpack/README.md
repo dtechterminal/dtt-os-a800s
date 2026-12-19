@@ -52,11 +52,14 @@ is `voice/packs/en.dttvoice` (`voicegen pack`, voice/README.md).
 |---|---|---|
 | `kernel.es` | stock uImage (≤ 0x240000, the bootcmd read) | KERNEL, RECOVERY |
 | `rootfs.es` | our `os/out/slot.img` (≤ 0x780000) | rootfs (slot A) |
+| `misc.es` (only with `--misc`) | littlefs image from `dtt-fwpack misc` (≤ 0x480000) | MISC |
 | `customer.es` | vendor squashfs (≤ 0x2738000, the largest load U-Boot survives) | customer |
 | `set_config` | — | `setenv PackTime <the image's>`, then `saveenv` (initrd_high/size/block as stock) |
 
-Unlike a stock image, ours never writes CIS, IPL\*, UBOOT\*, KEY_CUST, MISC or
-UBI and does not set `bootargs`/`bootcmd`. It does set `PackTime`, explicitly, right
+Unlike a stock image, ours never writes CIS, IPL\*, UBOOT\*, KEY_CUST or UBI and
+does not set `bootargs`/`bootcmd`. It writes MISC only when given `--misc` (owner,
+19 Dec 2026: our power-on logo, as the 350d custom builds change MISC). Every stock
+update rewrites MISC as well, so stock firmware restores it. It does set `PackTime`, explicitly, right
 before the final `saveenv`. U-Boot updates only when the card's PackTime is
 newer than the env's. Stock U-Boot has a `setenv PackTime %s` of its own, but
 where it applies it is unknown. The owner's camera (modded U-Boot 1.0.19ww)
@@ -66,10 +69,23 @@ factory data on MISC and `/config`. Its env already matches stock 2.2.31ww
 (Phase 0 `fw_printenv`). `pack` reads the written file back and runs the
 same checks as `check`.
 
+`misc --stock STOCK.bin --file NAME=PATH…` builds that littlefs image (`src/lfs.rs`):
+the stock image's MISC files with each NAME replaced, laid out as the stock one
+(disk version 2.0, 128 KiB blocks, the directory in blocks 0 and 1, one block per
+file, commits ending on 0x400). NAME must already be a stock MISC file. The
+power-on logo is `boot0_480x854.jpg` (`config.ini` `[LOGO]` `m_sLogoFile0`, drawn
+by the `bootlogo 0 0 0 0` at the start of the stock bootcmd); ours is
+`os/board/a800s/misc/boot0_480x854.jpg`. `config.ini` and the rest come from the
+stock image at build time and are never in the repository (D9). On the owner's
+camera MISC holds exactly the 2.2.31ww stock files (read back 19 Dec 2026, same
+sha256 as stock's `misc.es`), so the panel settings U-Boot reads are unchanged.
+The output is checked by reading it back; littlefs-python 0.19.2 (littlefs 2.x)
+reads every file of it identically, as it does the stock image.
+
 `check` parses an image and verifies the trailer MD5 and file size, that every
 payload lies inside the file, and that the script is made only of allowed lines.
 Those are `fatload` to 0x21000000, `nand erase.part` / `nand write.e` to
-KERNEL, RECOVERY, rootfs or customer, the three initrd `setenv`s, `setenv
+KERNEL, RECOVERY, rootfs, MISC or customer, the three initrd `setenv`s, `setenv
 PackTime` to the header's own value, and `saveenv`. It also checks that the
 script ends with `setenv PackTime <header PackTime>` and `saveenv`.
 `phase0-host fwcheck` is an independent second check.

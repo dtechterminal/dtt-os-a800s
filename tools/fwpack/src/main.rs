@@ -1,8 +1,9 @@
 //! dtt-fwpack vendor STOCK_FW.bin OUTDIR [--voice PACK.dttvoice]
-//! dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--packtime YYYYMMDDhhmmss] -o FW_DR2800.bin
+//! dtt-fwpack misc --stock STOCK_FW.bin --file NAME=PATH… -o misc.img
+//! dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--misc misc.img] [--packtime YYYYMMDDhhmmss] -o FW_DR2800.bin
 //! dtt-fwpack check FW_DR2800.bin
 
-use fwpack::{image, vendor};
+use fwpack::{image, lfs, vendor};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -11,10 +12,15 @@ const USAGE: &str = "usage:
   dtt-fwpack vendor STOCK_FW.bin OUTDIR [--voice PACK.dttvoice]
       build OUTDIR/vendor.sqfs (stock customer + .vendor/) from the owner's stock image;
       --voice adds PACK as the built-in voice pack, /customer/.dtt/voice/en.dttvoice
-  dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--packtime N] -o OUT.bin
-      build an SD update image: stock kernel -> KERNEL+RECOVERY, slot.img -> rootfs, vendor -> customer
+  dtt-fwpack misc --stock STOCK_FW.bin --file NAME=PATH [--file NAME=PATH]… -o misc.img
+      build a MISC littlefs image: the stock image's MISC files, each NAME replaced by PATH
+      (NAME must be one of them, e.g. boot0_480x854.jpg, the power-on logo)
+  dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--misc misc.img] [--packtime N] -o OUT.bin
+      build an SD update image: stock kernel -> KERNEL+RECOVERY, slot.img -> rootfs,
+      misc.img -> MISC (only with --misc), vendor -> customer
   dtt-fwpack check IMAGE.bin
-      parse an image, verify its MYMD5 trailer and that it writes only KERNEL, RECOVERY, rootfs, customer";
+      parse an image, verify its MYMD5 trailer and that it writes only KERNEL, RECOVERY, rootfs,
+      MISC (a littlefs image with config.ini and its boot logo), customer";
 
 fn read(p: &str) -> Result<Vec<u8>, String> {
     std::fs::read(p).map_err(|e| format!("{p}: {e}"))
@@ -189,6 +195,59 @@ fn packtime_now() -> String {
     )
 }
 
+fn cmd_misc(args: &[String]) -> Result<(), String> {
+    let get = |k: &str| {
+        args.iter()
+            .position(|a| a == k)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+            .ok_or_else(|| format!("missing {k}\n{USAGE}"))
+    };
+    let (simg, sp) = stock(&get("--stock")?)?;
+    let out = get("-o")?;
+    let mut files = lfs::read(image::payload(&simg, &sp, "misc.es")?)
+        .map_err(|e| format!("stock MISC: {e}"))?;
+    let mut replaced = Vec::new();
+    for w in args.windows(2).filter(|w| w[0] == "--file") {
+        let (name, path) = w[1]
+            .split_once('=')
+            .ok_or_else(|| format!("--file wants NAME=PATH, got {:?}", w[1]))?;
+        if !files.contains_key(name) {
+            return Err(format!(
+                "{name} is not a stock MISC file ({})",
+                files.keys().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        files.insert(name.to_string(), read(path)?);
+        replaced.push(name.to_string());
+    }
+    if replaced.is_empty() {
+        return Err(format!("no --file given\n{USAGE}"));
+    }
+    let img = lfs::build(&files)?;
+    image::check_misc(&img)?;
+    if lfs::read(&img)? != files {
+        return Err("MISC image does not read back identically".into());
+    }
+    std::fs::write(&out, &img).map_err(|e| format!("{out}: {e}"))?;
+    println!(
+        "{out}: {} bytes, littlefs {} blocks of {:#x}, sha256 {}",
+        img.len(),
+        img.len() / lfs::BLOCK,
+        lfs::BLOCK,
+        sha256(&img)
+    );
+    for (n, d) in &files {
+        let from = if replaced.contains(n) {
+            "ours "
+        } else {
+            "stock"
+        };
+        println!("  {from} {n:20} {:7} bytes  sha256 {}", d.len(), sha256(d));
+    }
+    Ok(())
+}
+
 fn cmd_check(path: &str) -> Result<(), String> {
     let img = read(path)?;
     let p = image::parse(&img)?;
@@ -217,6 +276,13 @@ fn cmd_check(path: &str) -> Result<(), String> {
         "script saves PackTime {} before saveenv: ok (the next power-on does not update again)",
         p.packtime
     );
+    if let Ok(m) = image::payload(&img, &p, "misc.es") {
+        image::check_misc(m)?;
+        println!("MISC littlefs: ok, config.ini and its boot logo present");
+        for (n, d) in lfs::read(m)? {
+            println!("  {n:20} {:7} bytes  sha256 {}", d.len(), sha256(&d));
+        }
+    }
     Ok(())
 }
 
@@ -232,12 +298,14 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     let kernel = image::payload(&simg, &sp, "kernel.es")?;
     let slot = read(&need("--slot")?)?;
     let vend = read(&need("--vendor")?)?;
+    let misc = get("--misc").map(|p| read(&p)).transpose()?;
     let packtime = get("--packtime").unwrap_or_else(packtime_now);
     let out = need("-o")?;
     let img = image::pack(&image::Inputs {
         kernel,
         slot: &slot,
         vendor: &vend,
+        misc: misc.as_deref(),
         packtime: &packtime,
     })?;
     // Read our own output back the way U-Boot would before writing it.
@@ -245,11 +313,15 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     image::check_trailer(&img)?;
     image::check_script(&p.script)?;
     image::check_packtime(&p.script)?;
-    for (name, want) in [
+    let mut want: Vec<(&str, &[u8])> = vec![
         ("kernel.es", kernel),
         ("rootfs.es", &slot[..]),
         ("customer.es", &vend[..]),
-    ] {
+    ];
+    if let Some(m) = &misc {
+        want.push(("misc.es", m));
+    }
+    for (name, want) in want {
         if image::payload(&img, &p, name)? != want {
             return Err(format!("{name} does not read back identically"));
         }
@@ -267,7 +339,18 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     );
     println!("  slot    {:#x} -> rootfs (slot A)", slot.len());
     println!("  vendor  {:#x} -> customer", vend.len());
-    println!("  never written: CIS, IPL*, UBOOT*, KEY_CUST, MISC, UBI, the partition table");
+    match &misc {
+        Some(m) => {
+            println!(
+                "  misc    {:#x} -> MISC (boot logo; stock firmware rewrites it too)",
+                m.len()
+            );
+            println!("  never written: CIS, IPL*, UBOOT*, KEY_CUST, UBI, the partition table");
+        }
+        None => {
+            println!("  never written: CIS, IPL*, UBOOT*, KEY_CUST, MISC, UBI, the partition table")
+        }
+    }
     Ok(())
 }
 
@@ -278,6 +361,7 @@ fn main() -> ExitCode {
         Some("vendor") if a.len() == 5 && a[3] == "--voice" => {
             cmd_vendor(&a[1], &a[2], Some(&a[4]))
         }
+        Some("misc") => cmd_misc(&a[1..]),
         Some("pack") => cmd_pack(&a[1..]),
         Some("check") if a.len() == 2 => cmd_check(&a[1]),
         _ => {

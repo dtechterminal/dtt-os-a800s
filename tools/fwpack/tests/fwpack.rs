@@ -27,6 +27,7 @@ fn packed() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         kernel: &k,
         slot: &s,
         vendor: &v,
+        misc: None,
         packtime: "20261218203000",
     })
     .unwrap();
@@ -136,7 +137,6 @@ fn check_script_refuses_dangerous_lines() {
         "setenv forceupd 0",
         "mtdparts del CIS",
         "nand erase.part KEY_CUST",
-        "nand erase.part MISC",
         "nand write.e 0x22000000 KERNEL 0x10",
         "nand erase.chip",
     ] {
@@ -146,6 +146,73 @@ fn check_script_refuses_dangerous_lines() {
         );
         assert!(image::check_script(&s).is_err(), "accepted: {l}");
     }
+}
+
+/// A synthetic MISC image: our own config.ini naming a logo, and the logo.
+fn misc(logo: &[u8]) -> Vec<u8> {
+    let mut f = std::collections::BTreeMap::new();
+    f.insert(
+        "config.ini".to_string(),
+        b"[LOGO]\nm_sLogoFile0 = boot0_480x854.jpg ; boot\n".to_vec(),
+    );
+    f.insert("boot0_480x854.jpg".to_string(), logo.to_vec());
+    fwpack::lfs::build(&f).unwrap()
+}
+
+#[test]
+fn misc_goes_between_rootfs_and_customer_as_in_stock() {
+    let (k, s, v) = (kernel(0x215217), slot(0x6A7000), vend(0x2700123));
+    let m = misc(&[0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+    let img = image::pack(&Inputs {
+        kernel: &k,
+        slot: &s,
+        vendor: &v,
+        misc: Some(&m),
+        packtime: "20261219140000",
+    })
+    .unwrap();
+    let p = image::parse(&img).unwrap();
+    let names: Vec<&str> = p.sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["kernel.es", "rootfs.es", "misc.es", "customer.es"]);
+    assert_eq!(image::payload(&img, &p, "misc.es").unwrap(), &m[..]);
+    assert_eq!(image::payload(&img, &p, "customer.es").unwrap(), &v[..]);
+    assert!(p.script.contains(&format!(
+        "nand erase.part MISC\nnand write.e 0x21000000 MISC {:#X}\n",
+        m.len()
+    )));
+    image::check_script(&p.script).unwrap();
+    image::check_packtime(&p.script).unwrap();
+    image::check_trailer(&img).unwrap();
+    // Still never the boot chain, KEY_CUST or UBI.
+    for bad in [
+        "IPL", "UBOOT", "CIS", "KEY_CUST", "UBI", "mtdparts", "bootcmd",
+    ] {
+        assert!(!p.script.contains(bad), "{bad}");
+    }
+}
+
+#[test]
+fn misc_must_be_littlefs_with_its_boot_logo() {
+    let (k, s, v) = (kernel(0x1000), slot(0x1000), vend(0x1000));
+    let ok = |m: &[u8]| {
+        image::pack(&Inputs {
+            kernel: &k,
+            slot: &s,
+            vendor: &v,
+            misc: Some(m),
+            packtime: "20261219140000",
+        })
+        .is_ok()
+    };
+    assert!(ok(&misc(&[0xff, 0xd8, 0xff, 0xdb])));
+    assert!(!ok(&misc(b"not a jpeg")), "logo not a JPEG");
+    assert!(!ok(&vec![0xff; 0x60000]), "not littlefs");
+    let mut f = std::collections::BTreeMap::new();
+    f.insert("boot0_480x854.jpg".to_string(), vec![0xff, 0xd8, 0xff]);
+    assert!(!ok(&fwpack::lfs::build(&f).unwrap()), "no config.ini");
+    let mut big = misc(&[0xff, 0xd8, 0xff, 0xdb]);
+    big.resize(image::MISC_MAX + 0x20000, 0xff);
+    assert!(!ok(&big), "over the MISC partition");
 }
 
 #[test]
@@ -163,6 +230,7 @@ fn pack_refuses_bad_inputs() {
             kernel: k,
             slot: s,
             vendor: v,
+            misc: None,
             packtime: t,
         })
         .is_ok()
