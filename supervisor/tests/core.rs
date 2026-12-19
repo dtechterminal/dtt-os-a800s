@@ -387,6 +387,47 @@ fn shipped_phase1_services_file_parses() {
     }
 }
 
+/// The DTT_LAB_RECORDER=1 lab image (os/board/a800s/debug-sdlog/lab-recorder-services):
+/// recorderd in place of cardv, no stockbridge, and a file the supervisor accepts.
+#[test]
+fn lab_recorder_services_file_parses() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let mut text =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/etc/dtt/services.toml")).unwrap();
+    text += &std::fs::read_to_string(format!("{os}/debug-sdlog/services-lab.toml")).unwrap();
+    let dir = std::env::temp_dir().join(format!("lab-recorder-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("services.toml");
+    std::fs::write(&input, text).unwrap();
+    let out = std::process::Command::new("sh")
+        .arg(format!("{os}/debug-sdlog/lab-recorder-services"))
+        .arg(&input)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let c = Config::parse(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    let names: Vec<_> = c.services.iter().map(|s| s.name.as_str()).collect();
+    for n in ["recorderd", "ui", "netd", "camweb", "updater", "debug-sshd"] {
+        assert!(names.contains(&n), "{n}");
+    }
+    for n in ["cardv", "stockbridge"] {
+        assert!(!names.contains(&n), "{n}");
+    }
+    let rec = c.services.iter().find(|s| s.name == "recorderd").unwrap();
+    assert!(!rec.critical);
+    assert_eq!(rec.exec, ["/bin/sh", "/usr/sbin/dtt-lab-recorderd"]);
+    assert!(
+        c.services
+            .iter()
+            .all(|s| !s.after.iter().any(|a| a == "cardv" || a == "stockbridge"))
+    );
+}
+
 #[test]
 fn control_rules_limit_unprivileged_callers() {
     let cfg = Config::parse(

@@ -114,6 +114,18 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 			grep -q '^ *"/usr/bin/cardv-wrapper", "--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml" ||
 				fail "lab: --gps-mux not added to cardv"
 		fi
+		# recorderd in place of cardv (debug-sdlog/lab-recorder-services; CAMERA-ISSUES R8: burn-in
+		# only in a boot where cardv never ran). recorderd itself comes from the card, not the image.
+		if [ "${DTT_LAB_RECORDER:-0}" = 1 ]; then
+			install -m 0755 "$DBG_DIR/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-recorderd"
+			sh "$DBG_DIR/lab-recorder-services" "$TARGET_DIR/etc/dtt/services.toml" > "$TARGET_DIR/etc/dtt/services.toml.new"
+			mv "$TARGET_DIR/etc/dtt/services.toml.new" "$TARGET_DIR/etc/dtt/services.toml"
+			grep -q '^name = "recorderd"$' "$TARGET_DIR/etc/dtt/services.toml" &&
+				! grep -q '^name = "cardv"$' "$TARGET_DIR/etc/dtt/services.toml" ||
+				fail "lab: recorderd did not replace cardv"
+		else
+			rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd"
+		fi
 	fi
 else
 	# Buildroot never removes files from the target dir: a debug build before
@@ -129,6 +141,12 @@ fi
 # (Not a plain "--gps-mux" grep: the commented-out perfd block in services.toml mentions it.)
 if [ $LAB = 0 ] && grep -q '^ *"/usr/bin/cardv-wrapper", "--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml"; then
 	fail "the GPS mux is on in an image that is not a lab image"
+fi
+if [ $LAB = 0 ]; then
+	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd"
+	if grep -q '^name = "recorderd"$' "$TARGET_DIR/etc/dtt/services.toml"; then
+		fail "recorderd replaces cardv in an image that is not a lab image"
+	fi
 fi
 
 # 5. Release identity read by dtt-updater (current version and counter).

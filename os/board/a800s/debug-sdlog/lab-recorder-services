@@ -1,0 +1,51 @@
+#!/bin/sh
+# lab-recorder-services SERVICES_TOML: prints SERVICES_TOML with recorderd recording in place
+# of cardv, for lab images built with DTT_LAB_RECORDER=1 (os/README.md "Debug image: lab
+# access"). cardv never starts in such a boot, so recorderd's burn-in regions are safe
+# (docs/CAMERA-ISSUES.md R8).
+#
+# - The `cardv` service is replaced by `recorderd` (/usr/sbin/dtt-lab-recorderd: vendor
+#   bring-up, SD mount, recorderd from the card). Not critical and never restarted: a second
+#   MI start after a crashed recorderd is not known to be safe (R5, R8), and the camera stays
+#   reachable over SSH while it is down.
+# - `stockbridge` (Phase 1 stand-in that serves /tmp/recorderd.sock from cardv's files) goes:
+#   recorderd serves that socket itself.
+# - `after = ["cardv"]` and the `restart:cardv` control rule follow the rename.
+# Comment lines directly above a dropped service go with it. POSIX awk only (the tests run
+# it on the build machine).
+set -eu
+[ $# -eq 1 ] || { echo "usage: $0 SERVICES_TOML" >&2; exit 2; }
+awk '
+function flush() {
+	if (blk != "") {
+		if (name == "cardv") {
+			printf "%s", rec
+		} else if (name != "stockbridge") {
+			printf "%s", blk
+		}
+	}
+	blk = ""; name = ""
+}
+BEGIN {
+	rec = "# Lab image with DTT_LAB_RECORDER=1 (debug-sdlog/lab-recorder-services): recorderd\n"
+	rec = rec "# records instead of cardv, from the card (/mnt/mmc/dtt-lab/recorderd).\n"
+	rec = rec "[[service]]\n"
+	rec = rec "name = \"recorderd\"\n"
+	rec = rec "exec = [\"/bin/sh\", \"/usr/sbin/dtt-lab-recorderd\"]\n"
+	rec = rec "env = [\"LD_LIBRARY_PATH=/customer/.vendor/lib\"]\n"
+	rec = rec "restart = \"never\"\n"
+	rec = rec "stop_timeout_s = 15\n\n"
+}
+/^\[\[service\]\]/ { flush(); blk = pend $0 "\n"; pend = ""; next }
+/^[ \t]*#/ || /^[ \t]*$/ { pend = pend $0 "\n"; next }
+{
+	blk = blk pend; pend = ""
+	if ($0 ~ /^name = "[^"]*"$/ && name == "") {
+		name = $0; sub(/^name = "/, "", name); sub(/"$/, "", name)
+	}
+	gsub(/after = \["cardv"\]/, "after = [\"recorderd\"]")
+	gsub(/"restart:cardv"/, "\"restart:recorderd\"")
+	blk = blk $0 "\n"
+}
+END { flush(); printf "%s", pend }
+' "$1"

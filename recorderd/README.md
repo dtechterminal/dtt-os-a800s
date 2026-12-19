@@ -444,7 +444,8 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
   4K redraw. The performance overlay (G-circle, lap timer) is not built yet.
 - **Never after a killed cardv in the same boot** (CAMERA-ISSUES R8): the first bench run with
   regions (run20) hit a kernel BUG in mi_rgn and the board reset. Burn-in is tested only in a
-  boot where cardv never ran, i.e. a lab image that starts recorderd instead of cardv.
+  boot where cardv never ran: a lab image built with `DTT_LAB_RECORDER=1` (os/README.md "Debug
+  image: lab access"), which runs recorderd from `/mnt/mmc/dtt-lab/recorderd` in cardv's place.
 
 ### Cutover: what can go once recorderd replaces cardv
 
