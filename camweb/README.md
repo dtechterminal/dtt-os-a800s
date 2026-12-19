@@ -379,8 +379,8 @@ With `-recorderd /tmp/recorderd.sock` (the recorder switch's services file, os/R
 
 | Route | recorderd op |
 |---|---|
-| `GET /api/v1/settings` | `settings_get`: recorderd's schema and typed values (its burn-in ids replace the clip `watermark`), plus camweb's `web_on_home_wifi` |
-| `PATCH /api/v1/settings` | `settings_patch` (all-or-nothing); `web_on_home_wifi` is applied only after recorderd accepted the rest |
+| `GET /api/v1/settings` | `settings_get`: recorderd's schema and typed values (its burn-in ids replace the clip `watermark`), plus camweb's `web_on_home_wifi` and `speedcam_*` |
+| `PATCH /api/v1/settings` | `settings_patch` (all-or-nothing); `speedcam_*` are checked first and never sent to recorderd; they and `web_on_home_wifi` are applied only after recorderd accepted the rest |
 | `POST /api/v1/actions/record_start`, `record_stop`, `photo`, `format_sd` | `action` (`reboot` and `factory_reset` stay camweb's; recorderd's settings survive a factory reset for now) |
 | `POST/GET /api/v1/moments`, `POST /api/v1/files/not-event` | `mark`, `moments`, `not_event` |
 | `POST /api/v1/files/delete` | `delete` (recorderd owns the card and knows its open files) |

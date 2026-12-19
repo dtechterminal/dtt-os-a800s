@@ -218,6 +218,7 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
             WEB_ON_HOME_WIFI.into(),
             if web { "ON" } else { "OFF" }.into(),
         );
+        speedcam_settings(s, &mut schema, &mut values);
         return ok(&json!({"schema": schema, "values": values}));
     }
     let dump = s
@@ -242,13 +243,30 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
         watermark::SETTING.into(),
         on_off_str(watermark::is_on(&s.v1.cfg.data_dir)).into(),
     );
+    speedcam_settings(s, &mut schema, &mut values);
+    ok(&json!({"schema": schema, "values": values}))
+}
+
+/// The speed-camera settings (camweb's own, read by speedcamd, whichever recorder runs).
+fn speedcam_settings(s: &AppState, schema: &mut Vec<Value>, values: &mut Map<String, Value>) {
     if s.v1.has("speedcams") {
         schema.extend(speedcams::schema());
         for (id, v) in speedcams::values(&s.v1.speedcams.settings()) {
             values.insert(id.into(), v.into());
         }
     }
-    ok(&json!({"schema": schema, "values": values}))
+}
+
+/// The `&'static` id of a speed-camera setting.
+fn speedcam_id(id: &str) -> &'static str {
+    [
+        dtt_core::speedcams::SETTING_ALERTS,
+        dtt_core::speedcams::SETTING_VOLUME,
+        dtt_core::speedcams::SETTING_TYPES,
+    ]
+    .into_iter()
+    .find(|k| *k == id)
+    .expect("is_setting")
 }
 
 fn web_on_home_wifi_schema() -> Value {
@@ -277,6 +295,37 @@ fn patch_recorderd(
                 .details(json!({"errors": [{"id": WEB_ON_HOME_WIFI, "code": "invalid_value", "message": "ON or OFF"}]})));
         }
     };
+    // Speed-camera settings stay with camweb (speedcamd reads them): checked before anything
+    // goes to recorderd, applied after it took its part.
+    let mut sc_plan: Vec<(&str, String)> = Vec::new();
+    if s.v1.has("speedcams") {
+        let ids: Vec<String> = values
+            .keys()
+            .filter(|k| speedcams::is_setting(k))
+            .cloned()
+            .collect();
+        let mut errors = Vec::new();
+        for id in ids {
+            let v = values.remove(&id).unwrap_or(Value::Null);
+            match v.as_str().map(|val| (val, speedcams::validate(&id, val))) {
+                Some((val, Ok(()))) => sc_plan.push((speedcam_id(&id), val.to_owned())),
+                Some((_, Err(m))) => {
+                    errors.push(json!({"id": id, "code": "invalid_value", "message": m}))
+                }
+                None => errors.push(
+                    json!({"id": id, "code": "invalid_value", "message": "value must be a string"}),
+                ),
+            }
+        }
+        if !errors.is_empty() {
+            return Err(ApiError::new(
+                400,
+                "invalid_value",
+                "invalid settings; nothing was applied",
+            )
+            .details(json!({ "errors": errors })));
+        }
+    }
     let mut applied = Map::new();
     if !values.is_empty() {
         let who = match req.ctx.kid() {
@@ -286,6 +335,13 @@ fn patch_recorderd(
         let v = recorder::settings_patch(r, values, &who)?;
         if let Some(a) = v.get("applied").and_then(Value::as_object) {
             applied.extend(a.clone());
+        }
+    }
+    if !sc_plan.is_empty() {
+        speedcams::apply(&s.v1, &sc_plan)
+            .map_err(|e| super::http::internal(format!("speedcam settings: {e}")))?;
+        for (id, _) in &sc_plan {
+            applied.insert((*id).into(), "live".into());
         }
     }
     if let Some(on) = web {
@@ -321,17 +377,7 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
         };
         if speedcams::is_setting(id) && s.v1.has("speedcams") {
             match speedcams::validate(id, val) {
-                Ok(()) => sc_plan.push((
-                    [
-                        dtt_core::speedcams::SETTING_ALERTS,
-                        dtt_core::speedcams::SETTING_VOLUME,
-                        dtt_core::speedcams::SETTING_TYPES,
-                    ]
-                    .into_iter()
-                    .find(|k| *k == id)
-                    .expect("is_setting"),
-                    val.to_owned(),
-                )),
+                Ok(()) => sc_plan.push((speedcam_id(id), val.to_owned())),
                 Err(m) => errors.push(json!({"id": id, "code": "invalid_value", "message": m})),
             }
             continue;
