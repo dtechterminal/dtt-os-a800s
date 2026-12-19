@@ -8,7 +8,8 @@
 //! - [`rate_command`] builds the CASIC `$PCAS02` rate command. `$PCAS00` (save to flash) is
 //!   never sent, so a power cycle restores the chip's default.
 //! - [`CardvFilter`] splits what cardv writes to its pty into lines and drops `$PCAS00` and
-//!   `$PCAS02` (the rate belongs to the mux); the rest goes to the chip.
+//!   `$PCAS02` (the rate belongs to the mux) and talker sentences (pty echo); other
+//!   proprietary commands go to the chip.
 
 use crate::nmea;
 
@@ -112,6 +113,9 @@ fn decide(line: &str) -> CardvWrite {
     match nmea::kind(line) {
         Some("PCAS00") => CardvWrite::Dropped(format!("save to flash refused: {line}")),
         Some("PCAS02") => CardvWrite::Dropped(format!("rate belongs to the mux: {line}")),
+        // Only proprietary commands go to the chip: talker sentences coming back are our own
+        // NMEA echoed by the pty when cardv leaves ECHO on.
+        _ if !line.starts_with("$P") => CardvWrite::Dropped(format!("not a command: {line}")),
         _ => CardvWrite::Forward(format!("{line}\r\n")),
     }
 }
@@ -212,11 +216,13 @@ mod tests {
     #[test]
     fn cardv_writes() {
         let mut f = CardvFilter::default();
-        let out = f.push(b"$PCAS02,1000*2E\r\n$PCAS00*01\r\n$PCAS06,0*1B\r\npartial");
+        let out =
+            f.push(b"$PCAS02,1000*2E\r\n$PCAS00*01\r\n$PCAS06,0*1B\r\n$GNRMC,echo*00\r\npartial");
         assert!(matches!(out[0], CardvWrite::Dropped(_)));
         assert!(matches!(out[1], CardvWrite::Dropped(_)));
         assert_eq!(out[2], CardvWrite::Forward("$PCAS06,0*1B\r\n".into()));
-        assert_eq!(out.len(), 3);
+        assert!(matches!(out[3], CardvWrite::Dropped(_)));
+        assert_eq!(out.len(), 4);
         assert_eq!(f.push(b"\n").len(), 1);
     }
 

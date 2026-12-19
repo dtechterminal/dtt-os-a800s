@@ -237,9 +237,7 @@ impl LapTimer {
     /// Feeds a fix; returns a lap when one completes.
     pub fn on_point(&mut self, p: LapPt) -> Option<Lap> {
         let xy = self.proj.xy(p.lat, p.lon);
-        let Some((a, axy)) = self.prev.replace((p, xy)) else {
-            return None;
-        };
+        let (a, axy) = self.prev.replace((p, xy))?;
         if p.pt.t <= a.pt.t {
             self.prev = Some((a, axy));
             return None;

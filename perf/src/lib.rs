@@ -14,12 +14,16 @@
 //! (perfd), and [`sim`] (a synthetic drive behind a fake mux socket, for mock mode and tests).
 
 pub mod accel;
+pub mod daemon;
 pub mod engine;
 pub mod export;
 pub mod kin;
 pub mod lap;
 pub mod mux;
+pub mod muxd;
 pub mod nmea;
 pub mod run;
 pub mod sidecar;
+pub mod sim;
 pub mod store;
+pub mod watch;

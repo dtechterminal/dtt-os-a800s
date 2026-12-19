@@ -1,0 +1,216 @@
+//! perfd end to end on the host: the simulated chip and mux, the daemon, a socket client.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use perf::daemon::{Daemon, Opts};
+use serde_json::Value;
+
+struct Rig {
+    dir: PathBuf,
+    stop: Arc<AtomicBool>,
+    clock: Arc<std::sync::atomic::AtomicI64>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Rig {
+    fn new(tag: &str, speed: f64) -> Rig {
+        let dir = std::env::temp_dir().join(format!("perfd-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sd/Normal/Front")).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let sim = perf::sim::spawn(&dir.join("gps.sock"), speed, stop.clone()).unwrap();
+        let clock = sim.gps_ms.clone();
+        let opts = Opts {
+            sd: dir.join("sd"),
+            socket: dir.join("perfd.sock"),
+            gps_socket: dir.join("gps.sock"),
+            recorder_socket: None,
+            accel: false,
+            sidecars: true,
+            clock_offset_s: 0,
+            receiver: None,
+            clock: Some(clock.clone()),
+        };
+        let s2 = stop.clone();
+        let d = std::thread::spawn(move || {
+            let mut d = Daemon::new(opts).unwrap();
+            d.run(&s2);
+        });
+        let r = Rig {
+            dir,
+            stop,
+            threads: vec![sim.thread, d],
+            clock,
+        };
+        let end = Instant::now() + Duration::from_secs(5);
+        while !r.dir.join("perfd.sock").exists() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        r
+    }
+
+    fn sd(&self) -> PathBuf {
+        self.dir.join("sd")
+    }
+
+    fn connect(&self) -> (UnixStream, BufReader<UnixStream>) {
+        let s = UnixStream::connect(self.dir.join("perfd.sock")).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let r = BufReader::new(s.try_clone().unwrap());
+        (s, r)
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn call(s: &mut UnixStream, r: &mut BufReader<UnixStream>, cmd: &str) -> Value {
+    writeln!(s, "{cmd}").unwrap();
+    let mut l = String::new();
+    r.read_line(&mut l).unwrap();
+    serde_json::from_str(&l).unwrap()
+}
+
+/// Reads subscription lines until `f` says done (or the time runs out).
+fn until(r: &mut BufReader<UnixStream>, secs: u64, mut f: impl FnMut(&Value) -> bool) -> Value {
+    let end = Instant::now() + Duration::from_secs(secs);
+    loop {
+        assert!(Instant::now() < end, "timed out");
+        let mut l = String::new();
+        r.read_line(&mut l).unwrap();
+        let v: Value = serde_json::from_str(&l).unwrap();
+        if f(&v) {
+            return v;
+        }
+    }
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn accel_test_result_sidecar_and_laps() {
+    let rig = Rig::new("e2e", 20.0);
+    let (mut c, mut cr) = rig.connect();
+    let (mut sub, mut sr) = rig.connect();
+    writeln!(sub, "subscribe live").unwrap();
+    let snap = until(&mut sr, 5, |v| v["type"] == "snapshot");
+    assert_eq!(snap["data"]["performance"]["state"], "inactive");
+    // A clip starts while the drive runs (the recorder's new file).
+    let now_local = perf::engine::fmt_local(rig.clock.load(Ordering::Relaxed).div_euclid(1000));
+    let name = format!(
+        "NO{}{}{}-{}{}{}-000001F.mp4",
+        &now_local[0..4],
+        &now_local[5..7],
+        &now_local[8..10],
+        &now_local[11..13],
+        &now_local[14..16],
+        &now_local[17..19]
+    );
+    let clip = rig.sd().join("Normal/Front").join(&name);
+    std::fs::write(&clip, b"growing").unwrap();
+    // Keep it growing like a recording.
+    let grow_stop = rig.stop.clone();
+    std::thread::spawn(move || {
+        while !grow_stop.load(Ordering::Relaxed) {
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&clip) {
+                let _ = f.write_all(b"x");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let sc = rig
+        .sd()
+        .join("Normal/.tlm")
+        .join(name.replace("F.mp4", ".jsonl"));
+    let end = Instant::now() + Duration::from_secs(5);
+    while !sc.exists() {
+        assert!(Instant::now() < end, "no sidecar");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(call(&mut c, &mut cr, "hold test 120")["ok"], true);
+    let r = call(&mut c, &mut cr, r#"setup {"preset":"0_100_kmh"}"#);
+    assert_eq!(r["test"]["kind"], "accel", "{r}");
+    assert_eq!(call(&mut c, &mut cr, "arm")["ok"], true);
+    // Live samples flow at the raised rate.
+    let s = until(&mut sr, 10, |v| v["type"] == "sample");
+    assert!(s["data"]["satellites"] == 14, "{s}");
+    let ev = until(&mut sr, 60, |v| {
+        v["type"] == "event" && v["data"]["kind"] == "performance_result"
+    });
+    let id = ev["data"]["result_id"].as_str().unwrap().to_string();
+    let t = ev["data"]["time_s"].as_f64().unwrap();
+    // 0 → 100 km/h at 4.5 m/s² is 6.17 s.
+    assert!((t - 100.0 / 3.6 / 4.5).abs() < 0.05, "{ev}");
+    assert_eq!(ev["data"]["quality"], "good");
+    let st = perf::store::Store::new(&rig.sd());
+    let (d, _, rows) = st.load(&id).unwrap();
+    assert!(rows.len() > 60);
+    assert!(d.summary.rate_hz > 8.0, "{:?}", d.summary);
+    assert!(
+        !d.summary.clips.is_empty(),
+        "result overlaps the clip: {:?}",
+        d.summary
+    );
+    // The sidecar has records at 10 Hz and the test marks.
+    let tl = dtt_core::telemetry::parse(&std::fs::read_to_string(&sc).unwrap());
+    assert!(tl.records.len() > 50);
+    assert!(
+        tl.marks.iter().any(|m| m.mark == "test_end"),
+        "{:?}",
+        tl.marks
+    );
+    // Laps: set the line once the car circles, then time laps.
+    until(&mut sr, 60, |v| {
+        v["type"] == "sample"
+            && v["data"]["speed_mps"].as_f64().unwrap_or(0.0) > 19.9
+            && v["data"]["heading_deg"]
+                .as_f64()
+                .is_some_and(|h| (h - 90.0).abs() > 5.0)
+    });
+    let r = call(&mut c, &mut cr, "line set");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(call(&mut c, &mut cr, "lap start")["ok"], true);
+    let lap = until(&mut sr, 60, |v| {
+        v["type"] == "state" && v["data"]["performance"]["lap"]["laps"].as_u64() >= Some(2)
+    });
+    let best = lap["data"]["performance"]["lap"]["best_lap_s"]
+        .as_f64()
+        .unwrap();
+    let want = std::f64::consts::TAU * 80.0 / 20.0;
+    assert!((best - want).abs() < 0.3, "{best} vs {want}");
+    let r = call(&mut c, &mut cr, "lap stop");
+    let sid = r["result_id"].as_str().unwrap().to_string();
+    assert!(sid.ends_with("-l"), "{r}");
+    let (d, _, _) = st.load(&sid).unwrap();
+    assert!(d.laps_list.len() >= 2);
+    assert!(files(st.dir()).len() >= 4);
+    // Delete.
+    assert_eq!(call(&mut c, &mut cr, &format!("delete {sid}"))["ok"], true);
+    assert_eq!(
+        call(&mut c, &mut cr, &format!("delete {sid}"))["error"],
+        "not_found"
+    );
+}

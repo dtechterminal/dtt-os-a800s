@@ -1,0 +1,919 @@
+//! `perfd`: the Performance daemon (perf/README.md, CONTRACTS "perfd socket").
+//!
+//! One thread, one `poll` loop, no busy waiting:
+//! - GPS from the mux socket (`/tmp/gps.sock`, [`crate::muxd`]): NMEA lines → fixes → the
+//!   [`Engine`]. It holds a 10 Hz lease only while performance mode is wanted (a client's
+//!   `hold`, an armed or running test, a lap session), else the chip stays at its 2 Hz.
+//! - The MC3413 (read only): 32 Hz while performance mode is wanted, 8 Hz otherwise (for the
+//!   telemetry sidecar's per-fix mean).
+//! - Telemetry sidecars for the recorder's clips ([`Sidecars`], [`Watcher`]).
+//! - Results to `DTT/Performance` ([`Store`]); after a test (and a new best lap) it asks the
+//!   recorder to lock the current clip (`mark` on `/tmp/recorderd.sock`; in Phase 1
+//!   stockbridge answers it with cardv's `lock 1`), unless `--lock-clips off`.
+//! - Socket `/tmp/perfd.sock` (mode 0600): CONTRACTS local-service protocol; commands in
+//!   [`Daemon::command`]. `subscribe live` also gets `{"type":"sample","data":LiveSample}` for
+//!   every fix while performance mode is active.
+
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use dtt_core::events::EventKind;
+use dtt_core::performance::{LapLine, TestSetup, kind};
+use dtt_core::telemetry::{AccelInfo, Mark};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::engine::{self, CmdError, Engine, Out, Saved};
+use crate::nmea::Assembler;
+use crate::sidecar::Sidecars;
+use crate::store::Store;
+use crate::watch::Watcher;
+
+const MAX_CLIENTS: usize = 16;
+const MAX_LINE: usize = 256;
+const MAX_OUT: usize = 128 * 1024;
+
+/// Daemon options.
+#[derive(Debug, Clone)]
+pub struct Opts {
+    /// SD root (`/mnt/mmc`).
+    pub sd: PathBuf,
+    /// Our socket.
+    pub socket: PathBuf,
+    /// The GPS mux socket.
+    pub gps_socket: PathBuf,
+    /// The recorder socket for `mark` (None: never lock clips).
+    pub recorder_socket: Option<PathBuf>,
+    /// Use the accelerometer.
+    pub accel: bool,
+    /// Write telemetry sidecars (off once the recorder writes them itself).
+    pub sidecars: bool,
+    /// Added to the system clock to get camera local time (0 when the clock runs local time,
+    /// as in Phase 1).
+    pub clock_offset_s: i64,
+    /// GPS receiver name for sidecar headers.
+    pub receiver: Option<String>,
+    /// A clock to use instead of the system clock (camera local ms; the simulator's).
+    pub clock: Option<std::sync::Arc<std::sync::atomic::AtomicI64>>,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            sd: "/mnt/mmc".into(),
+            socket: "/tmp/perfd.sock".into(),
+            gps_socket: "/tmp/gps.sock".into(),
+            recorder_socket: Some("/tmp/recorderd.sock".into()),
+            accel: true,
+            sidecars: true,
+            clock_offset_s: 0,
+            receiver: Some("URANUS5".into()),
+            clock: None,
+        }
+    }
+}
+
+struct Client {
+    stream: UnixStream,
+    inbuf: Vec<u8>,
+    out: Vec<u8>,
+    subscribed: bool,
+    live: bool,
+    dead: bool,
+}
+
+impl Client {
+    fn send(&mut self, v: &Value) {
+        let s = v.to_string();
+        if self.out.len() + s.len() > MAX_OUT {
+            self.dead = true;
+            return;
+        }
+        self.out.extend_from_slice(s.as_bytes());
+        self.out.push(b'\n');
+    }
+}
+
+struct Gps {
+    stream: UnixStream,
+    inbuf: Vec<u8>,
+    lease: u32,
+}
+
+#[cfg(target_os = "linux")]
+type Chip = crate::accel::i2c::Chip;
+
+/// The daemon.
+pub struct Daemon {
+    opts: Opts,
+    engine: Engine,
+    store: Store,
+    sidecars: Option<Sidecars>,
+    watcher: Option<Watcher>,
+    listener: UnixListener,
+    clients: Vec<Client>,
+    gps: Option<Gps>,
+    gps_retry: Option<Instant>,
+    asm: Assembler,
+    last_line: Option<Instant>,
+    holds: HashMap<String, Instant>,
+    session_id: Option<String>,
+    best_lap: Option<f64>,
+    pending_lap: Option<(i64, u32, f64, String, bool)>,
+    last_state: Value,
+    last_state_sent: Option<Instant>,
+    next_tick: Instant,
+    next_cleanup: Instant,
+    started: Instant,
+    #[cfg(target_os = "linux")]
+    chip: Option<Chip>,
+    chip_errors: u32,
+    chip_retry: Option<Instant>,
+    next_accel: Instant,
+}
+
+fn realtime_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn fail(e: CmdError) -> Value {
+    json!({"ok": false, "error": e.code, "message": e.message})
+}
+
+fn bad(msg: &str) -> Value {
+    json!({"ok": false, "error": "invalid_value", "message": msg})
+}
+
+#[derive(Deserialize)]
+struct RefReq {
+    result_id: String,
+    lap: Option<u32>,
+}
+
+impl Daemon {
+    /// Binds the socket and opens what is there (GPS and the chip are retried later).
+    pub fn new(opts: Opts) -> io::Result<Daemon> {
+        let _ = std::fs::remove_file(&opts.socket);
+        let listener = UnixListener::bind(&opts.socket)?;
+        std::fs::set_permissions(&opts.socket, std::fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        #[cfg(target_os = "linux")]
+        let chip = if opts.accel {
+            match Chip::open(crate::accel::BUS, crate::accel::ADDR) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    eprintln!("perfd: accelerometer: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(target_os = "linux")]
+        let cfg = chip.as_ref().map(|c| c.cfg);
+        #[cfg(not(target_os = "linux"))]
+        let cfg: Option<crate::accel::ChipConfig> = None;
+        let accel_info = cfg.map(|c| AccelInfo {
+            chip: "MC3413".into(),
+            range_g: c.range_g,
+            rate_hz: c.rate_hz,
+            axes: "chip".into(),
+        });
+        let store = Store::new(&opts.sd);
+        let mut engine = Engine::new(cfg);
+        if let Some(id) = store.newest() {
+            engine.set_last_result(id);
+        }
+        let now = Instant::now();
+        Ok(Daemon {
+            sidecars: opts
+                .sidecars
+                .then(|| Sidecars::new(&opts.sd, accel_info, opts.receiver.clone())),
+            watcher: opts.sidecars.then(|| Watcher::new(&opts.sd)),
+            opts,
+            engine,
+            store,
+            listener,
+            clients: Vec::new(),
+            gps: None,
+            gps_retry: None,
+            asm: Assembler::default(),
+            last_line: None,
+            holds: HashMap::new(),
+            session_id: None,
+            best_lap: None,
+            pending_lap: None,
+            last_state: Value::Null,
+            last_state_sent: None,
+            next_tick: now,
+            next_cleanup: now + Duration::from_secs(60),
+            started: now,
+            #[cfg(target_os = "linux")]
+            chip,
+            chip_errors: 0,
+            chip_retry: None,
+            next_accel: now,
+        })
+    }
+
+    fn mono(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    fn local_now_ms(&self) -> i64 {
+        let base = match &self.opts.clock {
+            Some(c) => c.load(Ordering::Relaxed),
+            None => realtime_ms(),
+        };
+        base + self.opts.clock_offset_s * 1000
+    }
+
+    fn has_chip(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.chip.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    fn snapshot(&self) -> Value {
+        json!({"performance": self.engine.section()})
+    }
+
+    fn broadcast(&mut self, v: &Value, live_only: bool) {
+        for c in self
+            .clients
+            .iter_mut()
+            .filter(|c| c.subscribed && (!live_only || c.live))
+        {
+            c.send(v);
+        }
+    }
+
+    /// Publishes the section when it changed: at once for the state, test, lap and result
+    /// parts, at most once a second for the GPS and accelerometer figures.
+    fn publish_state(&mut self, force: bool) {
+        let sec = serde_json::to_value(self.engine.section()).unwrap_or(Value::Null);
+        if sec == self.last_state {
+            return;
+        }
+        let strip = |v: &Value| {
+            let mut v = v.clone();
+            if let Some(o) = v.as_object_mut() {
+                o.remove("gps");
+                o.remove("accel");
+            }
+            v
+        };
+        let major = strip(&sec) != strip(&self.last_state);
+        let due = self
+            .last_state_sent
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+        if major || due || force {
+            self.last_state = sec.clone();
+            self.last_state_sent = Some(Instant::now());
+            self.broadcast(
+                &json!({"type": "state", "data": {"performance": sec}}),
+                false,
+            );
+        }
+    }
+
+    fn update_active(&mut self) {
+        let now = Instant::now();
+        self.holds.retain(|_, until| *until > now);
+        self.engine.set_active(!self.holds.is_empty());
+    }
+
+    /// Handles one command line; the reply.
+    pub fn command(&mut self, line: &str) -> Value {
+        let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let rest = rest.trim();
+        let ok = json!({"ok": true});
+        match verb {
+            "status" => json!({"ok": true, "data": self.snapshot()}),
+            "hold" => {
+                let (name, secs) = rest.split_once(' ').unwrap_or((rest, "30"));
+                match secs.parse::<u64>() {
+                    Ok(s) if !name.is_empty() && name.len() <= 32 && (1..=600).contains(&s) => {
+                        self.holds
+                            .insert(name.into(), Instant::now() + Duration::from_secs(s));
+                        ok
+                    }
+                    _ => bad("hold <name> <1..600 s>"),
+                }
+            }
+            "release" => {
+                self.holds.remove(rest);
+                ok
+            }
+            "setup" => match serde_json::from_str::<TestSetup>(rest) {
+                Ok(s) => match self.engine.set_setup(s) {
+                    Ok(s) => json!({"ok": true, "test": s}),
+                    Err(e) => fail(e),
+                },
+                Err(e) => bad(&e.to_string()),
+            },
+            "arm" => {
+                let s = if rest.is_empty() {
+                    Ok(None)
+                } else {
+                    serde_json::from_str::<TestSetup>(rest).map(Some)
+                };
+                match s {
+                    Ok(s) => match self.engine.arm(s) {
+                        Ok(()) => ok,
+                        Err(e) => fail(e),
+                    },
+                    Err(e) => bad(&e.to_string()),
+                }
+            }
+            "cancel" => {
+                self.engine.cancel();
+                ok
+            }
+            "line" => {
+                let (sub, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+                match sub {
+                    "set" if arg.is_empty() => Self::line_reply(self.engine.line_here(None)),
+                    "set" => match serde_json::from_str::<Value>(arg) {
+                        Ok(v) if v.get("lat").is_some() => {
+                            match serde_json::from_value::<LapLine>(v) {
+                                Ok(l) => {
+                                    let r = self.engine.set_line(l);
+                                    Self::line_reply(r)
+                                }
+                                Err(e) => bad(&e.to_string()),
+                            }
+                        }
+                        Ok(v) => {
+                            let w = v.get("width_m").and_then(Value::as_f64);
+                            let r = self.engine.line_here(w);
+                            Self::line_reply(r)
+                        }
+                        Err(e) => bad(&e.to_string()),
+                    },
+                    "clear" => match self.engine.clear_line() {
+                        Ok(()) => ok,
+                        Err(e) => fail(e),
+                    },
+                    _ => bad("line set [json] | line clear"),
+                }
+            }
+            "lap" => match rest {
+                "start" => match self.engine.lap_start() {
+                    Ok(()) => {
+                        self.session_id = None;
+                        self.best_lap = None;
+                        ok
+                    }
+                    Err(e) => fail(e),
+                },
+                "stop" => {
+                    let saved = self.engine.lap_stop();
+                    let id = saved.map(|s| self.save(s));
+                    self.session_id = None;
+                    json!({"ok": true, "result_id": id})
+                }
+                _ => bad("lap start | lap stop"),
+            },
+            "reference" => {
+                if rest == "clear" {
+                    match self.engine.set_reference(None) {
+                        Ok(()) => ok,
+                        Err(e) => fail(e),
+                    }
+                } else {
+                    match serde_json::from_str::<RefReq>(rest) {
+                        Ok(q) => self.reference(&q),
+                        Err(e) => bad(&e.to_string()),
+                    }
+                }
+            }
+            "speed" if rest == "reset" => {
+                self.engine.speed_reset();
+                ok
+            }
+            "delete" => match self.store.delete(rest) {
+                Ok(true) => {
+                    if self.engine.section().last_result_id.as_deref() == Some(rest)
+                        && let Some(n) = self.store.newest()
+                    {
+                        self.engine.set_last_result(n);
+                    }
+                    ok
+                }
+                Ok(false) => {
+                    json!({"ok": false, "error": "not_found", "message": "no such result"})
+                }
+                Err(e) => json!({"ok": false, "error": "unavailable", "message": e.to_string()}),
+            },
+            _ => json!({"ok": false, "error": "unknown_command", "message": "unknown command"}),
+        }
+    }
+
+    fn line_reply(r: Result<LapLine, CmdError>) -> Value {
+        match r {
+            Ok(l) => json!({"ok": true, "line": l}),
+            Err(e) => fail(e),
+        }
+    }
+
+    fn reference(&mut self, q: &RefReq) -> Value {
+        let Ok((detail, _, rows)) = self.store.load(&q.result_id) else {
+            return json!({"ok": false, "error": "not_found", "message": "no such result"});
+        };
+        if detail.summary.kind != kind::LAP {
+            return bad("not a lap session");
+        }
+        let n = q.lap.or_else(|| {
+            detail
+                .laps_list
+                .iter()
+                .min_by(|a, b| a.time_s.total_cmp(&b.time_s))
+                .map(|l| l.n)
+        });
+        let Some(r) = n.and_then(|n| engine::lap_reference(&detail, &rows, n)) else {
+            return json!({"ok": false, "error": "not_found", "message": "no such lap"});
+        };
+        match self.engine.set_reference(Some(r)) {
+            Ok(()) => json!({"ok": true}),
+            Err(e) => fail(e),
+        }
+    }
+
+    /// Stores a result; its id.
+    fn save(&mut self, mut s: Saved) -> String {
+        let sm = &s.detail.summary;
+        let id = match (&self.session_id, sm.kind.as_str()) {
+            (Some(id), kind::LAP) => id.clone(),
+            _ => self.store.new_id(&sm.kind, s.t0),
+        };
+        if sm.kind == kind::LAP {
+            self.session_id = Some(id.clone());
+        }
+        s.detail.summary.id = id.clone();
+        if let (Some(sc), Some(off)) = (&self.sidecars, self.engine.clock_offset_ms()) {
+            let from = s.rows.first().map_or(s.t0, |r| r.t);
+            let to = s.rows.last().map_or(s.t0, |r| r.t);
+            s.detail.summary.clips = sc.ranges(from, to, s.t0, off, self.local_now_ms());
+        }
+        if let Err(e) = self.store.save(&s.detail, s.t0, &s.rows) {
+            eprintln!("perfd: save {id}: {e}");
+            return id;
+        }
+        self.engine.set_last_result(id.clone());
+        let sm = &s.detail.summary;
+        let ev = EventKind::PerformanceResult {
+            result_id: id.clone(),
+            result_kind: sm.kind.clone(),
+            time_s: sm.time_s,
+            quality: sm.quality.clone(),
+        };
+        if !s.session_open {
+            self.broadcast(&json!({"type": "event", "data": ev}), false);
+        }
+        if sm.kind != kind::LAP {
+            let label = sm.test.as_ref().map(TestSetup::label);
+            let t0_ms = (s.t0 * 1000.0).round() as i64;
+            let end_ms = t0_ms + (sm.time_s.unwrap_or(0.0) * 1000.0).round() as i64;
+            self.mark("test_start", t0_ms, &id, None, None, label.clone());
+            self.mark("test_end", end_ms, &id, None, sm.time_s, label);
+            self.lock_clip();
+        }
+        id
+    }
+
+    fn mark(
+        &mut self,
+        what: &str,
+        t_ms: i64,
+        id: &str,
+        lap: Option<u32>,
+        time_s: Option<f64>,
+        label: Option<String>,
+    ) {
+        if let (Some(sc), Some(off)) = (self.sidecars.as_mut(), self.engine.clock_offset_ms()) {
+            sc.mark(
+                &Mark {
+                    mark: what.into(),
+                    t_ms,
+                    result_id: Some(id.into()),
+                    lap,
+                    time_s,
+                    label,
+                },
+                off,
+            );
+        }
+    }
+
+    /// Asks the recorder to lock the current clip (in a short-lived thread: never blocks the
+    /// loop).
+    fn lock_clip(&self) {
+        let Some(p) = self.opts.recorder_socket.clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let r = (|| -> io::Result<String> {
+                let mut s = UnixStream::connect(&p)?;
+                s.set_read_timeout(Some(Duration::from_secs(2)))?;
+                s.write_all(b"mark\n")?;
+                let mut b = [0u8; 256];
+                let n = s.read(&mut b)?;
+                Ok(String::from_utf8_lossy(&b[..n]).trim().to_string())
+            })();
+            match r {
+                Ok(reply) if reply.contains("\"ok\":true") => {}
+                Ok(reply) => eprintln!("perfd: lock clip: {reply}"),
+                Err(e) => eprintln!("perfd: lock clip: {e}"),
+            }
+        });
+    }
+
+    fn handle(&mut self, outs: Vec<Out>) {
+        for o in outs {
+            match o {
+                Out::Sample(s) => {
+                    let v = json!({"type": "sample", "data": s});
+                    self.broadcast(&v, true);
+                }
+                Out::Record(r) => {
+                    if let Some(sc) = self.sidecars.as_mut() {
+                        sc.on_record(&r);
+                    }
+                }
+                Out::LapDone(l) => {
+                    let end_ms = engine::parse_time(&l.started_at)
+                        .map(|t| ((t + l.time_s) * 1000.0).round() as i64);
+                    let new_best = self.best_lap.is_none_or(|b| l.time_s < b);
+                    if new_best {
+                        self.best_lap = Some(l.time_s);
+                    }
+                    // The session is saved right after (same id); mark it there.
+                    if let Some(t) = end_ms {
+                        let id = self.session_id.clone().unwrap_or_default();
+                        self.pending_lap = Some((t, l.n, l.time_s, id, new_best));
+                    }
+                }
+                Out::Save(s) => {
+                    let id = self.save(*s);
+                    if let Some((t, n, time, _, best)) = self.pending_lap.take() {
+                        self.mark("lap", t, &id, Some(n), Some(time), None);
+                        if best {
+                            self.lock_clip();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ loop
+
+    fn gps_connect(&mut self) {
+        if self.gps.is_some()
+            || self
+                .gps_retry
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.gps_retry = Some(Instant::now());
+        let Ok(mut st) = UnixStream::connect(&self.opts.gps_socket) else {
+            return;
+        };
+        if st.write_all(b"subscribe\n").is_err() || st.set_nonblocking(true).is_err() {
+            return;
+        }
+        self.gps = Some(Gps {
+            stream: st,
+            inbuf: Vec::new(),
+            lease: 0,
+        });
+    }
+
+    fn gps_lease(&mut self) {
+        let want = if self.engine.wants_sensors() { 10 } else { 0 };
+        if let Some(g) = self.gps.as_mut()
+            && g.lease != want
+        {
+            if g.stream
+                .write_all(format!("rate {want}\n").as_bytes())
+                .is_ok()
+            {
+                g.lease = want;
+            } else {
+                self.gps = None;
+            }
+        }
+    }
+
+    fn gps_read(&mut self) {
+        let mut lines = Vec::new();
+        let mut dead = false;
+        if let Some(g) = self.gps.as_mut() {
+            let mut buf = [0u8; 4096];
+            loop {
+                match g.stream.read(&mut buf) {
+                    Ok(0) => {
+                        dead = true;
+                        break;
+                    }
+                    Ok(n) => g.inbuf.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        dead = true;
+                        break;
+                    }
+                }
+            }
+            while let Some(p) = g.inbuf.iter().position(|b| *b == b'\n') {
+                let l: Vec<u8> = g.inbuf.drain(..=p).collect();
+                lines.push(String::from_utf8_lossy(&l).trim().to_string());
+            }
+            if g.inbuf.len() > 4096 {
+                g.inbuf.clear();
+            }
+        }
+        if dead {
+            self.gps = None;
+        }
+        for l in lines {
+            if !l.starts_with('$') {
+                continue;
+            }
+            self.last_line = Some(Instant::now());
+            if let Some(f) = self.asm.push(&l) {
+                self.on_fix(&f);
+            }
+        }
+    }
+
+    fn on_fix(&mut self, f: &crate::nmea::Fix) {
+        if !f.dated {
+            return;
+        }
+        let outs = self
+            .engine
+            .on_fix(f, self.mono(), Some(self.local_now_ms()));
+        self.handle(outs);
+        self.publish_state(false);
+    }
+
+    fn accel_step(&mut self) {
+        let now = Instant::now();
+        if now < self.next_accel {
+            return;
+        }
+        let period = if self.engine.wants_sensors() {
+            Duration::from_micros(31_250)
+        } else {
+            Duration::from_millis(125)
+        };
+        self.next_accel = now + period;
+        #[cfg(target_os = "linux")]
+        {
+            if self.chip.is_none() {
+                if self.opts.accel
+                    && self
+                        .chip_retry
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
+                {
+                    self.chip_retry = Some(now);
+                    self.chip = Chip::open(crate::accel::BUS, crate::accel::ADDR).ok();
+                }
+                return;
+            }
+            let r = self.chip.as_mut().map(Chip::sample);
+            match r {
+                Some(Ok(a)) => {
+                    self.chip_errors = 0;
+                    let m = self.mono();
+                    self.engine.on_accel(a, m);
+                }
+                Some(Err(e)) => {
+                    self.chip_errors += 1;
+                    if self.chip_errors >= 10 {
+                        eprintln!("perfd: accelerometer lost: {e}");
+                        self.chip = None;
+                        self.chip_retry = Some(now);
+                    }
+                }
+                None => {}
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (&mut self.chip_errors, &mut self.chip_retry);
+        }
+    }
+
+    fn tick(&mut self) {
+        let now_ms = self.local_now_ms();
+        if let Some(w) = self.watcher.as_mut() {
+            let files = w.tick();
+            self.on_files(files);
+        }
+        if let Some(sc) = self.sidecars.as_mut() {
+            sc.tick(now_ms);
+        }
+        if Instant::now() >= self.next_cleanup {
+            self.next_cleanup = Instant::now() + Duration::from_secs(900);
+            if let Some(sc) = &self.sidecars {
+                let n = sc.cleanup();
+                if n > 0 {
+                    eprintln!("perfd: removed {n} orphan telemetry sidecars");
+                }
+            }
+        }
+        // An epoch whose GGA never came.
+        if self
+            .last_line
+            .is_some_and(|t| t.elapsed() > Duration::from_millis(300))
+            && let Some(f) = self.asm.finish()
+        {
+            self.on_fix(&f);
+        }
+        self.publish_state(false);
+    }
+
+    fn on_files(&mut self, files: Vec<crate::watch::NewFile>) {
+        if files.is_empty() {
+            return;
+        }
+        let now = self.local_now_ms();
+        let rate = self.engine.rate_hz();
+        if let Some(sc) = self.sidecars.as_mut() {
+            for (cat, cam, name) in files {
+                sc.on_file(cat, cam, &name, now, rate);
+            }
+        }
+    }
+
+    fn clients_io(&mut self, readable: bool) {
+        if readable {
+            while let Ok((st, _)) = self.listener.accept() {
+                if self.clients.len() >= MAX_CLIENTS || st.set_nonblocking(true).is_err() {
+                    continue;
+                }
+                self.clients.push(Client {
+                    stream: st,
+                    inbuf: Vec::new(),
+                    out: Vec::new(),
+                    subscribed: false,
+                    live: false,
+                    dead: false,
+                });
+            }
+        }
+        for i in 0..self.clients.len() {
+            let mut buf = [0u8; 1024];
+            loop {
+                match self.clients[i].stream.read(&mut buf) {
+                    Ok(0) => {
+                        self.clients[i].dead = true;
+                        break;
+                    }
+                    Ok(n) => self.clients[i].inbuf.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        self.clients[i].dead = true;
+                        break;
+                    }
+                }
+                if self.clients[i].inbuf.len() > 4 * MAX_LINE {
+                    self.clients[i].dead = true;
+                    break;
+                }
+            }
+            while let Some(p) = self.clients[i].inbuf.iter().position(|b| *b == b'\n') {
+                let raw: Vec<u8> = self.clients[i].inbuf.drain(..=p).collect();
+                let line = String::from_utf8_lossy(&raw).trim().to_string();
+                if line.len() > MAX_LINE {
+                    self.clients[i].send(&bad("line too long"));
+                    continue;
+                }
+                let reply = match line.as_str() {
+                    "subscribe" | "subscribe live" => {
+                        self.clients[i].subscribed = true;
+                        self.clients[i].live = line.ends_with("live");
+                        json!({"type": "snapshot", "data": self.snapshot()})
+                    }
+                    _ => {
+                        let r = self.command(&line);
+                        self.update_active();
+                        r
+                    }
+                };
+                self.clients[i].send(&reply);
+                self.publish_state(false);
+            }
+        }
+        for c in self.clients.iter_mut() {
+            while !c.out.is_empty() && !c.dead {
+                match c.stream.write(&c.out) {
+                    Ok(0) => c.dead = true,
+                    Ok(n) => {
+                        c.out.drain(..n);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => c.dead = true,
+                }
+            }
+        }
+        self.clients.retain(|c| !c.dead);
+    }
+
+    /// One loop round, at most `max_ms`.
+    pub fn step(&mut self, max_ms: u64) {
+        self.gps_connect();
+        self.update_active();
+        self.gps_lease();
+        let now = Instant::now();
+        let mut wake = self.next_tick.min(now + Duration::from_millis(max_ms));
+        if self.has_chip() {
+            wake = wake.min(self.next_accel);
+        }
+        let timeout = wake.saturating_duration_since(now).as_millis() as i32;
+        let mut fds = vec![libc::pollfd {
+            fd: self.listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        let gps_i = self.gps.as_ref().map(|g| {
+            fds.push(libc::pollfd {
+                fd: g.stream.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            fds.len() - 1
+        });
+        let watch_i = self.watcher.as_ref().and_then(Watcher::fd).map(|fd| {
+            fds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            fds.len() - 1
+        });
+        for c in &self.clients {
+            let mut ev = libc::POLLIN;
+            if !c.out.is_empty() {
+                ev |= libc::POLLOUT;
+            }
+            fds.push(libc::pollfd {
+                fd: c.stream.as_raw_fd(),
+                events: ev,
+                revents: 0,
+            });
+        }
+        // SAFETY: fds is a valid pollfd array for the call.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        if n < 0 {
+            return;
+        }
+        if gps_i.is_some_and(|i| fds[i].revents != 0) {
+            self.gps_read();
+        }
+        if watch_i.is_some_and(|i| fds[i].revents != 0)
+            && let Some(w) = self.watcher.as_mut()
+        {
+            let files = w.on_ready();
+            self.on_files(files);
+        }
+        self.accel_step();
+        if Instant::now() >= self.next_tick {
+            self.next_tick = Instant::now() + Duration::from_secs(1);
+            self.tick();
+        }
+        self.clients_io(fds[0].revents != 0);
+    }
+
+    /// Runs until `stop` is set; closes the open sidecar on the way out.
+    pub fn run(&mut self, stop: &AtomicBool) {
+        while !stop.load(Ordering::Relaxed) {
+            self.step(1000);
+        }
+        if let Some(sc) = self.sidecars.as_mut() {
+            sc.close();
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.opts.socket);
+    }
+}

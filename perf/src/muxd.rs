@@ -1,0 +1,709 @@
+//! The GPS mux runtime (API.md §17.8, DECISIONS D20). It runs as a thread of `cardv-wrapper`,
+//! cardv's parent, so the pty cardv reads lives exactly as long as cardv (cardv has
+//! `PR_SET_PDEATHSIG`), and a crash of the Performance daemon never takes cardv's GPS away.
+//!
+//! Setup, before cardv starts ([`setup`]):
+//! 1. `/dev/ttyS3` (the GPS UART, 115200 8N1) is renamed to `/dev/dtt-gps-uart`;
+//! 2. the mux opens it raw;
+//! 3. a pty is created, its slave set raw and kept open;
+//! 4. `/dev/ttyS3` becomes a symbolic link to the pty slave (atomic rename).
+//!
+//! Any failure undoes the steps and leaves the real UART to cardv ([`Mode::Direct`]): cardv
+//! records as before, Performance mode has no GPS. A restart that finds the link and the moved
+//! node reuses the node. [`restore`] puts the node back.
+//!
+//! The loop ([`Mux::step`]): chip lines go to every `subscribe`d socket client in full and to
+//! cardv decimated to 2 Hz ([`crate::mux::Decimator`]); cardv's writes go to the chip through
+//! [`crate::mux::CardvFilter`]. Writes to cardv never block: when its pty is full the bytes
+//! are dropped (cardv may not be reading yet). Socket `/tmp/gps.sock` (mode 0600), one command
+//! per line:
+//! - `subscribe`: `{"ok":true}`, then every NMEA line as it arrives (lines start with `$`);
+//! - `rate 2|5|10`: a lease on the fix rate held by this connection (the chip runs at the
+//!   highest lease, 2 Hz without one; a closed connection drops its lease);
+//! - `status`: `{"ok":true,"data":{…}}`.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use serde_json::{Value, json};
+
+use crate::mux::{CardvFilter, CardvWrite, Decimator, LineSplitter, rate_command};
+use crate::nmea;
+
+const MAX_CLIENTS: usize = 8;
+const MAX_OUT: usize = 64 * 1024;
+const DEFAULT_HZ: u32 = 2;
+
+/// Paths of the mux.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The node cardv opens (`/dev/ttyS3`).
+    pub uart: PathBuf,
+    /// Where the real node is moved (`/dev/dtt-gps-uart`).
+    pub moved: PathBuf,
+    /// The mux socket (`/tmp/gps.sock`).
+    pub socket: PathBuf,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            uart: "/dev/ttyS3".into(),
+            moved: "/dev/dtt-gps-uart".into(),
+            socket: "/tmp/gps.sock".into(),
+        }
+    }
+}
+
+/// How cardv gets its GPS.
+#[derive(Debug)]
+pub enum Mode {
+    /// Through the mux's pty.
+    Pty(Pty),
+    /// Straight from the UART (setup failed; the reason).
+    Direct(String),
+}
+
+/// The open ends of the shared GPS.
+#[derive(Debug)]
+pub struct Pty {
+    /// The real UART.
+    pub uart: File,
+    /// The pty master (the mux writes cardv's NMEA here).
+    pub master: File,
+    /// The pty slave, kept open so the master never sees a hang-up when cardv reopens it.
+    pub slave: File,
+    /// The slave's path (what `/dev/ttyS3` points to).
+    pub slave_path: PathBuf,
+}
+
+fn last_os(what: &str) -> String {
+    format!("{what}: {}", io::Error::last_os_error())
+}
+
+/// Puts a tty in raw mode; `baud` sets the line speed (ignored by ptys).
+pub fn make_raw(f: &File, baud: Option<libc::speed_t>) -> io::Result<()> {
+    // SAFETY: plain termios calls on an open descriptor with a zeroed struct to fill.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(f.as_raw_fd(), &mut t) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        libc::cfmakeraw(&mut t);
+        t.c_cflag |= libc::CLOCAL | libc::CREAD;
+        t.c_cc[libc::VMIN] = 0;
+        t.c_cc[libc::VTIME] = 0;
+        if let Some(b) = baud {
+            libc::cfsetispeed(&mut t, b);
+            libc::cfsetospeed(&mut t, b);
+        }
+        if libc::tcsetattr(f.as_raw_fd(), libc::TCSANOW, &t) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Opens a tty nonblocking.
+pub fn open_tty(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(path)
+}
+
+/// A new pty: `(master, slave, slave path)`, both ends nonblocking and raw.
+pub fn open_pty() -> Result<(File, File, PathBuf), String> {
+    // SAFETY: posix_openpt returns a new descriptor or -1; ptsname is used before any other
+    // thread exists (setup runs before the mux thread starts) and copied at once.
+    unsafe {
+        let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        if m < 0 {
+            return Err(last_os("posix_openpt"));
+        }
+        let master = File::from_raw_fd(m);
+        if libc::grantpt(m) != 0 {
+            return Err(last_os("grantpt"));
+        }
+        if libc::unlockpt(m) != 0 {
+            return Err(last_os("unlockpt"));
+        }
+        let p = libc::ptsname(m);
+        if p.is_null() {
+            return Err(last_os("ptsname"));
+        }
+        let path = PathBuf::from(std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned());
+        let flags = libc::fcntl(m, libc::F_GETFL);
+        libc::fcntl(m, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        let slave = open_tty(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        make_raw(&slave, None).map_err(|e| format!("slave raw: {e}"))?;
+        Ok((master, slave, path))
+    }
+}
+
+/// Setup steps 1–4 (module documentation), undone on failure.
+pub fn setup(cfg: &Config) -> Mode {
+    match try_setup(cfg) {
+        Ok(p) => Mode::Pty(p),
+        Err(e) => {
+            restore(cfg);
+            Mode::Direct(e)
+        }
+    }
+}
+
+fn try_setup(cfg: &Config) -> Result<Pty, String> {
+    let meta = std::fs::symlink_metadata(&cfg.uart).ok();
+    let is_link = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+    if is_link {
+        // A previous run's link: the real node must be at `moved`.
+        if !cfg.moved.exists() {
+            return Err(format!(
+                "{} is a link but {} is missing",
+                cfg.uart.display(),
+                cfg.moved.display()
+            ));
+        }
+    } else if meta.is_some() {
+        std::fs::rename(&cfg.uart, &cfg.moved)
+            .map_err(|e| format!("move {}: {e}", cfg.uart.display()))?;
+    } else if !cfg.moved.exists() {
+        return Err(format!("no {}", cfg.uart.display()));
+    }
+    let uart = open_tty(&cfg.moved).map_err(|e| format!("{}: {e}", cfg.moved.display()))?;
+    make_raw(&uart, Some(libc::B115200)).map_err(|e| format!("uart raw: {e}"))?;
+    let (master, slave, slave_path) = open_pty()?;
+    let tmp = cfg.uart.with_extension("dtt-new");
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(&slave_path, &tmp).map_err(|e| format!("symlink: {e}"))?;
+    std::fs::rename(&tmp, &cfg.uart).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("link {}: {e}", cfg.uart.display())
+    })?;
+    Ok(Pty {
+        uart,
+        master,
+        slave,
+        slave_path,
+    })
+}
+
+/// Puts the real node back at `/dev/ttyS3` (when it was moved).
+pub fn restore(cfg: &Config) {
+    let is_link = std::fs::symlink_metadata(&cfg.uart).is_ok_and(|m| m.file_type().is_symlink());
+    let missing = std::fs::symlink_metadata(&cfg.uart).is_err();
+    if (is_link || missing) && cfg.moved.exists() {
+        // rename() replaces the link atomically.
+        if let Err(e) = std::fs::rename(&cfg.moved, &cfg.uart) {
+            eprintln!("gps mux: restore {}: {e}", cfg.uart.display());
+        }
+    }
+}
+
+struct Client {
+    stream: UnixStream,
+    inbuf: Vec<u8>,
+    out: Vec<u8>,
+    subscribed: bool,
+    rate: u32,
+    dead: bool,
+}
+
+impl Client {
+    fn send(&mut self, b: &[u8]) {
+        if self.out.len() + b.len() > MAX_OUT {
+            self.dead = true;
+            return;
+        }
+        self.out.extend_from_slice(b);
+    }
+}
+
+/// Counters for `status`.
+#[derive(Debug, Default, Clone)]
+pub struct Stats {
+    /// Lines from the chip.
+    pub lines: u64,
+    /// Lines passed to cardv.
+    pub to_cardv: u64,
+    /// Lines held back from cardv (decimation).
+    pub decimated: u64,
+    /// Bytes dropped because cardv's pty was full.
+    pub cardv_overflow: u64,
+    /// cardv lines forwarded to the chip.
+    pub cardv_forwarded: u64,
+    /// cardv lines refused.
+    pub cardv_refused: u64,
+    /// Bad checksums from the chip.
+    pub bad_checksums: u64,
+}
+
+/// The mux loop state.
+pub struct Mux {
+    uart: File,
+    master: Option<File>,
+    _slave: Option<File>,
+    slave_path: Option<PathBuf>,
+    listener: UnixListener,
+    socket: PathBuf,
+    clients: Vec<Client>,
+    dec: Decimator,
+    filter: CardvFilter,
+    split: LineSplitter,
+    rate: u32,
+    rate_sent: Option<Instant>,
+    epochs: std::collections::VecDeque<Instant>,
+    last_tod: Option<u32>,
+    started: Instant,
+    /// Counters.
+    pub stats: Stats,
+    log_budget: u32,
+}
+
+impl Mux {
+    /// A mux over `pty` (or the UART alone, without cardv, for tools and tests).
+    pub fn new(uart: File, pty: Option<(File, File, PathBuf)>, socket: &Path) -> io::Result<Mux> {
+        let _ = std::fs::remove_file(socket);
+        let listener = UnixListener::bind(socket)?;
+        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        let (master, slave, slave_path) = match pty {
+            Some((m, s, p)) => (Some(m), Some(s), Some(p)),
+            None => (None, None, None),
+        };
+        let mut m = Mux {
+            uart,
+            master,
+            _slave: slave,
+            slave_path,
+            listener,
+            socket: socket.to_path_buf(),
+            clients: Vec::new(),
+            dec: Decimator::default(),
+            filter: CardvFilter::default(),
+            split: LineSplitter::default(),
+            rate: 0,
+            rate_sent: None,
+            epochs: Default::default(),
+            last_tod: None,
+            started: Instant::now(),
+            stats: Stats::default(),
+            log_budget: 50,
+        };
+        // A restarted mux may find the chip at 10 Hz: start from the default.
+        m.set_rate(DEFAULT_HZ);
+        Ok(m)
+    }
+
+    /// From a successful [`setup`].
+    pub fn from_pty(p: Pty, socket: &Path) -> io::Result<Mux> {
+        Mux::new(p.uart, Some((p.master, p.slave, p.slave_path)), socket)
+    }
+
+    fn log(&mut self, msg: &str) {
+        if self.log_budget > 0 {
+            self.log_budget -= 1;
+            eprintln!("gps mux: {msg}");
+        }
+    }
+
+    fn set_rate(&mut self, hz: u32) {
+        if let Some(cmd) = rate_command(hz) {
+            let _ = self.uart.write_all(cmd.as_bytes());
+            self.rate = hz;
+            self.rate_sent = Some(Instant::now());
+        }
+    }
+
+    /// Fix rate measured over the last 2 s.
+    pub fn measured_hz(&self) -> f64 {
+        match (self.epochs.front(), self.epochs.back()) {
+            (Some(a), Some(b)) if b > a => {
+                (self.epochs.len() - 1) as f64 / b.duration_since(*a).as_secs_f64()
+            }
+            _ => 0.0,
+        }
+    }
+
+    fn status(&self) -> Value {
+        json!({
+            "mode": if self.master.is_some() { "pty" } else { "uart_only" },
+            "pty": self.slave_path.as_ref().map(|p| p.display().to_string()),
+            "rate_hz": self.rate,
+            "measured_hz": (self.measured_hz() * 10.0).round() / 10.0,
+            "clients": self.clients.len(),
+            "lines": self.stats.lines,
+            "to_cardv": self.stats.to_cardv,
+            "decimated": self.stats.decimated,
+            "cardv_overflow_bytes": self.stats.cardv_overflow,
+            "cardv_forwarded": self.stats.cardv_forwarded,
+            "cardv_refused": self.stats.cardv_refused,
+            "bad_checksums": self.stats.bad_checksums,
+            "uptime_s": self.started.elapsed().as_secs(),
+        })
+    }
+
+    fn on_chip_line(&mut self, line: &str) {
+        self.stats.lines += 1;
+        if nmea::checked_body(line).is_none() {
+            self.stats.bad_checksums += 1;
+        }
+        if matches!(nmea::kind(line), Some("RMC"))
+            && let Some(t) = nmea::time_of_day_ms(line)
+            && self.last_tod != Some(t)
+        {
+            self.last_tod = Some(t);
+            let now = Instant::now();
+            self.epochs.push_back(now);
+            while self
+                .epochs
+                .front()
+                .is_some_and(|a| now.duration_since(*a).as_secs_f64() > 2.0)
+            {
+                self.epochs.pop_front();
+            }
+        }
+        let mut bytes = Vec::with_capacity(line.len() + 2);
+        bytes.extend_from_slice(line.as_bytes());
+        bytes.push(b'\n');
+        for c in self.clients.iter_mut().filter(|c| c.subscribed) {
+            c.send(&bytes);
+        }
+        if let Some(m) = self.master.as_mut() {
+            if self.dec.pass(line) {
+                self.stats.to_cardv += 1;
+                let mut b = line.as_bytes().to_vec();
+                b.extend_from_slice(b"\r\n");
+                match m.write(&b) {
+                    Ok(n) if n == b.len() => {}
+                    Ok(n) => self.stats.cardv_overflow += (b.len() - n) as u64,
+                    Err(_) => self.stats.cardv_overflow += b.len() as u64,
+                }
+            } else {
+                self.stats.decimated += 1;
+            }
+        }
+    }
+
+    fn command(&mut self, i: usize, line: &str) -> Value {
+        let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match verb {
+            "subscribe" => {
+                self.clients[i].subscribed = true;
+                json!({"ok": true})
+            }
+            "rate" => match rest.trim().parse::<u32>() {
+                Ok(0) => {
+                    self.clients[i].rate = 0;
+                    json!({"ok": true})
+                }
+                Ok(hz) if rate_command(hz).is_some() => {
+                    self.clients[i].rate = hz;
+                    json!({"ok": true})
+                }
+                _ => json!({"ok": false, "error": "rate must be 0, 2, 5 or 10"}),
+            },
+            "status" => json!({"ok": true, "data": self.status()}),
+            _ => json!({"ok": false, "error": "unknown command"}),
+        }
+    }
+
+    /// One poll round (at most `timeout_ms`).
+    pub fn step(&mut self, timeout_ms: i32) {
+        let mut fds = vec![
+            libc::pollfd {
+                fd: self.uart.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: self.listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        if let Some(m) = &self.master {
+            fds.push(libc::pollfd {
+                fd: m.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+        let base = fds.len();
+        for c in &self.clients {
+            let mut ev = libc::POLLIN;
+            if !c.out.is_empty() {
+                ev |= libc::POLLOUT;
+            }
+            fds.push(libc::pollfd {
+                fd: c.stream.as_raw_fd(),
+                events: ev,
+                revents: 0,
+            });
+        }
+        // SAFETY: fds is a valid array of pollfd for the duration of the call.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+        if n < 0 {
+            return;
+        }
+        // Chip.
+        if fds[0].revents != 0 {
+            let mut buf = [0u8; 2048];
+            loop {
+                match self.uart.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(k) => {
+                        let mut lines = Vec::new();
+                        self.split.push(&buf[..k], |l| lines.push(l.to_string()));
+                        for l in lines {
+                            self.on_chip_line(&l);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        // cardv's writes.
+        if base == 3 && fds[2].revents != 0 {
+            let mut buf = [0u8; 512];
+            let mut writes = Vec::new();
+            if let Some(m) = self.master.as_mut() {
+                loop {
+                    match m.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(k) => writes.extend(self.filter.push(&buf[..k])),
+                        Err(_) => break,
+                    }
+                }
+            }
+            for w in writes {
+                match w {
+                    CardvWrite::Forward(s) => {
+                        self.stats.cardv_forwarded += 1;
+                        let _ = self.uart.write_all(s.as_bytes());
+                        self.log(&format!("cardv → chip: {}", s.trim_end()));
+                    }
+                    CardvWrite::Dropped(why) => {
+                        self.stats.cardv_refused += 1;
+                        if !why.starts_with("not a command") {
+                            self.log(&why);
+                        }
+                    }
+                }
+            }
+        }
+        // New clients.
+        while let Ok((s, _)) = self.listener.accept() {
+            if self.clients.len() >= MAX_CLIENTS || s.set_nonblocking(true).is_err() {
+                continue;
+            }
+            self.clients.push(Client {
+                stream: s,
+                inbuf: Vec::new(),
+                out: Vec::new(),
+                subscribed: false,
+                rate: 0,
+                dead: false,
+            });
+        }
+        // Client input.
+        for i in 0..self.clients.len() {
+            let mut buf = [0u8; 256];
+            loop {
+                match self.clients[i].stream.read(&mut buf) {
+                    Ok(0) => {
+                        self.clients[i].dead = true;
+                        break;
+                    }
+                    Ok(k) => self.clients[i].inbuf.extend_from_slice(&buf[..k]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        self.clients[i].dead = true;
+                        break;
+                    }
+                }
+                if self.clients[i].inbuf.len() > 1024 {
+                    self.clients[i].dead = true;
+                    break;
+                }
+            }
+            while let Some(p) = self.clients[i].inbuf.iter().position(|b| *b == b'\n') {
+                let raw: Vec<u8> = self.clients[i].inbuf.drain(..=p).collect();
+                let line = String::from_utf8_lossy(&raw).trim().to_string();
+                let r = self.command(i, &line);
+                let mut b = r.to_string().into_bytes();
+                b.push(b'\n');
+                self.clients[i].send(&b);
+            }
+        }
+        // Output.
+        for c in self.clients.iter_mut() {
+            while !c.out.is_empty() && !c.dead {
+                match c.stream.write(&c.out) {
+                    Ok(0) => c.dead = true,
+                    Ok(k) => {
+                        c.out.drain(..k);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => c.dead = true,
+                }
+            }
+        }
+        self.clients.retain(|c| !c.dead);
+        // Rate: the highest lease. Re-send when the chip seems to have reset (measured rate far
+        // below the asked one for a while), at most every 5 s.
+        let want = self
+            .clients
+            .iter()
+            .map(|c| c.rate)
+            .max()
+            .unwrap_or(0)
+            .max(DEFAULT_HZ);
+        let stale = self
+            .rate_sent
+            .is_none_or(|t| t.elapsed().as_secs_f64() > 5.0);
+        if want != self.rate
+            || (stale && want > DEFAULT_HZ && self.measured_hz() < want as f64 * 0.7)
+        {
+            self.set_rate(want);
+        }
+    }
+
+    /// Runs until `stop` is set.
+    pub fn run(&mut self, stop: &AtomicBool) {
+        while !stop.load(Ordering::Relaxed) {
+            self.step(500);
+        }
+    }
+}
+
+impl Drop for Mux {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufRead;
+    use std::time::Duration;
+
+    fn read_some(f: &mut File, ms: u64) -> String {
+        let end = Instant::now() + Duration::from_millis(ms);
+        let mut s = Vec::new();
+        let mut b = [0u8; 4096];
+        while Instant::now() < end {
+            match f.read(&mut b) {
+                Ok(n) if n > 0 => s.extend_from_slice(&b[..n]),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        String::from_utf8_lossy(&s).into_owned()
+    }
+
+    #[test]
+    fn shares_the_chip_with_cardv_and_clients() {
+        // The "chip": a pty whose slave plays the UART.
+        let (mut chip, uart, _p) = open_pty().unwrap();
+        let (master, slave, cardv_path) = open_pty().unwrap();
+        let sock = std::env::temp_dir().join(format!("gps-mux-{}.sock", std::process::id()));
+        let mut mux = Mux::new(uart, Some((master, slave, cardv_path.clone())), &sock).unwrap();
+        // The default rate went to the chip at start.
+        mux.step(10);
+        assert!(read_some(&mut chip, 50).contains("$PCAS02,500*1A"));
+        let mut cardv = open_tty(&cardv_path).unwrap();
+        let mut c = UnixStream::connect(&sock).unwrap();
+        c.write_all(b"subscribe\nrate 10\n").unwrap();
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        assert!(read_some(&mut chip, 50).contains("$PCAS02,100*1E"));
+        // Ten epochs at 10 Hz.
+        for i in 0..10 {
+            let t = format!("101500.{i}00");
+            let l = nmea::sentence(&format!("GNRMC,{t},V,,,,,,,191226,,,N,V"));
+            chip.write_all(l.as_bytes()).unwrap();
+            mux.step(10);
+        }
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        let to_cardv = read_some(&mut cardv, 100);
+        assert_eq!(to_cardv.matches("$GNRMC").count(), 2, "{to_cardv}");
+        assert!(to_cardv.contains("101500.000") && to_cardv.contains("101500.500"));
+        c.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let mut r = io::BufReader::new(c.try_clone().unwrap());
+        let mut lines = vec![];
+        for _ in 0..12 {
+            let mut l = String::new();
+            if r.read_line(&mut l).is_err() {
+                break;
+            }
+            lines.push(l);
+        }
+        assert_eq!(lines[0].trim(), r#"{"ok":true}"#);
+        assert_eq!(lines.iter().filter(|l| l.starts_with("$GNRMC")).count(), 10);
+        // cardv asks for 1 Hz and something else.
+        cardv
+            .write_all(b"$PCAS02,1000*2E\r\n$PCAS06,0*1B\r\n")
+            .unwrap();
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        let got = read_some(&mut chip, 50);
+        assert!(
+            got.contains("$PCAS06,0*1B") && !got.contains("PCAS02,1000"),
+            "{got}"
+        );
+        assert_eq!((mux.stats.cardv_forwarded, mux.stats.cardv_refused), (1, 1));
+        // The lease goes with the connection.
+        drop(r);
+        drop(c);
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        assert!(read_some(&mut chip, 50).contains("$PCAS02,500*1A"));
+    }
+
+    #[test]
+    fn setup_moves_links_and_restores() {
+        let dir = std::env::temp_dir().join(format!("gps-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A pty slave stands in for the UART node (a link to it, renamed like a node).
+        let (_chip, _uart, uart_path) = open_pty().unwrap();
+        let cfg = Config {
+            uart: dir.join("ttyS3"),
+            moved: dir.join("dtt-gps-uart"),
+            socket: dir.join("gps.sock"),
+        };
+        std::os::unix::fs::symlink(&uart_path, &cfg.moved).unwrap();
+        // Restart case: ttyS3 is a stale link, the node is at `moved`.
+        std::os::unix::fs::symlink("/nonexistent", &cfg.uart).unwrap();
+        let Mode::Pty(p) = setup(&cfg) else {
+            panic!("setup failed")
+        };
+        assert_eq!(std::fs::read_link(&cfg.uart).unwrap(), p.slave_path);
+        drop(p);
+        restore(&cfg);
+        assert_eq!(std::fs::read_link(&cfg.uart).unwrap(), uart_path);
+        assert!(!cfg.moved.exists());
+        // Nothing there at all: direct mode, nothing changed.
+        let none = Config {
+            uart: dir.join("nope"),
+            moved: dir.join("nope-moved"),
+            socket: dir.join("x.sock"),
+        };
+        assert!(matches!(setup(&none), Mode::Direct(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -153,17 +153,15 @@ impl Run {
                 _ => Phase::Waiting("stop"),
             };
         }
+        // Arm with a margin past the start speed; once armed, stay armed up to it.
+        let armed = self.phase == Phase::Armed;
         if self.decel() {
-            if p.v > s0 + 2.0 * KMH {
-                Phase::Armed
-            } else if self.phase == Phase::Armed && p.v > s0 {
+            if p.v > s0 + 2.0 * KMH || (armed && p.v > s0) {
                 Phase::Armed
             } else {
                 Phase::Waiting("speed_up")
             }
-        } else if p.v < s0 - 3.0 * KMH {
-            Phase::Armed
-        } else if self.phase == Phase::Armed && p.v < s0 {
+        } else if p.v < s0 - 3.0 * KMH || (armed && p.v < s0) {
             Phase::Armed
         } else {
             Phase::Waiting("slow_down")
