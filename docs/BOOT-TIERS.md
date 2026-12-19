@@ -22,15 +22,19 @@ Hotspot timing (estimate, to be measured on the next lab boot): the lab10 log ha
 
 ## Expected savings
 
-| Change | RAM (PSS) | CPU | When |
-|---|---|---|---|
-| updater on demand | 820 kB | ~0 at steady state (0 ticks in the 5 s sample) | every boot without an update in progress |
-| rearfix once per boot | 864 kB after its pass | its per-minute scan of every rear folder (directory reads and `stat`s, a burst every 60 s that the 5 s sample missed) for the whole drive | every boot |
-| wpa_supplicant + udhcpc only with a home network | 3,526 + 157 = 3,683 kB | 0.2% of a core or less | cameras without home Wi-Fi. Already netd's behaviour: the lab camera runs them only because the lab image joins the lab access point (`debug-wifi`) |
-| Wi-Fi and camweb delayed | none at steady state (they run seconds later) | moves the driver load, USB enumeration, hostapd and camweb start out of cardv's first seconds | every boot |
-| Wi-Fi idle-off (design below, not built) | 3,458 + 113 kB (hostapd, udhcpd) while off, plus radio power and heat | hostapd's beacon work | only when the owner turns it on |
+hostapd and wpa_supplicant are now built with their internal crypto instead of OpenSSL: about 1.6 MB RSS each, against 5,480 and 5,548 kB RSS (3,458 and 3,526 kB PSS) in the lab15b snapshot. Their rows below use that RSS, which is an upper bound for their PSS; the other figures are lab15b PSS.
 
-Total at steady state on a camera without home Wi-Fi: 820 + 864 + 3,683 = 5,367 kB, about 5.2 MiB, or 20% of the user PSS. MemAvailable goes from about 75 to about 80 MiB. On the lab camera (home network configured) it is 1.7 MiB. The CPU change is in the boot burst and rearfix's minute timer, not the steady state: every one of our own processes used 0.6% of a core or less in the sample, against cardv's 36.8%.
+| Change | RAM | CPU | When |
+|---|---|---|---|
+| updater on demand | 820 kB PSS | ~0 at steady state (0 ticks in the 5 s sample) | every boot without an update in progress |
+| rearfix once per boot | 864 kB PSS after its pass | its per-minute scan of every rear folder (directory reads and `stat`s, a burst every 60 s that the 5 s sample missed) for the whole drive | every boot |
+| wpa_supplicant + udhcpc only with a home network | about 1,600 kB RSS + 157 kB PSS, about 1.7 MiB (was 3,526 + 157 = 3,683 kB PSS with OpenSSL) | 0.2% of a core or less | cameras without home Wi-Fi. Already netd's behaviour: the lab camera runs them only because the lab image joins the lab access point (`debug-wifi`) |
+| Wi-Fi and camweb delayed | none at steady state (they run seconds later) | moves the driver load, USB enumeration, hostapd and camweb start out of cardv's first seconds | every boot |
+| Wi-Fi idle-off (design below, not built) | about 1,600 kB RSS + 113 kB PSS (hostapd, udhcpd) while off (was 3,458 + 113 kB PSS), plus radio power and heat | hostapd's beacon work | only when the owner turns it on |
+
+Total at steady state on a camera without home Wi-Fi: 820 + 864 + about 1,760 = about 3,440 kB, about 3.4 MiB (5,367 kB with the OpenSSL builds). The internal-crypto builds themselves already took about 3.8 MiB RSS off hostapd (always running) and as much off wpa_supplicant where it runs, so the camera starts from more MemAvailable than lab15b's 75 MiB; take a new snapshot before quoting a figure. On the lab camera (home network configured) the saving is 1.7 MiB (updater and rearfix). The CPU change is in the boot burst and rearfix's minute timer, not the steady state: every one of our own processes used 0.6% of a core or less in the sample, against cardv's 36.8%.
+
+**Debug images cost more** (lab15b, RSS): dtt-sdlog twice (the `daemon` 1,176 kB and the `supervisor` wrapper 1,008 kB), busybox `script` 520 kB and dropbear 932 kB, about 3.6 MB; the lab Wi-Fi link (wpa_supplicant about 1.6 MB and udhcpc 456 kB) about 2.1 MB more. Since the lab network is not saved (`home_set` with `persist: false`, netd/README.md), `debug-wifi` also stays resident as a busybox `sh` that sets it again after a netd restart: about 1 MB RSS, about 0.2 MB PSS (most of a busybox `sh` is shared; dtt-ui's was 150 kB PSS). Release images have none of these, so lab memory figures overstate a release image by about 6 MB RSS.
 
 ## The "shell (camweb-ctl)" process
 
