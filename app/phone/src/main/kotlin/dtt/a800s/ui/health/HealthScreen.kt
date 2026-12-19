@@ -128,7 +128,11 @@ private fun HeatNow(t: Thermal?) {
     }
 }
 
-/** The board's chart: 20–90 °C, the 85 °C shutdown line, chip solid and battery dotted, last hour. */
+/**
+ * The board's chart: 20–90 °C, the 85 °C shutdown line, chip solid and battery dotted, last hour.
+ * The line is the battery's (powerd and stock shut down on the board NTC, `battery_c`); the chip
+ * runs above it in normal use (88° on the bench), so the label names the battery (A39).
+ */
 @Composable
 private fun Chart(samples: List<TempSample>) {
     val s = MaterialTheme.colorScheme
@@ -141,7 +145,7 @@ private fun Chart(samples: List<TempSample>) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(380f / 190f).semantics {
                 contentDescription = if (last == null) "No temperature history yet" else
-                    "Temperatures over the last hour: chip now ${chipNow?.let(Format::degrees) ?: "unknown"}, battery now ${batteryNow?.let(Format::degrees) ?: "unknown"}; the camera shuts down at 85 degrees"
+                    "Temperatures over the last hour: chip now ${chipNow?.let(Format::degrees) ?: "unknown"}, battery now ${batteryNow?.let(Format::degrees) ?: "unknown"}; the camera shuts down when the battery reaches 85 degrees"
             },
         ) {
             Canvas(Modifier.matchParentSize()) {
@@ -177,7 +181,7 @@ private fun Chart(samples: List<TempSample>) {
                 series({ it.batteryC }, s.tertiary, dotted = true)
                 series({ it.socC }, s.primary, dotted = false)
             }
-            Txt("shutdown at 85°", style = Dt.style(11f, 700), modifier = Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = (-4).dp))
+            Txt("battery shutdown at 85°", style = Dt.style(11f, 700), modifier = Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = (-4).dp))
             Txt("60 min ago", style = Dt.style(11f), color = s.onSurfaceVariant, modifier = Modifier.align(Alignment.BottomStart))
             Txt("now", style = Dt.style(11f), color = s.onSurfaceVariant, modifier = Modifier.align(Alignment.BottomEnd))
         }
