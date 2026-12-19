@@ -80,6 +80,7 @@ import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.PictureIconButton
+import dtt.a800s.ui.common.OfflinePictureNote
 import dtt.a800s.ui.common.PicturePill
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.haptics.HapticEvent
@@ -175,7 +176,10 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
                 )
             }
 
-            ui.note?.let { PicturePill(it, Modifier.align(Alignment.Center).padding(24.dp)) }
+            val offline = ui.offline
+            if (offline != null) OfflinePictureNote(offline, Modifier.align(Alignment.Center).padding(24.dp))
+            else if (ui.connecting) PicturePill("Connecting to the camera…", Modifier.align(Alignment.Center).padding(24.dp))
+            else ui.note?.let { PicturePill(it, Modifier.align(Alignment.Center).padding(24.dp)) }
 
             Readout(ui, Modifier.align(Alignment.BottomStart).windowInsetsPadding(bars.only(WindowInsetsSides.Start)).padding(start = 20.dp, bottom = toolbarBottom + 98.dp))
 

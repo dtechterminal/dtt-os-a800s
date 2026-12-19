@@ -46,6 +46,7 @@ import dtt.a800s.camera.SdState
 import dtt.a800s.camera.Thermal
 import dtt.a800s.camera.TimeSource
 import dtt.a800s.connection.CameraSession
+import dtt.a800s.connection.Offline
 import dtt.a800s.connection.TempSample
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BlobIcon
@@ -55,8 +56,10 @@ import dtt.a800s.ui.common.BoardGroup
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardRow
 import dtt.a800s.ui.common.BoardText
+import dtt.a800s.ui.common.ConnectingNote
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.GoodBadge
+import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.theme.Dt
@@ -77,9 +80,13 @@ import java.util.Locale
 fun HealthScreen(session: CameraSession, onBack: () -> Unit) {
     val s by session.state.collectAsStateWithLifecycle()
     val temps by session.temperatures.collectAsStateWithLifecycle()
+    val connection by session.connection.collectAsStateWithLifecycle()
     SubScreen("Device health", onBack) {
         val st = s ?: CameraState()
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // A35: without a link these are the camera's last report (or dashes): say so.
+            Offline.note(connection)?.let { OfflineCard(it, extra = if (s != null) "Below is what the camera last reported." else "Health shows once the camera reports it.") }
+            if (Offline.connecting(connection) && s == null) ConnectingNote()
             HeatNow(st.thermal)
             Chart(temps)
             Rows(st)

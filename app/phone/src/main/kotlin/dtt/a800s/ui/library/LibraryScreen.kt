@@ -47,9 +47,12 @@ import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardText
+import dtt.a800s.ui.common.ConnectingNote
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.JpegImage
+import dtt.a800s.ui.common.OfflineCard
+import dtt.a800s.ui.common.SavedFiles
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.haptics.HapticEvent
@@ -76,7 +79,8 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
         onBack = if (ui.selecting) vm::clearSelection else onBack,
         scroll = false,
         actions = {
-            Box(
+            // Saving, sharing and deleting need the camera.
+            if (ui.offline == null) Box(
                 Modifier.padding(end = 4.dp).height(44.dp).clip(RoundedCornerShape(22.dp))
                     .clickable(role = Role.Button) { haptics.perform(HapticEvent.Tick); vm.setSelecting(!ui.selecting) }
                     .padding(horizontal = 14.dp),
@@ -95,15 +99,28 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
         }
         ui.error?.let { Txt(it, style = BoardText.rowSub, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
         Box(Modifier.fillMaxWidth().weight(1f)) {
-            if (ui.loading && ui.groups.isEmpty()) {
+            val offline = ui.offline
+            if (ui.connecting && ui.groups.isEmpty()) {
+                ConnectingNote()
+            } else if (ui.loading && ui.groups.isEmpty()) {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
-            } else if (ui.groups.isEmpty()) {
+            } else if (ui.groups.isEmpty() && offline == null) {
                 Txt(
                     "Nothing in this filter yet.", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
                 )
             }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
+                // A35: offline, say why, then what still works: clips saved on the phone, the last listing.
+                if (offline != null) {
+                    item(key = "offline") { OfflineCard(offline, Modifier.padding(top = 4.dp, bottom = 8.dp), extra = offlineExtra(ui)) }
+                    if (ui.saved.isNotEmpty()) {
+                        item(key = "saved") { GroupHeader("Saved on this phone", if (ui.saved.size == 1) "1 file" else "${ui.saved.size} files") }
+                        items(ui.saved, key = { "s:" + it.name }) { f ->
+                            SavedRow(f) { runCatching { context.startActivity(files.open(f.file)) } }
+                        }
+                    }
+                }
                 ui.groups.forEach { g ->
                     item(key = "h:" + g.key) { GroupHeader(g.title, g.meta) }
                     val rows = g.clips.chunked(3)
@@ -140,6 +157,30 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                     onClear = vm::clearSelection,
                 )
             }
+        }
+    }
+}
+
+private fun offlineExtra(ui: LibraryUi): String? = when {
+    ui.listedAt != null -> "Clips below are the list from ${Format.time(ui.listedAt)}. They open once the camera is back."
+    ui.saved.isEmpty() -> "No clips are saved on this phone yet."
+    else -> null
+}
+
+/** A clip or photo saved on the phone: opens in the phone's player without the camera. */
+@Composable
+private fun SavedRow(f: SavedFiles.Saved, onOpen: () -> Unit) {
+    val s = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(12.dp)).background(s.surfaceContainer)
+            .clickable(onClickLabel = "Open", role = Role.Button, onClick = onOpen).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(if (f.name.endsWith(".jpg", true) || f.name.endsWith(".jpeg", true)) BoardIcons.Photo else BoardIcons.Videocam, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f)) {
+            Txt(f.name, style = BoardText.rowTitle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Txt(Format.bytes(f.bytes), style = BoardText.rowSub, color = s.onSurfaceVariant)
         }
     }
 }

@@ -17,6 +17,8 @@ import dtt.a800s.connection.CameraLink
 import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.Offline
+import dtt.a800s.connection.OfflineNote
 import dtt.a800s.connection.LinkException
 import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
@@ -51,6 +53,8 @@ data class SettingsUi(
     val carStartAsking: Boolean = false,
     /** The camera link is up (the board's Connected badge). */
     val connected: Boolean = false,
+    /** Not connected (A35): why, and the button that helps; null while connected or first connecting. */
+    val offline: OfflineNote? = null,
 ) {
     /** Schema groups in the camera's order (API §10.1), with the camera screen's "On the video" group. */
     val groups: List<Pair<String, List<SettingSpec>>>
@@ -73,7 +77,7 @@ class SettingsViewModel(
     init {
         viewModelScope.launch {
             session.connection.collect { c ->
-                _ui.update { it.copy(connected = c is ConnectionState.Connected) }
+                _ui.update { it.copy(connected = c is ConnectionState.Connected, offline = Offline.note(c)) }
                 if (c is ConnectionState.Connected) load()
             }
         }

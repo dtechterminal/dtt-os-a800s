@@ -11,6 +11,8 @@ import dtt.a800s.camera.perf.PerfResultDetail
 import dtt.a800s.camera.perf.SpeedUnit
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.Offline
+import dtt.a800s.connection.OfflineNote
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,7 +21,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -34,6 +35,8 @@ data class ResultUi(
     val error: String? = null,
     val busy: Boolean = false,
     val deleted: Boolean = false,
+    /** Not connected (A35): the result loads once the camera is back. */
+    val offline: OfflineNote? = null,
 ) {
     val unit: SpeedUnit get() = settings.speedUnit
 
@@ -90,8 +93,15 @@ class PerfResultViewModel(
 
     init {
         viewModelScope.launch {
-            session.connection.first { it is ConnectionState.Connected }
-            load()
+            // A35: no spinner without a link; load on the first connection, again after a failed load.
+            session.connection.collect { c ->
+                val note = Offline.note(c)
+                state.update { it.copy(offline = note, loading = if (note != null) false else it.loading) }
+                if (c is ConnectionState.Connected && state.value.detail == null) {
+                    state.update { it.copy(loading = true, error = null) }
+                    load()
+                }
+            }
         }
     }
 

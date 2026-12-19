@@ -18,6 +18,7 @@ import dtt.a800s.data.KeystorePairingStore
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
 import dtt.a800s.ui.common.DeviceFiles
+import dtt.a800s.ui.library.ClipListCache
 import dtt.a800s.ui.map.InternetMonitor
 import dtt.a800s.ui.perf.AndroidPerfStore
 import dtt.a800s.ui.perf.PerfStore
@@ -67,6 +68,9 @@ class AppContainer(context: Context) {
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 
     val files = DeviceFiles(app)
+
+    /** The last clip listing, for Library while the camera is out of reach (A35). */
+    val clips = ClipListCache()
 
     /** Performance: the garage and settings kept on the phone. */
     val perf: PerfStore = AndroidPerfStore.open(app)

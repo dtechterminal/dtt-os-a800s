@@ -10,9 +10,14 @@ import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.Offline
+import dtt.a800s.connection.OfflineNote
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.Format
+import dtt.a800s.ui.common.SavedFiles
 import dtt.a800s.ui.trips.TripsRepository
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -21,7 +26,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -75,13 +82,21 @@ object LibraryGrouping {
 data class LibraryUi(
     val filter: LibraryFilter = LibraryFilter.ALL,
     val groups: List<LibraryGrouping.Group> = emptyList(),
-    val loading: Boolean = true,
+    val loading: Boolean = false,
     val selected: Set<String> = emptySet(),
     val busy: String? = null,
     val progress: Float? = null,
     val error: String? = null,
     /** Select mode (the board's Select / Done); a long press also starts it. */
     val selecting: Boolean = false,
+    /** Not connected (A35): why, and the button that helps. Null while connected or first connecting. */
+    val offline: OfflineNote? = null,
+    /** The first connection attempt, nothing to show yet: "Connecting to the camera…". */
+    val connecting: Boolean = false,
+    /** [groups] come from the listing made then, while the camera is out of reach (A35). */
+    val listedAt: Instant? = null,
+    /** Clips and photos already saved to the phone, shown while offline: they play without the camera. */
+    val saved: List<SavedFiles.Saved> = emptyList(),
 )
 
 class LibraryViewModel(
@@ -90,17 +105,55 @@ class LibraryViewModel(
     private val session: CameraSession,
     private val trips: TripsRepository?,
     private val files: DeviceFiles?,
+    private val cache: ClipListCache? = null,
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
     private val today: () -> LocalDate = { LocalDate.now() },
+    private val clock: () -> Instant = Instant::now,
+    private val savedDir: () -> File? = { files?.downloads },
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(LibraryUi(filter = LibraryFilter.of(initial)))
     val ui: StateFlow<LibraryUi> = _ui.asStateFlow()
     private val _share = MutableSharedFlow<List<File>>(extraBufferCapacity = 1)
     val share: SharedFlow<List<File>> = _share.asSharedFlow()
     private var all: List<Clip> = emptyList()
+    /** When [all] was listed. */
+    private var allAt: Instant? = null
 
     init {
-        viewModelScope.launch { session.connection.collect { if (it is ConnectionState.Connected) reload() } }
+        viewModelScope.launch {
+            session.connection.collect { c ->
+                if (c is ConnectionState.Connected) {
+                    _ui.update { it.copy(offline = null, connecting = false, saved = emptyList()) }
+                    reload()
+                } else {
+                    offline(c)
+                }
+            }
+        }
+    }
+
+    /**
+     * A35: without a link nothing can load, so no spinner (except during the first attempt). Shows
+     * the last listing if this process made one, and the files already saved to the phone.
+     */
+    private suspend fun offline(c: ConnectionState) {
+        val kept = if (all.isEmpty()) cache?.get(session.paired.value?.cameraId) else null
+        if (kept != null) {
+            all = kept.clips
+            allAt = kept.at
+        }
+        _ui.update {
+            it.copy(
+                offline = Offline.note(c),
+                connecting = Offline.connecting(c),
+                loading = false,
+                listedAt = allAt.takeIf { all.isNotEmpty() },
+            )
+        }
+        if (kept != null) regroup()
+        val saved = withContext(io) { runCatching { SavedFiles.list(savedDir()) }.getOrDefault(emptyList()) }
+        if (session.connection.value !is ConnectionState.Connected) _ui.update { it.copy(saved = saved) }
     }
 
     fun setFilter(f: LibraryFilter) {
@@ -120,9 +173,15 @@ class LibraryViewModel(
                     cursor = page.nextCursor
                 } while (cursor != null && list.size < 2_000)
                 all = list
+                val at = clock()
+                allAt = at
+                cache?.put(session.paired.value?.cameraId, list, at)
+                _ui.update { it.copy(listedAt = null) }
                 regroup()
             } catch (e: CameraApiException) {
-                _ui.update { it.copy(loading = false, error = "Couldn't load clips (${e.code})") }
+                // Lost the link meanwhile: the offline note says so; an error code would only add noise.
+                val connected = session.connection.value is ConnectionState.Connected
+                _ui.update { it.copy(loading = false, error = if (connected) "Couldn't load clips (${e.code})" else null) }
             }
         }
     }
@@ -130,7 +189,9 @@ class LibraryViewModel(
     private suspend fun regroup() {
         val f = _ui.value.filter
         val shown = all.filter { f.categories == null || it.category in f.categories }
-        val t = runCatching { trips?.trips() }.getOrNull().orEmpty()
+        // Offline, only trips already worked out: asking the camera's GPS logs would wait for nothing.
+        val t = if (session.connection.value is ConnectionState.Connected) runCatching { trips?.trips() }.getOrNull().orEmpty()
+        else trips?.cached().orEmpty()
         _ui.update { it.copy(loading = false, groups = LibraryGrouping.group(shown, t, zone(), today())) }
     }
 
@@ -175,6 +236,7 @@ class LibraryViewModel(
             try {
                 val r = repo.delete(ids = ids)
                 all = all.filter { it.id !in r.deleted }
+                allAt?.let { cache?.put(session.paired.value?.cameraId, all, it) }
                 _ui.update {
                     it.copy(
                         selected = emptySet(),
