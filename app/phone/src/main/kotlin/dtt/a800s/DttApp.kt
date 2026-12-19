@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.res.Configuration
 import dtt.a800s.connection.AndroidAutoTrigger
 import dtt.a800s.connection.Notifications
+import dtt.a800s.speedcam.NetbusWorker
 import dtt.a800s.widget.CameraWidget
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.combine
@@ -22,6 +23,8 @@ class DttApp : Application() {
         Notifications.createChannels(this)
         AndroidAutoTrigger(this).start()
         container.voice.start()
+        container.speedcamPush.start()
+        NetbusWorker.schedule(this)
         container.scope.launch { container.tidyAssociations() }
         // Keep the widget in step with the connection (Glance sessions end after ~45 s).
         container.scope.launch {

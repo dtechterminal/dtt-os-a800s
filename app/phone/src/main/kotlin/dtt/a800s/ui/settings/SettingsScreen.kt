@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -82,19 +83,27 @@ import dtt.a800s.media.RearMedia
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
 import dtt.a800s.ui.common.LazySubScreen
+import dtt.a800s.ui.common.SettingGate
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.pair.AssociationUiHost
 
-class SettingsNav(val back: () -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit, val phones: () -> Unit, val voice: () -> Unit)
+class SettingsNav(
+    val back: () -> Unit, val system: () -> Unit, val update: () -> Unit, val health: () -> Unit, val phones: () -> Unit, val voice: () -> Unit,
+    val licences: () -> Unit,
+)
 
 @Composable
-fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
+fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: SettingsNav) {
     val ui by vm.ui.collectAsStateWithLifecycle()
-    // S9: camera settings, format, reset and unpair need the phone's biometric or screen lock.
+    val cams by speedcams.ui.collectAsStateWithLifecycle()
+    // S9: camera settings, format, reset and unpair need the phone's biometric or screen lock
+    // (which settings: SettingGate, the one switch for harmless ones).
     val gate = rememberUserGate()
-    val set: (String, String, String) -> Unit = { id, label, value -> gate.check("Change $label") { vm.set(id, value) } }
+    val set: (String, String, String) -> Unit = { id, label, value ->
+        if (SettingGate.needsCheck(id)) gate.check("Change $label") { vm.set(id, value) } else vm.set(id, value)
+    }
     val dark by vm.prefs.darkTheme.collectAsStateWithLifecycle()
     val car by vm.prefs.connectWithCar.collectAsStateWithLifecycle()
     val tiles by vm.prefs.mapTiles.collectAsStateWithLifecycle()
@@ -155,6 +164,7 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
             RearMedia.Picture.CROP_4_3 -> ": the middle of the picture, as wide as the card"
             RearMedia.Picture.SQUARE -> ": the middle of the picture filling the card"
         }) { choosingPicture = true },
+        Item.Nav(DttIcons.Info, "Licences and data sources", "Speed-camera and map data credits, fonts and libraries", nav.licences),
     )
     val voiceRow = if (Feature.VOICE in ui.features) Item.Nav(DttIcons.Speaker, "Camera voice", "Spoken warnings from the camera's own speaker, in your language", nav.voice) else null
     val deviceRows: List<Item> = buildList {
@@ -205,7 +215,7 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                 )
             }
         } else {
-            ui.groups.forEach { (group, specs) ->
+            ui.groups.map { (g, specs) -> g to specs.filterNot { SpeedcamSettings.owns(it.id) } }.filter { it.second.isNotEmpty() }.forEach { (group, specs) ->
                 val extra = when {
                     group.equals("Connections", ignoreCase = true) -> phoneConnections.also { connectionsShown = true }
                     group.equals("Voice", ignoreCase = true) && voiceRow != null -> listOf(voiceRow).also { voiceShown = true }
@@ -224,6 +234,26 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
                         }
                     }
                 }
+            }
+        }
+        // Speed cameras (feature speedcams): the camera's own speedcam_* settings, then the list.
+        if (Feature.SPEEDCAMS in ui.features) {
+            item(key = "speedcams") {
+                val specs = doc?.schema.orEmpty().filter { SpeedcamSettings.owns(it.id) }
+                SpeedcamSection(
+                    cams, specs, haptics,
+                    settingRow = { spec, shape, blob ->
+                        val value = doc?.values?.get(spec.id)
+                        val pending = spec.id in ui.pending || !ui.connected
+                        if (SpeedcamSettings.isLevel(spec)) {
+                            LevelRow(spec, value, pending, shape, blob) { v -> set(spec.id, spec.label, v) }
+                        } else {
+                            SettingRow(spec, value, pending = pending, shape = shape, blob = blob, tone = BlobTone.Primary,
+                                onSet = { v -> set(spec.id, spec.label, v) }, onChoose = { choosing = spec })
+                        }
+                    },
+                    onCheckNow = speedcams::checkNow, onSources = nav.licences,
+                )
             }
         }
         if (!connectionsShown) item(key = "connections") { Section("Connections", phoneConnections, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary, haptics) } }
@@ -533,4 +563,94 @@ internal fun ToggleRow(
 @Composable
 internal fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector?, title: String, sub: String?, onClick: () -> Unit) {
     InfoRow(icon, title, sub, modifier = Modifier.clickable(onClick = onClick)) { Icon(DttIcons.ChevronRight, contentDescription = null) }
+}
+
+/** The camera's speed-camera settings: ids `speedcam_*` (contract `dtt-speedcams`, group "Speed cameras"). */
+internal object SpeedcamSettings {
+    fun owns(id: String) = id.startsWith("speedcam_")
+
+    /** An enum of whole numbers in rising order (`speedcam_volume`: "0", "10", … "100"): drawn as a stepped slider. */
+    fun isLevel(spec: SettingSpec): Boolean {
+        if (spec.type != SettingType.ENUM || spec.options.size < 4) return false
+        val n = spec.options.map { it.value.toIntOrNull() ?: return false }
+        return n.zipWithNext().all { (a, b) -> b > a }
+    }
+}
+
+/** A stepped slider over an enum's options ([SpeedcamSettings.isLevel]); the label of the option shows as the value. */
+@Composable
+private fun LevelRow(spec: SettingSpec, value: String?, pending: Boolean, shape: androidx.compose.ui.graphics.Shape, blob: androidx.compose.ui.graphics.Shape, onSet: (String) -> Unit) {
+    val haptics = rememberHaptics()
+    val at = spec.options.indexOfFirst { it.value == value }.coerceAtLeast(0)
+    var drag by remember(at) { mutableFloatStateOf(at.toFloat()) }
+    val shown = spec.options[drag.roundToInt().coerceIn(0, spec.options.lastIndex)]
+    BoardRow(
+        spec.label, shape, subtitle = listOfNotNull(shown.label, spec.help).joinToString(" · "), leading = { BlobIcon(iconFor(spec), blob, BlobTone.Primary) },
+        below = {
+            Slider(
+                value = drag,
+                onValueChange = { n -> if (n.roundToInt() != drag.roundToInt()) haptics.perform(HapticEvent.Tick); drag = n },
+                onValueChangeFinished = {
+                    val n = drag.roundToInt().coerceIn(0, spec.options.lastIndex)
+                    drag = at.toFloat()
+                    if (n != at) onSet(spec.options[n].value)
+                },
+                valueRange = 0f..spec.options.lastIndex.toFloat(),
+                steps = (spec.options.size - 2).coerceAtLeast(0),
+                enabled = !pending,
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = spec.label; stateDescription = shown.label },
+            )
+        },
+    )
+}
+
+/**
+ * Settings › Speed cameras: the camera's alert settings, the netbus.in list on the phone with
+ * *Check now*, what the camera holds, and the data credits the licences ask for. Sync runs in
+ * the background; this only shows its state, so nothing here waits on the network.
+ */
+@Composable
+private fun SpeedcamSection(
+    ui: SpeedcamsUi,
+    specs: List<SettingSpec>,
+    haptics: dtt.a800s.ui.haptics.Haptics,
+    settingRow: @Composable (SettingSpec, androidx.compose.ui.graphics.Shape, androidx.compose.ui.graphics.Shape) -> Unit,
+    onCheckNow: () -> Unit,
+    onSources: () -> Unit,
+) {
+    val s = MaterialTheme.colorScheme
+    val count = specs.size + 3
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+        BoardSection("Speed cameras", Modifier.padding(bottom = 12.dp))
+        BoardGroup {
+            specs.forEachIndexed { i, spec -> settingRow(spec, groupShape(i, count), SHAPES[i % SHAPES.size]) }
+            var i = specs.size
+            BoardRow(
+                ui.listTitle, groupShape(i, count), subtitle = ui.listSub,
+                leading = { BlobIcon(BoardIcons.Download, SHAPES[i % SHAPES.size], BlobTone.Primary) },
+                trailing = {
+                    FilledTonalButton(onClick = { haptics.perform(HapticEvent.Press); onCheckNow() }, enabled = !ui.checking) {
+                        Text(if (ui.checking) "Checking" else "Check now")
+                    }
+                },
+            )
+            i++
+            BoardRow(
+                "On the camera", groupShape(i, count), subtitle = ui.camera,
+                leading = { BlobIcon(BoardIcons.Videocam, SHAPES[i % SHAPES.size], BlobTone.Primary) },
+            )
+            i++
+            BoardRow(
+                "Data sources", groupShape(i, count), subtitle = SpeedcamText.credits(ui.sources),
+                leading = { BlobIcon(DttIcons.Info, SHAPES[i % SHAPES.size], BlobTone.Secondary) },
+                onClick = onSources, onClickLabel = "Licences", trailing = { Chevron() },
+            )
+        }
+        if (ui.listError || ui.cameraError) {
+            Txt(
+                "Alerts keep using the list already on the camera.", style = BoardText.rowSub, color = s.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+            )
+        }
+    }
 }

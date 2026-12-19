@@ -289,6 +289,52 @@ contributors, available under the Open Database Licence (ODbL) 1.0,
 https://www.openstreetmap.org/copyright. Nothing calls a routing service at run time. Fixes move
 along the polyline with 3–5 m of smooth noise (unit test: every fix within 5 m of the road).
 
+## Speed cameras
+
+`phone/src/main/kotlin/dtt/a800s/speedcam/`. The camera speaks speed-camera alerts from a list
+the phone gives it (contract `dtt-speedcams` v1, `PUT /api/v1/speedcams`, feature `speedcams`).
+
+**Source.** netbus.in has no API; it links static files under
+`https://netbus.in/drive-data/enforcement/`: `attribution.json` (dates, per-layer licences and
+counts, and `runtime_suppression.osm_ids_superseded_by_govt`), `cameras_govt_verified.json` and
+`cameras_osm.json` (header plus `records`: `id, lat, lon, type, speed_limit_kmh, bearing,
+bidirectional, road_name, state, source, confidence, status, last_verified, provenance`, and
+`zone_id` on average-speed records). Checked 20 Dec 2026: Cloudflare, weak `ETag`, no
+`Last-Modified`, `Cache-Control: public, max-age=3600`, `If-None-Match` answers 304. The terms
+allow personal and business use, not resale and not flooding; so every phone fetches for itself
+and the data goes only to its own camera.
+
+**Refresh** (`NetbusRefresher`, `NetbusWorker`). WorkManager once a day, any network, not on low
+battery. `attribution.json` is asked for with `If-None-Match`; a 304 ends the check (one small
+request a day). Only when it changed are the layer files asked for, also conditionally; new
+copies land in `.part` files and replace the phone's copies only when the whole list was built.
+A failure keeps the old list and backs off 1 h, 2 h, … up to a day (or the server's
+`Retry-After`, up to a week). *Check now* runs at most once a minute. User-Agent
+`DTT-A800S-app/<version>`, nothing else about the phone.
+
+**Conversion** (`SpeedcamList.kt`). Layer files are decoded record by record (no JSON tree of
+the whole file). Only `status` active (missing counts as active); types map to `speed_fixed`,
+`red_light` (`red_light_ai`), `average_speed` (`speed_average`), `mobile`, else `other`
+(`warning_zone`: OSM traffic-surveillance cameras). OSM records on netbus's suppression list
+are dropped, then OSM cameras within 30 m of a government camera; a dropped twin of the same
+type fills the government camera's missing limit and direction. `version` is
+`<netbus updated>-<12 hex of SHA-256>` over the sorted cameras and sources (not `fetched_at`).
+On 20 Dec 2026 that gave 3,837 cameras (758 government, 3,079 OSM; 628 superseded, 700 twins),
+86 kB gzipped, 2026-12-15-6f8354dd96c5, the same on the JVM and on the emulator.
+
+**Push** (`SpeedcamPush`). On every connect and whenever a new list arrives while connected: `GET
+/speedcams`, and `PUT` the gzipped document only when the versions differ; then the alert voice
+(`PUT /speedcams/voice`) when the camera has none or another one. The app carries it as
+`assets/speedcam/speedcam-en.dttvoice` (not under `assets/voice/`, which holds the camera's
+language voices); without it the camera chimes. Passing errors are retried after 30 s, 2 min and
+10 min; a refused list is shown, not retried.
+
+**Settings.** Settings › Speed cameras shows the camera's `speedcam_*` settings from its schema
+(alerts, volume as a stepped slider, which cameras), the netbus list (count, date, last check,
+*Check now*), what the camera holds, and the credits. Changing those settings goes through S9's
+check like every camera setting; `SettingGate.HARMLESS_GATED` in `ui/common/UserGate.kt` is the
+one switch if the owner decides harmless settings should not ask.
+
 ## Android Auto
 
 `phone/src/main/kotlin/dtt/a800s/car/` and `phone/src/main/kotlin/dtt/a800s/media/`. Car App
@@ -759,10 +805,15 @@ All dependencies are Apache-2.0, MIT or BSD, with these notes:
   android-sdk-geojson and android-sdk-turf 6.0.1, Gson 2.10.1, OkHttp 4.12.0, Okio 3.6.0 and
   Timber 5.0.1 (all Apache-2.0), and androidx fragment 1.8.9 (Apache-2.0). The map styles are
   MIT (`@versatiles/style`) with CC0 metadata; map data is © OpenStreetMap contributors (ODbL).
+- Speed-camera data (netbus.in): the OpenStreetMap layer is ODbL 1.0, "© OpenStreetMap
+  contributors via Geofabrik"; the government layer is "Public Government / Verified Open Data",
+  "Official State Traffic Police, Highway Authorities (RTI / Public Portals) & NetBus Verified".
+  Both credits show in Settings › Speed cameras and Settings › Licences, and travel with the list
+  to the camera (`sources`).
 
 There is no analytics, no crash reporting, no Google Play Services dependency, and no network
-library for the camera API: dtt-core is the only client. OkHttp is there only for MapLibre's
-map tiles, on the default network.
+library for the camera API: dtt-core is the only client. OkHttp is there for MapLibre's map tiles
+and the daily netbus.in check, both on the default network.
 
 ## Evidence (18 Dec 2026, this machine)
 

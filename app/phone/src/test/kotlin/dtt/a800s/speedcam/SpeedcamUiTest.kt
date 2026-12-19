@@ -1,0 +1,81 @@
+package dtt.a800s.speedcam
+
+import dtt.a800s.camera.SpeedcamStatus
+import dtt.a800s.ui.common.SettingGate
+import dtt.a800s.ui.settings.SpeedcamSettings
+import dtt.a800s.ui.settings.SpeedcamText
+import org.testng.annotations.Test
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Locale
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** What the Speed cameras section says, and which settings the S9 check covers. */
+class SpeedcamUiTest {
+    private val zone = ZoneId.of("Asia/Kolkata")
+    private val now = Instant.parse("2026-12-20T04:00:00Z").toEpochMilli() // 09:30 IST
+    private fun ui(s: NetbusState, cam: CameraSpeedcams = CameraSpeedcams(), checking: Boolean = false) = SpeedcamText.ui(s, checking, cam, now, zone, Locale.UK)
+
+    private val have = NetbusState(
+        updated = "2026-12-15", version = "2026-12-15-0123456789ab", count = 3837,
+        lastCheckMs = Instant.parse("2026-12-19T19:45:00Z").toEpochMilli(),
+        sources = listOf(StoredSource("netbus.in OpenStreetMap layer", "ODbL 1.0", "© OpenStreetMap contributors via Geofabrik", "2026-12-15")),
+    )
+
+    @Test
+    fun theListLine() {
+        val u = ui(have)
+        assertEquals("netbus.in", u.listTitle)
+        assertEquals("3,837 cameras · updated 15 Dec 2026 · checked today 01:15", u.listSub)
+        assertEquals("Not downloaded yet · checked once a day on any network", ui(NetbusState()).listSub)
+        assertEquals("3,837 cameras · updated 15 Dec 2026 · checking…", ui(have, checking = true).listSub)
+        val failing = ui(have.copy(lastError = "Couldn't reach netbus.in (timeout)", nextAttemptMs = now + 3600_000))
+        assertEquals("3,837 cameras · updated 15 Dec 2026 · Couldn't reach netbus.in (timeout) · tries again today 10:30", failing.listSub)
+        assertTrue(failing.listError)
+    }
+
+    @Test
+    fun theCameraLine() {
+        val synced = SpeedcamStatus(have.version!!, 3837, Instant.parse("2026-12-19T19:45:00Z"))
+        assertEquals("Shows when the camera is connected", ui(have).camera)
+        assertEquals("This camera's software has no speed-camera alerts yet", ui(have, CameraSpeedcams(connected = true)).camera)
+        val on = CameraSpeedcams(connected = true, supported = true, read = true)
+        assertEquals("Not synced yet", ui(have, on).camera)
+        assertEquals("3,837 cameras, synced today 09:00", ui(have, on.copy(status = synced, sentAtMs = now - 30 * 60_000)).camera)
+        assertEquals("3,837 cameras, list fetched today 01:15", ui(have, on.copy(status = synced)).camera)
+        assertEquals(
+            "4,120 cameras, list fetched 2 Dec 14:00 (an older list)",
+            ui(have, on.copy(status = dtt.a800s.camera.fake.FakeSpeedcams.OLDER)).camera,
+        )
+        assertEquals("Sending to the camera…", ui(have, on.copy(sending = true)).camera)
+    }
+
+    @Test
+    fun creditsBeforeAndAfterTheFirstDownload() {
+        assertEquals(2, ui(NetbusState()).sources.size, "the licences' credits show before anything is fetched")
+        assertEquals(
+            "OpenStreetMap layer: © OpenStreetMap contributors via Geofabrik (ODbL 1.0)",
+            SpeedcamText.credits(ui(have).sources),
+        )
+    }
+
+    @Test
+    fun theGateSwitch() {
+        assertTrue(SettingGate.needsCheck("speedcam_volume"), "S9 as written: every camera setting")
+        assertFalse(SettingGate.needsCheck("speedcam_volume", harmlessGated = false))
+        assertFalse(SettingGate.needsCheck("speedcam_alerts", harmlessGated = false))
+        assertTrue(SettingGate.needsCheck("watermark", harmlessGated = false), "only the harmless ones open up")
+        assertTrue(SettingGate.needsCheck("speedcams_evil", harmlessGated = false))
+    }
+
+    @Test
+    fun theCamerasSpeedcamSettings() {
+        val specs = dtt.a800s.camera.fake.FakeData(Instant.ofEpochMilli(now), zone).schema
+        assertEquals(listOf("speedcam_alerts", "speedcam_volume", "speedcam_types"), specs.filter { SpeedcamSettings.owns(it.id) }.map { it.id })
+        assertTrue(SpeedcamSettings.isLevel(specs.first { it.id == "speedcam_volume" }), "0…100 in tens is a slider")
+        assertFalse(SpeedcamSettings.isLevel(specs.first { it.id == "speedcam_types" }))
+        assertFalse(SpeedcamSettings.isLevel(specs.first { it.id == "ScreenTimeout" }), "30, 60, 300, 0 is not rising")
+    }
+}
