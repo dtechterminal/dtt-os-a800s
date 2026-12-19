@@ -15,6 +15,8 @@
 //! | `clients` | client list | `{"ok":true,"clients":[{"kid","kind","name"}]}` |
 //! | `revoke <kid>` | revoke one | `{"ok":true}` or `{"ok":false,"error":"…"}` |
 //! | `forget-all` | *Forget all* | `{"ok":true,"revoked":n}` |
+//! | `settings` | Camera menus | `{"ok":true,"values":{"VideoRes":"3840x2160P30",…}}` (the values of `GET /api/v1/settings`) |
+//! | `setting <id> <value>` | *Front camera*, *Clip* | `{"ok":true}`, or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal"}` (validated as `PATCH /api/v1/settings`) |
 //! | `wifi-details` | *Wi-Fi details* | `{"ok":true,"ssid":"…","passphrase":"…"}`, or `{"ok":false,"error":"unavailable","message":"…"}` while the SSID or passphrase is unknown |
 //! | `watermark` | *DTT OS logo on clips* | `{"ok":true,"on":true}` |
 //! | `watermark on` / `watermark off` | the same row, changed | `{"ok":true,"on":false,"changed":true}`: takes effect the next time the camera starts (`v1::watermark`) |
@@ -38,6 +40,25 @@ use tokio::net::UnixListener;
 use crate::logx::log;
 use crate::state::AppState;
 use crate::v1::{V1, control, pairing, watermark};
+
+/// Runs one command against the running state: the camera settings here, the rest in [`command`].
+pub fn command_state(s: &AppState, line: &str) -> Value {
+    let mut it = line.split_whitespace();
+    match (it.next().unwrap_or(""), it.next(), it.next(), it.next()) {
+        ("settings", None, ..) => match control::setting_values(s) {
+            Ok(values) => json!({"ok": true, "values": values}),
+            Err(e) => {
+                log(&format!("ctl: settings: {e}"));
+                json!({"ok": false, "error": "internal"})
+            }
+        },
+        ("setting", Some(id), Some(val), None) => match control::set_one(s, id, val) {
+            Ok(()) => json!({"ok": true}),
+            Err(e) => json!({"ok": false, "error": e}),
+        },
+        _ => command(&s.v1, line),
+    }
+}
 
 /// Runs one command against the running state.
 pub fn command(v1: &V1, line: &str) -> Value {
@@ -148,7 +169,7 @@ pub async fn serve(path: &Path, state: Arc<AppState>) -> std::io::Result<()> {
                     break;
                 }
                 let st2 = st.clone();
-                let reply = tokio::task::spawn_blocking(move || command(&st2.v1, line.trim()))
+                let reply = tokio::task::spawn_blocking(move || command_state(&st2, line.trim()))
                     .await
                     .unwrap_or_else(|_| json!({"ok": false, "error": "internal"}));
                 if wr.write_all(format!("{reply}\n").as_bytes()).await.is_err() {

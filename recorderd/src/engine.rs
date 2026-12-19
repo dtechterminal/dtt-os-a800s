@@ -148,7 +148,7 @@ pub enum Command {
     },
     /// shell: what the camera's screen shows (display only; recording is unaffected).
     Video {
-        /// `front+rear`, `front` or `off`.
+        /// `front+rear`, `front+rear-high`, `front`, `rear` or `off`.
         layout: VideoLayout,
     },
     /// powerd's `prepare_shutdown`: close every file, checkpoint the log, then reply (powerd

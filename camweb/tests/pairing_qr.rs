@@ -307,3 +307,24 @@ fn watermark_over_the_control_socket() {
     assert_eq!(ctl(&sock, "watermark on")["changed"], true);
     assert_eq!(std::fs::read_to_string(&file).expect("file"), "dtt\n");
 }
+
+/// The camera's own menus read and change camera settings over the control socket, validated
+/// as `PATCH /api/v1/settings` validates them.
+#[test]
+fn camera_settings_over_the_control_socket() {
+    let ts = test_server();
+    let sock = ctl_socket(&ts);
+    assert_eq!(ctl(&sock, "setting VideoClipTime 2MIN")["ok"], true);
+    assert_eq!(ctl(&sock, "settings")["values"]["VideoClipTime"], "2MIN");
+    assert_eq!(
+        ctl(&sock, "setting VideoClipTime 9MIN")["error"],
+        "invalid_value"
+    );
+    assert_eq!(ctl(&sock, "setting NoSuch 1")["error"], "unknown_setting");
+    let log = ts.mock.fifo_log().unwrap_or_default();
+    assert!(
+        log.iter()
+            .any(|c| c.ends_with("fifo: MenuSet VideoClipTime=2MIN")),
+        "{log:?}"
+    );
+}
