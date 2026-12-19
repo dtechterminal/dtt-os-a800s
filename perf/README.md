@@ -134,6 +134,8 @@ Once running:
 - Every step rolls back on failure, so cardv keeps the real UART. The node is restored on exit.
 - Line speed: the chip starts at 9600 baud after power-on, and cardv switches it to 115200 with `$PCAS01,5` soon after it starts. The mux opens the UART at 9600, forwards cardv's `$PCAS01` at the old speed, then follows it. If no line with a good checksum arrives for 3 s, it tries the other of 9600 and 115200. The first lab15 image opened the UART at 115200: the mux got no lines, cardv got no GPS, and the chip never got the 2 Hz rate.
 
+`perfd mux` runs a mux of its own on the plain UART, for checks while cardv is stopped (`perf/camera/high-rate-standalone.sh`). It refuses while another mux or any process has the GPS, moves the chip to 115200 baud and serves `/tmp/gps.sock`. At most `--seconds` (default 150) later, or on SIGTERM, it puts back 2 Hz, cardv's sentence set and the chip's constellation mode.
+
 ## Camera checks
 
 Run on lab15b (bench, no fix): docs/research/a800s-firmware.md, "Performance mode: camera checks". Results:

@@ -231,6 +231,94 @@ fn try_setup(cfg: &Config) -> Result<Pty, String> {
     })
 }
 
+/// Waits until `f`'s output queue is empty, at most `max` (never blocks for good, as
+/// `tcdrain` can on a pty nobody reads), plus the transmitter FIFO's time at `baud`.
+pub fn drain(f: &File, baud: u32, max: Duration) {
+    let end = Instant::now() + max;
+    loop {
+        let mut queued: libc::c_int = 0;
+        // SAFETY: TIOCOUTQ writes one int, the bytes still queued for output.
+        let r = unsafe { libc::ioctl(f.as_raw_fd(), libc::TIOCOUTQ, &mut queued) };
+        if r != 0 || queued <= 0 || Instant::now() >= end {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The queue count leaves out the transmitter's FIFO: give it 32 characters' time
+    // (33 ms at 9600 baud, 3 ms at 115200).
+    std::thread::sleep(Duration::from_micros(
+        320_000_000 / u64::from(baud.max(1200)),
+    ));
+}
+
+/// Processes with one of `paths` open: `(pid, command name)`.
+pub fn fd_holders(paths: &[PathBuf]) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return out;
+    };
+    for e in rd.filter_map(Result::ok) {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(fds) = std::fs::read_dir(e.path().join("fd")) else {
+            continue;
+        };
+        if fds
+            .filter_map(Result::ok)
+            .filter_map(|f| std::fs::read_link(f.path()).ok())
+            .any(|t| paths.contains(&t))
+        {
+            let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+            out.push((pid, comm.trim().to_string()));
+        }
+    }
+    out
+}
+
+/// A mux of its own on the plain UART, with no cardv (`perfd mux`, for checks while cardv is
+/// stopped; recorderd does the same in its own process). Refuses while another mux answers on
+/// the socket, while anything holds the UART, its moved node or the pty `/dev/ttyS3` points at,
+/// and while `/dev/ttyS3` is still a link. Then the chip goes to 115200 baud the way cardv does
+/// it: `$PCAS01,5` at 9600 (a chip already at 115200 sees noise and stays), and the UART
+/// follows. `$PCAS00` is never sent.
+pub fn standalone(cfg: &Config) -> io::Result<Mux> {
+    if UnixStream::connect(&cfg.socket).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!("another GPS mux serves {}", cfg.socket.display()),
+        ));
+    }
+    let mut paths = vec![cfg.uart.clone(), cfg.moved.clone()];
+    if let Ok(t) = std::fs::canonicalize(&cfg.uart) {
+        paths.push(t);
+    }
+    let holders = fd_holders(&paths);
+    if !holders.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            format!("GPS UART in use: {holders:?}"),
+        ));
+    }
+    if std::fs::symlink_metadata(&cfg.uart)?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(io::Error::other(format!(
+            "{} is still a link (cardv-wrapper's mux not undone)",
+            cfg.uart.display()
+        )));
+    }
+    let mut f = open_tty(&cfg.uart)?;
+    make_raw(&f, speed(START_BAUD))?;
+    f.write_all(crate::nmea::sentence("PCAS01,5").as_bytes())?;
+    drain(&f, START_BAUD, Duration::from_millis(200));
+    make_raw(&f, speed(115_200))?;
+    let mut mux = Mux::new(f, None, &cfg.socket)?;
+    mux.set_baud(115_200);
+    Ok(mux)
+}
+
 /// Puts the real node back at `/dev/ttyS3` (when it was moved).
 pub fn restore(cfg: &Config) {
     let is_link = std::fs::symlink_metadata(&cfg.uart).is_ok_and(|m| m.file_type().is_symlink());
@@ -408,24 +496,9 @@ impl Mux {
         self.dec.set_rate(hz);
     }
 
-    /// Waits until the UART's output queue is empty, at most `max` (never blocks for good, as
-    /// `tcdrain` can on a pty nobody reads).
+    /// Waits until the UART's output is on the line ([`drain`]).
     fn drain(&self, max: Duration) {
-        let end = Instant::now() + max;
-        loop {
-            let mut queued: libc::c_int = 0;
-            // SAFETY: TIOCOUTQ writes one int, the bytes still queued for output.
-            let r = unsafe { libc::ioctl(self.uart.as_raw_fd(), libc::TIOCOUTQ, &mut queued) };
-            if r != 0 || queued <= 0 || Instant::now() >= end {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // The queue count leaves out the transmitter's FIFO: give it 32 characters' time
-        // (33 ms at 9600 baud, 3 ms at 115200).
-        std::thread::sleep(Duration::from_micros(
-            320_000_000 / u64::from(self.baud.max(1200)),
-        ));
+        drain(&self.uart, self.baud, max);
     }
 
     /// Tells the mux which speed the line is on, for a caller that moved the chip itself before
@@ -439,6 +512,27 @@ impl Mux {
     /// The UART's speed as the mux set it.
     pub fn baud(&self) -> u32 {
         self.baud
+    }
+
+    /// Back to what the chip runs for cardv: the default rate, cardv's sentence set (its last
+    /// `$PCAS03`, else the one seen on the camera) and the chip's own constellation mode, then
+    /// waits until that is on the line. For a mux that is about to stop.
+    pub fn put_back(&mut self) {
+        self.write_chip(&rate_command(DEFAULT_HZ).unwrap_or_default());
+        let s = self
+            .cardv_sentences
+            .clone()
+            .unwrap_or_else(|| crate::nmea::sentence(CARDV_SENTENCES));
+        self.write_chip(&s);
+        if let Some(m) = mode_command(CHIP_MODE) {
+            self.write_chip(&m);
+        }
+        self.high = false;
+        self.mode = None;
+        self.rate = DEFAULT_HZ;
+        self.dec.set_rate(DEFAULT_HZ);
+        self.drain(Duration::from_millis(200));
+        self.log("put back: 2 Hz, cardv's sentences, chip mode");
     }
 
     /// Switches the UART to `baud` once what was written to it is out.
@@ -989,6 +1083,54 @@ mod tests {
         );
         assert!(a < b && b < d, "{off}");
         assert_eq!(mux.status()["profile"], "normal");
+    }
+
+    #[test]
+    fn standalone_moves_the_chip_to_115200_and_puts_back() {
+        let dir = std::env::temp_dir().join(format!("gps-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut chip, _keep, uart_path) = open_pty().unwrap();
+        let cfg = Config {
+            uart: uart_path,
+            moved: dir.join("dtt-gps-uart"),
+            socket: dir.join("gps.sock"),
+        };
+        let mut mux = standalone(&cfg).unwrap();
+        assert_eq!(mux.baud(), 115_200);
+        mux.step(10);
+        let got = read_some(&mut chip, 50);
+        let (a, b) = (
+            got.find("$PCAS01,5*19").unwrap(),
+            got.find("$PCAS02,500*1A").unwrap(),
+        );
+        assert!(a < b, "{got}");
+        // A second one finds the first answering.
+        let e = standalone(&cfg).err().unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::AddrInUse);
+        // A link at the UART's path (cardv-wrapper's mux not undone) is refused.
+        let link = Config {
+            uart: dir.join("ttyS3"),
+            socket: dir.join("other.sock"),
+            ..cfg.clone()
+        };
+        std::os::unix::fs::symlink(&cfg.uart, &link.uart).unwrap();
+        assert!(standalone(&link).is_err());
+        // Put back: 2 Hz, cardv's sentences, the chip's mode.
+        let mut c = UnixStream::connect(&cfg.socket).unwrap();
+        assert_eq!(ask(&mut c, &mut mux, "rate 20 gps")["ok"], true);
+        mux.step(10);
+        read_some(&mut chip, 30);
+        mux.put_back();
+        let back = read_some(&mut chip, 50);
+        assert!(
+            back.contains("$PCAS02,500*1A")
+                && back.contains(&nmea::sentence(crate::mux::CARDV_SENTENCES))
+                && back.contains(&nmea::sentence("PCAS04,3")),
+            "{back}"
+        );
+        drop(mux);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

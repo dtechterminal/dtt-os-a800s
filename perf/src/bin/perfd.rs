@@ -12,6 +12,13 @@
 //!                                             second for comparing them on a drive; 20 and
 //!                                             25 are the mux's GPS-only high-rate profile
 //!                                             (`rate N gps`), put back when perfd exits
+//! perfd mux [--uart /dev/ttyS3] [--gps-socket P] [--seconds N]
+//!                                             a GPS mux of its own on the plain UART, for checks
+//!                                             while cardv is stopped: the chip to 115200 baud,
+//!                                             serves the socket, puts back 2 Hz, cardv's
+//!                                             sentences and the chip's mode at the end (at most
+//!                                             --seconds, default 150: a stopped cardv resets the
+//!                                             board after 300 s)
 //! perfd accel [--rate HZ] [--seconds N]      MC3413 read rate: distinct samples a second,
 //!                                             transfer time, errors (read only)
 //! ```
@@ -35,7 +42,7 @@ extern "C" fn on_stop(_: libc::c_int) {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: perfd [run|sim|gps|accel] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
+        "usage: perfd [run|sim|gps|mux|accel] [--uart P] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
     );
     ExitCode::from(2)
 }
@@ -51,6 +58,8 @@ fn main() -> ExitCode {
     let mut every = 60u64;
     let mut log = None;
     let mut pcas = Vec::new();
+    let mut uart = PathBuf::from("/dev/ttyS3");
+    let mut seconds_given = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -90,9 +99,13 @@ fn main() -> ExitCode {
                 Err(_) => return usage(),
             },
             "seconds" => match v.parse() {
-                Ok(n) => seconds = n,
+                Ok(n) => {
+                    seconds = n;
+                    seconds_given = true;
+                }
                 Err(_) => return usage(),
             },
+            "uart" => uart = v.into(),
             "mode" => modes = vec![v.clone()],
             "alternate" => modes = v.split(',').map(str::to_string).collect(),
             "every" => match v.parse() {
@@ -138,6 +151,11 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "accel" => accel(rate, seconds),
+        "mux" => mux(
+            uart,
+            o.gps_socket,
+            if seconds_given { seconds } else { 150 },
+        ),
         "gps" => gps(
             &o.gps_socket,
             &GpsOpts {
@@ -151,6 +169,34 @@ fn main() -> ExitCode {
         ),
         _ => usage(),
     }
+}
+
+/// `perfd mux`: [`perf::muxd::standalone`] until a signal or `seconds`, then
+/// [`perf::muxd::Mux::put_back`].
+fn mux(uart: PathBuf, socket: PathBuf, seconds: u64) -> ExitCode {
+    let cfg = perf::muxd::Config {
+        uart,
+        socket,
+        ..perf::muxd::Config::default()
+    };
+    let mut m = match perf::muxd::standalone(&cfg) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("perfd mux: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!(
+        "perfd mux: {} at 115200 baud, serving {} for at most {seconds} s",
+        cfg.uart.display(),
+        cfg.socket.display()
+    );
+    let end = Instant::now() + Duration::from_secs(seconds);
+    while !STOP.load(Ordering::Relaxed) && Instant::now() < end {
+        m.step(200);
+    }
+    m.put_back();
+    ExitCode::SUCCESS
 }
 
 /// Measures how fast the MC3413 can be read next to cardv's driver: polls the sample registers
