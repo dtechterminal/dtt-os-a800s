@@ -64,6 +64,7 @@ import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.DeviceFiles
+import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.JpegImage
@@ -111,7 +112,9 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
                     Heading(c, ui)
                     Figures(c, ui.place, impact != null)
                 } else {
-                    Txt(ui.message ?: "Loading the clip…", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val note = ui.offline
+                    if (note != null) OfflineCard(note, extra = "The clip opens once the camera is back.")
+                    else Txt(ui.message ?: "Loading the clip…", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val place = ui.place
                 if (c != null && place != null) ClipMap(c, place, onTrip, Modifier.fillMaxWidth().weight(1f).heightIn(min = 120.dp))

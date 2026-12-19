@@ -41,6 +41,7 @@ import dtt.a800s.ui.common.BoardSection
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.Chevron
 import dtt.a800s.ui.common.DeviceFiles
+import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.GoodBadge
 import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.SubScreen
@@ -71,6 +72,7 @@ fun PerfResultScreen(vm: PerfResultViewModel, files: DeviceFiles, onBack: () -> 
     Box(Modifier.fillMaxSize()) {
         SubScreen(ui.detail?.result?.let(PerfFormat::title) ?: "Result", onBack) {
             Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                ui.offline?.let { if (ui.detail == null) OfflineCard(it, extra = "The result loads once the camera is back.") }
                 if (ui.loading) Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
                 ui.error?.let { Txt(it, BoardText.body, color = s.error) }
                 val d = ui.detail ?: return@Column

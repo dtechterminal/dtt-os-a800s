@@ -32,6 +32,8 @@ class TripsRepository(
 ) {
     private val mutex = Mutex()
     private var cache: List<Trips.Trip>? = null
+    /** The last trips worked out, kept across connections for screens without a link (A35). */
+    @Volatile private var last: List<Trips.Trip>? = null
     private val fixes = HashMap<String, Pair<GpsLog, List<GpsLines.Line.Point>>>()
 
     init {
@@ -49,6 +51,9 @@ class TripsRepository(
                     ?: repo.gpsTrack(log.name).map { it.copy(aux = emptyList(), clip = null) }.also { fixes[log.name] = log to it }
             }
             Trips.compute(points, places)
-        }.also { cache = it }
+        }.also { cache = it; last = it }
     }
+
+    /** The trips last worked out in this process, without asking the camera; null if none yet. */
+    fun cached(): List<Trips.Trip>? = last
 }

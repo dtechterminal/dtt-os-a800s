@@ -14,6 +14,8 @@ import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.Offline
+import dtt.a800s.connection.OfflineNote
 import dtt.a800s.camera.logic.KnownSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -56,6 +58,10 @@ data class LiveUi(
     val speedKmh: Int? = null,
     val lat: Double? = null,
     val lon: Double? = null,
+    /** Not connected (A35): why the picture is black, and the button that helps. */
+    val offline: OfflineNote? = null,
+    /** The first connection attempt: "Connecting to the camera…" over the black picture. */
+    val connecting: Boolean = false,
 )
 
 /**
@@ -103,6 +109,9 @@ class LiveViewModel(
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun start() {
         val connected = session.connection.map { it is ConnectionState.Connected }.distinctUntilChanged()
+        viewModelScope.launch {
+            session.connection.collect { c -> _ui.update { it.copy(offline = Offline.note(c), connecting = Offline.connecting(c)) } }
+        }
         val heat = session.state.map { PictureRules.liveBlockedByHeat(it?.thermal) }.distinctUntilChanged()
         viewModelScope.launch {
             combine(foreground, side, connected, heat, retry) { f, s, c, h, r -> Run(f, s, c, h, r) }

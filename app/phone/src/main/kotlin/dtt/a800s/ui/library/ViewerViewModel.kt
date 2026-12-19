@@ -12,6 +12,9 @@ import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.IncidentPack
 import dtt.a800s.camera.logic.TrackGeo
 import dtt.a800s.connection.CameraSession
+import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.Offline
+import dtt.a800s.connection.OfflineNote
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.trips.TripsRepository
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -37,6 +40,8 @@ data class ViewerUi(
     val gone: Boolean = false,
     /** Where the clip was recorded, from the GPS logs (null: no fix near the clip's time). */
     val place: TrackGeo.ClipPlace? = null,
+    /** Not connected (A35): the clip loads once the camera is back. */
+    val offline: OfflineNote? = null,
 ) {
     val locked: Boolean get() = clip?.protected == true
     /** "Not an event" moves EV and MK clips back to Normal (UI-8, API §9.2). */
@@ -65,11 +70,18 @@ class ViewerViewModel(
 
     init {
         viewModelScope.launch { session.features.collect { f -> _ui.update { it.copy(features = f) } } }
-        load()
+        // A35: asking the camera without a link only fails; load once it is up (again after a failed load).
+        viewModelScope.launch {
+            session.connection.collect { c ->
+                _ui.update { it.copy(offline = Offline.note(c)) }
+                if (c is ConnectionState.Connected && _ui.value.clip == null && !_ui.value.gone) load()
+            }
+        }
     }
 
     private fun load() {
         viewModelScope.launch {
+            _ui.update { it.copy(message = null) }
             try {
                 var cursor: String? = null
                 var found: Clip? = null

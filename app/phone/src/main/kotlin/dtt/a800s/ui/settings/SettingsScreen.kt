@@ -35,6 +35,7 @@ import dtt.a800s.ui.common.BoardRow
 import dtt.a800s.ui.common.BoardSection
 import dtt.a800s.ui.common.BoardSwitch
 import dtt.a800s.ui.common.BoardText
+import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.Chevron
 import dtt.a800s.ui.common.GoodBadge
 import dtt.a800s.ui.common.Segmented
@@ -187,10 +188,19 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
         val doc = ui.doc
         var connectionsShown = false
         var voiceShown = false
+        // A35: the camera groups need the link; say why it is down and offer what helps.
+        ui.offline?.let { note ->
+            item(key = "camera-offline-note") {
+                OfflineCard(
+                    note, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    extra = if (doc == null) "Camera settings show once the camera is connected." else "Below are the camera's settings as last read. Changes need the camera.",
+                )
+            }
+        }
         if (doc == null) {
-            item(key = "camera-offline") {
+            if (ui.offline == null) item(key = "camera-offline") {
                 Txt(
-                    "Connect to the camera to change its settings.", style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (ui.connected) "Reading the camera's settings…" else "Connecting to the camera…", style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
             }

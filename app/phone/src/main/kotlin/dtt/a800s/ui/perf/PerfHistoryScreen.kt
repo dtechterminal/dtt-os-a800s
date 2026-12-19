@@ -32,6 +32,8 @@ import dtt.a800s.camera.perf.PerfResult
 import dtt.a800s.camera.perf.SpeedUnit
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.Offline
+import dtt.a800s.connection.OfflineNote
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BoardGroup
@@ -39,6 +41,7 @@ import dtt.a800s.ui.common.BoardRow
 import dtt.a800s.ui.common.BoardSection
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.LazySubScreen
+import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.Segmented
 import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.theme.Dt
@@ -46,6 +49,7 @@ import dtt.a800s.ui.theme.Txt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.stateIn
@@ -68,6 +72,8 @@ data class HistoryUi(
     val loading: Boolean = true,
     val more: Boolean = false,
     val error: String? = null,
+    /** Not connected (A35); null while connected or first connecting. */
+    val offline: OfflineNote? = null,
 ) {
     val shown: List<PerfResult> get() = items.filter { matches(it, filter) }
 
@@ -105,7 +111,14 @@ class PerfHistoryViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, HistoryUi())
 
     init {
-        viewModelScope.launch { session.connection.collect { if (it is ConnectionState.Connected) reload() } }
+        viewModelScope.launch {
+            // Latest: losing the link cancels a load that can no longer finish (A35).
+            session.connection.collectLatest { c ->
+                val note = Offline.note(c)
+                state.update { it.copy(offline = note, loading = if (c is ConnectionState.Connected) it.loading else Offline.connecting(c) && it.items.isEmpty()) }
+                if (c is ConnectionState.Connected) reload()
+            }
+        }
         viewModelScope.launch { session.events.filterIsInstance<CameraEvent.PerformanceResult>().collect { reload() } }
     }
 
@@ -152,11 +165,19 @@ fun PerfHistoryScreen(vm: PerfHistoryViewModel, onBack: () -> Unit, onResult: (S
                 ui.trend?.let { TrendCard(ui, it, vm) }
             }
         }
+        ui.offline?.let { note ->
+            item(key = "offline") {
+                OfflineCard(
+                    note, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    extra = if (ui.items.isNotEmpty()) "Below are the results as last read from the camera." else "Results are kept on the camera; they show once it is connected.",
+                )
+            }
+        }
         if (ui.loading && ui.items.isEmpty()) {
             item(key = "loading") { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() } }
         }
         ui.error?.let { e -> item(key = "error") { Txt(e, BoardText.rowSub, Modifier.padding(16.dp), color = s.error) } }
-        if (!ui.loading && ui.error == null && ui.shown.isEmpty()) {
+        if (!ui.loading && ui.error == null && ui.offline == null && ui.shown.isEmpty()) {
             item(key = "empty") { Txt("No results yet. Arm a test on the dashboard and drive.", BoardText.body, Modifier.padding(16.dp), color = s.onSurfaceVariant) }
         }
         item(key = "rows") {

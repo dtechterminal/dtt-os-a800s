@@ -18,22 +18,35 @@ import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.Offline
+import dtt.a800s.connection.OfflineNote
 import dtt.a800s.ui.common.BigNumber
 import dtt.a800s.ui.common.CardGroup
+import dtt.a800s.ui.common.ConnectingNote
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.InfoRow
+import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.map.MapSheetScreen
 import dtt.a800s.ui.map.TrackMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.ZoneId
 import kotlin.math.roundToInt
 
-data class TripUi(val trip: Trips.Trip? = null, val loading: Boolean = true, val message: String? = null)
+data class TripUi(
+    val trip: Trips.Trip? = null,
+    val loading: Boolean = true,
+    val message: String? = null,
+    /** Not connected (A35); null while connected or first connecting. */
+    val offline: OfflineNote? = null,
+    val connecting: Boolean = false,
+)
 
 /** One trip, found by its start (Unix seconds) among the trips computed from the GPS logs. */
 class TripViewModel(private val startS: Long, private val repo: TripsRepository, session: CameraSession) : ViewModel() {
@@ -42,17 +55,29 @@ class TripViewModel(private val startS: Long, private val repo: TripsRepository,
 
     init {
         viewModelScope.launch {
-            session.connection.collect { if (it is ConnectionState.Connected) load() }
+            session.connection.collectLatest { c ->
+                if (c is ConnectionState.Connected) {
+                    _ui.update { it.copy(offline = null, connecting = false, loading = true) }
+                    load()
+                } else {
+                    // A35: the trip as last worked out, if this process has it, and why nothing loads.
+                    val kept = _ui.value.trip ?: repo.cached()?.firstOrNull { it.start.epochSecond == startS }
+                    _ui.update {
+                        TripUi(kept, loading = false, offline = Offline.note(c), connecting = Offline.connecting(c) && kept == null)
+                    }
+                }
+            }
         }
     }
 
     private suspend fun load() {
-        _ui.value = try {
+        val next = try {
             val t = repo.trips().firstOrNull { it.start.epochSecond == startS }
             TripUi(t, loading = false, message = if (t == null) "This trip is no longer in the camera's GPS logs" else null)
         } catch (e: CameraApiException) {
             TripUi(null, loading = false, message = "Couldn't read GPS logs (${e.code})")
         }
+        _ui.value = next
     }
 }
 
@@ -76,6 +101,9 @@ fun TripScreen(vm: TripViewModel, onBack: () -> Unit) {
             }
         },
     ) {
+        ui.offline?.let { OfflineCard(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), extra = if (t != null) "This trip is from the last time the phone read the camera's GPS logs." else null) }
+        if (ui.connecting) ConnectingNote()
+        else if (ui.loading && t == null && ui.offline == null) ConnectingNote(text = "Reading the camera's GPS logs…")
         ui.message?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (t != null) {
             Text(

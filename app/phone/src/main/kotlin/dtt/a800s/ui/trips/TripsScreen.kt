@@ -26,6 +26,8 @@ import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.Offline
+import dtt.a800s.connection.OfflineNote
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobShapes
@@ -34,7 +36,9 @@ import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardRow
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.Chevron
+import dtt.a800s.ui.common.ConnectingNote
 import dtt.a800s.ui.common.Format
+import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.Segmented
 import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.map.MapContent
@@ -46,6 +50,7 @@ import dtt.a800s.ui.theme.Txt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -60,6 +65,12 @@ data class TripsUi(
     val summary: Trips.Summary = Trips.Summary(0, 0.0, 0),
     val loading: Boolean = true,
     val error: String? = null,
+    /** Not connected (A35); null while connected or first connecting. */
+    val offline: OfflineNote? = null,
+    /** [trips] were worked out at an earlier connection. */
+    val earlier: Boolean = false,
+    /** The first connection attempt, no trips yet: "Connecting to the camera…". */
+    val connecting: Boolean = false,
 )
 
 /** Trips (placeholder until dtt-core, D12): computed on the phone from the camera's GPS logs. */
@@ -74,7 +85,20 @@ class TripsViewModel(
 
     init {
         viewModelScope.launch {
-            session.connection.collect { if (it is ConnectionState.Connected) load() }
+            // Latest: losing the link cancels a GPS log download that can no longer finish.
+            session.connection.collectLatest { c ->
+                if (c is ConnectionState.Connected) {
+                    _ui.update { it.copy(offline = null, connecting = false, loading = true) }
+                    load()
+                } else {
+                    // A35: nothing to wait for without a link; show trips already worked out.
+                    repo.cached()?.takeIf { all.isEmpty() }?.let { all = it; apply() }
+                    _ui.update {
+                        val first = Offline.connecting(c) && all.isEmpty()
+                        it.copy(offline = Offline.note(c), connecting = first, loading = first, earlier = all.isNotEmpty(), error = null)
+                    }
+                }
+            }
         }
     }
 
@@ -82,7 +106,7 @@ class TripsViewModel(
         try {
             all = repo.trips()
             apply()
-            _ui.update { it.copy(loading = false, error = null) }
+            _ui.update { it.copy(loading = false, error = null, earlier = false) }
         } catch (e: CameraApiException) {
             _ui.update { it.copy(loading = false, error = "Couldn't read GPS logs (${e.code})") }
         }
@@ -125,9 +149,11 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             Segmented(TripPeriod.entries, ui.period, { it.label }, vm::setPeriod)
             Figures(ui.summary)
-            if (ui.loading) Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
+            ui.offline?.let { OfflineCard(it, extra = if (ui.earlier) "These trips are from the last time the phone read the camera's GPS logs." else null) }
+            if (ui.connecting) ConnectingNote()
+            else if (ui.loading) Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
             ui.error?.let { Txt(it, style = BoardText.rowSub, color = s.error) }
-            if (!ui.loading && ui.error == null && ui.trips.isEmpty()) {
+            if (!ui.loading && ui.error == null && ui.offline == null && ui.trips.isEmpty()) {
                 Txt("No drives in this period.", style = BoardText.body, color = s.onSurfaceVariant)
             }
             val zone = ZoneId.systemDefault()
