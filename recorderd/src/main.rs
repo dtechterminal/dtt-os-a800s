@@ -11,6 +11,9 @@
 //! recorderd verify-log --data DIR
 //! recorderd mi-probe [--lib DIR] [--sys-init]      (feature `sigmastar`, read-only)
 //! recorderd hw-test [--seconds N] [--out DIR] [--lib DIR] [--no-iq]   (feature `sigmastar`)
+//! recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S]
+//!                   [--seconds N] [--out DIR] [--lib DIR]           (feature `sigmastar`)
+//! recorderd ab-crops [--in DIR] [--frame N] [--width W] [--height H]   (on the Mac)
 //! ```
 
 use std::path::PathBuf;
@@ -34,7 +37,10 @@ fn usage() -> ExitCode {
          verify-log  check the activity log: --data DIR\n\
          mi-probe    (sigmastar builds) read-only check of the MI structures: [--lib DIR]\n\
          hw-test     (sigmastar builds) bench capture of every stream, cardv stopped:\n\
-                     [--seconds N] [--out DIR] [--no-iq]"
+                     [--seconds N] [--out DIR] [--no-iq]\n\
+         ab-test     (sigmastar builds) picture A/B clips, cardv stopped:\n\
+                     [--variants LIST] [--settle S] [--seconds N] [--out DIR]\n\
+         ab-crops    side-by-side 100% crops of an ab-test run: [--in DIR] [--frame N]"
     );
     ExitCode::from(2)
 }
@@ -83,6 +89,56 @@ fn main() -> ExitCode {
                 a.0.iter().any(|x| x == "--sys-init"),
             )
             .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+        }
+        "ab-crops" => {
+            let dir = PathBuf::from(a.value("--in").unwrap_or_else(|| ".".into()));
+            let num = |f: &str, d: u32| a.value(f).and_then(|s| s.parse().ok()).unwrap_or(d);
+            recorderd::abcrops::run(
+                &dir,
+                num("--frame", 60),
+                num("--width", 3840),
+                num("--height", 2160),
+            )
+            .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+        }
+        #[cfg(feature = "sigmastar")]
+        "ab-test" => {
+            use recorderd::hal::sigmastar::ab;
+            let list = a
+                .value("--variants")
+                .unwrap_or_else(|| "stock,sharper,night".into());
+            let variants: Result<Vec<_>, _> = list
+                .split(' ')
+                .filter(|x| !x.is_empty())
+                .flat_map(|g| {
+                    // Presets may be comma-separated; custom variants (with ':') are separated by spaces.
+                    if g.contains(':') {
+                        vec![ab::parse_variant(g)]
+                    } else {
+                        g.split(',').map(ab::parse_variant).collect()
+                    }
+                })
+                .collect();
+            match variants {
+                Ok(v) => {
+                    let mut cfg = recorderd::hal::sigmastar::BackendConfig::default();
+                    if let Some(l) = a.value("--lib") {
+                        cfg.lib_dir = l.into();
+                    }
+                    let num =
+                        |f: &str, d: u64| a.value(f).and_then(|s| s.parse().ok()).unwrap_or(d);
+                    let out = a.value("--out").unwrap_or_else(|| "/tmp/ab-test".into());
+                    ab::run(
+                        cfg,
+                        &v,
+                        num("--settle", 3),
+                        num("--seconds", 4),
+                        std::path::Path::new(&out),
+                    )
+                    .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+                }
+                Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)),
+            }
         }
         #[cfg(feature = "sigmastar")]
         "hw-test" => {

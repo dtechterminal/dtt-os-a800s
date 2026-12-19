@@ -24,6 +24,7 @@ use crate::hal::{
     JpegEncoder, JpegSize, StreamId, StreamKind, VideoSource,
 };
 
+pub mod ab;
 pub mod api;
 pub mod dl;
 pub mod hwtest;
@@ -175,6 +176,15 @@ impl Backend {
             }
             Err(e) => eprintln!("recorderd: ISP tables: {e}"),
         }
+    }
+
+    /// The ISP tables the picture settings scale from, once known (`ab-test`).
+    pub fn pristine_dump(&self) -> Option<serde_json::Value> {
+        self.pristine
+            .lock()
+            .expect("pristine")
+            .as_ref()
+            .map(isp::Pristine::dump)
     }
 
     /// The MI functions.

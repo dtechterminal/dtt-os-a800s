@@ -58,6 +58,21 @@ fn write(name: &str, f: Setter, b: &[u8]) -> io::Result<()> {
     check(name, unsafe { f(CH, b.as_ptr().cast()) })
 }
 
+impl Pristine {
+    /// The tables as hex, for the record (`ab-test` writes them next to the clips, so the
+    /// strength fields can be checked against the full 17 sets).
+    pub fn dump(&self) -> serde_json::Value {
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        serde_json::json!({
+            "saturation": hex(&self.saturation),
+            "sharpness": hex(&self.sharpness),
+            "brightness": hex(&self.brightness),
+            "contrast": hex(&self.contrast),
+            "expo_limit": format!("{:?}", self.expo),
+        })
+    }
+}
+
 /// Reads the IQ file's tables (call after the IQ load).
 pub fn read_pristine(a: &Api) -> io::Result<Pristine> {
     let mut expo: IspExpoLimit = IspExpoLimit::default();

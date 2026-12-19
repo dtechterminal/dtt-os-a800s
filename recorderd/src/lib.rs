@@ -1,7 +1,7 @@
 //! `recorderd`: the DTT OS recorder (PLAN §5, Phase 2), everything above the media hardware.
 //!
-//! - [`hal`]: the hardware traits, the simulation backend and (feature `sigmastar`) the stub
-//!   of the SigmaStar MI backend.
+//! - [`hal`]: the hardware traits, the simulation backend and (feature `sigmastar`) the
+//!   SigmaStar MI backend.
 //! - [`mp4`], [`clip`], [`recovery`]: append-only fragmented MP4 clips and the boot-time
 //!   repair that makes them power-safe.
 //! - [`storage`]: folders, the clip index, loop deletion, write latency.
@@ -11,9 +11,11 @@
 //! - [`engine`], [`runner`]: the recorder state machine and what drives it.
 //! - [`live`], [`ipc`]: live view and the local socket camweb uses.
 //! - `crypto` (feature `encryption`): the S7 prototype.
+//! - [`abcrops`]: side-by-side crops for the picture A/B harness (Mac side).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod abcrops;
 pub mod activity;
 pub mod clip;
 #[cfg(feature = "encryption")]
