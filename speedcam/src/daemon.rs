@@ -645,6 +645,10 @@ pub fn run(opts: Opts, stop: &AtomicBool) -> io::Result<()> {
             }
         }
         st.player.finish();
+        if sim && let Output::Cardv { ring, .. } = st.player.output() {
+            // A bench run leaves nothing in /tmp (its last sound is over by now).
+            let _ = std::fs::remove_dir_all(ring);
+        }
         want.store(false, Ordering::Relaxed);
         stop.store(true, Ordering::Relaxed);
         if let Some(g) = &gps {

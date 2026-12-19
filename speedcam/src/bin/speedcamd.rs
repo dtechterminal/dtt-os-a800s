@@ -31,7 +31,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     }
     let (mut fifo, mut ring, mut store) = (
         "/tmp/cardv_fifo".to_string(),
-        "/tmp/dtt-speedcam".to_string(),
+        None,
         speedcam::player::STOCK_STORE.to_string(),
     );
     let mut socket = RECORDERD_AUDIO.to_string();
@@ -44,7 +44,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--gps-socket" => o.gps_socket = val()?.into(),
             "--audio" => audio = val()?,
             "--fifo" => fifo = val()?,
-            "--ring-dir" => ring = val()?,
+            "--ring-dir" => ring = Some(val()?),
             "--stock-store" => store = val()?,
             "--audio-socket" => socket = val()?,
             "--feed-socket" => {
@@ -56,6 +56,15 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             _ => return Err(format!("unknown argument {a}\n{USAGE}")),
         }
     }
+    // A bench run by hand (as root) keeps out of the service's ring directory, which belongs
+    // to user speedcam.
+    let ring = ring.unwrap_or_else(|| {
+        if track.is_some() {
+            "/tmp/dtt-speedcam-bench".into()
+        } else {
+            "/tmp/dtt-speedcam".into()
+        }
+    });
     o.output = match audio.as_str() {
         "cardv" => Output::Cardv {
             fifo: fifo.into(),
