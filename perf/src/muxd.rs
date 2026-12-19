@@ -1038,18 +1038,30 @@ mod tests {
         for _ in 0..5 {
             mux.step(10);
         }
-        assert!(read_some(&mut chip, 50).contains("$PCAS02,100*1E"), "highest lease");
+        assert!(
+            read_some(&mut chip, 50).contains("$PCAS02,100*1E"),
+            "highest lease"
+        );
         // A status query is a client of its own while it is connected.
         let clients = |mux: &mut Mux| {
             let mut q = UnixStream::connect(&sock).unwrap();
-            ask(&mut q, mux, "status")["data"]["clients"].as_u64().unwrap() - 1
+            ask(&mut q, mux, "status")["data"]["clients"]
+                .as_u64()
+                .unwrap()
+                - 1
         };
         assert_eq!(clients(&mut mux), 3);
         let (mut a_got, mut p_got) = (String::new(), String::new());
         // About 150 KB of chip lines at 10 Hz: more than the stalled client may hold.
         let n = 2000;
         for i in 0..n {
-            let t = format!("{:02}{:02}{:02}.{}00", 10, (i / 600) % 60, (i / 10) % 60, i % 10);
+            let t = format!(
+                "{:02}{:02}{:02}.{}00",
+                10,
+                (i / 600) % 60,
+                (i / 10) % 60,
+                i % 10
+            );
             let l = nmea::sentence(&format!(
                 "GNRMC,{t},A,5230.0000,N,01324.0000,E,10.0,90.0,191226,,,A,V"
             ));
