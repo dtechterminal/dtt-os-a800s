@@ -137,6 +137,8 @@ mod tests {
         assert!(measure(Font::M22, &f) <= 150);
     }
 
+    // M28 has glyphs only with `sim` (build.rs `SIM_ONLY`).
+    #[cfg(feature = "sim")]
     #[test]
     fn wraps() {
         let l = wrap(
@@ -148,6 +150,24 @@ mod tests {
         for line in &l {
             assert!(measure(Font::M28, line) <= 300);
         }
+    }
+
+    /// The camera's build (no `sim`) carries no glyphs for the MISC pictures' styles
+    /// (build.rs `SIM_ONLY`); the simulator, which draws those pictures, has them all.
+    #[test]
+    fn misc_picture_styles_only_in_the_simulator() {
+        for f in [Font::M28, Font::B48] {
+            let n = f.data().glyphs.len();
+            if cfg!(feature = "sim") {
+                assert!(n > 150, "{f:?}: {n} glyphs");
+            } else {
+                assert_eq!(n, 0, "{f:?}");
+            }
+        }
+        assert!(
+            !Font::M22.data().glyphs.is_empty(),
+            "the boot screen's style stays"
+        );
     }
 
     #[test]

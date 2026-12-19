@@ -27,7 +27,7 @@ DTT_DEBUG_SDLOG=1 os/build.sh    # debug image: boot log on the SD card (below; 
 Output in `os/out/` (git-ignored):
 
 - `slot.img`: the initramfs padded to 2048-byte pages
-- `rootfs.cpio.gz`
+- `rootfs.cpio.gz`: Buildroot's archive, recompressed by `post-image.sh` with `pigz -11` (zopfli's deflate, still plain gzip for the kernel's unpacker; about 4% smaller than `gzip -9`: lab + GPS mux at 605d586, 8,015,872 → 7,677,952 B). The build stops if it does not unpack to the same archive
 - `sizes.txt`
 - `legal-manifest.csv` and `legal-host-manifest.csv`
 

@@ -8,6 +8,7 @@ use crate::text;
 use crate::widget::{Align, Kind, Widget};
 
 /// Recording red, for the MISC pictures' warning marks.
+#[cfg(feature = "sim")]
 const RED: Rgba = Rgba::hex(0xe5484d);
 
 // ------------------------------------------------------------------ boot screen
@@ -147,6 +148,7 @@ pub fn boot(steps: &[(Icon, Step)], progress: f32, status: &str) -> Vec<Widget> 
 /// `m_sLogoFile1`..`6`), each with the stock picture's meaning, in the boot screen's colours.
 /// Static JPEGs written by `shell-sim --misc-pictures` (`os/board/a800s/misc/`); never drawn
 /// on the camera by the shell.
+#[cfg(feature = "sim")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MiscPicture {
     /// `updating.jpg`: an SD-card update is being written.
@@ -163,6 +165,7 @@ pub enum MiscPicture {
     LowBattery,
 }
 
+#[cfg(feature = "sim")]
 impl MiscPicture {
     /// Every picture, in `config.ini` order.
     pub const ALL: [MiscPicture; 6] = [
@@ -235,6 +238,7 @@ impl MiscPicture {
 }
 
 /// What a MISC picture shows above its title, in a 144×144 box.
+#[cfg(feature = "sim")]
 enum MiscMark {
     /// The DTT mark.
     Dtt,
@@ -247,6 +251,7 @@ enum MiscMark {
 }
 
 /// The key glyphs of a MISC picture, where the stock pictures have them (bottom corners).
+#[cfg(feature = "sim")]
 enum MiscKeys {
     None,
     /// A tick over the right-hand key.
@@ -255,6 +260,7 @@ enum MiscKeys {
     CancelAndInstall,
 }
 
+#[cfg(feature = "sim")]
 fn misc_picture(mark: MiscMark, title: &str, body: &[(&str, Rgba)], keys: MiscKeys) -> Vec<Widget> {
     const LINE: i32 = 38;
     let lines: Vec<(String, Rgba)> = body
@@ -430,6 +436,7 @@ mod tests {
         inside(&boot_logo());
     }
 
+    #[cfg(feature = "sim")]
     #[test]
     fn misc_pictures_fit_and_keep_the_stock_key_glyphs() {
         let mut names: Vec<&str> = MiscPicture::ALL.iter().map(|p| p.file_name()).collect();

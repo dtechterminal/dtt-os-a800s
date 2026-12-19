@@ -19,6 +19,17 @@ SLOT_MAX=$((0x900000 - 2 * 0x20000))
 BOOT_READ=$STOCK_READ
 
 cpio_gz="$IMAGES/rootfs.cpio.gz"
+# Recompress the archive Buildroot made (gzip -9) with pigz -11 (zopfli's deflate, about
+# 4% smaller, measured on lab15b: 7,858,742 -> 7,525,171 bytes). The output is ordinary
+# gzip: the stock kernel's initramfs unpacker (CONFIG_RD_GZIP; nothing else is known to be
+# built in) reads it as before. -n: no name or time, so the same input gives the same
+# bytes. The unpacked archive must be the same, byte for byte, or the build stops.
+gzip -dc "$cpio_gz" > "$IMAGES/slot.cpio"
+pigz -11 -n -c "$IMAGES/slot.cpio" > "$cpio_gz.tmp"
+[ "$(gzip -dc "$cpio_gz.tmp" | cksum)" = "$(cksum < "$IMAGES/slot.cpio")" ] ||
+	{ echo "post-image: pigz output does not unpack to the same archive" >&2; exit 1; }
+mv "$cpio_gz.tmp" "$cpio_gz"
+rm -f "$IMAGES/slot.cpio"
 size=$(wc -c < "$cpio_gz")
 padded=$(( (size + PAGE - 1) / PAGE * PAGE ))
 cp "$cpio_gz" "$IMAGES/slot.img"
