@@ -46,6 +46,11 @@ object FakeSettingIds {
     const val VOICE_MODE = "voice.mode"
     const val VOICE_VOLUME = "voice.volume"
     const val VOICE_DETER = "voice.deter"
+
+    // What the recorder burns into the clips, with camweb's ids (Phase 1 stock group "Watermark").
+    const val WATERMARK = "watermark"
+    const val SPEED_STAMP = "SpeedStamp"
+    const val GPS_STAMP = "GpsStamp"
 }
 
 /**
@@ -275,6 +280,8 @@ class FakeData(val now: Instant, val zone: ZoneId) {
 
     // ---- Settings (API §10.1) ----
 
+    private val onOff = listOf(SettingOption("ON", "On"), SettingOption("OFF", "Off"))
+
     val schema: List<SettingSpec> = listOf(
         SettingSpec(FakeSettingIds.FRONT_VIDEO, "Recording", "Front camera", null, SettingType.ENUM,
             listOf(SettingOption("3840x2160P30", "4K · H.265 · 24 Mbit/s"), SettingOption("2560x1440P30", "1440p · H.265 · 16 Mbit/s"), SettingOption("1920x1080P30", "1080p · H.265 · 10 Mbit/s")),
@@ -287,6 +294,8 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         SettingSpec(FakeSettingIds.AUDIO, "Recording", "Record sound", "Microphone on the front camera", SettingType.BOOL, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SPEED_UNIT, "Recording", "Speed unit", null, SettingType.ENUM,
             listOf(SettingOption("kmh", "km/h"), SettingOption("mph", "mph")), apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEED_STAMP, "Watermark", "Speed watermark", null, SettingType.ENUM, onOff, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.GPS_STAMP, "Watermark", "GPS coordinates watermark", null, SettingType.ENUM, onOff, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.IMPACT_SENSITIVITY, "Events", "Impact sensitivity", "1 locks only hard impacts, 5 locks light bumps",
             SettingType.INT, min = 1, max = 5, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.EVENT_WINDOW, "Events", "Keep before / after impact", null, SettingType.ENUM,
@@ -301,6 +310,9 @@ class FakeData(val now: Instant, val zone: ZoneId) {
             listOf(SettingOption("off", "Off"), SettingOption("important", "Important only"), SettingOption("all", "All")), apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.VOICE_VOLUME, "Voice", "Volume", null, SettingType.INT, min = 0, max = 10, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.VOICE_DETER, "Voice", "Warn when bumped while parked", "Says \"This vehicle is being recorded\"", SettingType.BOOL, apply = ApplyMode.LIVE),
+        // camweb adds the logo at the end of its schema, with apply restart (API §10.1).
+        SettingSpec(FakeSettingIds.WATERMARK, "Watermark", "DTT OS logo on clips", "The DTT OS logo in the corner of every clip.", SettingType.ENUM, onOff,
+            apply = ApplyMode.RESTART),
     )
 
     val initialValues: Map<String, String> = mapOf(
@@ -318,6 +330,9 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         FakeSettingIds.MINIMAL_DRIVING to "false",
         FakeSettingIds.VOICE_MODE to "important",
         FakeSettingIds.VOICE_VOLUME to "7",
+        FakeSettingIds.WATERMARK to "ON",
+        FakeSettingIds.SPEED_STAMP to "ON",
+        FakeSettingIds.GPS_STAMP to "OFF",
         FakeSettingIds.VOICE_DETER to "false",
     )
 
