@@ -17,6 +17,10 @@ pub const ROLLOUT_M: f64 = 0.3048;
 pub const G: f64 = 9.80665;
 /// Highest speed a test may name (300 km/h).
 pub const MAX_TEST_SPEED_MPS: f64 = 300.0 * KMH;
+/// One mile, metres (exact).
+pub const MILE_M: f64 = 1609.344;
+/// Shortest and longest distance a distance test may name (`end_distance_m`).
+pub const DISTANCE_TEST_M: (f64, f64) = (10.0, 3000.0);
 
 /// `test.kind`.
 pub mod kind {
@@ -66,6 +70,11 @@ pub struct TestSetup {
     /// Display unit the preset was named in (`kmh` or `mph`); results are always in SI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// Distance tests (standing acceleration only): the test ends when this many metres have
+    /// been covered since the start (after rollout, if on), not at `end_speed_mps`, which is
+    /// then ignored. The result's `trap_speed_mps` is the speed at the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_distance_m: Option<f64>,
 }
 
 impl TestSetup {
@@ -75,9 +84,19 @@ impl TestSetup {
         if !ok_speed(self.start_speed_mps) || !ok_speed(self.end_speed_mps) {
             return Err("speeds must be between 0 and 300 km/h".into());
         }
+        if let Some(d) = self.end_distance_m {
+            if self.kind != kind::ACCEL || self.start_speed_mps > 0.0 {
+                return Err("a distance test is a standing acceleration test".into());
+            }
+            if !(d.is_finite() && (DISTANCE_TEST_M.0..=DISTANCE_TEST_M.1).contains(&d)) {
+                return Err("end_distance_m must be between 10 and 3000".into());
+            }
+        }
         match self.kind.as_str() {
             kind::ACCEL => {
-                if self.end_speed_mps < self.start_speed_mps + 5.0 * KMH {
+                if self.end_distance_m.is_none()
+                    && self.end_speed_mps < self.start_speed_mps + 5.0 * KMH
+                {
                     return Err("an acceleration test ends at least 5 km/h above its start".into());
                 }
                 if self.trigger.as_deref().is_some_and(|t| t != trigger::SPEED) {
@@ -128,8 +147,11 @@ impl TestSetup {
         self.accel_trigger_g.unwrap_or(0.3)
     }
 
-    /// Short label in the setup's own unit, e.g. `0–100 km/h`.
+    /// Short label in the setup's own unit, e.g. `0–100 km/h`, `1/4 mile`, `0–400 m`.
     pub fn label(&self) -> String {
+        if let Some(d) = self.end_distance_m {
+            return distance_label(d);
+        }
         let (f, u) = if self.unit.as_deref() == Some("mph") {
             (MPH, "mph")
         } else {
@@ -138,6 +160,23 @@ impl TestSetup {
         let a = (self.start_speed_mps / f).round() as i64;
         let b = (self.end_speed_mps / f).round() as i64;
         format!("{a}–{b} {u}")
+    }
+}
+
+/// The name of a test distance: the drag-strip fractions of a mile and 60 ft by name, anything
+/// else in metres.
+pub fn distance_label(d: f64) -> String {
+    const NAMED: [(f64, &str); 6] = [
+        (18.288, "60 ft"),
+        (MILE_M / 8.0, "1/8 mile"),
+        (304.8, "1000 ft"),
+        (MILE_M / 4.0, "1/4 mile"),
+        (MILE_M / 2.0, "1/2 mile"),
+        (MILE_M, "1 mile"),
+    ];
+    match NAMED.iter().find(|(m, _)| (d - m).abs() < 0.01) {
+        Some((_, n)) => (*n).into(),
+        None => format!("0–{} m", d.round() as i64),
     }
 }
 
@@ -164,6 +203,7 @@ fn preset(id: &str, kind: &str, from: f64, to: f64, unit: &str) -> Preset {
         trigger: (kind == kind::DECEL).then(|| trigger::SPEED.into()),
         accel_trigger_g: None,
         unit: Some(unit.into()),
+        end_distance_m: None,
     };
     Preset {
         id: id.into(),
@@ -350,6 +390,16 @@ pub struct ResultSummary {
     /// Peak longitudinal acceleration during the test, g (sign as in the live sample).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_g: Option<f64>,
+    /// Distance tests: the speed when the end distance was reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trap_speed_mps: Option<f64>,
+    /// Tests: GPS altitude at the end minus at the start (positive = uphill), each the mean of
+    /// the fixes within 0.5 s. Omitted without altitudes or when the test covered under 10 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation_change_m: Option<f64>,
+    /// Tests: `elevation_change_m` over the distance covered, in percent (positive = uphill).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope_pct: Option<f64>,
     /// `good`, `fair` or `poor` (§17.4).
     pub quality: String,
     /// Why the quality is not `good`: `low_rate`, `gap`, `invalid_fix`, `few_satellites`,
@@ -417,6 +467,9 @@ pub struct TracePoint {
     /// Longitudinal acceleration, g.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub g_long: Option<f64>,
+    /// GPS altitude above mean sea level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_m: Option<f64>,
 }
 
 /// A saved result in full (`GET /api/v1/performance/results/{id}`).
@@ -494,6 +547,31 @@ mod tests {
         d.validate().unwrap();
         d.kind = "jump".into();
         assert!(d.validate().is_err());
+    }
+
+    #[test]
+    fn distance_tests() {
+        let mut q = preset_setup("0_100_kmh").unwrap();
+        q.end_distance_m = Some(MILE_M / 4.0);
+        q.end_speed_mps = 0.0;
+        q.rollout = true;
+        q.validate().unwrap();
+        assert_eq!(q.label(), "1/4 mile");
+        q.end_distance_m = Some(400.0);
+        assert_eq!(q.label(), "0–400 m");
+        q.end_distance_m = Some(5.0);
+        assert!(q.validate().is_err(), "too short");
+        q.end_distance_m = Some(400.0);
+        q.start_speed_mps = 50.0 * KMH;
+        q.rollout = false;
+        assert!(q.validate().is_err(), "rolling distance test");
+        let mut d = preset_setup("100_0_kmh").unwrap();
+        d.end_distance_m = Some(400.0);
+        assert!(d.validate().is_err(), "decel distance test");
+        let json = r#"{"preset":"custom","kind":"accel","start_speed_mps":0,"end_speed_mps":0,"end_distance_m":201.168}"#;
+        let t: TestSetup = serde_json::from_str(json).unwrap();
+        t.validate().unwrap();
+        assert_eq!(t.label(), "1/8 mile");
     }
 
     #[test]
