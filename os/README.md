@@ -189,7 +189,7 @@ The DTT OS shell is the screen UI in every image (shell/README.md); the stock UI
 
 **Fail-safe: plain live view.** `ui` is not critical, so a UI failure never resets the board or touches cardv. Whenever shell exits, `dtt-ui` zeroes `/dev/fb0` (alpha 0 in every pixel format, both pages), so the panel shows cardv's live view alone, and exits non-zero; the supervisor restarts it. After 3 starts in a row that do not stay up for 120 s (`stable_s`, `max_failures`) the supervisor stops restarting it (`state: failed`): the live view stays and cardv keeps recording. `dtt-supervisor ctl restart ui` tries again.
 
-What the stock UI did that nothing does now (docs/CAMERA-ISSUES.md S10): power-off on the power key, on power loss, on low battery and when the card is removed; parking mode (cardv's parking recording is driven from the UI); the stock UI's setup screens and its app pairing. The shell covers the rest of the screen (shell/README.md).
+What the stock UI did that nothing does now (docs/CAMERA-ISSUES.md S10): power-off on power loss, on ignition off, on low battery and when the card is removed (powerd has the first three, off until an unplug test); parking mode (cardv's parking recording is driven from the UI); the settings it pushed to cardv at start, such as the speaker volume (cardv's stays off, so no stock sound plays); its setup screens and its app pairing. The power key switches the camera off when held 3 s in the shell (U15). The shell covers the rest of the screen (shell/README.md).
 
 ## SD card access
 

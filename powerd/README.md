@@ -32,8 +32,8 @@ must stay under the stock bootcmd read.
   (`87654321`, the stock UI's value; the PMU resets the board about 30 s after its driver loads
   unless it is written). Kick errors are logged when they change, not every 5 s (the attribute
   appears only once the vendor bring-up has loaded the driver, ~8 s after boot).
-- The stock UI, while it still runs, does both jobs too; that is harmless (same value, same
-  rule).
+- The stock UI, which did both jobs before, is no longer in the vendor image
+  (docs/CAMERA-ISSUES.md S11): powerd is the only one.
 
 ## Build and test
 
