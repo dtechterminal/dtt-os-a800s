@@ -322,7 +322,7 @@ pub fn nr3d_level(denoise: u8) -> i32 {
 
 /// The rear main stream's output, for the burn-in.
 fn rear_target(r: &RearConfig) -> rgn::Target {
-    rgn::rear_target(pipeline::REAR_DIVP, r.width, r.height)
+    rgn::rear_target(pipeline::REAR_DIVP, r.width, r.height, r.mirror)
 }
 
 /// Rate control and channel restart.
@@ -412,10 +412,12 @@ impl EncoderControl for VencControl {
                 "rear_bitrate_mbps",
                 pipeline::set_rate(b.api, pipeline::chn::REAR_MAIN, &rear),
             );
-            note(
-                "rear_mirror",
-                pipeline::set_rear_mirror(b.api, t.rear_mirror),
-            );
+            let mirrored = pipeline::set_rear_mirror(b.api, t.rear_mirror);
+            if let (Some(o), Ok(())) = (&b.osd, &mirrored) {
+                // The cards follow the mirror (rgn::Target::mirror).
+                o.resume(Camera::Rear, rear_target(&b.config().rear));
+            }
+            note("rear_mirror", mirrored);
         }
         note(
             "front_mirror",

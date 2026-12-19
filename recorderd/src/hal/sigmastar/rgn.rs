@@ -81,6 +81,8 @@ struct Slot {
     size: Option<(u32, u32)>,
     /// The settings the region was made for.
     made_for: Option<BurnIn>,
+    /// Whether it was placed for a mirroring channel ([`Target::mirror`]).
+    mirrored: bool,
 }
 
 /// A camera's output: what its regions attach to and the frame they sit in.
@@ -92,6 +94,10 @@ pub struct Target {
     pub width: u32,
     /// Frame height.
     pub height: u32,
+    /// The channel mirrors its output after the regions are blended (the rear DIVP with
+    /// `rear_mirror`, sw1 run: the rear burn-in read backwards). The cards are then drawn
+    /// mirrored at the opposite corner, so the mirror puts them back.
+    pub mirror: bool,
 }
 
 impl Target {
@@ -139,7 +145,11 @@ impl Regions {
     fn show(&mut self, i: usize, target: Target, bm: &Bitmap, burnin: BurnIn) -> io::Result<()> {
         let s = &self.slots[i];
         let fits = matches!(s.size, Some((w, h)) if bm.w <= w && bm.h <= h);
-        if !fits || s.made_for != Some(burnin) || s.dest != target.dest {
+        if !fits
+            || s.made_for != Some(burnin)
+            || s.dest != target.dest
+            || s.mirrored != target.mirror
+        {
             let (w, h) = match s.size {
                 Some((w, h)) if s.made_for == Some(burnin) => (w.max(bm.w), h.max(bm.h)),
                 _ => (bm.w, bm.h),
@@ -150,7 +160,10 @@ impl Regions {
         }
         let s = &self.slots[i];
         let (w, h) = s.size.unwrap_or((bm.w, bm.h));
-        let px = pad(bm, w, h, s.anchor);
+        let mut px = pad(bm, w, h, s.anchor);
+        if target.mirror {
+            mirror_rows(&mut px, w);
+        }
         let b = RgnBitmap {
             pixfmt: rgn_pixfmt::ARGB4444,
             size: RgnSize { w, h },
@@ -165,7 +178,7 @@ impl Regions {
     fn create(&mut self, i: usize, target: Target, w: u32, h: u32) -> io::Result<()> {
         let s = &mut self.slots[i];
         let (mx, my) = target.scale().margin();
-        let x = match s.anchor {
+        let x = match placed(s.anchor, target.mirror) {
             Anchor::BottomLeft => mx,
             Anchor::BottomRight => target.width.saturating_sub(mx + w),
         } & !15;
@@ -196,6 +209,7 @@ impl Regions {
             }
         }
         s.dest = target.dest;
+        s.mirrored = target.mirror;
         s.size = Some((w, h));
         Ok(())
     }
@@ -226,6 +240,22 @@ impl Regions {
         }
         self.last = Some(*f);
         errors
+    }
+}
+
+/// Where a region sits on the channel before its mirror: the opposite corner when mirrored.
+fn placed(anchor: Anchor, mirror: bool) -> Anchor {
+    match (anchor, mirror) {
+        (a, false) => a,
+        (Anchor::BottomLeft, true) => Anchor::BottomRight,
+        (Anchor::BottomRight, true) => Anchor::BottomLeft,
+    }
+}
+
+/// Mirrors each `w`-pixel row of `px` left to right.
+fn mirror_rows(px: &mut [u16], w: u32) {
+    for row in px.chunks_exact_mut(w as usize) {
+        row.reverse();
     }
 }
 
@@ -292,6 +322,7 @@ impl Osd {
             anchor,
             size: None,
             made_for: None,
+            mirrored: false,
         };
         let regions = Arc::new(Mutex::new(Regions {
             rgn,
@@ -382,11 +413,14 @@ pub fn front_target(width: u16, height: u16) -> Target {
         },
         width: u32::from(width),
         height: u32::from(height),
+        // The front mirrors at the sensor, before the regions.
+        mirror: false,
     }
 }
 
-/// The rear main stream's output (`divp_chn` = the rear DIVP channel).
-pub fn rear_target(divp_chn: u32, width: u16, height: u16) -> Target {
+/// The rear main stream's output (`divp_chn` = the rear DIVP channel, `mirror` its
+/// `rear_mirror`: DIVP mirrors after blending the regions).
+pub fn rear_target(divp_chn: u32, width: u16, height: u16, mirror: bool) -> Target {
     Target {
         dest: ChnPort {
             module: rgn_mod::DIVP,
@@ -396,6 +430,7 @@ pub fn rear_target(divp_chn: u32, width: u16, height: u16) -> Target {
         },
         width: u32::from(width),
         height: u32::from(height),
+        mirror,
     }
 }
 
@@ -408,8 +443,27 @@ mod tests {
         // MI_RGN's own numbering (VPE 0, DIVP 1), not the system module ids (7, 12).
         let f = front_target(3840, 2160).dest;
         assert_eq!((f.module, f.dev, f.chn, f.port), (0, 0, 0, 0));
-        let r = rear_target(3, 1920, 1080).dest;
+        let r = rear_target(3, 1920, 1080, true).dest;
         assert_eq!((r.module, r.dev, r.chn, r.port), (1, 0, 3, 0));
+    }
+
+    #[test]
+    fn mirrored_cards_sit_at_the_opposite_corner_drawn_backwards() {
+        // Rear with rear_mirror: the stamp (bottom left in the clip) is placed bottom right
+        // on the channel and drawn mirrored, so the DIVP mirror shows it readable, bottom left.
+        assert_eq!(placed(Anchor::BottomLeft, true), Anchor::BottomRight);
+        assert_eq!(placed(Anchor::BottomRight, true), Anchor::BottomLeft);
+        assert_eq!(placed(Anchor::BottomLeft, false), Anchor::BottomLeft);
+        let bm = Bitmap {
+            w: 2,
+            h: 1,
+            px: vec![1, 2],
+        };
+        let mut px = pad(&bm, 3, 2, Anchor::BottomLeft);
+        mirror_rows(&mut px, 3);
+        assert_eq!(px, vec![0, 0, 0, 0, 2, 1]);
+        assert!(rear_target(3, 1920, 1080, true).mirror);
+        assert!(!front_target(3840, 2160).mirror);
     }
 
     #[test]
