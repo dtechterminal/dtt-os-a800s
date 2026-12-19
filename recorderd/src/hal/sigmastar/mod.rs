@@ -20,12 +20,13 @@ use std::sync::{Arc, Mutex};
 use dtt_core::media::Camera;
 
 use crate::hal::{
-    AudioConfig, AudioFrame, AudioSource, CameraTuning, Clock, EncoderControl, EncoderTuning,
-    JpegEncoder, JpegSize, OverlayFrame, StreamId, StreamKind, VideoSource,
+    CameraTuning, Clock, EncoderControl, EncoderTuning, JpegEncoder, JpegSize, OverlayFrame,
+    StreamId, StreamKind, VideoSource,
 };
 
 pub mod ab;
 pub mod api;
+pub mod audio;
 pub mod dl;
 pub mod hwtest;
 pub mod isp;
@@ -36,6 +37,7 @@ pub mod rgn;
 pub mod types;
 pub mod venc;
 
+pub use audio::AiSource;
 pub use pipeline::{FrontConfig, Rate, RearConfig};
 pub use venc::VencSource;
 
@@ -263,26 +265,6 @@ impl Backend {
         pipeline::stop_front(self.api);
         // SAFETY: plain call, after every channel is gone.
         unsafe { (self.api.MI_SYS_Exit)() };
-    }
-}
-
-/// The microphone through MI_AI (not wired yet: `next_frame` reports Unsupported).
-pub struct AiSource;
-
-impl AudioSource for AiSource {
-    fn config(&self) -> AudioConfig {
-        AudioConfig {
-            codec: crate::hal::AudioCodec::PcmS16le,
-            sample_rate: 16_000,
-            channels: 1,
-        }
-    }
-
-    fn next_frame(&mut self) -> io::Result<Option<AudioFrame>> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "MI_AI capture is not implemented yet",
-        ))
     }
 }
 

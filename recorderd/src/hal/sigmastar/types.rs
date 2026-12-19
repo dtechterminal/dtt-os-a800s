@@ -669,6 +669,33 @@ pub struct IspExpoLimit {
     pub max_isp_gain: u32,
 }
 
+// ---- AI (microphone) ------------------------------------------------------------------
+
+/// AI device attributes (`MI_AI_SetPubAttr`), 44 bytes as `MI_AI_GetPubAttr` wrote them on the
+/// camera (after divinus `i6_aud_cnf`; its I2S block is shorter on this library).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AiAttr {
+    /// Sample rate (Hz).
+    pub rate: u32,
+    /// 0 = 16 bit.
+    pub bit_width: u32,
+    /// 0 = I2S master.
+    pub intf: u32,
+    /// 0 = mono.
+    pub sound: u32,
+    /// Frames buffered.
+    pub frames: u32,
+    /// Samples per frame.
+    pub samples_per_frame: u32,
+    /// Codec channels.
+    pub codec_chns: u32,
+    /// Channels.
+    pub chns: u32,
+    /// I2S settings (all 0 on the camera).
+    pub i2s: [u32; 3],
+}
+
 // ---- RGN (on-screen display regions) -----------------------------------------------------
 // After divinus `i6_rgn.h`.
 
@@ -796,6 +823,7 @@ const _: () = {
     assert!(size_of::<VencStat>() == 40);
     assert!(size_of::<VencJpegParam>() == 136);
     assert!(size_of::<IspExpoLimit>() == 32);
+    assert!(size_of::<AiAttr>() == 44);
     assert!(size_of::<RgnAttr>() == 16);
     assert!(size_of::<RgnBitmap>() == 16);
     assert!(size_of::<RgnChnAttr>() == 40);

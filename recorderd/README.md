@@ -310,6 +310,7 @@ sentinel-filled buffers) and by first light:
 | `VencStream` / `VencPack` / `VencStat` | 64 / 168 / 40 | packets read with `GetFd` + `poll` |
 | `VencJpegParam` | 136 | not used yet |
 | `IspExpoLimit` | 32 | AE limits |
+| `AiAttr` | 44 | cardv's live attributes (`mi-probe`); the frame structure is picked at run time (Audio) |
 | `RgnAttr` / `RgnBitmap` / `RgnChnAttr` / `RgnPalette` | 16 / 16 / 40 / 1024 | burn-in; **not yet checked on the camera** |
 
 **Pipeline** (`pipeline.rs`). Pad map `[{0,0xff},{0xff,0xff},{1,0xff}]` (VIF dev 0 = front pad
@@ -453,7 +454,12 @@ From the vendor tree (`/customer/.vendor`, built by `dtt-fwpack vendor`):
 
 ### Audio
 
-MI_AI capture is not wired yet (`AiSource` reports Unsupported). The stock firmware encodes AAC with fdk-aac, whose licence is not MIT, Apache or BSD, so it
+`recorderd run` captures the microphone through MI_AI (`hal/sigmastar/audio.rs`) with cardv's
+own device attributes, read live: 16 kHz, 16 bit, mono, frames of 1024 samples. The structure
+`MI_AI_GetFrame` fills is not measured yet: it is read from an oversized buffer and the layout
+is picked by the first channel's length (2048 bytes) among divinus's Infinity6 layout and a
+2-channel variant; neither matching stops audio (with a dump) and the video records on.
+`hw-test` writes `mic.pcm` to check it. Not yet run on the camera. The stock firmware encodes AAC with fdk-aac, whose licence is not MIT, Apache or BSD, so it
 cannot be used. recorderd records PCM (`sowt`, 16 kHz mono, about 256 kbit/s) by default on the
 hardware path; AAC support is in the muxer for when an encoder that meets the licence rule is
 found (open question). ffmpeg plays `sowt` in MP4 (tested); playback in the app's player is to be checked.

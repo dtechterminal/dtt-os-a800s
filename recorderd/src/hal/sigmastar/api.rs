@@ -13,8 +13,8 @@ use std::sync::OnceLock;
 
 use super::dl::Libs;
 use super::types::{
-    ChnPort, DivpChn, DivpPort, IspExpoLimit, SnrPad, SnrPlane, SnrRes, VencChn, VencJpegParam,
-    VencStat, VencStream, VifDev, VifPadMux, VifPort, VpeChn, VpeParam, VpePort,
+    AiAttr, ChnPort, DivpChn, DivpPort, IspExpoLimit, SnrPad, SnrPlane, SnrRes, VencChn,
+    VencJpegParam, VencStat, VencStream, VifDev, VifPadMux, VifPort, VpeChn, VpeParam, VpePort,
 };
 
 /// Turns an MI return code into a result.
@@ -160,6 +160,13 @@ mi_api! {
     MI_ISP_IQ_SetColorToGray(u32, *const c_void);
     // AI
     MI_AI_GetPubAttr(u32, *mut c_void);
+    MI_AI_SetPubAttr(u32, *const AiAttr);
+    MI_AI_Enable(u32);
+    MI_AI_Disable(u32);
+    MI_AI_EnableChn(u32, u32);
+    MI_AI_DisableChn(u32, u32);
+    MI_AI_GetFrame(u32, u32, *mut c_void, *mut c_void, i32);
+    MI_AI_ReleaseFrame(u32, u32, *mut c_void, *mut c_void);
 }
 
 static API: OnceLock<Result<Api, String>> = OnceLock::new();

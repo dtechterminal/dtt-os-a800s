@@ -299,9 +299,9 @@ mod camera {
 
     use recorderd::engine::{Config, Engine, default_writer};
     use recorderd::hal::devices;
-    use recorderd::hal::sigmastar::{Backend, BackendConfig, VencJpeg};
+    use recorderd::hal::sigmastar::{AiSource, Backend, BackendConfig, VencJpeg, audio};
     use recorderd::hal::sim::SystemClock;
-    use recorderd::hal::{Clock, GpsPort, MotionSensor};
+    use recorderd::hal::{AudioSource, Clock, GpsPort, MotionSensor};
     use recorderd::ipc::{Ctx, Server, StillCache};
     use recorderd::runner::{Sources, queue, run_threads};
     use recorderd::storage::CardStorage;
@@ -335,14 +335,27 @@ mod camera {
         let video = backend.video_sources();
         let streams = video.iter().map(|v| v.info()).collect();
         let fps = f64::from(backend.config().front.main.fps);
+        let dyn_clock: Arc<dyn Clock> = clock.clone();
+        // The microphone: a failure records without sound (the `audio` setting still decides
+        // whether a started microphone is recorded).
+        let mic = match audio::start(backend.api()) {
+            Ok(()) => Some(AiSource::new(
+                backend.api(),
+                dyn_clock.clone(),
+                &recorderd::sys::STOP,
+            )),
+            Err(e) => {
+                eprintln!("recorderd: microphone: {e} (recording without sound)");
+                None
+            }
+        };
         let cfg = Config {
             sd_root: sd.clone(),
             data_dir: data,
             writer: default_writer(fps),
             streams,
-            audio: None,
+            audio: mic.as_ref().map(AudioSource::config),
         };
-        let dyn_clock: Arc<dyn Clock> = clock.clone();
         let mut engine = Engine::open(
             cfg,
             Arc::new(CardStorage::new(&sd)),
@@ -425,6 +438,7 @@ mod camera {
             dyn_clock,
             Sources {
                 video,
+                audio: mic.map(|m| Box::new(m) as Box<dyn AudioSource>),
                 gps,
                 motion,
                 ..Sources::default()
@@ -452,6 +466,7 @@ mod camera {
             "{}",
             serde_json::to_string_pretty(&report).unwrap_or_default()
         );
+        audio::stop(backend.api());
         backend.stop();
         // Feeder threads still sit in poll on encoder descriptors that are gone; leave now.
         std::process::exit(0)

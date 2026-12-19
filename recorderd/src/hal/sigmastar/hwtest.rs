@@ -3,7 +3,8 @@
 //! Brings up front and rear exactly as `recorderd run` does, writes every stream as raw
 //! Annex-B H.265 (`<out>/<stream>.h265`) for `seconds`, and reports frames, key frames, frame
 //! rate, bit rate, PTS spacing, process and system CPU, and the SoC and board temperatures.
-//! Then tears everything down. cardv must not be running.
+//! The microphone goes to `<out>/mic.pcm` (s16le, 16 kHz mono: `ffplay -f s16le -ar 16000
+//! -ch_layout mono mic.pcm`). Then tears everything down. cardv must not be running.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
@@ -99,6 +100,37 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
             f.flush()
         }));
     }
+    // The microphone (its own stop flag: AiSource wants a 'static one).
+    let mic_stop: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+    let mic_stats = Arc::new(Mutex::new(Stats::default()));
+    let mic = match super::audio::start(backend.api()) {
+        Ok(()) => {
+            let clock: Arc<dyn crate::hal::Clock> = Arc::new(SystemClock::default());
+            let mut src = super::AiSource::new(backend.api(), clock, mic_stop);
+            let mut f = BufWriter::new(File::create(out.join("mic.pcm"))?);
+            let stats = mic_stats.clone();
+            let t0 = t_start;
+            Some(std::thread::spawn(move || -> io::Result<()> {
+                use crate::hal::AudioSource as _;
+                while let Some(fr) = src.next_frame()? {
+                    f.write_all(&fr.data)?;
+                    let mut s = stats.lock().expect("stats");
+                    if s.first_at_ms.is_none() {
+                        s.first_at_ms = Some(t0.elapsed().as_millis() as u64);
+                    }
+                    s.first_pts.get_or_insert(fr.pts_us);
+                    s.last_pts = fr.pts_us;
+                    s.frames += 1;
+                    s.bytes += fr.data.len() as u64;
+                }
+                f.flush()
+            }))
+        }
+        Err(e) => {
+            eprintln!("recorderd hw-test: microphone: {e}");
+            None
+        }
+    };
     let (t0, i0) = cpu_jiffies();
     let u0 = crate::sys::usage();
     let mut temps = Vec::new();
@@ -128,6 +160,22 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
             Err(_) => errors.push("reader thread panicked".into()),
         }
     }
+    mic_stop.store(true, Ordering::Relaxed);
+    let mic_error = match mic.map(|t| t.join()) {
+        None => Some("not started".to_owned()),
+        Some(Ok(Ok(()))) => None,
+        Some(Ok(Err(e))) => Some(e.to_string()),
+        Some(Err(_)) => Some("microphone thread panicked".to_owned()),
+    };
+    super::audio::stop(backend.api());
+    let m = mic_stats.lock().expect("stats").clone();
+    let mic = json!({
+        "frames": m.frames,
+        "bytes": m.bytes,
+        "first_frame_ms": m.first_at_ms,
+        "pts_span_s": m.last_pts.saturating_sub(m.first_pts.unwrap_or(0)) as f64 / 1e6,
+        "error": mic_error,
+    });
     let rear_error = backend.rear_error.lock().expect("rear").clone();
     let iq = backend.iq.lock().expect("iq").clone();
     backend.stop();
@@ -159,6 +207,7 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
         "iq_load": iq.map(|r| match r { Ok(n) => json!({"ok": true, "attempts": n}), Err(e) => json!({"ok": false, "error": e}) }),
         "errors": errors,
         "streams": streams,
+        "mic": mic,
         "system_cpu_pct": (busy * 1000.0).round() / 10.0,
         "process_cpu_pct_of_one_core": (proc_cpu / wall * 1000.0).round() / 10.0,
         "max_rss_mib": (u1.max_rss_bytes as f64 / 1048576.0 * 10.0).round() / 10.0,
