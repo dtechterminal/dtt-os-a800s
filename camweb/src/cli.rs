@@ -36,6 +36,9 @@ pub struct Config {
     /// Comma-separated `hello.features` for the real camera ("" = the Phase 1 set). Only the
     /// Phase 1 features and `voice` are allowed; see [`crate::features_from_flag`].
     pub features: String,
+    /// netd's socket for the hotspot details ("" = /run/netd/netd.sock on the camera, "none"
+    /// = do not ask netd). Not used with -mock.
+    pub netd_socket: String,
 }
 
 impl Default for Config {
@@ -61,12 +64,13 @@ impl Default for Config {
             ctl: String::new(),
             voice_builtin: String::new(),
             features: String::new(),
+            netd_socket: String::new(),
         }
     }
 }
 
 /// (name, type, usage, default shown in usage).
-const FLAGS: [(&str, &str, &str, &str); 20] = [
+const FLAGS: [(&str, &str, &str, &str); 21] = [
     (
         "ctl",
         "string",
@@ -146,6 +150,12 @@ const FLAGS: [(&str, &str, &str, &str); 20] = [
         "mock-phase1",
         "",
         "with -mock, offer only the Phase 1 (stock recorder) features",
+        "",
+    ),
+    (
+        "netd-socket",
+        "string",
+        "netd's socket, asked for the hotspot SSID, BSSID, passphrase and security (default /run/netd/netd.sock; \"none\" to use the flags and the stock configuration only)",
         "",
     ),
     (
@@ -284,6 +294,7 @@ pub fn parse(args: &[String]) -> Result<Config, CliError> {
             "ctl" => c.ctl = value.clone(),
             "voice-builtin" => c.voice_builtin = value.clone(),
             "features" => c.features = value.clone(),
+            "netd-socket" => c.netd_socket = value.clone(),
             "mock-phase1" => {
                 c.mock_phase1 = parse_bool(&value).ok_or_else(|| invalid("parse error"))?
             }

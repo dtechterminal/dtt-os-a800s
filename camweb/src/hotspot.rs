@@ -1,9 +1,11 @@
 //! Where camweb learns the hotspot's SSID, BSSID, passphrase and security type: the pairing
 //! QR code and bundle carry them (UI-12, API.md §3), and `GET /network` reports them.
 //!
-//! [`HotspotSource`] is the seam. `netd` owns the hotspot from Phase 1 of our OS and will
-//! answer over its socket (being specified separately); until then [`StaticHotspot`] reads
-//! them once at start, in this order:
+//! [`HotspotSource`] is the seam. `netd` owns the hotspot from Phase 1 of our OS and answers
+//! over its socket (netd/README.md "Socket contract", command `hotspot`): [`NetdHotspot`] asks
+//! it at start and every [`NETD_POLL`] after, and keeps the last answer. Whatever netd cannot
+//! give (socket missing or refused, netd not running) comes from [`StaticHotspot`], which
+//! reads them once at start, in this order:
 //!
 //! 1. the flags `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security` and
 //!    `-hotspot-passphrase-file` (a file, so the passphrase does not show in `ps`);
@@ -15,7 +17,11 @@
 //! pair-open` says which flag is missing.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::device::Device;
 
@@ -135,6 +141,140 @@ impl StaticHotspot {
     }
 }
 
+/// netd's socket on the camera (netd/README.md).
+pub const NETD_SOCKET: &str = "/run/netd/netd.sock";
+/// How often [`NetdHotspot`] asks netd again (a rotation shows up within this time).
+pub const NETD_POLL: Duration = Duration::from_secs(5);
+const NETD_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// The hotspot as netd reports it, with the command-line flags still taking precedence; the
+/// static details (flags, stock configuration) until netd has answered once.
+pub struct NetdHotspot {
+    cur: Arc<Mutex<HotspotInfo>>,
+}
+
+impl fmt::Debug for NetdHotspot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NetdHotspot").finish_non_exhaustive()
+    }
+}
+
+impl HotspotSource for NetdHotspot {
+    fn info(&self) -> HotspotInfo {
+        self.cur.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl NetdHotspot {
+    /// Asks netd once now (so the first `hello` already has the SSID), then from a background
+    /// thread every [`NETD_POLL`].
+    pub fn start(socket: PathBuf, flags: HotspotFlags, fallback: StaticHotspot) -> NetdHotspot {
+        let first = refresh(&socket, &flags, &fallback.0, None);
+        let cur = Arc::new(Mutex::new(first.0));
+        let (c, mut ok) = (cur.clone(), first.1);
+        let spawned = std::thread::Builder::new()
+            .name("netd-hotspot".into())
+            .stack_size(128 << 10)
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(NETD_POLL);
+                    let last = c.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let (h, now_ok) = refresh(&socket, &flags, &fallback.0, Some((&last, ok)));
+                    *c.lock().unwrap_or_else(|e| e.into_inner()) = h;
+                    ok = now_ok;
+                }
+            });
+        if let Err(e) = spawned {
+            crate::logx::log(&format!(
+                "netd: no poll thread ({e}); hotspot details fixed now"
+            ));
+        }
+        NetdHotspot { cur }
+    }
+}
+
+/// One round: netd's answer with the flags applied, else the last good answer, else the
+/// fallback. Logs only when reachability changes. Returns the details and whether netd answered.
+fn refresh(
+    socket: &Path,
+    flags: &HotspotFlags,
+    fallback: &HotspotInfo,
+    last: Option<(&HotspotInfo, bool)>,
+) -> (HotspotInfo, bool) {
+    match query_netd(socket, NETD_TIMEOUT) {
+        Ok(h) => {
+            if last.is_none_or(|(_, ok)| !ok) {
+                crate::logx::log(&format!("netd: hotspot {h:?}"));
+            }
+            let h = match StaticHotspot::with_flags(flags, h.clone()) {
+                Ok(s) => s.0,
+                Err(e) => {
+                    crate::logx::log(&format!("netd: flags not applied: {e}"));
+                    h
+                }
+            };
+            (h, true)
+        }
+        Err(e) => {
+            if last.is_none_or(|(_, ok)| ok) {
+                crate::logx::log(&format!(
+                    "netd: no hotspot details from {} ({e}); using the flags and stock configuration",
+                    socket.display()
+                ));
+            }
+            match last {
+                Some((h, _)) => (h.clone(), false),
+                None => (fallback.clone(), false),
+            }
+        }
+    }
+}
+
+/// `{"v":1,"cmd":"hotspot"}` on netd's socket (netd/README.md "Socket contract").
+pub fn query_netd(socket: &Path, timeout: Duration) -> Result<HotspotInfo, String> {
+    let mut s = UnixStream::connect(socket).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    s.write_all(b"{\"v\":1,\"cmd\":\"hotspot\"}\n")
+        .map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(std::io::Read::take(s, 8192))
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    parse_netd_hotspot(&line)
+}
+
+/// netd's reply to `hotspot` → [`HotspotInfo`].
+pub fn parse_netd_hotspot(line: &str) -> Result<HotspotInfo, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(line.trim()).map_err(|e| format!("bad reply: {e}"))?;
+    if v["ok"] != serde_json::Value::Bool(true) {
+        return Err(format!("netd refused: {}", v["error"]));
+    }
+    let h = &v["hotspot"];
+    let text = |k: &str| h[k].as_str().unwrap_or_default().to_owned();
+    let bssid = dtt_core::pairing_qr::parse_mac(&text("bssid"))
+        .map(|m| dtt_core::pairing_qr::format_mac(&m))
+        .unwrap_or_default();
+    let security = match text("security") {
+        s if dtt_core::pairing_qr::SECURITY_TYPES.contains(&s.as_str()) => s,
+        _ => "wpa2-psk".into(),
+    };
+    Ok(HotspotInfo {
+        ssid: text("ssid"),
+        bssid,
+        passphrase: text("passphrase"),
+        security,
+        band: text("band"),
+        channel: h["channel"]
+            .as_u64()
+            .and_then(|c| u32::try_from(c).ok())
+            .unwrap_or(0),
+    })
+}
+
 /// Mock: a stable fake BSSID and SSID from `camera_id`; the passphrase comes from the prefs.
 pub fn mock_hotspot(camera_id: &str) -> HotspotInfo {
     let b = camera_id.as_bytes();
@@ -176,6 +316,53 @@ fn stock_hotspot(dev: &dyn Device) -> HotspotInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NETD_REPLY: &str = r#"{"v":1,"id":null,"ok":true,"hotspot":{"ssid":"DTT-A800S-7F2C","bssid":"02:3c:7a:91:7f:2c","passphrase":"abcde-fghjk-mnpqr-stuvw","security":"wpa2-psk","address":"192.168.1.1","port":8080,"generation":1,"state":"up","band":"5ghz","channel":36}}"#;
+
+    #[test]
+    fn netd_reply_parses() {
+        let h = parse_netd_hotspot(NETD_REPLY).expect("parses");
+        assert_eq!(h.ssid, "DTT-A800S-7F2C");
+        assert_eq!(h.bssid, "02:3c:7a:91:7f:2c");
+        assert_eq!(h.passphrase, "abcde-fghjk-mnpqr-stuvw");
+        assert_eq!((h.band.as_str(), h.channel), ("5ghz", 36));
+        assert_eq!(h.missing_for_qr(), None);
+        assert!(parse_netd_hotspot(r#"{"v":1,"ok":false,"error":{"code":"busy"}}"#).is_err());
+        assert!(parse_netd_hotspot("not json").is_err());
+    }
+
+    #[test]
+    fn netd_source_asks_the_socket_and_falls_back() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("camweb-netd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let sock = dir.join("netd.sock");
+        let _ = std::fs::remove_file(&sock);
+        let fallback = StaticHotspot(mock_hotspot("0123456789abcdef"));
+        // No netd: the fallback.
+        let none = NetdHotspot::start(sock.clone(), HotspotFlags::default(), fallback.clone());
+        assert_eq!(none.info().ssid, "DTT-A800S-6789");
+        // A netd that answers `hotspot`.
+        let l = UnixListener::bind(&sock).expect("bind");
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { break };
+                let mut line = String::new();
+                let _ = BufReader::new(c.try_clone().expect("clone")).read_line(&mut line);
+                assert!(line.contains(r#""cmd":"hotspot""#), "{line}");
+                let _ = c.write_all(format!("{NETD_REPLY}\n").as_bytes());
+            }
+        });
+        let flags = HotspotFlags {
+            security: "wpa3-sae-transition".into(),
+            ..HotspotFlags::default()
+        };
+        let h = NetdHotspot::start(sock.clone(), flags, fallback).info();
+        assert_eq!(h.ssid, "DTT-A800S-7F2C");
+        assert_eq!(h.passphrase, "abcde-fghjk-mnpqr-stuvw");
+        assert_eq!(h.security, "wpa3-sae-transition", "flags still win");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn flags_override_and_are_checked() {

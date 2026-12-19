@@ -45,7 +45,7 @@ use zeroize::Zeroizing;
 use self::http::{ApiError, HResult, put};
 use self::store::{ClientRec, Identity, Prefs, Store};
 use crate::device::Device;
-use crate::hotspot::{HotspotFlags, HotspotInfo, HotspotSource, StaticHotspot};
+use crate::hotspot::{HotspotFlags, HotspotInfo, HotspotSource, NetdHotspot, StaticHotspot};
 use crate::httputil::{Query, Resp};
 use crate::live::LiveManager;
 use crate::logx::log;
@@ -113,6 +113,9 @@ pub struct V1Config {
     /// Where the hotspot details come from (`None`: [`StaticHotspot`] from `hotspot`, the
     /// stock configuration or the mock). `netd` plugs in here.
     pub hotspot_source: Option<Arc<dyn HotspotSource>>,
+    /// netd's socket (`None`: do not ask netd; always `None` in mock mode). Used only when
+    /// `hotspot_source` is `None`.
+    pub netd_socket: Option<PathBuf>,
 }
 
 impl V1Config {
@@ -131,6 +134,7 @@ impl V1Config {
             voice_builtin: None,
             hotspot: HotspotFlags::default(),
             hotspot_source: None,
+            netd_socket: None,
         }
     }
 }
@@ -277,12 +281,20 @@ impl V1 {
         let fw_version = dev.fw_version();
         let hotspot: Arc<dyn HotspotSource> = match &cfg.hotspot_source {
             Some(h) => h.clone(),
-            None => Arc::new(StaticHotspot::resolve(
-                &cfg.hotspot,
-                dev.as_ref(),
-                cfg.mock,
-                &identity.camera_id,
-            )?),
+            None => {
+                let fixed = StaticHotspot::resolve(
+                    &cfg.hotspot,
+                    dev.as_ref(),
+                    cfg.mock,
+                    &identity.camera_id,
+                )?;
+                match (&cfg.netd_socket, cfg.mock) {
+                    (Some(sock), false) => {
+                        Arc::new(NetdHotspot::start(sock.clone(), cfg.hotspot.clone(), fixed))
+                    }
+                    _ => Arc::new(fixed),
+                }
+            }
         };
         let voice = voice::Voice::new(&cfg.data_dir, cfg.voice_builtin.clone());
         let v1 = V1 {

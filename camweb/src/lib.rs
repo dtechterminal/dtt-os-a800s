@@ -84,6 +84,11 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         ("", false) => Some(PathBuf::from(BUILTIN_VOICE)),
         (p, _) => Some(PathBuf::from(p)),
     };
+    v.netd_socket = match (cfg.netd_socket.as_str(), cfg.mock) {
+        (_, true) | ("none", _) => None,
+        ("", false) => Some(PathBuf::from(hotspot::NETD_SOCKET)),
+        (p, false) => Some(PathBuf::from(p)),
+    };
     v.hotspot = hotspot::HotspotFlags {
         ssid: cfg.hotspot_ssid.clone(),
         bssid: cfg.hotspot_bssid.clone(),
