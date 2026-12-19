@@ -122,8 +122,19 @@ impl Libs {
         })
     }
 
-    /// Looks `sym` up in every library (first match), like the global scope does.
+    /// Looks `sym` up in every library (first match), like the global scope does. Under the
+    /// lab MI tracer (`LD_PRELOAD` naming `mitrace`, tools/mitrace) the global scope is asked
+    /// first, so the tracer's hooks see recorderd's calls as they see cardv's.
     pub fn sym(&self, sym: &str) -> Option<*mut c_void> {
+        if traced()
+            && let Ok(c) = CString::new(sym)
+        {
+            // SAFETY: valid C string; RTLD_DEFAULT searches the global scope.
+            let p = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c.as_ptr()) };
+            if !p.is_null() {
+                return Some(p);
+            }
+        }
         self.libs.iter().find_map(|l| l.sym(sym))
     }
 
@@ -139,4 +150,9 @@ impl Libs {
             )
         })
     }
+}
+
+/// The lab MI tracer is preloaded.
+fn traced() -> bool {
+    std::env::var("LD_PRELOAD").is_ok_and(|v| v.contains("mitrace"))
 }
