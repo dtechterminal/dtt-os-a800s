@@ -1103,6 +1103,6 @@ The mux behaves as follows:
 - cardv's `$P…` commands pass through to the chip, except `$PCAS00` (save to flash), `$PCAS02` (rate) and `$PCAS04` (constellations), which belong to the mux.
 - Socket clients get every line.
 - A `rate 2|5|10` lease per connection sets the chip's rate; the highest lease wins. The rate is re-sent if the measured rate falls below 0.7× the lease.
-- `rate 20 gps` and `rate 25 gps` are the "GPS only, high rate" profile as a lease: a trimmed sentence set (`$PCAS03,1,0,1,5,1,0,0,0`), GPS only (`$PCAS04,1`), then the rate. When it ends, the rate, cardv's own `$PCAS03` and the constellation mode go back. Rates above 10 Hz are not documented for the chip; `status` `measured_hz` says what it does (docs/research/a800s-firmware.md "Above 10 Hz").
+- `rate 20 gps` and `rate 25 gps` are the "GPS only, high rate" profile as a lease: a trimmed sentence set (`$PCAS03,1,0,1,5,1,0,0,0`), GPS only (`$PCAS04,1`), then the rate. When it ends, the rate, cardv's own `$PCAS03` and the constellation mode go back. Rates above 10 Hz are not documented for the chip, and on the bench it ignores 50 and 40 ms; `status` `measured_hz` says what it does (docs/research/a800s-firmware.md "Above 10 Hz").
 
 Any setup failure leaves cardv on the real UART, and exit restores the node. Whether cardv accepts a pty in place of its UART needs the camera (perf/README.md "Camera checks"). `recorderd` (Phase 2) will own the UART directly and serve the same socket.
