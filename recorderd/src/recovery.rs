@@ -4,6 +4,11 @@
 //!    ([`crate::mp4::parse::scan`]). A file with a complete init segment and a damaged or
 //!    partial tail is cut back to its last complete, checked fragment (`ftruncate` + sync).
 //!    A file without a complete init segment holds no playable video and is deleted.
+//!    Only recorderd's own clips are touched: a file that does not start with recorderd's
+//!    `ftyp` (or a prefix of it, a cut during create) is left alone and counted as foreign.
+//!    Stock cardv writes the same names into the same folders, and its clips (`isom` `ftyp`,
+//!    then `free`, `mdat`, `moov`) would otherwise read as having no init segment and be
+//!    deleted (CAMERA-ISSUES R12).
 //! 2. Leftover temp files (`.*.tmp`) from interrupted atomic writes are removed.
 //! 3. Clip sets caught half-way through a move into `Event` (front moved, rear not) are
 //!    completed.
@@ -13,8 +18,8 @@
 //! Because clips are append-only fMP4, "finalising" needs nothing beyond the cut: there is no
 //! index to rebuild.
 
-use std::fs::OpenOptions;
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
 use std::path::Path;
 
 use dtt_core::media::{Category, ClipName, FolderKind};
@@ -38,11 +43,25 @@ pub enum FileOutcome {
     },
     /// No complete init segment: deleted.
     Deleted,
+    /// Not a recorderd clip (another recorder's file under the same name): left alone.
+    Foreign,
+}
+
+/// Whether `f` starts with recorderd's `ftyp`, or with a prefix of it (a file cut while it
+/// was being created, down to an empty one).
+fn is_ours(f: &mut File) -> io::Result<bool> {
+    let want = crate::mp4::write::ftyp();
+    let mut head = Vec::with_capacity(want.len());
+    f.by_ref().take(want.len() as u64).read_to_end(&mut head)?;
+    Ok(want.starts_with(&head))
 }
 
 /// Recovers one file in place.
 pub fn recover_file(path: &Path) -> io::Result<FileOutcome> {
     let mut f = OpenOptions::new().read(true).write(true).open(path)?;
+    if !is_ours(&mut f)? {
+        return Ok(FileOutcome::Foreign);
+    }
     let layout = parse::scan(&mut f)?;
     if layout.init_len == 0 {
         drop(f);
@@ -70,6 +89,8 @@ pub struct Report {
     pub truncated: Vec<(String, u64, u64)>,
     /// Files deleted (no init segment).
     pub deleted: Vec<String>,
+    /// Files left alone because they are not recorderd clips (stock cardv clips).
+    pub foreign: u64,
     /// Temp files removed.
     pub temp_removed: u64,
     /// Files moved to complete a half-done move into Event: (from, to).
@@ -104,6 +125,7 @@ pub fn recover_card(root: &Path) -> io::Result<Report> {
                 let rel = format!("{}/{dir}/{name}", cat.folder());
                 match recover_file(&p)? {
                     FileOutcome::Clean => {}
+                    FileOutcome::Foreign => r.foreign += 1,
                     FileOutcome::Truncated { from, to, .. } => r.truncated.push((rel, from, to)),
                     FileOutcome::Deleted => {
                         r.deleted.push(rel);
@@ -158,4 +180,65 @@ pub fn is_clip_path(rel: &str) -> bool {
         Some(dtt_core::media::MediaPath::Recording { kind: FolderKind::Recording | FolderKind::LowRes, ref name, .. })
             if ClipName::parse(name).is_ok()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The head of a stock cardv clip: `isom` `ftyp`, then `free` and `mdat` (its `moov`
+    /// comes last).
+    fn stock_clip() -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&[0, 0, 0, 0x1c]);
+        b.extend_from_slice(b"ftypisom");
+        b.extend_from_slice(&[0, 0, 2, 0]);
+        b.extend_from_slice(b"isomiso2mp41");
+        b.extend_from_slice(&[0, 0, 0, 16]);
+        b.extend_from_slice(b"free");
+        b.extend_from_slice(&[0; 8]);
+        b.extend_from_slice(&[0, 0, 0, 24]);
+        b.extend_from_slice(b"mdat");
+        b.extend_from_slice(&[0x5a; 16]);
+        b
+    }
+
+    fn tempdir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("recovery-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn stock_cardv_clips_are_left_alone() {
+        let root = tempdir("stock");
+        let dir = root.join("Normal/Front");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stock = dir.join("NO20261219-120833-082750F.mp4");
+        std::fs::write(&stock, stock_clip()).unwrap();
+        assert_eq!(recover_file(&stock).unwrap(), FileOutcome::Foreign);
+        let r = recover_card(&root).unwrap();
+        assert_eq!((r.scanned, r.foreign), (1, 1));
+        assert!(r.deleted.is_empty() && r.truncated.is_empty());
+        assert_eq!(std::fs::read(&stock).unwrap(), stock_clip());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn own_clips_cut_during_create_are_still_deleted() {
+        let root = tempdir("own");
+        let ftyp = crate::mp4::write::ftyp();
+        for n in [0, 1, 8, ftyp.len()] {
+            let p = root.join(format!("cut-{n}.mp4"));
+            std::fs::write(&p, &ftyp[..n]).unwrap();
+            assert_eq!(
+                recover_file(&p).unwrap(),
+                FileOutcome::Deleted,
+                "cut at {n}"
+            );
+            assert!(!p.exists());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

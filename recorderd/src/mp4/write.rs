@@ -231,9 +231,16 @@ fn trak(id: u32, spec: &TrackSpec) -> Vec<u8> {
     bx(b"trak", &[&tkhd, &bx(b"mdia", &[&mdhd, &hdlr, &minf])])
 }
 
+/// The `ftyp` box every recorderd clip starts with (28 bytes). Recovery uses it to tell
+/// recorderd's clips from other files in the same folders (stock cardv clips start with an
+/// `isom` `ftyp`).
+pub fn ftyp() -> Vec<u8> {
+    bx(b"ftyp", &[b"iso5", &be32(512), b"iso5iso6mp41"])
+}
+
 /// `ftyp` + `moov` for the tracks, with track ids 1, 2, … in order.
 pub fn init_segment(tracks: &[TrackSpec]) -> Vec<u8> {
-    let ftyp = bx(b"ftyp", &[b"iso5", &be32(512), b"iso5iso6mp41"]);
+    let ftyp = ftyp();
     let mvhd = fbx(
         b"mvhd",
         0,

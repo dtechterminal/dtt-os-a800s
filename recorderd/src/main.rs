@@ -347,6 +347,9 @@ mod camera {
         let streams = video.iter().map(|v| v.info()).collect();
         let fps = f64::from(backend.config().front.main.fps);
         let dyn_clock: Arc<dyn Clock> = clock.clone();
+        // Start-up phases after the bring-up, logged with "recording": until `run_threads`
+        // nothing drains the encoders, so this time is missing from the first clip (R12).
+        let t_mic = Instant::now();
         // The microphone: a failure records without sound (the `audio` setting still decides
         // whether a started microphone is recorded).
         let mic = match audio::start(backend.api()) {
@@ -367,6 +370,8 @@ mod camera {
             streams,
             audio: mic.as_ref().map(AudioSource::config),
         };
+        let mic_ms = t_mic.elapsed().as_millis();
+        let t_open = Instant::now();
         let mut engine = Engine::open(
             cfg,
             Arc::new(CardStorage::new(&sd)),
@@ -374,6 +379,8 @@ mod camera {
             Box::new(backend.jpeg()),
             Box::new(backend.control()),
         )?;
+        let open_ms = t_open.elapsed().as_millis();
+        let t_rest = Instant::now();
         // GPS: the mux on the UART (also serving perfd), recorderd one of its clients.
         let gps_socket = PathBuf::from(
             a.value("--gps-socket")
@@ -445,7 +452,10 @@ mod camera {
                 recorderd::sys::STOP.store(true, Ordering::SeqCst);
             });
         }
-        eprintln!("recorderd: recording (bring-up {bringup_ms} ms)");
+        eprintln!(
+            "recorderd: recording (bring-up {bringup_ms} ms, microphone {mic_ms} ms, engine and card recovery {open_ms} ms, devices and socket {} ms)",
+            t_rest.elapsed().as_millis()
+        );
         let before = recorderd::sys::usage();
         let run0 = Instant::now();
         run_threads(

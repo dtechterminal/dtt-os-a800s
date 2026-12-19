@@ -107,9 +107,14 @@ Directories are synced after create, rename and delete.
 **Recovery** (`recovery.rs`, at every start and on card insertion) walks every clip: box sizes,
 `moof` structure, increasing `mfhd` sequence, `trun` data offsets inside the `mdat`, and every
 H.265 sample's NAL length chain and NAL header (zero-filled data fails), then `ftruncate`s to the
-last complete fragment. Files without a complete init segment are deleted. Half-finished Event
+last complete fragment. Files without a complete init segment are deleted. Only recorderd's own
+clips are touched: a file that does not start with recorderd's `ftyp` (`iso5`, or a prefix of it)
+is counted as `foreign` and left alone. Stock cardv writes the same names into the same folders,
+and before this check recovery deleted its clips (CAMERA-ISSUES R12). Half-finished Event
 moves (front moved, rear not) are completed. Pending Incident journals are completed and signed.
-Each repair is one `recover` activity entry.
+Each repair is one `recover` activity entry. Recovery reads every recorderd clip in full before
+the streams are read, so its time is missing from the first clip. It is logged ("card recovery:
+N clips … ms"). Bounding it to the clips that can have been open at a cut is an open item (R12).
 
 **I/O priorities** (`sys::set_io_priority`, Linux `ioprio_set`): engine realtime class level 4
 (falls back to best effort 0), hasher best effort 7, other threads unchanged.
