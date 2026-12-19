@@ -114,6 +114,13 @@ for kv in net/core/rmem_default=163840 net/core/rmem_max=163840 \
 	vm/dirty_expire_centisecs=300; do
 	echo "${kv#*=}" > "/proc/sys/${kv%%=*}" 2>/dev/null || say "cannot set ${kv%%=*}"
 done
+# A larger free-page reserve: Linux has 119 MiB of lowmem (the rest of the 512 MiB is the media
+# heap) and most of it is page cache while 4K clips are written. The Wi-Fi driver (ssv6x5x,
+# over USB) allocates receive buffers atomically, in interrupt context, where nothing can be
+# reclaimed: with the kernel's default reserve (sqrt(16 x lowmem kB), about 1.4 MiB here) they
+# fail under page-cache pressure and the link drops packets or stalls. 4 MiB (3.4% of lowmem)
+# stays free for atomic allocations; the page cache is reclaimed a little earlier instead.
+echo 4096 > /proc/sys/vm/min_free_kbytes 2>/dev/null || say "cannot set vm/min_free_kbytes"
 
 # Kernel hardening that the 4.9 kernel supports.
 echo 2 > /proc/sys/kernel/kptr_restrict 2>/dev/null
