@@ -52,6 +52,8 @@ import dtt.a800s.ui.perf.PerformanceViewModel
 import dtt.a800s.ui.pair.PairingViewModel
 import dtt.a800s.ui.settings.CameraVoiceScreen
 import dtt.a800s.ui.settings.CameraVoiceViewModel
+import dtt.a800s.ui.settings.LicencesScreen
+import dtt.a800s.ui.settings.SpeedcamsViewModel
 import dtt.a800s.ui.settings.PairedPhonesScreen
 import dtt.a800s.ui.settings.PairedPhonesViewModel
 import dtt.a800s.ui.settings.SettingsNav
@@ -82,6 +84,7 @@ object Routes {
     @Serializable data object Pair : NavKey
     @Serializable data object PairedPhones : NavKey
     @Serializable data object CameraVoice : NavKey
+    @Serializable data object Licences : NavKey
     @Serializable data object Performance : NavKey
     @Serializable data object PerfTests : NavKey
     @Serializable data object PerfLaps : NavKey
@@ -194,8 +197,16 @@ fun AppNav(c: AppContainer) {
                 entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
                 entry<Routes.Settings> {
                     val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link) }
-                    SettingsScreen(vm, SettingsNav(back = ::back, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) }, phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }))
+                    val cams = viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) }
+                    SettingsScreen(
+                        vm, cams,
+                        SettingsNav(
+                            back = ::back, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) },
+                            phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }, licences = { go(Routes.Licences) },
+                        ),
+                    )
                 }
+                entry<Routes.Licences> { LicencesScreen(c.speedcams, ::back) }
                 entry<Routes.CameraVoice> {
                     CameraVoiceScreen(viewModel { CameraVoiceViewModel(c.voice, c.voices, c.prefs, session) }, ::back)
                 }

@@ -12,11 +12,12 @@ kotlin {
 
 dependencies {
     api(libs.coroutines.core)
+    // The simulated camera reads the speed-camera document the app sends; the tests read
+    // contracts/vectors/*.json (Apache-2.0).
+    implementation(libs.serialization.json)
     testImplementation(libs.kotlin.test.testng)
     testImplementation(libs.testng)
     testImplementation(libs.coroutines.test)
-    // Reads contracts/vectors/*.json in tests (Apache-2.0).
-    testImplementation(libs.serialization.json)
 }
 
 tasks.test {

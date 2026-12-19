@@ -210,6 +210,72 @@ fn the_chosen_view_while_moving() {
     assert!(!s.panel.borrow().on);
 }
 
+fn badge(s: &Sim) -> bool {
+    s.shell.build().0.iter().any(|w| {
+        matches!(
+            w.kind,
+            Kind::Icon {
+                icon: crate::assets::Icon::SpeedCamera,
+                ..
+            }
+        )
+    })
+}
+
+/// speedcamd's feed: the badge (icon and distance) while a camera is ahead, in every driving
+/// view; it takes the note's place in Clock and Speed; gone with the alert or the feed.
+#[test]
+fn speed_camera_ahead_badge() {
+    for view in [DrivingView::Live, DrivingView::Clock, DrivingView::Speed] {
+        let st = Settings {
+            driving_view: view,
+            ..Settings::default()
+        };
+        let mut s = Sim::new(PixelFormat::Argb4444, st);
+        recording(&mut s, "absent", 20.0);
+        assert!(!badge(&s));
+        let alert = json!({"speedcam": {"enabled": true, "cameras": 3, "voice": "pack",
+            "gps": "fix", "alert": {"distance_m": 350, "type": "speed_fixed", "limit_kmh": 60}}});
+        status(&mut s, alert.clone());
+        assert!(badge(&s), "{view:?}");
+        assert!(has(&s, "350"), "{view:?}: {:?}", texts(&s));
+        if view != DrivingView::Live {
+            assert!(!has(&s, "REAR CAMERA NOT RECORDING"), "{view:?}");
+        }
+        status(
+            &mut s,
+            json!({"speedcam": {"enabled": true, "alert": null}}),
+        );
+        assert!(!badge(&s));
+        if view != DrivingView::Live {
+            assert!(
+                has(&s, "REAR CAMERA NOT RECORDING"),
+                "{view:?}: the note is back"
+            );
+        }
+        // Alerts turned off, or the feed gone: nothing.
+        status(&mut s, alert.clone());
+        s.shell.forget("speedcam");
+        assert!(!badge(&s));
+        status(
+            &mut s,
+            json!({"speedcam": {"enabled": false, "alert": {"distance_m": 200}}}),
+        );
+        assert!(!badge(&s));
+    }
+    // 1 km reads "1 KM".
+    let mut out = Vec::new();
+    dots::speedcam_badge(&mut out, 0, 0, 1000);
+    let t: Vec<String> = out
+        .iter()
+        .filter_map(|w| match &w.kind {
+            Kind::Run { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(t, ["1", "KM"]);
+}
+
 #[test]
 fn heat_takes_the_screen_and_never_pauses_a_camera() {
     let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());

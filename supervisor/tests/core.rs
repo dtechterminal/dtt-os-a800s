@@ -1315,3 +1315,52 @@ fn status_names_the_dependency_not_the_file() {
     assert_eq!(drv["waiting_for"], "/tmp/cardv_rec");
     assert!(drv.get("waiting_on").is_none());
 }
+
+/// speedcamd (speedcam/README.md) in the shipped file and in the recorder switch's: its own
+/// user with no capabilities, not critical, cardv's FIFO in cardv boots and recorderd's audio
+/// socket in switch boots; never a bench run (`--sim-track`, `--volume-min`) from a service.
+/// The user exists in users.table with exactly the groups the service names.
+#[test]
+fn speedcamd_runs_unprivileged_in_both_boot_types() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let shipped = format!("{os}/rootfs_overlay/etc/dtt/services.toml");
+    let text = std::fs::read_to_string(&shipped).unwrap();
+    let switch = std::process::Command::new("sh")
+        .arg(format!("{os}/recorder-services"))
+        .arg(&shipped)
+        .output()
+        .unwrap();
+    assert!(switch.status.success());
+    let switch = String::from_utf8(switch.stdout).unwrap();
+    let groups = ["gps", "cardv-ctl", "dtt-audio"];
+    for (file, args, after) in [
+        (&text, &["run"][..], "cardv"),
+        (&switch, &["run", "--audio", "recorderd"][..], "recorderd"),
+    ] {
+        let c = Config::parse(file).unwrap();
+        let s = c.services.iter().find(|s| s.name == "speedcamd").unwrap();
+        assert_eq!(s.exec[0], "/usr/bin/speedcamd");
+        assert_eq!(&s.exec[1..], args);
+        assert!(
+            !s.exec
+                .iter()
+                .any(|a| a == "--sim-track" || a == "--volume-min")
+        );
+        assert_eq!(s.user.as_deref(), Some("speedcam"));
+        assert_eq!(s.supplementary_groups, groups);
+        assert!(s.capabilities.is_empty());
+        assert!(!s.critical);
+        assert_eq!(s.after, [after]);
+    }
+    let users = std::fs::read_to_string(format!("{os}/users.table")).unwrap();
+    let line = users
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some("speedcam"))
+        .expect("speedcam in users.table");
+    let f: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!(f[7].split(',').collect::<Vec<_>>(), groups, "{line}");
+    let rcs = std::fs::read_to_string(format!("{os}/rootfs_overlay/etc/init.d/rcS")).unwrap();
+    assert!(
+        rcs.contains("chown -R camweb:speedcam /data/speedcams && step chmod 2750 /data/speedcams")
+    );
+}

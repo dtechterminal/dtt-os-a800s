@@ -187,6 +187,31 @@ wait_for_timeout_s = 60
 start_delay_s = 120
 nice = 19
 
+# speedcamd (speedcam/README.md): spoken speed-camera alerts from the list the phone pushes to
+# /data/speedcams (camweb, API.md §18). Reads GPS from the mux (/tmp/gps.sock) and plays
+# through cardv's FIFO (`audioplay 1` of its own files under /tmp/dtt-speedcam, and `AoVol`
+# only to play quieter than the stock speaker volume, which it then puts back; nothing at all
+# when that is OFF). Never starts, stops or reconfigures cardv. It idles (no GPS connection)
+# with no list or with alerts off, and while the mux is not there (cardv-wrapper fell back to
+# the plain UART). The recorder switch's file runs it with `--audio recorderd`
+# (recorder-services). Not critical: an alert failure must never reset the board or stop
+# recording; after 3 quick failures in a row it stays stopped. Delayed tier: nothing to say
+# before the car moves. Its own user, no capabilities: group gps for the mux socket (root:gps
+# 0660, perf::muxd), cardv-ctl for cardv's FIFO and settings store (cardv-wrapper's --share),
+# dtt-audio for recorderd's audio socket; /data/speedcams is camweb:speedcam 2750 (rcS).
+[[service]]
+name = "speedcamd"
+exec = ["/usr/bin/speedcamd", "run"]
+user = "speedcam"
+supplementary_groups = ["gps", "cardv-ctl", "dtt-audio"]
+after = ["cardv"]
+wait_for_file = "/tmp/cardv_rec"
+wait_for_timeout_s = 20
+start_delay_s = 5
+stable_s = 120
+max_failures = 3
+nice = 5
+
 # perfd (perf/README.md; DECISIONS D20): Performance mode (timed runs, lap timing, live speed
 # and g), linked into /usr/bin/dtt like every daemon here. Nothing the camera needs to record:
 # on demand, never at boot. camweb asks `start:perfd` when the app opens Performance (an
@@ -199,7 +224,7 @@ nice = 19
 # category folders has been checked on the camera and the owner wants that resident process.
 # camweb offers only `performance` with -perfd-on-demand, not `telemetry`.
 # Root in Phase 1: /dev/i2c-2 (the MC3413, read only, never a register write: cardv's
-# G-sensor owns them), /tmp/gps.sock (cardv-wrapper's, 0600 root) and /mnt/mmc (cardv's vfat
+# G-sensor owns them), /tmp/gps.sock (cardv-wrapper's, root:gps 0660) and /mnt/mmc (cardv's vfat
 # mount, where only root may write; results go to DTT/Performance). The socket is 0660 group
 # dtt-ctl so camweb (and shell) can reach it.
 # Not critical: Performance must never reset the board or stop recording. It never touches

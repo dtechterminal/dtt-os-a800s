@@ -20,7 +20,7 @@
 //!
 //! Geometry is the board's 896×512 screen at 1:1.
 
-use crate::assets::Font;
+use crate::assets::{Font, Icon};
 use crate::gfx::{H, Rect, Rgba, W};
 use crate::text;
 use crate::widget::{Kind, Widget};
@@ -761,6 +761,51 @@ pub fn clock_view(v: &ClockView) -> Vec<Widget> {
         note(&mut out, n, *c);
     }
     out
+}
+
+/// The speed-camera badge over the driving views (speedcamd's `speedcam.alert`): the camera
+/// icon and the distance on hazard yellow, 96 pixels high on the key row's line. Not on a
+/// board: the smallest thing that says "camera, this far" at a glance. Returns its width.
+pub const BADGE_H: i32 = 96;
+
+/// Width of the badge for `distance_m`.
+pub fn speedcam_badge_w(distance_m: u32) -> i32 {
+    let (n, u) = badge_text(distance_m);
+    16 + 64 + 16 + width(Font::Perf104, &n) + 12 + width(Font::Caps34, u) + 24
+}
+
+fn badge_text(distance_m: u32) -> (String, &'static str) {
+    if distance_m >= 1000 {
+        ("1".into(), "KM")
+    } else {
+        (distance_m.to_string(), "M")
+    }
+}
+
+/// The badge with its left edge at `x`, top at `y`.
+pub fn speedcam_badge(out: &mut Vec<Widget>, x: i32, y: i32, distance_m: u32) {
+    let (n, u) = badge_text(distance_m);
+    let w = speedcam_badge_w(distance_m);
+    rect(out, Rect::new(x, y, w, BADGE_H), HAZARD);
+    out.push(Widget::new(
+        Rect::new(x + 16, y + (BADGE_H - 64) / 2, 64, 64),
+        Kind::Icon {
+            icon: Icon::SpeedCamera,
+            size: 64,
+            color: GROUND,
+        },
+    ));
+    let base = baseline(Font::Perf104, (y + (BADGE_H - 104) / 2) as f32);
+    let nx = (x + 16 + 64 + 16) as f32;
+    run_at(out, Font::Perf104, nx, base, &n, GROUND);
+    run_at(
+        out,
+        Font::Caps34,
+        nx + width_f(Font::Perf104, &n) + 12.0,
+        base,
+        u,
+        GROUND,
+    );
 }
 
 /// The trip, as the stopped and parked screens show it (`THIS TRIP` and the tape).

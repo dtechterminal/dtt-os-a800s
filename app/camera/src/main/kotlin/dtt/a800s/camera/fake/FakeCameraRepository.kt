@@ -53,6 +53,9 @@ import dtt.a800s.camera.SdCard
 import dtt.a800s.camera.SdState
 import dtt.a800s.camera.SettingType
 import dtt.a800s.camera.SettingsDoc
+import dtt.a800s.camera.SpeedcamLimits
+import dtt.a800s.camera.SpeedcamStatus
+import dtt.a800s.camera.SpeedcamVoiceStatus
 import dtt.a800s.camera.Still
 import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.Thermal
@@ -143,6 +146,8 @@ class FakeCameraRepository(
         val downloadBytesCap: Long = 2L * 1024 * 1024,
         /** Other clients the camera already knows (name to kind), for the *Paired phones* screen. */
         val otherClients: List<Pair<String, String>> = emptyList(),
+        /** The speed-camera list the camera starts with (null: none); by default an older one, so the app sends its own. */
+        val speedcams: SpeedcamStatus? = FakeSpeedcams.OLDER,
     )
 
     val data = FakeData(clock(), zone)
@@ -483,6 +488,61 @@ class FakeCameraRepository(
         requireFeature(Feature.VOICE)
         synchronized(lock) { activeVoice = null }
         return voiceStatus()
+    }
+
+    // ---- Speed cameras (feature speedcams) ----
+
+    private var speedcamList: SpeedcamStatus? = config.speedcams
+
+    /** How many lists the app sent: tests check it sends one only when the versions differ. */
+    @Volatile var speedcamPushes = 0
+        private set
+
+    override suspend fun speedcams(): SpeedcamStatus? {
+        call(needsAuth = true)
+        requireFeature(Feature.SPEEDCAMS)
+        return synchronized(lock) { speedcamList }
+    }
+
+    override suspend fun putSpeedcams(gzippedDoc: ByteArray): SpeedcamStatus {
+        call(needsAuth = true)
+        requireFeature(Feature.SPEEDCAMS)
+        if (gzippedDoc.size > SpeedcamLimits.MAX_GZIP_BYTES) throw CameraApiException(ErrorCodes.TOO_LARGE, "Larger than 2 MB.", 413)
+        val status = FakeSpeedcams.read(gzippedDoc).getOrElse {
+            throw CameraApiException(ErrorCodes.BAD_SPEEDCAMS, "Not a dtt-speedcams v1 document: ${it.message}", 400, details = mapOf("reason" to (it.message ?: "invalid")))
+        }
+        synchronized(lock) {
+            if (speedcamList?.version != status.version) speedcamPushes++
+            speedcamList = status
+        }
+        return status
+    }
+
+    private var speedcamVoicePack: VoicePackInfo? = null
+
+    /** How many alert voice packs were installed: tests check a pack already active is not sent again. */
+    @Volatile var speedcamVoiceInstalls = 0
+        private set
+
+    private fun speedcamVoiceStatus() = SpeedcamVoiceStatus(synchronized(lock) { speedcamVoicePack })
+
+    override suspend fun speedcamVoice(): SpeedcamVoiceStatus {
+        call(needsAuth = true)
+        requireFeature(Feature.SPEEDCAMS)
+        return speedcamVoiceStatus()
+    }
+
+    override suspend fun installSpeedcamVoice(pack: ByteArray): SpeedcamVoiceStatus {
+        call(needsAuth = true)
+        requireFeature(Feature.SPEEDCAMS)
+        if (pack.size > (1536 shl 10)) throw CameraApiException(ErrorCodes.TOO_LARGE, "Larger than 1.5 MiB.", 413)
+        val ref = VoicePacks.read(pack)
+            ?: throw CameraApiException(ErrorCodes.BAD_VOICE_PACK, "Not a voice pack.", 400, details = mapOf("reason" to "not a DTTVOX01 voice pack"))
+        synchronized(lock) {
+            if (speedcamVoicePack?.id != ref.id) speedcamVoiceInstalls++
+            speedcamVoicePack = VoicePackInfo(ref.id, ref.language, ref.label, source = "app", builtin = false, clips = 12)
+        }
+        return speedcamVoiceStatus()
     }
 
     override suspend fun clients(): List<ClientInfo> {
@@ -876,7 +936,7 @@ class FakeCameraRepository(
             }
             CameraAction.RECORD_START -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.RECORDING, since = clock())) }
             CameraAction.RECORD_STOP -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.STOPPED, since = null)) }
-            CameraAction.FACTORY_RESET -> synchronized(lock) { activeVoice = null }
+            CameraAction.FACTORY_RESET -> synchronized(lock) { activeVoice = null; speedcamList = null; speedcamVoicePack = null }
             CameraAction.REBOOT, CameraAction.FORMAT_SD -> Unit
         }
     }

@@ -207,7 +207,7 @@ Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv reco
 
 Turning it on, over SSH on a lab image: `printf 'recorder=recorderd\nsd=/mnt/mmc/dtt-test/v16\n' > /data/recorder; sync; dtt-supervisor ctl reboot`. Back to cardv: `rm /data/recorder`, reboot. After a fall-back: `rm /data/recorder.attempts`.
 
-recorderd drives the panel itself in this boot (`run --display`, G2: cardv's MI_DISP set-up from an MI trace, the shell over the live front picture; the rear and picture-in-picture layouts show the front until the rear is traced). Missing in a recorderd boot until the gaps close (docs/RECORDERD-VALIDATION.md): sounds (G3), the G5 leftovers (the shell's settings pages list cardv's ids), and a card inserted after boot (G8: nothing mounts it).
+recorderd drives the panel itself in this boot (`run --display`, G2: cardv's MI_DISP set-up from an MI trace, the shell over the live front picture; the rear and picture-in-picture layouts show the front until the rear is traced). Missing in a recorderd boot until the gaps close (docs/RECORDERD-VALIDATION.md): sounds (G3; speedcamd runs with `--audio recorderd`, so speed-camera alerts are on the screen only until recorderd serves `/tmp/recorderd-audio.sock`, speedcam/README.md "recorderd audio socket"), the G5 leftovers (the shell's settings pages list cardv's ids), and a card inserted after boot (G8: nothing mounts it).
 
 ## Screen UI
 

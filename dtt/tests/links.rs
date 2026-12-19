@@ -20,7 +20,7 @@ fn links() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("dtt-links-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    for name in ["dtt-updater", "perfd", "camweb"] {
+    for name in ["dtt-updater", "perfd", "camweb", "speedcamd"] {
         symlink(DTT, dir.join(name)).unwrap();
     }
     dir
@@ -37,6 +37,8 @@ fn a_link_runs_its_applet() {
     assert!(text(&o).contains("usage: dtt-updater "), "{}", text(&o));
     let o = run(&dir.join("perfd"), &[]);
     assert!(text(&o).contains("usage: perfd "), "{}", text(&o));
+    let o = run(&dir.join("speedcamd"), &[]);
+    assert!(text(&o).contains("usage: speedcamd "), "{}", text(&o));
     let o = run(&dir.join("camweb"), &["rearfix", "--help"]);
     assert!(text(&o).contains("usage: camweb rearfix"), "{}", text(&o));
     std::fs::remove_dir_all(&dir).unwrap();

@@ -8,7 +8,7 @@ camweb is being rewritten in Rust (owner decision, 18 Dec 2026, reversing D3), s
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Items marked **(open)** wait for an owner decision (§15).
 
-Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication · 5 Status push · 6 Home still · 7 Live view · 8 Files · 9 UI-8 features · 10 Settings, actions, time, network, clients · 11 Updates · 12 Endpoint index · 13 Migration from Go camweb · 14 Implementation notes · 15 Open questions · 16 Test vectors · 17 Performance mode
+Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication · 5 Status push · 6 Home still · 7 Live view · 8 Files · 9 UI-8 features · 10 Settings, actions, time, network, clients · 11 Updates · 12 Endpoint index · 13 Migration from Go camweb · 14 Implementation notes · 15 Open questions · 16 Test vectors · 17 Performance mode · 18 Speed cameras
 
 ---
 
@@ -71,7 +71,7 @@ Any status ≥ 400 that has a body uses:
 
 | HTTP | Codes |
 |---|---|
-| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting`, `bad_voice_pack` |
+| 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting`, `bad_voice_pack`, `bad_speedcams` |
 | 401 | `auth_required`, `unknown_key`, `bad_signature`, `stale_epoch`, `clock_skew`, `replay`, `session_expired` |
 | 403 | `csrf_header_missing`, `origin_mismatch`, `host_not_allowed`, `not_on_hotspot`, `pairing_denied` |
 | 404 | `not_found`, `no_thumbnail`, `not_hashed`, `no_telemetry` |
@@ -254,7 +254,7 @@ All authenticated clients have the same rights in v1.
  "epoch": "5e560bcdeef6592b", "time": "2026-12-18T09:00:00Z", "time_valid": false,
  "paired": true, "pairing": {"state": "open", "code_expires_in_s": 87, "attempts_left": 5},
  "web_login": {"state": "closed"}, "features": ["events", "live", "files", "gps", "settings",
- "actions", "time", "network", "clients", "update", "voice"]}
+ "actions", "time", "network", "clients", "update", "voice", "speedcams"]}
 ```
 
 ### 4.2 Signature
@@ -703,6 +703,7 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 - `watermark` (group `Watermark`, `ON`/`OFF`, default `ON`, `apply: restart`): the DTT OS logo in the corner of every clip, front and rear; `OFF` leaves clips without a logo. The stock recorder reads it only when it starts, so a change takes effect the next time the camera starts. dtt-core: `SETTING_WATERMARK`, `watermark_on()`, `set_watermark(on)`.
 - `front_mode` (Phase 2, recorderd; group `Video`; `2160p30` default, `1440p30`; `1080p60` is not offered while it records at 30 fps, CAMERA-ISSUES R11; `apply: restart`): the front camera's resolution and frame rate. `restart` here means recorderd restarts its own pipeline; the camera does not reboot and the stock recorder is not involved. Phase 1 has no such id: the stock `VideoRes` has no 60 fps mode, so clients built from the schema never offer 1080p60 while the stock recorder records. The front bit rate (`front_bitrate_mbps`) is given as the 4K value and scaled to the mode (1080p60: 45 → 20 Mbit/s); the rear stays 1080p30. Status `cameras.front` then reports `resolution` `1920x1080` and `fps` 60.
 - There are no driver-assistance settings (ADAS, lane departure, forward collision, car-ahead-moved): the camera's ADAS is not used.
+- Speed-camera alerts (group `Speed cameras`, all `apply: live`, §18): `speedcam_alerts`, `speedcam_volume`, `speedcam_types`.
 
 ### 10.2 Actions
 
@@ -821,6 +822,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `GET /api/v1/performance`, `/performance/presets`, `PUT /api/v1/performance/test`, `POST /api/v1/performance/arm`, `/cancel`, `/speed/reset`, `PUT /api/v1/performance/gps` | auth | 17.1–17.3, 17.7 |
 | `POST`/`DELETE /api/v1/performance/lap/line`, `POST /api/v1/performance/lap/start`, `/lap/stop`, `PUT`/`DELETE /api/v1/performance/lap/reference` | auth | 17.5 |
 | `GET /api/v1/performance/results`, `GET`/`DELETE /api/v1/performance/results/{id}`, `GET /api/v1/performance/results/{id}/export` | auth | 17.6 |
+| `GET`/`PUT /api/v1/speedcams`, `GET`/`PUT /api/v1/speedcams/voice` | auth | 18 |
 | `GET /api/v1/debug/*` | auth, development builds only | 13 |
 | `POST /api/v1/debug/pairing/open`, `/pairing/approve`, `/pairing/deny`, `/web-login/open` | mock only, loopback only, no auth (stand-ins for the camera display) | camweb README |
 
@@ -1106,3 +1108,51 @@ The mux behaves as follows:
 - `rate 20 gps` and `rate 25 gps` are the "GPS only, high rate" profile as a lease: a trimmed sentence set (`$PCAS03,1,0,1,5,1,0,0,0`), GPS only (`$PCAS04,1`), then the rate. When it ends, the rate, cardv's own `$PCAS03` and the constellation mode go back. Rates above 10 Hz are not documented for the chip, and on the bench it ignores 50 and 40 ms; `status` `measured_hz` says what it does (docs/research/a800s-firmware.md "Above 10 Hz").
 
 Any setup failure leaves cardv on the real UART, and exit restores the node. Whether cardv accepts a pty in place of its UART needs the camera (perf/README.md "Camera checks"). `recorderd` (Phase 2) will own the UART directly and serve the same socket.
+
+## 18. Speed cameras
+
+Spoken speed-camera alerts (speedcam/README.md). The phone downloads the list (for India, netbus.in, plus OSM), converts it to the format below and pushes it whenever it changes; the camera keeps the last good list and announces cameras ahead through its own speaker, and shows the distance on its screen. Feature flag `speedcams` (Phase 1 included). The format, checks and stored file are `dtt_core::speedcams`.
+
+### 18.1 The list: `PUT /api/v1/speedcams`
+
+Body: the list as gzipped JSON, `Content-Type: application/gzip` (or `application/x-gzip`; anything else is 400 `bad_request`), at most 2 MiB gzipped, signed like any body (§4).
+
+```json
+{"format": "dtt-speedcams", "v": 1, "version": "2026-12-20.1", "fetched_at": "2026-12-20T04:00:00Z",
+ "sources": [{"name": "netbus.in", "licence": "…", "attribution": "…", "updated": "2026-12-19"}],
+ "cameras": [{"id": "nb-81234", "lat": 12.9716, "lon": 77.5946, "type": "speed_fixed", "limit_kmh": 60,
+              "bearing_deg": 182.0, "bidirectional": false, "layer": "govt"}]}
+```
+
+- `version` 1–64 characters, any text the phone chooses; `fetched_at` RFC 3339; `sources` at most 16 (`name`, `licence`, `attribution`, `updated`: text up to 256 characters; `licence`, `attribution` and `updated` may be empty).
+- `cameras` at most 50,000. Each: `id` 1–64 bytes, unique in the list; `lat` −90…90, `lon` −180…180 (stored to 1e-7°); `type` one of `speed_fixed`, `red_light`, `average_speed`, `mobile`, `other`; `limit_kmh` 1–250 or `null`; `bearing_deg` 0…360 or `null`: the course (compass heading) of the traffic the camera enforces, so a car driving at that heading is announced and one driving the other way is not (not the direction the lens points); `bidirectional` (true: both directions, `bearing_deg` then only says which road); `layer` `govt` or `osm`. Unknown fields are ignored (changes within v1 are additive).
+- The camera checks the whole list (streamed, without holding the JSON) before it writes anything, then replaces the stored list atomically (`/data/speedcams/speedcams.bin`); a refused list leaves the old one in place. The same `version` with the same count is a 200 with nothing written.
+- → 200 with the summary below. 400 `bad_speedcams` with `details.reason` (e.g. `"camera 12: lat out of range"`, `"duplicate id nb-1"`, `"body is not gzip"`); 413 `too_large` (over 2 MiB gzipped, over 16 MiB unzipped, more than 50,000 cameras).
+
+`GET /api/v1/speedcams` → `{"version", "count", "fetched_at", "sources"}`, or 404 `not_found` with no list. The phone compares `version` to decide whether to push. *Factory reset* (§10.2) deletes the list, the voice pack and the settings.
+
+### 18.2 Voice: `GET`/`PUT /api/v1/speedcams/voice`
+
+The alerts speak from their own voice pack: the `DTTVOX01` format of §10.6, with the speed-camera clip set (`dtt_core::speedcams::VOICE_CLIPS`, 45 clips: `sc_ahead_<type>`, `sc_in_250`…`sc_in_1000`, `sc_limit_20`…`sc_limit_120`, `sc_at_200`/`100`/`10`). It is not in the firmware: the app carries `voice/packs/speedcam-<lang>.dttvoice` and pushes it. Without a pack the camera chimes instead of speaking.
+
+- `GET` → `{"active": {"id", "language", "label", "clips"} | null, "required": [ids], "max_bytes": 1572864}`.
+- `PUT`, body the pack (`application/octet-stream`, at most `max_bytes`, signed) → 200 with the `GET` document. Checked whole (every clip and every required id) before it replaces the active pack atomically. 400 `bad_voice_pack` with `details.reason`; 413 `too_large`.
+
+### 18.3 Settings
+
+Ordinary settings (§10.1), group `Speed cameras`, `apply: live` (speedcamd picks them up within 5 s):
+
+| id | values | default |
+|---|---|---|
+| `speedcam_alerts` | `ON`, `OFF` | `ON` |
+| `speedcam_volume` | `"0"`, `"10"` … `"100"` (`"0"`: screen only, nothing is played). Never louder than the camera's speaker volume, and nothing is played while that is off (speedcam/README.md "Defaults pending owner") | `"70"` |
+| `speedcam_types` | `ALL`, `NO_MOBILE`, `SPEED_ONLY` (fixed and average speed only) | `ALL` |
+
+### 18.4 What the camera says
+
+With a list, alerts on and a GPS fix, above about 10 km/h, for the nearest camera ahead only (in the direction of travel, closing in, and facing the car when the list gives a bearing):
+
+- **Early warning**, once per camera: "Speed camera ahead, in 450 metres. Speed limit 60." The distance is where a driver at the current speed has 1.5 s to react and can slow to the limit (60 km/h when unknown) at 1.2 m/s², or at least 10 s of travel; said in 50 m steps from 250 m to 1 km, and only when the sentence ends before the 200 m mark.
+- **Callouts**, once each per pass: "Camera in two hundred metres", "Camera in one hundred metres", "Ten metres".
+
+The camera's speaker is the stock recorder's in Phase 1: the alerts go through its control FIFO (CONTRACTS "Speed cameras"). Nothing about the alerts is written to the activity log or the card.

@@ -90,6 +90,10 @@ step mkdir -p /data/camweb /data/netd /data/updater
 step chown camweb:camweb /data/camweb && step chmod 0700 /data/camweb
 step chown netd:netd /data/netd && step chmod 0700 /data/netd
 step chown updater:updater /data/updater && step chmod 0700 /data/updater
+# Speed-camera list, voice pack and settings: camweb writes (0640 files), speedcamd (user
+# speedcam) only reads. setgid: new files take the directory's group.
+step mkdir -p /data/speedcams
+step chown -R camweb:speedcam /data/speedcams && step chmod 2750 /data/speedcams
 
 # Vendor read-only image (stock media stack, Wi-Fi driver, stock UI): built on
 # the owner's computer from the owner's own firmware, never distributed

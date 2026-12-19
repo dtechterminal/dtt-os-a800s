@@ -1,0 +1,268 @@
+# speedcam: spoken speed-camera alerts
+
+`speedcamd` tells the driver about speed cameras ahead, through the camera's own speaker, early
+enough to slow down gently, and again at 200, 100 and 10 metres. The paired phone fetches the
+camera list (for India from netbus.in, plus OSM), converts it and pushes it to camweb whenever it
+changes (API.md §18); speedcamd reads what camweb stored. The screen shows the distance
+(shell/README.md, "Speed camera ahead").
+
+```
+phone ──PUT /api/v1/speedcams (gzip JSON)──► camweb ──/data/speedcams/speedcams.bin──► speedcamd
+phone ──PUT /api/v1/speedcams/voice────────► camweb ──/data/speedcams/voice.dttvoice──►    │
+phone ──PATCH /api/v1/settings─────────────► camweb ──/data/speedcams/settings.json──►    │
+GPS chip ─► mux /tmp/gps.sock (subscribe) ──────────────────────────────────────────►    │
+                    cardv boot:  cardv ◄── /tmp/cardv_fifo: AoVol, audioplay ◄────────────┤
+                recorderd boot:  recorderd ◄── /tmp/recorderd-audio.sock: play ◄───────────┤
+                                 shell ◄── /tmp/speedcam.sock: `speedcam` section ◄────────┘
+```
+
+On the camera it is the `speedcamd` applet of `dtt` (dtt/README.md), started by the supervisor
+(`services.toml`, and `services-recorderd.toml` in recorder switch boots with `--audio
+recorderd`): user `speedcam`, no capabilities, not critical, in the delayed tier
+(`/tmp/cardv_rec` + 5 s, or 20 s), nice 5, stopped after 3 quick failures in a row. It never
+starts, stops or reconfigures the recorder, and nothing it does can stop recording or reset the
+board. The GPS mux runs in both boot types (cardv-wrapper's thread with cardv, recorderd's own
+with recorderd), on the same `/tmp/gps.sock`, so its feed is the same.
+
+## Build and test
+
+```sh
+cargo test -p speedcam        # engine, index, speech, player (both outputs), feed, sim tracks, and the whole service against perf's GPS simulator
+cargo clippy -p speedcam --all-targets -- -D warnings
+cargo run -p speedcam --bin speedcamd -- run --dir DIR --gps-socket SOCK --fifo FILE --ring-dir DIR --feed-socket SOCK
+cargo run -p speedcam --bin speedcamd -- run --dir DIR --fifo FILE --ring-dir DIR --stock-store FILE --feed-socket none --sim-track bench --volume-min
+```
+
+`dtt_core::speedcams` (list format, checks, stored file, settings, clip ids) and camweb's
+`v1/speedcams.rs` (endpoints) have their own tests. The voice clips: voice/README.md and
+`voicegen --set speedcam`.
+
+## How it decides
+
+Source: `src/engine.rs` (pure, tested with synthetic tracks), `src/index.rs`, `src/geo.rs`.
+
+- **Index.** The list is kept as records sorted by 0.01° cell (about 1.1 km); a search is one
+  binary search per cell row within 1.5 km. 50,000 cameras (the limit) are 1.0 MB in memory and
+  a search takes microseconds.
+- **Ahead.** A camera counts when, for two fixes in a row: it is in front (bearing to it within
+  30° of the course, or any bearing inside 60 m), within a lateral corridor of 30 m + 5° of the
+  distance, closing at least half the speed over the last 0.9 s or more, and, when the list gives
+  a bearing and it is not bidirectional, enforcing traffic heading within 45° of our course.
+  It is dropped after 3 misses. Only the nearest such camera is announced; cameras within 60 m of
+  it share its callouts (pairs on one pole, both carriageways).
+- **Passed.** Distance more than 50 m above the closest seen, growing by 15 m for two fixes, or
+  behind us beyond 15 m. A passed camera is ignored until it is more than 300 m away or the car
+  turns round (over 135°) with it ahead again.
+- **Course.** RMC course over ground above 2 m/s, lightly smoothed; from the track (8 m moves)
+  without it. Nothing is announced below 10 km/h.
+- **Early warning**, once: due at `1.5 s × v + (v² − v_limit²) / (2 × 1.2 m/s²)`, at least 10 s of
+  travel, limit 60 km/h when the list has none, at most 1 km; corrected for half a fix interval
+  and 0.4 s of audio start. Said as "… ahead, in N metres" in 50 m steps from 250 m, with "Speed
+  limit X" when known. The sentence (its real length, from the voice pack) must end 1 s before
+  the 200 m mark: when the warning distance is too close for that (100 km/h towards a 60 km/h
+  camera: due at 278 m, a 4.1 s sentence needs 342 m), it is said earlier, never dropped; only a
+  warning that would then be beyond 1 km is skipped. Under 250 m due, the callouts are enough.
+- **Callouts**: 200 m (if more than 140 m are left), 100 m (if more than 60 m), 10 m (if not yet
+  5 m past), once each per pass. When one is due, larger ones not yet said are skipped. They wait
+  for a previous sound to end only briefly (1.5 s, 0.3 s for 10 m), else they are skipped.
+- **GPS.** No fix, a void fix or a missing position: nothing is announced; 10 s without a valid fix
+  forgets everything. Time is the process's monotonic clock, so an unset or jumping wall clock
+  does not matter. The mux connection is dropped while there is nothing to do.
+
+### Trade-offs
+
+- **Parallel roads, service roads.** A camera watching the other direction is never announced
+  when the list gives its bearing. One beside a parallel road in the same direction is the weak
+  case: the corridor widens with distance (so a camera ahead on our own road is not lost to GPS
+  error far out), so a camera on a road 40 m to the side is inside it beyond about 115 m. Its early
+  warning and 200 m callout can be said; closer in it leaves the corridor and the 100 and 10 m
+  callouts are not. A narrower far corridor would miss real cameras on curving approaches; the
+  owner can turn off types that cause this most (`speedcam_types`).
+- **Flyovers and underpasses.** GPS has no usable height here, so a camera on the road below or
+  above, in the same direction, is announced. Asking for a bearing in the list is the main defence;
+  the alternative (map matching) needs a road map on the camera.
+- **Bends.** A camera more than 30° off the course (a sharp bend before it) is picked up only once
+  the road straightens or within 60 m. The debounce (two fixes) costs 0.5–1 s at cardv's 2 Hz.
+- **Jitter.** A fix jumping sideways can drop a camera for a fix; three misses are needed to forget
+  it, and a said callout is never repeated in the same pass.
+
+## Sound
+
+The speaker belongs to the recorder of the boot: cardv (Phase 1) or recorderd (the recorder
+switch, docs/RECORDERD-VALIDATION.md G6). speedcamd never opens MI_AO itself. `--audio cardv`
+(default, `services.toml`) or `--audio recorderd` (`services-recorderd.toml`, set by
+os/board/a800s/recorder-services).
+
+### cardv boots
+
+Findings, from cardv's code and the stock boot log (offline, no camera access):
+
+- **Through cardv's FIFO, yes.** `audioplay <prio> <path>` queues a WAV (priority 0–2; above is
+  dropped; the same path already queued is not added twice); the stock UI used it for button clicks
+  (`hand fifo =audioplay 1 /customer/audio/Button.wav` then `ApkSpeakerOn on!`, 25 times in the
+  stock log while recording). `AoVol <dB>` sets the volume of every cardv sound; −100 is "off" and
+  `ApkAddSound` then drops sounds (`… but volume off` in DTT boot logs). It needs cardv's audio-out
+  enabled, which its log shows (`Init Ao success`).
+- **A second MI_AO user: no.** cardv holds device 0 from boot; opening it again from another process
+  is untested and could disturb cardv. Rejected.
+- **ALSA/OSS: none.** No sound major in `/proc/devices`; only `/dev/mi_ao` and `/dev/mi_ai`.
+- **Format.** The stock prompts are 16 kHz mono 16-bit PCM WAV, and cardv starts playback at
+  16 kHz.
+
+So speedcamd writes its sentence as one 16 kHz mono PCM WAV into a ring of four files under
+`/tmp/dtt-speedcam` and sends `audioplay 1 <file>`, one non-blocking write (no reader: nothing is
+sent, nothing waits). Before each alert it reads the stock *Speaker volume* from cardv's settings
+store (`Camera.Menu.ApkGetVol` in `/tmp/cgi_config.bin`: OFF, VOL4 −20 dB, VOL7 −10 dB, VOL10
+0 dB). OFF, or a store it cannot read: nothing is played, the screen still shows the alert. Else
+the alert plays at the lower of `speedcam_volume` (`round((v − 100) / 3)` dB: 70 → −10, the
+stock "Medium") and the stock level. Only when that is lower is `AoVol` sent (it is global), and
+the stock level is put back 1.5 s after the sound. Only ring names can be sent: the names cardv
+treats as commands (`Power_Off.wav` powers off, `Factory_reset_Please_restart_device.wav` resets
+and reboots, `AOOpen`/`AOClose`) are refused by `player::safe_path`.
+
+### recorderd boots
+
+There is no cardv, so no FIFO. recorderd plays nothing yet (docs/RECORDERD-VALIDATION.md G3:
+no MI_AO player). speedcamd uses the interface below; until recorderd serves it, the connection
+fails, speedcamd logs `cannot play through recorderd: … alerts on the screen only` once, and the
+screen badge works as in a cardv boot. No ring files are written in this mode.
+
+#### recorderd audio socket (to implement in recorderd, G3)
+
+- **Socket** `/tmp/recorderd-audio.sock`, a Unix stream socket served by recorderd, mode 0660,
+  group `dtt-audio` (speedcamd's user is a member; nobody else needs it yet). A socket of its own,
+  not an op on `/tmp/recorderd.sock`: that one carries `settings_patch`, `delete` and `action`,
+  which an alert service must not be able to reach (and it is 0600 root today).
+- **Request**, one per connection: one JSON line (at most 256 bytes) followed by exactly `bytes`
+  bytes of WAV:
+  ```json
+  {"op":"play","volume":70,"bytes":131116}
+  ```
+  `volume` 1–100 on the `speedcam_volume` scale (100 full, 70 the stock Medium, 40 Low, 1 the
+  lowest). The WAV is RIFF/WAVE, PCM s16le, mono, 16,000 Hz (`speech::wav`: 44-byte header),
+  at most 524,288 bytes (16 s). Optional `"force": true` (lab only, `--volume-min`): play even
+  when the speaker is off.
+- **What recorderd does**: queues it behind whatever is playing (its own prompts or an earlier
+  `play`), at most one waiting; plays it at the lower of `volume` and its own speaker volume
+  setting (the setting G3 adds; a mute or OFF refuses it unless `force`); never changes its
+  own prompt volume; never touches recording, the clip's audio track or the mic.
+- **Reply**, one JSON line, sent once the clip is queued (not when it ends):
+  ```json
+  {"ok":true,"duration_ms":4096,"volume":40}
+  {"ok":false,"error":"speaker_off","message":"speaker volume is off"}
+  ```
+  `volume` is the level applied. Errors: `speaker_off` (speedcamd shows the badge only and
+  says `speaker off` on the feed), `busy` (one already waiting), `bad_clip` (not the format
+  above, or too long), `invalid_value` (bad JSON, unknown op, volume out of range),
+  `unavailable` (audio out not open). speedcamd waits at most 2 s for the reply.
+- **Test**: `player::tests::recorderd_audio_socket` and
+  `daemon::tests::bench_run_through_recorderd_at_the_lowest_volume` run against a stand-in.
+
+### Speech
+
+From the speed-camera voice pack the phone pushes (`DTTVOX01`, 45 clips, about 550 KB in
+English; voice/README.md); the sequence is decoded from IMA ADPCM and joined with 90 ms gaps.
+Without a pack, a chime: two tones for the early warning and 200/100 m, three short beeps for
+10 m.
+
+## Files, settings, feed
+
+All in docs/CONTRACTS.md "Speed cameras". speedcamd only reads `/data/speedcams/` (written by
+camweb, re-read when a file changes, checked every 5 s), writes only its ring under `/tmp` (cardv
+boots), and serves `/tmp/speedcam.sock` (0600) for shell: `status`, `subscribe`, section
+`speedcam` (`voice` reads `off` while the speaker or `speedcam_volume` is off).
+
+**Log.** One stderr line when a list, voice pack or setting is loaded, one per announcement
+(`say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (AoVol -20)`, or `screen only
+(speaker off)`) and one per camera passed after an announcement (with its id), plus the first
+failure of each kind. Nothing goes to the activity log (`/data/activity.jsonl`): that is
+recorderd's signed evidence log, and an alert is not evidence of anything recorded. Nothing goes
+to the card.
+
+**Idle.** No helper processes. Two threads: main and GPS. With no list or alerts off it holds no
+GPS connection, the GPS thread is parked, the voice pack is not loaded, and the main thread
+sleeps in `poll` until the 5 s file check or a feed client. With a list but no fix it is
+connected to the mux and the GPS thread reads its lines; the main thread is woken only by the
+first fix. While driving: one fix every 0.5 s (cardv's 2 Hz), a grid search and a few
+comparisons each.
+
+**Memory.** 20 bytes a camera in memory (the ids stay on flash): 1.0 MB at the 50,000-camera
+limit, 25 KB for the 1,244 netbus.in cameras of today. Plus the voice pack while alerts are on
+(about 0.55 MB) and a few hundred KB for one sentence.
+
+Measured 20 Dec 2026 under qemu-system-arm (Cortex-A7, the emulator kernel, the release `dtt`
+multicall binary from the slot's ramfs; `/proc/PID/status`):
+
+| State | VmSize (VSZ) | VmRSS | RssAnon | CPU |
+|---|---|---|---|---|
+| Idle: no list (the camera today) | 4,624 KB | 2,196–2,324 KB | 48 KB | 10 ms in 10 s |
+| 50,000-camera list, alerts on, voice pack, no GPS mux | 6,180 KB | 4,260 KB | 1,600 KB | 0 in 10 s after loading |
+| Bench run (`--sim-track bench --volume-min`) at sim 45 s | 5,056 KB | 3,416 KB (peak 3,672) | 628 KB | |
+
+Most of the RSS is pages of the shared `dtt` binary (the slot's ramfs), not speedcamd's own.
+
+## Defaults pending owner
+
+Decided conservatively until the owner says otherwise:
+
+- **Language**: English only (`speedcam-en`, Kokoro af_heart). No Hindi pack.
+- **Volume**: the user's speaker volume rules. Alerts are never louder than it, and with it OFF
+  (the stock default on a camera set up by the stock UI) the badge shows and nothing is played;
+  speedcamd never overrides OFF. `speedcam_volume` (default 70) can only make alerts quieter.
+  The lab flag `--volume-min` is the one exception, by hand, for a bench run.
+- **List size**: at most 50,000 cameras and 2 MiB gzipped (16 MiB unzipped) per list
+  (`dtt_core::speedcams::MAX_CAMERAS`, `MAX_GZIP_BYTES`, `MAX_JSON_BYTES`): 1.0 MB in
+  speedcamd, a few MB for a moment in camweb while it checks a list, at most about 4 MB on
+  `/data` with 64-byte ids. 40 times today's Indian list (1,244 cameras, 27 KB gzipped).
+- **GPS socket**: least privilege. The mux socket is `root:gps` 0660 when the image has a `gps`
+  group (perf::muxd, so in both boot types), else 0600 as before. speedcamd runs as user
+  `speedcam` (groups `gps` for the mux, `cardv-ctl` for cardv's FIFO and settings store,
+  `dtt-audio` for recorderd's audio socket), no capabilities; `/data/speedcams` is
+  `camweb:speedcam` 2750 so it reads what camweb writes and cannot change it. perfd stays root
+  (its own reasons, supervisor/README.md).
+
+## Bench test
+
+`speedcamd run --sim-track FILE|bench [--volume-min]` plays a recorded or synthetic track through
+the whole pipeline (engine, speech, the recorder's speaker, the screen badge) with no GPS fix
+needed, then exits. Lab only: by hand, with the service stopped first; never in a services file.
+`bench` is the built-in track (`sim::bench_track`, the same as `bench/approach.track`): one
+approach at 100 km/h to a fixed camera with a 60 km/h limit, slowing to 60 km/h from 300 m,
+51 s. A track's `camera` lines replace the stored list for the run (alerts on, all types); the
+voice pack and `speedcam_volume` come from `/data/speedcams`. Format: `src/sim.rs`.
+
+On the camera (cardv boot; in a recorder switch boot add `--audio recorderd`):
+
+```sh
+dtt-supervisor ctl stop speedcamd
+speedcamd run --sim-track bench --volume-min     # about 52 s, then it exits
+dtt-supervisor ctl start speedcamd
+```
+
+Expected log (host run with the English pack; times ±0.5 s):
+
+```
+speedcamd: bench run: 103 fixes over 51.0 s, 1 track camera(s) through cardv, lowest volume (lab)
+speedcamd: voice pack English · Kokoro Heart (1ec32ff5…)
+speedcamd: sim 26.5 s: say "speed_fixed ahead, in 350 m, limit 60" at 364 m, 100 km/h, 4.5 s of speech: played (AoVol -33)
+speedcamd: sim 32.5 s: say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (AoVol -33)
+speedcamd: sim 37.0 s: say "100 m" at 111 m, 65 km/h, 1.8 s of speech: played (AoVol -33)
+speedcamd: sim 42.5 s: say "10 m" at 18 m, 60 km/h, 0.8 s of speech: played (AoVol -33)
+speedcamd: sim 44.5 s: passed camera #0 (closest 1 m)
+speedcamd: bench run done: 4 announcement(s) played
+```
+
+Without a voice pack the early warning is the chime at about 300 m (sim 28 s). Without
+`--volume-min` and the stock speaker OFF: `speaker off: alerts on the screen only, no sound`, and
+`screen only (speaker off)` on each line. The shell's badge shows the distance from 1,000 m (sim
+4 s) until the camera is passed.
+
+## Open points
+
+- **On the camera** (none of this has run on one yet): that `audioplay` with a `/tmp` path plays
+  while recording, whether `VoiceSwitch` or anything else gates it, the start latency (assumed
+  0.4 s), that putting the stock volume back 1.5 s after does not cut the tail, that −33 dB
+  (`--volume-min`) is audible (else −30, `speedcam_volume` 10), that the clip and recording are
+  unaffected, and the volume levels in a car.
+- **recorderd boots**: alerts are on the screen only until recorderd serves the audio socket
+  above (G3).

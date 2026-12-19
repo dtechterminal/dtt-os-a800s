@@ -348,6 +348,9 @@ const SMALL: &[u32] = &[32];
 /// The DTT mark on the boot screen: the M3's 0.92 px per mark unit, scaled to the 512-pixel panel.
 const MARK_PX: u32 = 192;
 const ALERT: &[&str] = &["check", "close"];
+/// The speed-camera badge over the driving views (`dots::speedcam_badge`).
+const BADGE: &[&str] = &["speed_camera"];
+const BADGE_PX: u32 = 64;
 
 fn main() {
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -558,6 +561,9 @@ fn main() {
         let mut sizes: Vec<u32> = SMALL.to_vec();
         if ALERT.contains(&name.as_str()) {
             sizes.push(96);
+        }
+        if BADGE.contains(&name.as_str()) {
+            sizes = vec![BADGE_PX];
         }
         let svg = std::fs::read_to_string(path).unwrap();
         for s in sizes {

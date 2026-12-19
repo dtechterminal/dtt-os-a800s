@@ -1,0 +1,25 @@
+[package]
+name = "speedcam"
+version = "0.1.0"
+description = "Spoken speed-camera alerts for the 70mai A800S: the list a phone syncs, GPS from the mux, the stock recorder's speaker."
+license = "MIT OR Apache-2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+# Host and test runs. On the camera it is an applet of the multi-call `dtt` binary
+# (dtt/README.md), linked as /usr/bin/speedcamd.
+[[bin]]
+name = "speedcamd"
+path = "src/bin/speedcamd.rs"
+
+[dependencies]
+# The list format, settings and voice packs (docs/CONTRACTS.md "Speed cameras").
+dtt-core = { path = "../core" }
+# NMEA epochs (perf::nmea), the same parser perfd uses; already in the dtt binary.
+perf = { path = "../perf" }
+libc = "0.2.191"
+serde_json = "1.0.157"

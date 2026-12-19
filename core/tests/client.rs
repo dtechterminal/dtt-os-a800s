@@ -46,6 +46,12 @@ struct Cam {
     ws: Option<Sender<Outgoing>>,
     /// The installed voice pack: (id, language, label, clips).
     voice: Option<(String, String, String, usize)>,
+    /// The speed-camera list: (version, size of the gzipped document).
+    speedcams: Option<(String, usize)>,
+    /// Answer `PUT /speedcams` with `{"ok": true}` instead of the `GET` document.
+    speedcams_ok_reply: bool,
+    /// The speed-camera voice pack: (SHA-256 hex, size).
+    speedcams_voice: Option<(String, usize)>,
 }
 
 impl Cam {
@@ -446,6 +452,48 @@ fn route(cam: &Shared, req: &Request) -> Reply {
                        "max_bytes": dtt_core::voicepack::MAX_PACK_BYTES, "later": 1}),
             )
         }
+        ("GET" | "PUT", "/api/v1/speedcams/voice") => {
+            if req.method == "PUT" {
+                assert_eq!(req.header("Content-Type"), Some("application/octet-stream"));
+                if !req.body.starts_with(b"DTTVOX01") {
+                    return json_reply(
+                        400,
+                        json!({"error": {"code": "bad_voice_pack", "message": "not a pack",
+                                         "details": {"reason": "not a DTTVOX01 pack"}}}),
+                    );
+                }
+                c.speedcams_voice = Some((hex(&sha256(&req.body)), req.body.len()));
+            }
+            let active = c.speedcams_voice.as_ref().map(|(id, _)| {
+                json!({"id": id, "language": "en", "label": "English", "clips": 12, "later": 1})
+            });
+            json_reply(
+                200,
+                json!({"active": active, "required": ["speedcam_ahead"], "max_bytes": 1572864}),
+            )
+        }
+        ("GET" | "PUT", "/api/v1/speedcams") => {
+            if req.method == "PUT" {
+                assert_eq!(req.header("Content-Type"), Some("application/gzip"));
+                assert!(req.body.starts_with(&[0x1f, 0x8b]));
+                let version = format!("2026-12-15-{}", &hex(&sha256(&req.body))[..12]);
+                c.speedcams = Some((version, req.body.len()));
+                if c.speedcams_ok_reply {
+                    return json_reply(200, json!({"ok": true}));
+                }
+            }
+            match &c.speedcams {
+                Some((version, size)) => json_reply(
+                    200,
+                    json!({"version": version, "count": size, "fetched_at": "2026-12-20T08:00:00Z",
+                           "sources": [{"name": "netbus.in OpenStreetMap layer", "licence": "ODbL 1.0",
+                                        "attribution": "© OpenStreetMap contributors via Geofabrik",
+                                        "updated": "2026-12-15", "later": 1}],
+                           "later": true}),
+                ),
+                None => error(404, "not_found"),
+            }
+        }
         ("PUT", "/api/v1/time") => {
             // Setting the time steps the clock and rotates the epoch (§10.3).
             c.clock_skew_s = 0;
@@ -616,6 +664,9 @@ fn start_camera() -> (Shared, SocketAddr) {
         log: Vec::new(),
         ws: None,
         voice: None,
+        speedcams: None,
+        speedcams_ok_reply: false,
+        speedcams_voice: None,
     }));
     let c = cam.clone();
     thread::spawn(move || {
@@ -781,6 +832,68 @@ fn retry_once_on_stale_epoch_and_clock_skew() {
     cam.lock().unwrap().clock_skew_s += 3600;
     client.status().unwrap();
     assert_eq!(count(&cam), vec![200, 401, 200, 401, 200]);
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn speedcams_status_and_put() {
+    use dtt_core::client::SPEEDCAMS_MAX_BYTES;
+    let (cam, addr) = start_camera();
+    let client = paired_client(&cam, addr);
+    // No list yet: 404 is "none", not an error.
+    assert_eq!(client.speedcams_status().unwrap(), None);
+
+    let doc = [&[0x1f, 0x8b, 0x08, 0x00][..], b"not really deflate"].concat();
+    let put = client.speedcams_put(&doc).unwrap();
+    let expected = format!("2026-12-15-{}", &hex(&sha256(&doc))[..12]);
+    assert_eq!(put.version, expected);
+    assert_eq!(put.count, doc.len() as u64);
+    assert_eq!(put.fetched_at.as_deref(), Some("2026-12-20T08:00:00Z"));
+    assert_eq!(put.sources[0].licence, "ODbL 1.0");
+    assert_eq!(client.speedcams_status().unwrap(), Some(put.clone()));
+
+    // A camera answering {"ok": true}: the client reads the list back.
+    cam.lock().unwrap().speedcams_ok_reply = true;
+    let doc2 = [&doc[..], b"2"].concat();
+    let put2 = client.speedcams_put(&doc2).unwrap();
+    assert_ne!(put2.version, put.version);
+    assert_eq!(put2.count, doc2.len() as u64);
+
+    // Refused before sending: not gzipped, or too large.
+    let sent = cam.lock().unwrap().log.len();
+    assert!(matches!(
+        client.speedcams_put(b"{\"format\":\"dtt-speedcams\"}"),
+        Err(ClientError::InvalidInput(_))
+    ));
+    let mut big = vec![0u8; SPEEDCAMS_MAX_BYTES + 1];
+    big[0] = 0x1f;
+    big[1] = 0x8b;
+    assert!(matches!(
+        client.speedcams_put(&big),
+        Err(ClientError::InvalidInput(_))
+    ));
+    assert_eq!(cam.lock().unwrap().log.len(), sent);
+
+    // The alert voice: none, then the pack's SHA-256 as its id.
+    let v = client.speedcams_voice_status().unwrap();
+    assert_eq!(v.active, None);
+    assert_eq!(v.max_bytes, 1572864);
+    let pack = b"DTTVOX01 placeholder".to_vec();
+    let w = client.speedcams_voice_install(&pack).unwrap();
+    assert_eq!(
+        w.active.as_ref().map(|a| a.id.clone()),
+        Some(hex(&sha256(&pack)))
+    );
+    assert_eq!(client.speedcams_voice_status().unwrap(), w);
+    match client.speedcams_voice_install(b"junk").unwrap_err() {
+        ClientError::Api { status, code, .. } => {
+            assert_eq!((status, code.as_str()), (400, "bad_voice_pack"))
+        }
+        e => panic!("{e:?}"),
+    }
 }
 
 #[test]

@@ -28,6 +28,7 @@ shell = { path = "../shell", default-features = false }
 dtt-supervisor = { path = "../supervisor" }
 dtt-updater = { path = "../updater" }
 perf = { path = "../perf" }
+speedcam = { path = "../speedcam" }
 dtt-core = { path = "../core" }
 powerd = { path = "../powerd", optional = true }
 stockbridge = { path = "../stockbridge", optional = true }

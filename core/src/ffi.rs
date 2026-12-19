@@ -785,6 +785,32 @@ impl DttClient {
     pub fn voice_reset(&self) -> Result<client::VoiceStatus, DttError> {
         Ok(self.inner.voice_reset()?)
     }
+
+    /// `GET /api/v1/speedcams`: the camera's speed-camera list, or `None` when it has none
+    /// (feature `speedcams`).
+    pub fn speedcams_status(&self) -> Result<Option<client::SpeedcamStatus>, DttError> {
+        Ok(self.inner.speedcams_status()?)
+    }
+
+    /// `PUT /api/v1/speedcams`: sends a gzipped `dtt-speedcams` v1 document. `InvalidInput`
+    /// for one over 2 MB or not gzipped, without sending it.
+    pub fn speedcams_put(&self, doc: Vec<u8>) -> Result<client::SpeedcamStatus, DttError> {
+        Ok(self.inner.speedcams_put(&doc)?)
+    }
+
+    /// `GET /api/v1/speedcams/voice`: the speed-camera alert voice pack, if any.
+    pub fn speedcams_voice_status(&self) -> Result<client::SpeedcamVoiceStatus, DttError> {
+        Ok(self.inner.speedcams_voice_status()?)
+    }
+
+    /// `PUT /api/v1/speedcams/voice`: installs a `DTTVOX01` pack as the alert voice. Throws
+    /// `Api(400, bad_voice_pack)` or `Api(413, too_large)`; `InvalidInput` over 1.5 MiB.
+    pub fn speedcams_voice_install(
+        &self,
+        pack: Vec<u8>,
+    ) -> Result<client::SpeedcamVoiceStatus, DttError> {
+        Ok(self.inner.speedcams_voice_install(&pack)?)
+    }
 }
 
 /// Progress of a download or upload, implemented in Kotlin. Called on the thread that runs the

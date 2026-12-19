@@ -218,6 +218,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "dtt-core",
+ "flate2",
  "hyper",
  "hyper-util",
  "libc",
@@ -672,6 +673,7 @@ dependencies = [
  "powerd",
  "serde_json",
  "shell",
+ "speedcam",
  "stockbridge",
  "tokio",
 ]
@@ -1759,6 +1761,16 @@ dependencies = [
  "hkdf 0.12.4",
  "rand_core 0.6.4",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "speedcam"
+version = "0.1.0"
+dependencies = [
+ "dtt-core",
+ "libc",
+ "perf",
+ "serde_json",
 ]
 
 [[package]]
