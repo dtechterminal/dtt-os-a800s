@@ -210,6 +210,9 @@ it (the key does nothing else). Approval and shutdown overlays still take preced
 The power-on logo U-Boot shows from MISC is the same screen at its first step
 (`screens::boot_logo`), so the shell continues it: `shell-sim --uboot-logo OUT.jpg` writes it as
 the 480×854 baseline JPEG U-Boot takes (`os/board/a800s/misc/boot0_480x854.jpg`, see there).
+`shell-sim --misc-pictures DIR` writes it and U-Boot's six update pictures
+(`screens::MiscPicture`: updating, update done, update failed, install the update?, connect the
+car charger, battery low) in the same colours, under their MISC file names.
 
 ## Limitations
 
