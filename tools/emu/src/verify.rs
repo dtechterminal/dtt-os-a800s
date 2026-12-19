@@ -493,6 +493,8 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         payload("rootfs.es")?,
         payload("customer.es")?,
     );
+    // Our power-on logo (`pack --misc`): MISC then changes, to exactly this payload.
+    let misc = payload("misc.es").ok();
 
     r.section("1. The owner's flash, from the Phase 0 backup");
     let built = phase0::build(&o.backup, &flash, &o.bad)?;
@@ -556,9 +558,13 @@ pub fn run(o: &Opts) -> Result<Report, String> {
             .take(5)
             .map(String::as_str)
             .eq(want.iter().copied())
-            && ub.writes.len() == 9
+            && ub.writes.len() == if misc.is_some() { 11 } else { 9 }
             && ub.writes.last().map(String::as_str) == Some("saveenv"),
-        "flash writes: KERNEL, RECOVERY, rootfs, customer, then the environment",
+        if misc.is_some() {
+            "flash writes: KERNEL, RECOVERY, rootfs, MISC, customer, then the environment"
+        } else {
+            "flash writes: KERNEL, RECOVERY, rootfs, customer, then the environment"
+        },
         &ub.writes.join("\n"),
     );
     let env1 = ub.env.clone();
@@ -591,18 +597,30 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         .filter(|(a, b)| a.1 != b.1)
         .map(|(a, _)| a.0.as_str())
         .collect();
-    r.check(
-        changed == ["ENV0", "KERNEL", "RECOVERY", "rootfs", "customer"],
-        "byte-identical after the update: CIS, IPL0, IPL_CUST0/1, UBOOT0/1, KEY_CUST, MISC, UBI",
-        &format!("changed: {changed:?}"),
-    );
+    if misc.is_some() {
+        r.check(
+            changed == ["ENV0", "KERNEL", "RECOVERY", "rootfs", "MISC", "customer"],
+            "byte-identical after the update: CIS, IPL0, IPL_CUST0/1, UBOOT0/1, KEY_CUST, UBI (MISC rewritten: the image carries misc.es)",
+            &format!("changed: {changed:?}"),
+        );
+    } else {
+        r.check(
+            changed == ["ENV0", "KERNEL", "RECOVERY", "rootfs", "customer"],
+            "byte-identical after the update: CIS, IPL0, IPL_CUST0/1, UBOOT0/1, KEY_CUST, MISC, UBI",
+            &format!("changed: {changed:?}"),
+        );
+    }
     let part = |n: &str| built.parts.iter().find(|p| p.name == n).cloned().unwrap();
-    for (name, want) in [
+    let mut holds = vec![
         ("KERNEL", &kernel),
         ("RECOVERY", &kernel),
         ("rootfs", &slot),
         ("customer", &vendor),
-    ] {
+    ];
+    if let Some(m) = &misc {
+        holds.push(("MISC", m));
+    }
+    for (name, want) in holds {
         let p = part(name);
         let got = f
             .read_skip_bad(p.offset, p.offset + p.size, want.len())
