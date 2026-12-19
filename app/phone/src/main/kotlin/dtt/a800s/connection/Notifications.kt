@@ -10,6 +10,7 @@ import androidx.core.app.NotificationCompat
 import dtt.a800s.MainActivity
 import dtt.a800s.R
 import dtt.a800s.camera.CameraState
+import dtt.a800s.camera.Feature
 import dtt.a800s.camera.RecordingState
 import dtt.a800s.ui.common.Format
 
@@ -37,7 +38,15 @@ object Notifications {
         )
     }
 
-    fun link(context: Context, connection: ConnectionState, state: CameraState?, name: String): Notification {
+    /**
+     * Lock clip only while connected to a camera that can mark a moment (API §9.1, feature
+     * `moments`). Phase 1 (stock cardv) has no `moments`: the button did nothing there (A44),
+     * the same rule as Home, the viewer and the car screen.
+     */
+    fun showsLockClip(connection: ConnectionState, features: Set<Feature>): Boolean =
+        connection is ConnectionState.Connected && Feature.MOMENTS in features
+
+    fun link(context: Context, connection: ConnectionState, state: CameraState?, name: String, features: Set<Feature>): Notification {
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -61,7 +70,7 @@ object Notifications {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
-        if (connection is ConnectionState.Connected) {
+        if (showsLockClip(connection, features)) {
             b.addAction(R.drawable.ic_lock, context.getString(R.string.lock_clip), CameraConnectionService.pending(context, CameraConnectionService.ACTION_MARK))
         }
         b.addAction(R.drawable.ic_close, context.getString(R.string.disconnect), CameraConnectionService.pending(context, CameraConnectionService.ACTION_DISCONNECT))

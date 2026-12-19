@@ -21,20 +21,24 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -43,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -65,11 +70,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -95,6 +100,7 @@ import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.WifiOffWords
 import dtt.a800s.live.LivePlayer
+import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BlobIcon
 import dtt.a800s.ui.common.BlobShapes
@@ -103,7 +109,6 @@ import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.GoodBadge
-import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.GroupButton
 import dtt.a800s.ui.common.JpegImage
 import dtt.a800s.ui.common.LocalNetwork
@@ -113,8 +118,8 @@ import dtt.a800s.ui.common.rememberLocalNetworkGate
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.library.clipLabel
 import dtt.a800s.ui.theme.Dt
-import dtt.a800s.ui.theme.Txt
 import dtt.a800s.ui.theme.LocalFixedColors
+import dtt.a800s.ui.theme.Txt
 import java.time.LocalDate
 
 class HomeNav(
@@ -169,6 +174,10 @@ fun HomeScreen(vm: HomeViewModel, nav: HomeNav) {
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (HomeLayout.landscape(maxWidth.value, maxHeight.value)) {
+                LandscapeHome(ui, picture, vm, nav, pictureWidth = HomeLayout.pictureWidth(maxWidth.value).dp, statusTop = statusTop)
+                return@BoxWithConstraints
+            }
             val full = maxHeight
             // The resting sheet's content height (measured; the board's is 364 dp).
             var restingContent by remember { mutableStateOf(0.dp) }
@@ -261,7 +270,7 @@ private val heroHandler = android.os.Handler(android.os.Looper.getMainLooper())
 private val PictureAlign = BiasAlignment(0f, -0.4f)
 
 @Composable
-private fun Hero(ui: HomeUi, p: PictureController.Picture, raised: Boolean, onTap: () -> Unit, video: PictureController, modifier: Modifier) {
+private fun Hero(ui: HomeUi, p: PictureController.Picture, raised: Boolean, onTap: () -> Unit, video: PictureController, modifier: Modifier, pills: Boolean = true) {
     val fixed = LocalFixedColors.current
     val connected = ui.connection is ConnectionState.Connected
     val description = when (p.mode) {
@@ -282,24 +291,15 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, raised: Boolean, onTa
         } else {
             JpegImage(p.front, contentDescription = null, modifier = Modifier.fillMaxSize(), alignment = PictureAlign)
         }
-        // Shade behind the title: 170 dp from rgba(8,9,14,.76) to clear.
-        Box(Modifier.fillMaxWidth().height(170.dp).background(Brush.verticalGradient(listOf(fixed.pictureShade, Color.Transparent))))
+        // Shade behind the title: 170 dp from rgba(8,9,14,.76) to clear (landscape: no title here).
+        if (pills) Box(Modifier.fillMaxWidth().height(170.dp).background(Brush.verticalGradient(listOf(fixed.pictureShade, Color.Transparent))))
         AnimatedVisibility(raised, enter = fadeIn(), exit = fadeOut()) { Box(Modifier.fillMaxSize().background(fixed.pictureDim)) }
         if (!raised) {
             Column(
                 Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 44.dp, end = 168.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (connected) {
-                    when (p.mode) {
-                        PictureRules.Mode.LIVE -> PicturePill("Live · tap for full screen", dot = fixed.recording)
-                        PictureRules.Mode.STILL -> PicturePill("Still · ${p.refreshS} s · tap for live", icon = BoardIcons.Clock)
-                        PictureRules.Mode.OFF -> Unit
-                    }
-                    p.note?.let { PicturePill(it) }
-                    // Last-known values are not shown as current while the camera is away.
-                    if (ui.state?.recording?.state == RecordingState.RECORDING) PicturePill(recLabel(ui), dot = fixed.recording)
-                }
+                if (pills) PicturePills(ui, p)
             }
             if (p.rearAvailable && p.rear != null) {
                 JpegImage(
@@ -318,6 +318,77 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, raised: Boolean, onTa
             }
         }
     }
+}
+
+/** The picture's mode, note and REC pills: over the picture in portrait, beside it in landscape. */
+@Composable
+private fun PicturePills(ui: HomeUi, p: PictureController.Picture) {
+    val fixed = LocalFixedColors.current
+    if (ui.connection !is ConnectionState.Connected) return
+    when (p.mode) {
+        PictureRules.Mode.LIVE -> PicturePill("Live · tap for full screen", dot = fixed.recording)
+        PictureRules.Mode.STILL -> PicturePill("Still · ${p.refreshS} s · tap for live", icon = BoardIcons.Clock)
+        PictureRules.Mode.OFF -> Unit
+    }
+    p.note?.let { PicturePill(it) }
+    // Last-known values are not shown as current while the camera is away.
+    if (ui.state?.recording?.state == RecordingState.RECORDING) PicturePill(recLabel(ui), dot = fixed.recording)
+}
+
+/**
+ * Home on a wide window (A40): the picture on the left at full height, and on the right the
+ * title, the picture's pills and the sheet's content, scrolling. Portrait's picture-over-sheet
+ * left a 131 dp strip in landscape with the pills over the title. No raised sheet here: the
+ * content already scrolls beside the picture, which keeps running (UI-10 stops it only raised).
+ */
+@Composable
+private fun LandscapeHome(ui: HomeUi, picture: PictureController.Picture, vm: HomeViewModel, nav: HomeNav, pictureWidth: Dp, statusTop: Dp) {
+    val connected = ui.connection is ConnectionState.Connected
+    Row(Modifier.fillMaxSize()) {
+        Hero(
+            ui, picture, raised = false,
+            onTap = { if (picture.mode == PictureRules.Mode.LIVE) nav.live() else vm.picture.setLiveTapped(true) },
+            video = vm.picture,
+            modifier = Modifier.width(pictureWidth).fillMaxHeight(),
+            pills = false,
+        )
+        Column(
+            Modifier.weight(1f).fillMaxHeight().background(MaterialTheme.colorScheme.surface)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = statusTop + 8.dp), verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Txt(
+                        homeTitle(ui.cameraName), style = Dt.style(34f, 500, width = 112, lineHeight = 1.1f, tracking = -0.01f),
+                        color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() },
+                    )
+                    Txt(
+                        connectionLine(ui), style = Dt.style(14f, 500), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                IconButton(onClick = nav.settings) { Icon(DttIcons.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onSurface) }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) { PicturePills(ui, picture) }
+            SheetContent(ui, raised = false, onRaise = {}, vm = vm, nav = nav, connected = connected, modifier = Modifier.padding(top = 4.dp), handle = false)
+        }
+    }
+}
+
+/** Home's window rules (A40), kept free of Compose so the JVM tests can check them. */
+object HomeLayout {
+    /** The sheet content's comfortable width: the three action buttons and the two section tiles. */
+    const val PANEL_DP = 360f
+
+    /** Picture beside the content when the window is wider than tall (a phone turned, a tablet). */
+    fun landscape(widthDp: Float, heightDp: Float): Boolean = widthDp > heightDp
+
+    /** The picture takes what the content leaves, between 40 % and 60 % of the width. */
+    fun pictureWidth(widthDp: Float): Float = (widthDp - PANEL_DP).coerceIn(widthDp * 0.4f, widthDp * 0.6f)
 }
 
 /** "REC 4K + 1080p" from the feeds the camera reports; plain "REC" when it reports none. */
@@ -343,15 +414,15 @@ private fun Sheet(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: H
 }
 
 @Composable
-private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: HomeViewModel, nav: HomeNav, connected: Boolean, modifier: Modifier) {
+private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: HomeViewModel, nav: HomeNav, connected: Boolean, modifier: Modifier, handle: Boolean = true) {
     run {
         Column(
             Modifier.fillMaxWidth().then(modifier).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Handle: a 44 dp target that takes 32 dp (board margin −12); tap or drag to raise or
-            // lower (raising stops the picture, UI-10).
-            Box(
+            // lower (raising stops the picture, UI-10). Landscape has none.
+            if (handle) Box(
                 Modifier.fillMaxWidth().layout { m, c ->
                     val p = m.measure(c.copy(minHeight = 44.dp.roundToPx(), maxHeight = 44.dp.roundToPx()))
                     layout(p.width, p.height - 12.dp.roundToPx()) { p.place(0, 0) }
