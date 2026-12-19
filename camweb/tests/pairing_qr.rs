@@ -52,6 +52,41 @@ fn api_err(e: &ClientError) -> (u16, &str) {
     }
 }
 
+/// The display file follows the latest change even while the every-second tick rewrites it
+/// from another thread. Each writer took the state under the lock but wrote the file after
+/// letting go, so a tick that read the state just before `pair-open` could rename its
+/// older file over the new one: the display showed a closed window (and no QR code) until the
+/// next tick. Seen as `qr_pairing_with_approval_on_the_camera` failing at the QR check.
+#[test]
+fn display_file_follows_the_latest_change() {
+    let ts = test_server();
+    let v1 = ts.state.v1.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hammer = {
+        let (v1, stop) = (v1.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                v1.tick();
+            }
+        })
+    };
+    // Before the fix this failed within 4 to 44 rounds.
+    for i in 0..60 {
+        let opened = camweb::v1::pairing::open_pairing(&v1);
+        let d = display(&ts);
+        assert_eq!(d["pairing"]["state"], "open", "round {i}: {d}");
+        assert_eq!(
+            d["pairing"]["qr"].as_str(),
+            opened.qr.as_deref().ok(),
+            "round {i}"
+        );
+        camweb::v1::pairing::close_pairing(&v1);
+        assert_eq!(display(&ts)["pairing"]["state"], "closed", "round {i}");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    hammer.join().unwrap();
+}
+
 #[test]
 fn qr_pairing_with_approval_on_the_camera() {
     if !need_ffmpeg() {
