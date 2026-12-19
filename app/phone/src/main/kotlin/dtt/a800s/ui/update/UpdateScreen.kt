@@ -21,6 +21,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -59,7 +60,6 @@ import dtt.a800s.ui.home.HomeViewModel
 import dtt.a800s.ui.home.meterStroke
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.Txt
-import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -224,7 +224,7 @@ private fun Progress(ui: UpdateUi, st: UpdateStatus?, pkg: UpdatePackage?, versi
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val size = pkg?.sizeBytes
-            val big = if (size != null) String.format(Locale.getDefault(), "%.1f", frac * size / 1_000_000.0) else "${(frac * 100).toInt()}"
+            val big = if (size != null) String.format(LocalConfiguration.current.locales[0], "%.1f", frac * size / 1_000_000.0) else "${(frac * 100).toInt()}"
             val small = if (size != null) "of ${Format.bytes(size)}" else "%"
             Txt(big, style = Dt.style(56f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true), modifier = Modifier.alignByBaseline())
             Txt(small, style = Dt.style(16f, 600), color = s.onSurfaceVariant, modifier = Modifier.alignByBaseline())

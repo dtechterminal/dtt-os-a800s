@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,7 +50,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
-import java.util.Locale
 import kotlin.math.roundToInt
 
 enum class TripPeriod(val label: String, val days: Long) { WEEK("Week", 7), MONTH("Month", 30), YEAR("Year", 365) }
@@ -159,7 +159,7 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
 private fun Figures(sum: Trips.Summary) {
     val s = MaterialTheme.colorScheme
     val km = sum.distanceM / 1000
-    val distance = if (km >= 100) "${km.roundToInt()}" else String.format(Locale.getDefault(), "%.1f", km)
+    val distance = if (km >= 100) "${km.roundToInt()}" else String.format(LocalConfiguration.current.locales[0], "%.1f", km)
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         Figure("Distance", distance, "km", if (sum.trips == 1) "1 trip" else "${sum.trips} trips", Modifier.weight(1f))
         sum.hardBrakes?.let { n ->

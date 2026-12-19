@@ -46,6 +46,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -278,13 +279,14 @@ private fun lockBadge(c: Clip): String? = when {
 @Composable
 private fun Figures(c: Clip, p: TrackGeo.ClipPlace?, atImpact: Boolean) {
     val h24 = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
+    val locale = LocalConfiguration.current.locales[0]
     data class Fig(val value: String, val unit: String?, val label: String)
     val figs = buildList {
         p?.point?.speed?.takeIf { !p.parked }?.let { add(Fig("${it.roundToInt()}", "km/h", if (atImpact) "speed at impact" else "speed")) }
-        c.gPeak?.let { add(Fig(String.format(Locale.getDefault(), "%.1f", it), "g", "peak force")) }
-        val day = c.localTime.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))
+        c.gPeak?.let { add(Fig(String.format(locale, "%.1f", it), "g", "peak force")) }
+        val day = c.localTime.format(DateTimeFormatter.ofPattern("d MMM", locale))
         if (h24) add(Fig(c.localTime.format(DateTimeFormatter.ofPattern("HH:mm")), null, day))
-        else add(Fig(c.localTime.format(DateTimeFormatter.ofPattern("h:mm")), null, c.localTime.format(DateTimeFormatter.ofPattern("a", Locale.getDefault())) + " · " + day))
+        else add(Fig(c.localTime.format(DateTimeFormatter.ofPattern("h:mm")), null, c.localTime.format(DateTimeFormatter.ofPattern("a", locale)) + " · " + day))
     }
     val line = MaterialTheme.colorScheme.outlineVariant
     // CSS flex: the 14 dp padding beside each hairline sits outside the equal shares.

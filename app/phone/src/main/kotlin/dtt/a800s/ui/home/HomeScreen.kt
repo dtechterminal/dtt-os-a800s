@@ -68,6 +68,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -333,10 +334,10 @@ private fun Sheet(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: H
 }
 
 @Composable
-private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: HomeViewModel, nav: HomeNav, connected: Boolean, measure: Modifier) {
+private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: HomeViewModel, nav: HomeNav, connected: Boolean, modifier: Modifier) {
     run {
         Column(
-            Modifier.fillMaxWidth().then(measure).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            Modifier.fillMaxWidth().then(modifier).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Handle: a 44 dp target that takes 32 dp (board margin −12); tap or drag to raise or
@@ -526,7 +527,7 @@ private fun Details(ui: HomeUi, onHealth: () -> Unit) {
                 val value = listOfNotNull(
                     powerSource(p.source),
                     if (p.parking) "parking mode on" else null,
-                    p.supplyMv?.let { String.format(java.util.Locale.getDefault(), "%.1f V", it / 1000.0) },
+                    p.supplyMv?.let { String.format(LocalConfiguration.current.locales[0], "%.1f V", it / 1000.0) },
                 ).joinToString(" · ")
                 if (value.isNotEmpty()) DetailRow(BoardIcons.Parking, if (p.parking) "Parking" else "Power", value)
             }

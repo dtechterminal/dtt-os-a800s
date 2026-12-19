@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -209,6 +210,8 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
 /** Speed (only with a GPS fix), the time and the position, as on the board; nothing made up. */
 @Composable
 private fun Readout(ui: LiveUi, modifier: Modifier) {
+    val locale = LocalConfiguration.current.locales[0]
+    val time = remember(locale) { DateTimeFormatter.ofPattern("d MMM HH:mm:ss", locale) }
     val now by produceState(LocalDateTime.now()) {
         while (true) {
             value = LocalDateTime.now()
@@ -224,15 +227,13 @@ private fun Readout(ui: LiveUi, modifier: Modifier) {
                 Txt("km/h", style = Dt.style(18f, 600), color = Color.White, modifier = Modifier.alignByBaseline())
             }
         }
-        Txt(now.format(TIME), style = sub, color = subColor, modifier = Modifier.padding(top = if (ui.speedKmh != null) 8.dp else 0.dp))
-        if (ui.lat != null && ui.lon != null) Txt(position(ui.lat, ui.lon), style = sub, color = subColor)
+        Txt(now.format(time), style = sub, color = subColor, modifier = Modifier.padding(top = if (ui.speedKmh != null) 8.dp else 0.dp))
+        if (ui.lat != null && ui.lon != null) Txt(position(ui.lat, ui.lon, locale), style = sub, color = subColor)
     }
 }
 
-private val TIME = DateTimeFormatter.ofPattern("d MMM HH:mm:ss", Locale.getDefault())
-
-private fun position(lat: Double, lon: Double): String =
-    String.format(Locale.getDefault(), "%.4f %s, %.4f %s", abs(lat), if (lat >= 0) "N" else "S", abs(lon), if (lon >= 0) "E" else "W")
+private fun position(lat: Double, lon: Double, locale: Locale): String =
+    String.format(locale, "%.4f %s, %.4f %s", abs(lat), if (lat >= 0) "N" else "S", abs(lon), if (lon >= 0) "E" else "W")
 
 /** The other camera's still: 168 x 95 with a white outline, bottom right; drag to move, tap to swap. */
 @Composable

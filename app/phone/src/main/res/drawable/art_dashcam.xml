@@ -3,7 +3,7 @@
      1b2a7db0d0ea6af05d6fb6ff103a86bb (320 x 214). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="320dp" android:height="214dp"
+    android:width="160dp" android:height="107dp"
     android:viewportWidth="320" android:viewportHeight="214">
     <path android:fillColor="#000000" android:fillAlpha="0.3"
         android:pathData="M52,200a108,9 0 1,0 216,0a108,9 0 1,0 -216,0z" />
