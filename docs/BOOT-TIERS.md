@@ -14,7 +14,7 @@ What starts when on the A800S, what it costs, and the next steps that need the o
 | wpa_supplicant, udhcpc | only with a home network (netd) | unchanged (already on demand) |
 | updater | boot, always running | on demand: `start:updater` from camweb, or at boot while `/data/updater/pending` marks a trial; exits after 120 s idle |
 | GPS mux (thread of cardv-wrapper) | not present | boot, with cardv: it must own `/dev/ttyS3` before cardv opens it, so it cannot wait; a pty and a 2 Hz copy for cardv, `/tmp/gps.sock` for perfd |
-| perfd (Performance) | not present | on demand: `start:perfd` from camweb when the app opens Performance or calls its API; exits after 120 s with no hold, test or lap session (a plain subscriber such as the shell's feed does not keep it). Never at boot, never critical. Telemetry sidecars are off: they would need perfd running whenever cardv records (always on), which waits for the `.tlm` folder check on the camera and the owner |
+| perfd (Performance) | not present | on demand: `start:perfd` from camweb when the app opens Performance or calls its API, or from the shell when the screen opens Timing; exits after 120 s with no hold, test or lap session (a plain subscriber such as the shell's feed does not keep it). Never at boot, never critical. Telemetry sidecars are off: they would need perfd running whenever cardv records (always on), which waits for the `.tlm` folder check on the camera and the owner |
 | rearfix | boot, scans the card every 60 s for the whole drive | once per boot, 120 s after recording starts, nice 19, then exits |
 | dropbear, dtt-sdlog | lab images only | unchanged |
 

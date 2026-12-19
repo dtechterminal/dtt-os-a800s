@@ -349,6 +349,8 @@ pub struct UnixCtl {
     pub netd: PathBuf,
     /// perfd's socket.
     pub perfd: PathBuf,
+    /// dtt-supervisor's control socket.
+    pub supervisor: PathBuf,
 }
 
 /// Sends one line and reads one JSON line back (2 s timeout).
@@ -370,6 +372,7 @@ impl Ctl for UnixCtl {
             Service::Powerd => &self.powerd,
             Service::Netd => &self.netd,
             Service::Perfd => &self.perfd,
+            Service::Supervisor => &self.supervisor,
         };
         request(p, cmd)
     }
@@ -555,6 +558,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
         powerd: cfg.powerd.clone(),
         netd: cfg.netd.clone(),
         perfd: cfg.perfd.clone(),
+        supervisor: cfg.supervisor.clone(),
     };
     let mut shell = Shell::new(
         Box::new(display),

@@ -192,6 +192,9 @@ nice = 19
 # on demand, never at boot. camweb asks `start:perfd` when the app opens Performance (an
 # events connection with ?performance=1) or calls a Performance endpoint, and drops its
 # subscription a minute after the last use unless a test is armed or a lap session is open.
+# The shell (ui) asks the same when the screen's Timing page opens and perfd does not answer,
+# and holds perfd while that page shows. The ui service runs as root (see `ui`), which the
+# supervisor lets do anything, so it needs no [supervisor.control] rule.
 # perfd exits 0 after 120 s with no hold, test or lap session (a subscription alone, such as
 # the shell's feed, does not keep it; camweb and the shell hold it while Performance shows), and
 # `restart = "on-failure"` leaves it stopped until it is asked for again.
