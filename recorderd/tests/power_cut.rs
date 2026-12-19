@@ -94,8 +94,16 @@ fn make_clip(dir: &Path, audio: Audio, entry: HevcEntry) -> (PathBuf, Vec<u8>) {
     if let Some(f) = next_audio {
         w.push_audio(&f);
     }
-    w.close("t").unwrap();
+    let closed = w.close("t").unwrap();
     let bytes = std::fs::read(&path).unwrap();
+    // The spans the writer reports on close are the file's own layout (the engine uses them
+    // instead of reading the clip back: CAMERA-ISSUES R13).
+    let l = scan_bytes(&bytes);
+    assert!(l.problem.is_none(), "{:?}", l.problem);
+    let mut want = vec![(0, l.init_len)];
+    want.extend(l.fragments.iter().map(|f| (f.offset, f.len)));
+    assert_eq!(closed.spans, want);
+    assert_eq!(closed.len, bytes.len() as u64);
     (path, bytes)
 }
 

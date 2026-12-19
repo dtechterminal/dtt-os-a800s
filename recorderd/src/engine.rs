@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -786,7 +786,14 @@ impl Engine {
         let started = *self.started_us.get_or_insert(self.now);
         let streams: Vec<StreamId> = self.cfg.streams.iter().map(|s| s.stream).collect();
         for s in streams {
-            let last = self.last_au.get(&s).copied().unwrap_or(started);
+            // A stream whose frames reach the feed but wait in (or drop from) a full queue is
+            // alive: the engine is behind, not the encoder (CAMERA-ISSUES R13).
+            let last = self
+                .last_au
+                .get(&s)
+                .copied()
+                .unwrap_or(started)
+                .max(crate::runner::arrived_us(s));
             if self.now.saturating_sub(last) < STREAM_TIMEOUT_US {
                 continue;
             }
@@ -1193,8 +1200,11 @@ impl Engine {
         let rel = cw.rel.clone();
         let abs = cw.abs.clone();
         let set_index = self.writers.get(&stream).and_then(|w| w.set);
+        let mut spans = Vec::new();
         match cw.close(&at) {
-            Ok((_len, hash, stat)) => {
+            Ok(c) => {
+                let (hash, stat) = (c.hash, c.stat);
+                spans = c.spans;
                 self.counters.files_closed += 1;
                 if let Some(s) = stat {
                     self.after_write(stream, s, self.now);
@@ -1218,7 +1228,6 @@ impl Engine {
             }
             Err(e) => self.write_error(&format!("close {rel}: {e}")),
         }
-        let spans = Self::file_spans(&self.cfg.sd_root.join(&rel));
         if let Some(i) = set_index
             && let Some(s) = self.set_mut(i)
             && let Some(f) = s.files.iter_mut().find(|f| f.rel == rel)
@@ -1230,20 +1239,6 @@ impl Engine {
             w.set = None;
         }
         self.emit_saved();
-    }
-
-    /// Fragment spans of a closed file (from its boxes; cheap: headers only would do, but the
-    /// scan also confirms the file is clean).
-    fn file_spans(path: &Path) -> Vec<(u64, u64)> {
-        let Ok(mut f) = std::fs::File::open(path) else {
-            return Vec::new();
-        };
-        let Ok(l) = crate::mp4::parse::scan(&mut f) else {
-            return Vec::new();
-        };
-        let mut v = vec![(0, l.init_len)];
-        v.extend(l.fragments.iter().map(|s| (s.offset, s.len)));
-        v
     }
 
     /// `clip_saved` for protected sets whose files are all closed.

@@ -91,6 +91,20 @@ impl AudioTrack {
     }
 }
 
+/// A closed clip ([`ClipWriter::close`]).
+pub struct Closed {
+    /// Final length.
+    pub len: u64,
+    /// The live hash, if the clip had one.
+    pub hash: Option<LiveHash>,
+    /// The last fragment's write, if one was pending.
+    pub stat: Option<WriteStat>,
+    /// Spans written: index 0 is the init segment, then one per fragment. Taken from the
+    /// writer, so closing never reads the clip back (CAMERA-ISSUES R13: re-reading a 270 MB 4K
+    /// clip from the card held the engine thread about 15 s at every clip change).
+    pub spans: Vec<(u64, u64)>,
+}
+
 /// A clip file being written.
 pub struct ClipWriter {
     /// Path relative to the SD root (e.g. `Normal/Front/NO…F.mp4`).
@@ -363,11 +377,16 @@ impl ClipWriter {
         self.file.sync_data()
     }
 
-    /// Writes what is pending and syncs. Returns the final length.
-    pub fn close(mut self, at: &str) -> io::Result<(u64, Option<LiveHash>, Option<WriteStat>)> {
+    /// Writes what is pending and syncs.
+    pub fn close(mut self, at: &str) -> io::Result<Closed> {
         let stat = self.flush(None, at)?;
         self.file.sync_all()?;
-        Ok((self.offset, self.hash.take(), stat))
+        Ok(Closed {
+            len: self.offset,
+            hash: self.hash.take(),
+            stat,
+            spans: std::mem::take(&mut self.spans),
+        })
     }
 }
 

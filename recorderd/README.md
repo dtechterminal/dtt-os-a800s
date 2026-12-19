@@ -220,7 +220,10 @@ setting, command or heat action that turns it off. If the rear (or any configure
 delivers nothing for 2 s while recording, that is a fault: its file is closed complete, a
 `recording_error` event and a `fault` activity entry go out, `cameras.rear.state` is
 `no_signal`, and the channel is restarted every 5 s; when frames return, a `recovered` entry is
-logged and the rear rejoins at the next clip set. A whole-camera stop (owner `record_stop`, power
+logged and the rear rejoins at the next clip set. "Delivers" counts what reaches the feed thread,
+queued or dropped, so an engine that falls behind is not taken for a silent encoder
+(CAMERA-ISSUES R13). Closing a clip never reads it back: the writer's own fragment list is kept.
+A whole-camera stop (owner `record_stop`, power
 loss, powerd's shutdown, card full) stops front and rear together.
 
 ## Socket
