@@ -1,9 +1,12 @@
 //! `perfd`: the Performance daemon (perf/README.md).
 //!
 //! ```text
-//! perfd [run] [--sd DIR] [--socket P] [--gps-socket P] [--recorder-socket P|none]
+//! perfd run [--sd DIR] [--socket P] [--gps-socket P] [--recorder-socket P|none]
 //!             [--powerd-socket P|none] [--settings F|none] [--socket-mode 660 --socket-group G]
 //!             [--accel on|off] [--sidecars on|off] [--clock-offset-s N]
+//!                                             the daemon; `run` is required: a bare `perfd`
+//!                                             prints usage (it once started the daemon against
+//!                                             cardv's mux when only a check was meant)
 //! perfd sim [--gps-socket P] [--speed X]     a simulated chip and mux (host development)
 //! perfd gps [--gps-socket P] [--rate 2|5|10|20|25] [--seconds N]
 //!           [--mode M | --alternate M1,M2 --every S] [--log FILE.csv] [--pcas BODY]...
@@ -42,7 +45,7 @@ extern "C" fn on_stop(_: libc::c_int) {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: perfd [run|sim|gps|mux|accel] [--uart P] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
+        "usage: perfd run|sim|gps|mux|accel [--uart P] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
     );
     ExitCode::from(2)
 }
@@ -122,7 +125,10 @@ fn main() -> ExitCode {
         // SAFETY: the handler only stores to an atomic.
         unsafe { libc::signal(sig, on_stop as *const () as libc::sighandler_t) };
     }
-    match pos.first().map(String::as_str).unwrap_or("run") {
+    let Some(cmd) = pos.first() else {
+        return usage();
+    };
+    match cmd.as_str() {
         "run" => match Daemon::new(o) {
             Ok(mut d) => {
                 d.run(&STOP);
