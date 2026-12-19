@@ -32,6 +32,11 @@ const FRAME_BUF: usize = 2048;
 /// a user depth the device reads nothing (run18: `usrDepth 0`, `TotalReadFrmCnt 0`).
 const USER_DEPTH: u32 = 4;
 const BUF_DEPTH: u32 = 8;
+/// The capture gain cardv sets (`MI_AI_SetVqeVolume(0, 0, 12)` right after `MI_AI_Enable`,
+/// MI trace trace1). Without it the switch boot's microphone was about 25 dB quieter than in
+/// runs where cardv had set it earlier in the boot (sw1: 1.2 LSB RMS in a quiet room; run31,
+/// after cardv: -61 dB).
+const GAIN: i32 = 12;
 
 /// cardv's AI device attributes.
 fn attr() -> AiAttr {
@@ -90,8 +95,10 @@ fn pick_layout(frame: &[u8], bytes: u32) -> Option<Layout> {
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Starts capture on device 0, channel 0, in cardv's order (`audioInOpen`,
-/// `MI_AudioEncoder::initAudioEncoder`): `MI_AI_InitDev(NULL)`, attributes, enable, the
-/// channel's output depth, then the channel.
+/// `MI_AudioEncoder::initAudioEncoder`; MI trace trace1): `MI_AI_InitDev(NULL)`, attributes,
+/// enable, the gain, the channel's output depth, then the channel. cardv then also turns on
+/// MI_AI's voice processing (`MI_AI_SetVqeAttr`, `MI_AI_EnableVqe`); recorderd does not: its
+/// structure is only partly traced.
 pub fn start(a: &Api) -> io::Result<()> {
     let at = attr();
     let out = ChnPort {
@@ -112,11 +119,14 @@ pub fn start(a: &Api) -> io::Result<()> {
             undo_dev();
             return Err(e);
         }
-        if let Err(e) = check(
-            "MI_SYS_SetChnOutputPortDepth",
-            (a.MI_SYS_SetChnOutputPortDepth)(&out, USER_DEPTH, BUF_DEPTH),
-        )
-        .and_then(|()| check("MI_AI_EnableChn", (a.MI_AI_EnableChn)(DEV, CHN)))
+        if let Err(e) = check("MI_AI_SetVqeVolume", (a.MI_AI_SetVqeVolume)(DEV, CHN, GAIN))
+            .and_then(|()| {
+                check(
+                    "MI_SYS_SetChnOutputPortDepth",
+                    (a.MI_SYS_SetChnOutputPortDepth)(&out, USER_DEPTH, BUF_DEPTH),
+                )
+            })
+            .and_then(|()| check("MI_AI_EnableChn", (a.MI_AI_EnableChn)(DEV, CHN)))
         {
             (a.MI_AI_Disable)(DEV);
             undo_dev();

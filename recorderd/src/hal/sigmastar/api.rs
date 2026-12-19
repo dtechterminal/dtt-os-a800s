@@ -166,6 +166,7 @@ mi_api! {
     MI_AI_SetPubAttr(u32, *const AiAttr);
     MI_AI_Enable(u32);
     MI_AI_Disable(u32);
+    MI_AI_SetVqeVolume(u32, u32, i32);
     MI_AI_EnableChn(u32, u32);
     MI_AI_DisableChn(u32, u32);
     MI_AI_GetFrame(u32, u32, *mut c_void, *mut c_void, i32);
