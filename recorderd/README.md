@@ -352,7 +352,10 @@ keeps recording, and its burn-in regions come back with it.
 same mux cardv-wrapper runs in Phase 1 (`perf::muxd`, 115200 8N1, without a cardv pty), which
 serves `/tmp/gps.sock` to perfd and holds the fix-rate leases, and reads NMEA from that socket
 like any other client with a lease of its own (10 Hz by default: `$PCAS02,100`; never
-`$PCAS00`). It refuses to start a second mux: if something answers on `/tmp/gps.sock`
+`$PCAS00`). The chip starts at 9600 baud after power-on and only `$PCAS01,5` (normally
+cardv's) moves it to 115200, which 10 Hz needs; with no cardv, recorderd sends `$PCAS01,5` at
+9600, waits until it is out and switches the UART to 115200 before the mux starts (a chip
+already at 115200 ignores it). Camera, lab15. It refuses to start a second mux: if something answers on `/tmp/gps.sock`
 (cardv-wrapper's `--gps-mux`, lab15 on) or another process holds `/dev/ttyS3`, its moved node
 `/dev/dtt-gps-uart` or the pty the link points at, it reports that and stays a client. A
 `/dev/ttyS3` left moved by a cardv-wrapper that died is put back first. The

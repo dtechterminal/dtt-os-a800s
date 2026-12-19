@@ -77,8 +77,49 @@ fn check_gps_free(cfg: &perf::muxd::Config) -> io::Result<()> {
     Ok(())
 }
 
+/// The command that moves the chip's UART to 115200 baud (CASIC `$PCAS01,5`), as cardv sends
+/// it soon after it starts. Volatile: the chip is back at 9600 after a power cycle.
+pub fn baud_115200_command() -> String {
+    perf::nmea::sentence("PCAS01,5")
+}
+
+/// Waits until the UART has sent what was written to it (at most 200 ms), plus the
+/// transmitter FIFO's time at 9600 baud.
+fn drain_9600(f: &std::fs::File) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let end = std::time::Instant::now() + Duration::from_millis(200);
+        loop {
+            let mut queued: libc::c_int = 0;
+            // SAFETY: TIOCOUTQ writes one int, the bytes still queued for output.
+            let r = unsafe { libc::ioctl(f.as_raw_fd(), libc::TIOCOUTQ, &mut queued) };
+            if r != 0 || queued <= 0 || std::time::Instant::now() >= end {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = f;
+    // 32 characters at 9600 baud.
+    std::thread::sleep(Duration::from_millis(34));
+}
+
+/// Puts the chip and the UART on 115200 baud whatever speed the chip is at: the chip starts at
+/// 9600 after power-on and only `$PCAS01,5` (cardv's, normally) moves it (camera, lab15).
+/// Sent at 9600; a chip already at 115200 (cardv ran earlier this boot) sees noise and stays
+/// there. 10 Hz needs it: at 9600 baud a 10 Hz RMC + GGA stream does not fit.
+fn chip_to_115200(f: &mut std::fs::File) -> io::Result<()> {
+    perf::muxd::make_raw(f, Some(libc::B9600))?;
+    f.write_all(baud_115200_command().as_bytes())?;
+    drain_9600(f);
+    perf::muxd::make_raw(f, Some(libc::B115200))
+}
+
 /// Starts the GPS mux on `uart` serving `socket`, on a thread that ends when `stop` is set.
-/// The UART runs raw at 115200 8N1 (the chip's rate on this camera). Refuses while another
+/// The chip is moved to 115200 baud first ([`chip_to_115200`]), before any client asks for a
+/// fix rate; `$PCAS00` (save to flash) is never sent. Refuses while another
 /// mux or process has the GPS ([`check_gps_free`]); a node left moved by a cardv-wrapper that
 /// died is put back first, and must then be the real character device.
 pub fn start_gps_mux(
@@ -100,8 +141,8 @@ pub fn start_gps_mux(
             uart.display()
         )));
     }
-    let f = perf::muxd::open_tty(uart)?;
-    perf::muxd::make_raw(&f, Some(libc::B115200))?;
+    let mut f = perf::muxd::open_tty(uart)?;
+    chip_to_115200(&mut f)?;
     let mut mux = perf::muxd::Mux::new(f, None, socket)?;
     std::thread::Builder::new()
         .name("gps-mux".into())
@@ -274,6 +315,11 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     static STOP: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn baud_command_is_cardvs() {
+        assert_eq!(baud_115200_command(), "$PCAS01,5*19\r\n");
+    }
 
     #[test]
     fn refuses_a_second_mux() {
