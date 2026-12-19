@@ -491,6 +491,8 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
   regions attach (front VPE and rear DIVP) and the front clip shows both cards.
 - **To measure on the camera**: that the attach works, the x/y alignment rules (x is kept a
   multiple of 16, y even), and the CPU cost of a 4K redraw. The performance overlay (G-circle, lap timer) is not built yet.
+- **`run --no-osd`** leaves MI_RGN out entirely (no `MI_RGN_Init`, no regions), whatever the
+  burn-in settings: for bench runs in a boot where cardv ran and was stopped.
 - **Never after a killed cardv in the same boot** (CAMERA-ISSUES R8): the first bench run with
   regions (run20) hit a kernel BUG in mi_rgn and the board reset. Burn-in is tested only in a
   boot where cardv never ran: a lab image built with `DTT_LAB_RECORDER=1` (os/README.md "Debug

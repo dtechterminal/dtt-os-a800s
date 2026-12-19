@@ -4,7 +4,7 @@
 //! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock]
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
-//!               [--gsensor /dev/i2c-2|none]                     (feature `sigmastar`)
+//!               [--gsensor /dev/i2c-2|none] [--no-osd]          (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
 //!               [--impact SECONDS:G]... [--power-loss SECONDS]
@@ -337,6 +337,12 @@ mod camera {
         bcfg.rear.mirror = settings.rear_mirror;
         if let Some(l) = a.value("--lib") {
             bcfg.lib_dir = l.into();
+        }
+        // --no-osd: no MI_RGN call at all, whatever the burn-in settings (CAMERA-ISSUES R8:
+        // regions in a boot where cardv ran and was stopped crashed the kernel).
+        if a.0.iter().any(|x| x == "--no-osd") {
+            bcfg.osd = false;
+            eprintln!("recorderd: --no-osd: no burn-in, MI_RGN unused");
         }
         recorderd::sys::install_stop_signals();
         // Card recovery before the bring-up: no encoder runs yet, so its time costs no
