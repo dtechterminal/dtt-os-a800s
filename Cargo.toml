@@ -19,6 +19,7 @@ members = [
     "updater",
     "updater/release",
     "supervisor",
+    "perf",
     "tools/bench",
 ]
 

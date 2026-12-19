@@ -1,0 +1,997 @@
+//! The Performance engine: GPS fixes and accelerometer samples in; the `performance` state
+//! section, live samples and results to save out. Pure (time is passed in), so the daemon,
+//! the simulator and the tests drive the same code.
+
+use std::collections::VecDeque;
+
+use dtt_core::events::{PerfAccelSection, PerfGpsSection, PerfLapSection, PerformanceSection};
+use dtt_core::performance::{
+    G, Lap, LapLine, LiveSample, ResultDetail, ResultSummary, TestSetup, TracePoint, kind,
+    preset_setup,
+};
+
+use crate::accel::{self, AccelState, Model};
+use crate::kin::{self, Pt};
+use crate::lap::{self, LapPt, LapState, LapTimer, Reference};
+use crate::nmea::Fix;
+use crate::run::{self, Phase, Run};
+
+/// One stored fix (saved traces, CSV and VBO export).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Row {
+    /// GPS time, seconds (Unix when dated).
+    pub t: f64,
+    /// Valid fix.
+    pub valid: bool,
+    /// Degrees.
+    pub lat: Option<f64>,
+    /// Degrees.
+    pub lon: Option<f64>,
+    /// m/s.
+    pub speed_mps: f64,
+    /// Degrees.
+    pub heading_deg: Option<f64>,
+    /// m.
+    pub alt_m: Option<f64>,
+    /// Satellites.
+    pub sats: Option<u32>,
+    /// HDOP.
+    pub hdop: Option<f64>,
+    /// Longitudinal g.
+    pub g_long: Option<f64>,
+}
+
+impl Row {
+    /// The speed point of this row.
+    pub fn pt(&self) -> Pt {
+        Pt {
+            t: self.t,
+            v: self.speed_mps,
+            valid: self.valid,
+            sats: self.sats,
+            hdop: self.hdop,
+        }
+    }
+}
+
+/// A result ready to be stored (the daemon gives it an id and clip ids).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saved {
+    /// Summary, laps and line; `trace` is filled from `rows` when served.
+    pub detail: ResultDetail,
+    /// The fixes of the result, from shortly before its start to its end.
+    pub rows: Vec<Row>,
+    /// GPS time the result starts (relative times in the trace count from it).
+    pub t0: f64,
+    /// A lap session that is still running (saved again after each lap with the same id).
+    pub session_open: bool,
+}
+
+/// What an input produced.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    /// A live sample for subscribers (one per fix while active).
+    Sample(Box<LiveSample>),
+    /// A result to store.
+    Save(Box<Saved>),
+    /// A lap completed (the session is saved again too).
+    LapDone(Lap),
+}
+
+/// Command errors, with the API error code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CmdError {
+    /// API code (`no_fix`, `no_heading`, `no_line`, `invalid_value`, …).
+    pub code: &'static str,
+    /// Message.
+    pub message: String,
+}
+
+fn err(code: &'static str, message: impl Into<String>) -> CmdError {
+    CmdError {
+        code,
+        message: message.into(),
+    }
+}
+
+/// Rows kept for tests: the longest test plus margin, at 10 Hz.
+const RECENT_ROWS: usize = 1400;
+/// Rows kept for a lap session before thinning (30 min at 10 Hz).
+const SESSION_ROWS: usize = 18_000;
+
+/// RFC 3339 with milliseconds for a GPS time in seconds.
+pub fn fmt_time(t: f64) -> String {
+    let ms = (t * 1000.0).round() as i64;
+    let base = dtt_core::time::format_rfc3339(ms.div_euclid(1000));
+    format!("{}.{:03}Z", base.trim_end_matches('Z'), ms.rem_euclid(1000))
+}
+
+/// Parses [`fmt_time`] output (or the plain `…SSZ` form) back to seconds.
+pub fn parse_time(s: &str) -> Option<f64> {
+    let base = s.get(..19)?;
+    let whole = dtt_core::time::parse_rfc3339(&format!("{base}Z"))? as f64;
+    match s.get(19..)? {
+        "Z" => Some(whole),
+        frac => {
+            let f = frac.strip_prefix('.')?.strip_suffix('Z')?;
+            if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(whole + format!("0.{f}").parse::<f64>().ok()?)
+        }
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS` for a camera wall-clock time in Unix seconds.
+pub fn fmt_local(t: i64) -> String {
+    dtt_core::time::format_rfc3339(t)
+        .trim_end_matches('Z')
+        .to_string()
+}
+
+#[derive(Debug, Default, Clone)]
+struct SpeedStats {
+    max: f64,
+    dist: f64,
+    moving_s: f64,
+    last: Option<Pt>,
+}
+
+/// The engine.
+pub struct Engine {
+    setup: TestSetup,
+    run: Option<Run>,
+    done: bool,
+    active: bool,
+    speed: SpeedStats,
+    last_fix: Option<Fix>,
+    last_pt: Option<Pt>,
+    times: VecDeque<f64>,
+    gps_g: VecDeque<f64>,
+    model: Model,
+    accel_cfg: Option<accel::ChipConfig>,
+    acc_since_fix: Vec<[f64; 3]>,
+    offsets: VecDeque<f64>,
+    trig: Option<f64>,
+    moving_heading: Option<(f64, f64)>,
+    line: Option<LapLine>,
+    lap: Option<LapTimer>,
+    session: Vec<Row>,
+    session_stride: usize,
+    session_skip: usize,
+    recent: VecDeque<Row>,
+    last_local: Option<(f64, i64)>,
+    last_result_id: Option<String>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Engine::new(None)
+    }
+}
+
+impl Engine {
+    /// An engine; `accel` is the chip's configuration when it is present.
+    pub fn new(accel: Option<accel::ChipConfig>) -> Engine {
+        Engine {
+            setup: preset_setup("0_100_kmh").expect("preset"),
+            run: None,
+            done: false,
+            active: false,
+            speed: SpeedStats::default(),
+            last_fix: None,
+            last_pt: None,
+            times: VecDeque::new(),
+            gps_g: VecDeque::new(),
+            model: Model::new(accel.is_some()),
+            accel_cfg: accel,
+            acc_since_fix: Vec::new(),
+            offsets: VecDeque::new(),
+            trig: None,
+            moving_heading: None,
+            line: None,
+            lap: None,
+            session: Vec::new(),
+            session_stride: 1,
+            session_skip: 0,
+            recent: VecDeque::new(),
+            last_local: None,
+            last_result_id: None,
+        }
+    }
+
+    /// Whether something holds performance mode (10 Hz GPS, accelerometer, samples).
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    /// Performance mode needs the sensors: a hold is live, or a test or lap session runs.
+    pub fn wants_sensors(&self) -> bool {
+        self.active || self.run.is_some() || self.lap.is_some()
+    }
+
+    /// Something holds performance mode (or nothing does any more).
+    pub fn set_active(&mut self, on: bool) {
+        self.active = on;
+        if !on && !self.wants_sensors() {
+            self.times.clear();
+        }
+    }
+
+    /// The newest saved result.
+    pub fn set_last_result(&mut self, id: String) {
+        self.last_result_id = Some(id);
+    }
+
+    // ------------------------------------------------------------------ commands
+
+    /// `PUT /performance/test`: replaces the setup (cancels an armed test).
+    pub fn set_setup(&mut self, mut s: TestSetup) -> Result<TestSetup, CmdError> {
+        if let Some(id) = s.preset.clone().filter(|p| p != "custom") {
+            let Some(p) = preset_setup(&id) else {
+                return Err(err("invalid_value", format!("unknown preset {id}")));
+            };
+            let rollout = s.rollout;
+            let (trig, g) = (s.trigger.clone(), s.accel_trigger_g);
+            s = p;
+            s.rollout = rollout && s.start_speed_mps <= 0.0;
+            if s.kind == kind::DECEL {
+                s.trigger = trig.or(s.trigger);
+                s.accel_trigger_g = g;
+            }
+        } else {
+            s.preset = Some("custom".into());
+        }
+        s.validate().map_err(|m| err("invalid_value", m))?;
+        self.setup = s.clone();
+        self.run = None;
+        self.done = false;
+        Ok(s)
+    }
+
+    /// The setup.
+    pub fn setup(&self) -> &TestSetup {
+        &self.setup
+    }
+
+    /// Arms the current setup (or `s` first). A lap session must be stopped first.
+    pub fn arm(&mut self, s: Option<TestSetup>) -> Result<(), CmdError> {
+        if self.lap.is_some() {
+            return Err(err("busy", "stop the lap session first"));
+        }
+        if let Some(s) = s {
+            self.set_setup(s)?;
+        }
+        let mut r = Run::new(self.setup.clone(), self.model.axis_learned());
+        if let Some(p) = self.last_pt {
+            // Prime the phase with the latest fix (no start can happen on one point).
+            r.on_point(p, None);
+        }
+        self.run = Some(r);
+        self.done = false;
+        Ok(())
+    }
+
+    /// Cancels an armed or running test.
+    pub fn cancel(&mut self) {
+        self.run = None;
+        self.done = false;
+    }
+
+    /// Resets max/avg speed and trip distance.
+    pub fn speed_reset(&mut self) {
+        self.speed = SpeedStats::default();
+    }
+
+    /// Sets the start/finish line from the current position and heading (heading from the
+    /// last fix moving faster than 3 m/s within 5 s).
+    pub fn line_here(&mut self, width_m: Option<f64>) -> Result<LapLine, CmdError> {
+        let f = self
+            .last_fix
+            .as_ref()
+            .filter(|f| f.valid)
+            .ok_or_else(|| err("no_fix", "GPS has no fix"))?;
+        let (lat, lon) = f
+            .lat
+            .zip(f.lon)
+            .ok_or_else(|| err("no_fix", "no position"))?;
+        let heading = self
+            .moving_heading
+            .filter(|(t, _)| f.t() - t <= 5.0)
+            .map(|(_, h)| h)
+            .ok_or_else(|| err("no_heading", "drive across the line to set it"))?;
+        self.set_line(LapLine {
+            lat,
+            lon,
+            heading_deg: heading.rem_euclid(360.0),
+            width_m: width_m.unwrap_or(lap::DEFAULT_WIDTH_M),
+        })
+    }
+
+    /// Sets the line explicitly.
+    pub fn set_line(&mut self, l: LapLine) -> Result<LapLine, CmdError> {
+        l.validate().map_err(|m| err("invalid_value", m))?;
+        if self.lap.is_some() {
+            return Err(err("busy", "stop the lap session first"));
+        }
+        self.line = Some(l.clone());
+        Ok(l)
+    }
+
+    /// Removes the line.
+    pub fn clear_line(&mut self) -> Result<(), CmdError> {
+        if self.lap.is_some() {
+            return Err(err("busy", "stop the lap session first"));
+        }
+        self.line = None;
+        Ok(())
+    }
+
+    /// The line.
+    pub fn line(&self) -> Option<&LapLine> {
+        self.line.as_ref()
+    }
+
+    /// Starts a lap session on the line (cancels an armed test).
+    pub fn lap_start(&mut self) -> Result<(), CmdError> {
+        let l = self
+            .line
+            .clone()
+            .ok_or_else(|| err("no_line", "set the start/finish line first"))?;
+        if self.lap.is_some() {
+            return Ok(());
+        }
+        self.run = None;
+        self.done = false;
+        self.lap = Some(LapTimer::new(l, fmt_time));
+        self.session.clear();
+        self.session_stride = 1;
+        self.session_skip = 0;
+        Ok(())
+    }
+
+    /// Stops the lap session; returns it for saving when it has a lap.
+    pub fn lap_stop(&mut self) -> Option<Saved> {
+        let t = self.lap.take()?;
+        let saved = self.session_saved(&t, false);
+        self.session.clear();
+        saved
+    }
+
+    /// Uses a lap of a saved session as the reference (`None`: the session's best).
+    pub fn set_reference(&mut self, r: Option<Reference>) -> Result<(), CmdError> {
+        let t = self
+            .lap
+            .as_mut()
+            .ok_or_else(|| err("no_session", "start a lap session first"))?;
+        t.set_reference(r);
+        Ok(())
+    }
+
+    /// The best lap's distance → time table (to store with the session).
+    pub fn best_table(&self) -> Option<Vec<(f64, f64)>> {
+        self.lap
+            .as_ref()
+            .and_then(|t| t.best_table().map(<[_]>::to_vec))
+    }
+
+    // ------------------------------------------------------------------ inputs
+
+    /// A GPS fix that arrived at monotonic time `mono` (seconds); `local_now` is the camera's
+    /// wall clock then (Unix seconds of local time, as clip names use).
+    pub fn on_fix(&mut self, f: &Fix, mono: f64, local_now: Option<i64>) -> Vec<Out> {
+        let t = f.t();
+        if self.last_fix.as_ref().is_some_and(|l| t <= l.t()) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let Some(l) = local_now {
+            self.last_local = Some((t, l));
+        }
+        // GPS time ↔ monotonic offset: the smallest arrival delay of the last 20 fixes.
+        self.offsets.push_back(mono - t);
+        if self.offsets.len() > 20 {
+            self.offsets.pop_front();
+        }
+        self.times.push_back(t);
+        while self.times.front().is_some_and(|x| t - x > 2.0) {
+            self.times.pop_front();
+        }
+        let p = Pt {
+            t,
+            v: f.speed_mps,
+            valid: f.valid,
+            sats: f.satellites,
+            hdop: f.hdop,
+        };
+        // g from GPS (speed change), smoothed over three fix intervals.
+        let gg = self
+            .last_pt
+            .filter(|a| a.valid && p.valid && t - a.t <= 1.0)
+            .and_then(|a| accel::gps_g(a.v, p.v, t - a.t));
+        if let Some(g) = gg {
+            self.gps_g.push_back(g);
+            if self.gps_g.len() > 3 {
+                self.gps_g.pop_front();
+            }
+        } else {
+            self.gps_g.clear();
+        }
+        let gps_g_smooth = (!self.gps_g.is_empty())
+            .then(|| self.gps_g.iter().sum::<f64>() / self.gps_g.len() as f64);
+        // Accelerometer: mean of the samples since the previous fix.
+        let n = self.acc_since_fix.len();
+        let acc_mean = (n > 0).then(|| {
+            let s = self
+                .acc_since_fix
+                .iter()
+                .fold([0.0; 3], |s, a| [s[0] + a[0], s[1] + a[1], s[2] + a[2]]);
+            [s[0] / n as f64, s[1] / n as f64, s[2] / n as f64]
+        });
+        self.acc_since_fix.clear();
+        if let (Some(a), Some(g)) = (acc_mean, gg)
+            && let Some(h) = self.model.horizontal(a)
+        {
+            let was = self.model.axis_learned();
+            self.model.learn(h, g, p.v);
+            if self.model.axis_learned() != was
+                && let Some(r) = self.run.as_mut()
+            {
+                r.set_axis_ready(true);
+            }
+        }
+        let accel_g = acc_mean.and_then(|a| self.model.long_lat(a));
+        let (g_long, g_lat, g_src) = match accel_g {
+            Some((lo, la)) => (Some(lo), Some(la), Some("accel")),
+            None => (gps_g_smooth, None, gps_g_smooth.map(|_| "gps")),
+        };
+        if f.valid && f.speed_mps > 3.0 {
+            self.moving_heading = f.heading_deg.map(|h| (t, h));
+        }
+        // Speed stats.
+        if p.valid {
+            if let Some(a) = self.speed.last.filter(|a| a.valid && t - a.t <= 2.0) {
+                self.speed.dist += kin::distance(&[a, p], a.t, t);
+                if p.v > run::STILL_MPS || a.v > run::STILL_MPS {
+                    self.speed.moving_s += t - a.t;
+                }
+            }
+            self.speed.max = self.speed.max.max(p.v);
+            self.speed.last = Some(p);
+        }
+        let row = Row {
+            t,
+            valid: f.valid,
+            lat: f.lat,
+            lon: f.lon,
+            speed_mps: f.speed_mps,
+            heading_deg: f.heading_deg,
+            alt_m: f.alt_m,
+            sats: f.satellites,
+            hdop: f.hdop,
+            g_long,
+        };
+        self.recent.push_back(row);
+        while self.recent.len() > RECENT_ROWS {
+            self.recent.pop_front();
+        }
+        // Test.
+        if let Some(r) = self.run.as_mut() {
+            let before = r.phase();
+            if let Some(o) = r.on_point(p, g_long) {
+                let saved = self.test_saved(&o);
+                self.done = true;
+                out.push(Out::Save(Box::new(saved)));
+            } else if r.phase() != before && matches!(r.phase(), Phase::Armed | Phase::Running) {
+                self.done = false;
+            }
+        }
+        // Lap session.
+        if self.lap.is_some() {
+            self.push_session_row(row);
+            if let (Some(lat), Some(lon)) = (f.lat, f.lon)
+                && let Some(t) = self.lap.as_mut()
+                && let Some(l) = t.on_point(LapPt { pt: p, lat, lon })
+            {
+                out.push(Out::LapDone(l));
+                let t = self.lap.take().expect("lap");
+                if let Some(s) = self.session_saved(&t, true) {
+                    out.push(Out::Save(Box::new(s)));
+                }
+                self.lap = Some(t);
+            }
+        }
+        self.last_fix = Some(f.clone());
+        self.last_pt = Some(p);
+        if self.active || self.run.is_some() || self.lap.is_some() {
+            let live = LiveSample {
+                time: fmt_time(t),
+                valid: f.valid,
+                speed_mps: f.speed_mps,
+                heading_deg: f.heading_deg.filter(|_| f.speed_mps > 1.0),
+                lat: f.lat,
+                lon: f.lon,
+                satellites: f.satellites,
+                rate_hz: self.rate_hz(),
+                g_long: g_long.map(round3),
+                g_lat: g_lat.map(round3),
+                g_source: g_src.map(str::to_string),
+                max_speed_mps: self.speed.max,
+                avg_speed_mps: if self.speed.moving_s > 0.0 {
+                    self.speed.dist / self.speed.moving_s
+                } else {
+                    0.0
+                },
+                trip_distance_m: self.speed.dist,
+                trip_time_s: self.speed.moving_s,
+                run: self.run.as_ref().and_then(Run::live),
+                lap: self
+                    .lap
+                    .as_ref()
+                    .filter(|t| t.state() == LapState::Timing)
+                    .map(LapTimer::live),
+            };
+            out.push(Out::Sample(Box::new(live)));
+        }
+        out
+    }
+
+    /// An accelerometer sample (g, chip axes) read at monotonic time `mono`.
+    pub fn on_accel(&mut self, a: [f64; 3], mono: f64) {
+        let standing = self
+            .last_fix
+            .as_ref()
+            .is_some_and(|f| f.valid && f.speed_mps < run::STILL_MPS);
+        self.model.on_sample(a, standing);
+        if self.acc_since_fix.len() < 256 {
+            self.acc_since_fix.push(a);
+        }
+        // The deceleration trigger: two samples in a row past the threshold.
+        let Some(r) = self.run.as_mut() else {
+            self.trig = None;
+            return;
+        };
+        if r.setup().kind != kind::DECEL
+            || r.setup().trigger() != "accel"
+            || r.phase() != Phase::Armed
+        {
+            self.trig = None;
+            return;
+        }
+        let thr = r.setup().accel_trigger_g();
+        match self.model.long_lat(a) {
+            Some((lo, _)) if lo <= -thr => match self.trig {
+                Some(first) => {
+                    if let Some(off) = self.offsets.iter().copied().reduce(f64::min) {
+                        r.on_decel_trigger(first - off);
+                    }
+                    self.trig = None;
+                }
+                None => self.trig = Some(mono),
+            },
+            _ => self.trig = None,
+        }
+    }
+
+    /// Measured fix rate over the last 2 s.
+    pub fn rate_hz(&self) -> f64 {
+        match (self.times.front(), self.times.back()) {
+            (Some(a), Some(b)) if b > a => (self.times.len() - 1) as f64 / (b - a),
+            _ => 0.0,
+        }
+    }
+
+    // ------------------------------------------------------------------ state
+
+    /// The `performance` section.
+    pub fn section(&self) -> PerformanceSection {
+        let (state, waiting) = if !self.wants_sensors() {
+            ("inactive", None)
+        } else {
+            match self.run.as_ref().map(Run::phase) {
+                Some(Phase::Running) => ("running", None),
+                Some(Phase::Armed) => ("armed", None),
+                Some(Phase::Waiting(w)) if self.done => ("done", Some(w)),
+                Some(Phase::Waiting(w)) => ("waiting", Some(w)),
+                None => ("idle", None),
+            }
+        };
+        let rate = self.rate_hz();
+        let f = self.last_fix.as_ref();
+        let fresh = f.filter(|_| self.times.len() >= 2 || rate > 0.0);
+        let gps = PerfGpsSection {
+            rate_hz: Some((rate * 2.0).round() / 2.0),
+            fix: Some(fresh.map_or("none", Fix::fix_name).into()),
+            satellites: fresh.and_then(|f| f.satellites),
+            quality: Some(self.gps_quality().into()),
+        };
+        let accel = PerfAccelSection {
+            state: Some(
+                match self.model.state() {
+                    AccelState::Absent => "absent",
+                    AccelState::Calibrating => "calibrating",
+                    AccelState::Ready => "ready",
+                }
+                .into(),
+            ),
+            range_g: self.accel_cfg.map(|c| c.range_g),
+            rate_hz: self.accel_cfg.map(|c| c.rate_hz),
+            axis_learned: Some(self.model.axis_learned()),
+        };
+        let lap = match &self.lap {
+            Some(t) => {
+                let r = t.reference();
+                PerfLapSection {
+                    state: Some(
+                        match t.state() {
+                            LapState::Waiting => "waiting",
+                            LapState::Timing => "timing",
+                        }
+                        .into(),
+                    ),
+                    line: Some(t.line().clone()),
+                    laps: Some(t.laps().len() as u32),
+                    last_lap_s: t.laps().last().map(|l| l.time_s),
+                    best_lap_s: t.best_s(),
+                    reference_lap_s: r.as_ref().map(|r| r.time_s),
+                    reference: r.map(|r| r.source.to_string()),
+                }
+            }
+            None => PerfLapSection {
+                state: Some("off".into()),
+                line: self.line.clone(),
+                ..Default::default()
+            },
+        };
+        PerformanceSection {
+            state: Some(state.into()),
+            waiting_for: waiting.map(str::to_string),
+            test: Some(self.setup.clone()),
+            gps: Some(gps),
+            accel: Some(accel),
+            lap: Some(lap),
+            last_result_id: self.last_result_id.clone(),
+        }
+    }
+
+    /// `good`, `fair`, `poor` or `none` for the current GPS (API.md §17.4, applied to the last
+    /// 2 s).
+    pub fn gps_quality(&self) -> &'static str {
+        let Some(f) = self.last_fix.as_ref().filter(|f| f.valid) else {
+            return "none";
+        };
+        if self.times.len() < 2 {
+            return "none";
+        }
+        let rate = self.rate_hz();
+        let sats = f.satellites.unwrap_or(0);
+        let hdop = f.hdop.unwrap_or(99.0);
+        if rate >= 8.0 && sats >= 6 && hdop <= 2.0 {
+            "good"
+        } else if rate >= 1.8 && sats >= 5 && hdop <= 4.0 {
+            "fair"
+        } else {
+            "poor"
+        }
+    }
+
+    // ------------------------------------------------------------------ results
+
+    fn local_at(&self, t: f64) -> Option<String> {
+        self.last_local
+            .map(|(tl, l)| fmt_local(l - (tl - t).round() as i64))
+    }
+
+    fn push_session_row(&mut self, r: Row) {
+        if self.session_skip > 0 {
+            self.session_skip -= 1;
+            return;
+        }
+        self.session.push(r);
+        self.session_skip = self.session_stride - 1;
+        if self.session.len() >= SESSION_ROWS {
+            // Thin: keep every other row and halve the rate from now on.
+            let mut i = 0;
+            self.session.retain(|_| {
+                i += 1;
+                i % 2 == 1
+            });
+            self.session_stride *= 2;
+        }
+    }
+
+    fn test_saved(&self, o: &run::Outcome) -> Saved {
+        let rows: Vec<Row> = self
+            .recent
+            .iter()
+            .filter(|r| r.t >= o.t_start - run::PRE_S && r.t <= o.t_end + 0.5)
+            .copied()
+            .collect();
+        let summary = ResultSummary {
+            id: String::new(),
+            kind: self.setup.kind.clone(),
+            test: Some(self.setup.clone()),
+            started_at: fmt_time(o.t_start),
+            local_time: self.local_at(o.t_start),
+            time_s: Some(round3(o.time_s)),
+            distance_m: Some(round2(o.distance_m)),
+            start_speed_mps: Some(round3(o.start_speed_mps)),
+            mfdd_mps2: o.mfdd_mps2.map(round2),
+            corrected_distance_m: o.corrected_distance_m.map(round2),
+            peak_g: o.peak_g.map(round2),
+            quality: o.quality.level.into(),
+            quality_notes: o.quality.notes.iter().map(|s| s.to_string()).collect(),
+            rate_hz: round2(o.quality.rate_hz),
+            max_gap_s: round3(o.quality.max_gap_s),
+            min_satellites: o.quality.min_sats,
+            max_hdop: o.quality.max_hdop,
+            laps: None,
+            clip_ids: Vec::new(),
+        };
+        Saved {
+            detail: ResultDetail {
+                summary,
+                ..Default::default()
+            },
+            rows,
+            t0: o.t_start,
+            session_open: false,
+        }
+    }
+
+    fn session_saved(&self, t: &LapTimer, open: bool) -> Option<Saved> {
+        let laps = t.laps();
+        let first = laps.first()?;
+        let t0 = parse_time(&first.started_at)?;
+        let pts: Vec<Pt> = self.session.iter().map(Row::pt).collect();
+        let end = t0 + laps.iter().map(|l| l.time_s).sum::<f64>();
+        let q = kin::quality(&pts, t0, end);
+        let summary = ResultSummary {
+            id: String::new(),
+            kind: kind::LAP.into(),
+            test: None,
+            started_at: first.started_at.clone(),
+            local_time: self.local_at(t0),
+            time_s: t.best_s().map(round3),
+            distance_m: Some(round2(laps.iter().map(|l| l.distance_m).sum())),
+            start_speed_mps: None,
+            mfdd_mps2: None,
+            corrected_distance_m: None,
+            peak_g: None,
+            quality: q.level.into(),
+            quality_notes: q.notes.iter().map(|s| s.to_string()).collect(),
+            rate_hz: round2(q.rate_hz),
+            max_gap_s: round3(q.max_gap_s),
+            min_satellites: q.min_sats,
+            max_hdop: q.max_hdop,
+            laps: Some(laps.len() as u32),
+            clip_ids: Vec::new(),
+        };
+        Some(Saved {
+            detail: ResultDetail {
+                summary,
+                laps_list: laps.to_vec(),
+                line: Some(t.line().clone()),
+                trace: Vec::new(),
+            },
+            rows: self
+                .session
+                .iter()
+                .filter(|r| r.t >= t0 - 2.0)
+                .copied()
+                .collect(),
+            t0,
+            session_open: open,
+        })
+    }
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// The trace of a saved result, relative to `t0`, at most `max` points (evenly downsampled).
+pub fn trace(rows: &[Row], t0: f64, max: usize) -> Vec<TracePoint> {
+    let pts: Vec<Pt> = rows.iter().map(Row::pt).collect();
+    let all: Vec<TracePoint> = rows
+        .iter()
+        .map(|r| {
+            let d = if r.t >= t0 {
+                kin::distance(&pts, t0, r.t)
+            } else {
+                -kin::distance(&pts, r.t, t0)
+            };
+            TracePoint {
+                t_s: round3(r.t - t0),
+                speed_mps: round3(r.speed_mps),
+                distance_m: round2(d),
+                lat: r.lat,
+                lon: r.lon,
+                heading_deg: r.heading_deg,
+                g_long: r.g_long.map(round3),
+            }
+        })
+        .collect();
+    dtt_core::media::downsample(&all, max)
+}
+
+/// The distance → time table of lap `n` (1-based) of a saved session, for use as a reference.
+pub fn lap_reference(detail: &ResultDetail, rows: &[Row], n: u32) -> Option<Reference> {
+    let lap = detail.laps_list.iter().find(|l| l.n == n)?;
+    let t0 = parse_time(&lap.started_at)?;
+    let t1 = t0 + lap.time_s;
+    let pts: Vec<Pt> = rows.iter().map(Row::pt).collect();
+    let mut table = vec![(0.0, 0.0)];
+    for r in rows.iter().filter(|r| r.t > t0 && r.t < t1) {
+        table.push((kin::distance(&pts, t0, r.t), r.t - t0));
+    }
+    table.push((lap.distance_m, lap.time_s));
+    Some(Reference {
+        time_s: lap.time_s,
+        source: "result",
+        table,
+    })
+}
+
+/// g as m/s² (for display helpers).
+pub fn g_to_mps2(g: f64) -> f64 {
+    g * G
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nmea::Fix;
+
+    fn fix(t: f64, v: f64) -> Fix {
+        Fix {
+            t_ms: (t * 1000.0).round() as i64,
+            dated: true,
+            valid: true,
+            lat: Some(52.0),
+            lon: Some(13.0 + (t - T0) * 1e-5),
+            speed_mps: v,
+            heading_deg: Some(90.0),
+            satellites: Some(12),
+            hdop: Some(0.7),
+            alt_m: Some(40.0),
+            fix_type: Some(3),
+        }
+    }
+
+    const T0: f64 = 1_797_584_400.0;
+
+    #[test]
+    fn times_format() {
+        assert_eq!(fmt_time(T0 + 0.25), "2026-12-18T09:00:00.250Z");
+        assert_eq!(fmt_local(1_797_584_400), "2026-12-18T09:00:00");
+        assert_eq!(parse_time("2026-12-18T09:00:00.250Z"), Some(T0 + 0.25));
+        assert_eq!(parse_time("2026-12-18T09:00:00Z"), Some(T0));
+        assert_eq!(parse_time("2026-12-18T09:00:00.Z"), None);
+    }
+
+    #[test]
+    fn a_test_through_the_engine() {
+        let mut e = Engine::new(None);
+        assert_eq!(e.section().state.as_deref(), Some("inactive"));
+        e.set_active(true);
+        e.arm(None).unwrap();
+        assert_eq!(e.section().state.as_deref(), Some("waiting"));
+        let mut saved = vec![];
+        let mut samples = 0;
+        let mut t = T0;
+        let mut v: f64 = 0.0;
+        for i in 0..200 {
+            if i > 20 {
+                v = (v + 0.5).min(30.0); // 5 m/s²
+            }
+            for o in e.on_fix(
+                &fix(t, v),
+                t - T0 + 0.05,
+                Some(1_797_588_000 + (t - T0) as i64),
+            ) {
+                match o {
+                    Out::Save(s) => saved.push(s),
+                    Out::Sample(_) => samples += 1,
+                    Out::LapDone(_) => {}
+                }
+            }
+            if i == 10 {
+                assert_eq!(e.section().state.as_deref(), Some("armed"));
+            }
+            t += 0.1;
+        }
+        assert_eq!(samples, 200);
+        assert_eq!(saved.len(), 1);
+        let s = &saved[0].detail.summary;
+        assert!(
+            (s.time_s.unwrap() - 100.0 / 3.6 / 5.0).abs() < 0.002,
+            "{s:?}"
+        );
+        assert_eq!(s.quality, "good");
+        assert!(
+            s.local_time
+                .as_deref()
+                .unwrap()
+                .starts_with("2026-12-18T10:00:0")
+        );
+        assert!(
+            s.started_at.starts_with("2026-12-18T09:00:02."),
+            "{}",
+            s.started_at
+        );
+        let sec = e.section();
+        assert_eq!(sec.state.as_deref(), Some("done"));
+        assert_eq!(sec.waiting_for.as_deref(), Some("stop"));
+        assert_eq!(sec.gps.unwrap().quality.as_deref(), Some("good"));
+        let tr = trace(&saved[0].rows, saved[0].t0, 2000);
+        assert!(tr.first().unwrap().t_s < 0.0);
+        let at_end = tr
+            .iter()
+            .rev()
+            .find(|p| p.t_s <= s.time_s.unwrap())
+            .unwrap();
+        assert!((at_end.distance_m - s.distance_m.unwrap()).abs() < 2.0);
+        // max/avg speed.
+        let live = e
+            .on_fix(&fix(t, 30.0), 100.0, None)
+            .into_iter()
+            .find_map(|o| match o {
+                Out::Sample(s) => Some(s),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(live.max_speed_mps, 30.0);
+        assert!(live.avg_speed_mps > 10.0 && live.avg_speed_mps < 30.0);
+        assert_eq!(live.g_source.as_deref(), Some("gps"));
+    }
+
+    #[test]
+    fn line_needs_fix_and_heading() {
+        let mut e = Engine::new(None);
+        assert_eq!(e.line_here(None).unwrap_err().code, "no_fix");
+        e.on_fix(&fix(T0, 0.0), 0.0, None);
+        assert_eq!(e.line_here(None).unwrap_err().code, "no_heading");
+        e.on_fix(&fix(T0 + 0.1, 10.0), 0.1, None);
+        let l = e.line_here(None).unwrap();
+        assert_eq!(l.heading_deg, 90.0);
+        assert_eq!(e.lap_stop(), None);
+        e.lap_start().unwrap();
+        assert_eq!(e.arm(None).unwrap_err().code, "busy");
+        assert_eq!(e.section().lap.unwrap().state.as_deref(), Some("waiting"));
+    }
+
+    #[test]
+    fn presets_resolve_and_custom_is_checked() {
+        let mut e = Engine::new(None);
+        let s = e
+            .set_setup(TestSetup {
+                kind: "decel".into(),
+                preset: Some("60_0_mph".into()),
+                start_speed_mps: 0.0,
+                end_speed_mps: 0.0,
+                rollout: false,
+                trigger: Some("accel".into()),
+                accel_trigger_g: Some(0.4),
+                unit: None,
+            })
+            .unwrap();
+        assert!((s.start_speed_mps - 26.8224).abs() < 1e-9);
+        assert_eq!(s.trigger.as_deref(), Some("accel"));
+        let bad = e.set_setup(TestSetup {
+            kind: "accel".into(),
+            preset: None,
+            start_speed_mps: 10.0,
+            end_speed_mps: 5.0,
+            rollout: false,
+            trigger: None,
+            accel_trigger_g: None,
+            unit: None,
+        });
+        assert_eq!(bad.unwrap_err().code, "invalid_value");
+    }
+}

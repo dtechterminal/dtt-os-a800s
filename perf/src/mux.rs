@@ -1,0 +1,235 @@
+//! GPS sharing between the stock recorder and Performance mode (API.md §17.8, DECISIONS
+//! D20): the pure parts. The runtime that owns the UART and the pty is [`crate::muxd`].
+//!
+//! - [`Decimator`] passes cardv only the epochs it always saw: those stamped `.000` and `.500`
+//!   (the chip's default 2 Hz). Untimed sentences (GSA, GSV, TXT, VTG) follow the decision of
+//!   the timed sentence before them; `TXT` always passes (antenna and chip messages). At 2 Hz
+//!   it passes everything.
+//! - [`rate_command`] builds the CASIC `$PCAS02` rate command. `$PCAS00` (save to flash) is
+//!   never sent, so a power cycle restores the chip's default.
+//! - [`CardvFilter`] splits what cardv writes to its pty into lines and drops `$PCAS00` and
+//!   `$PCAS02` (the rate belongs to the mux); the rest goes to the chip.
+
+use crate::nmea;
+
+/// Epoch period cardv keeps (the chip's default rate).
+pub const KEEP_PERIOD_MS: u32 = 500;
+
+/// Rates the mux accepts from clients, Hz.
+pub const RATES_HZ: [u32; 3] = [2, 5, 10];
+
+/// `$PCAS02,<period ms>*hh\r\n` for `hz` (one of [`RATES_HZ`]).
+pub fn rate_command(hz: u32) -> Option<String> {
+    RATES_HZ
+        .contains(&hz)
+        .then(|| nmea::sentence(&format!("PCAS02,{}", 1000 / hz)))
+}
+
+/// Chooses which sentences reach cardv.
+#[derive(Debug)]
+pub struct Decimator {
+    keep: bool,
+    cur_tod: Option<u32>,
+    period_ms: u32,
+    /// Sentences passed / dropped (status counters).
+    pub passed: u64,
+    /// Sentences dropped.
+    pub dropped: u64,
+}
+
+impl Default for Decimator {
+    fn default() -> Self {
+        Decimator::new(KEEP_PERIOD_MS)
+    }
+}
+
+impl Decimator {
+    /// Keeps epochs whose time of day is a multiple of `period_ms`.
+    pub fn new(period_ms: u32) -> Decimator {
+        Decimator {
+            keep: true,
+            cur_tod: None,
+            period_ms: period_ms.max(1),
+            passed: 0,
+            dropped: 0,
+        }
+    }
+
+    /// Whether `line` goes to cardv.
+    pub fn pass(&mut self, line: &str) -> bool {
+        let k = nmea::kind(line);
+        if let Some(t) = nmea::time_of_day_ms(line)
+            && self.cur_tod != Some(t)
+        {
+            self.cur_tod = Some(t);
+            self.keep = t % self.period_ms == 0;
+        }
+        let pass = self.keep || k == Some("TXT");
+        if pass {
+            self.passed += 1;
+        } else {
+            self.dropped += 1;
+        }
+        pass
+    }
+}
+
+/// What to do with one line cardv wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardvWrite {
+    /// Send to the chip.
+    Forward(String),
+    /// Dropped (rate or save command); the reason for the log.
+    Dropped(String),
+}
+
+/// Splits cardv's writes into lines (at most 256 bytes each) and decides each one.
+#[derive(Debug, Default)]
+pub struct CardvFilter {
+    buf: Vec<u8>,
+}
+
+impl CardvFilter {
+    /// Feeds bytes; returns complete lines with their decision.
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<CardvWrite> {
+        let mut out = Vec::new();
+        for &b in bytes {
+            if b == b'\n' {
+                let line = String::from_utf8_lossy(&self.buf).trim_end().to_string();
+                self.buf.clear();
+                if !line.is_empty() {
+                    out.push(decide(&line));
+                }
+            } else if self.buf.len() < 256 {
+                self.buf.push(b);
+            }
+        }
+        out
+    }
+}
+
+fn decide(line: &str) -> CardvWrite {
+    match nmea::kind(line) {
+        Some("PCAS00") => CardvWrite::Dropped(format!("save to flash refused: {line}")),
+        Some("PCAS02") => CardvWrite::Dropped(format!("rate belongs to the mux: {line}")),
+        _ => CardvWrite::Forward(format!("{line}\r\n")),
+    }
+}
+
+/// Splits a byte stream into NMEA lines (CR LF or LF), dropping lines over 120 bytes and
+/// anything not starting with `$` (line noise at power-up).
+#[derive(Debug, Default)]
+pub struct LineSplitter {
+    buf: Vec<u8>,
+    overlong: bool,
+}
+
+impl LineSplitter {
+    /// Feeds bytes; calls `f` with each complete line (without the line ending).
+    pub fn push(&mut self, bytes: &[u8], mut f: impl FnMut(&str)) {
+        for &b in bytes {
+            if b == b'$' {
+                // A `$` always starts a sentence: drop whatever came before it.
+                self.buf.clear();
+                self.overlong = false;
+            }
+            if b == b'\n' {
+                if !self.overlong
+                    && let Ok(s) = std::str::from_utf8(&self.buf)
+                {
+                    let s = s.trim_end_matches('\r');
+                    if s.starts_with('$') {
+                        f(s);
+                    }
+                }
+                self.buf.clear();
+                self.overlong = false;
+            } else if self.buf.len() >= 120 {
+                self.overlong = true;
+            } else {
+                self.buf.push(b);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn epoch(t: &str) -> Vec<String> {
+        vec![
+            nmea::sentence(&format!("GNRMC,{t},V,,,,,,,191226,,,N,V")),
+            nmea::sentence(&format!("GNGGA,{t},,,,,0,00,25.5,,,,,,")),
+            nmea::sentence(&format!("GNGLL,,,,,{t},V,N")),
+            nmea::sentence("GNGSA,A,1,,,,,,,,,,,,,25.5,25.5,25.5,1"),
+            nmea::sentence("GPGSV,1,1,00,0"),
+        ]
+    }
+
+    #[test]
+    fn ten_hz_becomes_two_hz() {
+        let mut d = Decimator::default();
+        let mut kept = vec![];
+        for i in 0..20 {
+            let t = format!("1015{:02}.{}00", i / 10, i % 10);
+            for l in epoch(&t) {
+                if d.pass(&l) {
+                    kept.push(l);
+                }
+            }
+        }
+        // 20 epochs at 10 Hz = 2 s → 4 epochs of 5 sentences.
+        assert_eq!(kept.len(), 20);
+        let times: Vec<u32> = kept
+            .iter()
+            .filter_map(|l| nmea::time_of_day_ms(l))
+            .collect();
+        assert!(times.iter().all(|t| t % 500 == 0), "{times:?}");
+        assert_eq!(d.dropped, 80);
+    }
+
+    #[test]
+    fn two_hz_passes_everything_and_txt_always() {
+        let mut d = Decimator::default();
+        for t in ["101500.000", "101500.500", "101501.000"] {
+            for l in epoch(t) {
+                assert!(d.pass(&l));
+            }
+        }
+        assert!(!d.pass(&nmea::sentence("GNRMC,101501.100,V,,,,,,,191226,,,N,V")));
+        assert!(d.pass(&nmea::sentence("GPTXT,01,01,01,ANTENNA OPEN")));
+        assert!(!d.pass(&nmea::sentence("GPGSV,1,1,00,0")));
+    }
+
+    #[test]
+    fn rate_commands() {
+        assert_eq!(rate_command(10).unwrap(), "$PCAS02,100*1E\r\n");
+        assert_eq!(rate_command(2).unwrap(), "$PCAS02,500*1A\r\n");
+        assert!(rate_command(25).is_none());
+    }
+
+    #[test]
+    fn cardv_writes() {
+        let mut f = CardvFilter::default();
+        let out = f.push(b"$PCAS02,1000*2E\r\n$PCAS00*01\r\n$PCAS06,0*1B\r\npartial");
+        assert!(matches!(out[0], CardvWrite::Dropped(_)));
+        assert!(matches!(out[1], CardvWrite::Dropped(_)));
+        assert_eq!(out[2], CardvWrite::Forward("$PCAS06,0*1B\r\n".into()));
+        assert_eq!(out.len(), 3);
+        assert_eq!(f.push(b"\n").len(), 1);
+    }
+
+    #[test]
+    fn splitter() {
+        let mut s = LineSplitter::default();
+        let mut got = vec![];
+        s.push(b"\x00\xff$GNRMC,1*00\r\n$GN", |l| got.push(l.to_string()));
+        s.push(b"GGA,2*00\nnoise\n", |l| got.push(l.to_string()));
+        let mut long = vec![b'A'; 200];
+        long[0] = b'$';
+        s.push(&long, |l| got.push(l.to_string()));
+        s.push(b"\n$OK*00\n", |l| got.push(l.to_string()));
+        assert_eq!(got, ["$GNRMC,1*00", "$GNGGA,2*00", "$OK*00"]);
+    }
+}
