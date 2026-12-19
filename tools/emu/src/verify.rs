@@ -299,8 +299,10 @@ pub(crate) fn sh(q: &mut Qemu, cmd: &str) -> (i32, String) {
 /// under QEMU they crash-loop, and every cardv restart reruns the bring-up; that
 /// saturates the emulated CPU and each console command then takes minutes. The
 /// image is not changed; the report notes that these services were stopped.
-/// A debug image (`DTT_DEBUG_SDLOG=1`) first lets cardv run to its first exit,
-/// so its SD boot log shows what cardv printed and how it ended.
+/// A debug image (`DTT_DEBUG_SDLOG=1`) is parked the same way: the stock cardv of the current
+/// vendor image no longer crashes early (exit 139) but runs until its own UI authorization check
+/// reboots the emulated board, about 27 s in, so waiting for its exit broke every later check
+/// (lab9, lab16a). Its SD boot log still shows what cardv printed and how it ended (stopped).
 ///
 /// With `boot_tiers`, cardv is stopped only once camweb has started, so this checks the
 /// fallback of the normal order: camweb's first start comes after cardv's (`after`) and waits
@@ -308,14 +310,6 @@ pub(crate) fn sh(q: &mut Qemu, cmd: &str) -> (i32, String) {
 /// tiers"). cardv cannot record under QEMU, as on a camera without a card. The third boot
 /// checks the other case: cardv stopped before camweb's first start.
 fn park_hardware_services(q: &mut Qemu, r: &mut Report, debug_sdlog: bool, boot_tiers: bool) {
-    if debug_sdlog {
-        let t0 = std::time::Instant::now();
-        while !q.transcript().contains("cardv-wrapper: cardv exited")
-            && t0.elapsed() < Duration::from_secs(180)
-        {
-            std::thread::sleep(Duration::from_millis(500));
-        }
-    }
     let ctl = "dtt-supervisor --config /etc/dtt/services.toml ctl";
     let (_, waited) = sh(
         q,
@@ -501,10 +495,10 @@ fn check_first_sd_log(r: &mut Report, log: &str, secrets: &[String]) {
         .filter(|l| l.contains("cardv") || l.contains("check_UI"))
         .collect();
     r.check(
-        has(&svc, "[check_UI_authorization]ERROR: open mtd device failed")
-            && has(&svc, "cardv-wrapper: cardv exited (139)")
-            && has(&svc, "dtt-supervisor: cardv exited: Code(139)"),
-        "SD log: stock cardv's own output (check_UI_authorization) and its exit 139, through the supervisor's pty",
+        (has(&svc, "[check_UI_authorization]ERROR: open mtd device failed")
+            || has(&svc, "Ui auth error"))
+            && has(&svc, "cardv-wrapper: cardv exited ("),
+        "SD log: stock cardv's own output (its UI authorization check) and how it ended, through the supervisor's pty",
         &cardv.join("\n"),
     );
     let status = log

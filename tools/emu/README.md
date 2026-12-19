@@ -73,30 +73,33 @@ boot:
    services must run (no SIGILL from the `cortex-a7` build). cardv never
    records here, so Wi-Fi and camweb start when their gate times out (20 s);
    the updater must be stopped after boot (on demand) and run after
-   `ctl start updater`. If the vendor image
+   `ctl start updater`. The same for perfd (Performance): stopped after boot,
+   then `ctl start perfd` (as camweb asks) gives a running perfd with
+   `/tmp/perfd.sock` 0660 root:dtt-ctl that answers `perfd ctl status`. The
+   shipping cardv exec has `--gps-mux`; QEMU has no GPS chip, so the mux must
+   fall back (cardv keeps the UART) and leave no link or moved node. If the vendor image
    has `/customer/.dtt/voice/en.dttvoice`, camweb's startup log must name it as
    the built-in pack (by sha256); if not, it must report none.
 5. `dtt-updater arm`.
 6. A clean reboot, then power-on 2 (our boot script if armed). `/data` must
    persist. A debug image (`DTT_DEBUG_SDLOG=1`, os/README.md) must have left
    `/dtt-log/boot-1.txt` on the card. It must hold the rcS steps, cardv's own
-   output and its exit 139, `ctl status`, the system snapshots, and none of
-   the camera's passphrases. With a debug image, cardv runs to its first exit
-   before it is stopped (step 4).
+   output and how it ended, cardv-wrapper's GPS mux line, `ctl status`, the
+   system snapshots, and none of the camera's passphrases. Before the reboot,
+   perfd must have exited on its own after 120 s idle and stayed stopped.
 7. A power cut during a `/data` write, then power-on 3. `/data` must mount. A
    debug image must have written `boot-1` to `boot-3`. cardv is stopped before
    camweb's first start here: camweb must still start (20 s fallback), restart,
-   and the updater must start on request, with cardv left stopped.
+   and the updater and perfd must start on request, with cardv left stopped.
 
 The card's logs are copied to `sdlog/` in the work directory.
 
-Known gap (follow-up, 19 Dec 2026): with a debug image, step 4 waits for cardv's exit 139
-before it stops cardv. With the current vendor image (no ADAS data) cardv no longer crashes
-early: it runs on until the stock UI authorization check reboots the emulated board ("Ui auth
-error", about 30 s in, the same as in `stock` mode). The console channel then breaks and every
-later check fails with "Broken pipe" (lab9 and lab16a runs). Booting the installed flash by hand
-with cardv stopped as soon as it runs shows the image itself fine. The harness should not wait
-for that exit; the authorization check itself stays untouched.
+Debug images (fixed 20 Dec 2026): step 4 used to wait for cardv's exit 139 before parking it.
+The current vendor image's cardv (no ADAS data) no longer crashes early; it runs until its UI
+authorization check reboots the emulated board, about 27 s in, which broke the console channel
+for every later check (lab9, lab16a). Debug images are now parked like normal ones, once camweb
+has started on its 20 s fallback, and the SD log check takes cardv's own output and any end
+the wrapper reports (`cardv exited (143)` when parked).
 
 ### The stock baseline
 
