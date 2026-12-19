@@ -76,6 +76,7 @@ class TripsViewModel(
         try {
             all = repo.trips()
             apply()
+            _ui.update { it.copy(loading = false, error = null) }
         } catch (e: CameraApiException) {
             _ui.update { it.copy(loading = false, error = "Couldn't read GPS logs (${e.code})") }
         }
@@ -89,7 +90,8 @@ class TripsViewModel(
     private fun apply() {
         val from = clock().minusSeconds(_ui.value.period.days * 86_400)
         val shown = all.filter { it.start > from }
-        _ui.update { it.copy(trips = shown, summary = Trips.summary(shown), loading = false, error = null) }
+        // A period change while the logs are still downloading keeps the spinner.
+        _ui.update { it.copy(trips = shown, summary = Trips.summary(shown)) }
     }
 }
 
@@ -115,7 +117,7 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
         Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             BigNumber(Format.km(ui.summary.distanceM), "Driven")
             BigNumber("${ui.summary.trips}", "Trips")
-            BigNumber("${ui.summary.hardBrakes}", "Hard brakes")
+            BigNumber(ui.summary.hardBrakes?.toString() ?: "–", "Hard brakes")
         }
         if (ui.loading) Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
         ui.error?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error) }
@@ -126,13 +128,14 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
                 InfoRow(
                     DttIcons.Route, "${t.from} → ${t.to}",
                     "${Format.dayTime(t.start.atZone(zone).toLocalDateTime())} · ${Format.km(t.distanceM)} · ${Format.minutes(t.durationS)}" +
-                        if (t.hardBrakes > 0) " · ${t.hardBrakes} hard brake${if (t.hardBrakes == 1) "" else "s"}" else "",
+                        (t.hardBrakes?.takeIf { it > 0 }?.let { " · $it hard brake${if (it == 1) "" else "s"}" } ?: ""),
                     modifier = Modifier.clickable(onClickLabel = "Open trip") { onTrip(t) },
                 ) { Icon(DttIcons.ChevronRight, contentDescription = null) }
             }
         }
         Text(
-            "Worked out on this phone from the camera's GPS logs.",
+            "Worked out on this phone from the camera's GPS logs." +
+                if (ui.summary.hardBrakes == null && ui.trips.isNotEmpty()) " Hard brakes need the logs' speed, which this camera doesn't give in a known unit yet." else "",
             Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

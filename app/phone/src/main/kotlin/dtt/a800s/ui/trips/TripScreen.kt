@@ -70,7 +70,7 @@ fun TripScreen(vm: TripViewModel, onBack: () -> Unit) {
         map = { modifier, fit, attribution ->
             if (map != null && t != null) {
                 TrackMap(
-                    map, "Route from ${t.from} to ${t.to}, ${Format.km(t.distanceM)}, ${t.hardBrakes} hard brakes marked",
+                    map, "Route from ${t.from} to ${t.to}, ${Format.km(t.distanceM)}" + (t.hardBrakes?.let { ", $it hard brakes marked" } ?: ""),
                     modifier, fitPadding = fit, attributionPadding = attribution,
                 )
             }
@@ -90,7 +90,7 @@ fun TripScreen(vm: TripViewModel, onBack: () -> Unit) {
                 BigNumber(Format.km(t.distanceM), "Driven")
                 BigNumber(Format.minutes(t.durationS), "Time")
                 BigNumber(if (t.durationS > 0) "${(t.distanceM / t.durationS * 3.6).roundToInt()} km/h" else "–", "Average")
-                BigNumber("${t.hardBrakes}", "Hard brakes")
+                BigNumber(t.hardBrakes?.toString() ?: "–", "Hard brakes")
             }
             if (t.brakePoints.isNotEmpty()) {
                 SectionTitle("Hard braking")
@@ -104,7 +104,8 @@ fun TripScreen(vm: TripViewModel, onBack: () -> Unit) {
                 }
             }
             Text(
-                "Worked out on this phone from the camera's GPS logs. The ring marks the start, the filled dot the end.",
+                "Worked out on this phone from the camera's GPS logs. The ring marks the start, the filled dot the end." +
+                    if (t.hardBrakes == null) " Hard brakes need the logs' speed, which this camera doesn't give in a known unit yet." else "",
                 Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

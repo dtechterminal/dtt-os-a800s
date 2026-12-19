@@ -359,7 +359,12 @@ object CoreMapping {
 
     fun gpsLog(g: CoreGpsLog): GpsLog = GpsLog(g.name, g.sizeBytes.toLong(), instant(g.modifiedAt) ?: Instant.EPOCH)
 
-    fun gpsPoint(p: CoreGpsPoint): GpsLines.Line.Point = GpsLines.Line.Point(p.t, p.lat, p.lon, p.speed, p.heading, p.aux, p.clip)
+    /**
+     * The A800S log's `speed` unit is not settled (API Q8; the lab logs read in the thousands at
+     * city speeds), and [GpsLines.Line.Point.speed] means km/h: it is left out rather than shown or
+     * used for hard braking in a wrong unit. `ts` is UTC Unix seconds.
+     */
+    fun gpsPoint(p: CoreGpsPoint): GpsLines.Line.Point = GpsLines.Line.Point(p.t, p.lat, p.lon, null, p.heading, p.aux, p.clip)
 
     // ---- Incident packs (API §9.3) ----
 

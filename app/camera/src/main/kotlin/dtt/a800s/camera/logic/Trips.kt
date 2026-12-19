@@ -9,7 +9,9 @@ import kotlin.math.sqrt
 
 /**
  * Trips computed on the phone from raw GPS logs (PLAN §7). A placeholder: dtt-core will own trips
- * and G-force (D12). Assumes `ts` is UTC Unix seconds and `speed` km/h until Phase 0 settles Q8.
+ * and G-force (D12). `ts` is UTC Unix seconds (checked on the A800S against the local-time clip
+ * names). `speed` is km/h; a source whose speed unit is unknown leaves it null (the A800S until
+ * Phase 0 settles Q8), and then a trip has no hard-brake count rather than a wrong one.
  */
 object Trips {
     /** A gap longer than this between fixes ends a trip. */
@@ -30,16 +32,20 @@ object Trips {
         val distanceM: Double,
         val from: String,
         val to: String,
-        val hardBrakes: Int,
+        /** Null when no fix of the trip has a speed: hard braking can't be told. */
+        val hardBrakes: Int?,
         val points: List<GpsLines.Line.Point>,
     ) {
         val durationS: Long get() = end.epochSecond - start.epochSecond
 
         /** Where each hard brake began, for the map markers (same rule as [hardBrakes]). */
-        val brakePoints: List<GpsLines.Line.Point> by lazy { hardBrakeIndices(points).map { points[it] } }
+        val brakePoints: List<GpsLines.Line.Point> by lazy {
+            if (hardBrakes == null) emptyList() else hardBrakeIndices(points).map { points[it] }
+        }
     }
 
-    data class Summary(val trips: Int, val distanceM: Double, val hardBrakes: Int)
+    /** [hardBrakes] is null when any trip's count is unknown. */
+    data class Summary(val trips: Int, val distanceM: Double, val hardBrakes: Int?)
 
     fun compute(points: List<GpsLines.Line.Point>, places: List<Place> = emptyList()): List<Trip> {
         val sorted = points.sortedBy { it.t }
@@ -57,13 +63,17 @@ object Trips {
                 distanceM = d,
                 from = placeName(g.first(), places),
                 to = placeName(g.last(), places),
-                hardBrakes = hardBrakes(g),
+                hardBrakes = if (g.any { it.speed != null }) hardBrakes(g) else null,
                 points = g,
             )
         }.sortedByDescending { it.start }
     }
 
-    fun summary(trips: List<Trip>): Summary = Summary(trips.size, trips.sumOf { it.distanceM }, trips.sumOf { it.hardBrakes })
+    fun summary(trips: List<Trip>): Summary = Summary(
+        trips.size,
+        trips.sumOf { it.distanceM },
+        if (trips.any { it.hardBrakes == null }) null else trips.sumOf { it.hardBrakes ?: 0 },
+    )
 
     fun hardBrakes(g: List<GpsLines.Line.Point>): Int = hardBrakeIndices(g).size
 
