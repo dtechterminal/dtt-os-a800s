@@ -164,8 +164,16 @@ fun BoardRow(
     titleStyle: androidx.compose.ui.text.TextStyle = BoardText.rowTitle,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     below: (@Composable ColumnScope.() -> Unit)? = null,
+    /** A switch row: the whole row toggles (role Switch); draw the switch with [trailing]. */
+    toggled: Boolean? = null,
+    onToggle: ((Boolean) -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
-    val click = if (onClick != null) Modifier.clickable(onClickLabel = onClickLabel, role = Role.Button, onClick = onClick) else Modifier
+    val click = when {
+        toggled != null && onToggle != null -> Modifier.toggleable(toggled, enabled = enabled, role = Role.Switch, onValueChange = onToggle)
+        onClick != null -> Modifier.clickable(enabled = enabled, onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
+        else -> Modifier
+    }
     Column(
         modifier.fillMaxWidth().clip(shape).background(container).then(click)
             .heightIn(min = 64.dp).padding(horizontal = 14.dp, vertical = 12.dp),
