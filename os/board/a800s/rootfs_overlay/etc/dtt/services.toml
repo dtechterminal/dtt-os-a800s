@@ -1,5 +1,8 @@
 # DTT OS Phase 1 services, started by dtt-supervisor (supervisor/README.md).
 # Order matters: `after` names earlier services; shutdown stops them in reverse.
+# Boot tiers (supervisor/README.md "Boot tiers"): at boot only what recording needs (powerd,
+# cardv) and the screen once cardv records; Wi-Fi and camweb wait for /tmp/cardv_rec (cardv
+# writes it when the first clip starts) plus 2 s; the updater and rearfix run on demand.
 # Root is kept only where the stock (vendor) code or the kernel needs it; see
 # supervisor/README.md "Users and capabilities". Lines marked PHASE0 depend on
 # facts PHASE0.md has not confirmed yet.
@@ -17,8 +20,9 @@ pkg_dir = "/pkg"
 # Who may change state over the socket (supervisor/README.md "Control socket").
 # Every dtt-ctl member may ask for `status`; nothing else unless listed here.
 [supervisor.control]
-# POST /api/v1/actions/reboot; settings whose `apply` is "restart" (API.md §10).
-camweb = ["reboot", "restart:cardv"]
+# POST /api/v1/actions/reboot; settings whose `apply` is "restart" (API.md §10); the updater,
+# which runs on demand, before camweb talks to its socket (updater/README.md "On demand").
+camweb = ["reboot", "restart:cardv", "start:updater"]
 # Service-scope updates restart what they replaced; slot updates reboot.
 updater = ["restart:camweb", "restart:netd", "reboot"]
 
@@ -81,13 +85,21 @@ max_failures = 3
 # .vendor/wifi-driver.sh is generated from the stock ApkAp.sh when the vendor
 # image is built (os/README.md "Vendor image"); dtt-wifi-driver runs it after
 # the vendor bring-up, which loads the USB modules it needs, and waits for wlan0.
+# Delayed tier: loaded once cardv records (/tmp/cardv_rec) plus 2 s, as the stock demo.sh did
+# (cardv, wait_rec.sh, then the Wi-Fi driver), so the driver load and USB enumeration do not
+# compete with the recorder's start. Without the file (no card, full card) 20 s after the
+# supervisor started. Recording never waits on Wi-Fi: cardv has no `after` and no gate.
 [[service]]
 name = "wifi-driver"
 exec = ["/bin/sh", "/usr/sbin/dtt-wifi-driver"]
 oneshot = true
 restart = "on-failure"
+wait_for_file = "/tmp/cardv_rec"
+wait_for_timeout_s = 20
+start_delay_s = 2
 
-# netd (separate component, not built yet): hotspot, home Wi-Fi, mDNS.
+# netd: hotspot, home Wi-Fi, mDNS. Starts when wifi-driver has finished (the delayed tier).
+# wpa_supplicant and udhcpc run only while a home network is configured (netd/README.md).
 # Network configuration needs CAP_NET_ADMIN; DHCP needs CAP_NET_RAW and port 67
 # needs CAP_NET_BIND_SERVICE. hostapd/wpa_supplicant inherit them as children.
 [[service]]
@@ -106,6 +118,8 @@ pkg_override = true
 # but only root can delete (PHASE0: mount options, os/README.md "SD card
 # access"). Group cardv-ctl: the stock control FIFO and nvconf store (Phase 1).
 # Group netd-ctl: netd's socket (/run/netd, rcS).
+# Delayed tier, the same gate as wifi-driver: nobody can reach camweb before the hotspot is up,
+# and the screen's pairing view waits for its control socket.
 [[service]]
 name = "camweb"
 exec = ["/usr/bin/camweb", "-data", "/data/camweb", "-ctl-socket", "/run/dtt/camweb.ctl"]
@@ -115,19 +129,32 @@ capabilities = ["CAP_SYS_TIME"]
 after = ["cardv"]
 critical = true
 pkg_override = true
+wait_for_file = "/tmp/cardv_rec"
+wait_for_timeout_s = 20
+start_delay_s = 2
 
 # Rear-clip fix (camweb/src/rearfix.rs, CAMERA-ISSUES R3): hides the stock rear clip's
 # disabled 640x360 track (4 bytes, in place) so macOS Quick Look plays it. A mode of the camweb
 # binary with no network: camweb's own user cannot write the card, which the stock recorder
 # mounts root-only. CAP_DAC_OVERRIDE to write those files, CAP_FOWNER to put their modified
 # time back. Not critical: a failure only leaves rear clips as recorded.
+# Once per boot (`--once`: one pass over the card, then exit 0), 120 s after cardv started
+# recording, at idle I/O priority and nice 19, so it never competes with the boot or a phone
+# connecting. Downloads are patched in the stream meanwhile, so clips of this boot are right
+# for the phone and fixed on the card at the next boot. Goes away with recorderd.
 [[service]]
 name = "rearfix"
-exec = ["/usr/bin/camweb", "rearfix", "--sd", "/mnt/mmc"]
+exec = ["/usr/bin/camweb", "rearfix", "--once", "--sd", "/mnt/mmc"]
 user = "sdfix"
 supplementary_groups = ["media"]
 capabilities = ["CAP_DAC_OVERRIDE", "CAP_FOWNER"]
 after = ["cardv"]
+oneshot = true
+restart = "never"
+wait_for_file = "/tmp/cardv_rec"
+wait_for_timeout_s = 60
+start_delay_s = 120
+nice = 19
 
 # perfd (perf/README.md; proposed with DECISIONS D20): Performance mode and per-clip telemetry
 # sidecars. Not in the image yet. Off until two things are settled: the GPS mux has been
@@ -148,9 +175,16 @@ after = ["cardv"]
 # Updater: verifies and installs packages camweb staged (updater/README.md).
 # No capabilities: writes only the slot partitions and ENV (device nodes group
 # mtdw, set by mdev), asks the supervisor to restart services or reboot.
+# On demand: camweb asks `start:updater` before it talks to the socket; at boot only when a
+# slot install waits for its trial boot to be confirmed (the updater keeps
+# /data/updater/pending while it does). It exits 0 after 120 s with nothing to do, and
+# `restart = "on-failure"` leaves it stopped until it is asked for again.
 [[service]]
 name = "updater"
-exec = ["/usr/bin/dtt-updater", "serve"]
+exec = ["/usr/bin/dtt-updater", "serve", "--idle-exit-s", "120"]
 user = "updater"
 supplementary_groups = ["dtt-ctl", "mtdw", "media", "dtt-update"]
 after = ["camweb"]
+restart = "on-failure"
+on_demand = true
+boot_if_file = "/data/updater/pending"

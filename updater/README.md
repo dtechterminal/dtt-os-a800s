@@ -92,7 +92,7 @@ dtt_stock_bootcmd = <the stock bootcmd, kept for reference and manual recovery>
 ```
 
 - **Trial.** With `dtt_try=b3`, each boot decrements and saves the counter, then boots B. When it reaches empty, `dtt_t_` is a no-op and `run dtt_boot_${dtt_slot}` boots the confirmed slot. A slot that hangs uses its 3 tries, then falls back. A slot that fails to load (`bootm` returns) falls through to the next `run` in the same power cycle. A kernel panic reboots (`panic=5`).
-- **Confirm.** Linux knows its slot from `dtt.slot=` on the command line. `dtt-updater serve` confirms a trial when every critical service has been up for 60 s: one environment write sets `dtt_slot`, clears `dtt_try`, and records `dtt_counter`/`dtt_floor`. If the trial is not healthy after 300 s, it asks the supervisor to reboot, which spends a try.
+- **Confirm.** Linux knows its slot from `dtt.slot=` on the command line. The supervisor starts the updater at boot for this (see "On demand"). `dtt-updater serve` confirms a trial when every critical service has been up for 60 s: one environment write sets `dtt_slot`, clears `dtt_try`, and records `dtt_counter`/`dtt_floor`. If the trial is not healthy after 300 s, it asks the supervisor to reboot, which spends a try.
 - **Fallback.** `boot-check` at service start sees "running slot ≠ trial slot, no tries left", clears `pending` and reports `rolled_back` in `status`.
 - **Kernel.** Slot A boots the stock kernel in KERNEL, slot B the identical copy in RECOVERY (both 4 MiB; the uImage is 0x215217 bytes; the stock 0x240000 read stays). The kernel read length is not changed (D4).
 - **Never saved:** `bootargs` (built per boot). The env guard refuses any script that `saveenv`s after `setenv bootargs`.
@@ -186,6 +186,17 @@ Recommendation: generate the key on the offline computer, write an encrypted bac
 | `not_armed` | a slot update before the boot script is in the environment |
 | `io` | flash, file or environment I/O |
 | `rolled_back` | (`status.code` only) the last trial boot fell back |
+
+## On demand
+
+The updater does not run on a normal boot (supervisor/README.md "Boot tiers"). The supervisor starts `dtt-updater serve --idle-exit-s 120`:
+
+- when camweb asks for it (`{"op":"start","name":"updater"}`, rule `start:updater`) before it talks to the socket. camweb waits for `/run/dtt/updater.sock` to appear, and starts it again if a later connection fails;
+- at boot, when `/data/updater/pending` exists. `FileState` keeps that empty file exactly while `state.json` has `pending` (written, fsynced, before the environment write that arms the trial; removed when the trial is confirmed or its fallback recorded). `serve` also removes a marker left without a pending install.
+
+`--idle-exit-s N`: once no trial waits for confirmation and no request came in for N s, `serve` removes its socket and exits 0; `restart = "on-failure"` leaves it stopped. Without the flag it never exits (as before).
+
+If `/data` is lost during a trial (no marker, but `dtt_try` set), the updater does not start, the trial is not confirmed, and U-Boot falls back to the confirmed slot after its 3 tries: the safe direction.
 
 ## Socket (for camweb)
 

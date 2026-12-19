@@ -1,0 +1,70 @@
+# Boot tiers, RAM and CPU (Phase 1)
+
+What starts when on the A800S, what it costs, and the next steps that need the owner. The mechanism is in supervisor/README.md "Boot tiers". The numbers come from the lab15b snapshot (19 Dec 2026, recording, uptime 477 s; PSS in kB, CPU over 5 s; kept outside the repo under `~/a800s-dtt-build/lab/mem-snapshot/`). Linux sees 118.9 MiB (MemAvailable 75 MiB). The user processes add up to 26.8 MiB PSS.
+
+## What starts when
+
+| Service | Before | Now |
+|---|---|---|
+| powerd | boot | boot |
+| cardv (cardv-wrapper) | boot | boot (no `after`, no gate: recording never waits on Wi-Fi) |
+| stockbridge, ui (`shell run --camweb-ctl …`) | after cardv; ui draws at `/tmp/cardv_rec` + 2 s | unchanged |
+| wifi-driver → netd (hostapd, udhcpd) | boot, in parallel with cardv's start | `/tmp/cardv_rec` + 2 s, or 20 s after the supervisor started without it |
+| camweb | after cardv starts | `/tmp/cardv_rec` + 2 s, or 20 s |
+| wpa_supplicant, udhcpc | only with a home network (netd) | unchanged (already on demand) |
+| updater | boot, always running | on demand: `start:updater` from camweb, or at boot while `/data/updater/pending` marks a trial; exits after 120 s idle |
+| rearfix | boot, scans the card every 60 s for the whole drive | once per boot, 120 s after recording starts, nice 19, then exits |
+| dropbear, dtt-sdlog | lab images only | unchanged |
+
+Hotspot timing (estimate, to be measured on the next lab boot): the lab10 log has the first clip at about 8 s after power-on and the hotspot at about 13 s, because Wi-Fi came up in parallel with cardv. With the gate, the driver loads at about 10 s and the hotspot should be up at about 16 s, so roughly 3 s later. Phones and Android Auto connect right after the car starts, so the delay is kept at 2 s, the stock firmware's own settle time after `/tmp/cardv_rec`. If the first clip shows no stall with Wi-Fi beside it, lower it to 0–1 s.
+
+## Expected savings
+
+| Change | RAM (PSS) | CPU | When |
+|---|---|---|---|
+| updater on demand | 820 kB | ~0 at steady state (0 ticks in the 5 s sample) | every boot without an update in progress |
+| rearfix once per boot | 864 kB after its pass | its per-minute scan of every rear folder (directory reads and `stat`s, a burst every 60 s that the 5 s sample missed) for the whole drive | every boot |
+| wpa_supplicant + udhcpc only with a home network | 3,526 + 157 = 3,683 kB | 0.2% of a core or less | cameras without home Wi-Fi. Already netd's behaviour: the lab camera runs them only because the lab image joins the lab access point (`debug-wifi`) |
+| Wi-Fi and camweb delayed | none at steady state (they run seconds later) | moves the driver load, USB enumeration, hostapd and camweb start out of cardv's first seconds | every boot |
+| Wi-Fi idle-off (design below, not built) | 3,458 + 113 kB (hostapd, udhcpd) while off, plus radio power and heat | hostapd's beacon work | only when the owner turns it on |
+
+Total at steady state on a camera without home Wi-Fi: 820 + 864 + 3,683 = 5,367 kB, about 5.2 MiB, or 20% of the user PSS. MemAvailable goes from about 75 to about 80 MiB. On the lab camera (home network configured) it is 1.7 MiB. The CPU change is in the boot burst and rearfix's minute timer, not the steady state: every one of our own processes used 0.6% of a core or less in the sample, against cardv's 36.8%.
+
+## The "shell (camweb-ctl)" process
+
+It is the screen UI, not part of camweb. pid 1104 is `/usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl`, the child of `/bin/sh /usr/sbin/dtt-ui` (pid 562, 150 kB): the `ui` service. `--camweb-ctl` only tells the shell where camweb's control socket is (for the pairing QR code, browser sign-in and the settings it shares with camweb). A process listing truncated to the name and the last flag shows it as "shell (camweb-ctl)".
+
+- 2,645 kB PSS (3,196 kB RSS), 0.6% of a core.
+- It is resident because it is the screen: it draws the overlay on `/dev/fb0`, reads the keys (power key held → powerd `shutdown`), runs the screen-off timer and the driving view. The owner's table puts the screen in the boot tier, so it cannot be on demand without losing the screen. If it exits, `dtt-ui` clears the overlay and cardv's plain live view stays.
+- What could still shrink:
+  1. The 150 kB `sh dtt-ui` parent stays only to clear the overlay after the shell exits. If the shell cleared the overlay itself on exit and panic, `dtt-ui` could `exec` it. On a SIGKILL nobody would clear it, but the next start redraws.
+  2. Find the big mappings in the shell's 2.6 MB with `/proc/<pid>/smaps` on the next lab run (read-only), before guessing. The glyph tables were already cut on api-core (`97fcf67`).
+
+## Wi-Fi idle-off (design only)
+
+Setting: *Turn Wi-Fi off after N minutes with no phone*. **Default off.** Not built here: it touches netd (state, timer, two commands), camweb (the setting in `GET`/`PATCH /api/v1/settings`), stockbridge (the relay) and the shell (menu entry), which is more than a small change while other agents rework the image layout.
+
+- **Owner:** netd, which already sees associated phones (`iw dev wlan0 station dump`, used by the concurrent home Wi-Fi rules). Stored in `/data/netd/state.json` as `idle_off_min`: 0 (off, default), or 5–120.
+- **Rule:** hotspot mode, no home network running, and no station associated for `idle_off_min` minutes in a row (counted from netd's start and from the last station seen). Then stop hostapd and udhcpd and set `wlan0` down. netd stays up (680 kB), and so does the driver module: reloading it means the vendor script and USB enumeration again. `status`/events report `hotspot.state = "off"` with `reason: "idle"`.
+- **How it comes back:**
+  1. the screen menu: *Settings → Wi-Fi → Turn on*, and opening the pairing screen. shell → stockbridge's netd feed → netd `{"cmd":"hotspot_on"}`, which resets the timer;
+  2. a reboot, or the next ignition: the hotspot always starts at boot, whatever the setting;
+  3. not from the phone: with the hotspot off there is no link, and DECISIONS D10 rules out Bluetooth. While it is off, the app and Android Auto cannot connect until one of the above. That is why it stays off by default.
+- **Never:** while a phone is associated, during a pairing window, or while an update is in progress (the updater running).
+
+## MMA media heap (design note; needs the owner, D4)
+
+The kernel command line reserves `mma_heap=mma_heap_name0,miu=0,sz=0x17E9C000`: 382.6 MiB of the 512 MiB for SigmaStar media buffers. Linux gets the rest (118.9 MiB MemTotal). In the snapshot 154.0 MiB of the heap is in use (vpe 48.3, sys 48.1, venc 41.4, vif 11.8, the rest under 3 MiB each), so 228.6 MiB sits unused, in one free chunk.
+
+The unused part is not all spare:
+
+- the bench camera has **no rear camera connected** (CAMERA-ISSUES R1: "Cam [1] NOT Existed"), so the rear 1080p pipeline (its VIF, VPE and VENC buffers) was not allocated. D18 makes the rear camera always on;
+- no phone live view, playback, photo capture or event lock was active, and each allocates while it runs;
+- `recorderd` (Phase 2) will set up its own pipeline and has its own needs.
+
+Proposal for the owner:
+
+1. Measure the peak on the lab camera with the rear camera connected: recording, phone live view on front and rear, a photo, an event lock, playback, all at once. Read `/proc/mi_modules/mi_sys_mma/mma_heap_name0` (not `/proc/mi_modules/common/config_info`, which streams forever).
+2. New size = peak × 1.25, rounded up to 4 MiB. With a peak of 200 MiB, for example, that is a 252 MiB heap, and Linux gains about 130 MiB.
+3. The size is in the bootargs: the stock `bootargs` that the stock `bootcmd` uses today, and `dtt_args` once the updater has armed our boot script. Both live in the U-Boot environment (ENV0, a single copy). Changing them is an environment write outside "boot command and boot counter", so it falls under D4: **the owner's decision; no agent writes it.** Better done once, after recorderd's pipeline is known, than twice.
+4. Risk: a heap too small for an allocation means cardv (or recorderd) cannot start its pipeline, so no recording. The owner's camera has no UART, so the way back (an SD card image that rewrites the environment) must be confirmed before the first try.

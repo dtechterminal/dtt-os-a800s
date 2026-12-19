@@ -335,6 +335,11 @@ fn concurrent_home_wifi_answers_mdns_only_there() {
     let n = netd(&sys, Config::default());
     n.set_mdns_bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
     n.start();
+    // On demand: no home network configured, no station interface and no wpa_supplicant or
+    // udhcpc, although the driver could run them beside the hotspot.
+    assert_eq!(running(&sys, "/usr/sbin/wpa_supplicant"), 0);
+    assert_eq!(running(&sys, "/sbin/udhcpc"), 0);
+    assert!(cmds(&sys, "run: /usr/sbin/iw dev wlan0 interface add").is_empty());
     n.home_set("Home", "correct horse battery").unwrap();
     assert_eq!(n.status()["capabilities"]["concurrent_home"], true);
     assert_eq!(

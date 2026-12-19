@@ -850,9 +850,23 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         "dtt-supervisor --config /etc/dtt/services.toml ctl status 2>&1",
     );
     r.note("supervisor status after 45 s", &st);
+    // Boot tiers (supervisor/README.md): cardv cannot record here, so Wi-Fi and camweb start
+    // when their gate times out (20 s). The updater runs on demand: it must be stopped after
+    // boot (no pending trial), then start when asked for, as camweb would.
+    r.check(
+        service_state(&st, "updater") == Some("stopped"),
+        "updater on demand: not started at boot without a pending trial",
+        &st,
+    );
+    let (_, st2) = sh(
+        q,
+        "dtt-supervisor --config /etc/dtt/services.toml ctl start updater >/dev/null 2>&1; \
+         sleep 3; dtt-supervisor --config /etc/dtt/services.toml ctl status 2>&1",
+    );
+    r.note("supervisor status after `ctl start updater`", &st2);
     let running: Vec<&str> = ["camweb", "netd", "updater"]
         .into_iter()
-        .filter(|n| service_state(&st, n) == Some("running"))
+        .filter(|n| service_state(&st2, n) == Some("running"))
         .collect();
     let console = q.transcript();
     let sigill = ["Illegal instruction", "Signal(4)", "Code(132)"]
