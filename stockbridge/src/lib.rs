@@ -173,6 +173,22 @@ pub struct Bridge {
     was_recording: bool,
     /// Wall clock minus monotonic seconds at the last 1 s tick (to see the clock being set).
     clock_offset: Option<i64>,
+    /// The preview cardv was last told to show (`disp switch N`); cardv starts on the front.
+    preview: u8,
+}
+
+/// cardv's preview index for a shell `video` layout (`disp switch N`): 0 front, 1 rear, 2 both
+/// (the stock UI's camera modes; with a rear signal only, to be checked in the car with the rear
+/// camera, RECORDERD-VALIDATION V17). `Some(None)` for `off`, which needs no command; `None` for
+/// an unknown layout.
+pub fn preview_index(layout: &str) -> Option<Option<u8>> {
+    match layout {
+        "off" => Some(None),
+        "front" => Some(Some(0)),
+        "rear" => Some(Some(1)),
+        "front+rear" | "front+rear-high" => Some(Some(2)),
+        _ => None,
+    }
 }
 
 /// How far the wall clock was set between two samples of `wall - monotonic` (seconds), if it
@@ -199,6 +215,7 @@ impl Bridge {
             rec_since: None,
             was_recording: false,
             clock_offset: None,
+            preview: 0,
             cfg,
         }
     }
@@ -231,10 +248,6 @@ impl Bridge {
         }
     }
 
-    fn unsupported(msg: &str) -> Value {
-        json!({"ok": false, "error": "unsupported", "message": msg})
-    }
-
     /// A command on the recorderd feed.
     pub fn recorder_cmd(&mut self, cmd: &str) -> Option<Value> {
         let r = |res: Result<(), String>| match res {
@@ -265,9 +278,24 @@ impl Bridge {
                     .and_then(|()| self.fifo(if on { "audiorec 0" } else { "audiorec 1" }));
                 r(res)
             }
-            c if c.starts_with("video ") => {
-                Self::unsupported("the stock recorder owns the video layer in Phase 1")
-            }
+            // The shell's view switch (Aim rear, Live layouts) as the stock UI did it:
+            // `disp switch N` (libzkgui `SetPreviewCamIdx`); cardv stops and restarts its
+            // preview on the camera asked for, and stays on the front with no rear signal (bench:
+            // N 1 and 2 restart the front preview). `video off` needs nothing: the shell's
+            // opaque views cover cardv's picture. Only a change is sent: each switch restarts
+            // the preview (a blink).
+            c if c.starts_with("video ") => match preview_index(&c["video ".len()..]) {
+                Some(None) => json!({"ok": true}),
+                Some(Some(n)) if n == self.preview => json!({"ok": true}),
+                Some(Some(n)) => {
+                    let res = self.fifo(&format!("disp switch {n}"));
+                    if res.is_ok() {
+                        self.preview = n;
+                    }
+                    r(res)
+                }
+                None => json!({"ok": false, "error": "invalid_value", "message": c}),
+            },
             _ => return None,
         })
     }
