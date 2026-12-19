@@ -1015,6 +1015,24 @@ pub fn run(o: &Opts) -> Result<Report, String> {
             &format!("{vf}\n{voice_log}"),
         );
     }
+    // speedcamd (speedcam/README.md): delayed tier, so up by now; idle without a list and
+    // without the GPS mux (no /tmp/gps.sock here), never in a restart loop. Its data directory
+    // belongs to camweb (rcS).
+    let sc = service_state(&st2, "speedcamd");
+    let (_, sc_dir) = sh(q, "ls -ld /data/speedcams 2>&1");
+    let (_, sc_feed) = sh(
+        q,
+        "shell stockbridge query /tmp/speedcam.sock status 2>&1 | head -c 400",
+    );
+    r.check(
+        sc == Some("running")
+            && sc_dir.starts_with("drwxr-x---")
+            && sc_dir.contains("camweb")
+            && sc_feed.contains("\"speedcam\"")
+            && sc_feed.contains("\"enabled\":false"),
+        "speedcamd runs (idle: no list, no GPS mux), /data/speedcams is camweb's (0750), its feed answers",
+        &format!("speedcamd {sc:?}\n{sc_dir}\n{sc_feed}"),
+    );
     let (_, ps) = sh(q, "ps -o pid,user,args 2>/dev/null || ps");
     r.note("processes", &ps);
     let (_, prot) = sh(q, "dmesg | grep 'dtt-emu: apk_nand_protect'");
