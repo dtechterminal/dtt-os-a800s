@@ -653,6 +653,7 @@ name = "dtt-supervisor"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "perf",
  "serde",
  "serde_json",
  "toml",

@@ -4,6 +4,7 @@
 //! ```text
 //! cardv-wrapper [--bringup SCRIPT] [--marker FILE] [--fifo PATH --stop-cmd TEXT]
 //!               [--grace-s N] [--share-group NAME [--share PATH]... [--share-ro PATH]...]
+//!               [--gps-mux [--gps-uart /dev/ttyS3] [--gps-socket /tmp/gps.sock]]
 //!               -- /path/to/cardv ARGS...
 //! ```
 //!
@@ -23,14 +24,21 @@
 //!    lose group write. Symbolic links are skipped. The paths are in sticky
 //!    directories (/tmp, /dev/shm) or sysfs, so once a root-owned file is seen
 //!    nobody but root can swap it before the change (docs/CAMERA-ISSUES.md A4, A5).
+//! 5. `--gps-mux` (proposed, DECISIONS D20): before cardv starts, the GPS UART is
+//!    moved aside and cardv gets a pty at its path, fed by a mux thread that also
+//!    serves `/tmp/gps.sock` to the Performance daemon (perf::muxd). If the setup
+//!    fails, cardv gets the real UART as before. The UART node is put back when
+//!    the wrapper exits.
 
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 static STOP: AtomicBool = AtomicBool::new(false);
+static MUX_STOP: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
@@ -45,6 +53,7 @@ struct Opts {
     share_gid: Option<u32>,
     share: Vec<PathBuf>,
     share_ro: Vec<PathBuf>,
+    gps: Option<perf::muxd::Config>,
     cmd: Vec<String>,
 }
 
@@ -87,8 +96,56 @@ fn parse() -> Result<Opts, String> {
         share_gid,
         share,
         share_ro,
+        gps: opts.iter().any(|a| a == "--gps-mux").then(|| {
+            let mut c = perf::muxd::Config::default();
+            if let Some(u) = get("--gps-uart") {
+                c.moved = PathBuf::from(format!("{u}.dtt-uart"));
+                c.uart = u.into();
+            }
+            if let Some(s) = get("--gps-socket") {
+                c.socket = s.into();
+            }
+            c
+        }),
         cmd,
     })
+}
+
+/// Shares the GPS with cardv (module documentation, step 5).
+fn start_mux(cfg: &perf::muxd::Config) -> Option<JoinHandle<()>> {
+    match perf::muxd::setup(cfg) {
+        perf::muxd::Mode::Pty(p) => {
+            eprintln!(
+                "cardv-wrapper: GPS mux: {} -> {}",
+                cfg.uart.display(),
+                p.slave_path.display()
+            );
+            match perf::muxd::Mux::from_pty(p, &cfg.socket) {
+                Ok(mut m) => Some(std::thread::spawn(move || m.run(&MUX_STOP))),
+                Err(e) => {
+                    eprintln!("cardv-wrapper: GPS mux socket: {e}; cardv gets the UART");
+                    perf::muxd::restore(cfg);
+                    None
+                }
+            }
+        }
+        perf::muxd::Mode::Direct(why) => {
+            eprintln!("cardv-wrapper: GPS mux off ({why}); cardv gets the UART");
+            None
+        }
+    }
+}
+
+/// Stops the mux, puts the UART back and exits.
+fn finish(code: i32, gps: &Option<perf::muxd::Config>, mux: Option<JoinHandle<()>>) -> ! {
+    if let Some(t) = mux {
+        MUX_STOP.store(true, Ordering::Relaxed);
+        let _ = t.join();
+    }
+    if let Some(cfg) = gps {
+        perf::muxd::restore(cfg);
+    }
+    std::process::exit(code)
 }
 
 fn main() {
@@ -124,6 +181,7 @@ fn main() {
     if STOP.load(Ordering::Relaxed) {
         std::process::exit(0);
     }
+    let mux = o.gps.as_ref().and_then(start_mux);
 
     let mut cmd = Command::new(&o.cmd[0]);
     cmd.args(&o.cmd[1..]);
@@ -146,7 +204,7 @@ fn main() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("cardv-wrapper: {}: {e}", o.cmd[0]);
-            std::process::exit(1);
+            finish(1, &o.gps, mux);
         }
     };
     let pid = child.id() as libc::pid_t;
@@ -176,11 +234,15 @@ fn main() {
                 128 + libc::WTERMSIG(status)
             };
             eprintln!("cardv-wrapper: cardv exited ({code})");
-            std::process::exit(if stop_started.is_some() {
-                0
-            } else {
-                code.max(1)
-            });
+            finish(
+                if stop_started.is_some() {
+                    0
+                } else {
+                    code.max(1)
+                },
+                &o.gps,
+                mux,
+            );
         }
         if STOP.load(Ordering::Relaxed) {
             let started = *stop_started.get_or_insert_with(|| {
