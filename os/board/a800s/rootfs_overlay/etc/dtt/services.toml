@@ -24,9 +24,10 @@ pkg_dir = "/pkg"
 # Who may change state over the socket (supervisor/README.md "Control socket").
 # Every dtt-ctl member may ask for `status`; nothing else unless listed here.
 [supervisor.control]
-# POST /api/v1/actions/reboot; settings whose `apply` is "restart" (API.md §10); the updater,
-# which runs on demand, before camweb talks to its socket (updater/README.md "On demand").
-camweb = ["reboot", "restart:cardv", "start:updater"]
+# POST /api/v1/actions/reboot; settings whose `apply` is "restart" (API.md §10); the updater
+# and perfd, which run on demand, before camweb talks to their sockets (updater/README.md
+# "On demand", camweb/src/v1/performance.rs).
+camweb = ["reboot", "restart:cardv", "start:updater", "start:perfd"]
 # Service-scope updates restart what they replaced; slot updates reboot.
 updater = ["restart:camweb", "restart:netd", "reboot"]
 
@@ -67,8 +68,14 @@ name = "cardv"
 # RAM settings store to /config once it settles, so settings survive a power cycle (A43).
 # dtt-watermark first points /run/dtt/watermark at the clip watermark camweb's setting chose
 # (the DTT OS logo or nothing), then execs cardv-wrapper.
+# --gps-mux (DECISIONS D20; perf/README.md "GPS mux"): cardv reads the GPS from a pty fed at
+# 2 Hz, and /tmp/gps.sock serves perfd. A thread of cardv-wrapper, so it lives and dies with
+# cardv; it must be in place before cardv opens /dev/ttyS3, so it cannot wait for perfd. Any
+# setup failure leaves cardv on the real UART. Checked on the camera with cardv recording in
+# lab15b, lab16a, lab16a2 and lab17a (0 restarts, no Oops; it follows cardv's $PCAS01 switch
+# from 9600 to 115200 baud). post-build.sh checks this line in every image.
 exec = ["/bin/sh", "/usr/sbin/dtt-watermark",
-        "/usr/bin/cardv-wrapper", "--bringup", "/customer/.vendor/bringup.sh",
+        "/usr/bin/cardv-wrapper", "--gps-mux", "--bringup", "/customer/.vendor/bringup.sh",
         "--share-group", "cardv-ctl",
         "--share", "/tmp/cardv_fifo", "--share", "/dev/shm/sem.sem_nvconf",
         "--share", "/tmp/cgi_config.bin", "--share", "/tmp/net_config.bin",
@@ -144,7 +151,9 @@ pkg_override = true
 # start only (or ends at the 20 s timeout): camweb runs and restarts with cardv stopped.
 [[service]]
 name = "camweb"
-exec = ["/usr/bin/camweb", "-data", "/data/camweb", "-ctl-socket", "/run/dtt/camweb.ctl"]
+# -perfd-on-demand: camweb asks `start:perfd` when the app opens Performance (see perfd below).
+exec = ["/usr/bin/camweb", "-data", "/data/camweb", "-ctl-socket", "/run/dtt/camweb.ctl",
+        "-perfd-socket", "/tmp/perfd.sock", "-perfd-on-demand"]
 user = "camweb"
 supplementary_groups = ["dtt-ctl", "media", "dtt-update", "cardv-ctl", "netd-ctl"]
 capabilities = ["CAP_SYS_TIME"]
@@ -178,21 +187,32 @@ wait_for_timeout_s = 60
 start_delay_s = 120
 nice = 19
 
-# perfd (perf/README.md; proposed with DECISIONS D20): Performance mode and per-clip telemetry
-# sidecars. Not in the image yet. Off until two things are settled: the GPS mux has been
-# checked on the camera, and the packaging is decided (perfd is ~720 KB on its own; it could be
-# linked into the shell binary like powerd and stockbridge).
-# To turn it on, all three of these:
-# - add "--gps-mux" to the cardv line above, before "--";
-# - un-comment this service;
-# - add "-perfd-socket", "/tmp/perfd.sock" to camweb's exec.
-# Root in Phase 1: /dev/i2c-2 (the MC3413, read only) and /mnt/mmc (cardv's vfat mount, where
-# only root may write). The socket is 0660 group dtt-ctl so camweb (and shell) can reach it.
-# Not critical: Performance must never reset the board or stop recording.
-# [[service]]
-# name = "perfd"
-# exec = ["/usr/bin/perfd", "run", "--socket-mode", "660", "--socket-group", "dtt-ctl"]
-# after = ["cardv"]
+# perfd (perf/README.md; DECISIONS D20): Performance mode (timed runs, lap timing, live speed
+# and g), linked into /usr/bin/dtt like every daemon here. Nothing the camera needs to record:
+# on demand, never at boot. camweb asks `start:perfd` when the app opens Performance (an
+# events connection with ?performance=1) or calls a Performance endpoint, and drops its
+# subscription a minute after the last use unless a test is armed or a lap session is open.
+# perfd exits 0 after 120 s with no client, hold, test or lap session, and
+# `restart = "on-failure"` leaves it stopped until it is asked for again.
+# --sidecars off: per-clip telemetry sidecars would need perfd running whenever cardv records,
+# that is always on; they stay off until cardv's tolerance of .tlm folders inside its
+# category folders has been checked on the camera and the owner wants that resident process.
+# camweb offers only `performance` with -perfd-on-demand, not `telemetry`.
+# Root in Phase 1: /dev/i2c-2 (the MC3413, read only, never a register write: cardv's
+# G-sensor owns them), /tmp/gps.sock (cardv-wrapper's, 0600 root) and /mnt/mmc (cardv's vfat
+# mount, where only root may write; results go to DTT/Performance). The socket is 0660 group
+# dtt-ctl so camweb (and shell) can reach it.
+# Not critical: Performance must never reset the board or stop recording. It never touches
+# cardv: the GPS lease goes through the mux, and a clip lock after a test is a `mark` to
+# stockbridge, which sends cardv `lock 1` as the stock UI did.
+[[service]]
+name = "perfd"
+exec = ["/usr/bin/perfd", "run", "--socket", "/tmp/perfd.sock", "--socket-mode", "660",
+        "--socket-group", "dtt-ctl", "--sidecars", "off", "--idle-exit-s", "120"]
+after = ["cardv"]
+restart = "on-failure"
+on_demand = true
+max_failures = 3
 
 # Updater: verifies and installs packages camweb staged (updater/README.md).
 # No capabilities: writes only the slot partitions and ENV (device nodes group

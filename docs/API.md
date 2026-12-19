@@ -964,7 +964,7 @@ Otherwise the chip stays at the recorder's 2 Hz, and the section's `state` is `i
 
 ### 17.1 State: `GET /api/v1/performance`
 
-This returns the `performance` section. It is also a §5.2 section on the events socket and in `GET /api/v1/status`, and it changes on state changes, not on every fix. When perfd is not running, it is `{"state": "unavailable"}`.
+This returns the `performance` section. It is also a §5.2 section on the events socket and in `GET /api/v1/status`, and it changes on state changes, not on every fix. When perfd is not running, it is `{"state": "unavailable"}`. On the camera perfd runs on demand: while it is stopped because nothing needs it, the section is `inactive`, and the first Performance request or `?performance=1` events connection starts it (this request waits up to 3 s for perfd's own section). It is `unavailable` only when perfd did not start. A camera whose perfd runs on demand offers `performance` without `telemetry` (§8.7: sidecars need perfd running while the camera records).
 
 | Field | Meaning |
 |---|---|

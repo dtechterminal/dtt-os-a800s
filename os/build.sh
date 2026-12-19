@@ -53,20 +53,15 @@ if [ -n "${DTT_DEBUG_LAB_DIR:-}" ]; then
 	cat "$DTT_DEBUG_LAB_DIR"/*.pub > "$BINS/debug-lab/authorized_keys"
 	DTT_DEBUG_LAB=1
 fi
-# The GPS mux in cardv's exec (lab images only, os/README.md "Debug image: lab access").
-DTT_LAB_GPS_MUX=${DTT_LAB_GPS_MUX:-0}
-if [ "$DTT_LAB_GPS_MUX" = 1 ] && [ "$DTT_DEBUG_LAB" != 1 ]; then
-	echo "DTT_LAB_GPS_MUX needs DTT_DEBUG_LAB_DIR" >&2
+# The GPS mux is in the shipping services.toml since 20 Dec 2026: the lab switch is gone.
+if [ -n "${DTT_LAB_GPS_MUX:-}" ]; then
+	echo "DTT_LAB_GPS_MUX is gone: every image has the GPS mux (services.toml, post-build.sh 4d)" >&2
 	exit 2
 fi
 # recorderd records in place of cardv (lab images only, os/README.md "Debug image: lab access").
 DTT_LAB_RECORDER=${DTT_LAB_RECORDER:-0}
 if [ "$DTT_LAB_RECORDER" = 1 ] && [ "$DTT_DEBUG_LAB" != 1 ]; then
 	echo "DTT_LAB_RECORDER needs DTT_DEBUG_LAB_DIR" >&2
-	exit 2
-fi
-if [ "$DTT_LAB_RECORDER" = 1 ] && [ "$DTT_LAB_GPS_MUX" = 1 ]; then
-	echo "DTT_LAB_RECORDER and DTT_LAB_GPS_MUX exclude each other (no cardv to give the mux to)" >&2
 	exit 2
 fi
 # cardv starts with the MI call tracer preloaded (lab images only, os/README.md).
@@ -97,7 +92,6 @@ docker run --rm \
 	-e DTT_REQUIRE_ALL="${DTT_REQUIRE_ALL:-y}" \
 	-e DTT_DEBUG_SDLOG="${DTT_DEBUG_SDLOG:-0}" \
 	-e DTT_DEBUG_LAB="$DTT_DEBUG_LAB" \
-	-e DTT_LAB_GPS_MUX="$DTT_LAB_GPS_MUX" \
 	-e DTT_LAB_RECORDER="$DTT_LAB_RECORDER" \
 	-e DTT_LAB_MI_TRACE="$DTT_LAB_MI_TRACE" \
 	"$IMAGE" sh /os/docker/inside.sh

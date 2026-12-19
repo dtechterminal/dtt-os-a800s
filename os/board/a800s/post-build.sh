@@ -123,15 +123,6 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 		install -m 0600 "$LAB_IN/wifi.conf" "$TARGET_DIR/etc/dtt/debug-lab/wifi.conf"
 		# The overlay puts services.toml back on every build: appending is not cumulative.
 		cat "$DBG_DIR/services-lab.toml" >> "$TARGET_DIR/etc/dtt/services.toml"
-		# GPS mux (DECISIONS D20, proposed; perf/README.md "Camera checks"): cardv gets a pty,
-		# /tmp/gps.sock serves the rest. Lab images built with DTT_LAB_GPS_MUX=1 only, until
-		# the mux is checked on the camera; the shipping services.toml stays without it.
-		if [ "${DTT_LAB_GPS_MUX:-0}" = 1 ]; then
-			sed -i 's|"/usr/bin/cardv-wrapper", "--bringup"|"/usr/bin/cardv-wrapper", "--gps-mux", "--bringup"|' \
-				"$TARGET_DIR/etc/dtt/services.toml"
-			grep -q '^ *"/usr/bin/cardv-wrapper", "--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml" ||
-				fail "lab: --gps-mux not added to cardv"
-		fi
 		# recorderd in place of cardv (recorder-services --lab; CAMERA-ISSUES R8: burn-in only in
 		# a boot where cardv never ran). recorderd itself comes from the card, not the image.
 		if [ "${DTT_LAB_RECORDER:-0}" = 1 ]; then
@@ -172,10 +163,6 @@ else
 	done
 fi
 
-# (Not a plain "--gps-mux" grep: the commented-out perfd block in services.toml mentions it.)
-if [ $LAB = 0 ] && grep -q '^ *"/usr/bin/cardv-wrapper", "--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml"; then
-	fail "the GPS mux is on in an image that is not a lab image"
-fi
 if [ $LAB = 0 ]; then
 	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace"
 	if grep -q 'dtt-lab-mitrace' "$TARGET_DIR/etc/dtt/services.toml"; then
@@ -206,6 +193,52 @@ if grep -q '^\[supervisor\.recorder\]$' "$TARGET_DIR/etc/dtt/services.toml"; the
 	fi
 elif [ "${DTT_LAB_RECORDER:-0}" != 1 ]; then
 	fail "services.toml has no [supervisor.recorder] switch"
+fi
+
+# 4d. Performance (DECISIONS D20, perf/README.md) in every image, exactly as intended: the GPS
+#     mux in cardv's exec (checked on the camera in lab15b to lab17a), perfd on demand and not
+#     critical (camweb starts it through the supervisor; it must never reset the board), and
+#     camweb pointed at its socket. Checked in services.toml and in the recorder switch's
+#     services-recorderd.toml (4c), where recorderd runs the same GPS mux on the UART and serves
+#     /tmp/gps.sock itself (recorderd/src/hal/devices.rs start_gps_mux), so perfd's lines are
+#     the same and only `after` follows cardv's rename. A file whose recorderd replaced cardv
+#     has no cardv line to check. The expected lines are spelled out here on purpose: changing
+#     them means changing this check too.
+svc_block() { # the lines of service $1 in $SVC, from its name to the next [[service]]
+	awk -v n="name = \"$1\"" '$0 == n { p = 1; next } /^\[\[service\]\]/ { p = 0 } p' "$SVC"
+}
+perf_check() { # $1: a services file
+	SVC=$1
+	F=${SVC#"$TARGET_DIR"}
+	if grep -q '^name = "cardv"$' "$SVC"; then
+		[ "$(grep -c '"/usr/bin/cardv-wrapper"' "$SVC")" = 1 ] &&
+			grep -qxF '        "/usr/bin/cardv-wrapper", "--gps-mux", "--bringup", "/customer/.vendor/bringup.sh",' "$SVC" ||
+			fail "cardv: not the shipping cardv-wrapper line with --gps-mux ($F)"
+		svc_block cardv | grep -q -- '"--gps-mux"' || fail "cardv: --gps-mux is not in the cardv service ($F)"
+	fi
+	[ "$(grep -c '^name = "perfd"$' "$SVC")" = 1 ] || fail "perfd: not exactly one perfd service ($F)"
+	PERFD=$(svc_block perfd)
+	echo "$PERFD" | grep -qxF 'exec = ["/usr/bin/perfd", "run", "--socket", "/tmp/perfd.sock", "--socket-mode", "660",' &&
+		echo "$PERFD" | grep -qxF '        "--socket-group", "dtt-ctl", "--sidecars", "off", "--idle-exit-s", "120"]' &&
+		echo "$PERFD" | grep -qxF 'on_demand = true' &&
+		echo "$PERFD" | grep -qxF 'restart = "on-failure"' ||
+		fail "perfd: not the shipping on-demand perfd service ($F)"
+	if echo "$PERFD" | grep -qE '^(critical|boot_if_file|wait_for_file|reboot_on_exit) '; then
+		fail "perfd: must be on demand and not critical ($F)"
+	fi
+	svc_block camweb | grep -qxF '        "-perfd-socket", "/tmp/perfd.sock", "-perfd-on-demand"]' ||
+		fail "camweb: not pointed at perfd's socket on demand ($F)"
+	grep -q '^camweb = \[.*"start:perfd"' "$SVC" || fail "camweb: no start:perfd control rule ($F)"
+}
+perf_check "$TARGET_DIR/etc/dtt/services.toml"
+if [ -e "$TARGET_DIR/etc/dtt/services-recorderd.toml" ]; then
+	perf_check "$TARGET_DIR/etc/dtt/services-recorderd.toml"
+	svc_block perfd | grep -qxF 'after = ["recorderd"]' ||
+		fail "perfd: not after recorderd (services-recorderd.toml)"
+fi
+if [ -e "$TARGET_DIR/usr/bin/dtt" ]; then
+	[ -L "$TARGET_DIR/usr/bin/perfd" ] && [ "$(readlink "$TARGET_DIR/usr/bin/perfd")" = dtt ] ||
+		fail "perfd: /usr/bin/perfd is not the dtt applet link"
 fi
 
 # 5. Release identity read by dtt-updater (current version and counter).
