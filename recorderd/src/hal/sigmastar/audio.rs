@@ -146,6 +146,8 @@ pub struct AiSource {
     clock: std::sync::Arc<dyn Clock>,
     layout: Option<Layout>,
     stop: &'static std::sync::atomic::AtomicBool,
+    /// Last `MI_AI_GetFrame` error logged (each new code is logged once).
+    last_err: i32,
 }
 
 impl AiSource {
@@ -160,6 +162,7 @@ impl AiSource {
             clock,
             layout: None,
             stop,
+            last_err: 0,
         }
     }
 }
@@ -181,13 +184,20 @@ impl AudioSource for AiSource {
         let bytes = SAMPLES * 2;
         while !self.stop.load(std::sync::atomic::Ordering::Relaxed) {
             let mut f = Box::new(FrameBuf([0; FRAME_BUF]));
-            let mut aec = Box::new(FrameBuf([0; FRAME_BUF]));
             let fp = f.0.as_mut_ptr().cast::<c_void>();
-            let ap = aec.0.as_mut_ptr().cast::<c_void>();
-            // SAFETY: both buffers are far larger than the structure the call fills.
+            // No echo-cancellation reference: AEC is not enabled (run21–run24 passed a buffer
+            // here and never got a frame).
+            let ap = std::ptr::null_mut::<c_void>();
+            // SAFETY: the buffer is far larger than the structure the call fills; NULL AEC.
             let r = unsafe { (self.api.MI_AI_GetFrame)(DEV, CHN, fp, ap, 200) };
             if r != 0 {
-                // A timeout (no frame yet) or a transient error: try again.
+                // A timeout (no frame yet) or a transient error: log each new code once, then
+                // try again without spinning if the call failed at once.
+                if r != self.last_err {
+                    eprintln!("recorderd: MI_AI_GetFrame: {r:#x}");
+                    self.last_err = r;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
                 continue;
             }
             let layout = match self.layout.or_else(|| pick_layout(&f.0, bytes)) {

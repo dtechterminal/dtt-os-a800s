@@ -498,7 +498,13 @@ but `MI_AI_GetFrame` returned no frame in 20 s: the output port had no user dept
 took (`usrDepth 4`), the device still reads nothing (`TotalReadFrmCnt 0`). One difference left:
 cardv runs with `LD_LIBRARY_PATH=/customer/.vendor/lib`, so libmi_ai loads its VQE library
 (`libAPC_LINUX.so`: "_MI_AI_OpenVqeLib: success"); hw-test ran without it ("Can not load").
-The lab `recorderd` service sets that variable; the next run checks it.
+run22–run24: with that variable recorderd died at bring-up (`libispalgo.so`: undefined `log2`;
+recorderd does not link libm and libispalgo does not list it), so `dl.rs` now puts `libm.so.6`
+in the global scope first. Opening the voice library by path does not help: it has no SONAME,
+so libmi_ai's bare-name `dlopen` finds only what the search path finds. recorderd therefore runs
+with `LD_LIBRARY_PATH=/customer/.vendor/lib` like cardv (the lab service sets it). Also new:
+`MI_AI_GetFrame` gets a NULL echo-cancellation frame (AEC is off; until run24 it got a buffer)
+and each new error code is logged. Next run checks all three.
 Teardown runs only after a successful start: disabling a device that was never enabled
 segfaults libmi_ai (run15/run16). The stock firmware encodes AAC with fdk-aac, whose licence is not MIT, Apache or BSD, so it
 cannot be used. recorderd records PCM (`sowt`, 16 kHz mono, about 256 kbit/s) by default on the

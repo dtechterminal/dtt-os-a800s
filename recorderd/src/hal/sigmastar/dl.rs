@@ -101,8 +101,17 @@ pub struct Libs {
 }
 
 impl Libs {
-    /// Opens every library of [`LIBS`] from `dir`, in order.
+    /// Opens every library of [`LIBS`] from `dir`, in order. `libm.so.6` goes into the global scope first: `libispalgo.so` calls
+    /// `log2` without listing libm, and recorderd itself does not link it (run22: "undefined
+    /// symbol: log2" with the vendor directory on `LD_LIBRARY_PATH`). Run recorderd with
+    /// `LD_LIBRARY_PATH=/customer/.vendor/lib`, as cardv is: libmi_ai.so opens its voice
+    /// library (`libAPC_LINUX.so`, no SONAME) by bare name, which only the search path finds.
     pub fn open(dir: &Path) -> io::Result<Self> {
+        // SAFETY: a C string literal; libm's constructors are the C library's own.
+        let m = unsafe { libc::dlopen(c"libm.so.6".as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
+        if m.is_null() {
+            eprintln!("recorderd: dlopen libm.so.6: {}", dl_error());
+        }
         let libs = LIBS
             .iter()
             .map(|n| Lib::open(dir, n))

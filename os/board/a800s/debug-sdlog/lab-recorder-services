@@ -4,7 +4,8 @@
 # access"). cardv never starts in such a boot, so recorderd's burn-in regions are safe
 # (docs/CAMERA-ISSUES.md R8).
 #
-# - The `cardv` service is replaced by `recorderd` (/usr/sbin/dtt-lab-recorderd: vendor
+# - The `cardv` service is replaced by `recorderd` (LD_LIBRARY_PATH as cardv's: libmi_ai opens
+#   its voice library by bare name) (/usr/sbin/dtt-lab-recorderd: vendor
 #   bring-up, SD mount, recorderd from the card). Not critical and never restarted: a second
 #   MI start after a crashed recorderd is not known to be safe (R5, R8), and the camera stays
 #   reachable over SSH while it is down.
