@@ -11,6 +11,7 @@ import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.live.LiveFrameSink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,6 +50,11 @@ class PictureController(
         /** Why the picture is not live or not updating (heat, viewers, no rear camera). */
         val note: String? = null,
         val rearAvailable: Boolean = true,
+        /**
+         * A camera stream (fMP4 H.264/H.265) is the picture: it goes to the [LiveFrameSink] given
+         * to [attachVideo], not to [front], which holds JPEGs only (stills, the simulated camera).
+         */
+        val video: Boolean = false,
     )
 
     private val foreground = MutableStateFlow(false)
@@ -60,6 +66,11 @@ class PictureController(
     private val _picture = MutableStateFlow(Picture())
     val picture: StateFlow<Picture> = _picture.asStateFlow()
 
+    private val sinkLock = Any()
+    private var sink: LiveFrameSink? = null
+    /** Meta and Init of the camera stream playing now, for a sink attached after it started. */
+    private val replay = mutableListOf<LiveFrame>()
+
     private var visibleSince: Long? = null
     private var frontEtag: String? = null
     private var rearEtag: String? = null
@@ -68,6 +79,32 @@ class PictureController(
     fun setOnScreen(v: Boolean) { onScreen.value = v }
     fun setSheetRaised(v: Boolean) { sheetRaised.value = v }
     fun setLiveTapped(v: Boolean) { liveTapped.value = v }
+
+    /** The decoder for camera video while the Home picture's surface exists; null when it goes. */
+    fun attachVideo(s: LiveFrameSink?) = synchronized(sinkLock) {
+        sink = s
+        if (s != null) replay.forEach(s::onFrame)
+    }
+
+    /** The phone cannot show the stream (no decoder, decoder failure): back to stills for a while. */
+    fun videoFailed(message: String) = block(60_000, "Live view can't play on this phone ($message)")
+
+    private fun toSink(f: LiveFrame) = synchronized(sinkLock) {
+        when (f) {
+            is LiveFrame.Meta -> { replay.clear(); replay += f }
+            is LiveFrame.Init -> { replay.removeAll { it is LiveFrame.Init }; replay += f }
+            else -> Unit
+        }
+        sink?.onFrame(f)
+    }
+
+    private fun endVideo() {
+        synchronized(sinkLock) {
+            replay.clear()
+            sink?.stop()
+        }
+        _picture.update { it.copy(video = false) }
+    }
 
     private data class Inputs(
         val foreground: Boolean,
@@ -186,16 +223,29 @@ class PictureController(
     /** One live stream (front). Returns to re-evaluate after the server ends it with a reconnectable code. */
     private suspend fun live() {
         var end: LiveFrame.End? = null
+        var format = "jpeg"
         try {
             repo.live(CameraSide.FRONT)
                 .transformWhile { f -> if (f is LiveFrame.End) { end = f; false } else { emit(f); true } }
-                .collect { f -> if (f is LiveFrame.Media) _picture.update { it.copy(front = f.bytes, capturedAt = null) } }
+                .collect { f ->
+                    if (f is LiveFrame.Meta) format = f.format
+                    when {
+                        format == "jpeg" -> if (f is LiveFrame.Media) _picture.update { it.copy(front = f.bytes, capturedAt = null) }
+                        else -> {
+                            if (f is LiveFrame.Media && !_picture.value.video) _picture.update { it.copy(video = true) }
+                            toSink(f)
+                        }
+                    }
+                }
         } catch (e: CancellationException) {
+            endVideo()
             throw e
         } catch (e: CameraApiException) {
+            endVideo()
             block(15_000, "Live view unavailable (${e.code})")
             return
         }
+        endVideo()
         val e = end
         if (e == null) { // the stream closed without a reason: reconnect if still wanted, gently
             delay(1_000)

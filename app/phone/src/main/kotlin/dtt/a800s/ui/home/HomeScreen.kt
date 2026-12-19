@@ -1,6 +1,7 @@
 package dtt.a800s.ui.home
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.AndroidEmbeddedExternalSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.Clip
+import dtt.a800s.live.LivePlayer
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.GpsFix
@@ -124,7 +126,7 @@ fun HomeScreen(vm: HomeViewModel, nav: HomeNav) {
             var pictureBottom by remember { mutableStateOf(0.dp) }
             Column(Modifier.fillMaxWidth().statusBarsPadding().onSizeChanged { pictureBottom = with(density) { it.height.toDp() } }) {
                 TopRow(ui, nav.settings)
-                Hero(ui, picture, onTap = { vm.picture.setLiveTapped(true) }, onFullScreen = nav.live)
+                Hero(ui, picture, onTap = { vm.picture.setLiveTapped(true) }, onFullScreen = nav.live, video = vm.picture)
             }
             val top = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
             val restingHeight = if (pictureBottom > 0.dp) (full - top - pictureBottom + SheetOverlap).coerceAtLeast(full * 0.4f)
@@ -168,8 +170,32 @@ private fun connectionLine(ui: HomeUi): String = when (val c = ui.connection) {
     ConnectionState.NotPaired -> "Not paired"
 }
 
+/**
+ * Camera video on the Home picture: a [LivePlayer] on an embedded surface (as on the Live screen),
+ * attached to the [PictureController] while the surface exists.
+ */
 @Composable
-private fun Hero(ui: HomeUi, p: PictureController.Picture, onTap: () -> Unit, onFullScreen: () -> Unit) {
+private fun HeroVideo(controller: PictureController, modifier: Modifier) {
+    AndroidEmbeddedExternalSurface(modifier) {
+        onSurface { surface, width, height ->
+            val player = LivePlayer(object : LivePlayer.Listener {
+                override fun onError(message: String) { heroHandler.post { controller.videoFailed(message) } }
+            })
+            controller.attachVideo(player)
+            player.setSurface(surface, width, height)
+            surface.onChanged { w, h -> player.setSurface(this, w, h) }
+            surface.onDestroyed {
+                controller.attachVideo(null)
+                player.release()
+            }
+        }
+    }
+}
+
+private val heroHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+@Composable
+private fun Hero(ui: HomeUi, p: PictureController.Picture, onTap: () -> Unit, onFullScreen: () -> Unit, video: PictureController) {
     val fixed = LocalFixedColors.current
     val connected = ui.connection is ConnectionState.Connected
     val description = when (p.mode) {
@@ -181,7 +207,11 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, onTap: () -> Unit, on
         Modifier.fillMaxWidth().aspectRatio(16f / 9f).clickable(enabled = connected, onClickLabel = "Watch live", role = Role.Button, onClick = onTap)
             .semantics { contentDescription = description },
     ) {
-        JpegImage(p.front, contentDescription = null, modifier = Modifier.fillMaxSize())
+        if (p.mode == PictureRules.Mode.LIVE && p.video) {
+            HeroVideo(video, Modifier.fillMaxSize())
+        } else {
+            JpegImage(p.front, contentDescription = null, modifier = Modifier.fillMaxSize())
+        }
         if (p.rearAvailable && p.rear != null) {
             JpegImage(
                 p.rear, contentDescription = "Rear camera",
@@ -189,13 +219,14 @@ private fun Hero(ui: HomeUi, p: PictureController.Picture, onTap: () -> Unit, on
             )
         }
         Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = SheetOverlap + 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (ui.state?.recording?.state == RecordingState.RECORDING) PicturePill("REC", dot = fixed.recording)
+            // Last-known values are not shown as current while the camera is away.
+            if (connected && ui.state?.recording?.state == RecordingState.RECORDING) PicturePill("REC", dot = fixed.recording)
             when (p.mode) {
                 PictureRules.Mode.LIVE -> PicturePill("LIVE")
                 PictureRules.Mode.STILL -> PicturePill("Still · every ${p.refreshS} s")
                 PictureRules.Mode.OFF -> Unit
             }
-            p.note?.let { PicturePill(it) }
+            if (connected) p.note?.let { PicturePill(it) }
         }
         if (connected) {
             IconButton(onClick = onFullScreen, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = SheetOverlap)) {
