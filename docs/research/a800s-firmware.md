@@ -118,6 +118,31 @@ No Galileo value is known for this firmware.
 - Run `perfd gps --rate 10 --alternate gps_bds,gps_bds_glonass --every 60 --seconds 1800 --log /mnt/mmc/DTT/gnss.csv`. It logs a row a second with satellites used and in view per system, HDOP, GST accuracy and the time to the first valid fix after each switch.
 - The mode with more satellites used and lower HDOP, while still holding 10 Hz, becomes the Performance default (API.md §17.7). Until then the default is `chip`.
 
+## Above 10 Hz (GPS only?)
+
+The owner heard that the chip "goes past 10 Hz on GPS only". What the sources say (19 Dec 2026):
+- **Confirmed (vendor documents).** The AT6558R datasheet gives "定位更新率 1Hz (最大 10Hz)", and the AT6558 datasheet gives "Maximum 10Hz". The CASIC protocol specification lists `$PCAS02` intervals 1000, 500, 250, 200 and 100 ms only, and says nothing about a faster rate with fewer constellations. Its `$PCAS03` has eight fields (GGA, GLL, GSA, GSV, RMC, VTG, ZDA, TXT) and no GST.
+- **Hearsay.** A Bangle.js 2 forum user (AT6558, firmware V4.2.0.3, not our URANUS5 V5.3.0.0) reports that the binary CFG-RATE command accepted 1000, 500, 200, 100 and 50 ms ("yes, 20Hz!") and NACKed everything else. That is an ACK only: nobody counted 20 fixes a second.
+- **The likely source of "past 10 Hz on GPS only".** That rule is u-blox's. The M8 family is up to 18 Hz on one GNSS and 10 Hz on several. Nothing found says the same for CASIC chips.
+- **So:** possible, undocumented, and to be measured. perf supports 20 and 25 Hz as an explicit profile (`rate 20|25 gps` on the mux, `gps rate 20|25` on perfd). It is GPS only and puts everything back afterwards. The mux's `measured_hz` shows whether the chip obeys.
+
+**Line load at 115200 baud (about 11,500 bytes/s)**, with a fix and estimated sentence lengths (GGA ~78, GLL ~50, GSA ~65 per system, RMC ~72 bytes, GSV ~70 per four satellites):
+
+| Sentences | Per epoch | 10 Hz | 20 Hz | 25 Hz |
+|---|---|---|---|---|
+| cardv's set, GPS + BeiDou (GSV every 2nd epoch) | ~540 B | 5.4 KB/s (47%) | 10.8 KB/s (94%) | too much |
+| cardv's set, GPS only | ~370 B | 3.7 KB/s | 7.4 KB/s (64%) | 9.3 KB/s (80%) |
+| high-rate profile: GGA, GSA, RMC, GSV every 5th epoch, GPS only | ~260 B | 2.6 KB/s | 5.2 KB/s (45%) | 6.5 KB/s (56%) |
+
+cardv's decimated copy is two epochs a second whatever the rate (`.000` and `.500`; at 25 Hz, `.000` only, since `.500` is not an epoch). It goes over the pty, which has no baud limit. GSV every fifth epoch still reaches cardv at 20 Hz. Without a fix the epochs carry no time; the mux then keeps one in rate/2, so cardv still gets about 2 Hz.
+
+**Bench check (planned; `perf/camera/high-rate-check.sh`).** Ten seconds each of 10 Hz in the chip's mode, 10 Hz GPS only, 20 Hz and 25 Hz in the profile, counting RMC a second, bytes a second and the mux's status. Then it checks that 2 Hz and `MO=GB` came back. The reboot afterwards is `dtt-supervisor ctl reboot`, after checking that there is no `FW_*.bin` on the card. The settings are volatile anyway.
+
+**Is the no-fix rate a valid proxy?** Only one way round:
+- If the chip ignores `$PCAS02,50` without a fix, it is very unlikely to take it with one, because command parsing does not depend on the fix.
+- If it does output 20 epochs a second without a fix, that shows the command is taken and the mux, the line and cardv's copy cope. It does not show 20 real fixes a second. Without a fix the chip is not solving positions (no tracking or PVT load), and the sentences are about half as long.
+- A drive is needed. It has to show RMC a second with a valid fix, and that consecutive fixes are independent: speeds that change each epoch, not interpolated steps. It also has to measure bytes a second with full sentences.
+
 ## Display
 
 - `fbdev.ini`: 896×512, two buffers, GOP overlay; formats ARGB8888/4444/1555 with colour key.

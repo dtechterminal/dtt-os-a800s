@@ -28,6 +28,12 @@
 //! - `subscribe`: `{"ok":true}`, then every NMEA line as it arrives (lines start with `$`);
 //! - `rate 2|5|10`: a lease on the fix rate held by this connection (the chip runs at the
 //!   highest lease, 2 Hz without one; a closed connection drops its lease);
+//! - `rate 20 gps` / `rate 25 gps`: the "GPS only, high rate" profile as a lease. While the
+//!   highest lease is one of these, the chip gets `$PCAS03` with a trimmed sentence set, GPS
+//!   only (`$PCAS04,1`) and the rate; when it goes, the rate, cardv's sentence set and the
+//!   constellation mode are put back. Refused below 115200 baud (the line cannot carry it).
+//!   Above 10 Hz is not documented for the chip ([`crate::mux::HIGH_RATES_HZ`]): `measured_hz`
+//!   in `status` says what it really does;
 //! - `mode 1..7|chip`: the constellation mode (`$PCAS04`, never saved to the chip's flash). It
 //!   stays until changed or the mux stops; `chip` puts back the power-on mode. Sent again when
 //!   the chip seems to have reset;
@@ -44,7 +50,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::mux::{CardvFilter, CardvWrite, Decimator, LineSplitter, pcas01_baud, rate_command};
+use crate::mux::{
+    CARDV_SENTENCES, CHIP_MODE, CardvFilter, CardvWrite, Decimator, HIGH_RATE_MODE,
+    HIGH_RATE_SENTENCES, LineSplitter, is_high_rate, mode_command, pcas01_baud, rate_command,
+};
 use crate::nmea;
 
 const MAX_CLIENTS: usize = 8;
@@ -292,6 +301,10 @@ pub struct Mux {
     epochs: std::collections::VecDeque<Instant>,
     last_tod: Option<u32>,
     started: Instant,
+    /// The high-rate profile is on.
+    high: bool,
+    /// cardv's last `$PCAS03` (what to put back after the high-rate profile).
+    cardv_sentences: Option<String>,
     baud: u32,
     baud_since: Instant,
     last_good: Option<Instant>,
@@ -328,6 +341,8 @@ impl Mux {
             epochs: Default::default(),
             last_tod: None,
             started: Instant::now(),
+            high: false,
+            cardv_sentences: None,
             baud: START_BAUD,
             baud_since: Instant::now(),
             last_good: None,
@@ -351,16 +366,46 @@ impl Mux {
         }
     }
 
+    fn write_chip(&mut self, cmd: &str) {
+        let _ = self.uart.write_all(cmd.as_bytes());
+    }
+
     fn set_rate(&mut self, hz: u32) {
-        if let Some(cmd) = rate_command(hz) {
-            let _ = self.uart.write_all(cmd.as_bytes());
-            self.rate = hz;
-            self.rate_sent = Some(Instant::now());
-            // A chip that lost its rate lost its mode too.
-            if let Some(m) = self.mode.and_then(crate::mux::mode_command) {
-                let _ = self.uart.write_all(m.as_bytes());
+        let Some(cmd) = rate_command(hz) else { return };
+        let high = is_high_rate(hz);
+        if high {
+            // Fewer sentences and one constellation first, then the faster rate. Sent again on
+            // every re-send: a chip that lost its rate lost these too.
+            self.write_chip(&crate::nmea::sentence(HIGH_RATE_SENTENCES));
+            if let Some(m) = mode_command(HIGH_RATE_MODE) {
+                self.write_chip(&m);
+            }
+            self.write_chip(&cmd);
+            if !self.high {
+                self.log(&format!("high-rate profile on: GPS only, {hz} Hz"));
+            }
+        } else {
+            self.write_chip(&cmd);
+            if self.high {
+                // Slower first, then cardv's sentences and the constellation mode back.
+                let s = self
+                    .cardv_sentences
+                    .clone()
+                    .unwrap_or_else(|| crate::nmea::sentence(CARDV_SENTENCES));
+                self.write_chip(&s);
+                if let Some(m) = mode_command(self.mode.unwrap_or(CHIP_MODE)) {
+                    self.write_chip(&m);
+                }
+                self.log(&format!("high-rate profile off: {hz} Hz"));
+            } else if let Some(m) = self.mode.and_then(mode_command) {
+                // A chip that lost its rate lost its mode too.
+                self.write_chip(&m);
             }
         }
+        self.high = high;
+        self.rate = hz;
+        self.rate_sent = Some(Instant::now());
+        self.dec.set_rate(hz);
     }
 
     /// Waits until the UART's output queue is empty, at most `max` (never blocks for good, as
@@ -429,6 +474,7 @@ impl Mux {
             "pty": self.slave_path.as_ref().map(|p| p.display().to_string()),
             "rate_hz": self.rate,
             "constellation": self.mode,
+            "profile": if self.high { "gps_high_rate" } else { "normal" },
             "measured_hz": (self.measured_hz() * 10.0).round() / 10.0,
             "clients": self.clients.len(),
             "lines": self.stats.lines,
@@ -451,11 +497,10 @@ impl Mux {
         } else {
             self.last_good = Some(Instant::now());
         }
-        if matches!(nmea::kind(line), Some("RMC"))
-            && let Some(t) = nmea::time_of_day_ms(line)
-            && self.last_tod != Some(t)
-        {
-            self.last_tod = Some(t);
+        // An epoch: an RMC with a new time, or any RMC without one (no fix yet).
+        let tod = nmea::time_of_day_ms(line);
+        if matches!(nmea::kind(line), Some("RMC")) && (tod.is_none() || self.last_tod != tod) {
+            self.last_tod = tod;
             let now = Instant::now();
             self.epochs.push_back(now);
             while self
@@ -495,17 +540,31 @@ impl Mux {
                 self.clients[i].subscribed = true;
                 json!({"ok": true})
             }
-            "rate" => match rest.trim().parse::<u32>() {
-                Ok(0) => {
-                    self.clients[i].rate = 0;
-                    json!({"ok": true})
+            "rate" => {
+                let (n, profile) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+                match (n.parse::<u32>(), profile) {
+                    (Ok(0), "") => {
+                        self.clients[i].rate = 0;
+                        json!({"ok": true})
+                    }
+                    (Ok(hz), "") if crate::mux::RATES_HZ.contains(&hz) => {
+                        self.clients[i].rate = hz;
+                        json!({"ok": true})
+                    }
+                    (Ok(hz), "gps") if is_high_rate(hz) => {
+                        if self.baud < 115_200 {
+                            json!({"ok": false, "error": format!("the line is at {} baud", self.baud)})
+                        } else {
+                            self.clients[i].rate = hz;
+                            json!({"ok": true})
+                        }
+                    }
+                    (Ok(hz), "") if is_high_rate(hz) => {
+                        json!({"ok": false, "error": format!("{hz} Hz is GPS only: rate {hz} gps")})
+                    }
+                    _ => json!({"ok": false, "error": "rate 0|2|5|10, or rate 20|25 gps"}),
                 }
-                Ok(hz) if rate_command(hz).is_some() => {
-                    self.clients[i].rate = hz;
-                    json!({"ok": true})
-                }
-                _ => json!({"ok": false, "error": "rate must be 0, 2, 5 or 10"}),
-            },
+            }
             "mode" => {
                 let n = match rest.trim() {
                     "chip" => Some(crate::mux::CHIP_MODE),
@@ -513,10 +572,15 @@ impl Mux {
                 };
                 match n.and_then(crate::mux::mode_command) {
                     Some(cmd) => {
-                        let _ = self.uart.write_all(cmd.as_bytes());
                         self.mode = (rest.trim() != "chip").then_some(n.unwrap_or(0));
-                        self.log(&format!("constellation mode {}", rest.trim()));
-                        json!({"ok": true})
+                        if self.high {
+                            // GPS only until the high-rate profile ends; then this mode.
+                            json!({"ok": true, "deferred": "high rate"})
+                        } else {
+                            let _ = self.uart.write_all(cmd.as_bytes());
+                            self.log(&format!("constellation mode {}", rest.trim()));
+                            json!({"ok": true})
+                        }
                     }
                     None => json!({"ok": false, "error": "mode must be 1-7 or chip"}),
                 }
@@ -604,6 +668,19 @@ impl Mux {
             }
             for w in writes {
                 match w {
+                    CardvWrite::Forward(s) if nmea::kind(&s) == Some("PCAS03") => {
+                        // cardv's sentence set: remembered, and held back while the high-rate
+                        // profile has its own.
+                        self.cardv_sentences = Some(s.clone());
+                        if self.high {
+                            self.stats.cardv_refused += 1;
+                            self.log(&format!("held (high rate): {}", s.trim_end()));
+                        } else {
+                            self.stats.cardv_forwarded += 1;
+                            let _ = self.uart.write_all(s.as_bytes());
+                            self.log(&format!("cardv → chip: {}", s.trim_end()));
+                        }
+                    }
                     CardvWrite::Forward(s) => {
                         self.stats.cardv_forwarded += 1;
                         let _ = self.uart.write_all(s.as_bytes());
@@ -832,6 +909,86 @@ mod tests {
             mux.step(10);
         }
         assert!(read_some(&mut chip, 50).contains("$PCAS02,500*1A"));
+    }
+
+    fn ask(c: &mut UnixStream, mux: &mut Mux, cmd: &str) -> Value {
+        c.write_all(format!("{cmd}\n").as_bytes()).unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let mut got = Vec::new();
+        let mut b = [0u8; 1024];
+        for _ in 0..50 {
+            mux.step(5);
+            if let Ok(n) = c.read(&mut b) {
+                got.extend_from_slice(&b[..n]);
+                if got.ends_with(b"\n") {
+                    break;
+                }
+            }
+        }
+        serde_json::from_slice(&got).unwrap()
+    }
+
+    #[test]
+    fn high_rate_profile_is_explicit_and_put_back() {
+        let (mut chip, uart, _p) = open_pty().unwrap();
+        let (master, slave, cardv_path) = open_pty().unwrap();
+        let sock = std::env::temp_dir().join(format!("gps-high-{}.sock", std::process::id()));
+        let mut mux = Mux::new(uart, Some((master, slave, cardv_path.clone())), &sock).unwrap();
+        let mut cardv = open_tty(&cardv_path).unwrap();
+        mux.step(10);
+        read_some(&mut chip, 30);
+        let mut c = UnixStream::connect(&sock).unwrap();
+        // Not without saying GPS only, and not at 9600 baud.
+        let r = ask(&mut c, &mut mux, "rate 20");
+        assert_eq!(r["ok"], false, "{r}");
+        let r = ask(&mut c, &mut mux, "rate 20 gps");
+        assert!(r["error"].as_str().unwrap().contains("9600"), "{r}");
+        assert_eq!(ask(&mut c, &mut mux, "rate 15 gps")["ok"], false);
+        // cardv's own sentence set, then the speed cardv asks for.
+        cardv
+            .write_all(b"$PCAS03,1,1,1,2,1,0,0,0*00\r\n$PCAS01,5*19\r\n")
+            .unwrap();
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        assert!(read_some(&mut chip, 50).contains("$PCAS03,1,1,1,2,1,0,0,0*00"));
+        assert_eq!(ask(&mut c, &mut mux, "mode 7")["ok"], true);
+        read_some(&mut chip, 30);
+        // On: trimmed sentences, GPS only, 50 ms.
+        assert_eq!(ask(&mut c, &mut mux, "rate 20 gps")["ok"], true);
+        mux.step(10);
+        let on = read_some(&mut chip, 50);
+        let (a, b, d) = (
+            on.find(&nmea::sentence(HIGH_RATE_SENTENCES)).unwrap(),
+            on.find(&nmea::sentence("PCAS04,1")).unwrap(),
+            on.find(&nmea::sentence("PCAS02,50")).unwrap(),
+        );
+        assert!(a < b && b < d, "{on}");
+        assert_eq!(mux.status()["profile"], "gps_high_rate");
+        // While on: a mode change waits, cardv's sentence set is held back.
+        assert_eq!(ask(&mut c, &mut mux, "mode 5")["deferred"], "high rate");
+        cardv.write_all(b"$PCAS03,1,1,1,1,1,0,0,0*00\r\n").unwrap();
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        let held = read_some(&mut chip, 50);
+        assert!(
+            !held.contains("PCAS03") && !held.contains("PCAS04,5"),
+            "{held}"
+        );
+        // Off when the lease goes: rate, then cardv's latest set, then the mode asked for.
+        drop(c);
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        let off = read_some(&mut chip, 50);
+        let (a, b, d) = (
+            off.find("$PCAS02,500*1A").unwrap(),
+            off.find("$PCAS03,1,1,1,1,1,0,0,0*00").unwrap(),
+            off.find(&nmea::sentence("PCAS04,5")).unwrap(),
+        );
+        assert!(a < b && b < d, "{off}");
+        assert_eq!(mux.status()["profile"], "normal");
     }
 
     #[test]

@@ -98,10 +98,22 @@ fn err(code: &'static str, message: impl Into<String>) -> CmdError {
     }
 }
 
-/// Rows kept for tests: the longest test plus margin, at 10 Hz.
-const RECENT_ROWS: usize = 1400;
-/// Rows kept for a lap session before thinning (30 min at 10 Hz).
+/// Seconds of rows kept for tests: the longest test plus margin.
+const RECENT_S: f64 = 140.0;
+/// Rows kept for tests at most: [`RECENT_S`] at 25 Hz (the mux's highest rate).
+const RECENT_ROWS: usize = 3500;
+/// Rows kept for a lap session before thinning (30 min at 10 Hz, 15 min at 20 Hz; thinning
+/// halves the kept rate, so a long session at 20 Hz ends up at the 10 Hz density).
 const SESSION_ROWS: usize = 18_000;
+
+/// The GPS speed's standard deviation factor for a fix `dt` after the one before: √(0.1 / dt)
+/// below 100 ms, so the information a second stays that of 10 Hz; 1 otherwise.
+pub fn fast_fix_scale(dt: Option<f64>) -> f64 {
+    match dt {
+        Some(dt) if dt > 0.0 && dt < 0.1 => (0.1 / dt).sqrt(),
+        _ => 1.0,
+    }
+}
 
 /// RFC 3339 with milliseconds for a GPS time in seconds.
 pub fn fmt_time(t: f64) -> String {
@@ -400,6 +412,7 @@ impl Engine {
         if self.last_fix.as_ref().is_some_and(|l| t <= l.t()) {
             return Vec::new();
         }
+        let fix_dt = self.last_fix.as_ref().map(|l| t - l.t());
         let mut out = Vec::new();
         // Camera clock − GPS time: the smallest of the last 20 (arrival delay is positive);
         // a clock step of more than a second starts over.
@@ -432,9 +445,11 @@ impl Engine {
             hdop: f.hdop,
         };
         if f.valid {
-            // Doppler speed: ~0.05 m/s 1σ in open sky; scaled with HDOP.
-            self.fusion
-                .on_gps(t, f.speed_mps, 0.08 * f.hdop.unwrap_or(2.0).max(1.0));
+            // Doppler speed: ~0.05 m/s 1σ in open sky; scaled with HDOP, and with the fix
+            // interval below 100 ms so 20 or 25 Hz fixes carry no more weight a second than
+            // 10 Hz ones (above 10 Hz the chip may well be interpolating: not independent).
+            let sigma = 0.08 * f.hdop.unwrap_or(2.0).max(1.0) * fast_fix_scale(fix_dt);
+            self.fusion.on_gps(t, f.speed_mps, sigma);
         }
         // g from GPS (speed change), smoothed over three fix intervals.
         let gg = self
@@ -526,7 +541,9 @@ impl Engine {
             g_lat: accel_g.map(|g| g.1),
         }));
         self.recent.push_back(row);
-        while self.recent.len() > RECENT_ROWS {
+        while self.recent.len() > RECENT_ROWS
+            || self.recent.front().is_some_and(|r| t - r.t > RECENT_S)
+        {
             self.recent.pop_front();
         }
         // Test.
@@ -1085,6 +1102,45 @@ mod tests {
         assert_eq!(live.max_speed_mps, 30.0);
         assert!(live.avg_speed_mps > 10.0 && live.avg_speed_mps < 30.0);
         assert_eq!(live.g_source.as_deref(), Some("gps"));
+    }
+
+    #[test]
+    fn a_test_at_twenty_hz() {
+        // The high-rate profile: fixes every 50 ms. Same timing, "good", and the test window
+        // still fits in the rows kept.
+        let mut e = Engine::new(None);
+        e.set_active(true);
+        e.arm(None).unwrap();
+        let mut saved = vec![];
+        let (mut t, mut v) = (T0, 0.0f64);
+        for i in 0..400 {
+            if i > 40 {
+                v = (v + 0.25).min(30.0); // 5 m/s²
+            }
+            for o in e.on_fix(&fix(t, v), t - T0 + 0.02, None) {
+                if let Out::Save(s) = o {
+                    saved.push(s);
+                }
+            }
+            t += 0.05;
+        }
+        assert_eq!(saved.len(), 1);
+        let s = &saved[0].detail.summary;
+        assert!(
+            (s.time_s.unwrap() - 100.0 / 3.6 / 5.0).abs() < 0.002,
+            "{s:?}"
+        );
+        assert_eq!(s.quality, "good");
+        assert!(e.section().gps.unwrap().rate_hz.unwrap() >= 19.5);
+    }
+
+    #[test]
+    fn fast_fixes_weigh_like_ten_hz() {
+        assert_eq!(fast_fix_scale(None), 1.0);
+        assert_eq!(fast_fix_scale(Some(0.1)), 1.0);
+        assert_eq!(fast_fix_scale(Some(0.5)), 1.0);
+        assert!((fast_fix_scale(Some(0.05)) - 2f64.sqrt()).abs() < 1e-12);
+        assert!((fast_fix_scale(Some(0.04)) - 2.5f64.sqrt()).abs() < 1e-12);
     }
 
     #[test]

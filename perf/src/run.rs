@@ -21,6 +21,9 @@ use crate::kin::{self, Pt, Quality};
 pub const STILL_MPS: f64 = 0.3;
 /// Above this a standing car has launched.
 pub const LAUNCH_MPS: f64 = 0.5;
+/// At or below this a fix is standing still for the launch extrapolation (GPS speed jitter at
+/// rest is a few cm/s).
+const STILL_V_MPS: f64 = 0.1;
 /// How long the car must stand before a standing start is armed.
 pub const STILL_S: f64 = 0.3;
 /// Gap between valid fixes that aborts a running test.
@@ -371,8 +374,18 @@ impl Run {
             }
             _ => 0.0,
         };
+        // Not before the car was really still: the last point up to `t_still` at no more than
+        // STILL_V_MPS. `t_still` itself may already be rolling (anything under the 0.3 m/s
+        // "still" speed counts there): at 20 Hz, or a gentle launch at 10 Hz, clamping to it
+        // started the clock one fix late.
+        let floor = self
+            .pts
+            .iter()
+            .rev()
+            .find(|q| q.t <= t_still && q.v <= STILL_V_MPS)
+            .map_or(t_still, |q| q.t);
         let t_launch = if slope > 0.0 {
-            (p1.t - p1.v / slope).clamp(t_still, p1.t)
+            (p1.t - p1.v / slope).clamp(floor.min(t_still), p1.t)
         } else {
             t_still
         };
@@ -498,12 +511,12 @@ mod tests {
     }
 
     #[test]
-    fn zero_to_hundred_at_10hz_and_2hz() {
-        // Stand 2 s, then 5 m/s² (0–100 km/h in 5.556 s), then cruise.
-        let a = 5.0;
-        let want = 100.0 * KMH / a;
-        for dt in [0.1, 0.5] {
-            let pts = drive(0.0, dt, &[(2.0, 0.0), (8.0, a), (2.0, 0.0)]);
+    fn zero_to_hundred_at_25_20_10_and_2hz() {
+        // Stand 2 s, then 5 m/s² (0–100 km/h in 5.556 s) or a gentle 2 m/s², then cruise. At
+        // 20 Hz, and gently at 10 Hz, the first rolling fix is under the 0.3 m/s "still" speed.
+        for (a, dt) in [(5.0, 0.04), (5.0, 0.05), (5.0, 0.1), (5.0, 0.5), (2.0, 0.1)] {
+            let want = 100.0 * KMH / a;
+            let pts = drive(0.0, dt, &[(2.0, 0.0), (16.0, a), (2.0, 0.0)]);
             let mut r = Run::new(preset_setup("0_100_kmh").unwrap(), false);
             assert_eq!(r.phase(), Phase::Waiting("gps"));
             let out = run_all(&mut r, &pts);
@@ -518,7 +531,7 @@ mod tests {
             assert!((o.time_s - want).abs() < 1e-6, "dt {dt}: {}", o.time_s);
             let d = 0.5 * a * want * want;
             assert!((o.distance_m - d).abs() < 1e-6, "{} vs {d}", o.distance_m);
-            assert_eq!(o.quality.level, if dt == 0.1 { "good" } else { "fair" });
+            assert_eq!(o.quality.level, if dt <= 0.1 { "good" } else { "fair" });
             assert_eq!(r.phase(), Phase::Waiting("stop"), "re-armed, car is moving");
         }
     }
