@@ -61,7 +61,10 @@ the camera stores only its SHA-256.
 **Hotspot details.** The QR code and the pairing bundle carry the hotspot's SSID, BSSID, passphrase
 and security type. camweb gets them through the `HotspotSource` trait (`src/hotspot.rs`). On the camera,
 `NetdHotspot` asks netd (`{"v":1,"cmd":"hotspot"}` on `/run/netd/netd.sock`, `-netd-socket PATH`,
-`-netd-socket none` to skip) at start and every 5 s, keeps the last good answer, and lets the
+`-netd-socket none` to skip) at start, then holds a `subscribe` connection and asks again on
+every `hotspot` event (rotation, applied, state, channel: events never carry the passphrase) and
+after every reconnect (netd restarted or dropped it; retried after 0.5 s, doubling to 5 s). So
+nothing is polled; it keeps the last good answer and lets the
 `-hotspot-*` flags below win field by field. camweb must be able to open the socket (netd makes it
 0600 today: see docs/CAMERA-ISSUES.md). When netd is unreachable, or in mock mode, `StaticHotspot`
 reads them once at start: from

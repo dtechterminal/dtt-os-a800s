@@ -3,7 +3,10 @@
 //!
 //! [`HotspotSource`] is the seam. `netd` owns the hotspot from Phase 1 of our OS and answers
 //! over its socket (netd/README.md "Socket contract", command `hotspot`): [`NetdHotspot`] asks
-//! it at start and every [`NETD_POLL`] after, and keeps the last answer. Whatever netd cannot
+//! it at start, then holds a `subscribe` connection and asks again whenever netd reports a
+//! `hotspot` event (rotation, applied, state or channel; events never carry the passphrase)
+//! and after every reconnect (netd restarted, or dropped a slow subscriber), so it keeps the
+//! last answer without polling. Whatever netd cannot
 //! give (socket missing or refused, netd not running) comes from [`StaticHotspot`], which
 //! reads them once at start, in this order:
 //!
@@ -17,7 +20,7 @@
 //! pair-open` says which flag is missing.
 
 use std::fmt;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -143,9 +146,14 @@ impl StaticHotspot {
 
 /// netd's socket on the camera (netd/README.md).
 pub const NETD_SOCKET: &str = "/run/netd/netd.sock";
-/// How often [`NetdHotspot`] asks netd again (a rotation shows up within this time).
-pub const NETD_POLL: Duration = Duration::from_secs(5);
+/// First wait before [`NetdHotspot`] subscribes again after netd went away; doubles up to
+/// [`NETD_RETRY_MAX`].
+const NETD_RETRY_MIN: Duration = Duration::from_millis(500);
+/// Longest wait between attempts while netd is not there.
+pub const NETD_RETRY_MAX: Duration = Duration::from_secs(5);
 const NETD_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Longest event line read from netd's subscription.
+const NETD_MAX_LINE: u64 = 64 * 1024;
 
 /// The hotspot as netd reports it, with the command-line flags still taking precedence; the
 /// static details (flags, stock configuration) until netd has answered once.
@@ -166,31 +174,102 @@ impl HotspotSource for NetdHotspot {
 }
 
 impl NetdHotspot {
-    /// Asks netd once now (so the first `hello` already has the SSID), then from a background
-    /// thread every [`NETD_POLL`].
+    /// Asks netd once now (so the first `hello` already has the SSID), then follows netd's
+    /// events from a background thread ([`follow`]).
     pub fn start(socket: PathBuf, flags: HotspotFlags, fallback: StaticHotspot) -> NetdHotspot {
         let first = refresh(&socket, &flags, &fallback.0, None);
         let cur = Arc::new(Mutex::new(first.0));
-        let (c, mut ok) = (cur.clone(), first.1);
+        let (c, ok) = (cur.clone(), first.1);
         let spawned = std::thread::Builder::new()
             .name("netd-hotspot".into())
             .stack_size(128 << 10)
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(NETD_POLL);
-                    let last = c.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let (h, now_ok) = refresh(&socket, &flags, &fallback.0, Some((&last, ok)));
-                    *c.lock().unwrap_or_else(|e| e.into_inner()) = h;
-                    ok = now_ok;
-                }
-            });
+            .spawn(move || follow(&socket, &flags, &fallback.0, &c, ok));
         if let Err(e) = spawned {
             crate::logx::log(&format!(
-                "netd: no poll thread ({e}); hotspot details fixed now"
+                "netd: no event thread ({e}); hotspot details fixed now"
             ));
         }
         NetdHotspot { cur }
     }
+}
+
+/// Subscribes to netd's events and asks `hotspot` again after subscribing and on every
+/// `hotspot` event; reconnects (with backoff) when the subscription ends: netd restarted, or
+/// it dropped this subscriber for falling behind. Subscribing first means no change between
+/// the answer and the subscription is missed. Logs only when reachability changes.
+fn follow(
+    socket: &Path,
+    flags: &HotspotFlags,
+    fallback: &HotspotInfo,
+    cur: &Mutex<HotspotInfo>,
+    mut ok: bool,
+) {
+    let update = |ok: &mut bool| {
+        let last = cur.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (h, now_ok) = refresh(socket, flags, fallback, Some((&last, *ok)));
+        *cur.lock().unwrap_or_else(|e| e.into_inner()) = h;
+        *ok = now_ok;
+    };
+    let mut delay = NETD_RETRY_MIN;
+    loop {
+        match subscribe_netd(socket, NETD_TIMEOUT) {
+            Ok(mut events) => {
+                delay = NETD_RETRY_MIN;
+                update(&mut ok);
+                loop {
+                    let mut line = String::new();
+                    match (&mut events).take(NETD_MAX_LINE).read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if !line.ends_with('\n') => break,
+                        Ok(_) => {}
+                    }
+                    let is_hotspot = serde_json::from_str::<serde_json::Value>(&line)
+                        .is_ok_and(|v| v["event"] == "hotspot");
+                    if is_hotspot {
+                        update(&mut ok);
+                    }
+                }
+            }
+            Err(e) => {
+                if ok {
+                    crate::logx::log(&format!(
+                        "netd: no hotspot details from {} ({e}); keeping the last ones",
+                        socket.display()
+                    ));
+                    ok = false;
+                }
+            }
+        }
+        std::thread::sleep(delay);
+        delay = (delay * 2).min(NETD_RETRY_MAX);
+    }
+}
+
+/// `{"v":1,"cmd":"subscribe"}` on netd's socket; the connection, ready for event lines.
+fn subscribe_netd(socket: &Path, timeout: Duration) -> Result<BufReader<UnixStream>, String> {
+    let mut s = UnixStream::connect(socket).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    s.write_all(b"{\"v\":1,\"cmd\":\"subscribe\"}\n")
+        .map_err(|e| e.to_string())?;
+    let mut r = BufReader::new(s);
+    let mut line = String::new();
+    (&mut r)
+        .take(8192)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    let v: serde_json::Value =
+        serde_json::from_str(line.trim()).map_err(|e| format!("bad reply: {e}"))?;
+    if v["ok"] != serde_json::Value::Bool(true) {
+        return Err(format!("netd refused subscribe: {}", v["error"]));
+    }
+    // Events come when something changes, which may be hours apart.
+    r.get_ref()
+        .set_read_timeout(None)
+        .map_err(|e| e.to_string())?;
+    Ok(r)
 }
 
 /// One round: netd's answer with the flags applied, else the last good answer, else the
@@ -331,9 +410,69 @@ mod tests {
         assert!(parse_netd_hotspot("not json").is_err());
     }
 
+    /// A netd stand-in: answers `hotspot` with the current passphrase, keeps `subscribe`
+    /// connections for [`MockNetd::event`], and [`MockNetd::restart`] drops them as a netd
+    /// restart does.
+    struct MockNetd {
+        pass: Arc<Mutex<String>>,
+        subs: Arc<Mutex<Vec<UnixStream>>>,
+        asked: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl MockNetd {
+        fn start(sock: &Path) -> MockNetd {
+            let l = std::os::unix::net::UnixListener::bind(sock).expect("bind");
+            let m = MockNetd {
+                pass: Arc::new(Mutex::new("abcde-fghjk-mnpqr-stuvw".into())),
+                subs: Arc::new(Mutex::new(Vec::new())),
+                asked: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            };
+            let (pass, subs, asked) = (m.pass.clone(), m.subs.clone(), m.asked.clone());
+            std::thread::spawn(move || {
+                for c in l.incoming() {
+                    let Ok(mut c) = c else { break };
+                    let mut line = String::new();
+                    let _ = BufReader::new(c.try_clone().expect("clone")).read_line(&mut line);
+                    if line.contains(r#""cmd":"subscribe""#) {
+                        let _ = c.write_all(b"{\"v\":1,\"id\":null,\"ok\":true}\n");
+                        subs.lock().unwrap().push(c);
+                    } else {
+                        assert!(line.contains(r#""cmd":"hotspot""#), "{line}");
+                        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let p = pass.lock().unwrap().clone();
+                        let reply = NETD_REPLY.replace("abcde-fghjk-mnpqr-stuvw", &p);
+                        let _ = c.write_all(format!("{reply}\n").as_bytes());
+                    }
+                }
+            });
+            m
+        }
+
+        fn event(&self, line: &str) {
+            for s in self.subs.lock().unwrap().iter_mut() {
+                let _ = s.write_all(format!("{line}\n").as_bytes());
+            }
+        }
+
+        fn restart(&self) {
+            self.subs.lock().unwrap().clear();
+        }
+
+        fn subscribers(&self) -> usize {
+            self.subs.lock().unwrap().len()
+        }
+    }
+
+    fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !f() {
+            assert!(std::time::Instant::now() < end, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn netd_source_asks_the_socket_and_falls_back() {
-        use std::os::unix::net::UnixListener;
         let dir = std::env::temp_dir().join(format!("camweb-netd-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let sock = dir.join("netd.sock");
@@ -342,25 +481,46 @@ mod tests {
         // No netd: the fallback.
         let none = NetdHotspot::start(sock.clone(), HotspotFlags::default(), fallback.clone());
         assert_eq!(none.info().ssid, "DTT-A800S-6789");
-        // A netd that answers `hotspot`.
-        let l = UnixListener::bind(&sock).expect("bind");
-        std::thread::spawn(move || {
-            for c in l.incoming() {
-                let Ok(mut c) = c else { break };
-                let mut line = String::new();
-                let _ = BufReader::new(c.try_clone().expect("clone")).read_line(&mut line);
-                assert!(line.contains(r#""cmd":"hotspot""#), "{line}");
-                let _ = c.write_all(format!("{NETD_REPLY}\n").as_bytes());
-            }
-        });
+        // A netd that answers `hotspot` and takes subscriptions.
+        let netd = MockNetd::start(&sock);
         let flags = HotspotFlags {
             security: "wpa3-sae-transition".into(),
             ..HotspotFlags::default()
         };
-        let h = NetdHotspot::start(sock.clone(), flags, fallback).info();
+        let src = NetdHotspot::start(sock.clone(), flags, fallback);
+        let h = src.info();
         assert_eq!(h.ssid, "DTT-A800S-7F2C");
         assert_eq!(h.passphrase, "abcde-fghjk-mnpqr-stuvw");
         assert_eq!(h.security, "wpa3-sae-transition", "flags still win");
+        // The source without netd at start finds it once it is there.
+        wait_until("the first source subscribes", || {
+            none.info().ssid == "DTT-A800S-7F2C"
+        });
+        wait_until("both subscribed", || netd.subscribers() == 2);
+        // No polling: nothing is asked while nothing changes.
+        let asked = netd.asked.load(std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(netd.asked.load(std::sync::atomic::Ordering::SeqCst), asked);
+        // A rotation: the event carries no passphrase, so `hotspot` is asked again at once.
+        *netd.pass.lock().unwrap() = "zyxwv-tsrqp-nmkjh-gfedc".into();
+        netd.event(
+            r#"{"v":1,"event":"hotspot","reason":"rotated","hotspot":{"ssid":"DTT-A800S-7F2C","generation":2}}"#,
+        );
+        wait_until("rotation seen", || {
+            src.info().passphrase == "zyxwv-tsrqp-nmkjh-gfedc"
+        });
+        // Other events are not hotspot changes.
+        let asked = netd.asked.load(std::sync::atomic::Ordering::SeqCst);
+        netd.event(r#"{"v":1,"event":"home","home":{"configured":false}}"#);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(netd.asked.load(std::sync::atomic::Ordering::SeqCst), asked);
+        // netd restarts (the subscription ends) with a change it sent no event for: camweb
+        // subscribes again and asks again.
+        *netd.pass.lock().unwrap() = "abcde-fghjk-mnpqr-stuvw".into();
+        netd.restart();
+        wait_until("resubscribed with the new details", || {
+            src.info().passphrase == "abcde-fghjk-mnpqr-stuvw" && netd.subscribers() == 2
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
