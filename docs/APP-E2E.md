@@ -62,12 +62,9 @@ Not covered by the test build:
 - **The live package.** It reads only `dtt.a800s.live.bridge`, so it never talks to the e2e
   build.
 
-**Known build blocker (api-core a159b5d).** The `core-bridge` module does not compile against
-freshly built bindings. Core gained the performance API in bc1e4ff, which adds
-`Status.performance`, a new `EventKind`, and `CoreStatus` gaining a `performance` field, but
-CoreMapping and CoreCameraRepository were not updated. The app Performance work is due to land
-it. The packaging check above used a throwaway local patch that was reverted and never
-committed.
+**Build blocker, fixed.** On api-core a159b5d the `core-bridge` module did not compile against
+freshly built bindings: core gained the performance API in bc1e4ff (`Status.performance`,
+`EventKind.PerformanceResult`). Fixed in 07d3e47.
 
 ## Baseline: the owner's install (19 Dec 2026, 18:10 IST)
 
@@ -86,20 +83,36 @@ committed.
 The raw records (dumpsys output, the pulled APK, CDM output with MACs) are in
 `~/a800s-dtt-build/app-e2e2/prep/`.
 
-## Hypotheses to confirm during the run
+## Hypotheses, now fixed in code; check on the phone
 
-- **H1: CDM associations pile up.** Each pairing attempt makes a new association:
-  `PairingViewModel.associate` calls `link.associate` every time. Nothing removes the
-  associations of failed attempts, or older ones for the same BSSID after a successful pairing,
-  which would explain the owner's 7. To check, count `dtt.a800s.e2e` associations in
-  `dumpsys companiondevice` before and after each pairing attempt. If confirmed, file an
-  A-row, then fix: disassociate on failure, and keep one association per BSSID after success.
-- **H2: wrong wording for restart settings.** For an `apply: restart` setting the app says
-  "Applies after the camera restarts recording" (`SettingsViewModel`). In Phase 1 such a
-  setting takes effect the next time the camera starts (API §10.1, R4). Check the text on the
-  phone after a watermark change.
-- **H3: no "On the video" group yet.** There is no such section on api-core a159b5d; the
-  stamp settings come from camweb's schema group `Watermark`. Record what the final build shows.
+- **H1, A31: CDM associations piled up**, one per pairing attempt (the owner's 7). Fixed in
+  68330b0, with the owner's approval:
+  - pairing reuses the association it holds for the camera;
+  - a failed or abandoned attempt removes the one it made;
+  - at every start the app removes its own duplicates for the paired camera and keeps the one
+    in use.
+
+  Check: count `dtt.a800s.e2e` associations in `dumpsys companiondevice` before and after
+  each pairing attempt (expect at most 1). If the owner's app has been updated to a build with
+  the fix, its count after the next start should be 1, and that one should be the pairing's
+  (compare with the baseline). Never from adb.
+- **H2, A32: wrong wording.** The app said "Applies after the camera restarts recording". It
+  now says "Applies at next camera start" (ed3121c). Check the text on the phone after each
+  On the video change.
+- **H3, A33: no "On the video" group.** The app now has Logo, Speed and Place, as on the
+  camera's screen (ed3121c). Check that the group shows on the real schema and that each row
+  writes camweb's `watermark`, `SpeedStamp` or `GpsStamp` (`GET /api/v1/settings` before and
+  after).
+- **H4: are the stamps really live?** camweb reports `apply: live` for `SpeedStamp` and
+  `GpsStamp`. The camera's screen and now the app say "at next start", because no one has
+  checked whether cardv redraws the stamps without a restart. Check:
+  1. turn Speed off;
+  2. wait for the next clip to start;
+  3. read a frame with ffmpeg;
+  4. confirm that cardv's pid is unchanged.
+
+  If the stamp changes live, camweb is right and the app's wording for the stamps can follow
+  camweb.
 
 ## Before the run
 
