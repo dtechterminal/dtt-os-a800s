@@ -80,6 +80,10 @@ fn pick_layout(frame: &[u8], bytes: u32) -> Option<Layout> {
         .find(|l| u32_at(frame, l.len) == bytes && u32_at(frame, l.addr) != 0)
 }
 
+/// Capture started by this process: [`stop`] touches the device only then (MI_AI calls on a
+/// device this process never enabled crashed libmi_ai on the camera: run15/run16).
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Starts capture on device 0, channel 0.
 pub fn start(a: &Api) -> io::Result<()> {
     let at = attr();
@@ -92,12 +96,16 @@ pub fn start(a: &Api) -> io::Result<()> {
             return Err(e);
         }
     }
+    STARTED.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
 /// Stops capture.
 pub fn stop(a: &Api) {
-    // SAFETY: plain calls.
+    if !STARTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    // SAFETY: plain calls on the device this process enabled.
     unsafe {
         (a.MI_AI_DisableChn)(DEV, CHN);
         (a.MI_AI_Disable)(DEV);

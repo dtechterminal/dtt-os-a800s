@@ -36,7 +36,8 @@ MI device open):
 ```sh
 recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--seconds N] \
     [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none]
-recorderd hw-test [--seconds N] [--out DIR] [--no-iq]     # bench capture of every stream
+recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic]
+                                                          # bench capture of every stream
 recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S] [--seconds N]
 recorderd mi-probe [--sys-init]                           # read-only MI structure check
 ```
@@ -327,7 +328,9 @@ the 640×360 port (small stills and clip thumbnails; thumbnails are not scaled f
 on VPE port 1 at 1280×720 (large stills), VENC 6 on the 4K port (photos, with the burn-in), VENC
 7 on the rear DIVP output (every rear size, 1080p). Each is bound but only receives pictures
 while a still is taken (start, one picture, stop; 1.5 s deadline). A JPEG channel that fails
-costs stills only. `hw-test` takes one of each. Not yet run on the camera.
+costs stills only. `hw-test` takes one of each after its measurement window. Bench, 19 Dec
+(run19): front small 640×360 15 KB in 29 ms, large 1280×720 43 KB in 102 ms, 4K photo 337 KB
+in 63 ms, all correct pictures; rear none (no rear frames, CAMERA-ISSUES R7).
 
 **First light** (bench, 19 Dec, run7–run13 in `~/a800s-dtt-build/recorderd-hw/`): front 4K
 H.265 at 29.9–30 fps and about 36 Mbit/s, low-res 0.65–0.8 Mbit/s, 603 frames each decoded
@@ -439,6 +442,9 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
 - **To measure on the camera**: the RGN structure sizes, x/y alignment rules (x is kept a
   multiple of 16, y even), region count and size limits per channel, and the CPU cost of a
   4K redraw. The performance overlay (G-circle, lap timer) is not built yet.
+- **Never after a killed cardv in the same boot** (CAMERA-ISSUES R8): the first bench run with
+  regions (run20) hit a kernel BUG in mi_rgn and the board reset. Burn-in is tested only in a
+  boot where cardv never ran, i.e. a lab image that starts recorderd instead of cardv.
 
 ### Cutover: what can go once recorderd replaces cardv
 
@@ -472,7 +478,10 @@ own device attributes, read live: 16 kHz, 16 bit, mono, frames of 1024 samples. 
 `MI_AI_GetFrame` fills is not measured yet: it is read from an oversized buffer and the layout
 is picked by the first channel's length (2048 bytes) among divinus's Infinity6 layout and a
 2-channel variant; neither matching stops audio (with a dump) and the video records on.
-`hw-test` writes `mic.pcm` to check it. Not yet run on the camera. The stock firmware encodes AAC with fdk-aac, whose licence is not MIT, Apache or BSD, so it
+`hw-test` writes `mic.pcm` to check it. Bench, 19 Dec (run18): the device and channel start
+but `MI_AI_GetFrame` returns no frame in 20 s; cardv's further AI set-up (open) is missing.
+Teardown runs only after a successful start: disabling a device that was never enabled
+segfaults libmi_ai (run15/run16). The stock firmware encodes AAC with fdk-aac, whose licence is not MIT, Apache or BSD, so it
 cannot be used. recorderd records PCM (`sowt`, 16 kHz mono, about 256 kbit/s) by default on the
 hardware path; AAC support is in the muxer for when an encoder that meets the licence rule is
 found (open question). ffmpeg plays `sowt` in MP4 (tested); playback in the app's player is to be checked.
