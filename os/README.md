@@ -169,6 +169,8 @@ How it works, and why:
 | `debug-wifi` | oneshot after netd: `home_set` with the lab access point, then `mode hotspot` (AP + station at once: the camera hotspot stays up for the app) |
 | `debug-sshd` | dropbear on port 22: key login only (`-s`), host keys made in RAM on first use (`-R`) |
 
+`DTT_LAB_GPS_MUX=1` (lab builds only; `build.sh` refuses it otherwise) also adds `--gps-mux` to cardv's exec (DECISIONS D20, proposed; perf/README.md): cardv reads the GPS from a pty and `/tmp/gps.sock` serves the Performance daemon. The shipping `services.toml` stays without it until the mux has been checked on the camera, and `post-build.sh` fails any other image that has it.
+
 The screen UI is the same as in every image (below, "Screen UI"); lab images used to switch between the stock UI and the shell with `/data/lab-ui`, which is gone with the stock UI.
 
 No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute; `powerd` does. Our first images reset ~40 s into every boot because nothing fed it: the stock UI, which fed it then, never started.

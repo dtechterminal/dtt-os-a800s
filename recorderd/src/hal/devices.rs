@@ -144,6 +144,7 @@ pub fn start_gps_mux(
     let mut f = perf::muxd::open_tty(uart)?;
     chip_to_115200(&mut f)?;
     let mut mux = perf::muxd::Mux::new(f, None, socket)?;
+    mux.set_baud(115200);
     std::thread::Builder::new()
         .name("gps-mux".into())
         .spawn(move || mux.run(stop))

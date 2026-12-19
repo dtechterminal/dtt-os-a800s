@@ -29,7 +29,7 @@ Source: official `FW_DR2800.bin` 2.2.30ww and 2.2.31ww (packed 2026-02-04), spli
 
 ## GPS and motion sensors (measured on the owner's A800S, 19 Dec 2026, lab11)
 
-- GPS: on `/dev/ttyS3` at 115200 baud, held by `cardv`. It answers `$PCAS06` with `$GPTXT,01,01,02,SW=URANUS5,V5.3.0.0`. **Corrected 19 Dec 2026:** an earlier version of this page said "Unicore firmware". The evidence points to a CASIC-protocol receiver instead. `$PCAS02` (rate), `$PCAS04` (constellations) and `$PCAS06` (identity) are commands of the CASIC multi-mode receiver protocol of Hangzhou Zhongke Microelectronics, which the AT6558 chip family and modules such as the ATGM336H use; their datasheets point to that protocol document. Unicore's receivers use their own `$CFG…` command set. So this is most likely an AT6558-class chip (ATGM336H-type module), not Unicore. Not confirmed: the chip's boot banner (`$GPTXT` lines with `MA=`, `IC=`, `MO=`) or the other `$PCAS06,<n>` replies would settle it. That is a camera check, below.
+- GPS: on `/dev/ttyS3`, held by `cardv`. The chip starts at 9600 baud, 1 Hz; cardv sends `$PCAS02,500` (2 Hz), `$PCAS03,1,1,1,2,1,0,0,0` (sentence mix) and `$PCAS01,5` (115200 baud), then reads at 115200 (camera, lab15 boot log through the mux, 19 Dec 2026). On the bench the chip reports `$GPTXT,01,01,01,ANTENNA OPEN`: no antenna fix indoors. It answers `$PCAS06` with `$GPTXT,01,01,02,SW=URANUS5,V5.3.0.0`. **Corrected 19 Dec 2026:** an earlier version of this page said "Unicore firmware". The evidence points to a CASIC-protocol receiver instead. `$PCAS02` (rate), `$PCAS04` (constellations) and `$PCAS06` (identity) are commands of the CASIC multi-mode receiver protocol of Hangzhou Zhongke Microelectronics, which the AT6558 chip family and modules such as the ATGM336H use; their datasheets point to that protocol document. Unicore's receivers use their own `$CFG…` command set. **Confirmed on the camera (lab15b, 19 Dec 2026):** `$PCAS06,6` answers `IC=AT6558R-5N-32-1C580901`, so the receiver is an AT6558R. The other replies: `$PCAS06,0` gives `SW=URANUS5,V5.3.0.0`, `,2` gives `MO=GB` (GPS + BeiDou), `,3` gives `CI=00000000` and `,5` gives `BS=,`. `,1`, `,4`, `,7`, `,8` and `,9` give no reply.
 - Default output: NMEA 4.1 at **2 Hz** (`hhmmss.000` / `.500`), with GPS + BeiDou (`$GNRMC`, `$GNGGA`, `$GNGLL`, two `$GNGSA` with system IDs 1 and 4, `$GPGSV`, `$BDGSV`). That is about 235 bytes an epoch with no fix.
 - `$PCAS02,100*1E` switched it to **10 Hz**: a steady 10 fixes a second for 10 s, measured without a fix. `$PCAS02,500*1A` put it back to 2 Hz. Nothing was saved (`$PCAS00` was not sent), so a power cycle restores the default. 10 Hz with a fix and moving is not measured yet.
 - The stock GPS log (`GPSData*.txt`) records once a second, in whole seconds, so it uses half the chip's default rate.
@@ -44,9 +44,17 @@ Source: official `FW_DR2800.bin` 2.2.30ww and 2.2.31ww (packed 2026-02-04), spli
 - No gyro chip answers on I2C. `mi_gyro.ko` and `/dev/mi_gyro` are loaded anyway.
 - Other I2C devices: GT911 touch at i2c-0 0x5d, and the IP6303 power chip at i2c-2 0x30 (in use).
 
-## Performance mode: camera checks (planned, not yet run)
+## Performance mode: camera checks
 
-perfd and the GPS mux (DECISIONS D20, proposed) need these measured on the camera. Nothing below has been run yet; each item says what will be run. Rules: no `$PCAS00` (save to flash) at any point, and no writes to the MC3413.
+**Run on lab15b (19 Dec 2026, bench, GPS antenna open, so no fix).** The image is api-core with `DTT_LAB_GPS_MUX=1`, so the mux is in cardv's exec from boot; cardv is never restarted.
+- The `/pkg` override planned below cannot work. The rootfs is an initramfs, and cardv's exec starts with `/bin/sh /usr/sbin/dtt-watermark`, which `pkg_override` cannot replace. So the mux went in through a lab image instead.
+- pty: `/dev/ttyS3` → `/dev/pts/1`, the UART is at `/dev/dtt-gps-uart`, and cardv holds the pty (fd 23). `GPSData000008.txt` keeps growing and recording keeps going. The first lab15 image opened the UART at 115200 and got no lines (perf/README.md "GPS mux"); lab15b follows cardv's `$PCAS01,5`.
+- Rate: 2 Hz by default (20 `$GNRMC` in 10 s). A `rate 10` lease gives 10 Hz (110 in about 11 s), and the rate goes back to 2 Hz when the lease is released. Without a fix the chip's RMC has no time, so the mux cannot decimate: cardv got every line while 10 Hz was on. With a fix this needs checking again.
+- Identity: AT6558R (above).
+- Constellations: below.
+- Not run: 10 Hz with a fix, bytes per epoch while moving, and the burnt-in speed. These need a fix.
+
+The plan as first written: Rules: no `$PCAS00` (save to flash) at any point, and no writes to the MC3413.
 
 **GPS identity.**
 - Send `$PCAS06,0` … `$PCAS06,5` through the mux socket and record the `$GPTXT` replies.
@@ -94,6 +102,11 @@ CASIC `$PCAS04,<n>` selects the constellations, and the change is volatile when 
 | 7 | GPS + BeiDou + GLONASS |
 
 No Galileo value is known for this firmware.
+
+**Checked on lab15b (bench, no fix):**
+- `mode 7` gives `MO=GBR`, and `$GLGSV` appears next to `$GPGSV` and `$BDGSV`.
+- `$PCAS04,8` to `,15` are acknowledged by the mux but ignored by the chip. Tried after mode 7, it stays `GBR`. Tried from mode 3 (`8`, `12`, `15`), it stays `GB`. No `$GAGSV` ever appears.
+- So this AT6558R firmware has no Galileo. `mode chip` puts back `MO=GB`.
 
 **Planned check (bench, through the mux):**
 1. Record the current mode (the GSA system ids and GSV talkers).
