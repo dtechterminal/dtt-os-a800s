@@ -51,7 +51,7 @@ Predicted from the 350d 2.2.31ww image, to confirm in Phase 0 ([PHASE0.md](PHASE
 
 - `recorderd` (Rust): IMX415 → ISP → H.265 4K plus a low-resolution stream; TP9950 → H.265 1080p, recorded whenever the front is (never turned off on its own, D18); audio; GPS; G-sensor and PMU events; power-safe fragmented clips; hardware JPEG thumbnail per clip; live stream source.
 - `camweb` (Rust, D3): API ([API.md](API.md)), live video as fMP4 over a streaming HTTP response, events over one WebSocket, files, settings, updates. The only network surface.
-- `netd`: camera hotspot (5 GHz, channels 36–48, WPA2/WPA3, per-camera passphrase, no internet route advertised), home Wi-Fi client, mDNS `dashcam.local`, home sync.
+- `netd`: camera hotspot (5 GHz, channels 36–48, WPA2-PSK (WPA3 dropped with OpenSSL, owner 19 Dec 2026), per-camera passphrase, no internet route advertised), home Wi-Fi client, mDNS `dashcam.local`, home sync.
 - `shell`: the camera display (§7 rules).
 - `powerd`: temperatures, battery, ignition, watchdog, heat steps, clean shutdown.
 - `core` (Rust library, D12): API client and HMAC signing, clip-name and GPS-log parsing, trips and G-force, Incident pack hash checks. Used by camweb on the camera, by the Android app (Kotlin bindings, D13) and by any desktop viewer.
@@ -135,7 +135,7 @@ Already in the design: a random per-camera hotspot passphrase, HMAC-signed reque
 |---|---|---|---|
 | S1 | Someone on the hotspot | Only camweb's port is reachable: stock services (live555 RTSP on 554, vendor CGI) blocked by firewall, or bound to loopback. On stock firmware, as far as Phase 0 shows the kernel allows | 1 (stopgap on stock firmware if possible). The stock images ship no netfilter tools or modules, so a stock-firmware firewall needs Phase 0 to find netfilter built into the kernel; otherwise Phase 2. Rules built in `netd` |
 | S2 | Someone on the hotspot | Replace the stock hotspot passphrase (`12345678`) with the per-camera one | 1. Stopgap built for 350d (`netd/stopgap`, off unless `dtt-net/ENABLE`): writes a per-camera passphrase to the 350d `config.txt` |
-| S3 | Someone on the hotspot | CCMP only (stock 5 GHz allows TKIP), WPA3-SAE and protected management frames where the SSV6006 driver supports them. Stock hostapd and wpa_supplicant 2.7 lack SAE and PMF, so WPA3 needs our own hostapd | 1 (`netd`, CCMP only); 2 (WPA3) |
+| S3 | Someone on the hotspot | CCMP only (stock 5 GHz allows TKIP), protected management frames where the SSV6006 driver supports them. WPA2-PSK only: WPA3-SAE needed OpenSSL, a quarter of the slot, and the driver never offered it, so the owner dropped it (19 Dec 2026; CAMERA-ISSUES S9) | 1 (`netd`, CCMP only); 2 (WPA3) |
 | S4 | Someone on the hotspot | Pairing by QR code and camera button (UI-12); the hotspot never runs open. Built in core, camweb and the app (API 1.1: `DTT1:` + Base45 QR, check code, camera approval); not yet run on hardware. | 1 |
 | S5 | Someone on the hotspot | Back-off after repeated bad signatures per source address. Built in camweb: per source address, 10 bad signatures in 60 s block it for 30 s, doubling to 15 min; at most 256 sources tracked. | 1 (camweb) |
 | S6 | Camera or SD card stolen | Keys in `/data` on the UBI `dtt` volume, never on the FAT card | 1 |

@@ -7,6 +7,13 @@
 //! around `sae_password`, `CONFIG_IEEE80211W` around `ieee80211w` in 2.7; checked against the
 //! v2.7 sources), and option names are separate NUL-terminated strings in the binary. The stock
 //! v2.7 binaries of firmware 2.2.31ww have neither (docs/PHASE0.md, Evidence E9).
+//!
+//! From 2.10 that is not enough for SAE: `sae_password` is also named outside the parser
+//! (hostapd's control interface, wpa_supplicant's network fields), so it is there without
+//! `CONFIG_SAE`. SAE additionally needs a message that only SAE code prints:
+//! [`HOSTAPD_SAE_MARKER`] and [`SUPPLICANT_SAE_MARKER`]. Both were compared between the 2.12
+//! builds of the DTT OS image with and without SAE (19 Dec 2026). A build without debug messages
+//! (`CONFIG_NO_STDOUT_DEBUG`) reads as no SAE, which is the safe side: WPA2-PSK.
 
 use std::path::{Path, PathBuf};
 
@@ -34,8 +41,9 @@ pub struct SupplicantCaps {
     pub found: bool,
     pub version: Option<String>,
     pub pmf: bool,
-    /// SAE needs PMF; `sae_password` exists in 2.7 even without `CONFIG_SAE`, so this is
-    /// `pmf && sae_password` (an upper bound, confirmed only by connecting).
+    /// SAE needs PMF; `sae_password` exists even without `CONFIG_SAE`, so this is
+    /// `pmf && sae_password && SUPPLICANT_SAE_MARKER` (an upper bound, confirmed only by
+    /// connecting).
     pub sae: bool,
 }
 
@@ -105,6 +113,11 @@ impl Capabilities {
     }
 }
 
+/// hostapd's parser error for `sae_password`, inside its `#ifdef CONFIG_SAE`.
+pub const HOSTAPD_SAE_MARKER: &str = "Line %d: Invalid sae_password";
+/// wpa_supplicant's debug line when it picks SAE, inside `#ifdef CONFIG_SAE`.
+pub const SUPPLICANT_SAE_MARKER: &str = "RSN: using KEY_MGMT SAE";
+
 /// True when `bin` contains `name` as a whole NUL-terminated string.
 pub fn has_cstring(bin: &[u8], name: &str) -> bool {
     let mut needle = Vec::with_capacity(name.len() + 2);
@@ -127,7 +140,7 @@ impl HostapdCaps {
         HostapdCaps {
             found: true,
             version: version_line(version_output, "hostapd"),
-            sae: has_cstring(bin, "sae_password"),
+            sae: has_cstring(bin, "sae_password") && has_cstring(bin, HOSTAPD_SAE_MARKER),
             pmf: has_cstring(bin, "ieee80211w"),
             wps: has_cstring(bin, "wps_state"),
             dpp: has_cstring(bin, "dpp_connector"),
@@ -143,7 +156,7 @@ impl SupplicantCaps {
             found: true,
             version: version_line(version_output, "wpa_supplicant"),
             pmf,
-            sae: pmf && has_cstring(bin, "sae_password"),
+            sae: pmf && has_cstring(bin, "sae_password") && has_cstring(bin, SUPPLICANT_SAE_MARKER),
         }
     }
 }
@@ -422,7 +435,25 @@ pub(crate) mod tests {
         );
         assert_eq!(h.version.as_deref(), Some("hostapd v2.7"));
         assert!(h.found && !h.sae && !h.pmf);
-        let h = HostapdCaps::from_binary(b"\0sae_password\0ieee80211w\0wps_state\0", "");
+        let h = HostapdCaps::from_binary(
+            b"\0sae_password\0Line %d: Invalid sae_password\0ieee80211w\0wps_state\0",
+            "",
+        );
         assert!(h.sae && h.pmf && h.wps && !h.dpp && h.version.is_none());
+    }
+
+    /// hostapd and wpa_supplicant 2.12 without `CONFIG_SAE` (the DTT OS image, WPA2-PSK
+    /// only) still name `sae_password` and always have `ieee80211w`.
+    #[test]
+    fn sae_password_alone_is_not_sae() {
+        let h = HostapdCaps::from_binary(b"\0sae_password\0ieee80211w\0sae_groups\0", "");
+        assert!(h.pmf && !h.sae);
+        let w = SupplicantCaps::from_binary(b"\0sae_password\0ieee80211w\0sae_pwe\0", "");
+        assert!(w.pmf && !w.sae);
+        let w = SupplicantCaps::from_binary(
+            b"\0sae_password\0ieee80211w\0RSN: using KEY_MGMT SAE\0",
+            "",
+        );
+        assert!(w.pmf && w.sae);
     }
 }

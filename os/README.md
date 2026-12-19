@@ -40,9 +40,9 @@ The build fails if the image is over the slot maximum. It also fails if `post-bu
 | C library | musl 1.2.6, Buildroot toolchain (GCC 15.3), Cortex-A7, NEON-VFPv4, EABIhf, `-Os`, SSP strong, full RELRO, `_FORTIFY_SOURCE=2`. Kernel headers 4.9.337 (matches the stock 4.9 ABI) |
 | Init | busybox init + mdev; `dtt-supervisor` starts every service (supervisor/README.md) |
 | busybox 1.38.0 | default applets minus the network servers and flash writers listed below; plus `udhcpc` and `udhcpd`. Not setuid (`board/a800s/permissions.txt`) |
-| Wi-Fi | hostapd 2.12 and wpa_supplicant 2.12 (nl80211, WPA3-SAE, no EAP server, no VLAN), iw 6.17, libnl 3.12, OpenSSL 3.5 (the legacy provider is removed) |
+| Wi-Fi | hostapd 2.12 and wpa_supplicant 2.12 (nl80211, WPA2-PSK/CCMP only, hostap's internal crypto, no EAP server, no VLAN), iw 6.17, libnl 3.12. No OpenSSL and no WPA3/SAE (owner, 19 Dec 2026; docs/CAMERA-ISSUES.md S9). `post-build.sh` fails the build if `libssl`/`libcrypto` or SAE come back. A build volume that still has the OpenSSL builds is cleaned once by `docker/inside.sh` |
 | Flash | mtd-utils `ubiattach`, `ubimkvol`, `ubirmvol`, `ubinfo` only; uboot-tools `fw_printenv`/`fw_setenv` |
-| Ours | `/usr/bin/dtt-supervisor`, `cardv-wrapper`, `dtt-updater`, `camweb`, `netd`, `shell` (the screen UI; also `shell powerd`, the heat power-off and IP6303 watchdog feed, and `shell stockbridge`, the Phase 1 feeds: one binary for the slot size) |
+| Ours | `/usr/bin/dtt`, one static multi-call binary (dtt/README.md). `/usr/bin/dtt-supervisor`, `cardv-wrapper`, `dtt-updater`, `camweb`, `netd`, `perfd` and `shell` are symlinks to it; it runs the applet named by argv[0] (`shell powerd` and `shell stockbridge` as before). `recorderd` is not in it: the camera build links glibc for the SigmaStar libraries |
 | Config | `/etc/inittab`, `/etc/init.d/rcS`, `/etc/mdev.conf`, `/etc/dtt/services.toml`, `/etc/dtt/layout.toml`, `/etc/dtt/release.json`, `/etc/dtt/powerd.json` (Phase 1 mode, powerd/README.md), `/etc/fw_env.config` |
 
 **Gone, enforced by `post-build.sh`** (the build fails if any is present):
