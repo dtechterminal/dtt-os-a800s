@@ -366,6 +366,8 @@ pub enum Step {
     Snap(String),
     /// Mark a service as down or up.
     Service(Service, bool),
+    /// Show the boot screen, as the camera does at start.
+    Boot,
 }
 
 /// Parses a script: `at <ms> <step> [args]`, `#` comments. See README "Simulator".
@@ -408,6 +410,7 @@ pub fn parse_script(text: &str) -> Result<Vec<(u64, Step)>, String> {
             }
             "phone-fail" => Step::PhoneFail,
             "snap" => Step::Snap(rest.to_string()),
+            "boot" => Step::Boot,
             "down" | "up" => {
                 let s = match rest {
                     "camweb" => Service::Camweb,
@@ -522,6 +525,7 @@ impl Sim {
             Step::PhonePair(n, c) => self.fakes.borrow_mut().phone_pair(n, c),
             Step::PhoneFail => self.fakes.borrow_mut().phone_fail(),
             Step::Snap(_) => {}
+            Step::Boot => self.shell.show_boot(now),
             Step::Service(svc, down) => {
                 let mut f = self.fakes.borrow_mut();
                 f.down.retain(|x| x != svc);

@@ -91,3 +91,63 @@ pub fn write(panel: &Panel, video: VideoLayout, path: &Path) -> io::Result<()> {
     w.write_image_data(&rgb).map_err(io::Error::other)?;
     Ok(())
 }
+
+/// Portrait size of the panel's scan-out, as U-Boot's `bootlogo` takes its JPEGs (stock MISC
+/// `boot0_480x854.jpg`: 480×854, baseline, 4:2:0).
+pub const LOGO_W: u32 = 480;
+/// See [`LOGO_W`].
+pub const LOGO_H: u32 = 854;
+
+/// The power-on logo for MISC (`screens::boot_logo`) as U-Boot draws it: the 896×512 scene
+/// scaled by 480/512 onto the 854×480 landscape panel, centred on black, then turned a quarter
+/// turn anticlockwise into the 480×854 portrait scan-out (the stock JPEGs read bottom to top).
+pub fn uboot_logo(path: &Path) -> io::Result<()> {
+    let mut c = crate::gfx::Canvas::new(W, H);
+    let mut comp = crate::widget::Compositor::default();
+    comp.compose(
+        &mut c,
+        crate::screens::BOOT_BG,
+        crate::screens::boot_logo(),
+        true,
+    );
+    let (lw, lh) = (LOGO_H as i32, LOGO_W as i32);
+    let k = H as f32 / lh as f32;
+    let sw = (W as f32 / k).round() as i32;
+    let x0 = (lw - sw) / 2;
+    let sample = |x: f32, y: f32| -> [f32; 3] {
+        // Bilinear, in the scene's pixels.
+        let (x, y) = (x.clamp(0.0, (W - 1) as f32), y.clamp(0.0, (H - 1) as f32));
+        let (xi, yi) = (x.floor() as i32, y.floor() as i32);
+        let (fx, fy) = (x - xi as f32, y - yi as f32);
+        let mut out = [0.0; 3];
+        for (dx, dy, wgt) in [
+            (0, 0, (1.0 - fx) * (1.0 - fy)),
+            (1, 0, fx * (1.0 - fy)),
+            (0, 1, (1.0 - fx) * fy),
+            (1, 1, fx * fy),
+        ] {
+            let p = c.pixel((xi + dx).min(W - 1), (yi + dy).min(H - 1));
+            for i in 0..3 {
+                out[i] += p[i] as f32 * wgt;
+            }
+        }
+        out
+    };
+    let mut rgb = vec![0u8; (LOGO_W * LOGO_H * 3) as usize];
+    for py in 0..LOGO_H as i32 {
+        for px in 0..LOGO_W as i32 {
+            // Portrait (px, py) shows landscape (lx, ly) = (lw − 1 − py, px).
+            let (lx, ly) = (lw - 1 - py, px);
+            let sx = lx - x0;
+            if sx < 0 || sx >= sw {
+                continue;
+            }
+            let v = sample((sx as f32 + 0.5) * k - 0.5, (ly as f32 + 0.5) * k - 0.5);
+            let o = ((py * LOGO_W as i32 + px) * 3) as usize;
+            for i in 0..3 {
+                rgb[o + i] = v[i].round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    std::fs::write(path, crate::jpeg::encode(&rgb, LOGO_W, LOGO_H, 92))
+}

@@ -1,10 +1,14 @@
 //! Pre-renders every glyph and icon the camera display uses (PLAN §7 rule 4), so the camera
 //! never rasterises a font or a vector at run time.
 //!
-//! Inputs (all Apache-2.0, see `assets/*/LICENSE`):
+//! Inputs (fonts and icons Apache-2.0 or OFL-1.1, see `assets/fonts/`, `assets/icons/LICENSE`):
 //! - `assets/fonts/Roboto-{Medium,Bold}-subset.ttf`: Roboto 2.138 (googlefonts/roboto),
 //!   subset to Latin-1 plus a few punctuation marks (README "Assets").
 //! - `assets/icons/*.svg`: Material Symbols Rounded, 24 px masters (google/material-design-icons).
+//! - `assets/fonts/GoogleSans-{Bold,Regular}-dtt.ttf`: Google Sans 14.000 (OFL-1.1,
+//!   `assets/fonts/OFL-GoogleSans.txt`), instanced at wght 700/400 and subset to "DTOS ".
+//! - `assets/logo/dtt-logo-paths.json`: the DTT mark v3 (owner approved 2026-12-11), copied
+//!   from the M3 tree (`dtt-os/assets/logo`).
 //!
 //! Output: `$OUT_DIR/assets.bin` (8-bit coverage bitmaps, concatenated) and `$OUT_DIR/assets.rs`
 //! (glyph, kerning and icon tables pointing into the blob, plus the `Font` and `Icon` enums).
@@ -96,6 +100,19 @@ const FONTS: &[FontSpec] = &[
         px: 104.0,
         chars: Charset::Only("0123456789 -"),
     },
+    // "DTT OS" on the boot screen (the M3 lockup: Google Sans 700 and 400, 24 px at 240 lines).
+    FontSpec {
+        name: "Gsb52",
+        file: "GoogleSans-Bold-dtt.ttf",
+        px: 52.0,
+        chars: Charset::Only("DTOS "),
+    },
+    FontSpec {
+        name: "Gsr52",
+        file: "GoogleSans-Regular-dtt.ttf",
+        px: 52.0,
+        chars: Charset::Only("DTOS "),
+    },
 ];
 
 /// Icon sizes in pixels. Every icon gets the small sizes; menu tiles and alerts add larger ones.
@@ -110,6 +127,8 @@ const TILE: &[(&str, u32)] = &[
     ("battery_full", 56),
     ("info", 56),
 ];
+/// The DTT mark on the boot screen: the M3's 0.92 px per mark unit, scaled to the 512-pixel panel.
+const MARK_PX: u32 = 192;
 const ALERT: &[&str] = &[
     "device_thermostat",
     "power_settings_new",
@@ -270,6 +289,17 @@ fn main() {
             .unwrap();
         }
     }
+    // The DTT mark, as one more icon at the boot screen's size only.
+    let mark = std::fs::read_to_string(dir.join("assets/logo/dtt-logo-paths.json")).unwrap();
+    writeln!(enum_rs, "    DttMark,").unwrap();
+    let off = blob.len();
+    blob.extend_from_slice(&raster_mark(&mark, MARK_PX));
+    writeln!(
+        table,
+        "    IconBitmap {{ icon: {}, size: {MARK_PX}, off: {off} }},",
+        icons.len()
+    )
+    .unwrap();
     rs.push_str("/// Material Symbols Rounded icons (assets/icons).\n");
     rs.push_str("#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n#[allow(missing_docs)]\npub enum Icon {\n");
     rs.push_str(&enum_rs);
@@ -304,15 +334,10 @@ fn attr<'a>(svg: &'a str, name: &str, path: &Path) -> &'a str {
     &svg[i..j]
 }
 
-fn raster_icon(svg: &str, size: u32, path: &Path) -> Vec<u8> {
-    let vb: Vec<f32> = attr(svg, "viewBox", path)
-        .split_whitespace()
-        .map(|v| v.parse().unwrap())
-        .collect();
-    let d = attr(svg, "d", path);
+fn parse_path(d: &str, what: &str) -> tiny_skia::Path {
     let mut pb = tiny_skia::PathBuilder::new();
     for seg in svgtypes::SimplifyingPathParser::from(d) {
-        match seg.unwrap_or_else(|e| panic!("{}: {e}", path.display())) {
+        match seg.unwrap_or_else(|e| panic!("{what}: {e}")) {
             svgtypes::SimplePathSegment::MoveTo { x, y } => pb.move_to(x as f32, y as f32),
             svgtypes::SimplePathSegment::LineTo { x, y } => pb.line_to(x as f32, y as f32),
             svgtypes::SimplePathSegment::CurveTo {
@@ -331,12 +356,69 @@ fn raster_icon(svg: &str, size: u32, path: &Path) -> Vec<u8> {
             svgtypes::SimplePathSegment::ClosePath => pb.close(),
         }
     }
-    let p = pb
-        .finish()
-        .unwrap_or_else(|| panic!("{}: empty path", path.display()));
+    pb.finish().unwrap_or_else(|| panic!("{what}: empty path"))
+}
+
+fn raster_icon(svg: &str, size: u32, path: &Path) -> Vec<u8> {
+    let vb: Vec<f32> = attr(svg, "viewBox", path)
+        .split_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let p = parse_path(attr(svg, "d", path), &path.display().to_string());
     let s = size as f32 / vb[2];
     let tr = tiny_skia::Transform::from_row(s, 0.0, 0.0, s, -vb[0] * s, -vb[1] * s);
     let mut mask = tiny_skia::Mask::new(size, size).unwrap();
     mask.fill_path(&p, tiny_skia::FillRule::Winding, true, tr);
     mask.data().to_vec()
+}
+
+/// The string value of the first `"key": "..."` in `json` (the logo file is flat enough).
+fn json_str<'a>(json: &'a str, key: &str) -> &'a str {
+    let k = format!("\"{key}\": \"");
+    let i = json.find(&k).unwrap_or_else(|| panic!("logo: no {key}")) + k.len();
+    &json[i..i + json[i..].find('"').unwrap()]
+}
+
+/// The number value of the first `"key": n` in `json`.
+fn json_num(json: &str, key: &str) -> f32 {
+    let k = format!("\"{key}\": ");
+    let i = json.find(&k).unwrap_or_else(|| panic!("logo: no {key}")) + k.len();
+    let j = json[i..].find([',', '\n', '}']).unwrap() + i;
+    json[i..j].trim().parse().unwrap()
+}
+
+/// The DTT mark (`assets/logo/dtt-logo-paths.json`, the M3's mark v3): the ring, filled
+/// even-odd, plus the D and both Ts clipped by the clip circle, on a 100-unit square.
+fn raster_mark(json: &str, size: u32) -> Vec<u8> {
+    let s = size as f32 / 100.0;
+    let tr = tiny_skia::Transform::from_scale(s, s);
+    let mut ring = tiny_skia::Mask::new(size, size).unwrap();
+    ring.fill_path(
+        &parse_path(json_str(json, "d"), "logo ring"),
+        tiny_skia::FillRule::EvenOdd,
+        true,
+        tr,
+    );
+    let mut letters = tiny_skia::Mask::new(size, size).unwrap();
+    for k in ["D", "T1", "T2"] {
+        letters.fill_path(
+            &parse_path(json_str(json, k), k),
+            tiny_skia::FillRule::Winding,
+            true,
+            tr,
+        );
+    }
+    let clip = &json[json.find("\"clip\"").expect("logo: no clip")..];
+    let circle = tiny_skia::PathBuilder::from_circle(
+        json_num(clip, "cx"),
+        json_num(clip, "cy"),
+        json_num(clip, "r"),
+    )
+    .expect("logo clip circle");
+    letters.intersect_path(&circle, tiny_skia::FillRule::Winding, true, tr);
+    ring.data()
+        .iter()
+        .zip(letters.data())
+        .map(|(a, b)| (*a).max(*b))
+        .collect()
 }

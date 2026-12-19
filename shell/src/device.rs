@@ -540,6 +540,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
         .collect();
     let mut df_stamp = None;
     let mut df_check = Instant::now();
+    shell.show_boot(now(start));
     shell.on_timer(now(start));
     let mut evbuf = vec![0u8; EVENT_SIZE * 32];
     loop {

@@ -179,6 +179,7 @@ pub enum Screen {
 enum Overlay {
     Shutdown,
     Approval,
+    Boot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +217,21 @@ const LABELS_MS: u64 = 5_000;
 const TOAST_MS: u64 = 3_000;
 /// Results such as "Paired with …".
 const RESULT_MS: u64 = 4_000;
+/// The boot screen stays at least this long, so it never just flashes by.
+const BOOT_MIN_MS: u64 = 2_500;
+/// "Ready" stays this long before the driving view.
+const BOOT_READY_MS: u64 = 1_000;
+/// Wi-Fi gets this long to report before the boot screen stops waiting for it.
+const BOOT_WIFI_MS: u64 = 12_000;
+/// The boot screen gives up after this long (no card, a service that never answers).
+const BOOT_MAX_MS: u64 = 30_000;
+
+/// The boot screen's progress (from [`Shell::show_boot`] until ready, a key or the time limit).
+#[derive(Clone, Copy, Debug)]
+struct Boot {
+    since: u64,
+    ready_at: Option<u64>,
+}
 
 /// The display controller.
 pub struct Shell {
@@ -251,6 +267,7 @@ pub struct Shell {
     pair_ssid: Option<String>,
     pair_cancelled: bool,
     clock: Option<String>,
+    boot: Option<Boot>,
     /// Lines describing what happened (simulator trace).
     pub log: Vec<String>,
 }
@@ -301,7 +318,95 @@ impl Shell {
             pair_ssid: None,
             pair_cancelled: false,
             clock: None,
+            boot: None,
             log: Vec::new(),
+        }
+    }
+
+    /// Shows the DTT OS boot screen until the camera is recording (the camera binary calls this
+    /// once at start; the simulator's `boot` step too).
+    pub fn show_boot(&mut self, now: Now) {
+        self.now = now;
+        self.boot = Some(Boot {
+            since: now.mono_ms,
+            ready_at: None,
+        });
+        self.note("boot screen".into());
+        self.render();
+    }
+
+    /// Whether the boot screen is up.
+    pub fn booting(&self) -> bool {
+        self.boot.is_some()
+    }
+
+    /// The boot steps, the progress line (0..1), the caption and whether the camera is ready.
+    fn boot_view(&self) -> ([(Icon, screens::Step); 8], f32, &'static str, bool) {
+        use screens::Step;
+        let st = &self.status;
+        let elapsed = self
+            .boot
+            .map_or(0, |b| self.now.mono_ms.saturating_sub(b.since));
+        let settled = |s: &str| !s.is_empty() && s != "starting";
+        let sd = st.sd.is_some();
+        let cam = st.cameras.as_ref().is_some_and(|c| settled(&c.front.state));
+        let rec = st.recording.as_ref().is_some_and(|r| settled(&r.state));
+        let wifi = st.wifi.is_some();
+        // The bootloader, kernel and system are done once the shell runs.
+        let parts = [
+            (true, "Starting bootloader"),
+            (true, "Starting kernel"),
+            (true, "Starting system"),
+            (sd, "Checking the memory card"),
+            (cam, "Starting the camera"),
+            (rec, "Starting recording"),
+            (wifi, "Starting Wi-Fi"),
+        ];
+        let ready = sd && cam && rec && (wifi || elapsed >= BOOT_WIFI_MS);
+        let first = parts.iter().position(|p| !p.0);
+        let mut steps = screens::BOOT_ICONS.map(|i| (i, Step::Later));
+        for (i, p) in parts.iter().enumerate() {
+            steps[i].1 = if p.0 {
+                Step::Done
+            } else if Some(i) == first {
+                Step::Now
+            } else {
+                Step::Later
+            };
+        }
+        steps[7].1 = if ready {
+            Step::Done
+        } else if first.is_none() {
+            Step::Now
+        } else {
+            Step::Later
+        };
+        let done = steps.iter().filter(|s| s.1 == Step::Done).count();
+        let caption = if ready {
+            "Ready"
+        } else {
+            first.map_or("Starting", |i| parts[i].1)
+        };
+        (steps, done as f32 / 8.0, caption, ready)
+    }
+
+    /// Ends the boot screen once ready (after its minimum time), or at the time limit.
+    fn boot_tick(&mut self) {
+        let Some(b) = self.boot else { return };
+        let now = self.now.mono_ms;
+        let ready = self.boot_view().3;
+        let ready_at = b.ready_at.or(ready.then_some(now));
+        let done = now.saturating_sub(b.since) >= BOOT_MAX_MS
+            || ready_at.is_some_and(|r| now >= (r + BOOT_READY_MS).max(b.since + BOOT_MIN_MS));
+        if done {
+            self.note(format!(
+                "boot screen done after {} ms{}",
+                now.saturating_sub(b.since),
+                if ready { "" } else { " (not ready)" }
+            ));
+            self.boot = None;
+        } else {
+            self.boot = Some(Boot { ready_at, ..b });
         }
     }
 
@@ -448,6 +553,7 @@ impl Shell {
         if !before_shutdown && self.overlay() == Some(Overlay::Shutdown) {
             self.wake();
         }
+        self.boot_tick();
         self.render();
     }
 
@@ -603,6 +709,7 @@ impl Shell {
         {
             self.pop();
         }
+        self.boot_tick();
         self.render();
     }
 
@@ -648,6 +755,9 @@ impl Shell {
         if self.df.pairing_active() && self.df.pending_approval().is_some() {
             return Some(Overlay::Approval);
         }
+        if self.boot.is_some() {
+            return Some(Overlay::Boot);
+        }
         None
     }
 
@@ -665,6 +775,12 @@ impl Shell {
                     }
                     _ => {}
                 }
+                return;
+            }
+            Some(Overlay::Boot) => {
+                // Any key skips the boot screen; the key does nothing else.
+                self.note("boot screen skipped".into());
+                self.boot = None;
                 return;
             }
             None => {}
@@ -1603,6 +1719,14 @@ impl Shell {
     fn build(&self) -> (Vec<Widget>, Rgba, bool) {
         match self.overlay() {
             Some(Overlay::Shutdown) => return (self.shutdown_widgets(), screens::BG, true),
+            Some(Overlay::Boot) => {
+                let (steps, progress, caption, _) = self.boot_view();
+                return (
+                    screens::boot(&steps, progress, caption),
+                    screens::BOOT_BG,
+                    true,
+                );
+            }
             Some(Overlay::Approval) => {
                 let a = self.df.pending_approval().cloned().unwrap_or_default();
                 return (
@@ -1963,6 +2087,70 @@ mod tests {
             texts.iter().any(|t| t.contains("Taking a photo")),
             "{texts:?}"
         );
+    }
+
+    fn run(script: &str) -> Sim {
+        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+        s.run(&crate::sim::parse_script(script).unwrap(), |_, _| {});
+        s
+    }
+
+    const READY: &str = r#"{"sd": {"state": "ok"}, "cameras": {"front": {"state": "ok"}, "rear": {"state": "absent"}}, "recording": {"state": "recording", "mode": "normal"}}"#;
+
+    #[test]
+    fn boot_screen_stays_until_recording_then_driving() {
+        let s = run("at 0 boot\nat 1000 status {\"sd\": {\"state\": \"ok\"}}");
+        assert!(s.shell.booting(), "not ready yet");
+        let mut s = run(&format!(
+            "at 0 boot\nat 1000 status {READY}\nat 1000 status {{\"wifi\": {{\"mode\": \"hotspot\"}}}}"
+        ));
+        s.advance(2_000);
+        assert!(s.shell.booting(), "shown at least BOOT_MIN_MS");
+        s.advance(3_100);
+        assert!(!s.shell.booting());
+        assert_eq!(*s.shell.screen(), Screen::Driving);
+    }
+
+    #[test]
+    fn boot_screen_waits_for_wifi_only_so_long() {
+        let mut s = run(&format!("at 0 boot\nat 1000 status {READY}"));
+        s.advance(11_000);
+        assert!(s.shell.booting());
+        s.advance(14_100);
+        assert!(!s.shell.booting());
+    }
+
+    #[test]
+    fn boot_screen_gives_up_without_status() {
+        let mut s = run("at 0 boot");
+        s.advance(29_000);
+        assert!(s.shell.booting());
+        s.advance(31_000);
+        assert!(!s.shell.booting());
+        assert!(s.shell.log.iter().any(|l| l.contains("(not ready)")));
+    }
+
+    #[test]
+    fn a_key_skips_the_boot_screen_and_does_nothing_else() {
+        let s = run("at 0 boot\nat 500 key k4");
+        assert!(!s.shell.booting());
+        assert_eq!(*s.shell.screen(), Screen::Driving, "Menu key not acted on");
+    }
+
+    #[test]
+    fn boot_steps_follow_the_status() {
+        use screens::Step;
+        let s = run("at 0 boot\nat 100 status {\"sd\": {\"state\": \"ok\"}}");
+        let (steps, progress, caption, ready) = s.shell.boot_view();
+        let st: Vec<Step> = steps.iter().map(|s| s.1).collect();
+        assert_eq!(
+            &st[..5],
+            &[Step::Done, Step::Done, Step::Done, Step::Done, Step::Now]
+        );
+        assert_eq!(st[7], Step::Later);
+        assert_eq!(caption, "Starting the camera");
+        assert_eq!(progress, 0.5);
+        assert!(!ready);
     }
 
     #[test]

@@ -9,6 +9,8 @@ pub mod assets;
 pub mod device;
 pub mod gfx;
 pub mod input;
+#[cfg(feature = "sim")]
+pub mod jpeg;
 pub mod model;
 #[cfg(feature = "sim")]
 pub mod png_out;

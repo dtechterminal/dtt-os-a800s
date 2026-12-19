@@ -169,6 +169,13 @@ Budget: 8 MB (PLAN §7). Expected on the camera: heap about 1.8 MiB plus the tou
   `pyftsubset Roboto-X.ttf --unicodes="U+0020-007E,U+00A0-00FF,U+2013,U+2014,U+2018,U+2019,U+201C,U+201D,U+2022,U+2026,U+2212" --layout-features=kern --no-hinting --desubroutinize`.
 - `assets/icons/*.svg`: Material Symbols Rounded 24 px (`google/material-design-icons`,
   `symbols/web/<name>/materialsymbolsrounded/`), Apache-2.0 (`assets/icons/LICENSE`).
+- `assets/fonts/GoogleSans-{Bold,Regular}-dtt.ttf`: Google Sans 14.000 (the M3 tree's
+  `dtt-os/assets/fonts/GoogleSans.ttf`), OFL-1.1 (`assets/fonts/OFL-GoogleSans.txt`). Only the
+  boot screen's "DTT OS" uses it. Made with fontTools 4.68.0: `instancer` at wght 700 / 400,
+  opsz 18, GRAD 0, then `Subsetter` with the text `DTOS `, `kern` kept, no hinting.
+- `assets/logo/dtt-logo-paths.json`: the DTT mark v3 (owner approved 2026-12-11), copied
+  unchanged from the M3 tree (`dtt-os/assets/logo/`). `build.rs` rasterises it at 192 px
+  (ring even-odd, letters clipped by the clip circle).
 - Crates (versions checked on crates.io 18 Dec 2026): `tiny-skia` 0.12.0 (BSD-3-Clause; no PNG
   feature), `qrcodegen` 1.8.0 (MIT), `serde` 1.0.230 and `serde_json` 1.0.157, `libc` 0.2.191,
   `png` 0.18.1 (simulator only); build time: `ab_glyph` 0.2.33 (Apache-2.0), `svgtypes` 0.16.2.
@@ -181,12 +188,27 @@ pre-rendered glyphs · `src/widget.rs` widgets and the damage-tracking composito
 `src/screens.rs` layouts · `src/shell.rs` navigation, keys, redraw policy, traits ·
 `src/input.rs` short/long/hold gestures · `src/model.rs` status sections, display file, settings ·
 `src/device.rs` frame buffer, evdev, sockets, main loop · `src/sim.rs` fakes, script runner,
-bench · `src/png_out.rs` simulator PNGs · `sim/screens.script` every screen.
+bench · `src/png_out.rs` simulator PNGs and the U-Boot logo · `src/jpeg.rs` baseline JPEG
+encoder for that logo (simulator only, T.81 Annex K tables) · `sim/screens.script` every screen.
 
 Simulator script lines: `at <ms> key k1|k2|k3|k4|power [hold_ms]`, `at <ms> status <json>`,
 `at <ms> event <json>`, `at <ms> phone-pair <name> <check>`, `at <ms> phone-fail`,
-`at <ms> down|up camweb|recorderd|powerd`, `at <ms> snap <name>`. The fake camweb behaves like the
+`at <ms> down|up camweb|recorderd|powerd`, `at <ms> boot`, `at <ms> snap <name>`. The fake camweb behaves like the
 display-file contract (countdown, new code after a failure, `closing` after approval).
+
+## Boot screen
+
+The camera binary starts on the DTT OS boot screen (`screens::boot`), the M3's boot frame
+(`dtt-os/bootlogo/CONTRACTS.md` "Frame geometry") scaled by 32/15 to the panel: the mark,
+"DTT OS", eight step icons over a progress line, and what is starting. Bootloader, kernel and
+system are done when the shell runs; the memory card, camera, recording and Wi-Fi steps follow
+the status feeds; then "Ready". It gives way to the driving view 1 s after ready (at least
+2.5 s after start), stops waiting for Wi-Fi after 12 s, gives up after 30 s, and any key skips
+it (the key does nothing else). Approval and shutdown overlays still take precedence.
+
+The power-on logo U-Boot shows from MISC is the same screen at its first step
+(`screens::boot_logo`), so the shell continues it: `shell-sim --uboot-logo OUT.jpg` writes it as
+the 480×854 baseline JPEG U-Boot takes (`os/board/a800s/misc/boot0_480x854.jpg`, see there).
 
 ## Limitations
 

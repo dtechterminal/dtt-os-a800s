@@ -2,7 +2,10 @@
 //!
 //! ```text
 //! shell-sim SCRIPT OUTDIR [--format argb4444|argb8888|argb1555] [--settings JSON]
+//! shell-sim --uboot-logo OUT.jpg
 //! ```
+//!
+//! `--uboot-logo` writes the power-on logo U-Boot shows from MISC (`os/board/a800s/misc/`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -13,6 +16,15 @@ use shell::sim::{Sim, parse_script};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 2 && args[0] == "--uboot-logo" {
+        return match shell::png_out::uboot_logo(std::path::Path::new(&args[1])) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{}: {e}", args[1]);
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.len() < 2 {
         eprintln!("usage: shell-sim SCRIPT OUTDIR [--format F] [--settings JSON]");
         return ExitCode::from(2);

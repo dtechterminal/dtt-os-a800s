@@ -1004,6 +1004,137 @@ pub fn wifi_details(ssid: &str, passphrase: Option<&str>) -> Vec<Widget> {
     out
 }
 
+// ------------------------------------------------------------------ boot screen
+
+/// Behind the boot screen: black, as the panel is between the bootloader logo and the shell.
+pub const BOOT_BG: Rgba = Rgba::hex(0x000000);
+// The DTT OS boot bar colours (the M3 boot screen, `dtt-m3` logo entry 0).
+const BOOT_BLUE: Rgba = Rgba::hex(0x4797ff);
+const BOOT_WHITE: Rgba = Rgba::hex(0xf9fafa);
+const BOOT_DIM: Rgba = Rgba::hex(0x4a4f56);
+const BOOT_TEXT: Rgba = Rgba::hex(0x9fa3a8);
+const BOOT_TRACK: Rgba = Rgba::hex(0x232426);
+
+/// Where one boot step is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Step {
+    /// Finished: white.
+    Done,
+    /// In progress: blue.
+    Now,
+    /// Not started: grey.
+    Later,
+}
+
+/// The boot steps' icons: bootloader, kernel, system, memory card, camera, recording, Wi-Fi,
+/// ready (the M3 boot bar's eight cells).
+pub const BOOT_ICONS: [Icon; 8] = [
+    Icon::RocketLaunch,
+    Icon::Memory,
+    Icon::PowerSettingsNew,
+    Icon::SdCard,
+    Icon::Videocam,
+    Icon::RadioButtonChecked,
+    Icon::Wifi,
+    Icon::CheckCircle,
+];
+
+/// The power-on logo U-Boot shows from MISC (`os/board/a800s/misc/`): the boot screen at its
+/// first step, so the shell's boot screen continues it without a jump.
+pub fn boot_logo() -> Vec<Widget> {
+    let mut steps = BOOT_ICONS.map(|i| (i, Step::Later));
+    steps[0].1 = Step::Now;
+    boot(&steps, 0.0, "Starting bootloader")
+}
+
+/// The DTT OS boot screen: the mark, "DTT OS", a row of step icons, a progress line and what
+/// is starting. The M3's boot frame (`dtt-os/bootlogo/CONTRACTS.md` "Frame geometry",
+/// 320×240) scaled by 32/15 to the 512-line panel and centred on its 896 columns.
+pub fn boot(steps: &[(Icon, Step)], progress: f32, status: &str) -> Vec<Widget> {
+    let mut out = Vec::new();
+    // Mark: ring centre (160, 63) on the M3, 0.92 px per unit; here (448, 134), 1.92 px.
+    out.push(Widget::new(
+        Rect::new(W / 2 - 96, 38, 192, 192),
+        Kind::Icon {
+            icon: Icon::DttMark,
+            size: 192,
+            color: BOOT_WHITE,
+        },
+    ));
+    // "DTT" bold white, "OS" regular blue, centred as one line; M3 baseline 148, here 316.
+    let gap = text::measure(Font::Gsb52, " ");
+    let (a, b) = (
+        text::measure(Font::Gsb52, "DTT"),
+        text::measure(Font::Gsr52, "OS"),
+    );
+    let x = (W - (a + gap + b)) / 2;
+    for (x, w, s, font, color) in [
+        (x, a, "DTT", Font::Gsb52, BOOT_WHITE),
+        (x + a + gap, b, "OS", Font::Gsr52, BOOT_BLUE),
+    ] {
+        out.push(Widget::new(
+            Rect::new(x - 4, 262, w + 8, 68),
+            Kind::TextAt {
+                font,
+                color,
+                text: s.into(),
+                baseline: 316,
+                align: Align::Left,
+            },
+        ));
+    }
+    // Step icons: M3 cells 20 px apart centred on y 186; here 43 px apart on y 397.
+    const PITCH: i32 = 43;
+    let n = steps.len() as i32;
+    let x0 = W / 2 - (n - 1) * PITCH / 2;
+    for (i, (icon, step)) in steps.iter().enumerate() {
+        let cx = x0 + i as i32 * PITCH;
+        out.push(Widget::new(
+            Rect::new(cx - 20, 377, 40, 40),
+            Kind::Icon {
+                icon: *icon,
+                size: 32,
+                color: match step {
+                    Step::Done => BOOT_WHITE,
+                    Step::Now => BOOT_BLUE,
+                    Step::Later => BOOT_DIM,
+                },
+            },
+        ));
+    }
+    // Progress line: M3 track x 80..239, y 196, 2 px; here 341 px wide at y 418, 4 px.
+    let track = Rect::new(W / 2 - 170, 418, 341, 4);
+    out.push(Widget::new(
+        track,
+        Kind::Shape {
+            color: BOOT_TRACK,
+            radius: 2,
+        },
+    ));
+    let fill = (track.w as f32 * progress.clamp(0.0, 1.0)).round() as i32;
+    if fill > 0 {
+        out.push(Widget::new(
+            Rect::new(track.x, track.y, fill.max(4), track.h),
+            Kind::Shape {
+                color: BOOT_WHITE,
+                radius: 2,
+            },
+        ));
+    }
+    // Caption: M3 baseline 220, here 469.
+    out.push(Widget::new(
+        Rect::new(40, 440, W - 80, 40),
+        Kind::TextAt {
+            font: Font::M22,
+            color: BOOT_TEXT,
+            text: text::fit(Font::M22, status, W - 80),
+            baseline: 469,
+            align: Align::Center,
+        },
+    ));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1074,6 +1205,8 @@ mod tests {
             ..v
         }));
         inside(&approval(&"W".repeat(80), "4F2A"));
+        let steps = [(Icon::RocketLaunch, Step::Done); 8];
+        inside(&boot(&steps, 1.0, &"Starting ".repeat(40)));
         inside(&message(
             Icon::Warning,
             Tone::Amber,
