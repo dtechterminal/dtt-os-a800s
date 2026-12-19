@@ -3,14 +3,42 @@
 Temperatures, battery and PMU, ignition (ACC) and parking mode, heat steps, the watchdog, and a
 clean shutdown on power loss (PLAN §5; Phase 3). Rust, one thread, static ARMv7 musl binary.
 
-Status (18 Dec 2026): built and tested against fakes only. Never run on a camera. All hardware
-access is behind traits (`Sensors`, `Watchdog`, `PowerControl`); the sysfs paths come from the
-stock firmware and are marked where Phase 0 must confirm them.
+Status (19 Dec 2026): runs in every DTT OS image in its Phase 1 mode (below), where it has taken
+over the stock UI's two system jobs: the heat power-off and the IP6303 watchdog feed. Both
+verified on the owner's camera (docs/CAMERA-ISSUES.md H4). Parking, ignition and power-loss
+decisions are built and tested against fakes only. All hardware access is behind traits
+(`Sensors`, `Watchdog`, `PowerControl`); the sysfs paths come from the stock firmware and are
+marked where Phase 0 must confirm them.
+
+## Phase 1 on the camera
+
+The image runs `shell powerd run --config /etc/dtt/powerd.json --watchdog none --pmu-watchdog
+87654321` as the supervisor service `powerd` (root, critical, listed first so it stops last;
+os/board/a800s/rootfs_overlay/etc/dtt/services.toml). It is linked into the shell binary
+(feature `powerd`): its own binary is 253 KiB gzipped, the subcommand adds 34 KiB, and the slot
+must stay under the stock bootcmd read.
+
+- `/etc/dtt/powerd.json` sets `power.stock_recorder`: the stock `cardv` records, so powerd only
+  guards against heat and feeds the watchdog. It reports external power, ignition and the
+  battery (`battery.pct` from the driver's `capacity`), but never parks and never shuts down for
+  ignition off, power loss or a parking limit, and `thermal.actions` lists only
+  `shutdown_pending` (nothing lowers bitrate yet). Without the stock UI, nothing shuts the
+  camera down on power loss, low battery or the power key (docs/CAMERA-ISSUES.md S10); turning
+  those on needs the DC/ACC values checked with the cable pulled (Hardware paths).
+- Heat: the stock rule, NTC above 84 °C for more than 10 one-second checks, then 5 s of
+  *Too hot* on the shell, then `sync` and power-off through init. The chip (`TEMP_R`, 84–87 °C
+  on the bench) is reported only.
+- `/dev/watchdog` belongs to dtt-supervisor; powerd feeds only the IP6303's `SWWDOG`
+  (`87654321`, the stock UI's value; the PMU resets the board about 30 s after its driver loads
+  unless it is written). Kick errors are logged when they change, not every 5 s (the attribute
+  appears only once the vendor bring-up has loaded the driver, ~8 s after boot).
+- The stock UI, which did both jobs before, is no longer in the vendor image
+  (docs/CAMERA-ISSUES.md S11): powerd is the only one.
 
 ## Build and test
 
 ```sh
-cargo test -p powerd                       # 20 tests, one end to end over the socket
+cargo test -p powerd                       # 22 tests, one end to end over the socket
 cargo clippy -p powerd --all-targets -- -D warnings
 sh powerd/build.sh                         # powerd/dist/powerd (ARMv7, static, ~0.5 MB)
 cargo run -p powerd -- sim powerd/sim/drive-park.script   # a scenario through the decision core
@@ -87,21 +115,24 @@ The `power` section adds two optional fields to API.md §5.2, both additive:
 `/dev/watchdog` (the SoC watchdog stock `cardv` opens) is kicked every 5 s from the main loop,
 so a stuck powerd resets the camera. SIGTERM (a planned stop) disarms it with the magic close.
 The IP6303 also has a software watchdog (`SWWDOG`; stock writes `87654321`; the driver logs
-"swdog feed" and "swdog disable (1000S)" and reboots when it times out). Its values are not
-understood yet, so it is off unless `--pmu-watchdog VALUE` is given. On stock firmware `cardv`
-owns `/dev/watchdog`; powerd takes it over when recorderd replaces `cardv`.
+"swdog feed" and "swdog disable (1000S)" and reboots when it times out). It is off unless
+`--pmu-watchdog VALUE` is given; the image gives `87654321`, which the camera's driver logs as
+`value=87654321 swdog feed!!` and which keeps the board up without the stock UI (camera, 19 Dec
+2026). Other values are not understood. In Phase 1 dtt-supervisor owns `/dev/watchdog`
+(`--watchdog none`); powerd may take it over when recorderd replaces `cardv`.
 
 ## Hardware paths
 
 | Name | Path | Known | Phase 0 |
 |---|---|---|---|
-| ntc | `/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC` | Battery thermistor in °C; stock overheat check reads it | Integer °C format: PHASE0.md step 6 `temps.txt` |
-| soc | `/sys/devices/virtual/mstar/msys/TEMP_R` | Chip temperature; stock factory tests only | **To confirm:** format and units (`temps.txt`); reported only until then |
+| ntc | `/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC` | Battery thermistor in °C; stock overheat check reads it | **Confirmed** on the camera: integer °C (`50`) |
+| soc | `/sys/devices/virtual/mstar/msys/TEMP_R` | Chip temperature; stock factory tests only | Camera prints `Temperature 85` (°C); reported only, drives no step |
 | vbat | `…/ip6303/VBAT` | Attribute exists (`ip6303_battery_VBAT_show`) | **To confirm:** units (mV assumed): `powerd probe` on DC and on battery |
 | charging | `…/ip6303/CHG` | Attribute exists | **To confirm:** meaning (0/1 assumed): `powerd probe` charging and full |
 | dc | `…/ip6303/DC` | Attribute exists (`gpioDcDet`; driver logs `ACC OFF, DC=%d`) | **To confirm:** 1 = external power; speed of change on a cut: `powerd probe --watch` |
 | acc | `…/ip6303/ACC` | Attribute exists (`ApkGetACC`); the driver also reports ACC through `adc-keys` | **To confirm:** 1 = ignition on, and its value on USB without the hardwire kit: `powerd probe` |
-| pmu_swwdog | `…/ip6303/SWWDOG` | See Watchdog | **To confirm:** values (driver disassembly with `fwtool`) |
+| capacity | `/sys/class/power_supply/battery/capacity` | The driver's charge estimate, % (89–91 on DC) | How it tracks VBAT on battery |
+| pmu_swwdog | `…/ip6303/SWWDOG` | See Watchdog | `87654321` feeds (camera); other values unknown |
 | watchdog | `/dev/watchdog` | Stock `cardv` opens it | **To confirm:** present in `ls_dev.txt`; timeout and magic close |
 
 Evidence: strings of `ip6303_battery.ko`, `adc-keys.ko`, `cardv` and `libzkgui.so` from the stock

@@ -1,13 +1,11 @@
-//! `stockbridge`: Phase 1 only. Serves the local feeds `shell` reads (recorderd, powerd and the
-//! proposed netd feed, CONTRACTS.md "Local services") from what the camera has in Phase 1: the
-//! stock recorder `cardv` (`/tmp/rec_status`, the nvconf store, its command FIFO, the SD card and
-//! its GPS log), the IP6303 battery driver's sysfs, and netd's own socket. It goes away when
-//! recorderd and powerd run (Phase 2/3). See README.md.
+//! `stockbridge`: Phase 1 only. Serves the local feeds `shell` reads (recorderd and the proposed
+//! netd feed, CONTRACTS.md "Local services") from what the camera has in Phase 1: the stock
+//! recorder `cardv` (`/tmp/rec_status`, the nvconf store, its command FIFO, the SD card and its
+//! GPS log), the IP6303 battery driver's SD-card flag, and netd's own socket. It goes away when
+//! recorderd runs (Phase 2). See README.md.
 //!
-//! With `--system-jobs` (lab images, when shell replaces the stock UI) it also does the two
-//! system jobs the stock UI does: feed the IP6303 software watchdog every 5 s, and power off
-//! when the NTC reads above 84 °C for more than 10 checks (the stock rule, powerd's
-//! `heat::Heat::shutdown_due`).
+//! The powerd feed, the IP6303 watchdog and the heat power-off are powerd's own: powerd runs in
+//! every image (powerd/README.md "Phase 1").
 
 pub mod server;
 pub mod sources;
@@ -20,8 +18,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use powerd::heat::{Heat, HeatConfig};
-use powerd::hw::{InitPowerOff, PmuWatchdog, PowerControl, Watchdog};
 use serde_json::{Value, json};
 
 use server::Server;
@@ -34,22 +30,16 @@ pub struct Config {
     pub root: PathBuf,
     /// recorderd feed to serve.
     pub recorderd: PathBuf,
-    /// powerd feed to serve.
-    pub powerd: PathBuf,
     /// netd feed to serve (shell's proposed `wifi` feed).
     pub netd_feed: PathBuf,
     /// netd's own socket (read: `status`, `hotspot`).
     pub netd: PathBuf,
     /// nvconf binary (only to change the microphone setting).
     pub nvconf: PathBuf,
-    /// `iw` binary (station count while the hotspot is up).
+    /// `iw` binary (station count while the hotspot is up): ours, from the image.
     pub iw: PathBuf,
     /// Library path for the vendor tools (glibc from the vendor image).
     pub vendor_libs: String,
-    /// Feed the IP6303 watchdog and run the heat power-off.
-    pub system_jobs: bool,
-    /// Value written to `SWWDOG` (stock: 87654321).
-    pub pmu_feed: String,
 }
 
 impl Default for Config {
@@ -57,14 +47,11 @@ impl Default for Config {
         Config {
             root: "/".into(),
             recorderd: "/tmp/recorderd.sock".into(),
-            powerd: "/tmp/powerd.sock".into(),
             netd_feed: "/tmp/netd.sock".into(),
             netd: "/run/netd/netd.sock".into(),
             nvconf: "/customer/wifi/nvconf".into(),
-            iw: "/customer/wifi/iw".into(),
-            vendor_libs: "/customer/.vendor/lib:/customer/wifi/lib".into(),
-            system_jobs: false,
-            pmu_feed: "87654321".into(),
+            iw: "/usr/sbin/iw".into(),
+            vendor_libs: "/customer/.vendor/lib".into(),
         }
     }
 }
@@ -78,21 +65,14 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if a == "--system-jobs" {
-            c.system_jobs = true;
-            i += 1;
-            continue;
-        }
         let v = args.get(i + 1).ok_or(format!("{a} needs a value"))?;
         match a {
             "--root" => c.root = v.into(),
             "--recorderd" => c.recorderd = v.into(),
-            "--powerd" => c.powerd = v.into(),
             "--netd-feed" => c.netd_feed = v.into(),
             "--netd" => c.netd = v.into(),
             "--nvconf" => c.nvconf = v.into(),
             "--iw" => c.iw = v.into(),
-            "--pmu-feed" => c.pmu_feed = v.clone(),
             _ => return Err(format!("unknown option {a}")),
         }
         i += 2;
@@ -101,8 +81,8 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
 }
 
 /// Usage text.
-pub const USAGE: &str = "stockbridge query SOCKET COMMAND [SECONDS] | stockbridge [--root DIR] [--recorderd SOCK] [--powerd SOCK] [--netd-feed SOCK] \
-[--netd SOCK] [--nvconf PATH] [--iw PATH] [--system-jobs] [--pmu-feed VALUE]";
+pub const USAGE: &str = "stockbridge query SOCKET COMMAND [SECONDS] | stockbridge [--root DIR] [--recorderd SOCK] [--netd-feed SOCK] \
+[--netd SOCK] [--nvconf PATH] [--iw PATH]";
 
 fn log(s: &str) {
     eprintln!("stockbridge: {s}");
@@ -148,7 +128,9 @@ impl DirWatch {
         }
     }
 
-    /// Names that appeared since the last call (none on the first call).
+    /// Names that appeared since the last call (none on the first call that finds the
+    /// directory). A missing directory (no card yet, or the card out) resets the watch, so the
+    /// files already on a card that is mounted later are not reported as new.
     fn poll(&mut self) -> Vec<String> {
         let m = std::fs::metadata(&self.path)
             .and_then(|m| m.modified())
@@ -157,13 +139,15 @@ impl DirWatch {
             return Vec::new();
         }
         self.mtime = m;
-        let now: BTreeSet<String> = std::fs::read_dir(&self.path)
-            .map(|rd| {
-                rd.filter_map(|e| e.ok())
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let Ok(rd) = std::fs::read_dir(&self.path) else {
+            self.mtime = None;
+            self.names = None;
+            return Vec::new();
+        };
+        let now: BTreeSet<String> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         let new = match &self.names {
             Some(old) => now.difference(old).cloned().collect(),
             None => Vec::new(),
@@ -177,17 +161,12 @@ impl DirWatch {
 pub struct Bridge {
     cfg: Config,
     paths: Paths,
-    heat: Heat,
     gps_log: Option<PathBuf>,
     photos: DirWatch,
     events: DirWatch,
     mark_until: Option<Instant>,
-    pmu: Option<PmuWatchdog>,
-    power_off: Box<dyn PowerControl>,
-    shutdown_at: Option<Instant>,
     last_1s: Option<Instant>,
     last_5s: Option<Instant>,
-    last_feed: Option<Instant>,
     netd_down_logged: bool,
     start: Instant,
     rec_since: Option<i64>,
@@ -203,29 +182,18 @@ pub fn clock_jump(prev: Option<i64>, offset: i64) -> Option<i64> {
     prev.map(|p| offset - p).filter(|d| d.abs() > 2)
 }
 
-/// Seconds between the heat power-off decision and the power-off (time for the screen).
-const HEAT_GRACE_S: u64 = 5;
-
 impl Bridge {
     /// A bridge over `cfg.root`.
     pub fn new(cfg: Config) -> Bridge {
         let paths = Paths::new(&cfg.root);
-        let pmu = cfg
-            .system_jobs
-            .then(|| PmuWatchdog::new(&cfg.root, &cfg.pmu_feed));
         Bridge {
             photos: DirWatch::new(paths.at("mnt/mmc/Photo/Front")),
             events: DirWatch::new(paths.at("mnt/mmc/Event/Front")),
             paths,
-            heat: Heat::new(HeatConfig::default()),
             gps_log: None,
             mark_until: None,
-            pmu,
-            power_off: Box::new(InitPowerOff),
-            shutdown_at: None,
             last_1s: None,
             last_5s: None,
-            last_feed: None,
             netd_down_logged: false,
             start: Instant::now(),
             rec_since: None,
@@ -233,11 +201,6 @@ impl Bridge {
             clock_offset: None,
             cfg,
         }
-    }
-
-    /// Replaces the power-off action (tests).
-    pub fn set_power_off(&mut self, p: Box<dyn PowerControl>) {
-        self.power_off = p;
     }
 
     fn fifo(&self, cmd: &str) -> Result<(), String> {
@@ -309,20 +272,6 @@ impl Bridge {
         })
     }
 
-    /// A command on the powerd feed.
-    pub fn power_cmd(&mut self, cmd: &str) -> Option<Value> {
-        let word = cmd.split_whitespace().next().unwrap_or("");
-        match word {
-            "settings" | "set" => Some(Self::unsupported(
-                "Phase 1: parking and ignition are run by the stock recorder",
-            )),
-            "participate" | "ready" | "shutdown" => {
-                Some(Self::unsupported("Phase 1: no powerd shutdown handshake"))
-            }
-            _ => None,
-        }
-    }
-
     /// A command on the netd feed.
     pub fn netd_cmd(&mut self, cmd: &str) -> Option<Value> {
         match cmd {
@@ -342,7 +291,6 @@ impl Bridge {
     fn station_count(&self) -> Option<u32> {
         let out = Command::new(&self.cfg.iw)
             .args(["dev", "wlan0", "station", "dump"])
-            .env("LD_LIBRARY_PATH", &self.cfg.vendor_libs)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -356,18 +304,9 @@ impl Bridge {
     }
 
     /// Samples what is due and publishes it. Call often (every 250 ms is fine).
-    pub fn tick(&mut self, rec: &mut Server, pow: &mut Server, net: &mut Server) {
+    pub fn tick(&mut self, rec: &mut Server, net: &mut Server) {
         let now = Instant::now();
         let due = |t: Option<Instant>, s: u64| t.is_none_or(|t| now >= t + Duration::from_secs(s));
-
-        if self.cfg.system_jobs && due(self.last_feed, 5) {
-            self.last_feed = Some(now);
-            if let Some(w) = self.pmu.as_mut()
-                && let Err(e) = w.kick()
-            {
-                log(&format!("SWWDOG feed failed: {e}"));
-            }
-        }
 
         if due(self.last_5s, 5) {
             self.last_5s = Some(now);
@@ -442,45 +381,9 @@ impl Bridge {
                 .and_then(sources::tail)
                 .and_then(|t| sources::last_gps_line(&t));
             rec.publish("gps", sources::gps_section(line.as_ref(), unix));
-
-            let (ntc, soc) = sources::read_temps(&self.paths);
-            self.heat
-                .sample(now.duration_since(self.start).as_secs(), ntc, soc);
-            if self.cfg.system_jobs && self.shutdown_at.is_none() && self.heat.shutdown_due() {
-                log(&format!(
-                    "NTC {ntc:?} °C above 84 for more than 10 checks: power off in {HEAT_GRACE_S} s"
-                ));
-                self.shutdown_at = Some(now + Duration::from_secs(HEAT_GRACE_S));
-            }
-            let mut pi = sources::read_power(&self.paths);
-            pi.shutdown_in_s = self
-                .shutdown_at
-                .map(|t| t.saturating_duration_since(now).as_secs() as u32);
-            pow.publish(
-                "thermal",
-                sources::thermal_section(
-                    self.heat.step(),
-                    self.heat.ntc_c,
-                    self.heat.soc_c,
-                    self.shutdown_at.is_some(),
-                ),
-            );
-            pow.publish("power", sources::power_section(&pi));
-            if let Some(t) = self.shutdown_at
-                && now >= t
-            {
-                log("heat power-off now");
-                pow.flush();
-                self.power_off.sync();
-                if let Err(e) = self.power_off.power_off() {
-                    log(&format!("power off failed: {e}"));
-                }
-                self.shutdown_at = None;
-            }
         }
 
         rec.flush();
-        pow.flush();
         net.flush();
     }
 }
@@ -522,23 +425,16 @@ pub fn query(args: &[String]) -> io::Result<()> {
 /// Runs the bridge until killed.
 pub fn run(cfg: Config) -> io::Result<()> {
     let mut rec = Server::bind(&cfg.recorderd)?;
-    let mut pow = Server::bind(&cfg.powerd)?;
     let mut net = Server::bind(&cfg.netd_feed)?;
     log(&format!(
-        "serving {} {} {}{}",
+        "serving {} {}",
         cfg.recorderd.display(),
-        cfg.powerd.display(),
         cfg.netd_feed.display(),
-        if cfg.system_jobs {
-            "; system jobs on (SWWDOG feed every 5 s, heat power-off)"
-        } else {
-            ""
-        }
     ));
     let mut b = Bridge::new(cfg);
     loop {
-        b.tick(&mut rec, &mut pow, &mut net);
-        let mut fds: Vec<libc::pollfd> = [&rec, &pow, &net]
+        b.tick(&mut rec, &mut net);
+        let mut fds: Vec<libc::pollfd> = [&rec, &net]
             .iter()
             .flat_map(|s| s.fds())
             .map(|fd| libc::pollfd {
@@ -550,7 +446,6 @@ pub fn run(cfg: Config) -> io::Result<()> {
         // SAFETY: `fds` is a live array of pollfd.
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 250) };
         rec.poll(&mut |c| b.recorder_cmd(c));
-        pow.poll(&mut |c| b.power_cmd(c));
         net.poll(&mut |c| b.netd_cmd(c));
     }
 }
@@ -558,6 +453,26 @@ pub fn run(cfg: Config) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_on_a_card_mounted_later_are_not_new() {
+        let d = std::env::temp_dir().join(format!("stockbridge-dirwatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut w = DirWatch::new(d.join("Photo/Front"));
+        assert!(w.poll().is_empty(), "no card yet");
+        std::fs::create_dir_all(d.join("Photo/Front")).unwrap();
+        std::fs::write(d.join("Photo/Front/PH1F.jpg"), b"x").unwrap();
+        assert!(
+            w.poll().is_empty(),
+            "the card's existing photos are not new"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(d.join("Photo/Front/PH2F.jpg"), b"x").unwrap();
+        // The directory's mtime may not change within its timestamp granularity.
+        w.mtime = None;
+        assert_eq!(w.poll(), vec!["PH2F.jpg".to_string()]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn clip_ids() {
@@ -574,14 +489,16 @@ mod tests {
 
     #[test]
     fn args() {
-        let a: Vec<String> = ["--root", "/x", "--system-jobs"]
+        let a: Vec<String> = ["--root", "/x", "--iw", "/bin/iw"]
             .iter()
             .map(|s| s.to_string())
             .collect();
         let c = parse_args(&a).unwrap();
-        assert!(c.system_jobs);
         assert_eq!(c.root, PathBuf::from("/x"));
+        assert_eq!(c.iw, PathBuf::from("/bin/iw"));
         assert!(parse_args(&["--bogus".into(), "1".into()]).is_err());
+        // powerd owns the watchdog and the heat power-off now.
+        assert!(parse_args(&["--system-jobs".into()]).is_err());
     }
 
     #[test]

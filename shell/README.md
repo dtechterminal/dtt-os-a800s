@@ -3,15 +3,16 @@
 The display UI of DTT OS for the 70mai A800S (PLAN §5, §7; Phase 3): the driving overlay, the
 menus, pairing (UI-12), paired phones, and alerts. Rust, one thread, a static ARMv7 musl binary.
 
-Status (19 Dec 2026): runs on the owner's camera as the screen UI of the lab image (Phase 1:
-stock cardv recorder underneath), with real data through `stockbridge` (below). Tested end to end
+Status (19 Dec 2026): the screen UI of every DTT OS image (Phase 1: stock cardv recorder
+underneath; the stock UI is gone, os/README.md "Screen UI"), with real data through
+`stockbridge` (below) and powerd. Tested end to end
 there with injected keys and screenshots: docs/CAMERA-ISSUES.md, "Display UI". Every screen also
 renders in the simulator (screenshots below).
 
 ## Build and test
 
 ```sh
-cargo test -p shell                       # 38 tests
+cargo test -p shell                       # 46 tests
 cargo test -p stockbridge                 # Phase 1 feeds, one end to end over the sockets
 cargo clippy -p shell --all-targets -- -D warnings
 sh shell/build.sh                         # camera binary: shell/dist/shell (ARMv7, static, ~1.6 MB)
@@ -81,7 +82,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | What | Path | Direction | Contract |
 |---|---|---|---|
 | Frame buffer | `/dev/fb0` | write | 896×512, two pages by panning (`FBIOPAN_DISPLAY`), `FBIOBLANK` for screen off |
-| Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power) |
+| Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power). Power: a press turns the screen off or on; held 3 s it sends powerd `shutdown` (the camera switches off; the stock UI did that on a press) |
 | camweb display file | `/tmp/camweb-display.json` | read (checked every 250 ms) | `pairing.state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `approval {state, client_name, check_code}`, `web_login`, `ssid`, `uptime_ms` |
 | camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`, `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
 | powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
@@ -209,6 +210,9 @@ it (the key does nothing else). Approval and shutdown overlays still take preced
 The power-on logo U-Boot shows from MISC is the same screen at its first step
 (`screens::boot_logo`), so the shell continues it: `shell-sim --uboot-logo OUT.jpg` writes it as
 the 480×854 baseline JPEG U-Boot takes (`os/board/a800s/misc/boot0_480x854.jpg`, see there).
+`shell-sim --misc-pictures DIR` writes it and U-Boot's six update pictures
+(`screens::MiscPicture`: updating, update done, update failed, install the update?, connect the
+car charger, battery low) in the same colours, under their MISC file names.
 
 ## Limitations
 

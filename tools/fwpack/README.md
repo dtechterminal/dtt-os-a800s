@@ -16,15 +16,14 @@ dtt-fwpack pack --stock STOCK_FW_DR2800.bin --slot slot.img --vendor vendor.sqfs
 dtt-fwpack check FW_DR2800.bin
 ```
 
-`vendor` unpacks the stock `customer.es` squashfs and adds `/customer/.vendor`
-(os/README.md §Vendor image):
+`vendor` unpacks the stock `customer.es` squashfs, cuts it down to what the stock
+recorder needs and adds `/customer/.vendor` (os/README.md §Vendor image):
 
 | path | from |
 |---|---|
 | `.vendor/lib` | stock rootfs `/lib` (glibc, libfuse, the MI libraries) |
-| `.vendor/bootconfig` | stock rootfs `/bootconfig` (kernel modules, cardv, ISP files) |
+| `.vendor/bootconfig` | stock rootfs `/bootconfig` (kernel modules, cardv, ISP files), without its sounds and with a blank watermark (below) |
 | `.vendor/bin/lfs` | stock rootfs `/bin/lfs`, the littlefs FUSE program for `/misc` |
-| `.vendor/etc/EasyUI.cfg` | stock rootfs `/etc/EasyUI.cfg`, the stock UI's settings (our rootfs links `/etc/EasyUI.cfg` to it) |
 | `.vendor/bringup.sh` | generated from stock `/bootconfig/demo.sh` plus the `/misc` mount from stock rcS |
 | `.vendor/wifi-driver.sh` | generated from `checkModule()` in stock `/customer/wifi/ApkAp.sh` |
 | `.vendor/SOURCE` | sha256 and PackTime of the stock image used |
@@ -35,8 +34,34 @@ an unknown line stops the build, so a new stock release cannot slip a new daemon
 into our boot. `bringup.sh` loads modules and sets up devices only; cardv,
 zkgui, telnetd and the stock Wi-Fi start are left out (dtt-supervisor starts
 what we keep, see `os/board/a800s/rootfs_overlay/etc/dtt/services.toml`). The
-dropped lines are listed in a comment at the end of the script. `/customer/UI`
-and the rest of the stock tree are copied byte for byte.
+dropped lines are listed in a comment at the end of the script.
+
+The stock tree is cut down the same way (`src/vendor.rs`, `strip_customer` and
+`strip_bootconfig`). Each removed entry is printed with its size:
+
+| kept | why |
+|---|---|
+| `config`, `etc` | mount points |
+| `modules` | kernel modules |
+| `wifi/nvconf`, `wifi/cgi_config.bin`, `wifi/net_config.bin` | the settings store cardv, camweb and stockbridge use, and its two links to the RAM copies |
+| `wifi/webserver/www/cgi-bin/{cgi,net}_config.bin` | factory defaults cardv and nvconf copy back on a reset |
+| `wifi/lib/{cfg80211,mac80211,ssv6x5x}.ko`, `ssv6x5x-wifi.cfg` | the Wi-Fi driver `wifi-driver.sh` loads |
+
+| left out | why |
+|---|---|
+| `UI` | the stock screen UI (zkgui). The DTT OS shell draws the screen |
+| `audio`, `audios`, `bootconfig/bin/Power_On.wav`, `scan.wav` | stock sounds. cardv plays none without the stock UI: its volume stays off ("ApkAddSound … but volume off" in every boot log) |
+| `ssh`, `htop`, `i2c_read_write`, `riux32_r`, `riux32_w`, `gadget`, `bootconfig/terminfo`, `bootconfig/bin/riu_r`, `bootconfig/bin/wait_rec.sh` | stock debug tools and scripts nothing runs |
+| the rest of `wifi` | the stock hotspot (hostapd, wpa_supplicant, iw, goahead and its web server with a TLS key shared by every unit, scripts, libnl). netd runs the hotspot with our own programs |
+
+A top-level entry that is neither kept nor known as left out stops the build, and
+so does a missing kept entry. The seven `bootconfig/bin/70mai*.bmp` watermarks
+(the "70mai" cardv burns into every clip) keep their header and palette and get
+all-zero pixels, the transparent background colour of the stock files; a bitmap
+that is not uncompressed 4- or 16-bit stops the build. ADAS data
+(`bootconfig/bin/adas.dat`, `adas/`) and `apkkmsg`, which cardv starts, stay.
+Built from 2.2.31ww the image is 7,008,256 bytes; with the whole stock tree and
+only the English prompts it was 16,171,008.
 
 `--voice` checks the pack with dtt-core's `voicepack::parse`, the camera's own
 parser (format, the 1.5 MiB limit, every required clip, hashes, 16 kHz IMA ADPCM),

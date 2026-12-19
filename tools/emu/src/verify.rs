@@ -315,11 +315,11 @@ fn park_hardware_services(q: &mut Qemu, r: &mut Report, debug_sdlog: bool) {
         q,
         &format!(
             "i=0; while [ $i -lt 180 ] && ! dmesg | grep -q 'apk_nand_protect=2'; do sleep 1; i=$((i+1)); done; \
-             echo waited=${{i}}s; {ctl} stop stock-ui 2>&1; {ctl} stop cardv 2>&1"
+             echo waited=${{i}}s; {ctl} stop ui 2>&1; {ctl} stop cardv 2>&1"
         ),
     );
     r.note(
-        "emulator only: stopped stock-ui and cardv after the first bring-up (no SigmaStar hardware)",
+        "emulator only: stopped ui and cardv after the first bring-up (no SigmaStar hardware)",
         &out,
     );
 }

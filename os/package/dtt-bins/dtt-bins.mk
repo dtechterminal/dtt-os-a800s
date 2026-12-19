@@ -18,7 +18,8 @@ DTT_BINS_INSTALL_STAGING = NO
 
 # Binary name, destination, mode. netd does not exist yet (owned by another
 # component); it is installed when present.
-DTT_BINS_REQUIRED = dtt-supervisor cardv-wrapper dtt-updater camweb
+# shell also carries powerd and stockbridge (`shell powerd`, `shell stockbridge`).
+DTT_BINS_REQUIRED = dtt-supervisor cardv-wrapper dtt-updater camweb shell
 DTT_BINS_OPTIONAL = netd
 
 define DTT_BINS_INSTALL_TARGET_CMDS

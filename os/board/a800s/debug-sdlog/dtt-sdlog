@@ -249,7 +249,7 @@ open_card() {
 			echo "DTT OS debug boot log, boot $n (dtt-sdlog; DTT_DEBUG_SDLOG=1 image)"
 			echo "card /dev/$d mounted at $MNT at uptime $(uptime_s) s (looked for it for $((${up:-0} - t0)) s)"
 			echo "[uptime-when-copied source] line; sources: log = dtt-sdlog, rcS = /etc/init.d/rcS,"
-			echo "svc = dtt-supervisor and every service it runs (cardv, stock-ui, ours). Copied every second."
+			echo "svc = dtt-supervisor and every service it runs (cardv and ours). Copied every second."
 		} >> "$LOG" && fsync "$LOG"
 		say "card /dev/$d mounted, writing $LOG"
 		return 0

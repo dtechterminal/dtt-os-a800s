@@ -21,7 +21,7 @@ if [ $LAB = 0 ]; then
 	rm -rf "$TARGET_DIR/usr/sbin/dropbear" "$TARGET_DIR/usr/bin/dropbearkey" \
 		"$TARGET_DIR/usr/bin/dropbearconvert" "$TARGET_DIR/usr/bin/dbclient" "$TARGET_DIR/usr/bin/scp" \
 		"$TARGET_DIR/etc/dropbear" "$TARGET_DIR/root/.ssh" "$TARGET_DIR/usr/sbin/dtt-debug-lab" \
-		"$TARGET_DIR/etc/dtt/debug-lab" "$TARGET_DIR/usr/bin/shell" "$TARGET_DIR/usr/sbin/dtt-lab-ui"
+		"$TARGET_DIR/etc/dtt/debug-lab"
 fi
 
 # 2. No remote shells, no generic flash writers, no shared SSH host keys.
@@ -34,6 +34,12 @@ for f in telnetd utelnetd sshd $([ $LAB = 1 ] || echo dropbear dropbearkey) ftpd
 done
 if find "$TARGET_DIR" -name 'ssh_host_*' | grep -q .; then fail "SSH host keys in the image"; fi
 if [ -d "$TARGET_DIR/etc/ssh" ] || { [ $LAB = 0 ] && [ -e "$TARGET_DIR/etc/dropbear" ]; }; then fail "SSH configuration in the image"; fi
+
+# 2b. Files earlier images had. Buildroot never removes files from the target dir, so one
+#     dropped from the overlay would otherwise stay: the lab's UI switch and the stock UI's
+#     starter and settings link (the DTT OS shell is the UI in every image now, `ui` in
+#     services.toml; the vendor image has no stock UI).
+rm -f "$TARGET_DIR/usr/sbin/dtt-lab-ui" "$TARGET_DIR/usr/sbin/dtt-stock-ui" "$TARGET_DIR/etc/EasyUI.cfg"
 
 # 3. Buildroot's sysv scripts: our rcS runs instead (inittab), and
 #    dtt-supervisor starts every daemon. Remove them so nothing starts twice.
@@ -62,8 +68,6 @@ done
 #    "Vendor image"). They point into the vendor image mounted at /customer.
 ln -sfn /customer/.vendor/bootconfig "$TARGET_DIR/bootconfig"
 ln -sfn /customer/.vendor/lib/ld-linux-armhf.so.3 "$TARGET_DIR/lib/ld-linux-armhf.so.3"
-# The stock UI reads its settings from /etc/EasyUI.cfg (stock rootfs; fwpack vendor copies it).
-ln -sfn /customer/.vendor/etc/EasyUI.cfg "$TARGET_DIR/etc/EasyUI.cfg"
 mkdir -p "$TARGET_DIR/var/empty" "$TARGET_DIR/mnt/mmc" "$TARGET_DIR/misc"
 
 # 4b. Debug images only (DTT_DEBUG_SDLOG=1 os/build.sh): the SD boot log
@@ -101,15 +105,6 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 		install -m 0600 "$LAB_IN/wifi.conf" "$TARGET_DIR/etc/dtt/debug-lab/wifi.conf"
 		# The overlay puts services.toml back on every build: appending is not cumulative.
 		cat "$DBG_DIR/services-lab.toml" >> "$TARGET_DIR/etc/dtt/services.toml"
-		# DTT OS shell as the screen UI when /data/lab-ui says so (dtt-lab-ui); the stock UI
-		# otherwise. shell carries stockbridge (`shell stockbridge`).
-		[ -f "$LAB_IN/shell" ] || fail "lab: no shell binary in $LAB_IN"
-		install -m 0755 "$LAB_IN/shell" "$TARGET_DIR/usr/bin/shell"
-		install -m 0755 "$DBG_DIR/dtt-lab-ui" "$TARGET_DIR/usr/sbin/dtt-lab-ui"
-		sed -i 's|^exec = \["/bin/sh", "/usr/sbin/dtt-stock-ui"\]$|exec = ["/bin/sh", "/usr/sbin/dtt-lab-ui", "ui"]|' \
-			"$TARGET_DIR/etc/dtt/services.toml"
-		grep -q '^exec = \["/bin/sh", "/usr/sbin/dtt-lab-ui", "ui"\]$' "$TARGET_DIR/etc/dtt/services.toml" ||
-			fail "lab: stock-ui exec not switched to dtt-lab-ui"
 	fi
 else
 	# Buildroot never removes files from the target dir: a debug build before

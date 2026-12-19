@@ -26,7 +26,13 @@ if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
 	(cd "$REPO" && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
 		cargo build --release --locked --target "$TARGET" \
 		-p dtt-supervisor -p dtt-updater -p camweb -p netd)
-	for b in dtt-supervisor cardv-wrapper dtt-updater camweb netd; do
+	# The DTT OS shell, with stockbridge (Phase 1 feeds) and powerd (heat power-off, IP6303
+	# watchdog) as subcommands of the same binary: one std and serde_json instead of three
+	# keeps the slot under the stock bootcmd read (shell/README.md, powerd/README.md).
+	(cd "$REPO" && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
+		cargo build --release --locked --target "$TARGET" -p shell --bin shell \
+		--no-default-features --features stockbridge,powerd)
+	for b in dtt-supervisor cardv-wrapper dtt-updater camweb netd shell; do
 		f="${CARGO_TARGET_DIR:-$REPO/target}/$TARGET/release/$b"
 		[ -f "$f" ] && cp "$f" "$BINS/$b"
 	done
@@ -42,13 +48,6 @@ if [ -n "${DTT_DEBUG_LAB_DIR:-}" ]; then
 	mkdir -p "$BINS/debug-lab"
 	cp "$DTT_DEBUG_LAB_DIR/wifi.conf" "$BINS/debug-lab/wifi.conf"
 	cat "$DTT_DEBUG_LAB_DIR"/*.pub > "$BINS/debug-lab/authorized_keys"
-	# DTT OS shell with stockbridge (Phase 1 feeds), for the lab UI switch (dtt-lab-ui).
-	if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
-		(cd "$REPO" && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
-			cargo build --release --locked --target "$TARGET" -p shell --bin shell \
-			--no-default-features --features stockbridge)
-	fi
-	cp "${CARGO_TARGET_DIR:-$REPO/target}/$TARGET/release/shell" "$BINS/debug-lab/shell"
 	DTT_DEBUG_LAB=1
 fi
 

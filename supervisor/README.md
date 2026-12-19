@@ -102,14 +102,16 @@ error                                → {"ok":false,"error":"not permitted" | "
 | Service | User | Capabilities | Groups | Why |
 |---|---|---|---|---|
 | `cardv` (stock recorder, via cardv-wrapper) | **root** | all | — | The vendor bring-up `insmod`s the SigmaStar modules, creates `/dev/mi_*` nodes and writes sysfs. cardv opens root-only `/dev/mi*` and mounts the SD card. Vendor binary, cannot be changed. Gone in Phase 2 (`recorderd`) |
-| `stock-ui` (zkgui) | **root** | all | — | Vendor binary on the framebuffer and the stock overheat power-off (research §Heat). Must run until `powerd` (Phase 3) |
+| `powerd` (`shell powerd`) | **root** | all | — | Writes the IP6303 `SWWDOG` attribute and powers the camera off on heat (powerd/README.md "Phase 1 on the camera"). Critical |
+| `stockbridge` (`shell stockbridge`) | **root** | all | — | Reads cardv's root-owned files and nvconf store for the screen UI |
+| `ui` (`dtt-ui`, the DTT OS shell) | **root** | all | — | Draws on `/dev/fb0` and sends `disp start` to cardv's FIFO. The stock UI (zkgui) is not in the vendor image any more |
 | `wifi-driver` (oneshot) | **root** | all | — | `insmod` of the vendor Wi-Fi module |
 | `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | dtt-ctl | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these |
 | `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl | `PUT /api/v1/time` sets the clock. Port 8080 needs nothing |
 | `updater` | updater (1003) | none | dtt-ctl, mtdw, media, dtt-update | Writes only the slot partitions and ENV (`/dev/mtdN` group `mtdw`, set by `dtt-updater mtd-perms`) |
 | `dtt-supervisor` | root | all | — | PID 1's child; sets up the other services, writes the watchdog, signals init |
 
-Root in Phase 1 is limited to the vendor stack (cardv, zkgui, module loading). Those processes have no network listener of their own. Each one is a Phase 2 or Phase 3 replacement target. PHASE0: whether the stock `cardv` still opens network ports (RTSP on 554) when started with `-o -N 1`. If it does, those ports must be firewalled to loopback until `recorderd`.
+Root in Phase 1 is limited to the vendor stack (cardv, module loading) and the Phase 1 screen and power services that stand in for the stock UI (powerd, stockbridge, ui). Those processes have no network listener of their own. Each one is a Phase 2 or Phase 3 replacement target. PHASE0: whether the stock `cardv` still opens network ports (RTSP on 554) when started with `-o -N 1`. If it does, those ports must be firewalled to loopback until `recorderd`.
 
 ## cardv-wrapper
 

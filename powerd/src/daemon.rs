@@ -24,6 +24,8 @@ pub struct Sample {
     pub dc: Option<bool>,
     /// Ignition on.
     pub acc: Option<bool>,
+    /// The battery driver's charge estimate, %.
+    pub pct: Option<u8>,
 }
 
 /// Timing of power decisions.
@@ -43,6 +45,14 @@ pub struct PowerConfig {
     pub prepare_deadline_ms: u64,
     /// `battery_low` below this while on battery (to confirm with Phase 0 readings).
     pub battery_low_mv: u32,
+    /// Phase 1: the stock recorder (`cardv`) records, and nothing acts on heat steps, parking
+    /// or ignition. powerd then only guards against heat (the stock power-off rule, which the
+    /// stock UI held) and feeds the watchdogs. It reports external power, ignition and the
+    /// battery but never parks and never shuts down for ignition off, power loss or a parking
+    /// time limit (those sysfs values are not confirmed on the camera yet). `thermal.actions`
+    /// lists only `shutdown_pending`, the one action that happens, and `power` leaves out
+    /// `parking`. Off by default; the image's `/etc/dtt/powerd.json` turns it on.
+    pub stock_recorder: bool,
 }
 
 impl Default for PowerConfig {
@@ -54,6 +64,7 @@ impl Default for PowerConfig {
             parking_timeout_ms: 5_000,
             prepare_deadline_ms: 3_000,
             battery_low_mv: 3_500,
+            stock_recorder: false,
         }
     }
 }
@@ -100,6 +111,7 @@ pub struct Daemon {
     acc: bool,
     vbat_mv: u32,
     charging: bool,
+    battery_pct: Option<u8>,
     shutdown: Option<Shutdown>,
     last_thermal: Option<Value>,
     last_thermal_ms: u64,
@@ -121,6 +133,7 @@ impl Daemon {
             acc: false,
             vbat_mv: 0,
             charging: false,
+            battery_pct: None,
             shutdown: None,
             last_thermal: None,
             last_thermal_ms: 0,
@@ -158,7 +171,11 @@ impl Daemon {
         let r = |v: Option<f64>| v.map(|v| (v * 10.0).round() / 10.0);
         let step = self.heat.step();
         // D18: parked above step 2, both channels go to their lowest rate (`fps_reduced`).
-        let mut actions = heat::actions(step, self.heat_shutdown_pending());
+        let mut actions = if self.cfg.stock_recorder {
+            heat::actions(0, self.heat_shutdown_pending())
+        } else {
+            heat::actions(step, self.heat_shutdown_pending())
+        };
         if self.parking() && step >= 2 && !actions.contains(&"fps_reduced") {
             actions.insert(
                 actions.len() - usize::from(self.heat_shutdown_pending()),
@@ -180,6 +197,13 @@ impl Daemon {
         };
         let mut v = json!({"source": source, "acc": self.acc, "parking": self.parking(),
                            "battery": {"mv": self.vbat_mv, "charging": self.charging}});
+        if let Some(p) = self.battery_pct {
+            v["battery"]["pct"] = json!(p);
+        }
+        if self.cfg.stock_recorder {
+            // cardv runs parking on its own and does not say whether it is in it.
+            v.as_object_mut().map(|m| m.remove("parking"));
+        }
         if let Some(s) = self.shutdown {
             v["shutdown_in_s"] = json!(s.at_ms.saturating_sub(now_ms).div_ceil(1000));
             v["shutdown_reason"] = json!(s.reason);
@@ -241,6 +265,9 @@ impl Daemon {
         if let Some(v) = s.charging {
             self.charging = v;
         }
+        if s.pct.is_some() {
+            self.battery_pct = s.pct;
+        }
 
         // ------------------------------------------------ heat
         let mut thermal_now = false;
@@ -263,7 +290,9 @@ impl Daemon {
         }
 
         // ------------------------------------------------ power
-        if !self.dc {
+        if self.cfg.stock_recorder {
+            // Phase 1: reported only (see `PowerConfig::stock_recorder`).
+        } else if !self.dc {
             self.schedule(now_ms, "power_loss", self.cfg.power_loss_grace_ms, &mut out);
             if self.vbat_mv > 0 && self.vbat_mv < self.cfg.battery_low_mv && !self.battery_low_sent
             {
@@ -562,6 +591,59 @@ mod tests {
         );
         let a = d.thermal()["actions"].clone();
         assert!(a.as_array().unwrap().contains(&json!("fps_reduced")), "{a}");
+    }
+
+    #[test]
+    fn stock_recorder_mode_guards_heat_only() {
+        let cfg = PowerConfig {
+            stock_recorder: true,
+            ..PowerConfig::default()
+        };
+        let mut d = Daemon::new(Settings::default(), HeatConfig::default(), cfg);
+        // Ignition seen, then off: no parking, no shutdown.
+        run(&mut d, 0, 5_000, power(true, true));
+        let out = run(&mut d, 5_000, 400_000, power(true, false));
+        assert!(events(&out).is_empty(), "{:?}", events(&out));
+        assert!(!d.parking());
+        // Power lost for minutes: reported, never a shutdown.
+        let out = run(&mut d, 400_000, 700_000, power(false, false));
+        assert!(events(&out).is_empty(), "{:?}", events(&out));
+        assert!(!out.iter().any(|o| matches!(o, Out::Prepare { .. })));
+        let p = d.power(700_000);
+        assert_eq!(p["source"], "battery");
+        assert!(
+            p.get("parking").is_none() && p.get("shutdown_in_s").is_none(),
+            "{p}"
+        );
+        // Step 2 heat: nothing is lowered in Phase 1, so no action is claimed.
+        run(&mut d, 700_000, 720_000, hot(78.0));
+        assert_eq!(d.step(), 2);
+        assert_eq!(d.thermal()["actions"], json!([]));
+        // The stock heat rule still powers off: above 84 for more than 10 checks, then 5 s.
+        let out = run(&mut d, 720_000, 740_000, hot(86.0));
+        assert!(events(&out).contains(&"power:shutdown_pending".to_string()));
+        assert_eq!(d.thermal()["actions"], json!(["shutdown_pending"]));
+        assert_eq!(d.power(740_000)["shutdown_reason"], "heat");
+        assert!(out.contains(&Out::Prepare {
+            reason: "heat",
+            deadline_ms: 3_000
+        }));
+    }
+
+    #[test]
+    fn battery_percentage_is_reported_when_known() {
+        let mut d = d();
+        d.sample(0, power(true, false));
+        assert!(d.power(0)["battery"].get("pct").is_none());
+        d.sample(
+            1_000,
+            Sample {
+                pct: Some(89),
+                ..power(true, false)
+            },
+        );
+        d.sample(2_000, power(true, false));
+        assert_eq!(d.power(2_000)["battery"]["pct"], 89, "kept across reads");
     }
 
     #[test]

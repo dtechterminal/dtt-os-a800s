@@ -3,9 +3,11 @@
 //! ```text
 //! shell-sim SCRIPT OUTDIR [--format argb4444|argb8888|argb1555] [--settings JSON]
 //! shell-sim --uboot-logo OUT.jpg
+//! shell-sim --misc-pictures DIR
 //! ```
 //!
-//! `--uboot-logo` writes the power-on logo U-Boot shows from MISC (`os/board/a800s/misc/`).
+//! `--uboot-logo` writes the power-on logo U-Boot shows from MISC (`os/board/a800s/misc/`);
+//! `--misc-pictures` writes it and the update pictures under their MISC file names.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,6 +20,15 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 2 && args[0] == "--uboot-logo" {
         return match shell::png_out::uboot_logo(std::path::Path::new(&args[1])) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{}: {e}", args[1]);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.len() == 2 && args[0] == "--misc-pictures" {
+        return match shell::png_out::misc_pictures(std::path::Path::new(&args[1])) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{}: {e}", args[1]);

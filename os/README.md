@@ -42,8 +42,8 @@ The build fails if the image is over the slot maximum. It also fails if `post-bu
 | busybox 1.38.0 | default applets minus the network servers and flash writers listed below; plus `udhcpc` and `udhcpd`. Not setuid (`board/a800s/permissions.txt`) |
 | Wi-Fi | hostapd 2.12 and wpa_supplicant 2.12 (nl80211, WPA3-SAE, no EAP server, no VLAN), iw 6.17, libnl 3.12, OpenSSL 3.5 (the legacy provider is removed) |
 | Flash | mtd-utils `ubiattach`, `ubimkvol`, `ubirmvol`, `ubinfo` only; uboot-tools `fw_printenv`/`fw_setenv` |
-| Ours | `/usr/bin/dtt-supervisor`, `cardv-wrapper`, `dtt-updater`, `camweb`, `netd` |
-| Config | `/etc/inittab`, `/etc/init.d/rcS`, `/etc/mdev.conf`, `/etc/dtt/services.toml`, `/etc/dtt/layout.toml`, `/etc/dtt/release.json`, `/etc/fw_env.config` |
+| Ours | `/usr/bin/dtt-supervisor`, `cardv-wrapper`, `dtt-updater`, `camweb`, `netd`, `shell` (the screen UI; also `shell powerd`, the heat power-off and IP6303 watchdog feed, and `shell stockbridge`, the Phase 1 feeds: one binary for the slot size) |
+| Config | `/etc/inittab`, `/etc/init.d/rcS`, `/etc/mdev.conf`, `/etc/dtt/services.toml`, `/etc/dtt/layout.toml`, `/etc/dtt/release.json`, `/etc/dtt/powerd.json` (Phase 1 mode, powerd/README.md), `/etc/fw_env.config` |
 
 **Gone, enforced by `post-build.sh`** (the build fails if any is present):
 
@@ -109,14 +109,14 @@ A later saving is to build hostapd and wpa_supplicant as one multicall binary, o
 
 ## Vendor image (never distributed)
 
-Phase 1 still runs the stock recorder (`cardv`), its kernel modules and libraries (glibc 2.30), the stock UI (`zkgui`, which holds the overheat power-off) and the Wi-Fi driver. These are 70mai's files. They are **never committed, never in a release, never built in CI** (D9).
+Phase 1 still runs the stock recorder (`cardv`), its kernel modules and libraries (glibc 2.30) and the Wi-Fi driver. The stock UI (`zkgui`) is not in the image any more: the DTT OS shell draws the screen and powerd holds the overheat power-off ("Screen UI"). These are 70mai's files. They are **never committed, never in a release, never built in CI** (D9).
 
 The owner builds one read-only squashfs on their own computer from their own firmware. It is mounted at `/customer`:
 
-- the stock `customer` partition content (`/customer/...`, as the stock paths expect)
+- what cardv needs of the stock `customer` partition, at the stock paths: kernel modules, `wifi/nvconf` and its settings stores, and the Wi-Fi driver. The stock UI, sounds, voice prompts, hotspot programs and debug tools are left out (tools/fwpack/README.md)
 - `/customer/.vendor/lib`: the stock rootfs `/lib` (glibc, vendor libraries)
-- `/customer/.vendor/bootconfig`: the stock `/bootconfig` (modules, ISP files, encoder firmware, `cardv`)
-- `/customer/.vendor/bin/lfs`: the stock littlefs FUSE program; `bringup.sh` mounts MISC (`/dev/mtdblock10`) at `/misc` with it, as stock rcS does, because cardv and zkgui read `/misc/config.ini` and the factory test files there
+- `/customer/.vendor/bootconfig`: the stock `/bootconfig` (modules, ISP files, encoder firmware, `cardv`), with the "70mai" clip watermark blanked
+- `/customer/.vendor/bin/lfs`: the stock littlefs FUSE program; `bringup.sh` mounts MISC (`/dev/mtdblock10`) at `/misc` with it, as stock rcS does, because cardv reads `/misc/config.ini` and the factory test files there
 - `/customer/.vendor/bringup.sh`: the module loading and device setup from the stock `demo.sh`, without starting anything that listens on the network
 - `/customer/.vendor/wifi-driver.sh`: the driver loading from `checkModule()` in the stock `/customer/wifi/ApkAp.sh`
 - `/customer/.dtt/voice/en.dttvoice`: the built-in voice pack (CONTRACTS "Voice prompts"), when the image is built with `--voice`. It is on flash for both slots, so it costs no RAM in the ramfs
@@ -125,7 +125,7 @@ The owner builds one read-only squashfs on their own computer from their own fir
 
 Our image provides `/bootconfig` → `/customer/.vendor/bootconfig` and `/lib/ld-linux-armhf.so.3` → the vendor loader as symlinks, so the stock binaries run unchanged next to musl.
 
-`dtt-fwpack vendor` builds this squashfs from the owner's `FW_DR2800.bin`. It must be at most 0x2738000 bytes (stock's own customer size): U-Boot loads it at 0x21000000 in one piece, and a larger load runs over U-Boot's stack at 0x23AE6ED0, so U-Boot crashes and the update re-runs at every power-on (seen on the camera, 19 Dec 2026). To fit, it keeps only the English stock voice prompts (`audios/eng`); the other ten languages were about 42 MB unpacked.
+`dtt-fwpack vendor` builds this squashfs from the owner's `FW_DR2800.bin`. It must be at most 0x2738000 bytes (stock's own customer size): U-Boot loads it at 0x21000000 in one piece, and a larger load runs over U-Boot's stack at 0x23AE6ED0, so U-Boot crashes and the update re-runs at every power-on (seen on the camera, 19 Dec 2026). Built from 2.2.31ww it is 7,008,256 bytes.
 
 ## First install (outline only; PHASE0)
 
@@ -146,7 +146,7 @@ The owner's camera has no UART. `DTT_DEBUG_SDLOG=1 os/build.sh` builds an image 
 | Files | `/usr/sbin/dtt-sdlog` (`board/a800s/debug-sdlog/`), `/etc/dtt/debug-sdlog` (the flag rcS checks), busybox `script` and `fsync` (`debug-sdlog/busybox.fragment`, added by `docker/inside.sh`; busybox is rebuilt whenever the mode changes) |
 | inittab | `::sysinit:/usr/sbin/dtt-sdlog rcS` and `::respawn:/usr/sbin/dtt-sdlog supervisor` instead of rcS and the supervisor; `::shutdown:/usr/sbin/dtt-sdlog stop` after the supervisor's `ctl shutdown`, before `sync` and `umount -a -r` |
 | rcS | every command is `step …`. A debug image prints `rcS: [<exit status>] <command>`; a normal one only runs it. Messages go through `say`, to the console as before |
-| Output | `/dtt-log/boot-<n>.txt` on the card, `n` the next free number. Every line is `[<uptime> <source>] …`: `log` (the daemon's snapshots), `rcS`, `svc` (dtt-supervisor and every service it runs: cardv, stock-ui, ours) |
+| Output | `/dtt-log/boot-<n>.txt` on the card, `n` the next free number. Every line is `[<uptime> <source>] …`: `log` (the daemon's snapshots), `rcS`, `svc` (dtt-supervisor and every service it runs: cardv and ours) |
 | Content | At start: `release.json`, `uname`, `/proc/cmdline`, `/proc/mtd`, `ls -l /dev/mtd*`, `/proc/mounts`, `kernel.panic`, the watchdog's sysfs, pstore if the kernel has one, all of dmesg. After rcS: mounts, `/dev/mtd*` and `/dev/ubi*`, `ubinfo -a` (or `/sys/class/ubi`), `df`, the U-Boot variables `PackTime`, `SdUpgradeImage`, `forceupd`, `bootcmd`, `bootargs`, `initrd_*`, `dtt_*`, meminfo. Every 5 s for 10 minutes, then every 30 s: date, uptime, new dmesg lines, `ctl status`, `ps`, `free`, watchdog |
 | Secrets | none: netd's hotspot and home passphrases and the stock nvconf Wi-Fi passphrase (`wireless.ap.wpa.psk`, `Camera.Menu.WifiPasswd`) are replaced by `[redacted]` in everything written. Keys are never read |
 
@@ -168,15 +168,28 @@ How it works, and why:
 |---|---|
 | `debug-wifi` | oneshot after netd: `home_set` with the lab access point, then `mode hotspot` (AP + station at once: the camera hotspot stays up for the app) |
 | `debug-sshd` | dropbear on port 22: key login only (`-s`), host keys made in RAM on first use (`-R`) |
-| `stockbridge` | `dtt-lab-ui bridge`: Phase 1 feeds for the DTT OS shell (shell/README.md "Phase 1 data path"); in shell mode also the system jobs below |
 
-The lab image also carries `/usr/bin/shell` (built with feature `stockbridge`) and `debug-sdlog/dtt-lab-ui`, and `post-build.sh` points the `stock-ui` service at `dtt-lab-ui ui`. **Screen UI switch:** `echo shell > /data/lab-ui; dtt-supervisor ctl reboot` makes the DTT OS shell the screen UI; without the file (the default) it is the stock UI, as before. In shell mode `stockbridge --system-jobs` does the stock UI's two system jobs: it writes `87654321` to the IP6303 `SWWDOG` every 5 s, and powers off through init when the NTC reads above 84 °C for more than 10 one-second checks (powerd's `heat` rule; the shell shows *Too hot* for the 5 s before). Fail-safe: a shell start that does not keep running for 120 s leaves `/data/lab-ui.trying`; the next start of the `stock-ui` service renames the flag to `/data/lab-ui.failed` and runs the stock UI. (So a `dtt-supervisor ctl restart stock-ui` within 120 s of a shell start also falls back.)
+The screen UI is the same as in every image (below, "Screen UI"); lab images used to switch between the stock UI and the shell with `/data/lab-ui`, which is gone with the stock UI.
 
-No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute, and the stock UI does that once it starts (in shell mode, `stockbridge`). Our first images reset ~40 s into every boot because the UI never started (`/etc/EasyUI.cfg` was missing, fwpack README).
+No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute; `powerd` does. Our first images reset ~40 s into every boot because nothing fed it: the stock UI, which fed it then, never started.
 
 Every other build removes all of it again, and `post-build.sh` fails any build that is not a lab build and still has dropbear, `/etc/dropbear` or SSH host keys. Over-the-air iteration: copy a new `FW_DR2800.bin` to the card (cardv mounts it at `/mnt/mmc`), `sync`, `reboot`. U-Boot runs its SD update on every boot.
 
 Reading it: power off, take the card out, read `dtt-log/boot-*.txt` on a computer. The highest number is the last boot. A boot whose log does not end with `clean shutdown` ended in a reset or a power cut; its last lines are the last second before it. `dtt-emu verify` checks all of this on an emulated card (tools/emu/README.md).
+
+## Screen UI
+
+The DTT OS shell is the screen UI in every image (shell/README.md); the stock UI (`zkgui`) is no longer started. services.toml:
+
+| Service | What it does |
+|---|---|
+| `powerd` | `shell powerd`: the heat power-off and the IP6303 watchdog feed, the stock UI's two system jobs (powerd/README.md "Phase 1 on the camera") |
+| `stockbridge` | `shell stockbridge`: the Phase 1 feeds the shell reads, from cardv's files and netd (shell/README.md "Phase 1 data path") |
+| `ui` | `/usr/sbin/dtt-ui`: waits for cardv's display and first recording (as stock demo.sh did for the stock UI), sends cardv `disp start` (its live view replaces the boot logo, docs/CAMERA-ISSUES.md U13; the write gives up after 2 s if cardv does not read its FIFO), then runs `shell run` |
+
+**Fail-safe: plain live view.** `ui` is not critical, so a UI failure never resets the board or touches cardv. Whenever shell exits, `dtt-ui` zeroes `/dev/fb0` (alpha 0 in every pixel format, both pages), so the panel shows cardv's live view alone, and exits non-zero; the supervisor restarts it. After 3 starts in a row that do not stay up for 120 s (`stable_s`, `max_failures`) the supervisor stops restarting it (`state: failed`): the live view stays and cardv keeps recording. `dtt-supervisor ctl restart ui` tries again.
+
+What the stock UI did that nothing does now (docs/CAMERA-ISSUES.md S10): power-off on power loss, on ignition off, on low battery and when the card is removed (powerd has the first three, off until an unplug test); parking mode (cardv's parking recording is driven from the UI); the settings it pushed to cardv at start, such as the speaker volume (cardv's stays off, so no stock sound plays); its setup screens and its app pairing. The power key switches the camera off when held 3 s in the shell (U15). The shell covers the rest of the screen (shell/README.md).
 
 ## SD card access
 

@@ -98,18 +98,29 @@ pub const LOGO_W: u32 = 480;
 /// See [`LOGO_W`].
 pub const LOGO_H: u32 = 854;
 
-/// The power-on logo for MISC (`screens::boot_logo`) as U-Boot draws it: the 896×512 scene
-/// scaled by 480/512 onto the 854×480 landscape panel, centred on black, then turned a quarter
-/// turn anticlockwise into the 480×854 portrait scan-out (the stock JPEGs read bottom to top).
+/// The power-on logo for MISC (`screens::boot_logo`) as U-Boot draws it ([`uboot_picture`]).
 pub fn uboot_logo(path: &Path) -> io::Result<()> {
+    uboot_picture(crate::screens::boot_logo(), path)
+}
+
+/// The power-on logo and every MISC update picture (`screens::MiscPicture`) into `dir`, under
+/// their MISC file names.
+pub fn misc_pictures(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    uboot_logo(&dir.join("boot0_480x854.jpg"))?;
+    for p in crate::screens::MiscPicture::ALL {
+        uboot_picture(p.widgets(), &dir.join(p.file_name()))?;
+    }
+    Ok(())
+}
+
+/// A MISC picture as U-Boot draws it: the 896×512 scene of `widgets` scaled by 480/512 onto
+/// the 854×480 landscape panel, centred on black, then turned a quarter turn anticlockwise into
+/// the 480×854 portrait scan-out (the stock JPEGs read bottom to top).
+pub fn uboot_picture(widgets: Vec<crate::widget::Widget>, path: &Path) -> io::Result<()> {
     let mut c = crate::gfx::Canvas::new(W, H);
     let mut comp = crate::widget::Compositor::default();
-    comp.compose(
-        &mut c,
-        crate::screens::BOOT_BG,
-        crate::screens::boot_logo(),
-        true,
-    );
+    comp.compose(&mut c, crate::screens::BOOT_BG, widgets, true);
     let (lw, lh) = (LOGO_H as i32, LOGO_W as i32);
     let k = H as f32 / lh as f32;
     let sw = (W as f32 / k).round() as i32;

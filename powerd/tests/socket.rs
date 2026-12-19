@@ -30,6 +30,7 @@ impl Sensors for Cut {
             charging: thermal.then_some(dc),
             dc: Some(dc),
             acc: Some(dc),
+            pct: None,
         }
     }
 }

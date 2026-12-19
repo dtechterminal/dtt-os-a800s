@@ -29,6 +29,7 @@ impl Sensors for FakeSensors {
                 soc_c: None,
                 vbat_mv: None,
                 charging: None,
+                pct: None,
                 ..s
             }
         }

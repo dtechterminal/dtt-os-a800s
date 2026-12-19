@@ -5,6 +5,7 @@
 //!       [--display-file PATH] [--camweb-ctl PATH] [--powerd PATH] [--recorderd PATH] [--netd PATH]
 //! shell probe-keys [--keys-device NAME]   print evdev key codes (Phase 0)
 //! shell stockbridge [OPTIONS]             Phase 1 feed adapter (feature `stockbridge`)
+//! shell powerd [OPTIONS]                  power and heat service (feature `powerd`, powerd/)
 //! shell bench [SECONDS]                   simulated drive: redraws and peak RSS
 //! ```
 
@@ -50,6 +51,12 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // powerd runs from this binary on the camera: it shares std and serde_json with shell,
+    // where its own binary would not fit the slot (powerd/README.md).
+    #[cfg(feature = "powerd")]
+    if args.first().map(String::as_str) == Some("powerd") {
+        return powerd::cli::main(&args[1..]);
+    }
     #[cfg(feature = "stockbridge")]
     if args.first().map(String::as_str) == Some("stockbridge") {
         if args.get(1).map(String::as_str) == Some("query") {

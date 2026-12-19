@@ -531,19 +531,175 @@ fn every_load_ends_below_uboots_stack() {
     assert!(0x2100_0000 + image::VENDOR_MAX as u64 <= image::LOAD_END_MAX);
 }
 
-#[test]
-fn stock_prompts_are_trimmed_to_the_kept_languages() {
-    let d = tempfile::tempdir().unwrap();
-    for lang in ["eng", "jap", "rus"] {
-        let p = d.path().join("audios").join(lang);
-        std::fs::create_dir_all(&p).unwrap();
-        std::fs::write(p.join("a.wav"), vec![0u8; 100]).unwrap();
-    }
-    assert_eq!(vendor::trim_audios(d.path(), &["eng"]).unwrap(), (2, 200));
-    let left: Vec<_> = std::fs::read_dir(d.path().join("audios"))
+fn put(root: &std::path::Path, rel: &str, n: usize) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, vec![7u8; n]).unwrap();
+}
+
+fn names(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
-        .map(|e| e.unwrap().file_name())
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect();
-    assert_eq!(left, vec![std::ffi::OsString::from("eng")]);
-    assert!(vendor::trim_audios(d.path(), &["kor"]).is_err());
+    v.sort();
+    v
+}
+
+/// A synthetic stock customer with every kept entry and some dropped ones.
+fn customer() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    for k in vendor::KEEP_CUSTOMER {
+        std::fs::create_dir_all(d.path().join(k)).unwrap();
+    }
+    for k in vendor::KEEP_WIFI {
+        put(&d.path().join("wifi"), k, 10);
+    }
+    put(d.path(), "modules/4.9.84/x.ko", 10);
+    put(d.path(), "UI/bin/zkgui", 100);
+    put(d.path(), "audios/eng/a.wav", 50);
+    put(d.path(), "htop", 30);
+    put(d.path(), "wifi/hostapd", 40);
+    put(d.path(), "wifi/ApkAp.sh", 5);
+    put(d.path(), "wifi/lib/libnl-3.so.200", 20);
+    put(d.path(), "wifi/webserver/conf/self.key", 3);
+    put(d.path(), "wifi/webserver/www/cgi-bin/Config.cgi", 2);
+    put(d.path(), ".vendor/lib/libc.so", 1);
+    put(d.path(), ".dtt/voice/en.dttvoice", 1);
+    d
+}
+
+#[test]
+fn customer_is_cut_to_what_cardv_needs() {
+    let d = customer();
+    let s = vendor::strip_customer(d.path()).unwrap();
+    let got: Vec<(&str, u64)> = s.iter().map(|s| (s.path.as_str(), s.bytes)).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("UI", 100),
+            ("audios", 50),
+            ("htop", 30),
+            ("wifi/ApkAp.sh", 5),
+            ("wifi/hostapd", 40),
+            ("wifi/lib/libnl-3.so.200", 20),
+            ("wifi/webserver/conf", 3),
+            ("wifi/webserver/www/cgi-bin/Config.cgi", 2),
+        ]
+    );
+    assert_eq!(
+        names(d.path()),
+        vec![".dtt", ".vendor", "config", "etc", "modules", "wifi"]
+    );
+    assert_eq!(
+        names(&d.path().join("wifi")),
+        vec![
+            "cgi_config.bin",
+            "lib",
+            "net_config.bin",
+            "nvconf",
+            "webserver"
+        ]
+    );
+    assert_eq!(
+        names(&d.path().join("wifi/webserver/www/cgi-bin")),
+        vec!["cgi_config.bin", "net_config.bin"]
+    );
+    assert!(d.path().join("modules/4.9.84/x.ko").exists());
+}
+
+#[test]
+fn customer_strip_refuses_unknown_or_missing_entries() {
+    let d = customer();
+    put(d.path(), "new_daemon", 1);
+    let e = vendor::strip_customer(d.path()).unwrap_err();
+    assert!(e.contains("unknown entry \"new_daemon\""), "{e}");
+    assert!(
+        d.path().join("UI/bin/zkgui").exists(),
+        "nothing removed on error"
+    );
+
+    let d = customer();
+    std::fs::remove_file(d.path().join("wifi/nvconf")).unwrap();
+    let e = vendor::strip_customer(d.path()).unwrap_err();
+    assert!(e.contains("wifi/nvconf"), "{e}");
+    assert!(d.path().join("htop").exists(), "nothing removed on error");
+}
+
+/// A BMP like the stock watermarks: 54-byte header, `pal` palette bytes, pixels of `fill`.
+fn bmp(w: u32, h: u32, bpp: u16, pal: usize, fill: u8) -> Vec<u8> {
+    let row = (w as usize * bpp as usize).div_ceil(32) * 4;
+    let off = 54 + pal;
+    let mut b = vec![0u8; off + row * h as usize];
+    b[..2].copy_from_slice(b"BM");
+    let n = b.len() as u32;
+    b[2..6].copy_from_slice(&n.to_le_bytes());
+    b[10..14].copy_from_slice(&(off as u32).to_le_bytes());
+    b[14..18].copy_from_slice(&40u32.to_le_bytes());
+    b[18..22].copy_from_slice(&w.to_le_bytes());
+    b[22..26].copy_from_slice(&h.to_le_bytes());
+    b[26..28].copy_from_slice(&1u16.to_le_bytes());
+    b[28..30].copy_from_slice(&bpp.to_le_bytes());
+    for (i, x) in b[54..off].iter_mut().enumerate() {
+        *x = i as u8 | 1;
+    }
+    b[off..].fill(fill);
+    b
+}
+
+#[test]
+fn watermark_bitmaps_keep_their_header_and_lose_their_pixels() {
+    for (w, h, bpp, pal) in [(352, 92, 4, 64), (72, 20, 4, 64), (120, 32, 16, 0)] {
+        let src = bmp(w, h, bpp, pal, 0xFF);
+        let out = vendor::blank_bmp(&src).unwrap();
+        assert_eq!(out.len(), src.len());
+        assert_eq!(out[..54 + pal], src[..54 + pal], "header and palette kept");
+        assert!(out[54 + pal..].iter().all(|&x| x == 0));
+    }
+    assert!(vendor::blank_bmp(b"PNG").is_err());
+    assert!(vendor::blank_bmp(&bmp(8, 8, 24, 0, 1)).is_err(), "24-bit");
+    let mut rle = bmp(8, 8, 4, 64, 1);
+    rle[30] = 2;
+    assert!(vendor::blank_bmp(&rle).is_err(), "RLE");
+    let short = bmp(352, 92, 4, 64, 1);
+    assert!(
+        vendor::blank_bmp(&short[..short.len() - 1]).is_err(),
+        "truncated"
+    );
+}
+
+#[test]
+fn bootconfig_loses_sounds_and_watermark() {
+    let d = tempfile::tempdir().unwrap();
+    for (p, _) in vendor::DROP_BOOTCONFIG {
+        put(d.path(), p, 10);
+    }
+    for p in vendor::BLANK_BMPS {
+        let f = d.path().join(p);
+        std::fs::write(f, bmp(176, 48, 4, 64, 0xFF)).unwrap();
+    }
+    put(d.path(), "bin/cardv", 10);
+    put(d.path(), "bin/adas.dat", 10);
+    let s = vendor::strip_bootconfig(d.path()).unwrap();
+    assert_eq!(s.len(), vendor::DROP_BOOTCONFIG.len());
+    assert!(
+        s.iter()
+            .all(|s| s.bytes == 10 && s.path.starts_with("bootconfig/"))
+    );
+    for (p, _) in vendor::DROP_BOOTCONFIG {
+        assert!(!d.path().join(p).exists(), "{p}");
+    }
+    for p in vendor::BLANK_BMPS {
+        let b = std::fs::read(d.path().join(p)).unwrap();
+        assert!(b[54 + 64..].iter().all(|&x| x == 0), "{p}");
+    }
+    assert!(d.path().join("bin/cardv").exists() && d.path().join("bin/adas.dat").exists());
+
+    let missing = tempfile::tempdir().unwrap();
+    put(missing.path(), "bin/scan.wav", 1);
+    assert!(vendor::strip_bootconfig(missing.path()).is_err());
+    assert!(
+        missing.path().join("bin/scan.wav").exists(),
+        "nothing removed on error"
+    );
 }

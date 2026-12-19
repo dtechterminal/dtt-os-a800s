@@ -60,6 +60,9 @@ pub fn run(mut p: Parts) -> io::Result<()> {
     let ms = || start.elapsed().as_millis() as u64;
     let (mut next_fast, mut next_thermal, mut next_kick) = (0u64, 0u64, 0u64);
     let mut preparing: Option<(u64, &'static str)> = None;
+    // Last error per watchdog: logged when it changes, not every kick (the IP6303's SWWDOG
+    // exists only once the vendor bring-up has loaded its driver).
+    let mut kick_err: Vec<Option<String>> = vec![None; p.watchdogs.len()];
     let mut off_at: Option<u64> = None;
     while !STOP.load(Ordering::SeqCst) {
         let now = ms();
@@ -124,9 +127,14 @@ pub fn run(mut p: Parts) -> io::Result<()> {
         let kicking = off_at.is_none_or(|t| now < t + KICK_AFTER_OFF_MS);
         if now >= next_kick && kicking {
             next_kick = now + KICK_MS;
-            for w in p.watchdogs.iter_mut() {
-                if let Err(e) = w.kick() {
-                    log(&format!("watchdog: {e}"));
+            for (i, w) in p.watchdogs.iter_mut().enumerate() {
+                let err = w.kick().err().map(|e| e.to_string());
+                if err != kick_err[i] {
+                    match &err {
+                        Some(e) => log(&format!("watchdog {i}: {e}")),
+                        None => log(&format!("watchdog {i}: kicked")),
+                    }
+                    kick_err[i] = err;
                 }
             }
         }
