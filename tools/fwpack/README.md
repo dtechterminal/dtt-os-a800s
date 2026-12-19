@@ -1,7 +1,9 @@
 # dtt-fwpack
 
 Builds a DTT OS SD update image (`FW_DR2800.bin`) on top of a stock 70mai A800S
-image, and the vendor image (`/customer`) it needs. Host tool; Rust only.
+image, and the vendor image (`/customer`) it needs. A host tool and a library;
+the library also builds for `wasm32-unknown-unknown`, so the owner site builds
+the same image in the browser (`web/`, below). Rust only: no squashfs-tools, no C.
 
 Nothing this tool produces may be committed or distributed: the kernel and the
 vendor image are 70mai/SigmaStar content (D9). Keep the output under
@@ -11,13 +13,18 @@ vendor image are 70mai/SigmaStar content (D9). Keep the output under
 
 ```
 dtt-fwpack vendor STOCK_FW_DR2800.bin OUTDIR [--voice en.dttvoice]
+dtt-fwpack misc --stock STOCK_FW_DR2800.bin --file NAME=PATH... -o misc.img
 dtt-fwpack pack --stock STOCK_FW_DR2800.bin --slot slot.img --vendor vendor.sqfs \
-               [--packtime YYYYMMDDhhmmss] -o FW_DR2800.bin
+               [--misc misc.img] [--packtime YYYYMMDDhhmmss] -o FW_DR2800.bin
 dtt-fwpack check FW_DR2800.bin
 ```
 
-`vendor` unpacks the stock `customer.es` squashfs, cuts it down to what the stock
-recorder needs and adds `/customer/.vendor` (os/README.md §Vendor image):
+`vendor` reads the stock `customer.es` squashfs (`src/sqfs.rs`), cuts it down to
+what the stock recorder needs, adds `/customer/.vendor` (os/README.md §Vendor
+image) and writes `OUTDIR/vendor.sqfs`, all in memory (`src/tree.rs`). It also
+writes the tree to `OUTDIR/tree/` for inspection. Every stock command prints
+whether the stock image is one the owner site accepts (`sdcard::KNOWN_STOCK`);
+the command line goes on with others.
 
 | path | from |
 |---|---|
@@ -64,8 +71,9 @@ cardv starts, following camweb's `watermark` setting (docs/API.md §10.1). The A
 data (`bootconfig/bin/adas.dat`, `adas/`) are left out: the camera's ADAS is not
 used (owner, 19 Dec 2026). cardv still links `libADAS_LINUX.so` and `libadas.so`,
 so those stay, and so does `apkkmsg`, which cardv starts.
-Built from 2.2.31ww the image is 7,008,256 bytes; with the whole stock tree and
-only the English prompts it was 16,171,008.
+Built from 2.2.31ww the image is 6,463,488 bytes (the same tree through
+mksquashfs, as the command line did before: 6,467,584); with the whole stock
+tree and only the English prompts it was 16,171,008.
 
 `--voice` checks the pack with dtt-core's `voicepack::parse`, the camera's own
 parser (format, the 1.5 MiB limit, every required clip, hashes, 16 kHz IMA ADPCM),
@@ -119,6 +127,78 @@ PackTime` to the header's own value, and `saveenv`. It also checks that the
 script ends with `setenv PackTime <header PackTime>` and `saveenv`.
 `phase0-host fwcheck` is an independent second check.
 
+## Library, browser build and equivalence
+
+The command line is a thin layer over the library (`fwpack`):
+
+| module | what |
+|---|---|
+| `image` | parse, pack and check update images; `open_stock`, `verify_packed` |
+| `sqfs` | squashfs 4.0 reader and writer (xz, 128 KiB blocks) |
+| `tree` | the in-memory file tree the vendor image is built in |
+| `vendor` | `vendor::build`: the stock customer tree to `vendor.sqfs` (the `vendor` command) |
+| `lfs` | littlefs, `lfs::replace` (the `misc` command) |
+| `sdcard` | `build_install` = `vendor` + `misc` + `pack --misc` in one call; `identify_stock` (a supported, unmodified 70mai image, with a plain reason when not); `check_ours` (an image may go on a card: writes only KERNEL, RECOVERY, rootfs, MISC, customer; never IPL, IPL_CUST, UBOOT, CIS, KEY_CUST) |
+| `sdset` | the signed dash-cam SD set the owner site serves (`dtt-sdcard-set-v1`, updater/README.md) |
+| `synth` | a synthetic stock image with no vendor bytes, for tests |
+
+Supported stock images (`sdcard::KNOWN_STOCK`, by SHA-256 of the whole file):
+2.2.31ww, PackTime 20260204112820, sha256 `82f36778…677ef5c` (the file the 70mai
+app downloads as 2.3.31ww). Add a version only after it has been tested on the
+camera. The site refuses every other file, naming the supported ones; the
+command line warns and goes on.
+
+**Why our own squashfs.** The squashfs crates that write images were checked on
+19 Dec 2026 (`cargo info`): backhand 0.25.5 (MIT/Apache) depends on xxhash-rust,
+which is BSL-1.0 (not on the allowed list, deny.toml), and its xz support is C
+liblzma; fs-squashfs 0.3.0 pulls getrandom, tempfile, chrono and anyhow; the
+others only read. `sqfs.rs` writes what the camera needs and nothing more: xz
+through lzma-rust2 0.26.1 (Apache-2.0, pure Rust), one LZMA2 filter with a
+128 KiB dictionary and CRC32 check (the kernel's squashfs-xz preallocates a
+dictionary of the block size when the image has no compressor options, as
+mksquashfs's images have none); files under 128 KiB and file tails in
+fragments; a block stored raw when xz does not make it smaller; no export
+table, no deduplication, no xattrs, every entry owned by root, mkfs time 0,
+children sorted by name. The output depends only on the input: the same stock
+image gives the same bytes on every host, at every optimisation level.
+
+**Equivalence with the earlier mksquashfs build** (`tests/equivalence.rs`, on
+the synthetic image; skipped where squashfs-tools are missing):
+- `dtt-fwpack vendor` + `misc` + `pack --misc` from the command line and
+  `sdcard::build_install` give the same `FW_DR2800.bin`, byte for byte;
+- `unsquashfs` reads our image as the tree we wrote (contents, types, link
+  targets; modes, setuid included, and owners from `unsquashfs -lln`);
+- an image `mksquashfs` makes of the same tree with the flags `vendor` used
+  before reads back with `sqfs::read` exactly as ours does.
+
+On the owner's 2.2.31ww (19 Dec 2026, local only, nothing kept), against the
+mksquashfs build of api-core ac45a30 (logo watermark links, no ADAS data): the
+two `vendor.sqfs` hold the same 209 entries with identical contents, types,
+owners, sizes and link targets. Unsquashfs (squashfs-tools 4.7.5) lists 81
+differences, all permission bits, all in the old image: 42 links stored 0755
+(the macOS host's link mode; the stock and our seven watermark links have
+0777) and 39 `modules/4.9.84/*.ko` stored 0755 (the host's umask dropped the
+stock's group-write when the old build unpacked them; the new image keeps the
+stock 0775). The kernel ignores link modes, and root reads both module modes.
+The wasm build (`web/`) and the command line also gave the same
+`FW_DR2800.bin` from it (synthetic slot and pictures), sha256 `35d7f6c5…`,
+10,113,107 bytes, in 6.5 s in V8.
+
+**The browser build (`web/`, crate dtt-fwpack-web).** `web/build.sh OUT` builds
+`fwpack.wasm` (release, about 560 KB, no imports but `env.dtt_progress`),
+`fwpack.json` (its SHA-256) and `release-keys.json` (the keys the site pins:
+`DTT_RELEASE_PUBKEYS`, as for the updater; none gives `[]` and the site says
+"Not available yet"); that folder is what `webflash/tools/build-site.sh
+--dashcam DIR` takes. The module has a plain C ABI (`web/src/lib.rs`) and does
+no I/O. Its install call checks the set's signature against the pinned keys,
+every set file against the signed manifest, the stock file against the
+supported list and the built image with `check_ours`, so the page cannot skip
+a check. `--fixture` adds `OUT/test/` for the site's page tests: a build with
+the `test-stock` feature (accepts the synthetic image and carries the mark
+`DTT-FWPACK-TEST-BUILD-NOT-FOR-RELEASE`, which build-site.sh refuses), the
+synthetic stock image, a set signed by `dtt-release` with a throwaway key, and
+the sha256 the command line builds from them.
+
 ## Not yet proven on hardware
 
 - That the camera's U-Boot accepts an image without the boot-chain sections. The
@@ -129,5 +209,8 @@ script ends with `setenv PackTime <header PackTime>` and `saveenv`.
 - Stock `demo.sh` turns NAND write protection on (`echo 2 > /dev/apk_nand_protect`),
   and `bringup.sh` keeps it. dtt-updater lowers it only around its own writes
   (updater/README.md). That `0` is the right value to lower it is unconfirmed.
+- The vendor squashfs from our own writer (no mksquashfs). In `dtt-emu verify` the
+  emulator kernel mounts it at `/customer`, runs `.vendor/bringup.sh` and loads the
+  vendor `.ko` files. The camera's own kernel has not mounted one yet.
 
 Agents never flash; the owner flashes by SD card when they decide to (D8).

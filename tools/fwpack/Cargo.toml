@@ -14,11 +14,30 @@ path = "src/main.rs"
 name = "fwpack"
 path = "src/lib.rs"
 
+# The voice-pack tests use dtt-core's parser (the `voice` feature, on by default).
+[[test]]
+name = "fwpack"
+required-features = ["voice"]
+
+[features]
+default = ["voice"]
+# `vendor --voice`: checks the pack with dtt-core's parser (not in the wasm build).
+voice = ["dep:dtt-core"]
+# Accepts the synthetic stock image (`synth`) as stock. Test builds only: the
+# site's build script refuses a wasm built with it.
+test-stock = []
+
 [dependencies]
 # Checks a built-in voice pack (`vendor --voice`) with the parser the camera uses.
-dtt-core = { path = "../../core" }
+dtt-core = { path = "../../core", optional = true }
+# Release signatures of the dash-cam SD sets (`sdset`): verification only.
+ed25519-dalek = { version = "3.0.0", default-features = false }
 flate2 = "1.1.11"
+# Pure-Rust XZ (Apache-2.0) for the squashfs blocks (`sqfs`): no C, builds for wasm.
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "encoder", "xz", "optimization"] }
 md-5 = "0.11.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 sha2 = "0.11.3"
 
 [dev-dependencies]

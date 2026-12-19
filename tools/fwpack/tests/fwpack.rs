@@ -2,6 +2,7 @@
 
 use dtt_core::voicepack;
 use fwpack::image::{self, Inputs};
+use fwpack::tree::{Kind, Tree};
 use fwpack::vendor;
 use std::io::Write;
 
@@ -422,25 +423,28 @@ fn cpio_extracts_one_subtree() {
         ("etc/passwd", 0o100644, b"root:x:0:0"),
     ]);
     let e = vendor::read_cpio_gz(&gz).unwrap();
-    let d = tempfile::tempdir().unwrap();
-    let n = vendor::extract_subtree(&e, "lib", d.path()).unwrap();
+    let mut t = Tree::default();
+    let n = vendor::extract_subtree(&e, "lib", &mut t, ".vendor/lib").unwrap();
     assert_eq!(n, 2);
-    assert_eq!(std::fs::read(d.path().join("libc.so.6")).unwrap(), b"ELF");
     assert_eq!(
-        std::fs::read_link(d.path().join("ld-linux-armhf.so.3"))
-            .unwrap()
-            .to_str(),
-        Some("ld-2.30.so")
+        t.get(".vendor/lib/libc.so.6").unwrap().kind,
+        Kind::File(b"ELF".to_vec())
     );
-    assert!(!d.path().join("passwd").exists());
+    assert_eq!(t.get(".vendor/lib/libc.so.6").unwrap().mode, 0o755);
+    assert_eq!(
+        t.get(".vendor/lib/ld-linux-armhf.so.3").unwrap().kind,
+        Kind::Symlink("ld-2.30.so".into())
+    );
+    assert!(t.is_dir(".vendor/lib"));
+    assert!(!t.exists(".vendor/lib/passwd") && !t.exists("etc"));
 }
 
 #[test]
 fn cpio_refuses_escaping_paths() {
     let gz = newc(&[("lib/../../evil", 0o100644, b"x")]);
     let e = vendor::read_cpio_gz(&gz).unwrap();
-    let d = tempfile::tempdir().unwrap();
-    assert!(vendor::extract_subtree(&e, "lib", d.path()).is_err());
+    let mut t = Tree::default();
+    assert!(vendor::extract_subtree(&e, "lib", &mut t, ".vendor/lib").is_err());
 }
 
 /// A valid 16 kHz mono IMA ADPCM clip of `samples` samples (one 256-byte block per 505), as
@@ -479,40 +483,37 @@ fn test_pack() -> Vec<u8> {
 
 #[test]
 fn voice_pack_goes_to_dtt_voice() {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
     let pack = test_pack();
-    let d = tempfile::tempdir().unwrap();
-    let p = vendor::add_voice(d.path(), &pack).unwrap();
+    let mut t = Tree::default();
+    let p = vendor::add_voice(&mut t, &pack).unwrap();
     assert_eq!(p.header.clips.len(), voicepack::REQUIRED_CLIPS.len());
-    let f = d.path().join(".dtt/voice/en.dttvoice");
     assert_eq!(vendor::VOICE_PATH, ".dtt/voice/en.dttvoice");
-    assert_eq!(std::fs::read(&f).unwrap(), pack);
-    assert_eq!(mode(&f), 0o644);
-    assert_eq!(mode(&d.path().join(".dtt")), 0o755);
-    assert_eq!(mode(&d.path().join(".dtt/voice")), 0o755);
+    let f = t.get(vendor::VOICE_PATH).unwrap();
+    assert_eq!(f.kind, Kind::File(pack));
+    assert_eq!(f.mode, 0o644);
+    assert_eq!(t.get(".dtt").unwrap().mode, 0o755);
+    assert_eq!(t.get(".dtt/voice").unwrap().mode, 0o755);
 }
 
 #[test]
 fn voice_pack_refuses_bad_packs_and_a_stock_dtt() {
     let pack = test_pack();
-    let d = tempfile::tempdir().unwrap();
+    let mut t = Tree::default();
     // Not a pack, cut short, one byte of audio changed: nothing is written.
     let mut flipped = pack.clone();
     *flipped.last_mut().unwrap() ^= 1;
     for bad in [&b"not a pack"[..], &pack[..pack.len() - 1], &flipped[..]] {
         assert!(vendor::check_voice(bad).is_err());
-        assert!(vendor::add_voice(d.path(), bad).is_err());
-        assert!(!d.path().join(".dtt").exists());
+        assert!(vendor::add_voice(&mut t, bad).is_err());
+        assert!(!t.exists(".dtt"));
     }
     // Over the camera's limit.
     assert!(vendor::check_voice(&vec![0u8; voicepack::MAX_PACK_BYTES + 1]).is_err());
     // The stock tree already has a .dtt: refused, and its content left alone.
-    std::fs::create_dir(d.path().join(".dtt")).unwrap();
-    std::fs::write(d.path().join(".dtt/x"), b"stock").unwrap();
-    assert!(vendor::add_voice(d.path(), &pack).is_err());
-    assert!(!d.path().join(".dtt/voice").exists());
-    assert_eq!(std::fs::read(d.path().join(".dtt/x")).unwrap(), b"stock");
+    t.put_file(".dtt/x", b"stock".to_vec(), 0o644).unwrap();
+    assert!(vendor::add_voice(&mut t, &pack).is_err());
+    assert!(!t.exists(".dtt/voice"));
+    assert_eq!(t.get(".dtt/x").unwrap().kind, Kind::File(b"stock".to_vec()));
 }
 
 /// U-Boot loads each payload at 0x21000000 and its stack starts at 0x23AE6ED0: a
@@ -531,48 +532,44 @@ fn every_load_ends_below_uboots_stack() {
     assert!(0x2100_0000 + image::VENDOR_MAX as u64 <= image::LOAD_END_MAX);
 }
 
-fn put(root: &std::path::Path, rel: &str, n: usize) {
-    let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    std::fs::write(p, vec![7u8; n]).unwrap();
+fn put(t: &mut Tree, rel: &str, n: usize) {
+    t.put_file(rel, vec![7u8; n], 0o644).unwrap();
 }
 
-fn names(dir: &std::path::Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
-        .collect();
-    v.sort();
-    v
+fn names(t: &Tree, dir: &str) -> Vec<String> {
+    t.children(dir)
+        .into_iter()
+        .map(|p| p.rsplit('/').next().unwrap().to_string())
+        .collect()
 }
 
 /// A synthetic stock customer with every kept entry and some dropped ones.
-fn customer() -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
+fn customer() -> Tree {
+    let mut d = Tree::default();
     for k in vendor::KEEP_CUSTOMER {
-        std::fs::create_dir_all(d.path().join(k)).unwrap();
+        d.mkdir_all(k).unwrap();
     }
     for k in vendor::KEEP_WIFI {
-        put(&d.path().join("wifi"), k, 10);
+        put(&mut d, &format!("wifi/{k}"), 10);
     }
-    put(d.path(), "modules/4.9.84/x.ko", 10);
-    put(d.path(), "UI/bin/zkgui", 100);
-    put(d.path(), "audios/eng/a.wav", 50);
-    put(d.path(), "htop", 30);
-    put(d.path(), "wifi/hostapd", 40);
-    put(d.path(), "wifi/ApkAp.sh", 5);
-    put(d.path(), "wifi/lib/libnl-3.so.200", 20);
-    put(d.path(), "wifi/webserver/conf/self.key", 3);
-    put(d.path(), "wifi/webserver/www/cgi-bin/Config.cgi", 2);
-    put(d.path(), ".vendor/lib/libc.so", 1);
-    put(d.path(), ".dtt/voice/en.dttvoice", 1);
+    put(&mut d, "modules/4.9.84/x.ko", 10);
+    put(&mut d, "UI/bin/zkgui", 100);
+    put(&mut d, "audios/eng/a.wav", 50);
+    put(&mut d, "htop", 30);
+    put(&mut d, "wifi/hostapd", 40);
+    put(&mut d, "wifi/ApkAp.sh", 5);
+    put(&mut d, "wifi/lib/libnl-3.so.200", 20);
+    put(&mut d, "wifi/webserver/conf/self.key", 3);
+    put(&mut d, "wifi/webserver/www/cgi-bin/Config.cgi", 2);
+    put(&mut d, ".vendor/lib/libc.so", 1);
+    put(&mut d, ".dtt/voice/en.dttvoice", 1);
     d
 }
 
 #[test]
 fn customer_is_cut_to_what_cardv_needs() {
-    let d = customer();
-    let s = vendor::strip_customer(d.path()).unwrap();
+    let mut d = customer();
+    let s = vendor::strip_customer(&mut d).unwrap();
     let got: Vec<(&str, u64)> = s.iter().map(|s| (s.path.as_str(), s.bytes)).collect();
     assert_eq!(
         got,
@@ -588,11 +585,11 @@ fn customer_is_cut_to_what_cardv_needs() {
         ]
     );
     assert_eq!(
-        names(d.path()),
+        names(&d, ""),
         vec![".dtt", ".vendor", "config", "etc", "modules", "wifi"]
     );
     assert_eq!(
-        names(&d.path().join("wifi")),
+        names(&d, "wifi"),
         vec![
             "cgi_config.bin",
             "lib",
@@ -602,46 +599,44 @@ fn customer_is_cut_to_what_cardv_needs() {
         ]
     );
     assert_eq!(
-        names(&d.path().join("wifi/webserver/www/cgi-bin")),
+        names(&d, "wifi/webserver/www/cgi-bin"),
         vec!["cgi_config.bin", "net_config.bin"]
     );
-    assert!(d.path().join("modules/4.9.84/x.ko").exists());
+    assert!(d.exists("modules/4.9.84/x.ko"));
 }
 
 #[test]
 fn customer_strip_refuses_unknown_or_missing_entries() {
-    let d = customer();
-    put(d.path(), "new_daemon", 1);
-    let e = vendor::strip_customer(d.path()).unwrap_err();
+    let mut d = customer();
+    put(&mut d, "new_daemon", 1);
+    let e = vendor::strip_customer(&mut d).unwrap_err();
     assert!(e.contains("unknown entry \"new_daemon\""), "{e}");
-    assert!(
-        d.path().join("UI/bin/zkgui").exists(),
-        "nothing removed on error"
-    );
+    assert!(d.exists("UI/bin/zkgui"), "nothing removed on error");
 
-    let d = customer();
-    std::fs::remove_file(d.path().join("wifi/nvconf")).unwrap();
-    let e = vendor::strip_customer(d.path()).unwrap_err();
+    let mut d = customer();
+    d.remove("wifi/nvconf").unwrap();
+    let e = vendor::strip_customer(&mut d).unwrap_err();
     assert!(e.contains("wifi/nvconf"), "{e}");
-    assert!(d.path().join("htop").exists(), "nothing removed on error");
+    assert!(d.exists("htop"), "nothing removed on error");
 }
 
 #[test]
 fn bootconfig_loses_sounds_and_adas_and_links_the_watermark() {
-    let d = tempfile::tempdir().unwrap();
+    let bc = ".vendor/bootconfig";
+    let mut d = Tree::default();
     // `bin/adas` is a directory in the stock image.
     for (p, _) in vendor::DROP_BOOTCONFIG
         .iter()
         .filter(|(p, _)| *p != "bin/adas")
     {
-        put(d.path(), p, 10);
+        put(&mut d, &format!("{bc}/{p}"), 10);
     }
-    put(d.path(), "bin/adas/2102136405363718.dat", 10);
+    put(&mut d, &format!("{bc}/bin/adas/2102136405363718.dat"), 10);
     for m in vendor::WATERMARKS {
-        put(d.path(), &format!("bin/{m}"), 7);
+        put(&mut d, &format!("{bc}/bin/{m}"), 7);
     }
-    put(d.path(), "bin/cardv", 10);
-    let s = vendor::strip_bootconfig(d.path()).unwrap();
+    put(&mut d, &format!("{bc}/bin/cardv"), 10);
+    let s = vendor::strip_bootconfig(&mut d, bc).unwrap();
     assert_eq!(
         s.len(),
         vendor::DROP_BOOTCONFIG.len() + vendor::WATERMARKS.len()
@@ -652,19 +647,24 @@ fn bootconfig_loses_sounds_and_adas_and_links_the_watermark() {
     );
     assert!(s.iter().all(|s| s.path.starts_with("bootconfig/")));
     for (p, _) in vendor::DROP_BOOTCONFIG {
-        assert!(std::fs::symlink_metadata(d.path().join(p)).is_err(), "{p}");
+        assert!(!d.exists(&format!("{bc}/{p}")), "{p}");
     }
+    assert!(!d.exists(&format!("{bc}/bin/adas/2102136405363718.dat")));
     for m in vendor::WATERMARKS {
-        let to = std::fs::read_link(d.path().join("bin").join(m)).unwrap();
-        assert_eq!(to, std::path::Path::new(vendor::WATERMARK_DIR).join(m));
+        let n = d.get(&format!("{bc}/bin/{m}")).unwrap();
+        assert_eq!(
+            n.kind,
+            Kind::Symlink(format!("{}/{m}", vendor::WATERMARK_DIR)),
+            "{m}"
+        );
     }
-    assert!(d.path().join("bin/cardv").exists());
+    assert!(d.exists(&format!("{bc}/bin/cardv")));
 
-    let missing = tempfile::tempdir().unwrap();
-    put(missing.path(), "bin/scan.wav", 1);
-    assert!(vendor::strip_bootconfig(missing.path()).is_err());
+    let mut missing = Tree::default();
+    put(&mut missing, &format!("{bc}/bin/scan.wav"), 1);
+    assert!(vendor::strip_bootconfig(&mut missing, bc).is_err());
     assert!(
-        missing.path().join("bin/scan.wav").exists(),
+        missing.exists(&format!("{bc}/bin/scan.wav")),
         "nothing removed on error"
     );
 }

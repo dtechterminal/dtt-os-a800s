@@ -172,3 +172,50 @@ fn fido_sk_keys_are_refused_with_an_explanation() {
     let e = agent::sign(&sock, &pk, b"x").unwrap_err();
     assert!(e.contains("FIDO"), "{e}");
 }
+
+/// Dash-cam SD set: prepare → sign → the site's check (`fwpack::sdset::verify`)
+/// accepts it; an update-package signature over the same bytes does not.
+#[test]
+fn sdset_prepare_sign_verify() {
+    use dtt_release::sdset::{
+        SetSpec, prepare as set_prepare, sign_with_seed as set_sign, verify_dir,
+    };
+    let seed = [9u8; 32];
+    let (_, pk) = set_sign(&seed, b"");
+    let slot = data(7, 50_000);
+    let mut misc = std::collections::BTreeMap::new();
+    misc.insert("boot0_480x854.jpg".to_string(), data(3, 4000));
+    let spec = SetSpec {
+        set: "a800s-0.1.0",
+        version: "0.1.0",
+        counter: 1,
+        created_at: "2026-12-19T00:00:00Z",
+        public_key: &pk,
+    };
+    let manifest = set_prepare(&spec, &slot, &misc, &[]).unwrap();
+    let (sig, _) = set_sign(&seed, &manifest);
+    let files = |f: &str| -> Result<Vec<u8>, String> {
+        Ok(match f {
+            "slot.img" => slot.clone(),
+            "boot0_480x854.jpg" => misc[f].clone(),
+            _ => return Err(f.into()),
+        })
+    };
+    let m = verify_dir(&manifest, &sig, &pk, &mut |f| files(f)).unwrap();
+    assert_eq!(m.release_key_id, keys::key_id(&pk));
+    // An update-manifest signature over the same bytes is not a set signature.
+    let (pkg_sig, _) = sign_with_seed(&seed, &manifest);
+    assert!(fwpack::sdset::verify(&manifest, &pkg_sig, &[pk]).is_err());
+    // A changed file is refused.
+    let e = verify_dir(&manifest, &sig, &pk, &mut |f| {
+        let mut d = files(f)?;
+        if f == "slot.img" {
+            d[0] ^= 1;
+        }
+        Ok(d)
+    })
+    .unwrap_err();
+    assert!(e.contains("slot.img"), "{e}");
+    // No logo, no set.
+    assert!(set_prepare(&spec, &slot, &Default::default(), &[]).is_err());
+}

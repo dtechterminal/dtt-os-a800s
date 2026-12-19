@@ -4,17 +4,18 @@
 //! with its watermark bitmaps linked to ours, and two generated scripts), and optionally `.dtt/voice/en.dttvoice`,
 //! the built-in voice pack.
 //! Built on the owner's computer from the owner's own stock firmware; never committed,
-//! never distributed (D9).
+//! never distributed (D9). Everything here works on an in-memory [`Tree`], so the same
+//! code runs in the command-line tool and in the browser (wasm).
 
-use std::fs;
+use crate::tree::{Kind, Node, Tree, clean};
+use crate::{image, sqfs};
 use std::io::Read;
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Component, Path, PathBuf};
 
 /// One entry of a newc cpio archive.
 pub struct CpioEntry {
     pub path: String,
     pub mode: u32,
+    pub mtime: u32,
     pub data: Vec<u8>,
 }
 
@@ -27,6 +28,7 @@ const S_IFLNK: u32 = 0o120000;
 pub fn read_cpio_gz(gz: &[u8]) -> Result<Vec<CpioEntry>, String> {
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(gz)
+        .take(256 << 20)
         .read_to_end(&mut raw)
         .map_err(|e| format!("rootfs gzip: {e}"))?;
     let mut out = Vec::new();
@@ -41,8 +43,12 @@ pub fn read_cpio_gz(gz: &[u8]) -> Result<Vec<CpioEntry>, String> {
             return Err(format!("not a newc cpio entry at {p:#x}"));
         }
         let mode = field(h, 1)? as u32;
+        let mtime = field(h, 5)? as u32;
         let size = field(h, 6)?;
         let namesize = field(h, 11)?;
+        if namesize == 0 {
+            return Err("cpio entry without a name".into());
+        }
         let name_start = p + 110;
         let name = raw
             .get(name_start..name_start + namesize - 1)
@@ -60,54 +66,72 @@ pub fn read_cpio_gz(gz: &[u8]) -> Result<Vec<CpioEntry>, String> {
         out.push(CpioEntry {
             path: name,
             mode,
+            mtime,
             data,
         });
     }
     Ok(out)
 }
 
-/// A relative path with no `..`, so nothing is written outside the target.
-fn safe_rel(p: &str) -> Option<PathBuf> {
-    let p = Path::new(p.trim_start_matches("./").trim_start_matches('/'));
-    p.components()
-        .all(|c| matches!(c, Component::Normal(_)))
-        .then(|| p.to_path_buf())
+/// `rel` under `dest` in the tree ("" is `dest` itself).
+fn under(dest: &str, rel: &str) -> String {
+    if rel.is_empty() {
+        dest.to_string()
+    } else {
+        format!("{dest}/{rel}")
+    }
 }
 
-/// Write the entries under `prefix` (e.g. "lib") of the archive into `dest`.
-pub fn extract_subtree(entries: &[CpioEntry], prefix: &str, dest: &Path) -> Result<usize, String> {
+/// Copy the entries under `prefix` (e.g. "lib") of the archive to `dest` in `tree`.
+/// Directories get [`crate::tree::DIR_MODE`] (as `create_dir_all` gave them before),
+/// files their own permissions and mtime, links their target. Device nodes and FIFOs
+/// are not needed and are skipped. Returns the number of files and links.
+pub fn extract_subtree(
+    entries: &[CpioEntry],
+    prefix: &str,
+    tree: &mut Tree,
+    dest: &str,
+) -> Result<usize, String> {
     let mut n = 0;
     for e in entries {
-        let Some(rel) = safe_rel(&e.path) else {
+        let Some(rel) = clean(&e.path) else {
             return Err(format!("unsafe path in rootfs: {}", e.path));
         };
-        let Ok(sub) = rel.strip_prefix(prefix) else {
+        let sub = if rel == prefix {
+            ""
+        } else if let Some(s) = rel.strip_prefix(&format!("{prefix}/")) {
+            s
+        } else {
             continue;
         };
-        let target = dest.join(sub);
+        let target = under(dest, sub);
         match e.mode & S_IFMT {
-            S_IFDIR => fs::create_dir_all(&target).map_err(|x| x.to_string())?,
+            S_IFDIR => tree.mkdir_all(&target)?,
             S_IFREG => {
-                if let Some(d) = target.parent() {
-                    fs::create_dir_all(d).map_err(|x| x.to_string())?;
-                }
-                fs::write(&target, &e.data).map_err(|x| x.to_string())?;
-                fs::set_permissions(&target, fs::Permissions::from_mode(e.mode & 0o7777))
-                    .map_err(|x| x.to_string())?;
+                tree.put(
+                    &target,
+                    Node {
+                        kind: Kind::File(e.data.clone()),
+                        mode: e.mode & 0o7777,
+                        mtime: e.mtime,
+                    },
+                )?;
                 n += 1;
             }
             S_IFLNK => {
-                if let Some(d) = target.parent() {
-                    fs::create_dir_all(d).map_err(|x| x.to_string())?;
-                }
                 // The stock rootfs stores link targets with a trailing NUL.
                 let raw = e.data.strip_suffix(b"\0").unwrap_or(&e.data);
                 if raw.contains(&0) {
                     return Err(format!("NUL inside the link target of {}", e.path));
                 }
-                let to = String::from_utf8_lossy(raw).to_string();
-                let _ = fs::remove_file(&target);
-                symlink(to, &target).map_err(|x| x.to_string())?;
+                tree.put(
+                    &target,
+                    Node {
+                        kind: Kind::Symlink(String::from_utf8_lossy(raw).to_string()),
+                        mode: 0o777,
+                        mtime: e.mtime,
+                    },
+                )?;
                 n += 1;
             }
             _ => {} // device nodes, fifos: not needed in the vendor image
@@ -116,17 +140,36 @@ pub fn extract_subtree(entries: &[CpioEntry], prefix: &str, dest: &Path) -> Resu
     Ok(n)
 }
 
-/// Write one regular file of the archive (e.g. "bin/lfs") to `dest`.
-pub fn extract_file(entries: &[CpioEntry], path: &str, dest: &Path) -> Result<(), String> {
+/// Copy one regular file of the archive (e.g. "bin/lfs") to `dest` in `tree`.
+pub fn extract_file(
+    entries: &[CpioEntry],
+    path: &str,
+    tree: &mut Tree,
+    dest: &str,
+) -> Result<(), String> {
     let e = entries
         .iter()
         .find(|e| e.path.trim_start_matches("./") == path && e.mode & S_IFMT == S_IFREG)
         .ok_or_else(|| format!("{path} not in the stock rootfs"))?;
-    if let Some(d) = dest.parent() {
-        fs::create_dir_all(d).map_err(|x| x.to_string())?;
+    tree.put(
+        dest,
+        Node {
+            kind: Kind::File(e.data.clone()),
+            mode: e.mode & 0o777,
+            mtime: e.mtime,
+        },
+    )
+}
+
+/// A regular file of the tree as text.
+fn text(tree: &Tree, path: &str) -> Result<String, String> {
+    match tree.get(path) {
+        Some(Node {
+            kind: Kind::File(d),
+            ..
+        }) => String::from_utf8(d.clone()).map_err(|_| format!("{path}: not UTF-8")),
+        _ => Err(format!("{path}: not a file in the stock image")),
     }
-    fs::write(dest, &e.data).map_err(|x| x.to_string())?;
-    fs::set_permissions(dest, fs::Permissions::from_mode(e.mode & 0o777)).map_err(|x| x.to_string())
 }
 
 /// The `/misc` mount (littlefs on MISC through the stock `lfs` FUSE program)
@@ -308,11 +351,6 @@ pub fn wifi_driver_from_apkap(apkap: &str) -> Result<String, String> {
     Err("ApkAp.sh: checkModule() never ends".into())
 }
 
-pub fn write_exec(path: &Path, text: &str) -> Result<(), String> {
-    fs::write(path, text).map_err(|e| e.to_string())?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())
-}
-
 /// Our own directory in the vendor tree (`/customer/.dtt`); the stock tree must not have one.
 pub const DTT_DIR: &str = ".dtt";
 /// The built-in voice pack, relative to the vendor tree. On the camera it is
@@ -321,31 +359,20 @@ pub const VOICE_PATH: &str = ".dtt/voice/en.dttvoice";
 
 /// Checks a voice pack with the parser the camera uses (dtt-core `voicepack::parse`: format,
 /// size limit, every required clip, hashes and audio format).
+#[cfg(feature = "voice")]
 pub fn check_voice(pack: &[u8]) -> Result<dtt_core::voicepack::Pack, String> {
     dtt_core::voicepack::parse(pack).map_err(|e| format!("voice pack: {}", e.reason()))
 }
 
-/// Checks `pack` and writes it to `tree/.dtt/voice/en.dttvoice` (0644, directories 0755).
+/// Checks `pack` and puts it at `.dtt/voice/en.dttvoice` (0644, directories 0755).
 /// Refuses when `tree` already has a `.dtt` entry, so nothing stock is mixed into ours.
-pub fn add_voice(tree: &Path, pack: &[u8]) -> Result<dtt_core::voicepack::Pack, String> {
+#[cfg(feature = "voice")]
+pub fn add_voice(tree: &mut Tree, pack: &[u8]) -> Result<dtt_core::voicepack::Pack, String> {
     let p = check_voice(pack)?;
-    let dtt = tree.join(DTT_DIR);
-    if fs::symlink_metadata(&dtt).is_ok() {
+    if tree.exists(DTT_DIR) {
         return Err(format!("{} already exists in the stock customer", DTT_DIR));
     }
-    let file = tree.join(VOICE_PATH);
-    let mut dirs: Vec<&Path> = file
-        .ancestors()
-        .skip(1)
-        .take_while(|d| *d != tree)
-        .collect();
-    dirs.reverse();
-    for d in dirs {
-        fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
-        fs::set_permissions(d, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    }
-    fs::write(&file, pack).map_err(|e| format!("{}: {e}", file.display()))?;
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
+    tree.put_file(VOICE_PATH, pack.to_vec(), 0o644)?;
     Ok(p)
 }
 
@@ -448,38 +475,23 @@ pub struct Stripped {
     pub bytes: u64,
 }
 
-fn remove(p: &Path) -> Result<u64, String> {
-    let bytes = tree_size(p);
-    let m = fs::symlink_metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    if m.is_dir() {
-        fs::remove_dir_all(p)
-    } else {
-        fs::remove_file(p)
-    }
-    .map_err(|e| format!("{}: {e}", p.display()))?;
-    Ok(bytes)
-}
-
-/// Strips the unpacked stock customer `tree` to [`KEEP_CUSTOMER`] and, inside
-/// `wifi`, to [`KEEP_WIFI`]. Fails before removing anything when a kept entry
-/// is missing or a top-level entry is neither kept nor in [`DROP_CUSTOMER`].
-/// Our own `.vendor` and `.dtt` are not touched.
-pub fn strip_customer(tree: &Path) -> Result<Vec<Stripped>, String> {
+/// Strips the stock customer `tree` to [`KEEP_CUSTOMER`] and, inside `wifi`, to
+/// [`KEEP_WIFI`]. Fails before removing anything when a kept entry is missing or
+/// a top-level entry is neither kept nor in [`DROP_CUSTOMER`]. Our own `.vendor`
+/// and `.dtt` are not touched.
+pub fn strip_customer(tree: &mut Tree) -> Result<Vec<Stripped>, String> {
     for k in KEEP_CUSTOMER {
-        if !tree.join(k).is_dir() {
+        if !tree.is_dir(k) {
             return Err(format!("the stock customer has no {k}/"));
         }
     }
-    let wifi = tree.join("wifi");
     for k in KEEP_WIFI {
-        if fs::symlink_metadata(wifi.join(k)).is_err() {
+        if !tree.exists(&format!("wifi/{k}")) {
             return Err(format!("the stock customer has no wifi/{k}"));
         }
     }
     let mut top = Vec::new();
-    for e in fs::read_dir(tree).map_err(|e| format!("{}: {e}", tree.display()))? {
-        let name = e.map_err(|e| e.to_string())?.file_name();
-        let name = name.to_string_lossy().to_string();
+    for name in tree.children("") {
         if name == ".vendor" || name == DTT_DIR || KEEP_CUSTOMER.contains(&name.as_str()) {
             continue;
         }
@@ -490,37 +502,25 @@ pub fn strip_customer(tree: &Path) -> Result<Vec<Stripped>, String> {
         }
         top.push(name);
     }
-    top.sort();
     let mut out = Vec::new();
     for name in top {
-        let bytes = remove(&tree.join(&name))?;
+        let bytes = tree.remove(&name)?;
         out.push(Stripped { path: name, bytes });
     }
     let mut in_wifi = Vec::new();
-    let mut stack = vec![PathBuf::new()];
-    while let Some(rel) = stack.pop() {
-        let dir = wifi.join(&rel);
-        let mut entries: Vec<_> = fs::read_dir(&dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let r = rel.join(e.file_name());
-            let rs = r.to_string_lossy().to_string();
-            if KEEP_WIFI.contains(&rs.as_str()) {
+    let mut stack = vec!["wifi".to_string()];
+    while let Some(dir) = stack.pop() {
+        for p in tree.children(&dir) {
+            let rs = &p["wifi/".len()..];
+            if KEEP_WIFI.contains(&rs) {
                 continue;
             }
-            let is_dir = e.file_type().map_err(|e| e.to_string())?.is_dir();
-            if is_dir && KEEP_WIFI.iter().any(|k| k.starts_with(&format!("{rs}/"))) {
-                stack.push(r);
+            if tree.is_dir(&p) && KEEP_WIFI.iter().any(|k| k.starts_with(&format!("{rs}/"))) {
+                stack.push(p);
                 continue;
             }
-            let bytes = remove(&e.path())?;
-            in_wifi.push(Stripped {
-                path: format!("wifi/{rs}"),
-                bytes,
-            });
+            let bytes = tree.remove(&p)?;
+            in_wifi.push(Stripped { path: p, bytes });
         }
     }
     in_wifi.sort_by(|a, b| a.path.cmp(&b.path));
@@ -528,17 +528,18 @@ pub fn strip_customer(tree: &Path) -> Result<Vec<Stripped>, String> {
     Ok(out)
 }
 
-/// Strips `.vendor/bootconfig` (`bc`): removes [`DROP_BOOTCONFIG`] and replaces each of
-/// [`WATERMARKS`] with a link into [`WATERMARK_DIR`]. Every listed entry must be there, so a
-/// changed stock image fails instead of keeping a 70mai watermark.
-pub fn strip_bootconfig(bc: &Path) -> Result<Vec<Stripped>, String> {
+/// Strips the stock bootconfig at `bc` in `tree` (`.vendor/bootconfig`): removes
+/// [`DROP_BOOTCONFIG`] and replaces each of [`WATERMARKS`] with a link into
+/// [`WATERMARK_DIR`]. Every listed entry must be there, so a changed stock image
+/// fails instead of keeping a 70mai watermark.
+pub fn strip_bootconfig(tree: &mut Tree, bc: &str) -> Result<Vec<Stripped>, String> {
     let marks: Vec<String> = WATERMARKS.iter().map(|m| format!("bin/{m}")).collect();
     for p in DROP_BOOTCONFIG
         .iter()
         .map(|(p, _)| *p)
         .chain(marks.iter().map(String::as_str))
     {
-        if fs::symlink_metadata(bc.join(p)).is_err() {
+        if !tree.exists(&format!("{bc}/{p}")) {
             return Err(format!("the stock bootconfig has no {p}"));
         }
     }
@@ -548,27 +549,131 @@ pub fn strip_bootconfig(bc: &Path) -> Result<Vec<Stripped>, String> {
         .map(|(p, _)| *p)
         .chain(marks.iter().map(String::as_str))
     {
-        let bytes = remove(&bc.join(p))?;
+        let bytes = tree.remove(&format!("{bc}/{p}"))?;
         out.push(Stripped {
             path: format!("bootconfig/{p}"),
             bytes,
         });
     }
     for m in WATERMARKS {
-        let f = bc.join("bin").join(m);
-        symlink(format!("{WATERMARK_DIR}/{m}"), &f).map_err(|e| format!("{}: {e}", f.display()))?;
+        tree.put(
+            &format!("{bc}/bin/{m}"),
+            Node {
+                kind: Kind::Symlink(format!("{WATERMARK_DIR}/{m}")),
+                mode: 0o777,
+                mtime: 0,
+            },
+        )?;
     }
     Ok(out)
 }
 
-fn tree_size(p: &Path) -> u64 {
-    let Ok(m) = fs::symlink_metadata(p) else {
-        return 0;
-    };
-    if !m.is_dir() {
-        return m.len();
+/// What [`build`] made, for the report.
+pub struct Vendor {
+    /// The squashfs image for `customer`.
+    pub sqfs: Vec<u8>,
+    /// The tree it holds.
+    pub tree: Tree,
+    /// Files and links copied into `.vendor/lib` and `.vendor/bootconfig`.
+    pub lib_entries: usize,
+    pub bootconfig_entries: usize,
+    /// What the strip removed, with the bytes.
+    pub stripped: Vec<Stripped>,
+    /// The built-in voice pack: label, language, clips, bytes, id (sha256).
+    pub voice: Option<(String, String, usize, usize, String)>,
+}
+
+/// Builds the vendor image from a stock update image (`img`, parsed as `p`), all
+/// in memory: unpacks `customer.es`, adds `.vendor/` from `rootfs.es`, generates
+/// the two scripts, strips what DTT OS does not use, writes `.vendor/SOURCE`,
+/// adds the voice pack if given, and packs the tree as squashfs ([`sqfs::write`]).
+/// `progress` gets (bytes compressed, bytes in all).
+pub fn build(
+    img: &[u8],
+    p: &image::Parsed,
+    voice: Option<&[u8]>,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Vendor, String> {
+    #[cfg(feature = "voice")]
+    if let Some(v) = voice {
+        // Check the pack before any work, so a bad one fails fast.
+        check_voice(v)?;
     }
-    fs::read_dir(p)
-        .map(|it| it.flatten().map(|e| tree_size(&e.path())).sum())
-        .unwrap_or(0)
+    #[cfg(not(feature = "voice"))]
+    if voice.is_some() {
+        return Err("this build of dtt-fwpack has no voice pack support".into());
+    }
+    let mut tree = sqfs::read(image::payload(img, p, "customer.es")?)
+        .map_err(|e| format!("stock customer: {e}"))?;
+    if tree.exists(".vendor") {
+        return Err("the stock customer already has a .vendor directory".into());
+    }
+    if tree.exists(DTT_DIR) {
+        return Err("the stock customer already has a .dtt directory".into());
+    }
+    let rootfs = read_cpio_gz(image::payload(img, p, "rootfs.es")?)?;
+    let lib_entries = extract_subtree(&rootfs, "lib", &mut tree, ".vendor/lib")?;
+    let bootconfig_entries =
+        extract_subtree(&rootfs, "bootconfig", &mut tree, ".vendor/bootconfig")?;
+    extract_file(&rootfs, "bin/lfs", &mut tree, ".vendor/bin/lfs")?;
+    let rcs = rootfs
+        .iter()
+        .find(|e| e.path.trim_start_matches("./") == "etc/init.d/rcS")
+        .map(|e| String::from_utf8_lossy(&e.data).to_string())
+        .ok_or("no /etc/init.d/rcS in the stock rootfs")?;
+    let misc = misc_mount_from_rcs(&rcs)?;
+    let demo = text(&tree, ".vendor/bootconfig/demo.sh").map_err(|e| format!("demo.sh: {e}"))?;
+    tree.put_file(
+        ".vendor/bringup.sh",
+        bringup_from_demo(&demo, &misc)?.into_bytes(),
+        0o755,
+    )?;
+    let apkap = text(&tree, "wifi/ApkAp.sh").map_err(|e| format!("ApkAp.sh: {e}"))?;
+    tree.put_file(
+        ".vendor/wifi-driver.sh",
+        wifi_driver_from_apkap(&apkap)?.into_bytes(),
+        0o755,
+    )?;
+    // After the two scripts: they are generated from files the strip removes.
+    let mut stripped = strip_customer(&mut tree)?;
+    stripped.extend(strip_bootconfig(&mut tree, ".vendor/bootconfig")?);
+    tree.put_file(
+        ".vendor/SOURCE",
+        format!(
+            "stock image sha256 {}\nPackTime {}\n",
+            image::sha256_hex(img),
+            p.packtime
+        )
+        .into_bytes(),
+        0o644,
+    )?;
+    #[allow(unused_mut)]
+    let mut voice_info = None;
+    #[cfg(feature = "voice")]
+    if let Some(b) = voice {
+        let v = add_voice(&mut tree, b)?;
+        voice_info = Some((
+            v.header.label.clone(),
+            v.header.language.clone(),
+            v.header.clips.len(),
+            b.len(),
+            v.id.clone(),
+        ));
+    }
+    let sqfs = sqfs::write(&tree, progress)?;
+    if sqfs.len() > image::VENDOR_MAX {
+        return Err(format!(
+            "vendor image {:#x} bytes is over {:#x}",
+            sqfs.len(),
+            image::VENDOR_MAX
+        ));
+    }
+    Ok(Vendor {
+        sqfs,
+        tree,
+        lib_entries,
+        bootconfig_entries,
+        stripped,
+        voice: voice_info,
+    })
 }

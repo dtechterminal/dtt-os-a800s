@@ -9,6 +9,10 @@
 //! dtt-release sign    --dir DIR --public-key HEX (--key-file FILE|- | --ssh-agent [SOCKET])
 //! dtt-release pack    --dir DIR --out FILE
 //! dtt-release verify  --package FILE --public-key HEX
+//! dtt-release sdset-prepare --out DIR --set ID --version V --counter N --public-key HEX
+//!                     --slot IMG --misc NAME=FILE... [--app LABEL=FILE]...
+//! dtt-release sdset-sign   --dir DIR --public-key HEX (--key-file FILE|- | --ssh-agent [SOCKET])
+//! dtt-release sdset-verify --dir DIR --public-key HEX
 //! ```
 //! See updater/README.md "Release and signing".
 
@@ -29,9 +33,12 @@ fn main() {
         Some("sign") => cmd_sign(&args[1..]),
         Some("pack") => cmd_pack(&args[1..]),
         Some("verify") => cmd_verify(&args[1..]),
+        Some("sdset-prepare") => sdset_prepare(&args[1..]),
+        Some("sdset-sign") => sdset_sign(&args[1..]),
+        Some("sdset-verify") => sdset_verify(&args[1..]),
         _ => {
             eprintln!(
-                "usage: dtt-release keygen|pubkey|prepare|sign|pack|verify ... (see updater/README.md)"
+                "usage: dtt-release keygen|pubkey|prepare|sign|pack|verify|sdset-prepare|sdset-sign|sdset-verify ... (see updater/README.md)"
             );
             std::process::exit(2);
         }
@@ -292,6 +299,136 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
                 if c.delta.is_some() { " (delta)" } else { "" }
             ))
             .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// A file name inside a set folder: what the site's R2 function serves.
+fn set_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    if !fwpack::sdset::safe_name(name) {
+        return Err(format!("{name:?} is not a name the site serves"));
+    }
+    Ok(dir.join(name))
+}
+
+fn sdset_prepare(args: &[String]) -> Result<(), String> {
+    let out = PathBuf::from(need(args, "--out")?);
+    let pk = public_key(args)?;
+    let set = need(args, "--set")?;
+    let version = need(args, "--version")?;
+    let counter: u64 = need(args, "--counter")?
+        .parse()
+        .map_err(|_| "--counter N")?;
+    let slot = read(&need(args, "--slot")?)?;
+    let mut misc = std::collections::BTreeMap::new();
+    for m in opts(args, "--misc") {
+        let (name, file) = m.split_once('=').ok_or("--misc NAME=FILE")?;
+        misc.insert(name.to_string(), read(file)?);
+    }
+    let mut app = Vec::new();
+    for a in opts(args, "--app") {
+        let (label, file) = a.split_once('=').ok_or("--app LABEL=FILE")?;
+        let name = Path::new(file)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("--app FILE has no file name")?;
+        app.push((label.to_string(), name.to_string(), read(file)?));
+    }
+    let created = created_at();
+    let spec = dtt_release::sdset::SetSpec {
+        set: &set,
+        version: &version,
+        counter,
+        created_at: &created,
+        public_key: &pk,
+    };
+    let manifest = dtt_release::sdset::prepare(&spec, &slot, &misc, &app)?;
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let w = |name: &str, d: &[u8]| -> Result<(), String> {
+        std::fs::write(set_file(&out, name)?, d).map_err(|e| e.to_string())
+    };
+    w("slot.img", &slot)?;
+    for (n, d) in &misc {
+        w(n, d)?;
+    }
+    for (_, n, d) in &app {
+        w(n, d)?;
+    }
+    w("manifest.json", &manifest)?;
+    println!(
+        "set {set} in {}: manifest sha256 {}",
+        out.display(),
+        sha256_hex(&manifest)
+    );
+    println!(
+        "signed message to check on the offline machine: {}",
+        dtt_updater::hex(&fwpack::sdset::signed_message(&manifest))
+    );
+    Ok(())
+}
+
+fn sdset_sign(args: &[String]) -> Result<(), String> {
+    let dir = PathBuf::from(need(args, "--dir")?);
+    let manifest = std::fs::read(dir.join("manifest.json")).map_err(|e| e.to_string())?;
+    // Refuse to sign anything the site would refuse to parse.
+    fwpack::sdset::SetManifest::parse(&manifest)?;
+    let pk = public_key(args)?;
+    let sig = if let Some(kf) = opt(args, "--key-file") {
+        let seed = read_seed(Path::new(&kf))?;
+        let (sig, vk) = dtt_release::sdset::sign_with_seed(&seed, &manifest);
+        if vk != pk {
+            return Err("the key file is not the release key given by --public-key".into());
+        }
+        sig
+    } else if args.iter().any(|a| a == "--ssh-agent") {
+        let sock = opt(args, "--ssh-agent")
+            .filter(|s| !s.starts_with("--"))
+            .or_else(|| std::env::var("SSH_AUTH_SOCK").ok())
+            .ok_or("no SSH agent socket (SSH_AUTH_SOCK)")?;
+        agent::sign(
+            Path::new(&sock),
+            &pk,
+            &fwpack::sdset::signed_message(&manifest),
+        )?
+    } else {
+        return Err("give --key-file FILE or --ssh-agent".into());
+    };
+    // Check before writing: the site runs exactly this verification.
+    fwpack::sdset::verify(&manifest, &sig, &[pk])
+        .map_err(|e| format!("signature check failed: {e}"))?;
+    std::fs::write(dir.join("manifest.sig"), sig).map_err(|e| e.to_string())?;
+    println!(
+        "signed with key {}; wrote {}",
+        keys::key_id(&pk),
+        dir.join("manifest.sig").display()
+    );
+    Ok(())
+}
+
+fn sdset_verify(args: &[String]) -> Result<(), String> {
+    let dir = PathBuf::from(need(args, "--dir")?);
+    let pk = public_key(args)?;
+    let manifest = std::fs::read(dir.join("manifest.json")).map_err(|e| e.to_string())?;
+    let sig = std::fs::read(dir.join("manifest.sig")).map_err(|e| e.to_string())?;
+    let m = dtt_release::sdset::verify_dir(&manifest, &sig, &pk, &mut |f| {
+        std::fs::read(set_file(&dir, f)?).map_err(|e| format!("{f}: {e}"))
+    })?;
+    println!(
+        "ok: {} {} counter {}, key {}, slot {} bytes, MISC {:?}{}",
+        m.set,
+        m.version,
+        m.counter,
+        m.release_key_id,
+        m.slot.size_bytes,
+        m.misc.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+        if m.app.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", app {:?}",
+                m.app.iter().map(|a| a.label.as_str()).collect::<Vec<_>>()
+            )
+        }
     );
     Ok(())
 }

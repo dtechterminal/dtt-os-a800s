@@ -9,8 +9,12 @@
 //!    against the release public key, writes `manifest.sig` (64 bytes).
 //! 3. `pack` (anywhere): manifest + signature + payloads → the package file.
 //! 4. `verify` (anywhere): what the camera checks, with the public key.
+//!
+//! `sdset-prepare` / `sdset-sign` / `sdset-verify` do the same for the dash-cam SD
+//! sets the owner site serves ([`sdset`]).
 
 pub mod agent;
+pub mod sdset;
 
 use std::path::Path;
 
