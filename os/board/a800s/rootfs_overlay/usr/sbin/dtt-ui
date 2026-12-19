@@ -21,18 +21,38 @@ while [ ! -e "$MARKER" ] || [ ! -e /dev/fb0 ]; do
 	usleep 500000
 	i=$((i + 1))
 done
+# A recorder switch boot (supervisor/README.md "Recorder switch"): recorderd records and the
+# supervisor has no cardv service, so there is no /tmp/cardv_rec to wait for and no cardv to
+# take `disp start`. The shell sees the same from the supervisor's status and keeps its views
+# opaque ("Recording · no live picture") until recorderd drives the video layer (G2).
+SWITCH=
+ST=$(dtt-supervisor ctl status 2>/dev/null)
+case "$ST" in
+*'"name":"cardv"'*) ;;
+*'"name":"recorderd"'*) SWITCH=1 ;;
+esac
 i=0
-while [ ! -e /tmp/cardv_rec ]; do
-	# cardv not recording (no card, full card): start anyway, the shell shows why.
-	[ $i -ge 60 ] && { echo "ui: no /tmp/cardv_rec after 30 s, starting anyway"; break; }
-	usleep 500000
-	i=$((i + 1))
-done
-sleep 2
+if [ -n "$SWITCH" ]; then
+	while [ ! -S /tmp/recorderd.sock ]; do
+		[ $i -ge 60 ] && { echo "ui: no recorderd socket after 30 s, starting anyway"; break; }
+		usleep 500000
+		i=$((i + 1))
+	done
+else
+	while [ ! -e /tmp/cardv_rec ]; do
+		# cardv not recording (no card, full card): start anyway, the shell shows why.
+		[ $i -ge 60 ] && { echo "ui: no /tmp/cardv_rec after 30 s, starting anyway"; break; }
+		usleep 500000
+		i=$((i + 1))
+	done
+	sleep 2
+fi
 
 # Opening a FIFO for writing blocks while nobody reads it: write from a child and give up on it
 # after 2 s, so a cardv that is not reading cannot hang the UI.
-if [ -p "$FIFO" ]; then
+if [ -n "$SWITCH" ]; then
+	echo "ui: recorder switch boot: no cardv, no live picture (G2)"
+elif [ -p "$FIFO" ]; then
 	(echo "disp start" > "$FIFO") &
 	w=$!
 	i=0

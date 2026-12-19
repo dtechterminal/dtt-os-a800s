@@ -832,6 +832,8 @@ pub struct Stopped {
     pub rear: bool,
     /// Keys: Photo · Save · Mic · Menu.
     pub keys: Keys,
+    /// A line under the trip when the live picture is not shown (`RECORDING · NO LIVE PICTURE`).
+    pub note: Option<(String, Rgba)>,
 }
 
 /// Stopped.
@@ -881,6 +883,9 @@ pub fn stopped(v: &Stopped) -> Vec<Widget> {
             &Band::new(&v.clock, v.cams, BandGround::Ruled).right(Right::Stats(stats)),
         );
         trip_block(&mut out, &v.trip, true);
+        if let Some((n, c)) = &v.note {
+            run(&mut out, Font::Caps20, 32.0, 340.0, n, *c);
+        }
         keys(&mut out, &v.keys, KeysGround::Black);
     }
     out
