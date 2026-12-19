@@ -36,9 +36,10 @@ if find "$TARGET_DIR" -name 'ssh_host_*' | grep -q .; then fail "SSH host keys i
 if [ -d "$TARGET_DIR/etc/ssh" ] || { [ $LAB = 0 ] && [ -e "$TARGET_DIR/etc/dropbear" ]; }; then fail "SSH configuration in the image"; fi
 
 # 2b. Files earlier images had. Buildroot never removes files from the target dir, so one
-#     dropped from the overlay would otherwise stay: the lab's UI switch (the DTT OS shell is
-#     the UI in every image now, `ui` in services.toml).
-rm -f "$TARGET_DIR/usr/sbin/dtt-lab-ui"
+#     dropped from the overlay would otherwise stay: the lab's UI switch and the stock UI's
+#     starter and settings link (the DTT OS shell is the UI in every image now, `ui` in
+#     services.toml; the vendor image has no stock UI).
+rm -f "$TARGET_DIR/usr/sbin/dtt-lab-ui" "$TARGET_DIR/usr/sbin/dtt-stock-ui" "$TARGET_DIR/etc/EasyUI.cfg"
 
 # 3. Buildroot's sysv scripts: our rcS runs instead (inittab), and
 #    dtt-supervisor starts every daemon. Remove them so nothing starts twice.
@@ -67,8 +68,6 @@ done
 #    "Vendor image"). They point into the vendor image mounted at /customer.
 ln -sfn /customer/.vendor/bootconfig "$TARGET_DIR/bootconfig"
 ln -sfn /customer/.vendor/lib/ld-linux-armhf.so.3 "$TARGET_DIR/lib/ld-linux-armhf.so.3"
-# The stock UI reads its settings from /etc/EasyUI.cfg (stock rootfs; fwpack vendor copies it).
-ln -sfn /customer/.vendor/etc/EasyUI.cfg "$TARGET_DIR/etc/EasyUI.cfg"
 mkdir -p "$TARGET_DIR/var/empty" "$TARGET_DIR/mnt/mmc" "$TARGET_DIR/misc"
 
 # 4b. Debug images only (DTT_DEBUG_SDLOG=1 os/build.sh): the SD boot log

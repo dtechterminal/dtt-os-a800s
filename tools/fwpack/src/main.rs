@@ -10,7 +10,8 @@ use std::process::{Command, ExitCode};
 
 const USAGE: &str = "usage:
   dtt-fwpack vendor STOCK_FW.bin OUTDIR [--voice PACK.dttvoice]
-      build OUTDIR/vendor.sqfs (stock customer + .vendor/) from the owner's stock image;
+      build OUTDIR/vendor.sqfs (the stock customer cut down to what cardv needs, + .vendor/)
+      from the owner's stock image;
       --voice adds PACK as the built-in voice pack, /customer/.dtt/voice/en.dttvoice
   dtt-fwpack misc --stock STOCK_FW.bin --file NAME=PATH [--file NAME=PATH]… -o misc.img
       build a MISC littlefs image: the stock image's MISC files, each NAME replaced by PATH
@@ -83,14 +84,10 @@ fn cmd_vendor(src: &str, out: &str, voice: Option<&str>) -> Result<(), String> {
     if std::fs::symlink_metadata(tree.join(vendor::DTT_DIR)).is_ok() {
         return Err("the stock customer already has a .dtt directory".into());
     }
-    let (dropped, freed) = vendor::trim_audios(&tree, vendor::KEEP_AUDIOS)?;
     let rootfs = vendor::read_cpio_gz(image::payload(&img, &p, "rootfs.es")?)?;
     let nlib = vendor::extract_subtree(&rootfs, "lib", &v.join("lib"))?;
     let nbc = vendor::extract_subtree(&rootfs, "bootconfig", &v.join("bootconfig"))?;
     vendor::extract_file(&rootfs, "bin/lfs", &v.join("bin/lfs"))?;
-    // The stock UI's settings (font, resources, language paths); without it zkgui
-    // draws nothing. Our rootfs links /etc/EasyUI.cfg here (post-build.sh).
-    vendor::extract_file(&rootfs, "etc/EasyUI.cfg", &v.join("etc/EasyUI.cfg"))?;
     let rcs = rootfs
         .iter()
         .find(|e| e.path.trim_start_matches("./") == "etc/init.d/rcS")
@@ -109,6 +106,9 @@ fn cmd_vendor(src: &str, out: &str, voice: Option<&str>) -> Result<(), String> {
         &v.join("wifi-driver.sh"),
         &vendor::wifi_driver_from_apkap(&apkap)?,
     )?;
+    // After the two scripts: they are generated from files the strip removes.
+    let mut stripped = vendor::strip_customer(&tree)?;
+    stripped.extend(vendor::strip_bootconfig(&v.join("bootconfig"))?);
     std::fs::write(
         v.join("SOURCE"),
         format!(
@@ -147,9 +147,19 @@ fn cmd_vendor(src: &str, out: &str, voice: Option<&str>) -> Result<(), String> {
     println!(
         "  .vendor/lib {nlib} entries, .vendor/bootconfig {nbc} entries, bringup.sh, wifi-driver.sh"
     );
+    let freed: u64 = stripped.iter().map(|s| s.bytes).sum();
     println!(
-        "  stock voice prompts: kept audios/{}, dropped {dropped} other languages ({freed} bytes)",
-        vendor::KEEP_AUDIOS.join(", audios/")
+        "  left out of the stock content: {} entries, {freed} bytes unpacked",
+        stripped.len()
+    );
+    for s in &stripped {
+        println!("    {:>9}  {}", s.bytes, s.path);
+    }
+    println!(
+        "  blanked the watermark: {}",
+        vendor::BLANK_BMPS
+            .join(", ")
+            .replace("bin/", "bootconfig/bin/")
     );
     match &voice {
         Some((v, len)) => println!(

@@ -25,7 +25,7 @@ On a host: `cargo run -p stockbridge -- --root <fake tree>`; `cargo test -p stoc
 | `--netd-feed SOCK` | `/tmp/netd.sock` | netd feed served (`wifi`) |
 | `--netd SOCK` | `/run/netd/netd.sock` | netd's own socket, read with `status` and `hotspot` |
 | `--nvconf PATH` | `/customer/wifi/nvconf` | only to change the microphone setting |
-| `--iw PATH` | `/customer/wifi/iw` | station count while the hotspot is up |
+| `--iw PATH` | `/usr/sbin/iw` (ours) | station count while the hotspot is up |
 
 ## Sources
 

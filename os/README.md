@@ -109,14 +109,14 @@ A later saving is to build hostapd and wpa_supplicant as one multicall binary, o
 
 ## Vendor image (never distributed)
 
-Phase 1 still runs the stock recorder (`cardv`), its kernel modules and libraries (glibc 2.30), the stock UI (`zkgui`, which holds the overheat power-off) and the Wi-Fi driver. These are 70mai's files. They are **never committed, never in a release, never built in CI** (D9).
+Phase 1 still runs the stock recorder (`cardv`), its kernel modules and libraries (glibc 2.30) and the Wi-Fi driver. The stock UI (`zkgui`) is not in the image any more: the DTT OS shell draws the screen and powerd holds the overheat power-off ("Screen UI"). These are 70mai's files. They are **never committed, never in a release, never built in CI** (D9).
 
 The owner builds one read-only squashfs on their own computer from their own firmware. It is mounted at `/customer`:
 
-- the stock `customer` partition content (`/customer/...`, as the stock paths expect)
+- what cardv needs of the stock `customer` partition, at the stock paths: kernel modules, `wifi/nvconf` and its settings stores, and the Wi-Fi driver. The stock UI, sounds, voice prompts, hotspot programs and debug tools are left out (tools/fwpack/README.md)
 - `/customer/.vendor/lib`: the stock rootfs `/lib` (glibc, vendor libraries)
-- `/customer/.vendor/bootconfig`: the stock `/bootconfig` (modules, ISP files, encoder firmware, `cardv`)
-- `/customer/.vendor/bin/lfs`: the stock littlefs FUSE program; `bringup.sh` mounts MISC (`/dev/mtdblock10`) at `/misc` with it, as stock rcS does, because cardv and zkgui read `/misc/config.ini` and the factory test files there
+- `/customer/.vendor/bootconfig`: the stock `/bootconfig` (modules, ISP files, encoder firmware, `cardv`), with the "70mai" clip watermark blanked
+- `/customer/.vendor/bin/lfs`: the stock littlefs FUSE program; `bringup.sh` mounts MISC (`/dev/mtdblock10`) at `/misc` with it, as stock rcS does, because cardv reads `/misc/config.ini` and the factory test files there
 - `/customer/.vendor/bringup.sh`: the module loading and device setup from the stock `demo.sh`, without starting anything that listens on the network
 - `/customer/.vendor/wifi-driver.sh`: the driver loading from `checkModule()` in the stock `/customer/wifi/ApkAp.sh`
 - `/customer/.dtt/voice/en.dttvoice`: the built-in voice pack (CONTRACTS "Voice prompts"), when the image is built with `--voice`. It is on flash for both slots, so it costs no RAM in the ramfs
@@ -125,7 +125,7 @@ The owner builds one read-only squashfs on their own computer from their own fir
 
 Our image provides `/bootconfig` → `/customer/.vendor/bootconfig` and `/lib/ld-linux-armhf.so.3` → the vendor loader as symlinks, so the stock binaries run unchanged next to musl.
 
-`dtt-fwpack vendor` builds this squashfs from the owner's `FW_DR2800.bin`. It must be at most 0x2738000 bytes (stock's own customer size): U-Boot loads it at 0x21000000 in one piece, and a larger load runs over U-Boot's stack at 0x23AE6ED0, so U-Boot crashes and the update re-runs at every power-on (seen on the camera, 19 Dec 2026). To fit, it keeps only the English stock voice prompts (`audios/eng`); the other ten languages were about 42 MB unpacked.
+`dtt-fwpack vendor` builds this squashfs from the owner's `FW_DR2800.bin`. It must be at most 0x2738000 bytes (stock's own customer size): U-Boot loads it at 0x21000000 in one piece, and a larger load runs over U-Boot's stack at 0x23AE6ED0, so U-Boot crashes and the update re-runs at every power-on (seen on the camera, 19 Dec 2026). Built from 2.2.31ww it is 7,008,256 bytes.
 
 ## First install (outline only; PHASE0)
 
@@ -146,7 +146,7 @@ The owner's camera has no UART. `DTT_DEBUG_SDLOG=1 os/build.sh` builds an image 
 | Files | `/usr/sbin/dtt-sdlog` (`board/a800s/debug-sdlog/`), `/etc/dtt/debug-sdlog` (the flag rcS checks), busybox `script` and `fsync` (`debug-sdlog/busybox.fragment`, added by `docker/inside.sh`; busybox is rebuilt whenever the mode changes) |
 | inittab | `::sysinit:/usr/sbin/dtt-sdlog rcS` and `::respawn:/usr/sbin/dtt-sdlog supervisor` instead of rcS and the supervisor; `::shutdown:/usr/sbin/dtt-sdlog stop` after the supervisor's `ctl shutdown`, before `sync` and `umount -a -r` |
 | rcS | every command is `step …`. A debug image prints `rcS: [<exit status>] <command>`; a normal one only runs it. Messages go through `say`, to the console as before |
-| Output | `/dtt-log/boot-<n>.txt` on the card, `n` the next free number. Every line is `[<uptime> <source>] …`: `log` (the daemon's snapshots), `rcS`, `svc` (dtt-supervisor and every service it runs: cardv, stock-ui, ours) |
+| Output | `/dtt-log/boot-<n>.txt` on the card, `n` the next free number. Every line is `[<uptime> <source>] …`: `log` (the daemon's snapshots), `rcS`, `svc` (dtt-supervisor and every service it runs: cardv and ours) |
 | Content | At start: `release.json`, `uname`, `/proc/cmdline`, `/proc/mtd`, `ls -l /dev/mtd*`, `/proc/mounts`, `kernel.panic`, the watchdog's sysfs, pstore if the kernel has one, all of dmesg. After rcS: mounts, `/dev/mtd*` and `/dev/ubi*`, `ubinfo -a` (or `/sys/class/ubi`), `df`, the U-Boot variables `PackTime`, `SdUpgradeImage`, `forceupd`, `bootcmd`, `bootargs`, `initrd_*`, `dtt_*`, meminfo. Every 5 s for 10 minutes, then every 30 s: date, uptime, new dmesg lines, `ctl status`, `ps`, `free`, watchdog |
 | Secrets | none: netd's hotspot and home passphrases and the stock nvconf Wi-Fi passphrase (`wireless.ap.wpa.psk`, `Camera.Menu.WifiPasswd`) are replaced by `[redacted]` in everything written. Keys are never read |
 
@@ -171,7 +171,7 @@ How it works, and why:
 
 The screen UI is the same as in every image (below, "Screen UI"); lab images used to switch between the stock UI and the shell with `/data/lab-ui`, which is gone with the stock UI.
 
-No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute; `powerd` does (the stock UI also does once it starts). Our first images reset ~40 s into every boot because the UI never started (`/etc/EasyUI.cfg` was missing, fwpack README).
+No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute; `powerd` does. Our first images reset ~40 s into every boot because nothing fed it: the stock UI, which fed it then, never started.
 
 Every other build removes all of it again, and `post-build.sh` fails any build that is not a lab build and still has dropbear, `/etc/dropbear` or SSH host keys. Over-the-air iteration: copy a new `FW_DR2800.bin` to the card (cardv mounts it at `/mnt/mmc`), `sync`, `reboot`. U-Boot runs its SD update on every boot.
 

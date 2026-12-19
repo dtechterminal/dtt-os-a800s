@@ -159,6 +159,7 @@ fn image(packtime: &str) -> Vec<u8> {
         kernel: &kernel,
         slot: &slot,
         vendor: &vendor,
+        misc: None,
         packtime,
     })
     .unwrap()

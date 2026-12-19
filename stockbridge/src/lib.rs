@@ -36,7 +36,7 @@ pub struct Config {
     pub netd: PathBuf,
     /// nvconf binary (only to change the microphone setting).
     pub nvconf: PathBuf,
-    /// `iw` binary (station count while the hotspot is up).
+    /// `iw` binary (station count while the hotspot is up): ours, from the image.
     pub iw: PathBuf,
     /// Library path for the vendor tools (glibc from the vendor image).
     pub vendor_libs: String,
@@ -50,8 +50,8 @@ impl Default for Config {
             netd_feed: "/tmp/netd.sock".into(),
             netd: "/run/netd/netd.sock".into(),
             nvconf: "/customer/wifi/nvconf".into(),
-            iw: "/customer/wifi/iw".into(),
-            vendor_libs: "/customer/.vendor/lib:/customer/wifi/lib".into(),
+            iw: "/usr/sbin/iw".into(),
+            vendor_libs: "/customer/.vendor/lib".into(),
         }
     }
 }
@@ -287,7 +287,6 @@ impl Bridge {
     fn station_count(&self) -> Option<u32> {
         let out = Command::new(&self.cfg.iw)
             .args(["dev", "wlan0", "station", "dump"])
-            .env("LD_LIBRARY_PATH", &self.cfg.vendor_libs)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
