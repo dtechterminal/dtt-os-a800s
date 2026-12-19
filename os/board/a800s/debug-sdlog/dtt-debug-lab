@@ -1,0 +1,60 @@
+#!/bin/sh
+# dtt-debug-lab: remote access for bench testing. DEBUG IMAGES ONLY: post-build.sh
+# installs it, with the services that run it, only when the image is built with
+# DTT_DEBUG_SDLOG=1 and a lab directory (os/README.md "Debug image: lab access").
+#
+#   dtt-debug-lab wifi    oneshot after netd: joins the lab access point as the
+#                         home network (/etc/dtt/debug-lab/wifi.conf)
+#   dtt-debug-lab sshd    dropbear on port 22, key login only
+#                         (/root/.ssh/authorized_keys), host keys made in RAM
+#   dtt-debug-lab swdog   feeds the battery chip's software watchdog
+#
+# The ip6303 battery driver (a stock module bringup.sh loads) resets the camera
+# about 30 s after it loads unless 87654321 is written to its SWWDOG attribute.
+# On stock, the stock UI writes it. On our images the camera reset ~40 s into
+# every boot with every service running, so the debug image writes it here,
+# every 5 s, while the supervisor is alive. Bench testing only, owner's OK
+# (19 Dec 2026); a release must not depend on it.
+
+SWWDOG=/sys/class/power_supply/battery/subsystem/battery/device/ip6303/SWWDOG
+
+case ${1:-} in
+wifi)
+	. /etc/dtt/debug-lab/wifi.conf || exit 1
+	i=0
+	while [ ! -S /run/netd/netd.sock ]; do
+		[ $i -ge 60 ] && { echo "debug-lab: no netd socket after 60 s"; exit 1; }
+		sleep 1
+		i=$((i + 1))
+	done
+	/usr/bin/netd ctl "{\"v\":1,\"cmd\":\"home_set\",\"ssid\":\"$LAB_SSID\",\"passphrase\":\"$LAB_PSK\"}" >/dev/null \
+		|| { echo "debug-lab: home_set refused"; exit 1; }
+	# Single-interface drivers: home mode stops the hotspot. With AP + station
+	# netd keeps the hotspot and joins on wlan1; asking for home mode is harmless.
+	/usr/bin/netd ctl '{"v":1,"cmd":"mode","mode":"home"}'
+	echo "debug-lab: joining $LAB_SSID"
+	exit 0
+	;;
+sshd)
+	mkdir -p /etc/dropbear /run/dropbear 2>/dev/null
+	exec /usr/sbin/dropbear -F -E -R -s -p 22
+	;;
+swdog)
+	i=0
+	while [ ! -e "$SWWDOG" ]; do
+		# The module comes with the vendor bring-up; keep looking.
+		[ $i -eq 60 ] && echo "debug-lab: no $SWWDOG after 60 s, still looking"
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "debug-lab: feeding $SWWDOG every 5 s"
+	while :; do
+		echo 87654321 > "$SWWDOG"
+		sleep 5
+	done
+	;;
+*)
+	echo "usage: dtt-debug-lab wifi|sshd|swdog" >&2
+	exit 2
+	;;
+esac

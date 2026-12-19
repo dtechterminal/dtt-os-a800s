@@ -1,0 +1,21 @@
+
+# ---- Debug images with lab access only (post-build.sh appends this; os/README.md
+# "Debug image: lab access"). Never in a release.
+
+# Battery chip software watchdog (dtt-debug-lab explains). Root: sysfs write.
+[[service]]
+name = "debug-swdog"
+exec = ["/bin/sh", "/usr/sbin/dtt-debug-lab", "swdog"]
+
+# SSH, key login only. Root: a shell for bench testing.
+[[service]]
+name = "debug-sshd"
+exec = ["/bin/sh", "/usr/sbin/dtt-debug-lab", "sshd"]
+
+# Joins the lab access point through netd's socket.
+[[service]]
+name = "debug-wifi"
+exec = ["/bin/sh", "/usr/sbin/dtt-debug-lab", "wifi"]
+after = ["netd"]
+oneshot = true
+restart = "on-failure"

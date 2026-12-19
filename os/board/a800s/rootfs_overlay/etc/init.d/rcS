@@ -96,6 +96,18 @@ VENDOR_MTD=$(grep '"customer"' /proc/mtd | cut -d: -f1 | tr -dc 0-9)
 [ -n "$DBG" ] && say "customer partition: mtd${VENDOR_MTD}"
 step mount -t squashfs -o ro "/dev/mtdblock$VENDOR_MTD" /customer || say "vendor image not mounted"
 
+# Stock /etc/sysctl.conf (rcS runs `sysctl -p` on stock): small socket buffers
+# and early writeback, which the stock recorder was tuned with. Without them
+# 4K recording to the card builds up a large dirty-page backlog in 119 MiB.
+for kv in net/core/rmem_default=163840 net/core/rmem_max=163840 \
+	net/core/wmem_default=524288 net/core/wmem_max=1048576 \
+	"net/ipv4/tcp_mem=924 1232 1848" "net/ipv4/tcp_rmem=4096 87380 325120" \
+	"net/ipv4/tcp_wmem=4096 131072 393216" vm/dirty_ratio=20 \
+	vm/dirty_background_ratio=5 vm/dirty_writeback_centisecs=100 \
+	vm/dirty_expire_centisecs=300; do
+	echo "${kv#*=}" > "/proc/sys/${kv%%=*}" 2>/dev/null || say "cannot set ${kv%%=*}"
+done
+
 # Kernel hardening that the 4.9 kernel supports.
 echo 2 > /proc/sys/kernel/kptr_restrict 2>/dev/null
 echo 1 > /proc/sys/kernel/dmesg_restrict 2>/dev/null

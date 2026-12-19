@@ -1,0 +1,23 @@
+#!/bin/sh
+# Loads the vendor Wi-Fi driver (services.toml `wifi-driver`) once the vendor
+# bring-up is done. ssv6x5x needs usbcore and the USB host driver, which
+# bringup.sh loads (cardv-wrapper writes the marker after it), and the bring-up
+# turns the Wi-Fi power off before wifi-driver.sh turns it on. Loaded earlier,
+# insmod fails with "unknown symbol in module" (camera boot log, 19 Dec 2026).
+MARKER=/run/dtt/vendor-bringup.done
+i=0
+while [ ! -e "$MARKER" ]; do
+	[ $i -ge 120 ] && { echo "wifi-driver: no vendor bring-up after 120 s"; exit 1; }
+	sleep 1
+	i=$((i + 1))
+done
+/bin/sh /customer/.vendor/wifi-driver.sh || exit 1
+# netd starts after this exits: wait for the USB device to come up as wlan0.
+i=0
+while [ ! -e /sys/class/net/wlan0 ]; do
+	[ $i -ge 20 ] && { echo "wifi-driver: no wlan0 20 s after loading the driver"; exit 1; }
+	sleep 1
+	i=$((i + 1))
+done
+echo "wifi-driver: wlan0 is there"
+exit 0

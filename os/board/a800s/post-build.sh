@@ -12,15 +12,28 @@ for opt in TELNETD TELNET FTPD TFTPD HTTPD INETD TCPSVD UDPSVD NC_SERVER DEVMEM 
 	if grep -q "^CONFIG_$opt=y" "$BB_CONFIG"; then fail "busybox CONFIG_$opt is enabled"; fi
 done
 
+# 1b. Lab access (debug images with DTT_DEBUG_LAB=1 only; 4b): dropbear and its
+#     keys. Buildroot never removes files from the target dir, so any other
+#     build deletes what a lab build left behind before the checks below.
+LAB=0
+if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ] && [ "${DTT_DEBUG_LAB:-0}" = 1 ]; then LAB=1; fi
+if [ $LAB = 0 ]; then
+	rm -rf "$TARGET_DIR/usr/sbin/dropbear" "$TARGET_DIR/usr/bin/dropbearkey" \
+		"$TARGET_DIR/usr/bin/dropbearconvert" "$TARGET_DIR/usr/bin/dbclient" "$TARGET_DIR/usr/bin/scp" \
+		"$TARGET_DIR/etc/dropbear" "$TARGET_DIR/root/.ssh" "$TARGET_DIR/usr/sbin/dtt-debug-lab" \
+		"$TARGET_DIR/etc/dtt/debug-lab"
+fi
+
 # 2. No remote shells, no generic flash writers, no shared SSH host keys.
-for f in telnetd utelnetd sshd dropbear dropbearkey ftpd tcpsvd inetd vsftpd \
+#    A lab image keeps dropbear (key login only, host keys made at run time).
+for f in telnetd utelnetd sshd $([ $LAB = 1 ] || echo dropbear dropbearkey) ftpd tcpsvd inetd vsftpd \
 	flash_erase flash_eraseall nandwrite flashcp mtd_debug flash_unlock ubiupdatevol devmem; do
 	for d in bin sbin usr/bin usr/sbin; do
 		[ -e "$TARGET_DIR/$d/$f" ] && fail "forbidden program $d/$f"
 	done
 done
 if find "$TARGET_DIR" -name 'ssh_host_*' | grep -q .; then fail "SSH host keys in the image"; fi
-if [ -d "$TARGET_DIR/etc/ssh" ] || [ -d "$TARGET_DIR/etc/dropbear" ]; then fail "SSH configuration in the image"; fi
+if [ -d "$TARGET_DIR/etc/ssh" ] || { [ $LAB = 0 ] && [ -e "$TARGET_DIR/etc/dropbear" ]; }; then fail "SSH configuration in the image"; fi
 
 # 3. Buildroot's sysv scripts: our rcS runs instead (inittab), and
 #    dtt-supervisor starts every daemon. Remove them so nothing starts twice.
@@ -59,6 +72,20 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 	for opt in SCRIPT FSYNC; do
 		if ! grep -q "^CONFIG_$opt=y" "$BB_CONFIG"; then fail "debug: busybox CONFIG_$opt is not set"; fi
 	done
+	# Lab access (os/README.md "Debug image: lab access"): the lab access point
+	# and the SSH key come from the build machine (os/build.sh DTT_DEBUG_LAB_DIR),
+	# never from the repo.
+	if [ $LAB = 1 ]; then
+		LAB_IN=${DTT_PREBUILT_DIR:?}/debug-lab
+		[ -f "$LAB_IN/wifi.conf" ] && [ -f "$LAB_IN/authorized_keys" ] || fail "lab: no wifi.conf or authorized_keys in $LAB_IN"
+		[ -x "$TARGET_DIR/usr/sbin/dropbear" ] || fail "lab: dropbear is not built"
+		install -m 0755 "$DBG_DIR/dtt-debug-lab" "$TARGET_DIR/usr/sbin/dtt-debug-lab"
+		install -d -m 0700 "$TARGET_DIR/root/.ssh" "$TARGET_DIR/etc/dtt/debug-lab"
+		install -m 0600 "$LAB_IN/authorized_keys" "$TARGET_DIR/root/.ssh/authorized_keys"
+		install -m 0600 "$LAB_IN/wifi.conf" "$TARGET_DIR/etc/dtt/debug-lab/wifi.conf"
+		# The overlay puts services.toml back on every build: appending is not cumulative.
+		cat "$DBG_DIR/services-lab.toml" >> "$TARGET_DIR/etc/dtt/services.toml"
+	fi
 else
 	# Buildroot never removes files from the target dir: a debug build before
 	# this one may have left these behind (the overlay restores inittab).

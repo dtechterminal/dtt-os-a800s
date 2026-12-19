@@ -22,6 +22,15 @@ if [ "$DEBUG_SDLOG" = 1 ]; then
 	sed -i 's|^\(BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="[^"]*\)"|\1 /os/board/a800s/debug-sdlog/busybox.fragment"|' output/.config
 	make -C output olddefconfig
 fi
+# Lab access (DTT_DEBUG_LAB=1, debug images only): dropbear for SSH.
+if [ "$DEBUG_SDLOG" = 1 ] && [ "${DTT_DEBUG_LAB:-0}" = 1 ]; then
+	cat >> output/.config <<'CFG'
+BR2_PACKAGE_DROPBEAR=y
+# BR2_PACKAGE_DROPBEAR_CLIENT is not set
+BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
+CFG
+	make -C output olddefconfig
+fi
 if [ "$(cat output/.dtt-debug-sdlog 2>/dev/null)" != "$DEBUG_SDLOG" ]; then
 	make -C output busybox-dirclean
 	echo "$DEBUG_SDLOG" > output/.dtt-debug-sdlog

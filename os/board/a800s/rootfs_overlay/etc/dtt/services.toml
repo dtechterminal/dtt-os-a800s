@@ -44,11 +44,12 @@ after = ["cardv"]
 critical = true
 
 # Wi-Fi driver (vendor ssv6x5x module), loaded once. Root: insmod.
-# PHASE0: the script is generated from the stock rcInsDriver.sh when the vendor
-# image is built (os/README.md "Vendor image").
+# .vendor/wifi-driver.sh is generated from the stock ApkAp.sh when the vendor
+# image is built (os/README.md "Vendor image"); dtt-wifi-driver runs it after
+# the vendor bring-up, which loads the USB modules it needs, and waits for wlan0.
 [[service]]
 name = "wifi-driver"
-exec = ["/bin/sh", "/customer/.vendor/wifi-driver.sh"]
+exec = ["/bin/sh", "/usr/sbin/dtt-wifi-driver"]
 oneshot = true
 restart = "on-failure"
 

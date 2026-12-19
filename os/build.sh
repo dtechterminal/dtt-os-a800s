@@ -32,6 +32,19 @@ if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
 	done
 fi
 
+# Lab access (debug images only, README "Debug image: lab access"): the lab
+# access point (wifi.conf: LAB_SSID, LAB_PSK) and the SSH public key, from a
+# directory off the repo.
+rm -rf "$BINS/debug-lab"
+DTT_DEBUG_LAB=0
+if [ -n "${DTT_DEBUG_LAB_DIR:-}" ]; then
+	[ "${DTT_DEBUG_SDLOG:-0}" = 1 ] || { echo "DTT_DEBUG_LAB_DIR needs DTT_DEBUG_SDLOG=1" >&2; exit 2; }
+	mkdir -p "$BINS/debug-lab"
+	cp "$DTT_DEBUG_LAB_DIR/wifi.conf" "$BINS/debug-lab/wifi.conf"
+	cat "$DTT_DEBUG_LAB_DIR"/*.pub > "$BINS/debug-lab/authorized_keys"
+	DTT_DEBUG_LAB=1
+fi
+
 docker build -q -t "$IMAGE" docker >/dev/null
 docker volume create "$VOLUME" >/dev/null
 # The volume is created root-owned; hand it to the build user once.
@@ -48,4 +61,5 @@ docker run --rm \
 	-e DTT_RELEASE_COUNTER="${DTT_RELEASE_COUNTER:-0}" \
 	-e DTT_REQUIRE_ALL="${DTT_REQUIRE_ALL:-y}" \
 	-e DTT_DEBUG_SDLOG="${DTT_DEBUG_SDLOG:-0}" \
+	-e DTT_DEBUG_LAB="$DTT_DEBUG_LAB" \
 	"$IMAGE" sh /os/docker/inside.sh

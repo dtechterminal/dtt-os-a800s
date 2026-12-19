@@ -160,6 +160,18 @@ How it works, and why:
 
 - **Clean shutdown or reset.** On a reboot or poweroff through init, `dtt-sdlog stop` has the daemon copy the rest, write `dtt-sdlog: clean shutdown`, sync and unmount the card (it waits at most 10 s). A watchdog reset, a kernel panic (`kernel.panic = 5`) or a power cut never writes that line.
 
+### Debug image: lab access
+
+`DTT_DEBUG_SDLOG=1 DTT_DEBUG_LAB_DIR=<dir> os/build.sh` also lets the camera be reached for bench testing without the owner. `<dir>` lives off the repo: `wifi.conf` (`LAB_SSID=`, `LAB_PSK=`: the lab access point, a rooted phone's hotspot) and one or more `*.pub` SSH keys. `docker/inside.sh` adds dropbear (server only) to the build. `post-build.sh` installs `debug-sdlog/dtt-debug-lab`, `/root/.ssh/authorized_keys` and `/etc/dtt/debug-lab/wifi.conf`, and appends `debug-sdlog/services-lab.toml` to `services.toml`:
+
+| Service | What it does |
+|---|---|
+| `debug-wifi` | oneshot after netd: `home_set` with the lab access point, then `mode home` |
+| `debug-sshd` | dropbear on port 22: key login only (`-s`), host keys made in RAM on first use (`-R`) |
+| `debug-swdog` | writes `87654321` to the ip6303 battery driver's `SWWDOG` every 5 s. That driver resets the board about 30 s after it loads unless something writes it. On stock, the stock UI does. On our images the camera reset ~40 s into every boot, so the lab image feeds it (owner's OK for bench tests, 19 Dec 2026). A release must not depend on it |
+
+Every other build removes all of it again, and `post-build.sh` fails any build that is not a lab build and still has dropbear, `/etc/dropbear` or SSH host keys. Over-the-air iteration: copy a new `FW_DR2800.bin` to the card (cardv mounts it at `/mnt/mmc`), `sync`, `reboot`. U-Boot runs its SD update on every boot.
+
 Reading it: power off, take the card out, read `dtt-log/boot-*.txt` on a computer. The highest number is the last boot. A boot whose log does not end with `clean shutdown` ended in a reset or a power cut; its last lines are the last second before it. `dtt-emu verify` checks all of this on an emulated card (tools/emu/README.md).
 
 ## SD card access
