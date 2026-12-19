@@ -249,14 +249,18 @@ private fun Tile(
             )
             .semantics { this.selected = selected; contentDescription = description },
     ) {
-        // No thumbnail (a camera without the `thumbs` feature, or none for this file): a plain tile.
-        if (thumb == null) {
+        // No thumbnail (a camera without the `thumbs` feature, or none for this file, as for every
+        // clip stock cardv records): a plain tile. JpegImage paints black without bytes, which hid
+        // this icon and left a black square (A38), so it is drawn only with a thumbnail.
+        val t = thumb
+        if (t == null) {
             Icon(
                 if (c.category == ClipCategory.PHOTO) BoardIcons.Photo else BoardIcons.Videocam, contentDescription = null,
                 tint = s.onSurfaceVariant, modifier = Modifier.align(Alignment.Center).size(24.dp),
             )
+        } else {
+            JpegImage(t, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        JpegImage(thumb, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         if (c.category != ClipCategory.PHOTO && c.durationS != null) {
             Txt(
                 Format.clipDuration(c.durationS), style = Dt.style(11f, 700, tabular = true), color = fixed.onScrim, maxLines = 1,
