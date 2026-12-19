@@ -499,15 +499,15 @@ fn post_build_checks_the_shipping_performance_lines() {
     let shipped =
         std::fs::read_to_string(format!("{os}/rootfs_overlay/etc/dtt/services.toml")).unwrap();
     let post = std::fs::read_to_string(format!("{os}/post-build.sh")).unwrap();
-    let start = post.find("# 4c.").expect("section 4c");
+    let start = post.find("# 4d.").expect("section 4d");
     let end = post[start..].find("\n# 5.").expect("section 5") + start;
-    let dir = std::env::temp_dir().join(format!("post-build-4c-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("post-build-4d-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("t/etc/dtt")).unwrap();
     std::fs::create_dir_all(dir.join("t/usr/bin")).unwrap();
     std::fs::write(dir.join("t/usr/bin/dtt"), "").unwrap();
     std::os::unix::fs::symlink("dtt", dir.join("t/usr/bin/perfd")).unwrap();
-    let script = dir.join("4c.sh");
+    let script = dir.join("4d.sh");
     std::fs::write(
         &script,
         format!(
@@ -516,8 +516,17 @@ fn post_build_checks_the_shipping_performance_lines() {
         ),
     )
     .unwrap();
-    let run = |toml: &str| {
+    // `toml` as services.toml, `switch` (if any) as the recorder switch's
+    // services-recorderd.toml (post-build 4c makes it).
+    let run_with = |toml: &str, switch: Option<&str>| {
         std::fs::write(dir.join("t/etc/dtt/services.toml"), toml).unwrap();
+        let sw = dir.join("t/etc/dtt/services-recorderd.toml");
+        match switch {
+            Some(t) => std::fs::write(&sw, t).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(&sw);
+            }
+        }
         let o = std::process::Command::new("sh")
             .arg(&script)
             .arg(dir.join("t"))
@@ -528,8 +537,56 @@ fn post_build_checks_the_shipping_performance_lines() {
             String::from_utf8_lossy(&o.stderr).into_owned(),
         )
     };
+    let run = |toml: &str| run_with(toml, None);
     let (ok, err) = run(&shipped);
     assert!(ok, "shipped services.toml refused: {err}");
+    // The recorder switch's file (G6): recorderd in place of cardv, perfd's lines unchanged,
+    // perfd after recorderd. recorderd serves /tmp/gps.sock itself there.
+    let recorder_services = |args: &[&std::path::Path]| {
+        let o = std::process::Command::new("sh")
+            .arg(format!("{os}/recorder-services"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    std::fs::write(dir.join("shipped.toml"), &shipped).unwrap();
+    let switch = recorder_services(&[&dir.join("shipped.toml")]);
+    let (ok, err) = run_with(&shipped, Some(&switch));
+    assert!(ok, "services-recorderd.toml refused: {err}");
+    for (from, to, what) in [
+        (
+            r#"name = "perfd""#,
+            r#"name = "perf""#,
+            "switch file without perfd",
+        ),
+        (
+            r#", "start:perfd""#,
+            "",
+            "switch file without the control rule",
+        ),
+        (
+            r#", "-perfd-on-demand""#,
+            "",
+            "switch file's camweb not on demand",
+        ),
+    ] {
+        assert_eq!(switch.matches(from).count(), 1, "{what}: {from}");
+        let (ok, _) = run_with(&shipped, Some(&switch.replacen(from, to, 1)));
+        assert!(!ok, "{what}: accepted");
+    }
+    let perfd_block = &switch[switch.find(r#"name = "perfd""#).unwrap()..];
+    let perfd_block = &perfd_block[..perfd_block.find("[[service]]").unwrap_or(perfd_block.len())];
+    let (ok, _) = run_with(
+        &shipped,
+        Some(&switch.replacen(
+            perfd_block,
+            &perfd_block.replace(r#"after = ["recorderd"]"#, r#"after = ["cardv"]"#),
+            1,
+        )),
+    );
+    assert!(!ok, "switch file with perfd after cardv: accepted");
     // A lab image with recorderd in place of cardv.
     let lab = format!(
         "{shipped}{}",
@@ -537,10 +594,12 @@ fn post_build_checks_the_shipping_performance_lines() {
     );
     std::fs::write(dir.join("lab.toml"), &lab).unwrap();
     let rec = std::process::Command::new("sh")
-        .arg(format!("{os}/debug-sdlog/lab-recorder-services"))
+        .arg(format!("{os}/recorder-services"))
+        .arg("--lab")
         .arg(dir.join("lab.toml"))
         .output()
         .unwrap();
+    assert!(rec.status.success());
     let (ok, err) = run(&String::from_utf8(rec.stdout).unwrap());
     assert!(ok, "lab recorderd services.toml refused: {err}");
     let bad = [
