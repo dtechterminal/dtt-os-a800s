@@ -88,7 +88,10 @@ Names every component and the app agree on. Change them here first. The API that
 
 | Identifier | Value | Used by |
 |---|---|---|
-| Supervisor socket | `/run/dtt/supervisor.sock` (0660, group `dtt-ctl`), JSON lines: `status`, `restart`/`start`/`stop` + `name`, `reboot`, `shutdown`. Callers other than root need a `[supervisor.control]` rule (supervisor/README.md) | supervisor, updater, camweb |
+| Supervisor socket | `/run/dtt/supervisor.sock` (0660, group `dtt-ctl`), JSON lines: `status`, `restart`/`start`/`stop` + `name`, `reboot`, `shutdown`. Callers other than root need a `[supervisor.control]` rule (supervisor/README.md). `status` entries may add `waiting_for` (a service held by its first-start gate) and `on_demand: true` | supervisor, updater, camweb |
+| Boot tiers | At boot: powerd, the recorder; screen once it records. Delayed: wifi-driver → netd, camweb start when `/tmp/cardv_rec` exists plus 2 s (20 s at most). On demand: updater (camweb `start:updater`), rearfix once per boot. A service waiting for its gate or a `start` is not down for `critical_down_reset_s` (supervisor/README.md "Boot tiers") | supervisor, camweb, os |
+| Recording-started file (Phase 1) | `/tmp/cardv_rec`, created by the stock cardv when its first clip starts; the Wi-Fi tier, camweb, rearfix and `dtt-ui` wait for it. recorderd provides an equivalent at the cutover | cardv, supervisor, ui |
+| Updater on demand | camweb sends `{"op":"start","name":"updater"}` to the supervisor socket, then waits for `/run/dtt/updater.sock`; if a connection fails later (idle exit after 120 s), it starts it again. `/data/updater/pending` exists exactly while a slot install waits for its trial boot: the supervisor then starts the updater at boot (`boot_if_file`) | camweb, updater, supervisor |
 | Updater socket | `/run/dtt/updater.sock` (0660, group `dtt-update`), JSON lines: `status`, `verify`/`install` + `path`, `confirm` (updater/README.md "Socket") | updater, camweb |
 | Update staging | `/mnt/mmc/.dtt-update/<package sha256>` (or `/data/update/`); the updater accepts no other path | camweb, updater |
 | Update failure codes (proposed additions) | `bad_manifest`, `delta_base`, `refused`, `busy`, `unhealthy`, `not_armed`, `io`; `status.code` `rolled_back` | updater, camweb, app |

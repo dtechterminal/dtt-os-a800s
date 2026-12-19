@@ -70,7 +70,10 @@ boot:
 4. Linux: partitions, mounts, device-node permissions, NAND protection,
    supervisor status, `dtt-updater status`. `/data` and `/pkg` must be bind
    mounts of the UBI volume `dtt` (`/data` noexec, `/pkg` not), and our
-   services must run (no SIGILL from the `cortex-a7` build). If the vendor image
+   services must run (no SIGILL from the `cortex-a7` build). cardv never
+   records here, so Wi-Fi and camweb start when their gate times out (20 s);
+   the updater must be stopped after boot (on demand) and run after
+   `ctl start updater`. If the vendor image
    has `/customer/.dtt/voice/en.dttvoice`, camweb's startup log must name it as
    the built-in pack (by sha256); if not, it must report none.
 5. `dtt-updater arm`.

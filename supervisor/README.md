@@ -39,7 +39,7 @@ critical_down_reset_s = 300       # stop petting if a critical service is down t
 pkg_dir = "/pkg"                  # updater overrides: /pkg/<slot>/bin/<name>
 
 [supervisor.control]              # who may change state (below)
-camweb = ["reboot", "restart:cardv"]
+camweb = ["reboot", "restart:cardv", "start:updater"]
 
 [[service]]
 name = "camweb"
@@ -52,6 +52,11 @@ after = ["cardv"]                 # only earlier services: no cycles
 critical = true                   # never given up on; counts for the watchdog
 restart = "always"                # always | on-failure | never
 oneshot = false                   # true: must exit 0 before dependants start
+wait_for_file = "/tmp/cardv_rec"  # first start waits for this file ("Boot tiers")
+wait_for_timeout_s = 20           # ...or this long after the supervisor started (0: no limit)
+start_delay_s = 2                 # then this long; restarts and explicit starts do not wait
+on_demand = false                 # true: only `ctl start`/`restart` start it ("Boot tiers")
+boot_if_file = "/data/x/pending"  # on_demand only: also at boot if this file exists then
 stop_signal = "SIGTERM"
 stop_timeout_s = 10               # then SIGKILL to the process group
 backoff_min_ms = 500              # doubles per quick failure, to backoff_max_ms
@@ -66,12 +71,31 @@ nice = 0
 
 ## Behaviour
 
-- **Start.** Services start in file order, each when its `after` list is up (oneshot: exited 0; others: running). A failed spawn counts as a failure.
+- **Start.** Services start in file order, each when its `after` list is up (oneshot: exited 0; others: running), and for the first start also its gate (`wait_for_file`, `start_delay_s`, below). `on_demand` services start only when asked for. A failed spawn counts as a failure.
 - **Restart.** Exits are restarted per `restart`, with exponential backoff. After `max_failures` quick failures a non-critical service is marked `failed`. A critical service keeps being retried at `backoff_max_ms`.
-- **Watchdog.** The supervisor writes to the watchdog every `watchdog_interval_s`. It stops when a critical service has been down for `critical_down_reset_s`, and the hardware then resets the camera. If the device is missing, it runs without one and says so on the console. The magic close `V` is never written, so the watchdog stays armed while the supervisor is restarted.
+- **Watchdog.** The supervisor writes to the watchdog every `watchdog_interval_s`. It stops when a critical service has been down for `critical_down_reset_s`, and the hardware then resets the camera. A service is down from the moment it is due to start (its `after` list up and its gate open) until it runs, and from any exit or stop until it runs again. While it waits for its `after` list, its first-start gate or a `start` request it is not down: a delayed Wi-Fi service never counts, and neither does a critical service whose non-critical dependency gave up (netd when the Wi-Fi driver fails), because a reset would cut the recording for the sake of Wi-Fi. If the device is missing, it runs without one and says so on the console. The magic close `V` is never written, so the watchdog stays armed while the supervisor is restarted.
 - **Shutdown** (SIGTERM, or `ctl shutdown`). The supervisor stops services one by one in reverse file order: `stop_signal` to the process group, then SIGKILL after `stop_timeout_s`. It answers `ctl shutdown` when all are stopped, then exits 0. busybox init does not respawn during shutdown.
 - **Child setup** (in the forked child, before `exec`). This order is required on Linux 4.9: `setsid`; drop every capability not listed from the bounding set; `PR_SET_KEEPCAPS`; `setgroups`, `setresgid`, `setresuid`; `capset` (permitted = inheritable = effective = listed); raise the listed caps to the ambient set; `PR_SET_NO_NEW_PRIVS`; `PR_SET_PDEATHSIG` = SIGTERM. Ambient capabilities exist since 4.3. stdin is `/dev/null`; stdout and stderr are the supervisor's (the console).
 - **Slot.** `dtt.slot=` from `/proc/cmdline` picks `/pkg/<slot>/bin` overrides. A slot update therefore never runs binaries left over from the other slot.
+
+## Boot tiers
+
+Only what the camera needs to record starts at boot (the owner, 19 Dec 2026: "why run stuff that is not needed for the camera to function during boot?"). Savings, the Wi-Fi idle-off design and the media heap note: [docs/BOOT-TIERS.md](../docs/BOOT-TIERS.md). The shipped `services.toml`:
+
+| Tier | Services | How |
+|---|---|---|
+| At boot | `powerd`, `cardv` (later `recorderd`) | no `after`, no gate: nothing the recorder needs waits on Wi-Fi |
+| Once recording | `stockbridge`, `ui` | `after = ["cardv"]`; `dtt-ui` itself waits for `/tmp/cardv_rec` plus 2 s before it draws (CAMERA-ISSUES S7) |
+| Delayed | `wifi-driver` → `netd` (hostapd, udhcpd), `camweb` | `wait_for_file = "/tmp/cardv_rec"`, `start_delay_s = 2`, `wait_for_timeout_s = 20` |
+| On demand | `updater` | `on_demand`; camweb's rule `start:updater`; `boot_if_file = "/data/updater/pending"` for a trial boot; `serve --idle-exit-s 120` and `restart = "on-failure"` |
+| Once per boot | `rearfix` | `oneshot`, `restart = "never"`, `--once`, gate `/tmp/cardv_rec` + 120 s (60 s timeout), `nice = 19` |
+| Inside netd | wpa_supplicant, udhcpc | only while a home network is configured (netd/README.md) |
+
+**First-start gate.** A service with `wait_for_file` is not started before that file exists, polled every 200 ms (`GATE_POLL_MS`), or before `wait_for_timeout_s` after the supervisor started, when it starts anyway and says so on the console (0: no limit). Then `start_delay_s` from the moment its `after` list was up and the file there. The gate applies once per boot: restarts after an exit, and `start` or `restart` requests, do not wait for it. `ctl status` shows `"waiting_for": <file>` while a service waits for its file. `/tmp/cardv_rec` is the stock recorder's "recording started" file (the stock `demo.sh` started the Wi-Fi driver after it, with its `wait_rec.sh`); `recorderd` will provide its own equivalent at the Phase 2 cutover.
+
+Delay chosen without a camera measurement (no camera access for this change): in the lab10 boot log, cardv's first clip starts about 8 s after power-on and the hotspot was up at about 13 s with Wi-Fi started in parallel. With the gate, the driver loads at about 10 s and the hotspot should be up at about 16 s. 2 s is the stock firmware's own settle time after `/tmp/cardv_rec` (its UI rule, S7). Measure on the next lab boot: `/tmp/cardv_rec` mtime, `wlan0 is there`, netd's first `hotspot` line; shorten to 0–1 s if the first clip shows no stall with Wi-Fi beside it.
+
+**On demand.** An `on_demand` service is `stopped` at boot (`ctl status` adds `"on_demand": true`) unless `boot_if_file` exists when the supervisor starts. `start` (or `restart`) from a permitted caller starts it once its `after` list is up. With `restart = "on-failure"` an exit 0 leaves it `stopped` until it is asked for again. It may not be `critical`, may not have a gate, and no other service may name it in `after` (it might never start). Config errors say so.
 
 ## Control socket
 
@@ -93,7 +117,7 @@ error                                → {"ok":false,"error":"not permitted" | "
 - Root, and the supervisor's own user, may do everything.
 - Any other user may call `status`. Everything else needs a rule in `[supervisor.control]`: `op` (any service) or `op:service`.
 - Shipped rules:
-  - camweb: `reboot` (`POST /api/v1/actions/reboot`) and `restart:cardv` (settings whose `apply` is `restart`).
+  - camweb: `reboot` (`POST /api/v1/actions/reboot`), `restart:cardv` (settings whose `apply` is `restart`) and `start:updater` (the updater runs on demand: camweb starts it before it talks to the updater socket).
   - updater: `restart:camweb`, `restart:netd` and `reboot`.
   - netd: nothing.
 
@@ -105,11 +129,11 @@ error                                → {"ok":false,"error":"not permitted" | "
 | `powerd` (`shell powerd`) | **root** | all | — | Writes the IP6303 `SWWDOG` attribute and powers the camera off on heat (powerd/README.md "Phase 1 on the camera"). Critical |
 | `stockbridge` (`shell stockbridge`) | **root** | all | — | Reads cardv's root-owned files and nvconf store for the screen UI |
 | `ui` (`dtt-ui`, the DTT OS shell) | **root** | all | — | Draws on `/dev/fb0` and sends `disp start` to cardv's FIFO. The stock UI (zkgui) is not in the vendor image any more |
-| `wifi-driver` (oneshot) | **root** | all | — | `insmod` of the vendor Wi-Fi module |
+| `wifi-driver` (oneshot, delayed tier) | **root** | all | — | `insmod` of the vendor Wi-Fi module, once cardv records |
 | `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | dtt-ctl | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these |
 | `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl | `PUT /api/v1/time` sets the clock. Port 8080 needs nothing |
-| `updater` | updater (1003) | none | dtt-ctl, mtdw, media, dtt-update | Writes only the slot partitions and ENV (`/dev/mtdN` group `mtdw`, set by `dtt-updater mtd-perms`) |
-| `rearfix` | sdfix (1004) | `CAP_DAC_OVERRIDE`, `CAP_FOWNER` | media | `camweb rearfix`: hides the stock rear clip's disabled track on the card (CAMERA-ISSUES R3). The stock recorder mounts the card root-only, so writing those files needs DAC override, and putting their modified time back needs FOWNER. No network |
+| `updater` (on demand) | updater (1003) | none | dtt-ctl, mtdw, media, dtt-update | Writes only the slot partitions and ENV (`/dev/mtdN` group `mtdw`, set by `dtt-updater mtd-perms`). Not running unless camweb started it or a trial boot waits for confirmation |
+| `rearfix` (oneshot, once per boot) | sdfix (1004) | `CAP_DAC_OVERRIDE`, `CAP_FOWNER` | media | `camweb rearfix --once`: hides the stock rear clip's disabled track on the card (CAMERA-ISSUES R3), one pass 120 s after recording starts, then exits. The stock recorder mounts the card root-only, so writing those files needs DAC override, and putting their modified time back needs FOWNER. No network. Gone with `recorderd` |
 | `dtt-supervisor` | root | all | — | PID 1's child; sets up the other services, writes the watchdog, signals init |
 
 Root in Phase 1 is limited to the vendor stack (cardv, module loading) and the Phase 1 screen and power services that stand in for the stock UI (powerd, stockbridge, ui). Those processes have no network listener of their own. Each one is a Phase 2 or Phase 3 replacement target. PHASE0: whether the stock `cardv` still opens network ports (RTSP on 554) when started with `-o -N 1`. If it does, those ports must be firewalled to loopback until `recorderd`.
@@ -130,7 +154,7 @@ PHASE0: the stock FIFO (`/tmp/cardv_fifo`, CONTRACTS) stop command, and how long
 ## Checks
 
 ```sh
-cargo test -p dtt-supervisor                 # 13 state-machine tests, 4 real-process tests
+cargo test -p dtt-supervisor                 # 23 state-machine tests, 5 real-process tests
 cargo clippy -p dtt-supervisor --all-targets -- -D warnings
 cargo build --release --target armv7-unknown-linux-musleabihf -p dtt-supervisor
 ```
