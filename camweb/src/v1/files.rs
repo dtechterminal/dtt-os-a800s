@@ -452,15 +452,15 @@ fn take_slot(s: &Arc<AppState>) -> Result<DownloadSlot, ApiError> {
     Ok(DownloadSlot(s.clone()))
 }
 
-fn sd_slow(v1: &V1) -> bool {
+pub(crate) fn sd_slow(v1: &V1) -> bool {
     v1.sd_latency_ms.load(Ordering::Relaxed) > super::SD_LATENCY_LIMIT_MS
 }
 
 /// Idle I/O class for the calling thread while reading (Linux; no-op elsewhere).
-struct IdleIo;
+pub(crate) struct IdleIo;
 
 impl IdleIo {
-    fn enter() -> IdleIo {
+    pub(crate) fn enter() -> IdleIo {
         #[cfg(target_os = "linux")]
         // SAFETY: ioprio_set(IOPRIO_WHO_PROCESS, 0 = this thread, IOPRIO_CLASS_IDLE << 13).
         unsafe {
@@ -563,8 +563,22 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
         }
         let st = s.clone();
         let full = v1.dev.sd_root().join(mp.to_string());
+        let rear_fix = match &mp {
+            MediaPath::Recording {
+                category,
+                kind: FolderKind::Recording,
+                camera: Camera::Rear,
+                name,
+            } => Some((*category, name.clone())),
+            _ => None,
+        };
         let opened = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
             sd_ok(&st.v1)?;
+            if let Some((category, name)) = rear_fix {
+                // Quick Look on macOS needs the stock rear file's extra track hidden.
+                let (rec, _) = st.v1.dev.recording();
+                crate::rearfix::fix_if_due(st.v1.dev.sd_root(), category, Camera::Rear, &name, rec);
+            }
             let f = File::open(&full).map_err(|_| not_found("no such media file"))?;
             let md = f.metadata().map_err(|_| not_found("no such media file"))?;
             if !md.is_file() {

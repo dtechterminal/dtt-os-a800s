@@ -17,6 +17,7 @@ pub mod hotspot;
 pub mod httputil;
 pub mod live;
 pub mod logx;
+pub mod rearfix;
 pub mod router;
 pub mod serve_content;
 pub mod server;
@@ -158,9 +159,11 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
     Ok(state)
 }
 
-/// Starts the background tasks: events sampler and ticker, and the control socket.
+/// Starts the background tasks: events sampler and ticker, the rear-clip fix, and the control
+/// socket.
 pub fn start_background(state: &Arc<AppState>, cfg: &cli::Config) {
     v1::events::start(state.clone());
+    rearfix::start(state.clone());
     let path = local_paths(cfg).0;
     let st = state.clone();
     tokio::spawn(async move {
