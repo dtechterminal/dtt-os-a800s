@@ -182,7 +182,8 @@ data class SdCard(
     val freeBytes: Long,
     val protectedBytes: Long,
     val writeLatencyMs: Int?,
-    val loopOk: Boolean,
+    /** Null when the camera doesn't say (the Phase 1 camweb has no loop state). */
+    val loopOk: Boolean?,
     /** Not in API §5.2; the fake fills it so Health can show the card. Optional, ignored if absent. */
     val label: String? = null,
 )

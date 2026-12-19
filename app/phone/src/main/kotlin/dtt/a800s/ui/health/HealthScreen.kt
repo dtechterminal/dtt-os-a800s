@@ -108,7 +108,7 @@ private fun Storage(st: CameraState) {
         InfoRow(
             DttIcons.Storage, sd.label ?: "microSD card",
             "${Format.bytes(used)} of ${Format.bytes(sd.totalBytes)} · ${Format.bytes(sd.protectedBytes)} locked" +
-                if (sd.loopOk) " · loop recording" else " · full",
+                when (sd.loopOk) { true -> " · loop recording"; false -> " · loop can't free space"; null -> "" },
         )
         LinearWavyProgressIndicator(progress = { frac }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
         val stateText = when (sd.state) {

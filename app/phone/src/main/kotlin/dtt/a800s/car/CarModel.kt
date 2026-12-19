@@ -127,10 +127,11 @@ object CarModel {
                 val used = if (sd.totalBytes > 0) 100 - (sd.freeBytes * 100 / sd.totalBytes).toInt() else 0
                 val tail = when {
                     sd.state == SdState.SLOW -> "slow card"
-                    !sd.loopOk -> "loop can't free space"
-                    else -> "loop recording"
+                    sd.loopOk == false -> "loop can't free space"
+                    sd.loopOk == true -> "loop recording"
+                    else -> null
                 }
-                "$used% · $tail"
+                "$used%" + (tail?.let { " · $it" } ?: "")
             }
         }
     }

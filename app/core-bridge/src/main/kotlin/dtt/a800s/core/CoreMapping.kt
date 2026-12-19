@@ -251,7 +251,7 @@ object CoreMapping {
         sd = s.sd?.let { d ->
             SdCard(
                 enumOf(d.state, SdState.UNKNOWN), d.totalBytes?.toLong() ?: 0, d.freeBytes?.toLong() ?: 0, d.protectedBytes?.toLong() ?: 0,
-                d.writeLatencyMs?.toInt(), d.loopOk ?: false,
+                d.writeLatencyMs?.toInt(), d.loopOk,
             )
         },
         gps = s.gps?.let { g ->
