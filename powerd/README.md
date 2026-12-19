@@ -29,6 +29,9 @@ must stay under the stock bootcmd read.
   did: power-off on power loss (after the 2 s grace), on a low battery (on battery below
   `battery_shutdown_mv`, 3.4 V, at once instead of after the grace), and on ignition off when
   the ignition wire is connected (after 10 s; never parking, which cardv cannot be told to do).
+  On the owner's camera the battery gives no hold-up power (docs/CAMERA-ISSUES.md S12): pulling
+  the cable switches the camera off at once, so the power-loss and low-battery parts cannot run
+  there until the battery is replaced. The ignition-off part needs no battery.
 - Heat: the stock rule, NTC above 84 °C for more than 10 one-second checks, then 5 s of
   *Too hot* on the shell, then `sync` and power-off through init. The chip (`TEMP_R`, 84–87 °C
   on the bench) is reported only.
