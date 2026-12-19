@@ -546,11 +546,15 @@ impl Writer {
         Ok(())
     }
 
-    /// Appends a mark to the sidecar at `rel` (the current one or an earlier one).
+    /// Appends a mark to the sidecar at `rel` (the current one or an earlier one), written
+    /// out at once.
     pub fn mark(&mut self, rel: &str, m: &Mark) -> io::Result<()> {
         let line = serde_json::to_string(m).map_err(io::Error::other)? + "\n";
         match self.cur.as_mut() {
-            Some(o) if o.rel == rel => o.out.write_all(line.as_bytes()),
+            Some(o) if o.rel == rel => {
+                o.out.write_all(line.as_bytes())?;
+                o.out.flush()
+            }
             _ => OpenOptions::new()
                 .append(true)
                 .open(self.sd.join(rel))?

@@ -41,14 +41,18 @@ pub mod trigger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TestSetup {
-    /// `accel` or `decel`.
+    /// `accel` or `decel` (may be left out with a preset).
+    #[serde(default)]
     pub kind: String,
-    /// Preset id (`0_100_kmh`, …) or `custom`; filled in by the camera.
+    /// Preset id (`0_100_kmh`, …) or `custom`; filled in by the camera. With a preset the
+    /// speeds and kind come from the preset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     /// Start speed. 0 is a standing start.
+    #[serde(default)]
     pub start_speed_mps: f64,
     /// End speed. 0 ends a deceleration test at a stop.
+    #[serde(default)]
     pub end_speed_mps: f64,
     /// Standing acceleration starts only: time starts after the first foot travelled.
     #[serde(default)]
