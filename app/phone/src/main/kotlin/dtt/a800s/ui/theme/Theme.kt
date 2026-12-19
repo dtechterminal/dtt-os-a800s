@@ -43,14 +43,15 @@ internal val IndigoDark = darkColorScheme(
     surfaceContainerHighest = Color(0xFF34343A),
 )
 
+/** The HomeLight board's roles (Draft 3 light theme). */
 internal val IndigoLight = lightColorScheme(
     primary = Color(0xFF4355B9), onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFDEE0FF), onPrimaryContainer = Color(0xFF2A3DA0),
+    primaryContainer = Color(0xFFDEE0FF), onPrimaryContainer = Color(0xFF00105C),
     inversePrimary = Color(0xFFBAC3FF),
     secondary = Color(0xFF5B5D72), onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFE0E1F9), onSecondaryContainer = Color(0xFF43465A),
+    secondaryContainer = Color(0xFFE0E1F9), onSecondaryContainer = Color(0xFF181A2C),
     tertiary = Color(0xFF77536D), onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFFFD8EE), onTertiaryContainer = Color(0xFF5D3C55),
+    tertiaryContainer = Color(0xFFFFD8EE), onTertiaryContainer = Color(0xFF3A0A2A),
     background = Color(0xFFFBF8FF), onBackground = Color(0xFF1B1B21),
     surface = Color(0xFFFBF8FF), onSurface = Color(0xFF1B1B21),
     surfaceVariant = Color(0xFFE3E1EC), onSurfaceVariant = Color(0xFF46464F),
@@ -62,25 +63,41 @@ internal val IndigoLight = lightColorScheme(
     scrim = Color(0xFF000000),
     surfaceBright = Color(0xFFFBF8FF), surfaceDim = Color(0xFFDBD9E0),
     surfaceContainerLowest = Color(0xFFFFFFFF), surfaceContainerLow = Color(0xFFF5F2FA),
-    surfaceContainer = Color(0xFFEFEDF4), surfaceContainerHigh = Color(0xFFE9E7EF),
+    surfaceContainer = Color(0xFFEFEDF4), surfaceContainerHigh = Color(0xFFEAE7EF),
     surfaceContainerHighest = Color(0xFFE4E1E9),
 )
 
-/** Colours that never follow the wallpaper (UI-1). */
+/** Colours that never follow the wallpaper (UI-1), with the board's dark and light values. */
 @Immutable
 data class FixedColors(
     val recording: Color = Color(0xFFE5484D),
     val onRecording: Color = Color(0xFFFFFFFF),
     val heatContainer: Color = Color(0xFFFFDCBD),
     val onHeatContainer: Color = Color(0xFF4A2800),
-    val goodContainer: Color = Color(0xFFB4F1CF),
-    val onGoodContainer: Color = Color(0xFF173F2B),
-    /** Text and chips drawn over camera pictures. */
-    val scrim: Color = Color(0xB3121318),
+    /** The "Normal" / "Healthy" / "Connected" badges. */
+    val goodContainer: Color = Color(0xFF173F2B),
+    val onGoodContainer: Color = Color(0xFFB4F1CF),
+    /** Solid pills drawn over camera pictures (the boards' #121318 in both themes). */
+    val scrim: Color = Color(0xFF121318),
     val onScrim: Color = Color(0xFFFFFFFF),
-)
+    /** Round buttons over pictures: rgba(13,14,19,.62). */
+    val pictureButton: Color = Color(0x9E0D0E13),
+    /** The gradient behind text at the top of a picture, rgba(8,9,14,.76) to clear. */
+    val pictureShade: Color = Color(0xC208090E),
+    /** The picture dimmed under a raised sheet, rgba(8,9,14,.5). */
+    val pictureDim: Color = Color(0x8008090E),
+    /** The bolt on event thumbnails. */
+    val eventIcon: Color = Color(0xFFFF8A8D),
+) {
+    companion object {
+        val Dark = FixedColors()
+        val Light = FixedColors(goodContainer = Color(0xFFC9F2DC), onGoodContainer = Color(0xFF0A3D25))
+    }
+}
 
-val LocalFixedColors = staticCompositionLocalOf { FixedColors() }
+val LocalFixedColors = staticCompositionLocalOf { FixedColors.Dark }
+
+private val DttTypography by lazy { Dt.typography() }
 
 /**
  * UI-1 with a guard for neutral wallpapers. A black, white or grey wallpaper gives a dynamic scheme
@@ -118,7 +135,7 @@ fun DttTheme(dark: Boolean, dynamic: Boolean = true, content: @Composable () -> 
         dark -> IndigoDark
         else -> IndigoLight
     }
-    CompositionLocalProvider(LocalFixedColors provides FixedColors()) {
-        MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), content = content)
+    CompositionLocalProvider(LocalFixedColors provides if (dark) FixedColors.Dark else FixedColors.Light) {
+        MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(), typography = DttTypography, content = content)
     }
 }
