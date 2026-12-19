@@ -8,9 +8,14 @@
 # place of the boot logo; without it the panel keeps the logo and the shell's layer never shows
 # (U13).
 #
-# Fail-safe: whenever shell exits, the overlay is cleared to transparent, so the panel shows
-# cardv's plain live view, and this script exits non-zero. The supervisor restarts it; after 3
-# starts in a row that do not stay up for 120 s (`stable_s`, `max_failures`) it stops trying,
+# Fail-safe: whenever the shell ends, the overlay is cleared to transparent, so the panel shows
+# cardv's plain live view. The shell does that itself on every way out: an error, a panic, a
+# fatal signal (abort, segfault) and the supervisor's SIGTERM (shell/src/device.rs
+# `guard_overlay`; only SIGKILL leaves the last frame, which the next start draws over). So this
+# script `exec`s it rather than staying resident as a /bin/sh to clear the overlay afterwards.
+# The shell ends by the stop signal after clearing, so an exit the supervisor did not ask for
+# (a `kill`, a crash, an error) is still a failure for the supervisor, which restarts it; after
+# 3 starts in a row that do not stay up for 120 s (`stable_s`, `max_failures`) it stops trying,
 # and the live view stays while cardv keeps recording. The service is not critical, so a UI
 # failure never resets the board.
 MARKER=/run/dtt/vendor-bringup.done
@@ -69,9 +74,4 @@ else
 fi
 
 echo "ui: DTT OS shell is the screen UI"
-/usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl
-rc=$?
-# Transparent overlay (all pixel formats: alpha 0), both pages: cardv's live view shows alone.
-dd if=/dev/zero of=/dev/fb0 bs=65536 2>/dev/null
-echo "ui: shell exited ($rc); overlay cleared, live view only"
-exit 1
+exec /usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl

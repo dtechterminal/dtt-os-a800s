@@ -14,7 +14,7 @@ What starts when on the A800S, what it costs, and the next steps that need the o
 | wpa_supplicant, udhcpc | only with a home network (netd) | unchanged (already on demand) |
 | updater | boot, always running | on demand: `start:updater` from camweb, or at boot while `/data/updater/pending` marks a trial; exits after 120 s idle |
 | GPS mux (thread of cardv-wrapper) | not present | boot, with cardv: it must own `/dev/ttyS3` before cardv opens it, so it cannot wait; a pty and a 2 Hz copy for cardv, `/tmp/gps.sock` for perfd |
-| perfd (Performance) | not present | on demand: `start:perfd` from camweb when the app opens Performance or calls its API; exits after 120 s with no client, hold, test or lap session. Never at boot, never critical. Telemetry sidecars are off: they would need perfd running whenever cardv records (always on), which waits for the `.tlm` folder check on the camera and the owner |
+| perfd (Performance) | not present | on demand: `start:perfd` from camweb when the app opens Performance or calls its API, or from the shell when the screen opens Timing; exits after 120 s with no hold, test or lap session (a plain subscriber such as the shell's feed does not keep it). Never at boot, never critical. Telemetry sidecars are off: they would need perfd running whenever cardv records (always on), which waits for the `.tlm` folder check on the camera and the owner |
 | rearfix | boot, scans the card every 60 s for the whole drive | once per boot, 120 s after recording starts, nice 19, then exits |
 | speedcamd (speed-camera alerts) | – (new) | `/tmp/cardv_rec` + 5 s, or 20 s (always 20 s in recorder switch boots); user speedcam, not critical, nice 5; holds no GPS connection and no voice pack without a list or with alerts off, and sleeps in `poll` (wakes every 5 s for its files) (speedcam/README.md) |
 | dropbear, dtt-sdlog | lab images only | unchanged |
@@ -23,25 +23,46 @@ Hotspot timing (estimate, to be measured on the next lab boot): the lab10 log ha
 
 ## Expected savings
 
-| Change | RAM (PSS) | CPU | When |
-|---|---|---|---|
-| updater on demand | 820 kB | ~0 at steady state (0 ticks in the 5 s sample) | every boot without an update in progress |
-| rearfix once per boot | 864 kB after its pass | its per-minute scan of every rear folder (directory reads and `stat`s, a burst every 60 s that the 5 s sample missed) for the whole drive | every boot |
-| wpa_supplicant + udhcpc only with a home network | 3,526 + 157 = 3,683 kB | 0.2% of a core or less | cameras without home Wi-Fi. Already netd's behaviour: the lab camera runs them only because the lab image joins the lab access point (`debug-wifi`) |
-| Wi-Fi and camweb delayed | none at steady state (they run seconds later) | moves the driver load, USB enumeration, hostapd and camweb start out of cardv's first seconds | every boot |
-| Wi-Fi idle-off (design below, not built) | 3,458 + 113 kB (hostapd, udhcpd) while off, plus radio power and heat | hostapd's beacon work | only when the owner turns it on |
+hostapd and wpa_supplicant are now built with their internal crypto instead of OpenSSL: about 1.6 MB RSS each, against 5,480 and 5,548 kB RSS (3,458 and 3,526 kB PSS) in the lab15b snapshot. Their rows below use that RSS, which is an upper bound for their PSS; the other figures are lab15b PSS.
 
-Total at steady state on a camera without home Wi-Fi: 820 + 864 + 3,683 = 5,367 kB, about 5.2 MiB, or 20% of the user PSS. MemAvailable goes from about 75 to about 80 MiB. On the lab camera (home network configured) it is 1.7 MiB. The CPU change is in the boot burst and rearfix's minute timer, not the steady state: every one of our own processes used 0.6% of a core or less in the sample, against cardv's 36.8%.
+| Change | RAM | CPU | When |
+|---|---|---|---|
+| updater on demand | 820 kB PSS | ~0 at steady state (0 ticks in the 5 s sample) | every boot without an update in progress |
+| rearfix once per boot | 864 kB PSS after its pass | its per-minute scan of every rear folder (directory reads and `stat`s, a burst every 60 s that the 5 s sample missed) for the whole drive | every boot |
+| wpa_supplicant + udhcpc only with a home network | about 1,600 kB RSS + 157 kB PSS, about 1.7 MiB (was 3,526 + 157 = 3,683 kB PSS with OpenSSL) | 0.2% of a core or less | cameras without home Wi-Fi. Already netd's behaviour: the lab camera runs them only because the lab image joins the lab access point (`debug-wifi`) |
+| Wi-Fi and camweb delayed | none at steady state (they run seconds later) | moves the driver load, USB enumeration, hostapd and camweb start out of cardv's first seconds | every boot |
+| Wi-Fi idle-off (design below, not built) | about 1,600 kB RSS + 113 kB PSS (hostapd, udhcpd) while off (was 3,458 + 113 kB PSS), plus radio power and heat | hostapd's beacon work | only when the owner turns it on |
+
+Total at steady state on a camera without home Wi-Fi: 820 + 864 + about 1,760 = about 3,440 kB, about 3.4 MiB (5,367 kB with the OpenSSL builds). The internal-crypto builds themselves already took about 3.8 MiB RSS off hostapd (always running) and as much off wpa_supplicant where it runs, so the camera starts from more MemAvailable than lab15b's 75 MiB; take a new snapshot before quoting a figure. On the lab camera (home network configured) the saving is 1.7 MiB (updater and rearfix). The CPU change is in the boot burst and rearfix's minute timer, not the steady state: every one of our own processes used 0.6% of a core or less in the sample, against cardv's 36.8%.
+
+**Debug images cost more** (lab15b, RSS): dtt-sdlog twice (the `daemon` 1,176 kB and the `supervisor` wrapper 1,008 kB), busybox `script` 520 kB and dropbear 932 kB, about 3.6 MB; the lab Wi-Fi link (wpa_supplicant about 1.6 MB and udhcpc 456 kB) about 2.1 MB more. Since the lab network is not saved (`home_set` with `persist: false`, netd/README.md), `debug-wifi` also stays resident as a busybox `sh` that sets it again after a netd restart: about 1 MB RSS, about 0.2 MB PSS (most of a busybox `sh` is shared; dtt-ui's was 150 kB PSS). Release images have none of these, so lab memory figures overstate a release image by about 6 MB RSS.
 
 ## The "shell (camweb-ctl)" process
 
-It is the screen UI, not part of camweb. pid 1104 is `/usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl`, the child of `/bin/sh /usr/sbin/dtt-ui` (pid 562, 150 kB): the `ui` service. `--camweb-ctl` only tells the shell where camweb's control socket is (for the pairing QR code, browser sign-in and the settings it shares with camweb). A process listing truncated to the name and the last flag shows it as "shell (camweb-ctl)".
+It is the screen UI, not part of camweb. pid 1104 is `/usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl`, then the child of `/bin/sh /usr/sbin/dtt-ui` (pid 562, 150 kB): the `ui` service. Since `dtt-ui` `exec`s the shell, the shell has the service's pid and the `sh` is gone. `--camweb-ctl` only tells the shell where camweb's control socket is (for the pairing QR code, browser sign-in and the settings it shares with camweb). A process listing truncated to the name and the last flag shows it as "shell (camweb-ctl)".
 
 - 2,645 kB PSS (3,196 kB RSS), 0.6% of a core.
 - It is resident because it is the screen: it draws the overlay on `/dev/fb0`, reads the keys (power key held → powerd `shutdown`), runs the screen-off timer and the driving view. The owner's table puts the screen in the boot tier, so it cannot be on demand without losing the screen. If it exits, `dtt-ui` clears the overlay and cardv's plain live view stays.
 - What could still shrink:
-  1. The 150 kB `sh dtt-ui` parent stays only to clear the overlay after the shell exits. If the shell cleared the overlay itself on exit and panic, `dtt-ui` could `exec` it. On a SIGKILL nobody would clear it, but the next start redraws.
+  1. Done: the 150 kB `sh dtt-ui` parent stayed only to clear the overlay after the shell exited. The shell now clears it itself on an error, a panic, a fatal signal and SIGTERM (`shell/src/device.rs` `guard_overlay`, tests `shell/tests/overlay_exit.rs`), and `dtt-ui` `exec`s it. On a SIGKILL nobody clears it, but the next start redraws.
   2. Find the big mappings in the shell's 2.6 MB with `/proc/<pid>/smaps` on the next lab run (read-only), before guessing. The glyph tables were already cut on api-core (`97fcf67`).
+
+## tmpfs sizes
+
+rcS mounted `/tmp`, `/run` and `/dev/shm` without `size=`, so each could grow to half of RAM (60,852 kB each in the lab15b `df`), 178 MiB together against 118.9 MiB of Linux memory. tmpfs pages cannot be reclaimed or swapped, so a runaway writer would end in the OOM killer. The limits now (rcS) are ceilings: tmpfs takes pages only as files are written.
+
+| Mount | Measured (lab15b, recording, 477 s) | What lives there (from the code) | Limit |
+|---|---|---|---|
+| `/tmp` | 44 kB | sockets (`perfd.sock`, `gps.sock`, `powerd.sock`, `recorderd.sock`, `netd.sock` feed); cardv's `cgi_config.bin` and `net_config.bin` (nvconf RAM stores, KB each), `cardv_fifo`, `cardv_rec`, `rec_status`, `BanyaVersion`; `camweb-display.json`; the lab MI tracer's log only when the card has no `dtt-lab/` | 16 MiB |
+| `/run` | 24 kB | `/run/dtt` (control sockets, `vendor-bringup.done`, the watermark link; the updater's `fw_setenv` script and lock in `/run/dtt/updater`, one ENV image); `/run/netd` (hostapd, udhcpd and wpa_supplicant configs, leases, wpa control sockets); lab images: `dropbear`, `recorderd` copied from the card by `dtt-lab-recorderd` (about 1.5 MB, briefly twice while it is replaced) and `mitrace.so`; the `/run/dtt-sdlog` card mount (not counted: another file system) | 8 MiB |
+| `/dev/shm` | 4 kB | the nvconf semaphore `sem.sem_nvconf` (one page); Shmem was 72 kB system-wide | 4 MiB |
+
+Not in these mounts, so not limited by them:
+
+- **Updates.** camweb stages a package on the card (`/mnt/mmc/.dtt-update`) or in `/data/update` (updater/README.md); the updater verifies and writes from there and keeps its state on `/data`. The vendor-image OTA is a file on the card that U-Boot reads. Nothing large is staged in tmpfs, so these limits cannot break an update. If staging ever moves to `/tmp`, raise its limit to the package size plus headroom first (or keep staging off tmpfs: RAM is 118.9 MiB).
+- **Debug buffers.** dtt-sdlog keeps its RAM copies in `/.dtt-sdlog` on the rootfs (ramfs, debug images only), before rcS mounts anything.
+
+Headroom: 16 MiB is about 370 times what `/tmp` held, 8 MiB about 60 times the lab `/run` with recorderd's copy, and 4 MiB a thousand times `/dev/shm`. Together at most 28 MiB, below the 75 MiB MemAvailable of the snapshot. The measurement is one snapshot 8 minutes into recording; whether cardv adds anything to `/tmp` over a long drive is the camera check (`df /tmp /run /dev/shm` after an hour of recording). A full `/tmp` makes a write there fail (ENOSPC) instead of taking memory from the recorder.
 
 ## Wi-Fi idle-off (design only)
 

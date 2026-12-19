@@ -41,6 +41,7 @@ impl RealSpawner {
     fn drop_for(&self, spec: &ServiceSpec) -> Result<caps::Drop, String> {
         let mut d = caps::Drop {
             nice: spec.nice,
+            oom_score_adj: spec.oom_score_adj.unwrap_or(0),
             ..Default::default()
         };
         let Some(user) = spec.user.as_deref().filter(|u| *u != "root") else {
@@ -189,6 +190,16 @@ fn bind_socket(cfg: &crate::config::SupervisorConfig) -> std::io::Result<UnixLis
 /// `watch`: the recorder switch picked recorderd ([`crate::recorder::select`]).
 pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>) -> i32 {
     let start = Instant::now();
+    // The OOM killer must never pick the supervisor (`[supervisor] oom_score_adj = -1000`):
+    // without it nothing restarts the recorder. Children reset theirs at spawn.
+    if let Some(v) = config.supervisor.oom_score_adj {
+        #[cfg(target_os = "linux")]
+        if let Err(e) = caps::write_oom_score_adj(v) {
+            eprintln!("dtt-supervisor: oom_score_adj {v}: {e}");
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = v;
+    }
     let mut fds = [0; 2];
     // SAFETY: pipe(2) into a 2-element array.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {

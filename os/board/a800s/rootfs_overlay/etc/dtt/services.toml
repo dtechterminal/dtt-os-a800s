@@ -20,6 +20,15 @@ watchdog = "/dev/watchdog"
 watchdog_interval_s = 5
 critical_down_reset_s = 300
 pkg_dir = "/pkg"
+# OOM priorities (supervisor/README.md "OOM priorities"): Linux has 119 MiB beside the media
+# heap, so under memory pressure the kernel's OOM killer must take what can go, never what
+# records. The supervisor itself is never picked (-1000): it is what restarts everything else.
+# Each service's own `oom_score_adj` is written at spawn (absent: 0, never the supervisor's
+# -1000): -1000 for cardv (and so cardv-wrapper's bring-up and the GPS mux) and powerd
+# (heat power-off, PMU watchdog feed); positive for on-demand and phone-only services, which
+# the supervisor restarts or starts again when asked: perfd 500, the updater 400, camweb 300.
+# recorderd's -1000 belongs in the block recorder-services writes (not in this file).
+oom_score_adj = -1000
 
 # Who may change state over the socket (supervisor/README.md "Control socket").
 # Every dtt-ctl member may ask for `status`; nothing else unless listed here.
@@ -56,6 +65,7 @@ name = "powerd"
 exec = ["/usr/bin/shell", "powerd", "run", "--config", "/etc/dtt/powerd.json",
         "--watchdog", "none", "--pmu-watchdog", "87654321"]
 critical = true
+oom_score_adj = -1000
 
 # Stock recorder (Phase 1 keeps it; Phase 2 replaces it with recorderd).
 # Root: the vendor bring-up loads kernel modules, creates /dev/mi_poll and writes
@@ -85,6 +95,8 @@ exec = ["/bin/sh", "/usr/sbin/dtt-watermark",
 env = ["LD_LIBRARY_PATH=/customer/.vendor/lib"]
 critical = true
 stop_timeout_s = 15
+# cardv-wrapper, the bring-up it runs and cardv inherit it.
+oom_score_adj = -1000
 
 # Phase 1 feeds for the screen UI (stockbridge/, linked into the shell binary): recording,
 # cameras, SD card and GPS from cardv's files, Wi-Fi from netd. Root: cardv's FIFO and nvconf
@@ -96,10 +108,11 @@ exec = ["/usr/bin/shell", "stockbridge"]
 requires = ["cardv"]
 
 # The screen UI: the DTT OS shell over cardv's live view (dtt-ui waits for cardv's display,
-# then sends it `disp start`). Not critical: a UI failure must never reset the board or stop
-# recording. Fail-safe: dtt-ui clears the overlay whenever shell exits; after 3 starts in a row
-# that do not stay up for 120 s the supervisor stops restarting it, which leaves cardv's plain
-# live view on the panel while cardv records. Root: /dev/fb0, the key device and cardv's FIFO.
+# then sends it `disp start`, then execs the shell). Not critical: a UI failure must never reset
+# the board or stop recording. Fail-safe: the shell clears the overlay on every exit (error,
+# panic, fatal signal, SIGTERM; not SIGKILL, after which the next start redraws); after 3
+# starts in a row that do not stay up for 120 s the supervisor stops restarting it, which
+# leaves cardv's plain live view on the panel while cardv records. Root: /dev/fb0, the key device and cardv's FIFO.
 # `after` (ordering), not `requires`: dtt-ui waits for cardv's display itself, and the shell
 # is how the screen says that the camera is not recording.
 [[service]]
@@ -160,6 +173,7 @@ capabilities = ["CAP_SYS_TIME"]
 after = ["cardv"]
 critical = true
 pkg_override = true
+oom_score_adj = 300
 wait_for_file = "/tmp/cardv_rec"
 wait_for_timeout_s = 20
 start_delay_s = 2
@@ -211,13 +225,18 @@ start_delay_s = 5
 stable_s = 120
 max_failures = 3
 nice = 5
+oom_score_adj = 400
 
 # perfd (perf/README.md; DECISIONS D20): Performance mode (timed runs, lap timing, live speed
 # and g), linked into /usr/bin/dtt like every daemon here. Nothing the camera needs to record:
 # on demand, never at boot. camweb asks `start:perfd` when the app opens Performance (an
 # events connection with ?performance=1) or calls a Performance endpoint, and drops its
 # subscription a minute after the last use unless a test is armed or a lap session is open.
-# perfd exits 0 after 120 s with no client, hold, test or lap session, and
+# The shell (ui) asks the same when the screen's Timing page opens and perfd does not answer,
+# and holds perfd while that page shows. The ui service runs as root (see `ui`), which the
+# supervisor lets do anything, so it needs no [supervisor.control] rule.
+# perfd exits 0 after 120 s with no hold, test or lap session (a subscription alone, such as
+# the shell's feed, does not keep it; camweb and the shell hold it while Performance shows), and
 # `restart = "on-failure"` leaves it stopped until it is asked for again.
 # --sidecars off: per-clip telemetry sidecars would need perfd running whenever cardv records,
 # that is always on; they stay off until cardv's tolerance of .tlm folders inside its
@@ -238,6 +257,7 @@ after = ["cardv"]
 restart = "on-failure"
 on_demand = true
 max_failures = 3
+oom_score_adj = 500
 
 # Updater: verifies and installs packages camweb staged (updater/README.md).
 # No capabilities: writes only the slot partitions and ENV (device nodes group
@@ -255,6 +275,8 @@ after = ["camweb"]
 restart = "on-failure"
 on_demand = true
 boot_if_file = "/data/updater/pending"
+# A/B: a kill mid-install leaves the running slot as it was (updater/README.md).
+oom_score_adj = 400
 # Only for that boot start (an explicit start skips ordering and gate): after camweb, then the
 # recording file plus 2 s, or 20 s at most, so a trial is still confirmed or rolled back when
 # cardv or camweb never come up.

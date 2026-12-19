@@ -54,10 +54,12 @@ camweb is the only client. It needs no changes to its HTTP API: it fills `GET /a
 | `hotspot` | none | `hotspot`: `ssid`, `bssid`, `passphrase`, `security` (`wpa2-psk` or `wpa3-sae-transition`), `address`, `port`, `generation`, `state` (`up`/`down`); `band` (`5ghz`/`2.4ghz`) and `channel` when up; `applies_in_s` while a rotation is pending. |
 | `status` | none | `mode` (`hotspot`/`home`), `hotspot` (as above, **without `passphrase`**), `home` (`configured`, `connected`, `running`, `ssid`, `ip`, `mdns`; `band` and `channel` of the home network once seen), `firewall` (`state`: `not_applied`, `unavailable`, `applied`, `failed`, with details), `capabilities` (`wpa3`, `pmf`, `concurrent_home`, `concurrent_blocked`: `null` or `{"band","channel","reason"}` when the hotspot cannot follow the home network, `netfilter`). |
 | `rotate` | `apply_in_s` 0–60 (default 10), `reason` `api`, `forget_all` or `owner` (default `api`) | `hotspot` (new passphrase, `generation` + 1), `apply_in_s` |
-| `home_set` | `ssid` (1–32 bytes), `passphrase` (8–63 printable ASCII) | `home` |
-| `home_clear` | none | `home` |
+| `home_set` | `ssid` (1–32 bytes), `passphrase` (8–63 printable ASCII); `persist` (default `true`; `false` runs the network until netd stops without saving it, see below) | `home` |
+| `home_clear` | none (clears a `persist: false` network and the saved one) | `home` |
 | `mode` | `mode`: `hotspot` or `home` (`home` needs a home network) | `mode` |
 | `subscribe` | none | `{"ok":true}`, then events on this connection until the client closes it |
+
+`persist: false` is for debug images only: `dtt-debug-lab wifi` joins the lab access point with it, so the lab network never reaches `state.json` and a release image flashed later does not run wpa_supplicant and udhcpc for it. While such a network runs, every save (`rotate`, `mode`, …) writes the home network `state.json` had instead, and `hotspot` mode if that leaves none, so home mode is never saved without a saved network to run. A saved home network with the same SSID is removed from `state.json` (an older debug image saved the lab network there). A release image cannot recognise such an old entry itself: nothing in `state.json` tells it from the owner's own network, and a release image does not know the lab SSID. So a camera that goes from an old debug image straight to a release image keeps joining the lab network until `home_clear` (the app's *Forget home network*, or `netd ctl '{"v":1,"cmd":"home_clear"}'` on the lab image); one boot of a debug image with this change removes it.
 
 Events, one per line after `subscribe`:
 

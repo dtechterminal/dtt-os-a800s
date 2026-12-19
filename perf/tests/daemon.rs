@@ -21,6 +21,11 @@ struct Rig {
 
 impl Rig {
     fn new(tag: &str, speed: f64) -> Rig {
+        Rig::with_idle_exit(tag, speed, 0)
+    }
+
+    /// With `perfd run --idle-exit-s idle_exit_s` (on demand).
+    fn with_idle_exit(tag: &str, speed: f64, idle_exit_s: u64) -> Rig {
         let dir = std::env::temp_dir().join(format!("perfd-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sd/Normal/Front")).unwrap();
@@ -42,7 +47,7 @@ impl Rig {
             powerd_socket: Some(dir.join("powerd.sock")),
             socket_mode: 0o600,
             socket_group: None,
-            idle_exit_s: 0,
+            idle_exit_s,
         };
         let s2 = stop.clone();
         let d = std::thread::spawn(move || {
@@ -62,6 +67,23 @@ impl Rig {
             std::thread::sleep(Duration::from_millis(10));
         }
         r
+    }
+
+    /// The daemon thread has returned ([`Daemon::run`] ended).
+    fn daemon_exited(&self) -> bool {
+        self.threads[1].is_finished()
+    }
+
+    /// Waits up to `secs` for the daemon to exit; whether it did.
+    fn wait_exit(&self, secs: u64) -> bool {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            if self.daemon_exited() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.daemon_exited()
     }
 
     fn sd(&self) -> PathBuf {
@@ -320,4 +342,44 @@ fn heat_rules() {
     )
     .unwrap();
     wait_state(&mut c, &mut cr, "idle");
+}
+
+/// On demand (`--idle-exit-s`): a subscription alone (the screen's feed, which stays connected
+/// and reconnects every 2 s) does not keep perfd running; a hold does, until it is released.
+#[test]
+fn idle_exit_ignores_subscribers_but_not_holds() {
+    let rig = Rig::with_idle_exit("idle-sub", 1.0, 1);
+    let (mut sub, mut sr) = rig.connect();
+    writeln!(sub, "subscribe live").unwrap();
+    let snap = until(&mut sr, 5, |v| v["type"] == "snapshot");
+    assert_eq!(snap["data"]["performance"]["state"], "inactive");
+    assert!(
+        rig.wait_exit(6),
+        "a subscribed-only client kept perfd running"
+    );
+    assert!(
+        !rig.dir.join("perfd.sock").exists(),
+        "the socket goes with it"
+    );
+    // The subscriber sees the end of the feed (it reconnects later, quietly).
+    let mut l = String::new();
+    assert_eq!(sr.read_line(&mut l).unwrap_or(0), 0, "{l}");
+
+    let rig = Rig::with_idle_exit("idle-hold", 1.0, 1);
+    let (mut sub, mut sr) = rig.connect();
+    writeln!(sub, "subscribe live").unwrap();
+    until(&mut sr, 5, |v| v["type"] == "snapshot");
+    let (mut c, mut cr) = rig.connect();
+    assert_eq!(call(&mut c, &mut cr, "hold shell 30")["ok"], true);
+    drop((c, cr));
+    // Well past the idle time: the hold keeps it.
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(!rig.daemon_exited(), "a hold must keep perfd running");
+    let (mut c, mut cr) = rig.connect();
+    assert_eq!(call(&mut c, &mut cr, "release shell")["ok"], true);
+    drop((c, cr));
+    assert!(
+        rig.wait_exit(6),
+        "released and only subscribed: perfd exits"
+    );
 }

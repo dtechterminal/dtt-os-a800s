@@ -64,8 +64,15 @@ pub fn handle(netd: &Netd, line: &str) -> (Value, bool) {
                 })
             }
         }
-        "home_set" => match (str_field("ssid"), str_field("passphrase")) {
-            (Some(s), Some(p)) => netd.home_set(s, p).map(|h| json!({"home": h})),
+        "home_set" => match (
+            str_field("ssid"),
+            str_field("passphrase"),
+            req.get("persist").map(Value::as_bool),
+        ) {
+            (_, _, Some(None)) => Err(("invalid_value", "persist must be true or false".into())),
+            (Some(s), Some(p), persist) => netd
+                .home_set(s, p, persist.flatten().unwrap_or(true))
+                .map(|h| json!({"home": h})),
             _ => Err(("invalid_value", "ssid and passphrase are required".into())),
         },
         "home_clear" => netd.home_clear().map(|h| json!({"home": h})),

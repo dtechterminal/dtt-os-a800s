@@ -381,6 +381,16 @@ impl Fakes {
             (Service::Perfd, "hold" | "release" | "arm" | "cancel" | "speed" | "lap") => {
                 json!({"ok": true})
             }
+            // perfd on demand: the supervisor starts it (`start:perfd`).
+            (Service::Supervisor, _) => {
+                let v: Value = serde_json::from_str(cmd).unwrap_or(Value::Null);
+                if v["op"] == "start" && v["name"] == "perfd" {
+                    self.down.retain(|s| *s != Service::Perfd);
+                    json!({"ok": true})
+                } else {
+                    json!({"ok": false, "error": "not_permitted"})
+                }
+            }
             (Service::Perfd, "line") => json!({"ok": true, "line": {"lat": 52.52, "lon": 13.405,
                                                  "heading_deg": 90.0, "width_m": 30.0}}),
             _ => json!({"ok": false, "error": "unknown command"}),
@@ -958,6 +968,64 @@ mod tests {
             snaps
                 .iter()
                 .all(|(_, sc)| matches!(sc, Screen::Performance(_)))
+        );
+    }
+
+    /// perfd runs on demand: opening Timing with perfd stopped asks the supervisor to start
+    /// it, then holds it; leaving releases the hold, so perfd idles out on its own.
+    #[test]
+    fn performance_starts_an_on_demand_perfd_and_holds_it() {
+        let mut s = sim();
+        s.fakes.borrow_mut().down.push(Service::Perfd);
+        // Menu → Device → More → Timing (as in sim/performance.script).
+        for k in [Key::K4, Key::K3, Key::K3, Key::K2] {
+            press(&mut s, k);
+            let t = s.t + 400;
+            s.advance(t);
+        }
+        assert!(matches!(s.shell.screen(), Screen::Performance(_)));
+        let start = r#"Supervisor {"op":"start","name":"perfd"}"#;
+        let cmds = |s: &Sim| s.fakes.borrow().commands.clone();
+        let c = cmds(&s);
+        let i = c.iter().position(|c| c == start).expect("asks start:perfd");
+        assert_eq!(c[i - 1], "Perfd hold shell 30", "{c:?}");
+        // perfd is up: the hold is tried again within a second or two and goes through.
+        let t = s.t + 2_000;
+        s.advance(t);
+        assert!(cmds(&s)[i + 1..].iter().any(|c| c == "Perfd hold shell 30"));
+        // Held: renewed every 10 s, and the supervisor is not asked again.
+        let t = s.t + 25_000;
+        s.advance(t);
+        let c = cmds(&s);
+        assert_eq!(c.iter().filter(|c| *c == start).count(), 1, "{c:?}");
+        let holds = c[i + 1..]
+            .iter()
+            .filter(|c| *c == "Perfd hold shell 30")
+            .count();
+        assert!((3..=4).contains(&holds), "{c:?}");
+        // perfd goes away while the screen shows (a crash): asked again, quietly held again.
+        s.fakes.borrow_mut().down.push(Service::Perfd);
+        let t = s.t + 12_000;
+        s.advance(t);
+        assert_eq!(cmds(&s).iter().filter(|c| *c == start).count(), 2);
+        assert!(!s.fakes.borrow().down.contains(&Service::Perfd));
+        // Leaving releases the hold; nothing more goes to perfd or the supervisor.
+        while matches!(s.shell.screen(), Screen::Performance(_)) {
+            press(&mut s, Key::K4);
+        }
+        let t = s.t + 1_500;
+        s.advance(t);
+        let n = cmds(&s).len();
+        assert_eq!(cmds(&s).last().unwrap(), "Perfd release shell");
+        let t = s.t + 30_000;
+        s.advance(t);
+        let c = cmds(&s);
+        assert!(
+            c[n..]
+                .iter()
+                .all(|c| !c.starts_with("Perfd") && !c.starts_with("Supervisor")),
+            "{:?}",
+            &c[n..]
         );
     }
 
