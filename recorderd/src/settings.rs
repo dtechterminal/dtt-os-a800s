@@ -282,7 +282,9 @@ static SPECS: &[Spec] = &[
     Spec {
         apply: "restart",
         help: Some(
-            "Resolution and frame rate of the front camera. Applies when recording restarts.",
+            "Resolution and frame rate of the front camera. Applies when the recorder next \
+             starts its pipeline. 1080p60 is smoother for close, fast motion; 4K reads plates \
+             further away.",
         ),
         ..spec(
             "front_mode",
@@ -297,7 +299,10 @@ static SPECS: &[Spec] = &[
     },
     Spec {
         unit: Some("Mbit/s"),
-        help: Some("Upper limit; heat lowers it further (both cameras)."),
+        help: Some(
+            "Upper limit, as the 4K value: 1440p uses 24/45 of it and 1080p60 20/45 \
+             (45 gives 24 and 20 Mbit/s). Heat lowers it further (both cameras).",
+        ),
         ..spec(
             "front_bitrate_mbps",
             "Video",
@@ -311,12 +316,17 @@ static SPECS: &[Spec] = &[
         "Front rate control",
         Kind::StrSet(RC),
     ),
-    spec(
-        "front_gop",
-        "Video",
-        "Front key-frame interval",
-        Kind::IntSet(&[(15, "0.5 s"), (30, "1 s"), (60, "2 s")]),
-    ),
+    Spec {
+        help: Some(
+            "The same time in every mode (frames are counted at 30 fps; 1080p60 doubles them).",
+        ),
+        ..spec(
+            "front_gop",
+            "Video",
+            "Front key-frame interval",
+            Kind::IntSet(&[(15, "0.5 s"), (30, "1 s"), (60, "2 s")]),
+        )
+    },
     spec(
         "front_qp_min",
         "Video",

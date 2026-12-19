@@ -176,6 +176,16 @@ Each repair is one `recover` activity entry.
 | 3 | 30 Mbit/s, 15 fps | 4 Mbit/s, 15 fps |
 | parking (any step, capped) | ≤ 8 Mbit/s, ≤ 15 fps | ≤ 4 Mbit/s, 15 fps |
 
+The front column is in 4K30 terms. Other front modes scale it (`FrontConfig::scale_bitrate`,
+`scale_fps`; tests `heat_steps_per_mode`): bit rate × the mode's normal rate / 45 Mbit/s, frame
+rate × the mode's rate / 30, never above the sensor or below 15 fps. 1080p60 (normal 20
+Mbit/s, GOP 60 = 1 s): step 0 20 Mbit/s 60 fps, step 1 17.8 Mbit/s 60 fps, step 2 13.3 Mbit/s
+60 fps, step 3 13.3 Mbit/s 30 fps, parking 3.6 Mbit/s 30 fps. 1080p60 moves half the pixels of
+4K30 (124 against 249 Mpixel/s), so it keeps 60 fps one step longer than 4K keeps 30. The
+sensor and ISP keep the mode's rate at every step; a lower encode rate re-binds the encoder's
+source so MI_SYS drops the frames (`pipeline::set_rate`; not yet run on the camera). The rear
+stays 1080p30 (D18), and the front low stream (live view, phone) stays at 30 fps in every mode.
+
 From docs/research/picture-quality.md §5 (front resolution and parking time-lapse changes need
 the real VENC and are not modelled). The rear never goes below 15 fps or 0 bit/s; there is no
 setting, command or heat action that turns it off. If the rear (or any configured stream)
@@ -377,8 +387,8 @@ the user's ceiling; the rear never drops below 2 Mbit/s and has no off switch (D
 
 | Group | Setting | Apply | How |
 |---|---|---|---|
-| Video | `front_mode` (2160p30, 1440p30, 1080p60) | restart | sensor mode at bring-up |
-| Video | `front_bitrate_mbps` (8–80, default 45), `front_rate_control` (vbr/cbr/avbr), `front_gop` (15/30/60), `front_qp_min`/`front_qp_max` | live | `MI_VENC_SetChnAttr` rate control |
+| Video | `front_mode` (2160p30 default, 1440p30, 1080p60) | restart | sensor mode at recorderd's next pipeline start (its own restart, never cardv's); the stock recorder has no 60 fps mode, so Phase 1 does not offer it |
+| Video | `front_bitrate_mbps` (8–80, default 45), `front_rate_control` (vbr/cbr/avbr), `front_gop` (15/30/60), `front_qp_min`/`front_qp_max` | live | `MI_VENC_SetChnAttr` rate control. Bit rate in 4K30 terms and GOP in 30 fps frames, scaled to the running mode (1080p60: 45 → 20 Mbit/s, GOP 30 → 60 frames = 1 s) |
 | Video | `front_mirror`, `front_flip` | live | `MI_SNR_SetOrien` |
 | Video | `rear_bitrate_mbps` (2–16, default 8), `rear_rate_control`, `rear_gop` (25/50), `rear_mirror` | live (while the rear runs) | VENC 1, DIVP mirror |
 | Picture | `picture_preset` (stock/sharper/night/custom) | live | sets the values below; changing one of them makes it `custom` |
