@@ -556,7 +556,8 @@ data class SpeedcamVoiceStatus(
 object SpeedcamLimits {
     /** The gzipped document. The camera takes 2 MiB; the phone stays under 2 MB. */
     const val MAX_GZIP_BYTES = 2_000_000
-    const val MAX_CAMERAS = 200_000
+    /** The camera's cap (dtt_core::speedcams::MAX_CAMERAS, sized by its memory). */
+    const val MAX_CAMERAS = 50_000
     /** Camera ids: 1–64 bytes (UTF-8). */
     const val MAX_ID_BYTES = 64
     const val MIN_LIMIT_KMH = 1

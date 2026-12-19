@@ -316,7 +316,7 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         SettingSpec(FakeSettingIds.VOICE_DETER, "Voice", "Warn when bumped while parked", "Says \"This vehicle is being recorded\"", SettingType.BOOL, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SPEEDCAM_ALERTS, "Speed cameras", "Speed camera alerts", "The camera says how far the next camera is, sooner at higher speed, then at 200, 100 and 10 m",
             SettingType.ENUM, onOff, apply = ApplyMode.LIVE),
-        SettingSpec(FakeSettingIds.SPEEDCAM_VOLUME, "Speed cameras", "Alert volume", "0 shows the alert on the camera's screen only", SettingType.ENUM,
+        SettingSpec(FakeSettingIds.SPEEDCAM_VOLUME, "Speed cameras", "Alert volume", "Never louder than the camera's speaker volume. With the speaker off, alerts are on the screen only", SettingType.ENUM,
             (0..100 step 10).map { SettingOption("$it", if (it == 0) "Screen only" else "$it %") }, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SPEEDCAM_TYPES, "Speed cameras", "Which cameras", null, SettingType.ENUM,
             listOf(SettingOption("ALL", "All cameras"), SettingOption("NO_MOBILE", "Not mobile or other"), SettingOption("SPEED_ONLY", "Speed cameras only")), apply = ApplyMode.LIVE),
