@@ -83,6 +83,7 @@ mi_api! {
     MI_SNR_SetOrien(u32, u8, u8);
     MI_SNR_GetPadInfo(u32, *mut SnrPad);
     MI_SNR_GetPlaneInfo(u32, u32, *mut SnrPlane);
+    MI_SNR_GetAnadecSrcAttr(u32, u32, *mut c_void);
     MI_SNR_Enable(u32);
     MI_SNR_Disable(u32);
     // VIF

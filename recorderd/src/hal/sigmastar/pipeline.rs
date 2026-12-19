@@ -843,6 +843,7 @@ pub fn start_rear(a: &Api, cfg: &RearConfig) -> io::Result<()> {
 fn start_rear_inner(a: &Api, cfg: &RearConfig) -> io::Result<()> {
     let plane = enable_decoder(a, 1, cfg.mode)?;
     enable_vif(a, 1, 2, 8, vif_work::RGB_FRAME, &plane)?;
+    log_anadec(a);
     let capt = plane.capt;
     let d = DivpChn {
         max_w: u32::from(capt.w),
@@ -890,6 +891,24 @@ fn start_rear_inner(a: &Api, cfg: &RearConfig) -> io::Result<()> {
         add_jpeg(a, chn::JPEG_REAR, divp, cfg.width, cfg.height, fps);
     }
     Ok(())
+}
+
+/// Reads the analog decoder's source attributes after the rear VIF set-up, as cardv's
+/// `vifInit` does (`MI_SNR_GetAnadecSrcAttr(pad 1, plane 0, ..)`, its first word checked), and
+/// logs them: CAMERA-ISSUES R7 lead. The structure is not known; cardv's is at most 56 bytes, the
+/// buffer is far larger. Never fatal.
+fn log_anadec(a: &Api) {
+    let mut buf = [0u8; 256];
+    // SAFETY: getter into a zeroed buffer larger than the library's structure.
+    let r = unsafe { (a.MI_SNR_GetAnadecSrcAttr)(1, 0, buf.as_mut_ptr().cast()) };
+    let words: Vec<String> = buf[..64]
+        .chunks(4)
+        .map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w[2], w[3]])))
+        .collect();
+    eprintln!(
+        "recorderd: rear MI_SNR_GetAnadecSrcAttr = {r:#x}: {}",
+        words.join(" ")
+    );
 }
 
 /// Tears the rear path down (errors ignored).

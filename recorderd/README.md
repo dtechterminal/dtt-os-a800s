@@ -494,7 +494,11 @@ but `MI_AI_GetFrame` returned no frame in 20 s: the output port had no user dept
 (`usrDepth 0`, `TotalReadFrmCnt 0`). cardv's sequence (disassembly: `audioInOpen`,
 `initAudioEncoder`) is `MI_AI_InitDev(NULL)`, `SetPubAttr`, `GetPubAttr`, `Enable`,
 `MI_SYS_SetChnOutputPortDepth`, `EnableChn`, then optional resampling, VQE and
-`SetVqeVolume`; recorderd now does the same up to `EnableChn` (depth 4 of 8). Not yet rerun.
+`SetVqeVolume`; recorderd now does the same up to `EnableChn` (depth 4 of 8). run21: the depth
+took (`usrDepth 4`), the device still reads nothing (`TotalReadFrmCnt 0`). One difference left:
+cardv runs with `LD_LIBRARY_PATH=/customer/.vendor/lib`, so libmi_ai loads its VQE library
+(`libAPC_LINUX.so`: "_MI_AI_OpenVqeLib: success"); hw-test ran without it ("Can not load").
+The lab `recorderd` service sets that variable; the next run checks it.
 Teardown runs only after a successful start: disabling a device that was never enabled
 segfaults libmi_ai (run15/run16). The stock firmware encodes AAC with fdk-aac, whose licence is not MIT, Apache or BSD, so it
 cannot be used. recorderd records PCM (`sowt`, 16 kHz mono, about 256 kbit/s) by default on the
