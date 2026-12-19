@@ -13,8 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dtt_core::encoding::{b64u, unb64u};
 use dtt_core::incident::ManifestEnvelope;
 use dtt_core::media::{
-    Camera, Category, ClipName, FolderKind, MediaPath, camera_folder, downsample, is_gps_log_name,
-    parse_gps_log,
+    CLIP_EXTENSIONS, Camera, Category, ClipName, FolderKind, MediaPath, camera_folder, downsample,
+    is_gps_log_name, parse_gps_log,
 };
 use dtt_core::time::format_rfc3339;
 use hyper::body::{Bytes, Incoming};
@@ -43,7 +43,7 @@ pub const MAX_PAUSE: Duration = Duration::from_secs(30);
 /// Delete and not-event batches.
 pub const MAX_BATCH: usize = 500;
 
-fn sd_ok(v1: &V1) -> Result<(), ApiError> {
+pub(crate) fn sd_ok(v1: &V1) -> Result<(), ApiError> {
     if v1.dev.sd_mounted() {
         Ok(())
     } else {
@@ -220,6 +220,10 @@ fn clip_json(v1: &V1, sd: &Path, c: &Clip, recording: bool) -> Value {
     if let Some(d) = duration {
         o["duration_s"] = json!((d * 1000.0).round() / 1000.0);
     }
+    if v1.has("telemetry") {
+        let rel = dtt_core::telemetry::sidecar_path(c.category, &c.name.base());
+        o["telemetry"] = json!(sd.join(rel).exists());
+    }
     if let Some(r) = reason {
         o["reason"] = json!(r);
     }
@@ -359,7 +363,29 @@ fn delete_one(
     for p in companions(sd, cat, name) {
         let _ = std::fs::remove_file(p);
     }
+    drop_telemetry_if_last(sd, cat, name);
     Ok(())
+}
+
+/// Removes the clip's telemetry sidecar once its last recording is gone (API.md §8.5).
+fn drop_telemetry_if_last(sd: &Path, cat: Category, name: &str) {
+    let Ok(c) = ClipName::parse(name) else {
+        return;
+    };
+    let base = c.base();
+    let left = [Camera::Front, Camera::Rear].iter().any(|cam| {
+        CLIP_EXTENSIONS.iter().any(|ext| {
+            sd.join(cat.folder())
+                .join(cam.folder())
+                .join(format!("{base}{}.{ext}", cam.letter()))
+                .exists()
+        })
+    });
+    // Only its own path: a same-key sidecar elsewhere belongs to a copy that still exists
+    // (perfd's cleanup removes true orphans).
+    if !left {
+        let _ = std::fs::remove_file(sd.join(dtt_core::telemetry::sidecar_path(cat, &base)));
+    }
 }
 
 /// `POST /api/v1/files/delete {"paths", "ids", "include_protected"}`.

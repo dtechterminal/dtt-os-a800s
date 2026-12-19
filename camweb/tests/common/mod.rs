@@ -147,6 +147,8 @@ pub struct Opts {
     pub phase1: bool,
     /// Where the hotspot details come from (`None`: the mock's).
     pub hotspot: Option<Arc<dyn HotspotSource>>,
+    /// Run perfd with a simulated GPS at this speed (Performance mode and telemetry).
+    pub performance: Option<f64>,
 }
 
 impl Default for Opts {
@@ -155,6 +157,7 @@ impl Default for Opts {
             max_viewers: 2,
             phase1: false,
             hotspot: None,
+            performance: None,
         }
     }
 }
@@ -171,6 +174,12 @@ pub fn test_server_opts(o: Opts) -> TestServer {
         cfg.features = FEATURES_PHASE1.to_vec();
     }
     cfg.hotspot_source = o.hotspot;
+    if let Some(speed) = o.performance {
+        cfg.enable_performance(camweb::v1::performance::PerfdCfg {
+            socket: dir.path().join("perfd.sock"),
+            mock_speed: Some(speed),
+        });
+    }
     cfg.display_file = Some(dir.path().join("display.json"));
     // Absent until a test writes it, as on today's camera (see [`TestServer::voice_builtin`]).
     cfg.voice_builtin = Some(dir.path().join("pkg-voice-en.dttvoice"));
