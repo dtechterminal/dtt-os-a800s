@@ -428,6 +428,47 @@ fn lab_recorder_services_file_parses() {
     );
 }
 
+/// Lab image A (DTT_LAB_MI_TRACE=1 with DTT_LAB_GPS_MUX=1): post-build.sh's two seds on the
+/// cardv service must both match the overlay, and the result must still parse.
+#[test]
+fn lab_mi_trace_and_gps_mux_edit_cardv() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let text =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/etc/dtt/services.toml")).unwrap();
+    let post = std::fs::read_to_string(format!("{os}/post-build.sh")).unwrap();
+    let edits = [
+        (
+            r#"exec = ["/bin/sh", "/usr/sbin/dtt-watermark","#,
+            r#"exec = ["/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bin/sh", "/usr/sbin/dtt-watermark","#,
+        ),
+        (
+            r#""/usr/bin/cardv-wrapper", "--bringup""#,
+            r#""/usr/bin/cardv-wrapper", "--gps-mux", "--bringup""#,
+        ),
+    ];
+    let mut out = text.clone();
+    for (from, to) in edits {
+        // The same expressions as post-build.sh's (sed escapes only the bracket).
+        assert!(post.contains(&from.replace('[', r"\[")), "{from}");
+        assert!(post.contains(to), "{to}");
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        out = out.replace(from, to);
+    }
+    let c = Config::parse(&out).unwrap();
+    let cardv = c.services.iter().find(|s| s.name == "cardv").unwrap();
+    assert_eq!(
+        cardv.exec[..5],
+        [
+            "/bin/sh",
+            "/usr/sbin/dtt-lab-mitrace",
+            "/bin/sh",
+            "/usr/sbin/dtt-watermark",
+            "/usr/bin/cardv-wrapper"
+        ]
+    );
+    assert_eq!(cardv.exec[5], "--gps-mux");
+}
+
 #[test]
 fn control_rules_limit_unprivileged_callers() {
     let cfg = Config::parse(

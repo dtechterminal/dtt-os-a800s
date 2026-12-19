@@ -6,7 +6,8 @@
 #   DTT_DEBUG_SDLOG=1 os/build.sh   # debug image: boot log on the SD card (README)
 #
 # Output: os/out/ (images, sizes.txt, licence manifest). Buildroot's own output
-# and download cache live in the Docker volume dtt-os-br (case-sensitive, fast).
+# and download cache live in the Docker volume dtt-os-br (case-sensitive, fast;
+# DTT_BR_VOLUME names another).
 set -eu
 cd "$(dirname "$0")"
 OS_DIR=$(pwd)
@@ -17,7 +18,9 @@ BR_VERSION=2026.11
 BR_SHA256=55ca95e9c864403ebd87e346110a68d8c079644e9922cd886872674e4797d616
 TARGET=armv7-unknown-linux-musleabihf
 IMAGE=dtt-os-buildroot:${BR_VERSION}
-VOLUME=dtt-os-br
+# DTT_BR_VOLUME: another Buildroot volume, e.g. a fresh one for a lab build (a lab build in a
+# volume that last built a normal image stops at "dropbear is not built").
+VOLUME=${DTT_BR_VOLUME:-dtt-os-br}
 
 BINS="$OS_DIR/out/bins"
 mkdir -p "$BINS" "$OS_DIR/out"
@@ -61,6 +64,16 @@ if [ "$DTT_LAB_RECORDER" = 1 ] && [ "$DTT_LAB_GPS_MUX" = 1 ]; then
 	echo "DTT_LAB_RECORDER and DTT_LAB_GPS_MUX exclude each other (no cardv to give the mux to)" >&2
 	exit 2
 fi
+# cardv starts with the MI call tracer preloaded (lab images only, os/README.md).
+DTT_LAB_MI_TRACE=${DTT_LAB_MI_TRACE:-0}
+if [ "$DTT_LAB_MI_TRACE" = 1 ] && [ "$DTT_DEBUG_LAB" != 1 ]; then
+	echo "DTT_LAB_MI_TRACE needs DTT_DEBUG_LAB_DIR" >&2
+	exit 2
+fi
+if [ "$DTT_LAB_MI_TRACE" = 1 ] && [ "$DTT_LAB_RECORDER" = 1 ]; then
+	echo "DTT_LAB_MI_TRACE traces cardv; DTT_LAB_RECORDER has none (trace recorderd by hand)" >&2
+	exit 2
+fi
 
 docker build -q -t "$IMAGE" docker >/dev/null
 docker volume create "$VOLUME" >/dev/null
@@ -81,4 +94,5 @@ docker run --rm \
 	-e DTT_DEBUG_LAB="$DTT_DEBUG_LAB" \
 	-e DTT_LAB_GPS_MUX="$DTT_LAB_GPS_MUX" \
 	-e DTT_LAB_RECORDER="$DTT_LAB_RECORDER" \
+	-e DTT_LAB_MI_TRACE="$DTT_LAB_MI_TRACE" \
 	"$IMAGE" sh /os/docker/inside.sh
