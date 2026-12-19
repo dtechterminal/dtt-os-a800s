@@ -151,6 +151,8 @@ pub struct Opts {
     pub performance: Option<f64>,
     /// recorderd's socket: recorderd is the recorder (camweb -recorderd).
     pub recorderd: Option<PathBuf>,
+    /// perfd as configured here instead (the camera's on-demand perfd, for one).
+    pub perfd: Option<camweb::v1::performance::PerfdCfg>,
 }
 
 impl Default for Opts {
@@ -161,6 +163,7 @@ impl Default for Opts {
             hotspot: None,
             performance: None,
             recorderd: None,
+            perfd: None,
         }
     }
 }
@@ -181,10 +184,14 @@ pub fn test_server_opts(o: Opts) -> TestServer {
         cfg.enable_performance(camweb::v1::performance::PerfdCfg {
             socket: dir.path().join("perfd.sock"),
             mock_speed: Some(speed),
+            supervisor: None,
         });
     }
     if let Some(sock) = o.recorderd.clone() {
         cfg.enable_recorderd(sock);
+    }
+    if let Some(p) = o.perfd {
+        cfg.enable_performance(p);
     }
     cfg.display_file = Some(dir.path().join("display.json"));
     // Absent until a test writes it, as on today's camera (see [`TestServer::voice_builtin`]).

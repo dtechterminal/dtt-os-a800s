@@ -167,11 +167,18 @@ impl V1Config {
             .collect();
     }
 
-    /// Serves Performance mode and telemetry from `perfd` (adds both features).
+    /// Serves Performance mode and telemetry from `perfd` (adds both features). A perfd
+    /// started on demand ([`performance::PerfdCfg::supervisor`]) writes no telemetry sidecars,
+    /// so only `performance` is added then.
     pub fn enable_performance(&mut self, perfd: performance::PerfdCfg) {
+        let on_demand = perfd.supervisor.is_some();
         self.perfd = Some(perfd);
         let mut want = self.features.clone();
-        want.extend(performance::FEATURES);
+        want.extend(
+            performance::FEATURES
+                .iter()
+                .filter(|f| !on_demand || **f == "performance"),
+        );
         self.features = FEATURES_ALL
             .iter()
             .copied()
@@ -283,6 +290,8 @@ pub struct V1 {
     pub throttled: AtomicBool,
     /// Simulated recorder SD write latency (mock); Phase 1 has no source for it.
     pub sd_latency_ms: AtomicU64,
+    /// The link to perfd ([`performance`]).
+    pub perf_link: performance::Link,
     /// Treat loopback connections as hotspot connections (tests turn this off).
     pub loopback_is_hotspot: AtomicBool,
     pub started: Instant,
@@ -374,6 +383,7 @@ impl V1 {
             downloads: AtomicUsize::new(0),
             throttled: AtomicBool::new(false),
             sd_latency_ms: AtomicU64::new(0),
+            perf_link: performance::Link::default(),
             loopback_is_hotspot: AtomicBool::new(true),
             started: Instant::now(),
             fw_version,

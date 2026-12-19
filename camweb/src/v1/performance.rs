@@ -6,14 +6,21 @@
 //!   `?performance=1`. While such connections exist, or a Performance endpoint was used in the
 //!   last minute, the link sends `hold camweb 30` every 10 s, so perfd runs the GPS at 10 Hz
 //!   only while someone looks.
-//! - Commands open a short connection per request (perfd answers one JSON line).
+//! - On demand ([`PerfdCfg::supervisor`], the camera): perfd is not started at boot. While
+//!   Performance is wanted (the cases above, or perfd reports an armed test or a lap session)
+//!   and perfd's socket does not answer, camweb asks the supervisor `start:perfd`; otherwise the
+//!   link lets go of perfd, which exits on its own when idle (`perfd run --idle-exit-s`). The
+//!   section reads `inactive` while perfd is stopped that way, and `unavailable` only when it
+//!   could not be started.
+//! - Commands open a short connection per request (perfd answers one JSON line); on demand a
+//!   command first starts perfd when its socket does not answer.
 //! - Results and telemetry are read from the SD card directly ([`perf::store`],
 //!   [`dtt_core::telemetry`]); exports are made here.
 //! - In mock mode perfd and its simulated GPS run in this process.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -33,6 +40,15 @@ use crate::logx::log;
 use crate::router::Req;
 use crate::state::AppState;
 
+/// perfd's socket on the camera (services.toml).
+pub const PERFD_SOCKET: &str = "/tmp/perfd.sock";
+/// dtt-supervisor's control socket (supervisor/README.md "Control socket").
+pub const SUPERVISOR_SOCKET: &str = "/run/dtt/supervisor.sock";
+/// How long a command waits for an on-demand perfd to answer after asking for its start.
+const START_WAIT: Duration = Duration::from_secs(5);
+/// Asked for a start this long ago with no answer since: the section says `unavailable`.
+const START_GIVE_UP: Duration = Duration::from_secs(10);
+
 /// Where perfd is.
 #[derive(Debug, Clone)]
 pub struct PerfdCfg {
@@ -40,21 +56,47 @@ pub struct PerfdCfg {
     pub socket: PathBuf,
     /// Mock mode: run perfd with a simulated GPS at this speed (1.0 = real time).
     pub mock_speed: Option<f64>,
+    /// On demand: the supervisor's control socket, asked `{"op":"start","name":"perfd"}`
+    /// (rule `start:perfd`) when Performance is wanted and perfd does not answer. Such a perfd
+    /// writes no telemetry sidecars, so only the `performance` feature is offered.
+    pub supervisor: Option<PathBuf>,
 }
 
 /// Features this module serves.
 pub const FEATURES: [&str; 2] = ["performance", "telemetry"];
+
+/// The link thread's state, shared with the request handlers ([`V1::perf_link`]).
+#[derive(Debug, Default)]
+pub struct Link {
+    /// The link holds a subscription to perfd right now.
+    connected: AtomicBool,
+    /// perfd's last section had an armed or running test or a lap session.
+    busy: AtomicBool,
+    /// When the supervisor was last asked to start perfd (ms since [`epoch`], 0 = never).
+    asked_ms: AtomicU64,
+    /// A start request failed and was logged (logged again only after one succeeds).
+    warned: AtomicBool,
+}
 
 fn epoch() -> Instant {
     static E: OnceLock<Instant> = OnceLock::new();
     *E.get_or_init(Instant::now)
 }
 
-/// Seconds (since process start) of the last Performance request.
+/// Seconds (since [`epoch`]) of the last Performance request, plus 1 (0: none yet).
 static LAST_USE: AtomicU64 = AtomicU64::new(0);
 
 fn used() {
     LAST_USE.store(epoch().elapsed().as_secs() + 1, Ordering::Relaxed);
+}
+
+/// Someone looks at Performance: an events connection with `?performance=1`, or a Performance
+/// endpoint used in the last minute.
+fn watching(v1: &V1) -> bool {
+    // 0: never used (not "used at second 0", which held perfd for camweb's first minute).
+    let last = LAST_USE.load(Ordering::Relaxed);
+    v1.lock().hub.performance_listeners() > 0
+        || (last != 0 && epoch().elapsed().as_secs() < last + 60)
 }
 
 /// Starts the link (and, in mock mode, perfd with its simulator).
@@ -81,6 +123,7 @@ pub fn start(v1: &Arc<V1>) {
                     powerd_socket: None,
                     socket_mode: 0o600,
                     socket_group: None,
+                    idle_exit_s: 0,
                 };
                 std::thread::spawn(move || match perf::daemon::Daemon::new(opts) {
                     Ok(mut d) => d.run(&stop),
@@ -91,19 +134,82 @@ pub fn start(v1: &Arc<V1>) {
         }
     }
     let v1 = v1.clone();
-    std::thread::spawn(move || link(&v1, &cfg.socket));
+    std::thread::spawn(move || link(&v1, &cfg));
 }
 
-fn unavailable_section() -> PerformanceSection {
+/// The section while perfd does not run: `state` alone (the newest result id stays).
+fn placeholder(state: &str) -> PerformanceSection {
     PerformanceSection {
-        state: Some("unavailable".into()),
+        state: Some(state.into()),
         ..Default::default()
     }
 }
 
-fn link(v1: &Arc<V1>, sock: &std::path::Path) {
-    let mut announced_down = false;
+fn unavailable_section() -> PerformanceSection {
+    placeholder("unavailable")
+}
+
+/// Asks the supervisor to start perfd, at most once every 2 s. Returns whether it said yes
+/// (or a request is still within those 2 s).
+fn ask_start(v1: &V1, supervisor: &Path) -> bool {
+    let lk = &v1.perf_link;
+    let now = epoch().elapsed().as_millis() as u64 + 1;
+    let last = lk.asked_ms.load(Ordering::Relaxed);
+    if last != 0 && now < last + 2000 {
+        return true;
+    }
+    lk.asked_ms.store(now, Ordering::Relaxed);
+    let reply = (|| -> std::io::Result<String> {
+        let mut s = UnixStream::connect(supervisor)?;
+        s.set_read_timeout(Some(Duration::from_secs(2)))?;
+        s.set_write_timeout(Some(Duration::from_secs(2)))?;
+        s.write_all(b"{\"op\":\"start\",\"name\":\"perfd\"}\n")?;
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line)?;
+        Ok(line)
+    })();
+    let ok = reply
+        .as_deref()
+        .ok()
+        .and_then(|l| serde_json::from_str::<Value>(l).ok())
+        .is_some_and(|v| v["ok"] == true);
+    if ok {
+        if lk.warned.swap(false, Ordering::Relaxed) {
+            log("performance: the supervisor starts perfd again");
+        }
+    } else if !lk.warned.swap(true, Ordering::Relaxed) {
+        let why = match reply {
+            Ok(l) => l.trim().to_owned(),
+            Err(e) => format!("{}: {e}", supervisor.display()),
+        };
+        log(&format!("performance: start:perfd failed: {why}"));
+    }
+    ok
+}
+
+fn link(v1: &Arc<V1>, cfg: &PerfdCfg) {
+    let lk = &v1.perf_link;
+    let sock = cfg.socket.as_path();
+    // What the section says while there is no subscription ("" = perfd's own section).
+    let mut shown = "";
+    let show = |state: &'static str, shown: &mut &'static str| {
+        if *shown != state {
+            *shown = state;
+            v1.set_status(Status {
+                performance: Some(placeholder(state)),
+                ..Default::default()
+            });
+        }
+    };
+    let mut down_since: Option<Instant> = None;
     loop {
+        if cfg.supervisor.is_some() && !watching(v1) && !lk.busy.load(Ordering::Relaxed) {
+            // Not wanted: no subscription, so an on-demand perfd exits when idle.
+            down_since = None;
+            show("inactive", &mut shown);
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
         let conn = UnixStream::connect(sock).and_then(|s| {
             s.set_read_timeout(Some(Duration::from_secs(1)))?;
             Ok(s)
@@ -111,27 +217,37 @@ fn link(v1: &Arc<V1>, sock: &std::path::Path) {
         let mut s = match conn {
             Ok(s) => s,
             Err(_) => {
-                if !announced_down {
-                    announced_down = true;
-                    v1.set_status(Status {
-                        performance: Some(unavailable_section()),
-                        ..Default::default()
-                    });
+                let since = *down_since.get_or_insert_with(Instant::now);
+                match &cfg.supervisor {
+                    Some(sup) => {
+                        ask_start(v1, sup);
+                        if since.elapsed() >= START_GIVE_UP {
+                            show("unavailable", &mut shown);
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    None => {
+                        show("unavailable", &mut shown);
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
                 }
-                std::thread::sleep(Duration::from_secs(2));
                 continue;
             }
         };
-        announced_down = false;
+        down_since = None;
         if s.write_all(b"subscribe live\n").is_err() {
             continue;
         }
         let Ok(rs) = s.try_clone() else { continue };
         let mut r = BufReader::new(rs);
+        shown = "";
+        lk.connected.store(true, Ordering::Relaxed);
         let mut last_hold: Option<Instant> = None;
         loop {
-            let watching = v1.lock().hub.performance_listeners() > 0
-                || epoch().elapsed().as_secs() < LAST_USE.load(Ordering::Relaxed) + 60;
+            let watching = watching(v1);
+            if cfg.supervisor.is_some() && !watching && !lk.busy.load(Ordering::Relaxed) {
+                break;
+            }
             if watching && last_hold.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
                 if s.write_all(b"hold camweb 30\n").is_err() {
                     break;
@@ -150,8 +266,23 @@ fn link(v1: &Arc<V1>, sock: &std::path::Path) {
                 Err(_) => break,
             }
         }
+        lk.connected.store(false, Ordering::Relaxed);
+        lk.busy.store(false, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// A test is armed or running, or a lap session is open: the link keeps perfd (and its
+/// `performance_result` events) while nobody looks.
+fn section_busy(p: &PerformanceSection) -> bool {
+    matches!(
+        p.state.as_deref(),
+        Some("waiting" | "armed" | "running" | "done")
+    ) || p
+        .lap
+        .as_ref()
+        .and_then(|l| l.state.as_deref())
+        .is_some_and(|s| s != "off")
 }
 
 fn on_line(v1: &V1, line: &str) {
@@ -163,6 +294,7 @@ fn on_line(v1: &V1, line: &str) {
             if let Ok(p) =
                 serde_json::from_value::<PerformanceSection>(v["data"]["performance"].clone())
             {
+                v1.perf_link.busy.store(section_busy(&p), Ordering::Relaxed);
                 v1.set_status(Status {
                     performance: Some(p),
                     ..Default::default()
@@ -189,8 +321,8 @@ fn on_line(v1: &V1, line: &str) {
 fn call(v1: &V1, cmd: &str) -> Result<Value, ApiError> {
     used();
     let down = || ApiError::new(503, "unavailable", "the Performance service is not running");
-    let sock = v1.cfg.perfd.as_ref().ok_or_else(down)?.socket.clone();
-    let mut s = UnixStream::connect(&sock).map_err(|_| down())?;
+    let cfg = v1.cfg.perfd.as_ref().ok_or_else(down)?;
+    let mut s = connect(v1, cfg).ok_or_else(down)?;
     s.set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|_| down())?;
     s.write_all(format!("{cmd}\n").as_bytes())
@@ -217,6 +349,24 @@ fn call(v1: &V1, cmd: &str) -> Result<Value, ApiError> {
     })
 }
 
+/// Connects to perfd; on demand, asks the supervisor to start it first when its socket does
+/// not answer, and waits up to [`START_WAIT`] for it.
+fn connect(v1: &V1, cfg: &PerfdCfg) -> Option<UnixStream> {
+    if let Ok(s) = UnixStream::connect(&cfg.socket) {
+        return Some(s);
+    }
+    let sup = cfg.supervisor.as_ref()?;
+    let end = Instant::now() + START_WAIT;
+    while Instant::now() < end {
+        ask_start(v1, sup);
+        std::thread::sleep(Duration::from_millis(100));
+        if let Ok(s) = UnixStream::connect(&cfg.socket) {
+            return Some(s);
+        }
+    }
+    None
+}
+
 fn need(v1: &V1) -> Result<(), ApiError> {
     v1.need("performance")
 }
@@ -234,6 +384,18 @@ fn body_json<T: for<'de> Deserialize<'de>>(req: &Req) -> Result<Option<T>, ApiEr
 pub fn section(s: &AppState, _: &Req) -> HResult {
     need(&s.v1)?;
     used();
+    // On demand, the first look starts perfd: wait a little for its own section.
+    if s.v1
+        .cfg
+        .perfd
+        .as_ref()
+        .is_some_and(|c| c.supervisor.is_some())
+    {
+        let end = Instant::now() + Duration::from_secs(3);
+        while !s.v1.perf_link.connected.load(Ordering::Relaxed) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     let p =
         s.v1.full_status()
             .performance
