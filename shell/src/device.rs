@@ -345,6 +345,8 @@ pub struct UnixCtl {
     pub recorderd: PathBuf,
     /// powerd's socket.
     pub powerd: PathBuf,
+    /// The netd feed.
+    pub netd: PathBuf,
 }
 
 /// Sends one line and reads one JSON line back (2 s timeout).
@@ -364,6 +366,7 @@ impl Ctl for UnixCtl {
             Service::Camweb => &self.camweb,
             Service::Recorderd => &self.recorderd,
             Service::Powerd => &self.powerd,
+            Service::Netd => &self.netd,
         };
         request(p, cmd)
     }
@@ -521,6 +524,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
         camweb: cfg.camweb_ctl.clone(),
         recorderd: cfg.recorderd.clone(),
         powerd: cfg.powerd.clone(),
+        netd: cfg.netd.clone(),
     };
     let mut shell = Shell::new(
         Box::new(display),
@@ -656,7 +660,19 @@ mod tests {
         let ev = parse_events(&raw);
         assert_eq!(ev[0], (1, 60, 1));
         assert_eq!(ev[1], (0, 0, 0));
-        assert_eq!(map_key(&Settings::default().keymap, 60), Some(Key::K2));
+        assert_eq!(map_key(&Settings::default().keymap, 103), Some(Key::K2));
+        // The camera's buttons, left to right, then power (docs/CAMERA-ISSUES.md U3).
+        let km = Settings::default().keymap;
+        let order: Vec<Option<Key>> = [139, 103, 108, 28, 116]
+            .iter()
+            .map(|c| map_key(&km, *c))
+            .collect();
+        assert_eq!(
+            order,
+            [Key::K1, Key::K2, Key::K3, Key::K4, Key::Power]
+                .map(Some)
+                .to_vec()
+        );
         assert!(input_name_matches("soc:adc-keys\n", "adc-keys"));
         assert!(input_name_matches("adc-keys", "adc-keys"));
         assert!(!input_name_matches("soc:adc-keys-extra", "adc-keys"));

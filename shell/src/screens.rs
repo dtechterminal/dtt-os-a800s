@@ -262,6 +262,8 @@ pub struct Driving {
     pub banner: Option<Banner>,
     /// Minimal view (UI-4): no status pills except REC.
     pub minimal: bool,
+    /// Camera clock `HH:MM`; `None` when the clock is not set.
+    pub clock: Option<String>,
 }
 
 /// The driving overlay (transparent background, video below).
@@ -296,9 +298,18 @@ pub fn driving(d: &Driving, keys: Option<&[Option<Soft>; 4]>) -> Vec<Widget> {
         pill(x, y, &p, &mut out);
     }
     if !d.minimal {
-        // Right side, right to left: temperature, Wi-Fi, GPS.
+        // Right side, right to left: clock, temperature, Wi-Fi, GPS.
         let mut rx = W - 16;
         let mut right = Vec::new();
+        if let Some(c) = &d.clock {
+            right.push(PillSpec {
+                dot: None,
+                icon: None,
+                text: c.clone(),
+                bg: PILL,
+                fg: WHITE,
+            });
+        }
         if let Some((t, warn)) = d.temp {
             right.push(PillSpec {
                 dot: None,
@@ -1022,6 +1033,7 @@ mod tests {
                 text: "x".repeat(200),
             }),
             minimal: false,
+            clock: Some("23:59".into()),
         };
         inside(&driving(
             &d,

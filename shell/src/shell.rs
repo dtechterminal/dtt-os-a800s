@@ -25,6 +25,8 @@ pub enum Service {
     Recorderd,
     /// powerd's socket (CONTRACTS.md).
     Powerd,
+    /// The netd feed (proposed `/tmp/netd.sock`; Phase 1: stockbridge): `wifi-details`.
+    Netd,
 }
 
 /// One-line commands with one JSON line back.
@@ -246,7 +248,9 @@ pub struct Shell {
     powerd_settings: Value,
     passphrase: Option<String>,
     pair_code: Option<String>,
+    pair_ssid: Option<String>,
     pair_cancelled: bool,
+    clock: Option<String>,
     /// Lines describing what happened (simulator trace).
     pub log: Vec<String>,
 }
@@ -294,7 +298,9 @@ impl Shell {
             powerd_settings: Value::Null,
             passphrase: None,
             pair_code: None,
+            pair_ssid: None,
             pair_cancelled: false,
+            clock: None,
             log: Vec::new(),
         }
     }
@@ -616,6 +622,7 @@ impl Shell {
             .and_then(|r| r.since.as_deref())
             .and_then(parse_rfc3339)
             .map(|s| (self.now.unix_s - s).max(0));
+        self.clock = clock_text(self.now.unix_s);
     }
 
     /// The next time [`Shell::on_timer`] must run (monotonic ms).
@@ -805,7 +812,7 @@ impl Shell {
     }
 
     fn toggle_mic(&mut self) {
-        let on = self.status.recording.as_ref().is_some_and(|r| r.audio);
+        let on = self.status.recording.as_ref().and_then(|r| r.audio) == Some(true);
         let cmd = if on { "mic off" } else { "mic on" };
         match self.call(Service::Recorderd, cmd) {
             Ok(_) => self.toast(
@@ -897,10 +904,13 @@ impl Shell {
 
     fn fetch_passphrase(&mut self) {
         // Proposed camweb ctl command (CONTRACTS.md, "Camera display").
+        // camweb's is proposed; in Phase 1 stockbridge answers it from netd's `hotspot`.
         self.passphrase = self
             .call(Service::Camweb, "wifi-details")
+            .or_else(|_| self.call(Service::Netd, "wifi-details"))
             .ok()
-            .and_then(|v| v["passphrase"].as_str().map(str::to_string));
+            .and_then(|v| v["passphrase"].as_str().map(str::to_string))
+            .or(self.passphrase.take());
     }
 
     fn open_page(&mut self, page: Page) {
@@ -974,6 +984,14 @@ impl Shell {
             RowAction::PairOpen => match self.call(Service::Camweb, "pair-open") {
                 Ok(v) => {
                     self.pair_code = v["code"].as_str().map(str::to_string);
+                    // camweb's reply carries the network for the code view (camweb ctl.rs).
+                    self.pair_ssid = v["ssid"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    if let Some(p) = v["passphrase"].as_str().filter(|s| !s.is_empty()) {
+                        self.passphrase = Some(p.to_string());
+                    }
                     self.pair_cancelled = false;
                     if !self
                         .stack
@@ -1054,9 +1072,9 @@ impl Shell {
                     .recording
                     .as_ref()
                     .map_or("Unknown".into(), |r| human(&r.state));
-                let mic = match st.recording.as_ref() {
-                    Some(r) if r.audio => "On",
-                    Some(_) => "Off",
+                let mic = match st.recording.as_ref().and_then(|r| r.audio) {
+                    Some(true) => "On",
+                    Some(false) => "Off",
                     None => "Unknown",
                 };
                 vec![
@@ -1105,20 +1123,53 @@ impl Shell {
                     ),
                 ]
             }
-            Page::Wifi => vec![
-                (
-                    row(
-                        "Network",
-                        self.df.ssid.clone().unwrap_or_else(|| "Unknown".into()),
+            Page::Wifi => {
+                let w = st.wifi.as_ref();
+                let mode = match w.and_then(|w| w.mode.as_deref()) {
+                    Some("home") => "Home Wi-Fi".to_string(),
+                    Some(m) => human(m),
+                    None => "Unknown".into(),
+                };
+                let hotspot = match (
+                    self.hotspot_ssid(),
+                    w.and_then(|w| w.hotspot.state.as_deref()),
+                ) {
+                    (Some(s), Some("up")) => format!("{s}, on"),
+                    (Some(s), Some(_)) => format!("{s}, off"),
+                    (Some(s), None) => s,
+                    (None, _) => "Unknown".into(),
+                };
+                let home = match w.map(|w| &w.home) {
+                    Some(h) if h.configured == Some(false) => "Not set".to_string(),
+                    Some(h) if h.ssid.is_some() => format!(
+                        "{}, {}",
+                        h.ssid.clone().unwrap_or_default(),
+                        match h.connected {
+                            Some(true) => "connected",
+                            Some(false) => "not connected",
+                            None => "state unknown",
+                        }
                     ),
-                    RowAction::None,
-                ),
-                (row("Wi-Fi details", String::new()), RowAction::WifiDetails),
-                (
+                    _ => "Unknown".into(),
+                };
+                let mut rows = vec![
+                    (row("Mode", mode), RowAction::None),
+                    (row("Hotspot", hotspot), RowAction::None),
+                    (row("Home Wi-Fi", home), RowAction::None),
+                ];
+                if let Some(ip) = w.and_then(|w| w.home.ip.clone()) {
+                    rows.push((row("Home address", ip), RowAction::None));
+                }
+                if let Some(n) = w.and_then(|w| w.clients) {
+                    rows.push((row("Phones on the hotspot", n.to_string()), RowAction::None));
+                }
+                rows.push((row("Wi-Fi details", String::new()), RowAction::WifiDetails));
+                rows.push((
                     row("Sign in a browser", String::new()),
                     RowAction::LoginOpen,
-                ),
-            ],
+                ));
+                rows
+            }
             Page::Pair => vec![
                 (row("Pair a phone", String::new()), RowAction::PairOpen),
                 (row("Paired phones", String::new()), RowAction::Clients),
@@ -1129,7 +1180,13 @@ impl Shell {
                 let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
                 vec![
                     (
-                        row("SD card", sd.map_or("Unknown".into(), |s| human(&s.state))),
+                        row(
+                            "SD card",
+                            sd.map_or("Unknown".into(), |s| match s.state.as_str() {
+                                "ok" => "OK".into(),
+                                st => human(st),
+                            }),
+                        ),
                         RowAction::None,
                     ),
                     (
@@ -1219,9 +1276,13 @@ impl Shell {
                     (
                         row(
                             "Battery",
-                            p.map_or("–".into(), |p| {
+                            p.filter(|p| p.battery.mv > 0).map_or("–".into(), |p| {
                                 format!(
-                                    "{:.2} V{}",
+                                    "{}{:.2} V{}",
+                                    p.battery
+                                        .pct
+                                        .map(|v| format!("{v} %, "))
+                                        .unwrap_or_default(),
                                     p.battery.mv as f64 / 1000.0,
                                     if p.battery.charging { ", charging" } else { "" }
                                 )
@@ -1232,9 +1293,11 @@ impl Shell {
                     (
                         row(
                             "Parking mode",
-                            p.map_or("–".into(), |p| {
-                                if p.parking { "Active" } else { "Off" }.into()
-                            }),
+                            match p.and_then(|p| p.parking) {
+                                Some(true) => "Active".into(),
+                                Some(false) => "Off".into(),
+                                None => "Unknown".into(),
+                            },
                         ),
                         RowAction::None,
                     ),
@@ -1261,10 +1324,7 @@ impl Shell {
                     RowAction::None,
                 ),
                 (
-                    row(
-                        "Network",
-                        self.df.ssid.clone().unwrap_or_else(|| "–".into()),
-                    ),
+                    row("Network", self.hotspot_ssid().unwrap_or_else(|| "–".into())),
                     RowAction::None,
                 ),
                 (
@@ -1274,6 +1334,18 @@ impl Shell {
                 (row("Licence", "Apache-2.0".into()), RowAction::None),
             ],
         }
+    }
+
+    /// The hotspot SSID: netd's (the owner of the hotspot), else camweb's display file or its
+    /// `pair-open` reply.
+    fn hotspot_ssid(&self) -> Option<String> {
+        let ok = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
+        self.status
+            .wifi
+            .as_ref()
+            .and_then(|w| ok(&w.hotspot.ssid))
+            .or_else(|| ok(&self.df.ssid))
+            .or_else(|| ok(&self.pair_ssid))
     }
 
     // ------------------------------------------------------------ drawing
@@ -1364,14 +1436,13 @@ impl Shell {
     }
 
     fn driving_keys(&self) -> [Option<Soft>; 4] {
-        let mic = self.status.recording.as_ref().is_some_and(|r| r.audio);
+        let mic = self.status.recording.as_ref().and_then(|r| r.audio);
         [
             soft(Icon::PhotoCamera, "Photo"),
             soft(Icon::Lock, "Lock"),
-            if mic {
-                soft(Icon::Mic, "Mic")
-            } else {
-                soft(Icon::MicOff, "Mic off")
+            match mic {
+                Some(false) => soft(Icon::MicOff, "Mic off"),
+                _ => soft(Icon::Mic, "Mic"),
             },
             soft(Icon::Apps, "Menu"),
         ]
@@ -1433,12 +1504,14 @@ impl Shell {
         let d = screens::Driving {
             rec: Some(rec),
             resolution: res,
-            mic: st.recording.as_ref().map(|r| r.audio),
+            mic: st.recording.as_ref().and_then(|r| r.audio),
             gps: st
                 .gps
                 .as_ref()
                 .is_some_and(|g| g.fix == "2d" || g.fix == "3d"),
-            wifi: st.wifi.as_ref().is_some_and(|w| w.clients > 0) || self.df.pairing_active(),
+            wifi: st.wifi.as_ref().and_then(|w| w.clients).unwrap_or(0) > 0
+                || self.df.pairing_active(),
+            clock: self.clock.clone(),
             temp: st.thermal.as_ref().and_then(|t| {
                 t.battery_c
                     .or(t.soc_c)
@@ -1559,9 +1632,7 @@ impl Shell {
                 let p = &self.df.pairing;
                 let open = self.df.pairing_active();
                 let ssid = self
-                    .df
-                    .ssid
-                    .clone()
+                    .hotspot_ssid()
                     .or_else(|| p.ssid_suffix.as_ref().map(|s| format!("DTT-A800S-{s}")))
                     .unwrap_or_else(|| "DTT-A800S".into());
                 let v = PairView {
@@ -1588,7 +1659,7 @@ impl Shell {
                 )
             }
             Screen::WifiDetails => {
-                let ssid = self.df.ssid.clone().unwrap_or_else(|| "Unknown".into());
+                let ssid = self.hotspot_ssid().unwrap_or_else(|| "Unknown".into());
                 (
                     screens::wifi_details(&ssid, self.passphrase.as_deref()),
                     screens::BG,
@@ -1672,7 +1743,8 @@ impl Shell {
         if *self.screen() != Screen::Driving {
             return true;
         }
-        if self.status.power.as_ref().is_some_and(|p| p.parking) && idle >= PARK_WAKE_MS {
+        if self.status.power.as_ref().and_then(|p| p.parking) == Some(true) && idle >= PARK_WAKE_MS
+        {
             return false;
         }
         let off = self.settings.screen_off_s as u64 * 1000;
@@ -1760,6 +1832,15 @@ fn dur(s: i64) -> String {
     }
 }
 
+/// `HH:MM` of the camera clock, which holds local wall time (camweb sets it from the phone, as
+/// the stock UI shows it); `None` before 2024 (clock never set).
+fn clock_text(unix_s: i64) -> Option<String> {
+    (unix_s >= 1_704_067_200).then(|| {
+        let s = unix_s.rem_euclid(86_400);
+        format!("{:02}:{:02}", s / 3600, s / 60 % 60)
+    })
+}
+
 fn short_res(r: Option<&str>) -> String {
     match r {
         Some("2160p") => "4K".into(),
@@ -1785,6 +1866,64 @@ mod tests {
         Page::Power,
         Page::About,
     ];
+
+    /// The sections stockbridge publishes on the camera in Phase 1 (stockbridge tests and the
+    /// camera, 19 Dec 2026): what is not known is shown as unknown, never as a default.
+    #[test]
+    fn phase1_sections_from_stockbridge() {
+        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+        let t = Now {
+            mono_ms: 1000,
+            unix_s: 1_797_643_900,
+        };
+        s.shell.on_status(
+            &json!({
+                "recording": {"state": "recording", "since": "2026-12-19T01:30:32Z", "mode": "normal"},
+                "cameras": {"front": {"state": "ok", "resolution": "2160p", "fps": 30}, "rear": {"state": "absent"}},
+                "sd": {"state": "ok", "total_bytes": 128_145_489_920u64, "free_bytes": 29_407_051_776u64},
+                "gps": {"fix": "2d", "speed_mps": 13.89, "lat": 12.9, "lon": 77.7},
+                "thermal": {"step": 0, "step_name": "normal", "battery_c": 46.0, "soc_c": 81.0, "actions": []},
+                "power": {"source": "usb", "acc": false, "battery": {"mv": 4070, "charging": false, "pct": 81}},
+                "wifi": {"mode": "home", "hotspot": {"ssid": "DTT-A800S-7F2C", "state": "down"},
+                         "home": {"configured": true, "connected": true, "ssid": "dtt-lab", "ip": "10.85.62.195"}}
+            }),
+            t,
+        );
+        let page = |s: &Sim, p: Page| -> Vec<(String, String)> {
+            s.shell
+                .page_rows(p)
+                .into_iter()
+                .map(|(r, _)| (r.label, r.value))
+                .collect()
+        };
+        let rec = page(&s, Page::Recording);
+        assert_eq!(rec[1], ("Microphone".into(), "Unknown".into()));
+        assert_eq!(rec[2].1, "2160p");
+        assert_eq!(rec[3].1, "Absent");
+        let pw = page(&s, Page::Power);
+        assert_eq!(pw[0].1, "USB");
+        assert_eq!(pw[1].1, "81 %, 4.07 V");
+        assert_eq!(pw[2].1, "Unknown", "parking is not known in Phase 1");
+        assert_eq!(pw[4].1, "46 °C");
+        assert_eq!(pw[5].1, "81 °C");
+        let wifi = page(&s, Page::Wifi);
+        assert_eq!(wifi[0].1, "Home Wi-Fi");
+        assert_eq!(wifi[1].1, "DTT-A800S-7F2C, off");
+        assert_eq!(wifi[2].1, "dtt-lab, connected");
+        assert_eq!(wifi[3], ("Home address".into(), "10.85.62.195".into()));
+        assert_eq!(page(&s, Page::About)[1].1, "DTT-A800S-7F2C");
+        assert_eq!(page(&s, Page::Storage)[1].1, "29.4 GB of 128.1 GB");
+        // Clock and speed are sampled once a second.
+        s.shell.on_timer(Now {
+            mono_ms: 2000,
+            unix_s: 1_797_643_901,
+        });
+        assert_eq!(s.shell.clock.as_deref(), Some("01:31"));
+        assert_eq!(s.shell.rec_elapsed, Some(1_797_643_901 - 1_797_643_832));
+        assert!((s.shell.shown_speed.unwrap() - 13.89).abs() < 1e-9);
+        // An unset clock shows no time.
+        assert_eq!(clock_text(1_000), None);
+    }
 
     #[test]
     fn d18_no_rear_off_option_anywhere() {

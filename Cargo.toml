@@ -6,6 +6,7 @@ members = [
     "core",
     "camweb",
     "shell",
+    "stockbridge",
     "powerd",
     "netd",
     "recorderd",

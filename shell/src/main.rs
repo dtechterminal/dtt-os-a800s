@@ -4,6 +4,7 @@
 //! shell [run] [--fb PATH] [--format argb4444|argb8888|argb1555] [--settings PATH]
 //!       [--display-file PATH] [--camweb-ctl PATH] [--powerd PATH] [--recorderd PATH] [--netd PATH]
 //! shell probe-keys [--keys-device NAME]   print evdev key codes (Phase 0)
+//! shell stockbridge [OPTIONS]             Phase 1 feed adapter (feature `stockbridge`)
 //! shell bench [SECONDS]                   simulated drive: redraws and peak RSS
 //! ```
 
@@ -49,6 +50,29 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(feature = "stockbridge")]
+    if args.first().map(String::as_str) == Some("stockbridge") {
+        if args.get(1).map(String::as_str) == Some("query") {
+            return match stockbridge::query(&args[2..]) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("stockbridge: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        return match stockbridge::parse_args(&args[1..]).map(stockbridge::run) {
+            Ok(Ok(())) => ExitCode::SUCCESS,
+            Ok(Err(e)) => {
+                eprintln!("stockbridge: {e}");
+                ExitCode::FAILURE
+            }
+            Err(e) => {
+                eprintln!("stockbridge: {e}\nusage: shell {}", stockbridge::USAGE);
+                ExitCode::from(2)
+            }
+        };
+    }
     let mut cfg = Config::default();
     let mut cmd = "run".to_string();
     let mut positional = Vec::new();

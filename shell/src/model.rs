@@ -12,8 +12,8 @@ pub struct Recording {
     pub state: String,
     /// `normal`/`parking`/`lapse`.
     pub mode: String,
-    /// Microphone on.
-    pub audio: bool,
+    /// Microphone on; `None` when the recorder does not say.
+    pub audio: Option<bool>,
     /// RFC 3339 start of the current recording.
     pub since: Option<String>,
     /// An event or marked clip is being written.
@@ -102,8 +102,8 @@ pub struct Power {
     pub source: String,
     /// Ignition on.
     pub acc: bool,
-    /// Parking mode active.
-    pub parking: bool,
+    /// Parking mode active; `None` when unknown (Phase 1: cardv does not say).
+    pub parking: Option<bool>,
     /// Battery.
     pub battery: Battery,
     /// Seconds until a pending shutdown.
@@ -112,14 +112,46 @@ pub struct Power {
     pub shutdown_reason: Option<String>,
 }
 
-/// `wifi` section (netd, later).
+/// The camera's own access point inside `wifi` (addition to API.md §5.2, from netd `status`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Hotspot {
+    /// SSID.
+    pub ssid: Option<String>,
+    /// `up`/`down`.
+    pub state: Option<String>,
+}
+
+/// Home Wi-Fi inside `wifi`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HomeWifi {
+    /// A home network is set.
+    pub configured: Option<bool>,
+    /// Joined.
+    pub connected: Option<bool>,
+    /// Its SSID.
+    pub ssid: Option<String>,
+    /// The camera's address there (addition to API.md §5.2).
+    pub ip: Option<String>,
+}
+
+/// `wifi` section (netd; in Phase 1 through stockbridge).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Wifi {
     /// `hotspot`/`home`/`pairing`/`off`.
-    pub mode: String,
-    /// Stations on the hotspot.
-    pub clients: u32,
+    pub mode: Option<String>,
+    /// `5ghz`/`2.4ghz` while the hotspot is up.
+    pub band: Option<String>,
+    /// Channel while the hotspot is up.
+    pub channel: Option<u32>,
+    /// Stations on the hotspot, when known.
+    pub clients: Option<u32>,
+    /// The camera's access point.
+    pub hotspot: Hotspot,
+    /// Home Wi-Fi.
+    pub home: HomeWifi,
 }
 
 /// Every status section the display uses.
@@ -310,8 +342,8 @@ pub struct Settings {
     pub forget_all_hold: bool,
     /// The key that S10 means by "the Wi-Fi button" (to confirm with the owner).
     pub forget_all_key: Key,
-    /// evdev key code → key. The defaults are guesses (stock `libzkgui.so` injects codes 60 and
-    /// 139 through `adc-keys`); to confirm in Phase 0 with `shell probe-keys`.
+    /// evdev key code → key. Defaults from the camera (19 Dec 2026, docs/CAMERA-ISSUES.md U3):
+    /// the stock UI's soft keys left to right are 139, 103, 108, 28; 116 is the power key.
     pub keymap: Vec<(u16, Key)>,
     /// Backlight brightness file for `screen_dim` (to confirm in Phase 0: `ls /sys/class/backlight`).
     pub backlight: Option<String>,
@@ -326,10 +358,10 @@ impl Default for Settings {
             forget_all_hold: false,
             forget_all_key: Key::K3,
             keymap: vec![
-                (59, Key::K1),
-                (60, Key::K2),
-                (61, Key::K3),
-                (62, Key::K4),
+                (139, Key::K1),
+                (103, Key::K2),
+                (108, Key::K3),
+                (28, Key::K4),
                 (116, Key::Power),
             ],
             backlight: None,

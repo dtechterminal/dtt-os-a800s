@@ -1,0 +1,21 @@
+[package]
+name = "stockbridge"
+version = "0.1.0"
+description = "Phase 1 only: serves the recorderd, powerd and netd local feeds that shell reads, from the stock recorder (cardv), the IP6303 sysfs and netd."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+# Host and test runs. On the camera it is linked into the shell binary as
+# `shell stockbridge` (slot size: shell/README.md "Phase 1 data path").
+[[bin]]
+name = "stockbridge"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.191"
+powerd = { path = "../powerd" }
+serde_json = "1.0.157"
