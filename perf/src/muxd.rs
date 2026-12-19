@@ -3,8 +3,8 @@
 //! `PR_SET_PDEATHSIG`), and a crash of the Performance daemon never takes cardv's GPS away.
 //!
 //! Setup, before cardv starts ([`setup`]):
-//! 1. `/dev/ttyS3` (the GPS UART, 115200 8N1) is renamed to `/dev/dtt-gps-uart`;
-//! 2. the mux opens it raw;
+//! 1. `/dev/ttyS3` (the GPS UART) is renamed to `/dev/dtt-gps-uart`;
+//! 2. the mux opens it raw at 9600 8N1, the chip's speed after power-on;
 //! 3. a pty is created, its slave set raw and kept open;
 //! 4. `/dev/ttyS3` becomes a symbolic link to the pty slave (atomic rename).
 //!
@@ -15,7 +15,15 @@
 //! The loop ([`Mux::step`]): chip lines go to every `subscribe`d socket client in full and to
 //! cardv decimated to 2 Hz ([`crate::mux::Decimator`]); cardv's writes go to the chip through
 //! [`crate::mux::CardvFilter`]. Writes to cardv never block: when its pty is full the bytes
-//! are dropped (cardv may not be reading yet). Socket `/tmp/gps.sock` (mode 0600), one command
+//! are dropped (cardv may not be reading yet).
+//!
+//! Line speed (camera, lab15): the chip starts at 9600 baud. cardv sends `$PCAS01,5` soon
+//! after it starts and then expects 115200; on its pty the speed means nothing, so the mux
+//! forwards the command at the old speed, waits until it is out, and switches the UART
+//! ([`crate::mux::pcas01_baud`]). When no line with a good checksum has come for 3 s, the mux
+//! tries the other of 9600 and 115200 (a chip left at 115200 by an earlier run).
+//!
+//! Socket `/tmp/gps.sock` (mode 0600), one command
 //! per line:
 //! - `subscribe`: `{"ok":true}`, then every NMEA line as it arrives (lines start with `$`);
 //! - `rate 2|5|10`: a lease on the fix rate held by this connection (the chip runs at the
@@ -32,16 +40,32 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::mux::{CardvFilter, CardvWrite, Decimator, LineSplitter, rate_command};
+use crate::mux::{CardvFilter, CardvWrite, Decimator, LineSplitter, pcas01_baud, rate_command};
 use crate::nmea;
 
 const MAX_CLIENTS: usize = 8;
 const MAX_OUT: usize = 64 * 1024;
 const DEFAULT_HZ: u32 = 2;
+/// The chip's line speed after power-on.
+pub const START_BAUD: u32 = 9600;
+/// No good line for this long: try the other speed.
+const AUTOBAUD_S: f64 = 3.0;
+
+fn speed(baud: u32) -> Option<libc::speed_t> {
+    Some(match baud {
+        4800 => libc::B4800,
+        9600 => libc::B9600,
+        19200 => libc::B19200,
+        38400 => libc::B38400,
+        57600 => libc::B57600,
+        115200 => libc::B115200,
+        _ => return None,
+    })
+}
 
 /// Paths of the mux.
 #[derive(Debug, Clone)]
@@ -181,7 +205,7 @@ fn try_setup(cfg: &Config) -> Result<Pty, String> {
         return Err(format!("no {}", cfg.uart.display()));
     }
     let uart = open_tty(&cfg.moved).map_err(|e| format!("{}: {e}", cfg.moved.display()))?;
-    make_raw(&uart, Some(libc::B115200)).map_err(|e| format!("uart raw: {e}"))?;
+    make_raw(&uart, speed(START_BAUD)).map_err(|e| format!("uart raw: {e}"))?;
     let (master, slave, slave_path) = open_pty()?;
     let tmp = cfg.uart.with_extension("dtt-new");
     let _ = std::fs::remove_file(&tmp);
@@ -246,6 +270,8 @@ pub struct Stats {
     pub cardv_refused: u64,
     /// Bad checksums from the chip.
     pub bad_checksums: u64,
+    /// UART speed changes (cardv's `$PCAS01` or the 3 s fallback).
+    pub baud_changes: u64,
 }
 
 /// The mux loop state.
@@ -266,6 +292,9 @@ pub struct Mux {
     epochs: std::collections::VecDeque<Instant>,
     last_tod: Option<u32>,
     started: Instant,
+    baud: u32,
+    baud_since: Instant,
+    last_good: Option<Instant>,
     /// Counters.
     pub stats: Stats,
     log_budget: u32,
@@ -299,6 +328,9 @@ impl Mux {
             epochs: Default::default(),
             last_tod: None,
             started: Instant::now(),
+            baud: START_BAUD,
+            baud_since: Instant::now(),
+            last_good: None,
             stats: Stats::default(),
             log_budget: 50,
         };
@@ -331,6 +363,43 @@ impl Mux {
         }
     }
 
+    /// Waits until the UART's output queue is empty, at most `max` (never blocks for good, as
+    /// `tcdrain` can on a pty nobody reads).
+    fn drain(&self, max: Duration) {
+        let end = Instant::now() + max;
+        loop {
+            let mut queued: libc::c_int = 0;
+            // SAFETY: TIOCOUTQ writes one int, the bytes still queued for output.
+            let r = unsafe { libc::ioctl(self.uart.as_raw_fd(), libc::TIOCOUTQ, &mut queued) };
+            if r != 0 || queued <= 0 || Instant::now() >= end {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The queue count leaves out the transmitter's FIFO: give it 32 characters' time
+        // (33 ms at 9600 baud, 3 ms at 115200).
+        std::thread::sleep(Duration::from_micros(
+            320_000_000 / u64::from(self.baud.max(1200)),
+        ));
+    }
+
+    /// Switches the UART to `baud` once what was written to it is out.
+    fn set_baud(&mut self, baud: u32, why: &str) {
+        let Some(sp) = speed(baud) else { return };
+        self.drain(Duration::from_millis(200));
+        match make_raw(&self.uart, Some(sp)) {
+            Ok(()) => {
+                if baud != self.baud {
+                    self.stats.baud_changes += 1;
+                    self.log(&format!("UART {} -> {baud} baud ({why})", self.baud));
+                }
+                self.baud = baud;
+                self.baud_since = Instant::now();
+            }
+            Err(e) => self.log(&format!("UART {baud} baud: {e}")),
+        }
+    }
+
     /// Fix rate measured over the last 2 s.
     pub fn measured_hz(&self) -> f64 {
         match (self.epochs.front(), self.epochs.back()) {
@@ -356,6 +425,8 @@ impl Mux {
             "cardv_forwarded": self.stats.cardv_forwarded,
             "cardv_refused": self.stats.cardv_refused,
             "bad_checksums": self.stats.bad_checksums,
+            "baud": self.baud,
+            "baud_changes": self.stats.baud_changes,
             "uptime_s": self.started.elapsed().as_secs(),
         })
     }
@@ -364,6 +435,8 @@ impl Mux {
         self.stats.lines += 1;
         if nmea::checked_body(line).is_none() {
             self.stats.bad_checksums += 1;
+        } else {
+            self.last_good = Some(Instant::now());
         }
         if matches!(nmea::kind(line), Some("RMC"))
             && let Some(t) = nmea::time_of_day_ms(line)
@@ -522,6 +595,9 @@ impl Mux {
                         self.stats.cardv_forwarded += 1;
                         let _ = self.uart.write_all(s.as_bytes());
                         self.log(&format!("cardv → chip: {}", s.trim_end()));
+                        if let Some(b) = pcas01_baud(&s) {
+                            self.set_baud(b, "cardv's $PCAS01");
+                        }
                     }
                     CardvWrite::Dropped(why) => {
                         self.stats.cardv_refused += 1;
@@ -590,8 +666,21 @@ impl Mux {
             }
         }
         self.clients.retain(|c| !c.dead);
-        // Rate: the highest lease. Re-send when the chip seems to have reset (measured rate far
-        // below the asked one for a while), at most every 5 s.
+        // Speed: no good line for a while, try the other one.
+        let quiet = self
+            .last_good
+            .is_none_or(|t| t.elapsed().as_secs_f64() > AUTOBAUD_S);
+        if quiet && self.baud_since.elapsed().as_secs_f64() > AUTOBAUD_S {
+            let other = if self.baud == START_BAUD {
+                115200
+            } else {
+                START_BAUD
+            };
+            self.set_baud(other, "no NMEA for 3 s");
+        }
+        // Rate: the highest lease. Re-send when the chip seems to have reset or missed it
+        // (measured rate far below the asked one, the default included: a command sent at the
+        // wrong line speed is lost), at most every 5 s.
         let want = self
             .clients
             .iter()
@@ -602,9 +691,7 @@ impl Mux {
         let stale = self
             .rate_sent
             .is_none_or(|t| t.elapsed().as_secs_f64() > 5.0);
-        if want != self.rate
-            || (stale && want > DEFAULT_HZ && self.measured_hz() < want as f64 * 0.7)
-        {
+        if want != self.rate || (stale && self.measured_hz() < want as f64 * 0.7) {
             self.set_rate(want);
         }
     }
@@ -710,6 +797,14 @@ mod tests {
             "{got}"
         );
         assert_eq!((mux.stats.cardv_forwarded, mux.stats.cardv_refused), (1, 1));
+        // cardv's speed change goes to the chip, then the UART follows.
+        assert_eq!(mux.baud, START_BAUD);
+        cardv.write_all(b"$PCAS01,5*19\r\n").unwrap();
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        assert!(read_some(&mut chip, 50).contains("$PCAS01,5*19"));
+        assert_eq!((mux.baud, mux.stats.baud_changes), (115200, 1));
         // The lease goes with the connection.
         drop(r);
         drop(c);

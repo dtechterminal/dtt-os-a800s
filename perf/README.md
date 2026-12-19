@@ -129,6 +129,7 @@ Once running:
 - cardv gets 2 Hz, decimated at the `.000`/`.500` epochs.
 - cardv's own `$P…` commands pass to the chip, except `$PCAS00`, `$PCAS02` and `$PCAS04`.
 - Every step rolls back on failure, so cardv keeps the real UART. The node is restored on exit.
+- Line speed: the chip starts at 9600 baud after power-on, and cardv switches it to 115200 with `$PCAS01,5` soon after it starts. The mux opens the UART at 9600, forwards cardv's `$PCAS01` at the old speed, then follows it. If no line with a good checksum arrives for 3 s, it tries the other of 9600 and 115200. The first lab15 image opened the UART at 115200: the mux got no lines, cardv got no GPS, and the chip never got the 2 Hz rate.
 
 ## Camera checks (not yet run)
 

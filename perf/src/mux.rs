@@ -64,6 +64,25 @@ pub fn probe_command(body: &str) -> Option<String> {
     ok.then(|| nmea::sentence(&format!("{cmd},{n}")))
 }
 
+/// The line speed a `$PCAS01,<n>` (CASIC: set the port's baud rate) asks for. cardv sends
+/// `$PCAS01,5` at 9600 baud soon after it starts, then talks to the chip at 115200 (camera,
+/// lab15). The checksum is not checked: cardv's own sentences carry made-up ones (`*00`).
+pub fn pcas01_baud(line: &str) -> Option<u32> {
+    let body = line.trim().strip_prefix('$')?;
+    let body = body.split_once('*').map_or(body, |(b, _)| b);
+    let arg = body.strip_prefix("PCAS01,")?;
+    let n = arg.split(',').next()?;
+    match n {
+        "0" => Some(4800),
+        "1" => Some(9600),
+        "2" => Some(19200),
+        "3" => Some(38400),
+        "4" => Some(57600),
+        "5" => Some(115200),
+        _ => None,
+    }
+}
+
 pub fn rate_command(hz: u32) -> Option<String> {
     RATES_HZ
         .contains(&hz)
@@ -205,6 +224,22 @@ impl LineSplitter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pcas01_speeds() {
+        assert_eq!(pcas01_baud("$PCAS01,5*19\r\n"), Some(115200));
+        assert_eq!(pcas01_baud("$PCAS01,1*1D"), Some(9600));
+        assert_eq!(pcas01_baud("$PCAS01,0"), Some(4800));
+        for bad in [
+            "$PCAS01,6*1A",
+            "$PCAS02,500*1A",
+            "PCAS01,5",
+            "$PCAS01,*00",
+            "$PCAS011,5",
+        ] {
+            assert_eq!(pcas01_baud(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn probes_are_limited() {
