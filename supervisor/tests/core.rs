@@ -541,6 +541,9 @@ restart = "on-failure"
 after = ["camweb"]
 on_demand = true
 boot_if_file = "/data/updater/pending"
+wait_for_file = "/tmp/cardv_rec"
+wait_for_timeout_s = 20
+start_delay_s = 2
 "#;
 
 type Files = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
@@ -741,6 +744,11 @@ fn boot_if_file_starts_an_on_demand_service_at_boot() {
     let (mut s, mut sp, mut wd, _) = tiers(&["/tmp/cardv_rec", "/data/updater/pending"]);
     s.tick(0, &mut sp, &mut wd);
     s.tick(2000, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp), ["cardv", "wifi-driver", "camweb"]);
+    // Ordered after camweb, then its own 2 s gate delay (a quiet start, like the rest).
+    s.tick(3999, &mut sp, &mut wd);
+    assert_eq!(count(&sp, "updater"), 0);
+    s.tick(4000, &mut sp, &mut wd);
     assert_eq!(spawned(&sp), ["cardv", "wifi-driver", "camweb", "updater"]);
 }
 
@@ -763,10 +771,16 @@ fn boot_tier_config_validation() {
         ),
         // boot_if_file without on_demand
         TIERS.replace("on_demand = true\n", ""),
-        // on_demand with a gate, or critical
+        // on_demand with a gate but no boot_if_file (an explicit start means now), or critical
         TIERS.replace(
-            "on_demand = true\n",
+            "on_demand = true\nboot_if_file = \"/data/updater/pending\"\n",
             "on_demand = true\nstart_delay_s = 3\n",
+        ),
+        // requires: unknown, later, or on-demand services
+        TIERS.replace("after = [\"wifi-driver\"]", "requires = [\"nope\"]"),
+        TIERS.replace("after = [\"wifi-driver\"]", "requires = [\"camweb\"]"),
+        format!(
+            "{TIERS}\n[[service]]\nname = \"x\"\nexec = [\"/bin/x\"]\nrequires = [\"updater\"]\n"
         ),
         TIERS.replace("on_demand = true\n", "on_demand = true\ncritical = true\n"),
         // a service that depends on an on-demand one could never start at boot
@@ -817,6 +831,20 @@ fn shipped_boot_tiers() {
     let r = svc("rearfix");
     assert!(r.oneshot && r.exec.iter().any(|a| a == "--once"));
     assert!(r.wait_for_file.is_some() && r.start_delay_s >= 60);
+    // Hard dependencies only where they are real: stockbridge reads cardv's files. Phone
+    // access, Wi-Fi, the updater and the screen never require cardv to be running.
+    for svc_ in &c.services {
+        let want: &[&str] = if svc_.name == "stockbridge" {
+            &["cardv"]
+        } else {
+            &[]
+        };
+        assert_eq!(svc_.requires, want, "{}: requires", svc_.name);
+    }
+    assert!(
+        u.wait_for_file.is_some() && u.wait_for_timeout_s > 0,
+        "trial boot start gated"
+    );
     // camweb may start the updater; nothing new may touch cardv (R4).
     let rules = &c.supervisor.control;
     assert!(rules["camweb"].iter().any(|r| r == "start:updater"));
@@ -825,4 +853,182 @@ fn shipped_boot_tiers() {
             .iter()
             .any(|r| r.ends_with(":cardv") || r == "restart")
     );
+}
+
+// ---------------------------------------------------------------------------
+// `after` is first-start ordering; `requires` is a hard dependency. Phone access and
+// updates are the recovery path when the recorder is down, so neither waits on cardv's
+// state once their first start is behind them.
+
+/// Stops `name` through the control socket (as root), and checks the reply.
+fn stop_svc(s: &mut Supervisor, sp: &mut FakeSpawner, name: &str, now: u64) {
+    let mut sys = FakeSystem::default();
+    let req = format!(r#"{{"op":"stop","name":"{name}"}}"#);
+    assert_eq!(
+        s.request(&req, now, sp, &mut sys),
+        After::Reply(r#"{"ok":true}"#.into())
+    );
+}
+
+fn count(sp: &FakeSpawner, name: &str) -> usize {
+    sp.spawned.iter().filter(|x| x.0 == name).count()
+}
+
+#[test]
+fn camweb_starts_and_restarts_with_cardv_stopped() {
+    // cardv stopped before camweb's first start (the emulator's third boot): camweb still
+    // starts, on the 20 s fallback, and comes back after an exit while cardv stays stopped.
+    let (mut s, mut sp, mut wd, _) = tiers(&[]);
+    s.tick(0, &mut sp, &mut wd);
+    let cardv = pid_of(&s, "cardv").unwrap();
+    stop_svc(&mut s, &mut sp, "cardv", 1000);
+    s.on_exit(cardv, Exit::Signal(15), 1500);
+    assert_eq!(state(&s, "cardv"), State::Stopped);
+    let mut t = 1500;
+    while t <= 22_000 {
+        s.tick(t, &mut sp, &mut wd);
+        t += 100;
+    }
+    assert_eq!(state(&s, "camweb").name(), "running");
+    s.on_exit(pid_of(&s, "camweb").unwrap(), Exit::Code(1), 30_000);
+    s.tick(30_500, &mut sp, &mut wd);
+    assert_eq!(count(&sp, "camweb"), 2, "restarted without cardv");
+    // A restart request works too.
+    let mut sys = FakeSystem::default();
+    s.request(
+        r#"{"op":"restart","name":"camweb"}"#,
+        40_000,
+        &mut sp,
+        &mut sys,
+    );
+    s.on_exit(pid_of(&s, "camweb").unwrap(), Exit::Signal(15), 40_100);
+    s.tick(40_100, &mut sp, &mut wd);
+    assert_eq!(count(&sp, "camweb"), 3);
+    // Nothing of this restarts cardv (R4).
+    s.tick(400_000, &mut sp, &mut wd);
+    assert_eq!(count(&sp, "cardv"), 1);
+    assert_eq!(state(&s, "cardv"), State::Stopped);
+}
+
+#[test]
+fn a_recorder_that_never_starts_does_not_hold_back_phone_access() {
+    // cardv cannot even be spawned: camweb's `after` wait ends with its gate's timeout.
+    let (mut s, mut sp, mut wd, _) = tiers(&[]);
+    sp.fail.push("cardv".into());
+    let mut next = s.tick(0, &mut sp, &mut wd);
+    let st = status_of(&s, 0, "camweb");
+    assert_eq!(st["waiting_on"], serde_json::json!(["cardv"]));
+    assert!(
+        st.get("waiting_for").is_none(),
+        "waits on cardv, not the file: {st}"
+    );
+    let mut t = 0;
+    while count(&sp, "camweb") == 0 {
+        assert!(t < 30_000, "camweb never started");
+        t = next;
+        next = s.tick(t, &mut sp, &mut wd);
+    }
+    assert_eq!(t, 22_000, "20 s timeout, then the 2 s delay");
+    assert_eq!(count(&sp, "cardv"), 0);
+}
+
+#[test]
+fn the_updater_starts_with_cardv_stopped() {
+    // Asked for explicitly: no ordering, no gate; cardv stopped and camweb never up.
+    let (mut s, mut sp, mut wd, _) = tiers(&[]);
+    let mut sys = FakeSystem::default();
+    s.tick(0, &mut sp, &mut wd);
+    let cardv = pid_of(&s, "cardv").unwrap();
+    stop_svc(&mut s, &mut sp, "cardv", 500);
+    s.on_exit(cardv, Exit::Signal(15), 600);
+    assert_eq!(count(&sp, "camweb"), 0);
+    s.request(
+        r#"{"op":"start","name":"updater"}"#,
+        1000,
+        &mut sp,
+        &mut sys,
+    );
+    s.tick(1000, &mut sp, &mut wd);
+    assert_eq!(state(&s, "updater").name(), "running");
+    assert_eq!(count(&sp, "cardv"), 1, "cardv is not started again");
+}
+
+#[test]
+fn a_pending_trial_starts_the_updater_even_if_camweb_never_comes_up() {
+    // boot_if_file start: ordering after camweb and the recording gate, both ending at 20 s,
+    // so the updater can still confirm or roll back the trial.
+    let (mut s, mut sp, mut wd, _) = tiers(&["/data/updater/pending"]);
+    sp.fail.push("camweb".into());
+    let mut t = 0;
+    while t <= 30_000 {
+        s.tick(t, &mut sp, &mut wd);
+        t += 100;
+    }
+    assert_eq!(state(&s, "updater").name(), "running");
+}
+
+const REQUIRES: &str = r#"
+[supervisor]
+socket = "/run/dtt/supervisor.sock"
+
+[[service]]
+name = "cardv"
+exec = ["/usr/bin/cardv-wrapper"]
+critical = true
+
+[[service]]
+name = "stockbridge"
+exec = ["/usr/bin/shell", "stockbridge"]
+requires = ["cardv"]
+"#;
+
+#[test]
+fn requires_holds_starts_and_restarts_until_the_dependency_runs() {
+    let mut s = Supervisor::new(Config::parse(REQUIRES).unwrap(), "a", 0);
+    let (mut sp, mut wd) = (FakeSpawner::default(), FakeWatchdog::default());
+    let mut sys = FakeSystem::default();
+    s.tick(0, &mut sp, &mut wd);
+    assert_eq!(spawned(&sp), ["cardv", "stockbridge"]);
+    // cardv stops; stockbridge exits: it is not restarted while cardv is down.
+    let cardv = pid_of(&s, "cardv").unwrap();
+    stop_svc(&mut s, &mut sp, "cardv", 1000);
+    s.on_exit(cardv, Exit::Signal(15), 1100);
+    s.on_exit(pid_of(&s, "stockbridge").unwrap(), Exit::Code(1), 1200);
+    s.tick(60_000, &mut sp, &mut wd);
+    assert_eq!(count(&sp, "stockbridge"), 1);
+    assert_eq!(
+        status_of(&s, 60_000, "stockbridge")["waiting_on"],
+        serde_json::json!(["cardv"])
+    );
+    // Even an explicit start waits for a requirement.
+    s.request(
+        r#"{"op":"start","name":"stockbridge"}"#,
+        61_000,
+        &mut sp,
+        &mut sys,
+    );
+    s.tick(61_000, &mut sp, &mut wd);
+    assert_eq!(count(&sp, "stockbridge"), 1);
+    // cardv back (root's start): stockbridge follows.
+    s.request(
+        r#"{"op":"start","name":"cardv"}"#,
+        62_000,
+        &mut sp,
+        &mut sys,
+    );
+    s.tick(62_000, &mut sp, &mut wd);
+    assert_eq!(count(&sp, "stockbridge"), 2);
+}
+
+#[test]
+fn status_names_the_dependency_not_the_file() {
+    // netd waits on wifi-driver, which waits for the recording file.
+    let (mut s, mut sp, mut wd, _) = tiers(&[]);
+    s.tick(0, &mut sp, &mut wd);
+    let netd = status_of(&s, 0, "netd");
+    assert_eq!(netd["waiting_on"], serde_json::json!(["wifi-driver"]));
+    assert!(netd.get("waiting_for").is_none());
+    let drv = status_of(&s, 0, "wifi-driver");
+    assert_eq!(drv["waiting_for"], "/tmp/cardv_rec");
+    assert!(drv.get("waiting_on").is_none());
 }

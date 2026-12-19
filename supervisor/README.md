@@ -48,7 +48,8 @@ user = "camweb"                   # default root; root may not take capabilities
 group = "camweb"                  # default: the user's primary group
 supplementary_groups = ["dtt-ctl", "media"]
 capabilities = ["CAP_SYS_TIME"]   # ambient set; nothing else survives exec
-after = ["cardv"]                 # only earlier services: no cycles
+after = ["cardv"]                 # first-start ordering ("Dependencies"); only earlier services
+requires = []                     # hard: every (re)start waits until these run ("Dependencies")
 critical = true                   # never given up on; counts for the watchdog
 restart = "always"                # always | on-failure | never
 oneshot = false                   # true: must exit 0 before dependants start
@@ -71,12 +72,28 @@ nice = 0
 
 ## Behaviour
 
-- **Start.** Services start in file order, each when its `after` list is up (oneshot: exited 0; others: running), and for the first start also its gate (`wait_for_file`, `start_delay_s`, below). `on_demand` services start only when asked for. A failed spawn counts as a failure.
+- **Start.** Services start in file order. The first start waits for the `after` list and the gate (`wait_for_file`, `start_delay_s`); every start waits for `requires` ("Dependencies", "Boot tiers"). `on_demand` services start only when asked for. A failed spawn counts as a failure.
 - **Restart.** Exits are restarted per `restart`, with exponential backoff. After `max_failures` quick failures a non-critical service is marked `failed`. A critical service keeps being retried at `backoff_max_ms`.
 - **Watchdog.** The supervisor writes to the watchdog every `watchdog_interval_s`. It stops when a critical service has been down for `critical_down_reset_s`, and the hardware then resets the camera. A service is down from the moment it is due to start (its `after` list up and its gate open) until it runs, and from any exit or stop until it runs again. While it waits for its `after` list, its first-start gate or a `start` request it is not down: a delayed Wi-Fi service never counts, and neither does a critical service whose non-critical dependency gave up (netd when the Wi-Fi driver fails), because a reset would cut the recording for the sake of Wi-Fi. If the device is missing, it runs without one and says so on the console. The magic close `V` is never written, so the watchdog stays armed while the supervisor is restarted.
 - **Shutdown** (SIGTERM, or `ctl shutdown`). The supervisor stops services one by one in reverse file order: `stop_signal` to the process group, then SIGKILL after `stop_timeout_s`. It answers `ctl shutdown` when all are stopped, then exits 0. busybox init does not respawn during shutdown.
 - **Child setup** (in the forked child, before `exec`). This order is required on Linux 4.9: `setsid`; drop every capability not listed from the bounding set; `PR_SET_KEEPCAPS`; `setgroups`, `setresgid`, `setresuid`; `capset` (permitted = inheritable = effective = listed); raise the listed caps to the ambient set; `PR_SET_NO_NEW_PRIVS`; `PR_SET_PDEATHSIG` = SIGTERM. Ambient capabilities exist since 4.3. stdin is `/dev/null`; stdout and stderr are the supervisor's (the console).
 - **Slot.** `dtt.slot=` from `/proc/cmdline` picks `/pkg/<slot>/bin` overrides. A slot update therefore never runs binaries left over from the other slot.
+
+## Dependencies
+
+Two kinds, both naming earlier services only (no cycles):
+
+| | `after` (first-start ordering) | `requires` (requires running) |
+|---|---|---|
+| First start | waits until each has come up once this boot: started (a oneshot: finished with 0) | waits until each is up now: running (a oneshot: done) |
+| Restarts after an exit | not held back | held back while one is not up |
+| `start`/`restart` request | not held back (an explicit start means now) | held back |
+| Never comes up | the wait ends at the service's `wait_for_timeout_s` (if set), with a console line | waits |
+| The dependency stops later | no effect | no effect on the running service (no cascade), only on its next start |
+
+`after` keeps the boot quiet and ordered; it never ties a running service to another's state. Phone access and updates are the recovery path when the recorder is down, so camweb, netd and the updater run, restart and can be started with cardv stopped. `requires` is for a service that cannot work without the other: in the shipped file only `stockbridge`, whose feeds are cardv's files and FIFO.
+
+`ctl status` says what a waiting service waits for: `"waiting_on": ["cardv"]` (services, either kind), else `"waiting_for": "/tmp/cardv_rec"` (its readiness file).
 
 ## Boot tiers
 
@@ -85,17 +102,17 @@ Only what the camera needs to record starts at boot (the owner, 19 Dec 2026: "wh
 | Tier | Services | How |
 |---|---|---|
 | At boot | `powerd`, `cardv` (later `recorderd`) | no `after`, no gate: nothing the recorder needs waits on Wi-Fi |
-| Once recording | `stockbridge`, `ui` | `after = ["cardv"]`; `dtt-ui` itself waits for `/tmp/cardv_rec` plus 2 s before it draws (CAMERA-ISSUES S7) |
+| Once recording | `stockbridge`, `ui` | stockbridge `requires = ["cardv"]`; ui `after = ["cardv"]`, and `dtt-ui` itself waits for `/tmp/cardv_rec` plus 2 s before it draws (CAMERA-ISSUES S7) |
 | Delayed | `wifi-driver` → `netd` (hostapd, udhcpd), `camweb` | `wait_for_file = "/tmp/cardv_rec"`, `start_delay_s = 2`, `wait_for_timeout_s = 20` |
-| On demand | `updater` | `on_demand`; camweb's rule `start:updater`; `boot_if_file = "/data/updater/pending"` for a trial boot; `serve --idle-exit-s 120` and `restart = "on-failure"` |
+| On demand | `updater` | `on_demand`; camweb's rule `start:updater`; `boot_if_file = "/data/updater/pending"` for a trial boot, which then waits like camweb (after camweb, `/tmp/cardv_rec` + 2 s, 20 s at most); `serve --idle-exit-s 120` and `restart = "on-failure"` |
 | Once per boot | `rearfix` | `oneshot`, `restart = "never"`, `--once`, gate `/tmp/cardv_rec` + 120 s (60 s timeout), `nice = 19` |
 | Inside netd | wpa_supplicant, udhcpc | only while a home network is configured (netd/README.md) |
 
-**First-start gate.** A service with `wait_for_file` is not started before that file exists, polled every 200 ms (`GATE_POLL_MS`), or before `wait_for_timeout_s` after the supervisor started, when it starts anyway and says so on the console (0: no limit). Then `start_delay_s` from the moment its `after` list was up and the file there. The gate applies once per boot: restarts after an exit, and `start` or `restart` requests, do not wait for it. `ctl status` shows `"waiting_for": <file>` while a service waits for its file. `/tmp/cardv_rec` is the stock recorder's "recording started" file (the stock `demo.sh` started the Wi-Fi driver after it, with its `wait_rec.sh`); `recorderd` will provide its own equivalent at the Phase 2 cutover.
+**First-start gate.** A service with `wait_for_file` is not started before that file exists, polled every 200 ms (`GATE_POLL_MS`), or before `wait_for_timeout_s` after the supervisor started, when it starts anyway and says so on the console (0: no limit). Then `start_delay_s` from the moment its dependencies were up and the file there. The same timeout also ends the wait for `after` services that never came up. The gate applies once per boot: restarts after an exit, and `start` or `restart` requests, do not wait for it. `/tmp/cardv_rec` is the stock recorder's "recording started" file (the stock `demo.sh` started the Wi-Fi driver after it, with its `wait_rec.sh`); `recorderd` will provide its own equivalent at the Phase 2 cutover.
 
 Delay chosen without a camera measurement (no camera access for this change): in the lab10 boot log, cardv's first clip starts about 8 s after power-on and the hotspot was up at about 13 s with Wi-Fi started in parallel. With the gate, the driver loads at about 10 s and the hotspot should be up at about 16 s. 2 s is the stock firmware's own settle time after `/tmp/cardv_rec` (its UI rule, S7). Measure on the next lab boot: `/tmp/cardv_rec` mtime, `wlan0 is there`, netd's first `hotspot` line; shorten to 0–1 s if the first clip shows no stall with Wi-Fi beside it.
 
-**On demand.** An `on_demand` service is `stopped` at boot (`ctl status` adds `"on_demand": true`) unless `boot_if_file` exists when the supervisor starts. `start` (or `restart`) from a permitted caller starts it once its `after` list is up. With `restart = "on-failure"` an exit 0 leaves it `stopped` until it is asked for again. It may not be `critical`, may not have a gate, and no other service may name it in `after` (it might never start). Config errors say so.
+**On demand.** An `on_demand` service is `stopped` at boot (`ctl status` adds `"on_demand": true`) unless `boot_if_file` exists when the supervisor starts. `start` (or `restart`) from a permitted caller starts it at once (only `requires` holds it). A `boot_if_file` start goes through its `after` ordering and gate like a first start. With `restart = "on-failure"` an exit 0 leaves it `stopped` until it is asked for again. It may not be `critical`, may have a gate only with `boot_if_file`, and no other service may name it in `after` or `requires` (it might never start). Config errors say so.
 
 ## Control socket
 
@@ -154,7 +171,7 @@ PHASE0: the stock FIFO (`/tmp/cardv_fifo`, CONTRACTS) stop command, and how long
 ## Checks
 
 ```sh
-cargo test -p dtt-supervisor                 # 23 state-machine tests, 5 real-process tests
+cargo test -p dtt-supervisor                 # 30 state-machine tests, 5 real-process tests
 cargo clippy -p dtt-supervisor --all-targets -- -D warnings
 cargo build --release --target armv7-unknown-linux-musleabihf -p dtt-supervisor
 ```

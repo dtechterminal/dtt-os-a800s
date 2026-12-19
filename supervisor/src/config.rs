@@ -87,9 +87,17 @@ pub struct ServiceSpec {
     /// Counts for the watchdog and for the updater's trial-boot confirmation.
     #[serde(default)]
     pub critical: bool,
-    /// Start after these are running (or, for oneshots, finished). Stop order is the reverse.
+    /// First-start ordering: the first start waits until each of these has come up once this
+    /// boot (started; a oneshot: finished with status 0), or until `wait_for_timeout_s`.
+    /// After that the service starts and restarts whatever their state is. Only earlier
+    /// services. (Shutdown order is the reverse file order.)
     #[serde(default)]
     pub after: Vec<String>,
+    /// Hard dependency: every start and restart waits until each of these is up right now
+    /// (running; a oneshot: done). For a service that cannot work without it (stockbridge
+    /// reads cardv's files). Implies the ordering of `after`. Only earlier services.
+    #[serde(default)]
+    pub requires: Vec<String>,
     /// First start waits until this file exists (a readiness file, e.g. the recorder's
     /// `/tmp/cardv_rec`), or until `wait_for_timeout_s` after the supervisor started.
     /// Restarts and explicit `start`/`restart` requests do not wait for it.
@@ -204,7 +212,7 @@ impl Config {
             if s.exec.first().is_none_or(|p| !p.starts_with('/')) {
                 return Err(format!("{}: exec[0] must be an absolute path", s.name));
             }
-            for a in &s.after {
+            for a in s.after.iter().chain(&s.requires) {
                 if !names.contains(&a.as_str()) {
                     return Err(format!("{}: after unknown service {a}", s.name));
                 }
@@ -248,10 +256,13 @@ impl Config {
             if s.boot_if_file.is_some() && !s.on_demand {
                 return Err(format!("{}: boot_if_file needs on_demand", s.name));
             }
-            if s.on_demand && (s.wait_for_file.is_some() || s.start_delay_s > 0) {
-                // An explicit start means now; a boot_if_file start has its own file.
+            if s.on_demand
+                && s.boot_if_file.is_none()
+                && (s.wait_for_file.is_some() || s.start_delay_s > 0)
+            {
+                // An explicit start means now: a gate only applies to a boot_if_file start.
                 return Err(format!(
-                    "{}: on_demand services take no wait_for_file or start_delay_s",
+                    "{}: an on_demand service without boot_if_file takes no wait_for_file or start_delay_s",
                     s.name
                 ));
             }
@@ -262,10 +273,10 @@ impl Config {
                     s.name
                 ));
             }
-            for a in &s.after {
+            for a in s.after.iter().chain(&s.requires) {
                 if self.services.iter().any(|o| &o.name == a && o.on_demand) {
                     return Err(format!(
-                        "{}: `after` names on_demand service {a}, which may never start",
+                        "{}: `after`/`requires` names on_demand service {a}, which may never start",
                         s.name
                     ));
                 }

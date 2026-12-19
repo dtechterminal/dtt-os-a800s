@@ -82,8 +82,11 @@ pub struct Service {
     /// Times it was started again after the first start.
     pub restarts: u32,
     started_once: bool,
-    /// The first-start gate (`wait_for_file`, `wait_for_timeout_s`, `start_delay_s`) is
-    /// behind it: it has started before, or a `start`/`restart` request asked for it.
+    /// A oneshot that has finished with status 0 this boot (an `after` dependency counts
+    /// from then on, also once it is restarted).
+    done_once: bool,
+    /// The first start is behind it (it has started before, or a `start`/`restart` request
+    /// asked for it): no more `after` ordering, `wait_for_file` or `start_delay_s`.
     gate_open: bool,
     /// When its `after` list was first up with `wait_for_file` there (or timed out):
     /// `start_delay_s` counts from here.
@@ -157,11 +160,13 @@ impl Supervisor {
                     } else {
                         State::Waiting
                     },
-                    gate_open: spec.on_demand,
+                    // An explicit start opens it; a boot_if_file start goes through it.
+                    gate_open: false,
                     spec,
                     failures: 0,
                     restarts: 0,
                     started_once: false,
+                    done_once: false,
                     ready_since: None,
                     down_since: None,
                 }
@@ -200,22 +205,50 @@ impl Supervisor {
         self.services.iter().position(|s| s.spec.name == name)
     }
 
-    fn deps_up(&self, i: usize) -> bool {
-        self.services[i].spec.after.iter().all(|d| {
-            self.index(d)
-                .map(|j| {
-                    let s = &self.services[j];
-                    if s.spec.oneshot {
-                        s.state == State::Done
-                    } else {
-                        matches!(s.state, State::Running { .. })
-                    }
-                })
-                .unwrap_or(false)
+    /// Dependency `d` is up right now (`requires`) or has come up once this boot (`after`).
+    fn dep_ok(&self, d: &str, now_up: bool) -> bool {
+        self.index(d).is_some_and(|j| {
+            let s = &self.services[j];
+            match (s.spec.oneshot, now_up) {
+                (true, true) => s.state == State::Done,
+                (false, true) => matches!(s.state, State::Running { .. }),
+                (true, false) => s.done_once,
+                (false, false) => s.started_once,
+            }
         })
     }
 
-    /// The first-start gate of service `i`, whose `after` list is up: `Ok` when it may
+    /// While its first start is ahead and before `wait_for_timeout_s`, a service waits for
+    /// its `after` list; the timeout ends that wait too, so a recorder that never starts
+    /// cannot keep phone access (camweb) and updates down.
+    fn ordering_applies(&self, i: usize, now: u64) -> bool {
+        let s = &self.services[i];
+        let limit = s.spec.wait_for_timeout_s * 1000;
+        !s.gate_open && (limit == 0 || now < self.booted_at + limit)
+    }
+
+    /// The services service `i` waits for now: `requires` that are not up, and while
+    /// [`Supervisor::ordering_applies`], `after` that have not come up once.
+    fn blocked_on(&self, i: usize, now: u64) -> Vec<&str> {
+        let spec = &self.services[i].spec;
+        let order = self.ordering_applies(i, now);
+        spec.requires
+            .iter()
+            .filter(|d| !self.dep_ok(d, true))
+            .chain(
+                spec.after
+                    .iter()
+                    .filter(|d| order && !spec.requires.contains(d) && !self.dep_ok(d, false)),
+            )
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn deps_up(&self, i: usize, now: u64) -> bool {
+        self.blocked_on(i, now).is_empty()
+    }
+
+    /// The first-start gate of service `i`, whose dependencies are up: `Ok` when it may
     /// start now, else `Err(time to look again)`.
     fn gate(&mut self, i: usize, now: u64) -> Result<(), u64> {
         let booted = self.booted_at;
@@ -334,6 +367,7 @@ impl Supervisor {
                 s.state = if again {
                     Self::after_failure(s, now)
                 } else if success && s.spec.oneshot {
+                    s.done_once = true;
                     State::Done
                 } else {
                     State::Stopped
@@ -362,11 +396,38 @@ impl Supervisor {
                     State::Backoff { until } => until <= now,
                     _ => false,
                 };
-                if due && self.deps_up(i) {
+                if !due {
+                    continue;
+                }
+                if self.deps_up(i, now) {
+                    let first = !self.services[i].gate_open;
                     match self.gate(i, now) {
-                        Ok(()) => self.start(i, now, sp),
+                        Ok(()) => {
+                            let spec = &self.services[i].spec;
+                            let missing: Vec<&str> = spec
+                                .after
+                                .iter()
+                                .filter(|d| first && !self.dep_ok(d, false))
+                                .map(String::as_str)
+                                .collect();
+                            if !missing.is_empty() {
+                                eprintln!(
+                                    "dtt-supervisor: {}: {} not up after {} s, starting anyway",
+                                    spec.name,
+                                    missing.join(", "),
+                                    spec.wait_for_timeout_s
+                                );
+                            }
+                            self.start(i, now, sp)
+                        }
                         Err(at) => next = next.min(at),
                     }
+                } else if self.ordering_applies(i, now)
+                    && self.services[i].spec.wait_for_timeout_s > 0
+                {
+                    // Wake up when the timeout ends the `after` wait.
+                    next =
+                        next.min(self.booted_at + self.services[i].spec.wait_for_timeout_s * 1000);
                 }
             }
         }
@@ -502,7 +563,8 @@ impl Supervisor {
         let services: Vec<Value> = self
             .services
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 let (pid, uptime) = match s.state {
                     State::Running { pid, since } => (Some(pid), Some(now.saturating_sub(since) / 1000)),
                     State::Stopping { pid, .. } => (Some(pid), None),
@@ -510,10 +572,17 @@ impl Supervisor {
                 };
                 let mut v = json!({"name": s.spec.name, "state": s.state.name(), "pid": pid, "restarts": s.restarts,
                        "failures": s.failures, "uptime_s": uptime, "critical": s.spec.critical});
-                if s.state == State::Waiting && !s.gate_open && s.ready_since.is_none()
-                    && let Some(p) = &s.spec.wait_for_file
-                {
-                    v["waiting_for"] = json!(p);
+                if matches!(s.state, State::Waiting | State::Backoff { .. }) {
+                    // What it waits for: services first, then its readiness file.
+                    let on = self.blocked_on(i, now);
+                    if !on.is_empty() {
+                        v["waiting_on"] = json!(on);
+                    } else if !s.gate_open
+                        && s.ready_since.is_none()
+                        && let Some(p) = &s.spec.wait_for_file
+                    {
+                        v["waiting_for"] = json!(p);
+                    }
                 }
                 if s.spec.on_demand {
                     v["on_demand"] = json!(true);
