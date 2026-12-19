@@ -43,8 +43,10 @@ class LogicTest {
         )
         val g = LibraryGrouping.group(clips, listOf(trip), zone, LocalDate.of(2026, 12, 17))
         assertEquals(2, g.size)
-        assertTrue(g[0].title.startsWith("Office → Home"), g[0].title)
+        assertEquals("Today · Office → Home", g[0].title)
+        assertEquals("18.0 km · 40 min", g[0].meta)
         assertEquals(listOf("a", "b"), g[0].clips.map { it.id })
-        assertTrue(g[1].title.startsWith("Parked"), g[1].title)
+        assertEquals("Today · Parked", g[1].title)
+        assertEquals("1 event", g[1].meta)
     }
 }
