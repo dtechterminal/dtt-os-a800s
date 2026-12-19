@@ -167,6 +167,7 @@ pub struct Engine {
     local_offs: VecDeque<i64>,
     fusion: Fusion,
     fused: VecDeque<FusedPt>,
+    gps_mode: String,
     last_result_id: Option<String>,
 }
 
@@ -204,6 +205,7 @@ impl Engine {
             local_offs: VecDeque::new(),
             fusion: Fusion::new(),
             fused: VecDeque::new(),
+            gps_mode: "chip".into(),
             last_result_id: None,
         }
     }
@@ -224,6 +226,11 @@ impl Engine {
         if !on && !self.wants_sensors() {
             self.times.clear();
         }
+    }
+
+    /// The constellation setting shown in the section.
+    pub fn set_gps_mode(&mut self, m: &str) {
+        self.gps_mode = m.into();
     }
 
     /// The newest saved result.
@@ -672,6 +679,13 @@ impl Engine {
             fix: Some(fresh.map_or("none", Fix::fix_name).into()),
             satellites: fresh.and_then(|f| f.satellites),
             quality: Some(self.gps_quality().into()),
+            mode: Some(self.gps_mode.clone()),
+            used: fresh.map(|f| dtt_core::events::PerfSatSystems {
+                gps: Some(f.used[1]),
+                glonass: Some(f.used[2]),
+                galileo: Some(f.used[3]),
+                bds: Some(f.used[4]),
+            }),
         };
         let accel = PerfAccelSection {
             state: Some(
@@ -972,6 +986,8 @@ mod tests {
             alt_m: Some(40.0),
             fix_type: Some(3),
             acc_m: None,
+            used: [0, 8, 0, 0, 4],
+            in_view: [0; 5],
         }
     }
 

@@ -20,6 +20,35 @@ pub const KEEP_PERIOD_MS: u32 = 500;
 pub const RATES_HZ: [u32; 3] = [2, 5, 10];
 
 /// `$PCAS02,<period ms>*hh\r\n` for `hz` (one of [`RATES_HZ`]).
+/// Constellation modes (CASIC `$PCAS04,<n>`): name and number. `chip` sends nothing (the
+/// chip keeps its own mode; GPS+BeiDou as observed on the A800S). Galileo is not in the CASIC
+/// list this firmware is known to accept; the camera check (docs/research/a800s-firmware.md)
+/// says whether it takes more.
+pub const MODES: [(&str, u8); 7] = [
+    ("gps", 1),
+    ("bds", 2),
+    ("gps_bds", 3),
+    ("glonass", 4),
+    ("gps_glonass", 5),
+    ("bds_glonass", 6),
+    ("gps_bds_glonass", 7),
+];
+
+/// The mode the A800S chip runs from power-on (GNGSA system ids 1 and 4 only).
+pub const CHIP_MODE: u8 = 3;
+
+/// `$PCAS04,<n>` for a mode number 1–7 (volatile: never followed by `$PCAS00`).
+pub fn mode_command(n: u8) -> Option<String> {
+    (1..=7)
+        .contains(&n)
+        .then(|| nmea::sentence(&format!("PCAS04,{n}")))
+}
+
+/// A mode's number by name (`chip` → None).
+pub fn mode_number(name: &str) -> Option<u8> {
+    MODES.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
+}
+
 pub fn rate_command(hz: u32) -> Option<String> {
     RATES_HZ
         .contains(&hz)
@@ -113,6 +142,7 @@ fn decide(line: &str) -> CardvWrite {
     match nmea::kind(line) {
         Some("PCAS00") => CardvWrite::Dropped(format!("save to flash refused: {line}")),
         Some("PCAS02") => CardvWrite::Dropped(format!("rate belongs to the mux: {line}")),
+        Some("PCAS04") => CardvWrite::Dropped(format!("constellations belong to the mux: {line}")),
         // Only proprietary commands go to the chip: talker sentences coming back are our own
         // NMEA echoed by the pty when cardv leaves ECHO on.
         _ if !line.starts_with("$P") => CardvWrite::Dropped(format!("not a command: {line}")),
@@ -211,6 +241,10 @@ mod tests {
         assert_eq!(rate_command(10).unwrap(), "$PCAS02,100*1E\r\n");
         assert_eq!(rate_command(2).unwrap(), "$PCAS02,500*1A\r\n");
         assert!(rate_command(25).is_none());
+        assert_eq!(mode_command(7).unwrap(), nmea::sentence("PCAS04,7"));
+        assert!(mode_command(0).is_none() && mode_command(8).is_none());
+        assert_eq!(mode_number("gps_bds_glonass"), Some(7));
+        assert_eq!(mode_number("chip"), None);
     }
 
     #[test]

@@ -35,6 +35,7 @@ impl Rig {
             clock_offset_s: 0,
             receiver: None,
             clock: Some(clock.clone()),
+            settings: Some(dir.join("perfd.json")),
         };
         let s2 = stop.clone();
         let d = std::thread::spawn(move || {
@@ -207,6 +208,16 @@ fn accel_test_result_sidecar_and_laps() {
     let (d, _, _) = st.load(&sid).unwrap();
     assert!(d.laps_list.len() >= 2);
     assert!(files(st.dir()).len() >= 4);
+    // Constellation setting: kept in the settings file and shown in the section.
+    assert_eq!(
+        call(&mut c, &mut cr, "gps mode gps_bds_glonass")["ok"],
+        true
+    );
+    assert_eq!(call(&mut c, &mut cr, "gps mode galileo")["ok"], false);
+    let st = call(&mut c, &mut cr, "status");
+    assert_eq!(st["data"]["performance"]["gps"]["mode"], "gps_bds_glonass");
+    let saved = std::fs::read_to_string(rig.dir.join("perfd.json")).unwrap();
+    assert!(saved.contains("gps_bds_glonass"));
     // Delete.
     assert_eq!(call(&mut c, &mut cr, &format!("delete {sid}"))["ok"], true);
     assert_eq!(

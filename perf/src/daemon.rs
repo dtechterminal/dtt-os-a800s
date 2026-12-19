@@ -61,6 +61,26 @@ pub struct Opts {
     pub receiver: Option<String>,
     /// A clock to use instead of the system clock (camera local ms; the simulator's).
     pub clock: Option<std::sync::Arc<std::sync::atomic::AtomicI64>>,
+    /// Settings file (`/data/perfd.json`; None: not kept).
+    pub settings: Option<PathBuf>,
+}
+
+/// perfd's settings.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, Deserialize)]
+pub struct Settings {
+    /// Constellation mode name ([`crate::mux::MODES`]) or `chip`.
+    #[serde(default = "chip")]
+    pub gps_mode: String,
+}
+
+fn chip() -> String {
+    "chip".into()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { gps_mode: chip() }
+    }
 }
 
 impl Default for Opts {
@@ -73,8 +93,9 @@ impl Default for Opts {
             accel: true,
             sidecars: true,
             clock_offset_s: 0,
-            receiver: Some("URANUS5".into()),
+            receiver: None,
             clock: None,
+            settings: Some("/data/perfd.json".into()),
         }
     }
 }
@@ -123,6 +144,7 @@ pub struct Daemon {
     asm: Assembler,
     last_line: Option<Instant>,
     holds: HashMap<String, Instant>,
+    settings: Settings,
     session_id: Option<String>,
     best_lap: Option<f64>,
     pending_lap: Option<(i64, u32, f64, String, bool)>,
@@ -193,7 +215,14 @@ impl Daemon {
             axes: "chip".into(),
         });
         let store = Store::new(&opts.sd);
+        let settings: Settings = opts
+            .settings
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         let mut engine = Engine::new(cfg);
+        engine.set_gps_mode(&settings.gps_mode);
         if let Some(id) = store.newest() {
             engine.set_last_result(id);
         }
@@ -213,6 +242,7 @@ impl Daemon {
             asm: Assembler::default(),
             last_line: None,
             holds: HashMap::new(),
+            settings,
             session_id: None,
             best_lap: None,
             pending_lap: None,
@@ -409,6 +439,31 @@ impl Daemon {
                     }
                 }
             }
+            "gps" => {
+                let (sub, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+                match sub {
+                    "mode" if arg == "chip" || crate::mux::mode_number(arg).is_some() => {
+                        self.settings.gps_mode = arg.into();
+                        self.engine.set_gps_mode(arg);
+                        if let Some(p) = &self.opts.settings
+                            && let Ok(b) = serde_json::to_vec(&self.settings)
+                        {
+                            let tmp = p.with_extension("tmp");
+                            if std::fs::write(&tmp, b)
+                                .and_then(|()| std::fs::rename(&tmp, p))
+                                .is_err()
+                            {
+                                eprintln!("perfd: cannot save {}", p.display());
+                            }
+                        }
+                        self.gps_send_mode();
+                        ok
+                    }
+                    _ => bad(
+                        "gps mode chip|gps|bds|gps_bds|glonass|gps_glonass|bds_glonass|gps_bds_glonass",
+                    ),
+                }
+            }
             "speed" if rest == "reset" => {
                 self.engine.speed_reset();
                 ok
@@ -490,6 +545,9 @@ impl Daemon {
             quality: sm.quality.clone(),
         };
         if !s.session_open {
+            // The section (with `last_result_id`) goes out first, so a client acting on the
+            // event sees it already.
+            self.publish_state(false);
             self.broadcast(&json!({"type": "event", "data": ev}), false);
         }
         if sm.kind != kind::LAP {
@@ -610,6 +668,24 @@ impl Daemon {
             inbuf: Vec::new(),
             lease: 0,
         });
+        // The chip keeps its own mode unless one is set (the mux remembers it while it runs).
+        if self.settings.gps_mode != "chip" {
+            self.gps_send_mode();
+        }
+    }
+
+    fn gps_send_mode(&mut self) {
+        let arg = match crate::mux::mode_number(&self.settings.gps_mode) {
+            Some(n) => n.to_string(),
+            None => "chip".into(),
+        };
+        if let Some(g) = self.gps.as_mut()
+            && g.stream
+                .write_all(format!("mode {arg}\n").as_bytes())
+                .is_err()
+        {
+            self.gps = None;
+        }
     }
 
     fn gps_lease(&mut self) {

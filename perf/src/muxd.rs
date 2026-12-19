@@ -20,6 +20,9 @@
 //! - `subscribe`: `{"ok":true}`, then every NMEA line as it arrives (lines start with `$`);
 //! - `rate 2|5|10`: a lease on the fix rate held by this connection (the chip runs at the
 //!   highest lease, 2 Hz without one; a closed connection drops its lease);
+//! - `mode 1..7|chip`: the constellation mode (`$PCAS04`, never saved to the chip's flash). It
+//!   stays until changed or the mux stops; `chip` puts back the power-on mode. Sent again when
+//!   the chip seems to have reset;
 //! - `status`: `{"ok":true,"data":{…}}`.
 
 use std::fs::{File, OpenOptions};
@@ -259,6 +262,7 @@ pub struct Mux {
     split: LineSplitter,
     rate: u32,
     rate_sent: Option<Instant>,
+    mode: Option<u8>,
     epochs: std::collections::VecDeque<Instant>,
     last_tod: Option<u32>,
     started: Instant,
@@ -291,6 +295,7 @@ impl Mux {
             split: LineSplitter::default(),
             rate: 0,
             rate_sent: None,
+            mode: None,
             epochs: Default::default(),
             last_tod: None,
             started: Instant::now(),
@@ -319,6 +324,10 @@ impl Mux {
             let _ = self.uart.write_all(cmd.as_bytes());
             self.rate = hz;
             self.rate_sent = Some(Instant::now());
+            // A chip that lost its rate lost its mode too.
+            if let Some(m) = self.mode.and_then(crate::mux::mode_command) {
+                let _ = self.uart.write_all(m.as_bytes());
+            }
         }
     }
 
@@ -337,6 +346,7 @@ impl Mux {
             "mode": if self.master.is_some() { "pty" } else { "uart_only" },
             "pty": self.slave_path.as_ref().map(|p| p.display().to_string()),
             "rate_hz": self.rate,
+            "constellation": self.mode,
             "measured_hz": (self.measured_hz() * 10.0).round() / 10.0,
             "clients": self.clients.len(),
             "lines": self.stats.lines,
@@ -410,6 +420,21 @@ impl Mux {
                 }
                 _ => json!({"ok": false, "error": "rate must be 0, 2, 5 or 10"}),
             },
+            "mode" => {
+                let n = match rest.trim() {
+                    "chip" => Some(crate::mux::CHIP_MODE),
+                    r => r.parse::<u8>().ok().filter(|n| (1..=7).contains(n)),
+                };
+                match n.and_then(crate::mux::mode_command) {
+                    Some(cmd) => {
+                        let _ = self.uart.write_all(cmd.as_bytes());
+                        self.mode = (rest.trim() != "chip").then_some(n.unwrap_or(0));
+                        self.log(&format!("constellation mode {}", rest.trim()));
+                        json!({"ok": true})
+                    }
+                    None => json!({"ok": false, "error": "mode must be 1-7 or chip"}),
+                }
+            }
             "status" => json!({"ok": true, "data": self.status()}),
             _ => json!({"ok": false, "error": "unknown command"}),
         }
@@ -626,6 +651,17 @@ mod tests {
             mux.step(10);
         }
         assert!(read_some(&mut chip, 50).contains("$PCAS02,100*1E"));
+        // Constellations: set, refused, back to the chip's own.
+        c.write_all(b"mode 7\nmode 9\nmode chip\n").unwrap();
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        let got = read_some(&mut chip, 50);
+        assert!(
+            got.contains("$PCAS04,7*") && got.contains("$PCAS04,3*"),
+            "{got}"
+        );
+        assert!(!got.contains("PCAS04,9") && !got.contains("PCAS00"));
         // Ten epochs at 10 Hz.
         for i in 0..10 {
             let t = format!("101500.{i}00");
@@ -643,7 +679,7 @@ mod tests {
             .unwrap();
         let mut r = io::BufReader::new(c.try_clone().unwrap());
         let mut lines = vec![];
-        for _ in 0..12 {
+        for _ in 0..15 {
             let mut l = String::new();
             if r.read_line(&mut l).is_err() {
                 break;
@@ -651,6 +687,7 @@ mod tests {
             lines.push(l);
         }
         assert_eq!(lines[0].trim(), r#"{"ok":true}"#);
+        lines.retain(|l| !l.starts_with('{'));
         assert_eq!(lines.iter().filter(|l| l.starts_with("$GNRMC")).count(), 10);
         // cardv asks for 1 Hz and something else.
         cardv

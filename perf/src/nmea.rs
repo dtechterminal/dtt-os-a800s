@@ -141,6 +141,22 @@ pub struct Fix {
     /// Horizontal accuracy, 1σ metres, from `GST` (latitude and longitude errors combined),
     /// when the receiver sends it.
     pub acc_m: Option<f64>,
+    /// Satellites used per system, by NMEA system id (1 GPS, 2 GLONASS, 3 Galileo, 4 BeiDou),
+    /// from the GSA lines (of the previous epoch: they follow RMC and GGA).
+    pub used: [u32; 5],
+    /// Satellites in view per system (GSV), same indexing and timing.
+    pub in_view: [u32; 5],
+}
+
+/// NMEA system id of a GSV talker (`GP` 1, `GL` 2, `GA` 3, `GB`/`BD` 4).
+pub fn talker_system(talker: &str) -> Option<usize> {
+    match talker {
+        "GP" => Some(1),
+        "GL" => Some(2),
+        "GA" => Some(3),
+        "GB" | "BD" => Some(4),
+        _ => None,
+    }
 }
 
 impl Fix {
@@ -177,6 +193,10 @@ pub struct Assembler {
     gsa_seen: bool,
     /// GST, like GSA, may follow the epoch's RMC and GGA.
     last_acc: Option<f64>,
+    epoch_used: [u32; 5],
+    last_used: [u32; 5],
+    epoch_view: [u32; 5],
+    last_view: [u32; 5],
     /// Sentences with a bad checksum (diagnostics).
     pub bad_checksums: u64,
 }
@@ -206,9 +226,27 @@ impl Assembler {
                 t_ms: t as i64,
                 fix_type: self.last_fix_type,
                 acc_m: self.last_acc,
+                used: if self.epoch_used.iter().any(|n| *n > 0) {
+                    self.epoch_used
+                } else {
+                    self.last_used
+                },
+                in_view: if self.epoch_view.iter().any(|n| *n > 0) {
+                    self.epoch_view
+                } else {
+                    self.last_view
+                },
                 ..Fix::default()
             };
             self.gsa_seen = false;
+            if self.epoch_used.iter().any(|n| *n > 0) {
+                self.last_used = self.epoch_used;
+            }
+            if self.epoch_view.iter().any(|n| *n > 0) {
+                self.last_view = self.epoch_view;
+            }
+            self.epoch_used = [0; 5];
+            self.epoch_view = [0; 5];
             if let Some(m) = self.midnight_ms {
                 self.cur.t_ms = m + t as i64;
                 self.cur.dated = true;
@@ -236,6 +274,27 @@ impl Assembler {
                     && let Some(h) = f.get(16).and_then(|v| v.parse::<f64>().ok())
                 {
                     self.cur.hdop = Some(h);
+                }
+                // NMEA 4.10 system id in field 18; older talkers (GP/GL/BD) say it in the name.
+                let sys = f
+                    .get(18)
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|s| (1..=4).contains(s))
+                    .or_else(|| talker_system(f[0].get(..2).unwrap_or("")));
+                if let Some(sys) = sys {
+                    let n = f[3..f.len().min(15)]
+                        .iter()
+                        .filter(|p| !p.is_empty())
+                        .count();
+                    self.epoch_used[sys] += n as u32;
+                }
+            }
+            "GSV" if f.len() >= 4 => {
+                if let (Some(sys), Ok(n)) = (
+                    talker_system(f[0].get(..2).unwrap_or("")),
+                    f[3].parse::<u32>(),
+                ) {
+                    self.epoch_view[sys] = n;
                 }
             }
             "GST" if f.len() >= 8 => {
@@ -400,6 +459,8 @@ mod tests {
             "GNGSA,A,3,01,02,03,,,,,,,,,,1.2,0.8,0.9,1",
             "GNGSA,A,3,21,22,,,,,,,,,,,1.2,0.8,0.9,4",
             "GNGST,101500.100,1.1,2.0,1.5,30.0,1.2,1.6,2.5",
+            "GPGSV,3,1,11,01,40,083,46,02,17,308,41,03,07,344,39,04,22,228,45",
+            "BDGSV,2,1,07,21,40,083,46,22,17,308,41,23,07,344,39,24,22,228,45",
             "GNRMC,101500.200,A,5231.2010,N,01324.3000,E,19.500,90.40,191226,,,A,V",
         ];
         let mut out = vec![];
@@ -419,6 +480,8 @@ mod tests {
         assert_eq!(last.t_ms - f.t_ms, 100);
         assert_eq!(f.acc_m, None);
         assert!((last.acc_m.unwrap() - 2.0).abs() < 1e-9, "GST carried over");
+        assert_eq!(last.used, [0, 3, 0, 0, 2], "GSA per system");
+        assert_eq!(last.in_view, [0, 11, 0, 0, 7], "GSV per system");
         assert_eq!(
             last.fix_name(),
             "3d",

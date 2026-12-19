@@ -439,6 +439,24 @@ section!(
         satellites: u32,
         /// `good`, `fair`, `poor` or `none` (§17.4).
         quality: String,
+        /// Constellation setting (§17.7): `chip` (the chip's own, not changed) or a mode name.
+        mode: String,
+        /// Satellites used per system.
+        used: PerfSatSystems,
+    }
+);
+
+section!(
+    /// `performance.gps.used`: satellites used per system.
+    PerfSatSystems {
+        /// GPS.
+        gps: u32,
+        /// GLONASS.
+        glonass: u32,
+        /// Galileo.
+        galileo: u32,
+        /// BeiDou.
+        bds: u32,
     }
 );
 
