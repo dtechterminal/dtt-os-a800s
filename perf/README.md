@@ -131,9 +131,17 @@ Once running:
 - Every step rolls back on failure, so cardv keeps the real UART. The node is restored on exit.
 - Line speed: the chip starts at 9600 baud after power-on, and cardv switches it to 115200 with `$PCAS01,5` soon after it starts. The mux opens the UART at 9600, forwards cardv's `$PCAS01` at the old speed, then follows it. If no line with a good checksum arrives for 3 s, it tries the other of 9600 and 115200. The first lab15 image opened the UART at 115200: the mux got no lines, cardv got no GPS, and the chip never got the 2 Hz rate.
 
-## Camera checks (not yet run)
+## Camera checks
 
-The exact commands are in docs/research/a800s-firmware.md, "Performance mode: camera checks":
+Run on lab15b (bench, no fix): docs/research/a800s-firmware.md, "Performance mode: camera checks". Results:
+- the pty and cardv's GPS log work;
+- 2 Hz by default and 10 Hz on a lease;
+- the chip is an AT6558R;
+- modes 3 and 7 work, and there is no Galileo.
+
+Still open: everything that needs a fix.
+
+The planned list:
 - cardv on the pty;
 - 10 Hz with a fix and the bytes per epoch;
 - the GPS identity (`$PCAS06`, boot banner);

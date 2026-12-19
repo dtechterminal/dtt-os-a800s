@@ -383,8 +383,21 @@ impl Mux {
         ));
     }
 
+    /// Tells the mux which speed the line is on, for a caller that moved the chip itself before
+    /// creating the mux (recorderd sends `$PCAS01,5` at 9600 and opens at 115200; [`Mux::new`]
+    /// assumes [`START_BAUD`]). Sets the UART to `baud` (a no-op when it already is) and
+    /// restarts the 3 s fallback's clock. Unknown speeds are ignored.
+    pub fn set_baud(&mut self, baud: u32) {
+        self.switch_baud(baud, "caller");
+    }
+
+    /// The UART's speed as the mux set it.
+    pub fn baud(&self) -> u32 {
+        self.baud
+    }
+
     /// Switches the UART to `baud` once what was written to it is out.
-    fn set_baud(&mut self, baud: u32, why: &str) {
+    fn switch_baud(&mut self, baud: u32, why: &str) {
         let Some(sp) = speed(baud) else { return };
         self.drain(Duration::from_millis(200));
         match make_raw(&self.uart, Some(sp)) {
@@ -596,7 +609,7 @@ impl Mux {
                         let _ = self.uart.write_all(s.as_bytes());
                         self.log(&format!("cardv → chip: {}", s.trim_end()));
                         if let Some(b) = pcas01_baud(&s) {
-                            self.set_baud(b, "cardv's $PCAS01");
+                            self.switch_baud(b, "cardv's $PCAS01");
                         }
                     }
                     CardvWrite::Dropped(why) => {
@@ -676,7 +689,7 @@ impl Mux {
             } else {
                 START_BAUD
             };
-            self.set_baud(other, "no NMEA for 3 s");
+            self.switch_baud(other, "no NMEA for 3 s");
         }
         // Rate: the highest lease. Re-send when the chip seems to have reset or missed it
         // (measured rate far below the asked one, the default included: a command sent at the
@@ -804,7 +817,14 @@ mod tests {
             mux.step(10);
         }
         assert!(read_some(&mut chip, 50).contains("$PCAS01,5*19"));
-        assert_eq!((mux.baud, mux.stats.baud_changes), (115200, 1));
+        assert_eq!((mux.baud(), mux.stats.baud_changes), (115200, 1));
+        // A caller that moved the line itself says so; the same speed changes nothing.
+        mux.set_baud(115200);
+        assert_eq!((mux.baud(), mux.stats.baud_changes), (115200, 1));
+        mux.set_baud(9600);
+        assert_eq!((mux.baud(), mux.stats.baud_changes), (9600, 2));
+        mux.set_baud(1234);
+        assert_eq!(mux.baud(), 9600);
         // The lease goes with the connection.
         drop(r);
         drop(c);

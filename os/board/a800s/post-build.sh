@@ -111,7 +111,8 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 		if [ "${DTT_LAB_GPS_MUX:-0}" = 1 ]; then
 			sed -i 's|"/usr/bin/cardv-wrapper", "--bringup"|"/usr/bin/cardv-wrapper", "--gps-mux", "--bringup"|' \
 				"$TARGET_DIR/etc/dtt/services.toml"
-			grep -q '"--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml" || fail "lab: --gps-mux not added to cardv"
+			grep -q '^ *"/usr/bin/cardv-wrapper", "--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml" ||
+				fail "lab: --gps-mux not added to cardv"
 		fi
 	fi
 else
@@ -125,7 +126,8 @@ else
 	done
 fi
 
-if [ $LAB = 0 ] && grep -q '"--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml"; then
+# (Not a plain "--gps-mux" grep: the commented-out perfd block in services.toml mentions it.)
+if [ $LAB = 0 ] && grep -q '^ *"/usr/bin/cardv-wrapper", "--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml"; then
 	fail "the GPS mux is on in an image that is not a lab image"
 fi
 
