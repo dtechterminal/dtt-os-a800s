@@ -47,6 +47,8 @@ data class LiveUi(
     val streaming: Boolean = false,
     val note: String? = null,
     val mic: Boolean = true,
+    /** The camera reports no rear camera (`cameras.rear.state = absent`): nothing to swap to. */
+    val rearAbsent: Boolean = false,
 )
 
 /**
@@ -77,6 +79,10 @@ class LiveViewModel(
     init {
         start()
         viewModelScope.launch { session.state.collect { s -> s?.recording?.audio?.let { a -> _ui.update { it.copy(mic = a) } } } }
+        viewModelScope.launch {
+            session.state.map { it?.cameras?.get(CameraSide.REAR)?.state == dtt.a800s.camera.FeedState.ABSENT }.distinctUntilChanged()
+                .collect { absent -> _ui.update { it.copy(rearAbsent = absent) } }
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -195,6 +201,7 @@ class LiveViewModel(
 
     /** Swap main and picture-in-picture; the stream restarts on the other camera. */
     fun swap() {
+        if (_ui.value.rearAbsent && side.value == CameraSide.FRONT) return
         _ui.update { it.copy(mainFrame = null, pipFrame = it.mainFrame ?: it.pipFrame) }
         side.value = other(side.value)
     }

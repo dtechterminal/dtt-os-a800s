@@ -103,7 +103,10 @@ fun LiveScreen(vm: LiveViewModel, onBack: () -> Unit) {
             ImmersiveWhile(landscape)
             val toolbar: @Composable () -> Unit = {
                 HorizontalFloatingToolbar(expanded = true) {
-                    IconButton(onClick = { haptics.perform(HapticEvent.Tick); vm.swap() }) { Icon(DttIcons.Swap, contentDescription = "Swap cameras") }
+                    val canSwap = !ui.rearAbsent || ui.main == CameraSide.REAR
+                    IconButton(onClick = { haptics.perform(HapticEvent.Tick); vm.swap() }, enabled = canSwap) {
+                        Icon(DttIcons.Swap, contentDescription = if (canSwap) "Swap cameras" else "Swap cameras (no rear camera connected)")
+                    }
                     IconButton(onClick = { haptics.perform(HapticEvent.Press); vm.takePhoto() }) { Icon(DttIcons.Photo, contentDescription = "Photo") }
                     IconButton(onClick = { haptics.perform(HapticEvent.Press); vm.lockClip() }) { Icon(DttIcons.Lock, contentDescription = "Lock clip") }
                     IconToggleButton(checked = ui.mic, onCheckedChange = {

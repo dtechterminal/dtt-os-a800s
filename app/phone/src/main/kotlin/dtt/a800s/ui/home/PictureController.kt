@@ -158,8 +158,12 @@ class PictureController(
             val s = situation(i.copy(blockedUntil = liveBlockedUntil.value, tapped = liveTapped.value))
             when (PictureRules.mode(s, nowMs())) {
                 PictureRules.Mode.OFF -> {
-                    _picture.update { it.copy(mode = PictureRules.Mode.OFF) }
-                    awaitCancellation()
+                    // A camera without stills (Phase 1): say how to get a picture, then go live after the dwell.
+                    val next = PictureRules.nextChangeAtMs(s, nowMs())
+                    val hint = if (next != null && !s.stillSupported) "Tap for live view" else null
+                    _picture.update { it.copy(mode = PictureRules.Mode.OFF, note = heatNote ?: hint ?: it.note.takeIf { _ -> nowMs() < i.blockedUntil }) }
+                    if (next == null) awaitCancellation()
+                    delay((next - nowMs()).coerceAtLeast(0))
                 }
                 PictureRules.Mode.STILL -> {
                     _picture.update { it.copy(mode = PictureRules.Mode.STILL, note = heatNote ?: it.note.takeIf { _ -> nowMs() < i.blockedUntil }) }

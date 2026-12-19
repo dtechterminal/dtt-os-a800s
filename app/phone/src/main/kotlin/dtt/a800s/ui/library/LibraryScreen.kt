@@ -2,6 +2,7 @@ package dtt.a800s.ui.library
 
 import dtt.a800s.ui.haptics.rememberHaptics
 import dtt.a800s.ui.haptics.HapticEvent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -114,7 +115,17 @@ private fun ClipRow(c: Clip, selected: Boolean, thumbnail: suspend () -> ByteArr
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Box(Modifier.width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))) {
+        Box(
+            Modifier.width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        ) {
+            // No thumbnail (a camera without the `thumbs` feature, or none for this file): a plain tile.
+            if (thumb == null) {
+                Icon(
+                    if (c.category == ClipCategory.PHOTO) DttIcons.Photo else DttIcons.Camera, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.Center),
+                )
+            }
             JpegImage(thumb, contentDescription = null)
             if (selected) Box(Modifier.align(Alignment.TopStart).padding(4.dp)) { Icon(DttIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
             if (c.protected) PicturePill("Locked", Modifier.align(Alignment.BottomStart).padding(4.dp))
@@ -130,7 +141,12 @@ private fun ClipRow(c: Clip, selected: Boolean, thumbnail: suspend () -> ByteArr
 }
 
 fun clipLabel(c: Clip): String = when (c.category) {
-    ClipCategory.EVENT -> if (c.type == "MK" || c.reason == "marked") "Locked by you" else "Impact" + (c.gPeak?.let { " · ${Format.g(it)}" } ?: "")
+    ClipCategory.EVENT -> when {
+        c.type == "MK" || c.reason == "marked" -> "Locked by you"
+        // Phase 1 cameras give no reason for EV clips (G-sensor or the camera's own lock button).
+        c.reason == "gsensor" || c.gPeak != null -> "Impact" + (c.gPeak?.let { " · ${Format.g(it)}" } ?: "")
+        else -> "Event"
+    }
     ClipCategory.PARKING -> "Parking event"
     ClipCategory.PHOTO -> "Photo"
     ClipCategory.LAPSE -> "Time-lapse"
