@@ -33,6 +33,19 @@ import dtt.a800s.ui.library.ViewerViewModel
 import dtt.a800s.ui.live.LiveScreen
 import dtt.a800s.ui.live.LiveViewModel
 import dtt.a800s.ui.pair.PairScreen
+import dtt.a800s.ui.perf.GarageScreen
+import dtt.a800s.ui.perf.GarageViewModel
+import dtt.a800s.ui.perf.PerfHistoryScreen
+import dtt.a800s.ui.perf.PerfHistoryViewModel
+import dtt.a800s.ui.perf.PerfLapsScreen
+import dtt.a800s.ui.perf.PerfLapsViewModel
+import dtt.a800s.ui.perf.PerfNav
+import dtt.a800s.ui.perf.PerfResultScreen
+import dtt.a800s.ui.perf.PerfResultViewModel
+import dtt.a800s.ui.perf.PerfTestsScreen
+import dtt.a800s.ui.perf.PerfTestsViewModel
+import dtt.a800s.ui.perf.PerformanceScreen
+import dtt.a800s.ui.perf.PerformanceViewModel
 import dtt.a800s.ui.pair.PairingViewModel
 import dtt.a800s.ui.settings.CameraVoiceScreen
 import dtt.a800s.ui.settings.CameraVoiceViewModel
@@ -66,6 +79,12 @@ object Routes {
     @Serializable data object Pair : NavKey
     @Serializable data object PairedPhones : NavKey
     @Serializable data object CameraVoice : NavKey
+    @Serializable data object Performance : NavKey
+    @Serializable data object PerfTests : NavKey
+    @Serializable data object PerfLaps : NavKey
+    @Serializable data object PerfHistory : NavKey
+    @Serializable data class PerfResult(val id: String) : NavKey
+    @Serializable data object Garage : NavKey
 }
 
 @Composable
@@ -124,6 +143,7 @@ fun AppNav(c: AppContainer) {
                         library = { cat -> go(Routes.Library(cat?.wire)) },
                         viewer = { go(Routes.Viewer(it)) },
                         trips = { go(Routes.Trips) },
+                        performance = { go(Routes.Performance) },
                         health = { go(Routes.Health) },
                         settings = { go(Routes.Settings) },
                         update = { go(Routes.Update) },
@@ -148,6 +168,25 @@ fun AppNav(c: AppContainer) {
                 TripScreen(viewModel { TripViewModel(k.startS, c.trips, session) }, ::back)
             }
             entry<Routes.Health> { HealthScreen(session, ::back) }
+            entry<Routes.Performance> {
+                PerformanceScreen(
+                    viewModel { PerformanceViewModel(session, c.repository, c.perf) },
+                    PerfNav(
+                        back = ::back, tests = { go(Routes.PerfTests) }, laps = { go(Routes.PerfLaps) },
+                        history = { go(Routes.PerfHistory) }, garage = { go(Routes.Garage) }, result = { go(Routes.PerfResult(it)) },
+                    ),
+                )
+            }
+            entry<Routes.PerfTests> { PerfTestsScreen(viewModel { PerfTestsViewModel(session, c.repository, c.perf) }, ::back) }
+            entry<Routes.PerfLaps> { PerfLapsScreen(viewModel { PerfLapsViewModel(session, c.repository, c.perf) }, ::back) }
+            entry<Routes.PerfHistory> {
+                PerfHistoryScreen(viewModel { PerfHistoryViewModel(c.repository, session, c.perf) }, ::back) { go(Routes.PerfResult(it)) }
+            }
+            entry<Routes.PerfResult> { k ->
+                val vm = viewModel { PerfResultViewModel(k.id, c.repository, session, c.perf, c.files.perf) }
+                PerfResultScreen(vm, c.files, ::back) { go(Routes.Viewer(it)) }
+            }
+            entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
             entry<Routes.Settings> {
                 val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link) }
                 SettingsScreen(vm, SettingsNav(back = ::back, system = { go(Routes.System) }, update = { go(Routes.Update) }, health = { go(Routes.Health) }, phones = { go(Routes.PairedPhones) }, voice = { go(Routes.CameraVoice) }))

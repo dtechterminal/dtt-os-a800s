@@ -119,6 +119,8 @@ class HomeNav(
     val library: (ClipCategory?) -> Unit,
     val viewer: (String) -> Unit,
     val trips: () -> Unit,
+    /** Performance (shown when the camera says it has it). */
+    val performance: () -> Unit,
     val health: () -> Unit,
     val settings: () -> Unit,
     val update: () -> Unit,
@@ -581,12 +583,23 @@ private fun UpdateCard(version: String, detail: String, onClick: () -> Unit) {
 /** Library and Trips: two touching 76 dp tiles with blob icons (Main board). */
 @Composable
 private fun Sections(ui: HomeUi, nav: HomeNav) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        SectionTile("Library", "Clips by trip", BoardIcons.Clips, BlobShapes.Cookie, RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 8.dp), { nav.library(null) })
-        SectionTile(
-            "Trips", ui.weekDistanceM?.let { "${Format.kmWhole(it)} this week" } ?: "From the GPS logs", BoardIcons.Route, BlobShapes.Clover,
-            RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 28.dp, bottomEnd = 28.dp), nav.trips,
-        )
+    val perf = Feature.PERFORMANCE in ui.features
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            SectionTile("Library", "Clips by trip", BoardIcons.Clips, BlobShapes.Cookie, RoundedCornerShape(topStart = 28.dp, bottomStart = if (perf) 8.dp else 28.dp, topEnd = 8.dp, bottomEnd = 8.dp), { nav.library(null) })
+            SectionTile(
+                "Trips", ui.weekDistanceM?.let { "${Format.kmWhole(it)} this week" } ?: "From the GPS logs", BoardIcons.Route, BlobShapes.Clover,
+                RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = if (perf) 8.dp else 28.dp, bottomEnd = if (perf) 8.dp else 28.dp), nav.trips,
+            )
+        }
+        if (perf) {
+            Row(Modifier.fillMaxWidth()) {
+                SectionTile(
+                    "Performance", "Acceleration, braking, laps", BoardIcons.Gauge, BlobShapes.Burst,
+                    RoundedCornerShape(topStart = 8.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 28.dp), nav.performance,
+                )
+            }
+        }
     }
 }
 
