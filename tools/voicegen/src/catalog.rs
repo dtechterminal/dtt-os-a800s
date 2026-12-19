@@ -1,21 +1,65 @@
-//! `voice/catalog.toml`: the engine settings and every clip, in every language.
+//! `voice/catalog.toml` (and `voice/speedcam/catalog.toml`): the engine settings and every
+//! clip, in every language.
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Languages the camera speaks. The app's language picks one (UI-13).
 pub const LANGS: [&str; 2] = ["en", "hi"];
-pub const GROUPS: [&str; 6] = [
+pub const GROUPS: [&str; 7] = [
     "recording",
     "confirm",
     "security",
     "parking",
     "digits",
     "system",
+    "speedcam",
 ];
 pub const LEVELS: [&str; 2] = ["important", "all"];
 /// Longest line we accept: the driver hears it once, at speed.
 pub const MAX_CHARS: usize = 120;
+
+/// A clip set: its own catalogue, clips, manifest and packs, and the clips the camera requires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Set {
+    /// The voice prompts (UI-13): `voice/catalog.toml`.
+    Main,
+    /// The speed-camera alerts (speedcam/README.md): `voice/speedcam/catalog.toml`.
+    Speedcam,
+}
+
+impl Set {
+    pub fn parse(s: &str) -> Option<Set> {
+        match s {
+            "main" => Some(Set::Main),
+            "speedcam" => Some(Set::Speedcam),
+            _ => None,
+        }
+    }
+
+    pub fn catalog(self) -> &'static str {
+        match self {
+            Set::Main => "voice/catalog.toml",
+            Set::Speedcam => "voice/speedcam/catalog.toml",
+        }
+    }
+
+    /// Clips and their manifest.json.
+    pub fn clips_dir(self) -> &'static str {
+        match self {
+            Set::Main => "voice/clips",
+            Set::Speedcam => "voice/speedcam/clips",
+        }
+    }
+
+    /// What the camera refuses a pack without (its catalogue must be exactly this set).
+    pub fn required(self) -> &'static [&'static str] {
+        match self {
+            Set::Main => dtt_core::voicepack::REQUIRED_CLIPS,
+            Set::Speedcam => dtt_core::speedcams::VOICE_CLIPS,
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,13 +109,19 @@ impl Clip {
 }
 
 impl Catalog {
+    /// The voice prompts' catalogue.
+    #[cfg(test)]
     pub fn parse(src: &str) -> Result<Catalog, String> {
+        Catalog::parse_set(src, Set::Main)
+    }
+
+    pub fn parse_set(src: &str, set: Set) -> Result<Catalog, String> {
         let c: Catalog = toml::from_str(src).map_err(|e| format!("catalog: {e}"))?;
-        c.validate()?;
+        c.validate(set)?;
         Ok(c)
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self, set: Set) -> Result<(), String> {
         if self.engine.sample_rate != crate::audio::RATE {
             return Err("engine.sample_rate must be 16000 (the camera's audio-out rate)".into());
         }
@@ -116,7 +166,9 @@ impl Catalog {
             if !seen.insert(c.id.as_str()) {
                 return Err(format!("clip id {} appears twice", c.id));
             }
-            if !GROUPS.contains(&c.group.as_str()) {
+            if !GROUPS.contains(&c.group.as_str())
+                || (c.group == "speedcam") != (set == Set::Speedcam)
+            {
                 return Err(format!("{}: unknown group {}", c.id, c.group));
             }
             if !LEVELS.contains(&c.level.as_str()) {
@@ -139,7 +191,7 @@ impl Catalog {
             }
         }
         for d in 0..10 {
-            if !seen.contains(format!("digit_{d}").as_str()) {
+            if set == Set::Main && !seen.contains(format!("digit_{d}").as_str()) {
                 return Err(format!(
                     "digit_{d} missing (check codes need all ten digits)"
                 ));
@@ -197,6 +249,21 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(ours, camera);
+    }
+
+    const SPEEDCAM: &str = include_str!("../../../voice/speedcam/catalog.toml");
+
+    /// Same for the speed-camera set and speedcamd's list (dtt_core::speedcams::VOICE_CLIPS).
+    #[test]
+    fn speedcam_catalogue_is_the_speedcam_required_clips() {
+        let c = Catalog::parse_set(SPEEDCAM, Set::Speedcam).unwrap();
+        let ours: BTreeSet<&str> = c.clips.iter().map(|x| x.id.as_str()).collect();
+        let camera: BTreeSet<&str> = Set::Speedcam.required().iter().copied().collect();
+        assert_eq!(ours, camera);
+        assert!(c.clips.iter().all(|x| x.group == "speedcam"));
+        // The two sets do not mix.
+        assert!(Catalog::parse_set(SPEEDCAM, Set::Main).is_err());
+        assert!(Catalog::parse_set(REAL, Set::Speedcam).is_err());
     }
 
     #[test]

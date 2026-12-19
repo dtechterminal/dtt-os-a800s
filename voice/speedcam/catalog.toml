@@ -1,0 +1,354 @@
+# Speed-camera alerts (speedcam/README.md). The camera plays a sequence of clip ids:
+#   early warning: sc_ahead_<type>, sc_in_<metres>[, sc_limit_<km/h>]
+#     ("Speed camera ahead" "in four hundred and fifty metres." "Speed limit sixty.")
+#   fixed callouts: sc_at_200, sc_at_100, sc_at_10
+# The ids must be exactly dtt_core::speedcams::VOICE_CLIPS (a voicegen test checks it): the
+# camera refuses a pack without every one. `voicegen --set speedcam` renders this file into
+# voice/speedcam/clips/<lang>/<id>.wav and packs voice/packs/speedcam-<lang>.dttvoice, which the
+# app pushes (PUT /api/v1/speedcams/voice). Nothing here is in the firmware.
+#
+# Kept short: the early warning has to end before the 200 m mark (engine EARLY_SPEECH_S, 4.5 s)
+# and "Ten metres." is said with well under a second to go at town speeds.
+# Hindi lines are written but not rendered yet (no Hindi voice: voice/README.md).
+
+[engine]
+name = "sarvam"
+model = "bulbul:v4-flash"
+sample_rate = 16000
+builtin = "en"
+
+# The same voices as voice/catalog.toml.
+[engine.voices.en]
+language_code = "en-IN"
+speaker = "simran_en_customer"
+label = "English · Kokoro Heart"
+pace = 1.0
+
+[engine.voices.hi]
+language_code = "hi-IN"
+speaker = "ritu_hi_customer"
+label = "हिन्दी · Ritu"
+pace = 1.0
+
+# ---- What is ahead (the type from the list) ----
+
+[[clip]]
+id = "sc_ahead_speed"
+group = "speedcam"
+level = "important"
+en = "Speed camera ahead"
+hi = "आगे स्पीड कैमरा है"
+
+[[clip]]
+id = "sc_ahead_red_light"
+group = "speedcam"
+level = "important"
+en = "Red light camera ahead"
+hi = "आगे रेड लाइट कैमरा है"
+
+[[clip]]
+id = "sc_ahead_average"
+group = "speedcam"
+level = "important"
+en = "Average speed camera ahead"
+hi = "आगे एवरेज स्पीड कैमरा है"
+
+[[clip]]
+id = "sc_ahead_mobile"
+group = "speedcam"
+level = "important"
+en = "Mobile speed camera ahead"
+hi = "आगे मोबाइल स्पीड कैमरा है"
+
+[[clip]]
+id = "sc_ahead_other"
+group = "speedcam"
+level = "important"
+en = "Traffic camera ahead"
+hi = "आगे ट्रैफ़िक कैमरा है"
+
+# ---- How far: the early-warning distance, 250 m to 1 km in 50 m steps ----
+
+[[clip]]
+id = "sc_in_250"
+group = "speedcam"
+level = "important"
+en = "in two hundred and fifty metres."
+hi = "ढाई सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_300"
+group = "speedcam"
+level = "important"
+en = "in three hundred metres."
+hi = "तीन सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_350"
+group = "speedcam"
+level = "important"
+en = "in three hundred and fifty metres."
+hi = "साढ़े तीन सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_400"
+group = "speedcam"
+level = "important"
+en = "in four hundred metres."
+hi = "चार सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_450"
+group = "speedcam"
+level = "important"
+en = "in four hundred and fifty metres."
+hi = "साढ़े चार सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_500"
+group = "speedcam"
+level = "important"
+en = "in five hundred metres."
+hi = "पाँच सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_550"
+group = "speedcam"
+level = "important"
+en = "in five hundred and fifty metres."
+hi = "साढ़े पाँच सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_600"
+group = "speedcam"
+level = "important"
+en = "in six hundred metres."
+hi = "छह सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_650"
+group = "speedcam"
+level = "important"
+en = "in six hundred and fifty metres."
+hi = "साढ़े छह सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_700"
+group = "speedcam"
+level = "important"
+en = "in seven hundred metres."
+hi = "सात सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_750"
+group = "speedcam"
+level = "important"
+en = "in seven hundred and fifty metres."
+hi = "साढ़े सात सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_800"
+group = "speedcam"
+level = "important"
+en = "in eight hundred metres."
+hi = "आठ सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_850"
+group = "speedcam"
+level = "important"
+en = "in eight hundred and fifty metres."
+hi = "साढ़े आठ सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_900"
+group = "speedcam"
+level = "important"
+en = "in nine hundred metres."
+hi = "नौ सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_950"
+group = "speedcam"
+level = "important"
+en = "in nine hundred and fifty metres."
+hi = "साढ़े नौ सौ मीटर पर।"
+
+[[clip]]
+id = "sc_in_1000"
+group = "speedcam"
+level = "important"
+en = "in one kilometre."
+hi = "एक किलोमीटर पर।"
+
+# ---- The limit, when the list has one (20 to 120 km/h in 5s) ----
+
+[[clip]]
+id = "sc_limit_20"
+group = "speedcam"
+level = "important"
+en = "Speed limit twenty."
+hi = "स्पीड लिमिट बीस।"
+
+[[clip]]
+id = "sc_limit_25"
+group = "speedcam"
+level = "important"
+en = "Speed limit twenty-five."
+hi = "स्पीड लिमिट पच्चीस।"
+
+[[clip]]
+id = "sc_limit_30"
+group = "speedcam"
+level = "important"
+en = "Speed limit thirty."
+hi = "स्पीड लिमिट तीस।"
+
+[[clip]]
+id = "sc_limit_35"
+group = "speedcam"
+level = "important"
+en = "Speed limit thirty-five."
+hi = "स्पीड लिमिट पैंतीस।"
+
+[[clip]]
+id = "sc_limit_40"
+group = "speedcam"
+level = "important"
+en = "Speed limit forty."
+hi = "स्पीड लिमिट चालीस।"
+
+[[clip]]
+id = "sc_limit_45"
+group = "speedcam"
+level = "important"
+en = "Speed limit forty-five."
+hi = "स्पीड लिमिट पैंतालीस।"
+
+[[clip]]
+id = "sc_limit_50"
+group = "speedcam"
+level = "important"
+en = "Speed limit fifty."
+hi = "स्पीड लिमिट पचास।"
+
+[[clip]]
+id = "sc_limit_55"
+group = "speedcam"
+level = "important"
+en = "Speed limit fifty-five."
+hi = "स्पीड लिमिट पचपन।"
+
+[[clip]]
+id = "sc_limit_60"
+group = "speedcam"
+level = "important"
+en = "Speed limit sixty."
+hi = "स्पीड लिमिट साठ।"
+
+[[clip]]
+id = "sc_limit_65"
+group = "speedcam"
+level = "important"
+en = "Speed limit sixty-five."
+hi = "स्पीड लिमिट पैंसठ।"
+
+[[clip]]
+id = "sc_limit_70"
+group = "speedcam"
+level = "important"
+en = "Speed limit seventy."
+hi = "स्पीड लिमिट सत्तर।"
+
+[[clip]]
+id = "sc_limit_75"
+group = "speedcam"
+level = "important"
+en = "Speed limit seventy-five."
+hi = "स्पीड लिमिट पचहत्तर।"
+
+[[clip]]
+id = "sc_limit_80"
+group = "speedcam"
+level = "important"
+en = "Speed limit eighty."
+hi = "स्पीड लिमिट अस्सी।"
+
+[[clip]]
+id = "sc_limit_85"
+group = "speedcam"
+level = "important"
+en = "Speed limit eighty-five."
+hi = "स्पीड लिमिट पचासी।"
+
+[[clip]]
+id = "sc_limit_90"
+group = "speedcam"
+level = "important"
+en = "Speed limit ninety."
+hi = "स्पीड लिमिट नब्बे।"
+
+[[clip]]
+id = "sc_limit_95"
+group = "speedcam"
+level = "important"
+en = "Speed limit ninety-five."
+hi = "स्पीड लिमिट पचानवे।"
+
+[[clip]]
+id = "sc_limit_100"
+group = "speedcam"
+level = "important"
+en = "Speed limit one hundred."
+hi = "स्पीड लिमिट सौ।"
+
+[[clip]]
+id = "sc_limit_105"
+group = "speedcam"
+level = "important"
+en = "Speed limit one hundred and five."
+hi = "स्पीड लिमिट एक सौ पाँच।"
+
+[[clip]]
+id = "sc_limit_110"
+group = "speedcam"
+level = "important"
+en = "Speed limit one hundred and ten."
+hi = "स्पीड लिमिट एक सौ दस।"
+
+[[clip]]
+id = "sc_limit_115"
+group = "speedcam"
+level = "important"
+en = "Speed limit one hundred and fifteen."
+hi = "स्पीड लिमिट एक सौ पंद्रह।"
+
+[[clip]]
+id = "sc_limit_120"
+group = "speedcam"
+level = "important"
+en = "Speed limit one hundred and twenty."
+hi = "स्पीड लिमिट एक सौ बीस।"
+
+# ---- Fixed callouts, once per pass ----
+
+[[clip]]
+id = "sc_at_200"
+group = "speedcam"
+level = "important"
+en = "Camera in two hundred metres."
+hi = "कैमरा दो सौ मीटर पर।"
+
+[[clip]]
+id = "sc_at_100"
+group = "speedcam"
+level = "important"
+en = "Camera in one hundred metres."
+hi = "कैमरा सौ मीटर पर।"
+
+[[clip]]
+id = "sc_at_10"
+group = "speedcam"
+level = "important"
+en = "Ten metres."
+hi = "दस मीटर।"
