@@ -44,7 +44,7 @@ pub struct Settings {
     pub encryption: bool,
 
     // ---- video: front --------------------------------------------------------------------
-    /// Front sensor mode: `2160p30`, `1440p30`, `1080p60`.
+    /// Front sensor mode: `2160p30` (default) or `1440p30` (1080p60 hidden while R11 is open).
     pub front_mode: String,
     /// Front main stream bit rate, Mbit/s.
     pub front_bitrate_mbps: u32,
@@ -283,18 +283,15 @@ static SPECS: &[Spec] = &[
         apply: "restart",
         help: Some(
             "Resolution and frame rate of the front camera. Applies when the recorder next \
-             starts its pipeline. 1080p60 is smoother for close, fast motion; 4K reads plates \
-             further away.",
+             starts its pipeline. 4K reads plates further away.",
         ),
+        // 1080p60 is not offered: it records at 30 fps on the camera (CAMERA-ISSUES R11).
+        // The pipeline keeps the mode for bench runs (`run --lab-front-mode 1080p60`).
         ..spec(
             "front_mode",
             "Video",
             "Front resolution",
-            Kind::StrSet(&[
-                ("2160p30", "4K, 30 fps"),
-                ("1440p30", "1440p, 30 fps"),
-                ("1080p60", "1080p, 60 fps"),
-            ]),
+            Kind::StrSet(&[("2160p30", "4K, 30 fps"), ("1440p30", "1440p, 30 fps")]),
         )
     },
     Spec {
@@ -626,10 +623,33 @@ impl Settings {
     /// Loads from the data directory (defaults if absent).
     pub fn load(path: &Path) -> io::Result<Self> {
         match std::fs::read(path) {
-            Ok(b) => serde_json::from_slice(&b).map_err(io::Error::other),
+            Ok(b) => serde_json::from_slice::<Self>(&b)
+                .map_err(io::Error::other)
+                .map(Self::offered),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
         }
+    }
+
+    /// A stored choice the schema no longer offers (1080p60 while R11 is open) goes back to
+    /// its default, so the recorder runs, reports and offers only valid values.
+    fn offered(self) -> Self {
+        let mut v = self.values();
+        let d = Self::default().values();
+        let mut changed = false;
+        for sp in specs() {
+            if let Kind::StrSet(opts) = sp.kind
+                && let Some(cur) = v.get(sp.id).and_then(Value::as_str)
+                && !opts.iter().any(|o| o.0 == cur)
+            {
+                v[sp.id] = d[sp.id].clone();
+                changed = true;
+            }
+        }
+        if !changed {
+            return self;
+        }
+        serde_json::from_value(v).unwrap_or(self)
     }
 
     /// Saves atomically.
@@ -815,6 +835,46 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1080p60 records at 30 fps on the camera (CAMERA-ISSUES R11): not offered, refused, and
+    /// a stored choice of it loads as the 2160p30 default.
+    #[test]
+    fn front_mode_offers_only_working_modes() {
+        let sc = schema();
+        let fm = sc
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "front_mode")
+            .unwrap();
+        let vals: Vec<&str> = fm["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(vals, ["2160p30", "1440p30"]);
+        let mut s = Settings::default();
+        assert_eq!(s.front_mode, "2160p30");
+        assert!(
+            s.patch(json!({"front_mode": "1080p60"}).as_object().unwrap())
+                .is_err()
+        );
+        assert!(
+            s.patch(json!({"front_mode": "1440p30"}).as_object().unwrap())
+                .is_ok()
+        );
+        let dir = std::env::temp_dir().join(format!("rd-fm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("recorderd.json");
+        std::fs::write(&p, r#"{"front_mode": "1080p60", "audio": false}"#).unwrap();
+        let l = Settings::load(&p).unwrap();
+        assert_eq!(l.front_mode, "2160p30");
+        assert!(!l.audio, "the rest is kept");
+        std::fs::write(&p, r#"{"front_mode": "1440p30"}"#).unwrap();
+        assert_eq!(Settings::load(&p).unwrap().front_mode, "1440p30");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn patch_is_atomic() {

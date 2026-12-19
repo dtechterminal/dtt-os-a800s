@@ -427,7 +427,7 @@ the user's ceiling; the rear never drops below 2 Mbit/s and has no off switch (D
 
 | Group | Setting | Apply | How |
 |---|---|---|---|
-| Video | `front_mode` (2160p30 default, 1440p30, 1080p60) | restart | sensor mode at recorderd's next pipeline start (its own restart, never cardv's); the stock recorder has no 60 fps mode, so Phase 1 does not offer it |
+| Video | `front_mode` (2160p30 default, 1440p30) | restart | sensor mode at recorderd's next pipeline start (its own restart, never cardv's). 1080p60 is hidden while it records at 30 fps (CAMERA-ISSUES R11): not in the schema, refused, and a stored 1080p60 loads as 2160p30; bench runs use `run --lab-front-mode 1080p60` |
 | Video | `front_bitrate_mbps` (8–80, default 45), `front_rate_control` (vbr/cbr/avbr), `front_gop` (15/30/60), `front_qp_min`/`front_qp_max` | live | `MI_VENC_SetChnAttr` rate control. Bit rate in 4K30 terms and GOP in 30 fps frames, scaled to the running mode (1080p60: 45 → 20 Mbit/s, GOP 30 → 60 frames = 1 s) |
 | Video | `front_mirror`, `front_flip` | live | `MI_SNR_SetOrien` |
 | Video | `rear_bitrate_mbps` (2–16, default 8), `rear_rate_control`, `rear_gop` (25/50), `rear_mirror` | live (while the rear runs) | VENC 1, DIVP mirror |

@@ -325,7 +325,7 @@ impl Fakes {
                         &["3840x2160P30", "2848x1600P30", "1920x1080P30"],
                     ),
                     // recorderd's id (Phase 2), present only when the fake has it.
-                    ("front_mode", &["2160p30", "1440p30", "1080p60"]),
+                    ("front_mode", &["2160p30", "1440p30"]),
                     ("VideoClipTime", &["1MIN", "2MIN", "3MIN"]),
                     ("SpeedStamp", &["ON", "OFF"]),
                     ("GpsStamp", &["ON", "OFF"]),
@@ -882,8 +882,8 @@ mod tests {
         assert_eq!(s.fakes.borrow().cam["VideoClipTime"], "2MIN");
     }
 
-    /// With recorderd (Phase 2) the front menu offers its modes, 1080p60 among them; the
-    /// choice applies at the next pipeline start.
+    /// With recorderd (Phase 2) the front menu offers its modes (1080p60 hidden while R11 is
+    /// open); the choice applies at the next pipeline start.
     #[test]
     fn front_mode_through_the_menu_with_recorderd() {
         let mut s = sim();
@@ -894,9 +894,18 @@ mod tests {
         assert_eq!(*s.shell.screen(), Screen::Menu(Menu::Front));
         press(&mut s, Key::K3); // 2160p30 is set: nothing to do
         assert!(!sent(&s, "Camweb setting front_mode 2160p30"));
-        press(&mut s, Key::K1); // 1080p60
-        assert!(sent(&s, "Camweb setting front_mode 1080p60"));
-        assert_eq!(s.fakes.borrow().cam["front_mode"], "1080p60");
+        press(&mut s, Key::K1); // nothing there (1080p60 hidden)
+        assert!(
+            !s.fakes
+                .borrow()
+                .commands
+                .iter()
+                .any(|c| c.contains("1080p60"))
+        );
+        assert_eq!(*s.shell.screen(), Screen::Menu(Menu::Front));
+        press(&mut s, Key::K2); // 1440p30
+        assert!(sent(&s, "Camweb setting front_mode 1440p30"));
+        assert_eq!(s.fakes.borrow().cam["front_mode"], "1440p30");
         assert!(
             !s.fakes
                 .borrow()

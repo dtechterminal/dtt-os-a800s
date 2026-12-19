@@ -802,8 +802,8 @@ impl Shell {
                 }
             }
             // recorderd (Phase 2) serves `front_mode`; a change applies when recorderd next
-            // starts its pipeline (recorderd/README.md "Live settings"). The stock recorder has no
-            // 60 fps mode, so Phase 1 shows its own three.
+            // starts its pipeline (recorderd/README.md "Live settings"). 1080p60 is hidden
+            // while it records at 30 fps (CAMERA-ISSUES R11). Phase 1 shows the stock three.
             Menu::Front if self.cam_settings["front_mode"].is_string() => {
                 let set = self.cam_settings["front_mode"].as_str().unwrap_or_default();
                 let running = self.front_mode_running();
@@ -832,8 +832,8 @@ impl Shell {
                 MenuView {
                     crumb: "CAMERA › FRONT CAMERA",
                     cols: [
-                        opt("1080p60", "1080p60", "Smoothest"),
-                        opt("1440p", "1440p30", "In between"),
+                        None,
+                        opt("1440p", "1440p30", "Less detail"),
                         opt("2160p", "2160p30", "Most detail"),
                         back("BACK", Act::Back),
                     ],
