@@ -43,6 +43,8 @@ pub struct Opts {
     pub fifo: PathBuf,
     /// `/tmp/dtt-speedcam`: the WAV ring.
     pub ring_dir: PathBuf,
+    /// `/tmp/cgi_config.bin`: cardv's settings store, for the stock speaker volume.
+    pub stock_store: PathBuf,
     /// `/tmp/speedcam.sock` (`None`: no feed).
     pub feed_socket: Option<PathBuf>,
     /// How often the files are looked at.
@@ -56,6 +58,7 @@ impl Default for Opts {
             gps_socket: "/tmp/gps.sock".into(),
             fifo: "/tmp/cardv_fifo".into(),
             ring_dir: "/tmp/dtt-speedcam".into(),
+            stock_store: crate::player::STOCK_STORE.into(),
             feed_socket: Some("/tmp/speedcam.sock".into()),
             reload_every: Duration::from_secs(5),
         }
@@ -333,7 +336,8 @@ pub fn run(opts: Opts, stop: Arc<AtomicBool>) -> io::Result<()> {
             .spawn(move || gps_thread(s, w, st, tx))?
     };
     let mut st = State {
-        player: Player::new(opts.fifo.clone(), opts.ring_dir.clone()),
+        player: Player::new(opts.fifo.clone(), opts.ring_dir.clone())
+            .with_stock_store(opts.stock_store.clone()),
         opts,
         list: None,
         index: Index::default(),
@@ -366,6 +370,7 @@ pub fn run(opts: Opts, stop: Arc<AtomicBool>) -> io::Result<()> {
             st.gps = "no_fix";
             st.last_update = Update::default();
         }
+        st.player.tick(mono());
         if last_reload.elapsed() >= st.opts.reload_every {
             last_reload = Instant::now();
             st.reload();
@@ -375,6 +380,7 @@ pub fn run(opts: Opts, stop: Arc<AtomicBool>) -> io::Result<()> {
             f.poll();
         }
     }
+    st.player.finish();
     stop.store(true, Ordering::Relaxed);
     let _ = gps.join();
     Ok(())
@@ -411,6 +417,7 @@ mod tests {
             gps_socket: sock,
             fifo: fifo.clone(),
             ring_dir: dir.join("ring"),
+            stock_store: dir.join("cgi_config.bin"),
             feed_socket: Some(dir.join("speedcam.sock")),
             reload_every: Duration::from_millis(200),
         };

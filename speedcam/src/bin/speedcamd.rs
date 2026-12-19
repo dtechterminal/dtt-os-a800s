@@ -1,4 +1,5 @@
-//! `speedcamd [run] [--dir D] [--gps-socket S] [--fifo F] [--ring-dir R] [--feed-socket S|none]`
+//! `speedcamd run [--dir D] [--gps-socket S] [--fifo F] [--ring-dir R] [--stock-store F]
+//! [--feed-socket S|none]`
 //! (speedcam/README.md). On the camera: an applet of `dtt`, started by the supervisor.
 
 use std::process::ExitCode;
@@ -8,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use speedcam::daemon::{Opts, run};
 
 const USAGE: &str = "usage: speedcamd run [--dir /data/speedcams] [--gps-socket /tmp/gps.sock] \
-[--fifo /tmp/cardv_fifo] [--ring-dir /tmp/dtt-speedcam] [--feed-socket /tmp/speedcam.sock|none]";
+[--fifo /tmp/cardv_fifo] [--ring-dir /tmp/dtt-speedcam] [--stock-store /tmp/cgi_config.bin] \
+[--feed-socket /tmp/speedcam.sock|none]";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -30,6 +32,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--gps-socket" => o.gps_socket = val()?.into(),
             "--fifo" => o.fifo = val()?.into(),
             "--ring-dir" => o.ring_dir = val()?.into(),
+            "--stock-store" => o.stock_store = val()?.into(),
             "--feed-socket" => {
                 let v = val()?;
                 o.feed_socket = (v != "none").then(|| v.into());

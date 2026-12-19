@@ -19,6 +19,12 @@
 //!
 //! The FIFO is opened non-blocking for each command: when cardv is not running, nothing is
 //! sent and nothing waits.
+//!
+//! `AoVol` is global: it is also the volume of cardv's own sounds, which the owner sets with
+//! the stock *Speaker volume* (nvconf `Camera.Menu.ApkGetVol`, `OFF` on a camera set up by the
+//! stock UI). So once an announcement has played, the stock level is put back
+//! ([`Player::tick`]), read from cardv's settings store each time; when the store cannot be
+//! read, nothing is put back (logged once).
 
 use std::fs::OpenOptions;
 use std::io::{self, Write as _};
@@ -31,6 +37,31 @@ use crate::speech;
 pub const RING: usize = 4;
 /// `AoVol` is sent again after this long, in case cardv started again (seconds).
 pub const VOLUME_REFRESH_S: f64 = 300.0;
+
+/// The stock volume is put back this long after an announcement's estimated end (seconds):
+/// cardv may start it late, and a change while it plays could cut its tail.
+pub const RESTORE_AFTER_S: f64 = 1.5;
+/// cardv's settings store in RAM (Phase 1; CONTRACTS "Stock recorder status").
+pub const STOCK_STORE: &str = "/tmp/cgi_config.bin";
+
+/// The stock *Speaker volume* in cardv's dB, from its settings store: the stock web CGI's
+/// `setAoVol` mapping, `OFF` → -100 (cardv plays nothing), `VOL4` → -20, `VOL7` → -10,
+/// `VOL10` → 0.
+pub fn stock_db(store: &[u8]) -> Option<i32> {
+    let key = b"Camera.Menu.ApkGetVol=";
+    let at = store.windows(key.len()).position(|w| w == key)? + key.len();
+    let rest = &store[at..];
+    let end = rest
+        .iter()
+        .position(|&b| b == b';' || b == b'\n' || b == 0)?;
+    match &rest[..end] {
+        b"OFF" => Some(-100),
+        b"VOL4" => Some(-20),
+        b"VOL7" => Some(-10),
+        b"VOL10" => Some(0),
+        _ => None,
+    }
+}
 
 /// cardv's volume in dB for a 0–100 setting: 100 → 0 dB, 70 → -10, 40 → -20 (the stock
 /// app's High/Medium/Low), 10 → -30. 0 is not played at all.
@@ -70,6 +101,11 @@ pub struct Player {
     pub busy_until: f64,
     /// cardv was not there last time (logged once).
     absent_logged: bool,
+    /// cardv's settings store, for the stock volume (`None`: never put back).
+    stock_store: Option<PathBuf>,
+    /// The stock volume to put back, and when.
+    restore: Option<(i32, f64)>,
+    stock_unknown_logged: bool,
 }
 
 impl Player {
@@ -81,6 +117,49 @@ impl Player {
             last_volume: None,
             busy_until: 0.0,
             absent_logged: false,
+            stock_store: None,
+            restore: None,
+            stock_unknown_logged: false,
+        }
+    }
+
+    /// Puts the stock volume back after each announcement, read from `store`.
+    pub fn with_stock_store(mut self, store: PathBuf) -> Player {
+        self.stock_store = Some(store);
+        self
+    }
+
+    fn read_stock_db(&mut self) -> Option<i32> {
+        let store = self.stock_store.as_ref()?;
+        let db = std::fs::read(store).ok().and_then(|b| stock_db(&b));
+        if db.is_none() && !self.stock_unknown_logged {
+            eprintln!(
+                "speedcamd: stock speaker volume not found in {}; it is not put back",
+                store.display()
+            );
+            self.stock_unknown_logged = true;
+        }
+        db
+    }
+
+    /// Puts the stock volume back once the last announcement is over (call every loop).
+    pub fn tick(&mut self, now: f64) {
+        if let Some((db, at)) = self.restore
+            && now >= at
+        {
+            self.restore = None;
+            if self.send(&format!("AoVol {db}")).is_ok() {
+                self.last_volume = Some((db, now));
+            } else {
+                self.last_volume = None;
+            }
+        }
+    }
+
+    /// At exit: the stock volume back at once if it is still pending.
+    pub fn finish(&mut self) {
+        if let Some((_, at)) = self.restore {
+            self.tick(at);
         }
     }
 
@@ -130,6 +209,11 @@ impl Player {
                 self.busy_until = self.busy_until.max(now)
                     + speech::seconds(samples)
                     + crate::engine::AUDIO_LATENCY_S;
+                let ours = volume_db(volume);
+                self.restore = self
+                    .read_stock_db()
+                    .filter(|&db| db != ours)
+                    .map(|db| (db, self.busy_until + RESTORE_AFTER_S));
                 true
             }
             Err(e) => {
@@ -152,8 +236,8 @@ impl Player {
 mod tests {
     use super::*;
 
-    fn tmp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("speedcam-player-{}", std::process::id()));
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("speedcam-player-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -191,7 +275,7 @@ mod tests {
     /// A plain file stands in for the FIFO: the commands, in order, one per line.
     #[test]
     fn commands_and_ring() {
-        let d = tmp();
+        let d = tmp("ring");
         let fifo = d.join("fifo");
         std::fs::write(&fifo, b"").unwrap();
         let ring = d.join("ring");
@@ -221,10 +305,56 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// The stock level goes back after the announcement; the next one sets ours again.
+    #[test]
+    fn stock_volume_is_put_back() {
+        assert_eq!(
+            stock_db(b"\x01\x00Camera.Menu.ApkGetMic=ON;;\nCamera.Menu.ApkGetVol=OFF;;\n"),
+            Some(-100)
+        );
+        assert_eq!(stock_db(b"Camera.Menu.ApkGetVol=VOL7;;"), Some(-10));
+        assert_eq!(stock_db(b"Camera.Menu.ApkGetVol=VOL99;;"), None);
+        assert_eq!(stock_db(b"nothing"), None);
+        let d = tmp("restore");
+        std::fs::create_dir_all(&d).unwrap();
+        let fifo = d.join("fifo");
+        std::fs::write(&fifo, b"").unwrap();
+        let store = d.join("cgi_config.bin");
+        std::fs::write(&store, b"Camera.Menu.ApkGetVol=OFF;;\n").unwrap();
+        let ring = d.join("ring");
+        let mut p = Player::new(fifo.clone(), ring.clone()).with_stock_store(store.clone());
+        let s = vec![0i16; 16_000];
+        assert!(p.play(&s, 70, 10.0));
+        p.tick(12.0);
+        p.tick(12.95); // 10 + 1 s + 0.4 s latency + 1.5 s
+        p.tick(13.0);
+        assert!(p.play(&s, 70, 20.0));
+        // Stock already at our level: nothing to put back.
+        std::fs::write(&store, b"Camera.Menu.ApkGetVol=VOL7;;\n").unwrap();
+        p.tick(30.0);
+        assert!(p.play(&s, 70, 40.0));
+        p.tick(50.0);
+        // Pending at exit: put back at once.
+        std::fs::write(&store, b"Camera.Menu.ApkGetVol=VOL10;;\n").unwrap();
+        assert!(p.play(&s, 40, 60.0));
+        p.finish();
+        let r = ring.display();
+        assert_eq!(
+            std::fs::read_to_string(&fifo).unwrap(),
+            format!(
+                "AoVol -10\naudioplay 1 {r}/say-0.wav\nAoVol -100\n\
+                 AoVol -10\naudioplay 1 {r}/say-1.wav\nAoVol -100\n\
+                 AoVol -10\naudioplay 1 {r}/say-2.wav\n\
+                 AoVol -20\naudioplay 1 {r}/say-3.wav\nAoVol 0\n"
+            )
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A real FIFO with no reader: the open fails at once (ENXIO) instead of blocking.
     #[test]
     fn fifo_without_reader_does_not_block() {
-        let d = tmp().join("nr");
+        let d = tmp("nr");
         std::fs::create_dir_all(&d).unwrap();
         let fifo = d.join("cardv_fifo");
         let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
