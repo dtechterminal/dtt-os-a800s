@@ -128,7 +128,9 @@ impl DirWatch {
         }
     }
 
-    /// Names that appeared since the last call (none on the first call).
+    /// Names that appeared since the last call (none on the first call that finds the
+    /// directory). A missing directory (no card yet, or the card out) resets the watch, so the
+    /// files already on a card that is mounted later are not reported as new.
     fn poll(&mut self) -> Vec<String> {
         let m = std::fs::metadata(&self.path)
             .and_then(|m| m.modified())
@@ -137,13 +139,15 @@ impl DirWatch {
             return Vec::new();
         }
         self.mtime = m;
-        let now: BTreeSet<String> = std::fs::read_dir(&self.path)
-            .map(|rd| {
-                rd.filter_map(|e| e.ok())
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let Ok(rd) = std::fs::read_dir(&self.path) else {
+            self.mtime = None;
+            self.names = None;
+            return Vec::new();
+        };
+        let now: BTreeSet<String> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         let new = match &self.names {
             Some(old) => now.difference(old).cloned().collect(),
             None => Vec::new(),
@@ -449,6 +453,26 @@ pub fn run(cfg: Config) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_on_a_card_mounted_later_are_not_new() {
+        let d = std::env::temp_dir().join(format!("stockbridge-dirwatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut w = DirWatch::new(d.join("Photo/Front"));
+        assert!(w.poll().is_empty(), "no card yet");
+        std::fs::create_dir_all(d.join("Photo/Front")).unwrap();
+        std::fs::write(d.join("Photo/Front/PH1F.jpg"), b"x").unwrap();
+        assert!(
+            w.poll().is_empty(),
+            "the card's existing photos are not new"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(d.join("Photo/Front/PH2F.jpg"), b"x").unwrap();
+        // The directory's mtime may not change within its timestamp granularity.
+        w.mtime = None;
+        assert_eq!(w.poll(), vec!["PH2F.jpg".to_string()]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn clip_ids() {
