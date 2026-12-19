@@ -192,6 +192,15 @@ pub struct Bridge {
     start: Instant,
     rec_since: Option<i64>,
     was_recording: bool,
+    /// Wall clock minus monotonic seconds at the last 1 s tick (to see the clock being set).
+    clock_offset: Option<i64>,
+}
+
+/// How far the wall clock was set between two samples of `wall - monotonic` (seconds), if it
+/// moved more than 2 s. In Phase 1 camweb sets the clock to the phone's local time when a phone
+/// connects (API.md §2.2), which moves it by the time-zone offset while cardv records.
+pub fn clock_jump(prev: Option<i64>, offset: i64) -> Option<i64> {
+    prev.map(|p| offset - p).filter(|d| d.abs() > 2)
 }
 
 /// Seconds between the heat power-off decision and the power-off (time for the screen).
@@ -221,6 +230,7 @@ impl Bridge {
             start: Instant::now(),
             rec_since: None,
             was_recording: false,
+            clock_offset: None,
             cfg,
         }
     }
@@ -406,6 +416,14 @@ impl Bridge {
         if due(self.last_1s, 1) {
             self.last_1s = Some(now);
             let unix = unix_now();
+            let offset = unix - now.duration_since(self.start).as_secs() as i64;
+            if let Some(d) = clock_jump(self.clock_offset, offset) {
+                log(&format!(
+                    "the clock was set by {d} s; recording since follows it"
+                ));
+                self.rec_since = self.rec_since.map(|t| t + d);
+            }
+            self.clock_offset = Some(offset);
             let ri = sources::read_rec(&self.paths);
             // `since`: kept while cardv records (1 ↔ 2 rewrites the file); new when recording
             // starts; at our own start the file's mtime is the best there is.
@@ -564,5 +582,14 @@ mod tests {
         assert!(c.system_jobs);
         assert_eq!(c.root, PathBuf::from("/x"));
         assert!(parse_args(&["--bogus".into(), "1".into()]).is_err());
+    }
+
+    #[test]
+    fn clock_set_while_recording() {
+        assert_eq!(clock_jump(None, 1_797_646_000), None);
+        assert_eq!(clock_jump(Some(100), 101), None);
+        // A phone in UTC+5:30 sets the clock (camera, 19 Dec 2026).
+        assert_eq!(clock_jump(Some(100), 100 + 19_800), Some(19_800));
+        assert_eq!(clock_jump(Some(100), 40), Some(-60));
     }
 }
