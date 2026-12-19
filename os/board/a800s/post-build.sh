@@ -126,6 +126,17 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 		else
 			rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd"
 		fi
+		# MI call tracer in cardv from boot (debug-sdlog/dtt-lab-mitrace; CAMERA-ISSUES R7). The
+		# library (tools/mitrace) comes from the card, not the image.
+		if [ "${DTT_LAB_MI_TRACE:-0}" = 1 ]; then
+			install -m 0755 "$DBG_DIR/dtt-lab-mitrace" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace"
+			sed -i 's|^exec = \["/bin/sh", "/usr/sbin/dtt-watermark",|exec = ["/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bin/sh", "/usr/sbin/dtt-watermark",|' \
+				"$TARGET_DIR/etc/dtt/services.toml"
+			grep -q '^exec = \["/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bin/sh", "/usr/sbin/dtt-watermark",' "$TARGET_DIR/etc/dtt/services.toml" ||
+				fail "lab: the MI tracer was not added to cardv"
+		else
+			rm -f "$TARGET_DIR/usr/sbin/dtt-lab-mitrace"
+		fi
 	fi
 else
 	# Buildroot never removes files from the target dir: a debug build before
@@ -143,7 +154,10 @@ if [ $LAB = 0 ] && grep -q '^ *"/usr/bin/cardv-wrapper", "--gps-mux"' "$TARGET_D
 	fail "the GPS mux is on in an image that is not a lab image"
 fi
 if [ $LAB = 0 ]; then
-	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd"
+	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace"
+	if grep -q 'dtt-lab-mitrace' "$TARGET_DIR/etc/dtt/services.toml"; then
+		fail "the MI tracer is in an image that is not a lab image"
+	fi
 	if grep -q '^name = "recorderd"$' "$TARGET_DIR/etc/dtt/services.toml"; then
 		fail "recorderd replaces cardv in an image that is not a lab image"
 	fi

@@ -1,0 +1,44 @@
+#!/bin/sh
+# dtt-lab-mitrace CMD...: lab images built with DTT_LAB_MI_TRACE=1 start cardv's service through
+# this (os/README.md "Debug image: lab access"). It runs CMD with the MI call tracer
+# (tools/mitrace) preloaded, so cardv's MI set-up calls are logged from boot (cardv cannot be
+# restarted within a boot, CAMERA-ISSUES R4). The library comes from the card, not the image:
+# dtt-lab/mitrace.so, read through dtt-sdlog's mount (noexec, so it is copied to /run/dtt).
+# The tracer writes dtt-lab/mitrace-cardv-<pid>.log on the card.
+#
+# Safety valve: dtt-lab/mitrace.fail is written before a traced start and removed once cardv
+# has run for 90 s. If a boot finds it still there (the last traced boot reset, or cardv died),
+# cardv starts untraced; delete the file to arm the tracer again.
+DIR=/run/dtt-sdlog/dtt-lab
+SO=/run/dtt/mitrace.so
+i=0
+while ! mountpoint -q /run/dtt-sdlog && [ $i -lt 10 ]; do
+	sleep 1
+	i=$((i + 1))
+done
+if [ ! -f "$DIR/mitrace.so" ]; then
+	echo "lab-mitrace: no $DIR/mitrace.so; cardv starts untraced"
+elif [ -e "$DIR/mitrace.fail" ]; then
+	echo "lab-mitrace: $DIR/mitrace.fail is there (last traced start did not reach 90 s); untraced"
+else
+	mkdir -p /run/dtt
+	if cp "$DIR/mitrace.so" "$SO.new" && mv "$SO.new" "$SO"; then
+		date > "$DIR/mitrace.fail"
+		sync
+		# Double fork: the timer is init's child, not a stray child of what this execs.
+		(
+			(
+				sleep 90
+				if pidof cardv >/dev/null; then
+					rm -f "$DIR/mitrace.fail"
+					sync
+				fi
+			) </dev/null >/dev/null 2>&1 &
+		)
+		echo "lab-mitrace: cardv traced, $(md5sum "$SO" | cut -d' ' -f1)"
+		export LD_PRELOAD="$SO"
+	else
+		echo "lab-mitrace: cannot copy $DIR/mitrace.so; untraced"
+	fi
+fi
+exec "$@"
