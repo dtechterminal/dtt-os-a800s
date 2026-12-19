@@ -228,6 +228,18 @@ pub fn build(
     source: &str,
     clips: &[(String, Vec<u8>)],
 ) -> Result<Vec<u8>, PackError> {
+    build_with(language, label, source, clips, REQUIRED_CLIPS)
+}
+
+/// [`build`] for a pack with its own required clip set (the speed-camera pack,
+/// [`crate::speedcams::VOICE_CLIPS`]).
+pub fn build_with(
+    language: &str,
+    label: &str,
+    source: &str,
+    clips: &[(String, Vec<u8>)],
+    required: &[&str],
+) -> Result<Vec<u8>, PackError> {
     let mut entries = Vec::with_capacity(clips.len());
     for (id, wav) in clips {
         let samples = check_clip(wav).map_err(|reason| PackError::BadClip {
@@ -256,13 +268,19 @@ pub fn build(
     for (_, wav) in clips {
         out.extend_from_slice(wav);
     }
-    parse(&out)?;
+    parse_with(&out, required)?;
     Ok(out)
 }
 
 /// Parses and checks a whole pack: format, header, every required clip present, every clip's
 /// hash and audio format.
 pub fn parse(file: &[u8]) -> Result<Pack, PackError> {
+    parse_with(file, REQUIRED_CLIPS)
+}
+
+/// [`parse`] with another required clip set: the same format and checks, used for packs
+/// that are not the prompt pack (the speed-camera pack, [`crate::speedcams::VOICE_CLIPS`]).
+pub fn parse_with(file: &[u8], required: &[&str]) -> Result<Pack, PackError> {
     if file.len() > MAX_PACK_BYTES {
         return Err(PackError::TooLarge);
     }
@@ -337,7 +355,7 @@ pub fn parse(file: &[u8]) -> Result<Pack, PackError> {
     if off != file.len() {
         return Err(PackError::TrailingBytes);
     }
-    if let Some(m) = REQUIRED_CLIPS.iter().find(|id| !seen.contains(**id)) {
+    if let Some(m) = required.iter().find(|id| !seen.contains(**id)) {
         return Err(PackError::MissingClip((*m).to_string()));
     }
     Ok(Pack {
@@ -345,6 +363,60 @@ pub fn parse(file: &[u8]) -> Result<Pack, PackError> {
         spans,
         id: sha256_hex(file),
     })
+}
+
+const STEPS: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+const INDEX_ADJ: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
+
+/// Decodes a clip that passed [`check_clip`] to 16 kHz mono 16-bit samples, for players
+/// that take plain PCM (the stock recorder's `audioplay`, docs/CONTRACTS.md "Speed cameras").
+pub fn decode_clip(wav: &[u8]) -> Result<Vec<i16>, String> {
+    let samples = check_clip(wav)? as usize;
+    let mut data: &[u8] = &[];
+    let mut p = 12usize;
+    while p + 8 <= wav.len() {
+        let len = u32::from_le_bytes(wav[p + 4..p + 8].try_into().unwrap()) as usize;
+        if &wav[p..p + 4] == b"data" {
+            data = &wav[p + 8..p + 8 + len];
+            break;
+        }
+        p += 8 + len + len % 2;
+    }
+    let mut out = Vec::with_capacity(samples);
+    for block in data.chunks(BLOCK_ALIGN as usize) {
+        if block.len() < 4 {
+            break;
+        }
+        let mut pred = i16::from_le_bytes([block[0], block[1]]) as i32;
+        let mut index = block[2] as i32;
+        out.push(pred as i16);
+        for b in &block[4..] {
+            for nib in [b & 0x0f, b >> 4] {
+                let step = STEPS[index as usize];
+                let mut diff = step >> 3;
+                if nib & 4 != 0 {
+                    diff += step;
+                }
+                if nib & 2 != 0 {
+                    diff += step >> 1;
+                }
+                if nib & 1 != 0 {
+                    diff += step >> 2;
+                }
+                pred = if nib & 8 != 0 { pred - diff } else { pred + diff }.clamp(-32768, 32767);
+                index = (index + INDEX_ADJ[(nib & 7) as usize]).clamp(0, 88);
+                out.push(pred as i16);
+            }
+        }
+    }
+    out.truncate(samples);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -385,6 +457,25 @@ pub(crate) mod tests {
             .map(|id| (id.to_string(), test_clip(400)))
             .collect();
         build(language, "Test voice", "test", &clips).unwrap()
+    }
+
+    #[test]
+    fn decode_clip_gives_the_fact_sample_count() {
+        let pcm = decode_clip(&test_clip(700)).unwrap();
+        assert_eq!(pcm.len(), 700);
+        assert!(decode_clip(b"RIFF....WAVE").is_err());
+    }
+
+    #[test]
+    fn parse_with_uses_its_own_required_set() {
+        let clips = vec![("sc_one".to_string(), test_clip(300))];
+        let f = build_with("en", "Speed cameras", "test", &clips, &["sc_one"]).unwrap();
+        assert!(parse_with(&f, &["sc_one"]).is_ok());
+        assert_eq!(
+            parse_with(&f, &["sc_one", "sc_two"]),
+            Err(PackError::MissingClip("sc_two".into()))
+        );
+        assert!(matches!(parse(&f), Err(PackError::MissingClip(_))));
     }
 
     #[test]

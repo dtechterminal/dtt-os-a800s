@@ -17,6 +17,7 @@
 //!   saved results.
 //! - [`telemetry`]: the per-clip telemetry sidecar (GPS and accelerometer at the GPS rate),
 //!   its writer and parser, and SubRip subtitles from it.
+//! - [`speedcams`]: the speed-camera list a phone pushes, its checks and the stored file.
 //! - [`incident`]: incident manifests, device-key signing and verification.
 //! - `client` (feature `client`): a blocking API client that can bind every socket to one
 //!   Android `Network`.
@@ -36,6 +37,7 @@ pub mod media;
 pub mod pairing;
 pub mod pairing_qr;
 pub mod performance;
+pub mod speedcams;
 pub mod telemetry;
 pub mod time;
 pub mod voicepack;
