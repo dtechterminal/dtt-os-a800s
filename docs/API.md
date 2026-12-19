@@ -882,7 +882,7 @@ Decided 18 Dec 2026 under the owner's blanket approval, taking each recommendati
 | Q9 Phase 1 clock | Phase 1 (stock `cardv`) keeps local time in the system clock and camweb converts. Our OS moves to UTC with `recorderd` in Phase 2. |
 
 Still open, waiting for Phase 0 data from a real card:
-- **Q8 GPS log.** Units of `ts` (UTC or local) and `speed`, the meaning of columns 7–9, and whether coordinates are decimal degrees or NMEA (the camweb mock writes degrees; its test uses `ddmm`).
+- **Q8 GPS log.** Units of `ts` (UTC or local) and `speed`, the meaning of columns 7–9, and whether coordinates are decimal degrees or NMEA (the camweb mock writes degrees; its test uses `ddmm`). Lab answer (owner's A800S, 19 Dec 2026, CAMERA-ISSUES A20): `ts` is UTC Unix seconds from the GPS; column 5 (`speed` above) is the heading in 0.01° and column 6 (`heading` above) the speed in cm/s, checked against the burnt-in speed of seven clips. The app converts in its core mapping; the field names here, in dtt-core and in camweb are not changed yet. Columns 7–9 still unknown.
 - **Q10 Clip type codes.** `NO`/`EV`/`PA`/`TL`/`PH` come from the camweb mock. Confirm them from a real card.
 
 ---
