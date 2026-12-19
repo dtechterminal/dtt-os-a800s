@@ -37,4 +37,6 @@ cp "$SRC" "$BIN.new" && chmod 755 "$BIN.new" && mv "$BIN.new" "$BIN" ||
 echo "lab-recorderd: $(md5sum "$BIN" | cut -d' ' -f1) $SRC"
 mkdir -p "$SD" || { echo "lab-recorderd: cannot create $SD"; exit 1; }
 echo "lab-recorderd: recording into $SD (lab rule: never the card root)"
-exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock
+# --powerd: heat steps, parking/ACC and the shutdown handshake from powerd, as in the
+# normal recorderd service (docs/RECORDERD-VALIDATION.md G4).
+exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --powerd /tmp/powerd.sock
