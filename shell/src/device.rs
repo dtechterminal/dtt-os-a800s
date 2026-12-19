@@ -543,6 +543,11 @@ pub fn run(cfg: Config) -> io::Result<()> {
     shell.on_timer(now(start));
     let mut evbuf = vec![0u8; EVENT_SIZE * 32];
     loop {
+        // Gestures, control calls, panel on/off and errors: to the service log (the debug
+        // image copies it to the SD card), so a bench test can see what the screen did.
+        for l in shell.log.drain(..) {
+            eprintln!("shell: {l}");
+        }
         if keys.is_none() && Instant::now() >= keys_retry {
             keys_retry = Instant::now() + Duration::from_secs(5);
             keys = find_input(&cfg.keys_device).and_then(|p| {
