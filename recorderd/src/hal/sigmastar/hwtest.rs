@@ -60,8 +60,10 @@ const SOC_TEMP: &str = "/sys/class/mstar/msys/TEMP_R";
 const NTC: &str = "/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC";
 
 /// Runs the bench test.
-pub fn run(cfg: BackendConfig, seconds: u64, out: &Path, mic: bool) -> io::Result<Value> {
+pub fn run(mut cfg: BackendConfig, seconds: u64, out: &Path, mic: bool) -> io::Result<Value> {
     std::fs::create_dir_all(out)?;
+    // The backend starts the microphone before the video (CAMERA-ISSUES R9).
+    cfg.mic = mic;
     let clock = SystemClock::default();
     let t_start = Instant::now();
     let backend = Backend::start(cfg, &clock)?;
@@ -103,11 +105,10 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path, mic: bool) -> io::Resul
     // The microphone (its own stop flag: AiSource wants a 'static one).
     let mic_stop: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
     let mic_stats = Arc::new(Mutex::new(Stats::default()));
-    let started = if mic {
-        super::audio::start(backend.api())
-    } else {
-        Err(io::Error::other("--no-mic"))
-    };
+    let started = backend
+        .mic
+        .clone()
+        .unwrap_or_else(|| Err("--no-mic".to_owned()));
     let mic = match started {
         Ok(()) => {
             let clock: Arc<dyn crate::hal::Clock> = Arc::new(SystemClock::default());

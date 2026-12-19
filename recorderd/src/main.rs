@@ -123,7 +123,10 @@ fn main() -> ExitCode {
                 .collect();
             match variants {
                 Ok(v) => {
-                    let mut cfg = recorderd::hal::sigmastar::BackendConfig::default();
+                    let mut cfg = recorderd::hal::sigmastar::BackendConfig {
+                        mic: false,
+                        ..Default::default()
+                    };
                     if let Some(l) = a.value("--lib") {
                         cfg.lib_dir = l.into();
                     }
@@ -376,9 +379,14 @@ mod camera {
         let fps = f64::from(backend.config().front.main.fps);
         let dyn_clock: Arc<dyn Clock> = clock.clone();
         let t_mic = Instant::now();
-        // The microphone: a failure records without sound (the `audio` setting still decides
-        // whether a started microphone is recorded).
-        let mic = match audio::start(backend.api()) {
+        // The microphone, started by the backend before the video (CAMERA-ISSUES R9): a
+        // failure records without sound (the `audio` setting still decides whether a started
+        // microphone is recorded).
+        let mic = match backend
+            .mic
+            .clone()
+            .unwrap_or_else(|| Err("not started".to_owned()))
+        {
             Ok(()) => Some(AiSource::new(
                 backend.api(),
                 dyn_clock.clone(),

@@ -148,6 +148,8 @@ pub struct AiSource {
     stop: &'static std::sync::atomic::AtomicBool,
     /// Last `MI_AI_GetFrame` error logged (each new code is logged once).
     last_err: i32,
+    /// Since when this source waits for its first frame (logged when it comes: R9).
+    waiting_since: Option<std::time::Instant>,
 }
 
 impl AiSource {
@@ -163,6 +165,7 @@ impl AiSource {
             layout: None,
             stop,
             last_err: 0,
+            waiting_since: Some(std::time::Instant::now()),
         }
     }
 }
@@ -220,6 +223,12 @@ impl AudioSource for AiSource {
                 }
             };
             self.layout = Some(layout);
+            if let Some(t) = self.waiting_since.take() {
+                eprintln!(
+                    "recorderd: microphone: first frame after {} ms",
+                    t.elapsed().as_millis()
+                );
+            }
             let addr = u32_at(&f.0, layout.addr) as usize as *const u8;
             let len = u32_at(&f.0, layout.len).min(bytes) as usize;
             // SAFETY: the library hands out `len` readable bytes at `addr` until the frame

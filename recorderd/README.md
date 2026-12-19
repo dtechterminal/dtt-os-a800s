@@ -369,7 +369,8 @@ UYVY). Front: SNR 0 (IMX415, mode by size and fps) → VIF dev 0 → VPE chn 0 r
 main (VENC 0) and port 2 low-res (VENC 2). The front must start first (its real-time VIF needs
 pipe 0; rear first gives "_mi_vif_GetFreePipeId: chn0, need use pipe 0"). The IQ file
 (`/bootconfig/iqfile/imx415_api.bin`) loads once the ISP has processed frames
-(`load_iq_when_ready`). Rear: SNR 1 (TP9950) → VIF dev 2 chn 8 → DIVP chn 1 → VENC 1.
+(`load_iq_when_ready`), at the bring-up and again after every front restart, followed each time
+by the picture settings: destroying the VPE channel drops both (CAMERA-ISSUES R14). Rear: SNR 1 (TP9950) → VIF dev 2 chn 8 → DIVP chn 1 → VENC 1.
 
 **Stills** (`jpeg.rs`), after cardv's JPEG channels (it has four, quality 50–60): VENC 4 on
 the 640×360 port (small stills and clip thumbnails; thumbnails are not scaled further), VENC 5
@@ -549,6 +550,11 @@ so libmi_ai's bare-name `dlopen` finds only what the search path finds. recorder
 with `LD_LIBRARY_PATH=/customer/.vendor/lib` like cardv (the lab service sets it). Also new:
 `MI_AI_GetFrame` gets a NULL echo-cancellation frame (AEC is off; until run24 it got a buffer)
 and each new error code is logged. Next run checks all three.
+run29–run34: the mic still often delivers nothing (0xa004200d, no buffer), and in run34 it
+started only when the video pipelines were restarted. cardv starts MI_AI after the sensors and
+VIF and before any VPE, DIVP or VENC channel, so the backend now starts the microphone right
+after MI_SYS, before the video (`BackendConfig::mic`), and logs the first frame's delay
+(CAMERA-ISSUES R9).
 Teardown runs only after a successful start: disabling a device that was never enabled
 segfaults libmi_ai (run15/run16). The stock firmware encodes AAC with fdk-aac, whose licence is not MIT, Apache or BSD, so it
 cannot be used. recorderd records PCM (`sowt`, 16 kHz mono, about 256 kbit/s) by default on the
