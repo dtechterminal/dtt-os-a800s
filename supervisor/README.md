@@ -37,6 +37,7 @@ watchdog = "/dev/watchdog"        # optional; PHASE0 whether it exists
 watchdog_interval_s = 5
 critical_down_reset_s = 300       # stop petting if a critical service is down this long
 pkg_dir = "/pkg"                  # updater overrides: /pkg/<slot>/bin/<name>
+oom_score_adj = -1000             # the supervisor's own, set at start ("OOM priorities")
 
 [supervisor.control]              # who may change state (below)
 camweb = ["reboot", "restart:cardv", "start:updater", "start:perfd"]
@@ -75,6 +76,7 @@ pkg_override = true               # run /pkg/<slot>/bin/camweb if present
 env = ["RUST_LOG=info"]           # environment is cleared except PATH
 working_dir = "/"
 nice = 0
+oom_score_adj = 300               # -1000..1000, written at spawn; absent: 0 ("OOM priorities")
 reboot_on_exit = false            # true: starts once per boot; an exit it did not ask for reboots
 ```
 
@@ -88,6 +90,15 @@ reboot_on_exit = false            # true: starts once per boot; an exit it did n
 - **Slot.** `dtt.slot=` from `/proc/cmdline` picks `/pkg/<slot>/bin` overrides. A slot update therefore never runs binaries left over from the other slot.
 
 - **Once per boot** (`reboot_on_exit`, recorderd). The service starts once; `start` and `restart` requests are refused ("starts once per boot"), and any exit the supervisor did not ask for, exit 0 included, makes it reboot the camera cleanly (as `ctl reboot`). A stop the supervisor asked for (`ctl stop`, shutdown) does not. Needs `restart = "never"`, and no `oneshot` or `on_demand`. Why: a second MI start in one boot is not known to be safe (docs/CAMERA-ISSUES.md R5, R8), and the camera must record.
+
+## OOM priorities
+
+Linux has 118.9 MiB beside the media heap (docs/BOOT-TIERS.md), so when memory runs out the kernel's OOM killer picks a process by its badness, which `/proc/<pid>/oom_score_adj` (-1000 to 1000) shifts. -1000 means never.
+
+- `[supervisor] oom_score_adj`: the supervisor writes its own at start. -1000 in the shipped file: without the supervisor nothing restarts the recorder.
+- `[[service]] oom_score_adj`: written in the child after fork, before the privilege drop (lowering it needs CAP_SYS_RESOURCE, which root has there), and inherited by everything the service starts. It is always written: a service without the field gets 0, the kernel default, not the supervisor's -1000. A failed write (no `/proc`) does not stop the service from starting.
+- Shipped values: -1000 for cardv (cardv-wrapper, its bring-up, cardv) and powerd (heat power-off, PMU watchdog feed); 300 camweb, 400 the updater (A/B: a kill mid-install leaves the running slot as it was), 500 perfd, so the services the supervisor can restart or start again on request go first; the rest 0. In the recorder switch file `recorder-services` writes the recorderd block itself, so recorderd's -1000 has to be added there.
+- Tests: `tests/oom.rs` (parsing, range, shipped values, formatting), `tests/runtime.rs` `oom_score_adj_is_written_at_spawn` (Linux).
 
 ## Recorder switch
 
