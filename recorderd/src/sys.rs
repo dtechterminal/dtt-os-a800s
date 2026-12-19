@@ -81,6 +81,49 @@ pub fn set_io_priority(p: IoPriority) -> bool {
     }
 }
 
+/// Starts writing `len` bytes of `file` at `offset` to the card without waiting
+/// (`sync_file_range(SYNC_FILE_RANGE_WRITE)`; a no-op off Linux). Clip fragments go out as
+/// they are written, so the periodic `sync_data` finds little left and blocks briefly (sw1:
+/// about 600 ms per sync of 2 s of 4K, iowait 39 %).
+pub fn start_writeback(file: &std::fs::File, offset: u64, len: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: a valid descriptor and a range inside the file; the call only queues I/O.
+        unsafe {
+            libc::sync_file_range(
+                file.as_raw_fd(),
+                offset as libc::off64_t,
+                len as libc::off64_t,
+                libc::SYNC_FILE_RANGE_WRITE,
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (file, offset, len);
+}
+
+/// Drops `len` bytes of `file` at `offset` from the page cache once they are on the card
+/// (`posix_fadvise(POSIX_FADV_DONTNEED)`; a no-op off Linux): clips are never read back while
+/// recording, and their pages crowded out free memory (sw1: 4 MB free, 78 MB cache).
+pub fn drop_cached(file: &std::fs::File, offset: u64, len: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: a valid descriptor; advice only.
+        unsafe {
+            libc::posix_fadvise(
+                file.as_raw_fd(),
+                offset as libc::off_t,
+                len as libc::off_t,
+                libc::POSIX_FADV_DONTNEED,
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (file, offset, len);
+}
+
 /// Total and free bytes of the file system holding `path` (statvfs).
 pub fn statvfs(path: &Path) -> io::Result<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt as _;

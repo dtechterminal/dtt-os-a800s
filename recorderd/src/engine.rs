@@ -967,8 +967,11 @@ impl Engine {
         self.counters.bytes += stat.bytes as u64;
         let t = std::time::Instant::now();
         self.storage.after_write(stat.bytes);
-        self.latency
-            .push(stat.latency_ms + t.elapsed().as_secs_f64() * 1000.0);
+        self.latency.record(
+            stat.latency_ms + t.elapsed().as_secs_f64() * 1000.0,
+            self.now,
+            stat.synced,
+        );
         let p95 = self.latency.p95();
         self.shared
             .write_latency_us

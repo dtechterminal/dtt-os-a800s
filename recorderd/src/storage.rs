@@ -28,8 +28,17 @@ use crate::hal::{Space, Storage};
 /// §5.1).
 pub const FLOOR_BYTES: u64 = 64 << 20;
 
-/// SD write latency above which the card counts as slow (camweb's `SD_LATENCY_LIMIT_MS`).
+/// SD write latency above which the card counts as slow (camweb's `SD_LATENCY_LIMIT_MS`),
+/// for writes that do not sync. A write that syncs waits for everything since the last sync
+/// (2 s of 4K, about 11 MB) and is judged by [`BUSY_SLOW`] instead.
 pub const SLOW_MS: f64 = 200.0;
+
+/// Share of the last [`BUSY_WINDOW_US`] spent writing above which the card counts as slow: it
+/// no longer keeps up with comfortable headroom (sw1 at 4K: one sync of about 600 ms every 2 s
+/// read as "slow" by the p95 alone, a false `slow_writes` warning in every 4K boot).
+pub const BUSY_SLOW: f64 = 0.5;
+/// The busy-share window.
+pub const BUSY_WINDOW_US: u64 = 10_000_000;
 
 /// Every folder kind under a category, for each camera.
 pub fn camera_dirs() -> Vec<String> {
@@ -233,11 +242,14 @@ pub fn make_room(
     Ok(out)
 }
 
-/// Rolling p95 of fragment write latency (`sd.write_latency_ms`).
+/// Rolling p95 of fragment write latency (`sd.write_latency_ms`), and the share of time spent
+/// writing (what decides `slow`).
 #[derive(Debug, Clone)]
 pub struct LatencyMonitor {
     samples: VecDeque<f64>,
     cap: usize,
+    /// `(at_us, ms, synced)` over the last [`BUSY_WINDOW_US`].
+    busy: VecDeque<(u64, f64, bool)>,
 }
 
 impl Default for LatencyMonitor {
@@ -252,6 +264,7 @@ impl LatencyMonitor {
         Self {
             samples: VecDeque::with_capacity(cap),
             cap,
+            busy: VecDeque::new(),
         }
     }
 
@@ -274,9 +287,45 @@ impl LatencyMonitor {
         v[rank - 1]
     }
 
-    /// p95 above [`SLOW_MS`].
+    /// Adds one write that took `ms` and ended at `at_us`; `synced` if it waited for a sync.
+    pub fn record(&mut self, ms: f64, at_us: u64, synced: bool) {
+        self.push(ms);
+        self.busy.push_back((at_us, ms, synced));
+        while self
+            .busy
+            .front()
+            .is_some_and(|&(t, _, _)| t + BUSY_WINDOW_US < at_us)
+        {
+            self.busy.pop_front();
+        }
+    }
+
+    /// Share of the window spent writing (0 before a full second of samples).
+    pub fn busy_share(&self) -> f64 {
+        let (Some(first), Some(last)) = (self.busy.front(), self.busy.back()) else {
+            return 0.0;
+        };
+        let span_us = last.0.saturating_sub(first.0).max(1_000_000);
+        let ms: f64 = self.busy.iter().map(|b| b.1).sum();
+        ms * 1000.0 / span_us as f64
+    }
+
+    /// The card is slow: writes took more than [`BUSY_SLOW`] of the recent time, or writes
+    /// that do not sync are slow themselves (p95 above [`SLOW_MS`]). With only [`push`]ed
+    /// samples (no times), the p95 of all decides.
+    ///
+    /// [`push`]: LatencyMonitor::push
     pub fn slow(&self) -> bool {
-        self.p95() > SLOW_MS
+        if self.busy.is_empty() {
+            return self.p95() > SLOW_MS;
+        }
+        let mut plain: Vec<f64> = self.busy.iter().filter(|b| !b.2).map(|b| b.1).collect();
+        plain.sort_by(f64::total_cmp);
+        let p95 = plain
+            .get(((0.95 * plain.len() as f64).ceil() as usize).saturating_sub(1))
+            .copied()
+            .unwrap_or(0.0);
+        self.busy_share() > BUSY_SLOW || p95 > SLOW_MS
     }
 }
 
@@ -417,6 +466,35 @@ mod tests {
         for _ in 0..5 {
             m.push(500.0);
         }
+        assert!(m.slow());
+    }
+
+    #[test]
+    fn a_sync_every_2_s_is_not_slow_but_a_busy_card_is() {
+        // sw1 at 4K: three streams write 1 s fragments, the front syncs every second one in
+        // about 600 ms, the others in a few ms. p95 600 ms, yet the card keeps up easily.
+        let mut m = LatencyMonitor::default();
+        let mut t = 0;
+        for s in 0..30u64 {
+            t = s * 1_000_000;
+            m.record(if s % 2 == 1 { 600.0 } else { 15.0 }, t, s % 2 == 1);
+            m.record(3.0, t + 10_000, false);
+            m.record(4.0, t + 20_000, false);
+        }
+        assert!(m.p95() > SLOW_MS);
+        assert!(m.busy_share() < 0.4, "{}", m.busy_share());
+        assert!(!m.slow());
+        // Writes that do not sync, slow themselves.
+        let mut slow_plain = m.clone();
+        for k in 0..20 {
+            slow_plain.record(250.0, t + 1_000_000 + k * 100_000, false);
+        }
+        assert!(slow_plain.slow());
+        // Writing most of the time.
+        for s in 31..45u64 {
+            m.record(800.0, s * 1_000_000, true);
+        }
+        assert!(m.busy_share() > BUSY_SLOW);
         assert!(m.slow());
     }
 }
