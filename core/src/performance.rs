@@ -356,6 +356,10 @@ pub struct ResultSummary {
     /// `high_hdop`.
     #[serde(default)]
     pub quality_notes: Vec<String>,
+    /// How the times were measured: `gps` (crossings interpolated between fixes) or `fused`
+    /// (crossings interpolated on the GPS + accelerometer speed, perf/README.md "Fusion").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<String>,
     /// Mean fix rate during the test.
     pub rate_hz: f64,
     /// Longest time between two valid fixes during the test.

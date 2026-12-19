@@ -17,6 +17,7 @@ pub mod accel;
 pub mod daemon;
 pub mod engine;
 pub mod export;
+pub mod fusion;
 pub mod kin;
 pub mod lap;
 pub mod mux;

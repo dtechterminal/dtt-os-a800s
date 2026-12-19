@@ -136,6 +136,11 @@ pub struct Daemon {
     chip_errors: u32,
     chip_retry: Option<Instant>,
     next_accel: Instant,
+    accel_hz: f64,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    last_sample: Option<[f64; 3]>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    accel_dups: u64,
 }
 
 fn realtime_ms() -> i64 {
@@ -221,6 +226,9 @@ impl Daemon {
             chip_errors: 0,
             chip_retry: None,
             next_accel: now,
+            accel_hz: cfg.map_or(32.0, |c| c.rate_hz),
+            last_sample: None,
+            accel_dups: 0,
         })
     }
 
@@ -677,11 +685,9 @@ impl Daemon {
         if now < self.next_accel {
             return;
         }
-        let period = if self.engine.wants_sensors() {
-            Duration::from_micros(31_250)
-        } else {
-            Duration::from_millis(125)
-        };
+        // At the chip's output rate (cardv's configuration, never changed here); a read that
+        // returns the same sample as before means the chip had nothing new.
+        let period = Duration::from_secs_f64(1.0 / self.accel_hz.max(1.0));
         self.next_accel = now + period;
         #[cfg(target_os = "linux")]
         {
@@ -700,8 +706,17 @@ impl Daemon {
             match r {
                 Some(Ok(a)) => {
                     self.chip_errors = 0;
+                    if self.last_sample == Some(a) {
+                        self.accel_dups += 1;
+                        return;
+                    }
+                    self.last_sample = Some(a);
                     let m = self.mono();
-                    self.engine.on_accel(a, m);
+                    if let Some(p) = self.engine.on_accel(a, m)
+                        && let Some(sc) = self.sidecars.as_mut()
+                    {
+                        sc.on_fused(&p);
+                    }
                 }
                 Some(Err(e)) => {
                     self.chip_errors += 1;

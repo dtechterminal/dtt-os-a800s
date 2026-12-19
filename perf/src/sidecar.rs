@@ -278,6 +278,19 @@ impl Sidecars {
         }
     }
 
+    /// A fused sample (written while a clip is open).
+    pub fn on_fused(&mut self, p: &crate::fusion::FusedPt) {
+        if self.tracker.current().is_some() {
+            let r = self.writer.push_fused(&telemetry::Fused {
+                t_ms: (p.t * 1000.0).round() as i64,
+                speed_mps: p.v,
+                g_long: p.g_long,
+                g_lat: p.g_lat,
+            });
+            self.io(r);
+        }
+    }
+
     /// Once a second: flushes, and ends the clip when its file stopped growing.
     pub fn tick(&mut self, now_ms: i64) {
         let r = self.writer.flush();

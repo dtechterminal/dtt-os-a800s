@@ -11,6 +11,7 @@ use dtt_core::performance::{
 };
 
 use crate::accel::{self, AccelState, Model};
+use crate::fusion::{FusedPt, Fusion};
 use crate::kin::{self, Pt};
 use crate::lap::{self, LapPt, LapState, LapTimer, Reference};
 use crate::nmea::Fix;
@@ -164,6 +165,8 @@ pub struct Engine {
     session_skip: usize,
     recent: VecDeque<Row>,
     local_offs: VecDeque<i64>,
+    fusion: Fusion,
+    fused: VecDeque<FusedPt>,
     last_result_id: Option<String>,
 }
 
@@ -199,6 +202,8 @@ impl Engine {
             session_skip: 0,
             recent: VecDeque::new(),
             local_offs: VecDeque::new(),
+            fusion: Fusion::new(),
+            fused: VecDeque::new(),
             last_result_id: None,
         }
     }
@@ -419,6 +424,11 @@ impl Engine {
             sats: f.satellites,
             hdop: f.hdop,
         };
+        if f.valid {
+            // Doppler speed: ~0.05 m/s 1σ in open sky; scaled with HDOP.
+            self.fusion
+                .on_gps(t, f.speed_mps, 0.08 * f.hdop.unwrap_or(2.0).max(1.0));
+        }
         // g from GPS (speed change), smoothed over three fix intervals.
         let gg = self
             .last_pt
@@ -573,8 +583,9 @@ impl Engine {
         out
     }
 
-    /// An accelerometer sample (g, chip axes) read at monotonic time `mono`.
-    pub fn on_accel(&mut self, a: [f64; 3], mono: f64) {
+    /// An accelerometer sample (g, chip axes) read at monotonic time `mono`. Returns the fused
+    /// sample once the vehicle axis is learned and GPS has anchored the filter.
+    pub fn on_accel(&mut self, a: [f64; 3], mono: f64) -> Option<FusedPt> {
         let standing = self
             .last_fix
             .as_ref()
@@ -583,6 +594,26 @@ impl Engine {
         if self.acc_since_fix.len() < 256 {
             self.acc_since_fix.push(a);
         }
+        let fused = self.fuse(a, mono);
+        self.decel_trigger(a, mono);
+        fused
+    }
+
+    fn fuse(&mut self, a: [f64; 3], mono: f64) -> Option<FusedPt> {
+        if !self.model.axis_learned() {
+            return None;
+        }
+        let (lo, la) = self.model.long_lat(a)?;
+        let off = self.offsets.iter().copied().reduce(f64::min)?;
+        let p = self.fusion.on_accel(mono - off, lo, la)?;
+        self.fused.push_back(p);
+        while self.fused.front().is_some_and(|f| p.t - f.t > 180.0) {
+            self.fused.pop_front();
+        }
+        Some(p)
+    }
+
+    fn decel_trigger(&mut self, a: [f64; 3], mono: f64) {
         // The deceleration trigger: two samples in a row past the threshold.
         let Some(r) = self.run.as_mut() else {
             self.trig = None;
@@ -743,6 +774,42 @@ impl Engine {
     }
 
     fn test_saved(&self, o: &run::Outcome) -> Saved {
+        // Re-time on the fused trace when it covers the test (perf/README.md "Fusion").
+        let fused: Vec<FusedPt> = self
+            .fused
+            .iter()
+            .filter(|f| f.t >= o.t_start - 3.0 && f.t <= o.t_end + 3.0)
+            .copied()
+            .collect();
+        let s = &self.setup;
+        let decel = s.kind == kind::DECEL;
+        let refined = if decel && o.t_launch.is_some() {
+            // An accelerometer-triggered start is already a sample time; refine the end only.
+            None
+        } else {
+            crate::fusion::refine(
+                &fused,
+                s.start_speed_mps,
+                s.end_speed_mps,
+                decel,
+                (s.rollout && !decel && s.start_speed_mps <= 0.0)
+                    .then_some(dtt_core::performance::ROLLOUT_M),
+                o.t_start,
+                o.t_end,
+            )
+        };
+        let mut o = o.clone();
+        let timing = match refined {
+            Some((t0, t1, d)) if (t0 - o.t_start).abs() < 1.0 && (t1 - o.t_end).abs() < 1.0 => {
+                o.t_start = t0;
+                o.t_end = t1;
+                o.time_s = t1 - t0;
+                o.distance_m = d;
+                "fused"
+            }
+            _ => "gps",
+        };
+        let o = &o;
         let rows: Vec<Row> = self
             .recent
             .iter()
@@ -763,6 +830,7 @@ impl Engine {
             peak_g: o.peak_g.map(round2),
             quality: o.quality.level.into(),
             quality_notes: o.quality.notes.iter().map(|s| s.to_string()).collect(),
+            timing: Some(timing.into()),
             rate_hz: round2(o.quality.rate_hz),
             max_gap_s: round3(o.quality.max_gap_s),
             min_satellites: o.quality.min_sats,
@@ -802,6 +870,7 @@ impl Engine {
             peak_g: None,
             quality: q.level.into(),
             quality_notes: q.notes.iter().map(|s| s.to_string()).collect(),
+            timing: Some("gps".into()),
             rate_hz: round2(q.rate_hz),
             max_gap_s: round3(q.max_gap_s),
             min_satellites: q.min_sats,
@@ -1045,5 +1114,80 @@ mod tests {
             unit: None,
         });
         assert_eq!(bad.unwrap_err().code, "invalid_value");
+    }
+
+    #[test]
+    fn fused_timing_with_the_accelerometer() {
+        // Chip mounted rolled: gravity on -z and y, forward on +x.
+        let cfg = accel::ChipConfig::decode(0xc1, 0x00, 0x04).unwrap();
+        let mut e = Engine::new(Some(cfg));
+        e.set_active(true);
+        let g_vec = |a_fwd: f64| [a_fwd / dtt_core::performance::G, 0.17, -0.985];
+        // Truth: 6 s still, then 4 m/s² with a 0.4 s shift every 2 s, three runs (the first
+        // teaches the axis).
+        let accel_at = |t: f64| -> f64 {
+            let r = t % 30.0;
+            if !(6.0..26.0).contains(&r) || ((r - 6.0) % 2.0) > 1.6 {
+                0.0
+            } else if r < 16.0 {
+                4.0
+            } else {
+                -6.0
+            }
+        };
+        let mut v: f64 = 0.0;
+        let mut saved = vec![];
+        let dt = 1.0 / 32.0;
+        let mut k = 0usize;
+        let mut armed = false;
+        let mut traj: Vec<(f64, f64)> = vec![];
+        while (k as f64) * dt < 90.0 {
+            let t = k as f64 * dt;
+            let a = if v <= 0.0 {
+                accel_at(t).max(0.0)
+            } else {
+                accel_at(t)
+            };
+            let mono = t + 0.05;
+            e.on_accel(g_vec(a), mono);
+            traj.push((t, v));
+            if k % 16 == 0 {
+                // 2 Hz fix, arriving 50 ms after its epoch.
+                for o in e.on_fix(&fix(T0 + t, v), mono, None) {
+                    if let Out::Save(s) = o {
+                        saved.push(s);
+                    }
+                }
+            }
+            v = (v + a * dt).max(0.0);
+            if !armed && t > 40.0 && e.model.axis_learned() {
+                e.arm(None).unwrap();
+                armed = true;
+            }
+            k += 1;
+        }
+        assert!(e.model.axis_learned(), "axis learned on the first run");
+        let s = saved.first().expect("a timed run").detail.summary.clone();
+        assert_eq!(s.timing.as_deref(), Some("fused"), "{s:?}");
+        // The simulated car's own crossing of 100 km/h (speed is linear between samples),
+        // from its launch at 66 s.
+        let want = traj
+            .windows(2)
+            .filter(|w| w[0].0 >= 66.0)
+            .find_map(|w| {
+                kin::crossing(
+                    &Pt::new(w[0].0, w[0].1),
+                    &Pt::new(w[1].0, w[1].1),
+                    100.0 / 3.6,
+                    true,
+                )
+            })
+            .unwrap()
+            - 66.0;
+        assert!(
+            (s.time_s.unwrap() - want).abs() < 0.06,
+            "{} vs {want}",
+            s.time_s.unwrap()
+        );
     }
 }

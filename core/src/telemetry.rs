@@ -7,7 +7,9 @@
 //! - line 1, the header object (`"format": "dtt-telemetry"`);
 //! - records: JSON arrays in the header's `fields` order (new fields are only ever appended;
 //!   readers map by name and ignore ones they do not know);
-//! - marks: objects with `"mark"` (test start/end, lap), at any point after the header.
+//! - marks: objects with `"mark"` (test start/end, lap), at any point after the header;
+//! - fused samples: `{"f":[t_ms,speed_mps,g_long,g_lat]}` at the accelerometer's rate, once
+//!   the writer's accelerometer axis is learned.
 //!
 //! Unknown objects and malformed lines (a power cut can cut the last line) are skipped.
 
@@ -337,6 +339,31 @@ impl Record {
     }
 }
 
+/// A fused sample (GPS + accelerometer, at the accelerometer's rate): the line
+/// `{"f":[t_ms,speed_mps,g_long,g_lat]}`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Fused {
+    /// GPS time, UTC Unix milliseconds.
+    pub t_ms: i64,
+    /// Speed, m/s.
+    pub speed_mps: f64,
+    /// Longitudinal g (forward positive).
+    pub g_long: f64,
+    /// Lateral g (left positive).
+    pub g_lat: f64,
+}
+
+impl Fused {
+    /// The line (no newline).
+    pub fn to_line(&self) -> String {
+        format!(
+            "{{\"f\":[{},{:.3},{:.3},{:.3}]}}",
+            self.t_ms, self.speed_mps, self.g_long, self.g_lat
+        )
+    }
+}
+
 /// A marker: a test or lap event at a GPS time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -369,6 +396,8 @@ pub struct Telemetry {
     pub records: Vec<Record>,
     /// Marks.
     pub marks: Vec<Mark>,
+    /// Fused samples (present once the accelerometer axis is learned).
+    pub fused: Vec<Fused>,
 }
 
 /// Parses a sidecar, skipping what it does not understand.
@@ -393,6 +422,23 @@ pub fn parse(text: &str) -> Telemetry {
                 if let Ok(h) = serde_json::from_value::<Header>(v.clone()) {
                     fields.clone_from(&h.fields);
                     out.header.get_or_insert(h);
+                }
+            }
+            Value::Object(ref o) if o.contains_key("f") => {
+                if let Some(a) = o["f"].as_array()
+                    && let (Some(t), Some(v), Some(gl), Some(gt)) = (
+                        a.first().and_then(Value::as_i64),
+                        a.get(1).and_then(Value::as_f64),
+                        a.get(2).and_then(Value::as_f64),
+                        a.get(3).and_then(Value::as_f64),
+                    )
+                {
+                    out.fused.push(Fused {
+                        t_ms: t,
+                        speed_mps: v,
+                        g_long: gl,
+                        g_lat: gt,
+                    });
                 }
             }
             Value::Object(ref o) if o.contains_key("mark") => {
@@ -550,6 +596,15 @@ impl Writer {
         Ok(())
     }
 
+    /// Appends a fused sample to the current sidecar.
+    pub fn push_fused(&mut self, f: &Fused) -> io::Result<()> {
+        if let Some(o) = self.cur.as_mut() {
+            o.out.write_all(f.to_line().as_bytes())?;
+            o.out.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+
     /// Appends a mark to the sidecar at `rel` (the current one or an earlier one), written
     /// out at once.
     pub fn mark(&mut self, rel: &str, m: &Mark) -> io::Result<()> {
@@ -698,6 +753,13 @@ mod tests {
         for i in 0..5 {
             w.push(&rec(t0 + 100 + i * 500)).unwrap();
         }
+        w.push_fused(&Fused {
+            t_ms: t0 + 130,
+            speed_mps: 10.25,
+            g_long: 0.31,
+            g_lat: -0.05,
+        })
+        .unwrap();
         w.flush().unwrap();
         w.retarget("Event/EV20261218-100000-000007").unwrap();
         w.mark(
@@ -721,6 +783,8 @@ mod tests {
         assert_eq!(t.header.as_ref().unwrap().clip_id, h.clip_id);
         assert_eq!(t.records.len(), 6);
         assert_eq!(t.marks.len(), 1);
+        assert_eq!(t.fused.len(), 1);
+        assert_eq!(t.fused[0].speed_mps, 10.25);
         assert_eq!(t.records[1].clip_time_s(start), 0.1);
         let s = srt(&t, SpeedUnit::Kmh);
         assert!(s.starts_with(
