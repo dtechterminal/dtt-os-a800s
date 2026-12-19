@@ -1,5 +1,9 @@
 # DTT OS Phase 1 services, started by dtt-supervisor (supervisor/README.md).
-# Order matters: `after` names earlier services; shutdown stops them in reverse.
+# Order matters: `after` and `requires` name earlier services; shutdown stops them in reverse.
+# `after` is first-start ordering only: once a service has started, it runs and restarts
+# whatever the state of its `after` services (camweb, netd and the updater stay up, and can be
+# restarted, with cardv stopped: phone access and updates are the recovery path). `requires`
+# holds every start and restart until that service runs (supervisor/README.md "Dependencies").
 # Boot tiers (supervisor/README.md "Boot tiers"): at boot only what recording needs (powerd,
 # cardv) and the screen once cardv records; Wi-Fi and camweb wait for /tmp/cardv_rec (cardv
 # writes it when the first clip starts) plus 2 s; the updater and rearfix run on demand.
@@ -64,16 +68,19 @@ stop_timeout_s = 15
 # Phase 1 feeds for the screen UI (stockbridge/, linked into the shell binary): recording,
 # cameras, SD card and GPS from cardv's files, Wi-Fi from netd. Root: cardv's FIFO and nvconf
 # store, netd's socket.
+# `requires`: its feeds are cardv's files and FIFO, so it only (re)starts while cardv runs.
 [[service]]
 name = "stockbridge"
 exec = ["/usr/bin/shell", "stockbridge"]
-after = ["cardv"]
+requires = ["cardv"]
 
 # The screen UI: the DTT OS shell over cardv's live view (dtt-ui waits for cardv's display,
 # then sends it `disp start`). Not critical: a UI failure must never reset the board or stop
 # recording. Fail-safe: dtt-ui clears the overlay whenever shell exits; after 3 starts in a row
 # that do not stay up for 120 s the supervisor stops restarting it, which leaves cardv's plain
 # live view on the panel while cardv records. Root: /dev/fb0, the key device and cardv's FIFO.
+# `after` (ordering), not `requires`: dtt-ui waits for cardv's display itself, and the shell
+# is how the screen says that the camera is not recording.
 [[service]]
 name = "ui"
 exec = ["/bin/sh", "/usr/sbin/dtt-ui"]
@@ -119,7 +126,8 @@ pkg_override = true
 # access"). Group cardv-ctl: the stock control FIFO and nvconf store (Phase 1).
 # Group netd-ctl: netd's socket (/run/netd, rcS).
 # Delayed tier, the same gate as wifi-driver: nobody can reach camweb before the hotspot is up,
-# and the screen's pairing view waits for its control socket.
+# and the screen's pairing view waits for its control socket. `after` cardv orders the first
+# start only (or ends at the 20 s timeout): camweb runs and restarts with cardv stopped.
 [[service]]
 name = "camweb"
 exec = ["/usr/bin/camweb", "-data", "/data/camweb", "-ctl-socket", "/run/dtt/camweb.ctl"]
@@ -188,3 +196,9 @@ after = ["camweb"]
 restart = "on-failure"
 on_demand = true
 boot_if_file = "/data/updater/pending"
+# Only for that boot start (an explicit start skips ordering and gate): after camweb, then the
+# recording file plus 2 s, or 20 s at most, so a trial is still confirmed or rolled back when
+# cardv or camweb never come up.
+wait_for_file = "/tmp/cardv_rec"
+wait_for_timeout_s = 20
+start_delay_s = 2

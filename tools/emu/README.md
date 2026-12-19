@@ -84,7 +84,9 @@ boot:
    the camera's passphrases. With a debug image, cardv runs to its first exit
    before it is stopped (step 4).
 7. A power cut during a `/data` write, then power-on 3. `/data` must mount. A
-   debug image must have written `boot-1` to `boot-3`.
+   debug image must have written `boot-1` to `boot-3`. cardv is stopped before
+   camweb's first start here: camweb must still start (20 s fallback), restart,
+   and the updater must start on request, with cardv left stopped.
 
 The card's logs are copied to `sdlog/` in the work directory.
 

@@ -208,8 +208,8 @@ Recommendation: generate the key on the offline computer, write an encrypted bac
 
 The updater does not run on a normal boot (supervisor/README.md "Boot tiers"). The supervisor starts `dtt-updater serve --idle-exit-s 120`:
 
-- when camweb asks for it (`{"op":"start","name":"updater"}`, rule `start:updater`) before it talks to the socket. camweb waits for `/run/dtt/updater.sock` to appear, and starts it again if a later connection fails;
-- at boot, when `/data/updater/pending` exists. `FileState` keeps that empty file exactly while `state.json` has `pending` (written, fsynced, before the environment write that arms the trial; removed when the trial is confirmed or its fallback recorded). `serve` also removes a marker left without a pending install.
+- when camweb asks for it (`{"op":"start","name":"updater"}`, rule `start:updater`) before it talks to the socket. That start is immediate and does not depend on cardv's state. camweb waits for `/run/dtt/updater.sock` to appear, and starts it again if a later connection fails;
+- at boot, when `/data/updater/pending` exists: after camweb has come up and `/tmp/cardv_rec` plus 2 s, or 20 s at most, so a trial is confirmed or rolled back even if cardv or camweb never come up. `FileState` keeps that empty file exactly while `state.json` has `pending` (written, fsynced, before the environment write that arms the trial; removed when the trial is confirmed or its fallback recorded). `serve` also removes a marker left without a pending install.
 
 `--idle-exit-s N`: once no trial waits for confirmation and no request came in for N s, `serve` removes its socket and exits 0; `restart = "on-failure"` leaves it stopped. Without the flag it never exits (as before).
 

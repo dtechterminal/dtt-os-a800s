@@ -329,6 +329,7 @@ critical = true
 name = "wifi"
 exec = ["/bin/sh", "-c", "test -e {rec} && echo wifi >> {log}; exec sleep 60"]
 critical = true
+after = ["recorder"]
 wait_for_file = "{rec}"
 wait_for_timeout_s = 30
 start_delay_s = 1
@@ -389,6 +390,26 @@ boot_if_file = "{d}/pending"
     assert_eq!(
         order.lines().collect::<Vec<_>>(),
         ["recorder", "wifi", "updater"]
+    );
+
+    // The delayed service (after the recorder) with the recorder stopped: it restarts, and the recorder
+    // is not started again.
+    assert_eq!(
+        call(&sock, r#"{"op":"stop","name":"recorder"}"#)["ok"],
+        true
+    );
+    wait_for("recorder stopped", || {
+        svc(&call(&sock, r#"{"op":"status"}"#), "recorder")["state"] == "stopped"
+    });
+    let old = svc(&call(&sock, r#"{"op":"status"}"#), "wifi")["pid"].clone();
+    assert_eq!(call(&sock, r#"{"op":"restart","name":"wifi"}"#)["ok"], true);
+    wait_for("wifi restarted", || {
+        let st = call(&sock, r#"{"op":"status"}"#);
+        svc(&st, "wifi")["state"] == "running" && svc(&st, "wifi")["pid"] != old
+    });
+    assert_eq!(
+        svc(&call(&sock, r#"{"op":"status"}"#), "recorder")["state"],
+        "stopped"
     );
     assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
     assert!(sup.0.wait().unwrap().success());

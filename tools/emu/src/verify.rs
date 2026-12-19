@@ -302,11 +302,11 @@ pub(crate) fn sh(q: &mut Qemu, cmd: &str) -> (i32, String) {
 /// A debug image (`DTT_DEBUG_SDLOG=1`) first lets cardv run to its first exit,
 /// so its SD boot log shows what cardv printed and how it ended.
 ///
-/// With `boot_tiers`, cardv is stopped only once camweb has started. camweb starts after
-/// cardv (`after`), and its first start waits for `/tmp/cardv_rec` (cardv's first clip) or
-/// the 20 s fallback (supervisor/README.md "Boot tiers"). cardv cannot record under QEMU,
-/// as on a camera without a card, so this checks the fallback; the updater then has camweb
-/// to start after.
+/// With `boot_tiers`, cardv is stopped only once camweb has started, so this checks the
+/// fallback of the normal order: camweb's first start comes after cardv's (`after`) and waits
+/// for `/tmp/cardv_rec` (cardv's first clip) or the 20 s fallback (supervisor/README.md "Boot
+/// tiers"). cardv cannot record under QEMU, as on a camera without a card. The third boot
+/// checks the other case: cardv stopped before camweb's first start.
 fn park_hardware_services(q: &mut Qemu, r: &mut Report, debug_sdlog: bool, boot_tiers: bool) {
     if debug_sdlog {
         let t0 = std::time::Instant::now();
@@ -1122,20 +1122,26 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         up.as_ref().err().map_or("", |e| e.as_str()),
     ) {
         park_hardware_services(q, &mut r, debug_sdlog, false);
-        // Boot tiers, recorded and not checked (a design question, not an emulator
-        // limit): here cardv was stopped before camweb's first start, and camweb starts
-        // only after a running cardv, so it waits until cardv runs again.
-        let (_, st3) = sh(
+        // Boot tiers with cardv stopped before camweb's first start: `after` orders only the
+        // first start and the 20 s timeout ends that wait, so camweb starts anyway, restarts
+        // while cardv stays stopped, and the on-demand updater starts on request. Phone access
+        // and updates are the recovery path when the recorder is down.
+        let ctl = "dtt-supervisor --config /etc/dtt/services.toml ctl";
+        let (_, st3) = sh(q, &format!("sleep 30; {ctl} status 2>&1"));
+        let (_, st4) = sh(
             q,
-            "sleep 30; dtt-supervisor --config /etc/dtt/services.toml ctl status 2>&1",
-        );
-        r.note(
             &format!(
-                "boot tiers with cardv stopped before camweb's first start: camweb {}, updater {} (30 s later)",
-                service_state(&st3, "camweb").unwrap_or("?"),
-                service_state(&st3, "updater").unwrap_or("?")
+                "{ctl} restart camweb >/dev/null 2>&1; {ctl} start updater >/dev/null 2>&1; \
+                 sleep 5; {ctl} status 2>&1"
             ),
-            &st3,
+        );
+        r.check(
+            service_state(&st3, "camweb") == Some("running")
+                && service_state(&st4, "camweb") == Some("running")
+                && service_state(&st4, "updater") == Some("running")
+                && service_state(&st4, "cardv") == Some("stopped"),
+            "boot tiers with cardv stopped before camweb's first start: camweb starts and restarts, the updater starts, cardv stays stopped",
+            &format!("30 s later:\n{st3}\nafter restart camweb, start updater:\n{st4}"),
         );
         let (_, m3) = sh(
             q,
