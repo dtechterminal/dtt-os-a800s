@@ -213,6 +213,9 @@ fn accel_test_result_sidecar_and_laps() {
     let (d, _, _) = st.load(&sid).unwrap();
     assert!(d.laps_list.len() >= 2);
     assert!(files(st.dir()).len() >= 4);
+    // The newest results, for the camera's history screen.
+    let r = call(&mut c, &mut cr, "results 5");
+    assert!(!r["items"].as_array().unwrap().is_empty(), "{r}");
     // Constellation setting: kept in the settings file and shown in the section.
     assert_eq!(
         call(&mut c, &mut cr, "gps mode gps_bds_glonass")["ok"],

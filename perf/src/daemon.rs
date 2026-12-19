@@ -596,6 +596,11 @@ impl Daemon {
                     ),
                 }
             }
+            "results" => {
+                let n = rest.parse::<usize>().unwrap_or(8).clamp(1, 20);
+                let page = self.store.list(n, None);
+                json!({"ok": true, "items": page.items})
+            }
             "speed" if rest == "reset" => {
                 self.engine.speed_reset();
                 ok
