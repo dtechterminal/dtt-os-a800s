@@ -105,6 +105,14 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 		install -m 0600 "$LAB_IN/wifi.conf" "$TARGET_DIR/etc/dtt/debug-lab/wifi.conf"
 		# The overlay puts services.toml back on every build: appending is not cumulative.
 		cat "$DBG_DIR/services-lab.toml" >> "$TARGET_DIR/etc/dtt/services.toml"
+		# GPS mux (DECISIONS D20, proposed; perf/README.md "Camera checks"): cardv gets a pty,
+		# /tmp/gps.sock serves the rest. Lab images built with DTT_LAB_GPS_MUX=1 only, until
+		# the mux is checked on the camera; the shipping services.toml stays without it.
+		if [ "${DTT_LAB_GPS_MUX:-0}" = 1 ]; then
+			sed -i 's|"/usr/bin/cardv-wrapper", "--bringup"|"/usr/bin/cardv-wrapper", "--gps-mux", "--bringup"|' \
+				"$TARGET_DIR/etc/dtt/services.toml"
+			grep -q '"--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml" || fail "lab: --gps-mux not added to cardv"
+		fi
 	fi
 else
 	# Buildroot never removes files from the target dir: a debug build before
@@ -115,6 +123,10 @@ else
 		if grep -q "^CONFIG_${app%%:*}=y" "$BB_CONFIG"; then fail "normal image busybox has debug applet ${app#*:}"; fi
 		rm -f "$TARGET_DIR/${app#*:}"
 	done
+fi
+
+if [ $LAB = 0 ] && grep -q '"--gps-mux"' "$TARGET_DIR/etc/dtt/services.toml"; then
+	fail "the GPS mux is on in an image that is not a lab image"
 fi
 
 # 5. Release identity read by dtt-updater (current version and counter).
