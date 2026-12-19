@@ -421,6 +421,13 @@ fn lab_recorder_services_file_parses() {
     let rec = c.services.iter().find(|s| s.name == "recorderd").unwrap();
     assert!(!rec.critical);
     assert_eq!(rec.exec, ["/bin/sh", "/usr/sbin/dtt-lab-recorderd"]);
+    let web = c.services.iter().find(|s| s.name == "camweb").unwrap();
+    assert_eq!(
+        &web.exec[..3],
+        ["/usr/bin/camweb", "-recorderd-live", "/tmp/recorderd.sock"]
+    );
+    let rearfix = c.services.iter().find(|s| s.name == "rearfix");
+    assert!(rearfix.is_none_or(|s| !s.exec.iter().any(|a| a == "-recorderd-live")));
     assert!(
         c.services
             .iter()

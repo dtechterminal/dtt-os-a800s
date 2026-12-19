@@ -12,6 +12,8 @@
 # - `stockbridge` (Phase 1 stand-in that serves /tmp/recorderd.sock from cardv's files) goes:
 #   recorderd serves that socket itself.
 # - `after = ["cardv"]` and the `restart:cardv` control rule follow the rename.
+# - camweb's live view relays recorderd's frames (`-recorderd-live`): there is no cardv RTSP
+#   stream (docs/RECORDERD-VALIDATION.md G1).
 # Comment lines directly above a dropped service go with it. POSIX awk only (the tests run
 # it on the build machine).
 set -eu
@@ -46,6 +48,8 @@ BEGIN {
 	}
 	gsub(/after = \["cardv"\]/, "after = [\"recorderd\"]")
 	gsub(/"restart:cardv"/, "\"restart:recorderd\"")
+	if (name == "camweb")
+		sub(/"\/usr\/bin\/camweb", /, "\"/usr/bin/camweb\", \"-recorderd-live\", \"/tmp/recorderd.sock\", ")
 	blk = blk $0 "\n"
 }
 END { flush(); printf "%s", pend }
