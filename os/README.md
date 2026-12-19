@@ -58,31 +58,35 @@ Only `dtt-updater` writes flash, and only the slot partitions and ENV (updater/R
 
 ## Sizes against budgets
 
-Measured on 18 Dec 2026 (`tools/testkit/build.sh`, commit after `9893ba7`). The image contains dtt-supervisor, cardv-wrapper, dtt-updater, camweb and netd. The first build, without netd, was 6,567,936 B.
+Measured on 19 Dec 2026 (commit after `7c7879c`: the `dtt` multi-call binary, no OpenSSL). The two steps, against `ac188f4` (seven separate binaries, OpenSSL for WPA3):
+
+| `slot.img` | normal | lab + GPS mux |
+|---|---|---|
+| seven binaries, OpenSSL (`ac188f4`) | 7,487,488 B | 7,643,136 B |
+| `dtt` multi-call, OpenSSL | 6,144,000 B | — |
+| `dtt`, no OpenSSL or zlib (now) | 3,938,304 B | 4,091,904 B |
 
 | | Size | Budget | Headroom |
 |---|---|---|---|
-| `slot.img` (compressed, read by U-Boot) | 6,975,488 B (6.65 MiB) | stock `bootcmd` read 0x780000 = 7,864,320 B | 868 KiB |
-| | | slot maximum 0x900000 minus 2 erase blocks = 9,175,040 B | 2,148 KiB |
-| Unpacked initramfs (ramfs, in RAM) | 14,080,512 B (13.4 MiB) | — | counts against the RAM budget (PLAN §7) |
+| `slot.img` (compressed, read by U-Boot) | 3,938,304 B (3.76 MiB) | stock `bootcmd` read 0x780000 = 7,864,320 B | 3,834 KiB |
+| | | slot maximum 0x900000 minus 2 erase blocks = 9,175,040 B | 5,114 KiB |
+| Unpacked initramfs (ramfs, in RAM) | 8,159,232 B (7.8 MiB) | — | counts against the RAM budget (PLAN §7) |
 | Kernel | stock uImage 0x215217 B | 0x240000 read by `bootcmd` (unchanged, D4) | 175 KiB |
+
+recorderd (dtt/README.md "Not in `dtt`") would add about 750 KB to the slot (748,118 B with `pigz -11`) if it moves from the card into the image.
 
 Largest items, uncompressed:
 
 | Item | Size |
 |---|---|
-| `libcrypto` | 3.4 MB |
-| camweb | 1.8 MB |
-| hostapd | 1.2 MB |
-| wpa_supplicant | 1.1 MB |
-| dtt-updater | 0.9 MB |
+| `dtt` (camweb, shell, netd, dtt-supervisor, cardv-wrapper, dtt-updater, perfd) | 4.0 MB |
 | busybox | 0.9 MB |
-| `libssl` | 0.8 MB |
-| dtt-supervisor | 0.6 MB |
-| netd | 0.6 MB |
-| cardv-wrapper | 0.4 MB |
+| hostapd | 0.9 MB |
+| wpa_supplicant | 0.8 MB |
+| musl `libc.so` | 0.6 MB |
+| iw | 0.2 MB |
 
-A later saving is to build hostapd and wpa_supplicant as one multicall binary, or to share one Rust multicall binary.
+A later saving is to build hostapd and wpa_supplicant as one multicall binary.
 
 ## Flash layout (proposed; PHASE0)
 
@@ -219,8 +223,6 @@ Non-copyleft:
 | musl | MIT |
 | hostapd, wpa_supplicant | BSD-3-Clause |
 | iw | ISC |
-| OpenSSL | Apache-2.0 |
-| zlib | Zlib |
 | our binaries | no licence file yet |
 
 Releases must ship or offer the corresponding source of the GPL and LGPL packages. `make legal-info` collects it under `output/legal-info/sources/` in the build volume. The vendor files (stock kernel, glibc, vendor libraries) are not in our image; they stay on the owner's camera.
