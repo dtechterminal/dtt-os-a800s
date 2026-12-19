@@ -34,25 +34,16 @@ object CdmAssociations {
      */
     fun stale(existing: List<Association>, keepId: Int?, keepBssid: String): List<Association> {
         val keep = inUse(existing, keepId, keepBssid)
-        return existing.filter {
-            it !== keep && !(it.id == null && PairingRules.bssidMatches(keepBssid, it.bssid)) && !(noMac(it) && keep == null)
-        }
+        return existing.filter { it !== keep && !(it.id == null && PairingRules.bssidMatches(keepBssid, it.bssid)) }
     }
 
     /**
-     * At app start: the paired camera's duplicates besides [keep] (the one in use, which has the
-     * camera's BSSID): this app's other associations for [keepBssid], and those without a MAC
-     * address whose name is the camera's SSID [keepSsid] (CDM kept one from a failed attempt on
-     * the owner's phone). Other cameras' associations and entries without an id are left alone.
+     * At app start: the paired camera's duplicates, i.e. this app's other associations for
+     * [keepBssid] besides [keep] (the one in use). Other cameras' associations and entries without
+     * an id are left alone.
      */
-    fun duplicates(existing: List<Association>, keep: Association, keepBssid: String, keepSsid: String): List<Association> =
-        existing.filter {
-            it !== keep && it.id != null &&
-                (PairingRules.bssidMatches(keepBssid, it.bssid) || (noMac(it) && keepSsid.isNotEmpty() && it.ssid == keepSsid))
-        }
-
-    /** CDM can hold an association without a MAC address; [CameraLink.associations] gives it an empty BSSID. */
-    private fun noMac(a: Association) = a.bssid.isEmpty()
+    fun duplicates(existing: List<Association>, keep: Association, keepBssid: String): List<Association> =
+        existing.filter { it !== keep && it.id != null && PairingRules.bssidMatches(keepBssid, it.bssid) }
 
     /**
      * Removes this app's duplicate associations for [paired]'s camera through [link], keeping the
@@ -62,9 +53,8 @@ object CdmAssociations {
      */
     fun tidy(link: CameraLink, paired: PairedCamera): PairedCamera? {
         val held = link.associations()
-        // No association with the camera's BSSID: nothing is known to be in use, so nothing goes.
         val keep = inUse(held, paired.associationId, paired.bssid) ?: return null
-        duplicates(held, keep, paired.bssid, paired.ssid).forEach(link::disassociate)
+        duplicates(held, keep, paired.bssid).forEach(link::disassociate)
         return keep.id?.takeIf { it != paired.associationId }?.let { paired.withAssociation(it) }
     }
 

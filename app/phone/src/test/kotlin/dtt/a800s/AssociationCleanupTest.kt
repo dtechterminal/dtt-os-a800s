@@ -255,21 +255,4 @@ class AssociationCleanupTest {
         assertNull(CdmAssociations.tidy(rig.link, rig.store.load()!!))
         assertEquals(emptyList(), rig.ids())
     }
-
-    @Test
-    fun startupTidyRemovesTheCamerasMacLessDuplicate() = runTest {
-        // The simulated CDM names every association after the camera's SSID; "" is no MAC.
-        val rig = TestRig(this, associated = listOf("02:3c:7a:91:7f:2c", ""))
-        rig.pairDirectly() // stores id 1, the BSSID entry
-        assertNull(CdmAssociations.tidy(rig.link, rig.store.load()!!))
-        assertEquals(listOf(1), rig.ids())
-    }
-
-    @Test
-    fun startupTidyLeavesMacLessEntriesWithoutAnInUseEntry() = runTest {
-        val rig = TestRig(this, associated = listOf("", ""))
-        rig.pairDirectly() // its stored id 1 is a MAC-less entry: nothing provably in use
-        assertNull(CdmAssociations.tidy(rig.link, rig.store.load()!!))
-        assertEquals(listOf(1, 2), rig.ids())
-    }
 }

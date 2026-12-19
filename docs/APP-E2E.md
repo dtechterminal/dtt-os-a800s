@@ -92,10 +92,12 @@ The raw records (dumpsys output, the pulled APK, CDM output with MACs) are in
   - at every start the app removes its own duplicates for the paired camera and keeps the one
     in use.
 
-  Check: count `dtt.a800s.e2e` associations in `dumpsys companiondevice` before and after
-  each pairing attempt (expect at most 1). If the owner's app has been updated to a build with
-  the fix, its count after the next start should be 1, and that one should be the pairing's
-  (compare with the baseline). Never from adb.
+  Count only the *Companion Device Associations* section of `dumpsys companiondevice`: its
+  *Last Removed Association* section repeats the last removed id with the MAC blanked.
+  Check: count `dtt.a800s.e2e` associations there before and after
+  each pairing attempt (expect at most 1). The owner's app went from 7 to 1 at its first start
+  after the update (19 Dec 18:39:58, id 10 kept). Check that it is still 1 and still id 10.
+  Never from adb.
 - **H2, A32: wrong wording.** The app said "Applies after the camera restarts recording". It
   now says "Applies at next camera start" (ed3121c). Check the text on the phone after each
   On the video change.

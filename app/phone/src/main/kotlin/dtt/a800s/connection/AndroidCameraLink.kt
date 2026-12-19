@@ -193,12 +193,9 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
         val c = cdm ?: return emptyList()
         return runCatching {
             if (Build.VERSION.SDK_INT >= 33) {
-                // Keep the ones without a MAC address too (empty BSSID): CDM holds such duplicates.
-                c.myAssociations.map { info ->
-                    Association(
-                        info.id, info.displayName?.toString().orEmpty(),
-                        PairingRules.normalizeBssid(info.deviceMacAddress?.toString()).orEmpty(),
-                    )
+                c.myAssociations.mapNotNull { info ->
+                    PairingRules.normalizeBssid(info.deviceMacAddress?.toString())
+                        ?.let { Association(info.id, info.displayName?.toString().orEmpty(), it) }
                 }
             } else {
                 @Suppress("DEPRECATION")
@@ -214,7 +211,7 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
             val id = association.id
             if (Build.VERSION.SDK_INT >= 33 && id != null) {
                 c.disassociate(id)
-            } else if (Build.VERSION.SDK_INT < 33 && association.bssid.isNotEmpty()) {
+            } else if (Build.VERSION.SDK_INT < 33) {
                 @Suppress("DEPRECATION") c.disassociate(association.bssid)
             }
         }
