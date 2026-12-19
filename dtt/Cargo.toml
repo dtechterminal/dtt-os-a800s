@@ -1,0 +1,36 @@
+[package]
+name = "dtt-multicall"
+version = "0.1.0"
+description = "The camera image's multi-call binary: every DTT OS daemon in one static executable"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dtt"
+path = "src/main.rs"
+
+[features]
+default = []
+# The camera build (os/build.sh): the same features the separate shell binary had.
+camera = ["stockbridge", "powerd"]
+# These two names are the ones shell/src/main.rs tests with cfg(feature = ...); this crate
+# compiles that file, so it has to define them.
+stockbridge = ["shell/stockbridge", "dep:stockbridge"]
+powerd = ["shell/powerd", "dep:powerd"]
+
+[dependencies]
+# The applets' own crates. Each applet's main is compiled here from its crate's main file
+# (src/main.rs `#[path]`), so this crate uses what those files use.
+camweb = { path = "../camweb" }
+netd = { path = "../netd" }
+shell = { path = "../shell", default-features = false }
+dtt-supervisor = { path = "../supervisor" }
+dtt-updater = { path = "../updater" }
+perf = { path = "../perf" }
+dtt-core = { path = "../core" }
+powerd = { path = "../powerd", optional = true }
+stockbridge = { path = "../stockbridge", optional = true }
+libc = "0.2.191"
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["rt", "net", "time", "io-util", "sync", "fs", "macros", "signal"] }

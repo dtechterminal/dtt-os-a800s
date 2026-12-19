@@ -22,20 +22,15 @@ VOLUME=dtt-os-br
 BINS="$OS_DIR/out/bins"
 mkdir -p "$BINS" "$OS_DIR/out"
 if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
-	# Static musl binaries linked with rust-lld: no cross C toolchain needed.
+	# One static musl binary, linked with rust-lld (no cross C toolchain needed): dtt/ holds
+	# every daemon as an applet (camweb, netd, shell with powerd and stockbridge, the supervisor,
+	# cardv-wrapper, the updater, perfd), so the slot carries one std and serde instead of seven
+	# (dtt/README.md, sizes in os/README.md). The image links the old paths to it.
 	(cd "$REPO" && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
-		cargo build --release --locked --target "$TARGET" \
-		-p dtt-supervisor -p dtt-updater -p camweb -p netd)
-	# The DTT OS shell, with stockbridge (Phase 1 feeds) and powerd (heat power-off, IP6303
-	# watchdog) as subcommands of the same binary: one std and serde_json instead of three
-	# keeps the slot under the stock bootcmd read (shell/README.md, powerd/README.md).
-	(cd "$REPO" && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
-		cargo build --release --locked --target "$TARGET" -p shell --bin shell \
-		--no-default-features --features stockbridge,powerd)
-	for b in dtt-supervisor cardv-wrapper dtt-updater camweb netd shell; do
-		f="${CARGO_TARGET_DIR:-$REPO/target}/$TARGET/release/$b"
-		[ -f "$f" ] && cp "$f" "$BINS/$b"
-	done
+		cargo build --release --locked --target "$TARGET" -p dtt-multicall --bin dtt \
+		--features camera)
+	rm -f "$BINS"/dtt-supervisor "$BINS"/cardv-wrapper "$BINS"/dtt-updater "$BINS"/camweb "$BINS"/netd "$BINS"/shell
+	cp "${CARGO_TARGET_DIR:-$REPO/target}/$TARGET/release/dtt" "$BINS/dtt"
 fi
 
 # Lab access (debug images only, README "Debug image: lab access"): the lab

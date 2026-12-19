@@ -659,6 +659,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dtt-multicall"
+version = "0.1.0"
+dependencies = [
+ "camweb",
+ "dtt-core",
+ "dtt-supervisor",
+ "dtt-updater",
+ "libc",
+ "netd",
+ "perf",
+ "powerd",
+ "serde_json",
+ "shell",
+ "stockbridge",
+ "tokio",
+]
+
+[[package]]
 name = "dtt-release"
 version = "0.1.0"
 dependencies = [

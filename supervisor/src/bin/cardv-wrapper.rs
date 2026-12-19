@@ -148,7 +148,8 @@ fn finish(code: i32, gps: &Option<perf::muxd::Config>, mux: Option<JoinHandle<()
     std::process::exit(code)
 }
 
-fn main() {
+// pub(crate): dtt/ (the camera's multi-call binary) includes this file as a module.
+pub(crate) fn main() {
     let o = match parse() {
         Ok(o) => o,
         Err(e) => {

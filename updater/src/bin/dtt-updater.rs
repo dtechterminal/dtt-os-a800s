@@ -82,7 +82,8 @@ impl Ctx {
     }
 }
 
-fn main() {
+// pub(crate): dtt/ (the camera's multi-call binary) includes this file as a module.
+pub(crate) fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut layout = PathBuf::from("/etc/dtt/layout.toml");
     if args.first().map(String::as_str) == Some("--layout") && args.len() >= 2 {
