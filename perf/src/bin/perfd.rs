@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! perfd [run] [--sd DIR] [--socket P] [--gps-socket P] [--recorder-socket P|none]
-//!             [--powerd-socket P|none] [--settings F|none]
+//!             [--powerd-socket P|none] [--settings F|none] [--socket-mode 660 --socket-group G]
 //!             [--accel on|off] [--sidecars on|off] [--clock-offset-s N]
 //! perfd sim [--gps-socket P] [--speed X]     a simulated chip and mux (host development)
 //! perfd gps [--gps-socket P] [--rate 2|5|10] [--seconds N]
@@ -33,7 +33,7 @@ extern "C" fn on_stop(_: libc::c_int) {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: perfd [run|sim|gps|accel] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
+        "usage: perfd [run|sim|gps|accel] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
     );
     ExitCode::from(2)
 }
@@ -70,6 +70,11 @@ fn main() -> ExitCode {
             "sidecars" => o.sidecars = on,
             "settings" => o.settings = (v != "none").then(|| PathBuf::from(v)),
             "powerd-socket" => o.powerd_socket = (v != "none").then(|| PathBuf::from(v)),
+            "socket-mode" => match u32::from_str_radix(v, 8) {
+                Ok(m) => o.socket_mode = m,
+                Err(_) => return usage(),
+            },
+            "socket-group" => o.socket_group = Some(v.clone()),
             "clock-offset-s" => match v.parse() {
                 Ok(n) => o.clock_offset_s = n,
                 Err(_) => return usage(),

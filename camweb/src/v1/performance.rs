@@ -79,6 +79,8 @@ pub fn start(v1: &Arc<V1>) {
                     clock: (speed != 1.0).then_some(sim.gps_ms),
                     settings: Some(cfg.socket.with_file_name("perfd.json")),
                     powerd_socket: None,
+                    socket_mode: 0o600,
+                    socket_group: None,
                 };
                 std::thread::spawn(move || match perf::daemon::Daemon::new(opts) {
                     Ok(mut d) => d.run(&stop),

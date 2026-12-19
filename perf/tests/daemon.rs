@@ -40,6 +40,8 @@ impl Rig {
             clock: Some(clock.clone()),
             settings: Some(dir.join("perfd.json")),
             powerd_socket: Some(dir.join("powerd.sock")),
+            socket_mode: 0o600,
+            socket_group: None,
         };
         let s2 = stop.clone();
         let d = std::thread::spawn(move || {

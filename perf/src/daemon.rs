@@ -65,6 +65,10 @@ pub struct Opts {
     pub settings: Option<PathBuf>,
     /// powerd's socket for the heat step (None: no heat rules).
     pub powerd_socket: Option<PathBuf>,
+    /// Our socket's mode (0600; 0660 with `socket_group` lets camweb in).
+    pub socket_mode: u32,
+    /// Group given to our socket (from `/etc/group`), e.g. `dtt-ctl`.
+    pub socket_group: Option<String>,
 }
 
 /// perfd's settings.
@@ -99,6 +103,8 @@ impl Default for Opts {
             clock: None,
             settings: Some("/data/perfd.json".into()),
             powerd_socket: Some("/tmp/powerd.sock".into()),
+            socket_mode: 0o600,
+            socket_group: None,
         }
     }
 }
@@ -184,6 +190,15 @@ pub struct Daemon {
     accel_dups: u64,
 }
 
+/// The gid of `name` in an `/etc/group` text.
+pub fn group_id(etc_group: &str, name: &str) -> Option<u32> {
+    etc_group.lines().find_map(|l| {
+        let mut f = l.split(':');
+        (f.next()? == name).then_some(())?;
+        f.nth(1)?.parse().ok()
+    })
+}
+
 fn realtime_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -198,6 +213,16 @@ fn bad(msg: &str) -> Value {
     json!({"ok": false, "error": "invalid_value", "message": msg})
 }
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn group_lookup() {
+        let g = "root:x:0:\ndtt-ctl:x:2001:camweb,netd\nmedia:x:2002:\n";
+        assert_eq!(super::group_id(g, "dtt-ctl"), Some(2001));
+        assert_eq!(super::group_id(g, "dtt"), None);
+    }
+}
+
 #[derive(Deserialize)]
 struct RefReq {
     result_id: String,
@@ -209,7 +234,18 @@ impl Daemon {
     pub fn new(opts: Opts) -> io::Result<Daemon> {
         let _ = std::fs::remove_file(&opts.socket);
         let listener = UnixListener::bind(&opts.socket)?;
-        std::fs::set_permissions(&opts.socket, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(
+            &opts.socket,
+            std::fs::Permissions::from_mode(opts.socket_mode & 0o770),
+        )?;
+        if let Some(g) = &opts.socket_group {
+            let gid = group_id(
+                &std::fs::read_to_string("/etc/group").unwrap_or_default(),
+                g,
+            )
+            .ok_or_else(|| io::Error::other(format!("no group {g}")))?;
+            std::os::unix::fs::chown(&opts.socket, None, Some(gid))?;
+        }
         listener.set_nonblocking(true)?;
         #[cfg(target_os = "linux")]
         let chip = if opts.accel {
