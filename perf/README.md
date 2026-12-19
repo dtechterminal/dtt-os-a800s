@@ -2,7 +2,9 @@
 
 Timed driving tests from the camera's GPS and accelerometer:
 - acceleration;
+- distance from a standing start (1/8, 1/4, 1/2 mile, custom), with the trap speed;
 - deceleration, with stopping distance and MFDD;
+- the road grade of each test from GPS altitude;
 - lap timing against a reference lap;
 - live, average and maximum speed;
 - per-clip telemetry sidecars for the app's video overlays.
@@ -17,7 +19,8 @@ Status (19 Dec 2026): built and tested on the host against a simulated GPS chip 
 |---|---|
 | `nmea` | NMEA parsing and the epoch assembler. RMC, GGA, GSA (per-system satellites used), GSV (in view), GST (accuracy) become one `Fix` per epoch |
 | `kin` | Pure kinematics: interpolated crossings, distance, quality grading (API.md §17.4) |
-| `run` | Pure acceleration and deceleration test logic: arming, start and end detection, rollout, the ECE R13 MFDD |
+| `run` | Pure acceleration, deceleration and distance test logic: arming, start and end detection, rollout, the ECE R13 MFDD |
+| `grade` | Road grade of a test from GPS altitude: `elevation_change_m`, `slope_pct` (API.md §17.3) |
 | `lap` | Pure lap timing: line crossings on a local tangent plane, best lap, the running delta at equal distance |
 | `accel` | The MC3413: register decode and a read-only `I2C_RDWR` reader. Mounting calibration: gravity at rest, then the forward axis from GPS acceleration |
 | `fusion` | GPS + accelerometer speed fusion, and re-timing on the fused trace |
@@ -98,7 +101,7 @@ It improves the timing of speed crossings between GPS fixes. That matters most a
 
 What it does **not** do, without a gyroscope:
 - No better position, heading or lap-line crossings (laps use GPS positions).
-- No road-grade compensation: a slope reads as a little acceleration until the GPS update corrects it.
+- No road-grade compensation in the filter: a slope reads as a little acceleration until the GPS update corrects it. The grade of a saved test comes from GPS altitude instead (`grade`), and is reported, not applied.
 - It assumes the camera is fixed in its mount. A large change of the gravity vector (about 5°) makes it learn the axis again, and fusion is off until it has.
 - The output rate is the chip's ODR, 32 Hz, not the 100 Hz first asked for. Going faster would mean changing SRTFR, which belongs to cardv.
 - ±2 g full scale: kerb strikes clip.

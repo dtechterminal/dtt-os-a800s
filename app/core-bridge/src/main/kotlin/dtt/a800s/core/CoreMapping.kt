@@ -110,7 +110,7 @@ object CoreMapping {
     val IMPLEMENTED: Set<Feature> = setOf(
         Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS,
         Feature.NOT_EVENT, Feature.INCIDENT, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE,
-        Feature.CLIENTS, Feature.NETWORK,
+        Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE,
     )
 
     /** Events-socket close codes (API §5.1). */
@@ -281,6 +281,7 @@ object CoreMapping {
             Activity(a.liveViewers?.toInt() ?: 0, a.downloads?.toInt() ?: 0, a.downloadsThrottled ?: false, a.eventClients?.toInt() ?: 0)
         },
         update = s.update?.let { u -> UpdateBrief(enumOf(u.state, UpdateState.UNKNOWN), u.version, u.progressPct?.toInt()) },
+        performance = s.performance?.let(CorePerfMapping::section),
     )
 
     private fun feed(c: uniffi.dtt_core.CameraSection) = Feed(
@@ -306,8 +307,7 @@ object CoreMapping {
         is EventKind.Client -> CameraEvent.Client(time, historyId, kind.change, kind.kid, kind.name, kind.clientKind)
         is EventKind.EpochChanged -> CameraEvent.EpochChanged(time, historyId, kind.epoch, kind.reason)
         is EventKind.Update -> CameraEvent.Update(time, historyId, enumOf(kind.state, UpdateState.UNKNOWN), kind.version, kind.code)
-        // Performance results have no app event yet (the Performance screen is not built): ignored.
-        is EventKind.PerformanceResult -> CameraEvent.Unknown(time, historyId, "performance_result")
+        is EventKind.PerformanceResult -> CameraEvent.PerformanceResult(time, historyId, kind.resultId, kind.resultKind, kind.timeS, kind.quality)
         EventKind.Unknown -> CameraEvent.Unknown(time, historyId, "unknown")
     }
 

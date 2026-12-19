@@ -4,7 +4,8 @@
 //! - [`nmea`]: NMEA sentences and one [`nmea::Fix`] per epoch.
 //! - [`mux`]: what the GPS mux passes to the stock recorder (2 Hz epochs) and the rate commands.
 //! - [`kin`]: crossings, distance and rollout on a piecewise-linear speed trace; data quality.
-//! - [`run`]: acceleration and deceleration tests.
+//! - [`run`]: acceleration, deceleration and distance tests.
+//! - [`grade`]: road grade of a test from GPS altitude.
 //! - [`lap`]: start/finish line, lap timing, best lap and running delta.
 //! - [`accel`]: MC3413 sample decoding, gravity calibration and forward-axis learning.
 //! - [`engine`]: everything above combined into the state that perfd serves.
@@ -18,6 +19,7 @@ pub mod daemon;
 pub mod engine;
 pub mod export;
 pub mod fusion;
+pub mod grade;
 pub mod kin;
 pub mod lap;
 pub mod mux;

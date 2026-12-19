@@ -22,6 +22,7 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 | Android Auto: "A800S live" (Car App Library 1.8.0, POI, Car API 7+, package `dtt.a800s.live`) and "A800S rear" (Media3 1.11.1 media app) | Live video in full screen or beside Google Maps, parked and driving; media card with live artwork, browse tabs and actions. Run in the DHU on a Galaxy S23 Ultra against the fake (see "Android Auto") |
 | `CoreCameraRepository` | Every call the screens use is on dtt-core: hello, pairing, unpair, events (resume) and history, status, stills, live (fMP4), files, summary, thumbnails, downloads with progress and ETag resume, delete, GPS logs (Trips), moments, Not an event, Incident pack (verified, built on the phone), settings, actions, time, update upload and install. Host-tested against camweb in mock mode; not yet run on a phone |
 | Draft 3 look: Google Sans Flex, the boards' colours mapped onto dynamic colour, blob icons, grouped rows, Home, pairing, Live, Library, Viewer, Trips, Health, Update, Settings, System, the notification and the widget (see "Draft 3 look") | Each screen compared with its board render on a Galaxy S23 Ultra (simulated build, dark and light) |
+| Performance (API §17): dashboard (speed, §17.4 state pill, GPS chip, friction circle, HUD mirror), tests (catalogue and a custom builder with the camera's rules), arm and cancel, history with trend graphs, result (graphs, splits, timeslip, level-road estimate, power from the garage car, clips, share card, CSV/VBO, delete), laps (line, session, delta, reference, saved lines), garage. Home tile when `hello.features` has `performance` | View models and maths unit-tested on `FakePerformance`; core bridge mapping unit-tested. Run on a Galaxy S23 Ultra against the fake (side-by-side `.perfdev` build). Not yet against perfd on a camera |
 | Live video (`live/LivePlayer`: fMP4 → MediaCodec on any `Surface`) | Demuxer tested on the JVM and against camweb (ffmpeg decodes its output); the MediaCodec part has not run on a device |
 
 ## Build
@@ -649,46 +650,48 @@ Where a later decision differs from a board, the decision wins:
 - **Widget** is 2×2: recording, storage and heat when connected, last seen and Connect when not. It
   uses the launcher's font and follows the phone's dark or light mode.
 
-## Performance and video overlays (plan, not built)
+## Performance (built) and video overlays (plan)
 
-The camera side is done and host-tested; nothing here is built in the app yet:
-- API.md §17 (Performance) and §8.7 (clip telemetry);
-- dtt-core has every call (`performance*`, `lap_*`, `performance_results`, `export_performance_result`, `clip_telemetry*`, `set_performance_gps_mode`, `open_events_performance`) with UniFFI wrappers;
-- camweb in mock mode runs perfd with a simulated drive, so every screen can be built against it.
-
+Feature parity with the category leader, and what needs an owner decision: docs/PERFORMANCE-PARITY.md.
 The name is "Performance" and the look is Draft 3. No third-party product names, logos or styling.
 
-**Where it lives.**
-- A *Performance* entry on the Home hub, as a grouped row with a blob icon (`rocket_launch`). It shows only when `hello.features` has `performance`.
-- Four screens:
-  - Live;
-  - Tests (presets plus custom speeds in the user's unit);
-  - Laps;
-  - Results (list, detail, export).
+**Data path.**
+- `CameraRepository` has every §17 call (`performance*`, `lap*`, results, export).
+  - `CoreCameraRepository` maps them onto dtt-core (`CorePerfMapping`).
+  - `FakeCameraRepository` runs `FakePerformance`, which drives a simulated car and applies the §17.3 rules: standing launch with extrapolation, rollout, distance end, braking stop with MFDD, aborts, lap line crossings with a reference delta, and a seeded history.
+- **Live samples.** The camera keeps one events socket per key, so there is no second socket. While a Performance screen holds `CameraSession.holdPerformance`, `ConnectionManager` reopens its events stream with `performance=1`. That puts the camera in performance mode, and the samples arrive on `CameraSession.performance`. The last hold reopens the stream without it.
+- **Phone-side.** The camera knows nothing about the car, so these live on the phone (`PerfMath`, unit-tested):
+  - the garage, units and saved lap lines (`PerfStore`, JSON in shared preferences);
+  - splits, the timeslip, the power estimate (P = v·(m·a + ½ρCdA·v² + Crr·m·g + m·g·sinθ));
+  - the level-road estimate;
+  - air density, density altitude and the SAE factor (not shown yet: no weather input).
 
-**Live.**
-- A big Google Sans Flex numeral for speed (wide, heavy optical size), with max and average under it.
-- `g_long`/`g_lat` as a small friction circle once `g_source` is `accel`.
-- GPS rate and satellites as a chip.
-- The four test-state colours from API.md §17.4 (waiting amber, armed green, running blue, done white, poor red) on one status pill, in the same places as on the camera.
-- Data comes from `open_events_performance()` frames. The app holds performance mode just by having that socket open while the screen is visible (UI-10 lifecycle rules: nothing in the background).
+**Screens** (`ui/perf/`), all reached from the Home tile:
+- **Dashboard.**
+  - Speed numeral with the test state in the camera's words and §17.4 colours.
+  - GPS chip, friction circle with peak, and max, average and peak g.
+  - Arm or Cancel, and Reset.
+  - The newest result as a card.
+  - Settings: units, windscreen mirror, satellite systems.
+- **Tests.** Acceleration, distance and braking groups (the owner's unit first) and a custom builder (speed, distance or braking; rollout; brake trigger). The phone refuses what the camera would refuse, with the same reasons.
+- **History.** Filters (All, Speed, Distance, Braking, Laps), a trend chart per test, and paging. It reloads on `performance_result`.
+- **Result.**
+  - The time, quality and its notes, and timing (GPS or fused).
+  - The road grade, with a level-road estimate beyond the slope limit.
+  - Speed–time, speed–distance and g graphs.
+  - Speed splits, and a timeslip for distance tests.
+  - Power for the garage car, laps (tap one to make it the reference), and clips (open in the Viewer).
+  - A share card (PNG), CSV or VBO through the share sheet, and delete behind S9.
+- **Laps.** The lap clock, delta (ahead green, behind red), and last, best and count. Set the line here, start and stop, save the line on the phone, and use a saved line.
+- **Garage.** Cars with weight, year, drive, engine, drag area and loss. One car is in use. Power unit kW, hp or PS.
 
-**Tests.**
-- Preset cards, plus a custom sheet: kind, start and end speed, rollout, and the trigger (speed or accelerometer).
-- `set_performance_test` and `performance_arm`.
-- While armed, the screen follows `performance.state` and `waiting_for` with the camera's wording (STOP, SLOW DOWN, SPEED UP, NO GPS, CALIBRATE, READY).
-- The result card shows time, distance, MFDD (deceleration), quality with its notes, and `timing` (GPS or fused).
+**Not built yet.** Rename a result, sector times, map replay, comparing two runs, weather correction (see the parity doc).
 
-**Laps.**
-- Set the line here or from a saved line; start and stop.
-- The current lap clock, delta bar (ahead green, behind red), and last and best laps.
-- The reference picker comes from saved sessions (`lap_reference_set`).
+**Running it on the S23 beside the installed app.** Use a local, uncommitted Groovy init script:
+- set `applicationIdSuffix = ".perfdev"` on the `full` debug variant;
+- transform the merged manifest so that `dtt.a800s.media.art`, `dtt.a800s.live.bridge` and the `LIVE_BRIDGE` permission get a `perfdev` prefix (they are hard-coded and would collide with the installed `dtt.a800s`).
 
-**Results.**
-- A paged list (`performance_results`).
-- Detail: the speed–time and speed–distance trace (`performance_result(id, 2000)`), laps, and the clips it covers. Tapping a clip opens the Viewer at `clip_from_s`.
-- Export to CSV or VBO through the share sheet.
-- Delete asks for the S9 check.
+Install only that build; when done, `adb uninstall dtt.a800s.perfdev`.
 
 **Overlays (burnt in on the phone).** The four presets: Clean, Evidence, Performance and Trip.
 - Data: `clip_telemetry(clip_id)`, the parsed sidecar with records, marks and fused samples. Map each record to clip time with `t_ms + offset_ms − clip_start_local`. Interpolate between fixes for each video frame; use the fused lines for speed and g when present.
@@ -760,6 +763,11 @@ library for the camera API: dtt-core is the only client. OkHttp is there only fo
 map tiles, on the default network.
 
 ## Evidence (18 Dec 2026, this machine)
+
+- 19 Dec 2026, with Performance: `./gradlew assembleDebug testDebugUnitTest :camera:test lint`:
+  BUILD SUCCESSFUL. 272 tests (camera 92, phone 166, core-bridge 14), 0 failures. Lint: no issues
+  for phone (full and live) and core-bridge; camera has 1 warning (`GradleDependency`), as before.
+  `assembleDebug -Pdtt.camera=core` builds.
 
 - 19 Dec 2026, after the Draft 3 restyle: `./gradlew assembleDebug testDebugUnitTest :camera:test
   lint`: BUILD SUCCESSFUL. 217 tests (camera 70, phone 136, core-bridge 11), 0 failures. Lint:

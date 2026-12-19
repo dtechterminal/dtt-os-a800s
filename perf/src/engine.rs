@@ -814,8 +814,9 @@ impl Engine {
             .collect();
         let s = &self.setup;
         let decel = s.kind == kind::DECEL;
-        let refined = if decel && o.t_launch.is_some() {
+        let refined = if (decel && o.t_launch.is_some()) || s.end_distance_m.is_some() {
             // An accelerometer-triggered start is already a sample time; refine the end only.
+            // Distance tests end on distance, which fusion does not improve (no better position).
             None
         } else {
             crate::fusion::refine(
@@ -847,6 +848,13 @@ impl Engine {
             .filter(|r| r.t >= o.t_start - run::PRE_S && r.t <= o.t_end + 0.5)
             .copied()
             .collect();
+        let grade = crate::grade::grade(
+            rows.iter().map(|r| (r.t, r.alt_m)),
+            o.t_start,
+            o.t_end,
+            o.distance_m,
+        );
+        let trap = s.end_distance_m.map(|_| kin::speed_at(&o.trace, o.t_end));
         let summary = ResultSummary {
             id: String::new(),
             kind: self.setup.kind.clone(),
@@ -859,6 +867,9 @@ impl Engine {
             mfdd_mps2: o.mfdd_mps2.map(round2),
             corrected_distance_m: o.corrected_distance_m.map(round2),
             peak_g: o.peak_g.map(round2),
+            trap_speed_mps: trap.map(round3),
+            elevation_change_m: grade.map(|g| round2(g.0)),
+            slope_pct: grade.map(|g| round2(g.1)),
             quality: o.quality.level.into(),
             quality_notes: o.quality.notes.iter().map(|s| s.to_string()).collect(),
             timing: Some(timing.into()),
@@ -899,6 +910,9 @@ impl Engine {
             mfdd_mps2: None,
             corrected_distance_m: None,
             peak_g: None,
+            trap_speed_mps: None,
+            elevation_change_m: None,
+            slope_pct: None,
             quality: q.level.into(),
             quality_notes: q.notes.iter().map(|s| s.to_string()).collect(),
             timing: Some("gps".into()),
@@ -955,6 +969,7 @@ pub fn trace(rows: &[Row], t0: f64, max: usize) -> Vec<TracePoint> {
                 lon: r.lon,
                 heading_deg: r.heading_deg,
                 g_long: r.g_long.map(round3),
+                alt_m: r.alt_m.map(round2),
             }
         })
         .collect();
@@ -1144,6 +1159,43 @@ mod tests {
     }
 
     #[test]
+    fn eighth_mile_with_trap_speed_and_slope() {
+        let mut e = Engine::new(None);
+        e.set_active(true);
+        let mut setup = dtt_core::performance::preset_setup("0_100_kmh").unwrap();
+        setup.preset = Some("custom".into());
+        setup.end_speed_mps = 0.0;
+        setup.end_distance_m = Some(dtt_core::performance::MILE_M / 8.0);
+        e.arm(Some(setup)).unwrap();
+        let mut saved = vec![];
+        let (mut t, mut v, mut x) = (T0, 0.0f64, 0.0f64);
+        for i in 0..300 {
+            if i > 20 {
+                v += 0.4; // 4 m/s²
+            }
+            x += v * 0.1;
+            // 2 % uphill.
+            let mut f = fix(t, v);
+            f.alt_m = Some(40.0 + 0.02 * x);
+            for o in e.on_fix(&f, t - T0, None) {
+                if let Out::Save(s) = o {
+                    saved.push(s);
+                }
+            }
+            t += 0.1;
+        }
+        let s = &saved.first().expect("a result").detail.summary;
+        let eighth = dtt_core::performance::MILE_M / 8.0;
+        let want = (2.0 * eighth / 4.0).sqrt();
+        assert!((s.time_s.unwrap() - want).abs() < 0.01, "{s:?}");
+        assert_eq!(s.timing.as_deref(), Some("gps"));
+        let trap = s.trap_speed_mps.unwrap();
+        assert!((trap - 4.0 * want).abs() < 0.05, "trap {trap}");
+        assert!((s.slope_pct.unwrap() - 2.0).abs() < 0.3, "{s:?}");
+        assert!(s.elevation_change_m.unwrap() > 3.0);
+    }
+
+    #[test]
     fn line_needs_fix_and_heading() {
         let mut e = Engine::new(None);
         assert_eq!(e.line_here(None).unwrap_err().code, "no_fix");
@@ -1171,6 +1223,7 @@ mod tests {
                 trigger: Some("accel".into()),
                 accel_trigger_g: Some(0.4),
                 unit: None,
+                end_distance_m: None,
             })
             .unwrap();
         assert!((s.start_speed_mps - 26.8224).abs() < 1e-9);
@@ -1184,6 +1237,7 @@ mod tests {
             trigger: None,
             accel_trigger_g: None,
             unit: None,
+            end_distance_m: None,
         });
         assert_eq!(bad.unwrap_err().code, "invalid_value");
     }

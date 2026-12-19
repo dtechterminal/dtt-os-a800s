@@ -19,6 +19,8 @@ import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.map.InternetMonitor
+import dtt.a800s.ui.perf.AndroidPerfStore
+import dtt.a800s.ui.perf.PerfStore
 import dtt.a800s.ui.trips.TripsRepository
 import dtt.a800s.voice.CarriedVoices
 import dtt.a800s.voice.VoiceSource
@@ -65,6 +67,9 @@ class AppContainer(context: Context) {
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 
     val files = DeviceFiles(app)
+
+    /** Performance: the garage and settings kept on the phone. */
+    val perf: PerfStore = AndroidPerfStore.open(app)
 
     /** The phone's default network (maps only; the camera link is never the default network). */
     val internet = InternetMonitor(app)

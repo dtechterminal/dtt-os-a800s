@@ -939,7 +939,7 @@ Still open, waiting for Phase 0 data from a real card:
 ## 17. Performance mode
 
 Feature `performance`. These are timed driving tests from the camera's GPS and accelerometer:
-- acceleration (0–100 km/h, 0–60 mph, or custom speeds);
+- acceleration (0–100 km/h, 0–60 mph, or custom speeds), and distance from a standing start (1/8, 1/4, 1/2 mile, 0–400 m, or a custom distance) with the trap speed;
 - deceleration, with stopping distance and MFDD;
 - lap timing against a reference lap;
 - live, average and maximum speed.
@@ -993,7 +993,7 @@ A saved test or lap session sends the stored event `performance_result` (§5.3) 
 ### 17.3 Tests
 
 - `GET /api/v1/performance/presets` → `{"items": [{"id": "0_100_kmh", "label": "0–100 km/h", "test": {…}}, …]}`. The presets are `0_100_kmh`, `0_60_mph`, `100_0_kmh` and `60_0_mph`.
-- `PUT /api/v1/performance/test` with a setup → the setup as stored. `{"preset": "0_60_mph"}` alone is enough. Custom setups look like `{"preset": "custom", "kind": "accel"|"decel", "start_speed_mps", "end_speed_mps", "rollout", "trigger": "speed"|"accel", "accel_trigger_g", "unit": "kmh"|"mph"}`.
+- `PUT /api/v1/performance/test` with a setup → the setup as stored. `{"preset": "0_60_mph"}` alone is enough. Custom setups look like `{"preset": "custom", "kind": "accel"|"decel", "start_speed_mps", "end_speed_mps", "rollout", "trigger": "speed"|"accel", "accel_trigger_g", "unit": "kmh"|"mph", "end_distance_m"}`. `end_distance_m` (optional, additive) makes a distance test: standing acceleration that ends when that many metres have been covered since the start; `end_speed_mps` is then ignored. Labels (`TestSetup::label`) name 60 ft, 1/8 mile, 1000 ft, 1/4 mile, 1/2 mile and 1 mile, and other distances in metres.
 - `POST /api/v1/performance/arm` (an optional setup body sets the test first) → `{"ok": true}`. The test then re-arms itself after every result until `POST /api/v1/performance/cancel`.
 
 Rules (`TestSetup::validate`, 400 `invalid_value` otherwise):
@@ -1002,10 +1002,12 @@ Rules (`TestSetup::validate`, 400 `invalid_value` otherwise):
 - Deceleration must start at least 5 km/h above its end and at 10 km/h or more.
 - `rollout` (one foot, 0.3048 m, drag-strip style) applies to standing acceleration starts only.
 - `accel_trigger_g` must be 0.1–1.5, with a default of 0.3.
+- `end_distance_m` must be 10–3000 m, on a standing acceleration test (start speed 0) only. Rollout applies as for any standing start: the distance counts from the end of the first foot, as on a drag strip.
 
 | Test | Waits for | Starts | Ends |
 |---|---|---|---|
 | Standing acceleration | Standing still: under 0.3 m/s for 0.3 s | Movement over 0.5 m/s. The launch instant is extrapolated back to 0 m/s; with rollout, timing starts after one foot | Speed crosses the end speed upward |
+| Distance (`end_distance_m`) | As standing acceleration | As standing acceleration | The distance since the start reaches `end_distance_m`, solved within the segment where it happens |
 | Rolling acceleration | 3 km/h below the start speed | Speed crosses the start speed upward | Speed crosses the end speed upward |
 | Deceleration, `trigger: speed` | 2 km/h above the start speed | Speed crosses the start speed downward | Speed crosses the end speed downward. At 0, below 0.3 m/s, with the stop extrapolated to 0 |
 | Deceleration, `trigger: accel` | As above, plus a learned axis | Two accelerometer samples in a row at −`accel_trigger_g` or beyond | As above |
@@ -1020,6 +1022,8 @@ Rules (`TestSetup::validate`, 400 `invalid_value` otherwise):
   - no end comes within 120 s.
 - Deceleration results add `distance_m` (stopping distance) and `mfdd_mps2`. MFDD is ECE R13's mean fully developed deceleration, (v_b² − v_e²) / (25.92·(s_e − s_b)) in km/h and metres, between 0.8·v0 and 0.1·v0.
 - `trigger: accel` results add `start_speed_mps` (the actual speed at the trigger) and `corrected_distance_m` = distance × (nominal / actual)².
+- Distance results add `trap_speed_mps`, the speed at the end distance. They keep `timing: "gps"`: fusion improves speed crossings, not position.
+- Every test result adds the road grade from GPS altitude when the fixes carry one and the test covered 10 m or more: `elevation_change_m` (end minus start, each the mean of the fixes within 0.5 s, positive uphill) and `slope_pct` (that over the test's distance, in percent). They describe the stretch; the measured time is never corrected (perf/src/grade.rs).
 - After a saved test, perfd asks the recorder to lock the current clip (Phase 1: cardv `lock 1`). The result lists the overlapping clips in `clips` (§17.6).
 
 ### 17.4 Quality
@@ -1058,7 +1062,7 @@ A crossing counts when a segment between two fixes no more than 2 s apart crosse
 ### 17.6 Results, exports and timing sources
 
 - `GET /api/v1/performance/results?limit=1-200&cursor=` → `{"items": [ResultSummary…], "next_cursor"}`, newest first.
-- `GET /api/v1/performance/results/{id}?max=2-20000` → the summary fields plus `laps_list`, `line` and `trace` (at most `max` points, default 2000, evenly downsampled). Each trace point is `{t_s, speed_mps, distance_m, lat, lon, heading_deg, g_long}`, with `t_s` relative to the start and negative in the 2 s lead-in.
+- `GET /api/v1/performance/results/{id}?max=2-20000` → the summary fields plus `laps_list`, `line` and `trace` (at most `max` points, default 2000, evenly downsampled). Each trace point is `{t_s, speed_mps, distance_m, lat, lon, heading_deg, g_long, alt_m}` (`alt_m`, GPS altitude, added; absent without one), with `t_s` relative to the start and negative in the 2 s lead-in.
 - `DELETE /api/v1/performance/results/{id}`.
 - `GET /api/v1/performance/results/{id}/export?format=csv|vbo` downloads the full trace:
   - CSV: header row, then `time_utc`, `t_s` and `distance_m` counted from the start, speed in km/h, mph and m/s, `lat`, `lon`, `heading_deg`, `alt_m`, `satellites`, `hdop`, `g_long`, `valid`.
@@ -1068,7 +1072,7 @@ A crossing counts when a segment between two fixes no more than 2 s apart crosse
 `ResultSummary` has these fields:
 - `id`, `kind`, `test`;
 - `started_at` (GPS time) and `local_time` (camera clock);
-- `time_s`, `distance_m`, `start_speed_mps`, `mfdd_mps2`, `corrected_distance_m`, `peak_g`;
+- `time_s`, `distance_m`, `start_speed_mps`, `mfdd_mps2`, `corrected_distance_m`, `peak_g`, `trap_speed_mps`, `elevation_change_m`, `slope_pct`;
 - `quality`, `quality_notes`, `timing`, `rate_hz`, `max_gap_s`, `min_satellites`, `max_hdop`;
 - `laps`;
 - `clips`: `[{clip_id, clip_from_s, clip_to_s, result_from_s}]`, the clips the result overlaps (from 2 s before the start). A GPS instant `t` of the result lies `clip_from_s + (t − started_at − result_from_s)` seconds into that clip. The clip's telemetry (§8.7) has `test_start`/`test_end`/`lap` marks with the same `result_id`.

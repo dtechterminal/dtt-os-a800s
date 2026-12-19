@@ -130,6 +130,8 @@ dependencies {
     implementation(libs.navigation3.runtime)
     implementation(libs.navigation3.ui)
     implementation(libs.serialization.core)
+    // Performance garage and settings on the phone (ui/perf/PerfStore.kt).
+    implementation(libs.serialization.json)
     implementation(libs.coroutines.android)
     implementation(libs.car.app)
     implementation(libs.car.app.projected)
