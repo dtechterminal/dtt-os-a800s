@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
 use super::store::{self, Prefs};
-use super::{V1, ctx_of, require_auth};
+use super::{V1, ctx_of, require_auth, watermark};
 use crate::hotspot::HotspotInfo;
 use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, WRITE_TIMEOUT, handle_live};
 use crate::logx::log;
@@ -191,6 +191,21 @@ fn schema_json(st: &Setting) -> Value {
     o
 }
 
+fn on_off_str(on: bool) -> &'static str {
+    if on { "ON" } else { "OFF" }
+}
+
+/// The clip watermark ([`watermark`]): cardv reads it only when it starts, so `apply` is
+/// `restart` and camweb restarts the recorder itself.
+fn watermark_schema() -> Value {
+    json!({
+        "id": watermark::SETTING, "group": "Watermark", "label": "DTT OS logo on clips",
+        "help": "The DTT OS logo in the corner of every clip. A change restarts the recorder: recording stops for a few seconds.",
+        "type": "enum", "options": [{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}],
+        "apply": "restart",
+    })
+}
+
 /// `GET /api/v1/settings`.
 pub fn settings(s: &AppState, _: &Req) -> HResult {
     s.v1.need("settings")?;
@@ -216,6 +231,11 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
         WEB_ON_HOME_WIFI.into(),
         if web { "ON" } else { "OFF" }.into(),
     );
+    schema.push(watermark_schema());
+    values.insert(
+        watermark::SETTING.into(),
+        on_off_str(watermark::is_on(&s.v1.cfg.data_dir)).into(),
+    );
     ok(&json!({"schema": schema, "values": values}))
 }
 
@@ -238,9 +258,14 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
             );
             continue;
         };
-        if id == WEB_ON_HOME_WIFI {
+        if id == WEB_ON_HOME_WIFI || id == watermark::SETTING {
             if val == "ON" || val == "OFF" {
-                plan.push((WEB_ON_HOME_WIFI, val.to_owned()));
+                let id = if id == WEB_ON_HOME_WIFI {
+                    WEB_ON_HOME_WIFI
+                } else {
+                    watermark::SETTING
+                };
+                plan.push((id, val.to_owned()));
             } else {
                 errors.push(json!({"id": id, "code": "invalid_value", "message": "ON or OFF"}));
             }
@@ -277,6 +302,10 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
         if id == WEB_ON_HOME_WIFI {
             s.v1.lock().prefs.web_on_home_wifi = val == "ON";
             s.v1.save_prefs();
+        } else if id == watermark::SETTING {
+            watermark::set(&s.v1, val == "ON").map_err(super::http::internal)?;
+            applied.insert(id.into(), "restart".into());
+            continue;
         } else {
             let st = s
                 .settings

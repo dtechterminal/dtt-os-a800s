@@ -1,7 +1,7 @@
 //! The owner-local vendor image (os/README.md "Vendor image"): the stock
 //! `customer` content cut down to what the stock recorder needs ([`strip_customer`]),
-//! plus `.vendor/` (stock `/lib`, stock `/bootconfig` without its watermark and
-//! sounds, and two generated scripts), and optionally `.dtt/voice/en.dttvoice`,
+//! plus `.vendor/` (stock `/lib`, stock `/bootconfig` without its sounds and ADAS data and
+//! with its watermark bitmaps linked to ours, and two generated scripts), and optionally `.dtt/voice/en.dttvoice`,
 //! the built-in voice pack.
 //! Built on the owner's computer from the owner's own stock firmware; never committed,
 //! never distributed (D9).
@@ -412,19 +412,33 @@ pub const DROP_BOOTCONFIG: &[(&str, &str)] = &[
         "demo.sh helper; bringup.sh does not start cardv",
     ),
     ("terminfo", "terminal database for the stock htop"),
+    (
+        "bin/adas.dat",
+        "ADAS data; the camera's ADAS is not used (owner, 19 Dec 2026)",
+    ),
+    (
+        "bin/adas",
+        "ADAS data; the camera's ADAS is not used (owner, 19 Dec 2026)",
+    ),
 ];
 
-/// The "70mai" watermark cardv burns into every clip, one bitmap per resolution.
-/// [`blank_bmp`] keeps each file's header and palette and clears its pixels.
-pub const BLANK_BMPS: &[&str] = &[
-    "bin/70mai4K.bmp",
-    "bin/70mai2K.bmp",
-    "bin/70mai1080P.bmp",
-    "bin/70mai1080PMirr.bmp",
-    "bin/70mai720P.bmp",
-    "bin/70mai360P.bmp",
-    "bin/70mai360PMirr.bmp",
+/// The watermark bitmaps cardv burns into every clip, one per resolution, under the names
+/// cardv opens in `/bootconfig/bin`. Each stock file is replaced by a link into
+/// [`WATERMARK_DIR`], where our rootfs puts the DTT OS logo or a blank bitmap before cardv
+/// starts (`/usr/sbin/dtt-watermark`, the camweb setting `watermark`).
+pub const WATERMARKS: &[&str] = &[
+    "70mai4K.bmp",
+    "70mai2K.bmp",
+    "70mai1080P.bmp",
+    "70mai1080PMirr.bmp",
+    "70mai720P.bmp",
+    "70mai360P.bmp",
+    "70mai360PMirr.bmp",
 ];
+
+/// Where the links in `bootconfig/bin` point (a link to the chosen set, made at every cardv
+/// start).
+pub const WATERMARK_DIR: &str = "/run/dtt/watermark";
 
 /// One entry the strip removed or changed, relative to the vendor tree, and
 /// the bytes it freed.
@@ -514,71 +528,36 @@ pub fn strip_customer(tree: &Path) -> Result<Vec<Stripped>, String> {
     Ok(out)
 }
 
-/// Strips `.vendor/bootconfig` (`bc`): removes [`DROP_BOOTCONFIG`] and blanks
-/// [`BLANK_BMPS`]. Every listed entry must be there, so a changed stock image
-/// fails instead of keeping a watermark.
+/// Strips `.vendor/bootconfig` (`bc`): removes [`DROP_BOOTCONFIG`] and replaces each of
+/// [`WATERMARKS`] with a link into [`WATERMARK_DIR`]. Every listed entry must be there, so a
+/// changed stock image fails instead of keeping a 70mai watermark.
 pub fn strip_bootconfig(bc: &Path) -> Result<Vec<Stripped>, String> {
+    let marks: Vec<String> = WATERMARKS.iter().map(|m| format!("bin/{m}")).collect();
     for p in DROP_BOOTCONFIG
         .iter()
         .map(|(p, _)| *p)
-        .chain(BLANK_BMPS.iter().copied())
+        .chain(marks.iter().map(String::as_str))
     {
         if fs::symlink_metadata(bc.join(p)).is_err() {
             return Err(format!("the stock bootconfig has no {p}"));
         }
     }
-    let mut blank = Vec::new();
-    for p in BLANK_BMPS {
-        let f = bc.join(p);
-        let b = fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?;
-        blank.push((f, blank_bmp(&b).map_err(|e| format!("{p}: {e}"))?));
-    }
     let mut out = Vec::new();
-    for (p, _) in DROP_BOOTCONFIG {
+    for p in DROP_BOOTCONFIG
+        .iter()
+        .map(|(p, _)| *p)
+        .chain(marks.iter().map(String::as_str))
+    {
         let bytes = remove(&bc.join(p))?;
         out.push(Stripped {
             path: format!("bootconfig/{p}"),
             bytes,
         });
     }
-    for (f, b) in blank {
-        fs::write(&f, b).map_err(|e| format!("{}: {e}", f.display()))?;
+    for m in WATERMARKS {
+        let f = bc.join("bin").join(m);
+        symlink(format!("{WATERMARK_DIR}/{m}"), &f).map_err(|e| format!("{}: {e}", f.display()))?;
     }
-    Ok(out)
-}
-
-/// A copy of the uncompressed Windows bitmap `bmp` with every pixel 0: the
-/// header and palette are kept, so cardv loads it as before. Pixel 0 is the
-/// transparent background of the stock watermarks (palette index 0 in the 4-bit
-/// files, colour 0x0000 in the 16-bit one), so the watermark draws nothing.
-pub fn blank_bmp(bmp: &[u8]) -> Result<Vec<u8>, String> {
-    let u16le = |o: usize| u16::from_le_bytes([bmp[o], bmp[o + 1]]);
-    let u32le = |o: usize| u32::from_le_bytes([bmp[o], bmp[o + 1], bmp[o + 2], bmp[o + 3]]);
-    if bmp.len() < 54 || &bmp[..2] != b"BM" {
-        return Err("not a BMP".into());
-    }
-    if u32le(14) < 40 {
-        return Err(format!("BMP info header of {} bytes", u32le(14)));
-    }
-    let bpp = u16le(28);
-    if bpp != 4 && bpp != 16 {
-        return Err(format!("{bpp} bits per pixel, expected 4 or 16"));
-    }
-    if u32le(30) != 0 {
-        return Err(format!("compression {}, expected 0 (none)", u32le(30)));
-    }
-    let off = u32le(10) as usize;
-    let w = u32le(18) as usize;
-    let h = (u32le(22) as i32).unsigned_abs() as usize;
-    let row = (w * bpp as usize).div_ceil(32) * 4;
-    if off < 54 || off + row * h > bmp.len() {
-        return Err(format!(
-            "pixels at {off} ({w}x{h}) do not fit {} bytes",
-            bmp.len()
-        ));
-    }
-    let mut out = bmp.to_vec();
-    out[off..].fill(0);
     Ok(out)
 }
 

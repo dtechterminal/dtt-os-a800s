@@ -21,6 +21,7 @@ pub mod pairing;
 pub mod store;
 pub mod update;
 pub mod voice;
+pub mod watermark;
 pub mod ws;
 
 use std::collections::HashMap;

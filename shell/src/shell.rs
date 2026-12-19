@@ -186,6 +186,7 @@ enum Overlay {
 enum RowAction {
     None,
     Mic,
+    Watermark,
     ToggleView,
     CycleScreenOff,
     ToggleUnit,
@@ -264,6 +265,8 @@ pub struct Shell {
     video: Option<VideoLayout>,
     last_banner: Option<Banner>,
     powerd_settings: Value,
+    /// The DTT OS logo on clips (camweb `watermark`); `None` until camweb answers.
+    watermark: Option<bool>,
     passphrase: Option<String>,
     pair_code: Option<String>,
     pair_ssid: Option<String>,
@@ -315,6 +318,7 @@ impl Shell {
             video: None,
             last_banner: None,
             powerd_settings: Value::Null,
+            watermark: None,
             passphrase: None,
             pair_code: None,
             pair_ssid: None,
@@ -952,6 +956,31 @@ impl Shell {
         }
     }
 
+    /// camweb stores the choice and restarts the recorder (cardv reads the logo only when it
+    /// starts), so recording stops for a few seconds.
+    fn toggle_watermark(&mut self) {
+        let Some(on) = self.watermark else {
+            self.toast(Tone::Amber, Icon::Warning, "Web service not available");
+            return;
+        };
+        let cmd = if on { "watermark off" } else { "watermark on" };
+        match self.call(Service::Camweb, cmd) {
+            Ok(v) => {
+                self.watermark = v["on"].as_bool();
+                self.toast(
+                    Tone::Neutral,
+                    Icon::DttMark,
+                    if on {
+                        "Logo off. Recorder restarting"
+                    } else {
+                        "Logo on. Recorder restarting"
+                    },
+                );
+            }
+            Err(_) => self.toast(Tone::Amber, Icon::Warning, "Web service not available"),
+        }
+    }
+
     fn forget_all(&mut self) {
         match self.call(Service::Camweb, "forget-all") {
             Ok(v) => {
@@ -1041,6 +1070,12 @@ impl Shell {
         if page == Page::Parking {
             self.refresh_powerd_settings();
         }
+        if page == Page::Recording {
+            self.watermark = self
+                .call(Service::Camweb, "watermark")
+                .ok()
+                .and_then(|v| v["on"].as_bool());
+        }
         self.push(Screen::List { page, sel: 0 });
     }
 
@@ -1055,6 +1090,7 @@ impl Shell {
         match a {
             RowAction::None => {}
             RowAction::Mic => self.toggle_mic(),
+            RowAction::Watermark => self.toggle_watermark(),
             RowAction::ToggleView => {
                 self.settings.driving_view = match self.settings.driving_view {
                     DrivingView::Full => DrivingView::Minimal,
@@ -1211,6 +1247,18 @@ impl Shell {
                     (
                         row("Rear camera", cam(st.cameras.as_ref().map(|c| &c.rear))),
                         RowAction::None,
+                    ),
+                    (
+                        row(
+                            "DTT OS logo",
+                            match self.watermark {
+                                Some(true) => "On",
+                                Some(false) => "Off",
+                                None => "Unknown",
+                            }
+                            .into(),
+                        ),
+                        RowAction::Watermark,
                     ),
                 ]
             }
@@ -2060,6 +2108,39 @@ mod tests {
         assert!((s.shell.shown_speed.unwrap() - 13.89).abs() < 1e-9);
         // An unset clock shows no time.
         assert_eq!(clock_text(1_000), None);
+    }
+
+    /// Recording page: the DTT OS logo row reads camweb's `watermark` when the page opens and
+    /// toggles it; camweb restarts the recorder. Without camweb the row says so.
+    #[test]
+    fn watermark_row_toggles_through_camweb() {
+        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+        let logo = |s: &Sim| {
+            let rows = s.shell.page_rows(Page::Recording);
+            let (r, a) = rows.last().expect("rows").clone();
+            assert_eq!((r.label.as_str(), a), ("DTT OS logo", RowAction::Watermark));
+            r.value
+        };
+        assert_eq!(logo(&s), "Unknown");
+        s.shell.open_page(Page::Recording);
+        assert_eq!(logo(&s), "On");
+        s.shell.row_action(RowAction::Watermark);
+        assert_eq!(logo(&s), "Off");
+        assert!(!s.fakes.borrow().watermark);
+        assert_eq!(
+            s.shell.toast.as_ref().map(|t| t.0.text.as_str()),
+            Some("Logo off. Recorder restarting")
+        );
+        s.shell.row_action(RowAction::Watermark);
+        assert!(s.fakes.borrow().watermark);
+        s.fakes.borrow_mut().down.push(Service::Camweb);
+        s.shell.open_page(Page::Recording);
+        assert_eq!(logo(&s), "Unknown");
+        s.shell.row_action(RowAction::Watermark);
+        assert_eq!(
+            s.shell.toast.as_ref().map(|t| t.0.text.as_str()),
+            Some("Web service not available")
+        );
     }
 
     /// Camera, 19 Dec 2026: with the rear camera absent the fault banner stays up, and the

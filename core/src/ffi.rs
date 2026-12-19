@@ -428,6 +428,19 @@ impl DttClient {
         Ok(serde_json::Value::Object(applied).to_string())
     }
 
+    /// Whether clips get the DTT OS logo (setting `watermark`); `None` if the camera has no such
+    /// setting.
+    pub fn watermark_on(&self) -> Result<Option<bool>, DttError> {
+        Ok(self.inner.watermark_on()?)
+    }
+
+    /// Turns the DTT OS logo on clips on or off; returns `applied` as JSON
+    /// (`{"watermark":"restart"}`: recording stops for a few seconds while the recorder restarts).
+    pub fn set_watermark(&self, on: bool) -> Result<String, DttError> {
+        let applied = self.inner.set_watermark(on)?;
+        Ok(serde_json::Value::Object(applied).to_string())
+    }
+
     /// `PUT /api/v1/time`.
     pub fn set_time(
         &self,

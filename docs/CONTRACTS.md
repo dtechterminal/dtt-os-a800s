@@ -100,7 +100,7 @@ Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 b
 | Identifier | Value | Used by |
 |---|---|---|
 | powerd socket | `/tmp/powerd.sock`: `status`, `subscribe` (sections `thermal`, `power`; events `heat`, `power`), `settings`, `set <id> <json>`, `participate <name>`, `ready`, `shutdown` (powerd/README.md) | powerd, camweb, shell, recorderd |
-| Shutdown handshake | powerd sends `{"type":"prepare_shutdown","reason":"power_loss\|acc_off\|heat\|parking_timeout\|request","deadline_ms":3000}` to every `participate` connection; each answers `ready` once its files are closed; then powerd syncs and powers off | powerd, recorderd |
+| Shutdown handshake | powerd sends `{"type":"prepare_shutdown","reason":"power_loss\|low_battery\|acc_off\|heat\|parking_timeout\|request","deadline_ms":3000}` to every `participate` connection; each answers `ready` once its files are closed; then powerd syncs and powers off | powerd, recorderd |
 | Heat actions | `screen_dim`, `live_off`, `downloads_paused`, `fps_reduced`, `shutdown_pending`. Never `rear_off` (D18) | powerd, camweb, recorderd, shell |
 | `power.shutdown_reason` | *(proposed, additive to API.md §5.2)* reason next to `shutdown_in_s` | powerd, shell, app |
 | powerd setting ids | `parking.enabled`, `parking.delay_s`, `parking.max_h`, `power.acc_wired` (`auto`/`yes`/`no`) | powerd, shell, camweb |

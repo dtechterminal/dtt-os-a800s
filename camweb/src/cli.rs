@@ -74,7 +74,7 @@ const FLAGS: [(&str, &str, &str, &str); 21] = [
     (
         "ctl",
         "string",
-        "send a command to a running camweb's control socket and exit (pair-open, pair-approve, pair-deny, pair-close, login-open, login-close, status, clients, revoke <kid>, forget-all)",
+        "send a command to a running camweb's control socket and exit (pair-open, pair-approve, pair-deny, pair-close, login-open, login-close, status, clients, revoke <kid>, forget-all, wifi-details, watermark [on|off])",
         "",
     ),
     (

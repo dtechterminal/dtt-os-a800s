@@ -18,4 +18,6 @@ pub mod screens;
 pub mod shell;
 pub mod sim;
 pub mod text;
+#[cfg(feature = "sim")]
+pub mod watermark;
 pub mod widget;

@@ -85,6 +85,8 @@ pub struct Fakes {
     pub video: VideoLayout,
     /// Mic state.
     pub mic: bool,
+    /// camweb's clip watermark (the DTT OS logo).
+    pub watermark: bool,
     /// powerd settings.
     pub powerd: Value,
     /// Every command received.
@@ -121,6 +123,7 @@ impl Default for Fakes {
             ],
             video: VideoLayout::Off,
             mic: true,
+            watermark: true,
             powerd: json!({"parking.enabled": true, "parking.delay_s": 300, "parking.max_h": 24,
                            "power.acc_wired": "auto"}),
             commands: Vec::new(),
@@ -297,6 +300,16 @@ impl Fakes {
                 self.clients.clear();
                 json!({"ok": true, "revoked": n})
             }
+            (Service::Camweb, "watermark") => match arg {
+                None => json!({"ok": true, "on": self.watermark}),
+                Some(w @ ("on" | "off")) => {
+                    let on = w == "on";
+                    let restarted = on != self.watermark;
+                    self.watermark = on;
+                    json!({"ok": true, "on": on, "restarted": restarted})
+                }
+                Some(_) => json!({"ok": false, "error": "unknown command"}),
+            },
             (Service::Camweb, "wifi-details") => {
                 json!({"ok": true, "ssid": "DTT-A800S-7F2C", "passphrase": "k7m2p-xq4rt-9hnwe-c3vja"})
             }

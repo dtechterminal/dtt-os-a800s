@@ -156,10 +156,9 @@ fn cmd_vendor(src: &str, out: &str, voice: Option<&str>) -> Result<(), String> {
         println!("    {:>9}  {}", s.bytes, s.path);
     }
     println!(
-        "  blanked the watermark: {}",
-        vendor::BLANK_BMPS
-            .join(", ")
-            .replace("bin/", "bootconfig/bin/")
+        "  watermark: bootconfig/bin/{{{}}} link to {}/",
+        vendor::WATERMARKS.join(","),
+        vendor::WATERMARK_DIR
     );
     match &voice {
         Some((v, len)) => println!(

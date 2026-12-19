@@ -151,6 +151,12 @@ impl Device for RealDevice {
             .map_err(|e| format!("exec: \"reboot\": {}", go_errno(&e)))
     }
 
+    /// `{"op":"restart","name":"cardv"}` on dtt-supervisor's control socket
+    /// (supervisor/README.md "Control socket"; services.toml lets camweb ask for it).
+    fn restart_recorder(&self) -> DevResult<()> {
+        supervisor_call(r#"{"op":"restart","name":"cardv"}"#)
+    }
+
     fn sd_root(&self) -> &Path {
         &self.sd
     }
@@ -185,5 +191,33 @@ impl Device for RealDevice {
             Ok(b) => (rec_status_on(&b), true),
             Err(_) => (false, false),
         }
+    }
+}
+
+/// dtt-supervisor's control socket.
+pub const SUPERVISOR_SOCKET: &str = "/run/dtt/supervisor.sock";
+
+/// Sends one request line to dtt-supervisor and checks its `{"ok": …}` reply.
+fn supervisor_call(req: &str) -> DevResult<()> {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let mut s = std::os::unix::net::UnixStream::connect(SUPERVISOR_SOCKET)
+        .map_err(|e| format!("supervisor: {e}"))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .map_err(|e| format!("supervisor: {e}"))?;
+    s.write_all(format!("{req}\n").as_bytes())
+        .map_err(|e| format!("supervisor: {e}"))?;
+    let mut line = String::new();
+    BufReader::new(&s)
+        .read_line(&mut line)
+        .map_err(|e| format!("supervisor: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&line).map_err(|e| format!("supervisor: {e}"))?;
+    if v["ok"] == true {
+        Ok(())
+    } else {
+        Err(format!(
+            "supervisor: {}",
+            v["error"].as_str().unwrap_or("refused")
+        ))
     }
 }
