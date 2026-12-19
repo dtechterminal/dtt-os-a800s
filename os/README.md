@@ -22,7 +22,7 @@ DTT_DEBUG_SDLOG=1 os/build.sh    # debug image: boot log on the SD card (below; 
    1. `make dtt_a800s_defconfig`
    2. `make`
    3. `make legal-info`
-4. Buildroot's tree, downloads and output live in the Docker volume `dtt-os-br` (about 5.5 GB). The first build took 19 minutes; a rebuild after changing our binaries takes about 1 minute.
+4. Buildroot's tree, downloads and output live in the Docker volume `dtt-os-br` (about 5.5 GB). The first build took 19 minutes; a rebuild after changing our binaries takes about 1 minute. `DTT_BR_VOLUME=<name>` builds in another volume: lab builds use a fresh one, since a lab build in a volume that last built a normal image stops at "lab: dropbear is not built". Seeding the new volume with `dl/` and the Buildroot tree from `dtt-os-br` saves the downloads.
 
 Output in `os/out/` (git-ignored):
 

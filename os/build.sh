@@ -6,7 +6,8 @@
 #   DTT_DEBUG_SDLOG=1 os/build.sh   # debug image: boot log on the SD card (README)
 #
 # Output: os/out/ (images, sizes.txt, licence manifest). Buildroot's own output
-# and download cache live in the Docker volume dtt-os-br (case-sensitive, fast).
+# and download cache live in the Docker volume dtt-os-br (case-sensitive, fast;
+# DTT_BR_VOLUME names another).
 set -eu
 cd "$(dirname "$0")"
 OS_DIR=$(pwd)
@@ -17,7 +18,9 @@ BR_VERSION=2026.11
 BR_SHA256=55ca95e9c864403ebd87e346110a68d8c079644e9922cd886872674e4797d616
 TARGET=armv7-unknown-linux-musleabihf
 IMAGE=dtt-os-buildroot:${BR_VERSION}
-VOLUME=dtt-os-br
+# DTT_BR_VOLUME: another Buildroot volume, e.g. a fresh one for a lab build (a lab build in a
+# volume that last built a normal image stops at "dropbear is not built").
+VOLUME=${DTT_BR_VOLUME:-dtt-os-br}
 
 BINS="$OS_DIR/out/bins"
 mkdir -p "$BINS" "$OS_DIR/out"
