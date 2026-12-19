@@ -42,8 +42,8 @@ The build fails if the image is over the slot maximum. It also fails if `post-bu
 | busybox 1.38.0 | default applets minus the network servers and flash writers listed below; plus `udhcpc` and `udhcpd`. Not setuid (`board/a800s/permissions.txt`) |
 | Wi-Fi | hostapd 2.12 and wpa_supplicant 2.12 (nl80211, WPA2-PSK/CCMP only, hostap's internal crypto, no EAP server, no VLAN), iw 6.17, libnl 3.12. No OpenSSL and no WPA3/SAE (owner, 19 Dec 2026; docs/CAMERA-ISSUES.md S9). `post-build.sh` fails the build if `libssl`/`libcrypto` or SAE come back. A build volume that still has the OpenSSL builds is cleaned once by `docker/inside.sh` |
 | Flash | mtd-utils `ubiattach`, `ubimkvol`, `ubirmvol`, `ubinfo` only; uboot-tools `fw_printenv`/`fw_setenv` |
-| Ours | `/usr/bin/dtt`, one static multi-call binary (dtt/README.md). `/usr/bin/dtt-supervisor`, `cardv-wrapper`, `dtt-updater`, `camweb`, `netd`, `perfd` and `shell` are symlinks to it; it runs the applet named by argv[0] (`shell powerd` and `shell stockbridge` as before). `recorderd` is not in it: the camera build links glibc for the SigmaStar libraries |
-| Config | `/etc/inittab`, `/etc/init.d/rcS`, `/etc/mdev.conf`, `/etc/dtt/services.toml`, `/etc/dtt/layout.toml`, `/etc/dtt/release.json`, `/etc/dtt/powerd.json` (Phase 1 mode, powerd/README.md), `/etc/fw_env.config` |
+| Ours | `/usr/bin/dtt`, one static multi-call binary (dtt/README.md). `/usr/bin/dtt-supervisor`, `cardv-wrapper`, `dtt-updater`, `camweb`, `netd`, `perfd` and `shell` are symlinks to it; it runs the applet named by argv[0] (`shell powerd` and `shell stockbridge` as before). `/usr/bin/recorderd` is a binary of its own (dynamic glibc 2.30 for the SigmaStar libraries, `recorderd/build.sh`), run only when the recorder switch selects it ("Recorder switch"); `/usr/sbin/dtt-recorderd` starts it |
+| Config | `/etc/inittab`, `/etc/init.d/rcS`, `/etc/mdev.conf`, `/etc/dtt/services.toml`, `/etc/dtt/services-recorderd.toml` (made at build time, "Recorder switch"), `/etc/dtt/layout.toml`, `/etc/dtt/release.json`, `/etc/dtt/powerd.json` (Phase 1 mode, powerd/README.md), `/etc/fw_env.config` |
 
 **Gone, enforced by `post-build.sh`** (the build fails if any is present):
 
@@ -73,7 +73,7 @@ Measured on 19 Dec 2026 (commit after `7c7879c`: the `dtt` multi-call binary, no
 | Unpacked initramfs (ramfs, in RAM) | 8,159,232 B (7.8 MiB) | — | counts against the RAM budget (PLAN §7) |
 | Kernel | stock uImage 0x215217 B | 0x240000 read by `bootcmd` (unchanged, D4) | 175 KiB |
 
-recorderd (dtt/README.md "Not in `dtt`") would add about 750 KB to the slot (748,118 B with `pigz -11`) if it moves from the card into the image.
+recorderd (dtt/README.md "Not in `dtt`") is in the image for the recorder switch: about 750 KB of the slot (748,118 B with `pigz -11` when measured alone; the image sizes above are from before it).
 
 Largest items, uncompressed:
 
@@ -175,11 +175,11 @@ How it works, and why:
 
 `DTT_LAB_GPS_MUX=1` (lab builds only; `build.sh` refuses it otherwise) also adds `--gps-mux` to cardv's exec (DECISIONS D20, proposed; perf/README.md): cardv reads the GPS from a pty and `/tmp/gps.sock` serves the Performance daemon. The shipping `services.toml` stays without it until the mux has been checked on the camera, and `post-build.sh` fails any other image that has it.
 
-`DTT_LAB_RECORDER=1` (lab builds only; `build.sh` refuses it otherwise or together with `DTT_LAB_GPS_MUX`) makes `recorderd` record in place of cardv, so cardv never runs in that boot (docs/CAMERA-ISSUES.md R8: recorderd's burn-in after a killed cardv crashes the kernel). `debug-sdlog/lab-recorder-services` rewrites `services.toml` (tested by `supervisor/tests/core.rs`): the `cardv` service becomes `recorderd` (`/usr/sbin/dtt-lab-recorderd`, not critical, `restart = "never"`: a second MI start after a crashed recorderd is not known to be safe), `stockbridge` goes (recorderd serves `/tmp/recorderd.sock` itself), and `after`/`restart:cardv` follow the rename. `dtt-lab-recorderd` runs the vendor bring-up once per boot, mounts the card at `/mnt/mmc` (cardv did that before), copies `/mnt/mmc/dtt-lab/recorderd` to `/run/dtt` and runs `recorderd run --sd /mnt/mmc/dtt-test/lab-recorder`. The binary is not in the image (slot size): put it on the card before the update. Without it the boot has no recorder and the camera stays reachable over SSH. Until recorderd drives the display the panel shows the shell without a live view. Over-the-air updates work as before (U-Boot reads the card itself).
+`DTT_LAB_RECORDER=1` (lab builds only; `build.sh` refuses it otherwise or together with `DTT_LAB_GPS_MUX`) makes `recorderd` record in place of cardv in every boot, so cardv never runs (docs/CAMERA-ISSUES.md R8: recorderd's burn-in after a killed cardv crashes the kernel). `recorder-services --lab` rewrites `services.toml` (tested by `supervisor/tests/core.rs`) as for the recorder switch (below), except that the service runs `/usr/sbin/dtt-lab-recorderd`, is not critical and nothing reboots when it exits (SSH stays up), and camweb gets only `-recorderd-live` (live view; its settings stay cardv's, and a lab boot may have no recorderd). `dtt-lab-recorderd` runs `dtt-recorderd --card-bin /mnt/mmc/dtt-lab/recorderd --sd /mnt/mmc/dtt-test/lab-recorder`: the vendor bring-up, the card mount, then recorderd from the card, copied to `/run/dtt` first, so a lab binary needs no new image. Put it on the card before the update. Without it the boot has no recorder and the camera stays reachable over SSH. Until recorderd drives the display the panel shows the shell without a live view. Over-the-air updates work as before (U-Boot reads the card itself).
 
 **Lab rule: never record into the card root.** The card holds the owner's footage. Any recorderd run on it (the `DTT_LAB_RECORDER` service, `recorderd run`, `hw-test --out`) uses a directory under `/mnt/mmc/dtt-test/<run>/` until the owner says otherwise. A recorderd from before the R12 fix deleted 566 of cardv's clips, Event clips among them, from the card root (docs/CAMERA-ISSUES.md R12). `dtt-lab-recorderd` records into `/mnt/mmc/dtt-test/lab-recorder`, and `post-build.sh` fails a lab image whose launcher passes `--sd /mnt/mmc` itself.
 
-`DTT_LAB_MI_TRACE=1` (lab builds only; `build.sh` refuses it otherwise or together with `DTT_LAB_RECORDER`; fine with `DTT_LAB_GPS_MUX`) starts cardv through `/usr/sbin/dtt-lab-mitrace` (`debug-sdlog/dtt-lab-mitrace`, placed after cardv-wrapper's `--`: the card appears only once the wrapper's vendor bring-up has loaded the SD driver), which preloads the MI call tracer (`tools/mitrace`, docs/CAMERA-ISSUES.md R7) so cardv's MI_SYS/SNR/VIF/VPE/DIVP calls are logged from boot (cardv cannot be restarted within a boot, R4). The library is not in the image: build it with `cargo zigbuild -p mitrace --release --target armv7-unknown-linux-gnueabihf.2.30` and put `libmitrace.so` on the card as `dtt-lab/mitrace.so`. The launcher waits up to 10 s for dtt-sdlog's mount (`/run/dtt-sdlog`; cardv mounts `/mnt/mmc` only later, itself), copies the library to `/run/dtt` (the card is mounted `noexec`) and sets `LD_PRELOAD`; the tracer writes `dtt-lab/mitrace-cardv-<pid>.log` on the card (`dtt-lab/` must exist; otherwise `/tmp`). Safety valve: `dtt-lab/mitrace.fail` is written before a traced start and removed once cardv has run for 90 s; a boot that finds it starts cardv untraced (delete it to trace again). Without the library cardv starts untraced. `post-build.sh` checks the exec edit and fails any other image that has the launcher.
+`DTT_LAB_MI_TRACE=1` (lab builds only; `build.sh` refuses it otherwise or together with `DTT_LAB_RECORDER`; fine with `DTT_LAB_GPS_MUX`) starts cardv through `/usr/sbin/dtt-lab-mitrace` (`debug-sdlog/dtt-lab-mitrace`, placed after cardv-wrapper's `--`: the card appears only once the wrapper's vendor bring-up has loaded the SD driver), which preloads the MI call tracer (`tools/mitrace`, docs/CAMERA-ISSUES.md R7) so cardv's MI_SYS/SNR/VIF/VPE/DIVP/AI/RGN/AO/DISP/VDISP/PANEL calls are logged from boot (cardv cannot be restarted within a boot, R4). The library is not in the image: build it with `cargo zigbuild -p mitrace --release --target armv7-unknown-linux-gnueabihf.2.30` and put `libmitrace.so` on the card as `dtt-lab/mitrace.so`. The launcher waits up to 10 s for dtt-sdlog's mount (`/run/dtt-sdlog`; cardv mounts `/mnt/mmc` only later, itself), copies the library to `/run/dtt` (the card is mounted `noexec`) and sets `LD_PRELOAD`; the tracer writes `dtt-lab/mitrace-cardv-<pid>.log` on the card (`dtt-lab/` must exist; otherwise `/tmp`). Safety valve: `dtt-lab/mitrace.fail` is written before a traced start and removed once cardv has run for 90 s; a boot that finds it starts cardv untraced (delete it to trace again). Without the library cardv starts untraced. `post-build.sh` checks the exec edit and fails any other image that has the launcher.
 
 The screen UI is the same as in every image (below, "Screen UI"); lab images used to switch between the stock UI and the shell with `/data/lab-ui`, which is gone with the stock UI.
 
@@ -188,6 +188,24 @@ No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the boa
 Every other build removes all of it again, and `post-build.sh` fails any build that is not a lab build and still has dropbear, `/etc/dropbear` or SSH host keys. Over-the-air iteration: copy a new `FW_DR2800.bin` to the card (cardv mounts it at `/mnt/mmc`), `sync`, `reboot`. U-Boot runs its SD update on every boot.
 
 Reading it: power off, take the card out, read `dtt-log/boot-*.txt` on a computer. The highest number is the last boot. A boot whose log does not end with `clean shutdown` ended in a reset or a power cut; its last lines are the last second before it. `dtt-emu verify` checks all of this on an emulated card (tools/emu/README.md).
+
+## Recorder switch
+
+Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv records unless `/data/recorder` says `recorder=recorderd`; dtt-supervisor then runs `/etc/dtt/services-recorderd.toml` instead of `services.toml` for that boot (supervisor/README.md "Recorder switch": the attempts count, the fall-back to cardv after 2 boots in a row in which recorderd did not settle, and why anything unexpected means cardv). No camera has the file today, so nothing changes until someone writes it.
+
+`post-build.sh` makes `services-recorderd.toml` from the final `services.toml` (lab services included) with `board/a800s/recorder-services`, and checks the result:
+
+- the `cardv` service becomes `recorderd`: `/usr/sbin/dtt-recorderd`, critical, `restart = "never"`, `reboot_on_exit = true` (it starts once per boot, a second MI start is not known to be safe, CAMERA-ISSUES R5; if it exits, the supervisor reboots), `stable_s = 120`, cardv's `LD_LIBRARY_PATH`;
+- `stockbridge` goes (recorderd serves `/tmp/recorderd.sock` itself);
+- `after = ["cardv"]` becomes `after = ["recorderd"]`; camweb's `restart:cardv` rule goes (restarting recorderd would be a second MI start);
+- camweb gets `-recorderd /tmp/recorderd.sock`: settings, actions, moments, stills, deletes, the time zone, status and live view from recorderd, and the owner's cardv settings carried over once (G1, G5; camweb/README.md "recorderd as the recorder");
+- the `[supervisor.recorder]` table goes.
+
+`dtt-recorderd [--card-bin PATH] [--sd DIR]` does what cardv-wrapper and cardv did before recording: the vendor bring-up once per boot, the card mount at `/mnt/mmc` (up to 20 s; without a card recorderd starts anyway and reports it), then `exec recorderd run --data /data --socket /tmp/recorderd.sock --powerd /tmp/powerd.sock --sd DIR`. DIR is `--sd`, else `sd=` in `/data/recorder`, else the card root; only `/mnt/mmc` or below. **Lab rule** (below): on the owner's card set `sd=/mnt/mmc/dtt-test/<run>` until the owner says otherwise.
+
+Turning it on, over SSH on a lab image: `printf 'recorder=recorderd\nsd=/mnt/mmc/dtt-test/v16\n' > /data/recorder; sync; dtt-supervisor ctl reboot`. Back to cardv: `rm /data/recorder`, reboot. After a fall-back: `rm /data/recorder.attempts`.
+
+Missing in a recorderd boot until the gaps close (docs/RECORDERD-VALIDATION.md): the screen picture (G2: the panel keeps the boot logo under the shell), sounds (G3), the G5 leftovers (the shell's settings pages list cardv's ids), and a card inserted after boot (G8: nothing mounts it). The delayed tier waits for `/tmp/cardv_rec`, which recorderd does not write, so Wi-Fi and camweb start at the 20 s timeout.
 
 ## Screen UI
 
@@ -237,7 +255,8 @@ Releases must ship or offer the corresponding source of the GPL and LGPL package
 |---|---|
 | `external.desc`, `external.mk`, `Config.in` | the BR2_EXTERNAL tree (`DTT_A800S`) |
 | `configs/dtt_a800s_defconfig` | the configuration |
-| `package/dtt-bins/` | installs our prebuilt binaries (from `DTT_PREBUILT_DIR`) |
+| `package/dtt-bins/` | installs our prebuilt binaries (from `DTT_PREBUILT_DIR`): `dtt` and `recorderd` |
+| `board/a800s/recorder-services` | makes recorderd's services file from cardv's ("Recorder switch"; `--lab` for `DTT_LAB_RECORDER`) |
 | `board/a800s/rootfs_overlay/` | inittab, rcS, mdev.conf, `/etc/dtt/*` |
 | `board/a800s/busybox.fragment` | busybox applets removed or added |
 | `board/a800s/users.table` | service users and groups |

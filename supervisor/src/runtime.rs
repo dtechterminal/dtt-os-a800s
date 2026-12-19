@@ -186,7 +186,8 @@ fn bind_socket(cfg: &crate::config::SupervisorConfig) -> std::io::Result<UnixLis
 }
 
 /// Runs until shutdown completes. Returns the process exit code.
-pub fn run(config: Config, slot: &str) -> i32 {
+/// `watch`: the recorder switch picked recorderd ([`crate::recorder::select`]).
+pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>) -> i32 {
     let start = Instant::now();
     let mut fds = [0; 2];
     // SAFETY: pipe(2) into a 2-element array.
@@ -238,7 +239,15 @@ pub fn run(config: Config, slot: &str) -> i32 {
     loop {
         let now = now_ms(start);
         reap(&mut sup, now);
-        let next = sup.tick(now, &mut sp, &mut wd);
+        if sup.take_reboot() {
+            sys.reboot();
+        }
+        let mut next = sup.tick(now, &mut sp, &mut wd);
+        if let Some(w) = &watch
+            && w.check(sup.running_for(&w.service, now), now, &mut next)
+        {
+            watch = None;
+        }
         if sup.shutdown_complete() {
             for mut s in waiting_for_stop.drain(..) {
                 let _ = writeln!(s, "{}", serde_json::json!({"ok": true, "stopped": true}));

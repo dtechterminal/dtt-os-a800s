@@ -244,6 +244,9 @@ fn write_manifest(
 pub fn still(s: &AppState, req: &Req) -> HResult {
     let v1 = &s.v1;
     v1.need("still")?;
+    if let Some(r) = super::recorder::of(s) {
+        return super::recorder::still(r, req);
+    }
     let cam = req.params.get("camera");
     if cam != "front" && cam != "rear" {
         return Err(not_found("camera is front or rear"));
@@ -340,6 +343,9 @@ fn thirty() -> u32 {
 pub fn mark(s: &AppState, req: &Req) -> HResult {
     let v1 = &s.v1;
     v1.need("moments")?;
+    if let Some(r) = super::recorder::of(s) {
+        return super::recorder::mark(r, req);
+    }
     let b: MarkReq = parse_body(&req.body)?;
     if b.pre_s > 60 || !(10..=60).contains(&b.post_s) {
         return Err(invalid_value("pre_s is 0-60 and post_s 10-60"));
@@ -440,6 +446,9 @@ fn mark_clips(v1: &V1) -> Vec<String> {
 /// `GET /api/v1/moments` (newest first).
 pub fn moments(s: &AppState, _: &Req) -> HResult {
     s.v1.need("moments")?;
+    if let Some(r) = super::recorder::of(s) {
+        return super::recorder::moments(r);
+    }
     let g = s.v1.lock();
     let items: Vec<Value> = g
         .mock
@@ -464,6 +473,9 @@ struct NotEventReq {
 pub fn not_event(s: &AppState, req: &Req) -> HResult {
     let v1 = &s.v1;
     v1.need("not_event")?;
+    if let Some(r) = super::recorder::of(s) {
+        return super::recorder::not_event(r, req);
+    }
     let b: NotEventReq = parse_body(&req.body)?;
     if b.ids.len() > super::files::MAX_BATCH {
         return Err(invalid_value("at most 500 ids"));

@@ -35,7 +35,8 @@ MI device open):
 
 ```sh
 recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--seconds N] \
-    [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none]
+    [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none] [--sd-quota-mb N]
+                                                          # quota: loop tests in a test folder
 recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic]
                                                           # bench capture of every stream
 recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S] [--seconds N]
@@ -148,6 +149,12 @@ the "recording" line splits the start-up into its phases.
   never deleted (owner decision, CAMERA-ISSUES R12; `tests/foreign_clips.rs`). If nothing deletable is left and free space is under
   64 MB, recording stops with `sd.state: full`, `loop_ok: false` and a `storage` event
   (`low_space`). `sd.free_bytes` is reported with 64 MB hysteresis so it does not chatter.
+- **Other files and cardv.** Stock cardv unmounts a card that holds too much it does not own
+  (CAMERA-ISSUES S13). recorderd's clips in the card root are in cardv's folders with cardv's
+  names; a lab run under `--sd /mnt/mmc/dtt-test/<run>` is not, and the loop never deletes
+  outside its `--sd` directory. So a lab run must be pulled and deleted before cardv records
+  again (docs/RECORDERD-VALIDATION.md "Ground rules"); `--sd-quota-mb` keeps a long run's
+  folder bounded.
 - **Write latency**: each fragment write (write + any fsync) is timed; `sd.write_latency_ms` is
   the p95 of the last 64 writes; above 200 ms (camweb's `SD_LATENCY_LIMIT_MS`) the card is
   `slow`, a `slow_writes` event goes out once, and stills refresh every 5 s instead of 3.
@@ -321,6 +328,13 @@ glibc build: `cargo zigbuild --target armv7-unknown-linux-gnueabihf.2.30`, `-C
 target-cpu=cortex-a7`, rpath `/customer/.vendor/lib` (`build.sh`). It needs only `libc`,
 `libpthread` and `libdl` itself. The musl build stays as the no-camera build check.
 
+**In the image.** `os/build.sh` builds it with `build.sh` and every image carries it as
+`/usr/bin/recorderd`; it runs only when the recorder switch selects it (`/data/recorder`,
+os/README.md "Recorder switch"), as the `recorderd` service through `/usr/sbin/dtt-recorderd`
+(bring-up, card mount, `run --data /data --socket /tmp/recorderd.sock --powerd ...`). The service
+starts once per boot; if recorderd exits, the supervisor reboots the camera, and two boots in a
+row in which it does not run 120 s fall back to cardv.
+
 **Load order** (`dl::LIBS`): `libcam_os_wrapper`, `libmi_common`, `libmi_sys`, `libispalgo`,
 `libcus3a` (global scope before the ISP library resolves its imports), `libmi_isp`,
 `libmi_sensor`, `libmi_vif`, `libmi_vpe`, `libmi_divp`, `libmi_venc`, `libmi_ai`,
@@ -473,7 +487,8 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
   or restarts (CAMERA-ISSUES R5) and come back after; any RGN failure loses the burn-in only.
 - **Targets** use MI_RGN's own module numbering (`types::rgn_mod`: VPE 0, DIVP 1, LDC 2), not
   the system ids used for binds. With the system ids every attach failed with 0xa0032003
-  ("Get ch port List fail", CAMERA-ISSUES R10). The fix is not yet on the camera.
+  ("Get ch port List fail", CAMERA-ISSUES R10). Confirmed on the camera in run33: all four
+  regions attach (front VPE and rear DIVP) and the front clip shows both cards.
 - **To measure on the camera**: that the attach works, the x/y alignment rules (x is kept a
   multiple of 16, y even), and the CPU cost of a 4K redraw. The performance overlay (G-circle, lap timer) is not built yet.
 - **Never after a killed cardv in the same boot** (CAMERA-ISSUES R8): the first bench run with

@@ -19,6 +19,7 @@ pub mod http;
 pub mod mockrec;
 pub mod pairing;
 pub mod performance;
+pub mod recorder;
 pub mod store;
 pub mod update;
 pub mod voice;
@@ -122,6 +123,8 @@ pub struct V1Config {
     pub netd_socket: Option<PathBuf>,
     /// perfd (`None`: no Performance mode and no telemetry; see [`performance`]).
     pub perfd: Option<performance::PerfdCfg>,
+    /// recorderd's socket when it is the recorder (`None`: cardv; see [`recorder`]).
+    pub recorderd: Option<PathBuf>,
 }
 
 impl V1Config {
@@ -142,6 +145,7 @@ impl V1Config {
             hotspot_source: None,
             netd_socket: None,
             perfd: None,
+            recorderd: None,
         }
         .without_performance()
     }
@@ -149,6 +153,18 @@ impl V1Config {
     fn without_performance(mut self) -> V1Config {
         self.features.retain(|f| !performance::FEATURES.contains(f));
         self
+    }
+
+    /// recorderd is the recorder (adds the features it serves, [`recorder::FEATURES`]).
+    pub fn enable_recorderd(&mut self, socket: PathBuf) {
+        self.recorderd = Some(socket);
+        let mut want = self.features.clone();
+        want.extend(recorder::FEATURES);
+        self.features = FEATURES_ALL
+            .iter()
+            .copied()
+            .filter(|f| want.contains(f))
+            .collect();
     }
 
     /// Serves Performance mode and telemetry from `perfd` (adds both features).
@@ -257,6 +273,8 @@ pub struct V1 {
     pub store: Store,
     /// The active and built-in voice packs (§10.6).
     pub voice: voice::Voice,
+    /// recorderd, when it is the recorder ([`recorder`]).
+    pub rec: Option<recorder::Recorder>,
     inner: Mutex<Inner>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// Downloads being sent (API.md §8.4: at most 2).
@@ -325,9 +343,11 @@ impl V1 {
             }
         };
         let voice = voice::Voice::new(&cfg.data_dir, cfg.voice_builtin.clone());
+        let rec = cfg.recorderd.clone().map(recorder::Recorder::new);
         let v1 = V1 {
             boot_id: read_boot_id(),
             voice,
+            rec,
             inner: Mutex::new(Inner {
                 verifier: Verifier::new(keys, random_id()),
                 pairing,

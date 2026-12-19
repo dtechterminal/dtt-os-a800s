@@ -34,6 +34,11 @@ if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
 		--features camera)
 	rm -f "$BINS"/dtt-supervisor "$BINS"/cardv-wrapper "$BINS"/dtt-updater "$BINS"/camweb "$BINS"/netd "$BINS"/shell
 	cp "${CARGO_TARGET_DIR:-$REPO/target}/$TARGET/release/dtt" "$BINS/dtt"
+	# recorderd for the recorder switch (os/README.md "Recorder switch"): not an applet, it is a
+	# dynamic glibc 2.30 binary that dlopens the camera's SigmaStar libraries (recorderd/build.sh).
+	rm -f "$BINS/recorderd"
+	(cd "$REPO" && sh recorderd/build.sh >/dev/null)
+	cp "${CARGO_TARGET_DIR:-$REPO/target}/armv7-unknown-linux-gnueabihf/release/recorderd" "$BINS/recorderd"
 fi
 
 # Lab access (debug images only, README "Debug image: lab access"): the lab

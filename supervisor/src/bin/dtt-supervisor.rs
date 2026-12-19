@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use dtt_supervisor::config::Config;
 use dtt_supervisor::core::slot_from_cmdline;
+use dtt_supervisor::recorder;
 use dtt_supervisor::runtime;
 
 // pub(crate): dtt/ (the camera's multi-call binary) includes this file as a module.
@@ -36,7 +37,10 @@ pub(crate) fn main() {
             args.get(2).map(String::as_str),
         ));
     }
+    // cardv's file or recorderd's (supervisor/README.md "Recorder switch"); `ctl` above only
+    // needs the socket, which both name.
+    let (config, watch) = recorder::select(config);
     let cmdline = std::fs::read_to_string(&config.supervisor.cmdline).unwrap_or_default();
     let slot = slot_from_cmdline(&cmdline);
-    std::process::exit(runtime::run(config, &slot));
+    std::process::exit(runtime::run(config, &slot, watch));
 }

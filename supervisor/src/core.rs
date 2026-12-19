@@ -113,6 +113,8 @@ pub struct Supervisor {
     /// When the supervisor started (`wait_for_timeout_s` counts from here).
     booted_at: u64,
     probe: Probe,
+    /// A `reboot_on_exit` service exited on its own: the runtime reboots ([`Supervisor::take_reboot`]).
+    reboot_due: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -180,6 +182,7 @@ impl Supervisor {
             slot: slot.into(),
             booted_at: now,
             probe,
+            reboot_due: false,
         }
     }
 
@@ -341,6 +344,7 @@ impl Supervisor {
             return;
         };
         let critical = s.spec.critical;
+        let mut reboot = false;
         match s.state {
             State::Stopping { restart, .. } => {
                 s.state = if restart && !shutting_down {
@@ -352,6 +356,13 @@ impl Supervisor {
             State::Running { since, .. } => {
                 if now.saturating_sub(since) >= s.spec.stable_s * 1000 {
                     s.failures = 0;
+                }
+                if s.spec.reboot_on_exit && !shutting_down {
+                    eprintln!(
+                        "dtt-supervisor: {} exited ({exit:?}) and starts once per boot: rebooting",
+                        s.spec.name
+                    );
+                    reboot = true;
                 }
                 let success = exit == Exit::Code(0);
                 if !success {
@@ -381,6 +392,21 @@ impl Supervisor {
             && s.down_since.is_none()
         {
             s.down_since = Some(now);
+        }
+        self.reboot_due |= reboot;
+    }
+
+    /// Whether a `reboot_on_exit` service has exited on its own since the last call.
+    pub fn take_reboot(&mut self) -> bool {
+        std::mem::take(&mut self.reboot_due)
+    }
+
+    /// How long service `name` has been running now (ms), if it is.
+    pub fn running_for(&self, name: &str, now: u64) -> Option<u64> {
+        let s = &self.services[self.index(name)?];
+        match s.state {
+            State::Running { since, .. } => Some(now.saturating_sub(since)),
+            _ => None,
         }
     }
 
@@ -650,6 +676,11 @@ impl Supervisor {
             ("status", _) => After::Reply(self.status(now).to_string()),
             ("restart" | "stop" | "start", None) => fail("unknown service"),
             (_, _) if self.shutting_down && req.op != "shutdown" => fail("shutting down"),
+            ("restart" | "start", Some(i))
+                if self.services[i].spec.reboot_on_exit && self.services[i].started_once =>
+            {
+                fail("starts once per boot")
+            }
             ("restart", Some(i)) => {
                 // Asked for explicitly: no first-start gate.
                 self.services[i].gate_open = true;

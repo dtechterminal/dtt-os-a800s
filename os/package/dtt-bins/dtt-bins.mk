@@ -31,6 +31,16 @@ define DTT_BINS_INSTALL_TARGET_CMDS
 	else \
 		echo "dtt-bins: WARNING: dtt missing, image is not releasable"; \
 	fi
+	# recorderd: its own binary (dynamic glibc 2.30 for the SigmaStar libraries, recorderd/build.sh),
+	# run only when the recorder switch selects it (os/README.md "Recorder switch").
+	if [ -f $(@D)/recorderd ]; then \
+		$(INSTALL) -D -m 0755 $(@D)/recorderd $(TARGET_DIR)/usr/bin/recorderd || exit 1; \
+	elif [ "$(BR2_PACKAGE_DTT_BINS_REQUIRE_ALL)" = "y" ]; then \
+		echo "dtt-bins: missing recorderd in $(DTT_BINS_SITE)"; exit 1; \
+	else \
+		rm -f $(TARGET_DIR)/usr/bin/recorderd; \
+		echo "dtt-bins: WARNING: recorderd missing, the recorder switch keeps cardv"; \
+	fi
 endef
 
 $(eval $(generic-package))

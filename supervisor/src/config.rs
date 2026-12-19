@@ -43,6 +43,11 @@ pub struct SupervisorConfig {
     /// user may do everything.
     #[serde(default)]
     pub control: std::collections::BTreeMap<String, Vec<String>>,
+    /// The recorder switch (supervisor/README.md "Recorder switch"): which services file runs
+    /// this boot, cardv's (this one) or recorderd's. Only read from the file named by
+    /// `--config`; ignored in the file it selects.
+    #[serde(default)]
+    pub recorder: Option<crate::recorder::Switch>,
 }
 
 fn default_watchdog_interval() -> u64 {
@@ -143,6 +148,12 @@ pub struct ServiceSpec {
     pub working_dir: Option<PathBuf>,
     #[serde(default)]
     pub nice: i32,
+    /// Starts once per boot, and any exit the supervisor did not ask for reboots the camera
+    /// cleanly (recorderd: a second MI start in one boot is not known to be safe,
+    /// docs/CAMERA-ISSUES.md R5). Needs `restart = "never"`; `start`/`restart` requests are
+    /// refused once it has started.
+    #[serde(default)]
+    pub reboot_on_exit: bool,
 }
 
 fn default_restart() -> Restart {
@@ -252,6 +263,12 @@ impl Config {
                 || s.boot_if_file.as_ref().is_some_and(|p| !p.is_absolute())
             {
                 return Err(format!("{}: file paths must be absolute", s.name));
+            }
+            if s.reboot_on_exit && (s.restart != Restart::Never || s.oneshot || s.on_demand) {
+                return Err(format!(
+                    "{}: reboot_on_exit needs restart = \"never\", and no oneshot or on_demand",
+                    s.name
+                ));
             }
             if s.boot_if_file.is_some() && !s.on_demand {
                 return Err(format!("{}: boot_if_file needs on_demand", s.name));

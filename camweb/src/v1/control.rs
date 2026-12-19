@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
 use super::store::{self, Prefs};
-use super::{V1, ctx_of, require_auth, watermark};
+use super::{V1, ctx_of, recorder, require_auth, watermark};
 use crate::hotspot::HotspotInfo;
 use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, WRITE_TIMEOUT, handle_live};
 use crate::logx::log;
@@ -209,6 +209,17 @@ fn watermark_schema() -> Value {
 /// `GET /api/v1/settings`.
 pub fn settings(s: &AppState, _: &Req) -> HResult {
     s.v1.need("settings")?;
+    if let Some(r) = recorder::of(s) {
+        // recorderd's own settings (its burn-in replaces the clip watermark), plus camweb's.
+        let (mut schema, mut values) = recorder::settings_get(r)?;
+        schema.push(web_on_home_wifi_schema());
+        let web = s.v1.lock().prefs.web_on_home_wifi;
+        values.insert(
+            WEB_ON_HOME_WIFI.into(),
+            if web { "ON" } else { "OFF" }.into(),
+        );
+        return ok(&json!({"schema": schema, "values": values}));
+    }
     let dump = s
         .dev
         .nv_dump(0)
@@ -220,12 +231,7 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
             values.insert(st.prop.into(), v.clone().into());
         }
     }
-    schema.push(json!({
-        "id": WEB_ON_HOME_WIFI, "group": "Web UI", "label": "Web UI on home Wi-Fi",
-        "help": "Allow browser sign-in and sessions on home Wi-Fi, not only on the camera hotspot.",
-        "type": "enum", "options": [{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}],
-        "apply": "live",
-    }));
+    schema.push(web_on_home_wifi_schema());
     let web = s.v1.lock().prefs.web_on_home_wifi;
     values.insert(
         WEB_ON_HOME_WIFI.into(),
@@ -239,6 +245,51 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
     ok(&json!({"schema": schema, "values": values}))
 }
 
+fn web_on_home_wifi_schema() -> Value {
+    json!({
+        "id": WEB_ON_HOME_WIFI, "group": "Web UI", "label": "Web UI on home Wi-Fi",
+        "help": "Allow browser sign-in and sessions on home Wi-Fi, not only on the camera hotspot.",
+        "type": "enum", "options": [{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}],
+        "apply": "live",
+    })
+}
+
+/// `PATCH /api/v1/settings` with recorderd as the recorder: camweb's own id here, the rest in
+/// one all-or-nothing `settings_patch`; camweb's is applied only once recorderd's succeeded.
+fn patch_recorderd(
+    s: &AppState,
+    r: &recorder::Recorder,
+    req: &Req,
+    mut values: Map<String, Value>,
+) -> HResult {
+    let web = values.remove(WEB_ON_HOME_WIFI);
+    let web = match web {
+        None => None,
+        Some(Value::String(v)) if v == "ON" || v == "OFF" => Some(v == "ON"),
+        Some(_) => {
+            return Err(ApiError::new(400, "invalid_value", "invalid settings; nothing was applied")
+                .details(json!({"errors": [{"id": WEB_ON_HOME_WIFI, "code": "invalid_value", "message": "ON or OFF"}]})));
+        }
+    };
+    let mut applied = Map::new();
+    if !values.is_empty() {
+        let who = match req.ctx.kid() {
+            "" => "camweb".to_owned(),
+            k => format!("camweb:{k}"),
+        };
+        let v = recorder::settings_patch(r, values, &who)?;
+        if let Some(a) = v.get("applied").and_then(Value::as_object) {
+            applied.extend(a.clone());
+        }
+    }
+    if let Some(on) = web {
+        s.v1.lock().prefs.web_on_home_wifi = on;
+        s.v1.save_prefs();
+        applied.insert(WEB_ON_HOME_WIFI.into(), "live".into());
+    }
+    ok(&json!({ "applied": applied }))
+}
+
 #[derive(Deserialize)]
 struct PatchReq {
     values: Map<String, Value>,
@@ -248,6 +299,9 @@ struct PatchReq {
 pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
     s.v1.need("settings")?;
     let b: PatchReq = parse_body(&req.body)?;
+    if let Some(r) = recorder::of(s) {
+        return patch_recorderd(s, r, req, b.values);
+    }
     let mut errors = Vec::new();
     let mut plan: Vec<(&str, String)> = Vec::new();
     let mut unknown = false;
@@ -332,6 +386,11 @@ fn apply_setting(s: &AppState, st: &Setting, val: &str) -> Result<(), String> {
 
 /// The camera settings' current values, for the camera's own display (ctl `settings`).
 pub fn setting_values(s: &AppState) -> Result<Map<String, Value>, String> {
+    if let Some(r) = recorder::of(s) {
+        return recorder::settings_get(r)
+            .map(|(_, v)| v)
+            .map_err(|e| e.message);
+    }
     let dump = s.dev.nv_dump(0).map_err(|e| format!("nvconf: {e}"))?;
     let mut values = Map::new();
     for st in &s.settings {
@@ -345,6 +404,9 @@ pub fn setting_values(s: &AppState) -> Result<Map<String, Value>, String> {
 /// One camera setting from the camera's own display (ctl `setting <id> <value>`), validated as
 /// `PATCH /api/v1/settings` validates it. Errors are the API codes.
 pub fn set_one(s: &AppState, id: &str, val: &str) -> Result<(), &'static str> {
+    if let Some(r) = recorder::of(s) {
+        return recorder::set_one(r, id, val, "screen");
+    }
     let st = s
         .settings
         .iter()
@@ -384,6 +446,11 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
             .fifo(cmd)
             .map_err(|e| super::http::internal(format!("recorder: {e}")))
     };
+    if let Some(r) = recorder::of(s)
+        && matches!(name, "record_start" | "record_stop" | "photo" | "format_sd")
+    {
+        return recorder::action(r, name, req);
+    }
     match name {
         "record_start" => fifo("rec 1")?,
         "record_stop" => fifo("rec 0")?,
@@ -402,7 +469,10 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
             return Ok(json_resp(StatusCode::ACCEPTED, &json!({"ok": true})));
         }
         "factory_reset" => {
-            fifo("FactoryReset 0")?;
+            // With recorderd, its settings stay (it has no reset op yet; G5 follow-up).
+            if recorder::of(s).is_none() {
+                fifo("FactoryReset 0")?;
+            }
             factory_reset(&s.v1);
         }
         _ => return Err(not_found("unknown action")),
@@ -502,6 +572,9 @@ pub fn set_time(s: &AppState, req: &Req) -> HResult {
         v1.prefs_snapshot(&mut g)
     };
     v1.save(store::PREFS_FILE, snap);
+    if let Some(r) = &v1.rec {
+        recorder::time(r, b.utc_offset_s, &b.source, "camweb");
+    }
     let g = v1.lock();
     ok(&json!({"time": v1.now_str(&g), "epoch": g.verifier.epoch()}))
 }

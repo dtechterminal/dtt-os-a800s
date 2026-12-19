@@ -280,9 +280,10 @@ impl LatencyMonitor {
     }
 }
 
-/// The real card: statvfs on the mount point.
+/// The real card: statvfs on the mount point, optionally capped by a quota.
 pub struct CardStorage {
     root: PathBuf,
+    quota: Option<u64>,
 }
 
 impl CardStorage {
@@ -290,7 +291,24 @@ impl CardStorage {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
+            quota: None,
         }
+    }
+
+    /// Reports at most `bytes` of capacity, counting what is under the root as used: the loop
+    /// then works on a nearly full test folder (`/mnt/mmc/dtt-test/<run>`) without filling the
+    /// owner's card (docs/RECORDERD-VALIDATION.md, `--sd-quota-mb`).
+    pub fn with_quota(mut self, bytes: u64) -> Self {
+        self.quota = Some(bytes);
+        self
+    }
+}
+
+/// `space` capped by a quota of which `used` bytes are taken.
+fn quota_space(space: Space, quota: u64, used: u64) -> Space {
+    Space {
+        total_bytes: space.total_bytes.min(quota),
+        free_bytes: space.free_bytes.min(quota.saturating_sub(used)),
     }
 }
 
@@ -301,9 +319,13 @@ impl Storage for CardStorage {
 
     fn space(&self) -> io::Result<Space> {
         let (total_bytes, free_bytes) = crate::sys::statvfs(&self.root)?;
-        Ok(Space {
+        let space = Space {
             total_bytes,
             free_bytes,
+        };
+        Ok(match self.quota {
+            Some(q) => quota_space(space, q, dir_bytes(&self.root)),
+            None => space,
         })
     }
 
@@ -347,6 +369,24 @@ pub fn dir_bytes(p: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_caps_the_reported_space() {
+        let card = Space {
+            total_bytes: 64 << 30,
+            free_bytes: 10 << 30,
+        };
+        let s = quota_space(card, 1 << 30, 900 << 20);
+        assert_eq!((s.total_bytes, s.free_bytes), (1 << 30, 124 << 20));
+        // Over the quota: nothing free.
+        assert_eq!(quota_space(card, 1 << 30, 2 << 30).free_bytes, 0);
+        // A card fuller than the quota allows: the card's own free space.
+        let full = Space {
+            total_bytes: 64 << 30,
+            free_bytes: 10 << 20,
+        };
+        assert_eq!(quota_space(full, 1 << 30, 0).free_bytes, 10 << 20);
+    }
 
     #[test]
     fn card_subdirectories_count_as_mounted() {

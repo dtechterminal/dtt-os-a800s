@@ -393,6 +393,9 @@ pub fn delete(s: &AppState, req: &Req) -> HResult {
     let v1 = &s.v1;
     v1.need("files")?;
     sd_ok(v1)?;
+    if let Some(r) = super::recorder::of(s) {
+        return super::recorder::delete(r, req);
+    }
     let b: DeleteReq = parse_body(&req.body)?;
     if b.paths.len() + b.ids.len() > MAX_BATCH {
         return Err(invalid_value("at most 500 entries"));

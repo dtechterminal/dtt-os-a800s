@@ -1,40 +1,12 @@
 #!/bin/sh
 # dtt-lab-recorderd: the `recorderd` service of lab images built with DTT_LAB_RECORDER=1
-# (debug-sdlog/lab-recorder-services, os/README.md "Debug image: lab access"). Does what
-# cardv-wrapper and cardv did before recording: the vendor bring-up once per boot (kernel
-# modules, /dev/mi_poll, ISP paths), and the SD mount at /mnt/mmc (cardv mounted it itself).
-# Then runs recorderd from the card, copied to RAM first so the card can go away under it.
-# The binary is not in the image (slot size); an image without one on the card has no
-# recorder and says so here, and SSH still works.
+# (os/board/a800s/recorder-services --lab, os/README.md "Debug image: lab access"):
+# dtt-recorderd (the vendor bring-up, the SD mount) with recorderd from the card, so a lab
+# binary needs no new image. Without one on the card the boot has no recorder, and SSH still
+# works.
 #
 # Lab rule (docs/CAMERA-ISSUES.md R12): the card holds the owner's footage, so recorderd
 # records under /mnt/mmc/dtt-test/, never the card root, until the owner says otherwise. A
 # recorderd before the R12 fix deleted 566 of cardv's clips from the card root.
-MARKER=/run/dtt/vendor-bringup.done
-BRINGUP=/customer/.vendor/bringup.sh
-CARD=/dev/mmcblk0p1
-SRC=/mnt/mmc/dtt-lab/recorderd
-BIN=/run/dtt/recorderd
 SD=/mnt/mmc/dtt-test/lab-recorder
-
-if [ ! -e "$MARKER" ]; then
-	echo "lab-recorderd: vendor bring-up $BRINGUP"
-	/bin/sh "$BRINGUP" || { echo "lab-recorderd: bring-up failed"; exit 1; }
-	mkdir -p /run/dtt
-	: > "$MARKER"
-fi
-mkdir -p /mnt/mmc
-i=0
-while ! mountpoint -q /mnt/mmc; do
-	mount -t vfat -o rw,noatime,nosuid,nodev "$CARD" /mnt/mmc 2>/dev/null && break
-	[ $i -ge 20 ] && { echo "lab-recorderd: cannot mount $CARD at /mnt/mmc"; exit 1; }
-	sleep 1
-	i=$((i + 1))
-done
-[ -f "$SRC" ] || { echo "lab-recorderd: no $SRC on the card"; exit 1; }
-cp "$SRC" "$BIN.new" && chmod 755 "$BIN.new" && mv "$BIN.new" "$BIN" ||
-	{ echo "lab-recorderd: cannot copy $SRC"; exit 1; }
-echo "lab-recorderd: $(md5sum "$BIN" | cut -d' ' -f1) $SRC"
-mkdir -p "$SD" || { echo "lab-recorderd: cannot create $SD"; exit 1; }
-echo "lab-recorderd: recording into $SD (lab rule: never the card root)"
-exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock
+exec /bin/sh /usr/sbin/dtt-recorderd --card-bin /mnt/mmc/dtt-lab/recorderd --sd "$SD"

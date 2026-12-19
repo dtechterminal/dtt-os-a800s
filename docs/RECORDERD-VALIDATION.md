@@ -1,0 +1,108 @@
+# recorderd validation: the gate for replacing cardv
+
+recorderd becomes the camera's default recorder only when every **gate** check below has passed
+on the owner's camera. The stock `cardv` stays in the image as the fallback (gap G6). This file
+is the plan; results go in docs/CAMERA-ISSUES.md (one row per finding) and in a results column
+here once a turn has run.
+
+Owner decisions this plan follows (19–20 Dec 2026):
+
+- recorderd is the priority path to replacing cardv.
+- The rear-picture checks wait until the end, when the camera is back in the car. They are
+  marked **car, at the end** below. On the bench the rear input is dark (no rear camera), which
+  checks the pipeline but not the picture.
+- Power cuts on the real board are unclean resets, and the owner's budget has 1 left. They are
+  an owner decision (V18). Until then the evidence is the simulated `tests/power_cut.rs`.
+
+## Ground rules for every camera turn
+
+- Camera access only with the coordinator's go, one agent at a time. Release it when done.
+- **Never record into the card root.** The card holds the owner's footage. Every recorderd run
+  uses `--sd /mnt/mmc/dtt-test/<run>/`. DTT_LAB_RECORDER boots use
+  `/mnt/mmc/dtt-test/lab-recorder` (CAMERA-ISSUES R12: a recorderd from before the fix
+  deleted 566 of cardv's clips, Event clips among them).
+- Never restart cardv in a boot (R4). Never create burn-in regions in a boot where cardv ran
+  (R8). A second MI start in one boot after recorderd crashed is not known to be safe (R5): a
+  recorderd crash test ends with a reboot, not a restart (V6).
+- Heat: log the SoC temperature (`TEMP_R`) and the battery NTC every 30 s. Abort above 95 °C
+  SoC. Stopping to cool down is fine.
+- Stream kmsg over a second SSH session (one reader of `/proc/kmsg` only). Save dmesg at the
+  start of each run. On a kernel BUG or Oops: stop and report.
+- End every turn with `dtt-supervisor ctl reboot` into the normal image. After each OTA boot,
+  rename the `FW_*.bin` so none is left on the card. Confirm the recorder records after each
+  reboot. Never the power key or a watchdog reset.
+- Camera logs, clips and run directories stay in `~/a800s-dtt-build/` (off the repo).
+- **Leave no lab files on the card.** Stock cardv counts files that are not its own and, past
+  some amount, unmounts the card and records nothing ("Card_Other_Files.wav", "unmount ok1";
+  CAMERA-ISSUES S13: about 600 MB of run33 clips and `FW_DR2800.bin.*` copies cost about 20
+  minutes of recording over two boots). The threshold is not measured. Every turn plan ends
+  with: pull the `dtt-test/<run>` directories to the Mac, delete them from the card, and keep
+  at most `FW_DR2800.bin.final` and `FW_DR2800.bin.keep`. A run longer than a few minutes
+  (V2, V4) is pulled and deleted before the next boot in which cardv records.
+
+## Images and binaries
+
+| Name | Build | Use |
+|---|---|---|
+| lab17a | lab access, `DTT_LAB_MI_TRACE=1`, `DTT_LAB_GPS_MUX=1` | cardv traced from boot (MI_AI, MI_RGN, SYS/SNR/VIF/VPE/DIVP) |
+| lab17b | lab access, `DTT_LAB_RECORDER=1` | recorderd records instead of cardv; cardv never runs in the boot |
+| final | lab access, no lab switches | the normal image every turn ends on |
+| `dtt-lab/recorderd` on the card | `recorderd/build.sh` | the recorderd that lab17b's service and the manual runs use |
+| recorder switch | every image from G6 on: `/usr/bin/recorderd` plus `/etc/dtt/services-recorderd.toml` | `recorder=recorderd` (and `sd=/mnt/mmc/dtt-test/<run>`) in `/data/recorder`, then reboot: recorderd is the service in a normal image (os/README.md "Recorder switch") |
+
+## Checks
+
+Gate = must pass before recorderd is the default. Where = bench (the camera on the desk, lab
+access) or car.
+
+| # | Check | How | Pass | Gate | Where |
+|---|---|---|---|---|---|
+| V1 | Start-up time and clip continuity | lab17b boot, the service records into `dtt-test/lab-recorder`. Read the "card recovery" and "recording" log lines. ffprobe every clip; compare each clip's last PTS with the next one's first | First frame recorded within 3 s of the bring-up's end. No PTS gap over 2 frame intervals inside a clip or across clip boundaries. `dropped_aus` 0. The first clip starts at the bring-up (no gap like run30's 18.8 s) | yes | bench |
+| V2 | Multi-hour run | `recorderd run --sd /mnt/mmc/dtt-test/v2 --seconds 10800`, 2160p30 front, low stream, rear input, mic on, burn-in on | 3 h with no restart. Clip count = minutes recorded. Every clip decodes (`ffmpeg -v error -f null`). `dropped_aus` 0. RSS growth under 2 MB/h. Write latency p95 under 200 ms. CPU logged every minute. `activity_verify` ok | yes | bench |
+| V3 | Heat | During V2: SoC and NTC every 30 s. Then the `heat` op steps 0→3→0 for 2 min each | SoC stays under 95 °C (abort rule). Each heat step changes the encoder rates as in the D18 table within 2 s, with no gap in the clip | yes | bench |
+| V4 | Loop deletion on a nearly full folder | `--sd /mnt/mmc/dtt-test/v4 --sd-quota-mb 1024`: the quota makes the test folder look full without filling the card. Put stock-format sample files (copies of a stock clip header) in every category folder of the test folder first. Record 30 min | Oldest Normal sets go first, recorderd's and stock-format alike. Free space stays above the 64 MB floor. The Event, Photo, Parking and Lapse stock-format files and recorderd's Event clips are all still there. `sd.state` and `loop_ok` match. Nothing outside `dtt-test/v4` changes (md5 of a listing of the card root before and after) | yes | bench |
+| V5 | Event lock from a G-sensor tap | The owner taps the camera, or the camera is tapped at the next visit. Until then use the `mark` op (MK) for the lock path; the impact path is covered by `tests/e2e_sim.rs` | An EV set in `Event` with `event_pre_s`/`event_post_s` around the tap. Manifest signed and verifiable. `recover`/`activity` entries. The loop never deletes it | yes | bench (owner tap) |
+| V6 | Recovery after a clean stop and after a recorderd crash | Clean: SIGTERM to recorderd → `recorderd-clean.json` written → reboot → the next start logs "0 clips checked". Crash: `kill -9` recorderd mid-clip (recorderd only, never the board) → `ctl reboot` → the next start checks only the newest set and cuts its torn tail | Clean: start-up recovery scans 0 clips. Crash: the torn clip is cut back to its last fragment and plays; every older clip is unchanged (md5); stock-format files untouched | yes | bench |
+| V7 | Live view to the app | App Home live view and camweb `/api/v1/live/front` with recorderd recording (needs G1) | Starts within 2 s; 10 min session; latency under 1 s; 4 viewers max; no gap in the recording while viewers come and go | yes | bench |
+| V8 | The screen's live picture | The shell's live view with recorderd (needs G2): `video front`, `front+rear`, `off` | The picture shows within 2 s of boot-up recording; layouts switch; recording unaffected | yes | bench (rear layout: car, at the end) |
+| V9 | Photos and stills | `action photo`; `still small/large` for front and rear | A 4K `PH…F.jpg` with the burn-in in `Photo/Front`; stills within 1 s, at most one encode per second per size | yes | bench |
+| V10 | Settings | Every setting the app and the screen change (API.md §11; G5 lists them), each changed through camweb and the screen, then a reboot | Each applies (live or at the next start, as documented) and survives a reboot in `/data/recorderd.json`. The owner's current cardv settings carry over at the switch (G5) | yes | bench |
+| V11 | Sounds | Start-up, record start/stop, event, photo and low-card prompts (needs G3) | Each prompt plays once at the set volume; the voice pack setting is honoured | yes, or a documented owner deferral | bench |
+| V12 | Microphone | In V1, V2 and three separate lab17b boots: the clip's audio track and `/proc/mi_modules/mi_ai` `TotalReadFrmCnt` | Audio in every clip of every boot (R9 was intermittent) | yes | bench |
+| V13 | Burn-in | lab17b boot (cardv never ran): stamp and logo on the front and rear main clips and on photos | Visible, correct time; `MI_RGN_AttachToChn` succeeds (R10); redraw CPU logged; no Oops | yes | bench (rear picture: car, at the end) |
+| V14 | 1080p60 | `front_mode 1080p60` in the run's `--data` directory | 60 fps by PTS over 3 min; heat logged | yes | bench |
+| V15 | GPS | GPS mux on, recorderd a client; perfd still gets its feed | Track in the GPS log and the burn-in; perfd unaffected | yes | bench (fix: car or window) |
+| V16 | Coexistence | camweb, shell, netd, perfd, powerd, supervisor with recorderd as the service | No restarts in 3 h; camweb file list shows durations (A36); app pairing and downloads work; `open_files` refuses downloads of open clips | yes | bench |
+| V17 | Rear picture | Real rear camera: picture, 25 fps, 30/30 bind and second DIVP parity, burn-in, PiP | Picture correct and stable; rear never below 15 fps | yes | **car, at the end** |
+| V18 | Power cut | Owner decision (one unclean reset left). Until then: `tests/power_cut.rs` (every truncation class, playable result) | If run: every clip plays after the cut; recovery cuts only the open set | owner decision | car or bench |
+| V19 | Fallback to cardv | (a) Switch on (`/data/recorder`), boot: recorderd records, `/data/recorder.attempts` is gone after 120 s. (b) `kill -9` recorderd once it has settled: the supervisor reboots (no second MI start); the next boot is recorderd again. (c) Remove `/data/recorder`, boot. The crash-loop fall-back (2 boots without settling, then cardv) is covered by `supervisor/tests/recorder.rs`; on the camera only if a turn allows two short crash boots | (a) and (b) as described, no Oops; (c) cardv records; recorderd's clips stay readable by camweb and the app | yes | bench |
+| V20 | Parking | powerd's parking signal (`power.parking`) with recorderd connected to powerd (G4) | Rates drop to the parking row of the D18 table; Event on a parking tap | yes, or a documented deferral (cardv is never told to park on this camera either) | car |
+
+## Order of camera turns
+
+1. **lab17a trace boot** (cardv's MI_AI and MI_RGN setup) followed by a lab17b boot (mic first,
+   then the burn-in fix 625f9c2, then 1080p60 c5598eb). Ends on the final image.
+2. **Validation turn 1** (lab17b, bench): V1, V6 clean, V12, V13, V14, V9, V4.
+3. **Validation turn 2** (lab17b, bench): V2 with V3 inside it (3 h), then V6 crash.
+4. After G1–G6 land: **validation turn 3**: V7, V8, V10, V11, V16, V19.
+5. **In the car, at the end**: V17, V15 fix, V20, V5 tap if not done, V18 if the owner agrees.
+
+## Parity gaps that block the switch
+
+Estimates are engineering days offline plus the camera turns needed to prove them.
+
+| # | Gap | Today | Work | Estimate |
+|---|---|---|---|---|
+| G1 | Live view source for the app | camweb remuxes cardv's RTSP stream (`live/rtsp.rs`). recorderd already serves API.md §7 live frames on its socket (framed mode, op `live`) | camweb relays recorderd's frames unchanged when recorderd is the recorder. **Done offline**: `camweb -recorderd-live /tmp/recorderd.sock` (tested against a stand-in recorderd); the recorderd service's camweb line must pass it (G6) | V7 |
+| G2 | The screen's video layer | cardv drives MI_DISP; the shell draws on fb0 above it. recorderd has the `video` op and the `VideoOut` trait, but no SigmaStar implementation, so the panel shows the shell without a picture | MI_DISP setup and binds from the low streams (VPE port 2, rear DIVP) for the layouts; DISP is shared with fb0, so trace cardv's MI_DISP calls first (the MI_DISP, MI_VDISP and MI_PANEL hooks are in `tools/mitrace`; needs a lab17a-style trace boot) | 2 days + 2 turns |
+| G3 | Sounds (MI_AO) | cardv plays the stock prompts. recorderd plays nothing; camweb stores voice packs (`dttvoice`) but nothing plays them | MI_AO player in recorderd: IMA ADPCM decode, the catalog's triggers, volume and mute settings; trace cardv's MI_AO setup (hooks in `tools/mitrace`, same trace boot as G2) | 2 days + 1 turn |
+| G4 | Parking and powerd | recorderd maps powerd's `parking`/`acc` and heat steps, but the lab service starts it without `--powerd` | Pass `--powerd /tmp/powerd.sock` in the recorderd service. **Done** for the lab recorder service (`dtt-lab-recorderd`); test in the car | car |
+| G5 | Settings store | camweb's settings read and write cardv's nvconf store (A42, saved to flash by cardv-wrapper, A43). recorderd keeps its own `/data/recorderd.json` (`settings_get`/`settings_patch`) | **Done offline** (camweb `-recorderd`, camweb/README.md "recorderd as the recorder"; the switch's services file passes it): settings, actions, moments, Not an event, deletes, stills, the time zone and the status sections go to recorderd; the owner's nvconf values carry over once. Left: recorderd's events (`clip_saved`, `moment_marked`) still come from camweb's card scan, not recorderd's `subscribe`; `factory_reset` does not reset recorderd's settings; downloads use camweb's growing-file check, not `open_files`; the shell's settings pages still list cardv's ids | V10 |
+| G6 | Service switch and cardv fallback | The normal image runs cardv; recorderd only in lab images, from the card | **Done offline**: `/usr/bin/recorderd` in every image; the recorder switch (`/data/recorder`) runs `services-recorderd.toml`, made at build time from `services.toml`; the `recorderd` service starts once per boot and reboots on exit (`reboot_on_exit`, R5); 2 boots in a row in which it does not settle (120 s) fall back to cardv (supervisor/README.md "Recorder switch") | V19 |
+| G8 | Card hot-plug | cardv mounts the card itself, also when it is inserted after boot | `dtt-recorderd` mounts the card once at start (20 s); a card inserted later is not mounted, and a removed card is not unmounted cleanly. Needs an mdev hook or a recorderd-side mount watcher | 0.5 day + bench |
+| G7 | Rear parity | rear bound 30/30 into one DIVP; cardv binds into DIVP 1 and 4 (R7 notes) | Match cardv's rear binds | 1 day + car |
+
+Not gaps (recorderd already does them): stills and photos (`still`, `action photo`), Event lock
+and Incident manifests, GPS mux and the perfd feed, heat steps, the shell's status feed
+(`/tmp/recorderd.sock`, which stockbridge serves for cardv today), clip naming and folders,
+and loop deletion under the owner's rules (R12).

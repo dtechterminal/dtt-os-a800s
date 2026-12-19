@@ -401,7 +401,12 @@ mod camera {
         let t_open = Instant::now();
         let mut engine = Engine::open(
             cfg,
-            Arc::new(CardStorage::new(&sd)),
+            Arc::new(
+                match a.value("--sd-quota-mb").and_then(|s| s.parse::<u64>().ok()) {
+                    Some(mb) => CardStorage::new(&sd).with_quota(mb << 20),
+                    None => CardStorage::new(&sd),
+                },
+            ),
             dyn_clock.clone(),
             Box::new(backend.jpeg()),
             Box::new(backend.control()),

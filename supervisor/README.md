@@ -41,6 +41,13 @@ pkg_dir = "/pkg"                  # updater overrides: /pkg/<slot>/bin/<name>
 [supervisor.control]              # who may change state (below)
 camweb = ["reboot", "restart:cardv", "start:updater"]
 
+[supervisor.recorder]             # the recorder switch (below); read from --config's file only
+file = "/data/recorder"           # `recorder=recorderd` selects `config`
+config = "/etc/dtt/services-recorderd.toml"
+attempts = "/data/recorder.attempts"
+max_attempts = 2                  # boots in a row without recorderd settling, then cardv
+service = "recorderd"             # its stable_s of running clears `attempts`
+
 [[service]]
 name = "camweb"
 exec = ["/usr/bin/camweb", "-data", "/data/camweb"]
@@ -68,6 +75,7 @@ pkg_override = true               # run /pkg/<slot>/bin/camweb if present
 env = ["RUST_LOG=info"]           # environment is cleared except PATH
 working_dir = "/"
 nice = 0
+reboot_on_exit = false            # true: starts once per boot; an exit it did not ask for reboots
 ```
 
 ## Behaviour
@@ -78,6 +86,23 @@ nice = 0
 - **Shutdown** (SIGTERM, or `ctl shutdown`). The supervisor stops services one by one in reverse file order: `stop_signal` to the process group, then SIGKILL after `stop_timeout_s`. It answers `ctl shutdown` when all are stopped, then exits 0. busybox init does not respawn during shutdown.
 - **Child setup** (in the forked child, before `exec`). This order is required on Linux 4.9: `setsid`; drop every capability not listed from the bounding set; `PR_SET_KEEPCAPS`; `setgroups`, `setresgid`, `setresuid`; `capset` (permitted = inheritable = effective = listed); raise the listed caps to the ambient set; `PR_SET_NO_NEW_PRIVS`; `PR_SET_PDEATHSIG` = SIGTERM. Ambient capabilities exist since 4.3. stdin is `/dev/null`; stdout and stderr are the supervisor's (the console).
 - **Slot.** `dtt.slot=` from `/proc/cmdline` picks `/pkg/<slot>/bin` overrides. A slot update therefore never runs binaries left over from the other slot.
+
+- **Once per boot** (`reboot_on_exit`, recorderd). The service starts once; `start` and `restart` requests are refused ("starts once per boot"), and any exit the supervisor did not ask for, exit 0 included, makes it reboot the camera cleanly (as `ctl reboot`). A stop the supervisor asked for (`ctl stop`, shutdown) does not. Needs `restart = "never"`, and no `oneshot` or `on_demand`. Why: a second MI start in one boot is not known to be safe (docs/CAMERA-ISSUES.md R5, R8), and the camera must record.
+
+## Recorder switch
+
+Which recorder runs is chosen once, when the supervisor starts (docs/RECORDERD-VALIDATION.md G6; `src/recorder.rs`, `tests/recorder.rs`). The file named by `--config` (`/etc/dtt/services.toml`, cardv) may name a second file in `[supervisor.recorder]`: `/etc/dtt/services-recorderd.toml`, the same services with recorderd in place of cardv. The image makes it at build time with `os/board/a800s/recorder-services` (os/README.md "Recorder switch").
+
+| `/data/recorder` | `/data/recorder.attempts` | This boot |
+|---|---|---|
+| absent, or no `recorder=recorderd` | (not read) | cardv |
+| `recorder=recorderd` | absent or below `max_attempts` | recorderd; the count goes up by one before any service starts (written through a synced temporary file) |
+| `recorder=recorderd` | `max_attempts` or more, or not a number | cardv, with a console line saying why |
+
+- **Settling.** Once the `service` has run for its `stable_s` (120 s in the generated file) the supervisor removes the attempts file. So a recorderd that crashes (and reboots, `reboot_on_exit`), hangs the board or loses power before it settles is tried twice, then cardv records until someone removes `/data/recorder.attempts`. A recorderd that settles and fails later is tried again at the next boot.
+- **Anything unexpected means cardv:** the second file missing or invalid, its `service` missing, or the count not writable (without the count a crash loop would never end). A camera whose /data is not mounted has no switch file, so it records with cardv.
+- `ctl` needs only the socket, which both files name, so `inittab`'s `ctl shutdown` works with either.
+- The switch file also carries recorderd's `sd=` (where it records; `dtt-recorderd`). Nothing writes the file yet: the lab sets it over SSH; camweb will (G5).
 
 ## Dependencies
 

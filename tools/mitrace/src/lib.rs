@@ -1,8 +1,9 @@
-//! `mitrace`: an `LD_PRELOAD` library for the lab (docs/CAMERA-ISSUES.md R7, R9, R10) that logs
-//! every SigmaStar MI set-up call of the sensor, VIF, VPE, DIVP, SYS, audio-in (AI) and region
-//! (RGN) modules that `cardv` (or `recorderd`) makes, with its arguments and the bytes behind
-//! them, so the two bring-ups can be compared line by line. Nothing vendor-made is in here: the hooks forward to the
-//! camera's own libraries.
+//! `mitrace`: an `LD_PRELOAD` library for the lab (docs/CAMERA-ISSUES.md R7, R9, R10;
+//! docs/RECORDERD-VALIDATION.md G2, G3) that logs every SigmaStar MI set-up call of the sensor,
+//! VIF, VPE, DIVP, SYS, audio-in (AI), region (RGN), audio-out (AO) and screen (DISP, VDISP,
+//! PANEL) modules that `cardv` (or `recorderd`) makes, with its arguments and the bytes behind
+//! them, so the two bring-ups can be compared line by line. Nothing vendor-made is in here: the
+//! hooks forward to the camera's own libraries.
 //!
 //! - **Forwarding.** Each hook takes six raw 32-bit words and passes them on unchanged. On ARM
 //!   EABI the first four words travel in r0–r3 and the rest on the stack, so forwarding the same
@@ -329,6 +330,34 @@ hooks! {
         MI_DIVP_SetChnAttr, MI_DIVP_GetChnAttr, MI_DIVP_SetOutputPortAttr,
         MI_DIVP_GetOutputPortAttr,
     ],
+    // Sounds (G3): cardv's MI_AO imports; MI_AO_SendFrame is per clip chunk (summarised).
+    "libmi_ao.so" => [
+        MI_AO_InitDev, MI_AO_DeInitDev, MI_AO_SetPubAttr, MI_AO_GetPubAttr, MI_AO_Enable,
+        MI_AO_Disable, MI_AO_EnableChn, MI_AO_DisableChn, MI_AO_PauseChn, MI_AO_ResumeChn,
+        MI_AO_ClearChnBuf, MI_AO_QueryChnStat, MI_AO_SendFrame, MI_AO_SetVolume,
+        MI_AO_GetVolume, MI_AO_SetMute, MI_AO_EnableReSmp, MI_AO_DisableReSmp, MI_AO_SetVqeAttr,
+        MI_AO_EnableVqe, MI_AO_DisableVqe, MI_AO_SetAdecAttr, MI_AO_EnableAdec,
+        MI_AO_DisableAdec,
+    ],
+    // Screen picture (G2): cardv's MI_DISP, MI_VDISP and MI_PANEL imports, plus the device and
+    // layer set-up calls in case they are made from another library or process.
+    "libmi_disp.so" => [
+        MI_DISP_InitDev, MI_DISP_DeInitDev, MI_DISP_SetPubAttr, MI_DISP_GetPubAttr,
+        MI_DISP_Enable, MI_DISP_Disable, MI_DISP_SetVideoLayerAttr, MI_DISP_GetVideoLayerAttr,
+        MI_DISP_BindVideoLayer, MI_DISP_UnBindVideoLayer, MI_DISP_EnableVideoLayer,
+        MI_DISP_DisableVideoLayer, MI_DISP_SetInputPortAttr, MI_DISP_GetInputPortAttr,
+        MI_DISP_EnableInputPort, MI_DISP_DisableInputPort, MI_DISP_SetInputPortSyncMode,
+        MI_DISP_SetVideoLayerRotateMode,
+    ],
+    "libmi_vdisp.so" => [
+        MI_VDISP_Init, MI_VDISP_Exit, MI_VDISP_OpenDevice, MI_VDISP_CloseDevice,
+        MI_VDISP_SetOutputPortAttr, MI_VDISP_SetInputChannelAttr, MI_VDISP_EnableInputChannel,
+        MI_VDISP_DisableInputChannel, MI_VDISP_StartDev, MI_VDISP_StopDev,
+    ],
+    "libmi_panel.so" => [
+        MI_PANEL_Init, MI_PANEL_DeInit, MI_PANEL_SetBackLight, MI_PANEL_SetBackLightLevel,
+        MI_PANEL_SetPowerOn,
+    ],
 }
 
 #[cfg(test)]
@@ -388,6 +417,21 @@ mod tests {
         let rgn: unsafe extern "C" fn(usize, usize, usize, usize, usize, usize) -> i32 =
             MI_RGN_AttachToChn;
         assert_ne!(ai as usize, rgn as usize);
+    }
+
+    #[test]
+    fn ao_and_disp_hooks_are_exported() {
+        // The screen and sound calls cardv imports resolve to the hooks too.
+        let hooks: [unsafe extern "C" fn(usize, usize, usize, usize, usize, usize) -> i32; 4] = [
+            MI_AO_SendFrame,
+            MI_DISP_BindVideoLayer,
+            MI_VDISP_StartDev,
+            MI_PANEL_Init,
+        ];
+        let mut addrs: Vec<usize> = hooks.iter().map(|&h| h as usize).collect();
+        addrs.sort_unstable();
+        addrs.dedup();
+        assert_eq!(addrs.len(), 4);
     }
 
     #[test]
