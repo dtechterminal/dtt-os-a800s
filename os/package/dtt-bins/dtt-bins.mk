@@ -16,25 +16,21 @@ DTT_BINS_SITE_METHOD = local
 DTT_BINS_LICENSE = PROPRIETARY
 DTT_BINS_INSTALL_STAGING = NO
 
-# Binary name, destination, mode. netd does not exist yet (owned by another
-# component); it is installed when present.
-# shell also carries powerd and stockbridge (`shell powerd`, `shell stockbridge`).
-DTT_BINS_REQUIRED = dtt-supervisor cardv-wrapper dtt-updater camweb shell
-DTT_BINS_OPTIONAL = netd
+# One multi-call binary, /usr/bin/dtt (dtt/, built by os/build.sh), and a link per applet
+# under the path the separate binary had, so services.toml, scripts and pidof see the same
+# names. Must match dtt/src/main.rs APPLETS (a test there checks this line).
+# shell carries powerd and stockbridge (`shell powerd`, `shell stockbridge`).
+DTT_BINS_APPLETS = camweb cardv-wrapper dtt-supervisor dtt-updater netd perfd shell
 
 define DTT_BINS_INSTALL_TARGET_CMDS
-	$(foreach b,$(DTT_BINS_REQUIRED), \
-		if [ -f $(@D)/$(b) ]; then \
-			$(INSTALL) -D -m 0755 $(@D)/$(b) $(TARGET_DIR)/usr/bin/$(b) || exit 1; \
-		elif [ "$(BR2_PACKAGE_DTT_BINS_REQUIRE_ALL)" = "y" ]; then \
-			echo "dtt-bins: missing $(b) in $(DTT_BINS_SITE)"; exit 1; \
-		else \
-			echo "dtt-bins: WARNING: $(b) missing, image is not releasable"; \
-		fi;)
-	$(foreach b,$(DTT_BINS_OPTIONAL), \
-		if [ -f $(@D)/$(b) ]; then \
-			$(INSTALL) -D -m 0755 $(@D)/$(b) $(TARGET_DIR)/usr/bin/$(b) || exit 1; \
-		fi;)
+	if [ -f $(@D)/dtt ]; then \
+		$(INSTALL) -D -m 0755 $(@D)/dtt $(TARGET_DIR)/usr/bin/dtt || exit 1; \
+		$(foreach a,$(DTT_BINS_APPLETS),rm -f $(TARGET_DIR)/usr/bin/$(a); ln -s dtt $(TARGET_DIR)/usr/bin/$(a) || exit 1;) \
+	elif [ "$(BR2_PACKAGE_DTT_BINS_REQUIRE_ALL)" = "y" ]; then \
+		echo "dtt-bins: missing dtt in $(DTT_BINS_SITE)"; exit 1; \
+	else \
+		echo "dtt-bins: WARNING: dtt missing, image is not releasable"; \
+	fi
 endef
 
 $(eval $(generic-package))

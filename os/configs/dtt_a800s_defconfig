@@ -39,14 +39,16 @@ BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_DTT_A800S_PATH)/board/a800s/post-im
 BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_DTT_A800S_PATH)/board/a800s/busybox.fragment"
 
 # Wi-Fi: hotspot (hostapd) and home Wi-Fi client (wpa_supplicant), driven by netd.
-# WPA3-SAE needs OpenSSL's libcrypto (Apache-2.0) in both.
+# WPA2-PSK (CCMP) only, with hostap's internal crypto: no WPA3/SAE, so no OpenSSL in the
+# image (owner, 19 Dec 2026; docs/CAMERA-ISSUES.md S9: OpenSSL was a quarter of the slot, and
+# the SSV6006 driver never offered SAE). post-build.sh fails if OpenSSL or SAE come back.
 BR2_PACKAGE_HOSTAPD=y
 # BR2_PACKAGE_HOSTAPD_EAP is not set
 # BR2_PACKAGE_HOSTAPD_VLAN is not set
-BR2_PACKAGE_HOSTAPD_WPA3=y
+# BR2_PACKAGE_HOSTAPD_WPA3 is not set
 BR2_PACKAGE_WPA_SUPPLICANT=y
 BR2_PACKAGE_WPA_SUPPLICANT_NL80211=y
-BR2_PACKAGE_WPA_SUPPLICANT_WPA3=y
+# BR2_PACKAGE_WPA_SUPPLICANT_WPA3 is not set
 BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
 BR2_PACKAGE_IW=y
 

@@ -1,9 +1,10 @@
 config BR2_PACKAGE_DTT_BINS
 	bool "dtt-bins (prebuilt DTT OS Rust binaries)"
 	help
-	  Installs the DTT OS Rust binaries (static ARMv7 musl, built
-	  with cargo outside Buildroot, see os/README.md): dtt-supervisor,
-	  cardv-wrapper, dtt-updater, camweb and, once they exist, netd.
+	  Installs the DTT OS multi-call binary /usr/bin/dtt (static ARMv7
+	  musl, built with cargo outside Buildroot, see os/README.md) and
+	  links dtt-supervisor, cardv-wrapper, dtt-updater, camweb, netd,
+	  perfd and shell to it.
 	  The directory comes from the DTT_PREBUILT_DIR environment variable
 	  or BR2_PACKAGE_DTT_BINS_DIR.
 
@@ -14,7 +15,7 @@ config BR2_PACKAGE_DTT_BINS_DIR
 	default "$(DTT_PREBUILT_DIR)"
 
 config BR2_PACKAGE_DTT_BINS_REQUIRE_ALL
-	bool "fail when a Phase 1 binary is missing"
+	bool "fail when the dtt binary is missing"
 	default y
 	help
 	  Off only for toolchain or layout test builds. A release image

@@ -8,7 +8,8 @@ use dtt_supervisor::config::Config;
 use dtt_supervisor::core::slot_from_cmdline;
 use dtt_supervisor::runtime;
 
-fn main() {
+// pub(crate): dtt/ (the camera's multi-call binary) includes this file as a module.
+pub(crate) fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut path = PathBuf::from("/etc/dtt/services.toml");
     if args.first().map(String::as_str) == Some("--config") && args.len() >= 2 {

@@ -50,7 +50,8 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-fn main() -> ExitCode {
+// pub(crate): dtt/ (the camera's multi-call binary) includes this file as a module.
+pub(crate) fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut o = Opts::default();
     let mut pos = Vec::new();

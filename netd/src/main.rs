@@ -117,7 +117,8 @@ fn log(line: &str) {
     eprintln!("[{t}] {line}");
 }
 
-fn main() -> ExitCode {
+// pub(crate): dtt/ (the camera's multi-call binary) includes this file as a module.
+pub(crate) fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = argv.first() else {
         return usage("a command is required");

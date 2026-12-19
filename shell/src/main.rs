@@ -49,7 +49,8 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-fn main() -> ExitCode {
+// pub(crate): dtt/ (the camera's multi-call binary) includes this file as a module.
+pub(crate) fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // powerd runs from this binary on the camera: it shares std and serde_json with shell,
     // where its own binary would not fit the slot (powerd/README.md).
