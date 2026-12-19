@@ -101,7 +101,7 @@ class TrackGeoTest {
             assertTrue(t.from in setOf("Home", "Office") && t.to in setOf("Home", "Office", "Airport"), "${t.from} → ${t.to}")
         }
         // Only the impact makes a hard brake; signals slow down gently.
-        assertEquals(1, trips.sumOf { it.hardBrakes })
+        assertEquals(1, trips.sumOf { it.hardBrakes ?: 0 })
         val airport = trips.first { it.to == "Airport" }
         assertTrue(airport.distanceM in 25_000.0..45_000.0, "airport ${airport.distanceM}")
     }

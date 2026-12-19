@@ -328,6 +328,18 @@ class CoreCamwebTest {
         repo.action(CameraAction.RECORD_START)
     }
 
+    @Test(priority = 8)
+    fun phoneTimeWithAFractionIsAccepted(): Unit = runBlocking {
+        // Instant.now() carries nanoseconds; the API takes whole seconds (API.md §1).
+        val now = java.time.Instant.now().plusNanos(123_456_789)
+        val t = repo.setTime(now, 19_800)
+        assertNotNull(t)
+        val dev = repo.events().first().state.device
+        assertNotNull(dev)
+        assertEquals(19_800, dev.utcOffsetS)
+        assertTrue(dev.timeValid)
+    }
+
     @Test(priority = 9)
     fun updateUploadResumesVerifiesAndInstalls(): Unit = runBlocking {
         assertTrue(repo.updateStatus().state != UpdateState.UNKNOWN)

@@ -928,7 +928,7 @@ class FakeCameraRepository(
                 val wobble = ((i % 120) - 60) / 600.0
                 s.copy(
                     gps = s.gps!!.copy(lat = p.lat, lon = p.lon, speedMps = (p.speed ?: 0.0) / 3.6, headingDeg = p.heading),
-                    thermal = th.copy(socC = (th.socC + wobble).coerceIn(30.0, 95.0), batteryC = (th.batteryC + wobble / 2).coerceIn(20.0, 70.0)),
+                    thermal = th.copy(socC = ((th.socC ?: 52.0) + wobble).coerceIn(30.0, 95.0), batteryC = ((th.batteryC ?: 38.0) + wobble / 2).coerceIn(20.0, 70.0)),
                     sd = if (i % 30 == 29) s.sd!!.copy(freeBytes = (s.sd.freeBytes - 64L * 1024 * 1024).coerceAtLeast(0)) else s.sd,
                 )
             }

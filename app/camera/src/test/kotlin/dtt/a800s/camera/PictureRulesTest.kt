@@ -53,6 +53,10 @@ class PictureRulesTest {
         val noStill = visible.copy(stillSupported = false)
         assertEquals(Mode.OFF, PictureRules.mode(noStill, 1))
         assertEquals(Mode.LIVE, PictureRules.mode(noStill.copy(liveTapped = true), 1))
+        // The dwell still applies: live after 8 s of view, though there is nothing to show before it.
+        assertEquals(PictureRules.DWELL_MS, PictureRules.nextChangeAtMs(noStill, 1))
+        assertEquals(Mode.LIVE, PictureRules.mode(noStill, PictureRules.DWELL_MS))
+        assertNull(PictureRules.nextChangeAtMs(noStill.copy(sheetRaised = true), 1))
     }
 
     @Test

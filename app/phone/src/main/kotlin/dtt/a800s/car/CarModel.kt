@@ -127,10 +127,11 @@ object CarModel {
                 val used = if (sd.totalBytes > 0) 100 - (sd.freeBytes * 100 / sd.totalBytes).toInt() else 0
                 val tail = when {
                     sd.state == SdState.SLOW -> "slow card"
-                    !sd.loopOk -> "loop can't free space"
-                    else -> "loop recording"
+                    sd.loopOk == false -> "loop can't free space"
+                    sd.loopOk == true -> "loop recording"
+                    else -> null
                 }
-                "$used% · $tail"
+                "$used%" + (tail?.let { " · $it" } ?: "")
             }
         }
     }
@@ -156,14 +157,15 @@ object CarModel {
             SdState.OK, SdState.SLOW, SdState.UNKNOWN -> if (sd.totalBytes > 0) "card ${100 - (sd.freeBytes * 100 / sd.totalBytes).toInt()}%" else null
             else -> storageText(s).lowercase(Locale.getDefault())
         }
-        val heat = s.thermal?.takeIf { it.step > 0 }?.let { "heat " + it.stepName.lowercase(Locale.getDefault()) }
+        val heat = s.thermal?.takeIf { (it.step ?: 0) > 0 }?.let { "heat " + (it.stepName ?: "high").lowercase(Locale.getDefault()) }
         return listOfNotNull(rec, card, heat).joinToString(" · ")
     }
 
     fun heatText(s: CameraState): String {
         val t = s.thermal ?: return "–"
-        val name = t.stepName.replaceFirstChar { it.titlecase(Locale.getDefault()) }
-        return "${t.batteryC.roundToInt()}° · $name"
+        val c = t.shownC ?: return "–"
+        val name = t.stepName?.replaceFirstChar { it.titlecase(Locale.getDefault()) }
+        return "${c.roundToInt()}°" + (name?.let { " · $it" } ?: "")
     }
 
     fun gpsText(s: CameraState): String {

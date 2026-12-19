@@ -13,7 +13,7 @@ import dtt.a800s.camera.Feature
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.UpdatePackage
 import dtt.a800s.camera.UpdateSource
-import dtt.a800s.camera.fake.FakeSettingIds
+import dtt.a800s.camera.logic.KnownSettings
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.ui.trips.TripsRepository
@@ -28,11 +28,6 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
-
-/** Setting ids the app knows by meaning. Provisional: real ids come from the camera's schema (API §10.1). */
-object KnownSettings {
-    const val AUDIO = FakeSettingIds.AUDIO
-}
 
 data class HomeUi(
     val connection: ConnectionState = ConnectionState.NotPaired,
@@ -119,7 +114,7 @@ class HomeViewModel(
         _messages.tryEmit("Locking this moment…")
     }
 
-    fun setMic(on: Boolean) = act("Mic") { repo.updateSettings(mapOf(KnownSettings.AUDIO to on.toString())) }
+    fun setMic(on: Boolean) = act("Mic") { KnownSettings.setAudio(repo, on) }
 
     private fun act(what: String, block: suspend () -> Unit) {
         viewModelScope.launch {

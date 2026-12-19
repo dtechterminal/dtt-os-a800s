@@ -52,7 +52,9 @@ object PictureRules {
 
     /** When [mode] may change by itself (the dwell running out), or null if only an input change can change it. */
     fun nextChangeAtMs(s: Situation, nowMs: Long): Long? {
-        if (mode(s, nowMs) != Mode.STILL) return null
+        if (mode(s, nowMs) == Mode.LIVE) return null
+        // OFF counts too while visible: a camera without stills (Phase 1) still goes live after the dwell.
+        if (!(s.foreground && s.pictureOnScreen && !s.sheetRaised && s.connected)) return null
         if (!s.liveSupported || s.liveBlocked || s.liveTapped) return null
         val since = s.visibleSinceMs ?: return null
         return since + DWELL_MS
@@ -62,7 +64,7 @@ object PictureRules {
     fun refreshIntervalS(serverHintS: Int?): Int = (serverHintS ?: DEFAULT_REFRESH_S).coerceIn(MIN_REFRESH_S, MAX_REFRESH_S)
 
     fun liveBlockedByHeat(thermal: Thermal?): Boolean =
-        thermal != null && (thermal.step >= 2 || "live_off" in thermal.actions)
+        thermal != null && ((thermal.step ?: 0) >= 2 || "live_off" in thermal.actions)
 
     /** What to do when the camera ends a live stream (API §7, "Server stop rules"). */
     sealed interface EndAction {

@@ -15,6 +15,10 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Android 17 (API 37) drops an app's traffic to local addresses such as 192.168.1.1 unless
+         it holds this runtime permission (Nearby devices group); the camera is only reachable
+         there. Asked before pairing and when connecting (ui/common/LocalNetwork.kt). -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Triggers (UI-6) hold the link in a foreground service of type connectedDevice. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />

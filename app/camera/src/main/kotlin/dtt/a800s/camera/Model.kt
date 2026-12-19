@@ -182,7 +182,8 @@ data class SdCard(
     val freeBytes: Long,
     val protectedBytes: Long,
     val writeLatencyMs: Int?,
-    val loopOk: Boolean,
+    /** Null when the camera doesn't say (the Phase 1 camweb has no loop state). */
+    val loopOk: Boolean?,
     /** Not in API §5.2; the fake fills it so Health can show the card. Optional, ignored if absent. */
     val label: String? = null,
 )
@@ -198,14 +199,19 @@ data class Gps(
 )
 
 data class Thermal(
-    /** 0–3 (`normal`/`warm`/`hot`/`critical`). */
-    val step: Int,
-    val stepName: String,
-    val socC: Double,
-    val batteryC: Double,
+    /** 0–3 (`normal`/`warm`/`hot`/`critical`); null when the camera has no heat steps (Phase 1). */
+    val step: Int?,
+    val stepName: String?,
+    /** Null when the camera doesn't report it; never a made-up number. */
+    val socC: Double?,
+    val batteryC: Double?,
     /** Any of `screen_dim`, `live_off`, `downloads_paused`, `fps_reduced`, `shutdown_pending` (no `rear_off`: D18). */
     val actions: Set<String>,
-)
+) {
+    /** The temperature to show in one number: the battery's, else the chip's (see [shownIsChip]). */
+    val shownC: Double? get() = batteryC ?: socC
+    val shownIsChip: Boolean get() = batteryC == null && socC != null
+}
 
 data class Battery(val mv: Int, val charging: Boolean, val pct: Int? = null)
 

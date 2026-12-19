@@ -558,6 +558,43 @@ Bluetooth and Android Auto triggers, the QS tile and widget pin prompts, Android
 signing with camera time, events resume, downloads and stills. `x86_64` libraries are included, so the core path can start in an emulator,
 but the emulator has no camera Wi-Fi.
 
+## Against the real camera (S23, Android 17, Phase 1 lab image, 19 Dec 2026)
+
+Tested end to end with `-Pdtt.camera=core`; results, causes and fixes are rows A1–A26 of
+[docs/CAMERA-ISSUES.md](../docs/CAMERA-ISSUES.md) (*camweb / API / app*), screenshots in the lab's
+`screens/app-e2e/`.
+
+- **Nothing simulated in the real build.** The simulated camera's pictures live in
+  `phone/src/simulated/assets/fake`, which only `-Pdtt.camera=fake` adds; values the camera does not
+  report (temperatures, thermal step, GPS fix, mic state) show as "–" or a plain label, never a
+  stand-in. The mic toggle writes whatever sound setting the camera's schema has
+  (`camera/logic/KnownSettings`).
+- **Android 17 local network access.** API 37 blocks an app's traffic to LAN addresses without the
+  runtime permission `android.permission.ACCESS_LOCAL_NETWORK` (Nearby devices): the camera's SYN went
+  out and nothing came back, so pairing failed with "The camera did not answer in time". The full
+  flavour declares it, Pair asks for it before scanning or typing a code, and Home offers **Allow**
+  when it is missing.
+- **Time.** On connect the app sets the camera's clock when `time_valid` is false, the clock is off by
+  more than 2 s without a GPS fix, or the camera's UTC offset differs from the phone's (Phase 1 keeps
+  local time in the system clock and names clips by it). `utc` goes in whole seconds (API §1).
+- **Live.** A camera's fMP4 goes to `LivePlayer` on an embedded surface, on Home as on the Live
+  screen. A camera without stills (Phase 1) shows "Tap for live view" and goes live after the 8 s
+  dwell. Swap is off while the camera reports no rear camera.
+- **Pairing in the lab.** Open the window over camweb's control socket and read the code from the
+  display file as root on the camera (`dtt-ctl` group or root):
+  `camweb -ctl pair-open -ctl-socket /run/dtt/camweb.ctl`, then the code (and `qr`) from
+  `/tmp/camweb-display.json`; approve with `camweb -ctl pair-approve`. Type the code in **Enter the
+  code instead**; the CDM chooser cannot show over the keyguard, so the phone must be unlocked.
+- **GPS logs.** The A800S writes the heading (0.01°) in column 5 and the speed (cm/s) in column 6,
+  the other way round from the line rules' names; the core mapping converts both to degrees and
+  km/h. A source without speeds gets no hard-brake count ("–"), not zero. One log can be 60 MB or
+  more, so each log's fixes are kept for the app run and fetched again only when it changes.
+- **Gated actions.** Changing a camera setting, turning the mic on, deleting clips and removing
+  phones ask for the phone's biometric or screen lock first (S9), so they need the owner's hand.
+- A pairing stored by a simulated-camera install survives reinstalling a real build (the app then
+  asks to join a camera that is not there): clear the app's data (`pm clear dtt.a800s`) when
+  switching backends.
+
 ## Toolchain (checked live on 18 Dec 2026)
 
 | Item | Version | Source |

@@ -42,8 +42,18 @@ fn nvconf(args: &[&str]) -> Command {
     let mut c = Command::new(nvconf_bin());
     c.args(args)
         .env("PATH", "/sbin:/bin:/customer/wifi:/usr/bin:/usr/sbin")
-        .env("LD_LIBRARY_PATH", "/lib:/customer/wifi/lib");
+        .env("LD_LIBRARY_PATH", NVCONF_LIBS);
     c
+}
+
+/// Where the stock `nvconf` finds its C library: the stock rootfs has it in `/lib`; DTT OS keeps
+/// the vendor userland's libraries (glibc, libpthread) in `/customer/.vendor/lib`.
+const NVCONF_LIBS: &str = "/lib:/customer/wifi/lib:/customer/.vendor/lib";
+
+/// `/tmp/rec_status` as the stock recorder writes it: `1` while recording, followed by a NUL
+/// byte (`"1\0"`), so whitespace trimming alone is not enough.
+pub fn rec_status_on(raw: &[u8]) -> bool {
+    String::from_utf8_lossy(raw).trim_matches(|c: char| c.is_whitespace() || c == '\0') == "1"
 }
 
 /// exec.ExitError text: "exit status N" (or the signal).
@@ -153,8 +163,10 @@ impl Device for RealDevice {
         b.windows(needle.len()).any(|w| w == needle.as_bytes())
     }
 
+    /// cardv's live555 serves `liveRTSP/av0` (front) and `av1` (rear); it logs both URLs at
+    /// start ("using url rtsp://0.0.0.0/liveRTSP/av0"), and other channels answer 404.
     fn rtsp_url(&self, cam: &str) -> String {
-        let ch = if cam == "rear" { 5 } else { 4 };
+        let ch = if cam == "rear" { 1 } else { 0 };
         format!("rtsp://{}/liveRTSP/av{ch}", self.rtsp_host)
     }
 
@@ -170,7 +182,7 @@ impl Device for RealDevice {
 
     fn recording(&self) -> (bool, bool) {
         match std::fs::read("/tmp/rec_status") {
-            Ok(b) => (String::from_utf8_lossy(&b).trim() == "1", true),
+            Ok(b) => (rec_status_on(&b), true),
             Err(_) => (false, false),
         }
     }

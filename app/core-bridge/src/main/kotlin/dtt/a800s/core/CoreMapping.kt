@@ -251,7 +251,7 @@ object CoreMapping {
         sd = s.sd?.let { d ->
             SdCard(
                 enumOf(d.state, SdState.UNKNOWN), d.totalBytes?.toLong() ?: 0, d.freeBytes?.toLong() ?: 0, d.protectedBytes?.toLong() ?: 0,
-                d.writeLatencyMs?.toInt(), d.loopOk ?: false,
+                d.writeLatencyMs?.toInt(), d.loopOk,
             )
         },
         gps = s.gps?.let { g ->
@@ -261,7 +261,7 @@ object CoreMapping {
             )
         },
         thermal = s.thermal?.let { t ->
-            Thermal(t.step?.toInt() ?: 0, t.stepName ?: "normal", t.socC ?: 0.0, t.batteryC ?: 0.0, t.actions.orEmpty().toSet())
+            Thermal(t.step?.toInt(), t.stepName, t.socC, t.batteryC, t.actions.orEmpty().toSet())
         },
         power = s.power?.let { p ->
             Power(
@@ -359,7 +359,16 @@ object CoreMapping {
 
     fun gpsLog(g: CoreGpsLog): GpsLog = GpsLog(g.name, g.sizeBytes.toLong(), instant(g.modifiedAt) ?: Instant.EPOCH)
 
-    fun gpsPoint(p: CoreGpsPoint): GpsLines.Line.Point = GpsLines.Line.Point(p.t, p.lat, p.lon, p.speed, p.heading, p.aux, p.clip)
+    /**
+     * The A800S's own units (API Q8, lab 19 Dec 2026): column 5, which the line rules call `speed`,
+     * is the heading in 0.01° (0–35999), and column 6, `heading` there, is the speed in cm/s. Seven
+     * clips' burnt-in speed matched column 6 × 0.036 km/h to within 1.5 km/h. `ts` is UTC Unix
+     * seconds from the GPS. [GpsLines.Line.Point] wants km/h and degrees.
+     */
+    fun gpsPoint(p: CoreGpsPoint): GpsLines.Line.Point =
+        GpsLines.Line.Point(p.t, p.lat, p.lon, p.heading?.let { it * CMS_TO_KMH }, p.speed?.let { it / 100 }, p.aux, p.clip)
+
+    private const val CMS_TO_KMH = 0.036
 
     // ---- Incident packs (API §9.3) ----
 

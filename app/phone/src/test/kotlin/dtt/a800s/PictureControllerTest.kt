@@ -1,15 +1,23 @@
 package dtt.a800s
 
+import dtt.a800s.camera.CameraRepository
+import dtt.a800s.camera.CameraSide
+import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.Want
+import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.ui.home.PictureController
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.testng.annotations.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -114,5 +122,50 @@ class PictureControllerTest {
         assertEquals(0, rig.fake.liveViewerCount)
         assertEquals(PictureRules.Mode.STILL, pc.picture.value.mode)
         assertNotNull(pc.picture.value.note)
+    }
+
+    /** A camera's stream (API §7): Meta, Init, then fMP4 fragments; never JPEG. */
+    private class CameraVideo(private val fake: CameraRepository, private val fragments: Int) : CameraRepository by fake {
+        override fun live(camera: CameraSide): Flow<LiveFrame> = flow {
+            emit(LiveFrame.Meta("avc1.4d001f", 1280, 720, "h264"))
+            emit(LiveFrame.Init(byteArrayOf(1)))
+            repeat(fragments) { emit(LiveFrame.Media(byteArrayOf(2, it.toByte()), keyFrame = it == 0)); kotlinx.coroutines.delay(33) }
+            emit(LiveFrame.End("heat", "too hot"))
+        }
+    }
+
+    private class Recorder : LiveFrameSink {
+        val frames = mutableListOf<LiveFrame>()
+        var stopped = 0
+        override fun onFrame(frame: LiveFrame) { frames += frame }
+        override fun stop() { stopped++ }
+    }
+
+    @Test
+    fun cameraVideoGoesToTheDecoderNotTheJpegPicture() = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        rig.manager.want(Want.UI)
+        advanceTimeBy(100)
+        val pc = PictureController(rig.manager, CameraVideo(rig.fake, fragments = 30), backgroundScope) { testScheduler.currentTime }
+        pc.start()
+        pc.setForeground(true)
+        pc.setLiveTapped(true)
+        advanceTimeBy(200)
+        assertEquals(PictureRules.Mode.LIVE, pc.picture.value.mode)
+        assertTrue(pc.picture.value.video, "a camera stream is shown as video")
+        // A surface that appears mid-stream gets Meta and Init first, then the fragments.
+        val sink = Recorder()
+        pc.attachVideo(sink)
+        assertIs<LiveFrame.Meta>(sink.frames[0])
+        assertIs<LiveFrame.Init>(sink.frames[1])
+        advanceTimeBy(300)
+        assertTrue(sink.frames.drop(2).all { it is LiveFrame.Media } && sink.frames.size > 4, "fragments: ${sink.frames.size}")
+        val front = pc.picture.value.front
+        assertTrue(front == null || front.size != 2, "fMP4 never reaches the JPEG picture")
+        advanceTimeBy(1_500) // the camera ends the stream for heat: back to stills
+        assertTrue(sink.stopped >= 1)
+        assertFalse(pc.picture.value.video)
+        pc.attachVideo(null)
     }
 }

@@ -23,7 +23,20 @@ class TripsTest {
         assertTrue(latest.distanceM in 4_000.0..30_000.0, "distance ${latest.distanceM}")
         assertEquals(41L * 60, latest.durationS)
         // The impact at minute 39 is a hard stop.
-        assertTrue(latest.hardBrakes >= 1)
+        assertTrue((latest.hardBrakes ?: 0) >= 1)
+    }
+
+    @Test
+    fun withoutSpeedsHardBrakesAreUnknownNotZero() {
+        fun p(t: Long, lat: Double, s: Double?) = GpsLines.Line.Point(t, lat, 77.0, s, 0.0, emptyList(), null)
+        val unknown = Trips.compute((0L..100).map { p(it, 12.0 + it * 0.0001, null) })
+        assertEquals(1, unknown.size)
+        assertEquals(null, unknown.single().hardBrakes)
+        assertTrue(unknown.single().brakePoints.isEmpty())
+        val known = Trips.compute((0L..100).map { p(1_000 + it, 12.1 + it * 0.0001, 40.0) })
+        assertEquals(0, known.single().hardBrakes)
+        assertEquals(0, Trips.summary(known).hardBrakes)
+        assertEquals(null, Trips.summary(known + unknown).hardBrakes)
     }
 
     @Test

@@ -125,6 +125,8 @@ class CarModelTest {
     fun connectedWordsMatchTheBoard() {
         assertEquals("Recording · 4K + 1080p", CarModel.statusText(inputs()))
         assertEquals("62% · loop recording", CarModel.storageText(state))
+        val unknownLoop = state.copy(sd = state.sd!!.copy(loopOk = null))
+        assertEquals("62%", CarModel.storageText(unknownLoop), "no loop state from the camera: no claim either way")
         assertEquals("41° · Normal", CarModel.heatText(state))
         assertEquals("3D fix · 9 sat", CarModel.gpsText(state))
         assertEquals("Car power", CarModel.powerText(state))

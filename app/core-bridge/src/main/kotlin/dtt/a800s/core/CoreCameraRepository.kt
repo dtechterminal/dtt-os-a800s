@@ -462,7 +462,8 @@ class CoreCameraRepository(
     override suspend fun action(action: CameraAction) = call { it.action(CoreMapping.action(action), action.needsConfirm) }
 
     override suspend fun setTime(utc: Instant, utcOffsetS: Int): TimeResult = call {
-        val t = it.setTime(utc.toString(), utcOffsetS.toLong(), "phone")
+        // API §1: whole seconds; Instant.toString() would add the phone clock's fraction.
+        val t = it.setTime(utc.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString(), utcOffsetS.toLong(), "phone")
         TimeResult(CoreMapping.instant(t.time) ?: utc, t.epoch)
     }
 
