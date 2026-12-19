@@ -28,9 +28,13 @@ step mkdir -p /dev/pts /dev/shm /run /tmp
 step mount -t devtmpfs devtmpfs /dev 2>/dev/null || step mount -t tmpfs -o mode=0755,nosuid mdev /dev
 step mkdir -p /dev/pts /dev/shm
 step mount -t devpts -o gid=5,mode=620,ptmxmode=0666 devpts /dev/pts
-step mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
-step mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
-step mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+# Size limits (docs/BOOT-TIERS.md "tmpfs sizes"): without size= each tmpfs may take half of
+# Linux's 119 MiB, so together they could take more than all of it. Measured while recording
+# (lab15b, 477 s): /tmp 44 kB, /run 24 kB, /dev/shm 4 kB. Nothing stages an update here (the
+# updater's staging is on the card or /data). The limits are ceilings, not reservations.
+step mount -t tmpfs -o mode=1777,nosuid,nodev,size=4m tmpfs /dev/shm
+step mount -t tmpfs -o mode=0755,nosuid,nodev,size=8m tmpfs /run
+step mount -t tmpfs -o mode=1777,nosuid,nodev,size=16m tmpfs /tmp
 # /var/lock is a link to /run/lock; it can only be made once /run is mounted.
 step mkdir -p /run/lock
 # Control sockets (supervisor, updater, camweb): services in dtt-ctl create their

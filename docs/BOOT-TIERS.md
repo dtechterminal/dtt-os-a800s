@@ -42,6 +42,23 @@ It is the screen UI, not part of camweb. pid 1104 is `/usr/bin/shell run --camwe
   1. The 150 kB `sh dtt-ui` parent stays only to clear the overlay after the shell exits. If the shell cleared the overlay itself on exit and panic, `dtt-ui` could `exec` it. On a SIGKILL nobody would clear it, but the next start redraws.
   2. Find the big mappings in the shell's 2.6 MB with `/proc/<pid>/smaps` on the next lab run (read-only), before guessing. The glyph tables were already cut on api-core (`97fcf67`).
 
+## tmpfs sizes
+
+rcS mounted `/tmp`, `/run` and `/dev/shm` without `size=`, so each could grow to half of RAM (60,852 kB each in the lab15b `df`), 178 MiB together against 118.9 MiB of Linux memory. tmpfs pages cannot be reclaimed or swapped, so a runaway writer would end in the OOM killer. The limits now (rcS) are ceilings: tmpfs takes pages only as files are written.
+
+| Mount | Measured (lab15b, recording, 477 s) | What lives there (from the code) | Limit |
+|---|---|---|---|
+| `/tmp` | 44 kB | sockets (`perfd.sock`, `gps.sock`, `powerd.sock`, `recorderd.sock`, `netd.sock` feed); cardv's `cgi_config.bin` and `net_config.bin` (nvconf RAM stores, KB each), `cardv_fifo`, `cardv_rec`, `rec_status`, `BanyaVersion`; `camweb-display.json`; the lab MI tracer's log only when the card has no `dtt-lab/` | 16 MiB |
+| `/run` | 24 kB | `/run/dtt` (control sockets, `vendor-bringup.done`, the watermark link; the updater's `fw_setenv` script and lock in `/run/dtt/updater`, one ENV image); `/run/netd` (hostapd, udhcpd and wpa_supplicant configs, leases, wpa control sockets); lab images: `dropbear`, `recorderd` copied from the card by `dtt-lab-recorderd` (about 1.5 MB, briefly twice while it is replaced) and `mitrace.so`; the `/run/dtt-sdlog` card mount (not counted: another file system) | 8 MiB |
+| `/dev/shm` | 4 kB | the nvconf semaphore `sem.sem_nvconf` (one page); Shmem was 72 kB system-wide | 4 MiB |
+
+Not in these mounts, so not limited by them:
+
+- **Updates.** camweb stages a package on the card (`/mnt/mmc/.dtt-update`) or in `/data/update` (updater/README.md); the updater verifies and writes from there and keeps its state on `/data`. The vendor-image OTA is a file on the card that U-Boot reads. Nothing large is staged in tmpfs, so these limits cannot break an update. If staging ever moves to `/tmp`, raise its limit to the package size plus headroom first (or keep staging off tmpfs: RAM is 118.9 MiB).
+- **Debug buffers.** dtt-sdlog keeps its RAM copies in `/.dtt-sdlog` on the rootfs (ramfs, debug images only), before rcS mounts anything.
+
+Headroom: 16 MiB is about 370 times what `/tmp` held, 8 MiB about 60 times the lab `/run` with recorderd's copy, and 4 MiB a thousand times `/dev/shm`. Together at most 28 MiB, below the 75 MiB MemAvailable of the snapshot. The measurement is one snapshot 8 minutes into recording; whether cardv adds anything to `/tmp` over a long drive is the camera check (`df /tmp /run /dev/shm` after an hour of recording). A full `/tmp` makes a write there fail (ENOSPC) instead of taking memory from the recorder.
+
 ## Wi-Fi idle-off (design only)
 
 Setting: *Turn Wi-Fi off after N minutes with no phone*. **Default off.** Not built here: it touches netd (state, timer, two commands), camweb (the setting in `GET`/`PATCH /api/v1/settings`), stockbridge (the relay) and the shell (menu entry), which is more than a small change while other agents rework the image layout.
