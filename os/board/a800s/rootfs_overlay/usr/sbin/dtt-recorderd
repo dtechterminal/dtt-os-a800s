@@ -69,5 +69,6 @@ echo "recorderd: recording into $SD"
 # (docs/RECORDERD-VALIDATION.md G4).
 # --socket-group: camweb (group dtt-ctl, not root) calls the socket. --display: no cardv drives
 # the panel in this boot, so recorderd does (G2: the shell over the live front picture).
+# --ready-file: made at the first clip; Wi-Fi and camweb wait for it (recorder-services).
 exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl \
-	--powerd /tmp/powerd.sock --display
+	--powerd /tmp/powerd.sock --display --ready-file /tmp/recorderd_rec

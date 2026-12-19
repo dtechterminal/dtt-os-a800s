@@ -196,7 +196,9 @@ Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv reco
 `post-build.sh` makes `services-recorderd.toml` from the final `services.toml` (lab services included) with `board/a800s/recorder-services`, and checks the result:
 
 - the `cardv` service becomes `recorderd`: `/usr/sbin/dtt-recorderd`, critical, `restart = "never"`, `reboot_on_exit = true` (it starts once per boot, a second MI start is not known to be safe, CAMERA-ISSUES R5; if it exits, the supervisor reboots), `stable_s = 120`, cardv's `LD_LIBRARY_PATH`;
-- `stockbridge` goes (recorderd serves `/tmp/recorderd.sock` itself);
+- `stockbridge` stays for the shell's Wi-Fi feed only (`--netd-only`, `/tmp/netd.sock`, no longer tied to cardv); recorderd serves `/tmp/recorderd.sock` itself;
+- `rearfix` goes (it hides cardv's rear-clip fault, CAMERA-ISSUES R3);
+- the services gated on cardv's first clip (`wait_for_file = "/tmp/cardv_rec"`: Wi-Fi, camweb, the updater's trial check) wait for recorderd's, `/tmp/recorderd_rec` (`run --ready-file`), instead of their 20 s timeout;
 - `after = ["cardv"]` becomes `after = ["recorderd"]`; camweb's `restart:cardv` rule goes (restarting recorderd would be a second MI start);
 - camweb gets `-recorderd /tmp/recorderd.sock`: settings, actions, moments, stills, deletes, the time zone, status and live view from recorderd, and the owner's cardv settings carried over once (G1, G5; camweb/README.md "recorderd as the recorder");
 - the `[supervisor.recorder]` table goes.
@@ -205,7 +207,7 @@ Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv reco
 
 Turning it on, over SSH on a lab image: `printf 'recorder=recorderd\nsd=/mnt/mmc/dtt-test/v16\n' > /data/recorder; sync; dtt-supervisor ctl reboot`. Back to cardv: `rm /data/recorder`, reboot. After a fall-back: `rm /data/recorder.attempts`.
 
-Missing in a recorderd boot until the gaps close (docs/RECORDERD-VALIDATION.md): the screen picture (G2: the panel keeps the boot logo under the shell), sounds (G3), the G5 leftovers (the shell's settings pages list cardv's ids), and a card inserted after boot (G8: nothing mounts it). The delayed tier waits for `/tmp/cardv_rec`, which recorderd does not write, so Wi-Fi and camweb start at the 20 s timeout.
+recorderd drives the panel itself in this boot (`run --display`, G2: cardv's MI_DISP set-up from an MI trace, the shell over the live front picture; the rear and picture-in-picture layouts show the front until the rear is traced). Missing in a recorderd boot until the gaps close (docs/RECORDERD-VALIDATION.md): sounds (G3), the G5 leftovers (the shell's settings pages list cardv's ids), and a card inserted after boot (G8: nothing mounts it).
 
 ## Screen UI
 

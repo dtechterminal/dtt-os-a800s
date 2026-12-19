@@ -430,6 +430,8 @@ pub struct Engine {
     leader_written_us: u64,
     slow_reported: bool,
     video_out: Option<Box<dyn VideoOut>>,
+    /// Created when the first main clip opens ([`Engine::set_ready_file`]), then `None`.
+    ready_file: Option<PathBuf>,
     video_layout: Option<VideoLayout>,
     /// Counters.
     pub counters: Counters,
@@ -562,6 +564,7 @@ impl Engine {
             leader_written_us: 0,
             slow_reported: false,
             video_out: None,
+            ready_file: None,
             video_layout: None,
             counters: Counters::default(),
             cfg,
@@ -597,6 +600,13 @@ impl Engine {
     /// The display's video layer (shell's `video` command); none in tests by default.
     pub fn set_video_out(&mut self, out: Box<dyn VideoOut>) {
         self.video_out = Some(out);
+    }
+
+    /// A file to create when the first main clip opens: the supervisor's "recording" gate
+    /// (`/tmp/recorderd_rec`, as cardv's `/tmp/cardv_rec`), so Wi-Fi and camweb start once
+    /// recording does instead of on their 20 s timeout.
+    pub fn set_ready_file(&mut self, path: PathBuf) {
+        self.ready_file = Some(path);
     }
 
     /// Waits until the hasher has finished every queued job (tests, shutdown).
@@ -1117,6 +1127,12 @@ impl Engine {
         let w = self.writers.get_mut(&stream).expect("writer");
         w.cw = Some(cw);
         w.set = Some(set_index);
+        if stream.kind == StreamKind::Main
+            && let Some(p) = self.ready_file.take()
+            && let Err(e) = std::fs::write(&p, b"")
+        {
+            eprintln!("recorderd: ready file {}: {e}", p.display());
+        }
         Ok(())
     }
 

@@ -16,8 +16,13 @@
 #
 # Both:
 # - LD_LIBRARY_PATH as cardv's (libmi_ai opens its voice library by bare name).
-# - `stockbridge` (Phase 1 stand-in that serves /tmp/recorderd.sock from cardv's files) goes:
-#   recorderd serves that socket itself.
+# - `stockbridge` (Phase 1 stand-in that serves /tmp/recorderd.sock from cardv's files) stays
+#   for the shell's Wi-Fi feed only (`--netd-only`, /tmp/netd.sock), no longer tied to cardv:
+#   recorderd serves its own socket.
+# - `rearfix` goes: it hides the stock recorder's rear-clip fault (CAMERA-ISSUES R3), which
+#   recorderd's clips do not have.
+# - The services that wait for cardv's first clip (`wait_for_file = "/tmp/cardv_rec"`) wait for
+#   recorderd's (`/tmp/recorderd_rec`, `run --ready-file`) instead of their 20 s timeout.
 # - `after = ["cardv"]` follows the rename. camweb's `restart:cardv` control rule goes (not
 #   renamed: restarting recorderd would be a second MI start).
 # - camweb talks to recorderd: `-recorderd` (settings, actions, moments, stills, deletes, the
@@ -43,7 +48,7 @@ function flush() {
 	if (blk != "") {
 		if (name == "cardv") {
 			printf "%s", rec
-		} else if (name != "stockbridge" && name != "-switch") {
+		} else if (name != "rearfix" && name != "-switch") {
 			printf "%s", blk
 		}
 	}
@@ -87,6 +92,11 @@ BEGIN {
 		name = $0; sub(/^name = "/, "", name); sub(/"$/, "", name)
 	}
 	gsub(/after = \["cardv"\]/, "after = [\"recorderd\"]")
+	gsub(/wait_for_file = "\/tmp\/cardv_rec"/, "wait_for_file = \"/tmp/recorderd_rec\"")
+	if (name == "stockbridge") {
+		if ($0 ~ /^requires = \["cardv"\]$/) next
+		sub(/"stockbridge"\]/, "\"stockbridge\", \"--netd-only\"]")
+	}
 	gsub(/"restart:cardv", /, "")
 	gsub(/, "restart:cardv"/, "")
 	if (name == "camweb")

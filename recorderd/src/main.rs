@@ -4,7 +4,8 @@
 //! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--socket-group G]
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
-//!               [--gsensor /dev/i2c-2|none] [--no-osd] [--display] [--lab-restart-front S]
+//!               [--gsensor /dev/i2c-2|none] [--no-osd] [--display] [--ready-file PATH]
+//!               [--lab-restart-front S]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
@@ -489,6 +490,11 @@ mod camera {
         )?;
         if let Some(v) = backend.video_out() {
             engine.set_video_out(v);
+        }
+        // --ready-file: the supervisor's "recording" gate (os/board/a800s/recorder-services).
+        if let Some(p) = a.value("--ready-file") {
+            let _ = std::fs::remove_file(&p);
+            engine.set_ready_file(PathBuf::from(p));
         }
         let open_ms = t_open.elapsed().as_millis();
         let t_rest = Instant::now();

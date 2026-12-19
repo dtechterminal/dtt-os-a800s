@@ -38,6 +38,9 @@ pub struct Config {
     pub nvconf: PathBuf,
     /// `iw` binary (station count while the hotspot is up): ours, from the image.
     pub iw: PathBuf,
+    /// `--netd-only`: the netd feed alone (a recorder switch boot, where recorderd serves its
+    /// own socket and there is no cardv to read): the shell's Wi-Fi status.
+    pub netd_only: bool,
     /// Library path for the vendor tools (glibc from the vendor image).
     pub vendor_libs: String,
 }
@@ -51,6 +54,7 @@ impl Default for Config {
             netd: "/run/netd/netd.sock".into(),
             nvconf: "/customer/wifi/nvconf".into(),
             iw: "/usr/sbin/iw".into(),
+            netd_only: false,
             vendor_libs: "/customer/.vendor/lib".into(),
         }
     }
@@ -65,6 +69,11 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
+        if a == "--netd-only" {
+            c.netd_only = true;
+            i += 1;
+            continue;
+        }
         let v = args.get(i + 1).ok_or(format!("{a} needs a value"))?;
         match a {
             "--root" => c.root = v.into(),
@@ -82,7 +91,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, String> {
 
 /// Usage text.
 pub const USAGE: &str = "stockbridge query SOCKET COMMAND [SECONDS] | stockbridge [--root DIR] [--recorderd SOCK] [--netd-feed SOCK] \
-[--netd SOCK] [--nvconf PATH] [--iw PATH]";
+[--netd SOCK] [--nvconf PATH] [--iw PATH] [--netd-only]";
 
 fn log(s: &str) {
     eprintln!("stockbridge: {s}");
@@ -332,12 +341,43 @@ impl Bridge {
     }
 
     /// Samples what is due and publishes it. Call often (every 250 ms is fine).
-    pub fn tick(&mut self, rec: &mut Server, net: &mut Server) {
+    pub fn tick(&mut self, mut rec: Option<&mut Server>, net: &mut Server) {
         let now = Instant::now();
         let due = |t: Option<Instant>, s: u64| t.is_none_or(|t| now >= t + Duration::from_secs(s));
-
         if due(self.last_5s, 5) {
             self.last_5s = Some(now);
+            match netd_request(&self.cfg.netd, "status") {
+                Ok(st) => {
+                    self.netd_down_logged = false;
+                    let clients = (st["hotspot"]["state"] == "up")
+                        .then(|| self.station_count())
+                        .flatten();
+                    net.publish("wifi", sources::wifi_section(&st, clients));
+                }
+                Err(e) => {
+                    if !self.netd_down_logged {
+                        log(&format!("netd: {e}"));
+                        self.netd_down_logged = true;
+                    }
+                    net.publish("wifi", json!({}));
+                }
+            }
+            if let Some(rec) = rec.as_deref_mut() {
+                self.tick_5s(rec);
+                rec.flush();
+            }
+        }
+        if let Some(rec) = rec {
+            self.tick_1s(rec, now);
+            rec.flush();
+        }
+        net.flush();
+    }
+
+    /// The recorder feed's 5 s part: the card, new photos and event clips.
+    fn tick_5s(&mut self, rec: &mut Server) {
+        let now = Instant::now();
+        {
             rec.publish("sd", sources::sd_section(&sources::read_sd(&self.paths)));
             self.gps_log = sources::newest_gps_log(&self.paths);
             for n in self.photos.poll() {
@@ -363,23 +403,12 @@ impl Bridge {
                     }
                 }
             }
-            match netd_request(&self.cfg.netd, "status") {
-                Ok(st) => {
-                    self.netd_down_logged = false;
-                    let clients = (st["hotspot"]["state"] == "up")
-                        .then(|| self.station_count())
-                        .flatten();
-                    net.publish("wifi", sources::wifi_section(&st, clients));
-                }
-                Err(e) => {
-                    if !self.netd_down_logged {
-                        log(&format!("netd: {e}"));
-                        self.netd_down_logged = true;
-                    }
-                    net.publish("wifi", json!({}));
-                }
-            }
         }
+    }
+
+    /// The recorder feed's 1 s part: recording, cameras, GPS.
+    fn tick_1s(&mut self, rec: &mut Server, now: Instant) {
+        let due = |t: Option<Instant>, s: u64| t.is_none_or(|t| now >= t + Duration::from_secs(s));
         if due(self.last_1s, 1) {
             self.last_1s = Some(now);
             let unix = unix_now();
@@ -410,9 +439,6 @@ impl Bridge {
                 .and_then(|t| sources::last_gps_line(&t));
             rec.publish("gps", sources::gps_section(line.as_ref(), unix));
         }
-
-        rec.flush();
-        net.flush();
     }
 }
 
@@ -452,18 +478,25 @@ pub fn query(args: &[String]) -> io::Result<()> {
 
 /// Runs the bridge until killed.
 pub fn run(cfg: Config) -> io::Result<()> {
-    let mut rec = Server::bind(&cfg.recorderd)?;
+    let mut rec = if cfg.netd_only {
+        None
+    } else {
+        Some(Server::bind(&cfg.recorderd)?)
+    };
     let mut net = Server::bind(&cfg.netd_feed)?;
     log(&format!(
-        "serving {} {}",
-        cfg.recorderd.display(),
+        "serving {}{}",
+        rec.as_ref()
+            .map(|_| format!("{} ", cfg.recorderd.display()))
+            .unwrap_or_default(),
         cfg.netd_feed.display(),
     ));
     let mut b = Bridge::new(cfg);
     loop {
-        b.tick(&mut rec, &mut net);
-        let mut fds: Vec<libc::pollfd> = [&rec, &net]
+        b.tick(rec.as_mut(), &mut net);
+        let mut fds: Vec<libc::pollfd> = rec
             .iter()
+            .chain(std::iter::once(&net))
             .flat_map(|s| s.fds())
             .map(|fd| libc::pollfd {
                 fd,
@@ -473,7 +506,9 @@ pub fn run(cfg: Config) -> io::Result<()> {
             .collect();
         // SAFETY: `fds` is a live array of pollfd.
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 250) };
-        rec.poll(&mut |c| b.recorder_cmd(c));
+        if let Some(rec) = rec.as_mut() {
+            rec.poll(&mut |c| b.recorder_cmd(c));
+        }
         net.poll(&mut |c| b.netd_cmd(c));
     }
 }
@@ -527,6 +562,10 @@ mod tests {
         assert!(parse_args(&["--bogus".into(), "1".into()]).is_err());
         // powerd owns the watchdog and the heat power-off now.
         assert!(parse_args(&["--system-jobs".into()]).is_err());
+        let n = parse_args(&["--netd-only".into(), "--iw".into(), "/bin/iw".into()]).unwrap();
+        assert!(n.netd_only);
+        assert_eq!(n.iw, PathBuf::from("/bin/iw"));
+        assert!(!Config::default().netd_only);
     }
 
     #[test]

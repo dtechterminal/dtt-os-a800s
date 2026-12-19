@@ -438,7 +438,8 @@ fn shipped_phase1_services_file_parses() {
 }
 
 /// The DTT_LAB_RECORDER=1 lab image (os/board/a800s/recorder-services --lab):
-/// recorderd in place of cardv, no stockbridge, no switch, and a file the supervisor accepts.
+/// recorderd in place of cardv, stockbridge for the Wi-Fi feed only, no rearfix, no switch, and
+/// a file the supervisor accepts.
 #[test]
 fn lab_recorder_services_file_parses() {
     let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
@@ -466,9 +467,11 @@ fn lab_recorder_services_file_parses() {
     for n in ["recorderd", "ui", "netd", "camweb", "updater", "debug-sshd"] {
         assert!(names.contains(&n), "{n}");
     }
-    for n in ["cardv", "stockbridge"] {
+    for n in ["cardv", "rearfix"] {
         assert!(!names.contains(&n), "{n}");
     }
+    let sb = c.services.iter().find(|s| s.name == "stockbridge").unwrap();
+    assert!(sb.exec.iter().any(|a| a == "--netd-only"));
     let rec = c.services.iter().find(|s| s.name == "recorderd").unwrap();
     assert!(!rec.critical);
     assert!(!rec.reboot_on_exit);

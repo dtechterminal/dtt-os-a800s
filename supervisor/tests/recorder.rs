@@ -272,13 +272,30 @@ fn image_switch_file_runs_recorderd_in_place_of_cardv() {
     assert!(rec.critical && rec.reboot_on_exit);
     assert_eq!(rec.exec, ["/bin/sh", "/usr/sbin/dtt-recorderd"]);
     assert_eq!(rec.env, ["LD_LIBRARY_PATH=/customer/.vendor/lib"]);
-    // Same services, same order, with recorderd where cardv was and no stockbridge.
+    // Same services, same order, with recorderd where cardv was and no rearfix (cardv's
+    // rear-clip fault only).
     let want: Vec<&str> = names(&stock)
         .into_iter()
-        .filter(|n| *n != "stockbridge")
+        .filter(|n| *n != "rearfix")
         .map(|n| if n == "cardv" { "recorderd" } else { n })
         .collect();
     assert_eq!(names(&c), want);
+    // stockbridge serves the shell's Wi-Fi feed only, whatever the recorder.
+    let sb = c.services.iter().find(|s| s.name == "stockbridge").unwrap();
+    assert_eq!(sb.exec, ["/usr/bin/shell", "stockbridge", "--netd-only"]);
+    assert!(sb.requires.is_empty());
+    // What waited for cardv's first clip waits for recorderd's.
+    let gated: Vec<_> = c
+        .services
+        .iter()
+        .filter_map(|s| s.wait_for_file.as_ref())
+        .collect();
+    assert!(!gated.is_empty());
+    assert!(
+        gated
+            .iter()
+            .all(|p| p.as_path() == Path::new("/tmp/recorderd_rec"))
+    );
     let web = c.services.iter().find(|s| s.name == "camweb").unwrap();
     assert_eq!(
         &web.exec[..3],
