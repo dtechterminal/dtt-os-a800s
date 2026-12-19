@@ -56,6 +56,16 @@ if [ "$DTT_LAB_GPS_MUX" = 1 ] && [ "$DTT_DEBUG_LAB" != 1 ]; then
 	echo "DTT_LAB_GPS_MUX needs DTT_DEBUG_LAB_DIR" >&2
 	exit 2
 fi
+# recorderd records in place of cardv (lab images only, os/README.md "Debug image: lab access").
+DTT_LAB_RECORDER=${DTT_LAB_RECORDER:-0}
+if [ "$DTT_LAB_RECORDER" = 1 ] && [ "$DTT_DEBUG_LAB" != 1 ]; then
+	echo "DTT_LAB_RECORDER needs DTT_DEBUG_LAB_DIR" >&2
+	exit 2
+fi
+if [ "$DTT_LAB_RECORDER" = 1 ] && [ "$DTT_LAB_GPS_MUX" = 1 ]; then
+	echo "DTT_LAB_RECORDER and DTT_LAB_GPS_MUX exclude each other (no cardv to give the mux to)" >&2
+	exit 2
+fi
 
 docker build -q -t "$IMAGE" docker >/dev/null
 docker volume create "$VOLUME" >/dev/null
@@ -75,4 +85,5 @@ docker run --rm \
 	-e DTT_DEBUG_SDLOG="${DTT_DEBUG_SDLOG:-0}" \
 	-e DTT_DEBUG_LAB="$DTT_DEBUG_LAB" \
 	-e DTT_LAB_GPS_MUX="$DTT_LAB_GPS_MUX" \
+	-e DTT_LAB_RECORDER="$DTT_LAB_RECORDER" \
 	"$IMAGE" sh /os/docker/inside.sh

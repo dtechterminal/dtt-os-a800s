@@ -444,7 +444,8 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
   4K redraw. The performance overlay (G-circle, lap timer) is not built yet.
 - **Never after a killed cardv in the same boot** (CAMERA-ISSUES R8): the first bench run with
   regions (run20) hit a kernel BUG in mi_rgn and the board reset. Burn-in is tested only in a
-  boot where cardv never ran, i.e. a lab image that starts recorderd instead of cardv.
+  boot where cardv never ran: a lab image built with `DTT_LAB_RECORDER=1` (os/README.md "Debug
+  image: lab access"), which runs recorderd from `/mnt/mmc/dtt-lab/recorderd` in cardv's place.
 
 ### Cutover: what can go once recorderd replaces cardv
 
@@ -479,7 +480,11 @@ own device attributes, read live: 16 kHz, 16 bit, mono, frames of 1024 samples. 
 is picked by the first channel's length (2048 bytes) among divinus's Infinity6 layout and a
 2-channel variant; neither matching stops audio (with a dump) and the video records on.
 `hw-test` writes `mic.pcm` to check it. Bench, 19 Dec (run18): the device and channel start
-but `MI_AI_GetFrame` returns no frame in 20 s; cardv's further AI set-up (open) is missing.
+but `MI_AI_GetFrame` returned no frame in 20 s: the output port had no user depth
+(`usrDepth 0`, `TotalReadFrmCnt 0`). cardv's sequence (disassembly: `audioInOpen`,
+`initAudioEncoder`) is `MI_AI_InitDev(NULL)`, `SetPubAttr`, `GetPubAttr`, `Enable`,
+`MI_SYS_SetChnOutputPortDepth`, `EnableChn`, then optional resampling, VQE and
+`SetVqeVolume`; recorderd now does the same up to `EnableChn` (depth 4 of 8). Not yet rerun.
 Teardown runs only after a successful start: disabling a device that was never enabled
 segfaults libmi_ai (run15/run16). The stock firmware encodes AAC with fdk-aac, whose licence is not MIT, Apache or BSD, so it
 cannot be used. recorderd records PCM (`sowt`, 16 kHz mono, about 256 kbit/s) by default on the

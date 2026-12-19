@@ -159,6 +159,8 @@ mi_api! {
     MI_ISP_IQ_GetColorToGray(u32, *mut c_void);
     MI_ISP_IQ_SetColorToGray(u32, *const c_void);
     // AI
+    MI_AI_InitDev(*const c_void);
+    MI_AI_DeInitDev();
     MI_AI_GetPubAttr(u32, *mut c_void);
     MI_AI_SetPubAttr(u32, *const AiAttr);
     MI_AI_Enable(u32);
