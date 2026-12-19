@@ -6,11 +6,16 @@
 # Then runs recorderd from the card, copied to RAM first so the card can go away under it.
 # The binary is not in the image (slot size); an image without one on the card has no
 # recorder and says so here, and SSH still works.
+#
+# Lab rule (docs/CAMERA-ISSUES.md R12): the card holds the owner's footage, so recorderd
+# records under /mnt/mmc/dtt-test/, never the card root, until the owner says otherwise. A
+# recorderd before the R12 fix deleted 566 of cardv's clips from the card root.
 MARKER=/run/dtt/vendor-bringup.done
 BRINGUP=/customer/.vendor/bringup.sh
 CARD=/dev/mmcblk0p1
 SRC=/mnt/mmc/dtt-lab/recorderd
 BIN=/run/dtt/recorderd
+SD=/mnt/mmc/dtt-test/lab-recorder
 
 if [ ! -e "$MARKER" ]; then
 	echo "lab-recorderd: vendor bring-up $BRINGUP"
@@ -30,4 +35,6 @@ done
 cp "$SRC" "$BIN.new" && chmod 755 "$BIN.new" && mv "$BIN.new" "$BIN" ||
 	{ echo "lab-recorderd: cannot copy $SRC"; exit 1; }
 echo "lab-recorderd: $(md5sum "$BIN" | cut -d' ' -f1) $SRC"
-exec "$BIN" run --sd /mnt/mmc --data /data --socket /tmp/recorderd.sock
+mkdir -p "$SD" || { echo "lab-recorderd: cannot create $SD"; exit 1; }
+echo "lab-recorderd: recording into $SD (lab rule: never the card root)"
+exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock
