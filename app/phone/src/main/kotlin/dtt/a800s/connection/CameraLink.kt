@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.StateFlow
  * for it in the emulator, where there is no camera hotspot to find.
  */
 interface CameraLink {
+    /** The phone's Wi-Fi: [ConnectionManager] waits instead of joining while it is off. */
+    val radio: StateFlow<WifiRadio>
+
     /**
      * CDM association (API §3.2 step 3): exactly the SSID and BSSID from the QR code, or any DTT
      * camera for the typed fallback. For an exact target, an association this app already holds

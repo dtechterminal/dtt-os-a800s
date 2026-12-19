@@ -1,5 +1,7 @@
 package dtt.a800s.ui.home
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -91,6 +93,7 @@ import dtt.a800s.camera.PowerSource
 import dtt.a800s.camera.RecordingState
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.WifiOffWords
 import dtt.a800s.live.LivePlayer
 import dtt.a800s.ui.common.BigButton
 import dtt.a800s.ui.common.BlobIcon
@@ -222,7 +225,11 @@ private fun connectionLine(ui: HomeUi): String = when (val c = ui.connection) {
         else -> "Connected"
     }
     is ConnectionState.Connecting -> "Connecting…"
-    is ConnectionState.Disconnected -> if (c.needsPairing) "Removed from the camera" else c.lastSeen?.let { "Not connected · last seen ${Format.time(it)}" } ?: "Not connected"
+    is ConnectionState.Disconnected -> when {
+        c.needsPairing -> "Removed from the camera"
+        c.wifiOff -> "Not connected · ${WifiOffWords.SHORT}"
+        else -> c.lastSeen?.let { "Not connected · last seen ${Format.time(it)}" } ?: "Not connected"
+    }
     ConnectionState.NotPaired -> "Not paired"
 }
 
@@ -360,6 +367,12 @@ private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit
                 ConnectionState.NotPaired -> NotConnected("No camera paired yet.", "Pair camera", nav.pair)
                 is ConnectionState.Disconnected -> if (ui.connection.needsPairing) {
                     NotConnected("This phone was removed from the camera. Pair it again to use the camera.", "Pair again", nav.pair)
+                } else if (ui.connection.wifiOff) {
+                    // A34: joining can't work; the app waits and connects once Wi-Fi is on.
+                    val context = LocalContext.current
+                    NotConnected(WifiOffWords.detail(ui.connection.hotspotOn), WifiOffWords.ACTION) {
+                        context.startActivity(Intent(Settings.Panel.ACTION_WIFI))
+                    }
                 } else {
                     NotConnected("The camera isn't in range, or it is off.", "Connect", vm::reconnect)
                 }
