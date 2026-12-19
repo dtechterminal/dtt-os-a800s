@@ -571,18 +571,18 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 
 - `GET /api/v1/gps` → `[{"name": "GPSData000001.txt", "size_bytes": 53000, "modified_at": "…"}]`, newest first.
 - Raw log: `GET /api/v1/media/GPSData000001.txt` (Range supported). Trips, maps and G-force are computed on the phone from raw logs (PLAN §7).
-- `GET /api/v1/gps/{name}/points?max=5000` → `[{"t": 1797584400, "lat": 52.52, "lon": 13.405, "speed": 40, "heading": 45}]`, parsed with the v1 line rules and evenly downsampled. This is for the web UI.
+- `GET /api/v1/gps/{name}/points?max=5000` → `[{"t": 1797584400, "lat": 52.52, "lon": 13.405, "speed": 36.0, "heading": 270.12}]`, parsed with the v1 line rules and evenly downsampled: `t` UTC Unix seconds, `speed` km/h, `heading` degrees from north. This is for the web UI.
 
-Line format (stock, per the Go camweb's `gps.go`): a `$V0n` header, then `ts,status,lat,lon,speed,heading,a1,a2,a3,clip,0,0,0`. v1 line rules (vectors `gps_lines.json`, with the Go camweb's current result next to each):
+Line format (stock; checked on the owner's A800S, Q8): a `$V0n` header, then `ts,status,lat,lon,heading,speed,a1,a2,a3,clip,0,0,0` (`"%lld,%c,%f,%f,%d,%d,%.2f,%.2f,%.2f,%s,0,0,0"`). `ts` is UTC Unix seconds from the GPS, column 5 the heading in 0.01° (0–35999) and column 6 the speed in cm/s. The Go camweb's `gps.go` named columns 5 and 6 `speed,heading`; that was wrong. v1 line rules (vectors `gps_lines.json`, with the Go camweb's result next to each):
 - Trim spaces. Skip empty lines and `$` headers. Require at least 6 fields.
 - `status` must be `A`.
 - `ts` must be 1–12 digits.
 - `lat`/`lon` must be plain decimals and not both 0.
 - A value above 90 (latitude) or 180 (longitude) is read as NMEA `ddmm.mmmm`, using the camweb heuristic. After conversion, values outside ±90/±180 are rejected.
-- `speed`/`heading`/`a1–a3` are numbers, or `null` when invalid.
+- Columns 5, 6 and `a1–a3` are numbers, or `null` when invalid. The parser converts at once: `heading` = column 5 / 100 (degrees), `speed` = column 6 × 0.036 (km/h, computed as × 36 / 1000). Nothing after the parser sees the raw columns.
 - `clip` is set when field 10 is a valid clip name.
-- Differences from the Go camweb: it treats a bad `ts` as 0, accepts exponent notation, keeps out-of-range values and turns invalid speed into 0.
-- The heuristic misreads `ddmm` values within about 1° of the equator or 2° of the prime meridian. The units of `ts` (UTC or local) and `speed`, and the meaning of `a1–a3`, need a Phase 0 sample (Q8).
+- Differences from the Go camweb: it treats a bad `ts` as 0, accepts exponent notation, keeps out-of-range values, turns invalid speed into 0 and passes columns 5 and 6 on raw under swapped names.
+- The heuristic misreads `ddmm` values within about 1° of the equator or 2° of the prime meridian. The meaning of `a1–a3` needs a Phase 0 sample (Q8).
 
 ---
 
@@ -882,7 +882,7 @@ Decided 18 Dec 2026 under the owner's blanket approval, taking each recommendati
 | Q9 Phase 1 clock | Phase 1 (stock `cardv`) keeps local time in the system clock and camweb converts. Our OS moves to UTC with `recorderd` in Phase 2. |
 
 Still open, waiting for Phase 0 data from a real card:
-- **Q8 GPS log.** Units of `ts` (UTC or local) and `speed`, the meaning of columns 7–9, and whether coordinates are decimal degrees or NMEA (the camweb mock writes degrees; its test uses `ddmm`). Lab answer (owner's A800S, 19 Dec 2026, CAMERA-ISSUES A20): `ts` is UTC Unix seconds from the GPS; column 5 (`speed` above) is the heading in 0.01° and column 6 (`heading` above) the speed in cm/s, checked against the burnt-in speed of seven clips. The app converts in its core mapping; the field names here, in dtt-core and in camweb are not changed yet. Columns 7–9 still unknown.
+- **Q8 GPS log.** Units of `ts` (UTC or local) and `speed`, the meaning of columns 7–9, and whether coordinates are decimal degrees or NMEA (the camweb mock writes degrees; its test uses `ddmm`). Lab answer (owner's A800S, 19 Dec 2026, CAMERA-ISSUES A20): `ts` is UTC Unix seconds from the GPS; column 5 is the heading in 0.01° and column 6 the speed in cm/s (the Go camweb had them as `speed,heading`), checked against the burnt-in speed of seven clips. §8.6, dtt-core's parser (and so camweb's `/gps/{name}/points`, the app and recorderd's log writer) follow it: points carry `heading` in degrees and `speed` in km/h. Columns 7–9 still unknown.
 - **Q10 Clip type codes.** `NO`/`EV`/`PA`/`TL`/`PH` come from the camweb mock. Confirm them from a real card.
 
 ---

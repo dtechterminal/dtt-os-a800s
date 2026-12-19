@@ -142,8 +142,9 @@ Each repair is one `recover` activity entry.
 - **Clock**: recorderd keeps UTC. Until the clock is valid (`time` from camweb, or ntp), the
   first GPS fix sets it; GPS time is also recorded beside the camera clock in every manifest and
   in activity entries (`gps_at`).
-- **GPS log**: `GPSData<n>.txt` in the stock line format (CONTRACTS "GPS log"), one line per
-  second with a fix; `a1`–`a3` are the strongest G-sensor reading in that second. Retention by
+- **GPS log**: `GPSData<n>.txt` in the stock line format and units (CONTRACTS "GPS log": column 5
+  the heading in 0.01°, column 6 the speed in cm/s, `ts` UTC), one line per second with a fix;
+  `a1`–`a3` are the strongest G-sensor reading in that second. Retention by
   `gps_log_days`.
 
 ## D18: the rear camera never turns off on its own
@@ -348,8 +349,8 @@ All already in the workspace lockfile; versions checked as latest stable on crat
 
 ## Open questions
 
-- G-sensor thresholds and axes, GPS log units (API.md Q8), and the G-sensor's real sample rate:
-  Phase 0 traces.
+- G-sensor thresholds and axes, the GPS log's columns 7–9 on the stock camera (API.md Q8), and
+  the G-sensor's real sample rate: Phase 0 traces.
 - FAT and fsync on this kernel's SD driver: whether `fdatasync` every 2 fragments holds the
   latency budget at 53 Mbit/s, and which I/O scheduler is in use (ioprio needs CFQ/BFQ).
 - VENC headroom for a rear low-res stream (API.md Q7) and for 4K30 + rear + low-res + JPEG at

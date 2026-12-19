@@ -193,10 +193,11 @@ class CoreMappingTest {
         val p = CoreMapping.gpsPoint(GpsPoint(1_766_000_000, 12.97, 77.59, null, null, listOf(0.1, null, null), null))
         assertEquals(null, p.speed)
         assertEquals(null, p.heading)
-        // A800S line `…,8282,564,…` (lab): heading 82.82°, 564 cm/s; the video read 20 km/h.
-        val a800s = CoreMapping.gpsPoint(GpsPoint(1_797_154_509, 12.97, 77.59, 8282.0, 564.0, emptyList(), null))
-        assertEquals(20.3, a800s.speed!!, 0.01)
-        assertEquals(82.82, a800s.heading!!, 0.001)
+        // Core has converted the A800S line `…,8282,564,…` (lab; the video read 20 km/h) to
+        // 20.304 km/h and 82.82°: the mapping passes them on unchanged (one conversion only).
+        val a800s = CoreMapping.gpsPoint(GpsPoint(1_797_154_509, 12.97, 77.59, 20.304, 82.82, emptyList(), null))
+        assertEquals(20.304, a800s.speed)
+        assertEquals(82.82, a800s.heading)
         val h = CoreMapping.history(HistoryEntry("2026-12-17T04:47:42Z", Event(9u, EventKind.Gsensor(1.1, true, listOf("c")))))
         assertEquals(9L, h.historyId)
         assertEquals(Instant.parse("2026-12-17T04:47:42Z"), h.time)

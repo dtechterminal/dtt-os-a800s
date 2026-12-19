@@ -294,7 +294,7 @@ fn gps_line_vectors() {
     let v = load("gps_lines.json");
     let tol = v["float_tolerance"].as_f64().unwrap();
     let cases = arr(&v["cases"]);
-    assert_eq!(cases.len(), 20);
+    assert_eq!(cases.len(), 23);
     for c in cases {
         let line = s(&c["line"]);
         let want = &c["v1"];

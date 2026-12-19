@@ -216,9 +216,15 @@ fn files_listing_delete_and_gps() {
         .expect("points");
     let pts = pts.as_array().expect("points");
     assert_eq!(pts.len(), 10);
+    // The mock log's first line has column 5 = 4500 (0.01°) and column 6 = 1000 (cm/s): the
+    // points carry degrees and km/h.
     assert_eq!(
-        (pts[0]["lat"].clone(), pts[0]["speed"].clone()),
-        (json!(52.52), json!(40.0))
+        (
+            pts[0]["lat"].clone(),
+            pts[0]["speed"].clone(),
+            pts[0]["heading"].clone()
+        ),
+        (json!(52.52), json!(36.0), json!(45.0))
     );
     let e = c
         .call_json("GET", &["gps", "nope.txt", "points"], &[], None)

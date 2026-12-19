@@ -147,11 +147,10 @@ impl GpsState {
 }
 
 /// One `GPSData*.txt` line in the stock format
-/// `"%lld,%c,%f,%f,%d,%d,%.2f,%.2f,%.2f,%s,0,0,0"`.
-///
-/// Our choices while Q8 is open: `ts` UTC Unix seconds, decimal degrees, speed in km/h,
-/// heading in degrees, `a1–a3` the G-sensor x, y, z (g) of the strongest reading in that second, `clip` the front clip
-/// name being written.
+/// `"%lld,%c,%f,%f,%d,%d,%.2f,%.2f,%.2f,%s,0,0,0"`, in the A800S's units (API.md Q8,
+/// CAMERA-ISSUES A20): `ts` UTC Unix seconds, decimal degrees, column 5 the heading in 0.01°
+/// (0–35999), column 6 the speed in cm/s. Our choices: `a1–a3` the G-sensor x, y, z (g) of the
+/// strongest reading in that second, `clip` the front clip name being written.
 pub fn log_line(
     utc_s: i64,
     lat: f64,
@@ -163,8 +162,8 @@ pub fn log_line(
 ) -> String {
     format!(
         "{utc_s},A,{lat:.6},{lon:.6},{},{},{:.2},{:.2},{:.2},{clip},0,0,0\n",
-        (speed_mps * 3.6).round() as i64,
-        heading.round() as i64,
+        ((heading.rem_euclid(360.0) * 100.0).round() as i64).rem_euclid(36_000),
+        (speed_mps * 100.0).round() as i64,
         g[0],
         g[1],
         g[2]
@@ -293,16 +292,19 @@ mod tests {
             1_797_584_400,
             52.52,
             13.405,
-            11.112,
-            45.0,
+            10.0,
+            270.12,
             [0.01, -0.02, 1.0],
             "NO20261218-101500-000101F.mp4",
         );
+        // 10 m/s = 1000 cm/s in column 6, 270.12° = 27012 in column 5, as cardv writes them.
+        assert!(line.contains(",27012,1000,"), "{line}");
         match dtt_core::media::parse_gps_line(&line) {
             dtt_core::media::GpsLine::Point { point } => {
                 assert_eq!(point.t, 1_797_584_400);
                 assert!((point.lat - 52.52).abs() < 1e-6);
-                assert_eq!(point.speed, Some(40.0));
+                assert_eq!(point.speed, Some(36.0));
+                assert_eq!(point.heading, Some(270.12));
                 assert_eq!(point.clip.as_deref(), Some("NO20261218-101500-000101F.mp4"));
             }
             other => panic!("{other:?}"),

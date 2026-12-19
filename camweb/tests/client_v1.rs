@@ -449,7 +449,7 @@ fn gps_logs_points_and_phone_side_parse() {
     assert_eq!(full.len(), 300);
     assert_eq!(
         (full[0].lat, full[0].lon, full[0].speed),
-        (52.52, 13.405, Some(40.0))
+        (52.52, 13.405, Some(36.0))
     );
     assert_eq!(full[0].heading, Some(45.0));
     assert_eq!(

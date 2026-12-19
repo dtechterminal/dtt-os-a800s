@@ -17,6 +17,7 @@ import org.testng.annotations.AfterClass
 import org.testng.annotations.BeforeClass
 import org.testng.annotations.Test
 import uniffi.dtt_core.parseClipName
+import uniffi.dtt_core.parseGpsLog
 import uniffi.dtt_core.reconnectDelayMs
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -105,6 +106,14 @@ class CoreHostSmokeTest {
     fun freeFunctionsLoad() {
         assertEquals(listOf(1_000uL, 2_000uL, 4_000uL, 8_000uL, 15_000uL), (0u..4u).map { reconnectDelayMs(it) })
         assertEquals("Event/EV20261217-101642-000201", parseClipName("EV20261217-101642-000201F.mp4").clipId)
+    }
+
+    @Test
+    fun gpsColumnsConvertedOnceThroughCore() {
+        // Column 5 = heading in 0.01°, column 6 = speed in cm/s: core converts, the mapping doesn't.
+        val p = parseGpsLog("\$V02\n1797584400,A,12.971600,77.594600,27012,1000,0,0,0,x,0,0,0\n").map(CoreMapping::gpsPoint).single()
+        assertEquals(36.0, p.speed)
+        assertEquals(270.12, p.heading)
     }
 
     @Test
