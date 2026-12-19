@@ -192,7 +192,8 @@ nice = 19
 # on demand, never at boot. camweb asks `start:perfd` when the app opens Performance (an
 # events connection with ?performance=1) or calls a Performance endpoint, and drops its
 # subscription a minute after the last use unless a test is armed or a lap session is open.
-# perfd exits 0 after 120 s with no client, hold, test or lap session, and
+# perfd exits 0 after 120 s with no hold, test or lap session (a subscription alone, such as
+# the shell's feed, does not keep it; camweb and the shell hold it while Performance shows), and
 # `restart = "on-failure"` leaves it stopped until it is asked for again.
 # --sidecars off: per-clip telemetry sidecars would need perfd running whenever cardv records,
 # that is always on; they stay off until cardv's tolerance of .tlm folders inside its

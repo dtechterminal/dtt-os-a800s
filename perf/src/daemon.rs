@@ -70,8 +70,8 @@ pub struct Opts {
     /// Group given to our socket (from `/etc/group`), e.g. `dtt-ctl`.
     pub socket_group: Option<String>,
     /// On demand (supervisor `start:perfd`): [`Daemon::run`] returns once nothing has needed
-    /// perfd for this many seconds: no client connected, no hold, no armed or running test,
-    /// no lap session. 0: never.
+    /// perfd for this many seconds ([`Daemon::busy`]): no hold, no armed or running test, no
+    /// lap session. Subscribed clients alone do not keep it. 0: never.
     pub idle_exit_s: u64,
 }
 
@@ -1242,13 +1242,13 @@ impl Daemon {
         self.clients_io(fds[0].revents != 0);
     }
 
-    /// Whether anything needs perfd now: a client (camweb's subscription), a hold, an armed
-    /// or running test, a lap session, or a lap waiting to be saved.
+    /// Whether anything needs perfd now: a hold, an armed or running test, a lap session, or
+    /// a lap waiting to be saved. Connected clients do not count: the screen (shell) stays
+    /// subscribed for as long as it runs and reconnects every 2 s, so a subscription alone
+    /// would keep an on-demand perfd forever. Whoever shows Performance holds it (`hold`,
+    /// renewed every 10 s: camweb while the app looks, the shell while its screen shows).
     pub fn busy(&self) -> bool {
-        !self.clients.is_empty()
-            || !self.holds.is_empty()
-            || self.engine.wants_sensors()
-            || self.pending_lap.is_some()
+        !self.holds.is_empty() || self.engine.wants_sensors() || self.pending_lap.is_some()
     }
 
     /// Runs until `stop` is set, or with `idle_exit_s` until [`Daemon::busy`] has been false

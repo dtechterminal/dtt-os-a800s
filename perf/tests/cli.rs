@@ -113,7 +113,15 @@ fn idle_exit_and_ctl() {
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(1), "an error reply exits 1");
-    // A subscriber keeps it running past the idle time.
+    // A hold keeps it running past the idle time; a subscriber alone does not (the screen's
+    // feed stays subscribed for as long as the shell runs).
+    let o = Command::new(exe)
+        .args(["ctl", "--socket"])
+        .arg(&sock)
+        .args(["hold", "x", "30"])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
     let mut s = UnixStream::connect(&sock).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     writeln!(s, "subscribe").unwrap();
@@ -123,8 +131,14 @@ fn idle_exit_and_ctl() {
         .unwrap();
     assert!(line.contains("snapshot"), "{line}");
     std::thread::sleep(Duration::from_secs(4));
-    assert!(child.try_wait().unwrap().is_none(), "exited with a client");
-    drop(s);
+    assert!(child.try_wait().unwrap().is_none(), "exited with a hold");
+    let o = Command::new(exe)
+        .args(["ctl", "--socket"])
+        .arg(&sock)
+        .args(["release", "x"])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
     let end = Instant::now() + Duration::from_secs(8);
     let status = loop {
         if let Some(st) = child.try_wait().unwrap() {
@@ -132,10 +146,11 @@ fn idle_exit_and_ctl() {
         }
         if Instant::now() > end {
             let _ = child.kill();
-            panic!("still running 8 s after its last client left");
+            panic!("still running 8 s after its hold was released (subscriber still there)");
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    drop(s);
     let err = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
     assert!(status.success(), "{err}");
     assert!(err.contains("idle for 2 s, exiting"), "{err}");
