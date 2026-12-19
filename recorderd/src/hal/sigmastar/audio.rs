@@ -9,13 +9,14 @@
 //! field whose value is known in advance: the first channel's length, 2048 bytes (1024
 //! samples × 2). Candidates are divinus's Infinity6 layout (16-channel arrays) and a 2-channel
 //! variant; a frame that matches neither stops audio with a dump of its first bytes, and the
-//! video records on.
+//! video records on. cardv's own frame reader takes the length at offset 84 (`ApkAudioTestGetFrame`,
+//! `ldr r2, [r4, #84]`), the divinus layout, which is tried first.
 
 use std::ffi::c_void;
 use std::io;
 
 use super::api::{Api, check};
-use super::types::AiAttr;
+use super::types::{AiAttr, ChnPort, module};
 use crate::hal::{AudioCodec, AudioConfig, AudioFrame, AudioSource, Clock};
 
 /// Device and channel.
@@ -27,6 +28,10 @@ const SAMPLES: u32 = 1024;
 pub const RATE: u32 = 16_000;
 /// Bytes the frame buffers hold (the largest candidate layout needs 284).
 const FRAME_BUF: usize = 2048;
+/// Frames MI_SYS keeps for `MI_AI_GetFrame` and in all (64 ms each: 256 ms of slack). Without
+/// a user depth the device reads nothing (run18: `usrDepth 0`, `TotalReadFrmCnt 0`).
+const USER_DEPTH: u32 = 4;
+const BUF_DEPTH: u32 = 8;
 
 /// cardv's AI device attributes.
 fn attr() -> AiAttr {
@@ -84,15 +89,37 @@ fn pick_layout(frame: &[u8], bytes: u32) -> Option<Layout> {
 /// device this process never enabled crashed libmi_ai on the camera: run15/run16).
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Starts capture on device 0, channel 0.
+/// Starts capture on device 0, channel 0, in cardv's order (`audioInOpen`,
+/// `MI_AudioEncoder::initAudioEncoder`): `MI_AI_InitDev(NULL)`, attributes, enable, the
+/// channel's output depth, then the channel.
 pub fn start(a: &Api) -> io::Result<()> {
     let at = attr();
-    // SAFETY: valid structure; plain calls.
+    let out = ChnPort {
+        module: module::AI,
+        dev: DEV,
+        chn: CHN,
+        port: 0,
+    };
+    // SAFETY: valid structures; NULL is what cardv passes to MI_AI_InitDev; plain calls.
     unsafe {
-        check("MI_AI_SetPubAttr", (a.MI_AI_SetPubAttr)(DEV, &at))?;
-        check("MI_AI_Enable", (a.MI_AI_Enable)(DEV))?;
-        if let Err(e) = check("MI_AI_EnableChn", (a.MI_AI_EnableChn)(DEV, CHN)) {
+        check("MI_AI_InitDev", (a.MI_AI_InitDev)(std::ptr::null()))?;
+        let undo_dev = || {
+            (a.MI_AI_DeInitDev)();
+        };
+        if let Err(e) = check("MI_AI_SetPubAttr", (a.MI_AI_SetPubAttr)(DEV, &at))
+            .and_then(|()| check("MI_AI_Enable", (a.MI_AI_Enable)(DEV)))
+        {
+            undo_dev();
+            return Err(e);
+        }
+        if let Err(e) = check(
+            "MI_SYS_SetChnOutputPortDepth",
+            (a.MI_SYS_SetChnOutputPortDepth)(&out, USER_DEPTH, BUF_DEPTH),
+        )
+        .and_then(|()| check("MI_AI_EnableChn", (a.MI_AI_EnableChn)(DEV, CHN)))
+        {
             (a.MI_AI_Disable)(DEV);
+            undo_dev();
             return Err(e);
         }
     }
@@ -109,6 +136,7 @@ pub fn stop(a: &Api) {
     unsafe {
         (a.MI_AI_DisableChn)(DEV, CHN);
         (a.MI_AI_Disable)(DEV);
+        (a.MI_AI_DeInitDev)();
     }
 }
 
