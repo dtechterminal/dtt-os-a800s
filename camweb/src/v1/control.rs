@@ -196,11 +196,11 @@ fn on_off_str(on: bool) -> &'static str {
 }
 
 /// The clip watermark ([`watermark`]): cardv reads it only when it starts, so `apply` is
-/// `restart` and camweb restarts the recorder itself.
+/// `restart`: it takes effect the next time the camera starts.
 fn watermark_schema() -> Value {
     json!({
         "id": watermark::SETTING, "group": "Watermark", "label": "DTT OS logo on clips",
-        "help": "The DTT OS logo in the corner of every clip. A change restarts the recorder: recording stops for a few seconds.",
+        "help": "The DTT OS logo in the corner of every clip. A change takes effect the next time the camera starts.",
         "type": "enum", "options": [{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}],
         "apply": "restart",
     })
@@ -303,7 +303,7 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
             s.v1.lock().prefs.web_on_home_wifi = val == "ON";
             s.v1.save_prefs();
         } else if id == watermark::SETTING {
-            watermark::set(&s.v1, val == "ON").map_err(super::http::internal)?;
+            watermark::set(&s.v1.cfg.data_dir, val == "ON").map_err(super::http::internal)?;
             applied.insert(id.into(), "restart".into());
             continue;
         } else {

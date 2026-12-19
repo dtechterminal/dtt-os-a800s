@@ -5,7 +5,8 @@
 # image links those names into /run/dtt/watermark (tools/fwpack). This points that at the DTT OS
 # logo (/usr/share/dtt/watermark/dtt) or at blank bitmaps (.../off), as camweb's setting
 # `watermark` says (/data/camweb/watermark: `off`; anything else or no file: the logo).
-# cardv reads the bitmaps when it starts, so camweb restarts cardv after a change.
+# cardv reads the bitmaps only when it starts, so a change takes effect at the next camera start
+# (camweb does not restart cardv: docs/CAMERA-ISSUES.md R4).
 set=dtt
 [ "$(cat /data/camweb/watermark 2>/dev/null)" = off ] && set=off
 mkdir -p /run/dtt

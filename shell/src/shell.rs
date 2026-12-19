@@ -956,8 +956,8 @@ impl Shell {
         }
     }
 
-    /// camweb stores the choice and restarts the recorder (cardv reads the logo only when it
-    /// starts), so recording stops for a few seconds.
+    /// camweb stores the choice; cardv reads the logo only when it starts, so it takes effect
+    /// the next time the camera starts.
     fn toggle_watermark(&mut self) {
         let Some(on) = self.watermark else {
             self.toast(Tone::Amber, Icon::Warning, "Web service not available");
@@ -971,9 +971,9 @@ impl Shell {
                     Tone::Neutral,
                     Icon::DttMark,
                     if on {
-                        "Logo off. Recorder restarting"
+                        "Logo off from the next start"
                     } else {
-                        "Logo on. Recorder restarting"
+                        "Logo on from the next start"
                     },
                 );
             }
@@ -2111,7 +2111,7 @@ mod tests {
     }
 
     /// Recording page: the DTT OS logo row reads camweb's `watermark` when the page opens and
-    /// toggles it; camweb restarts the recorder. Without camweb the row says so.
+    /// toggles it (applied at the next camera start). Without camweb the row says so.
     #[test]
     fn watermark_row_toggles_through_camweb() {
         let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
@@ -2129,7 +2129,7 @@ mod tests {
         assert!(!s.fakes.borrow().watermark);
         assert_eq!(
             s.shell.toast.as_ref().map(|t| t.0.text.as_str()),
-            Some("Logo off. Recorder restarting")
+            Some("Logo off from the next start")
         );
         s.shell.row_action(RowAction::Watermark);
         assert!(s.fakes.borrow().watermark);

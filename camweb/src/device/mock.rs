@@ -225,11 +225,6 @@ impl Device for MockDevice {
         Ok(())
     }
 
-    fn restart_recorder(&self) -> DevResult<()> {
-        self.log("restart recorder");
-        Ok(())
-    }
-
     fn sd_root(&self) -> &Path {
         &self.sd
     }

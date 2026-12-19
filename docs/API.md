@@ -672,8 +672,8 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 
 - Atomic: every value is validated first. Any invalid value means 400 `invalid_value` (or `unknown_setting`), with `details.errors` listing the failures, and nothing is applied.
 - Setting ids are opaque. Clients render forms only from the schema. In Phase 1 the ids are the stock property names from the Go camweb's `settings.go`. From Phase 2, `recorderd`/`powerd` define their own ids, and the schema carries them, so clients need no change.
-- `apply` tells whether a change takes effect live or after a restart. For `restart` settings the camera restarts what is needed itself; recording stops for a few seconds.
-- `watermark` (group `Watermark`, `ON`/`OFF`, default `ON`, `apply: restart`): the DTT OS logo in the corner of every clip, front and rear; `OFF` leaves clips without a logo. The recorder reads it only when it starts, so a change restarts the recorder (front and rear stop together for a few seconds, then record again). dtt-core: `SETTING_WATERMARK`, `watermark_on()`, `set_watermark(on)`.
+- `apply` tells whether a change takes effect live or after a restart. In Phase 1 a `restart` setting takes effect the next time the camera starts; nothing restarts on its own (restarting the stock recorder within a boot is not safe, CAMERA-ISSUES R4).
+- `watermark` (group `Watermark`, `ON`/`OFF`, default `ON`, `apply: restart`): the DTT OS logo in the corner of every clip, front and rear; `OFF` leaves clips without a logo. The stock recorder reads it only when it starts, so a change takes effect the next time the camera starts. dtt-core: `SETTING_WATERMARK`, `watermark_on()`, `set_watermark(on)`.
 - There are no driver-assistance settings (ADAS, lane departure, forward collision, car-ahead-moved): the camera's ADAS is not used.
 
 ### 10.2 Actions

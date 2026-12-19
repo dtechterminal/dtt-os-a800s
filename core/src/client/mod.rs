@@ -71,7 +71,8 @@ pub const UPDATE_CHUNK_BYTES: usize = 4 << 20;
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The clip watermark setting's id (API.md §10.1): `ON` puts the DTT OS logo on every clip,
-/// `OFF` leaves clips blank. Its `apply` is `restart`: camweb restarts the recorder.
+/// `OFF` leaves clips blank. Its `apply` is `restart`: it takes effect the next time the camera
+/// starts.
 pub const SETTING_WATERMARK: &str = "watermark";
 
 /// Where and how to reach the camera.
@@ -1023,8 +1024,7 @@ impl ApiClient {
     }
 
     /// Turns the DTT OS logo on clips on or off ([`SETTING_WATERMARK`]). Returns `applied`
-    /// (`{"watermark": "restart"}`): the camera stops recording for a few seconds while the
-    /// recorder restarts.
+    /// (`{"watermark": "restart"}`): it takes effect the next time the camera starts.
     pub fn set_watermark(&self, on: bool) -> Result<Map<String, Value>, ClientError> {
         let mut values = Map::new();
         values.insert(

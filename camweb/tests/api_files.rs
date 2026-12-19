@@ -828,15 +828,10 @@ fn settings_actions_network_update_and_factory_reset() {
             } else {
                 "live"
             }));
-    // The clip watermark: the DTT OS logo by default; a change restarts the recorder.
+    // The clip watermark: the DTT OS logo by default; a change applies at the next camera
+    // start, and camweb never restarts the recorder for it.
     assert_eq!(st.values[SETTING_WATERMARK], "ON");
     assert_eq!(c.watermark_on().expect("wm"), Some(true));
-    let restarts = || {
-        fifo()
-            .iter()
-            .filter(|l| l.ends_with("restart recorder"))
-            .count()
-    };
     assert_eq!(
         c.set_watermark(true).expect("same")[SETTING_WATERMARK],
         "restart"
@@ -844,11 +839,12 @@ fn settings_actions_network_update_and_factory_reset() {
     let applied = c.set_watermark(false).expect("off");
     assert_eq!(applied[SETTING_WATERMARK], "restart");
     assert_eq!(c.watermark_on().expect("wm"), Some(false));
-    let t0 = std::time::Instant::now();
-    while restarts() < 1 && t0.elapsed() < std::time::Duration::from_secs(5) {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert_eq!(restarts(), 1, "one restart, for the change only");
+    assert!(
+        !fifo()
+            .iter()
+            .any(|l| l.contains("restart") || l.contains("watermark")),
+        "the recorder is left alone"
+    );
     let mut wm = serde_json::Map::new();
     wm.insert(SETTING_WATERMARK.into(), json!("BLANK"));
     assert_eq!(
