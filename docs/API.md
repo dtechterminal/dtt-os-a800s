@@ -1145,7 +1145,7 @@ Ordinary settings (§10.1), group `Speed cameras`, `apply: live` (speedcamd pick
 | id | values | default |
 |---|---|---|
 | `speedcam_alerts` | `ON`, `OFF` | `ON` |
-| `speedcam_volume` | `"0"`, `"10"` … `"100"` (`"0"`: screen only, nothing is played) | `"70"` |
+| `speedcam_volume` | `"0"`, `"10"` … `"100"` (`"0"`: screen only, nothing is played). Never louder than the camera's speaker volume, and nothing is played while that is off (speedcam/README.md "Defaults pending owner") | `"70"` |
 | `speedcam_types` | `ALL`, `NO_MOBILE`, `SPEED_ONLY` (fixed and average speed only) | `ALL` |
 
 ### 18.4 What the camera says

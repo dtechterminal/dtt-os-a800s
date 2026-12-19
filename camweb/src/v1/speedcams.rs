@@ -318,6 +318,7 @@ pub fn schema() -> Vec<Value> {
                "type": "enum", "options": [{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}],
                "apply": "live"}),
         json!({"id": SETTING_VOLUME, "group": GROUP, "label": "Alert volume",
+               "help": "Never louder than the camera's speaker volume. With the speaker off, alerts are on the screen only.",
                "type": "enum", "options": volume, "apply": "live"}),
         json!({"id": SETTING_TYPES, "group": GROUP, "label": "Cameras to announce",
                "type": "enum", "options": types, "apply": "live"}),
