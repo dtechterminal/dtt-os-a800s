@@ -146,6 +146,20 @@ dtt-release verify --package dtt-os-1.2.0.dttpkg --public-key <hex>
 
 `sign` signs the manifest file it is given, verifies the signature against `--public-key` before writing `manifest.sig`, and does nothing else (no network, no payloads needed). `created_at` comes from `SOURCE_DATE_EPOCH` when set, so `prepare` is reproducible.
 
+### Dash-cam SD sets for the owner site
+
+The owner site (os.dtechterminal.com `/dashcam/`) builds the first-install `FW_DR2800.bin` in the browser from the owner's own 70mai file (D9) and a **SD set**: the slot image and the MISC pictures, signed with the same release key. Format `dtt-sdcard-set-v1` (`tools/fwpack/src/sdset.rs`): `manifest.json` names `set`, `version`, `counter`, `release_key_id`, `slot` and each `misc` picture (and optionally `app` files) with size and SHA-256; `manifest.sig` is Ed25519 (`verify_strict`) over `"dtt-sdcard-set-v1" || 0x00 || SHA-512(manifest)` (82 bytes). The context differs from update packages, so a set signature is never a package signature or the reverse. The site pins the public keys from `DTT_RELEASE_PUBKEYS` (`tools/fwpack/web/build.sh`).
+
+```sh
+dtt-release sdset-prepare --out set/ --set a800s-0.1.0 --version 0.1.0 --counter 1 --public-key <hex> \
+    --slot os/out/slot.img --misc boot0_480x854.jpg=os/board/a800s/misc/boot0_480x854.jpg ...  # all seven
+#   [--app "DTT for Android=dtt.apk"]
+dtt-release sdset-sign   --dir set/ --public-key <hex> (--key-file FILE | --ssh-agent)          # offline
+dtt-release sdset-verify --dir set/ --public-key <hex>   # what the site checks: signature, then every file
+```
+
+`set/` then holds exactly the objects for R2 `dashcam/<set>/` (webflash/SITE.md "Dash cam"). No vendor byte is in a set.
+
 ### Key options
 
 | Option | Raw Ed25519 over our message? | Notes |

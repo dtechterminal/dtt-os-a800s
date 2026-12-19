@@ -14,6 +14,7 @@ members = [
     "tools/phase0",
     "tools/firmware",
     "tools/fwpack",
+    "tools/fwpack/web",
     "tools/emu",
     "tools/voicegen",
     "updater",
@@ -63,4 +64,11 @@ opt-level = 3
 [profile.release.package.ed25519-dalek]
 opt-level = 3
 [profile.release.package.spake2]
+opt-level = 3
+# The XZ encoder that builds the vendor image (tools/fwpack, also in the browser): at the
+# size-first level it took 7.6 s for the 2.2.31ww image on an M-series Mac. Not in any
+# camera binary.
+[profile.release.package.lzma-rust2]
+opt-level = 3
+[profile.release.package.dtt-fwpack]
 opt-level = 3

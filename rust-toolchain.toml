@@ -2,4 +2,5 @@
 [toolchain]
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]
-targets = ["armv7-unknown-linux-musleabihf"]
+# wasm32: the owner site's dash-cam packer (tools/fwpack/web).
+targets = ["armv7-unknown-linux-musleabihf", "wasm32-unknown-unknown"]

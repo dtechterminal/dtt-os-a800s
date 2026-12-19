@@ -1,0 +1,26 @@
+[package]
+name = "dtt-fwpack-web"
+version = "0.1.0"
+description = "dtt-fwpack for the owner site: builds the dash cam's FW_DR2800.bin in the browser (wasm32-unknown-unknown)"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "fwpack_web"
+path = "src/lib.rs"
+# cdylib: the site's fwpack.wasm; rlib: the native tests.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Accepts the synthetic stock image and marks the wasm as a test build, which the
+# site's build script refuses. The page tests use it; releases never do.
+test-stock = ["dtt-fwpack/test-stock"]
+
+[dependencies]
+# Without `voice`: no dtt-core, nothing the site does not use.
+dtt-fwpack = { path = "..", default-features = false }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+ed25519-dalek = { version = "3.0.0", default-features = false }

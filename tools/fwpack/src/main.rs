@@ -3,10 +3,9 @@
 //! dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--misc misc.img] [--packtime YYYYMMDDhhmmss] -o FW_DR2800.bin
 //! dtt-fwpack check FW_DR2800.bin
 
-use fwpack::{image, lfs, vendor};
-use sha2::{Digest, Sha256};
+use fwpack::{image, lfs, sdcard, vendor};
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 const USAGE: &str = "usage:
   dtt-fwpack vendor STOCK_FW.bin OUTDIR [--voice PACK.dttvoice]
@@ -28,131 +27,74 @@ fn read(p: &str) -> Result<Vec<u8>, String> {
 }
 
 fn sha256(b: &[u8]) -> String {
-    image::hex_lower(&Sha256::digest(b))
+    image::sha256_hex(b)
 }
 
-/// Load a stock image and check it is one U-Boot will take.
+/// Load a stock image and check it is one U-Boot will take; say whether it is
+/// one the site accepts (`sdcard::KNOWN_STOCK`). The CLI also takes other images.
 fn stock(path: &str) -> Result<(Vec<u8>, image::Parsed), String> {
     let img = read(path)?;
-    let p = image::parse(&img)?;
-    image::check_trailer(&img)?;
-    if p.flash != "spinand" {
-        return Err(format!("flash type {:?}, expected spinand", p.flash));
+    let p = image::open_stock(&img)?;
+    match sdcard::identify_stock(&img) {
+        Ok((s, _)) => eprintln!(
+            "stock image: {} (PackTime {}), a supported version",
+            s.version, s.packtime
+        ),
+        Err(e) => eprintln!(
+            "stock image: PackTime {}: {e} (the site refuses it; this tool goes on)",
+            p.packtime
+        ),
     }
     Ok((img, p))
 }
 
-fn run(cmd: &mut Command) -> Result<(), String> {
-    let st = cmd.status().map_err(|e| format!("{cmd:?}: {e}"))?;
-    if st.success() {
-        Ok(())
-    } else {
-        Err(format!("{cmd:?} failed: {st}"))
-    }
-}
-
 fn cmd_vendor(src: &str, out: &str, voice: Option<&str>) -> Result<(), String> {
+    let voice = voice
+        .map(|path| read(path).map(|b| (path, b)))
+        .transpose()?;
+    #[cfg(feature = "voice")]
+    if let Some((path, b)) = &voice {
+        // Check the pack before any work, so a bad one fails fast.
+        vendor::check_voice(b).map_err(|e| format!("{path}: {e}"))?;
+    }
     let (img, p) = stock(src)?;
-    // Check the pack before any work, so a bad one fails fast.
-    let voice = match voice {
-        Some(path) => {
-            let b = read(path)?;
-            vendor::check_voice(&b).map_err(|e| format!("{path}: {e}"))?;
-            Some(b)
-        }
-        None => None,
-    };
     let out = Path::new(out);
-    let tree = out.join("tree");
-    if tree.exists() {
-        return Err(format!("{} exists; use an empty OUTDIR", tree.display()));
+    let tree_dir = out.join("tree");
+    if tree_dir.exists() {
+        return Err(format!(
+            "{} exists; use an empty OUTDIR",
+            tree_dir.display()
+        ));
     }
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let cust = out.join("customer.es");
-    std::fs::write(&cust, image::payload(&img, &p, "customer.es")?).map_err(|e| e.to_string())?;
-    run(Command::new("unsquashfs")
-        .arg("-q")
-        .arg("-n")
-        .arg("-d")
-        .arg(&tree)
-        .arg(&cust))?;
-    std::fs::remove_file(&cust).ok();
-    let v = tree.join(".vendor");
-    if v.exists() {
-        return Err("the stock customer already has a .vendor directory".into());
-    }
-    if std::fs::symlink_metadata(tree.join(vendor::DTT_DIR)).is_ok() {
-        return Err("the stock customer already has a .dtt directory".into());
-    }
-    let rootfs = vendor::read_cpio_gz(image::payload(&img, &p, "rootfs.es")?)?;
-    let nlib = vendor::extract_subtree(&rootfs, "lib", &v.join("lib"))?;
-    let nbc = vendor::extract_subtree(&rootfs, "bootconfig", &v.join("bootconfig"))?;
-    vendor::extract_file(&rootfs, "bin/lfs", &v.join("bin/lfs"))?;
-    let rcs = rootfs
-        .iter()
-        .find(|e| e.path.trim_start_matches("./") == "etc/init.d/rcS")
-        .map(|e| String::from_utf8_lossy(&e.data).to_string())
-        .ok_or("no /etc/init.d/rcS in the stock rootfs")?;
-    let misc = vendor::misc_mount_from_rcs(&rcs)?;
-    let demo = std::fs::read_to_string(v.join("bootconfig/demo.sh"))
-        .map_err(|e| format!("demo.sh: {e}"))?;
-    vendor::write_exec(
-        &v.join("bringup.sh"),
-        &vendor::bringup_from_demo(&demo, &misc)?,
+    let v = vendor::build(
+        &img,
+        &p,
+        voice.as_ref().map(|(_, b)| &b[..]),
+        &mut |_, _| {},
     )?;
-    let apkap = std::fs::read_to_string(tree.join("wifi/ApkAp.sh"))
-        .map_err(|e| format!("ApkAp.sh: {e}"))?;
-    vendor::write_exec(
-        &v.join("wifi-driver.sh"),
-        &vendor::wifi_driver_from_apkap(&apkap)?,
-    )?;
-    // After the two scripts: they are generated from files the strip removes.
-    let mut stripped = vendor::strip_customer(&tree)?;
-    stripped.extend(vendor::strip_bootconfig(&v.join("bootconfig"))?);
-    std::fs::write(
-        v.join("SOURCE"),
-        format!(
-            "stock image sha256 {}\nPackTime {}\n",
-            sha256(&img),
-            p.packtime
-        ),
-    )
-    .map_err(|e| e.to_string())?;
-    let voice = match &voice {
-        Some(b) => Some((vendor::add_voice(&tree, b)?, b.len())),
-        None => None,
-    };
+    // The unpacked tree, for inspection only (vendor.sqfs is built from memory).
+    v.tree.write_to(&tree_dir)?;
     let sq = out.join("vendor.sqfs");
-    let _ = std::fs::remove_file(&sq);
-    run(Command::new("mksquashfs")
-        .arg(&tree)
-        .arg(&sq)
-        .args([
-            "-comp",
-            "xz",
-            "-b",
-            "131072",
-            "-noappend",
-            "-all-root",
-            "-no-xattrs",
-        ])
-        .args(["-mkfs-time", "0", "-quiet"]))?;
-    let n = std::fs::metadata(&sq).map_err(|e| e.to_string())?.len() as usize;
+    std::fs::write(&sq, &v.sqfs).map_err(|e| format!("{}: {e}", sq.display()))?;
+    let n = v.sqfs.len();
     println!(
-        "vendor image: {} ({n} bytes, max {:#x})",
+        "vendor image: {} ({n} bytes, max {:#x}, sha256 {})",
         sq.display(),
-        image::VENDOR_MAX
+        image::VENDOR_MAX,
+        sha256(&v.sqfs)
     );
     println!("  from PackTime {} sha256 {}", p.packtime, sha256(&img));
     println!(
-        "  .vendor/lib {nlib} entries, .vendor/bootconfig {nbc} entries, bringup.sh, wifi-driver.sh"
+        "  .vendor/lib {} entries, .vendor/bootconfig {} entries, bringup.sh, wifi-driver.sh",
+        v.lib_entries, v.bootconfig_entries
     );
-    let freed: u64 = stripped.iter().map(|s| s.bytes).sum();
+    let freed: u64 = v.stripped.iter().map(|s| s.bytes).sum();
     println!(
         "  left out of the stock content: {} entries, {freed} bytes unpacked",
-        stripped.len()
+        v.stripped.len()
     );
-    for s in &stripped {
+    for s in &v.stripped {
         println!("    {:>9}  {}", s.bytes, s.path);
     }
     println!(
@@ -160,22 +102,12 @@ fn cmd_vendor(src: &str, out: &str, voice: Option<&str>) -> Result<(), String> {
         vendor::WATERMARKS.join(","),
         vendor::WATERMARK_DIR
     );
-    match &voice {
-        Some((v, len)) => println!(
-            "  {}: {:?} ({}) {} clips, {len} bytes, sha256 {}",
-            vendor::VOICE_PATH,
-            v.header.label,
-            v.header.language,
-            v.header.clips.len(),
-            v.id
+    match &v.voice {
+        Some((label, lang, clips, len, id)) => println!(
+            "  {}: {label:?} ({lang}) {clips} clips, {len} bytes, sha256 {id}",
+            vendor::VOICE_PATH
         ),
         None => println!("  no built-in voice pack (no {})", vendor::VOICE_PATH),
-    }
-    if n > image::VENDOR_MAX {
-        return Err(format!(
-            "vendor image {n:#x} bytes is over {:#x}",
-            image::VENDOR_MAX
-        ));
     }
     Ok(())
 }
@@ -214,30 +146,17 @@ fn cmd_misc(args: &[String]) -> Result<(), String> {
     };
     let (simg, sp) = stock(&get("--stock")?)?;
     let out = get("-o")?;
-    let mut files = lfs::read(image::payload(&simg, &sp, "misc.es")?)
-        .map_err(|e| format!("stock MISC: {e}"))?;
-    let mut replaced = Vec::new();
+    let mut replace = std::collections::BTreeMap::new();
     for w in args.windows(2).filter(|w| w[0] == "--file") {
         let (name, path) = w[1]
             .split_once('=')
             .ok_or_else(|| format!("--file wants NAME=PATH, got {:?}", w[1]))?;
-        if !files.contains_key(name) {
-            return Err(format!(
-                "{name} is not a stock MISC file ({})",
-                files.keys().cloned().collect::<Vec<_>>().join(", ")
-            ));
-        }
-        files.insert(name.to_string(), read(path)?);
-        replaced.push(name.to_string());
+        replace.insert(name.to_string(), read(path)?);
     }
-    if replaced.is_empty() {
+    if replace.is_empty() {
         return Err(format!("no --file given\n{USAGE}"));
     }
-    let img = lfs::build(&files)?;
-    image::check_misc(&img)?;
-    if lfs::read(&img)? != files {
-        return Err("MISC image does not read back identically".into());
-    }
+    let (img, files) = lfs::replace(image::payload(&simg, &sp, "misc.es")?, &replace)?;
     std::fs::write(&out, &img).map_err(|e| format!("{out}: {e}"))?;
     println!(
         "{out}: {} bytes, littlefs {} blocks of {:#x}, sha256 {}",
@@ -247,7 +166,7 @@ fn cmd_misc(args: &[String]) -> Result<(), String> {
         sha256(&img)
     );
     for (n, d) in &files {
-        let from = if replaced.contains(n) {
+        let from = if replace.contains_key(n) {
             "ours "
         } else {
             "stock"
@@ -318,23 +237,16 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
         packtime: &packtime,
     })?;
     // Read our own output back the way U-Boot would before writing it.
-    let p = image::parse(&img)?;
-    image::check_trailer(&img)?;
-    image::check_script(&p.script)?;
-    image::check_packtime(&p.script)?;
-    let mut want: Vec<(&str, &[u8])> = vec![
-        ("kernel.es", kernel),
-        ("rootfs.es", &slot[..]),
-        ("customer.es", &vend[..]),
-    ];
-    if let Some(m) = &misc {
-        want.push(("misc.es", m));
-    }
-    for (name, want) in want {
-        if image::payload(&img, &p, name)? != want {
-            return Err(format!("{name} does not read back identically"));
-        }
-    }
+    image::verify_packed(
+        &img,
+        &image::Inputs {
+            kernel,
+            slot: &slot,
+            vendor: &vend,
+            misc: misc.as_deref(),
+            packtime: &packtime,
+        },
+    )?;
     std::fs::write(&out, &img).map_err(|e| format!("{out}: {e}"))?;
     println!(
         "{out}: {} bytes, PackTime {packtime}, sha256 {}",

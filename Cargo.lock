@@ -639,16 +639,30 @@ name = "dtt-fwpack"
 version = "0.1.0"
 dependencies = [
  "dtt-core",
+ "ed25519-dalek",
  "flate2",
+ "lzma-rust2",
  "md-5",
+ "serde",
+ "serde_json",
  "sha2 0.11.3",
  "tempfile",
+]
+
+[[package]]
+name = "dtt-fwpack-web"
+version = "0.1.0"
+dependencies = [
+ "dtt-fwpack",
+ "ed25519-dalek",
+ "serde_json",
 ]
 
 [[package]]
 name = "dtt-release"
 version = "0.1.0"
 dependencies = [
+ "dtt-fwpack",
  "dtt-updater",
  "ed25519-dalek",
  "getrandom",
@@ -1063,6 +1077,15 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lzma-rust2"
+version = "0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+dependencies = [
+ "sha2 0.11.3",
+]
 
 [[package]]
 name = "md-5"

@@ -277,6 +277,36 @@ pub fn build(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
     Ok(img)
 }
 
+/// MISC files by name.
+pub type Files = BTreeMap<String, Vec<u8>>;
+
+/// The MISC image an update writes (`dtt-fwpack misc`, D19): the stock image's MISC files
+/// (`stock_misc`, the stock `misc.es`) with each of `replace` put in place of the stock file of
+/// that name. Every name must already be a stock MISC file. The result is checked as
+/// `pack --misc` checks it (littlefs, `config.ini` and the JPEG logo it names) and read back.
+/// Returns the image and its files.
+pub fn replace(stock_misc: &[u8], replace: &Files) -> Result<(Vec<u8>, Files), String> {
+    let mut files = read(stock_misc).map_err(|e| format!("stock MISC: {e}"))?;
+    if replace.is_empty() {
+        return Err("no MISC file to replace".into());
+    }
+    for (name, data) in replace {
+        if !files.contains_key(name) {
+            return Err(format!(
+                "{name} is not a stock MISC file ({})",
+                files.keys().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        files.insert(name.clone(), data.clone());
+    }
+    let img = build(&files)?;
+    crate::image::check_misc(&img)?;
+    if read(&img)? != files {
+        return Err("MISC image does not read back identically".into());
+    }
+    Ok((img, files))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

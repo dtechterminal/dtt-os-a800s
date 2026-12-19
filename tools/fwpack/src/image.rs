@@ -126,6 +126,53 @@ pub fn hex_lower(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+pub fn sha256_hex(b: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+    hex_lower(&Sha256::digest(b))
+}
+
+/// Parses a stock image and checks it is one U-Boot will take: the trailer, and
+/// the `spinand` flash type in the header.
+pub fn open_stock(img: &[u8]) -> Result<Parsed, String> {
+    let p = parse(img)?;
+    check_trailer(img)?;
+    if p.flash != "spinand" {
+        return Err(format!("flash type {:?}, expected spinand", p.flash));
+    }
+    Ok(p)
+}
+
+/// Reads a packed image back the way U-Boot would and checks every payload is
+/// byte for byte the input: what `dtt-fwpack pack` and the site both do before
+/// they write an image anywhere.
+pub fn verify_packed(img: &[u8], i: &Inputs) -> Result<Parsed, String> {
+    let p = parse(img)?;
+    check_trailer(img)?;
+    check_script(&p.script)?;
+    check_packtime(&p.script)?;
+    let mut want: Vec<(&str, &[u8])> = vec![
+        ("kernel.es", i.kernel),
+        ("rootfs.es", i.slot),
+        ("customer.es", i.vendor),
+    ];
+    if let Some(m) = i.misc {
+        want.push(("misc.es", m));
+    }
+    for (name, want) in want {
+        if payload(img, &p, name)? != want {
+            return Err(format!("{name} does not read back identically"));
+        }
+    }
+    if p.sections.len() != want_len(i) {
+        return Err("the image has sections it was not given".into());
+    }
+    Ok(p)
+}
+
+fn want_len(i: &Inputs) -> usize {
+    3 + usize::from(i.misc.is_some())
+}
+
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     h.windows(n.len()).position(|w| w == n)
 }
