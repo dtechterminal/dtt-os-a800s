@@ -20,8 +20,8 @@ interface CameraLink {
     suspend fun associate(ui: AssociationUi, target: AssociationTarget): Association
 
     /**
-     * This app's CDM associations. API 33+ gives ids and SSIDs; API 29–32 only the MAC addresses
-     * (id null, SSID empty).
+     * This app's CDM associations. API 33+ gives ids and SSIDs (an association without a MAC
+     * address has an empty BSSID); API 29–32 only the MAC addresses (id null, SSID empty).
      */
     fun associations(): List<Association>
 
