@@ -83,6 +83,8 @@ pub struct Fakes {
     pub clients: Vec<(String, String, String)>,
     /// Video layout requested.
     pub video: VideoLayout,
+    /// recorderd has no display: picture requests (all but `video off`) fail.
+    pub no_display: bool,
     /// Mic state.
     pub mic: bool,
     /// camweb's clip watermark (the DTT OS logo).
@@ -124,6 +126,7 @@ impl Default for Fakes {
                 ),
             ],
             video: VideoLayout::Off,
+            no_display: false,
             mic: true,
             watermark: true,
             powerd: json!({"parking.enabled": true, "parking.delay_s": 300, "parking.max_h": 24,
@@ -338,6 +341,9 @@ impl Fakes {
                 };
                 self.cam[id] = json!(v);
                 json!({"ok": true})
+            }
+            (Service::Recorderd, "video") if self.no_display && arg != Some("off") => {
+                json!({"ok": false, "error": "unsupported"})
             }
             (Service::Recorderd, "video") => {
                 self.video = match arg {

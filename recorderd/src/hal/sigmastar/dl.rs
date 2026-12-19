@@ -34,6 +34,8 @@ pub const LIBS: &[&str] = &[
     "libmi_venc.so",
     "libmi_ai.so",
     "libmi_disp.so",
+    "libmi_vdisp.so",
+    "libmi_ao.so",
     "libmi_rgn.so",
 ];
 

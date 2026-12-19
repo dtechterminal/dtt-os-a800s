@@ -283,11 +283,11 @@ impl Shell {
 
     /// The note under the Clock and Speed views (`Dots-Moving`): yellow when a camera stopped,
     /// amber when heat lowered it.
-    /// A switch boot shows no picture (nothing drives the video layer yet, G2): say that
-    /// recording goes on.
+    /// A switch boot whose recorderd shows no picture (no display): say that recording goes
+    /// on.
     fn no_live_note(&self) -> Option<(String, Rgba)> {
         let rec = self.status.recording.as_ref().map(|r| r.state.as_str());
-        (self.recorder.no_live && rec == Some("recording"))
+        (self.no_picture() && rec == Some("recording"))
             .then(|| ("RECORDING · NO LIVE PICTURE".to_owned(), dots::WORDS))
     }
 
@@ -366,7 +366,7 @@ impl Shell {
                     heat: self.heat_c().map(|c| format!("{c}°")),
                     trip: self.trip(),
                     live,
-                    rear: self.video == Some(VideoLayout::FrontRearHigh) && self.video_ok,
+                    rear: self.video == Some(VideoLayout::FrontRearHigh) && self.inset_shown(),
                     keys: [
                         key("PHOTO", self.photo_note.map(|n| n.0)),
                         key("SAVE", Some("this moment")),
@@ -491,7 +491,7 @@ impl Shell {
                     clock: self.clock_hm(),
                     cams: self.cams(),
                     speed: self.speed_text(),
-                    rear: self.video == Some(VideoLayout::FrontRear) && self.video_ok,
+                    rear: self.video == Some(VideoLayout::FrontRear) && self.inset_shown(),
                 };
                 (dots::live_view(&v), Rgba::CLEAR)
             }

@@ -2063,10 +2063,23 @@ impl Engine {
                 ok(json!({"step": self.heat_step}))
             }
             Command::Video { layout } => {
-                if let Some(out) = &mut self.video_out
-                    && let Err(e) = out.show(layout)
-                {
-                    return err("unavailable", &format!("display: {e}"));
+                match &mut self.video_out {
+                    Some(out) => {
+                        if let Err(e) = out.show(layout) {
+                            let code = if e.kind() == std::io::ErrorKind::Unsupported {
+                                "unsupported"
+                            } else {
+                                "unavailable"
+                            };
+                            return err(code, &format!("display: {e}"));
+                        }
+                    }
+                    // No display to drive (bench runs, a display that did not start): a
+                    // picture cannot be shown, so the shell draws opaque views instead.
+                    None if layout != VideoLayout::Off => {
+                        return err("unsupported", "no display in this run");
+                    }
+                    None => {}
                 }
                 self.video_layout = Some(layout);
                 ok(json!({"layout": layout}))

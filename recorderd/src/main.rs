@@ -4,7 +4,7 @@
 //! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--socket-group G]
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
-//!               [--gsensor /dev/i2c-2|none] [--no-osd] [--lab-restart-front S]
+//!               [--gsensor /dev/i2c-2|none] [--no-osd] [--display] [--lab-restart-front S]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
@@ -406,6 +406,9 @@ mod camera {
             bcfg.osd = false;
             eprintln!("recorderd: --no-osd: no burn-in, MI_RGN unused");
         }
+        // --display: the panel's video layer (G2), for a recorder switch boot where no cardv
+        // drives the screen (dtt-recorderd passes it). Bench runs leave the display alone.
+        bcfg.display = a.0.iter().any(|x| x == "--display");
         recorderd::sys::install_stop_signals();
         // Card recovery before the bring-up: no encoder runs yet, so its time costs no
         // frames (CAMERA-ISSUES R12). It scans only the clips that can have been open at a
@@ -484,6 +487,9 @@ mod camera {
             Box::new(backend.jpeg()),
             Box::new(backend.control()),
         )?;
+        if let Some(v) = backend.video_out() {
+            engine.set_video_out(v);
+        }
         let open_ms = t_open.elapsed().as_millis();
         let t_rest = Instant::now();
         // GPS: the mux on the UART (also serving perfd), recorderd one of its clients.
