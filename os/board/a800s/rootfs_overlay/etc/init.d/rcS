@@ -39,7 +39,10 @@ step mkdir -p /run/dtt && step chown root:dtt-ctl /run/dtt && step chmod 1775 /r
 # The updater's own: the fw_printenv/fw_setenv lock and script (updater/src/env.rs).
 step mkdir -p /run/dtt/updater && step chown updater:updater /run/dtt/updater && step chmod 0700 /run/dtt/updater
 # netd's own (it runs as netd and cannot create it under /run): socket, leases, wpa.
-step mkdir -p /run/netd && step chown netd:netd /run/netd && step chmod 0700 /run/netd
+# Group netd-ctl (camweb) may reach the socket: the setgid bit gives files made
+# here that group, and netd binds the socket 0660 (services.toml). netd's other
+# files here are 0600 (docs/CAMERA-ISSUES.md A2).
+step mkdir -p /run/netd && step chown netd:netd-ctl /run/netd && step chmod 2750 /run/netd
 
 # /dev via mdev; mdev.conf runs `dtt-updater mtd-perms` for every MTD node, which
 # removes writable nodes of the boot chain and KEY_CUST (updater/README.md).
@@ -117,4 +120,7 @@ echo 1 > /proc/sys/fs/protected_hardlinks 2>/dev/null
 echo 5 > /proc/sys/kernel/panic
 
 step hostname -F /etc/hostname
+# Loopback: camweb reaches cardv's RTSP on 127.0.0.1 (the kernel gives lo
+# 127.0.0.1/8 when it comes up; docs/CAMERA-ISSUES.md A8).
+step ip link set lo up || say "loopback not up"
 exit 0

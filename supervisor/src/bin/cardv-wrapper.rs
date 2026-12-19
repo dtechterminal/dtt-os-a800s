@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! cardv-wrapper [--bringup SCRIPT] [--marker FILE] [--fifo PATH --stop-cmd TEXT]
-//!               [--grace-s N] -- /path/to/cardv ARGS...
+//!               [--grace-s N] [--share-group NAME [--share PATH]... [--share-ro PATH]...]
+//!               -- /path/to/cardv ARGS...
 //! ```
 //!
 //! 1. Vendor bring-up, once per boot: runs `SCRIPT` with `/bin/sh` (kernel modules,
@@ -14,6 +15,14 @@
 //!    reaches only this wrapper, which then stops cardv in order: the FIFO
 //!    stop command (if configured), `--grace-s` seconds, SIGTERM, 3 s, SIGKILL.
 //! 3. Exits with cardv's status when cardv exits; the supervisor restarts it.
+//! 4. `--share`: cardv (root) creates its control FIFO, the nvconf semaphore and
+//!    the RAM settings stores with mode 0600 or 0644, after it starts. Every
+//!    second, each listed path that exists, is owned by root and is a regular
+//!    file or FIFO gets group `--share-group` and group read and write.
+//!    `--share-ro` paths (the battery chip's NTC attribute) get group read and
+//!    lose group write. Symbolic links are skipped. The paths are in sticky
+//!    directories (/tmp, /dev/shm) or sysfs, so once a root-owned file is seen
+//!    nobody but root can swap it before the change (docs/CAMERA-ISSUES.md A4, A5).
 
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -33,6 +42,9 @@ struct Opts {
     fifo: Option<PathBuf>,
     stop_cmd: Option<String>,
     grace_s: u64,
+    share_gid: Option<u32>,
+    share: Vec<PathBuf>,
+    share_ro: Vec<PathBuf>,
     cmd: Vec<String>,
 }
 
@@ -49,9 +61,21 @@ fn parse() -> Result<Opts, String> {
             .and_then(|i| opts.get(i + 1))
             .cloned()
     };
+    let all = |n: &str| -> Vec<PathBuf> {
+        opts.windows(2)
+            .filter(|w| w[0] == n)
+            .map(|w| PathBuf::from(&w[1]))
+            .collect()
+    };
     if cmd.is_empty() {
         return Err("no cardv command".into());
     }
+    let (share, share_ro) = (all("--share"), all("--share-ro"));
+    let share_gid = match get("--share-group") {
+        Some(g) => Some(group_id(&g).ok_or_else(|| format!("no group {g}"))?),
+        None if share.is_empty() && share_ro.is_empty() => None,
+        None => return Err("--share needs --share-group".into()),
+    };
     Ok(Opts {
         bringup: get("--bringup").map(PathBuf::from),
         marker: get("--marker")
@@ -60,6 +84,9 @@ fn parse() -> Result<Opts, String> {
         fifo: get("--fifo").map(PathBuf::from),
         stop_cmd: get("--stop-cmd"),
         grace_s: get("--grace-s").and_then(|v| v.parse().ok()).unwrap_or(5),
+        share_gid,
+        share,
+        share_ro,
         cmd,
     })
 }
@@ -126,7 +153,19 @@ fn main() {
 
     let mut stop_started: Option<Instant> = None;
     let mut termed = false;
+    let mut tick = 0u32;
     loop {
+        if let Some(gid) = o.share_gid
+            && tick.is_multiple_of(10)
+        {
+            for p in &o.share {
+                share(p, gid, true);
+            }
+            for p in &o.share_ro {
+                share(p, gid, false);
+            }
+        }
+        tick = tick.wrapping_add(1);
         let mut status = 0;
         // SAFETY: waitpid on our child.
         let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
@@ -183,5 +222,88 @@ fn send_fifo(path: &std::path::Path, text: &str) {
             let _ = writeln!(f, "{text}");
         }
         Err(e) => eprintln!("cardv-wrapper: {}: {e}", path.display()),
+    }
+}
+
+/// The gid of `name` in /etc/group.
+fn group_id(name: &str) -> Option<u32> {
+    group_id_in(&std::fs::read_to_string("/etc/group").ok()?, name)
+}
+
+fn group_id_in(table: &str, name: &str) -> Option<u32> {
+    table.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() >= 3 && f[0] == name)
+            .then(|| f[2].parse().ok())
+            .flatten()
+    })
+}
+
+/// The mode `path` should have: group read (and write with `write`), group
+/// write removed without it. Other bits are kept.
+fn shared_mode(mode: u32, write: bool) -> u32 {
+    if write {
+        mode | 0o060
+    } else {
+        (mode | 0o040) & !0o020
+    }
+}
+
+/// Gives a root-owned file or FIFO group `gid` (module documentation, step 4).
+fn share(path: &std::path::Path, gid: u32, write: bool) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Ok(m) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    let ft = m.file_type();
+    let fifo = {
+        use std::os::unix::fs::FileTypeExt;
+        ft.is_fifo()
+    };
+    if m.uid() != 0 || !(ft.is_file() || fifo) {
+        return;
+    }
+    let perm = m.mode() & 0o7777;
+    let want = shared_mode(perm, write);
+    if m.gid() == gid && perm == want {
+        return;
+    }
+    if m.gid() != gid
+        && let Err(e) = std::os::unix::fs::lchown(path, None, Some(gid))
+    {
+        eprintln!("cardv-wrapper: chgrp {}: {e}", path.display());
+        return;
+    }
+    if perm != want
+        && let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(want))
+    {
+        eprintln!("cardv-wrapper: chmod {}: {e}", path.display());
+        return;
+    }
+    eprintln!(
+        "cardv-wrapper: {} shared with gid {gid} ({want:o})",
+        path.display()
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_lookup() {
+        let t = "root:x:0:\ncardv-ctl:x:1007:camweb\nnetd-ctl:x:1008:camweb\n";
+        assert_eq!(group_id_in(t, "cardv-ctl"), Some(1007));
+        assert_eq!(group_id_in(t, "netd-ctl"), Some(1008));
+        assert_eq!(group_id_in(t, "cardv"), None);
+    }
+
+    #[test]
+    fn modes() {
+        assert_eq!(shared_mode(0o600, true), 0o660);
+        assert_eq!(shared_mode(0o644, true), 0o664);
+        assert_eq!(shared_mode(0o660, false), 0o640);
+        assert_eq!(shared_mode(0o600, false), 0o640);
+        assert_eq!(shared_mode(0o444, false), 0o444);
     }
 }

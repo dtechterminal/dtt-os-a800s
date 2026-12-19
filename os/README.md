@@ -166,7 +166,7 @@ How it works, and why:
 
 | Service | What it does |
 |---|---|
-| `debug-wifi` | oneshot after netd: `home_set` with the lab access point, then `mode home` |
+| `debug-wifi` | oneshot after netd: `home_set` with the lab access point, then `mode hotspot` (AP + station at once: the camera hotspot stays up for the app) |
 | `debug-sshd` | dropbear on port 22: key login only (`-s`), host keys made in RAM on first use (`-R`) |
 | `stockbridge` | `dtt-lab-ui bridge`: Phase 1 feeds for the DTT OS shell (shell/README.md "Phase 1 data path"); in shell mode also the system jobs below |
 

@@ -24,9 +24,10 @@ wifi)
 	done
 	/usr/bin/netd ctl "{\"v\":1,\"cmd\":\"home_set\",\"ssid\":\"$LAB_SSID\",\"passphrase\":\"$LAB_PSK\"}" >/dev/null \
 		|| { echo "debug-lab: home_set refused"; exit 1; }
-	# Single-interface drivers: home mode stops the hotspot. With AP + station
-	# netd keeps the hotspot and joins on wlan1; asking for home mode is harmless.
-	/usr/bin/netd ctl '{"v":1,"cmd":"mode","mode":"home"}'
+	# The A800S runs AP + station at once: in hotspot mode netd keeps the camera's
+	# hotspot (the app) and also joins the home network. Asking for home mode
+	# turned the hotspot off after every flash (docs/CAMERA-ISSUES.md A17).
+	/usr/bin/netd ctl '{"v":1,"cmd":"mode","mode":"hotspot"}'
 	echo "debug-lab: joining $LAB_SSID"
 	exit 0
 	;;

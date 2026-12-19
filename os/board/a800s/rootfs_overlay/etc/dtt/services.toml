@@ -27,7 +27,14 @@ updater = ["restart:camweb", "restart:netd", "reboot"]
 # sysfs; cardv opens the SigmaStar /dev/mi* devices, which are root-only.
 [[service]]
 name = "cardv"
+# cardv-wrapper gives group cardv-ctl (camweb) what cardv creates as root for
+# its clients: the control FIFO, the nvconf semaphore and RAM stores, and read
+# access to the battery chip's temperature (supervisor cardv-wrapper.rs).
 exec = ["/usr/bin/cardv-wrapper", "--bringup", "/customer/.vendor/bringup.sh",
+        "--share-group", "cardv-ctl",
+        "--share", "/tmp/cardv_fifo", "--share", "/dev/shm/sem.sem_nvconf",
+        "--share", "/tmp/cgi_config.bin", "--share", "/tmp/net_config.bin",
+        "--share-ro", "/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC",
         "--", "/bootconfig/bin/cardv", "-o", "-N", "1"]
 env = ["LD_LIBRARY_PATH=/customer/.vendor/lib"]
 critical = true
@@ -59,7 +66,7 @@ restart = "on-failure"
 # needs CAP_NET_BIND_SERVICE. hostapd/wpa_supplicant inherit them as children.
 [[service]]
 name = "netd"
-exec = ["/usr/bin/netd", "run"]
+exec = ["/usr/bin/netd", "run", "--socket-mode", "660"]
 user = "netd"
 supplementary_groups = ["dtt-ctl"]
 capabilities = ["CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_NET_BIND_SERVICE"]
@@ -72,11 +79,12 @@ pkg_override = true
 # recorder mounts the card itself; with vfat defaults files are world-readable
 # but only root can delete (PHASE0: mount options, os/README.md "SD card
 # access"). Group cardv-ctl: the stock control FIFO and nvconf store (Phase 1).
+# Group netd-ctl: netd's socket (/run/netd, rcS).
 [[service]]
 name = "camweb"
 exec = ["/usr/bin/camweb", "-data", "/data/camweb", "-ctl-socket", "/run/dtt/camweb.ctl"]
 user = "camweb"
-supplementary_groups = ["dtt-ctl", "media", "dtt-update", "cardv-ctl"]
+supplementary_groups = ["dtt-ctl", "media", "dtt-update", "cardv-ctl", "netd-ctl"]
 capabilities = ["CAP_SYS_TIME"]
 after = ["cardv"]
 critical = true
