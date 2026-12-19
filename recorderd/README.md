@@ -10,8 +10,8 @@ Status (19 Dec 2026): everything above the media hardware is built and tested ag
 simulated hardware (ffmpeg-made H.265 and audio, scripted GPS, G-sensor and power traces). The
 SigmaStar backend (`hal::sigmastar`, feature `sigmastar`) has front first light on the owner's
 camera: 4K30 H.265 main plus a low-res stream, the stock IQ file loaded, both streams decode
-cleanly. The rear (TP9950) is brought up but delivers no frames yet, and the rear camera is not
-on the bench. `recorderd run`, the live settings, the picture controls and the burn-in are built
+cleanly. The rear (TP9950) delivers frames since the bind fix (CAMERA-ISSUES R7): 1080p at
+25 fps, dark because the rear camera is not on the bench. `recorderd run`, the live settings, the picture controls and the burn-in are built
 and unit-tested but not yet run on the camera. See [SigmaStar integration](#sigmastar-integration).
 
 ## Build and test
@@ -340,7 +340,8 @@ on VPE port 1 at 1280×720 (large stills), VENC 6 on the 4K port (photos, with t
 while a still is taken (start, one picture, stop; 1.5 s deadline). A JPEG channel that fails
 costs stills only. `hw-test` takes one of each after its measurement window. Bench, 19 Dec
 (run19): front small 640×360 15 KB in 29 ms, large 1280×720 43 KB in 102 ms, 4K photo 337 KB
-in 63 ms, all correct pictures; rear none (no rear frames, CAMERA-ISSUES R7).
+in 63 ms, all correct pictures; rear none (no rear frames then, CAMERA-ISSUES R7). Since the
+rear bind fix (run28) the rear small still comes too (33 KB, a dark frame: no rear camera).
 
 **First light** (bench, 19 Dec, run7–run13 in `~/a800s-dtt-build/recorderd-hw/`): front 4K
 H.265 at 29.9–30 fps and about 36 Mbit/s, low-res 0.65–0.8 Mbit/s, 603 frames each decoded
