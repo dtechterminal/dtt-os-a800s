@@ -32,6 +32,13 @@ Owner decisions this plan follows (19–20 Dec 2026):
   rename the `FW_*.bin` so none is left on the card. Confirm the recorder records after each
   reboot. Never the power key or a watchdog reset.
 - Camera logs, clips and run directories stay in `~/a800s-dtt-build/` (off the repo).
+- **Leave no lab files on the card.** Stock cardv counts files that are not its own and, past
+  some amount, unmounts the card and records nothing ("Card_Other_Files.wav", "unmount ok1";
+  CAMERA-ISSUES S13: about 600 MB of run33 clips and `FW_DR2800.bin.*` copies cost about 20
+  minutes of recording over two boots). The threshold is not measured. Every turn plan ends
+  with: pull the `dtt-test/<run>` directories to the Mac, delete them from the card, and keep
+  at most `FW_DR2800.bin.final` and `FW_DR2800.bin.keep`. A run longer than a few minutes
+  (V2, V4) is pulled and deleted before the next boot in which cardv records.
 
 ## Images and binaries
 
@@ -90,7 +97,7 @@ Estimates are engineering days offline plus the camera turns needed to prove the
 | G2 | The screen's video layer | cardv drives MI_DISP; the shell draws on fb0 above it. recorderd has the `video` op and the `VideoOut` trait, but no SigmaStar implementation, so the panel shows the shell without a picture | MI_DISP setup and binds from the low streams (VPE port 2, rear DIVP) for the layouts; DISP is shared with fb0, so trace cardv's MI_DISP calls first (the MI_DISP, MI_VDISP and MI_PANEL hooks are in `tools/mitrace`; needs a lab17a-style trace boot) | 2 days + 2 turns |
 | G3 | Sounds (MI_AO) | cardv plays the stock prompts. recorderd plays nothing; camweb stores voice packs (`dttvoice`) but nothing plays them | MI_AO player in recorderd: IMA ADPCM decode, the catalog's triggers, volume and mute settings; trace cardv's MI_AO setup (hooks in `tools/mitrace`, same trace boot as G2) | 2 days + 1 turn |
 | G4 | Parking and powerd | recorderd maps powerd's `parking`/`acc` and heat steps, but the lab service starts it without `--powerd` | Pass `--powerd /tmp/powerd.sock` in the recorderd service. **Done** for the lab recorder service (`dtt-lab-recorderd`); test in the car | car |
-| G5 | Settings store | camweb's settings read and write cardv's nvconf store (A42, saved to flash by cardv-wrapper, A43). recorderd keeps its own `/data/recorderd.json` (`settings_get`/`settings_patch`) | camweb routes settings, actions (record start/stop, photo, format), `mark`, `delete`, `open_files` and stills to recorderd's socket. One-time migration of the owner's nvconf values (clip length, audio, G-sensor, burn-in, watermark) into `recorderd.json` | 3 days + V10 |
+| G5 | Settings store | camweb's settings read and write cardv's nvconf store (A42, saved to flash by cardv-wrapper, A43). recorderd keeps its own `/data/recorderd.json` (`settings_get`/`settings_patch`) | **Done offline** (camweb `-recorderd`, camweb/README.md "recorderd as the recorder"; the switch's services file passes it): settings, actions, moments, Not an event, deletes, stills, the time zone and the status sections go to recorderd; the owner's nvconf values carry over once. Left: recorderd's events (`clip_saved`, `moment_marked`) still come from camweb's card scan, not recorderd's `subscribe`; `factory_reset` does not reset recorderd's settings; downloads use camweb's growing-file check, not `open_files`; the shell's settings pages still list cardv's ids | V10 |
 | G6 | Service switch and cardv fallback | The normal image runs cardv; recorderd only in lab images, from the card | **Done offline**: `/usr/bin/recorderd` in every image; the recorder switch (`/data/recorder`) runs `services-recorderd.toml`, made at build time from `services.toml`; the `recorderd` service starts once per boot and reboots on exit (`reboot_on_exit`, R5); 2 boots in a row in which it does not settle (120 s) fall back to cardv (supervisor/README.md "Recorder switch") | V19 |
 | G8 | Card hot-plug | cardv mounts the card itself, also when it is inserted after boot | `dtt-recorderd` mounts the card once at start (20 s); a card inserted later is not mounted, and a removed card is not unmounted cleanly. Needs an mdev hook or a recorderd-side mount watcher | 0.5 day + bench |
 | G7 | Rear parity | rear bound 30/30 into one DIVP; cardv binds into DIVP 1 and 4 (R7 notes) | Match cardv's rear binds | 1 day + car |

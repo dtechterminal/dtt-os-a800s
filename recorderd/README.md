@@ -149,6 +149,12 @@ the "recording" line splits the start-up into its phases.
   never deleted (owner decision, CAMERA-ISSUES R12; `tests/foreign_clips.rs`). If nothing deletable is left and free space is under
   64 MB, recording stops with `sd.state: full`, `loop_ok: false` and a `storage` event
   (`low_space`). `sd.free_bytes` is reported with 64 MB hysteresis so it does not chatter.
+- **Other files and cardv.** Stock cardv unmounts a card that holds too much it does not own
+  (CAMERA-ISSUES S13). recorderd's clips in the card root are in cardv's folders with cardv's
+  names; a lab run under `--sd /mnt/mmc/dtt-test/<run>` is not, and the loop never deletes
+  outside its `--sd` directory. So a lab run must be pulled and deleted before cardv records
+  again (docs/RECORDERD-VALIDATION.md "Ground rules"); `--sd-quota-mb` keeps a long run's
+  folder bounded.
 - **Write latency**: each fragment write (write + any fsync) is timed; `sd.write_latency_ms` is
   the p95 of the last 64 writes; above 200 ms (camweb's `SD_LATENCY_LIMIT_MS`) the card is
   `slow`, a `slow_writes` event goes out once, and stills refresh every 5 s instead of 3.
