@@ -792,6 +792,25 @@ mod tests {
     }
 
     #[test]
+    fn holding_power_switches_off_and_a_press_does_not() {
+        let mut s = sim();
+        press(&mut s, Key::Power);
+        let t = s.t;
+        s.run(&[(t, Step::Key(Key::Power, 2_500))], |_, _| {});
+        let sent = |s: &Sim| {
+            s.fakes
+                .borrow()
+                .commands
+                .iter()
+                .any(|c| c == "Powerd shutdown")
+        };
+        assert!(!sent(&s), "a press and a 2.5 s hold do not switch off");
+        let t = s.t + 1_000;
+        s.run(&[(t, Step::Key(Key::Power, 3_200))], |_, _| {});
+        assert!(sent(&s));
+    }
+
+    #[test]
     fn revoke_from_clients_list() {
         let mut s = sim();
         press(&mut s, Key::K4);

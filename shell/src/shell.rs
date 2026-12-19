@@ -211,6 +211,8 @@ pub struct Now {
 
 /// Keep the screen on this long after a key press while parked.
 const PARK_WAKE_MS: u64 = 30_000;
+/// Seconds the power key is held to switch the camera off (powerd `shutdown`).
+const POWER_OFF_HOLD_S: u32 = 3;
 /// Minimal view shows soft-key labels this long after a key press.
 const LABELS_MS: u64 = 5_000;
 /// Toasts.
@@ -763,6 +765,12 @@ impl Shell {
 
     fn on_gesture(&mut self, g: Gesture) {
         self.note(format!("gesture {g:?}"));
+        // Holding the power key switches the camera off through powerd, on any screen (the stock
+        // UI switched off on a press of it; a short press here only turns the screen off).
+        if g == Gesture::Holding(Key::Power, POWER_OFF_HOLD_S) {
+            let _ = self.call(Service::Powerd, "shutdown");
+            return;
+        }
         match self.overlay() {
             Some(Overlay::Shutdown) => return,
             Some(Overlay::Approval) => {

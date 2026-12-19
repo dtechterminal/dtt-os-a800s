@@ -54,15 +54,25 @@ env = ["LD_LIBRARY_PATH=/customer/.vendor/lib"]
 critical = true
 stop_timeout_s = 15
 
-# Stock camera display UI. Root (vendor). It also has the stock overheat power-off
-# and feeds the IP6303 watchdog; powerd (above) now does both as well.
-# dtt-stock-ui waits for cardv's display and recording, as stock demo.sh does.
+# Phase 1 feeds for the screen UI (stockbridge/, linked into the shell binary): recording,
+# cameras, SD card and GPS from cardv's files, Wi-Fi from netd. Root: cardv's FIFO and nvconf
+# store, netd's socket.
 [[service]]
-name = "stock-ui"
-exec = ["/bin/sh", "/usr/sbin/dtt-stock-ui"]
-env = ["LD_LIBRARY_PATH=/customer/.vendor/lib:/customer/UI/lib"]
+name = "stockbridge"
+exec = ["/usr/bin/shell", "stockbridge"]
 after = ["cardv"]
-critical = true
+
+# The screen UI: the DTT OS shell over cardv's live view (dtt-ui waits for cardv's display,
+# then sends it `disp start`). Not critical: a UI failure must never reset the board or stop
+# recording. Fail-safe: dtt-ui clears the overlay whenever shell exits; after 3 starts in a row
+# that do not stay up for 120 s the supervisor stops restarting it, which leaves cardv's plain
+# live view on the panel while cardv records. Root: /dev/fb0, the key device and cardv's FIFO.
+[[service]]
+name = "ui"
+exec = ["/bin/sh", "/usr/sbin/dtt-ui"]
+after = ["cardv"]
+stable_s = 120
+max_failures = 3
 
 # Wi-Fi driver (vendor ssv6x5x module), loaded once. Root: insmod.
 # .vendor/wifi-driver.sh is generated from the stock ApkAp.sh when the vendor

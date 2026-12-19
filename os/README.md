@@ -168,15 +168,28 @@ How it works, and why:
 |---|---|
 | `debug-wifi` | oneshot after netd: `home_set` with the lab access point, then `mode hotspot` (AP + station at once: the camera hotspot stays up for the app) |
 | `debug-sshd` | dropbear on port 22: key login only (`-s`), host keys made in RAM on first use (`-R`) |
-| `stockbridge` | `dtt-lab-ui bridge`: Phase 1 feeds for the DTT OS shell (shell/README.md "Phase 1 data path") |
 
-The lab image also carries `debug-sdlog/dtt-lab-ui`, and `post-build.sh` points the `stock-ui` service at `dtt-lab-ui ui`. **Screen UI switch:** `echo shell > /data/lab-ui; dtt-supervisor ctl reboot` makes the DTT OS shell the screen UI; without the file (the default) it is the stock UI, as before. The stock UI's two system jobs (writing `87654321` to the IP6303 `SWWDOG` every 5 s; powering off through init when the NTC reads above 84 °C for more than 10 one-second checks, with *Too hot* on the shell for the 5 s before) are done by the `powerd` service in every image (powerd/README.md "Phase 1 on the camera"). Fail-safe: a shell start that does not keep running for 120 s leaves `/data/lab-ui.trying`; the next start of the `stock-ui` service renames the flag to `/data/lab-ui.failed` and runs the stock UI. (So a `dtt-supervisor ctl restart stock-ui` within 120 s of a shell start also falls back.)
+The screen UI is the same as in every image (below, "Screen UI"); lab images used to switch between the stock UI and the shell with `/data/lab-ui`, which is gone with the stock UI.
 
 No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute; `powerd` does (the stock UI also does once it starts). Our first images reset ~40 s into every boot because the UI never started (`/etc/EasyUI.cfg` was missing, fwpack README).
 
 Every other build removes all of it again, and `post-build.sh` fails any build that is not a lab build and still has dropbear, `/etc/dropbear` or SSH host keys. Over-the-air iteration: copy a new `FW_DR2800.bin` to the card (cardv mounts it at `/mnt/mmc`), `sync`, `reboot`. U-Boot runs its SD update on every boot.
 
 Reading it: power off, take the card out, read `dtt-log/boot-*.txt` on a computer. The highest number is the last boot. A boot whose log does not end with `clean shutdown` ended in a reset or a power cut; its last lines are the last second before it. `dtt-emu verify` checks all of this on an emulated card (tools/emu/README.md).
+
+## Screen UI
+
+The DTT OS shell is the screen UI in every image (shell/README.md); the stock UI (`zkgui`) is no longer started. services.toml:
+
+| Service | What it does |
+|---|---|
+| `powerd` | `shell powerd`: the heat power-off and the IP6303 watchdog feed, the stock UI's two system jobs (powerd/README.md "Phase 1 on the camera") |
+| `stockbridge` | `shell stockbridge`: the Phase 1 feeds the shell reads, from cardv's files and netd (shell/README.md "Phase 1 data path") |
+| `ui` | `/usr/sbin/dtt-ui`: waits for cardv's display and first recording (as stock demo.sh did for the stock UI), sends cardv `disp start` (its live view replaces the boot logo, docs/CAMERA-ISSUES.md U13; the write gives up after 2 s if cardv does not read its FIFO), then runs `shell run` |
+
+**Fail-safe: plain live view.** `ui` is not critical, so a UI failure never resets the board or touches cardv. Whenever shell exits, `dtt-ui` zeroes `/dev/fb0` (alpha 0 in every pixel format, both pages), so the panel shows cardv's live view alone, and exits non-zero; the supervisor restarts it. After 3 starts in a row that do not stay up for 120 s (`stable_s`, `max_failures`) the supervisor stops restarting it (`state: failed`): the live view stays and cardv keeps recording. `dtt-supervisor ctl restart ui` tries again.
+
+What the stock UI did that nothing does now (docs/CAMERA-ISSUES.md S10): power-off on the power key, on power loss, on low battery and when the card is removed; parking mode (cardv's parking recording is driven from the UI); the stock UI's setup screens and its app pairing. The shell covers the rest of the screen (shell/README.md).
 
 ## SD card access
 

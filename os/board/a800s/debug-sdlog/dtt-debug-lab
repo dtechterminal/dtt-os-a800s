@@ -9,9 +9,7 @@
 #                         (/root/.ssh/authorized_keys), host keys made in RAM
 #
 # No watchdog feeding here: the ip6303 battery driver resets the board unless
-# its SWWDOG attribute is written, and the stock UI writes it once it starts
-# (it did not while /etc/EasyUI.cfg was missing; camera, 19 Dec 2026). When
-# shell is the screen UI (dtt-lab-ui), stockbridge --system-jobs writes it.
+# its SWWDOG attribute is written; the powerd service writes it in every image.
 
 case ${1:-} in
 wifi)

@@ -1,0 +1,57 @@
+#!/bin/sh
+# dtt-ui: the camera's screen UI (services.toml `ui`): the DTT OS shell (shell/README.md) over
+# the stock recorder's live view.
+#
+# Started the way the stock demo.sh started the stock UI: after the vendor bring-up and cardv's
+# display (/dev/fb0), and after cardv started recording (/tmp/cardv_rec), then 2 s later
+# (docs/CAMERA-ISSUES.md S7). Then cardv's `disp start`, which puts its live view on the panel in
+# place of the boot logo; without it the panel keeps the logo and the shell's layer never shows
+# (U13).
+#
+# Fail-safe: whenever shell exits, the overlay is cleared to transparent, so the panel shows
+# cardv's plain live view, and this script exits non-zero. The supervisor restarts it; after 3
+# starts in a row that do not stay up for 120 s (`stable_s`, `max_failures`) it stops trying,
+# and the live view stays while cardv keeps recording. The service is not critical, so a UI
+# failure never resets the board.
+MARKER=/run/dtt/vendor-bringup.done
+FIFO=/tmp/cardv_fifo
+i=0
+while [ ! -e "$MARKER" ] || [ ! -e /dev/fb0 ]; do
+	[ $i -ge 120 ] && { echo "ui: no vendor bring-up or /dev/fb0 after 60 s"; exit 1; }
+	usleep 500000
+	i=$((i + 1))
+done
+i=0
+while [ ! -e /tmp/cardv_rec ]; do
+	# cardv not recording (no card, full card): start anyway, the shell shows why.
+	[ $i -ge 60 ] && { echo "ui: no /tmp/cardv_rec after 30 s, starting anyway"; break; }
+	usleep 500000
+	i=$((i + 1))
+done
+sleep 2
+
+# Opening a FIFO for writing blocks while nobody reads it: write from a child and give up on it
+# after 2 s, so a cardv that is not reading cannot hang the UI.
+if [ -p "$FIFO" ]; then
+	(echo "disp start" > "$FIFO") &
+	w=$!
+	i=0
+	while kill -0 $w 2>/dev/null && [ $i -lt 20 ]; do
+		usleep 100000
+		i=$((i + 1))
+	done
+	if kill -0 $w 2>/dev/null; then
+		kill $w 2>/dev/null
+		echo "ui: cardv did not take 'disp start' within 2 s"
+	fi
+else
+	echo "ui: no $FIFO; the panel may keep the boot logo"
+fi
+
+echo "ui: DTT OS shell is the screen UI"
+/usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl
+rc=$?
+# Transparent overlay (all pixel formats: alpha 0), both pages: cardv's live view shows alone.
+dd if=/dev/zero of=/dev/fb0 bs=65536 2>/dev/null
+echo "ui: shell exited ($rc); overlay cleared, live view only"
+exit 1
