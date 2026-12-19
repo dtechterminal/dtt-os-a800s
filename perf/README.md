@@ -83,7 +83,7 @@ Otherwise the chip stays at 2 Hz and the accelerometer is read at 8 Hz, only for
 
 **Results.** Stored as `DTT/Performance/<id>.json` plus `<id>.rows.csv`, written atomically. Never under the 70mai folders.
 
-**Settings.** Kept in `/data/perfd.json`, holding `gps_mode` (API.md §17.7).
+**Settings.** Kept in `/data/perfd.json`, holding `gps_mode` (API.md §17.7) and `gps_rate_hz` (10, or 20/25 for the GPS-only high-rate profile: `gps rate N` on the socket; GPS only only while performance mode holds the chip). Above 10 Hz, the fusion weighs each GPS speed by √(0.1 s / interval), so a second of 20 Hz fixes counts like a second of 10 Hz ones: the chip may interpolate above 10 Hz, and its fixes would then not be independent.
 
 ## Fusion
 

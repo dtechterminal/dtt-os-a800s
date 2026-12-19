@@ -193,6 +193,8 @@ pub struct Sim {
 pub fn spawn(socket: &Path, speed: f64, stop: Arc<AtomicBool>) -> io::Result<Sim> {
     let (mut chip, uart, _) = open_pty().map_err(io::Error::other)?;
     let mut mux = Mux::new(uart, None, socket)?;
+    // As on the camera once cardv's `$PCAS01,5` went through (the high-rate profile needs it).
+    mux.set_baud(115_200);
     let speed = speed.clamp(0.1, 100.0);
     let clock = Arc::new(AtomicI64::new(0));
     let gps_clock = clock.clone();
@@ -231,7 +233,9 @@ pub fn spawn(socket: &Path, speed: f64, stop: Arc<AtomicBool>) -> io::Result<Sim
                     .and_then(|v| v.parse::<u32>().ok())
                     && ms > 0
                 {
-                    rate_hz = (1000 / ms).clamp(1, 10);
+                    // Like the camera's chip as far as checked: up to 10 Hz; 20 and 25 Hz
+                    // obeyed too here, as the high-rate profile hopes (not confirmed).
+                    rate_hz = (1000 / ms).clamp(1, 25);
                     // Stay on the new rate's grid.
                     let step = i64::from(1000 / rate_hz);
                     gps_ms -= gps_ms.rem_euclid(step);

@@ -228,6 +228,25 @@ fn accel_test_result_sidecar_and_laps() {
     assert_eq!(st["data"]["performance"]["gps"]["mode"], "gps_bds_glonass");
     let saved = std::fs::read_to_string(rig.dir.join("perfd.json")).unwrap();
     assert!(saved.contains("gps_bds_glonass"));
+    // GPS only, high rate: an explicit setting; GPS only only while held, the mode stays saved.
+    assert_eq!(call(&mut c, &mut cr, "gps rate 15")["ok"], false);
+    assert_eq!(call(&mut c, &mut cr, "gps rate 20")["ok"], true);
+    assert_eq!(call(&mut c, &mut cr, "hold test 30")["ok"], true);
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let g = call(&mut c, &mut cr, "status")["data"]["performance"]["gps"].clone();
+        if g["mode"] == "gps" && g["rate_hz"].as_f64().unwrap_or(0.0) >= 15.0 {
+            break;
+        }
+        assert!(Instant::now() < end, "{g}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(call(&mut c, &mut cr, "release test")["ok"], true);
+    assert_eq!(call(&mut c, &mut cr, "gps rate 10")["ok"], true);
+    let st = call(&mut c, &mut cr, "status");
+    assert_eq!(st["data"]["performance"]["gps"]["mode"], "gps_bds_glonass");
+    let saved = std::fs::read_to_string(rig.dir.join("perfd.json")).unwrap();
+    assert!(saved.contains("\"gps_rate_hz\":10"), "{saved}");
     // Delete.
     assert_eq!(call(&mut c, &mut cr, &format!("delete {sid}"))["ok"], true);
     assert_eq!(

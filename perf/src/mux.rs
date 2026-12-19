@@ -19,7 +19,33 @@ pub const KEEP_PERIOD_MS: u32 = 500;
 /// Rates the mux accepts from clients, Hz.
 pub const RATES_HZ: [u32; 3] = [2, 5, 10];
 
-/// `$PCAS02,<period ms>*hh\r\n` for `hz` (one of [`RATES_HZ`]).
+/// Rates above 10 Hz, only as the explicit "GPS only, high rate" profile (`rate 20 gps`). The
+/// CASIC protocol and the AT6558R datasheet stop at 10 Hz (`$PCAS02,100`); 50 ms was
+/// acknowledged by another AT6558 firmware (V4.2.0.3, binary CFG-RATE) but never counted. So
+/// these are candidates for the camera check (docs/research/a800s-firmware.md "Above 10 Hz"),
+/// not a promise: the mux's `measured_hz` says what the chip really does.
+pub const HIGH_RATES_HZ: [u32; 2] = [20, 25];
+
+/// Whether `hz` needs the high-rate profile.
+pub fn is_high_rate(hz: u32) -> bool {
+    HIGH_RATES_HZ.contains(&hz)
+}
+
+/// The sentence set cardv asked for on the camera (lab15 boot log): GGA, GLL, GSA every epoch,
+/// GSV every second epoch, RMC; no VTG, ZDA or TXT. Put back after the high-rate profile when
+/// cardv's own `$PCAS03` was not seen.
+pub const CARDV_SENTENCES: &str = "PCAS03,1,1,1,2,1,0,0,0";
+
+/// The high-rate profile's sentence set (CASIC field order GGA, GLL, GSA, GSV, RMC, VTG, ZDA,
+/// TXT): GGA, GSA and RMC every epoch, GSV every fifth. About 260 bytes an epoch with a GPS-only
+/// fix, so 20 Hz is about 5.2 KB/s and 25 Hz about 6.5 KB/s of the 11.5 KB/s a 115200 baud line
+/// carries. GSV every fifth epoch still lands on cardv's `.000`/`.500` epochs at 20 Hz.
+pub const HIGH_RATE_SENTENCES: &str = "PCAS03,1,0,1,5,1,0,0,0";
+
+/// The constellation mode of the high-rate profile (GPS only).
+pub const HIGH_RATE_MODE: u8 = 1;
+
+/// `$PCAS02,<period ms>*hh\r\n` for `hz` (one of [`RATES_HZ`] or [`HIGH_RATES_HZ`]).
 /// Constellation modes (CASIC `$PCAS04,<n>`): name and number. `chip` sends nothing (the
 /// chip keeps its own mode; GPS+BeiDou as observed on the A800S). Galileo is not in the CASIC
 /// list this firmware is known to accept; the camera check (docs/research/a800s-firmware.md)
@@ -84,8 +110,7 @@ pub fn pcas01_baud(line: &str) -> Option<u32> {
 }
 
 pub fn rate_command(hz: u32) -> Option<String> {
-    RATES_HZ
-        .contains(&hz)
+    (RATES_HZ.contains(&hz) || is_high_rate(hz))
         .then(|| nmea::sentence(&format!("PCAS02,{}", 1000 / hz)))
 }
 
@@ -95,6 +120,12 @@ pub struct Decimator {
     keep: bool,
     cur_tod: Option<u32>,
     period_ms: u32,
+    /// The chip's rate, for epochs without a time (no fix yet: `$GNRMC,,V,…`).
+    rate_hz: u32,
+    /// GGA or RMC, whichever came first: once an epoch, so it coming round again starts the
+    /// next untimed epoch.
+    marker: Option<String>,
+    untimed_epoch: u64,
     /// Sentences passed / dropped (status counters).
     pub passed: u64,
     /// Sentences dropped.
@@ -114,19 +145,37 @@ impl Decimator {
             keep: true,
             cur_tod: None,
             period_ms: period_ms.max(1),
+            rate_hz: 2,
+            marker: None,
+            untimed_epoch: 0,
             passed: 0,
             dropped: 0,
         }
     }
 
+    /// The rate the chip runs at (the mux tells it on every change).
+    pub fn set_rate(&mut self, hz: u32) {
+        self.rate_hz = hz.max(1);
+    }
+
     /// Whether `line` goes to cardv.
     pub fn pass(&mut self, line: &str) -> bool {
         let k = nmea::kind(line);
-        if let Some(t) = nmea::time_of_day_ms(line)
-            && self.cur_tod != Some(t)
-        {
-            self.cur_tod = Some(t);
-            self.keep = t % self.period_ms == 0;
+        if self.marker.is_none() && matches!(k, Some("GGA" | "RMC")) {
+            self.marker = k.map(str::to_string);
+        }
+        if let Some(t) = nmea::time_of_day_ms(line) {
+            if self.cur_tod != Some(t) {
+                self.cur_tod = Some(t);
+                self.keep = t % self.period_ms == 0;
+            }
+        } else if k.is_some() && k == self.marker.as_deref() {
+            // An epoch with no time (no fix): keep one in rate / (1000 / period), so cardv still
+            // gets about 2 Hz without a fix.
+            let every = u64::from((self.rate_hz * self.period_ms / 1000).max(1));
+            self.keep = self.untimed_epoch.is_multiple_of(every);
+            self.untimed_epoch += 1;
+            self.cur_tod = None;
         }
         let pass = self.keep || k == Some("TXT");
         if pass {
@@ -295,6 +344,44 @@ mod tests {
     }
 
     #[test]
+    fn twenty_hz_becomes_two_hz() {
+        let mut d = Decimator::default();
+        d.set_rate(20);
+        let mut kept = 0;
+        for i in 0..40 {
+            let t = format!("1015{:02}.{:03}", i / 20, (i % 20) * 50);
+            kept += epoch(&t).iter().filter(|l| d.pass(l)).count();
+        }
+        // 2 s → the four .000/.500 epochs.
+        assert_eq!(kept, 20);
+    }
+
+    #[test]
+    fn untimed_epochs_are_counted() {
+        // No fix yet: RMC and GGA carry no time. cardv still gets about 2 Hz.
+        let untimed = || {
+            vec![
+                nmea::sentence("GNGGA,,,,,,0,00,25.5,,,,,,"),
+                nmea::sentence("GNGSA,A,1,,,,,,,,,,,,,25.5,25.5,25.5,1"),
+                nmea::sentence("GNRMC,,V,,,,,,,,,,N,V"),
+            ]
+        };
+        for (hz, epochs, want) in [(10, 20, 4), (20, 40, 4), (2, 6, 6)] {
+            let mut d = Decimator::default();
+            d.set_rate(hz);
+            let mut kept_rmc = 0;
+            for _ in 0..epochs {
+                for l in untimed() {
+                    if d.pass(&l) && l.starts_with("$GNRMC") {
+                        kept_rmc += 1;
+                    }
+                }
+            }
+            assert_eq!(kept_rmc, want, "{hz} Hz");
+        }
+    }
+
+    #[test]
     fn two_hz_passes_everything_and_txt_always() {
         let mut d = Decimator::default();
         for t in ["101500.000", "101500.500", "101501.000"] {
@@ -311,7 +398,10 @@ mod tests {
     fn rate_commands() {
         assert_eq!(rate_command(10).unwrap(), "$PCAS02,100*1E\r\n");
         assert_eq!(rate_command(2).unwrap(), "$PCAS02,500*1A\r\n");
-        assert!(rate_command(25).is_none());
+        assert_eq!(rate_command(20).unwrap(), nmea::sentence("PCAS02,50"));
+        assert_eq!(rate_command(25).unwrap(), nmea::sentence("PCAS02,40"));
+        assert!(rate_command(15).is_none() && rate_command(50).is_none());
+        assert!(is_high_rate(20) && !is_high_rate(10));
         assert_eq!(mode_command(7).unwrap(), nmea::sentence("PCAS04,7"));
         assert!(mode_command(0).is_none() && mode_command(8).is_none());
         assert_eq!(mode_number("gps_bds_glonass"), Some(7));

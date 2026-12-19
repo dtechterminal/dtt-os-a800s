@@ -5,11 +5,13 @@
 //!             [--powerd-socket P|none] [--settings F|none] [--socket-mode 660 --socket-group G]
 //!             [--accel on|off] [--sidecars on|off] [--clock-offset-s N]
 //! perfd sim [--gps-socket P] [--speed X]     a simulated chip and mux (host development)
-//! perfd gps [--gps-socket P] [--rate 2|5|10] [--seconds N]
+//! perfd gps [--gps-socket P] [--rate 2|5|10|20|25] [--seconds N]
 //!           [--mode M | --alternate M1,M2 --every S] [--log FILE.csv] [--pcas BODY]...
 //!                                             fix rate, satellites and validity once a second;
 //!                                             cycles constellation modes and logs a CSV row a
-//!                                             second for comparing them on a drive
+//!                                             second for comparing them on a drive; 20 and
+//!                                             25 are the mux's GPS-only high-rate profile
+//!                                             (`rate N gps`), put back when perfd exits
 //! perfd accel [--rate HZ] [--seconds N]      MC3413 read rate: distinct samples a second,
 //!                                             transfer time, errors (read only)
 //! ```
@@ -310,7 +312,12 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
     };
     let mut cmd = String::from("subscribe\n");
     if o.rate > 0 {
-        cmd.push_str(&format!("rate {}\n", o.rate));
+        let profile = if perf::mux::is_high_rate(o.rate) {
+            " gps"
+        } else {
+            ""
+        };
+        cmd.push_str(&format!("rate {}{profile}\n", o.rate));
     }
     for p in &o.pcas {
         cmd.push_str(&format!("pcas {p}\n"));
@@ -328,13 +335,15 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
     let start = Instant::now();
     let mut next = start + Duration::from_secs(1);
     let (mut fixes, mut valid, mut bytes, mut lines) = (0u32, 0u32, 0usize, 0u32);
+    // RMC sentences a second: the chip's epoch rate, with or without a fix.
+    let mut rmc = 0u32;
     let mut last = None;
     // Mode cycling: index into `o.modes`, when it was switched, and the first valid fix after.
     let mut mode_i = None::<usize>;
     let mut switched = start;
     let mut ttf: Option<f64> = None;
     let every = Duration::from_secs(o.every.max(1));
-    println!("s mode fixes valid sats hdop acc_m bytes lines");
+    println!("s mode rmc fixes valid sats hdop acc_m bytes lines");
     while start.elapsed() < Duration::from_secs(o.seconds) && !STOP.load(Ordering::Relaxed) {
         if !o.modes.is_empty() && (mode_i.is_none() || switched.elapsed() >= every) {
             let i = mode_i.map_or(0, |i| (i + 1) % o.modes.len());
@@ -359,6 +368,7 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
                 }
                 bytes += n + 1;
                 lines += 1;
+                rmc += u32::from(l.get(3..6) == Some("RMC"));
                 if let Some(f) = asm.push(l.trim()) {
                     fixes += 1;
                     valid += u32::from(f.valid);
@@ -382,7 +392,7 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
                 .and_then(|f| f.acc_m)
                 .map_or("-".into(), |v| format!("{v:.1}"));
             println!(
-                "{} {mode} {fixes} {valid} {sats} {hdop} {acc} {bytes} {lines}",
+                "{} {mode} {rmc} {fixes} {valid} {sats} {hdop} {acc} {bytes} {lines}",
                 start.elapsed().as_secs(),
             );
             if let Some(file) = log.as_mut() {
@@ -405,8 +415,19 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
                 }
                 let _ = writeln!(file, "{row}");
             }
-            (fixes, valid, bytes, lines) = (0, 0, 0, 0);
+            (fixes, valid, bytes, lines, rmc) = (0, 0, 0, 0, 0);
             next += Duration::from_secs(1);
+        }
+    }
+    // The mux's own view of the run (measured rate, profile, what cardv got), on stderr.
+    if w.write_all(b"status\n").is_ok() {
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
+            let mut l = String::new();
+            if matches!(r.read_line(&mut l), Ok(n) if n > 0) && l.starts_with("{\"data\"") {
+                eprintln!("mux: {}", l.trim());
+                break;
+            }
         }
     }
     // Leave the mux in the mode it was in (`chip` re-sends the power-on mode).
