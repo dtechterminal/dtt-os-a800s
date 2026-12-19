@@ -20,13 +20,14 @@ use std::sync::{Arc, Mutex};
 use dtt_core::media::Camera;
 
 use crate::hal::{
-    AudioConfig, AudioFrame, AudioSource, Clock, EncoderControl, JpegEncoder, JpegSize, StreamId,
-    StreamKind, VideoSource,
+    AudioConfig, AudioFrame, AudioSource, CameraTuning, Clock, EncoderControl, EncoderTuning,
+    JpegEncoder, JpegSize, StreamId, StreamKind, VideoSource,
 };
 
 pub mod api;
 pub mod dl;
 pub mod hwtest;
+pub mod isp;
 pub mod pipeline;
 pub mod probe;
 pub mod types;
@@ -65,6 +66,10 @@ pub struct Backend {
     /// Result of the front IQ load: `Ok(attempts)` or the error (the front records with the
     /// driver's default tuning if it fails).
     pub iq: Mutex<Option<Result<u32, String>>>,
+    /// The ISP tables as the IQ file set them (read once the IQ load has finished).
+    pristine: Mutex<Option<isp::Pristine>>,
+    /// The last tuning asked for (re-applied once the ISP tables are known).
+    tuning: Mutex<Option<CameraTuning>>,
 }
 
 /// Processes other than this one that have an MI device (`/dev/mi_*`) open, as
@@ -136,6 +141,8 @@ impl Backend {
             cfg: Mutex::new(cfg),
             rear_error: Mutex::new(rear_error),
             iq: Mutex::new(None),
+            pristine: Mutex::new(None),
+            tuning: Mutex::new(None),
         });
         if let Some(path) = iq_file {
             let b2 = b.clone();
@@ -145,9 +152,29 @@ impl Backend {
                     eprintln!("recorderd: IQ file {}: {e}", path.display());
                 }
                 *b2.iq.lock().expect("iq") = Some(r);
+                b2.picture_ready();
             });
+        } else {
+            b.picture_ready();
         }
         Ok(b)
+    }
+
+    /// Reads the ISP tables the picture settings scale from, then applies the picture part
+    /// of the last tuning. Called once the IQ load has finished (or was skipped).
+    fn picture_ready(&self) {
+        match isp::read_pristine(self.api) {
+            Ok(p) => {
+                let t = *self.tuning.lock().expect("tuning");
+                if let Some(t) = t {
+                    for (id, why) in isp::apply(self.api, &p, &t.picture) {
+                        eprintln!("recorderd: setting {id} not applied: {why}");
+                    }
+                }
+                *self.pristine.lock().expect("pristine") = Some(p);
+            }
+            Err(e) => eprintln!("recorderd: ISP tables: {e}"),
+        }
     }
 
     /// The MI functions.
@@ -245,6 +272,16 @@ impl JpegEncoder for VencJpeg {
     }
 }
 
+/// `denoise_temporal` (0–100, 50 = stock) as a VPE 3DNR level: 50 is cardv's level 1,
+/// below 25 is off, above 50 climbs to 7.
+pub fn nr3d_level(denoise: u8) -> i32 {
+    match denoise {
+        0..=24 => 0,
+        25..=50 => 1,
+        d => 1 + ((i32::from(d.min(100)) - 50) * 6 + 25) / 50,
+    }
+}
+
 /// Rate control and channel restart.
 pub struct VencControl(Arc<Backend>);
 
@@ -252,6 +289,12 @@ impl EncoderControl for VencControl {
     fn set_rate(&mut self, stream: StreamId, max_bitrate_bps: u32, fps: u32) -> io::Result<()> {
         let b = &self.0;
         let mut cfg = b.cfg.lock().expect("config");
+        // The policy speaks in 30 fps terms; a faster sensor mode (1080p60) scales with it.
+        // Never above the source, never below 15 fps or 1 Mbit/s (the D18 floor; policy.rs).
+        let source = match stream.camera {
+            Camera::Front => cfg.front.fps,
+            Camera::Rear => cfg.rear.fps,
+        };
         let (chn, rate) = match (stream.camera, stream.kind) {
             (Camera::Front, StreamKind::Main) => (pipeline::chn::FRONT_MAIN, &mut cfg.front.main),
             (Camera::Front, StreamKind::Low) => match cfg.front.low.as_mut() {
@@ -261,11 +304,65 @@ impl EncoderControl for VencControl {
             (Camera::Rear, StreamKind::Main) => (pipeline::chn::REAR_MAIN, &mut cfg.rear.main),
             (Camera::Rear, StreamKind::Low) => return Ok(()),
         };
-        // Never below 15 fps or 1 Mbit/s on any channel (the D18 floor; policy.rs too).
         rate.bitrate = max_bitrate_bps.max(1_000_000);
-        rate.fps = fps.clamp(15, 30);
+        rate.fps = (fps * source / 30).clamp(15, source.max(15));
         let r = *rate;
+        drop(cfg);
         pipeline::set_rate(b.api, chn, &r)
+    }
+
+    fn tune(&mut self, t: &CameraTuning) -> Vec<(String, String)> {
+        let b = &self.0;
+        *b.tuning.lock().expect("tuning") = Some(*t);
+        let mut failed = Vec::new();
+        let mut note = |id: &str, r: io::Result<()>| {
+            if let Err(e) = r {
+                failed.push((id.to_owned(), e.to_string()));
+            }
+        };
+        let (front, rear, rear_up) = {
+            let mut cfg = b.cfg.lock().expect("config");
+            let set = |r: &mut Rate, e: &EncoderTuning| {
+                r.bitrate = e.bitrate_bps.max(1_000_000);
+                r.rc = e.rc;
+                r.gop = e.gop.max(1);
+                r.qp = e.qp;
+            };
+            set(&mut cfg.front.main, &t.front);
+            set(&mut cfg.rear.main, &t.rear);
+            cfg.front.mirror = t.front_mirror;
+            cfg.front.flip = t.front_flip;
+            cfg.rear.mirror = t.rear_mirror;
+            cfg.front.nr3d = nr3d_level(t.picture.denoise_temporal);
+            let up = b.rear_error.lock().expect("rear").is_none();
+            (cfg.front.main, cfg.rear.main, up)
+        };
+        note(
+            "front_bitrate_mbps",
+            pipeline::set_rate(b.api, pipeline::chn::FRONT_MAIN, &front),
+        );
+        if rear_up {
+            note(
+                "rear_bitrate_mbps",
+                pipeline::set_rate(b.api, pipeline::chn::REAR_MAIN, &rear),
+            );
+            note(
+                "rear_mirror",
+                pipeline::set_rear_mirror(b.api, t.rear_mirror),
+            );
+        }
+        note(
+            "front_mirror",
+            pipeline::set_front_orientation(b.api, t.front_mirror, t.front_flip),
+        );
+        note(
+            "denoise_temporal",
+            pipeline::set_nr3d(b.api, nr3d_level(t.picture.denoise_temporal)),
+        );
+        if let Some(p) = b.pristine.lock().expect("pristine").as_ref() {
+            failed.extend(isp::apply(b.api, p, &t.picture));
+        }
+        failed
     }
 
     fn restart(&mut self, stream: StreamId) -> io::Result<()> {
@@ -283,5 +380,17 @@ impl EncoderControl for VencControl {
                 r
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nr3d_levels() {
+        use super::nr3d_level;
+        assert_eq!(nr3d_level(0), 0);
+        assert_eq!(nr3d_level(50), 1);
+        assert_eq!(nr3d_level(70), 3);
+        assert_eq!(nr3d_level(100), 7);
     }
 }

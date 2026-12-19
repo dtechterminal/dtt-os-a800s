@@ -1,6 +1,13 @@
 //! recorderd's settings (API.md §10.1: from Phase 2 the recorder defines its own ids and
 //! camweb serves them in the schema). Stored in `/data/recorderd.json`; every change is
 //! written to the activity log.
+//!
+//! Every id is declared once in [`SPECS`]: group, label, type, allowed values and how it
+//! applies (`live`, or `restart` = from the next recorderd start). [`schema`] and
+//! [`Settings::patch`] are both driven by that table.
+//!
+//! D18: no setting can switch the rear camera off or below the policy floors. The rear has
+//! tuning ids only (bit rate with a floor, rate control, key-frame interval, mirror).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -10,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::gsensor::Sensitivity;
+use crate::hal::{AntiFlicker, CameraTuning, EncoderTuning, PictureTuning, RateControl, StreamId};
 
 /// Settings values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,6 +39,74 @@ pub struct Settings {
     pub gps_log_days: u32,
     /// S7: encrypt recordings (only with the `encryption` feature; off by default).
     pub encryption: bool,
+
+    // ---- video: front --------------------------------------------------------------------
+    /// Front sensor mode: `2160p30`, `1440p30`, `1080p60`.
+    pub front_mode: String,
+    /// Front main stream bit rate, Mbit/s.
+    pub front_bitrate_mbps: u32,
+    /// Front rate control: `vbr`, `cbr`, `avbr`.
+    pub front_rate_control: String,
+    /// Front key-frame interval, frames.
+    pub front_gop: u32,
+    /// Front lowest QP (higher quality ceiling when lower).
+    pub front_qp_min: u32,
+    /// Front highest QP (worst quality the encoder may fall to).
+    pub front_qp_max: u32,
+    /// Mirror the front picture.
+    pub front_mirror: bool,
+    /// Turn the front picture upside down.
+    pub front_flip: bool,
+
+    // ---- video: rear (tuning only, D18) -------------------------------------------------
+    /// Rear main stream bit rate, Mbit/s (floor 2).
+    pub rear_bitrate_mbps: u32,
+    /// Rear rate control.
+    pub rear_rate_control: String,
+    /// Rear key-frame interval, frames.
+    pub rear_gop: u32,
+    /// Mirror the rear picture (on: like a rear-view mirror).
+    pub rear_mirror: bool,
+
+    // ---- picture (front ISP) -------------------------------------------------------------
+    /// `stock`, `sharper`, `night` or `custom` (only `custom` uses the values below).
+    pub picture_preset: String,
+    /// 0–100, 50 = the IQ file.
+    pub sharpness: u32,
+    /// 0–100, 50 = the IQ file.
+    pub saturation: u32,
+    /// 0–100, 50 = the IQ file.
+    pub contrast: u32,
+    /// 0–100, 50 = the IQ file.
+    pub brightness: u32,
+    /// 0–100, 50 = the IQ file.
+    pub denoise_temporal: u32,
+    /// −6 to 6, in 1/3 EV.
+    pub ev_comp: i32,
+    /// `off`, `50`, `60`.
+    pub anti_flicker: String,
+    /// Longest shutter, µs (0 = the IQ file's limit).
+    pub ae_max_shutter_us: u32,
+    /// Highest gain, × (0 = the IQ file's limit).
+    pub ae_max_gain: u32,
+
+    // ---- burn-in (hardware OSD) -------------------------------------------------------------
+    /// DTT logo.
+    pub burnin_logo: bool,
+    /// Date and time.
+    pub burnin_datetime: bool,
+    /// Speed.
+    pub burnin_speed: bool,
+    /// GPS coordinates.
+    pub burnin_gps: bool,
+    /// `translucent`, `solid` or `none` (text with a thin dark outline).
+    pub burnin_background: String,
+    /// `ymd` (2026-12-19), `dmy` (19/12/2026) or `mdy` (12/19/2026).
+    pub burnin_date_format: String,
+    /// `24h` (21:24:36) or `12h` (9:24:36 PM).
+    pub burnin_time_format: String,
+    /// `kmh` or `mph`.
+    pub burnin_speed_unit: String,
 }
 
 impl Default for Settings {
@@ -44,41 +120,493 @@ impl Default for Settings {
             event_post_s: 10,
             gps_log_days: 30,
             encryption: false,
+            front_mode: "2160p30".into(),
+            front_bitrate_mbps: 45,
+            front_rate_control: "vbr".into(),
+            front_gop: 30,
+            front_qp_min: 20,
+            front_qp_max: 44,
+            front_mirror: false,
+            front_flip: false,
+            rear_bitrate_mbps: 8,
+            rear_rate_control: "vbr".into(),
+            rear_gop: 25,
+            rear_mirror: true,
+            picture_preset: "stock".into(),
+            sharpness: 50,
+            saturation: 50,
+            contrast: 50,
+            brightness: 50,
+            denoise_temporal: 50,
+            ev_comp: 0,
+            anti_flicker: "off".into(),
+            ae_max_shutter_us: 0,
+            ae_max_gain: 0,
+            burnin_logo: true,
+            burnin_datetime: true,
+            burnin_speed: false,
+            burnin_gps: false,
+            burnin_background: "translucent".into(),
+            burnin_date_format: "ymd".into(),
+            burnin_time_format: "24h".into(),
+            burnin_speed_unit: "kmh".into(),
         }
     }
 }
 
+/// Allowed values of one id.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Bool,
+    Int(i64, i64),
+    IntSet(&'static [(i64, &'static str)]),
+    StrSet(&'static [(&'static str, &'static str)]),
+}
+
+/// One setting.
+#[derive(Debug, Clone, Copy)]
+struct Spec {
+    id: &'static str,
+    group: &'static str,
+    label: &'static str,
+    kind: Kind,
+    unit: Option<&'static str>,
+    /// `live` or `restart`.
+    apply: &'static str,
+    help: Option<&'static str>,
+}
+
+const fn spec(id: &'static str, group: &'static str, label: &'static str, kind: Kind) -> Spec {
+    Spec {
+        id,
+        group,
+        label,
+        kind,
+        unit: None,
+        apply: "live",
+        help: None,
+    }
+}
+
+const SENS: &[(&str, &str)] = &[
+    ("off", "Off"),
+    ("low", "Low"),
+    ("mid", "Medium"),
+    ("high", "High"),
+];
+const RC: &[(&str, &str)] = &[
+    ("vbr", "Variable (capped)"),
+    ("avbr", "Adaptive variable"),
+    ("cbr", "Constant"),
+];
+const PRESETS: &[(&str, &str)] = &[
+    ("stock", "Stock tuning"),
+    ("sharper", "Sharper"),
+    ("night", "Night"),
+    ("custom", "Custom"),
+];
+
+/// Picture ids that only take effect with `picture_preset = custom`; setting one of them
+/// without naming a preset switches the preset to `custom`.
+const PICTURE_KNOBS: &[&str] = &[
+    "sharpness",
+    "saturation",
+    "contrast",
+    "brightness",
+    "denoise_temporal",
+    "ev_comp",
+    "ae_max_shutter_us",
+    "ae_max_gain",
+];
+
+static SPECS: &[Spec] = &[
+    Spec {
+        apply: "live",
+        help: Some("Takes effect from the next clip."),
+        ..spec(
+            "clip_length_s",
+            "Recording",
+            "Clip length",
+            Kind::IntSet(&[(60, "1 minute"), (120, "2 minutes"), (180, "3 minutes")]),
+        )
+    },
+    Spec {
+        help: Some("Takes effect from the next clip."),
+        ..spec("audio", "Recording", "Record sound", Kind::Bool)
+    },
+    spec(
+        "gsensor_sensitivity",
+        "Events",
+        "Impact sensitivity while driving",
+        Kind::StrSet(SENS),
+    ),
+    spec(
+        "gsensor_parking_sensitivity",
+        "Events",
+        "Impact sensitivity while parked",
+        Kind::StrSet(SENS),
+    ),
+    Spec {
+        unit: Some("s"),
+        ..spec(
+            "event_pre_s",
+            "Events",
+            "Protect before an impact",
+            Kind::Int(0, 30),
+        )
+    },
+    Spec {
+        unit: Some("s"),
+        ..spec(
+            "event_post_s",
+            "Events",
+            "Protect after an impact",
+            Kind::Int(5, 30),
+        )
+    },
+    spec(
+        "gps_log_days",
+        "Privacy",
+        "Keep GPS logs",
+        Kind::IntSet(&[
+            (0, "Until space is needed"),
+            (7, "7 days"),
+            (30, "30 days"),
+            (90, "90 days"),
+        ]),
+    ),
+    // Video: front.
+    Spec {
+        apply: "restart",
+        help: Some(
+            "Resolution and frame rate of the front camera. Applies when recording restarts.",
+        ),
+        ..spec(
+            "front_mode",
+            "Video",
+            "Front resolution",
+            Kind::StrSet(&[
+                ("2160p30", "4K, 30 fps"),
+                ("1440p30", "1440p, 30 fps"),
+                ("1080p60", "1080p, 60 fps"),
+            ]),
+        )
+    },
+    Spec {
+        unit: Some("Mbit/s"),
+        help: Some("Upper limit; heat lowers it further (both cameras)."),
+        ..spec(
+            "front_bitrate_mbps",
+            "Video",
+            "Front bit rate",
+            Kind::Int(8, 80),
+        )
+    },
+    spec(
+        "front_rate_control",
+        "Video",
+        "Front rate control",
+        Kind::StrSet(RC),
+    ),
+    spec(
+        "front_gop",
+        "Video",
+        "Front key-frame interval",
+        Kind::IntSet(&[(15, "0.5 s"), (30, "1 s"), (60, "2 s")]),
+    ),
+    spec(
+        "front_qp_min",
+        "Video",
+        "Front best quality (lowest QP)",
+        Kind::Int(10, 40),
+    ),
+    spec(
+        "front_qp_max",
+        "Video",
+        "Front worst quality (highest QP)",
+        Kind::Int(30, 51),
+    ),
+    spec("front_mirror", "Video", "Mirror front picture", Kind::Bool),
+    spec(
+        "front_flip",
+        "Video",
+        "Front picture upside down",
+        Kind::Bool,
+    ),
+    // Video: rear (tuning only; D18 keeps it recording).
+    Spec {
+        unit: Some("Mbit/s"),
+        ..spec(
+            "rear_bitrate_mbps",
+            "Video",
+            "Rear bit rate",
+            Kind::Int(2, 16),
+        )
+    },
+    spec(
+        "rear_rate_control",
+        "Video",
+        "Rear rate control",
+        Kind::StrSet(RC),
+    ),
+    spec(
+        "rear_gop",
+        "Video",
+        "Rear key-frame interval",
+        Kind::IntSet(&[(25, "1 s"), (50, "2 s")]),
+    ),
+    spec("rear_mirror", "Video", "Mirror rear picture", Kind::Bool),
+    // Picture (front ISP).
+    Spec {
+        help: Some("Stock uses the camera's tuning file unchanged. Custom uses the values below."),
+        ..spec(
+            "picture_preset",
+            "Picture",
+            "Picture style",
+            Kind::StrSet(PRESETS),
+        )
+    },
+    spec("sharpness", "Picture", "Sharpness", Kind::Int(0, 100)),
+    spec("saturation", "Picture", "Colour", Kind::Int(0, 100)),
+    spec("contrast", "Picture", "Contrast", Kind::Int(0, 100)),
+    spec("brightness", "Picture", "Brightness", Kind::Int(0, 100)),
+    spec(
+        "denoise_temporal",
+        "Picture",
+        "Noise reduction",
+        Kind::Int(0, 100),
+    ),
+    Spec {
+        unit: Some("1/3 EV"),
+        ..spec(
+            "ev_comp",
+            "Picture",
+            "Exposure compensation",
+            Kind::Int(-6, 6),
+        )
+    },
+    spec(
+        "anti_flicker",
+        "Picture",
+        "Anti-flicker",
+        Kind::StrSet(&[("off", "Off"), ("50", "50 Hz"), ("60", "60 Hz")]),
+    ),
+    Spec {
+        help: Some("Shorter keeps moving things sharper at night but makes the picture darker."),
+        ..spec(
+            "ae_max_shutter_us",
+            "Picture",
+            "Longest exposure",
+            Kind::IntSet(&[
+                (0, "Camera default"),
+                (33_333, "1/30 s"),
+                (20_000, "1/50 s"),
+                (16_667, "1/60 s"),
+                (10_000, "1/100 s"),
+                (8_333, "1/120 s"),
+                (4_000, "1/250 s"),
+            ]),
+        )
+    },
+    spec(
+        "ae_max_gain",
+        "Picture",
+        "Highest gain",
+        Kind::IntSet(&[
+            (0, "Camera default"),
+            (8, "8×"),
+            (16, "16×"),
+            (32, "32×"),
+            (64, "64×"),
+        ]),
+    ),
+    // Burn-in.
+    spec("burnin_logo", "Burn-in", "DTT logo", Kind::Bool),
+    spec("burnin_datetime", "Burn-in", "Date and time", Kind::Bool),
+    spec("burnin_speed", "Burn-in", "Speed", Kind::Bool),
+    spec("burnin_gps", "Burn-in", "GPS coordinates", Kind::Bool),
+    spec(
+        "burnin_background",
+        "Burn-in",
+        "Background",
+        Kind::StrSet(&[
+            ("translucent", "Translucent"),
+            ("solid", "Solid"),
+            ("none", "None (outlined text)"),
+        ]),
+    ),
+    spec(
+        "burnin_date_format",
+        "Burn-in",
+        "Date format",
+        Kind::StrSet(&[
+            ("ymd", "2026-12-19"),
+            ("dmy", "19/12/2026"),
+            ("mdy", "12/19/2026"),
+        ]),
+    ),
+    spec(
+        "burnin_time_format",
+        "Burn-in",
+        "Time format",
+        Kind::StrSet(&[("24h", "21:24:36"), ("12h", "9:24:36 PM")]),
+    ),
+    spec(
+        "burnin_speed_unit",
+        "Burn-in",
+        "Speed unit",
+        Kind::StrSet(&[("kmh", "km/h"), ("mph", "mph")]),
+    ),
+];
+
+const ENCRYPTION: Spec = Spec {
+    apply: "restart",
+    help: Some("Prototype (S7). Encrypted clips can only be played through the app."),
+    ..spec("encryption", "Privacy", "Encrypt recordings", Kind::Bool)
+};
+
+fn specs() -> impl Iterator<Item = &'static Spec> {
+    SPECS
+        .iter()
+        .chain(cfg!(feature = "encryption").then_some(&ENCRYPTION))
+}
+
+fn find(id: &str) -> Option<&'static Spec> {
+    specs().find(|s| s.id == id)
+}
+
+/// How a setting applies: `live` or `restart`. Unknown ids: `None`.
+pub fn apply_kind(id: &str) -> Option<&'static str> {
+    find(id).map(|s| s.apply)
+}
+
+/// Whether a changed id has to be pushed to the camera hardware ([`Settings::tuning`]).
+pub fn is_camera_tuning(id: &str) -> bool {
+    id.starts_with("front_")
+        || id.starts_with("rear_")
+        || id == "picture_preset"
+        || PICTURE_KNOBS.contains(&id)
+        || id == "anti_flicker"
+}
+
 /// The schema served to clients.
 pub fn schema() -> Value {
-    let sens = json!([
-        {"value": "off", "label": "Off"}, {"value": "low", "label": "Low"},
-        {"value": "mid", "label": "Medium"}, {"value": "high", "label": "High"}
-    ]);
-    let mut v = vec![
-        json!({"id": "clip_length_s", "group": "Recording", "label": "Clip length", "type": "enum",
-               "options": [{"value": 60, "label": "1 minute"}, {"value": 120, "label": "2 minutes"}, {"value": 180, "label": "3 minutes"}],
-               "apply": "live", "help": "Takes effect from the next clip."}),
-        json!({"id": "audio", "group": "Recording", "label": "Record sound", "type": "bool", "apply": "live",
-               "help": "Takes effect from the next clip."}),
-        json!({"id": "gsensor_sensitivity", "group": "Events", "label": "Impact sensitivity while driving", "type": "enum",
-               "options": sens, "apply": "live"}),
-        json!({"id": "gsensor_parking_sensitivity", "group": "Events", "label": "Impact sensitivity while parked", "type": "enum",
-               "options": sens, "apply": "live"}),
-        json!({"id": "event_pre_s", "group": "Events", "label": "Protect before an impact", "type": "int", "min": 0, "max": 30, "unit": "s", "apply": "live"}),
-        json!({"id": "event_post_s", "group": "Events", "label": "Protect after an impact", "type": "int", "min": 5, "max": 30, "unit": "s", "apply": "live"}),
-        json!({"id": "gps_log_days", "group": "Privacy", "label": "Keep GPS logs", "type": "enum",
-               "options": [{"value": 0, "label": "Until space is needed"}, {"value": 7, "label": "7 days"}, {"value": 30, "label": "30 days"}, {"value": 90, "label": "90 days"}],
-               "apply": "live"}),
-    ];
-    if cfg!(feature = "encryption") {
-        v.push(json!({"id": "encryption", "group": "Privacy", "label": "Encrypt recordings", "type": "bool", "apply": "restart",
-                      "help": "Prototype (S7). Encrypted clips can only be played through the app."}));
+    Value::Array(
+        specs()
+            .map(|s| {
+                let mut v =
+                    json!({"id": s.id, "group": s.group, "label": s.label, "apply": s.apply});
+                match s.kind {
+                    Kind::Bool => v["type"] = json!("bool"),
+                    Kind::Int(min, max) => {
+                        v["type"] = json!("int");
+                        v["min"] = json!(min);
+                        v["max"] = json!(max);
+                    }
+                    Kind::IntSet(o) => {
+                        v["type"] = json!("enum");
+                        v["options"] = o
+                            .iter()
+                            .map(|(val, l)| json!({"value": val, "label": l}))
+                            .collect();
+                    }
+                    Kind::StrSet(o) => {
+                        v["type"] = json!("enum");
+                        v["options"] = o
+                            .iter()
+                            .map(|(val, l)| json!({"value": val, "label": l}))
+                            .collect();
+                    }
+                }
+                if let Some(u) = s.unit {
+                    v["unit"] = json!(u);
+                }
+                if let Some(h) = s.help {
+                    v["help"] = json!(h);
+                }
+                v
+            })
+            .collect(),
+    )
+}
+
+/// Checks `v` against `kind`; the error names what is allowed.
+fn check(kind: Kind, v: &Value) -> Result<Value, String> {
+    match kind {
+        Kind::Bool => v
+            .as_bool()
+            .map(Value::Bool)
+            .ok_or_else(|| "true or false".into()),
+        Kind::Int(min, max) => match v.as_i64() {
+            Some(n) if (min..=max).contains(&n) => Ok(json!(n)),
+            _ => Err(format!("{min} to {max}")),
+        },
+        Kind::IntSet(o) => match v.as_i64() {
+            Some(n) if o.iter().any(|(x, _)| *x == n) => Ok(json!(n)),
+            _ => Err(format!(
+                "one of {}",
+                o.iter()
+                    .map(|(x, _)| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        },
+        Kind::StrSet(o) => match v.as_str() {
+            Some(s) if o.iter().any(|(x, _)| *x == s) => Ok(json!(s)),
+            _ => Err(format!(
+                "one of {}",
+                o.iter().map(|(x, _)| *x).collect::<Vec<_>>().join(", ")
+            )),
+        },
     }
-    Value::Array(v)
 }
 
 /// Why a value was refused.
 pub type Errors = BTreeMap<String, String>;
+
+/// Picture values of a preset (`None` for `custom`). Starting points, to be calibrated with
+/// the A/B harness (README, "Picture tuning").
+fn preset(name: &str) -> Option<PictureTuning> {
+    let stock = PictureTuning {
+        sharpness: 50,
+        saturation: 50,
+        contrast: 50,
+        brightness: 50,
+        denoise_temporal: 50,
+        ev_comp_thirds: 0,
+        anti_flicker: AntiFlicker::Off,
+        ae_max_shutter_us: 0,
+        ae_max_gain_x1024: 0,
+    };
+    match name {
+        "stock" => Some(stock),
+        "sharper" => Some(PictureTuning {
+            sharpness: 70,
+            saturation: 55,
+            contrast: 55,
+            denoise_temporal: 35,
+            ..stock
+        }),
+        "night" => Some(PictureTuning {
+            sharpness: 45,
+            saturation: 45,
+            denoise_temporal: 70,
+            ev_comp_thirds: 1,
+            ae_max_shutter_us: 16_667,
+            ae_max_gain_x1024: 16 * 1024,
+            ..stock
+        }),
+        _ => None,
+    }
+}
+
+fn rate_control(s: &str) -> RateControl {
+    match s {
+        "cbr" => RateControl::Cbr,
+        "avbr" => RateControl::Avbr,
+        _ => RateControl::Vbr,
+    }
+}
 
 impl Settings {
     /// Loads from the data directory (defaults if absent).
@@ -110,68 +638,72 @@ impl Settings {
     }
 
     /// Applies a patch atomically: every value is checked first; on any error nothing changes.
-    /// Returns the changed ids with `[old, new]`.
+    /// Returns the changed ids with `[old, new]`. Setting a picture value without naming a
+    /// preset switches `picture_preset` to `custom`.
     pub fn patch(
         &mut self,
         values: &serde_json::Map<String, Value>,
     ) -> Result<BTreeMap<String, Value>, Errors> {
-        let mut next = self.clone();
         let mut errors = Errors::new();
+        let mut next = self.values();
+        let obj = next.as_object_mut().expect("settings are an object");
         for (k, v) in values {
-            let bad = |e: &mut Errors, why: &str| {
-                e.insert(k.clone(), why.to_owned());
-            };
-            match k.as_str() {
-                "clip_length_s" => match v.as_u64() {
-                    Some(n @ (60 | 120 | 180)) => next.clip_length_s = n as u32,
-                    _ => bad(&mut errors, "one of 60, 120, 180"),
-                },
-                "audio" => match v.as_bool() {
-                    Some(b) => next.audio = b,
-                    None => bad(&mut errors, "true or false"),
-                },
-                "gsensor_sensitivity" | "gsensor_parking_sensitivity" => {
-                    match v.as_str().and_then(Sensitivity::parse) {
-                        Some(s) if k == "gsensor_sensitivity" => {
-                            next.gsensor_sensitivity = s.name().into()
-                        }
-                        Some(s) => next.gsensor_parking_sensitivity = s.name().into(),
-                        None => bad(&mut errors, "off, low, mid or high"),
+            match find(k) {
+                Some(s) => match check(s.kind, v) {
+                    Ok(v) => {
+                        obj.insert(k.clone(), v);
                     }
-                }
-                "event_pre_s" => match v.as_u64() {
-                    Some(n) if n <= 30 => next.event_pre_s = n as u32,
-                    _ => bad(&mut errors, "0 to 30"),
+                    Err(why) => {
+                        errors.insert(k.clone(), why);
+                    }
                 },
-                "event_post_s" => match v.as_u64() {
-                    Some(n) if (5..=30).contains(&n) => next.event_post_s = n as u32,
-                    _ => bad(&mut errors, "5 to 30"),
-                },
-                "gps_log_days" => match v.as_u64() {
-                    Some(n @ (0 | 7 | 30 | 90)) => next.gps_log_days = n as u32,
-                    _ => bad(&mut errors, "one of 0, 7, 30, 90"),
-                },
-                "encryption" if cfg!(feature = "encryption") => match v.as_bool() {
-                    Some(b) => next.encryption = b,
-                    None => bad(&mut errors, "true or false"),
-                },
-                _ => {
+                None => {
                     errors.insert(k.clone(), "unknown_setting".into());
                 }
             }
         }
+        if values.keys().any(|k| PICTURE_KNOBS.contains(&k.as_str()))
+            && !values.contains_key("picture_preset")
+        {
+            obj.insert("picture_preset".into(), json!("custom"));
+        }
+        if errors.is_empty()
+            && let (Some(lo), Some(hi)) = (
+                obj.get("front_qp_min").and_then(Value::as_i64),
+                obj.get("front_qp_max").and_then(Value::as_i64),
+            )
+            && lo > hi
+        {
+            errors.insert("front_qp_min".into(), "not above front_qp_max".into());
+        }
         if !errors.is_empty() {
             return Err(errors);
         }
-        let old = self.values();
-        let new = next.values();
-        let mut changed = BTreeMap::new();
-        for k in values.keys() {
-            if old.get(k) != new.get(k) {
-                changed.insert(k.clone(), json!([old.get(k), new.get(k)]));
+        let mut parsed: Self = serde_json::from_value(next.clone()).map_err(|e| {
+            let mut m = Errors::new();
+            m.insert("settings".into(), e.to_string());
+            m
+        })?;
+        // Normalise names through the parser (one spelling each).
+        for s in [
+            &mut parsed.gsensor_sensitivity,
+            &mut parsed.gsensor_parking_sensitivity,
+        ] {
+            if let Some(x) = Sensitivity::parse(s) {
+                *s = x.name().into();
             }
         }
-        *self = next;
+        let old = self.values();
+        let new = parsed.values();
+        let mut changed = BTreeMap::new();
+        if let (Some(o), Some(n)) = (old.as_object(), new.as_object()) {
+            for (k, nv) in n {
+                if o.get(k) != Some(nv) {
+                    changed.insert(k.clone(), json!([o.get(k), nv]));
+                }
+            }
+        }
+        *self = parsed;
         Ok(changed)
     }
 
@@ -183,6 +715,63 @@ impl Settings {
     /// Parking threshold (g).
     pub fn parking_threshold(&self) -> Option<f32> {
         Sensitivity::parse(&self.gsensor_parking_sensitivity).and_then(Sensitivity::parking_g)
+    }
+
+    /// The front picture in effect: the preset's values, or the custom ones.
+    pub fn picture(&self) -> PictureTuning {
+        let flicker = match self.anti_flicker.as_str() {
+            "50" => AntiFlicker::Hz50,
+            "60" => AntiFlicker::Hz60,
+            _ => AntiFlicker::Off,
+        };
+        let p = preset(&self.picture_preset).unwrap_or(PictureTuning {
+            sharpness: self.sharpness.min(100) as u8,
+            saturation: self.saturation.min(100) as u8,
+            contrast: self.contrast.min(100) as u8,
+            brightness: self.brightness.min(100) as u8,
+            denoise_temporal: self.denoise_temporal.min(100) as u8,
+            ev_comp_thirds: self.ev_comp.clamp(-6, 6) as i8,
+            anti_flicker: AntiFlicker::Off,
+            ae_max_shutter_us: self.ae_max_shutter_us,
+            ae_max_gain_x1024: self.ae_max_gain.saturating_mul(1024),
+        });
+        // Anti-flicker is about the mains where the car is, not a style: it is never part
+        // of a preset.
+        PictureTuning {
+            anti_flicker: flicker,
+            ..p
+        }
+    }
+
+    /// Everything the camera applies live ([`crate::hal::EncoderControl::tune`]).
+    pub fn tuning(&self) -> CameraTuning {
+        CameraTuning {
+            front: EncoderTuning {
+                bitrate_bps: self.front_bitrate_mbps.saturating_mul(1_000_000),
+                rc: rate_control(&self.front_rate_control),
+                gop: self.front_gop,
+                qp: (self.front_qp_min, self.front_qp_max),
+            },
+            rear: EncoderTuning {
+                bitrate_bps: self.rear_bitrate_mbps.max(2).saturating_mul(1_000_000),
+                rc: rate_control(&self.rear_rate_control),
+                gop: self.rear_gop,
+                qp: (20, 44),
+            },
+            picture: self.picture(),
+            front_mirror: self.front_mirror,
+            front_flip: self.front_flip,
+            rear_mirror: self.rear_mirror,
+        }
+    }
+
+    /// The user's bit-rate ceiling of a main stream (the heat policy only lowers it).
+    pub fn bitrate_ceiling(&self, stream: StreamId) -> u32 {
+        let t = self.tuning();
+        match stream.camera {
+            dtt_core::media::Camera::Front => t.front.bitrate_bps,
+            dtt_core::media::Camera::Rear => t.rear.bitrate_bps,
+        }
     }
 }
 
@@ -200,5 +789,60 @@ mod tests {
         let changed = s.patch(good.as_object().unwrap()).unwrap();
         assert_eq!(changed["audio"], json!([true, false]));
         assert_eq!(s.driving_threshold(), Some(1.0));
+    }
+
+    #[test]
+    fn picture_knob_switches_to_custom() {
+        let mut s = Settings::default();
+        assert_eq!(s.picture().sharpness, 50);
+        let changed = s
+            .patch(json!({"sharpness": 80}).as_object().unwrap())
+            .unwrap();
+        assert_eq!(changed["picture_preset"], json!(["stock", "custom"]));
+        assert_eq!(s.picture().sharpness, 80);
+        s.patch(json!({"picture_preset": "night"}).as_object().unwrap())
+            .unwrap();
+        assert_eq!(s.picture().sharpness, 45);
+        assert_eq!(s.picture().ae_max_shutter_us, 16_667);
+    }
+
+    #[test]
+    fn rear_cannot_go_below_floor_or_off() {
+        let mut s = Settings::default();
+        for bad in [
+            json!({"rear_bitrate_mbps": 0}),
+            json!({"rear_bitrate_mbps": 1}),
+            json!({"rear_enabled": false}),
+        ] {
+            assert!(s.patch(bad.as_object().unwrap()).is_err(), "{bad}");
+        }
+        assert!(s.tuning().rear.bitrate_bps >= 2_000_000);
+    }
+
+    #[test]
+    fn qp_range_is_checked() {
+        let mut s = Settings::default();
+        let e = s
+            .patch(
+                json!({"front_qp_min": 40, "front_qp_max": 30})
+                    .as_object()
+                    .unwrap(),
+            )
+            .unwrap_err();
+        assert!(e.contains_key("front_qp_min"));
+    }
+
+    #[test]
+    fn schema_matches_values() {
+        let values = Settings::default().values();
+        let schema = schema();
+        for s in schema.as_array().unwrap() {
+            let id = s["id"].as_str().unwrap();
+            assert!(values.get(id).is_some(), "{id} has no value");
+            assert!(
+                check(find(id).unwrap().kind, &values[id]).is_ok(),
+                "default of {id} is not allowed by its own spec"
+            );
+        }
     }
 }

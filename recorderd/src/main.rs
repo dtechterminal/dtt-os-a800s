@@ -254,12 +254,21 @@ mod camera {
         let sd = PathBuf::from(a.value("--sd").unwrap_or_else(|| "/mnt/mmc".into()));
         let data = PathBuf::from(a.value("--data").unwrap_or_else(|| "/data".into()));
         let seconds: Option<u64> = a.value("--seconds").and_then(|s| s.parse().ok());
-        let mut bcfg = BackendConfig::default();
+        std::fs::create_dir_all(&sd)?;
+        std::fs::create_dir_all(&data)?;
+        // The sensor mode is fixed at bring-up (`front_mode` applies on restart); everything
+        // else the engine pushes live right after opening (EncoderControl::tune).
+        let settings = recorderd::settings::Settings::load(&data.join("recorderd.json"))?;
+        let mut bcfg = BackendConfig {
+            front: recorderd::hal::sigmastar::FrontConfig::for_mode(&settings.front_mode),
+            ..BackendConfig::default()
+        };
+        bcfg.front.mirror = settings.front_mirror;
+        bcfg.front.flip = settings.front_flip;
+        bcfg.rear.mirror = settings.rear_mirror;
         if let Some(l) = a.value("--lib") {
             bcfg.lib_dir = l.into();
         }
-        std::fs::create_dir_all(&sd)?;
-        std::fs::create_dir_all(&data)?;
         recorderd::sys::install_stop_signals();
         let clock: Arc<SystemClock> = Arc::new(SystemClock::default());
         let t0 = Instant::now();

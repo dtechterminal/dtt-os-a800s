@@ -564,6 +564,7 @@ impl Engine {
             cfg,
         };
         e.mount()?;
+        e.apply_tuning();
         e.apply_rates();
         e.log.checkpoint(&at, valid, &e.key)?;
         Ok(e)
@@ -727,17 +728,33 @@ impl Engine {
             .unwrap_or(StreamId::FRONT_MAIN)
     }
 
-    /// Applies the heat policy to both main channels (D18: rates only, never off).
+    /// Pushes the picture and encoder settings to the camera. Returns what failed, as
+    /// `(setting id, reason)`; the rest is in effect.
+    fn apply_tuning(&mut self) -> Vec<(String, String)> {
+        let failed = self.encoder.tune(&self.settings.tuning());
+        for (id, why) in &failed {
+            eprintln!("recorderd: setting {id} not applied: {why}");
+        }
+        failed
+    }
+
+    /// Applies the heat policy to both main channels (D18: rates only, never off). The
+    /// owner's bit rate is the ceiling: with no heat and not parked it applies as set; heat
+    /// steps and parking only ever lower it.
     fn apply_rates(&mut self) {
         let t = crate::policy::targets(self.heat_step, self.parking);
         for (stream, rate) in [
             (StreamId::FRONT_MAIN, t.front),
             (StreamId::REAR_MAIN, t.rear),
         ] {
+            let ceiling = self.settings.bitrate_ceiling(stream);
+            let bps = if self.heat_step == 0 && !self.parking {
+                ceiling
+            } else {
+                rate.max_bitrate_bps.min(ceiling)
+            };
             if self.writers.contains_key(&stream)
-                && let Err(e) = self
-                    .encoder
-                    .set_rate(stream, rate.max_bitrate_bps, rate.fps)
+                && let Err(e) = self.encoder.set_rate(stream, bps, rate.fps)
             {
                 eprintln!("recorderd: set_rate {}: {e}", stream.name());
             }
@@ -1961,16 +1978,29 @@ impl Engine {
                             json!({"changed": changed}),
                         );
                     }
-                    let applied: serde_json::Map<String, Value> = values
+                    let mut failed = Vec::new();
+                    if changed.keys().any(|k| crate::settings::is_camera_tuning(k)) {
+                        failed = self.apply_tuning();
+                        self.apply_rates();
+                    }
+                    let mut applied: serde_json::Map<String, Value> = changed
                         .keys()
+                        .chain(values.keys())
                         .map(|k| {
                             (
                                 k.clone(),
-                                json!(if k == "encryption" { "restart" } else { "live" }),
+                                json!(crate::settings::apply_kind(k).unwrap_or("live")),
                             )
                         })
                         .collect();
-                    ok(json!({"applied": applied}))
+                    for (id, _) in &failed {
+                        if applied.contains_key(id) {
+                            applied.insert(id.clone(), json!("failed"));
+                        }
+                    }
+                    let failed: serde_json::Map<String, Value> =
+                        failed.into_iter().map(|(k, v)| (k, json!(v))).collect();
+                    ok(json!({"applied": applied, "failed": failed}))
                 }
                 Err(errors) => {
                     let code = if errors.values().any(|v| v == "unknown_setting") {

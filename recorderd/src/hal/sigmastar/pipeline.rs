@@ -23,6 +23,7 @@ use super::types::{
     VencH26x, VencRc, VifDev, VifPadMux, VifPort, VpeChn, VpeParam, VpePort, bind, codec, intf,
     module, pixfmt, rc, vif_work,
 };
+use crate::hal::RateControl;
 
 /// VENC channel numbers (cardv's numbering, so `/proc/mi_modules/mi_venc` reads the same).
 pub mod chn {
@@ -42,10 +43,10 @@ pub struct Rate {
     pub fps: u32,
     /// Key-frame interval in frames.
     pub gop: u32,
-    /// Bit-rate cap (VBR) or target (CBR), bit/s.
+    /// Bit-rate cap (VBR, AVBR) or target (CBR), bit/s.
     pub bitrate: u32,
-    /// Constant bit rate instead of VBR.
-    pub cbr: bool,
+    /// Rate control.
+    pub rc: RateControl,
     /// QP range for VBR (`min`, `max`).
     pub qp: (u32, u32),
 }
@@ -53,6 +54,8 @@ pub struct Rate {
 /// The front camera's configuration.
 #[derive(Debug, Clone)]
 pub struct FrontConfig {
+    /// Sensor mode: frame rate (the encoders never run faster).
+    pub fps: u32,
     /// Sensor mode: width.
     pub width: u16,
     /// Sensor mode: height.
@@ -71,16 +74,42 @@ pub struct FrontConfig {
     pub iq_file: Option<PathBuf>,
 }
 
+impl FrontConfig {
+    /// The configuration for a `front_mode` setting (`2160p30`, `1440p30`, `1080p60`);
+    /// unknown names give the default 4K30.
+    pub fn for_mode(mode: &str) -> Self {
+        let d = Self::default();
+        let (w, h, fps, bitrate) = match mode {
+            "1440p30" => (2560, 1440, 30, 24_000_000),
+            "1080p60" => (1920, 1080, 60, 20_000_000),
+            _ => return d,
+        };
+        Self {
+            fps,
+            width: w,
+            height: h,
+            main: Rate {
+                fps,
+                gop: fps,
+                bitrate,
+                ..d.main
+            },
+            ..d
+        }
+    }
+}
+
 impl Default for FrontConfig {
     fn default() -> Self {
         Self {
+            fps: 30,
             width: 3840,
             height: 2160,
             main: Rate {
                 fps: 30,
                 gop: 30,
                 bitrate: 45_000_000,
-                cbr: false,
+                rc: RateControl::Vbr,
                 qp: (20, 44),
             },
             low: Some((
@@ -90,7 +119,7 @@ impl Default for FrontConfig {
                     fps: 30,
                     gop: 30,
                     bitrate: 1_000_000,
-                    cbr: false,
+                    rc: RateControl::Vbr,
                     qp: (20, 44),
                 },
             )),
@@ -105,6 +134,8 @@ impl Default for FrontConfig {
 /// The rear camera's configuration.
 #[derive(Debug, Clone)]
 pub struct RearConfig {
+    /// Source frame rate (AHD 1080p25: 25; the encoder never runs faster).
+    pub fps: u32,
     /// TP9950 mode index (`MI_SNR_GetRes` on pad 1; cardv: 0 = AHD 1080p25).
     pub mode: u8,
     /// Encoded size.
@@ -120,6 +151,7 @@ pub struct RearConfig {
 impl Default for RearConfig {
     fn default() -> Self {
         Self {
+            fps: 25,
             mode: 0,
             width: 1920,
             height: 1080,
@@ -127,7 +159,7 @@ impl Default for RearConfig {
                 fps: 25,
                 gop: 25,
                 bitrate: 8_000_000,
-                cbr: false,
+                rc: RateControl::Vbr,
                 qp: (20, 44),
             },
             mirror: true,
@@ -156,12 +188,20 @@ fn venc_port(a: &Api, chn: u32) -> io::Result<ChnPort> {
 /// The rate-control block for `r`.
 pub fn rc_of(r: &Rate) -> VencRc {
     let mut v = [0u32; 7];
-    let mode = if r.cbr {
-        v[..6].copy_from_slice(&[r.gop, 1, r.fps, 1, r.bitrate, 1]);
-        rc::H265_CBR
-    } else {
-        v.copy_from_slice(&[r.gop, 0, r.fps, 1, r.bitrate, r.qp.1, r.qp.0]);
-        rc::H265_VBR
+    let mode = match r.rc {
+        RateControl::Cbr => {
+            v[..6].copy_from_slice(&[r.gop, 1, r.fps, 1, r.bitrate, 1]);
+            rc::H265_CBR
+        }
+        // AVBR has the VBR layout (divinus: `h265Avbr` is an `i6_venc_rate_h26xvbr`).
+        RateControl::Vbr | RateControl::Avbr => {
+            v.copy_from_slice(&[r.gop, 0, r.fps, 1, r.bitrate, r.qp.1, r.qp.0]);
+            if r.rc == RateControl::Avbr {
+                rc::H265_AVBR
+            } else {
+                rc::H265_VBR
+            }
+        }
     };
     VencRc {
         mode,
@@ -443,7 +483,7 @@ pub fn start_front(a: &Api, cfg: &FrontConfig) -> io::Result<()> {
 }
 
 fn start_front_inner(a: &Api, cfg: &FrontConfig) -> io::Result<()> {
-    let fps = cfg.main.fps;
+    let fps = cfg.fps;
     let mode = find_mode(a, 0, cfg.width, cfg.height, fps)?;
     let plane = enable_sensor(a, 0, mode, fps, cfg.mirror, cfg.flip)?;
     enable_vif(a, 0, 0, 0, vif_work::RGB_REALTIME, &plane)?;
@@ -581,7 +621,7 @@ fn start_rear_inner(a: &Api, cfg: &RearConfig) -> io::Result<()> {
         compress: 0,
     };
     let divp = port(module::DIVP, 0, REAR_DIVP, 0);
-    let fps = cfg.main.fps;
+    let fps = cfg.fps;
     // SAFETY (whole block): valid structures, plain calls.
     unsafe {
         check("MI_DIVP_CreateChn", (a.MI_DIVP_CreateChn)(REAR_DIVP, &d))?;
@@ -618,6 +658,19 @@ pub fn set_front_orientation(a: &Api, mirror: bool, flip: bool) -> io::Result<()
     // SAFETY: plain call.
     check("MI_SNR_SetOrien", unsafe {
         (a.MI_SNR_SetOrien)(0, u8::from(mirror), u8::from(flip))
+    })
+}
+
+/// Front 3D noise-reduction level (0 = off, cardv 1, up to 7), live through
+/// `MI_VPE_SetChannelParam`.
+pub fn set_nr3d(a: &Api, level: i32) -> io::Result<()> {
+    let param = VpeParam {
+        nr3d_level: level.clamp(0, 7),
+        ..VpeParam::default()
+    };
+    // SAFETY: valid structure, plain call.
+    check("MI_VPE_SetChannelParam", unsafe {
+        (a.MI_VPE_SetChannelParam)(0, &param)
     })
 }
 
