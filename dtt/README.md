@@ -40,7 +40,7 @@ only adds two relaxed atomic counters per allocation, and each process counts it
 
 recorderd's camera build. The SigmaStar backend `dlopen`s the camera's MI libraries, which
 are glibc 2.30; a static musl binary cannot load them, so recorderd is a dynamic glibc binary
-(`recorderd/build.sh`, 779,572 B gzipped) and stays its own file. Building every daemon
+(`recorderd/build.sh`, 779,572 B gzipped, 748,118 B with the slot's `pigz -11`) and stays its own file; lab images with `DTT_LAB_RECORDER=1` run it from the card. Building every daemon
 against the vendor glibc instead would make the supervisor and the updater depend on the
 vendor image in `customer`, which recovery must not.
 
@@ -48,3 +48,6 @@ vendor image in `customer`, which recovery must not.
 
 `cargo test -p dtt-multicall`: dispatch by name, the applet list matches `DTT_BINS_APPLETS`,
 and every `/usr/bin` program `services.toml` starts is an applet (or recorderd).
+`tests/links.rs` runs the built binary through links named after applets, as the supervisor
+starts services (also the on-demand `dtt-updater serve` camweb asks for with
+`start:updater`), and as `dtt APPLET`.
