@@ -143,7 +143,6 @@ fn feeds_and_commands() {
     let cfg = stockbridge::Config {
         root: root.clone(),
         recorderd: sock("recorderd"),
-        powerd: sock("powerd"),
         netd_feed: sock("netd"),
         netd: sock("netd-real"),
         nvconf: root.join("bin/nvconf"),
@@ -199,18 +198,6 @@ fn feeds_and_commands() {
         }
     }
     assert!(saw_mic && saw_mark, "mic {saw_mic} mark {saw_mark}");
-
-    // powerd feed.
-    let mut p = Conn::open(&sock("powerd"));
-    let s = p.cmd("status");
-    assert_eq!(s["data"]["power"]["source"], "usb");
-    assert_eq!(s["data"]["power"]["battery"]["mv"], 4070);
-    assert_eq!(s["data"]["power"]["battery"]["pct"], 81);
-    assert!(s["data"]["power"].get("parking").is_none());
-    assert_eq!(s["data"]["thermal"]["battery_c"], 46.0);
-    assert_eq!(s["data"]["thermal"]["soc_c"], 81.0);
-    assert_eq!(s["data"]["thermal"]["step"], 0);
-    assert_eq!(p.cmd("settings")["error"], "unsupported");
 
     // netd feed.
     let mut n = Conn::open(&sock("netd"));

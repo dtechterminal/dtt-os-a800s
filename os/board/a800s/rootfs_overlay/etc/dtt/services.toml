@@ -22,6 +22,20 @@ camweb = ["reboot", "restart:cardv"]
 # Service-scope updates restart what they replaced; slot updates reboot.
 updater = ["restart:camweb", "restart:netd", "reboot"]
 
+# powerd (powerd/README.md), from the shell binary (slot size): the heat power-off (NTC above
+# 84 °C for more than 10 one-second checks, then 5 s: the stock UI's rule) and the IP6303
+# software watchdog feed (the PMU resets the board ~30 s after its driver loads unless SWWDOG
+# is written). Before powerd only the stock UI did both. /etc/dtt/powerd.json sets Phase 1
+# (`stock_recorder`): cardv records, so no parking, ignition or power-loss shutdown, and no
+# heat actions are claimed. dtt-supervisor owns /dev/watchdog. Listed first, so it is stopped
+# last. Root: SWWDOG and NTC are root-only files of the vendor battery driver, and powering
+# off signals init.
+[[service]]
+name = "powerd"
+exec = ["/usr/bin/shell", "powerd", "run", "--config", "/etc/dtt/powerd.json",
+        "--watchdog", "none", "--pmu-watchdog", "87654321"]
+critical = true
+
 # Stock recorder (Phase 1 keeps it; Phase 2 replaces it with recorderd).
 # Root: the vendor bring-up loads kernel modules, creates /dev/mi_poll and writes
 # sysfs; cardv opens the SigmaStar /dev/mi* devices, which are root-only.
@@ -40,9 +54,8 @@ env = ["LD_LIBRARY_PATH=/customer/.vendor/lib"]
 critical = true
 stop_timeout_s = 15
 
-# Stock camera display UI. Root (vendor). It also holds the stock overheat
-# power-off (NTC > 84 °C for more than 10 checks, research §Heat), so it must run
-# until powerd (Phase 3) takes that over.
+# Stock camera display UI. Root (vendor). It also has the stock overheat power-off
+# and feeds the IP6303 watchdog; powerd (above) now does both as well.
 # dtt-stock-ui waits for cardv's display and recording, as stock demo.sh does.
 [[service]]
 name = "stock-ui"

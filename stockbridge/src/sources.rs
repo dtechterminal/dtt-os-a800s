@@ -44,8 +44,6 @@ pub const NV_STORES: [&str; 2] = ["tmp/cgi_config.bin", "config/cgi_config.bin"]
 pub const SD: &str = "mnt/mmc";
 /// IP6303 attributes (powerd/README.md "Hardware paths").
 pub const IP6303: &str = "sys/class/power_supply/battery/subsystem/battery/device/ip6303";
-/// The battery driver's own charge estimate.
-pub const CAPACITY: &str = "sys/class/power_supply/battery/capacity";
 
 // ------------------------------------------------------------------ time
 
@@ -299,89 +297,6 @@ pub fn gps_section(l: Option<&GpsLine>, now: i64) -> Value {
     }
 }
 
-// ------------------------------------------------------------------ power sections
-
-/// IP6303 and battery facts.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PowerInput {
-    /// External power (`DC`).
-    pub dc: Option<bool>,
-    /// Ignition (`ACC`).
-    pub acc: Option<bool>,
-    /// `VBAT`, mV.
-    pub vbat_mv: Option<u32>,
-    /// `CHG`.
-    pub charging: Option<bool>,
-    /// Driver estimate, %.
-    pub pct: Option<u8>,
-    /// Pending software heat shutdown (system jobs), seconds.
-    pub shutdown_in_s: Option<u32>,
-}
-
-/// `power` section. `parking` is left out: in Phase 1 cardv runs parking on its own and does
-/// not say whether it is in it.
-pub fn power_section(i: &PowerInput) -> Value {
-    let mut m = Map::new();
-    let source = match (i.dc, i.acc) {
-        (Some(true), Some(true)) => Some("acc"),
-        (Some(true), _) => Some("usb"),
-        (Some(false), _) => Some("battery"),
-        (None, _) => None,
-    };
-    if let Some(s) = source {
-        m.insert("source".into(), json!(s));
-    }
-    if let Some(a) = i.acc {
-        m.insert("acc".into(), json!(a));
-    }
-    let mut b = Map::new();
-    if let Some(v) = i.vbat_mv {
-        b.insert("mv".into(), json!(v));
-    }
-    if let Some(c) = i.charging {
-        b.insert("charging".into(), json!(c));
-    }
-    if let Some(p) = i.pct {
-        b.insert("pct".into(), json!(p));
-    }
-    m.insert("battery".into(), Value::Object(b));
-    if let Some(s) = i.shutdown_in_s {
-        m.insert("shutdown_in_s".into(), json!(s));
-        m.insert("shutdown_reason".into(), json!("heat"));
-    }
-    Value::Object(m)
-}
-
-/// `thermal` section: powerd's step logic and thresholds over the same NTC. `actions` lists
-/// only what is in force: in Phase 1 nobody lowers bitrate or dims the panel, so it is empty
-/// except `shutdown_pending` when the system jobs are about to power off.
-pub fn thermal_section(
-    step: u8,
-    battery_c: Option<f64>,
-    soc_c: Option<f64>,
-    shutdown_pending: bool,
-) -> Value {
-    let mut m = Map::new();
-    m.insert("step".into(), json!(step));
-    m.insert(
-        "step_name".into(),
-        json!(powerd::heat::STEP_NAMES[step.min(3) as usize]),
-    );
-    if let Some(c) = battery_c {
-        m.insert("battery_c".into(), json!(c));
-    }
-    if let Some(c) = soc_c {
-        m.insert("soc_c".into(), json!(c));
-    }
-    let actions: Vec<&str> = if shutdown_pending {
-        vec!["shutdown_pending"]
-    } else {
-        Vec::new()
-    };
-    m.insert("actions".into(), json!(actions));
-    Value::Object(m)
-}
-
 // ------------------------------------------------------------------ Wi-Fi section
 
 /// `wifi` section from netd's `status` reply (netd/README.md). Additive to API.md §5.2:
@@ -508,40 +423,6 @@ pub fn tail(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&b).into_owned())
 }
 
-/// Reads the IP6303 power attributes and the driver's charge estimate.
-pub fn read_power(p: &Paths) -> PowerInput {
-    let num = |a: &str| {
-        std::fs::read_to_string(p.at(&format!("{IP6303}/{a}")))
-            .ok()
-            .as_deref()
-            .and_then(powerd::hw::first_number)
-    };
-    PowerInput {
-        dc: num("DC").map(|v| v != 0.0),
-        acc: num("ACC").map(|v| v != 0.0),
-        vbat_mv: num("VBAT").map(|v| v as u32),
-        charging: num("CHG").map(|v| v != 0.0),
-        pct: std::fs::read_to_string(p.at(CAPACITY))
-            .ok()
-            .and_then(|s| s.trim().parse().ok()),
-        shutdown_in_s: None,
-    }
-}
-
-/// Reads (NTC °C, chip °C). The chip sensor prints `Temperature 81` (camera).
-pub fn read_temps(p: &Paths) -> (Option<f64>, Option<f64>) {
-    let num = |rel: &str| {
-        std::fs::read_to_string(p.at(rel))
-            .ok()
-            .as_deref()
-            .and_then(powerd::hw::first_number)
-    };
-    (
-        num(&format!("{IP6303}/NTC")),
-        num("sys/class/mstar/msys/TEMP_R"),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,27 +496,6 @@ mod tests {
         assert_eq!(gps_section(Some(&g), 1_797_643_480)["fix"], "none");
         let v = GpsLine { valid: false, ..g };
         assert_eq!(gps_section(Some(&v), 1_797_643_465), json!({"fix":"none"}));
-    }
-
-    #[test]
-    fn power_and_thermal() {
-        let p = PowerInput {
-            dc: Some(true),
-            acc: Some(false),
-            vbat_mv: Some(4070),
-            charging: Some(false),
-            pct: Some(81),
-            shutdown_in_s: None,
-        };
-        assert_eq!(
-            power_section(&p),
-            json!({"source":"usb","acc":false,"battery":{"mv":4070,"charging":false,"pct":81}})
-        );
-        let t = thermal_section(1, Some(71.0), Some(80.0), false);
-        assert_eq!(t["step_name"], "warm");
-        assert_eq!(t["actions"], json!([]));
-        let s = thermal_section(3, Some(86.0), None, true);
-        assert_eq!(s["actions"], json!(["shutdown_pending"]));
     }
 
     #[test]

@@ -85,6 +85,12 @@ pub const PATHS: &[PathInfo] = &[
         confirm: "TO CONFIRM IN PHASE 0: 1 = ignition on assumed; value on plain USB power without the hardwire kit. Probe: `powerd probe` with ignition on and off, on the hardwire kit and on USB.",
     },
     PathInfo {
+        name: "capacity",
+        path: "/sys/class/power_supply/battery/capacity",
+        known: "The battery driver's charge estimate in %; read on the camera by stockbridge for the shell's Power page (89 on DC, 19 Dec 2026).",
+        confirm: "How it tracks VBAT on battery: `powerd probe --watch` while discharging.",
+    },
+    PathInfo {
         name: "pmu_swwdog",
         path: "/sys/class/power_supply/battery/subsystem/battery/device/ip6303/SWWDOG",
         known: "PMU software watchdog: stock writes `87654321`; the driver logs `swdog feed` and `swdog disable (1000S)` and reboots on `g_swWatchDogJiffies timeout`.",
@@ -152,6 +158,11 @@ impl Sensors for SysfsSensors {
             },
             dc: flag(self.num("dc")),
             acc: flag(self.num("acc")),
+            pct: if thermal {
+                self.num("capacity").map(|v| v.clamp(0.0, 100.0) as u8)
+            } else {
+                None
+            },
         }
     }
 }

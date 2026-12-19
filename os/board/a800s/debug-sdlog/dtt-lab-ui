@@ -6,9 +6,8 @@
 #   dtt-lab-ui ui       the `stock-ui` service: DTT OS shell when /data/lab-ui says `shell`,
 #                       else the stock UI (dtt-stock-ui), as before
 #   dtt-lab-ui bridge   the `stockbridge` service: Phase 1 feeds for shell (shell/README.md
-#                       "Phase 1 data path"); in shell mode also the stock UI's two system
-#                       jobs: feed the IP6303 watchdog every 5 s, power off when the NTC reads
-#                       above 84 C for more than 10 checks
+#                       "Phase 1 data path"). The stock UI's two system jobs (IP6303 watchdog,
+#                       heat power-off) are powerd's, in every image (services.toml)
 #
 # Switch: `echo shell > /data/lab-ui` (or `rm /data/lab-ui` for the stock UI), then
 # `dtt-supervisor ctl reboot`.
@@ -57,9 +56,6 @@ ui)
 	exec /usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl
 	;;
 bridge)
-	if shell_mode; then
-		exec /usr/bin/shell stockbridge --system-jobs
-	fi
 	exec /usr/bin/shell stockbridge
 	;;
 *)

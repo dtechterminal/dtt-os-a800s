@@ -42,8 +42,8 @@ The build fails if the image is over the slot maximum. It also fails if `post-bu
 | busybox 1.38.0 | default applets minus the network servers and flash writers listed below; plus `udhcpc` and `udhcpd`. Not setuid (`board/a800s/permissions.txt`) |
 | Wi-Fi | hostapd 2.12 and wpa_supplicant 2.12 (nl80211, WPA3-SAE, no EAP server, no VLAN), iw 6.17, libnl 3.12, OpenSSL 3.5 (the legacy provider is removed) |
 | Flash | mtd-utils `ubiattach`, `ubimkvol`, `ubirmvol`, `ubinfo` only; uboot-tools `fw_printenv`/`fw_setenv` |
-| Ours | `/usr/bin/dtt-supervisor`, `cardv-wrapper`, `dtt-updater`, `camweb`, `netd` |
-| Config | `/etc/inittab`, `/etc/init.d/rcS`, `/etc/mdev.conf`, `/etc/dtt/services.toml`, `/etc/dtt/layout.toml`, `/etc/dtt/release.json`, `/etc/fw_env.config` |
+| Ours | `/usr/bin/dtt-supervisor`, `cardv-wrapper`, `dtt-updater`, `camweb`, `netd`, `shell` (the screen UI; also `shell powerd`, the heat power-off and IP6303 watchdog feed, and `shell stockbridge`, the Phase 1 feeds: one binary for the slot size) |
+| Config | `/etc/inittab`, `/etc/init.d/rcS`, `/etc/mdev.conf`, `/etc/dtt/services.toml`, `/etc/dtt/layout.toml`, `/etc/dtt/release.json`, `/etc/dtt/powerd.json` (Phase 1 mode, powerd/README.md), `/etc/fw_env.config` |
 
 **Gone, enforced by `post-build.sh`** (the build fails if any is present):
 
@@ -168,11 +168,11 @@ How it works, and why:
 |---|---|
 | `debug-wifi` | oneshot after netd: `home_set` with the lab access point, then `mode hotspot` (AP + station at once: the camera hotspot stays up for the app) |
 | `debug-sshd` | dropbear on port 22: key login only (`-s`), host keys made in RAM on first use (`-R`) |
-| `stockbridge` | `dtt-lab-ui bridge`: Phase 1 feeds for the DTT OS shell (shell/README.md "Phase 1 data path"); in shell mode also the system jobs below |
+| `stockbridge` | `dtt-lab-ui bridge`: Phase 1 feeds for the DTT OS shell (shell/README.md "Phase 1 data path") |
 
-The lab image also carries `/usr/bin/shell` (built with feature `stockbridge`) and `debug-sdlog/dtt-lab-ui`, and `post-build.sh` points the `stock-ui` service at `dtt-lab-ui ui`. **Screen UI switch:** `echo shell > /data/lab-ui; dtt-supervisor ctl reboot` makes the DTT OS shell the screen UI; without the file (the default) it is the stock UI, as before. In shell mode `stockbridge --system-jobs` does the stock UI's two system jobs: it writes `87654321` to the IP6303 `SWWDOG` every 5 s, and powers off through init when the NTC reads above 84 °C for more than 10 one-second checks (powerd's `heat` rule; the shell shows *Too hot* for the 5 s before). Fail-safe: a shell start that does not keep running for 120 s leaves `/data/lab-ui.trying`; the next start of the `stock-ui` service renames the flag to `/data/lab-ui.failed` and runs the stock UI. (So a `dtt-supervisor ctl restart stock-ui` within 120 s of a shell start also falls back.)
+The lab image also carries `debug-sdlog/dtt-lab-ui`, and `post-build.sh` points the `stock-ui` service at `dtt-lab-ui ui`. **Screen UI switch:** `echo shell > /data/lab-ui; dtt-supervisor ctl reboot` makes the DTT OS shell the screen UI; without the file (the default) it is the stock UI, as before. The stock UI's two system jobs (writing `87654321` to the IP6303 `SWWDOG` every 5 s; powering off through init when the NTC reads above 84 °C for more than 10 one-second checks, with *Too hot* on the shell for the 5 s before) are done by the `powerd` service in every image (powerd/README.md "Phase 1 on the camera"). Fail-safe: a shell start that does not keep running for 120 s leaves `/data/lab-ui.trying`; the next start of the `stock-ui` service renames the flag to `/data/lab-ui.failed` and runs the stock UI. (So a `dtt-supervisor ctl restart stock-ui` within 120 s of a shell start also falls back.)
 
-No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute, and the stock UI does that once it starts (in shell mode, `stockbridge`). Our first images reset ~40 s into every boot because the UI never started (`/etc/EasyUI.cfg` was missing, fwpack README).
+No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute; `powerd` does (the stock UI also does once it starts). Our first images reset ~40 s into every boot because the UI never started (`/etc/EasyUI.cfg` was missing, fwpack README).
 
 Every other build removes all of it again, and `post-build.sh` fails any build that is not a lab build and still has dropbear, `/etc/dropbear` or SSH host keys. Over-the-air iteration: copy a new `FW_DR2800.bin` to the card (cardv mounts it at `/mnt/mmc`), `sync`, `reboot`. U-Boot runs its SD update on every boot.
 

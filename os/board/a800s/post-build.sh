@@ -21,7 +21,7 @@ if [ $LAB = 0 ]; then
 	rm -rf "$TARGET_DIR/usr/sbin/dropbear" "$TARGET_DIR/usr/bin/dropbearkey" \
 		"$TARGET_DIR/usr/bin/dropbearconvert" "$TARGET_DIR/usr/bin/dbclient" "$TARGET_DIR/usr/bin/scp" \
 		"$TARGET_DIR/etc/dropbear" "$TARGET_DIR/root/.ssh" "$TARGET_DIR/usr/sbin/dtt-debug-lab" \
-		"$TARGET_DIR/etc/dtt/debug-lab" "$TARGET_DIR/usr/bin/shell" "$TARGET_DIR/usr/sbin/dtt-lab-ui"
+		"$TARGET_DIR/etc/dtt/debug-lab" "$TARGET_DIR/usr/sbin/dtt-lab-ui"
 fi
 
 # 2. No remote shells, no generic flash writers, no shared SSH host keys.
@@ -103,8 +103,6 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 		cat "$DBG_DIR/services-lab.toml" >> "$TARGET_DIR/etc/dtt/services.toml"
 		# DTT OS shell as the screen UI when /data/lab-ui says so (dtt-lab-ui); the stock UI
 		# otherwise. shell carries stockbridge (`shell stockbridge`).
-		[ -f "$LAB_IN/shell" ] || fail "lab: no shell binary in $LAB_IN"
-		install -m 0755 "$LAB_IN/shell" "$TARGET_DIR/usr/bin/shell"
 		install -m 0755 "$DBG_DIR/dtt-lab-ui" "$TARGET_DIR/usr/sbin/dtt-lab-ui"
 		sed -i 's|^exec = \["/bin/sh", "/usr/sbin/dtt-stock-ui"\]$|exec = ["/bin/sh", "/usr/sbin/dtt-lab-ui", "ui"]|' \
 			"$TARGET_DIR/etc/dtt/services.toml"

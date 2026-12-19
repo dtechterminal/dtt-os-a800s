@@ -1585,6 +1585,7 @@ dependencies = [
  "ab_glyph",
  "libc",
  "png",
+ "powerd",
  "qrcodegen",
  "serde",
  "serde_json",

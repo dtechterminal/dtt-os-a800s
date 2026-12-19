@@ -4,6 +4,7 @@
 //! the hardware traits and their sysfs implementations, [`server`] the local socket, [`run`] the
 //! loop, and [`sim`] a scripted scenario runner.
 
+pub mod cli;
 pub mod daemon;
 pub mod heat;
 pub mod hw;
