@@ -337,7 +337,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
 
     private val rendered = MediaCodec.OnFrameRenderedListener { c, presentationTimeUs, nanoTime ->
         if (c !== codec) return@OnFrameRenderedListener
-        arrivals.remove(presentationTimeUs)?.let { record(nanoTime - it) }
+        arrivals.remove(presentationTimeUs)?.let { record(LiveClock.renderedAt(nanoTime, System.nanoTime()) - it) }
     }
 
     private fun drawJpeg() {
@@ -414,4 +414,17 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
         /** A decoded frame older than this (since its fragment arrived) is dropped, not shown. */
         const val LATE_MS = 400L
     }
+}
+
+/** Pure clock rules for the live latency figures (unit-tested without a decoder). */
+object LiveClock {
+    /**
+     * When a frame was rendered, on [System.nanoTime]'s clock. `OnFrameRenderedListener` is
+     * documented to give that clock, but on the S23 (Android 17) its time sat about 96,995 s
+     * behind it, so every latency read as minus 27 hours (A37). A reported time more than 5 s
+     * from now is not on that clock: the callback's own time is used instead (it may come a
+     * frame or two late, as callbacks are batched).
+     */
+    fun renderedAt(reportedNs: Long, nowNs: Long): Long =
+        if (kotlin.math.abs(nowNs - reportedNs) <= 5_000_000_000L) reportedNs else nowNs
 }
