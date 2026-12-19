@@ -30,6 +30,10 @@ BR2_PACKAGE_DROPBEAR=y
 BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
 CFG
 	make -C output olddefconfig
+	# Every other build's post-build.sh deletes dropbear from the target, but its install
+	# stamps stay, so Buildroot would not put it back: install it again (only the install,
+	# the build is kept). Lab and normal builds can then alternate in one volume.
+	make -C output dropbear-clean-for-reinstall
 fi
 if [ "$(cat output/.dtt-debug-sdlog 2>/dev/null)" != "$DEBUG_SDLOG" ]; then
 	make -C output busybox-dirclean
