@@ -63,6 +63,18 @@ impl Voice {
         &self.pack.header.label
     }
 
+    /// Each clip's length, from the pack's header (no decoding).
+    pub fn times(&self) -> ClipTimes {
+        ClipTimes(
+            self.pack
+                .header
+                .clips
+                .iter()
+                .map(|c| (c.id.clone(), c.samples))
+                .collect(),
+        )
+    }
+
     /// The joined PCM of `ids`; `None` when a clip is missing or damaged.
     pub fn render(&self, ids: &[String]) -> Option<Vec<i16>> {
         let gap = (RATE * GAP_MS / 1000) as usize;
@@ -75,6 +87,23 @@ impl Voice {
             out.extend(voicepack::decode_clip(wav).ok()?);
         }
         Some(out)
+    }
+}
+
+/// Clip lengths in samples, by id: what [`Voice::render`] of a sequence will last.
+#[derive(Debug, Clone, Default)]
+pub struct ClipTimes(std::collections::HashMap<String, u32>);
+
+impl ClipTimes {
+    /// How long `ids` take to say, gaps included, seconds.
+    pub fn seconds_of(&self, ids: &[String]) -> f64 {
+        let samples: u64 = ids
+            .iter()
+            .filter_map(|id| self.0.get(id))
+            .map(|&n| u64::from(n))
+            .sum();
+        let gaps = ids.len().saturating_sub(1) as u64 * u64::from(RATE * GAP_MS / 1000);
+        (samples + gaps) as f64 / f64::from(RATE)
     }
 }
 
@@ -213,6 +242,7 @@ mod tests {
         ));
         let pcm = v.render(&ids).unwrap();
         assert_eq!(pcm.len(), 3 * one + 2 * (RATE * GAP_MS / 1000) as usize);
+        assert!((v.times().seconds_of(&ids) - seconds(&pcm)).abs() < 1e-9);
         assert!(v.render(&["nope".to_string()]).is_none());
         let w = wav(&pcm);
         assert_eq!(&w[0..4], b"RIFF");
@@ -220,6 +250,39 @@ mod tests {
         assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), 16_000);
         assert_eq!(w.len(), 44 + 2 * pcm.len());
         assert!(Voice::parse(b"DTTVOX01".to_vec()).is_err());
+    }
+
+    /// The pack the app pushes (voice/packs/speedcam-en.dttvoice) is accepted, and its
+    /// sentences are short enough for the timing the engine plans with.
+    #[test]
+    fn the_shipped_english_pack() {
+        let b = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../voice/packs/speedcam-en.dttvoice"
+        ))
+        .unwrap();
+        let v = Voice::parse(b).unwrap();
+        let t = v.times();
+        let typical = clips(&ann(
+            Callout::Early { distance_m: 450 },
+            Kind::SpeedFixed,
+            Some(60),
+        ));
+        let s = t.seconds_of(&typical);
+        assert!((3.0..=5.0).contains(&s), "{s}");
+        let mut worst: f64 = 0.0;
+        for k in Kind::ALL {
+            for d in dtt_core::speedcams::EARLY_DISTANCES_M {
+                for l in SPOKEN_LIMITS_KMH {
+                    let ids = clips(&ann(Callout::Early { distance_m: d }, k, Some(l as u8)));
+                    worst = worst.max(t.seconds_of(&ids));
+                }
+            }
+        }
+        assert!(worst < 7.0, "{worst}");
+        // "Ten metres." is short: under a second.
+        assert!(t.seconds_of(&["sc_at_10".to_string()]) < 1.0);
+        assert!(v.render(&typical).is_some());
     }
 
     #[test]

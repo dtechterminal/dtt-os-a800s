@@ -77,8 +77,8 @@ pub const DECEL_MPS2: f64 = 1.2;
 pub const DEFAULT_TARGET_KMH: f64 = 60.0;
 /// The early warning comes at least this much travel time before the camera.
 pub const MIN_WARN_S: f64 = 10.0;
-/// Longest early-warning sentence, seconds ("Average speed camera ahead, in nine hundred
-/// and fifty metres. Speed limit one hundred and ten."): it must end before the 200 m mark.
+/// Length of an early-warning sentence, seconds, when the daemon has not said how long its
+/// sentences are ([`Engine::set_speech_len`]): it must end before the 200 m mark.
 pub const EARLY_SPEECH_S: f64 = 4.5;
 /// Lose everything after this long without a valid fix.
 pub const STALE_S: f64 = 10.0;
@@ -182,9 +182,20 @@ struct CamState {
     last_seen: f64,
 }
 
+/// How long an announcement takes to say, seconds (from the voice pack's clips, or the chime).
+#[derive(Clone)]
+pub struct SpeechLen(pub std::sync::Arc<dyn Fn(&Announcement) -> f64 + Send + Sync>);
+
+impl std::fmt::Debug for SpeechLen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SpeechLen")
+    }
+}
+
 /// The state across fixes.
 #[derive(Debug, Default)]
 pub struct Engine {
+    speech_len: Option<SpeechLen>,
     cams: HashMap<u32, CamState>,
     course: Option<f64>,
     last_pos: Option<(f64, f64)>,
@@ -204,9 +215,17 @@ impl Engine {
         }
     }
 
-    /// Forgets everything (list reloaded, settings changed, GPS lost).
+    /// Forgets everything (list reloaded, settings changed, GPS lost) but the speech lengths.
     pub fn reset(&mut self) {
+        let speech_len = self.speech_len.take();
         *self = Engine::new();
+        self.speech_len = speech_len;
+    }
+
+    /// How long each sentence is, so an early warning is only said when it ends before the
+    /// 200 m mark ([`EARLY_SPEECH_S`] for all without it).
+    pub fn set_speech_len(&mut self, f: Option<SpeechLen>) {
+        self.speech_len = f;
     }
 
     /// Cameras being tracked (tests, memory checks).
@@ -446,11 +465,19 @@ impl Engine {
         if say.is_none() && done & EARLY == 0 {
             let warn = warn_distance_m(v, c.limit_kmh).min(1000.0);
             if eff <= warn.max(250.0) && warn >= 250.0 {
-                match spoken_distance(eff) {
-                    Some(n_m) if eff - 200.0 >= v * EARLY_SPEECH_S && busy_s <= 1.0 => {
-                        say = Some(Callout::Early { distance_m: n_m });
+                if let Some(n_m) = spoken_distance(eff) {
+                    let early = Callout::Early { distance_m: n_m };
+                    let len = self.speech_len.as_ref().map_or(EARLY_SPEECH_S, |f| {
+                        (f.0)(&Announcement {
+                            cam: n.idx,
+                            callout: early,
+                            kind: c.kind,
+                            limit_kmh: c.limit_kmh,
+                        })
+                    });
+                    if eff - 200.0 >= v * len && busy_s <= 1.0 {
+                        say = Some(early);
                     }
-                    _ => {}
                 }
                 done |= EARLY;
             } else if warn < 250.0 {
@@ -620,6 +647,25 @@ mod tests {
             let m = *m as f64;
             assert!(*d <= m + 30.0 && *d >= m - 5.0, "{c:?} at {d}");
         }
+    }
+
+    #[test]
+    fn a_long_sentence_is_not_said_into_the_200_m_mark() {
+        // 120 km/h, limit 40: due at ~450 m. 4.5 s of speech ends at 450 − 150 = 300 m: said.
+        // 8 s would end at 450 − 267 < 200 m: only the callouts.
+        let idx = index(vec![cam_at(LAT, LON, Some(0.0), false, Some(40))]);
+        let mut e = Engine::new();
+        e.set_speech_len(Some(SpeechLen(std::sync::Arc::new(|_| 8.0))));
+        e.reset();
+        let mut d = Drive::south_of(2000.0);
+        let mut said = vec![];
+        for _ in 0..180 {
+            let f = d.step(120.0 / 3.6, 0.5, (0.0, 0.0));
+            if let Some(a) = e.update(&idx, &f, |_| true, 0.0).announce {
+                said.push(a.callout);
+            }
+        }
+        assert_eq!(said, [Callout::At(200), Callout::At(100), Callout::At(10)]);
     }
 
     #[test]

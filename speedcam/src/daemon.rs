@@ -26,7 +26,7 @@ use dtt_core::speedcams::{self as sc, Settings, Stored};
 use perf::nmea::Assembler;
 use serde_json::{Value, json};
 
-use crate::engine::{Callout, Engine, Fix, Update};
+use crate::engine::{Callout, Engine, Fix, SpeechLen, Update};
 use crate::feed::Feed;
 use crate::index::Index;
 use crate::player::Player;
@@ -208,7 +208,7 @@ impl State {
         let k = key(&vp);
         if k != self.voice_key {
             self.voice_key = k;
-            self.voice = match std::fs::read(&vp) {
+            let voice = match std::fs::read(&vp) {
                 Err(_) => None,
                 Ok(b) => match Voice::parse(b) {
                     Ok(v) => {
@@ -221,6 +221,17 @@ impl State {
                     }
                 },
             };
+            // The engine needs each sentence's length (the early warning must end before the
+            // 200 m mark): from the pack's header, or the chime's.
+            let len: SpeechLen = match &voice {
+                Some(v) => {
+                    let t = v.times();
+                    SpeechLen(Arc::new(move |a| t.seconds_of(&speech::clips(a))))
+                }
+                None => SpeechLen(Arc::new(|a| speech::seconds(&speech::chime(a.callout)))),
+            };
+            self.engine.set_speech_len(Some(len));
+            self.voice = voice;
         }
         let sp = self.opts.dir.join(sc::SETTINGS_FILE);
         let k = key(&sp);
