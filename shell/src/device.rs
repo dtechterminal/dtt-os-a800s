@@ -265,6 +265,13 @@ impl Display for FbDisplay {
 
 // ------------------------------------------------------------------ keys
 
+/// Whether an input device name is `name`, with or without the device-tree prefix the stock
+/// kernel adds (the camera names the key device `soc:adc-keys`; camera, 19 Dec 2026).
+pub fn input_name_matches(dev_name: &str, name: &str) -> bool {
+    let n = dev_name.trim();
+    n == name || n.rsplit_once(':').is_some_and(|(_, tail)| tail == name)
+}
+
 /// Finds `/dev/input/eventN` whose device name is `name` (`adc-keys`, per `adc-keys.ko`).
 pub fn find_input(name: &str) -> Option<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir("/sys/class/input")
@@ -272,7 +279,8 @@ pub fn find_input(name: &str) -> Option<PathBuf> {
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
         .filter(|e| {
-            std::fs::read_to_string(e.path().join("device/name")).is_ok_and(|n| n.trim() == name)
+            std::fs::read_to_string(e.path().join("device/name"))
+                .is_ok_and(|n| input_name_matches(&n, name))
         })
         .map(|e| Path::new("/dev/input").join(e.file_name()))
         .collect();
@@ -649,6 +657,10 @@ mod tests {
         assert_eq!(ev[0], (1, 60, 1));
         assert_eq!(ev[1], (0, 0, 0));
         assert_eq!(map_key(&Settings::default().keymap, 60), Some(Key::K2));
+        assert!(input_name_matches("soc:adc-keys\n", "adc-keys"));
+        assert!(input_name_matches("adc-keys", "adc-keys"));
+        assert!(!input_name_matches("soc:adc-keys-extra", "adc-keys"));
+        assert!(!input_name_matches("gpio-keys", "adc-keys"));
     }
 
     #[test]

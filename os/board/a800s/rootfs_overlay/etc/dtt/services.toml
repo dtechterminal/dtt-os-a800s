@@ -36,9 +36,10 @@ stop_timeout_s = 15
 # Stock camera display UI. Root (vendor). It also holds the stock overheat
 # power-off (NTC > 84 °C for more than 10 checks, research §Heat), so it must run
 # until powerd (Phase 3) takes that over.
+# dtt-stock-ui waits for cardv's display and recording, as stock demo.sh does.
 [[service]]
 name = "stock-ui"
-exec = ["/customer/UI/bin/zkgui"]
+exec = ["/bin/sh", "/usr/sbin/dtt-stock-ui"]
 env = ["LD_LIBRARY_PATH=/customer/.vendor/lib:/customer/UI/lib"]
 after = ["cardv"]
 critical = true

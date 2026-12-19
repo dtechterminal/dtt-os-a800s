@@ -1,0 +1,22 @@
+#!/bin/sh
+# Starts the stock UI (services.toml `stock-ui`) the way stock demo.sh does:
+# after cardv has set up the display and started recording (/tmp/cardv_rec,
+# stock wait_rec.sh), then a little later (stock loads ~25 modules in between).
+# Started earlier, zkgui draws into the framebuffer but the panel keeps the boot
+# logo (camera, 19 Dec 2026: a UI restart after boot made it appear).
+MARKER=/run/dtt/vendor-bringup.done
+i=0
+while [ ! -e "$MARKER" ] || [ ! -e /dev/fb0 ]; do
+	[ $i -ge 120 ] && { echo "stock-ui: no vendor bring-up or /dev/fb0 after 60 s"; exit 1; }
+	usleep 500000
+	i=$((i + 1))
+done
+i=0
+while [ ! -e /tmp/cardv_rec ]; do
+	# cardv not recording (no card, full card): start the UI anyway, it shows why.
+	[ $i -ge 60 ] && { echo "stock-ui: no /tmp/cardv_rec after 30 s, starting anyway"; break; }
+	usleep 500000
+	i=$((i + 1))
+done
+sleep 2
+exec /customer/UI/bin/zkgui
