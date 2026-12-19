@@ -170,7 +170,7 @@ How it works, and why:
 
 | Service | What it does |
 |---|---|
-| `debug-wifi` | oneshot after netd: `home_set` with the lab access point, then `mode hotspot` (AP + station at once: the camera hotspot stays up for the app) |
+| `debug-wifi` | after netd: `home_set` with the lab access point and `persist: false` (never saved in `/data/netd/state.json`, so a release image flashed later does not join it; a copy saved by an older lab image is removed, netd/README.md), then `mode hotspot` (AP + station at once: the camera hotspot stays up for the app). It stays (a `sh` that checks netd's socket inode every 5 s) and sets the lab network again when netd restarts, since netd forgets an unsaved network then |
 | `debug-sshd` | dropbear on port 22: key login only (`-s`), host keys made in RAM on first use (`-R`) |
 
 The GPS mux (`cardv-wrapper --gps-mux`, DECISIONS D20, perf/README.md) is in the shipping `services.toml` since 20 Dec 2026, after lab15b to lab17a ran it on the camera with cardv recording: cardv reads the GPS from a pty and `/tmp/gps.sock` serves the on-demand Performance daemon. `DTT_LAB_GPS_MUX` is gone (`build.sh` refuses it). `post-build.sh` (4d) checks in every image, in `services.toml` and the recorder switch's `services-recorderd.toml`, that cardv's exec has exactly the shipping `--gps-mux` line, that perfd is on demand and not critical, and that camweb points at its socket (`supervisor/tests/core.rs` runs that section).

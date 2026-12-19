@@ -3,8 +3,9 @@
 # installs it, with the services that run it, only when the image is built with
 # DTT_DEBUG_SDLOG=1 and a lab directory (os/README.md "Debug image: lab access").
 #
-#   dtt-debug-lab wifi    oneshot after netd: joins the lab access point as the
-#                         home network (/etc/dtt/debug-lab/wifi.conf)
+#   dtt-debug-lab wifi    after netd: joins the lab access point as the home
+#                         network (/etc/dtt/debug-lab/wifi.conf), not saved; stays
+#                         to join again whenever netd restarts
 #   dtt-debug-lab sshd    dropbear on port 22, key login only
 #                         (/root/.ssh/authorized_keys), host keys made in RAM
 #
@@ -14,20 +15,37 @@
 case ${1:-} in
 wifi)
 	. /etc/dtt/debug-lab/wifi.conf || exit 1
+	SOCK=/run/netd/netd.sock
+	join() {
+		# persist:false: netd joins the lab access point for this run of netd only and never
+		# saves it in /data/netd/state.json, so a release image flashed later does not keep
+		# joining it (running wpa_supplicant and udhcpc). It also removes a copy an older lab
+		# image saved there (netd/README.md).
+		/usr/bin/netd ctl "{\"v\":1,\"cmd\":\"home_set\",\"ssid\":\"$LAB_SSID\",\"passphrase\":\"$LAB_PSK\",\"persist\":false}" >/dev/null \
+			|| { echo "debug-lab: home_set refused"; return 1; }
+		# The A800S runs AP + station at once: in hotspot mode netd keeps the camera's
+		# hotspot (the app) and also joins the home network. Asking for home mode
+		# turned the hotspot off after every flash (docs/CAMERA-ISSUES.md A17).
+		/usr/bin/netd ctl '{"v":1,"cmd":"mode","mode":"hotspot"}' >/dev/null
+		echo "debug-lab: joining $LAB_SSID"
+	}
 	i=0
-	while [ ! -S /run/netd/netd.sock ]; do
+	while [ ! -S $SOCK ]; do
 		[ $i -ge 60 ] && { echo "debug-lab: no netd socket after 60 s"; exit 1; }
 		sleep 1
 		i=$((i + 1))
 	done
-	/usr/bin/netd ctl "{\"v\":1,\"cmd\":\"home_set\",\"ssid\":\"$LAB_SSID\",\"passphrase\":\"$LAB_PSK\"}" >/dev/null \
-		|| { echo "debug-lab: home_set refused"; exit 1; }
-	# The A800S runs AP + station at once: in hotspot mode netd keeps the camera's
-	# hotspot (the app) and also joins the home network. Asking for home mode
-	# turned the hotspot off after every flash (docs/CAMERA-ISSUES.md A17).
-	/usr/bin/netd ctl '{"v":1,"cmd":"mode","mode":"hotspot"}'
-	echo "debug-lab: joining $LAB_SSID"
-	exit 0
+	ino=$(ls -i $SOCK 2>/dev/null)
+	join || exit 1
+	# Not saved, so a netd restart forgets the lab network: netd's socket is made anew
+	# then (another inode), and the lab network is set again, as the saved one used to be.
+	while :; do
+		sleep 5
+		now=$(ls -i $SOCK 2>/dev/null)
+		[ -n "$now" ] && [ "$now" != "$ino" ] || continue
+		echo "debug-lab: netd restarted"
+		join && ino=$now
+	done
 	;;
 sshd)
 	mkdir -p /etc/dropbear /run/dropbear 2>/dev/null

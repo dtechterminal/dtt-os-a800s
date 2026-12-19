@@ -163,7 +163,13 @@ struct Follow {
 }
 
 struct Inner {
+    /// The state netd runs with. Saved as is, except a home network set with `persist: false`
+    /// ([`Inner::kept_home`]).
     st: State,
+    /// `Some` while `st.home` was set with `persist: false` (debug images: the lab access
+    /// point): the home network state.json keeps meanwhile, which every save writes in place
+    /// of `st.home`, so the lab network never reaches the file and a later image cannot join it.
+    kept_home: Option<Option<HomeNetwork>>,
     caps: Capabilities,
     security: Security,
     pmf: bool,
@@ -245,6 +251,7 @@ impl Netd {
             cfg,
             inner: Mutex::new(Inner {
                 st,
+                kept_home: None,
                 caps,
                 security,
                 pmf,
@@ -516,7 +523,7 @@ impl Netd {
             let mut st = g.st.clone();
             st.passphrase = p.as_str().to_string();
             st.generation += 1;
-            state::save(self.sys(), &self.cfg.data_dir.join("state.json"), &st).map_err(|e| {
+            self.save_state(&g, &st).map_err(|e| {
                 (
                     "unavailable",
                     format!("state not saved, nothing changed: {e}"),
@@ -655,13 +662,54 @@ impl Netd {
         ))
     }
 
-    pub fn home_set(&self, ssid: &str, passphrase: &str) -> Result<Value, ApiError> {
+    /// Saves `st` to state.json, with the saved home network in place of one set with
+    /// `persist: false` (and hotspot mode if that leaves no home network to run home mode on).
+    fn save_state(&self, g: &Inner, st: &State) -> std::io::Result<()> {
+        let path = self.cfg.data_dir.join("state.json");
+        match &g.kept_home {
+            None => state::save(self.sys(), &path, st),
+            Some(kept) => {
+                let mut on_disk = st.clone();
+                on_disk.home = kept.clone();
+                if on_disk.home.is_none() {
+                    on_disk.mode = Mode::Hotspot;
+                }
+                state::save(self.sys(), &path, &on_disk)
+            }
+        }
+    }
+
+    /// Sets the home network. `persist: false` (the debug image's lab access point) runs it
+    /// until netd stops without saving it: state.json keeps the home network it had, except
+    /// one with the same SSID, which is removed (an older debug image saved it there; a
+    /// release image could not tell it from the owner's network).
+    pub fn home_set(&self, ssid: &str, passphrase: &str, persist: bool) -> Result<Value, ApiError> {
         let home = HomeNetwork::new(ssid, passphrase).map_err(|e| ("invalid_value", e))?;
         let mut g = self.lock();
         let mut st = g.st.clone();
+        let saved = g.kept_home.clone().unwrap_or_else(|| g.st.home.clone());
+        let kept_home = if persist {
+            None
+        } else {
+            Some(saved.clone().filter(|h| h.ssid != home.ssid))
+        };
         st.home = Some(home);
-        state::save(self.sys(), &self.cfg.data_dir.join("state.json"), &st)
-            .map_err(|e| ("unavailable", e.to_string()))?;
+        let before = std::mem::replace(&mut g.kept_home, kept_home);
+        if let Err(e) = self.save_state(&g, &st) {
+            g.kept_home = before;
+            return Err(("unavailable", e.to_string()));
+        }
+        if !persist {
+            g.log.push(format!(
+                "home: {:?} set for this run only (persist: false){}",
+                ssid,
+                if saved.is_some_and(|h| h.ssid == ssid) {
+                    "; the saved copy was removed"
+                } else {
+                    ""
+                }
+            ));
+        }
         g.st = st;
         self.stop_home(&mut g);
         Self::reset_follow(&mut g);
@@ -680,8 +728,12 @@ impl Netd {
         if st.mode == Mode::Home {
             st.mode = Mode::Hotspot;
         }
-        state::save(self.sys(), &self.cfg.data_dir.join("state.json"), &st)
-            .map_err(|e| ("unavailable", e.to_string()))?;
+        // Clears the saved home network too.
+        let before = g.kept_home.take();
+        if let Err(e) = self.save_state(&g, &st) {
+            g.kept_home = before;
+            return Err(("unavailable", e.to_string()));
+        }
         let back_to_hotspot = g.st.mode == Mode::Home;
         g.st = st;
         self.stop_home(&mut g);
@@ -702,7 +754,7 @@ impl Netd {
         }
         let mut st = g.st.clone();
         st.mode = mode;
-        state::save(self.sys(), &self.cfg.data_dir.join("state.json"), &st)
+        self.save_state(&g, &st)
             .map_err(|e| ("unavailable", e.to_string()))?;
         g.st = st;
         let concurrent = self.concurrent(&g);
