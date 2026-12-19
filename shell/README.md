@@ -153,6 +153,8 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live` (reconnects quietly every 2 s while perfd is stopped: it runs on demand); `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes (the hold is what keeps an on-demand perfd running; it exits 120 s after the last one); when the hold finds no perfd, the supervisor's `{"op":"start","name":"perfd"}` (at most every 10 s) and the hold again every second until it answers; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (stored at once, drawn once a second), `performance_result` events (CONTRACTS "perfd socket") |
 | Settings | `/data/shell.json` | read/write (atomic) | below |
 
+**Leaving the screen.** `shell run` clears the overlay (zeros over `/dev/fb0`, both pages: cardv's live view alone) on every way out: an error return, a panic (hook), SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE (in the handler, then the default action) and SIGTERM, SIGINT or SIGHUP (the loop stops, then the process ends by that signal as before). Only SIGKILL leaves the last frame; the next start draws over it. So `dtt-ui` `exec`s the shell (os/README.md "Fail-safe"). Tests: `tests/overlay_exit.rs`.
+
 Status feeds use the local service protocol in CONTRACTS.md: `subscribe`, then
 `{"type":"snapshot"|"state","data":{<API §5.2 sections>}}` and `{"type":"event","data":{…}}`
 lines. When a feed closes, its sections are forgotten, so the screen never shows a stale red dot:

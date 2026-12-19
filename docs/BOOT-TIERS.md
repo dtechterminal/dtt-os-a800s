@@ -34,12 +34,12 @@ Total at steady state on a camera without home Wi-Fi: 820 + 864 + 3,683 = 5,367 
 
 ## The "shell (camweb-ctl)" process
 
-It is the screen UI, not part of camweb. pid 1104 is `/usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl`, the child of `/bin/sh /usr/sbin/dtt-ui` (pid 562, 150 kB): the `ui` service. `--camweb-ctl` only tells the shell where camweb's control socket is (for the pairing QR code, browser sign-in and the settings it shares with camweb). A process listing truncated to the name and the last flag shows it as "shell (camweb-ctl)".
+It is the screen UI, not part of camweb. pid 1104 is `/usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl`, then the child of `/bin/sh /usr/sbin/dtt-ui` (pid 562, 150 kB): the `ui` service. Since `dtt-ui` `exec`s the shell, the shell has the service's pid and the `sh` is gone. `--camweb-ctl` only tells the shell where camweb's control socket is (for the pairing QR code, browser sign-in and the settings it shares with camweb). A process listing truncated to the name and the last flag shows it as "shell (camweb-ctl)".
 
 - 2,645 kB PSS (3,196 kB RSS), 0.6% of a core.
 - It is resident because it is the screen: it draws the overlay on `/dev/fb0`, reads the keys (power key held → powerd `shutdown`), runs the screen-off timer and the driving view. The owner's table puts the screen in the boot tier, so it cannot be on demand without losing the screen. If it exits, `dtt-ui` clears the overlay and cardv's plain live view stays.
 - What could still shrink:
-  1. The 150 kB `sh dtt-ui` parent stays only to clear the overlay after the shell exits. If the shell cleared the overlay itself on exit and panic, `dtt-ui` could `exec` it. On a SIGKILL nobody would clear it, but the next start redraws.
+  1. Done: the 150 kB `sh dtt-ui` parent stayed only to clear the overlay after the shell exited. The shell now clears it itself on an error, a panic, a fatal signal and SIGTERM (`shell/src/device.rs` `guard_overlay`, tests `shell/tests/overlay_exit.rs`), and `dtt-ui` `exec`s it. On a SIGKILL nobody clears it, but the next start redraws.
   2. Find the big mappings in the shell's 2.6 MB with `/proc/<pid>/smaps` on the next lab run (read-only), before guessing. The glyph tables were already cut on api-core (`97fcf67`).
 
 ## tmpfs sizes

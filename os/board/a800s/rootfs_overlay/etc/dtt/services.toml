@@ -108,10 +108,11 @@ exec = ["/usr/bin/shell", "stockbridge"]
 requires = ["cardv"]
 
 # The screen UI: the DTT OS shell over cardv's live view (dtt-ui waits for cardv's display,
-# then sends it `disp start`). Not critical: a UI failure must never reset the board or stop
-# recording. Fail-safe: dtt-ui clears the overlay whenever shell exits; after 3 starts in a row
-# that do not stay up for 120 s the supervisor stops restarting it, which leaves cardv's plain
-# live view on the panel while cardv records. Root: /dev/fb0, the key device and cardv's FIFO.
+# then sends it `disp start`, then execs the shell). Not critical: a UI failure must never reset
+# the board or stop recording. Fail-safe: the shell clears the overlay on every exit (error,
+# panic, fatal signal, SIGTERM; not SIGKILL, after which the next start redraws); after 3
+# starts in a row that do not stay up for 120 s the supervisor stops restarting it, which
+# leaves cardv's plain live view on the panel while cardv records. Root: /dev/fb0, the key device and cardv's FIFO.
 # `after` (ordering), not `requires`: dtt-ui waits for cardv's display itself, and the shell
 # is how the screen says that the camera is not recording.
 [[service]]
