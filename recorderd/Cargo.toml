@@ -18,6 +18,8 @@ path = "src/main.rs"
 [dependencies]
 # Media names, events and state sections, Incident manifests and the device key: docs/API.md.
 dtt-core = { path = "../core" }
+# The GPS mux (DECISIONS D20) and the MC3413 reader, shared with perfd and cardv-wrapper.
+perf = { path = "../perf" }
 # Activity-log checkpoint verification (already in the lockfile through dtt-core).
 ed25519-dalek = "3.0.0"
 libc = "0.2.191"

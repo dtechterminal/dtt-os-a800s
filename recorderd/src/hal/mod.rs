@@ -15,6 +15,8 @@ use std::path::Path;
 
 use dtt_core::media::Camera;
 
+#[cfg(unix)]
+pub mod devices;
 pub mod sim;
 
 #[cfg(feature = "sigmastar")]

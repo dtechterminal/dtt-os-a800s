@@ -3,7 +3,8 @@
 //! ```text
 //! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock]
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
-//!               (feature `sigmastar`)
+//!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
+//!               [--gsensor /dev/i2c-2|none]                     (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
 //!               [--impact SECONDS:G]... [--power-loss SECONDS]
@@ -297,9 +298,10 @@ mod camera {
     use std::time::{Duration, Instant};
 
     use recorderd::engine::{Config, Engine, default_writer};
-    use recorderd::hal::Clock;
+    use recorderd::hal::devices;
     use recorderd::hal::sigmastar::{Backend, BackendConfig, VencJpeg};
     use recorderd::hal::sim::SystemClock;
+    use recorderd::hal::{Clock, GpsPort, MotionSensor};
     use recorderd::ipc::{Ctx, Server, StillCache};
     use recorderd::runner::{Sources, queue, run_threads};
     use recorderd::storage::CardStorage;
@@ -348,6 +350,46 @@ mod camera {
             Box::new(VencJpeg),
             Box::new(backend.control()),
         )?;
+        // GPS: the mux on the UART (also serving perfd), recorderd one of its clients.
+        let gps_socket = PathBuf::from(
+            a.value("--gps-socket")
+                .unwrap_or_else(|| "/tmp/gps.sock".into()),
+        );
+        let gps_uart = a.value("--gps").unwrap_or_else(|| "/dev/ttyS3".into());
+        let gps: Option<Box<dyn GpsPort>> = if gps_uart == "none" {
+            None
+        } else {
+            if let Err(e) = devices::start_gps_mux(
+                std::path::Path::new(&gps_uart),
+                &gps_socket,
+                &recorderd::sys::STOP,
+            ) {
+                eprintln!("recorderd: GPS {gps_uart}: {e} (recording without GPS)");
+            }
+            let hz = a
+                .value("--gps-hz")
+                .and_then(|s| s.parse().ok())
+                .filter(|h| [2, 5, 10].contains(h))
+                .unwrap_or(10);
+            Some(Box::new(devices::GpsSocket::new(
+                &gps_socket,
+                hz,
+                dyn_clock.clone(),
+                &recorderd::sys::STOP,
+            )))
+        };
+        let gsensor = a.value("--gsensor").unwrap_or_else(|| "/dev/i2c-2".into());
+        let motion: Option<Box<dyn MotionSensor>> = if gsensor == "none" {
+            None
+        } else {
+            match devices::Mc3413::open(&gsensor, dyn_clock.clone(), &recorderd::sys::STOP) {
+                Ok(m) => Some(Box::new(m)),
+                Err(e) => {
+                    eprintln!("recorderd: G-sensor {gsensor}: {e} (no impact detection)");
+                    None
+                }
+            }
+        };
         let (tx, rx) = queue();
         if let Some(p) = a.value("--powerd") {
             recorderd::powerd::spawn(PathBuf::from(p), tx.clone(), dyn_clock.clone());
@@ -383,6 +425,8 @@ mod camera {
             dyn_clock,
             Sources {
                 video,
+                gps,
+                motion,
                 ..Sources::default()
             },
             tx,

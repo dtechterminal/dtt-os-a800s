@@ -34,7 +34,8 @@ On the camera (cardv stopped first; recorderd refuses to start while another pro
 MI device open):
 
 ```sh
-recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--seconds N]
+recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--seconds N] \
+    [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none]
 recorderd hw-test [--seconds N] [--out DIR] [--no-iq]     # bench capture of every stream
 recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S] [--seconds N]
 recorderd mi-probe [--sys-init]                           # read-only MI structure check
@@ -337,6 +338,18 @@ as cardv's `vifDetectTask` does. Design: the rear may appear or vanish at any ti
 rear is a reported fault (D18: event, `cameras.rear.state`, retry every 5 s) while the front
 keeps recording, and its burn-in regions come back with it.
 
+### GPS and G-sensor
+
+`recorderd run` takes over the GPS UART the way DECISIONS D20 plans for Phase 2: it runs the
+same mux cardv-wrapper runs in Phase 1 (`perf::muxd`, 115200 8N1, without a cardv pty), which
+serves `/tmp/gps.sock` to perfd and holds the fix-rate leases, and reads NMEA from that socket
+like any other client with a lease of its own (10 Hz by default: `$PCAS02,100`; never
+`$PCAS00`). A `/dev/ttyS3` left moved by a cardv-wrapper that died is put back first. The
+G-sensor is the MC3413 on i2c-2 at 0x4c, read the way perfd reads it (`perf::accel::i2c`):
+sample registers only, never a write, because `comGsnr.ko` owns its configuration (32 Hz,
+±2 g, the parking wake interrupt). Either failing leaves recording running without it. Both are
+built and host-tested (the socket client) but not yet run on the camera.
+
 ### Live settings
 
 Settings are served on the socket (`settings` / `settings_patch`; camweb proxies them). Each
@@ -479,6 +492,9 @@ in the camera binary.
 
 ## Open questions
 
+- The MC3413 runs at ±2 g (set by `comGsnr.ko`): each axis clips at 2 g, so impacts above that
+  are under-read. Changing the range means writing the chip's configuration, which the driver
+  owns.
 - G-sensor thresholds and axes, the GPS log's columns 7–9 on the stock camera (API.md Q8), and
   the G-sensor's real sample rate: Phase 0 traces.
 - FAT and fsync on this kernel's SD driver: whether `fdatasync` every 2 fragments holds the

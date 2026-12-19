@@ -1375,6 +1375,7 @@ dependencies = [
  "ed25519-dalek",
  "hkdf 0.13.0",
  "libc",
+ "perf",
  "serde",
  "serde_json",
  "sha2 0.11.3",
