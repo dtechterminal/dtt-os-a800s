@@ -67,4 +67,6 @@ fi
 echo "recorderd: recording into $SD"
 # --powerd: heat steps, parking/ACC and the shutdown handshake from powerd
 # (docs/RECORDERD-VALIDATION.md G4).
-exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --powerd /tmp/powerd.sock
+# --socket-group: camweb (group dtt-ctl, not root) calls the socket.
+exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl \
+	--powerd /tmp/powerd.sock

@@ -1,7 +1,7 @@
 //! `recorderd` command line.
 //!
 //! ```text
-//! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock]
+//! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--socket-group G]
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
 //!               [--gsensor /dev/i2c-2|none] [--no-osd] [--lab-restart-front S]
@@ -542,7 +542,7 @@ mod camera {
             engine.shared.clone(),
         ));
         let _server = Server::start(
-            &PathBuf::from(socket),
+            &PathBuf::from(&socket),
             Ctx {
                 tx: tx.clone(),
                 bus: engine.bus.clone(),
@@ -550,6 +550,10 @@ mod camera {
                 stills,
             },
         )?;
+        if let Some(g) = a.value("--socket-group") {
+            recorderd::ipc::share_socket(&PathBuf::from(&socket), &g)
+                .map_err(|e| std::io::Error::other(format!("socket group {g}: {e}")))?;
+        }
         if let Some(s) = seconds {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(s));

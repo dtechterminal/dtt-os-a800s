@@ -201,7 +201,7 @@ Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv reco
 - camweb gets `-recorderd /tmp/recorderd.sock`: settings, actions, moments, stills, deletes, the time zone, status and live view from recorderd, and the owner's cardv settings carried over once (G1, G5; camweb/README.md "recorderd as the recorder");
 - the `[supervisor.recorder]` table goes.
 
-`dtt-recorderd [--card-bin PATH] [--sd DIR]` does what cardv-wrapper and cardv did before recording: the vendor bring-up once per boot, the card mount at `/mnt/mmc` (up to 20 s; without a card recorderd starts anyway and reports it), then `exec recorderd run --data /data --socket /tmp/recorderd.sock --powerd /tmp/powerd.sock --sd DIR`. DIR is `--sd`, else `sd=` in `/data/recorder`, else the card root; only `/mnt/mmc` or below. **Lab rule** (below): on the owner's card set `sd=/mnt/mmc/dtt-test/<run>` until the owner says otherwise.
+`dtt-recorderd [--card-bin PATH] [--sd DIR]` does what cardv-wrapper and cardv did before recording: the vendor bring-up once per boot, the card mount at `/mnt/mmc` (up to 20 s; without a card recorderd starts anyway and reports it), then `exec recorderd run --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl --powerd /tmp/powerd.sock --sd DIR` (the socket 0660 group `dtt-ctl`: camweb is not root). DIR is `--sd`, else `sd=` in `/data/recorder`, else the card root; only `/mnt/mmc` or below. **Lab rule** (below): on the owner's card set `sd=/mnt/mmc/dtt-test/<run>` until the owner says otherwise.
 
 Turning it on, over SSH on a lab image: `printf 'recorder=recorderd\nsd=/mnt/mmc/dtt-test/v16\n' > /data/recorder; sync; dtt-supervisor ctl reboot`. Back to cardv: `rm /data/recorder`, reboot. After a fall-back: `rm /data/recorder.attempts`.
 

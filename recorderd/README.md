@@ -34,7 +34,8 @@ On the camera (cardv stopped first; recorderd refuses to start while another pro
 MI device open):
 
 ```sh
-recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--seconds N] \
+recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--socket-group G] \
+    [--seconds N] \
     [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none] [--sd-quota-mb N]
                                                           # quota: loop tests in a test folder
 recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic]
@@ -334,7 +335,8 @@ target-cpu=cortex-a7`, rpath `/customer/.vendor/lib` (`build.sh`). It needs only
 **In the image.** `os/build.sh` builds it with `build.sh` and every image carries it as
 `/usr/bin/recorderd`; it runs only when the recorder switch selects it (`/data/recorder`,
 os/README.md "Recorder switch"), as the `recorderd` service through `/usr/sbin/dtt-recorderd`
-(bring-up, card mount, `run --data /data --socket /tmp/recorderd.sock --powerd ...`). The service
+(bring-up, card mount, `run --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl
+--powerd ...`; the socket is 0660 group `dtt-ctl` so camweb, not root, can call it). The service
 starts once per boot; if recorderd exits, the supervisor reboots the camera, and two boots in a
 row in which it does not run 120 s fall back to cardv.
 
