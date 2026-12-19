@@ -22,7 +22,7 @@ recorder needs and adds `/customer/.vendor` (os/README.md §Vendor image):
 | path | from |
 |---|---|
 | `.vendor/lib` | stock rootfs `/lib` (glibc, libfuse, the MI libraries) |
-| `.vendor/bootconfig` | stock rootfs `/bootconfig` (kernel modules, cardv, ISP files), without its sounds and with a blank watermark (below) |
+| `.vendor/bootconfig` | stock rootfs `/bootconfig` (kernel modules, cardv, ISP files), without its sounds and ADAS data, with links for the clip watermark (below) |
 | `.vendor/bin/lfs` | stock rootfs `/bin/lfs`, the littlefs FUSE program for `/misc` |
 | `.vendor/bringup.sh` | generated from stock `/bootconfig/demo.sh` plus the `/misc` mount from stock rcS |
 | `.vendor/wifi-driver.sh` | generated from `checkModule()` in stock `/customer/wifi/ApkAp.sh` |
@@ -56,10 +56,14 @@ The stock tree is cut down the same way (`src/vendor.rs`, `strip_customer` and
 
 A top-level entry that is neither kept nor known as left out stops the build, and
 so does a missing kept entry. The seven `bootconfig/bin/70mai*.bmp` watermarks
-(the "70mai" cardv burns into every clip) keep their header and palette and get
-all-zero pixels, the transparent background colour of the stock files; a bitmap
-that is not uncompressed 4- or 16-bit stops the build. ADAS data
-(`bootconfig/bin/adas.dat`, `adas/`) and `apkkmsg`, which cardv starts, stay.
+(the "70mai" cardv burns into every clip) are left out and replaced by symbolic
+links to `/run/dtt/watermark/<same name>`: `/usr/sbin/dtt-watermark` points that
+directory at the DTT OS logo or at blank bitmaps of the stock sizes
+(`/usr/share/dtt/watermark/{dtt,off}`, drawn by `shell-sim --watermarks`) each time
+cardv starts, following camweb's `watermark` setting (docs/API.md §10.1). The ADAS
+data (`bootconfig/bin/adas.dat`, `adas/`) are left out: the camera's ADAS is not
+used (owner, 19 Dec 2026). cardv still links `libADAS_LINUX.so` and `libadas.so`,
+so those stay, and so does `apkkmsg`, which cardv starts.
 Built from 2.2.31ww the image is 7,008,256 bytes; with the whole stock tree and
 only the English prompts it was 16,171,008.
 

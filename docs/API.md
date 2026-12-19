@@ -672,7 +672,9 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 
 - Atomic: every value is validated first. Any invalid value means 400 `invalid_value` (or `unknown_setting`), with `details.errors` listing the failures, and nothing is applied.
 - Setting ids are opaque. Clients render forms only from the schema. In Phase 1 the ids are the stock property names from the Go camweb's `settings.go`. From Phase 2, `recorderd`/`powerd` define their own ids, and the schema carries them, so clients need no change.
-- `apply` tells whether a change takes effect live or after a restart.
+- `apply` tells whether a change takes effect live or after a restart. For `restart` settings the camera restarts what is needed itself; recording stops for a few seconds.
+- `watermark` (group `Watermark`, `ON`/`OFF`, default `ON`, `apply: restart`): the DTT OS logo in the corner of every clip, front and rear; `OFF` leaves clips without a logo. The recorder reads it only when it starts, so a change restarts the recorder (front and rear stop together for a few seconds, then record again). dtt-core: `SETTING_WATERMARK`, `watermark_on()`, `set_watermark(on)`.
+- There are no driver-assistance settings (ADAS, lane departure, forward collision, car-ahead-moved): the camera's ADAS is not used.
 
 ### 10.2 Actions
 
@@ -798,7 +800,7 @@ The old routes are unauthenticated, so they are removed in the same release that
 
 | Go camweb today | Rust camweb v1 | Change |
 |---|---|---|
-| `GET /api/status` | `GET /api/v1/status`, plus push on `/api/v1/events` | Reshaped into sections (§5.2). `nvconf`-derived fields (`adasCalibrated`, `newParkingVideo`) become settings or events |
+| `GET /api/status` | `GET /api/v1/status`, plus push on `/api/v1/events` | Reshaped into sections (§5.2). `nvconf`-derived fields (`newParkingVideo`) become settings or events; `adasCalibrated` is dropped (ADAS is not used) |
 | `GET /api/settings` | `GET /api/v1/settings` | `prop` → `id`; `store` (nvconf key) hidden; `apply` added |
 | `POST /api/settings {prop,value}` | `PATCH /api/v1/settings {values}` | Batch, atomic |
 | `GET`/`POST /api/nvconf` | removed (`/api/v1/debug/nvconf` in development builds, Phase 1 only) | Raw store access is not part of the API |

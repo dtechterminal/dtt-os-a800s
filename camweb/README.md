@@ -97,7 +97,9 @@ local-only mechanisms that `shell` will use:
   `login-open`, `login-close`, `status` (the display file's content), `clients`, `revoke <kid>`,
   `forget-all`, `wifi-details` (`{"ok", "ssid", "passphrase"}` for shell's *Wi-Fi details*, which
   shows the passphrase for joining; from netd's `hotspot` answer, else the flags or the stock
-  configuration; `{"ok":false,"error":"unavailable"}` while the SSID or passphrase is unknown).
+  configuration; `{"ok":false,"error":"unavailable"}` while the SSID or passphrase is unknown),
+  `watermark` (`{"ok", "on"}`) and `watermark on|off` (`{"ok", "on", "restarted"}`) for shell's
+  *DTT OS logo* row (the `watermark` setting below).
 
 Until `shell` exists, pair over telnet: `camweb -ctl pair-open` prints the QR code in UTF-8 half
 blocks (light modules drawn, so it scans from a dark terminal), the fallback code and the
@@ -278,8 +280,14 @@ Where API.md left room, camweb does this:
 * The `Host` allowlist (hotspot IP, `dashcam.local`, the connection's local address, and
   `localhost` in mock mode; port absent, the listening port or 8080) also covers the static UI.
   More than one `Host` header is 400.
-* `settings.apply` is always `live` (stock `MenuSet`). `web_on_home_wifi` is an `ON`/`OFF` enum
-  setting owned by camweb.
+* `settings.apply` is `live` (stock `MenuSet`) except for `watermark`. `web_on_home_wifi` is an
+  `ON`/`OFF` enum setting owned by camweb.
+* `watermark` (`ON`/`OFF`, `apply: restart`, owned by camweb): the DTT OS logo cardv burns into
+  every clip. The choice is `<data dir>/watermark` (`dtt` or `off`, missing = `dtt`), which
+  `/usr/sbin/dtt-watermark` reads each time the supervisor starts cardv. cardv reads the bitmaps
+  only when it starts, so a change asks dtt-supervisor to restart `cardv` (front and rear stop
+  together and come back; D18). The schema has no ADAS, LDWS, FCWS or SAG settings: the camera's
+  ADAS is not used and its data are not in the image.
 * The files listing adds `total`. Clip ids use the folder's category. `reason` is only filled
   where it is known: `marked` for `MK`, `gsensor` for `EV` only with `recorderd` (mock), so Phase 1
   omits it for `EV`.
@@ -359,4 +367,3 @@ Differences that remain, all deliberate or outside what clients see:
   a phone.
 * The web UI's update card hashes the package in JavaScript (no WebCrypto on plain HTTP), which
   takes a few seconds for large packages.
-* ADAS calibration still has to be done on the camera's screen.

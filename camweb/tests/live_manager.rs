@@ -45,6 +45,9 @@ impl Device for FakeDev {
     fn reboot(&self) -> DevResult<()> {
         Ok(())
     }
+    fn restart_recorder(&self) -> DevResult<()> {
+        Ok(())
+    }
     fn sd_root(&self) -> &Path {
         &self.sd
     }

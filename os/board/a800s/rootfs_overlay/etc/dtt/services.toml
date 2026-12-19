@@ -44,7 +44,10 @@ name = "cardv"
 # cardv-wrapper gives group cardv-ctl (camweb) what cardv creates as root for
 # its clients: the control FIFO, the nvconf semaphore and RAM stores, and read
 # access to the battery chip's temperature (supervisor cardv-wrapper.rs).
-exec = ["/usr/bin/cardv-wrapper", "--bringup", "/customer/.vendor/bringup.sh",
+# dtt-watermark first points /run/dtt/watermark at the clip watermark camweb's setting chose
+# (the DTT OS logo or nothing), then execs cardv-wrapper.
+exec = ["/bin/sh", "/usr/sbin/dtt-watermark",
+        "/usr/bin/cardv-wrapper", "--bringup", "/customer/.vendor/bringup.sh",
         "--share-group", "cardv-ctl",
         "--share", "/tmp/cardv_fifo", "--share", "/dev/shm/sem.sem_nvconf",
         "--share", "/tmp/cgi_config.bin", "--share", "/tmp/net_config.bin",

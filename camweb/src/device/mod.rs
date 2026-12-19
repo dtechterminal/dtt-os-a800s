@@ -21,6 +21,9 @@ pub trait Device: Send + Sync {
     /// `display` is the same time as "2006-01-02 15:04:05".
     fn set_clock(&self, unix: i64, display: &str) -> DevResult<()>;
     fn reboot(&self) -> DevResult<()>;
+    /// Restarts the recorder (stock cardv) through dtt-supervisor, for settings cardv reads
+    /// only when it starts. Blocks until the supervisor answers (cardv stops in a few seconds).
+    fn restart_recorder(&self) -> DevResult<()>;
     fn sd_root(&self) -> &Path;
     fn sd_mounted(&self) -> bool;
     fn rtsp_url(&self, cam: &str) -> String;

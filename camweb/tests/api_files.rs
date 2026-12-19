@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::{
     Opts, get, need_ffmpeg, open, request, signed_headers, test_server, test_server_opts,
 };
-use dtt_core::client::{ClientError, FilesQuery};
+use dtt_core::client::{ClientError, FilesQuery, SETTING_WATERMARK};
 use dtt_core::encoding::sha256_hex;
 use dtt_core::events::{EventKind, MessageType, ResumeCursor};
 use dtt_core::media::Camera;
@@ -818,9 +818,42 @@ fn settings_actions_network_update_and_factory_reset() {
     let ids: Vec<&str> = st.schema.iter().filter_map(|s| s["id"].as_str()).collect();
     assert!(ids.contains(&"VideoRes") && ids.contains(&"web_on_home_wifi"));
     assert!(
-        st.schema
+        !ids.iter()
+            .any(|i| ["ADAS", "LDWS", "FCWS", "SAG"].contains(i))
+    );
+    assert!(st.schema.iter().all(|s| s.get("store").is_none()
+        && s["apply"]
+            == if s["id"] == SETTING_WATERMARK {
+                "restart"
+            } else {
+                "live"
+            }));
+    // The clip watermark: the DTT OS logo by default; a change restarts the recorder.
+    assert_eq!(st.values[SETTING_WATERMARK], "ON");
+    assert_eq!(c.watermark_on().expect("wm"), Some(true));
+    let restarts = || {
+        fifo()
             .iter()
-            .all(|s| s.get("store").is_none() && s["apply"] == "live")
+            .filter(|l| l.ends_with("restart recorder"))
+            .count()
+    };
+    assert_eq!(
+        c.set_watermark(true).expect("same")[SETTING_WATERMARK],
+        "restart"
+    );
+    let applied = c.set_watermark(false).expect("off");
+    assert_eq!(applied[SETTING_WATERMARK], "restart");
+    assert_eq!(c.watermark_on().expect("wm"), Some(false));
+    let t0 = std::time::Instant::now();
+    while restarts() < 1 && t0.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(restarts(), 1, "one restart, for the change only");
+    let mut wm = serde_json::Map::new();
+    wm.insert(SETTING_WATERMARK.into(), json!("BLANK"));
+    assert_eq!(
+        api_err(&c.patch_settings(&wm).expect_err("bad")),
+        (400, "invalid_value")
     );
     assert_eq!(st.values["VideoRes"], "3840x2160P30");
     let mut bad = serde_json::Map::new();

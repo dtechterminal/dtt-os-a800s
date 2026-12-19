@@ -232,38 +232,8 @@ pub fn schema() -> Vec<Setting> {
                 "LEVEL4", "High", "LEVEL2", "Medium", "LEVEL0", "Low", "OFF", "Off",
             ]),
         ),
-        s(
-            "Safety",
-            "ADAS",
-            "ADAS",
-            "Driver assistance (ADAS)",
-            "Calibrate from the camera menu first.",
-            on_off(),
-        ),
-        s(
-            "Safety",
-            "LDWS",
-            "LDWS",
-            "Lane departure warning",
-            "",
-            on_off(),
-        ),
-        s(
-            "Safety",
-            "FCWS",
-            "FCWS",
-            "Forward collision warning",
-            "",
-            on_off(),
-        ),
-        s(
-            "Safety",
-            "SAG",
-            "SAG",
-            "Car-ahead-moved alert",
-            "",
-            on_off(),
-        ),
+        // No ADAS, LDWS, FCWS or SAG: the camera's ADAS is not used (owner, 19 Dec 2026) and
+        // its data are not in the image (tools/fwpack/README.md).
         s(
             "Safety",
             "SpeedCamAlert",
