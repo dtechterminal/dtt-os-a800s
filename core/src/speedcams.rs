@@ -772,7 +772,7 @@ pub fn read_store<R: Read>(r: &mut R) -> io::Result<Stored> {
     r.read_exact(&mut raw)?;
     let mut cameras = Vec::with_capacity(n);
     let mut last = 0u32;
-    for rec in raw.chunks_exact(RECORD_BYTES) {
+    for rec in raw.as_chunks::<RECORD_BYTES>().0 {
         let c = Camera::decode(rec).ok_or_else(|| invalid("bad record"))?;
         let (row, col) = cell_of(c.lat_e7, c.lon_e7);
         let k = cell_key(row, col);
@@ -804,10 +804,11 @@ pub fn open_store(path: &std::path::Path) -> io::Result<(std::fs::File, Stored)>
     Ok((f, st))
 }
 
-/// Id of record `i` of a stored file opened with [`open_store`].
+/// Id of record `i` of a stored file opened with [`open_store`] (`st.cameras` may have been
+/// moved out: the count comes from the summary).
 pub fn read_id(f: &std::fs::File, st: &Stored, i: usize) -> io::Result<String> {
     use std::os::unix::fs::FileExt as _;
-    if i >= st.cameras.len() {
+    if i >= st.summary.count {
         return Err(invalid("no such record"));
     }
     let mut b = [0u8; 8];
@@ -818,7 +819,7 @@ pub fn read_id(f: &std::fs::File, st: &Stored, i: usize) -> io::Result<String> {
         return Err(invalid("bad id offsets"));
     }
     let mut id = vec![0u8; (e - s) as usize];
-    let base = st.ids_at + 4 * (st.cameras.len() as u64 + 1);
+    let base = st.ids_at + 4 * (st.summary.count as u64 + 1);
     f.read_exact_at(&mut id, base + s as u64)?;
     String::from_utf8(id).map_err(|_| invalid("id not UTF-8"))
 }

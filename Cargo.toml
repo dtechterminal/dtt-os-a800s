@@ -21,6 +21,7 @@ members = [
     "updater/release",
     "supervisor",
     "perf",
+    "speedcam",
     "tools/bench",
     "tools/mitrace",
     "dtt",
