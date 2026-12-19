@@ -83,7 +83,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | Frame buffer | `/dev/fb0` | write | 896×512, two pages by panning (`FBIOPAN_DISPLAY`), `FBIOBLANK` for screen off |
 | Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power) |
 | camweb display file | `/tmp/camweb-display.json` | read (checked every 250 ms) | `pairing.state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `approval {state, client_name, check_code}`, `web_login`, `ssid`, `uptime_ms` |
-| camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`; **proposed** `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (else the netd feed's) |
+| camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`, `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
 | powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
 | recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front\|off` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
 | netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
@@ -192,7 +192,7 @@ display-file contract (countdown, new code after a failure, `closing` after appr
 
 - Client names outside Latin-1 show as `?` (only a Latin-1 subset of Roboto is built in).
 - The QR payload in the simulator is illustrative; camweb defines the real one.
-- `wifi-details` is a proposed camweb command; without it the passphrase shows "Not available".
+- `wifi-details`: when neither camweb nor the netd feed answers, the passphrase shows "Not available".
 - recorderd and netd sockets are proposals; in Phase 1 stockbridge serves them, otherwise the REC
   pill says *Not recording*.
 - Settings that belong to recorderd (resolution, bitrate, format) are not editable here.

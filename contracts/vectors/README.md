@@ -2,7 +2,7 @@
 
 Language-neutral JSON vectors for the contract in [docs/API.md](../../docs/API.md). The Rust `core/` crate, which is shared by camweb and the app, must pass all of them.
 
-**Status:** generated 18 Dec 2026; `cargo test -p dtt-core` checks every case (`core/tests/vectors.rs`). `pairing_qr.json` and the check code were added with UI-12 (API revision 1.1); the earlier cases are unchanged.
+**Status:** generated 18 Dec 2026; `cargo test -p dtt-core` checks every case (`core/tests/vectors.rs`). `pairing_qr.json` and the check code were added with UI-12 (API revision 1.1). On 19 Dec 2026 `gps_lines.json` changed: v1 converts columns 5 and 6 to degrees and km/h (API.md Q8) and has three A800S-shaped lines; the other files are unchanged.
 
 ## Regenerate and check
 
@@ -27,7 +27,7 @@ cargo clippy -p contract-vectors-gen -- -D warnings
 |---|---|
 | `hmac.json` | Canonical path, query and string, signature and headers (`cases`); inputs that must be rejected (`reject_cases`); server checks such as a wrong signature or a body-hash mismatch (`verify_cases`) |
 | `clip_names.json` | Clip-name parse cases with the v1 result and what Go camweb does today (`camweb_today`: `fileNameRe` match and `parseNameTime`), plus format cases |
-| `gps_lines.json` | GPS log lines with the v1 result and the Go camweb `parseGPSFile` result today. Compare floats with a tolerance of 1e-9 |
+| `gps_lines.json` | GPS log lines with the v1 result and the Go camweb `parseGPSFile` result today. v1 `heading` is column 5 / 100 (degrees) and `speed` column 6 × 36 / 1000 (cm/s to km/h, API.md Q8); `camweb_today` keeps the raw columns under the Go names. Compare floats with a tolerance of 1e-9 |
 | `pairing.json` | Pairing key schedule from the SPAKE2 key on: HKDF outputs, confirmation tag, check code (`check_bytes_hex`, `check_code`), sealed bundle, and a tampered case |
 | `pairing_qr.json` | QR payloads (`DTT1:` + Base45): valid payloads with their body and decoded fields (including the SPAKE2 password), payloads that must be rejected with their error code, and the RFC 9285 Base45 examples |
 | `events.json` | Example messages on the events WebSocket |

@@ -533,19 +533,20 @@ impl fmt::Display for MediaPath {
     }
 }
 
-/// One accepted GPS fix.
+/// One accepted GPS fix, in the units of API.md §8.6 (the log's own units are converted when
+/// the line is parsed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct GpsPoint {
-    /// Unix seconds (UTC or local: Q8).
+    /// UTC Unix seconds, from the GPS (Q8).
     pub t: i64,
     /// Latitude in degrees.
     pub lat: f64,
     /// Longitude in degrees.
     pub lon: f64,
-    /// Speed (units: Q8), `None` when not a number.
+    /// Speed in km/h (column 6, cm/s in the log), `None` when not a number.
     pub speed: Option<f64>,
-    /// Heading in degrees, `None` when not a number.
+    /// Heading in degrees from north (column 5, 0.01° in the log), `None` when not a number.
     pub heading: Option<f64>,
     /// Columns 7–9 (meaning: Q8), `None` when missing or not a number.
     pub aux: Vec<Option<f64>>,
@@ -628,7 +629,15 @@ fn nmea_to_deg(v: f64, limit: f64) -> f64 {
     sign * (deg + (v - deg * 100.0) / 60.0)
 }
 
-/// Classifies one GPS log line with the v1 rules.
+/// cm/s to km/h. `× 36 / 1000` rather than `× 0.036`: exact for the log's whole cm/s until the
+/// final rounding, so 1000 cm/s is exactly 36 km/h.
+fn cms_to_kmh(cms: f64) -> f64 {
+    cms * 36.0 / 1000.0
+}
+
+/// Classifies one GPS log line with the v1 rules (API.md §8.6). The A800S writes
+/// `ts,status,lat,lon,heading,speed,…` with the heading in 0.01° and the speed in cm/s (Q8,
+/// CAMERA-ISSUES A20); the point carries degrees and km/h.
 pub fn parse_gps_line(line: &str) -> GpsLine {
     let line = line.trim();
     if line.is_empty() {
@@ -668,8 +677,8 @@ pub fn parse_gps_line(line: &str) -> GpsLine {
             t: f[0].parse().expect("1-12 ASCII digits"),
             lat,
             lon,
-            speed: num(4),
-            heading: num(5),
+            speed: num(5).map(cms_to_kmh),
+            heading: num(4).map(|h| h / 100.0),
             aux: vec![num(6), num(7), num(8)],
             clip: f
                 .get(9)
@@ -753,6 +762,36 @@ mod tests {
             c.path(Category::Event, FolderKind::LowRes),
             "Event/.s_Front/EV20261217-101642-000201F.mp4"
         );
+    }
+
+    fn point(line: &str) -> GpsPoint {
+        match parse_gps_line(line) {
+            GpsLine::Point { point } => point,
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gps_columns_in_their_real_units() {
+        // Column 5 is the heading in 0.01°, column 6 the speed in cm/s.
+        let p = point(
+            "1797584400,A,12.971600,77.594600,27012,1000,0.01,-0.02,1.00,NO20261217-101500-000101F.mp4,0,0,0",
+        );
+        assert_eq!(p.t, 1_797_584_400);
+        assert_eq!(p.heading, Some(270.12));
+        assert_eq!(p.speed, Some(36.0));
+        assert_eq!(p.aux, [Some(0.01), Some(-0.02), Some(1.0)]);
+        // Columns 5-6 of a camera line (13 Dec drive, position not the real one): heading 109.8°, 2618 cm/s = 94.248 km/h.
+        let p = point(
+            "1780722632,A,12.972100,77.595100,10980,2618,1.31,2.05,2.60,NO20260606-102649-070189B.mp4,0,0,0",
+        );
+        assert_eq!(p.heading, Some(109.8));
+        assert!((p.speed.unwrap() - 94.248).abs() < 1e-9);
+        // Parked, heading at the top of its range; a non-number stays None.
+        let p = point("1780722633,A,12.972100,77.595100,35999,0,0,0,0,x,0,0,0");
+        assert_eq!((p.heading, p.speed), (Some(359.99), Some(0.0)));
+        let p = point("1780722634,A,12.972100,77.595100,abc,,0,0,0,x,0,0,0");
+        assert_eq!((p.heading, p.speed), (None, None));
     }
 
     #[test]

@@ -15,6 +15,10 @@
 //! | `clients` | client list | `{"ok":true,"clients":[{"kid","kind","name"}]}` |
 //! | `revoke <kid>` | revoke one | `{"ok":true}` or `{"ok":false,"error":"…"}` |
 //! | `forget-all` | *Forget all* | `{"ok":true,"revoked":n}` |
+//! | `wifi-details` | *Wi-Fi details* | `{"ok":true,"ssid":"…","passphrase":"…"}`, or `{"ok":false,"error":"unavailable","message":"…"}` while the SSID or passphrase is unknown |
+//!
+//! `wifi-details` returns the passphrase because the display shows it for joining the hotspot
+//! (CONTRACTS "camweb control socket", API.md Q3); the socket is mode 0600.
 //!
 //! `camweb -ctl "<command>"` sends one command and prints the reply; for `pair-open` it
 //! prints the QR code as text (UTF-8 half blocks, light modules drawn, for a dark terminal),
@@ -86,7 +90,29 @@ pub fn command(v1: &V1, line: &str) -> Value {
             }
         }
         ("forget-all", None) => json!({"ok": true, "revoked": control::forget_all(v1)}),
+        ("wifi-details", None) => wifi_details(v1),
         _ => json!({"ok": false, "error": "unknown command"}),
+    }
+}
+
+/// `wifi-details`: the hotspot as camweb knows it (netd's `hotspot` answer, else the flags or the
+/// stock configuration, with a passphrase rotated by camweb taking precedence: [`V1::hotspot_info`]).
+/// Unknown details are an error, so the display asks its netd feed instead of showing blanks.
+fn wifi_details(v1: &V1) -> Value {
+    let hs = {
+        let g = v1.lock();
+        v1.hotspot_info(&g)
+    };
+    let missing = if hs.ssid.is_empty() {
+        Some("hotspot SSID unknown")
+    } else if hs.passphrase.is_empty() {
+        Some("hotspot passphrase unknown")
+    } else {
+        None
+    };
+    match missing {
+        Some(m) => json!({"ok": false, "error": "unavailable", "message": m}),
+        None => json!({"ok": true, "ssid": hs.ssid, "passphrase": hs.passphrase}),
     }
 }
 

@@ -179,7 +179,10 @@ class FakeData(val now: Instant, val zone: ZoneId) {
             val ts = t.start.epochSecond + i * 2L
             val local = LocalDateTime.ofInstant(Instant.ofEpochSecond(ts), zone)
             val clip = if (t.withClips) ClipNames.format("NO", local.withSecond(0), 101 + i / 30, CameraSide.FRONT, "mp4") else "x"
-            sb.append("%d,A,%.6f,%.6f,%d,%d,0.00,0.00,0.00,%s,0,0,0\n".fmt(ts, lat, lon, speed.toInt(), heading.toInt(), clip))
+            // The A800S's columns: heading in 0.01°, speed in cm/s.
+            val headingCdeg = Math.round(heading * 100) % 36_000
+            val speedCms = Math.round(speed / 0.036)
+            sb.append("%d,A,%.6f,%.6f,%d,%d,0.00,0.00,0.00,%s,0,0,0\n".fmt(ts, lat, lon, headingCdeg, speedCms, clip))
             prev = lat to lon
         }
         return sb.toString()

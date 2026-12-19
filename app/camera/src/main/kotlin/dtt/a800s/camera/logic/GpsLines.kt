@@ -4,10 +4,12 @@ import kotlin.math.abs
 import kotlin.math.floor
 
 /**
- * GPS log lines with the v1 rules (API §8.6): `ts,status,lat,lon,speed,heading,a1,a2,a3,clip,0,0,0`.
+ * GPS log lines with the v1 rules (API §8.6): `ts,status,lat,lon,heading,speed,a1,a2,a3,clip,0,0,0`,
+ * `ts` UTC Unix seconds, column 5 the heading in 0.01° and column 6 the speed in cm/s (Q8).
+ * [Line.Point] carries degrees and km/h, converted here as in dtt-core.
  *
- * Placeholder until dtt-core's parser is reachable through UniFFI; tested against
- * contracts/vectors/gps_lines.json. Units of `ts` and `speed` wait for Phase 0 (Q8).
+ * The simulated camera's parser (the real camera's logs go through dtt-core); tested against
+ * contracts/vectors/gps_lines.json.
  */
 object GpsLines {
     private val TS = Regex("^[0-9]{1,12}$")
@@ -22,7 +24,9 @@ object GpsLines {
             val t: Long,
             val lat: Double,
             val lon: Double,
+            /** km/h. */
             val speed: Double?,
+            /** Degrees from north. */
             val heading: Double?,
             val aux: List<Double?>,
             val clip: String?,
@@ -46,7 +50,9 @@ object GpsLines {
         if (abs(lat) > 90 || abs(lon) > 180) return Line.Invalid("range")
         val aux = (6..8).map { i -> f.getOrNull(i)?.let(::number) }
         val clip = f.getOrNull(9)?.takeIf { ClipNames.parse(it) is ClipNames.Result.Valid }
-        return Line.Point(f[0].toLong(), lat, lon, number(f[4]), number(f[5]), aux, clip)
+        val heading = number(f[4])?.let { it / 100 }
+        val speed = number(f[5])?.let { it * 36 / 1000 } // cm/s → km/h, exact for whole cm/s
+        return Line.Point(f[0].toLong(), lat, lon, speed, heading, aux, clip)
     }
 
     /** NMEA `ddmm.mmmm` → degrees (the camweb heuristic, API §8.6). */

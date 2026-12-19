@@ -112,12 +112,15 @@ pub fn v1_gps(line: &str) -> Value {
     }
     let num = |i: usize| f.get(i).and_then(|s| v1_decimal(s));
     let clip = f.get(9).copied().filter(|c| is_v1_clip(c));
+    // Column 5 is the heading in 0.01 degrees, column 6 the speed in cm/s (Q8): v1 gives degrees
+    // and km/h (cm/s x 36 / 1000).
     json!({"kind": "point", "t": f[0].parse::<i64>().expect("digits"), "lat": lat, "lon": lon,
-           "speed": num(4), "heading": num(5), "aux": [num(6), num(7), num(8)], "clip": clip})
+           "speed": num(5).map(|v| v * 36.0 / 1000.0), "heading": num(4).map(|v| v / 100.0),
+           "aux": [num(6), num(7), num(8)], "clip": clip})
 }
 
 pub fn vectors() -> Value {
-    let lines: [(&str, &str); 20] = [
+    let lines: [(&str, &str); 23] = [
         ("$V02", "header line"),
         (
             "1797584400,A,52.520000,13.405000,40,45,0.00,0.00,0.00,NO20261217-101500-000101F.mp4,0,0,0",
@@ -181,6 +184,18 @@ pub fn vectors() -> Value {
             "ddmm 91deg: camweb keeps 91.0, v1 rejects as out of range",
         ),
         ("", "empty line"),
+        (
+            "1797584415,A,12.971600,77.594600,27012,1000,0.01,-0.02,1.00,NO20261217-101500-000101F.mp4,0,0,0",
+            "A800S shape: column 5 heading 270.12 deg (0.01 deg), column 6 1000 cm/s = 36 km/h",
+        ),
+        (
+            "1780722632,A,12.972100,77.595100,10980,2618,1.31,2.05,2.60,NO20260606-102649-070189B.mp4,0,0,0",
+            "columns 5-6 from a line of the owner's A800S (13 Dec drive; position not the real one): 109.8 deg, 2618 cm/s = 94.248 km/h",
+        ),
+        (
+            "1780722633,A,12.972100,77.595100,35999,0,0.00,0.00,0.00,x,0,0,0",
+            "parked, heading at the top of its range (359.99 deg)",
+        ),
     ];
     let cases: Vec<Value> = lines
         .iter()
@@ -191,8 +206,10 @@ pub fn vectors() -> Value {
                         \"%lld,%c,%f,%f,%d,%d,%.2f,%.2f,%.2f,%s,0,0,0\" after a \"$V0n\" header. \
                         'camweb_today' is Go camweb parseGPSFile() for that single line (no downsampling). \
                         'v1' is the contract for the core parser. Compare floats with an absolute tolerance \
-                        of 1e-9. Units of speed/heading and the meaning of columns 6-8 (aux) are not yet \
-                        confirmed (docs/API.md open questions).",
+                        of 1e-9. Column 5 is the heading in 0.01 degrees and column 6 the speed in cm/s \
+                        (docs/API.md Q8): v1 'heading' is degrees (column 5 / 100) and 'speed' km/h \
+                        (column 6 x 36 / 1000); 'camweb_today' keeps the raw columns under the Go names. \
+                        The meaning of columns 7-9 (aux) is not yet confirmed.",
         "float_tolerance": 1e-9,
         "cases": cases,
     })

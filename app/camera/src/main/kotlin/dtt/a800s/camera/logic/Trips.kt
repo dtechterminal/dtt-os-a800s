@@ -10,8 +10,8 @@ import kotlin.math.sqrt
 /**
  * Trips computed on the phone from raw GPS logs (PLAN §7). A placeholder: dtt-core will own trips
  * and G-force (D12). `ts` is UTC Unix seconds (checked on the A800S against the local-time clip
- * names). `speed` is km/h (each backend converts its own unit); without speeds a trip has no
- * hard-brake count rather than a wrong one.
+ * names). `speed` is km/h (the GPS-line parsers convert the log's cm/s); without speeds a trip has
+ * no hard-brake count rather than a wrong one.
  */
 object Trips {
     /** A gap longer than this between fixes ends a trip. */

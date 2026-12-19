@@ -427,7 +427,8 @@ pub fn populate_mock_sd(dir: &Path) -> Result<(), String> {
             &p(&dir.join("Photo").join("Front").join(name)),
         ])?;
     }
-    // A short synthetic GPS log.
+    // A short synthetic GPS log in the A800S's units: column 5 the heading in 0.01° (45°),
+    // column 6 the speed in cm/s (1000-1950 cm/s = 36-70.2 km/h).
     let mut sb = String::from("$V02\n");
     let t0 = days_from_civil(2026, 12, 17) * 86400 + 10 * 3600 + 15 * 60;
     for i in 0..300i64 {
@@ -438,8 +439,8 @@ pub fn populate_mock_sd(dir: &Path) -> Result<(), String> {
             sb,
             "{},A,{lat:.6},{lon:.6},{},{},0.00,0.00,0.00,NO20261217-101500-000101F.mp4,0,0,0",
             t0 + i,
-            40 + i % 20,
-            45
+            4500,
+            1000 + 50 * (i % 20)
         );
     }
     std::fs::write(dir.join("GPSData000001.txt"), sb).map_err(|e| e.to_string())?;

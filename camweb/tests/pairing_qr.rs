@@ -231,3 +231,53 @@ fn repeated_bad_signatures_block_the_source() {
     let r = request(ts.addr, "GET", "/api/v1/status", &[], None);
     assert_eq!(r.json()["error"]["code"], "auth_required");
 }
+
+#[test]
+fn wifi_details_for_the_display() {
+    use camweb::hotspot::{HotspotInfo, StaticHotspot};
+    use common::{Opts, test_server_opts};
+    use std::sync::Arc;
+    if !need_ffmpeg() {
+        return;
+    }
+    // The mock hotspot: the same network and passphrase as the pairing code view and `hello`.
+    let ts = test_server();
+    let sock = ctl_socket(&ts);
+    let wd = ctl(&sock, "wifi-details");
+    assert_eq!(wd["ok"], true, "{wd}");
+    let opened = ctl(&sock, "pair-open");
+    assert_eq!(wd["ssid"], opened["ssid"]);
+    assert_eq!(wd["passphrase"], opened["passphrase"]);
+    assert!(wd["passphrase"].as_str().is_some_and(|p| p.len() >= 8));
+    assert_eq!(wd["ssid"], get(ts.addr, "/api/v1/hello").json()["ssid"]);
+    assert_eq!(ctl(&sock, "wifi-details extra")["error"], "unknown command");
+
+    // What the hotspot source (netd on our OS) reports.
+    let netd = HotspotInfo {
+        ssid: "DTT-A800S-7F2C".into(),
+        bssid: "02:3c:7a:91:7f:2c".into(),
+        passphrase: "abcde-fghjk-mnpqr-stuvw".into(),
+        security: "wpa2-psk".into(),
+        ..HotspotInfo::default()
+    };
+    let ts = test_server_opts(Opts {
+        hotspot: Some(Arc::new(StaticHotspot(netd))),
+        ..Opts::default()
+    });
+    let sock = ctl_socket(&ts);
+    let wd = ctl(&sock, "wifi-details");
+    assert_eq!(wd["ok"], true, "{wd}");
+    assert_eq!(wd["ssid"], "DTT-A800S-7F2C");
+    // In mock mode camweb's own rotated passphrase wins over the source's (as for pair-open).
+    assert_eq!(wd["passphrase"], ctl(&sock, "pair-open")["passphrase"]);
+
+    // Nothing known yet: an error, so the display asks its netd feed instead of showing blanks.
+    let ts = test_server_opts(Opts {
+        hotspot: Some(Arc::new(StaticHotspot(HotspotInfo::default()))),
+        ..Opts::default()
+    });
+    let wd = ctl(&ctl_socket(&ts), "wifi-details");
+    assert_eq!(wd["ok"], false, "{wd}");
+    assert_eq!(wd["error"], "unavailable");
+    assert!(wd.get("passphrase").is_none() && wd.get("ssid").is_none());
+}
