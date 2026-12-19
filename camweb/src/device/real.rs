@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-use super::nvconf::{parse_nv_dump, parse_nv_get, valid_nv_token};
+use super::nvconf::{nv_store_paths, parse_nv_get, read_nv_store, valid_nv_token};
 use super::{DevResult, Device};
 use crate::httputil::path_clean;
 use crate::sys::{go_errno, path_err, set_clock, sync};
@@ -111,13 +111,11 @@ impl Device for RealDevice {
     }
 
     fn nv_dump(&self, typ: i64) -> DevResult<BTreeMap<String, String>> {
-        let name = Path::new(if typ == 1 {
-            "/config/net_config.bin"
-        } else {
-            "/config/cgi_config.bin"
-        });
-        let b = std::fs::read(name).map_err(|e| path_err("open", name, &e))?;
-        Ok(parse_nv_dump(&b))
+        // The live RAM copy (what cardv and nvconf edit), else the persisted one (A42).
+        read_nv_store(Path::new("/"), typ).map_err(|e| {
+            let name = nv_store_paths(Path::new("/"), typ)[1].clone();
+            path_err("open", &name, &e)
+        })
     }
 
     fn fifo(&self, cmd: &str) -> DevResult<()> {

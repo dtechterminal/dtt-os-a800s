@@ -57,7 +57,7 @@ class CameraConnectionService : LifecycleService() {
         getSystemService(NotificationManager::class.java).cancel(Notifications.ID_TAP_TO_CONNECT)
         ServiceCompat.startForeground(
             this, Notifications.ID_LINK,
-            Notifications.link(this, session.connection.value, session.state.value, name),
+            Notifications.link(this, session.connection.value, session.state.value, name, session.features.value),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
         )
         if (session.paired.value == null) {
@@ -69,9 +69,9 @@ class CameraConnectionService : LifecycleService() {
             observing = true
             val nm = getSystemService(NotificationManager::class.java)
             lifecycleScope.launch {
-                combine(session.connection, session.state) { c, s -> c to s }.collect { (c, s) ->
+                combine(session.connection, session.state, session.features) { c, s, f -> Triple(c, s, f) }.collect { (c, s, f) ->
                     if (c is ConnectionState.NotPaired) stopSelf()
-                    nm.notify(Notifications.ID_LINK, Notifications.link(this@CameraConnectionService, c, s, session.paired.value?.name ?: "A800S"))
+                    nm.notify(Notifications.ID_LINK, Notifications.link(this@CameraConnectionService, c, s, session.paired.value?.name ?: "A800S", f))
                 }
             }
         }

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 
 use camweb::cli;
-use camweb::device::nvconf::{parse_nv_dump, parse_nv_get, valid_nv_token};
+use camweb::device::nvconf::{parse_nv_dump, parse_nv_get, read_nv_store, valid_nv_token};
 use camweb::files::mp4_duration;
 use camweb::httputil::{
     Query, attachment_disposition, go_atoi, go_float, go_json, go_quote, mux_clean_path, path_clean,
@@ -46,6 +46,39 @@ fn data_dir_atomic_writes_and_modes() {
         .filter(|n| n != "clients.json")
         .collect();
     assert!(left.is_empty(), "temp files left: {left:?}");
+}
+
+/// A42: after `nvconf set` (and cardv's `MenuSet`) only the RAM copy in /tmp has the new value;
+/// the settings readback must come from it, with /config as the fallback.
+#[test]
+fn nv_store_prefers_the_live_copy() {
+    let d = TempDir::new();
+    let root = d.path();
+    std::fs::create_dir_all(root.join("tmp")).expect("mkdir");
+    std::fs::create_dir_all(root.join("config")).expect("mkdir");
+    let hdr = [0x78u8, 0x56, 0x34, 0x12, 0x40, 0, 0, 0, 0xf4, 8, 0, 0];
+    let store = |v: &str| {
+        [
+            &hdr[..],
+            format!("HDR\nCamera.Menu.SpeedStamp={v};;\n").as_bytes(),
+        ]
+        .concat()
+    };
+    std::fs::write(root.join("config/cgi_config.bin"), store("ON")).expect("write");
+    let got = |root: &std::path::Path| {
+        read_nv_store(root, 0)
+            .expect("read")
+            .get("Camera.Menu.SpeedStamp")
+            .cloned()
+    };
+    assert_eq!(
+        got(root).as_deref(),
+        Some("ON"),
+        "no RAM copy: the persisted one"
+    );
+    std::fs::write(root.join("tmp/cgi_config.bin"), store("OFF")).expect("write");
+    assert_eq!(got(root).as_deref(), Some("OFF"), "the RAM copy wins");
+    assert!(read_nv_store(&root.join("nothing"), 0).is_err());
 }
 
 #[test]

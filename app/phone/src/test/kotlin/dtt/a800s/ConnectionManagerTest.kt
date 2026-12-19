@@ -38,6 +38,19 @@ class ConnectionManagerTest {
     }
 
     @Test
+    fun remembersWhenTheDeviceSectionArrived() = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        rig.manager.want(Want.UI)
+        advanceTimeBy(100)
+        val at = assertNotNull(rig.manager.deviceReceivedAt.value, "Health counts Up on from here")
+        assertNotNull(rig.manager.state.value?.device)
+        // Later state messages without a new device section keep the time (API §5.1).
+        advanceTimeBy(5_000)
+        assertEquals(at, rig.manager.deviceReceivedAt.value)
+    }
+
+    @Test
     fun releaseKeepsTheLinkForTheGraceThenDrops() = runTest {
         val rig = TestRig(this)
         rig.pairDirectly()

@@ -77,6 +77,11 @@ interface CameraSession {
     val paired: StateFlow<PairedCamera?>
     /** Chip and battery temperatures over the last hour, newest last (Health). */
     val temperatures: StateFlow<List<TempSample>>
+    /**
+     * When [state]'s `device` section last arrived. The camera sends it only in a snapshot or on a
+     * change (API §5.1), so Health counts its `uptime_s` on from here.
+     */
+    val deviceReceivedAt: StateFlow<Instant?>
 
     fun want(reason: Want)
     fun release(reason: Want)
@@ -133,6 +138,9 @@ class ConnectionManager(
 
     private val _temps = MutableStateFlow<List<TempSample>>(emptyList())
     override val temperatures: StateFlow<List<TempSample>> = _temps.asStateFlow()
+
+    private val _deviceAt = MutableStateFlow<Instant?>(null)
+    override val deviceReceivedAt: StateFlow<Instant?> = _deviceAt.asStateFlow()
 
     private val _performance = MutableSharedFlow<LiveSample>(extraBufferCapacity = 64)
     override val performance: SharedFlow<LiveSample> = _performance.asSharedFlow()
@@ -295,6 +303,7 @@ class ConnectionManager(
     }
 
     private fun onUpdate(u: CameraUpdate) {
+        u.state.device?.let { if (it != _state.value?.device) _deviceAt.value = clock() }
         _state.value = u.state
         u.state.thermal?.let { t ->
             val now = clock()

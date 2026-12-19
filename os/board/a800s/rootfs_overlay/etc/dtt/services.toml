@@ -51,7 +51,8 @@ critical = true
 name = "cardv"
 # cardv-wrapper gives group cardv-ctl (camweb) what cardv creates as root for
 # its clients: the control FIFO, the nvconf semaphore and RAM stores, and read
-# access to the battery chip's temperature (supervisor cardv-wrapper.rs).
+# access to the battery chip's temperature (supervisor cardv-wrapper.rs). It also saves the
+# RAM settings store to /config once it settles, so settings survive a power cycle (A43).
 # dtt-watermark first points /run/dtt/watermark at the clip watermark camweb's setting chose
 # (the DTT OS logo or nothing), then execs cardv-wrapper.
 exec = ["/bin/sh", "/usr/sbin/dtt-watermark",
@@ -60,6 +61,7 @@ exec = ["/bin/sh", "/usr/sbin/dtt-watermark",
         "--share", "/tmp/cardv_fifo", "--share", "/dev/shm/sem.sem_nvconf",
         "--share", "/tmp/cgi_config.bin", "--share", "/tmp/net_config.bin",
         "--share-ro", "/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC",
+        "--persist", "/tmp/cgi_config.bin:/config/cgi_config.bin",
         "--", "/bootconfig/bin/cardv", "-o", "-N", "1"]
 env = ["LD_LIBRARY_PATH=/customer/.vendor/lib"]
 critical = true

@@ -20,13 +20,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -46,6 +47,7 @@ import dtt.a800s.camera.SdState
 import dtt.a800s.camera.Thermal
 import dtt.a800s.camera.TimeSource
 import dtt.a800s.connection.CameraSession
+import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.TempSample
 import dtt.a800s.ui.common.Badge
@@ -66,6 +68,7 @@ import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 /**
  * Health board ("Device health"): heat now as one big number with its step badge, the last hour's
@@ -81,6 +84,18 @@ fun HealthScreen(session: CameraSession, onBack: () -> Unit) {
     val s by session.state.collectAsStateWithLifecycle()
     val temps by session.temperatures.collectAsStateWithLifecycle()
     val connection by session.connection.collectAsStateWithLifecycle()
+    // The camera sends `device` (with `uptime_s`) only in a snapshot or when it changes (API §5.1),
+    // so "Up" counts on from when it arrived, while the link is up.
+    val receivedAt by session.deviceReceivedAt.collectAsStateWithLifecycle()
+    val nowMs by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(HealthUptime.TICK_MS)
+            value = System.currentTimeMillis()
+        }
+    }
+    val uptimeS = s?.device?.let { d ->
+        receivedAt?.let { HealthUptime.now(d.uptimeS, it.toEpochMilli(), nowMs, connection is ConnectionState.Connected) }
+    }
     SubScreen("Device health", onBack) {
         val st = s ?: CameraState()
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -89,7 +104,7 @@ fun HealthScreen(session: CameraSession, onBack: () -> Unit) {
             if (Offline.connecting(connection) && s == null) ConnectingNote()
             HeatNow(st.thermal)
             Chart(temps)
-            Rows(st)
+            Rows(st, uptimeS)
         }
     }
 }
@@ -217,7 +232,7 @@ private data class HealthRow(
 )
 
 @Composable
-private fun Rows(st: CameraState) {
+private fun Rows(st: CameraState, uptimeS: Long?) {
     val fixed = LocalFixedColors.current
     val rows = buildList {
         val sd = st.sd
@@ -264,7 +279,7 @@ private fun Rows(st: CameraState) {
                 d.timeSource == TimeSource.NTP -> "clock from the internet"
                 else -> null
             }
-            add(HealthRow("System", listOfNotNull("Up ${Format.minutes(d.uptimeS)}", "DTT OS ${d.osVersion}", "API ${d.apiRevision}", clock).joinToString(" · "), BoardIcons.Chip))
+            add(HealthRow("System", listOfNotNull("Up ${Format.minutes(uptimeS ?: d.uptimeS)}", "DTT OS ${d.osVersion}", "API ${d.apiRevision}", clock).joinToString(" · "), BoardIcons.Chip))
         }
         st.gps?.let { g ->
             val fix = when (g.fix) { GpsFix.FIX_3D -> "3D fix"; GpsFix.FIX_2D -> "2D fix"; GpsFix.NONE -> "No fix"; GpsFix.UNKNOWN -> null }
@@ -306,6 +321,15 @@ private fun Rows(st: CameraState) {
 private fun heatAction(a: String) = when (a) {
     "screen_dim" -> "Screen dimmed"; "live_off" -> "Live view off"; "downloads_paused" -> "Downloads paused"
     "fps_reduced" -> "Lower frame rate"; "shutdown_pending" -> "Shutting down soon"; else -> a
+}
+
+/** Health's "Up": the camera's last `uptime_s` plus the time since it arrived. */
+object HealthUptime {
+    const val TICK_MS = 15_000L
+
+    /** Counts on only while [connected]; offline it stays the camera's last report. */
+    fun now(reportedS: Long, receivedMs: Long, nowMs: Long, connected: Boolean): Long =
+        if (connected) reportedS + ((nowMs - receivedMs).coerceAtLeast(0) / 1000) else reportedS
 }
 
 private fun volts(mv: Int) = "%.1f V".format(Locale.getDefault(), mv / 1000.0)
