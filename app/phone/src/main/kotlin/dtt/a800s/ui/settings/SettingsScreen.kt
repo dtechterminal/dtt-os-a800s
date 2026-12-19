@@ -252,7 +252,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
                                 onSet = { v -> set(spec.id, spec.label, v) }, onChoose = { choosing = spec })
                         }
                     },
-                    onCheckNow = speedcams::checkNow, onSources = nav.licences,
+                    onCheckNow = speedcams::checkNow, onSources = nav.licences, onIncludeOther = speedcams::setIncludeOther,
                 )
             }
         }
@@ -617,14 +617,24 @@ private fun SpeedcamSection(
     settingRow: @Composable (SettingSpec, androidx.compose.ui.graphics.Shape, androidx.compose.ui.graphics.Shape) -> Unit,
     onCheckNow: () -> Unit,
     onSources: () -> Unit,
+    onIncludeOther: (Boolean) -> Unit,
 ) {
     val s = MaterialTheme.colorScheme
-    val count = specs.size + 3
+    val count = specs.size + 4
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
         BoardSection("Speed cameras", Modifier.padding(bottom = 12.dp))
         BoardGroup {
             specs.forEachIndexed { i, spec -> settingRow(spec, groupShape(i, count), SHAPES[i % SHAPES.size]) }
             var i = specs.size
+            // A phone setting (which cameras the phone sends), so no S9 check.
+            BoardRow(
+                "Other cameras", groupShape(i, count), subtitle = ui.otherSub,
+                leading = { BlobIcon(BoardIcons.Eye, SHAPES[i % SHAPES.size], BlobTone.Primary) },
+                toggled = ui.includeOther,
+                onToggle = { haptics.perform(if (it) HapticEvent.ToggleOn else HapticEvent.ToggleOff); onIncludeOther(it) },
+                trailing = { BoardSwitch(ui.includeOther, null) },
+            )
+            i++
             BoardRow(
                 ui.listTitle, groupShape(i, count), subtitle = ui.listSub,
                 leading = { BlobIcon(BoardIcons.Download, SHAPES[i % SHAPES.size], BlobTone.Primary) },

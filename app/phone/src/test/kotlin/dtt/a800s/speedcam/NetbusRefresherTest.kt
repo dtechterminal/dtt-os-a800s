@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runTest
 import org.testng.annotations.Test
 import java.nio.file.Files
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -44,7 +45,8 @@ class NetbusRefresherTest {
         assertIs<RefreshOutcome.Updated>(out)
         assertEquals(listOf("attribution.json", "cameras_osm.json", "cameras_govt_verified.json"), rig.server.names(), "in attribution.json's order")
         assertTrue(rig.server.requests.all { it.second.isEmpty() }, "nothing to validate against yet")
-        assertEquals(3, out.count)
+        assertEquals(2, out.count, "gov_a (absorbing its OSM twin) and gov_b; the warning zone is left out")
+        assertEquals(1, r.state.value.otherCount)
         assertEquals(out.version, r.current.value!!.version)
         val doc = r.document()!!
         val s = FakeSpeedcams.read(doc).getOrThrow()
@@ -70,9 +72,10 @@ class NetbusRefresherTest {
     @Test
     fun aNewSuppressionListRebuildsFromTheCopiesWithoutDownloadingThem() = runTest {
         val rig = Rig(this)
+        rig.server.put("cameras_osm.json", NetbusFixtures.layer("osm", "2026-12-15", NetbusFixtures.record("osm_road", 12.95, 77.55)))
         val r = rig.refresher()
-        r.refresh(Trigger.SCHEDULED)
-        rig.server.put("attribution.json", NetbusFixtures.attribution("2026-12-15", suppressed = listOf("osm_old", "osm_far")))
+        assertEquals(1 + 2, (r.refresh(Trigger.SCHEDULED) as RefreshOutcome.Updated).count)
+        rig.server.put("attribution.json", NetbusFixtures.attribution("2026-12-15", suppressed = listOf("osm_old", "osm_road")))
         rig.server.requests.clear()
         rig.now += 25 * hour
         val out = r.refresh(Trigger.SCHEDULED)
@@ -96,7 +99,7 @@ class NetbusRefresherTest {
         assertTrue(out.version != v1)
         val text = java.util.zip.GZIPInputStream(r.document()!!.inputStream()).readBytes().toString(Charsets.UTF_8)
         assertTrue("\"gov_c\"" in text && "\"gov_b\"" !in text, "the new government layer replaced the old one")
-        assertEquals(3, out.count)
+        assertEquals(2, out.count)
     }
 
     @Test
@@ -185,4 +188,46 @@ class NetbusRefresherTest {
         assertEquals(1, rig.server.requests.size)
         assertEquals(t0 + 25 * hour, again.state.value.lastCheckMs)
     }
+
+    @Test
+    fun otherCamerasAreOffByDefaultAndTheSwitchRebuildsWithoutTheNetwork() = runTest {
+        val rig = Rig(this)
+        val r = rig.refresher()
+        val without = (r.refresh(Trigger.SCHEDULED) as RefreshOutcome.Updated).version
+        assertFalse(r.state.value.includeOther)
+        assertFalse("osm_far" in text(r.document()!!))
+        rig.server.requests.clear()
+
+        val on = r.setIncludeOther(true)
+        assertIs<RefreshOutcome.Updated>(on)
+        assertEquals(3, on.count)
+        assertTrue(rig.server.requests.isEmpty(), "built from the phone's copies")
+        assertEquals(on.version, r.current.value!!.version, "the camera gets it like any new list")
+        val doc = r.document()!!
+        assertTrue("\"osm_far\"" in text(doc) && "\"type\":\"other\"" in text(doc))
+        assertEquals(3, FakeSpeedcams.read(doc).getOrThrow().count)
+        assertEquals(RefreshOutcome.Unchanged, r.setIncludeOther(true))
+
+        val again = rig.refresher()
+        assertTrue(again.state.value.includeOther, "kept across a restart")
+        rig.now += 25 * hour
+        assertEquals(RefreshOutcome.Unchanged, again.refresh(Trigger.SCHEDULED), "the daily check builds with the choice")
+        assertEquals(on.version, again.current.value!!.version)
+
+        assertEquals(without, (again.setIncludeOther(false) as RefreshOutcome.Updated).version, "same cameras, same version")
+        assertEquals(1, rig.server.requests.size, "only the daily check went out")
+    }
+
+    @Test
+    fun theOtherSwitchBeforeTheFirstDownloadOnlyStoresTheChoice() = runTest {
+        val rig = Rig(this)
+        val r = rig.refresher()
+        assertEquals(RefreshOutcome.Unchanged, r.setIncludeOther(true))
+        assertTrue(rig.server.requests.isEmpty())
+        assertNull(r.current.value)
+        assertTrue(r.state.value.includeOther)
+        assertEquals(3, (r.refresh(Trigger.SCHEDULED) as RefreshOutcome.Updated).count)
+    }
+
+    private fun text(gz: ByteArray) = java.util.zip.GZIPInputStream(gz.inputStream()).readBytes().toString(Charsets.UTF_8)
 }

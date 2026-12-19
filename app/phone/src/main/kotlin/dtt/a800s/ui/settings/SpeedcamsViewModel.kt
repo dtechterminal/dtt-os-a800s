@@ -37,6 +37,9 @@ data class SpeedcamsUi(
     /** The camera's software can take a list (feature `speedcams`); else the camera rows are hidden. */
     val cameraSupported: Boolean,
     val sources: List<SpeedcamSource>,
+    /** Send netbus's `other` cameras (OSM traffic surveillance) too; a phone setting, off by default. */
+    val includeOther: Boolean = false,
+    val otherSub: String = "",
 )
 
 /** Pure text for [SpeedcamsUi], so it is tested without Android. */
@@ -84,6 +87,10 @@ object SpeedcamText {
             listTitle = "netbus.in", listSub = parts.joinToString(" · "), listError = s.lastError != null && !checking, checking = checking,
             camera = camera, cameraError = cam.error != null, cameraSupported = cam.supported,
             sources = s.sources.map { it.toSource() }.ifEmpty { DEFAULT_SOURCES },
+            includeOther = s.includeOther,
+            otherSub = "OpenStreetMap traffic-surveillance cameras" +
+                (if (have && s.otherCount > 0) " (${n.format(s.otherCount)})" else "") +
+                if (s.includeOther) ". Sent to the camera; many don't enforce speed" else ". Not sent to the camera; many don't enforce speed",
         )
     }
 
@@ -117,6 +124,11 @@ class SpeedcamsViewModel(
     val ui: StateFlow<SpeedcamsUi> = combine(refresher.state, refresher.checking, push.camera, tick) { s, c, cam, _ ->
         SpeedcamText.ui(s, c, cam, clock())
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SpeedcamText.ui(refresher.state.value, false, push.camera.value, clock()))
+
+    /** Send `other` cameras or not: the list is rebuilt on the phone (no download) and reaches the camera as any new list. */
+    fun setIncludeOther(on: Boolean) {
+        viewModelScope.launch { refresher.setIncludeOther(on) }
+    }
 
     /** "Check now": netbus (at most once a minute), then the camera again. Never blocks the screen. */
     fun checkNow() {

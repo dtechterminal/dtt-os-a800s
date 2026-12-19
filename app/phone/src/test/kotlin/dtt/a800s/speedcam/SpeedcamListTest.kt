@@ -168,6 +168,32 @@ class SpeedcamListTest {
         assertTrue(""""format":"dtt-speedcams","v":1""" in text)
         assertTrue(""""limit_kmh":null,"bearing_deg":null""" in text, "missing values are explicit nulls")
         assertTrue(""""id":"q\"uote\\"""" in text)
+        // Compact: no whitespace, no trailing zeros (contract: about 14 B a camera gzipped).
+        assertFalse('\n' in text, "one line")
+        assertFalse(text.substringAfter("\"cameras\":").any { it.isWhitespace() })
+        assertTrue(""""id":"gov_a","lat":12.9716,"lon":77.5946,"type":"speed_fixed","limit_kmh":60,"bearing_deg":90,"bidirectional":true,"layer":"govt"}""" in text, text)
+        assertTrue(text.endsWith("]}"))
+    }
+
+    @Test
+    fun compactNumbers() {
+        assertEquals("12.9716", SpeedcamVersion.compact(12.971600, 6))
+        assertEquals("90", SpeedcamVersion.compact(90.0, 1))
+        assertEquals("0", SpeedcamVersion.compact(-0.00000001, 6))
+        assertEquals("359.9", SpeedcamVersion.compact(359.94, 1))
+        assertEquals("-12.5", SpeedcamVersion.compact(-12.5, 6))
+    }
+
+    @Test
+    fun theSimulatedCameraIgnoresFieldsItDoesNotKnow() {
+        val doc = """{"format":"dtt-speedcams","v":1,"version":"2026-12-15-abcdefabcdef","fetched_at":"2026-12-20T08:00:00Z","future":{"x":[1,2]},""" +
+            """"sources":[{"name":"n","licence":"l","attribution":"a","updated":null,"extra":1}],""" +
+            """"cameras":[{"id":"c1","lat":12.5,"lon":77.5,"type":"speed_fixed","limit_kmh":null,"bearing_deg":null,"bidirectional":false,"layer":"osm","road":"MG Road","zone":7}]}"""
+        val out = ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(out).use { it.write(doc.toByteArray()) }
+        val s = FakeSpeedcams.read(out.toByteArray()).getOrThrow()
+        assertEquals("2026-12-15-abcdefabcdef", s.version)
+        assertEquals(1, s.count)
     }
 
     @Test

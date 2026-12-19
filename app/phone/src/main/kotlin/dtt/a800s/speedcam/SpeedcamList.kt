@@ -58,6 +58,14 @@ object SpeedcamConvert {
      * (about 0.1 m, netbus's own precision); limits outside 5–200 km/h (inside the contract's
      * 1–250) are dropped; bearings are folded into 0–360°. Ids over the contract's 64 bytes drop
      * the record (netbus ids are 16 characters).
+     *
+     * `bearing` goes through as `bearing_deg`, which the contract defines as the course of the
+     * traffic the camera enforces (not where the lens points). netbus does not document its
+     * field; its data says it is the course (checked 20 Dec 2026): the two cameras of
+     * average-speed zone osm_rel_17784812 both say 10°, and the course from the first to the
+     * second is 9.7°; every OSM record has one (OSM rarely tags directions, so netbus derives it
+     * from the road), a third are `bidirectional`, and 27 of 35 speed-camera and surveillance
+     * records at the same spot agree within 45°. So no 180° turn.
      */
     fun camera(r: NetbusRecord, layer: String): Speedcam? {
         if (r.status != null && !r.status.trim().equals("active", ignoreCase = true)) return null
@@ -175,6 +183,10 @@ object SpeedcamVersion {
 
     internal fun fixed(v: Double, places: Int): String = BigDecimal(v).setScale(places, RoundingMode.HALF_UP).toPlainString()
 
+    /** [fixed] without trailing zeros, for the compact document (`12.98`, `270`). */
+    internal fun compact(v: Double, places: Int): String =
+        BigDecimal(v).setScale(places, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString().let { if (it == "-0") "0" else it }
+
     /** A `YYYY-MM-DD` date, or null. */
     fun date(s: String?): LocalDate? = s?.takeIf { DATE.matches(it) }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
 }
@@ -190,7 +202,11 @@ object SpeedcamDoc {
         SpeedcamSource(cut(s.name), cut(s.licence), cut(s.attribution), s.updated?.let(::cut))
     }
 
-    /** Writes the document to [out] (gzipped; closes [out]). Throws when there are more cameras than the contract allows. */
+    /**
+     * Writes the document to [out] (gzipped; closes [out]): compact JSON, no whitespace, numbers
+     * without trailing zeros (about 14 bytes a camera gzipped). Missing values are explicit
+     * nulls. Throws when there are more cameras than the contract allows.
+     */
     fun write(out: OutputStream, version: String, fetchedAt: Instant, sources: List<SpeedcamSource>, cameras: List<Speedcam>) {
         check(cameras.size <= SpeedcamLimits.MAX_CAMERAS) { "${cameras.size} cameras, more than ${SpeedcamLimits.MAX_CAMERAS}" }
         BufferedWriter(OutputStreamWriter(GZIPOutputStream(out, 64 * 1024), Charsets.UTF_8), 64 * 1024).use { w ->
@@ -209,14 +225,14 @@ object SpeedcamDoc {
             w.write("],\"cameras\":[")
             cameras.forEachIndexed { i, c ->
                 if (i > 0) w.write(",")
-                w.write("\n{\"id\":"); str(w, c.id)
-                w.write(",\"lat\":${SpeedcamVersion.fixed(c.lat, 6)},\"lon\":${SpeedcamVersion.fixed(c.lon, 6)},\"type\":")
+                w.write("{\"id\":"); str(w, c.id)
+                w.write(",\"lat\":${SpeedcamVersion.compact(c.lat, 6)},\"lon\":${SpeedcamVersion.compact(c.lon, 6)},\"type\":")
                 str(w, c.type)
-                w.write(",\"limit_kmh\":${c.limitKmh ?: "null"},\"bearing_deg\":${c.bearingDeg?.let { SpeedcamVersion.fixed(it, 1) } ?: "null"}")
+                w.write(",\"limit_kmh\":${c.limitKmh ?: "null"},\"bearing_deg\":${c.bearingDeg?.let { SpeedcamVersion.compact(it, 1) } ?: "null"}")
                 w.write(",\"bidirectional\":${c.bidirectional},\"layer\":"); str(w, c.layer)
                 w.write("}")
             }
-            w.write("\n]}\n")
+            w.write("]}")
         }
     }
 

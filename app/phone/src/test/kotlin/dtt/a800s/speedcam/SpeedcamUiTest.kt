@@ -53,6 +53,19 @@ class SpeedcamUiTest {
     }
 
     @Test
+    fun theOtherCamerasLine() {
+        assertFalse(ui(NetbusState()).includeOther, "off until the driver turns it on")
+        assertEquals("OpenStreetMap traffic-surveillance cameras. Not sent to the camera; many don't enforce speed", ui(NetbusState()).otherSub)
+        assertEquals(
+            "OpenStreetMap traffic-surveillance cameras (2,593). Not sent to the camera; many don't enforce speed",
+            ui(have.copy(otherCount = 2593)).otherSub,
+        )
+        val on = ui(have.copy(includeOther = true, otherCount = 2593))
+        assertTrue(on.includeOther)
+        assertEquals("OpenStreetMap traffic-surveillance cameras (2,593). Sent to the camera; many don't enforce speed", on.otherSub)
+    }
+
+    @Test
     fun creditsBeforeAndAfterTheFirstDownload() {
         assertEquals(2, ui(NetbusState()).sources.size, "the licences' credits show before anything is fetched")
         assertEquals(

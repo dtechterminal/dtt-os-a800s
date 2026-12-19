@@ -317,21 +317,29 @@ the whole file). Only `status` active (missing counts as active); types map to `
 `red_light` (`red_light_ai`), `average_speed` (`speed_average`), `mobile`, else `other`
 (`warning_zone`: OSM traffic-surveillance cameras). OSM records on netbus's suppression list
 are dropped, then OSM cameras within 30 m of a government camera; a dropped twin of the same
-type fills the government camera's missing limit and direction. `version` is
-`<netbus updated>-<12 hex of SHA-256>` over the sorted cameras and sources (not `fetched_at`).
-On 20 Dec 2026 that gave 3,837 cameras (758 government, 3,079 OSM; 628 superseded, 700 twins),
-86 kB gzipped, 2026-12-15-6f8354dd96c5, the same on the JVM and on the emulator.
+type fills the government camera's missing limit and direction. netbus `bearing` goes out as
+`bearing_deg`, the course of the traffic the camera enforces (not where the lens points): the
+two cameras of an average-speed zone both say 10° and the second lies 9.7° from the first, so
+no 180° turn. `other` cameras are left out unless *Other cameras* is on (owner, 20 Dec 2026;
+the camera's `speedcam_types` "ALL" would keep them); the switch rebuilds from the phone's copies
+without the network. `version` is `<netbus updated>-<12 hex of SHA-256>` over the sorted
+cameras and sources (not `fetched_at`). The document is compact JSON (no spaces, no trailing
+zeros). On 20 Dec 2026: 1,244 cameras by default (2026-12-15-b70ead586583, 27 kB gzipped, about
+22 B a camera, mostly the 16-hex ids) and 3,837 with the others (2026-12-15-6f8354dd96c5, 85 kB;
+758 government, 3,079 OSM; 628 superseded, 700 twins); the camera branch's
+`dtt_core::speedcams::parse_json` takes both.
 
 **Push** (`SpeedcamPush`). On every connect and whenever a new list arrives while connected: `GET
 /speedcams`, and `PUT` the gzipped document only when the versions differ; then the alert voice
-(`PUT /speedcams/voice`) when the camera has none or another one. The app carries it as
-`assets/speedcam/speedcam-en.dttvoice` (not under `assets/voice/`, which holds the camera's
-language voices); without it the camera chimes. Passing errors are retried after 30 s, 2 min and
+(`PUT /speedcams/voice`) when the camera has none or another one. The `speedcamVoiceAssets` task
+copies `voice/packs/speedcam-*.dttvoice` (built on the camera side, not in this repo until that
+lands) into the full flavour's `assets/speedcam/` (not `assets/voice/`, which holds the camera's
+language voices); without it the app sends no voice and the camera chimes. Passing errors are retried after 30 s, 2 min and
 10 min; a refused list is shown, not retried.
 
 **Settings.** Settings › Speed cameras shows the camera's `speedcam_*` settings from its schema
-(alerts, volume as a stepped slider, which cameras), the netbus list (count, date, last check,
-*Check now*), what the camera holds, and the credits. Changing those settings goes through S9's
+(alerts, volume as a stepped slider, which cameras), the phone's *Other cameras* switch, the
+netbus list (count, date, last check, *Check now*), what the camera holds, and the credits. Changing those settings goes through S9's
 check like every camera setting; `SettingGate.HARMLESS_GATED` in `ui/common/UserGate.kt` is the
 one switch if the owner decides harmless settings should not ask.
 

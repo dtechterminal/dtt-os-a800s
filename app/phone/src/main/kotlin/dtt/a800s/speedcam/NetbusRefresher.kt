@@ -113,6 +113,14 @@ data class NetbusState(
     val failures: Int = 0,
     val nextAttemptMs: Long? = null,
     val lastError: String? = null,
+    /**
+     * Send `other` cameras too (netbus `warning_zone`: OSM traffic-surveillance cameras, low
+     * confidence). Off by default (owner, 20 Dec 2026); the camera's own `speedcam_types` cannot
+     * leave them out, so the phone does.
+     */
+    val includeOther: Boolean = false,
+    /** `other` cameras in netbus's data at the last build, sent or not. */
+    val otherCount: Int = 0,
 )
 
 /** The list ready for the camera. */
@@ -196,7 +204,7 @@ class NetbusRefresher(
                     }
                 }
             }
-            val built = build(attribution, layers) { layer -> parts[layer] ?: store.layerFile(layer) }
+            val built = build(attribution, layers, st.includeOther) { layer -> parts[layer] ?: store.layerFile(layer) }
             val version = SpeedcamVersion.of(built.cameras, built.sources, attribution.updated)
             if (version != st.version || !store.hasDocument()) {
                 store.writeDocument { out -> SpeedcamDoc.write(out, version, Instant.ofEpochMilli(now), built.sources, built.cameras) }
@@ -207,21 +215,53 @@ class NetbusRefresher(
             val changed = version != st.version
             val next = st.copy(
                 attribution = attr.validators, layers = validators, updated = attribution.updated,
-                version = version, count = built.cameras.size,
+                version = version, count = built.cameras.size, otherCount = built.others,
                 fetchedAtMs = if (changed || st.fetchedAtMs == null) now else st.fetchedAtMs,
                 sources = built.sources.map { StoredSource(it.name, it.licence, it.attribution, it.updated) },
                 lastCheckMs = now,
             )
-            Log.i(TAG, "netbus: ${built.cameras.size} cameras ($version); ${built.suppressed} superseded, ${built.duplicates} duplicates, ${built.skipped} unreadable")
+            Log.i(TAG, "netbus: ${built.cameras.size} cameras ($version); ${built.others} other${if (st.includeOther) "" else " left out"}, ${built.suppressed} superseded, ${built.duplicates} duplicates, ${built.skipped} unreadable")
             return succeeded(next, now, if (changed) RefreshOutcome.Updated(version, built.cameras.size) else RefreshOutcome.Unchanged)
         } finally {
             parts.values.forEach { it.delete() }
         }
     }
 
-    private class Built(val cameras: List<Speedcam>, val sources: List<SpeedcamSource>, val suppressed: Int, val duplicates: Int, val skipped: Int)
+    /**
+     * Sends `other` cameras or not. Rebuilds the list from the phone's copies of netbus's files,
+     * without the network (the camera then gets it as any new list); before the first download it
+     * only stores the choice.
+     */
+    suspend fun setIncludeOther(on: Boolean): RefreshOutcome = mutex.withLock {
+        val st = _state.value
+        if (st.includeOther == on) return RefreshOutcome.Unchanged
+        val chosen = st.copy(includeOther = on)
+        withContext(io) {
+            val attribution = store.attributionFile.takeIf { it.isFile }?.inputStream()?.use { runCatching { Netbus.readAttribution(it) }.getOrNull() }
+            val layers = attribution?.layers.orEmpty().filter { it.layer in Netbus.KNOWN_LAYERS }
+            if (attribution == null || layers.isEmpty() || layers.any { !store.layerFile(it.layer).isFile }) {
+                save(chosen)
+                return@withContext RefreshOutcome.Unchanged
+            }
+            try {
+                val built = build(attribution, layers, on) { store.layerFile(it) }
+                val version = SpeedcamVersion.of(built.cameras, built.sources, attribution.updated)
+                val fetched = Instant.ofEpochMilli(st.fetchedAtMs ?: clock())
+                store.writeDocument { out -> SpeedcamDoc.write(out, version, fetched, built.sources, built.cameras) }
+                save(chosen.copy(version = version, count = built.cameras.size, otherCount = built.others))
+                if (version != st.version) RefreshOutcome.Updated(version, built.cameras.size) else RefreshOutcome.Unchanged
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                save(chosen) // the old document stays; the next netbus change builds with the new choice
+                RefreshOutcome.Failed(describe(e), clock())
+            }
+        }
+    }
 
-    private fun build(attribution: NetbusAttribution, layers: List<NetbusLayerInfo>, fileOf: (String) -> File): Built {
+    private class Built(val cameras: List<Speedcam>, val sources: List<SpeedcamSource>, val suppressed: Int, val duplicates: Int, val skipped: Int, val others: Int)
+
+    private fun build(attribution: NetbusAttribution, layers: List<NetbusLayerInfo>, includeOther: Boolean, fileOf: (String) -> File): Built {
         var skipped = 0
         val byLayer = layers.associate { l ->
             val read = GZIPInputStream(fileOf(l.layer).inputStream().buffered()).use(Netbus::readLayer)
@@ -233,8 +273,11 @@ class NetbusRefresher(
             byLayer[Netbus.LAYER_GOVT].orEmpty(), byLayer[Netbus.LAYER_OSM].orEmpty(),
             attribution.suppression?.osmIdsSupersededByGovt.orEmpty().toSet(),
         )
-        check(merged.cameras.isNotEmpty()) { "netbus.in's files have no usable cameras" }
-        return Built(merged.cameras, sourcesOf(attribution, layers), merged.suppressed, merged.duplicates, skipped)
+        // After merging, so a government camera still absorbs its OSM twin of any type.
+        val others = merged.cameras.count { it.type == "other" }
+        val cameras = if (includeOther) merged.cameras else merged.cameras.filter { it.type != "other" }
+        check(cameras.isNotEmpty()) { "netbus.in's files have no usable cameras" }
+        return Built(cameras, sourcesOf(attribution, layers), merged.suppressed, merged.duplicates, skipped, others)
     }
 
     private fun succeeded(next: NetbusState, now: Long, outcome: RefreshOutcome): RefreshOutcome {
