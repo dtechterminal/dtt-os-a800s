@@ -138,6 +138,17 @@ cardv's decimated copy is two epochs a second whatever the rate (`.000` and `.50
 
 **Bench check (planned; `perf/camera/high-rate-check.sh`).** Ten seconds each of 10 Hz in the chip's mode, 10 Hz GPS only, 20 Hz and 25 Hz in the profile, counting RMC a second, bytes a second and the mux's status. Then it checks that 2 Hz and `MO=GB` came back. The reboot afterwards is `dtt-supervisor ctl reboot`, after checking that there is no `FW_*.bin` on the card. The settings are volatile anyway.
 
+On lab15b, whose cardv-wrapper has the old mux, the check runs without a flash: `perf/camera/high-rate-standalone.sh`.
+1. Copy `/tmp/perfd`, the check and the runner first.
+2. Run `dtt-supervisor ctl stop cardv`. Stop only; never restart cardv in the same boot (CAMERA-ISSUES R4).
+3. The runner waits until cardv and cardv-wrapper are gone and `/dev/ttyS3` is the plain UART again.
+4. It starts `perfd mux`, a mux of its own. That mux sends `$PCAS01,5` at 9600 and moves to 115200, as cardv does.
+5. It runs the check, logging the SoC temperature (`TEMP_R`) before each step.
+6. It stops the mux, which puts back 2 Hz, cardv's sentence set and `$PCAS04,3`, then removes the `/tmp` files.
+7. Then `dtt-supervisor ctl reboot`.
+
+cardv is critical, so the supervisor lets the watchdog reset the board 300 s after it stops (`critical_down_reset_s`). From stop to reboot must therefore stay well under that: the runner waits at most 30 s and runs the mux for at most 120 s. cardv does not record meanwhile.
+
 **Is the no-fix rate a valid proxy?** Only one way round:
 - If the chip ignores `$PCAS02,50` without a fix, it is very unlikely to take it with one, because command parsing does not depend on the fix.
 - If it does output 20 epochs a second without a fix, that shows the command is taken and the mux, the line and cardv's copy cope. It does not show 20 real fixes a second. Without a fix the chip is not solving positions (no tracking or PVT load), and the sentences are about half as long.
