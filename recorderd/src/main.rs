@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock]
-//!               [--powerd /tmp/powerd.sock]
+//!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
+//!               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
 //!               [--impact SECONDS:G]... [--power-loss SECONDS]
@@ -64,9 +65,12 @@ fn main() -> ExitCode {
     };
     let a = Args(argv[1..].to_vec());
     let res = match cmd.as_str() {
+        #[cfg(feature = "sigmastar")]
+        "run" => camera::run(&a),
+        #[cfg(not(feature = "sigmastar"))]
         "run" => Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "this build has no camera backend: the SigmaStar MI layer needs the SDK headers (README, \"SigmaStar integration\"); use `recorderd sim`",
+            "this build has no camera backend: build with `--features sigmastar` (README, \"SigmaStar integration\"); use `recorderd sim`",
         )),
         "sim" => sim(&a),
         #[cfg(feature = "sigmastar")]
@@ -225,4 +229,122 @@ fn sim(a: &Args) -> std::io::Result<()> {
         serde_json::to_string_pretty(&report).unwrap_or_default()
     );
     Ok(())
+}
+
+#[cfg(feature = "sigmastar")]
+mod camera {
+    //! `recorderd run`: the engine on the SigmaStar backend.
+
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    use recorderd::engine::{Config, Engine, default_writer};
+    use recorderd::hal::Clock;
+    use recorderd::hal::sigmastar::{Backend, BackendConfig, VencJpeg};
+    use recorderd::hal::sim::SystemClock;
+    use recorderd::ipc::{Ctx, Server, StillCache};
+    use recorderd::runner::{Sources, queue, run_threads};
+    use recorderd::storage::CardStorage;
+
+    use super::Args;
+
+    pub fn run(a: &Args) -> std::io::Result<()> {
+        let sd = PathBuf::from(a.value("--sd").unwrap_or_else(|| "/mnt/mmc".into()));
+        let data = PathBuf::from(a.value("--data").unwrap_or_else(|| "/data".into()));
+        let seconds: Option<u64> = a.value("--seconds").and_then(|s| s.parse().ok());
+        let mut bcfg = BackendConfig::default();
+        if let Some(l) = a.value("--lib") {
+            bcfg.lib_dir = l.into();
+        }
+        std::fs::create_dir_all(&sd)?;
+        std::fs::create_dir_all(&data)?;
+        recorderd::sys::install_stop_signals();
+        let clock: Arc<SystemClock> = Arc::new(SystemClock::default());
+        let t0 = Instant::now();
+        let backend = Backend::start(bcfg, clock.as_ref())?;
+        let bringup_ms = t0.elapsed().as_millis();
+        let video = backend.video_sources();
+        let streams = video.iter().map(|v| v.info()).collect();
+        let fps = f64::from(backend.config().front.main.fps);
+        let cfg = Config {
+            sd_root: sd.clone(),
+            data_dir: data,
+            writer: default_writer(fps),
+            streams,
+            audio: None,
+        };
+        let dyn_clock: Arc<dyn Clock> = clock.clone();
+        let mut engine = Engine::open(
+            cfg,
+            Arc::new(CardStorage::new(&sd)),
+            dyn_clock.clone(),
+            Box::new(VencJpeg),
+            Box::new(backend.control()),
+        )?;
+        let (tx, rx) = queue();
+        if let Some(p) = a.value("--powerd") {
+            recorderd::powerd::spawn(PathBuf::from(p), tx.clone(), dyn_clock.clone());
+        }
+        let socket = a
+            .value("--socket")
+            .unwrap_or_else(|| "/tmp/recorderd.sock".into());
+        let stills = Arc::new(StillCache::new(
+            engine.jpeg(),
+            engine.clock(),
+            engine.shared.clone(),
+        ));
+        let _server = Server::start(
+            &PathBuf::from(socket),
+            Ctx {
+                tx: tx.clone(),
+                bus: engine.bus.clone(),
+                live: engine.live.clone(),
+                stills,
+            },
+        )?;
+        if let Some(s) = seconds {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(s));
+                recorderd::sys::STOP.store(true, Ordering::SeqCst);
+            });
+        }
+        eprintln!("recorderd: recording (bring-up {bringup_ms} ms)");
+        let before = recorderd::sys::usage();
+        let run0 = Instant::now();
+        run_threads(
+            &mut engine,
+            dyn_clock,
+            Sources {
+                video,
+                ..Sources::default()
+            },
+            tx,
+            rx,
+            &recorderd::sys::STOP,
+        );
+        engine.shutdown();
+        let after = recorderd::sys::usage();
+        let run_s = run0.elapsed().as_secs_f64();
+        let cpu = (after.user_s - before.user_s) + (after.sys_s - before.sys_s);
+        let report = serde_json::json!({
+            "bringup_ms": bringup_ms,
+            "run_s": (run_s * 100.0).round() / 100.0,
+            "cpu_pct_of_one_core": (cpu / run_s.max(0.001) * 1e4).round() / 100.0,
+            "max_rss_mib": (after.max_rss_bytes as f64 / 1048576.0 * 10.0).round() / 10.0,
+            "dropped_aus": recorderd::runner::DROPPED.load(Ordering::Relaxed),
+            "rear_error": backend.rear_error.lock().ok().and_then(|e| e.clone()),
+            "iq_load": format!("{:?}", backend.iq.lock().ok().and_then(|i| i.clone())),
+            "counters": engine.counters,
+            "status": engine.status(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+        backend.stop();
+        // Feeder threads still sit in poll on encoder descriptors that are gone; leave now.
+        std::process::exit(0)
+    }
 }

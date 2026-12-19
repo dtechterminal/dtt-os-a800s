@@ -34,5 +34,5 @@ zeroize = "1.9.2"
 default = []
 # S7: per-fragment ChaCha20-Poly1305 for clips (design prototype, off by default).
 encryption = ["dep:chacha20poly1305", "dep:hkdf"]
-# The SigmaStar MI backend. A stub until the SDK headers are available (README, "SigmaStar").
+# The SigmaStar MI backend: dlopens the camera's MI libraries (README, "SigmaStar integration").
 sigmastar = []
