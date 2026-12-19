@@ -69,7 +69,10 @@ import dtt.a800s.camera.PowerSource
 import dtt.a800s.camera.RecordingState
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.ConnectionState
+import androidx.compose.ui.platform.LocalContext
 import dtt.a800s.ui.common.BigNumber
+import dtt.a800s.ui.common.LocalNetwork
+import dtt.a800s.ui.common.rememberLocalNetworkGate
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.Format
@@ -238,6 +241,7 @@ private fun Sheet(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: H
                     is ConnectionState.Disconnected -> NotConnected("The camera isn't in range, or it is off.", "Connect", vm::reconnect)
                     else -> Unit
                 }
+                if (ui.connection != ConnectionState.NotPaired) LocalNetworkPrompt(vm::reconnect)
                 if (connected) {
                     Actions(ui, vm)
                     FlowRow(
@@ -250,12 +254,13 @@ private fun Sheet(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: H
                         BigNumber(sd?.let { Format.percent(100 - (it.freeBytes * 100 / it.totalBytes.coerceAtLeast(1)).toInt()) } ?: "–", "Storage")
                         val t = s?.thermal
                         BigNumber(
-                            t?.let { Format.degrees(it.batteryC) } ?: "–", t?.stepName?.replaceFirstChar(Char::uppercase) ?: "Heat",
+                            t?.shownC?.let { Format.degrees(it) } ?: "–",
+                            t?.stepName?.replaceFirstChar(Char::uppercase) ?: if (t?.shownIsChip == true) "Chip" else "Heat",
                             color = if ((t?.step ?: 0) >= 2) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
                         )
                         BigNumber(
                             when (s?.gps?.fix) { GpsFix.FIX_3D, GpsFix.FIX_2D -> "${s.gps?.satellites}"; null -> "–"; else -> "0" },
-                            if (s?.gps?.fix == GpsFix.FIX_3D || s?.gps?.fix == GpsFix.FIX_2D) "GPS sats" else "No GPS fix",
+                            when (s?.gps?.fix) { GpsFix.FIX_3D, GpsFix.FIX_2D -> "GPS sats"; null -> "GPS"; else -> "No GPS fix" },
                         )
                         BigNumber(
                             when (s?.power?.source) { PowerSource.ACC -> "Car"; PowerSource.USB -> "USB"; PowerSource.BATTERY -> "Battery"; else -> "–" },
@@ -310,9 +315,26 @@ private fun NotConnected(text: String, action: String, onAction: () -> Unit) {
     }
 }
 
+/** Shown while a paired phone lacks Android 17's local network permission (nothing reaches the camera). */
+@Composable
+private fun LocalNetworkPrompt(onGranted: () -> Unit) {
+    val context = LocalContext.current
+    var granted by remember { mutableStateOf(LocalNetwork.granted(context)) }
+    var denied by remember { mutableStateOf(false) }
+    val lan = rememberLocalNetworkGate { denied = true }
+    if (granted) return
+    NotConnected(
+        if (denied) "DTT can't reach the camera without the Nearby devices permission. Allow it in Android's settings for DTT."
+        else "Android asks before DTT may reach the camera over its Wi-Fi.",
+        "Allow",
+    ) { lan { granted = true; onGranted() } }
+}
+
 @Composable
 private fun Actions(ui: HomeUi, vm: HomeViewModel) {
-    val mic = ui.state?.recording?.audio ?: true
+    // Unknown until the camera reports it: the toggle is off-limits rather than guessing.
+    val audio = ui.state?.recording?.audio
+    val mic = audio == true
     // S9: the mic is a camera setting, so it needs the phone's lock (once per grace window).
     val gate = rememberUserGate()
     val canMark = Feature.MOMENTS in ui.features
@@ -327,7 +349,7 @@ private fun Actions(ui: HomeUi, vm: HomeViewModel) {
         clickableItem(onClick = vm::takePhoto, label = "Photo", icon = { Icon(DttIcons.Photo, contentDescription = null) }, weight = 1f, enabled = canAct)
         clickableItem(onClick = vm::lockClip, label = "Lock clip", icon = { Icon(DttIcons.Lock, contentDescription = null) }, weight = 1.3f, enabled = canMark)
         toggleableItem(
-            checked = mic, label = if (mic) "Mic on" else "Mic off", onCheckedChange = { on -> gate.check(if (on) "Turn the camera's mic on" else "Turn the camera's mic off") { vm.setMic(on) } },
+            checked = mic, label = when (audio) { true -> "Mic on"; false -> "Mic off"; null -> "Mic" }, enabled = audio != null, onCheckedChange = { on -> gate.check(if (on) "Turn the camera's mic on" else "Turn the camera's mic off") { vm.setMic(on) } },
             icon = { Icon(if (mic) DttIcons.Mic else DttIcons.MicOff, contentDescription = null) }, weight = 1f,
         )
     }
@@ -338,7 +360,9 @@ private fun EventRow(c: Clip, onClick: () -> Unit) {
     val what = when {
         c.category == ClipCategory.PARKING -> "Parking event"
         c.reason == "marked" || c.type == "MK" -> "Locked by you"
-        else -> "Impact" + (c.gPeak?.let { " · ${Format.g(it)}" } ?: "")
+        // Phase 1 cameras give no reason for EV clips (G-sensor or the camera's own lock button).
+        c.reason == "gsensor" || c.gPeak != null -> "Impact" + (c.gPeak?.let { " · ${Format.g(it)}" } ?: "")
+        else -> "Event"
     }
     InfoRow(
         if (c.category == ClipCategory.PARKING) DttIcons.Parking else DttIcons.Bolt,

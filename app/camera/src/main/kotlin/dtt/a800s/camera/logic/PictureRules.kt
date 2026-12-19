@@ -62,7 +62,7 @@ object PictureRules {
     fun refreshIntervalS(serverHintS: Int?): Int = (serverHintS ?: DEFAULT_REFRESH_S).coerceIn(MIN_REFRESH_S, MAX_REFRESH_S)
 
     fun liveBlockedByHeat(thermal: Thermal?): Boolean =
-        thermal != null && (thermal.step >= 2 || "live_off" in thermal.actions)
+        thermal != null && ((thermal.step ?: 0) >= 2 || "live_off" in thermal.actions)
 
     /** What to do when the camera ends a live stream (API §7, "Server stop rules"). */
     sealed interface EndAction {

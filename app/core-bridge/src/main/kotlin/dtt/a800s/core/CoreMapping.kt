@@ -261,7 +261,7 @@ object CoreMapping {
             )
         },
         thermal = s.thermal?.let { t ->
-            Thermal(t.step?.toInt() ?: 0, t.stepName ?: "normal", t.socC ?: 0.0, t.batteryC ?: 0.0, t.actions.orEmpty().toSet())
+            Thermal(t.step?.toInt(), t.stepName, t.socC, t.batteryC, t.actions.orEmpty().toSet())
         },
         power = s.power?.let { p ->
             Power(

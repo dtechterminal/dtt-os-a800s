@@ -45,7 +45,7 @@ object Notifications {
         val title = when (connection) {
             is ConnectionState.Connected -> {
                 val rec = if (state?.recording?.state == RecordingState.RECORDING) context.getString(R.string.recording) else context.getString(R.string.not_recording)
-                val heat = state?.thermal?.let { " · " + Format.degrees(it.batteryC) } ?: ""
+                val heat = state?.thermal?.shownC?.let { " · " + Format.degrees(it) } ?: ""
                 "$name · $rec$heat"
             }
             is ConnectionState.Connecting -> context.getString(R.string.connecting_to, name)

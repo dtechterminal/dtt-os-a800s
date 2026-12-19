@@ -6,7 +6,7 @@ import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
-import dtt.a800s.ui.home.KnownSettings
+import dtt.a800s.camera.logic.KnownSettings
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -36,7 +36,7 @@ class CarActions(private val repo: CameraRepository, private val session: Camera
         }
         CarCommand.MIC -> guarded(cmd) {
             val on = session.state.value?.recording?.audio ?: true
-            repo.updateSettings(mapOf(KnownSettings.AUDIO to (!on).toString()))
+            KnownSettings.setAudio(repo, !on)
             if (on) "Mic muted" else "Mic on"
         }
     }

@@ -82,7 +82,7 @@ class CameraWidget : GlanceAppWidget() {
         fun summary(context: Context, c: ConnectionState, s: CameraState?, lastSeenMs: Long? = null): String = when (c) {
             is ConnectionState.Connected -> buildString {
                 s?.sd?.let { append("Storage ${100 - (it.freeBytes * 100 / it.totalBytes.coerceAtLeast(1)).toInt()}%") }
-                s?.thermal?.let { append("  ·  Heat ${Format.degrees(it.batteryC)} ${it.stepName.replaceFirstChar(Char::uppercase)}") }
+                s?.thermal?.let { t -> t.shownC?.let { append("  ·  Heat ${Format.degrees(it)}${t.stepName?.let { n -> " " + n.replaceFirstChar(Char::uppercase) } ?: ""}") } }
             }
             is ConnectionState.Connecting -> "Connecting…"
             ConnectionState.NotPaired -> "Open the app to pair"

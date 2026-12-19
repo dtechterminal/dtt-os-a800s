@@ -50,7 +50,7 @@ class ConnectTileService : TileService() {
             is ConnectionState.Connected -> {
                 tile.state = Tile.STATE_ACTIVE
                 val rec = if (st?.recording?.state == RecordingState.RECORDING) getString(R.string.recording) else getString(R.string.not_recording)
-                tile.subtitle = rec + (st?.thermal?.let { " · " + Format.degrees(it.batteryC) } ?: "")
+                tile.subtitle = rec + (st?.thermal?.shownC?.let { " · " + Format.degrees(it) } ?: "")
             }
             is ConnectionState.Connecting -> {
                 tile.state = Tile.STATE_ACTIVE

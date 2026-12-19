@@ -54,7 +54,7 @@ interface CameraSession {
     fun reconnect()
 }
 
-data class TempSample(val at: Instant, val socC: Double, val batteryC: Double)
+data class TempSample(val at: Instant, val socC: Double?, val batteryC: Double?)
 
 /**
  * Holds the app-only link and the events stream while someone wants them, reconnecting with the
@@ -228,8 +228,10 @@ class ConnectionManager(
 
     private suspend fun maybeSetTime(s: CameraState) {
         val now = clock()
-        if (Feature.TIME in _features.value && TimeSyncPolicy.shouldSet(s.device, s.gps, now)) {
-            runCatching { repo.setTime(now, zone().rules.getOffset(now).totalSeconds) }
+        val offset = zone().rules.getOffset(now).totalSeconds
+        if (Feature.TIME in _features.value && TimeSyncPolicy.shouldSet(s.device, s.gps, now, offset)) {
+            runCatching { repo.setTime(now, offset) }
+                .onFailure { android.util.Log.w("DttConnection", "Setting the camera's time failed: ${it.message}") }
         }
     }
 
@@ -237,7 +239,7 @@ class ConnectionManager(
         val s = _state.value
         val summary = s?.let { st ->
             val rec = if (st.recording?.state == dtt.a800s.camera.RecordingState.RECORDING) "Recording" else "Not recording"
-            val heat = st.thermal?.let { " · %.0f°".format(java.util.Locale.ROOT, it.batteryC) } ?: ""
+            val heat = st.thermal?.shownC?.let { " · %.0f°".format(java.util.Locale.ROOT, it) } ?: ""
             rec + heat
         }
         prefs.setLastSeen(clock().toEpochMilli(), summary)

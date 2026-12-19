@@ -132,7 +132,7 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
             }
         }
         Text(
-            "Worked out on this phone from the camera's GPS logs. Places are named only for the simulated camera.",
+            "Worked out on this phone from the camera's GPS logs.",
             Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.fake.FakeCameraRepository
 import dtt.a800s.camera.logic.PairingRules
 import dtt.a800s.ui.common.DttIcons
+import dtt.a800s.ui.common.rememberLocalNetworkGate
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.rememberHaptics
 
@@ -63,6 +64,8 @@ import dtt.a800s.ui.haptics.rememberHaptics
 fun PairScreen(vm: PairingViewModel, ui: PendingAssociationUi, fake: FakeCameraRepository?, onDone: () -> Unit) {
     val step by vm.step.collectAsStateWithLifecycle()
     val haptics = rememberHaptics()
+    var lanDenied by remember { mutableStateOf(false) }
+    val lan = rememberLocalNetworkGate { lanDenied = true }
     AssociationUiHost(ui)
     // Wrong code, denied, timed out or an unusable QR code: one Error each time the step says so.
     // Paired is AppNav's Success (onDone), not repeated here.
@@ -82,7 +85,7 @@ fun PairScreen(vm: PairingViewModel, ui: PendingAssociationUi, fake: FakeCameraR
         ) {
             Spacer(Modifier.height(24.dp))
             when (val s = step) {
-                is PairStep.Intro -> Intro(s, fake, onScan = vm::scan, onCode = vm::enterCodeInstead)
+                is PairStep.Intro -> Intro(s, fake, lanDenied, onScan = { lan(vm::scan) }, onCode = { lan(vm::enterCodeInstead) })
                 is PairStep.Scan -> Scan(s, fake, onText = { if (vm.onScanned(it)) haptics.perform(HapticEvent.Success) }, onCode = vm::enterCodeInstead, onCancel = vm::cancel)
                 is PairStep.Finding -> Waiting(
                     "Looking for your camera",
@@ -106,7 +109,7 @@ fun PairScreen(vm: PairingViewModel, ui: PendingAssociationUi, fake: FakeCameraR
 private fun Title(text: String) = Text(text, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
 
 @Composable
-private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, onScan: () -> Unit, onCode: () -> Unit) {
+private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boolean, onScan: () -> Unit, onCode: () -> Unit) {
     Icon(DttIcons.Camera, contentDescription = null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
     Title("Pair your A800S")
     Text(
@@ -116,6 +119,12 @@ private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, onScan: () -> 
         style = MaterialTheme.typography.bodyLarge,
     )
     s.note?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+    if (lanDenied) {
+        Text(
+            "To talk to the camera over its Wi-Fi, allow DTT to find and connect to nearby devices.",
+            color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
     Button(onClick = onScan, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("Scan the QR code") }
     TextButton(onClick = onCode, modifier = Modifier.heightIn(min = 48.dp)) { Text("Enter the code instead") }
     if (fake != null) {

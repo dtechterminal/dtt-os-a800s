@@ -14,7 +14,7 @@ import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.connection.ConnectionState
-import dtt.a800s.ui.home.KnownSettings
+import dtt.a800s.camera.logic.KnownSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -201,7 +201,7 @@ class LiveViewModel(
 
     fun takePhoto() = act("Photo") { repo.action(CameraAction.PHOTO); _messages.tryEmit("Photo saved") }
     fun lockClip() = act("Lock clip") { repo.markMoment(); _messages.tryEmit("Locking this moment…") }
-    fun setMic(on: Boolean) = act("Mic") { repo.updateSettings(mapOf(KnownSettings.AUDIO to on.toString())) }
+    fun setMic(on: Boolean) = act("Mic") { KnownSettings.setAudio(repo, on) }
 
     private fun act(what: String, block: suspend () -> Unit) {
         viewModelScope.launch {

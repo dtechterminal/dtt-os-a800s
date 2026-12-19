@@ -124,10 +124,10 @@ private fun Heat(st: CameraState, temps: List<TempSample>) {
     SectionTitle("Heat")
     val fixed = LocalFixedColors.current
     val t = st.thermal
-    if (t != null && t.step >= 1) {
+    if (t != null && (t.step ?: 0) >= 1) {
         Surface(color = fixed.heatContainer, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
             Column(Modifier.padding(16.dp)) {
-                Text(t.stepName.replaceFirstChar(Char::uppercase), color = fixed.onHeatContainer, style = MaterialTheme.typography.titleMedium)
+                Text((t.stepName ?: "Hot").replaceFirstChar(Char::uppercase), color = fixed.onHeatContainer, style = MaterialTheme.typography.titleMedium)
                 Text(
                     t.actions.joinToString { heatAction(it) }.ifEmpty { "Recording normally" },
                     color = fixed.onHeatContainer, style = MaterialTheme.typography.bodyMedium,
@@ -136,7 +136,7 @@ private fun Heat(st: CameraState, temps: List<TempSample>) {
         }
     }
     CardGroup {
-        InfoRow(DttIcons.Heat, "Battery ${t?.let { Format.degrees(it.batteryC) } ?: "–"} · chip ${t?.let { Format.degrees(it.socC) } ?: "–"}", "Last hour")
+        InfoRow(DttIcons.Heat, "Battery ${t?.batteryC?.let { Format.degrees(it) } ?: "–"} · chip ${t?.socC?.let { Format.degrees(it) } ?: "–"}", "Last hour")
         TempChart(temps, Modifier.fillMaxWidth().height(120.dp).padding(16.dp))
     }
 }
@@ -154,19 +154,23 @@ private fun TempChart(samples: List<TempSample>, modifier: Modifier) {
     val soc = MaterialTheme.colorScheme.tertiary
     val grid = MaterialTheme.colorScheme.outlineVariant
     val last = samples.lastOrNull()
-    Row(modifier.semantics { contentDescription = last?.let { "Temperature chart, battery now ${Format.degrees(it.batteryC)}, chip ${Format.degrees(it.socC)}" } ?: "No temperature history yet" }) {
+    Row(modifier.semantics { contentDescription = last?.let { "Temperature chart, battery now ${it.batteryC?.let(Format::degrees) ?: "unknown"}, chip ${it.socC?.let(Format::degrees) ?: "unknown"}" } ?: "No temperature history yet" }) {
         Canvas(Modifier.fillMaxWidth().height(88.dp)) {
             drawLine(grid, Offset(0f, size.height), Offset(size.width, size.height))
-            if (samples.size < 2) return@Canvas
-            val lo = minOf(samples.minOf { it.batteryC }, samples.minOf { it.socC }) - 2
-            val hi = maxOf(samples.maxOf { it.batteryC }, samples.maxOf { it.socC }) + 2
+            val values = samples.flatMap { listOfNotNull(it.batteryC, it.socC) }
+            if (samples.size < 2 || values.isEmpty()) return@Canvas
+            val lo = values.min() - 2
+            val hi = values.max() + 2
             val t0 = samples.first().at.toEpochMilli(); val t1 = samples.last().at.toEpochMilli().coerceAtLeast(t0 + 1)
-            fun series(v: (TempSample) -> Double, c: Color) {
+            fun series(v: (TempSample) -> Double?, c: Color) {
                 val p = Path()
-                samples.forEachIndexed { i, s ->
+                var first = true
+                samples.forEach { s ->
+                    val value = v(s) ?: return@forEach
                     val x = (s.at.toEpochMilli() - t0).toFloat() / (t1 - t0) * size.width
-                    val y = size.height - ((v(s) - lo) / (hi - lo)).toFloat() * size.height
-                    if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+                    val y = size.height - ((value - lo) / (hi - lo)).toFloat() * size.height
+                    if (first) p.moveTo(x, y) else p.lineTo(x, y)
+                    first = false
                 }
                 drawPath(p, c, style = Stroke(width = 4f))
             }
