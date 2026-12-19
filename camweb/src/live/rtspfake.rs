@@ -31,6 +31,8 @@ pub struct FakeRtspConfig {
     /// Like the A800S recorder's live555: stop sending media while the client has sent no
     /// request for this long (`None`: never).
     pub liveness: Option<Duration>,
+    /// Bytes sent before each GET_PARAMETER reply, as seen from the camera ("07RTSP/1.0 200 OK").
+    pub keepalive_junk: Vec<u8>,
 }
 
 impl FakeRtspConfig {
@@ -43,6 +45,7 @@ impl FakeRtspConfig {
             use_agg: true,
             in_sdp: true,
             liveness: None,
+            keepalive_junk: Vec::new(),
         }
     }
 }
@@ -178,8 +181,15 @@ async fn handle(s: Arc<Shared>, c: TcpStream) {
         let cseq = hdr.get("CSeq");
         let mut resp = format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n");
         match method {
-            "OPTIONS" | "GET_PARAMETER" => {
+            "OPTIONS" => {
                 resp += "Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN, GET_PARAMETER\r\n\r\n";
+            }
+            "GET_PARAMETER" => {
+                // live555 answers with its version as the body.
+                resp += "Session: 1A2B3C4D\r\nContent-Length: 10\r\n\r\n2016.08.07";
+                if !s.cfg.keepalive_junk.is_empty() {
+                    resp = String::from_utf8_lossy(&s.cfg.keepalive_junk).into_owned() + &resp;
+                }
             }
             "DESCRIBE" => {
                 let body = sdp(&s);

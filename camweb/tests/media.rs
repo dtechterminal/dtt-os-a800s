@@ -307,7 +307,8 @@ fn rtsp_client_against_fake_server() {
 }
 
 /// The A800S recorder's live555 stops sending ~3 s after the client's last request; the
-/// client's keepalive must come sooner, or the picture freezes after 88 frames.
+/// client's keepalive must come sooner, or the picture freezes after 88 frames. Its replies can
+/// arrive with stray bytes in front ("07RTSP/1.0 200 OK" on the camera).
 #[test]
 fn rtsp_keepalive_keeps_a_strict_server_streaming() {
     if !need_ffmpeg() {
@@ -320,6 +321,8 @@ fn rtsp_keepalive_keeps_a_strict_server_streaming() {
     rt.block_on(async {
         let mut cfg = FakeRtspConfig::new(Codec::H264, test_stream(Codec::H264), 30);
         cfg.liveness = Some(std::time::Duration::from_millis(2500));
+        // And replies that arrive misaligned, as on the camera, do not end the stream.
+        cfg.keepalive_junk = b"07".to_vec();
         let srv = FakeRtspServer::start("127.0.0.1:0", cfg).expect("srv");
         let stop = Arc::new(tokio::sync::Notify::new());
         // 6 s at 30 fps: well past the server's 2.5 s.

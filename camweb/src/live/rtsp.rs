@@ -507,11 +507,25 @@ pub async fn run_rtsp<S: AuSink + Send>(
     let stream = async {
         loop {
             let item = timeout(Duration::from_secs(10), async {
-                if r.peek().await? != b'$' {
-                    r.read_response_text().await?;
-                    return Ok(None);
+                match r.peek().await? {
+                    b'$' => r.read_interleaved().await.map(Some),
+                    // Keepalive answers: nothing in them matters while playing, so a reply that
+                    // does not parse is skipped, not fatal. On the camera (loopback, busy CPU)
+                    // a reply has been seen to start 2 bytes late ("07RTSP/1.0 200 OK").
+                    b'R' => {
+                        if let Err(e) = r.read_response_text().await
+                            && !e.starts_with("bad RTSP status line")
+                        {
+                            return Err(e);
+                        }
+                        Ok(None)
+                    }
+                    // A stray byte between messages: resynchronise on the next '$' or 'R'.
+                    _ => {
+                        r.br.consume(1);
+                        Ok(None)
+                    }
                 }
-                r.read_interleaved().await.map(Some)
             })
             .await;
             let (ch, pkt) = match item {
