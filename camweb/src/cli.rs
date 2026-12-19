@@ -45,6 +45,9 @@ pub struct Config {
     /// recorderd's socket for live view ("" = cardv's RTSP stream). With recorderd recording
     /// (Phase 2), camweb relays recorderd's live frames.
     pub recorderd_live: String,
+    /// recorderd's socket when recorderd is the recorder ("" = cardv): settings, actions,
+    /// moments, stills, deletes, the time zone and live view go to recorderd (v1/recorder.rs).
+    pub recorderd: String,
 }
 
 impl Default for Config {
@@ -73,12 +76,13 @@ impl Default for Config {
             netd_socket: String::new(),
             perfd_socket: String::new(),
             recorderd_live: String::new(),
+            recorderd: String::new(),
         }
     }
 }
 
 /// (name, type, usage, default shown in usage).
-const FLAGS: [(&str, &str, &str, &str); 23] = [
+const FLAGS: [(&str, &str, &str, &str); 24] = [
     (
         "ctl",
         "string",
@@ -170,6 +174,12 @@ const FLAGS: [(&str, &str, &str, &str); 23] = [
         "perfd-socket",
         "string",
         "perfd's socket: serves Performance mode and clip telemetry (default: off on the camera, a simulated perfd with -mock; \"none\" turns it off)",
+        "",
+    ),
+    (
+        "recorderd",
+        "string",
+        "recorderd's socket when recorderd is the recorder: settings, actions, moments, stills, deletes, the time zone and live view go to it (default: off, cardv)",
         "",
     ),
     (
@@ -317,6 +327,7 @@ pub fn parse(args: &[String]) -> Result<Config, CliError> {
             "netd-socket" => c.netd_socket = value.clone(),
             "perfd-socket" => c.perfd_socket = value.clone(),
             "recorderd-live" => c.recorderd_live = value.clone(),
+            "recorderd" => c.recorderd = value.clone(),
             "mock-phase1" => {
                 c.mock_phase1 = parse_bool(&value).ok_or_else(|| invalid("parse error"))?
             }

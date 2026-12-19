@@ -149,6 +149,8 @@ pub struct Opts {
     pub hotspot: Option<Arc<dyn HotspotSource>>,
     /// Run perfd with a simulated GPS at this speed (Performance mode and telemetry).
     pub performance: Option<f64>,
+    /// recorderd's socket: recorderd is the recorder (camweb -recorderd).
+    pub recorderd: Option<PathBuf>,
 }
 
 impl Default for Opts {
@@ -158,6 +160,7 @@ impl Default for Opts {
             phase1: false,
             hotspot: None,
             performance: None,
+            recorderd: None,
         }
     }
 }
@@ -179,6 +182,9 @@ pub fn test_server_opts(o: Opts) -> TestServer {
             socket: dir.path().join("perfd.sock"),
             mock_speed: Some(speed),
         });
+    }
+    if let Some(sock) = o.recorderd.clone() {
+        cfg.enable_recorderd(sock);
     }
     cfg.display_file = Some(dir.path().join("display.json"));
     // Absent until a test writes it, as on today's camera (see [`TestServer::voice_builtin`]).

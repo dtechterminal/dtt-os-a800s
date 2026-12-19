@@ -20,8 +20,9 @@
 #   recorderd serves that socket itself.
 # - `after = ["cardv"]` follows the rename. camweb's `restart:cardv` control rule goes (not
 #   renamed: restarting recorderd would be a second MI start).
-# - camweb's live view relays recorderd's frames (`-recorderd-live`): there is no cardv RTSP
-#   stream (docs/RECORDERD-VALIDATION.md G1).
+# - camweb talks to recorderd: `-recorderd` (settings, actions, moments, stills, deletes, the
+#   time zone and live view; G1, G5), or with --lab `-recorderd-live` (live view only). There
+#   is no cardv RTSP stream.
 # - The `[supervisor.recorder]` table goes: the switch is read from the cardv file only.
 # Comment lines directly above a dropped block go with it. POSIX awk only (the tests run it on
 # the build machine).
@@ -32,7 +33,12 @@ if [ "${1:-}" = "--lab" ]; then
 	shift
 fi
 [ $# -eq 1 ] || { echo "usage: $0 [--lab] SERVICES_TOML" >&2; exit 2; }
-awk -v lab="$LAB" '
+# camweb: -recorderd (settings, actions, moments, stills, deletes, time and live view from
+# recorderd, G5); the lab keeps -recorderd-live (live view only: a lab boot may have no
+# recorderd, and its settings stay cardv's).
+CAMFLAG=-recorderd
+[ $LAB = 1 ] && CAMFLAG=-recorderd-live
+awk -v lab="$LAB" -v camflag="$CAMFLAG" '
 function flush() {
 	if (blk != "") {
 		if (name == "cardv") {
@@ -84,7 +90,7 @@ BEGIN {
 	gsub(/"restart:cardv", /, "")
 	gsub(/, "restart:cardv"/, "")
 	if (name == "camweb")
-		sub(/"\/usr\/bin\/camweb", /, "\"/usr/bin/camweb\", \"-recorderd-live\", \"/tmp/recorderd.sock\", ")
+		sub(/"\/usr\/bin\/camweb", /, "\"/usr/bin/camweb\", \"" camflag "\", \"/tmp/recorderd.sock\", ")
 	blk = blk $0 "\n"
 }
 END { flush(); printf "%s", pend }

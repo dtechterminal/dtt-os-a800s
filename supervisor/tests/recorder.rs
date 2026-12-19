@@ -282,7 +282,7 @@ fn image_switch_file_runs_recorderd_in_place_of_cardv() {
     let web = c.services.iter().find(|s| s.name == "camweb").unwrap();
     assert_eq!(
         &web.exec[..3],
-        ["/usr/bin/camweb", "-recorderd-live", "/tmp/recorderd.sock"]
+        ["/usr/bin/camweb", "-recorderd", "/tmp/recorderd.sock"]
     );
     assert!(
         c.services

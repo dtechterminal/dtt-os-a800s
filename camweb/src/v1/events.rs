@@ -605,7 +605,12 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
         .last_slow
         .is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
     if refresh {
-        sm.slow = sample_slow(v1);
+        // With recorderd there is no cardv nvconf to read; its sections come below.
+        sm.slow = if v1.rec.is_some() {
+            Status::default()
+        } else {
+            sample_slow(v1)
+        };
         sm.last_slow = Some(Instant::now());
     }
     let mut st = sm.slow.clone();
@@ -721,6 +726,12 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
             version: g.update.staged.as_ref().map(|s| s.0.clone()),
             progress_pct: g.update.progress_pct,
         });
+    }
+    // recorderd's own sections (recording, cameras, sd, gps) replace what camweb sampled.
+    if let Some(r) = &v1.rec
+        && let Some(rs) = super::recorder::status(r)
+    {
+        st.apply(super::recorder::owned_sections(rs));
     }
     // Mock overrides (POST /api/v1/debug/state) win.
     st.apply(v1.lock().mock.overrides.clone());

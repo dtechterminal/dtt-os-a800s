@@ -1,0 +1,362 @@
+//! camweb with recorderd as the recorder (`-recorderd`, v1/recorder.rs, G5): the API routes
+//! that Phase 1 answers from cardv go to a stand-in recorderd speaking the framed protocol.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use camweb::v1::recorder::{
+    Recorder, filter_to_schema, migrate_once, migration_values, owned_sections, static_code, typed,
+};
+use common::{Opts, TempDir, test_server_opts};
+use serde_json::{Value, json};
+
+fn read_frame(s: &mut UnixStream) -> Option<(u8, Vec<u8>)> {
+    let mut h = [0u8; 5];
+    s.read_exact(&mut h).ok()?;
+    let len = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;
+    let mut p = vec![0u8; len];
+    s.read_exact(&mut p).ok()?;
+    Some((h[0], p))
+}
+
+fn write_frame(s: &mut UnixStream, kind: u8, p: &[u8]) {
+    let mut m = vec![kind];
+    m.extend_from_slice(&(p.len() as u32).to_be_bytes());
+    m.extend_from_slice(p);
+    s.write_all(&m).unwrap();
+}
+
+fn schema() -> Value {
+    json!([
+        {"id": "clip_length_s", "type": "enum", "options": [{"value": 60}, {"value": 120}, {"value": 180}], "apply": "live"},
+        {"id": "audio", "type": "bool", "apply": "live"},
+        {"id": "burnin_logo", "type": "bool", "apply": "live"},
+        {"id": "gsensor_sensitivity", "type": "enum", "options": [{"value": "off"}, {"value": "low"}, {"value": "mid"}, {"value": "high"}], "apply": "live"},
+        {"id": "event_pre_s", "type": "int", "min": 0, "max": 30, "apply": "live"},
+    ])
+}
+
+/// A stand-in recorderd: records every request and answers the ops camweb uses.
+struct FakeRecorderd {
+    socket: PathBuf,
+    requests: Arc<Mutex<Vec<Value>>>,
+    _dir: TempDir,
+}
+
+fn fake_recorderd() -> FakeRecorderd {
+    let dir = TempDir::new();
+    let socket = dir.path().join("recorderd.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let reqs = requests.clone();
+    std::thread::spawn(move || {
+        let values = Arc::new(Mutex::new(
+            json!({"clip_length_s": 60, "audio": true, "burnin_logo": true,
+                                                "gsensor_sensitivity": "mid", "event_pre_s": 30}),
+        ));
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let reqs = reqs.clone();
+            let values = values.clone();
+            std::thread::spawn(move || {
+                while let Some((kind, p)) = read_frame(&mut c) {
+                    assert_eq!(kind, 0x10);
+                    let req: Value = serde_json::from_slice(&p).unwrap();
+                    reqs.lock().unwrap().push(req.clone());
+                    let reply = match req["op"].as_str().unwrap() {
+                        "settings_get" => {
+                            json!({"ok": true, "schema": schema(), "values": values.lock().unwrap().clone()})
+                        }
+                        "settings_patch" => {
+                            let mut applied = serde_json::Map::new();
+                            for (k, v) in req["values"].as_object().unwrap() {
+                                if k == "audio" && !v.is_boolean() {
+                                    return write_frame(&mut c, 0x11, json!({"error": {"code": "invalid_value",
+                                        "message": "invalid settings", "details": {"errors": [{"id": "audio"}]}}})
+                                        .to_string().as_bytes());
+                                }
+                                values.lock().unwrap()[k] = v.clone();
+                                applied.insert(k.clone(), "live".into());
+                            }
+                            json!({"ok": true, "applied": applied})
+                        }
+                        "action" => {
+                            json!({"ok": true, "clip_id": "Photo/PH20261220-101010-000001"})
+                        }
+                        "mark" => json!({"ok": true, "moment_id": 7, "clip_ids_pending": true}),
+                        "moments" => {
+                            json!({"ok": true, "items": [{"moment_id": 7, "state": "pending"}]})
+                        }
+                        "not_event" => {
+                            json!({"ok": true, "moved": {"Event/EV1": "Normal/NO1"}, "failed": {}})
+                        }
+                        "delete" => {
+                            json!({"ok": false, "error": {"code": "file_in_use", "message": "open", "retry_after_s": 30}})
+                        }
+                        "time" => json!({"ok": true}),
+                        "status" => {
+                            json!({"ok": true, "status": {"recording": {"state": "recording", "mode": "normal"},
+                                           "cameras": {"front": {"state": "ok", "resolution": "3840x2160", "fps": 30.0}},
+                                           "power": {"source": "should be ignored"}}})
+                        }
+                        "still" => {
+                            if req["if_none_match"] == "e1" {
+                                json!({"ok": true, "etag": "e1", "captured_at": "2026-12-20T10:00:00Z", "refresh_s": 3, "not_modified": true, "length": 0})
+                            } else {
+                                write_frame(&mut c, 0x11, json!({"ok": true, "etag": "e1", "captured_at": "2026-12-20T10:00:00Z",
+                                    "refresh_s": 5, "not_modified": false, "length": 4}).to_string().as_bytes());
+                                write_frame(&mut c, 0x12, b"JPEG");
+                                continue;
+                            }
+                        }
+                        _ => json!({"error": {"code": "bad_request", "message": "unknown op"}}),
+                    };
+                    write_frame(&mut c, 0x11, reply.to_string().as_bytes());
+                }
+            });
+        }
+    });
+    FakeRecorderd {
+        socket,
+        requests,
+        _dir: dir,
+    }
+}
+
+fn ops(f: &FakeRecorderd) -> Vec<String> {
+    f.requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r["op"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+#[test]
+fn api_routes_go_to_recorderd() {
+    let f = fake_recorderd();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+
+    // Settings: recorderd's schema and values, plus camweb's own id; no cardv watermark.
+    let r = ts.signed(&s, "GET", "/api/v1/settings", None, &[]);
+    assert_eq!(r.status, 200, "{}", r.text());
+    let v = r.json();
+    let ids: Vec<&str> = v["schema"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"clip_length_s") && ids.contains(&"web_on_home_wifi"));
+    assert!(!ids.contains(&"watermark") && !ids.contains(&"VideoRes"));
+    assert_eq!(v["values"]["audio"], true);
+
+    // Patch: typed values to recorderd, camweb's id kept here.
+    let body = json!({"values": {"clip_length_s": 120, "web_on_home_wifi": "ON"}}).to_string();
+    let r = ts.signed(&s, "PATCH", "/api/v1/settings", Some(body.as_bytes()), &[]);
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.json()["applied"]["clip_length_s"], "live");
+    assert_eq!(r.json()["applied"]["web_on_home_wifi"], "live");
+    let last = f.requests.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last["op"], "settings_patch");
+    assert_eq!(last["values"], json!({"clip_length_s": 120}));
+    assert!(last["by"].as_str().unwrap().starts_with("camweb:"));
+    // recorderd's refusal passes through with its details; camweb's id is not applied.
+    let body = json!({"values": {"audio": "yes", "web_on_home_wifi": "OFF"}}).to_string();
+    let r = ts.signed(&s, "PATCH", "/api/v1/settings", Some(body.as_bytes()), &[]);
+    assert_eq!(r.status, 400, "{}", r.text());
+    assert_eq!(r.json()["error"]["code"], "invalid_value");
+    assert_eq!(r.json()["error"]["details"]["errors"][0]["id"], "audio");
+    assert!(ts.state.v1.lock().prefs.web_on_home_wifi);
+
+    // Actions.
+    let r = ts.signed(&s, "POST", "/api/v1/actions/photo", Some(b"{}"), &[]);
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.json()["clip_id"], "Photo/PH20261220-101010-000001");
+
+    // Moments, Not an event, delete.
+    let r = ts.signed(&s, "POST", "/api/v1/moments", Some(br#"{"pre_s":10}"#), &[]);
+    assert_eq!(r.status, 202, "{}", r.text());
+    assert_eq!(r.json()["moment_id"], 7);
+    let r = ts.signed(&s, "GET", "/api/v1/moments", None, &[]);
+    assert_eq!(r.json()[0]["moment_id"], 7);
+    let r = ts.signed(
+        &s,
+        "POST",
+        "/api/v1/files/not-event",
+        Some(br#"{"ids":["Event/EV1"]}"#),
+        &[],
+    );
+    assert_eq!(r.json()["moved"]["Event/EV1"], "Normal/NO1");
+    let r = ts.signed(
+        &s,
+        "POST",
+        "/api/v1/files/delete",
+        Some(br#"{"ids":["Normal/NO1"]}"#),
+        &[],
+    );
+    assert_eq!(r.status, 409, "{}", r.text());
+    assert_eq!(r.json()["error"]["code"], "file_in_use");
+    assert_eq!(r.header("retry-after"), Some("30"));
+
+    // Stills: the JPEG with recorderd's ETag, then 304 for the same tag.
+    let r = ts.signed(&s, "GET", "/api/v1/still/front?size=large", None, &[]);
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.body, b"JPEG");
+    assert_eq!(r.header("etag"), Some("\"e1\""));
+    assert_eq!(r.header("dtt-refresh-s"), Some("5"));
+    let r = ts.signed(
+        &s,
+        "GET",
+        "/api/v1/still/front",
+        None,
+        &[("If-None-Match", "\"e1\"")],
+    );
+    assert_eq!(r.status, 304);
+
+    let seen = ops(&f);
+    for op in [
+        "settings_get",
+        "settings_patch",
+        "action",
+        "mark",
+        "moments",
+        "not_event",
+        "delete",
+        "still",
+    ] {
+        assert!(seen.iter().any(|o| o == op), "{op} not sent: {seen:?}");
+    }
+    // hello lists what recorderd adds.
+    let h = common::get(ts.addr, "/api/v1/hello").json();
+    let features: Vec<&str> = h["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    for want in ["still", "moments", "not_event"] {
+        assert!(features.contains(&want), "{want}");
+    }
+}
+
+#[test]
+fn recorderd_down_is_a_503() {
+    let dir = TempDir::new();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(dir.path().join("absent.sock")),
+        ..Opts::default()
+    });
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    let r = ts.signed(&s, "GET", "/api/v1/settings", None, &[]);
+    assert_eq!(r.status, 503, "{}", r.text());
+    assert_eq!(r.json()["error"]["code"], "recorder_unavailable");
+}
+
+#[test]
+fn cardv_settings_carry_over_once() {
+    let mut nv = BTreeMap::new();
+    for (k, v) in [
+        ("VideoClipTime", "3MIN"),
+        ("ApkGetMic", "OFF"),
+        ("GSensor", "LEVEL4"),
+        ("ParkMonitoring", "LOW"),
+        ("VideoRes", "1920x1080P60"),
+        ("Flicker", "50HZ"),
+        ("SpeedStamp", "ON"),
+        ("GpsStamp", "OFF"),
+        ("SpeedUnit", "mph"),
+        ("DateFormat", "2"),
+        ("Timelapse", "OFF"),
+    ] {
+        nv.insert(format!("Camera.Menu.{k}"), v.to_owned());
+    }
+    let m = migration_values(&nv, Some(false));
+    assert_eq!(
+        Value::Object(m.clone()),
+        json!({"clip_length_s": 180, "audio": false, "gsensor_sensitivity": "high",
+               "gsensor_parking_sensitivity": "low", "front_mode": "1080p60", "anti_flicker": "50",
+               "burnin_speed": true, "burnin_gps": false, "burnin_speed_unit": "mph",
+               "burnin_date_format": "dmy", "burnin_logo": false})
+    );
+    // Only what the schema has and allows reaches recorderd.
+    let kept = filter_to_schema(m, schema().as_array().unwrap());
+    assert_eq!(
+        Value::Object(kept),
+        json!({"clip_length_s": 180, "audio": false, "gsensor_sensitivity": "high", "burnin_logo": false})
+    );
+
+    let f = fake_recorderd();
+    let r = Recorder::new(f.socket.clone());
+    let data = TempDir::new();
+    migrate_once(&r, data.path(), &nv, Some(false));
+    migrate_once(&r, data.path(), &nv, Some(false));
+    let patches: Vec<Value> = f
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|q| q["op"] == "settings_patch")
+        .cloned()
+        .collect();
+    assert_eq!(patches.len(), 1, "once only");
+    assert_eq!(patches[0]["by"], "migration");
+    assert_eq!(patches[0]["values"]["clip_length_s"], 180);
+    assert!(
+        data.path()
+            .join(camweb::v1::recorder::MIGRATED_FILE)
+            .exists()
+    );
+
+    // recorderd not up: no marker, so the next start tries again.
+    let none = Recorder::new(data.path().join("absent.sock"));
+    let d2 = TempDir::new();
+    migrate_once(&none, d2.path(), &nv, None);
+    assert!(!d2.path().join(camweb::v1::recorder::MIGRATED_FILE).exists());
+}
+
+#[test]
+fn helpers() {
+    assert_eq!(static_code("file_in_use"), (409, "file_in_use"));
+    assert_eq!(static_code("whatever"), (500, "internal"));
+    let sc = schema();
+    let spec = |id: &str| {
+        sc.as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(typed(&spec("audio"), "ON"), Some(json!(true)));
+    assert_eq!(typed(&spec("audio"), "maybe"), None);
+    assert_eq!(typed(&spec("clip_length_s"), "120"), Some(json!(120)));
+    assert_eq!(typed(&spec("clip_length_s"), "90"), None);
+    assert_eq!(
+        typed(&spec("gsensor_sensitivity"), "low"),
+        Some(json!("low"))
+    );
+    assert_eq!(typed(&spec("event_pre_s"), "12"), Some(json!(12)));
+
+    let st = owned_sections(json!({
+        "recording": {"state": "recording"},
+        "cameras": {"front": {"state": "ok"}},
+        "power": {"x": 1},
+    }));
+    assert_eq!(
+        st.recording.and_then(|r| r.state).as_deref(),
+        Some("recording")
+    );
+    assert!(st.power.is_none());
+}

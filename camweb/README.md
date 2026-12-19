@@ -217,7 +217,7 @@ before v1, the difference is mostly dtt-core's cryptography) and `dist/autorun_c
 Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-mock`, `-mock-dir`,
 and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
 bundle's address and an allowed `Host`), `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security`,
-`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-recorderd-live` (live view relays recorderd's API.md §7 frames from its socket instead of remuxing cardv's RTSP stream; for images where recorderd records, docs/RECORDERD-VALIDATION.md G1), `-ctl-socket`, `-display-file`, `-ctl <command>`
+`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-recorderd-live` (live view relays recorderd's API.md §7 frames from its socket instead of remuxing cardv's RTSP stream; for images where recorderd records, docs/RECORDERD-VALIDATION.md G1), `-recorderd` (recorderd is the recorder: see *recorderd as the recorder*), `-ctl-socket`, `-display-file`, `-ctl <command>`
 (send one control command and exit), `-mock-phase1` and `-voice-builtin`. `-password` is gone.
 
 `-features LIST` (real camera only) replaces `hello.features` with a comma-separated subset of
@@ -371,3 +371,25 @@ Differences that remain, all deliberate or outside what clients see:
   a phone.
 * The web UI's update card hashes the package in JavaScript (no WebCrypto on plain HTTP), which
   takes a few seconds for large packages.
+
+## recorderd as the recorder
+
+With `-recorderd /tmp/recorderd.sock` (the recorder switch's services file, os/README.md "Recorder switch"; docs/RECORDERD-VALIDATION.md G5) the routes Phase 1 answers from cardv's FIFO and nvconf go to recorderd's socket in its framed mode (`v1/recorder.rs`, one short connection per call, 5 s timeout):
+
+| Route | recorderd op |
+|---|---|
+| `GET /api/v1/settings` | `settings_get`: recorderd's schema and typed values (its burn-in ids replace the clip `watermark`), plus camweb's `web_on_home_wifi` |
+| `PATCH /api/v1/settings` | `settings_patch` (all-or-nothing); `web_on_home_wifi` is applied only after recorderd accepted the rest |
+| `POST /api/v1/actions/record_start`, `record_stop`, `photo`, `format_sd` | `action` (`reboot` and `factory_reset` stay camweb's; recorderd's settings survive a factory reset for now) |
+| `POST/GET /api/v1/moments`, `POST /api/v1/files/not-event` | `mark`, `moments`, `not_event` |
+| `POST /api/v1/files/delete` | `delete` (recorderd owns the card and knows its open files) |
+| `GET /api/v1/still/{camera}` | `still` (ETag, `If-None-Match`, `Dtt-Refresh-S` from recorderd) |
+| `PUT /api/v1/time` | `time` after camweb set the clock (the zone for clip names) |
+| events sampler | `status`: the `recording`, `cameras`, `sd` and `gps` sections |
+| live view | `live` (as `-recorderd-live`) |
+| screen settings (ctl `settings`, `setting <id> <value>`) | `settings_get`/`settings_patch`, the text typed by the schema |
+
+`hello.features` adds `still`, `thumbs`, `moments`, `not_event` and `incident`. recorderd's errors pass through with their code, details and `Retry-After`; recorderd not answering is 503 `recorder_unavailable`.
+
+**Carry-over.** At the first start with recorderd, camweb copies the owner's cardv settings (the persisted nvconf store, `/config/cgi_config.bin`) into recorderd's, once (`/data/camweb/recorderd-migrated`; retried every 10 s for 10 min while recorderd starts): clip length, microphone, G-sensor and parking sensitivity, front resolution (from the next start), anti-flicker, speed and GPS stamps, speed unit, date format, and the DTT logo from camweb's watermark setting. Only values recorderd's schema allows are sent.
+

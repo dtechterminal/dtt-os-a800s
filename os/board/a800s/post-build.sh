@@ -200,6 +200,7 @@ if grep -q '^\[supervisor\.recorder\]$' "$TARGET_DIR/etc/dtt/services.toml"; the
 		f=$TARGET_DIR/etc/dtt/services-recorderd.toml
 		grep -q '^name = "recorderd"$' "$f" && ! grep -q '^name = "cardv"$' "$f" &&
 			grep -q '^reboot_on_exit = true$' "$f" && grep -q '"/usr/sbin/dtt-recorderd"' "$f" &&
+			grep -q '"/usr/bin/camweb", "-recorderd", "/tmp/recorderd.sock"' "$f" &&
 			! grep -q '^\[supervisor\.recorder\]$' "$f" ||
 			fail "recorder switch: services-recorderd.toml is not cardv's file with recorderd"
 	fi

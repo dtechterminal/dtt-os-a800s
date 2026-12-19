@@ -102,6 +102,9 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
             mock_speed: None,
         }),
     }
+    if !cfg.recorderd.is_empty() && !cfg.mock {
+        v.enable_recorderd(PathBuf::from(&cfg.recorderd));
+    }
     v.hotspot = hotspot::HotspotFlags {
         ssid: cfg.hotspot_ssid.clone(),
         bssid: cfg.hotspot_bssid.clone(),
@@ -159,14 +162,17 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
         (Arc::new(RealDevice::new(&cfg.sd, &cfg.rtsp)), None)
     };
     let max_viewers = usize::try_from(cfg.max_viewers).unwrap_or(0);
-    let live = if cfg.recorderd_live.is_empty() || cfg.mock {
+    // -recorderd implies live view from it; -recorderd-live alone relays only the live view.
+    let live_socket = if cfg.recorderd_live.is_empty() {
+        cfg.recorderd.as_str()
+    } else {
+        cfg.recorderd_live.as_str()
+    };
+    let live = if live_socket.is_empty() || cfg.mock {
         LiveManager::new(dev.clone(), cfg.rtsp_control && !cfg.mock, max_viewers)
     } else {
-        logx::log(&format!(
-            "live view from recorderd at {}",
-            cfg.recorderd_live
-        ));
-        LiveManager::from_recorderd(dev.clone(), max_viewers, cfg.recorderd_live.clone().into())
+        logx::log(&format!("live view from recorderd at {live_socket}"));
+        LiveManager::from_recorderd(dev.clone(), max_viewers, live_socket.into())
     };
     let state = Arc::new(AppState::new(dev, mock, live, v1_config(cfg)?)?);
     v1::mockrec::init(&state.v1);
@@ -176,6 +182,13 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
         state.v1.lock().identity.camera_id
     ));
     state.v1.voice.log_builtin();
+    if let Some(r) = state.v1.rec.clone() {
+        logx::log(&format!(
+            "recorderd is the recorder ({})",
+            r.socket.display()
+        ));
+        v1::recorder::start_migration(&state);
+    }
     Ok(state)
 }
 
