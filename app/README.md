@@ -629,8 +629,10 @@ Update, Settings and System. Board pixels are dp. The type is Google Sans Flex (
 size, width and weight), set through `ui/theme/Type.kt`, which also reproduces the boards' CSS line
 boxes. Colours come from the boards and are mapped onto the Material roles, so dynamic colour still
 works; recording red, heat colours and picture overlays are fixed (`FixedColors`). The shared
-pieces are in `ui/common/` (`Board.kt`, `BlobShapes.kt`, `BoardIcons.kt`); the A800S illustration is
-the vector `res/drawable/art_dashcam.xml`.
+pieces are in `ui/common/` (`Board.kt`, `BlobShapes.kt`, `BoardIcons.kt`); the A800S picture
+(`art_dashcam`) is WebP in `res/drawable-*dpi/`, rendered from the original 3D model of the camera
+in the site repository (`webflash/art/a800s.js`, `a800s.py`; no 70mai picture or logo), with a
+transparent background for the light and dark themes.
 
 Where a later decision differs from a board, the decision wins:
 

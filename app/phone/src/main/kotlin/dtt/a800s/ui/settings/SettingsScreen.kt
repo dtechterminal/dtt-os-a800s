@@ -395,7 +395,7 @@ private fun CameraCard(ui: SettingsUi) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Image(painterResource(R.drawable.art_dashcam), contentDescription = "Illustration of the A800S dash cam", modifier = Modifier.width(104.dp))
+        Image(painterResource(R.drawable.art_dashcam), contentDescription = "The A800S dash cam", modifier = Modifier.width(104.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val name = ui.cameraName
             Txt(name?.let { homeTitle(it) } ?: "Camera", style = Dt.style(18f, 600), maxLines = 1)
