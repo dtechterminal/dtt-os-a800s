@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 use super::api::{Api, check};
 use super::types::{
-    ChnPort, DivpChn, DivpPort, SnrPlane, SnrRes, SysWindow, VencAttr, VencAttrU, VencChn,
+    ChnPort, DivpChn, DivpPort, SnrPad, SnrPlane, SnrRes, SysWindow, VencAttr, VencAttrU, VencChn,
     VencH26x, VencRc, VifDev, VifPadMux, VifPort, VpeChn, VpeParam, VpePort, bind, codec, intf,
     module, pixfmt, rc, vif_work,
 };
@@ -323,21 +323,37 @@ fn enable_decoder(a: &Api, pad: u32, mode: u8) -> io::Result<SnrPlane> {
     }
 }
 
+/// Sets up and enables VIF device `dev` and its channel `chn` for sensor `pad`, filled the
+/// way cardv's `vifInit` does: interface from the pad, double edge, the MIPI YUV order as
+/// `input`, everything else zero. (`MI_VIF_GetDevAttr` reports a derived value in the last
+/// word; passing that back in makes the driver treat device 0 as multi-device mapped, and
+/// the rear device then never hands a frame on.)
 fn enable_vif(
     a: &Api,
+    pad: u32,
     dev: u32,
     chn: u32,
     work: u32,
-    tail: u32,
     plane: &SnrPlane,
 ) -> io::Result<()> {
+    // SAFETY: valid out pointer; a zeroed SnrPad is a valid value.
+    let info = unsafe {
+        let mut info: SnrPad = std::mem::zeroed();
+        check("MI_SNR_GetPadInfo", (a.MI_SNR_GetPadInfo)(pad, &mut info))?;
+        info
+    };
+    let input = if info.intf == intf::MIPI {
+        // SAFETY: the pad reports MIPI, so the MIPI member is the one filled in.
+        unsafe { info.attr.mipi.yuv_order }
+    } else {
+        0
+    };
     let d = VifDev {
-        intf: intf::MIPI,
+        intf: info.intf,
         work,
         hdr: 0,
         edge: 2,
-        input: 0,
-        tail,
+        input,
         ..VifDev::default()
     };
     let capt = plane.capt;
@@ -389,17 +405,27 @@ fn vpe_out(port_no: u32) -> ChnPort {
     port(module::VPE, 0, 0, port_no)
 }
 
-/// Maps VIF devices to sensor pads as cardv does: device 0 ← pad 0 (IMX415), device 1
-/// unused, device 2 ← pad 1 (TP9950). Without this no VIF device receives frames.
+/// Maps VIF devices to sensor pads as cardv's `vifSetDevMap` does: device 0 <- pad 0
+/// (IMX415), device 1 unused, device 2 <- pad 1 (TP9950). The plane is 0xff ("no plane",
+/// plane mode 0) for both: cardv only names a plane for HDR sensors in plane mode 1.
+/// Naming plane 0 makes the driver treat it as a multi-device map ("workmode 3, multidevmap
+/// 1, not support" at the front's SetDevAttr), and the rear VIF device then never hands a
+/// frame on. Without any map no VIF device receives frames.
 pub fn map_vif_pads(a: &Api) -> io::Result<()> {
     let unused = VifPadMux {
         pad: 0xff,
         plane: 0xff,
     };
     let map = [
-        VifPadMux { pad: 0, plane: 0 },
+        VifPadMux {
+            pad: 0,
+            plane: 0xff,
+        },
         unused,
-        VifPadMux { pad: 1, plane: 0 },
+        VifPadMux {
+            pad: 1,
+            plane: 0xff,
+        },
     ];
     // SAFETY: a valid array of `map.len()` entries.
     check("MI_VIF_SetDev2SnrPadMux", unsafe {
@@ -420,7 +446,7 @@ fn start_front_inner(a: &Api, cfg: &FrontConfig) -> io::Result<()> {
     let fps = cfg.main.fps;
     let mode = find_mode(a, 0, cfg.width, cfg.height, fps)?;
     let plane = enable_sensor(a, 0, mode, fps, cfg.mirror, cfg.flip)?;
-    enable_vif(a, 0, 0, vif_work::RGB_REALTIME, 1, &plane)?;
+    enable_vif(a, 0, 0, 0, vif_work::RGB_REALTIME, &plane)?;
     let capt = plane.capt;
     let ch = VpeChn {
         capt: super::types::Size {
@@ -534,7 +560,7 @@ pub fn start_rear(a: &Api, cfg: &RearConfig) -> io::Result<()> {
 
 fn start_rear_inner(a: &Api, cfg: &RearConfig) -> io::Result<()> {
     let plane = enable_decoder(a, 1, cfg.mode)?;
-    enable_vif(a, 2, 8, vif_work::RGB_FRAME, 4, &plane)?;
+    enable_vif(a, 1, 2, 8, vif_work::RGB_FRAME, &plane)?;
     let capt = plane.capt;
     let d = DivpChn {
         max_w: u32::from(capt.w),

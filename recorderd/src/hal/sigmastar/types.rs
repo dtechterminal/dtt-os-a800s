@@ -279,8 +279,8 @@ pub struct VifDev {
     pub bitswap: u8,
     /// Sync.
     pub sync: Sync,
-    /// A word after `sync` that divinus does not declare: cardv's devices read back 1 (device
-    /// 0, IMX415) and 4 (device 2, TP9950). recorderd sets the same values.
+    /// A word after `sync` that divinus does not declare. cardv passes 0; the read-back shows
+    /// a value the driver derives (1 for device 0, 4 for device 2). Keep it 0.
     pub tail: u32,
 }
 

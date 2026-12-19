@@ -121,6 +121,8 @@ impl Backend {
             )?;
         }
         pipeline::map_vif_pads(a)?;
+        // Front first: its real-time VIF device must get VIF pipe 0 (with the rear first,
+        // "_mi_vif_GetFreePipeId: chn0, need use pipe 0").
         pipeline::start_front(a, &cfg.front)?;
         let rear_error = pipeline::start_rear(a, &cfg.rear)
             .err()
