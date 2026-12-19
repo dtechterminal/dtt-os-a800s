@@ -23,6 +23,8 @@
 # - camweb talks to recorderd: `-recorderd` (settings, actions, moments, stills, deletes, the
 #   time zone and live view; G1, G5), or with --lab `-recorderd-live` (live view only). There
 #   is no cardv RTSP stream.
+# - speedcamd plays its alerts through recorderd's audio socket (`--audio recorderd`,
+#   speedcam/README.md "recorderd boots"): there is no cardv FIFO.
 # - The `[supervisor.recorder]` table goes: the switch is read from the cardv file only.
 # Comment lines directly above a dropped block go with it. POSIX awk only (the tests run it on
 # the build machine).
@@ -91,6 +93,8 @@ BEGIN {
 	gsub(/, "restart:cardv"/, "")
 	if (name == "camweb")
 		sub(/"\/usr\/bin\/camweb", /, "\"/usr/bin/camweb\", \"" camflag "\", \"/tmp/recorderd.sock\", ")
+	if (name == "speedcamd")
+		sub(/"\/usr\/bin\/speedcamd", "run"/, "\"/usr/bin/speedcamd\", \"run\", \"--audio\", \"recorderd\"")
 	blk = blk $0 "\n"
 }
 END { flush(); printf "%s", pend }
