@@ -23,6 +23,28 @@ cargo run -p voicegen -- check --lang en
 cargo run -p voicegen -- pack --lang en
 ```
 
+## Speed-camera alerts
+
+A separate clip set for speedcamd (speedcam/README.md): `speedcam/catalog.toml` (45 clips, ids =
+`dtt_core::speedcams::VOICE_CLIPS`), clips in `speedcam/clips/`, the pack
+`packs/speedcam-en.dttvoice` (about 550 KB). It is never in the firmware: the app pushes it with
+`PUT /api/v1/speedcams/voice` (API.md §18.2). English is Kokoro-82M `af_heart` as above; the Hindi
+lines are written but not rendered. Every voicegen command takes `--set speedcam`:
+
+```sh
+cargo run -p voicegen -- render --set speedcam --import DIR --label kokoro-82m:af_heart:speed1 --lang en
+cargo run -p voicegen -- check --set speedcam --lang en
+cargo run -p voicegen -- pack --set speedcam --lang en
+```
+
+Render `speedcam/catalog.toml`'s `en` lines into `DIR/en/<id>.wav` the same way as the main
+catalogue (the Kokoro venv above, outside the repo).
+
+Licences (checked 20 Dec 2026): the Kokoro-82M weights are Apache-2.0 (model card); the `kokoro`
+0.9.4 and `misaki` 0.9.4 packages are Apache-2.0 (package metadata). misaki loads espeak-ng
+(GPL-3.0) as its fallback phonemiser at render time only: nothing of it is in the clips, the repo
+or the camera.
+
 ## Making the clips
 
 `tools/voicegen` renders only the clips whose text or voice changed. It runs on a computer, never on the camera.

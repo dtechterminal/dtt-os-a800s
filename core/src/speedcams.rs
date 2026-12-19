@@ -27,8 +27,8 @@
 //! ```
 //!
 //! Records are sorted by their 0.01° grid cell ([`cell_key`]), so a reader finds every camera
-//! near a point with a binary search per cell and never needs the ids (they are only read for
-//! the activity log).
+//! near a point with a binary search per cell and never needs the ids (speedcamd reads one
+//! only to log a camera it passed).
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
