@@ -168,8 +168,11 @@ How it works, and why:
 |---|---|
 | `debug-wifi` | oneshot after netd: `home_set` with the lab access point, then `mode home` |
 | `debug-sshd` | dropbear on port 22: key login only (`-s`), host keys made in RAM on first use (`-R`) |
+| `stockbridge` | `dtt-lab-ui bridge`: Phase 1 feeds for the DTT OS shell (shell/README.md "Phase 1 data path"); in shell mode also the system jobs below |
 
-No watchdog feeding: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute, and the stock UI does that once it starts. Our first images reset ~40 s into every boot because the UI never started (`/etc/EasyUI.cfg` was missing, fwpack README).
+The lab image also carries `/usr/bin/shell` (built with feature `stockbridge`) and `debug-sdlog/dtt-lab-ui`, and `post-build.sh` points the `stock-ui` service at `dtt-lab-ui ui`. **Screen UI switch:** `echo shell > /data/lab-ui; dtt-supervisor ctl reboot` makes the DTT OS shell the screen UI; without the file (the default) it is the stock UI, as before. In shell mode `stockbridge --system-jobs` does the stock UI's two system jobs: it writes `87654321` to the IP6303 `SWWDOG` every 5 s, and powers off through init when the NTC reads above 84 °C for more than 10 one-second checks (powerd's `heat` rule; the shell shows *Too hot* for the 5 s before). Fail-safe: a shell start that does not keep running for 120 s leaves `/data/lab-ui.trying`; the next start of the `stock-ui` service renames the flag to `/data/lab-ui.failed` and runs the stock UI. (So a `dtt-supervisor ctl restart stock-ui` within 120 s of a shell start also falls back.)
+
+No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute, and the stock UI does that once it starts (in shell mode, `stockbridge`). Our first images reset ~40 s into every boot because the UI never started (`/etc/EasyUI.cfg` was missing, fwpack README).
 
 Every other build removes all of it again, and `post-build.sh` fails any build that is not a lab build and still has dropbear, `/etc/dropbear` or SSH host keys. Over-the-air iteration: copy a new `FW_DR2800.bin` to the card (cardv mounts it at `/mnt/mmc`), `sync`, `reboot`. U-Boot runs its SD update on every boot.
 

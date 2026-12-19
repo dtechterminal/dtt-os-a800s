@@ -14,3 +14,12 @@ exec = ["/bin/sh", "/usr/sbin/dtt-debug-lab", "wifi"]
 after = ["netd"]
 oneshot = true
 restart = "on-failure"
+
+# Phase 1 feeds for the DTT OS shell (stockbridge, linked into /usr/bin/shell) from cardv,
+# the IP6303 sysfs and netd. Root: cardv's FIFO and nvconf store, SWWDOG, netd's socket.
+# In shell mode (/data/lab-ui) it also feeds the IP6303 watchdog and runs the heat power-off.
+# post-build.sh also points the `stock-ui` service at dtt-lab-ui (shell or stock UI).
+[[service]]
+name = "stockbridge"
+exec = ["/bin/sh", "/usr/sbin/dtt-lab-ui", "bridge"]
+after = ["cardv"]
