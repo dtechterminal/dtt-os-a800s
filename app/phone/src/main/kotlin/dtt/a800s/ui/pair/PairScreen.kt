@@ -180,7 +180,7 @@ private fun Hero(spinning: Boolean, paired: Boolean = false) {
             Box(Modifier.size(184.dp).rotate(angle).clip(BlobShapes.Cookie).background(MaterialTheme.colorScheme.primaryContainer)
                 .semantics { if (spinning) contentDescription = "Looking for the camera" })
         }
-        Image(painterResource(R.drawable.art_dashcam), contentDescription = "Illustration of the A800S dash cam", modifier = Modifier.width(214.dp).aspectRatio(320f / 214f))
+        Image(painterResource(R.drawable.art_dashcam), contentDescription = "The A800S dash cam", modifier = Modifier.width(214.dp).aspectRatio(320f / 214f))
         if (paired) {
             // PairDone: a green cookie with a tick, 62 dp right of centre, 4 dp from the top.
             Box(

@@ -124,7 +124,7 @@ private fun HeatNow(t: Thermal?) {
                 Txt(a.joinToString(" · ") { heatAction(it) }, style = BoardText.rowSub, color = s.onSurface)
             }
         }
-        Image(painterResource(R.drawable.art_dashcam), contentDescription = "Illustration of the A800S dash cam", modifier = Modifier.width(118.dp))
+        Image(painterResource(R.drawable.art_dashcam), contentDescription = "The A800S dash cam", modifier = Modifier.width(118.dp))
     }
 }
 
