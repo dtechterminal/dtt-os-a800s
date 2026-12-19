@@ -45,6 +45,9 @@ pub struct PowerConfig {
     pub prepare_deadline_ms: u64,
     /// `battery_low` below this while on battery (to confirm with Phase 0 readings).
     pub battery_low_mv: u32,
+    /// On battery below this, switch off now (`low_battery`) rather than wait out the rest of
+    /// the power-loss grace. 0: never.
+    pub battery_shutdown_mv: u32,
     /// Phase 1: the stock recorder (`cardv`) records, and nothing acts on heat steps, parking
     /// or ignition. powerd then only guards against heat (the stock power-off rule, which the
     /// stock UI held) and feeds the watchdogs. It reports external power, ignition and the
@@ -53,6 +56,11 @@ pub struct PowerConfig {
     /// lists only `shutdown_pending`, the one action that happens, and `power` leaves out
     /// `parking`. Off by default; the image's `/etc/dtt/powerd.json` turns it on.
     pub stock_recorder: bool,
+    /// With `stock_recorder`: power off anyway on power loss (after the grace), on a low
+    /// battery, and on ignition off when the ignition wire is connected (after
+    /// `acc_off_shutdown_ms`, never parking: cardv cannot be told to park). The stock UI did
+    /// these (docs/CAMERA-ISSUES.md S10). Off by default.
+    pub stock_power_off: bool,
 }
 
 impl Default for PowerConfig {
@@ -64,7 +72,9 @@ impl Default for PowerConfig {
             parking_timeout_ms: 5_000,
             prepare_deadline_ms: 3_000,
             battery_low_mv: 3_500,
+            battery_shutdown_mv: 3_400,
             stock_recorder: false,
+            stock_power_off: false,
         }
     }
 }
@@ -78,7 +88,7 @@ pub enum Out {
     Event(Value),
     /// Ask participants to close files, then power off after `deadline_ms` or when all are ready.
     Prepare {
-        /// `power_loss`, `acc_off`, `heat`, `parking_timeout`, `request`.
+        /// `power_loss`, `low_battery`, `acc_off`, `heat`, `parking_timeout`, `request`.
         reason: &'static str,
         /// Time budget.
         deadline_ms: u64,
@@ -290,16 +300,25 @@ impl Daemon {
         }
 
         // ------------------------------------------------ power
-        if self.cfg.stock_recorder {
+        let vbat = self.vbat_mv;
+        let low = |mv: u32| vbat > 0 && vbat < mv;
+        if self.cfg.stock_recorder && !self.cfg.stock_power_off {
             // Phase 1: reported only (see `PowerConfig::stock_recorder`).
         } else if !self.dc {
             self.schedule(now_ms, "power_loss", self.cfg.power_loss_grace_ms, &mut out);
-            if self.vbat_mv > 0 && self.vbat_mv < self.cfg.battery_low_mv && !self.battery_low_sent
-            {
+            if low(self.cfg.battery_low_mv) && !self.battery_low_sent {
                 self.battery_low_sent = true;
                 out.push(Out::Event(
                     json!({"kind": "power", "change": "battery_low"}),
                 ));
+            }
+            if low(self.cfg.battery_shutdown_mv)
+                && let Some(sd) = self.shutdown.as_mut()
+                && sd.reason == "power_loss"
+                && !sd.prepared
+            {
+                sd.reason = "low_battery";
+                sd.at_ms = sd.at_ms.min(now_ms);
             }
         } else {
             self.cancel(&["power_loss"]);
@@ -323,7 +342,7 @@ impl Daemon {
                 && self.mode == Mode::Driving
                 && (prev_acc || !self.started)
             {
-                if self.settings.parking_enabled {
+                if self.settings.parking_enabled && !self.cfg.stock_recorder {
                     let d = self.settings.parking_delay_s;
                     self.mode = Mode::ParkingPending {
                         at_ms: now_ms + d * 1000,
@@ -628,6 +647,75 @@ mod tests {
             reason: "heat",
             deadline_ms: 3_000
         }));
+    }
+
+    /// `stock_power_off`: what the stock UI did with cardv recording: power loss, ignition off
+    /// (wired) and a low battery switch the camera off; it never parks.
+    #[test]
+    fn stock_recorder_with_power_off() {
+        let cfg = PowerConfig {
+            stock_recorder: true,
+            stock_power_off: true,
+            ..PowerConfig::default()
+        };
+        let new = || Daemon::new(Settings::default(), HeatConfig::default(), cfg.clone());
+        // USB bench (ACC never on): nothing for minutes.
+        let mut d = new();
+        let out = run(&mut d, 0, 300_000, power(true, false));
+        assert!(events(&out).is_empty(), "{:?}", events(&out));
+        // Power lost: a cranking dip is forgiven, a real loss switches off after the grace.
+        let out = d.sample(300_000, power(false, false));
+        assert_eq!(events(&out), vec!["power:shutdown_pending"]);
+        d.sample(301_000, power(true, false));
+        assert!(d.power(301_000).get("shutdown_in_s").is_none());
+        let out = run(&mut d, 302_000, 305_000, power(false, false));
+        assert!(out.contains(&Out::Prepare {
+            reason: "power_loss",
+            deadline_ms: 3_000
+        }));
+        // Ignition seen, then off: no parking (parking.enabled is ignored), shutdown after 10 s.
+        let mut d = new();
+        run(&mut d, 0, 5_000, power(true, true));
+        let out = d.sample(5_000, power(true, false));
+        assert_eq!(
+            events(&out),
+            vec!["power:acc_off", "power:shutdown_pending"]
+        );
+        let out = run(&mut d, 6_000, 16_000, power(true, false));
+        assert!(!d.parking());
+        assert!(out.contains(&Out::Prepare {
+            reason: "acc_off",
+            deadline_ms: 3_000
+        }));
+        // On battery and low: switch off at once instead of waiting out the grace.
+        let mut d = new();
+        run(&mut d, 0, 2_000, power(true, false));
+        let s = Sample {
+            vbat_mv: Some(3_300),
+            ..power(false, false)
+        };
+        let out = d.sample(2_000, s);
+        assert_eq!(
+            events(&out),
+            vec!["power:shutdown_pending", "power:battery_low"]
+        );
+        assert!(out.contains(&Out::Prepare {
+            reason: "low_battery",
+            deadline_ms: 3_000
+        }));
+        // Between the warning and the cut-off: the warning only, the grace stands.
+        let mut d = new();
+        let s = Sample {
+            vbat_mv: Some(3_450),
+            ..power(false, false)
+        };
+        let out = d.sample(0, s);
+        assert_eq!(
+            events(&out),
+            vec!["power:shutdown_pending", "power:battery_low"]
+        );
+        assert!(!out.iter().any(|o| matches!(o, Out::Prepare { .. })));
+        assert_eq!(d.power(0)["shutdown_reason"], "power_loss");
     }
 
     #[test]

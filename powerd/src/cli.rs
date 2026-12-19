@@ -115,10 +115,14 @@ pub fn main(args: &[String]) -> ExitCode {
                 "powerd: heat power-off above {} °C (NTC) for more than {} checks{}",
                 cfg.heat.shutdown_c,
                 cfg.heat.shutdown_samples,
-                if cfg.power.stock_recorder {
-                    "; stock recorder (Phase 1): no parking, ignition or power-loss shutdown"
-                } else {
-                    ""
+                match (cfg.power.stock_recorder, cfg.power.stock_power_off) {
+                    (true, false) => {
+                        "; stock recorder (Phase 1): no parking, ignition or power-loss shutdown"
+                    }
+                    (true, true) => {
+                        "; stock recorder (Phase 1): power-off on power loss, low battery and ignition off, no parking"
+                    }
+                    _ => "",
                 }
             );
             let mut watchdogs: Vec<Box<dyn Watchdog>> = Vec::new();
