@@ -51,6 +51,33 @@ pub mod chn {
     pub const JPEG_REAR: u32 = 7;
 }
 
+/// VENC channels this process created (bit per channel): tear-down touches only these. A
+/// call on a channel that does not exist is not reliably harmless in libmi_venc.
+static CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// VPE port 1 (large stills) enabled by this process.
+static PORT1: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Step tracing for tear-down and bring-up (`RECORDERD_TRACE=1`), to place a crash.
+pub fn trace(step: &str) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("RECORDERD_TRACE").is_some()) {
+        eprintln!("trace: {step}");
+    }
+}
+
+fn mark_created(chn: u32, on: bool) {
+    use std::sync::atomic::Ordering;
+    if on {
+        CREATED.fetch_or(1 << chn, Ordering::SeqCst);
+    } else {
+        CREATED.fetch_and(!(1 << chn), Ordering::SeqCst);
+    }
+}
+
+fn is_created(chn: u32) -> bool {
+    CREATED.load(std::sync::atomic::Ordering::SeqCst) & (1 << chn) != 0
+}
+
 /// Size of the large-still port (VPE port 1).
 pub const LARGE: (u16, u16) = (1280, 720);
 /// JPEG quality (cardv: 50 for stills, 60 for thumbnails).
@@ -93,6 +120,8 @@ pub struct FrontConfig {
     pub nr3d: i32,
     /// IQ (`api.bin`) file loaded into the ISP; `None` keeps the driver's default tuning.
     pub iq_file: Option<PathBuf>,
+    /// JPEG channels for stills (and VPE port 1).
+    pub stills: bool,
 }
 
 impl FrontConfig {
@@ -148,6 +177,7 @@ impl Default for FrontConfig {
             flip: false,
             nr3d: 1,
             iq_file: Some(PathBuf::from("/bootconfig/iqfile/imx415_api.bin")),
+            stills: true,
         }
     }
 }
@@ -167,6 +197,8 @@ pub struct RearConfig {
     pub main: Rate,
     /// Mirror (cardv records the rear mirrored, like a rear-view mirror).
     pub mirror: bool,
+    /// JPEG channel for stills.
+    pub stills: bool,
 }
 
 impl Default for RearConfig {
@@ -184,6 +216,7 @@ impl Default for RearConfig {
                 qp: (20, 44),
             },
             mirror: true,
+            stills: true,
         }
     }
 }
@@ -287,10 +320,12 @@ fn jpeg_chn(w: u16, h: u16, fps: u32) -> VencChn {
 /// it, `jpeg.rs`). Errors are logged: a missing JPEG channel costs stills only.
 fn add_jpeg(a: &Api, chn: u32, src: ChnPort, w: u16, h: u16, fps: u32) {
     let c = jpeg_chn(w, h, fps);
+    trace(&format!("jpeg {chn} create"));
     // SAFETY: valid attribute structure.
     let r = check("MI_VENC_CreateChn (JPEG)", unsafe {
         (a.MI_VENC_CreateChn)(chn, &c)
     })
+    .inspect(|()| mark_created(chn, true))
     .and_then(|()| venc_port(a, chn))
     .and_then(|dst| {
         // SAFETY: valid ports.
@@ -307,10 +342,12 @@ fn add_jpeg(a: &Api, chn: u32, src: ChnPort, w: u16, h: u16, fps: u32) {
 /// Creates an H.265 channel, binds `src` to it and starts it.
 fn start_venc(a: &Api, chn: u32, src: ChnPort, w: u16, h: u16, r: &Rate) -> io::Result<()> {
     let c = h265_chn(w, h, r);
+    trace(&format!("venc {chn} create"));
     // SAFETY: valid attribute structure (layout checked on the camera).
     check("MI_VENC_CreateChn", unsafe {
         (a.MI_VENC_CreateChn)(chn, &c)
     })?;
+    mark_created(chn, true);
     let dst = venc_port(a, chn)?;
     // SAFETY: valid ports.
     check("MI_SYS_BindChnPort2 → VENC", unsafe {
@@ -324,14 +361,21 @@ fn start_venc(a: &Api, chn: u32, src: ChnPort, w: u16, h: u16, r: &Rate) -> io::
 
 /// Stops and destroys an H.265 channel bound from `src` (errors ignored: tear-down).
 fn stop_venc(a: &Api, chn: u32, src: ChnPort) {
-    // SAFETY: plain calls; failures only mean the object was not there.
+    if !is_created(chn) {
+        return;
+    }
+    trace(&format!("venc {chn} stop"));
+    // SAFETY: plain calls on a channel this process created.
     unsafe {
         (a.MI_VENC_StopRecvPic)(chn);
+        trace(&format!("venc {chn} unbind"));
         if let Ok(dst) = venc_port(a, chn) {
             (a.MI_SYS_UnBindChnPort)(&src, &dst);
         }
+        trace(&format!("venc {chn} destroy"));
         (a.MI_VENC_DestroyChn)(chn);
     }
+    mark_created(chn, false);
 }
 
 /// Changes the rate control of a running channel (bitrate, fps, GOP, CBR/VBR, QP range).
@@ -615,33 +659,38 @@ fn start_front_inner(a: &Api, cfg: &FrontConfig) -> io::Result<()> {
         start_venc(a, venc, vpe_out(p), w, h, &r)?;
     }
     // Stills: never fatal.
-    add_jpeg(
-        a,
-        chn::JPEG_PHOTO,
-        vpe_out(0),
-        cfg.width,
-        cfg.height,
-        cfg.fps,
-    );
-    if let Some((w, h, _)) = cfg.low {
-        add_jpeg(a, chn::JPEG_SMALL, vpe_out(2), w, h, cfg.fps);
-    }
-    let large = VpePort {
-        size: super::types::Size {
-            w: LARGE.0,
-            h: LARGE.1,
-        },
-        pixfmt: pixfmt::YUV420SP,
-        ..VpePort::default()
-    };
-    // SAFETY: valid structure, plain calls.
-    let port1 = unsafe {
-        check("MI_VPE_SetPortMode 1", (a.MI_VPE_SetPortMode)(0, 1, &large))
-            .and_then(|()| check("MI_VPE_EnablePort 1", (a.MI_VPE_EnablePort)(0, 1)))
-    };
-    match port1 {
-        Ok(()) => add_jpeg(a, chn::JPEG_LARGE, vpe_out(1), LARGE.0, LARGE.1, cfg.fps),
-        Err(e) => eprintln!("recorderd: large-still port: {e}"),
+    if cfg.stills {
+        add_jpeg(
+            a,
+            chn::JPEG_PHOTO,
+            vpe_out(0),
+            cfg.width,
+            cfg.height,
+            cfg.fps,
+        );
+        if let Some((w, h, _)) = cfg.low {
+            add_jpeg(a, chn::JPEG_SMALL, vpe_out(2), w, h, cfg.fps);
+        }
+        let large = VpePort {
+            size: super::types::Size {
+                w: LARGE.0,
+                h: LARGE.1,
+            },
+            pixfmt: pixfmt::YUV420SP,
+            ..VpePort::default()
+        };
+        // SAFETY: valid structure, plain calls.
+        let port1 = unsafe {
+            check("MI_VPE_SetPortMode 1", (a.MI_VPE_SetPortMode)(0, 1, &large))
+                .and_then(|()| check("MI_VPE_EnablePort 1", (a.MI_VPE_EnablePort)(0, 1)))
+        };
+        if port1.is_ok() {
+            PORT1.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        match port1 {
+            Ok(()) => add_jpeg(a, chn::JPEG_LARGE, vpe_out(1), LARGE.0, LARGE.1, cfg.fps),
+            Err(e) => eprintln!("recorderd: large-still port: {e}"),
+        }
     }
     Ok(())
 }
@@ -681,15 +730,22 @@ pub fn stop_front(a: &Api) {
     stop_venc(a, chn::FRONT_MAIN, vpe_out(0));
     // SAFETY: plain calls; failures only mean the object was not there.
     unsafe {
+        trace("vpe ports off");
         (a.MI_VPE_DisablePort)(0, 2);
-        (a.MI_VPE_DisablePort)(0, 1);
+        if PORT1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            (a.MI_VPE_DisablePort)(0, 1);
+        }
         (a.MI_VPE_DisablePort)(0, 0);
+        trace("vif → vpe unbind");
         (a.MI_SYS_UnBindChnPort)(&FRONT_VIF, &FRONT_VPE_IN);
+        trace("vpe stop/destroy");
         (a.MI_VPE_StopChannel)(0);
         (a.MI_VPE_DestroyChannel)(0);
+        trace("front vif/snr off");
         (a.MI_VIF_DisableChnPort)(0, 0);
         (a.MI_VIF_DisableDev)(0);
         (a.MI_SNR_Disable)(0);
+        trace("front stopped");
     }
 }
 
@@ -740,7 +796,9 @@ fn start_rear_inner(a: &Api, cfg: &RearConfig) -> io::Result<()> {
         )?;
     }
     start_venc(a, chn::REAR_MAIN, divp, cfg.width, cfg.height, &cfg.main)?;
-    add_jpeg(a, chn::JPEG_REAR, divp, cfg.width, cfg.height, fps);
+    if cfg.stills {
+        add_jpeg(a, chn::JPEG_REAR, divp, cfg.width, cfg.height, fps);
+    }
     Ok(())
 }
 
@@ -751,12 +809,16 @@ pub fn stop_rear(a: &Api) {
     stop_venc(a, chn::REAR_MAIN, divp);
     // SAFETY: plain calls; failures only mean the object was not there.
     unsafe {
+        trace("rear vif → divp unbind");
         (a.MI_SYS_UnBindChnPort)(&REAR_VIF, &divp);
+        trace("rear divp stop/destroy");
         (a.MI_DIVP_StopChn)(REAR_DIVP);
         (a.MI_DIVP_DestroyChn)(REAR_DIVP);
+        trace("rear vif/snr off");
         (a.MI_VIF_DisableChnPort)(8, 0);
         (a.MI_VIF_DisableDev)(2);
         (a.MI_SNR_Disable)(1);
+        trace("rear stopped");
     }
 }
 

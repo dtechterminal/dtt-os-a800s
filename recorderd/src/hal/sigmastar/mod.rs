@@ -52,6 +52,8 @@ pub struct BackendConfig {
     pub front: FrontConfig,
     /// Rear camera (always brought up with the front, D18).
     pub rear: RearConfig,
+    /// Burn-in through MI_RGN (`hw-test --no-osd` turns it off for fault isolation).
+    pub osd: bool,
 }
 
 impl Default for BackendConfig {
@@ -60,6 +62,7 @@ impl Default for BackendConfig {
             lib_dir: dl::DEFAULT_LIB_DIR.into(),
             front: FrontConfig::default(),
             rear: RearConfig::default(),
+            osd: true,
         }
     }
 }
@@ -144,13 +147,17 @@ impl Backend {
         if let Some(e) = &rear_error {
             eprintln!("recorderd: rear camera: {e}");
         }
-        let osd = rgn::Osd::start(
-            a,
-            rgn::front_target(cfg.front.width, cfg.front.height),
-            rear_error.is_none().then(|| rear_target(&cfg.rear)),
-        )
-        .map_err(|e| eprintln!("recorderd: burn-in unavailable: {e}"))
-        .ok();
+        let osd = if cfg.osd {
+            rgn::Osd::start(
+                a,
+                rgn::front_target(cfg.front.width, cfg.front.height),
+                rear_error.is_none().then(|| rear_target(&cfg.rear)),
+            )
+            .map_err(|e| eprintln!("recorderd: burn-in unavailable: {e}"))
+            .ok()
+        } else {
+            None
+        };
         let iq_file = cfg.front.iq_file.clone();
         let b = Arc::new(Self {
             api: a,
@@ -268,10 +275,14 @@ impl Backend {
         if let Some(o) = &self.osd {
             o.stop();
         }
+        pipeline::trace("backend stop: rear");
         pipeline::stop_rear(self.api);
+        pipeline::trace("backend stop: front");
         pipeline::stop_front(self.api);
+        pipeline::trace("MI_SYS_Exit");
         // SAFETY: plain call, after every channel is gone.
         unsafe { (self.api.MI_SYS_Exit)() };
+        pipeline::trace("backend stopped");
     }
 }
 

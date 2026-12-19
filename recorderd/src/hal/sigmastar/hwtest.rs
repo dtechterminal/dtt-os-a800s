@@ -60,7 +60,7 @@ const SOC_TEMP: &str = "/sys/class/mstar/msys/TEMP_R";
 const NTC: &str = "/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC";
 
 /// Runs the bench test.
-pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
+pub fn run(cfg: BackendConfig, seconds: u64, out: &Path, mic: bool) -> io::Result<Value> {
     std::fs::create_dir_all(out)?;
     let clock = SystemClock::default();
     let t_start = Instant::now();
@@ -103,7 +103,12 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
     // The microphone (its own stop flag: AiSource wants a 'static one).
     let mic_stop: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
     let mic_stats = Arc::new(Mutex::new(Stats::default()));
-    let mic = match super::audio::start(backend.api()) {
+    let started = if mic {
+        super::audio::start(backend.api())
+    } else {
+        Err(io::Error::other("--no-mic"))
+    };
+    let mic = match started {
         Ok(()) => {
             let clock: Arc<dyn crate::hal::Clock> = Arc::new(SystemClock::default());
             let mut src = super::AiSource::new(backend.api(), clock, mic_stop);
@@ -153,7 +158,7 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
     let mono_now = clock.mono_us();
     // One still per size and camera, as the engine would ask (`<out>/still-*.jpg`).
     let mut stills = Vec::new();
-    {
+    if backend.config().front.stills {
         use crate::hal::{JpegEncoder as _, JpegSize};
         use dtt_core::media::Camera;
         let mut j = backend.jpeg();
@@ -175,6 +180,7 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
             });
         }
     }
+    super::pipeline::trace("hw-test: stopping readers");
     stop.store(true, Ordering::Relaxed);
     let mut errors = Vec::new();
     for t in threads {
@@ -191,6 +197,7 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
         Some(Ok(Err(e))) => Some(e.to_string()),
         Some(Err(_)) => Some("microphone thread panicked".to_owned()),
     };
+    super::pipeline::trace("hw-test: mic stop");
     super::audio::stop(backend.api());
     let m = mic_stats.lock().expect("stats").clone();
     let mic = json!({
@@ -200,6 +207,7 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
         "pts_span_s": m.last_pts.saturating_sub(m.first_pts.unwrap_or(0)) as f64 / 1e6,
         "error": mic_error,
     });
+    super::pipeline::trace("hw-test: readers joined");
     let rear_error = backend.rear_error.lock().expect("rear").clone();
     let iq = backend.iq.lock().expect("iq").clone();
     backend.stop();
@@ -222,6 +230,7 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
             })
         })
         .collect();
+    super::pipeline::trace("hw-test: report");
     let busy = (t1 - t0).saturating_sub(i1 - i0) as f64 / (t1 - t0).max(1) as f64;
     let proc_cpu = (u1.user_s - u0.user_s) + (u1.sys_s - u0.sys_s);
     Ok(json!({

@@ -11,7 +11,8 @@
 //! recorderd recover --sd DIR
 //! recorderd verify-log --data DIR
 //! recorderd mi-probe [--lib DIR] [--sys-init]      (feature `sigmastar`, read-only)
-//! recorderd hw-test [--seconds N] [--out DIR] [--lib DIR] [--no-iq]   (feature `sigmastar`)
+//! recorderd hw-test [--seconds N] [--out DIR] [--lib DIR] [--no-iq] [--no-osd] [--no-jpeg]
+//!                   [--no-mic]                                      (feature `sigmastar`)
 //! recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S]
 //!                   [--seconds N] [--out DIR] [--lib DIR]           (feature `sigmastar`)
 //! recorderd ab-crops [--in DIR] [--frame N] [--width W] [--height H]   (on the Mac)
@@ -147,16 +148,26 @@ fn main() -> ExitCode {
             if let Some(l) = a.value("--lib") {
                 cfg.lib_dir = l.into();
             }
-            if a.0.iter().any(|x| x == "--no-iq") {
+            let flag = |f: &str| a.0.iter().any(|x| x == f);
+            if flag("--no-iq") {
                 cfg.front.iq_file = None;
             }
+            // Fault isolation: leave out the burn-in, the JPEG channels, the microphone.
+            cfg.osd = !flag("--no-osd");
+            cfg.front.stills = !flag("--no-jpeg");
+            cfg.rear.stills = !flag("--no-jpeg");
             let secs = a
                 .value("--seconds")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(10);
             let out = a.value("--out").unwrap_or_else(|| "/tmp/hw-test".into());
-            recorderd::hal::sigmastar::hwtest::run(cfg, secs, std::path::Path::new(&out))
-                .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+            recorderd::hal::sigmastar::hwtest::run(
+                cfg,
+                secs,
+                std::path::Path::new(&out),
+                !flag("--no-mic"),
+            )
+            .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
         }
         "recover" => match a.value("--sd") {
             Some(sd) => recorderd::recovery::recover_card(&PathBuf::from(sd))
