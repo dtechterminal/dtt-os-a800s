@@ -30,9 +30,16 @@ hkdf = { version = "0.13.0", optional = true }
 # Wipes the device key seed read from /data (already in the lockfile through dtt-core).
 zeroize = "1.9.2"
 
+# Build-time rasterisation of the burn-in glyphs and logo (feature `sigmastar`, build.rs);
+# the same versions the shell uses, latest on crates.io 19 Dec 2026.
+[build-dependencies]
+ab_glyph = { version = "0.2.33", optional = true }
+svgtypes = { version = "0.16.2", optional = true }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"], optional = true }
+
 [features]
 default = []
 # S7: per-fragment ChaCha20-Poly1305 for clips (design prototype, off by default).
 encryption = ["dep:chacha20poly1305", "dep:hkdf"]
 # The SigmaStar MI backend: dlopens the camera's MI libraries (README, "SigmaStar integration").
-sigmastar = []
+sigmastar = ["dep:ab_glyph", "dep:svgtypes", "dep:tiny-skia"]

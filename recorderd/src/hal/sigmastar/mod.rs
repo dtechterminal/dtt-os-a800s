@@ -21,7 +21,7 @@ use dtt_core::media::Camera;
 
 use crate::hal::{
     AudioConfig, AudioFrame, AudioSource, CameraTuning, Clock, EncoderControl, EncoderTuning,
-    JpegEncoder, JpegSize, StreamId, StreamKind, VideoSource,
+    JpegEncoder, JpegSize, OverlayFrame, StreamId, StreamKind, VideoSource,
 };
 
 pub mod ab;
@@ -29,8 +29,10 @@ pub mod api;
 pub mod dl;
 pub mod hwtest;
 pub mod isp;
+pub mod osd;
 pub mod pipeline;
 pub mod probe;
+pub mod rgn;
 pub mod types;
 pub mod venc;
 
@@ -71,6 +73,8 @@ pub struct Backend {
     pristine: Mutex<Option<isp::Pristine>>,
     /// The last tuning asked for (re-applied once the ISP tables are known).
     tuning: Mutex<Option<CameraTuning>>,
+    /// The burn-in (`None` if MI_RGN could not start: the video is then recorded clean).
+    pub osd: Option<rgn::Osd>,
 }
 
 /// Processes other than this one that have an MI device (`/dev/mi_*`) open, as
@@ -136,6 +140,13 @@ impl Backend {
         if let Some(e) = &rear_error {
             eprintln!("recorderd: rear camera: {e}");
         }
+        let osd = rgn::Osd::start(
+            a,
+            rgn::front_target(cfg.front.width, cfg.front.height),
+            rear_error.is_none().then(|| rear_target(&cfg.rear)),
+        )
+        .map_err(|e| eprintln!("recorderd: burn-in unavailable: {e}"))
+        .ok();
         let iq_file = cfg.front.iq_file.clone();
         let b = Arc::new(Self {
             api: a,
@@ -144,6 +155,7 @@ impl Backend {
             iq: Mutex::new(None),
             pristine: Mutex::new(None),
             tuning: Mutex::new(None),
+            osd,
         });
         if let Some(path) = iq_file {
             let b2 = b.clone();
@@ -243,6 +255,10 @@ impl Backend {
 
     /// Stops everything (process exit, `prepare_shutdown`): front and rear together.
     pub fn stop(&self) {
+        // Regions go before the channels they sit on (CAMERA-ISSUES R5: mi_rgn).
+        if let Some(o) = &self.osd {
+            o.stop();
+        }
         pipeline::stop_rear(self.api);
         pipeline::stop_front(self.api);
         // SAFETY: plain call, after every channel is gone.
@@ -290,6 +306,11 @@ pub fn nr3d_level(denoise: u8) -> i32 {
         25..=50 => 1,
         d => 1 + ((i32::from(d.min(100)) - 50) * 6 + 25) / 50,
     }
+}
+
+/// The rear main stream's output, for the burn-in.
+fn rear_target(r: &RearConfig) -> rgn::Target {
+    rgn::rear_target(pipeline::REAR_DIVP, r.width, r.height)
 }
 
 /// Rate control and channel restart.
@@ -378,7 +399,10 @@ impl EncoderControl for VencControl {
     fn restart(&mut self, stream: StreamId) -> io::Result<()> {
         let b = &self.0;
         let cfg = b.config();
-        match stream.camera {
+        if let Some(o) = &b.osd {
+            o.suspend(stream.camera);
+        }
+        let r = match stream.camera {
             Camera::Front => {
                 pipeline::stop_front(b.api);
                 pipeline::start_front(b.api, &cfg.front)
@@ -389,6 +413,20 @@ impl EncoderControl for VencControl {
                 *b.rear_error.lock().expect("rear") = r.as_ref().err().map(|e| e.to_string());
                 r
             }
+        };
+        if let (Some(o), Ok(())) = (&b.osd, &r) {
+            let t = match stream.camera {
+                Camera::Front => rgn::front_target(cfg.front.width, cfg.front.height),
+                Camera::Rear => rear_target(&cfg.rear),
+            };
+            o.resume(stream.camera, t);
+        }
+        r
+    }
+
+    fn overlay(&mut self, f: &OverlayFrame) {
+        if let Some(o) = &self.0.osd {
+            o.post(f);
         }
     }
 }

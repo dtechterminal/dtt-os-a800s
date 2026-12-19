@@ -1728,6 +1728,18 @@ impl Engine {
 
     fn on_tick(&mut self) {
         self.check_streams();
+        if self.recording {
+            let has_fix = self.gps.has_fix();
+            let frame = crate::hal::OverlayFrame {
+                burnin: self.settings.burnin(),
+                local_s: self.clock.valid().then(|| {
+                    self.clock.utc_us_at(self.now).div_euclid(1_000_000) + self.persist.utc_offset_s
+                }),
+                speed_mps: self.gps.speed_mps.filter(|_| has_fix),
+                position: self.gps.lat.zip(self.gps.lon).filter(|_| has_fix),
+            };
+            self.encoder.overlay(&frame);
+        }
         if self.recording && self.now.saturating_sub(self.last_space_check) >= 10_000_000 {
             self.ensure_space(false);
         }

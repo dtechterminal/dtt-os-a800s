@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::gsensor::Sensitivity;
-use crate::hal::{AntiFlicker, CameraTuning, EncoderTuning, PictureTuning, RateControl, StreamId};
+use crate::hal::{
+    AntiFlicker, Background, BurnIn, CameraTuning, DateStyle, EncoderTuning, PictureTuning,
+    RateControl, StreamId,
+};
 
 /// Settings values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,7 +104,7 @@ pub struct Settings {
     pub burnin_gps: bool,
     /// `translucent`, `solid` or `none` (text with a thin dark outline).
     pub burnin_background: String,
-    /// `ymd` (2026-12-19), `dmy` (19/12/2026) or `mdy` (12/19/2026).
+    /// `text` (Sat 19 Dec 2026), `ymd` (2026-12-19), `dmy` (19/12/2026) or `mdy`.
     pub burnin_date_format: String,
     /// `24h` (21:24:36) or `12h` (9:24:36 PM).
     pub burnin_time_format: String,
@@ -147,7 +150,7 @@ impl Default for Settings {
             burnin_speed: false,
             burnin_gps: false,
             burnin_background: "translucent".into(),
-            burnin_date_format: "ymd".into(),
+            burnin_date_format: "text".into(),
             burnin_time_format: "24h".into(),
             burnin_speed_unit: "kmh".into(),
         }
@@ -440,6 +443,7 @@ static SPECS: &[Spec] = &[
         "Burn-in",
         "Date format",
         Kind::StrSet(&[
+            ("text", "Sat 19 Dec 2026"),
             ("ymd", "2026-12-19"),
             ("dmy", "19/12/2026"),
             ("mdy", "12/19/2026"),
@@ -762,6 +766,29 @@ impl Settings {
             front_mirror: self.front_mirror,
             front_flip: self.front_flip,
             rear_mirror: self.rear_mirror,
+        }
+    }
+
+    /// What is burned into the video.
+    pub fn burnin(&self) -> BurnIn {
+        BurnIn {
+            logo: self.burnin_logo,
+            datetime: self.burnin_datetime,
+            speed: self.burnin_speed,
+            gps: self.burnin_gps,
+            background: match self.burnin_background.as_str() {
+                "solid" => Background::Solid,
+                "none" => Background::None,
+                _ => Background::Translucent,
+            },
+            date: match self.burnin_date_format.as_str() {
+                "ymd" => DateStyle::Ymd,
+                "dmy" => DateStyle::Dmy,
+                "mdy" => DateStyle::Mdy,
+                _ => DateStyle::Text,
+            },
+            time_12h: self.burnin_time_format == "12h",
+            mph: self.burnin_speed_unit == "mph",
         }
     }
 

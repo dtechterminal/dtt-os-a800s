@@ -241,6 +241,70 @@ pub trait EncoderControl: Send {
     fn tune(&mut self, _t: &CameraTuning) -> Vec<(String, String)> {
         Vec::new()
     }
+    /// Updates the burned-in overlay (called once a second while recording). The default
+    /// (simulation) draws nothing.
+    fn overlay(&mut self, _f: &OverlayFrame) {}
+}
+
+/// Background of the burned-in elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    /// Black at about 10/15 alpha (Dots).
+    Translucent,
+    /// Opaque black.
+    Solid,
+    /// No card: text with a thin dark outline.
+    None,
+}
+
+/// Date style of the stamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DateStyle {
+    /// 2026-12-19
+    Ymd,
+    /// 19/12/2026
+    Dmy,
+    /// 12/19/2026
+    Mdy,
+    /// Sat 19 Dec 2026 (the Dots render)
+    Text,
+}
+
+/// What is burned into the main streams (each element its own setting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct BurnIn {
+    /// DTT logo.
+    pub logo: bool,
+    /// Date and time.
+    pub datetime: bool,
+    /// Speed.
+    pub speed: bool,
+    /// GPS coordinates.
+    pub gps: bool,
+    /// Card style.
+    pub background: Background,
+    /// Date style.
+    pub date: DateStyle,
+    /// 12-hour clock with AM/PM.
+    pub time_12h: bool,
+    /// Miles per hour instead of km/h.
+    pub mph: bool,
+}
+
+/// One second of overlay content.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct OverlayFrame {
+    /// Elements and styles.
+    pub burnin: BurnIn,
+    /// Local wall time, Unix seconds already shifted by the UTC offset; `None` while the
+    /// clock is not set (the stamp then shows no date rather than a wrong one).
+    pub local_s: Option<i64>,
+    /// Ground speed, m/s (`None` without a fix).
+    pub speed_mps: Option<f64>,
+    /// Latitude, longitude in degrees (`None` without a fix).
+    pub position: Option<(f64, f64)>,
 }
 
 /// Encoder settings of one stream.

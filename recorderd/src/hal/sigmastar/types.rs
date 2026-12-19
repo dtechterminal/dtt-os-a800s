@@ -669,6 +669,109 @@ pub struct IspExpoLimit {
     pub max_isp_gain: u32,
 }
 
+// ---- RGN (on-screen display regions) -----------------------------------------------------
+// After divinus `i6_rgn.h`.
+
+/// Region pixel formats (`MI_RGN_PixelFormat_e`).
+pub mod rgn_pixfmt {
+    /// 16 bit, 1 bit alpha.
+    pub const ARGB1555: u32 = 0;
+    /// 16 bit, 4 bit alpha: what recorderd draws.
+    pub const ARGB4444: u32 = 1;
+}
+
+/// Width and height of a region (32-bit fields, unlike [`Size`]).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RgnSize {
+    /// Width.
+    pub w: u32,
+    /// Height.
+    pub h: u32,
+}
+
+/// A region (`MI_RGN_Create`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RgnAttr {
+    /// 0 = OSD, 1 = cover.
+    pub kind: u32,
+    /// [`rgn_pixfmt`].
+    pub pixfmt: u32,
+    /// Canvas size.
+    pub size: RgnSize,
+}
+
+/// A bitmap handed to `MI_RGN_SetBitMap` (copied by the driver).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct RgnBitmap {
+    /// [`rgn_pixfmt`].
+    pub pixfmt: u32,
+    /// Size.
+    pub size: RgnSize,
+    /// Pixels.
+    pub data: *const c_void,
+}
+
+/// Luma inversion of an OSD (unused, zero).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RgnInvert {
+    /// On.
+    pub on: i32,
+    /// Invert below the threshold instead of above.
+    pub below: i32,
+    /// Luma threshold.
+    pub threshold: u32,
+    /// Block width.
+    pub div_w: u16,
+    /// Block height.
+    pub div_h: u16,
+}
+
+/// How a region shows on one channel (`MI_RGN_AttachToChn`, OSD variant of the union; the
+/// cover variant is smaller).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RgnChnAttr {
+    /// Shown.
+    pub show: i32,
+    /// Top-left x.
+    pub x: u32,
+    /// Top-left y.
+    pub y: u32,
+    /// Layer (higher on top).
+    pub layer: u32,
+    /// Use `alpha` for the whole region instead of the pixels' own alpha.
+    pub const_alpha: i32,
+    /// Background / foreground alpha (ARGB1555), or the constant alpha.
+    pub alpha: [u8; 2],
+    /// Padding.
+    pub pad: [u8; 2],
+    /// Inversion.
+    pub invert: RgnInvert,
+}
+
+/// One palette entry (`MI_RGN_Init`; used by the indexed formats only).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RgnColor {
+    /// Alpha.
+    pub a: u8,
+    /// Red.
+    pub r: u8,
+    /// Green.
+    pub g: u8,
+    /// Blue.
+    pub b: u8,
+}
+
+/// The palette `MI_RGN_Init` takes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct RgnPalette(pub [RgnColor; 256]);
+
 #[cfg(target_pointer_width = "32")]
 const _: () = {
     use std::mem::size_of;
@@ -693,4 +796,8 @@ const _: () = {
     assert!(size_of::<VencStat>() == 40);
     assert!(size_of::<VencJpegParam>() == 136);
     assert!(size_of::<IspExpoLimit>() == 32);
+    assert!(size_of::<RgnAttr>() == 16);
+    assert!(size_of::<RgnBitmap>() == 16);
+    assert!(size_of::<RgnChnAttr>() == 40);
+    assert!(size_of::<RgnPalette>() == 1024);
 };

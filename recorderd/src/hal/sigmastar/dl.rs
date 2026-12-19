@@ -34,6 +34,7 @@ pub const LIBS: &[&str] = &[
     "libmi_venc.so",
     "libmi_ai.so",
     "libmi_disp.so",
+    "libmi_rgn.so",
 ];
 
 /// One opened library. Never closed: the MI libraries keep threads and device descriptors

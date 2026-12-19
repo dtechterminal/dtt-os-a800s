@@ -439,7 +439,7 @@ const REAR_VIF: ChnPort = ChnPort {
     chn: 8,
     port: 0,
 };
-const REAR_DIVP: u32 = 1;
+pub const REAR_DIVP: u32 = 1;
 
 fn vpe_out(port_no: u32) -> ChnPort {
     port(module::VPE, 0, 0, port_no)
