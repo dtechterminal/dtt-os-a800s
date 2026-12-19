@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use super::api::{Api, check};
 use super::osd::{self, Bitmap, Scale};
 use super::types::{
-    ChnPort, RgnAttr, RgnBitmap, RgnChnAttr, RgnColor, RgnPalette, RgnSize, module, rgn_pixfmt,
+    ChnPort, RgnAttr, RgnBitmap, RgnChnAttr, RgnColor, RgnPalette, RgnSize, rgn_mod, rgn_pixfmt,
 };
 use crate::hal::{BurnIn, OverlayFrame};
 use dtt_core::media::Camera;
@@ -375,7 +375,7 @@ impl Osd {
 pub fn front_target(width: u16, height: u16) -> Target {
     Target {
         dest: ChnPort {
-            module: module::VPE,
+            module: rgn_mod::VPE,
             dev: 0,
             chn: 0,
             port: 0,
@@ -389,7 +389,7 @@ pub fn front_target(width: u16, height: u16) -> Target {
 pub fn rear_target(divp_chn: u32, width: u16, height: u16) -> Target {
     Target {
         dest: ChnPort {
-            module: module::DIVP,
+            module: rgn_mod::DIVP,
             dev: 0,
             chn: divp_chn,
             port: 0,
@@ -402,6 +402,15 @@ pub fn rear_target(divp_chn: u32, width: u16, height: u16) -> Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn targets_use_the_rgn_module_ids() {
+        // MI_RGN's own numbering (VPE 0, DIVP 1), not the system module ids (7, 12).
+        let f = front_target(3840, 2160).dest;
+        assert_eq!((f.module, f.dev, f.chn, f.port), (0, 0, 0, 0));
+        let r = rear_target(3, 1920, 1080).dest;
+        assert_eq!((r.module, r.dev, r.chn, r.port), (1, 0, 3, 0));
+    }
 
     #[test]
     fn pad_anchors_to_the_corner() {

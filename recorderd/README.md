@@ -107,9 +107,14 @@ Directories are synced after create, rename and delete.
 **Recovery** (`recovery.rs`, at every start and on card insertion) walks every clip: box sizes,
 `moof` structure, increasing `mfhd` sequence, `trun` data offsets inside the `mdat`, and every
 H.265 sample's NAL length chain and NAL header (zero-filled data fails), then `ftruncate`s to the
-last complete fragment. Files without a complete init segment are deleted. Half-finished Event
+last complete fragment. Files without a complete init segment are deleted. Only recorderd's own
+clips are touched: a file that does not start with recorderd's `ftyp` (`iso5`, or a prefix of it)
+is counted as `foreign` and left alone. Stock cardv writes the same names into the same folders,
+and before this check recovery deleted its clips (CAMERA-ISSUES R12). Half-finished Event
 moves (front moved, rear not) are completed. Pending Incident journals are completed and signed.
-Each repair is one `recover` activity entry.
+Each repair is one `recover` activity entry. Recovery reads every recorderd clip in full before
+the streams are read, so its time is missing from the first clip. It is logged ("card recovery:
+N clips … ms"). Bounding it to the clips that can have been open at a cut is an open item (R12).
 
 **I/O priorities** (`sys::set_io_priority`, Linux `ioprio_set`): engine realtime class level 4
 (falls back to best effort 0), hasher best effort 7, other threads unchanged.
@@ -450,9 +455,11 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
   redraws when the text changes (once a second). A region grows to the largest card seen and is
   recreated only on growth or a settings change. Regions are removed before their channel stops
   or restarts (CAMERA-ISSUES R5) and come back after; any RGN failure loses the burn-in only.
-- **To measure on the camera**: the RGN structure sizes, x/y alignment rules (x is kept a
-  multiple of 16, y even), region count and size limits per channel, and the CPU cost of a
-  4K redraw. The performance overlay (G-circle, lap timer) is not built yet.
+- **Targets** use MI_RGN's own module numbering (`types::rgn_mod`: VPE 0, DIVP 1, LDC 2), not
+  the system ids used for binds. With the system ids every attach failed with 0xa0032003
+  ("Get ch port List fail", CAMERA-ISSUES R10). The fix is not yet on the camera.
+- **To measure on the camera**: that the attach works, the x/y alignment rules (x is kept a
+  multiple of 16, y even), and the CPU cost of a 4K redraw. The performance overlay (G-circle, lap timer) is not built yet.
 - **Never after a killed cardv in the same boot** (CAMERA-ISSUES R8): the first bench run with
   regions (run20) hit a kernel BUG in mi_rgn and the board reset. Burn-in is tested only in a
   boot where cardv never ran: a lab image built with `DTT_LAB_RECORDER=1` (os/README.md "Debug

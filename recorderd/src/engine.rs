@@ -613,7 +613,15 @@ impl Engine {
         if !self.sd_present {
             return Ok(());
         }
+        let t0 = std::time::Instant::now();
         let report = crate::recovery::recover_card(&root)?;
+        // Recovery reads every recorderd clip on the card in full (R12): log its cost.
+        eprintln!(
+            "recorderd: card recovery: {} clips, {} not recorderd's (left alone), {} ms",
+            report.scanned,
+            report.foreign,
+            t0.elapsed().as_millis()
+        );
         let completed = crate::incident::complete_pending(&root, &self.key, self.clock.as_ref())?;
         let at = self.now_str();
         let valid = self.clock.valid();

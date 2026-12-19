@@ -699,6 +699,21 @@ pub struct AiAttr {
 // ---- RGN (on-screen display regions) -----------------------------------------------------
 // After divinus `i6_rgn.h`.
 
+/// Module ids in a region's target (`MI_RGN_ChnPort_t`). Infinity6 MI_RGN numbers its own
+/// targets instead of using [`module`]: divinus `i6_hal.c` attaches with `.module = 0` for
+/// the VPE, and mi_rgn's capability dump lists VPE, DIVP and LDC in that order. With
+/// [`module::VPE`] (7) every attach failed with 0xa0032003 and the kernel logged
+/// "_mi_rgn_drv_window_create … Get ch port List fail" (CAMERA-ISSUES R10). The newer
+/// Infinity6C/M6 headers use the [`module`] ids here, which is why they look alike.
+pub mod rgn_mod {
+    /// VPE output port.
+    pub const VPE: u32 = 0;
+    /// DIVP channel (port 0 only).
+    pub const DIVP: u32 = 1;
+    /// LDC channel (port 0 only).
+    pub const LDC: u32 = 2;
+}
+
 /// Region pixel formats (`MI_RGN_PixelFormat_e`).
 pub mod rgn_pixfmt {
     /// 16 bit, 1 bit alpha.
