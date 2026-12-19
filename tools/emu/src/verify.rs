@@ -1015,6 +1015,27 @@ pub fn run(o: &Opts) -> Result<Report, String> {
             &format!("{vf}\n{voice_log}"),
         );
     }
+    // speedcamd (speedcam/README.md): delayed tier, so up by now; idle without a list and
+    // without the GPS mux (no /tmp/gps.sock here), never in a restart loop, as user speedcam.
+    // Its data directory is camweb's, readable by group speedcam, setgid (rcS).
+    let sc = service_state(&st2, "speedcamd");
+    let (_, sc_dir) = sh(q, "ls -ld /data/speedcams 2>&1");
+    let (_, sc_ps) = sh(q, "ps -o user,args 2>/dev/null | grep '[s]peedcamd run'");
+    let (_, sc_feed) = sh(
+        q,
+        "shell stockbridge query /tmp/speedcam.sock status 2>&1 | head -c 400",
+    );
+    r.check(
+        sc == Some("running")
+            && sc_dir.starts_with("drwxr-s---")
+            && sc_dir.contains("camweb")
+            && sc_dir.contains("speedcam")
+            && sc_ps.trim_start().starts_with("speedcam")
+            && sc_feed.contains("\"speedcam\"")
+            && sc_feed.contains("\"enabled\":false"),
+        "speedcamd runs as user speedcam (idle: no list, no GPS mux), /data/speedcams is camweb:speedcam 2750, its feed answers",
+        &format!("speedcamd {sc:?}\n{sc_ps}\n{sc_dir}\n{sc_feed}"),
+    );
     let (_, ps) = sh(q, "ps -o pid,user,args 2>/dev/null || ps");
     r.note("processes", &ps);
     let (_, prot) = sh(q, "dmesg | grep 'dtt-emu: apk_nand_protect'");

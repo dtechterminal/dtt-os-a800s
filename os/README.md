@@ -205,7 +205,7 @@ Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv reco
 
 Turning it on, over SSH on a lab image: `printf 'recorder=recorderd\nsd=/mnt/mmc/dtt-test/v16\n' > /data/recorder; sync; dtt-supervisor ctl reboot`. Back to cardv: `rm /data/recorder`, reboot. After a fall-back: `rm /data/recorder.attempts`.
 
-Missing in a recorderd boot until the gaps close (docs/RECORDERD-VALIDATION.md): the screen picture (G2: the panel keeps the boot logo under the shell), sounds (G3), the G5 leftovers (the shell's settings pages list cardv's ids), and a card inserted after boot (G8: nothing mounts it). The delayed tier waits for `/tmp/cardv_rec`, which recorderd does not write, so Wi-Fi and camweb start at the 20 s timeout.
+Missing in a recorderd boot until the gaps close (docs/RECORDERD-VALIDATION.md): the screen picture (G2: the panel keeps the boot logo under the shell), sounds (G3; speedcamd runs with `--audio recorderd`, so speed-camera alerts are on the screen only until recorderd serves `/tmp/recorderd-audio.sock`, speedcam/README.md "recorderd audio socket"), the G5 leftovers (the shell's settings pages list cardv's ids), and a card inserted after boot (G8: nothing mounts it). The delayed tier waits for `/tmp/cardv_rec`, which recorderd does not write, so Wi-Fi and camweb start at the 20 s timeout.
 
 ## Screen UI
 

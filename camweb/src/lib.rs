@@ -85,6 +85,11 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         ("", false) => Some(PathBuf::from(BUILTIN_VOICE)),
         (p, _) => Some(PathBuf::from(p)),
     };
+    v.speedcams_dir = match (cfg.speedcams_dir.as_str(), cfg.mock) {
+        ("", true) => v.data_dir.join("speedcams"),
+        ("", false) => PathBuf::from(v1::speedcams::DEFAULT_DIR),
+        (p, _) => PathBuf::from(p),
+    };
     v.netd_socket = match (cfg.netd_socket.as_str(), cfg.mock) {
         (_, true) | ("none", _) => None,
         ("", false) => Some(PathBuf::from(hotspot::NETD_SOCKET)),

@@ -23,8 +23,9 @@
 //! ([`crate::mux::pcas01_baud`]). When no line with a good checksum has come for 3 s, the mux
 //! tries the other of 9600 and 115200 (a chip left at 115200 by an earlier run).
 //!
-//! Socket `/tmp/gps.sock` (mode 0600), one command
-//! per line:
+//! Socket `/tmp/gps.sock`: mode 0660 group [`SOCKET_GROUP`] when the system has that group
+//! (the camera image: speedcamd reads the GPS as its own user, without root), else 0600. One
+//! command per line:
 //! - `subscribe`: `{"ok":true}`, then every NMEA line as it arrives (lines start with `$`);
 //! - `rate 2|5|10`: a lease on the fix rate held by this connection (the chip runs at the
 //!   highest lease, 2 Hz without one; a closed connection drops its lease);
@@ -55,6 +56,9 @@ use crate::mux::{
     HIGH_RATE_SENTENCES, LineSplitter, is_high_rate, mode_command, pcas01_baud, rate_command,
 };
 use crate::nmea;
+
+/// The group given read and write on the socket, when `/etc/group` has it.
+pub const SOCKET_GROUP: &str = "gps";
 
 const MAX_CLIENTS: usize = 8;
 const MAX_OUT: usize = 64 * 1024;
@@ -401,12 +405,32 @@ pub struct Mux {
     log_budget: u32,
 }
 
+/// Gives [`SOCKET_GROUP`] read and write on `socket` when `etc_group` has it (best effort: on
+/// failure the socket stays 0600, root only, as before).
+fn share_with_group(socket: &Path, etc_group: &str) {
+    let Some(gid) = crate::daemon::group_id(etc_group, SOCKET_GROUP) else {
+        return;
+    };
+    let r = std::os::unix::fs::chown(socket, None, Some(gid))
+        .and_then(|()| std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o660)));
+    if let Err(e) = r {
+        eprintln!(
+            "gps mux: {} stays 0600 (group {SOCKET_GROUP}: {e})",
+            socket.display()
+        );
+    }
+}
+
 impl Mux {
     /// A mux over `pty` (or the UART alone, without cardv, for tools and tests).
     pub fn new(uart: File, pty: Option<(File, File, PathBuf)>, socket: &Path) -> io::Result<Mux> {
         let _ = std::fs::remove_file(socket);
         let listener = UnixListener::bind(socket)?;
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+        share_with_group(
+            socket,
+            &std::fs::read_to_string("/etc/group").unwrap_or_default(),
+        );
         listener.set_nonblocking(true)?;
         let (master, slave, slave_path) = match pty {
             Some((m, s, p)) => (Some(m), Some(s), Some(p)),
@@ -911,6 +935,31 @@ mod tests {
             }
         }
         String::from_utf8_lossy(&s).into_owned()
+    }
+
+    /// With a `gps` group the socket is 0660 in that group (speedcamd reads it as its own
+    /// user); without one, or when the chown is refused, it stays 0600.
+    #[test]
+    fn socket_group_when_the_system_has_one() {
+        use std::os::unix::fs::MetadataExt as _;
+        let p = std::env::temp_dir().join(format!("muxd-group-{}", std::process::id()));
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o777;
+        // SAFETY: getgid has no preconditions.
+        let gid = unsafe { libc::getgid() };
+        for (etc, want) in [
+            (String::new(), 0o600),
+            ("staff:x:20:\n".to_string(), 0o600),
+            (format!("wheel:x:0:\ngps:x:{gid}:speedcam\n"), 0o660),
+        ] {
+            std::fs::write(&p, b"").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+            share_with_group(&p, &etc);
+            assert_eq!(mode(&p), want, "{etc:?}");
+            if want == 0o660 {
+                assert_eq!(std::fs::metadata(&p).unwrap().gid(), gid);
+            }
+        }
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

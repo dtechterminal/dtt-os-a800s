@@ -32,9 +32,11 @@ mod netd_main;
 mod perfd_main;
 #[path = "../../shell/src/main.rs"]
 mod shell_main;
+#[path = "../../speedcam/src/bin/speedcamd.rs"]
+mod speedcamd_main;
 
 /// Applet names: the file names of the separate binaries, and of the links in the image.
-pub const APPLETS: [&str; 7] = [
+pub const APPLETS: [&str; 8] = [
     "camweb",
     "cardv-wrapper",
     "dtt-supervisor",
@@ -42,6 +44,7 @@ pub const APPLETS: [&str; 7] = [
     "netd",
     "perfd",
     "shell",
+    "speedcamd",
 ];
 
 /// Runs `f`, an applet's `main` (which returns `()` or a [`Termination`]), to an exit code.
@@ -58,6 +61,7 @@ fn run(applet: &str) -> Option<ExitCode> {
         "netd" => report(netd_main::main),
         "perfd" => report(perfd_main::main),
         "shell" => report(shell_main::main),
+        "speedcamd" => report(speedcamd_main::main),
         _ => return None,
     })
 }

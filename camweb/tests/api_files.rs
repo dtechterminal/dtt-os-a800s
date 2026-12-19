@@ -741,7 +741,15 @@ fn phase1_features_report_not_supported() {
     assert_eq!(
         h["features"],
         json!([
-            "events", "live", "files", "gps", "settings", "actions", "time", "clients"
+            "events",
+            "live",
+            "files",
+            "gps",
+            "settings",
+            "actions",
+            "time",
+            "clients",
+            "speedcams"
         ])
     );
     let p = ts.pair("phone");

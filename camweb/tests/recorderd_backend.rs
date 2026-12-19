@@ -360,3 +360,42 @@ fn helpers() {
     );
     assert!(st.power.is_none());
 }
+
+/// Speed-camera settings stay camweb's when recorderd records (speedcamd reads them from
+/// /data/speedcams in both boot types): listed, validated before recorderd is asked, applied
+/// here, never sent to recorderd.
+#[test]
+fn speedcam_settings_stay_with_camweb() {
+    let f = fake_recorderd();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    assert!(ts.state.v1.has("speedcams"));
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    let v = ts.signed(&s, "GET", "/api/v1/settings", None, &[]).json();
+    assert_eq!(v["values"]["speedcam_alerts"], "ON");
+    assert_eq!(v["values"]["speedcam_volume"], "70");
+    // A bad speed-camera value: nothing applied, recorderd not asked.
+    let before = f.requests.lock().unwrap().len();
+    let body = json!({"values": {"clip_length_s": 120, "speedcam_volume": "75"}}).to_string();
+    let r = ts.signed(&s, "PATCH", "/api/v1/settings", Some(body.as_bytes()), &[]);
+    assert_eq!(r.status, 400, "{}", r.text());
+    assert_eq!(
+        r.json()["error"]["details"]["errors"][0]["id"],
+        "speedcam_volume"
+    );
+    assert_eq!(f.requests.lock().unwrap().len(), before);
+    // Good: recorderd gets only its own id.
+    let body =
+        json!({"values": {"clip_length_s": 180, "speedcam_volume": "40", "speedcam_alerts": "OFF"}})
+            .to_string();
+    let r = ts.signed(&s, "PATCH", "/api/v1/settings", Some(body.as_bytes()), &[]);
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.json()["applied"]["speedcam_volume"], "live");
+    let last = f.requests.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last["values"], json!({"clip_length_s": 180}));
+    let st = ts.state.v1.speedcams.settings();
+    assert_eq!((st.volume, st.alerts), (40, false));
+}

@@ -35,6 +35,7 @@ has no second implementation of any of it. The old unauthenticated routes (`/api
 | Incident hashes | `manifest/{path}` | no: `incident` absent, 501 | signed manifests (all fragments `catch_up`) |
 | Network | `network`, `network/home`, `network/hotspot/rotate` | no: `network` absent, 501 (needs `netd`) | simulated |
 | Update | `update`, `update/package/{sha256}`, `update/install` | no: `update` absent, 501 (needs the updater) | simulated |
+| Speed cameras | `speedcams` (GET/PUT), `speedcams/voice` (GET/PUT), settings `speedcam_*` (API.md §18) | yes: stored in `/data/speedcams` for speedcamd (speedcam/README.md), with cardv or recorderd as the recorder | yes (`<data>/speedcams`) |
 | Performance, telemetry | `performance/*`, `telemetry/{clip_id}` (API.md §17, §8.7) | with `-perfd-socket /tmp/perfd.sock`: proxied to perfd (perf/README.md); off without it. The camera adds `-perfd-on-demand`: camweb asks the supervisor `start:perfd` (`-supervisor-socket`, default `/run/dtt/supervisor.sock`) when Performance is wanted (an events connection with `?performance=1`, a Performance request in the last minute, or an armed test or lap session) and perfd does not answer, and lets go of perfd otherwise, which then exits when idle. The section reads `inactive` while perfd is stopped that way, `unavailable` only when it did not start within 10 s. Only `performance` is offered then, not `telemetry` (perfd writes sidecars only when it runs while recording) | perfd and a simulated GPS run in-process (off with `-mock-phase1`) |
 
 `hello.features` lists what the build can do and clients hide the rest. `-mock-phase1` runs the
@@ -218,7 +219,7 @@ Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-moc
 and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
 bundle's address and an allowed `Host`), `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security`,
 `-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-perfd-on-demand` and `-supervisor-socket` (perfd started on demand), `-recorderd-live` (live view relays recorderd's API.md §7 frames from its socket instead of remuxing cardv's RTSP stream; for images where recorderd records, docs/RECORDERD-VALIDATION.md G1), `-recorderd` (recorderd is the recorder: see *recorderd as the recorder*), `-ctl-socket`, `-display-file`, `-ctl <command>`
-(send one control command and exit), `-mock-phase1` and `-voice-builtin`. `-password` is gone.
+(send one control command and exit), `-mock-phase1`, `-voice-builtin` and `-speedcams-dir` (default `/data/speedcams` on the camera, `<data>/speedcams` in mock mode). `-password` is gone.
 
 `-features LIST` (real camera only) replaces `hello.features` with a comma-separated subset of
 the Phase 1 features (`events`, `live`, `files`, `gps`, `settings`, `actions`, `time`, `clients`)
@@ -378,8 +379,8 @@ With `-recorderd /tmp/recorderd.sock` (the recorder switch's services file, os/R
 
 | Route | recorderd op |
 |---|---|
-| `GET /api/v1/settings` | `settings_get`: recorderd's schema and typed values (its burn-in ids replace the clip `watermark`), plus camweb's `web_on_home_wifi` |
-| `PATCH /api/v1/settings` | `settings_patch` (all-or-nothing); `web_on_home_wifi` is applied only after recorderd accepted the rest |
+| `GET /api/v1/settings` | `settings_get`: recorderd's schema and typed values (its burn-in ids replace the clip `watermark`), plus camweb's `web_on_home_wifi` and `speedcam_*` |
+| `PATCH /api/v1/settings` | `settings_patch` (all-or-nothing); `speedcam_*` are checked first and never sent to recorderd; they and `web_on_home_wifi` are applied only after recorderd accepted the rest |
 | `POST /api/v1/actions/record_start`, `record_stop`, `photo`, `format_sd` | `action` (`reboot` and `factory_reset` stay camweb's; recorderd's settings survive a factory reset for now) |
 | `POST/GET /api/v1/moments`, `POST /api/v1/files/not-event` | `mark`, `moments`, `not_event` |
 | `POST /api/v1/files/delete` | `delete` (recorderd owns the card and knows its open files) |

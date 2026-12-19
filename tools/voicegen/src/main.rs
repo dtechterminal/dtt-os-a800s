@@ -1,17 +1,19 @@
 //! voicegen: renders voice/catalog.toml into voice/clips/<lang>/<id>.wav and keeps
-//! voice/clips/manifest.json in step. See voice/README.md.
+//! voice/clips/manifest.json in step. See voice/README.md. `--set speedcam` does the same for
+//! the speed-camera alerts: voice/speedcam/catalog.toml, voice/speedcam/clips/, and packs
+//! voice/packs/speedcam-<lang>.dttvoice.
 //!
-//!   voicegen render [--lang en|hi] [--only ID[,ID..]] [--dry-run] [--gap-ms N]
-//!   voicegen render --import DIR --label NAME [--lang ..] [--only ..]
-//!   voicegen check [--lang en|hi] [--allow-missing]
-//!   voicegen pack [--lang en|hi]     (after check passes for those languages: one DTTVOX01 pack each)
+//!   voicegen render [--set main|speedcam] [--lang en|hi] [--only ID[,ID..]] [--dry-run] [--gap-ms N]
+//!   voicegen render --import DIR --label NAME [--set ..] [--lang ..] [--only ..]
+//!   voicegen check [--set ..] [--lang en|hi] [--allow-missing]
+//!   voicegen pack [--set ..] [--lang en|hi]  (after check passes for those languages: one DTTVOX01 pack each)
 //!   voicegen decode IN.wav OUT.wav
 
 mod audio;
 mod catalog;
 mod sarvam;
 
-use catalog::{Catalog, LANGS};
+use catalog::{Catalog, LANGS, Set};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -61,6 +63,7 @@ fn find_root() -> Result<PathBuf, String> {
 }
 
 struct Opts {
+    set: Set,
     langs: Vec<String>,
     only: Option<Vec<String>>,
     dry_run: bool,
@@ -73,6 +76,7 @@ struct Opts {
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
+        set: Set::Main,
         langs: LANGS.iter().map(|s| s.to_string()).collect(),
         only: None,
         dry_run: false,
@@ -93,6 +97,10 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 }
                 o.langs = vec![l];
             }
+            "--set" => {
+                let v = val()?;
+                o.set = Set::parse(&v).ok_or(format!("unknown set {v} (main, speedcam)"))?;
+            }
             "--only" => o.only = Some(val()?.split(',').map(str::to_string).collect()),
             "--dry-run" => o.dry_run = true,
             "--gap-ms" => o.gap_ms = val()?.parse().map_err(|_| "--gap-ms takes a number")?,
@@ -109,11 +117,12 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     Ok(o)
 }
 
-fn load(root: &Path) -> Result<(Catalog, Manifest), String> {
-    let cat = Catalog::parse(
-        &std::fs::read_to_string(root.join("voice/catalog.toml")).map_err(|e| e.to_string())?,
+fn load(root: &Path, set: Set) -> Result<(Catalog, Manifest), String> {
+    let cat = Catalog::parse_set(
+        &std::fs::read_to_string(root.join(set.catalog())).map_err(|e| e.to_string())?,
+        set,
     )?;
-    let mpath = root.join("voice/clips/manifest.json");
+    let mpath = root.join(set.clips_dir()).join("manifest.json");
     let man = if mpath.is_file() {
         serde_json::from_slice(&std::fs::read(&mpath).map_err(|e| e.to_string())?)
             .map_err(|e| format!("manifest: {e}"))?
@@ -144,7 +153,8 @@ fn key_of(source: &str, lang: &str, rate: u32, text: &str) -> String {
 }
 
 fn render(root: &Path, o: &Opts) -> Result<(), String> {
-    let (cat, mut man) = load(root)?;
+    let set = o.set;
+    let (cat, mut man) = load(root, set)?;
     if cat.engine.name != "sarvam" && o.import.is_none() {
         return Err(format!(
             "engine {} has no client; use --import",
@@ -169,7 +179,7 @@ fn render(root: &Path, o: &Opts) -> Result<(), String> {
                 .get(lang)
                 .and_then(|m| m.get(&c.id))
                 .is_some_and(|e| {
-                    e.source_key == key && root.join("voice/clips").join(&e.file).is_file()
+                    e.source_key == key && root.join(set.clips_dir()).join(&e.file).is_file()
                 })
             {
                 continue;
@@ -233,7 +243,7 @@ fn render(root: &Path, o: &Opts) -> Result<(), String> {
                             return Err("Sarvam kept rate limiting; stopped".into());
                         }
                         Err(sarvam::Failure::Fatal(m)) => {
-                            save(root, &man)?;
+                            save(root, set, &man)?;
                             return Err(format!("{lang}/{}: {m}", c.id));
                         }
                     }
@@ -247,7 +257,7 @@ fn render(root: &Path, o: &Opts) -> Result<(), String> {
         let pcm = audio::clean(&pcm).ok_or(format!("{lang}/{}: silent clip", c.id))?;
         let wav = audio::encode_ima_wav(&pcm);
         let file = format!("{lang}/{}.wav", c.id);
-        let out = root.join("voice/clips").join(&file);
+        let out = root.join(set.clips_dir()).join(&file);
         std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
         std::fs::write(&out, &wav).map_err(|e| e.to_string())?;
         let samples = pcm.samples.len() as u32;
@@ -264,20 +274,22 @@ fn render(root: &Path, o: &Opts) -> Result<(), String> {
                 source_key: key.clone(),
             },
         );
-        save(root, &man)?;
+        save(root, set, &man)?;
     }
-    save(root, &man)
+    save(root, set, &man)
 }
 
-fn save(root: &Path, man: &Manifest) -> Result<(), String> {
+fn save(root: &Path, set: Set, man: &Manifest) -> Result<(), String> {
     let mut s = serde_json::to_string_pretty(man).unwrap();
     s.push('\n');
-    std::fs::write(root.join("voice/clips/manifest.json"), s).map_err(|e| e.to_string())
+    let dir = root.join(set.clips_dir());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("manifest.json"), s).map_err(|e| e.to_string())
 }
 
 /// Offline consistency check: every catalogue clip in `langs` has a current, intact file.
-fn check(root: &Path, langs: &[String], allow_missing: bool) -> Result<(), String> {
-    let (cat, man) = load(root)?;
+fn check(root: &Path, set: Set, langs: &[String], allow_missing: bool) -> Result<(), String> {
+    let (cat, man) = load(root, set)?;
     let (mut missing, mut problems) = (Vec::new(), Vec::new());
     if !man.clips.is_empty() && man.format != FORMAT {
         problems.push(format!("manifest format {} is not {FORMAT}", man.format));
@@ -300,7 +312,7 @@ fn check(root: &Path, langs: &[String], allow_missing: bool) -> Result<(), Strin
                     c.id
                 ));
             }
-            match std::fs::read(root.join("voice/clips").join(&e.file)) {
+            match std::fs::read(root.join(set.clips_dir()).join(&e.file)) {
                 Err(_) => problems.push(format!("{}: file missing", e.file)),
                 Ok(b) if sha256(&b) != e.sha256 => {
                     problems.push(format!("{}: sha256 differs from manifest", e.file))
@@ -350,9 +362,13 @@ fn check(root: &Path, langs: &[String], allow_missing: bool) -> Result<(), Strin
     }
 }
 
-/// Where a language's pack goes: the firmware's built-in one, or the app's assets.
-fn pack_path(root: &Path, cat: &Catalog, lang: &str) -> PathBuf {
-    if lang == cat.engine.builtin {
+/// Where a language's pack goes: the firmware's built-in one, or the app's assets. Speed-camera
+/// packs all go to voice/packs: the phone pushes them (none is in the firmware).
+fn pack_path(root: &Path, set: Set, cat: &Catalog, lang: &str) -> PathBuf {
+    if set == Set::Speedcam {
+        root.join("voice/packs")
+            .join(format!("speedcam-{lang}.dttvoice"))
+    } else if lang == cat.engine.builtin {
         root.join("voice/packs").join(format!("{lang}.dttvoice"))
     } else {
         root.join("app/phone/src/full/assets/voice")
@@ -361,25 +377,25 @@ fn pack_path(root: &Path, cat: &Catalog, lang: &str) -> PathBuf {
 }
 
 /// Builds `DTTVOX01` packs from the checked clips (API §10.6, dtt_core::voicepack).
-fn pack(root: &Path, langs: &[String]) -> Result<(), String> {
-    check(root, langs, false)?;
-    let (cat, man) = load(root)?;
+fn pack(root: &Path, set: Set, langs: &[String]) -> Result<(), String> {
+    check(root, set, langs, false)?;
+    let (cat, man) = load(root, set)?;
     for lang in langs {
         let entries = &man.clips[lang.as_str()];
         let mut clips = Vec::with_capacity(cat.clips.len());
         for c in &cat.clips {
             let e = &entries[&c.id];
-            let wav =
-                std::fs::read(root.join("voice/clips").join(&e.file)).map_err(|e| e.to_string())?;
+            let wav = std::fs::read(root.join(set.clips_dir()).join(&e.file))
+                .map_err(|e| e.to_string())?;
             clips.push((c.id.clone(), wav));
         }
         let sources: std::collections::BTreeSet<&str> =
             entries.values().map(|e| e.source.as_str()).collect();
         let source = sources.into_iter().collect::<Vec<_>>().join("+");
         let label = &cat.engine.voices[lang.as_str()].label;
-        let bytes = dtt_core::voicepack::build(lang, label, &source, &clips)
+        let bytes = dtt_core::voicepack::build_with(lang, label, &source, &clips, set.required())
             .map_err(|e| format!("{lang}: {e}"))?;
-        let out = pack_path(root, &cat, lang);
+        let out = pack_path(root, set, &cat, lang);
         std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
         std::fs::write(&out, &bytes).map_err(|e| e.to_string())?;
         eprintln!(
@@ -401,8 +417,8 @@ fn run() -> Result<(), String> {
     let o = parse_opts(rest)?;
     match cmd.as_str() {
         "render" => render(&find_root()?, &o),
-        "check" => check(&find_root()?, &o.langs, o.allow_missing),
-        "pack" => pack(&find_root()?, &o.langs),
+        "check" => check(&find_root()?, o.set, &o.langs, o.allow_missing),
+        "pack" => pack(&find_root()?, o.set, &o.langs),
         "decode" => {
             let [inp, out] = o.rest.as_slice() else {
                 return Err("usage: voicegen decode IN.wav OUT.wav".into());
@@ -480,10 +496,10 @@ mod tests {
         let all = all_langs();
         write_import(&src, &LANGS);
         assert!(
-            check(&root, &all, true).is_ok(),
+            check(&root, Set::Main, &all, true).is_ok(),
             "empty manifest is fine with --allow-missing"
         );
-        assert!(check(&root, &all, false).is_err());
+        assert!(check(&root, Set::Main, &all, false).is_err());
 
         let o = parse_opts(&[
             "--import".into(),
@@ -493,7 +509,7 @@ mod tests {
         ])
         .unwrap();
         render(&root, &o).unwrap();
-        check(&root, &all, false).unwrap();
+        check(&root, Set::Main, &all, false).unwrap();
         let man: Manifest =
             serde_json::from_slice(&std::fs::read(root.join("voice/clips/manifest.json")).unwrap())
                 .unwrap();
@@ -502,7 +518,7 @@ mod tests {
         assert!((500..700).contains(&e.ms), "{}", e.ms);
 
         // Packs: built-in English under voice/packs, Hindi in the app's assets; both parse.
-        pack(&root, &["en".to_string(), "hi".to_string()]).unwrap();
+        pack(&root, Set::Main, &["en".to_string(), "hi".to_string()]).unwrap();
         let en = std::fs::read(root.join("voice/packs/en.dttvoice")).unwrap();
         let hi = std::fs::read(root.join("app/phone/src/full/assets/voice/hi.dttvoice")).unwrap();
         let (pe, ph) = (
@@ -521,7 +537,7 @@ mod tests {
         let edited = include_str!("../../../voice/catalog.toml")
             .replace("Rear camera connected.", "Rear camera is back.");
         std::fs::write(root.join("voice/catalog.toml"), edited).unwrap();
-        let err = check(&root, &all, false).unwrap_err();
+        let err = check(&root, Set::Main, &all, false).unwrap_err();
         assert!(
             err.contains("en/rear_back: stale") && !err.contains("hi/rear_back"),
             "{err}"
@@ -539,7 +555,7 @@ mod tests {
         b[n - 1] ^= 0x55;
         std::fs::write(&f, b).unwrap();
         assert!(
-            check(&root, &all, false)
+            check(&root, Set::Main, &all, false)
                 .unwrap_err()
                 .contains("hi/digit_4.wav: sha256")
         );
@@ -562,13 +578,13 @@ mod tests {
         .unwrap();
         o.langs = en.clone();
         render(&root, &o).unwrap();
-        check(&root, &en, false).unwrap();
+        check(&root, Set::Main, &en, false).unwrap();
         assert!(
-            check(&root, &all_langs(), false).is_err(),
+            check(&root, Set::Main, &all_langs(), false).is_err(),
             "Hindi is missing"
         );
-        assert!(pack(&root, &["hi".to_string()]).is_err());
-        pack(&root, &en).unwrap();
+        assert!(pack(&root, Set::Main, &["hi".to_string()]).is_err());
+        pack(&root, Set::Main, &en).unwrap();
         let p = dtt_core::voicepack::parse(
             &std::fs::read(root.join("voice/packs/en.dttvoice")).unwrap(),
         )
