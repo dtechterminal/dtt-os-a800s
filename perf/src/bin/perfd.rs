@@ -6,10 +6,12 @@
 //!             [--accel on|off] [--sidecars on|off] [--clock-offset-s N]
 //! perfd sim [--gps-socket P] [--speed X]     a simulated chip and mux (host development)
 //! perfd gps [--gps-socket P] [--rate 2|5|10] [--seconds N]
-//!           [--mode M | --alternate M1,M2 --every S] [--log FILE.csv]
+//!           [--mode M | --alternate M1,M2 --every S] [--log FILE.csv] [--pcas BODY]...
 //!                                             fix rate, satellites and validity once a second;
 //!                                             cycles constellation modes and logs a CSV row a
 //!                                             second for comparing them on a drive
+//! perfd accel [--rate HZ] [--seconds N]      MC3413 read rate: distinct samples a second,
+//!                                             transfer time, errors (read only)
 //! ```
 
 use std::io::{BufRead, BufReader, Write};
@@ -31,7 +33,7 @@ extern "C" fn on_stop(_: libc::c_int) {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: perfd [run|sim|gps] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F]"
+        "usage: perfd [run|sim|gps|accel] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
     );
     ExitCode::from(2)
 }
@@ -46,6 +48,7 @@ fn main() -> ExitCode {
     let mut modes = Vec::new();
     let mut every = 60u64;
     let mut log = None;
+    let mut pcas = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -90,6 +93,7 @@ fn main() -> ExitCode {
                 Err(_) => return usage(),
             },
             "log" => log = Some(PathBuf::from(v)),
+            "pcas" => pcas.push(v.clone()),
             _ => return usage(),
         }
         i += 2;
@@ -126,6 +130,7 @@ fn main() -> ExitCode {
             let _ = sim.thread.join();
             ExitCode::SUCCESS
         }
+        "accel" => accel(rate, seconds),
         "gps" => gps(
             &o.gps_socket,
             &GpsOpts {
@@ -134,10 +139,84 @@ fn main() -> ExitCode {
                 modes,
                 every,
                 log,
+                pcas,
             },
         ),
         _ => usage(),
     }
+}
+
+/// Measures how fast the MC3413 can be read next to cardv's driver: polls the sample registers
+/// at `hz` (default 200) and prints, once a second, reads, distinct samples (new data; the rest
+/// are repeats of the chip's last sample), errors and transfer times. Never writes a register.
+#[cfg(target_os = "linux")]
+fn accel(hz: u32, seconds: u64) -> ExitCode {
+    let mut chip = match perf::accel::i2c::Chip::open(perf::accel::BUS, perf::accel::ADDR) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("perfd accel: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "config: ±{} g, {} bits, {} Hz, wake {}",
+        chip.cfg.range_g, chip.cfg.bits, chip.cfg.rate_hz, chip.cfg.wake
+    );
+    let period = Duration::from_secs_f64(1.0 / f64::from(if hz == 0 { 200 } else { hz }));
+    let start = Instant::now();
+    let mut next = start + Duration::from_secs(1);
+    let (mut reads, mut distinct, mut errors) = (0u32, 0u32, 0u32);
+    let (mut us_sum, mut us_max) = (0u128, 0u128);
+    let mut last = None;
+    let (mut tot_reads, mut tot_distinct, mut tot_errors) = (0u64, 0u64, 0u64);
+    println!("s reads distinct errors mean_us max_us split");
+    while start.elapsed() < Duration::from_secs(seconds) && !STOP.load(Ordering::Relaxed) {
+        let t = Instant::now();
+        match chip.sample() {
+            Ok(a) => {
+                let us = t.elapsed().as_micros();
+                us_sum += us;
+                us_max = us_max.max(us);
+                reads += 1;
+                if last != Some(a) {
+                    distinct += 1;
+                    last = Some(a);
+                }
+            }
+            Err(e) => {
+                errors += 1;
+                if errors <= 3 {
+                    eprintln!("read: {e}");
+                }
+            }
+        }
+        if Instant::now() >= next {
+            println!(
+                "{} {reads} {distinct} {errors} {} {us_max} {}",
+                start.elapsed().as_secs(),
+                us_sum / u128::from(reads.max(1)),
+                chip.split
+            );
+            tot_reads += u64::from(reads);
+            tot_distinct += u64::from(distinct);
+            tot_errors += u64::from(errors);
+            (reads, distinct, errors, us_sum, us_max) = (0, 0, 0, 0, 0);
+            next += Duration::from_secs(1);
+        }
+        std::thread::sleep(period.saturating_sub(t.elapsed()));
+    }
+    let secs = start.elapsed().as_secs_f64().max(1e-3);
+    println!(
+        "total: {tot_reads} reads, {:.1} distinct samples/s, {tot_errors} errors",
+        tot_distinct as f64 / secs
+    );
+    ExitCode::SUCCESS
+}
+
+#[cfg(not(target_os = "linux"))]
+fn accel(_: u32, _: u64) -> ExitCode {
+    eprintln!("perfd accel: Linux only (the camera's i2c-dev)");
+    ExitCode::FAILURE
 }
 
 /// `perfd gps` options.
@@ -151,6 +230,8 @@ struct GpsOpts {
     every: u64,
     /// CSV log (one row a second) for comparing modes on a drive.
     log: Option<PathBuf>,
+    /// Probes sent once at the start (`pcas` on the mux socket: `PCAS06,n`, `PCAS04,n`).
+    pcas: Vec<String>,
 }
 
 /// The argument `mode` takes on the GPS socket for a name, a number or `chip`.
@@ -217,7 +298,7 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
         let _ = writeln!(f, "{h}");
     }
     // The mode to restore afterwards: what the mux last sent (`constellation`), else `chip`.
-    let restore = if o.modes.is_empty() {
+    let restore = if o.modes.is_empty() && o.pcas.is_empty() {
         None
     } else {
         mux_constellation(&mut s)
@@ -225,6 +306,9 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
     let mut cmd = String::from("subscribe\n");
     if o.rate > 0 {
         cmd.push_str(&format!("rate {}\n", o.rate));
+    }
+    for p in &o.pcas {
+        cmd.push_str(&format!("pcas {p}\n"));
     }
     if s.write_all(cmd.as_bytes()).is_err() {
         return ExitCode::FAILURE;
@@ -264,6 +348,10 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
             && n > 0
         {
             if l.starts_with('$') {
+                // Receiver text (identity replies, antenna state) is worth seeing as is.
+                if l.get(3..6) == Some("TXT") {
+                    eprintln!("{}", l.trim());
+                }
                 bytes += n + 1;
                 lines += 1;
                 if let Some(f) = asm.push(l.trim()) {
@@ -317,7 +405,7 @@ fn gps(sock: &std::path::Path, o: &GpsOpts) -> ExitCode {
         }
     }
     // Leave the mux in the mode it was in (`chip` re-sends the power-on mode).
-    if !o.modes.is_empty() {
+    if !o.modes.is_empty() || !o.pcas.is_empty() {
         let _ = w.write_all(format!("mode {}\n", restore.as_deref().unwrap_or("chip")).as_bytes());
     }
     ExitCode::SUCCESS

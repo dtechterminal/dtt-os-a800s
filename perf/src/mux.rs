@@ -49,6 +49,21 @@ pub fn mode_number(name: &str) -> Option<u8> {
     MODES.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
 }
 
+/// A probe a socket client may send to the chip (`pcas <body>` on the mux socket), for the camera
+/// checks: `PCAS06,<0-9>` (identity queries, answered with `$GPTXT`) and `PCAS04,<1-15>`
+/// (constellation values beyond the known 1–7, to look for Galileo). Volatile only: nothing
+/// else passes, never `$PCAS00` (save) or a reset.
+pub fn probe_command(body: &str) -> Option<String> {
+    let (cmd, arg) = body.split_once(',')?;
+    let n: u8 = arg.parse().ok()?;
+    let ok = match cmd {
+        "PCAS06" => n <= 9,
+        "PCAS04" => (1..=15).contains(&n),
+        _ => false,
+    };
+    ok.then(|| nmea::sentence(&format!("{cmd},{n}")))
+}
+
 pub fn rate_command(hz: u32) -> Option<String> {
     RATES_HZ
         .contains(&hz)
@@ -190,6 +205,27 @@ impl LineSplitter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probes_are_limited() {
+        assert_eq!(
+            probe_command("PCAS06,0").unwrap(),
+            nmea::sentence("PCAS06,0")
+        );
+        assert!(probe_command("PCAS04,9").is_some());
+        for bad in [
+            "PCAS00",
+            "PCAS00,0",
+            "PCAS10,0",
+            "PCAS04,0",
+            "PCAS04,16",
+            "PCAS06,x",
+            "PCAS02,100",
+            "PCAS04,9,1",
+        ] {
+            assert!(probe_command(bad).is_none(), "{bad}");
+        }
+    }
 
     fn epoch(t: &str) -> Vec<String> {
         vec![

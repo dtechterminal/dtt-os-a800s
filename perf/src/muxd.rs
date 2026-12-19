@@ -435,6 +435,14 @@ impl Mux {
                     None => json!({"ok": false, "error": "mode must be 1-7 or chip"}),
                 }
             }
+            "pcas" => match crate::mux::probe_command(rest.trim()) {
+                Some(cmd) => {
+                    let _ = self.uart.write_all(cmd.as_bytes());
+                    self.log(&format!("probe {}", rest.trim()));
+                    json!({"ok": true})
+                }
+                None => json!({"ok": false, "error": "pcas PCAS06,<0-9> | PCAS04,<1-15>"}),
+            },
             "status" => json!({"ok": true, "data": self.status()}),
             _ => json!({"ok": false, "error": "unknown command"}),
         }
