@@ -49,7 +49,7 @@ class TripsViewModelTest {
         val vm = TripsViewModel(TripsRepository(slow, rig.manager, backgroundScope), rig.manager, rig.clock)
         advanceTimeBy(100)
         assertTrue(vm.ui.value.loading)
-        vm.setPeriod(TripPeriod.ALL)
+        vm.setPeriod(TripPeriod.YEAR)
         assertTrue(vm.ui.value.loading, "still downloading")
         gate.complete(Unit)
         // Trips are worked out on Dispatchers.Default (a real thread): wait for it in real time.

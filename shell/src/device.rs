@@ -347,6 +347,8 @@ pub struct UnixCtl {
     pub powerd: PathBuf,
     /// The netd feed.
     pub netd: PathBuf,
+    /// perfd's socket.
+    pub perfd: PathBuf,
 }
 
 /// Sends one line and reads one JSON line back (2 s timeout).
@@ -367,6 +369,7 @@ impl Ctl for UnixCtl {
             Service::Recorderd => &self.recorderd,
             Service::Powerd => &self.powerd,
             Service::Netd => &self.netd,
+            Service::Perfd => &self.perfd,
         };
         request(p, cmd)
     }
@@ -380,6 +383,7 @@ pub struct Feed {
     buf: Vec<u8>,
     retry_at: Instant,
     sections: BTreeSet<String>,
+    subscribe: &'static [u8],
 }
 
 impl Feed {
@@ -391,6 +395,15 @@ impl Feed {
             buf: Vec::new(),
             retry_at: Instant::now(),
             sections: BTreeSet::new(),
+            subscribe: b"subscribe\n",
+        }
+    }
+
+    /// perfd's feed: `subscribe live`, which adds `sample` lines (API.md §17.2).
+    pub fn live(path: PathBuf) -> Feed {
+        Feed {
+            subscribe: b"subscribe live\n",
+            ..Feed::new(path)
         }
     }
 
@@ -400,7 +413,7 @@ impl Feed {
         }
         self.retry_at = Instant::now() + Duration::from_secs(2);
         if let Ok(mut s) = UnixStream::connect(&self.path)
-            && s.write_all(b"subscribe\n").is_ok()
+            && s.write_all(self.subscribe).is_ok()
             && s.set_nonblocking(true).is_ok()
         {
             self.stream = Some(s);
@@ -442,6 +455,7 @@ impl Feed {
                     shell.on_status(&v["data"], now);
                 }
                 Some("event") => shell.on_event(&v["data"], now),
+                Some("sample") => shell.on_perf_sample(&v["data"], now),
                 _ => {}
             }
         }
@@ -449,7 +463,7 @@ impl Feed {
             self.stream = None;
             self.buf.clear();
             for k in std::mem::take(&mut self.sections) {
-                shell.status.clear(&k);
+                shell.forget(&k);
             }
             shell.render();
         }
@@ -475,6 +489,8 @@ pub struct Config {
     pub powerd: PathBuf,
     /// netd socket (proposed; `wifi` section).
     pub netd: PathBuf,
+    /// perfd socket (Performance mode).
+    pub perfd: PathBuf,
     /// Settings file.
     pub settings: PathBuf,
     /// Frame buffer format.
@@ -491,6 +507,7 @@ impl Default for Config {
             recorderd: "/tmp/recorderd.sock".into(),
             powerd: "/tmp/powerd.sock".into(),
             netd: "/tmp/netd.sock".into(),
+            perfd: "/tmp/perfd.sock".into(),
             settings: "/data/shell.json".into(),
             format: PixelFormat::Argb4444,
         }
@@ -525,6 +542,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
         recorderd: cfg.recorderd.clone(),
         powerd: cfg.powerd.clone(),
         netd: cfg.netd.clone(),
+        perfd: cfg.perfd.clone(),
     };
     let mut shell = Shell::new(
         Box::new(display),
@@ -538,6 +556,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
         .into_iter()
         .map(|p| Feed::new(p.clone()))
         .collect();
+    feeds.push(Feed::live(cfg.perfd.clone()));
     let mut df_stamp = None;
     let mut df_check = Instant::now();
     shell.show_boot(now(start));

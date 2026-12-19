@@ -626,74 +626,39 @@ fn customer_strip_refuses_unknown_or_missing_entries() {
     assert!(d.path().join("htop").exists(), "nothing removed on error");
 }
 
-/// A BMP like the stock watermarks: 54-byte header, `pal` palette bytes, pixels of `fill`.
-fn bmp(w: u32, h: u32, bpp: u16, pal: usize, fill: u8) -> Vec<u8> {
-    let row = (w as usize * bpp as usize).div_ceil(32) * 4;
-    let off = 54 + pal;
-    let mut b = vec![0u8; off + row * h as usize];
-    b[..2].copy_from_slice(b"BM");
-    let n = b.len() as u32;
-    b[2..6].copy_from_slice(&n.to_le_bytes());
-    b[10..14].copy_from_slice(&(off as u32).to_le_bytes());
-    b[14..18].copy_from_slice(&40u32.to_le_bytes());
-    b[18..22].copy_from_slice(&w.to_le_bytes());
-    b[22..26].copy_from_slice(&h.to_le_bytes());
-    b[26..28].copy_from_slice(&1u16.to_le_bytes());
-    b[28..30].copy_from_slice(&bpp.to_le_bytes());
-    for (i, x) in b[54..off].iter_mut().enumerate() {
-        *x = i as u8 | 1;
-    }
-    b[off..].fill(fill);
-    b
-}
-
 #[test]
-fn watermark_bitmaps_keep_their_header_and_lose_their_pixels() {
-    for (w, h, bpp, pal) in [(352, 92, 4, 64), (72, 20, 4, 64), (120, 32, 16, 0)] {
-        let src = bmp(w, h, bpp, pal, 0xFF);
-        let out = vendor::blank_bmp(&src).unwrap();
-        assert_eq!(out.len(), src.len());
-        assert_eq!(out[..54 + pal], src[..54 + pal], "header and palette kept");
-        assert!(out[54 + pal..].iter().all(|&x| x == 0));
-    }
-    assert!(vendor::blank_bmp(b"PNG").is_err());
-    assert!(vendor::blank_bmp(&bmp(8, 8, 24, 0, 1)).is_err(), "24-bit");
-    let mut rle = bmp(8, 8, 4, 64, 1);
-    rle[30] = 2;
-    assert!(vendor::blank_bmp(&rle).is_err(), "RLE");
-    let short = bmp(352, 92, 4, 64, 1);
-    assert!(
-        vendor::blank_bmp(&short[..short.len() - 1]).is_err(),
-        "truncated"
-    );
-}
-
-#[test]
-fn bootconfig_loses_sounds_and_watermark() {
+fn bootconfig_loses_sounds_and_adas_and_links_the_watermark() {
     let d = tempfile::tempdir().unwrap();
-    for (p, _) in vendor::DROP_BOOTCONFIG {
+    // `bin/adas` is a directory in the stock image.
+    for (p, _) in vendor::DROP_BOOTCONFIG
+        .iter()
+        .filter(|(p, _)| *p != "bin/adas")
+    {
         put(d.path(), p, 10);
     }
-    for p in vendor::BLANK_BMPS {
-        let f = d.path().join(p);
-        std::fs::write(f, bmp(176, 48, 4, 64, 0xFF)).unwrap();
+    put(d.path(), "bin/adas/2102136405363718.dat", 10);
+    for m in vendor::WATERMARKS {
+        put(d.path(), &format!("bin/{m}"), 7);
     }
     put(d.path(), "bin/cardv", 10);
-    put(d.path(), "bin/adas.dat", 10);
     let s = vendor::strip_bootconfig(d.path()).unwrap();
-    assert_eq!(s.len(), vendor::DROP_BOOTCONFIG.len());
+    assert_eq!(
+        s.len(),
+        vendor::DROP_BOOTCONFIG.len() + vendor::WATERMARKS.len()
+    );
     assert!(
         s.iter()
-            .all(|s| s.bytes == 10 && s.path.starts_with("bootconfig/"))
+            .any(|s| s.path == "bootconfig/bin/adas" && s.bytes == 10)
     );
+    assert!(s.iter().all(|s| s.path.starts_with("bootconfig/")));
     for (p, _) in vendor::DROP_BOOTCONFIG {
-        assert!(!d.path().join(p).exists(), "{p}");
+        assert!(std::fs::symlink_metadata(d.path().join(p)).is_err(), "{p}");
     }
-    for p in vendor::BLANK_BMPS {
-        let b = std::fs::read(d.path().join(p)).unwrap();
-        assert!(b[54 + 64..].iter().all(|&x| x == 0), "{p}");
+    for m in vendor::WATERMARKS {
+        let to = std::fs::read_link(d.path().join("bin").join(m)).unwrap();
+        assert_eq!(to, std::path::Path::new(vendor::WATERMARK_DIR).join(m));
     }
-    assert!(d.path().join("bin/cardv").exists() && d.path().join("bin/adas.dat").exists());
+    assert!(d.path().join("bin/cardv").exists());
 
     let missing = tempfile::tempdir().unwrap();
     put(missing.path(), "bin/scan.wav", 1);

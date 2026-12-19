@@ -44,7 +44,10 @@ name = "cardv"
 # cardv-wrapper gives group cardv-ctl (camweb) what cardv creates as root for
 # its clients: the control FIFO, the nvconf semaphore and RAM stores, and read
 # access to the battery chip's temperature (supervisor cardv-wrapper.rs).
-exec = ["/usr/bin/cardv-wrapper", "--bringup", "/customer/.vendor/bringup.sh",
+# dtt-watermark first points /run/dtt/watermark at the clip watermark camweb's setting chose
+# (the DTT OS logo or nothing), then execs cardv-wrapper.
+exec = ["/bin/sh", "/usr/sbin/dtt-watermark",
+        "/usr/bin/cardv-wrapper", "--bringup", "/customer/.vendor/bringup.sh",
         "--share-group", "cardv-ctl",
         "--share", "/tmp/cardv_fifo", "--share", "/dev/shm/sem.sem_nvconf",
         "--share", "/tmp/cgi_config.bin", "--share", "/tmp/net_config.bin",
@@ -112,6 +115,35 @@ capabilities = ["CAP_SYS_TIME"]
 after = ["cardv"]
 critical = true
 pkg_override = true
+
+# Rear-clip fix (camweb/src/rearfix.rs, CAMERA-ISSUES R3): hides the stock rear clip's
+# disabled 640x360 track (4 bytes, in place) so macOS Quick Look plays it. A mode of the camweb
+# binary with no network: camweb's own user cannot write the card, which the stock recorder
+# mounts root-only. CAP_DAC_OVERRIDE to write those files, CAP_FOWNER to put their modified
+# time back. Not critical: a failure only leaves rear clips as recorded.
+[[service]]
+name = "rearfix"
+exec = ["/usr/bin/camweb", "rearfix", "--sd", "/mnt/mmc"]
+user = "sdfix"
+supplementary_groups = ["media"]
+capabilities = ["CAP_DAC_OVERRIDE", "CAP_FOWNER"]
+after = ["cardv"]
+
+# perfd (perf/README.md; proposed with DECISIONS D20): Performance mode and per-clip telemetry
+# sidecars. Not in the image yet. Off until two things are settled: the GPS mux has been
+# checked on the camera, and the packaging is decided (perfd is ~720 KB on its own; it could be
+# linked into the shell binary like powerd and stockbridge).
+# To turn it on, all three of these:
+# - add "--gps-mux" to the cardv line above, before "--";
+# - un-comment this service;
+# - add "-perfd-socket", "/tmp/perfd.sock" to camweb's exec.
+# Root in Phase 1: /dev/i2c-2 (the MC3413, read only) and /mnt/mmc (cardv's vfat mount, where
+# only root may write). The socket is 0660 group dtt-ctl so camweb (and shell) can reach it.
+# Not critical: Performance must never reset the board or stop recording.
+# [[service]]
+# name = "perfd"
+# exec = ["/usr/bin/perfd", "run", "--socket-mode", "660", "--socket-group", "dtt-ctl"]
+# after = ["cardv"]
 
 # Updater: verifies and installs packages camweb staged (updater/README.md).
 # No capabilities: writes only the slot partitions and ENV (device nodes group

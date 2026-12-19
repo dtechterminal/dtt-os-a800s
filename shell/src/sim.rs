@@ -85,6 +85,8 @@ pub struct Fakes {
     pub video: VideoLayout,
     /// Mic state.
     pub mic: bool,
+    /// camweb's clip watermark (the DTT OS logo).
+    pub watermark: bool,
     /// powerd settings.
     pub powerd: Value,
     /// Every command received.
@@ -121,6 +123,7 @@ impl Default for Fakes {
             ],
             video: VideoLayout::Off,
             mic: true,
+            watermark: true,
             powerd: json!({"parking.enabled": true, "parking.delay_s": 300, "parking.max_h": 24,
                            "power.acc_wired": "auto"}),
             commands: Vec::new(),
@@ -297,6 +300,16 @@ impl Fakes {
                 self.clients.clear();
                 json!({"ok": true, "revoked": n})
             }
+            (Service::Camweb, "watermark") => match arg {
+                None => json!({"ok": true, "on": self.watermark}),
+                Some(w @ ("on" | "off")) => {
+                    let on = w == "on";
+                    let changed = on != self.watermark;
+                    self.watermark = on;
+                    json!({"ok": true, "on": on, "changed": changed})
+                }
+                Some(_) => json!({"ok": false, "error": "unknown command"}),
+            },
             (Service::Camweb, "wifi-details") => {
                 json!({"ok": true, "ssid": "DTT-A800S-7F2C", "passphrase": "k7m2p-xq4rt-9hnwe-c3vja"})
             }
@@ -327,6 +340,21 @@ impl Fakes {
                 }
                 json!({"ok": false, "error": "bad value"})
             }
+            (Service::Perfd, "results") => json!({"ok": true, "items": [
+                {"id": "20261218-091500-a", "kind": "accel", "time_s": 6.17, "distance_m": 92.4,
+                 "quality": "good", "test": {"kind": "accel", "preset": "0_100_kmh",
+                 "start_speed_mps": 0.0, "end_speed_mps": 27.7778, "unit": "kmh"}},
+                {"id": "20261218-090800-l", "kind": "lap", "time_s": 91.42, "laps": 6,
+                 "quality": "good"},
+                {"id": "20261218-090200-d", "kind": "decel", "time_s": 3.48, "distance_m": 38.6,
+                 "quality": "fair", "test": {"kind": "decel", "preset": "100_0_kmh",
+                 "start_speed_mps": 27.7778, "end_speed_mps": 0.0, "unit": "kmh"}}
+            ]}),
+            (Service::Perfd, "hold" | "release" | "arm" | "cancel" | "speed" | "lap") => {
+                json!({"ok": true})
+            }
+            (Service::Perfd, "line") => json!({"ok": true, "line": {"lat": 52.52, "lon": 13.405,
+                                                 "heading_deg": 90.0, "width_m": 30.0}}),
             _ => json!({"ok": false, "error": "unknown command"}),
         }
     }
@@ -358,6 +386,8 @@ pub enum Step {
     Status(Value),
     /// An event.
     Event(Value),
+    /// A live Performance sample (perfd's `sample` line).
+    Sample(Value),
     /// A phone finished the exchange and waits for approval.
     PhonePair(String, String),
     /// A phone used a wrong code.
@@ -402,6 +432,7 @@ pub fn parse_script(text: &str) -> Result<Vec<(u64, Step)>, String> {
             }
             "status" => Step::Status(serde_json::from_str(rest).map_err(|e| err(&e.to_string()))?),
             "event" => Step::Event(serde_json::from_str(rest).map_err(|e| err(&e.to_string()))?),
+            "sample" => Step::Sample(serde_json::from_str(rest).map_err(|e| err(&e.to_string()))?),
             "phone-pair" => {
                 let (name, check) = rest
                     .rsplit_once(' ')
@@ -416,6 +447,7 @@ pub fn parse_script(text: &str) -> Result<Vec<(u64, Step)>, String> {
                     "camweb" => Service::Camweb,
                     "recorderd" => Service::Recorderd,
                     "powerd" => Service::Powerd,
+                    "perfd" => Service::Perfd,
                     _ => return Err(err("bad service")),
                 };
                 Step::Service(s, verb == "down")
@@ -522,6 +554,7 @@ impl Sim {
             }
             Step::Status(v) => self.shell.on_status(v, now),
             Step::Event(v) => self.shell.on_event(v, now),
+            Step::Sample(v) => self.shell.on_perf_sample(v, now),
             Step::PhonePair(n, c) => self.fakes.borrow_mut().phone_pair(n, c),
             Step::PhoneFail => self.fakes.borrow_mut().phone_fail(),
             Step::Snap(_) => {}
@@ -831,6 +864,52 @@ mod tests {
                 .any(|c| c == "Camweb revoke 3f9a0c1d2e4b5a67")
         );
         assert_eq!(s.fakes.borrow().clients.len(), 1);
+    }
+
+    #[test]
+    fn performance_screens_drive_perfd() {
+        let script = include_str!("../sim/performance.script");
+        let steps = parse_script(script).unwrap();
+        let mut s = sim();
+        let mut snaps = Vec::new();
+        s.run(&steps, |sim, name| {
+            snaps.push((name.to_string(), sim.shell.screen().clone()))
+        });
+        assert_eq!(snaps.len(), 13);
+        let cmds = s.fakes.borrow().commands.clone();
+        let perfd: Vec<&str> = cmds
+            .iter()
+            .filter_map(|c| c.strip_prefix("Perfd "))
+            .collect();
+        assert!(
+            perfd.contains(&r#"arm {"preset":"0_100_kmh"}"#),
+            "{perfd:?}"
+        );
+        assert!(perfd.contains(&"cancel"), "back from a test disarms it");
+        assert!(perfd.contains(&"line set") && perfd.contains(&"lap start"));
+        assert!(perfd.contains(&"results 8"));
+        assert_eq!(perfd[0], "hold shell 30", "opening Performance holds 10 Hz");
+        // The result came from the event and stayed until Back.
+        assert_eq!(s.shell.perf.result.as_ref().unwrap().time_s, Some(6.17));
+        // Leaving Performance releases the hold.
+        while matches!(s.shell.screen(), Screen::Performance(_)) {
+            press(&mut s, Key::K4);
+        }
+        let t = s.t + 1500;
+        s.advance(t);
+        assert!(
+            s.fakes
+                .borrow()
+                .commands
+                .iter()
+                .any(|c| c == "Perfd release shell")
+        );
+        // Video stays off while a Performance screen shows (a menu screen, PLAN §7 rule 1).
+        assert!(
+            snaps
+                .iter()
+                .all(|(_, sc)| matches!(sc, Screen::Performance(_)))
+        );
     }
 
     #[test]

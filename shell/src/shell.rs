@@ -27,6 +27,8 @@ pub enum Service {
     Powerd,
     /// The netd feed (proposed `/tmp/netd.sock`; Phase 1: stockbridge): `wifi-details`.
     Netd,
+    /// perfd (`/tmp/perfd.sock`, CONTRACTS "perfd socket"): Performance mode.
+    Perfd,
 }
 
 /// One-line commands with one JSON line back.
@@ -132,7 +134,7 @@ pub struct Msg {
 }
 
 /// Screens on the navigation stack.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
     /// Driving overlay.
     Driving,
@@ -173,6 +175,8 @@ pub enum Screen {
         /// Auto-close time (monotonic ms).
         until: Option<u64>,
     },
+    /// Performance mode ([`crate::perf`]).
+    Performance(crate::perf::View),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +190,7 @@ enum Overlay {
 enum RowAction {
     None,
     Mic,
+    Watermark,
     ToggleView,
     CycleScreenOff,
     ToggleUnit,
@@ -198,6 +203,7 @@ enum RowAction {
     ForgetAll,
     LoginOpen,
     WifiDetails,
+    Performance,
 }
 
 /// Time as the controller sees it.
@@ -264,12 +270,18 @@ pub struct Shell {
     video: Option<VideoLayout>,
     last_banner: Option<Banner>,
     powerd_settings: Value,
+    /// The DTT OS logo on clips (camweb `watermark`); `None` until camweb answers.
+    watermark: Option<bool>,
     passphrase: Option<String>,
     pair_code: Option<String>,
     pair_ssid: Option<String>,
     pair_cancelled: bool,
     clock: Option<String>,
     boot: Option<Boot>,
+    /// Performance mode data (perfd's feed).
+    pub perf: crate::perf::Model,
+    /// When the last `hold` went to perfd (monotonic ms) while a Performance screen shows.
+    perf_hold_at: Option<u64>,
     /// Lines describing what happened (simulator trace).
     pub log: Vec<String>,
 }
@@ -315,12 +327,15 @@ impl Shell {
             video: None,
             last_banner: None,
             powerd_settings: Value::Null,
+            watermark: None,
             passphrase: None,
             pair_code: None,
             pair_ssid: None,
             pair_cancelled: false,
             clock: None,
             boot: None,
+            perf: crate::perf::Model::default(),
+            perf_hold_at: None,
             log: Vec::new(),
         }
     }
@@ -552,6 +567,7 @@ impl Shell {
             .and_then(|p| p.shutdown_in_s)
             .is_some();
         self.status.merge(data);
+        self.perf.merge(data);
         if !before_shutdown && self.overlay() == Some(Overlay::Shutdown) {
             self.wake();
         }
@@ -559,9 +575,26 @@ impl Shell {
         self.render();
     }
 
+    /// A live Performance sample from perfd's feed (drawn at the next second, not now).
+    pub fn on_perf_sample(&mut self, sample: &Value, now: Now) {
+        self.now = now;
+        self.perf.on_sample(sample);
+    }
+
+    /// A feed went away: forget its section, so no stale value stays on screen.
+    pub fn forget(&mut self, section: &str) {
+        self.status.clear(section);
+        if section == "performance" {
+            self.perf.forget();
+        }
+    }
+
     /// An event from a local service (API §5.3 `data`).
     pub fn on_event(&mut self, ev: &Value, now: Now) {
         self.now = now;
+        if self.perf.on_event(ev) && matches!(self.screen(), Screen::Performance(_)) {
+            self.wake();
+        }
         match ev["kind"].as_str().unwrap_or("") {
             "gsensor" => self.toast(Tone::Neutral, Icon::Lock, "Event recorded"),
             "moment_marked" => self.toast(Tone::Neutral, Icon::Lock, "Moment saved"),
@@ -732,6 +765,67 @@ impl Shell {
             .and_then(parse_rfc3339)
             .map(|s| (self.now.unix_s - s).max(0));
         self.clock = clock_text(self.now.unix_s);
+        self.perf.second();
+        self.perf_hold();
+    }
+
+    /// While a Performance screen shows, perfd keeps the GPS at 10 Hz (`hold`, renewed every
+    /// 10 s for 30 s); leaving lets it go back to the recorder's rate.
+    fn perf_hold(&mut self) {
+        let on = matches!(self.screen(), Screen::Performance(_)) && self.screen_on;
+        let now = self.now.mono_ms;
+        match (on, self.perf_hold_at) {
+            (true, Some(t)) if now.saturating_sub(t) < 10_000 => {}
+            (true, _) => {
+                self.perf_hold_at = Some(now);
+                let _ = self.call(Service::Perfd, "hold shell 30");
+            }
+            (false, Some(_)) => {
+                self.perf_hold_at = None;
+                let _ = self.call(Service::Perfd, "release shell");
+            }
+            (false, None) => {}
+        }
+    }
+
+    /// Carries out what a Performance key asked for.
+    fn perf_effects(&mut self, effects: Vec<crate::perf::Effect>) {
+        use crate::perf::{Effect, View};
+        for e in effects {
+            match e {
+                Effect::Send { cmd, ok } => match self.call(Service::Perfd, &cmd) {
+                    Ok(_) => {
+                        if let Some(n) = ok {
+                            self.toast(Tone::Neutral, Icon::Check, n);
+                        }
+                    }
+                    Err(code) => {
+                        self.toast(Tone::Amber, Icon::Warning, crate::perf::error_text(&code));
+                        return;
+                    }
+                },
+                Effect::Push(v) => self.push(Screen::Performance(v)),
+                Effect::Replace(v) => self.set_top(Screen::Performance(v)),
+                Effect::Pop => self.pop(),
+                Effect::History => match self.call(Service::Perfd, "results 8") {
+                    Ok(v) => {
+                        let items = v["items"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|i| serde_json::from_value(i.clone()).ok())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        self.push(Screen::Performance(View::History { items, sel: 0 }));
+                    }
+                    Err(code) => {
+                        self.toast(Tone::Amber, Icon::Warning, crate::perf::error_text(&code))
+                    }
+                },
+            }
+        }
+        self.perf_hold();
     }
 
     /// The next time [`Shell::on_timer`] must run (monotonic ms).
@@ -799,6 +893,15 @@ impl Shell {
         }
         match self.screen().clone() {
             Screen::Driving => self.driving_gesture(g),
+            Screen::Performance(v) => {
+                let unit = self.settings.speed_unit;
+                let e = match g {
+                    Gesture::Short(k) => crate::perf::on_key(&v, k, false, &self.perf, unit),
+                    Gesture::Long(k) => crate::perf::on_key(&v, k, true, &self.perf, unit),
+                    _ => Vec::new(),
+                };
+                self.perf_effects(e);
+            }
             Screen::Menu { sel } => {
                 if let Gesture::Short(k) = g {
                     match k {
@@ -952,6 +1055,31 @@ impl Shell {
         }
     }
 
+    /// camweb stores the choice; cardv reads the logo only when it starts, so it takes effect
+    /// the next time the camera starts.
+    fn toggle_watermark(&mut self) {
+        let Some(on) = self.watermark else {
+            self.toast(Tone::Amber, Icon::Warning, "Web service not available");
+            return;
+        };
+        let cmd = if on { "watermark off" } else { "watermark on" };
+        match self.call(Service::Camweb, cmd) {
+            Ok(v) => {
+                self.watermark = v["on"].as_bool();
+                self.toast(
+                    Tone::Neutral,
+                    Icon::DttMark,
+                    if on {
+                        "Logo off from the next start"
+                    } else {
+                        "Logo on from the next start"
+                    },
+                );
+            }
+            Err(_) => self.toast(Tone::Amber, Icon::Warning, "Web service not available"),
+        }
+    }
+
     fn forget_all(&mut self) {
         match self.call(Service::Camweb, "forget-all") {
             Ok(v) => {
@@ -1041,6 +1169,12 @@ impl Shell {
         if page == Page::Parking {
             self.refresh_powerd_settings();
         }
+        if page == Page::Recording {
+            self.watermark = self
+                .call(Service::Camweb, "watermark")
+                .ok()
+                .and_then(|v| v["on"].as_bool());
+        }
         self.push(Screen::List { page, sel: 0 });
     }
 
@@ -1055,6 +1189,7 @@ impl Shell {
         match a {
             RowAction::None => {}
             RowAction::Mic => self.toggle_mic(),
+            RowAction::Watermark => self.toggle_watermark(),
             RowAction::ToggleView => {
                 self.settings.driving_view = match self.settings.driving_view {
                     DrivingView::Full => DrivingView::Minimal,
@@ -1158,6 +1293,10 @@ impl Shell {
                     None,
                 ),
             },
+            RowAction::Performance => {
+                self.push(Screen::Performance(crate::perf::View::Live));
+                self.perf_hold();
+            }
             RowAction::WifiDetails => {
                 self.fetch_passphrase();
                 self.push(Screen::WifiDetails);
@@ -1211,6 +1350,19 @@ impl Shell {
                     (
                         row("Rear camera", cam(st.cameras.as_ref().map(|c| &c.rear))),
                         RowAction::None,
+                    ),
+                    (row("Performance", String::new()), RowAction::Performance),
+                    (
+                        row(
+                            "DTT OS logo",
+                            match self.watermark {
+                                Some(true) => "On",
+                                Some(false) => "Off",
+                                None => "Unknown",
+                            }
+                            .into(),
+                        ),
+                        RowAction::Watermark,
                     ),
                 ]
             }
@@ -1747,6 +1899,20 @@ impl Shell {
         }
         match self.screen() {
             Screen::Driving => (self.driving_widgets(), Rgba::CLEAR, false),
+            Screen::Performance(v) => {
+                let note = self.toast.as_ref().map(|(b, _)| b.text.as_str());
+                (
+                    crate::perf::widgets(
+                        v,
+                        &self.perf,
+                        self.settings.speed_unit,
+                        self.clock.as_deref(),
+                        note,
+                    ),
+                    crate::perf::style::BG,
+                    true,
+                )
+            }
             Screen::Menu { sel } => {
                 let tiles: Vec<Tile> = TILES
                     .iter()
@@ -2060,6 +2226,39 @@ mod tests {
         assert!((s.shell.shown_speed.unwrap() - 13.89).abs() < 1e-9);
         // An unset clock shows no time.
         assert_eq!(clock_text(1_000), None);
+    }
+
+    /// Recording page: the DTT OS logo row reads camweb's `watermark` when the page opens and
+    /// toggles it (applied at the next camera start). Without camweb the row says so.
+    #[test]
+    fn watermark_row_toggles_through_camweb() {
+        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+        let logo = |s: &Sim| {
+            let rows = s.shell.page_rows(Page::Recording);
+            let (r, a) = rows.last().expect("rows").clone();
+            assert_eq!((r.label.as_str(), a), ("DTT OS logo", RowAction::Watermark));
+            r.value
+        };
+        assert_eq!(logo(&s), "Unknown");
+        s.shell.open_page(Page::Recording);
+        assert_eq!(logo(&s), "On");
+        s.shell.row_action(RowAction::Watermark);
+        assert_eq!(logo(&s), "Off");
+        assert!(!s.fakes.borrow().watermark);
+        assert_eq!(
+            s.shell.toast.as_ref().map(|t| t.0.text.as_str()),
+            Some("Logo off from the next start")
+        );
+        s.shell.row_action(RowAction::Watermark);
+        assert!(s.fakes.borrow().watermark);
+        s.fakes.borrow_mut().down.push(Service::Camweb);
+        s.shell.open_page(Page::Recording);
+        assert_eq!(logo(&s), "Unknown");
+        s.shell.row_action(RowAction::Watermark);
+        assert_eq!(
+            s.shell.toast.as_ref().map(|t| t.0.text.as_str()),
+            Some("Web service not available")
+        );
     }
 
     /// Camera, 19 Dec 2026: with the rear camera absent the fault banner stays up, and the

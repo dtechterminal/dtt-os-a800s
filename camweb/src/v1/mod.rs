@@ -18,9 +18,11 @@ pub mod files;
 pub mod http;
 pub mod mockrec;
 pub mod pairing;
+pub mod performance;
 pub mod store;
 pub mod update;
 pub mod voice;
+pub mod watermark;
 pub mod ws;
 
 use std::collections::HashMap;
@@ -89,6 +91,8 @@ pub const FEATURES_ALL: &[&str] = &[
     "clients",
     "update",
     "voice",
+    "performance",
+    "telemetry",
 ];
 
 /// How v1 is set up for this process.
@@ -116,6 +120,8 @@ pub struct V1Config {
     /// netd's socket (`None`: do not ask netd; always `None` in mock mode). Used only when
     /// `hotspot_source` is `None`.
     pub netd_socket: Option<PathBuf>,
+    /// perfd (`None`: no Performance mode and no telemetry; see [`performance`]).
+    pub perfd: Option<performance::PerfdCfg>,
 }
 
 impl V1Config {
@@ -135,7 +141,26 @@ impl V1Config {
             hotspot: HotspotFlags::default(),
             hotspot_source: None,
             netd_socket: None,
+            perfd: None,
         }
+        .without_performance()
+    }
+
+    fn without_performance(mut self) -> V1Config {
+        self.features.retain(|f| !performance::FEATURES.contains(f));
+        self
+    }
+
+    /// Serves Performance mode and telemetry from `perfd` (adds both features).
+    pub fn enable_performance(&mut self, perfd: performance::PerfdCfg) {
+        self.perfd = Some(perfd);
+        let mut want = self.features.clone();
+        want.extend(performance::FEATURES);
+        self.features = FEATURES_ALL
+            .iter()
+            .copied()
+            .filter(|f| want.contains(f))
+            .collect();
     }
 }
 
@@ -898,6 +923,96 @@ pub fn routes(state: &AppState, r: &mut Router) {
         Blocking(update::install),
     );
     // §10.6
+    r.route(
+        g.clone(),
+        "/api/v1/performance",
+        Blocking(performance::section),
+    );
+    r.route(
+        g.clone(),
+        "/api/v1/performance/presets",
+        Blocking(performance::get_presets),
+    );
+    r.route(
+        Method::PUT,
+        "/api/v1/performance/test",
+        Blocking(performance::put_test),
+    );
+    r.route(
+        p.clone(),
+        "/api/v1/performance/arm",
+        Blocking(performance::arm),
+    );
+    r.route(
+        Method::PUT,
+        "/api/v1/performance/gps",
+        Blocking(performance::gps_settings),
+    );
+    r.route(
+        p.clone(),
+        "/api/v1/performance/cancel",
+        Blocking(performance::cancel),
+    );
+    r.route(
+        p.clone(),
+        "/api/v1/performance/speed/reset",
+        Blocking(performance::speed_reset),
+    );
+    r.route(
+        p.clone(),
+        "/api/v1/performance/lap/line",
+        Blocking(performance::line_set),
+    );
+    r.route(
+        Method::DELETE,
+        "/api/v1/performance/lap/line",
+        Blocking(performance::line_clear),
+    );
+    r.route(
+        p.clone(),
+        "/api/v1/performance/lap/start",
+        Blocking(performance::lap_start),
+    );
+    r.route(
+        p.clone(),
+        "/api/v1/performance/lap/stop",
+        Blocking(performance::lap_stop),
+    );
+    r.route(
+        Method::PUT,
+        "/api/v1/performance/lap/reference",
+        Blocking(performance::reference_set),
+    );
+    r.route(
+        Method::DELETE,
+        "/api/v1/performance/lap/reference",
+        Blocking(performance::reference_clear),
+    );
+    r.route(
+        g.clone(),
+        "/api/v1/performance/results",
+        Blocking(performance::results),
+    );
+    r.route(
+        g.clone(),
+        "/api/v1/performance/results/{id}",
+        Blocking(performance::result),
+    );
+    r.route(
+        Method::DELETE,
+        "/api/v1/performance/results/{id}",
+        Blocking(performance::result_delete),
+    );
+    r.route(
+        g.clone(),
+        "/api/v1/performance/results/{id}/export",
+        Blocking(performance::export),
+    );
+    r.route(
+        g.clone(),
+        "/api/v1/telemetry/{id...}",
+        Blocking(performance::telemetry),
+    );
     r.route(g.clone(), "/api/v1/voice", Blocking(voice::status));
     r.route(Method::PUT, "/api/v1/voice/pack", Async(voice::install));
     r.route(Method::DELETE, "/api/v1/voice/pack", Blocking(voice::reset));

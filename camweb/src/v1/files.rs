@@ -13,8 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dtt_core::encoding::{b64u, unb64u};
 use dtt_core::incident::ManifestEnvelope;
 use dtt_core::media::{
-    Camera, Category, ClipName, FolderKind, MediaPath, camera_folder, downsample, is_gps_log_name,
-    parse_gps_log,
+    CLIP_EXTENSIONS, Camera, Category, ClipName, FolderKind, MediaPath, camera_folder, downsample,
+    is_gps_log_name, parse_gps_log,
 };
 use dtt_core::time::format_rfc3339;
 use hyper::body::{Bytes, Incoming};
@@ -43,7 +43,7 @@ pub const MAX_PAUSE: Duration = Duration::from_secs(30);
 /// Delete and not-event batches.
 pub const MAX_BATCH: usize = 500;
 
-fn sd_ok(v1: &V1) -> Result<(), ApiError> {
+pub(crate) fn sd_ok(v1: &V1) -> Result<(), ApiError> {
     if v1.dev.sd_mounted() {
         Ok(())
     } else {
@@ -220,6 +220,10 @@ fn clip_json(v1: &V1, sd: &Path, c: &Clip, recording: bool) -> Value {
     if let Some(d) = duration {
         o["duration_s"] = json!((d * 1000.0).round() / 1000.0);
     }
+    if v1.has("telemetry") {
+        let rel = dtt_core::telemetry::sidecar_path(c.category, &c.name.base());
+        o["telemetry"] = json!(sd.join(rel).exists());
+    }
     if let Some(r) = reason {
         o["reason"] = json!(r);
     }
@@ -359,7 +363,29 @@ fn delete_one(
     for p in companions(sd, cat, name) {
         let _ = std::fs::remove_file(p);
     }
+    drop_telemetry_if_last(sd, cat, name);
     Ok(())
+}
+
+/// Removes the clip's telemetry sidecar once its last recording is gone (API.md §8.5).
+fn drop_telemetry_if_last(sd: &Path, cat: Category, name: &str) {
+    let Ok(c) = ClipName::parse(name) else {
+        return;
+    };
+    let base = c.base();
+    let left = [Camera::Front, Camera::Rear].iter().any(|cam| {
+        CLIP_EXTENSIONS.iter().any(|ext| {
+            sd.join(cat.folder())
+                .join(cam.folder())
+                .join(format!("{base}{}.{ext}", cam.letter()))
+                .exists()
+        })
+    });
+    // Only its own path: a same-key sidecar elsewhere belongs to a copy that still exists
+    // (perfd's cleanup removes true orphans).
+    if !left {
+        let _ = std::fs::remove_file(sd.join(dtt_core::telemetry::sidecar_path(cat, &base)));
+    }
 }
 
 /// `POST /api/v1/files/delete {"paths", "ids", "include_protected"}`.
@@ -452,15 +478,15 @@ fn take_slot(s: &Arc<AppState>) -> Result<DownloadSlot, ApiError> {
     Ok(DownloadSlot(s.clone()))
 }
 
-fn sd_slow(v1: &V1) -> bool {
+pub(crate) fn sd_slow(v1: &V1) -> bool {
     v1.sd_latency_ms.load(Ordering::Relaxed) > super::SD_LATENCY_LIMIT_MS
 }
 
 /// Idle I/O class for the calling thread while reading (Linux; no-op elsewhere).
-struct IdleIo;
+pub(crate) struct IdleIo;
 
 impl IdleIo {
-    fn enter() -> IdleIo {
+    pub(crate) fn enter() -> IdleIo {
         #[cfg(target_os = "linux")]
         // SAFETY: ioprio_set(IOPRIO_WHO_PROCESS, 0 = this thread, IOPRIO_CLASS_IDLE << 13).
         unsafe {
@@ -503,6 +529,7 @@ async fn stream(
     tx: mpsc::Sender<Bytes>,
     mut cancel: tokio::sync::watch::Receiver<bool>,
     slot: DownloadSlot,
+    patches: Vec<u64>,
 ) {
     let _slot = slot;
     let res =
@@ -529,8 +556,9 @@ async fn stream(
         }
         let n = CHUNK.min(left as usize);
         let res = tokio::task::spawn_blocking(move || read_chunk(&mut f, n).map(|b| (f, b))).await;
-        let Ok(Ok((f2, buf))) = res else { return };
+        let Ok(Ok((f2, mut buf))) = res else { return };
         f = f2;
+        crate::rearfix::apply(&mut buf, part.start + (part.length - left), &patches);
         if buf.is_empty() {
             return; // truncated: the client sees a short body
         }
@@ -563,8 +591,22 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
         }
         let st = s.clone();
         let full = v1.dev.sd_root().join(mp.to_string());
+        let rear_fix = match &mp {
+            MediaPath::Recording {
+                category,
+                kind: FolderKind::Recording,
+                camera: Camera::Rear,
+                name,
+            } => Some((*category, name.clone())),
+            _ => None,
+        };
         let opened = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
             sd_ok(&st.v1)?;
+            // Quick Look on macOS needs the stock rear file's extra track hidden; camweb
+            // cannot write the card, so the download gets it hidden in the stream.
+            let patches = rear_fix.map_or_else(Vec::new, |(category, name)| {
+                crate::rearfix::download_patches(st.v1.dev.sd_root(), category, Camera::Rear, &name)
+            });
             let f = File::open(&full).map_err(|_| not_found("no such media file"))?;
             let md = f.metadata().map_err(|_| not_found("no such media file"))?;
             if !md.is_file() {
@@ -572,11 +614,11 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
             }
             let (rec, _) = st.v1.dev.recording();
             let grow = growing(&md, rec);
-            Ok((f, md, rec, grow))
+            Ok((f, md, rec, grow, patches))
         })
         .await
         .map_err(|_| super::http::internal("internal error"))??;
-        let (f, md, recording, grow) = opened;
+        let (f, md, recording, grow, patches) = opened;
         let slot = take_slot(&s)?;
         if sd_slow(v1) {
             return Err(
@@ -609,7 +651,7 @@ pub fn media(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut
         let st = s.clone();
         let src = Source::Lazy(Box::new(move |part: HttpRange| {
             let (tx, rx) = mpsc::channel::<Bytes>(2);
-            tokio::spawn(stream(st, f, part, tx, cancel, slot));
+            tokio::spawn(stream(st, f, part, tx, cancel, slot, patches));
             Body::Chan(rx)
         }));
         let r = serve_content(req.method(), req.headers(), h, &name, modtime, size, src).await;

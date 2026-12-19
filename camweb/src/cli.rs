@@ -39,6 +39,9 @@ pub struct Config {
     /// netd's socket for the hotspot details ("" = /run/netd/netd.sock on the camera, "none"
     /// = do not ask netd). Not used with -mock.
     pub netd_socket: String,
+    /// perfd's socket ("" = off on the camera, a simulated perfd with -mock; a path turns on
+    /// the `performance` and `telemetry` features).
+    pub perfd_socket: String,
 }
 
 impl Default for Config {
@@ -65,16 +68,17 @@ impl Default for Config {
             voice_builtin: String::new(),
             features: String::new(),
             netd_socket: String::new(),
+            perfd_socket: String::new(),
         }
     }
 }
 
 /// (name, type, usage, default shown in usage).
-const FLAGS: [(&str, &str, &str, &str); 21] = [
+const FLAGS: [(&str, &str, &str, &str); 22] = [
     (
         "ctl",
         "string",
-        "send a command to a running camweb's control socket and exit (pair-open, pair-approve, pair-deny, pair-close, login-open, login-close, status, clients, revoke <kid>, forget-all)",
+        "send a command to a running camweb's control socket and exit (pair-open, pair-approve, pair-deny, pair-close, login-open, login-close, status, clients, revoke <kid>, forget-all, wifi-details, watermark [on|off])",
         "",
     ),
     (
@@ -156,6 +160,12 @@ const FLAGS: [(&str, &str, &str, &str); 21] = [
         "netd-socket",
         "string",
         "netd's socket, asked for the hotspot SSID, BSSID, passphrase and security (default /run/netd/netd.sock; \"none\" to use the flags and the stock configuration only)",
+        "",
+    ),
+    (
+        "perfd-socket",
+        "string",
+        "perfd's socket: serves Performance mode and clip telemetry (default: off on the camera, a simulated perfd with -mock; \"none\" turns it off)",
         "",
     ),
     (
@@ -295,6 +305,7 @@ pub fn parse(args: &[String]) -> Result<Config, CliError> {
             "voice-builtin" => c.voice_builtin = value.clone(),
             "features" => c.features = value.clone(),
             "netd-socket" => c.netd_socket = value.clone(),
+            "perfd-socket" => c.perfd_socket = value.clone(),
             "mock-phase1" => {
                 c.mock_phase1 = parse_bool(&value).ok_or_else(|| invalid("parse error"))?
             }

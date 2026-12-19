@@ -1,30 +1,30 @@
 package dtt.a800s.ui.library
 
-import dtt.a800s.ui.haptics.rememberHaptics
-import dtt.a800s.ui.haptics.HapticEvent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularWavyProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,112 +32,232 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.DeviceFiles
-import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.JpegImage
-import dtt.a800s.ui.common.PicturePill
-import dtt.a800s.ui.common.rememberUserGate
-import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.SubScreen
+import dtt.a800s.ui.common.rememberUserGate
+import dtt.a800s.ui.haptics.HapticEvent
+import dtt.a800s.ui.haptics.rememberHaptics
+import dtt.a800s.ui.theme.Dt
+import dtt.a800s.ui.theme.LocalFixedColors
+import dtt.a800s.ui.theme.Txt
 
+/**
+ * Library board: filter chips, clips grouped by drive in a three-column grid of thumbnails, Select /
+ * Done, and the floating selection bar (save, share, delete behind the S9 check, clear). The board's
+ * search button is left out: the app has no clip search.
+ */
 @Composable
 fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, onOpen: (String) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // S9: deleting from the camera needs the phone's biometric or screen lock.
     val gate = rememberUserGate()
+    val haptics = rememberHaptics()
     LaunchedEffect(vm) { vm.share.collect { context.startActivity(files.share(it, "video/mp4")) } }
     SubScreen(
-        title = if (ui.selecting) "${ui.selected.size} selected" else "Library",
+        title = "Library",
         onBack = if (ui.selecting) vm::clearSelection else onBack,
         scroll = false,
         actions = {
-            if (ui.selecting) {
-                IconButton(onClick = { vm.download(false) }) { Icon(DttIcons.Download, contentDescription = "Save to phone") }
-                IconButton(onClick = { vm.download(true) }) { Icon(DttIcons.Share, contentDescription = "Share") }
-                IconButton(onClick = { gate.check("Delete ${ui.selected.size} from the camera") { vm.delete() } }) { Icon(DttIcons.Delete, contentDescription = "Delete from camera") }
-            }
+            Box(
+                Modifier.padding(end = 4.dp).height(44.dp).clip(RoundedCornerShape(22.dp))
+                    .clickable(role = Role.Button) { haptics.perform(HapticEvent.Tick); vm.setSelecting(!ui.selecting) }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) { Txt(if (ui.selecting) "Done" else "Select", style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.primary) }
         },
     ) {
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(LibraryFilter.entries) { f ->
-                FilterChip(selected = ui.filter == f, onClick = { vm.setFilter(f) }, label = { Text(f.label) }, modifier = Modifier.heightIn(min = 48.dp))
-            }
+        LazyRow(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(LibraryFilter.entries) { f -> FilterPill(f.label, ui.filter == f) { haptics.perform(HapticEvent.Tick); vm.setFilter(f) } }
         }
         ui.busy?.let { b ->
             Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                Text(b, style = MaterialTheme.typography.bodyMedium)
+                Txt(b, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LinearWavyProgressIndicator(progress = { ui.progress ?: 0f }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             }
         }
-        ui.error?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error) }
-        if (ui.loading && ui.groups.isEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
-        } else if (ui.groups.isEmpty()) {
-            Text("No clips here.", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        val haptics = rememberHaptics()
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
-            ui.groups.forEach { g ->
-                item(key = "h:" + g.title) { SectionTitle(g.title) }
-                items(g.clips, key = { it.id }) { c ->
-                    ClipRow(
-                        c, selected = c.id in ui.selected, thumbnail = { vm.thumbnail(c) },
-                        onClick = {
-                            if (ui.selecting) { haptics.perform(HapticEvent.Tick); vm.toggle(c.id) } else onOpen(c.id)
-                        },
-                        onLongClick = { haptics.perform(HapticEvent.LongPress); vm.toggle(c.id) },
-                    )
+        ui.error?.let { Txt(it, style = BoardText.rowSub, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            if (ui.loading && ui.groups.isEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
+            } else if (ui.groups.isEmpty()) {
+                Txt(
+                    "Nothing in this filter yet.", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
+                )
+            }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
+                ui.groups.forEach { g ->
+                    item(key = "h:" + g.key) { GroupHeader(g.title, g.meta) }
+                    val rows = g.clips.chunked(3)
+                    rows.forEachIndexed { r, row ->
+                        item(key = "r:" + g.key + ":" + row.first().id) {
+                            Row(Modifier.fillMaxWidth().padding(top = if (r == 0) 0.dp else 3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                for (col in 0 until 3) {
+                                    val c = row.getOrNull(col)
+                                    if (c == null) {
+                                        Spacer(Modifier.weight(1f))
+                                        continue
+                                    }
+                                    val shape = tileShape(r, col, rows.size)
+                                    Tile(
+                                        c, shape, selected = c.id in ui.selected, selecting = ui.selecting,
+                                        thumbnail = { vm.thumbnail(c) },
+                                        onClick = { if (ui.selecting) { haptics.perform(HapticEvent.Tick); vm.toggle(c.id) } else onOpen(c.id) },
+                                        onLongClick = { haptics.perform(HapticEvent.LongPress); vm.toggle(c.id) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+            if (ui.selected.isNotEmpty()) {
+                SelectionBar(
+                    "${ui.selected.size} selected",
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                    onSave = { vm.download(false) },
+                    onShare = { vm.download(true) },
+                    onDelete = { gate.check("Delete ${ui.selected.size} from the camera") { vm.delete() } },
+                    onClear = vm::clearSelection,
+                )
             }
         }
     }
 }
 
+/** Board filter chip: 36 dp, radius 10; selected is secondaryContainer with a check. */
 @Composable
-private fun ClipRow(c: Clip, selected: Boolean, thumbnail: suspend () -> ByteArray?, onClick: () -> Unit, onLongClick: () -> Unit) {
-    val thumb by produceState<ByteArray?>(null, c.id) { value = thumbnail() }
-    val label = clipLabel(c)
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 72.dp)
-            .combinedClickable(onClickLabel = "Open", onLongClickLabel = "Select", role = Role.Button, onLongClick = onLongClick, onClick = onClick)
-            .semantics { this.selected = selected }
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Box(
-            Modifier.width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+private fun FilterPill(label: String, on: Boolean, onClick: () -> Unit) {
+    val s = MaterialTheme.colorScheme
+    Box(Modifier.padding(vertical = 4.dp).clickable(role = Role.Tab, onClick = onClick).semantics { selected = on }) {
+        Row(
+            Modifier.height(36.dp).clip(RoundedCornerShape(10.dp))
+                .then(if (on) Modifier.background(s.secondaryContainer) else Modifier.border(1.dp, s.outline, RoundedCornerShape(10.dp)))
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // No thumbnail (a camera without the `thumbs` feature, or none for this file): a plain tile.
-            if (thumb == null) {
-                Icon(
-                    if (c.category == ClipCategory.PHOTO) DttIcons.Photo else DttIcons.Camera, contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.Center),
-                )
-            }
-            JpegImage(thumb, contentDescription = null)
-            if (selected) Box(Modifier.align(Alignment.TopStart).padding(4.dp)) { Icon(DttIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-            if (c.protected) PicturePill("Locked", Modifier.align(Alignment.BottomStart).padding(4.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                "${Format.time(c.localTime)} · ${Format.clipDuration(c.durationS)} · ${c.files.size} camera${if (c.files.size == 1) "" else "s"}",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (on) Icon(BoardIcons.Check, contentDescription = null, tint = s.onSecondaryContainer, modifier = Modifier.size(16.dp))
+            Txt(label, style = Dt.style(13.5f, if (on) 600 else 500), color = if (on) s.onSecondaryContainer else s.onSurfaceVariant, maxLines = 1)
         }
     }
+}
+
+@Composable
+private fun GroupHeader(title: String, meta: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, top = 12.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Txt(title, style = Dt.style(15f, 600), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f).alignByBaseline())
+        Txt(meta, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, modifier = Modifier.alignByBaseline())
+    }
+}
+
+/** The grid is one rounded block (radius 20) of square tiles with radius 6 between them. */
+private fun tileShape(row: Int, col: Int, rows: Int): RoundedCornerShape {
+    val outer = 20.dp
+    val inner = 6.dp
+    val first = row == 0
+    val last = row == rows - 1
+    return RoundedCornerShape(
+        topStart = if (first && col == 0) outer else inner,
+        topEnd = if (first && col == 2) outer else inner,
+        bottomEnd = if (last && col == 2) outer else inner,
+        bottomStart = if (last && col == 0) outer else inner,
+    )
+}
+
+@Composable
+private fun Tile(
+    c: Clip, shape: RoundedCornerShape, selected: Boolean, selecting: Boolean,
+    thumbnail: suspend () -> ByteArray?, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier,
+) {
+    val thumb by produceState<ByteArray?>(null, c.id) { value = thumbnail() }
+    val s = MaterialTheme.colorScheme
+    val fixed = LocalFixedColors.current
+    val event = c.category == ClipCategory.EVENT || c.category == ClipCategory.PARKING
+    val description = buildString {
+        append(clipLabel(c)).append(", ").append(Format.time(c.localTime))
+        if (c.category != ClipCategory.PHOTO && c.durationS != null) append(", ").append(Format.clipDuration(c.durationS))
+    }
+    Box(
+        modifier.aspectRatio(1f).clip(shape).background(if (thumb == null) s.surfaceContainerHigh else Color.Black)
+            .combinedClickable(
+                onClickLabel = if (selecting) "Select" else "Open", onLongClickLabel = "Select", role = Role.Button,
+                onLongClick = onLongClick, onClick = onClick,
+            )
+            .semantics { this.selected = selected; contentDescription = description },
+    ) {
+        // No thumbnail (a camera without the `thumbs` feature, or none for this file): a plain tile.
+        if (thumb == null) {
+            Icon(
+                if (c.category == ClipCategory.PHOTO) BoardIcons.Photo else BoardIcons.Videocam, contentDescription = null,
+                tint = s.onSurfaceVariant, modifier = Modifier.align(Alignment.Center).size(24.dp),
+            )
+        }
+        JpegImage(thumb, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        if (c.category != ClipCategory.PHOTO && c.durationS != null) {
+            Txt(
+                Format.clipDuration(c.durationS), style = Dt.style(11f, 700, tabular = true), color = fixed.onScrim, maxLines = 1,
+                modifier = Modifier.align(Alignment.BottomStart).padding(5.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        if (selected) {
+            Box(Modifier.fillMaxSize().border(4.dp, s.primary, shape))
+            Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp).clip(CircleShape).background(s.primary), contentAlignment = Alignment.Center) {
+                Icon(BoardIcons.Check, contentDescription = null, tint = s.onPrimary, modifier = Modifier.size(16.dp))
+            }
+        } else if (event) {
+            Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp).clip(CircleShape).background(fixed.scrim), contentAlignment = Alignment.Center) {
+                Icon(BoardIcons.Bolt, contentDescription = null, tint = fixed.eventIcon, modifier = Modifier.size(14.dp))
+            }
+        }
+    }
+}
+
+/** The board's floating selection bar: primaryContainer, fully round. */
+@Composable
+private fun SelectionBar(label: String, modifier: Modifier, onSave: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit, onClear: () -> Unit) {
+    val s = MaterialTheme.colorScheme
+    Row(
+        modifier.clip(CircleShape).background(s.primaryContainer).padding(start = 20.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Txt(label, style = Dt.style(14f, 600), color = s.onPrimaryContainer, maxLines = 1, modifier = Modifier.padding(end = 6.dp))
+        BarIcon(BoardIcons.Download, "Save to phone", onSave)
+        BarIcon(BoardIcons.Share, "Share", onShare)
+        BarIcon(BoardIcons.Delete, "Delete from camera", onDelete)
+        BarIcon(BoardIcons.Close, "Clear selection", onClear)
+    }
+}
+
+@Composable
+private fun BarIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(22.dp)) }
 }
 
 fun clipLabel(c: Clip): String = when (c.category) {

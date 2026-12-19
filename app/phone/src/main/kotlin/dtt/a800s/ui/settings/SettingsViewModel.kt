@@ -47,6 +47,8 @@ data class SettingsUi(
     val carStartMissing: Boolean = false,
     /** The CDM chooser for [carStartMissing] is up. */
     val carStartAsking: Boolean = false,
+    /** The camera link is up (the board's Connected badge). */
+    val connected: Boolean = false,
 ) {
     /** Schema groups in the camera's order (API §10.1). */
     val groups: List<Pair<String, List<SettingSpec>>>
@@ -67,7 +69,12 @@ class SettingsViewModel(
     val associationUi = PendingAssociationUi()
 
     init {
-        viewModelScope.launch { session.connection.collect { if (it is ConnectionState.Connected) load() } }
+        viewModelScope.launch {
+            session.connection.collect { c ->
+                _ui.update { it.copy(connected = c is ConnectionState.Connected) }
+                if (c is ConnectionState.Connected) load()
+            }
+        }
         viewModelScope.launch { session.features.collect { f -> _ui.update { it.copy(features = f) } } }
         viewModelScope.launch {
             session.paired.collect { p -> _ui.update { it.copy(cameraName = p?.name, carStartMissing = carStartMissing(p)) } }

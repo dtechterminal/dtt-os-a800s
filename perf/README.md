@@ -1,0 +1,148 @@
+# perf: Performance mode
+
+Timed driving tests from the camera's GPS and accelerometer:
+- acceleration;
+- deceleration, with stopping distance and MFDD;
+- lap timing against a reference lap;
+- live, average and maximum speed;
+- per-clip telemetry sidecars for the app's video overlays.
+
+The contract is API.md §17 (Performance) and §8.7 (telemetry). The GPS sharing is DECISIONS D20 (proposed). The look is our own and the name is "Performance": no third-party product names, logos or styling.
+
+Status (19 Dec 2026): built and tested on the host against a simulated GPS chip only. **Nothing here has run on a camera yet.** See "Camera checks" below.
+
+## Pieces
+
+| Module | What it does |
+|---|---|
+| `nmea` | NMEA parsing and the epoch assembler. RMC, GGA, GSA (per-system satellites used), GSV (in view), GST (accuracy) become one `Fix` per epoch |
+| `kin` | Pure kinematics: interpolated crossings, distance, quality grading (API.md §17.4) |
+| `run` | Pure acceleration and deceleration test logic: arming, start and end detection, rollout, the ECE R13 MFDD |
+| `lap` | Pure lap timing: line crossings on a local tangent plane, best lap, the running delta at equal distance |
+| `accel` | The MC3413: register decode and a read-only `I2C_RDWR` reader. Mounting calibration: gravity at rest, then the forward axis from GPS acceleration |
+| `fusion` | GPS + accelerometer speed fusion, and re-timing on the fused trace |
+| `engine` | Ties the above together. Builds the `performance` section and the live sample, and keeps the clock offset between the camera and GPS |
+| `store` | Results under `DTT/Performance` on the card |
+| `export` | CSV and VBO exports |
+| `sidecar`, `watch` | Telemetry sidecars for the recorder's clips (inotify on the camera) |
+| `mux`, `muxd` | The GPS mux that `cardv-wrapper --gps-mux` runs (D20) |
+| `daemon` | `perfd`: one thread, one `poll` loop, the `/tmp/perfd.sock` socket |
+| `sim` | A simulated chip (a pty obeying `$PCAS02`) under a real mux, driving a scripted route |
+
+## Build, test, run
+
+```sh
+cargo test -p perf                       # unit tests plus the end-to-end daemon tests
+cargo clippy -p perf --all-targets -- -D warnings
+cargo clippy --target armv7-unknown-linux-musleabihf -p perf -p dtt-supervisor -- -D warnings
+
+# host development: a simulated chip and mux, then perfd against it
+cargo run -p perf --bin perfd -- sim --gps-socket $TMPDIR/gps.sock --speed 1
+cargo run -p perf --bin perfd -- run --sd $TMPDIR/sd --socket $TMPDIR/perfd.sock \
+    --gps-socket $TMPDIR/gps.sock --recorder-socket none --powerd-socket none \
+    --settings $TMPDIR/perfd.json
+cargo run -p perf --bin perfd -- gps --gps-socket $TMPDIR/gps.sock --rate 10
+```
+
+Mock camweb (`camweb -mock`) starts perfd and its simulator in-process, so `/api/v1/performance` works with no camera (camweb README).
+
+### `perfd gps`: GPS measurements
+
+It prints one line a second: fixes, valid fixes, satellites, HDOP, GST accuracy, bytes and lines. To compare constellation modes on a drive:
+
+```sh
+perfd gps --rate 10 --alternate gps_bds,gps_bds_glonass --every 60 --seconds 1800 \
+    --log /mnt/mmc/DTT/gnss.csv
+```
+
+Each CSV row holds:
+- `unix_s`, `mode`, `fixes`, `valid`, `sats`, `hdop`, `acc_m`;
+- `ttf_s`: seconds from the mode switch to the first valid fix;
+- `used_gps|glo|gal|bds` and `view_gps|glo|gal|bds`.
+
+On exit it puts the mux back in its previous mode.
+
+## perfd
+
+The socket is `/tmp/perfd.sock`, mode 0600, and follows the CONTRACTS local-service protocol. Its commands are listed in CONTRACTS "perfd socket".
+
+**Sensors only when wanted.** The GPS lease is 10 Hz only while one of these holds:
+- a `hold <name> <s>` is live (camweb holds while a client watches);
+- a test is armed or running;
+- a lap session is open.
+
+Otherwise the chip stays at 2 Hz and the accelerometer is read at 8 Hz, only for the sidecar's per-fix mean.
+
+**Accelerometer.** It is read at the chip's own output rate, 32 Hz with cardv's configuration. Duplicate samples are skipped. perfd never writes a chip register: cardv's G-sensor owns them.
+
+**Heat.** perfd subscribes to powerd for `thermal`:
+- From step 2, a watcher's hold no longer keeps the 10 Hz.
+- From step 3, or with `shutdown_pending`, tests end, a lap session is saved and stopped, and new ones are refused with `heat`.
+
+**Clip locks.** After a test, and after a new best lap, perfd sends `mark` to `/tmp/recorderd.sock`. In Phase 1 stockbridge answers it with cardv's `lock 1`. `--recorder-socket none` turns this off.
+
+**Results.** Stored as `DTT/Performance/<id>.json` plus `<id>.rows.csv`, written atomically. Never under the 70mai folders.
+
+**Settings.** Kept in `/data/perfd.json`, holding `gps_mode` (API.md §17.7).
+
+## Fusion
+
+A two-state Kalman filter fuses the GPS Doppler speed with the accelerometer's forward axis:
+- **State.** Speed and accelerometer bias.
+- **Predict.** At every accelerometer sample, with process noise 0.25 (m/s²)² for acceleration and 1e-4 for the bias.
+- **Update.** Each GPS speed is applied at its own epoch: the filter rewinds to a 3 s history and replays it. σ = 0.08 m/s × max(HDOP, 1).
+- **Output.** Speed, `g_long` and `g_lat` at the accelerometer's rate.
+- **Uses.** Saved tests are re-timed on the fused trace (`timing: "fused"`). The telemetry sidecar gets `{"f":[…]}` lines.
+
+It improves the timing of speed crossings between GPS fixes. That matters most at 2 Hz and through gear shifts. In the tests, a fused crossing landed within 0.03 s of the truth, where 2 Hz GPS alone was further off.
+
+What it does **not** do, without a gyroscope:
+- No better position, heading or lap-line crossings (laps use GPS positions).
+- No road-grade compensation: a slope reads as a little acceleration until the GPS update corrects it.
+- It assumes the camera is fixed in its mount. A large change of the gravity vector (about 5°) makes it learn the axis again, and fusion is off until it has.
+- The output rate is the chip's ODR, 32 Hz, not the 100 Hz first asked for. Going faster would mean changing SRTFR, which belongs to cardv.
+- ±2 g full scale: kerb strikes clip.
+
+An accelerometer-triggered deceleration (`trigger: accel`) is not re-timed: its start is the trigger itself.
+
+## Telemetry sidecars
+
+The file is `<Category>/.tlm/<clip base>.jsonl` (API.md §8.7, `core::telemetry`).
+
+**Writing.** perfd finds new clips by watching for new files. It writes a header with the camera clock's clip start (`created`, within about ±0.5 s), a 1 s lead-in from a ring buffer, one record per fix, marks, and fused lines.
+
+**Locks and endings.**
+- A lock (Normal → Event) moves the sidecar.
+- A clip ends 5 s after its file stops growing.
+- cardv's loop deletion does not know about sidecars, so perfd removes orphans: no recording left, older than 10 min.
+
+**Camera check.** Whether cardv tolerates a `.tlm` folder inside its category folders still needs checking on the camera (cardv may scan those folders). If it doesn't, the folder moves under `DTT/`, and only `core::telemetry::sidecar_path` changes.
+
+## GPS mux (proposed, D20)
+
+The chip (`/dev/ttyS3`) has one reader, and cardv must keep getting NMEA for its GPS log and its burnt-in speed. `cardv-wrapper --gps-mux` sets up the sharing before it starts cardv:
+1. It renames the UART node to `/dev/dtt-gps-uart`.
+2. It opens a raw pty and atomically symlinks `/dev/ttyS3` to the pty slave.
+3. It serves `/tmp/gps.sock`.
+
+Once running:
+- cardv gets 2 Hz, decimated at the `.000`/`.500` epochs.
+- cardv's own `$P…` commands pass to the chip, except `$PCAS00`, `$PCAS02` and `$PCAS04`.
+- Every step rolls back on failure, so cardv keeps the real UART. The node is restored on exit.
+
+## Camera checks (not yet run)
+
+The exact commands are in docs/research/a800s-firmware.md, "Performance mode: camera checks":
+- cardv on the pty;
+- 10 Hz with a fix and the bytes per epoch;
+- the GPS identity (`$PCAS06`, boot banner);
+- the sustained MC3413 read rate next to `comGsnr`;
+- whether cardv tolerates `.tlm` folders;
+- the clip `lock 1` path through stockbridge;
+- constellation modes 3 and 7.
+
+A drive (owner) is needed for:
+- real 0–100 and 100–0 runs against a reference;
+- fused timing versus GPS timing;
+- the constellation comparison log;
+- the mounting calibration in a moving car.

@@ -15,6 +15,9 @@ Names every component and the app agree on. Change them here first. The API that
 | Camera address | `192.168.1.1` on the hotspot; `dashcam.local` via mDNS on home Wi-Fi | netd, app, camweb |
 | Hotspot DHCP | `192.168.1.10`–`192.168.1.20`/24, lease 1 h; no router and no DNS advertised (phones keep mobile data) | netd, app |
 | Hotspot firewall (S1) | Inbound on the hotspot: tcp 8080 and DHCP (udp 67) only; on home Wi-Fi also mDNS (udp 5353) and DHCP-client replies; everything else dropped, no forwarding. Applied only where the kernel has netfilter | netd |
+| perfd socket | *(proposed, D20)* `/tmp/perfd.sock`: `status`, `subscribe [live]` (section `performance`; event `performance_result`; with `live` also `{"type":"sample","data":LiveSample}` per fix), `hold <name> <s>` (keeps performance mode on for 1–600 s; default 30), `release <name>`, `setup <json>`, `arm [json]`, `cancel`, `line set [json]`, `line clear`, `lap start`, `lap stop`, `reference <json>`, `reference clear`, `speed reset`, `results [n]` (newest n ≤ 20 summaries, for the camera's history), `delete <id>`, `gps mode <name>`. Errors `{"ok":false,"error":"invalid_value\|not_found\|no_fix\|no_heading\|no_line\|no_session\|busy\|unavailable","message":…}` (perf/README.md) | perfd, camweb, shell |
+| GPS mux socket | *(proposed, D20)* `/tmp/gps.sock`: `subscribe` (every raw NMEA line from the chip), `rate 0\|2\|5\|10` (a lease for this connection; the highest wins, 2 Hz with none), `mode 1..7\|chip` (CASIC `$PCAS04`, volatile), `status`. Served by the mux in `cardv-wrapper --gps-mux` in Phase 1, by recorderd later | cardv-wrapper, perfd, recorderd |
+| GPS mux nodes | *(proposed, D20)* the real UART renamed to `/dev/dtt-gps-uart`; `/dev/ttyS3` a symlink to the mux's pty slave while the mux runs; restored on exit | cardv-wrapper |
 | netd socket | `/run/netd/netd.sock`, Unix stream, mode 0600; one JSON object per line, at most 4096 bytes, `"v": 1`; commands `hotspot`, `status`, `rotate`, `home_set`, `home_clear`, `mode`, `subscribe` ([netd/README.md](../netd/README.md#socket-contract-netd--camweb)) | netd, camweb |
 | API port | `8080` (camweb) | camweb, app |
 | Allowed `Host` values | `192.168.1.1`, `dashcam.local`, the current home-Wi-Fi IPv4, each with or without `:8080` | camweb |
@@ -67,6 +70,9 @@ Names every component and the app agree on. Change them here first. The API that
 | Identity file | `/data/device.json` `{"v":1,"camera_id","device_key"}` (64-hex Ed25519 seed), mode 0600. Whoever starts first creates it, atomically (`link()`, fails if present) | camweb, recorderd |
 | Activity log (S11) | `/data/activity.jsonl`: one line per entry, `<sha256 hex> <entry JSON>`; hash = SHA-256(`lv_cat("dtt-activity-v1", previous hash hex, entry JSON)`), genesis 64 zeros. Entry `{seq, at, time_valid, gps_at?, kind, by, data}`; kinds include `boot`, `recover`, `record`, `stop`, `protect`, `mark`, `delete`, `not_event`, `format`, `settings`, `time`, `fault`, `checkpoint`. A `checkpoint` entry (every 64 entries, at start and stop) has `data` `{head_seq, head, device_key_id, sig}`, `sig` = base64url Ed25519 by the device key over `lv_cat("dtt-activity-checkpoint-v1", head_seq as decimal, head)` | recorderd, camweb, core |
 | recorderd files | `/data/recorderd.json` (settings), `/data/recorderd-state.json` (time zone, time source, next moment id) | recorderd |
+| Telemetry sidecar (new) | `<Category>/.tlm/<clip name without camera letter and extension>.jsonl`, one per clip for both cameras: `dtt-telemetry` version 1 JSON Lines (header, per-fix records, marks, fused samples; API.md §8.7, `core::telemetry`). Recorder-neutral: perfd writes it in Phase 1, recorderd later. Moves with its clip on a lock, deleted with the clip's last recording; perfd removes orphans (no recording left, older than 10 min) because cardv's loop deletion does not know it | perfd, recorderd, camweb, core, app |
+| Performance results (new) | `/mnt/mmc/DTT/Performance/<result id>.json` (ResultDetail without trace, API.md §17.6) and `<result id>.rows.csv` (the full trace), written atomically. Result id `YYYYMMDD-HHMMSS-a\|d\|l[-n]`, GPS time. Never under the 70mai folders | perfd, camweb |
+| perfd settings | `/data/perfd.json` `{"gps_mode": "chip"\|<mode>}` (API.md §17.7) | perfd |
 
 ## Signing keys
 
@@ -100,7 +106,7 @@ Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 b
 | Identifier | Value | Used by |
 |---|---|---|
 | powerd socket | `/tmp/powerd.sock`: `status`, `subscribe` (sections `thermal`, `power`; events `heat`, `power`), `settings`, `set <id> <json>`, `participate <name>`, `ready`, `shutdown` (powerd/README.md) | powerd, camweb, shell, recorderd |
-| Shutdown handshake | powerd sends `{"type":"prepare_shutdown","reason":"power_loss\|acc_off\|heat\|parking_timeout\|request","deadline_ms":3000}` to every `participate` connection; each answers `ready` once its files are closed; then powerd syncs and powers off | powerd, recorderd |
+| Shutdown handshake | powerd sends `{"type":"prepare_shutdown","reason":"power_loss\|low_battery\|acc_off\|heat\|parking_timeout\|request","deadline_ms":3000}` to every `participate` connection; each answers `ready` once its files are closed; then powerd syncs and powers off | powerd, recorderd |
 | Heat actions | `screen_dim`, `live_off`, `downloads_paused`, `fps_reduced`, `shutdown_pending`. Never `rear_off` (D18) | powerd, camweb, recorderd, shell |
 | `power.shutdown_reason` | *(proposed, additive to API.md §5.2)* reason next to `shutdown_in_s` | powerd, shell, app |
 | powerd setting ids | `parking.enabled`, `parking.delay_s`, `parking.max_h`, `power.acc_wired` (`auto`/`yes`/`no`) | powerd, shell, camweb |

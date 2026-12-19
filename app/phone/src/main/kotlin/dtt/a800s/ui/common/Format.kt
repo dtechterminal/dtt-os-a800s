@@ -49,5 +49,14 @@ object Format {
 
     fun g(g: Double): String = String.format(Locale.getDefault(), "%.1f g", g)
 
+    /** "3840x2160" → "4K", "1920x1080" → "1080p" (the boards' "REC 4K + 1080p"); null when unparseable. */
+    fun resolution(wxh: String?): String? {
+        val h = wxh?.substringAfter('x', "")?.toIntOrNull() ?: return null
+        return if (h >= 2160) "4K" else "${h}p"
+    }
+
+    /** Whole kilometres, as the boards write distances ("212 km"). */
+    fun kmWhole(m: Double): String = "${(m / 1000).roundToInt()} km"
+
     fun speedKmh(mps: Double?): String = mps?.let { "${(it * 3.6).roundToInt()} km/h" } ?: "–"
 }

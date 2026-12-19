@@ -31,7 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import dtt.a800s.ui.theme.Txt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -45,7 +45,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dtt.a800s.ui.theme.LocalFixedColors
@@ -59,6 +58,7 @@ fun JpegImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center,
 ) {
     val bitmap by produceState<ImageBitmap?>(initialValue = null, bytes) {
         if (bytes != null) {
@@ -70,7 +70,7 @@ fun JpegImage(
     }
     val b = bitmap
     if (b != null) {
-        Image(b, contentDescription, modifier, contentScale = contentScale)
+        Image(b, contentDescription, modifier, alignment = alignment, contentScale = contentScale)
     } else {
         Box(modifier.background(Color.Black))
     }
@@ -87,17 +87,23 @@ fun SubScreen(
 ) {
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            // Board header: 48 dp round back button, 22 sp title (wdth 112), padding 0 8, gap 4.
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp),
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton(onClick = onBack) { Icon(DttIcons.Back, contentDescription = "Back") }
-                Text(
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) { Icon(DttIcons.Back, contentDescription = "Back", modifier = Modifier.size(22.dp)) }
+                Txt(
                     title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = BoardText.header,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).semantics { heading() },
                 )
-                actions()
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                    actions()
+                }
             }
             val body = Modifier.fillMaxWidth().weight(1f)
             Column(if (scroll) body.verticalScroll(rememberScrollState()) else body) {
@@ -130,11 +136,11 @@ fun LazySubScreen(
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(
+    Txt(
         text,
-        style = MaterialTheme.typography.titleSmall,
+        style = BoardText.section,
         color = MaterialTheme.colorScheme.primary,
-        modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp).semantics { heading() },
+        modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp).semantics { heading() },
     )
 }
 
@@ -148,8 +154,8 @@ fun InfoRow(icon: ImageVector?, title: String, value: String?, modifier: Modifie
     ) {
         if (icon != null) Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (value != null) Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Txt(title, style = BoardText.rowTitle)
+            if (value != null) Txt(value, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         trailing?.invoke()
     }
@@ -159,33 +165,32 @@ fun InfoRow(icon: ImageVector?, title: String, value: String?, modifier: Modifie
 @Composable
 fun CardGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(22.dp),
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
     ) { Column(Modifier.padding(vertical = 4.dp), content = content) }
 }
 
-/** A solid pill drawn over camera pictures (PLAN §7: solid, no blur). */
+/** A solid pill drawn over camera pictures (board: 30 dp high, 10 dp corners, 13 sp 600, #121318). */
 @Composable
-fun PicturePill(text: String, modifier: Modifier = Modifier, dot: Color? = null) {
+fun PicturePill(text: String, modifier: Modifier = Modifier, dot: Color? = null, icon: ImageVector? = null) {
     val fixed = LocalFixedColors.current
     Row(
-        modifier.clip(RoundedCornerShape(12.dp)).background(fixed.scrim).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier.heightIn(min = 30.dp).clip(RoundedCornerShape(10.dp)).background(fixed.scrim).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (dot != null) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-            Spacer(Modifier.width(6.dp))
-        }
-        Text(text, color = fixed.onScrim, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        if (dot != null) Box(Modifier.size(9.dp).clip(CircleShape).background(dot))
+        if (icon != null) Icon(icon, contentDescription = null, tint = fixed.onScrim, modifier = Modifier.size(14.dp))
+        Txt(text, color = fixed.onScrim, style = BoardText.pill, maxLines = 1)
     }
 }
 
 @Composable
 fun BigNumber(value: String, label: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurface) {
     Column(modifier) {
-        Text(value, style = MaterialTheme.typography.headlineMedium, color = color, fontWeight = FontWeight.Medium)
-        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Txt(value, style = dtt.a800s.ui.theme.Dt.style(26f, 750, width = 122, lineHeight = 1f), color = color)
+        Txt(label, style = BoardText.figureLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -12,10 +12,13 @@ pub mod input;
 #[cfg(feature = "sim")]
 pub mod jpeg;
 pub mod model;
+pub mod perf;
 #[cfg(feature = "sim")]
 pub mod png_out;
 pub mod screens;
 pub mod shell;
 pub mod sim;
 pub mod text;
+#[cfg(feature = "sim")]
+pub mod watermark;
 pub mod widget;

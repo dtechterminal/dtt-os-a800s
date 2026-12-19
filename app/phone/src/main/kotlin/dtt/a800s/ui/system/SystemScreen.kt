@@ -11,16 +11,30 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
+import dtt.a800s.ui.common.BlobIcon
+import dtt.a800s.ui.common.BlobShapes
+import dtt.a800s.ui.common.BlobTone
+import dtt.a800s.ui.common.BoardGroup
+import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.BoardRow
+import dtt.a800s.ui.common.BoardSection
+import dtt.a800s.ui.common.BoardText
+import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.theme.Dt
+import dtt.a800s.ui.theme.Txt
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,7 +54,6 @@ import dtt.a800s.connection.SimulatedCameraLink
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
-import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.widget.CameraWidgetReceiver
 import java.util.concurrent.Executor
@@ -54,35 +67,43 @@ fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink
         note = if (granted) "Notifications on" else "Notifications stay off; the link notification is still shown in the drawer list"
     }
     SubScreen("Notification, tile and widget", onBack) {
-        note?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        SectionTitle("Stay connected")
-        CardGroup {
-            InfoRow(DttIcons.Bell, "Keep connected in the background", "Shows a notification with Lock clip while connected") {
-                TextButton(onClick = {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            note?.let { Txt(it, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) }
+            BoardSection("Stay connected")
+            BoardGroup {
+                ActionRow(BoardIcons.Link, BlobShapes.Cookie, "Keep connected in the background", "Shows a notification with Lock clip while connected", "Start", 0, 2) {
                     if (Build.VERSION.SDK_INT >= 33 &&
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     ) {
                         notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                     CameraConnectionService.start(context, "settings")
-                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Start") }
+                }
+                ActionRow(BoardIcons.Close, BlobShapes.Clover, "Disconnect", "Ends the background link now", "Stop", 1, 2) {
+                    context.startService(CameraConnectionService.intent(context, CameraConnectionService.ACTION_DISCONNECT))
+                }
             }
-            InfoRow(DttIcons.Close, "Disconnect", "Ends the background link now") {
-                TextButton(onClick = { context.startService(CameraConnectionService.intent(context, CameraConnectionService.ACTION_DISCONNECT)) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Stop") }
+            BoardSection("Shortcuts")
+            BoardGroup {
+                ActionRow(BoardIcons.Tiles, BlobShapes.Pent, "Quick Settings tile", "Connect or disconnect from the shade", "Add", 0, 3) { note = addTile(context) }
+                ActionRow(BoardIcons.Storage, BlobShapes.Sunny, "Home screen widget", "Recording, storage and heat at a glance", "Add", 1, 3) { note = pinWidget(context) }
+                BoardRow(
+                    "Android Auto", groupShape(2, 3), subtitle = "Status, Lock clip and alerts on the car screen, and the rear view while driving",
+                    leading = { BlobIcon(BoardIcons.Car, BlobShapes.Burst, BlobTone.Secondary) },
+                )
             }
-        }
-        SectionTitle("Shortcuts")
-        CardGroup {
-            InfoRow(DttIcons.Tile, "Quick Settings tile", "Connect or disconnect from the shade") {
-                TextButton(onClick = { note = addTile(context) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Add") }
-            }
-            InfoRow(DttIcons.Widget, "Home screen widget", "Recording, storage and heat at a glance") {
-                TextButton(onClick = { note = pinWidget(context) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Add") }
-            }
-            InfoRow(DttIcons.Car, "Android Auto", "Status, Lock clip and alerts on the car screen. The camera view opens only when parked.")
         }
         if (fake != null) SimulatedControls(fake, simulatedLink)
     }
+}
+
+@Composable
+private fun ActionRow(icon: ImageVector, shape: Shape, title: String, sub: String, action: String, index: Int, count: Int, onClick: () -> Unit) {
+    BoardRow(
+        title, groupShape(index, count), subtitle = sub, onClick = onClick, onClickLabel = action,
+        leading = { BlobIcon(icon, shape, BlobTone.Secondary) },
+        trailing = { Txt(action, style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.primary) },
+    )
 }
 
 private fun addTile(context: Context): String {
@@ -110,7 +131,8 @@ private fun pinWidget(context: Context): String {
 @Composable
 private fun SimulatedControls(fake: FakeCameraRepository, link: SimulatedCameraLink?) {
     val display by fake.display.collectAsStateWithLifecycle()
-    SectionTitle("Simulated camera")
+    BoardSection("Simulated camera", Modifier.padding(horizontal = 16.dp))
+    Spacer(Modifier.height(12.dp))
     CardGroup {
         InfoRow(
             DttIcons.Info, "Camera display",

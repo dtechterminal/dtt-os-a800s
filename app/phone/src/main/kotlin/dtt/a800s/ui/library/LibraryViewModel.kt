@@ -29,6 +29,7 @@ enum class LibraryFilter(val label: String, val categories: Set<ClipCategory>?) 
     ALL("All", null),
     EVENTS("Events", setOf(ClipCategory.EVENT, ClipCategory.PARKING)),
     NORMAL("Normal", setOf(ClipCategory.NORMAL)),
+    PARKING("Parking", setOf(ClipCategory.PARKING)),
     PHOTOS("Photos", setOf(ClipCategory.PHOTO)),
     ;
 
@@ -42,27 +43,32 @@ enum class LibraryFilter(val label: String, val categories: Set<ClipCategory>?) 
     }
 }
 
-/** Clips grouped by drive (Library board: "Office → Home · 17:20"), else by day. */
+/**
+ * Clips grouped by drive (Library board: "Today · Office → Home", "18.4 km · 41 min"), parked
+ * clips by day ("Last night · Parked", "3 events"), anything else by day.
+ */
 object LibraryGrouping {
-    data class Group(val title: String, val clips: List<Clip>)
+    data class Group(val key: String, val title: String, val meta: String, val clips: List<Clip>)
 
     fun group(clips: List<Clip>, trips: List<Trips.Trip>, zone: ZoneId, today: LocalDate): List<Group> {
-        val out = linkedMapOf<String, MutableList<Clip>>()
+        class G(val title: String, val meta: (Int) -> String) { val clips = mutableListOf<Clip>() }
+        val out = linkedMapOf<String, G>()
         for (c in clips) {
             val at = c.localTime.atZone(zone).toInstant()
             val trip = trips.firstOrNull { !at.isBefore(it.start.minusSeconds(60)) && !at.isAfter(it.end) }
-            val title = if (trip != null) {
-                val start = trip.start.atZone(zone).toLocalDateTime()
-                "${trip.from} → ${trip.to} · ${Format.day(start.toLocalDate(), today)} ${Format.time(start)}"
-            } else {
-                when (c.category) {
-                    ClipCategory.PARKING -> "Parked · ${Format.day(c.localTime.toLocalDate(), today)}"
-                    else -> Format.day(c.localTime.toLocalDate(), today)
+            val day = Format.day(c.localTime.toLocalDate(), today)
+            val (key, g) = when {
+                trip != null -> {
+                    val start = trip.start.atZone(zone).toLocalDate()
+                    val meta = "${Format.km(trip.distanceM)} · ${Format.minutes(trip.durationS)}"
+                    "t:${trip.start}" to { G("${Format.day(start, today)} · ${trip.from} → ${trip.to}") { meta } }
                 }
+                c.category == ClipCategory.PARKING -> "p:$day" to { G("$day · Parked") { n -> if (n == 1) "1 event" else "$n events" } }
+                else -> "d:$day" to { G(day) { n -> if (n == 1) "1 item" else "$n items" } }
             }
-            out.getOrPut(title) { mutableListOf() } += c
+            out.getOrPut(key, g).clips += c
         }
-        return out.map { (t, l) -> Group(t, l) }
+        return out.map { (k, g) -> Group(k, g.title, g.meta(g.clips.size), g.clips) }
     }
 }
 
@@ -74,9 +80,9 @@ data class LibraryUi(
     val busy: String? = null,
     val progress: Float? = null,
     val error: String? = null,
-) {
-    val selecting: Boolean get() = selected.isNotEmpty()
-}
+    /** Select mode (the board's Select / Done); a long press also starts it. */
+    val selecting: Boolean = false,
+)
 
 class LibraryViewModel(
     initial: ClipCategory?,
@@ -128,8 +134,9 @@ class LibraryViewModel(
         _ui.update { it.copy(loading = false, groups = LibraryGrouping.group(shown, t, zone(), today())) }
     }
 
-    fun toggle(id: String) = _ui.update { u -> u.copy(selected = if (id in u.selected) u.selected - id else u.selected + id) }
-    fun clearSelection() = _ui.update { it.copy(selected = emptySet()) }
+    fun toggle(id: String) = _ui.update { u -> u.copy(selecting = true, selected = if (id in u.selected) u.selected - id else u.selected + id) }
+    fun setSelecting(on: Boolean) = _ui.update { it.copy(selecting = on, selected = emptySet()) }
+    fun clearSelection() = setSelecting(false)
 
     suspend fun thumbnail(c: Clip): ByteArray? = c.files.firstOrNull { it.thumb }?.let { f -> runCatching { repo.thumbnail(f.path) }.getOrNull() }
 
@@ -153,7 +160,7 @@ class LibraryViewModel(
                     done += out
                     n++
                 }
-                _ui.update { it.copy(busy = null, progress = null, selected = emptySet()) }
+                _ui.update { it.copy(busy = null, progress = null, selected = emptySet(), selecting = false) }
                 if (thenShare) _share.tryEmit(done)
             } catch (e: CameraApiException) {
                 _ui.update { it.copy(busy = null, progress = null, error = "Download failed (${e.code})") }
@@ -171,6 +178,7 @@ class LibraryViewModel(
                 _ui.update {
                     it.copy(
                         selected = emptySet(),
+                        selecting = false,
                         error = if (r.failed.isEmpty()) null else "${r.failed.size} locked or in-use clips were kept",
                     )
                 }

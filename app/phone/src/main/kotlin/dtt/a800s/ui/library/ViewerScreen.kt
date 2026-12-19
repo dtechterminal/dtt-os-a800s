@@ -1,18 +1,25 @@
 package dtt.a800s.ui.library
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -20,9 +27,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SplitButtonDefaults
-import androidx.compose.material3.SplitButtonLayout
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,7 +39,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -44,102 +60,258 @@ import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.logic.TrackGeo
 import dtt.a800s.camera.logic.Trips
+import dtt.a800s.ui.common.Badge
+import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.BoardText
+import dtt.a800s.ui.common.DeviceFiles
+import dtt.a800s.ui.common.Format
+import dtt.a800s.ui.common.GroupButton
+import dtt.a800s.ui.common.JpegImage
+import dtt.a800s.ui.common.PictureIconButton
 import dtt.a800s.ui.map.MapContent
 import dtt.a800s.ui.map.MapMarker
 import dtt.a800s.ui.map.TrackMap
-import kotlin.math.roundToInt
-import dtt.a800s.ui.common.CardGroup
-import dtt.a800s.ui.common.DeviceFiles
-import dtt.a800s.ui.common.DttIcons
-import dtt.a800s.ui.common.Format
-import dtt.a800s.ui.common.InfoRow
-import dtt.a800s.ui.common.JpegImage
-import dtt.a800s.ui.common.PicturePill
-import dtt.a800s.ui.common.SectionTitle
-import dtt.a800s.ui.common.SubScreen
+import dtt.a800s.ui.theme.Dt
+import dtt.a800s.ui.theme.LocalFixedColors
+import dtt.a800s.ui.theme.Txt
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
 
+/**
+ * Viewer board: the clip's pictures with the rear inset and peak g, its timeline with the impact
+ * marked, the title with its lock badge, speed / g / time figures, the route map, Save front + rear
+ * (split: front only, rear only), Share and Unlock (Not an event, UI-8) or Lock.
+ *
+ * Differences from the board, all for "real values or nothing": playback isn't built, so the
+ * timeline has no playhead or played wave, only the clip's length and the impact when the GPS log
+ * places one; figures the clip doesn't have are left out; Trim is left out (no trimming yet).
+ * Incident pack (UI-8) and the clip's files are in the More menu.
+ */
 @Composable
 fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, onTrip: (startS: Long) -> Unit = {}) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     LaunchedEffect(vm) { vm.share.collect { (f, mime) -> context.startActivity(files.share(f, mime)) } }
     val c = ui.clip
-    SubScreen(title = c?.let { clipLabel(it) } ?: "Clip", onBack = onBack) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-            JpegImage(ui.front, contentDescription = "Front camera, first frame", modifier = Modifier.fillMaxSize())
-            if (ui.rear != null) {
-                JpegImage(
-                    ui.rear, contentDescription = "Rear camera, first frame",
-                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)),
-                )
-            }
-            PicturePill("Playback not built yet", Modifier.align(Alignment.BottomStart).padding(12.dp))
-        }
-        if (c != null) {
-            Text(
-                "${Format.dayTime(c.localTime, LocalDate.now())} · ${Format.clipDuration(c.durationS)}" + if (ui.locked) " · Locked" else "",
-                Modifier.padding(horizontal = 20.dp, vertical = 12.dp).semantics { stateDescription = if (ui.locked) "Locked" else "Not locked" },
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            ui.place?.let { p -> ClipMap(c, p, onTrip) }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                SaveSplitButton(onSave = vm::save)
-                OutlinedButton(onClick = { vm.save(null, thenShare = true) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Icon(DttIcons.Share, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Share")
+    val density = LocalDensity.current
+    val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+    val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val impact = c?.let { impactOffset(it, ui.place) }
+    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Pictures(ui, c, statusTop + 234.dp, statusTop, onBack, onPack = vm::incidentPack)
+            c?.durationS?.let { Timeline(it, impact) }
+            Column(
+                Modifier.fillMaxWidth().weight(1f).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = maxOf(28.dp, navBottom + 12.dp)),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (c != null) {
+                    Heading(c, ui)
+                    Figures(c, ui.place, impact != null)
+                } else {
+                    Txt(ui.message ?: "Loading the clip…", style = BoardText.body, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-            ui.busy?.let { b ->
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                    Text(b, style = MaterialTheme.typography.bodyMedium)
-                    val p = ui.progress
-                    if (p != null) LinearWavyProgressIndicator(progress = { p }, Modifier.fillMaxWidth().padding(top = 8.dp))
-                    else LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-                }
-            }
-            ui.message?.let { m ->
-                Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(m, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick = vm::messageShown) { Text("OK") }
-                }
-            }
-            SectionTitle("This clip")
-            CardGroup {
-                if (ui.canPack) {
-                    InfoRow(DttIcons.Shield, "Incident pack", "The clip with the camera's signed proof, for insurers or police") {
-                        TextButton(onClick = vm::incidentPack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Create") }
+                val place = ui.place
+                if (c != null && place != null) ClipMap(c, place, onTrip, Modifier.fillMaxWidth().weight(1f).heightIn(min = 120.dp))
+                else Spacer(Modifier.weight(1f))
+                ui.busy?.let { b ->
+                    Column {
+                        Txt(b, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val p = ui.progress
+                        if (p != null) LinearWavyProgressIndicator(progress = { p }, Modifier.fillMaxWidth().padding(top = 8.dp))
+                        else LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
                     }
                 }
                 ui.pack?.let { p ->
-                    InfoRow(
-                        DttIcons.Check, if (p.allVerified) "Verified on this phone" else "Verification failed",
-                        "${p.verifications.size} files · ${Format.bytes(p.sizeBytes)}",
+                    Txt(
+                        (if (p.allVerified) "Incident pack verified on this phone" else "Incident pack failed verification") +
+                            " · ${p.verifications.size} files · ${Format.bytes(p.sizeBytes)}",
+                        style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (ui.canUnlock) {
-                    InfoRow(DttIcons.Unlock, "Not an event", "Unlock and move back to normal clips") {
-                        TextButton(onClick = vm::notAnEvent, modifier = Modifier.heightIn(min = 48.dp)) { Text("Unlock") }
+                if (c != null) ui.message?.let { m ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Txt(m, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        TextButton(onClick = vm::messageShown) { Text("OK") }
                     }
                 }
-                if (ui.canLock) {
-                    InfoRow(DttIcons.Lock, "Lock this clip", "Keep it from being overwritten") {
-                        TextButton(onClick = vm::lock, modifier = Modifier.heightIn(min = 48.dp)) { Text("Lock") }
-                    }
-                }
-                c.files.forEach { f ->
-                    InfoRow(DttIcons.Camera, if (f.camera == CameraSide.FRONT) "Front" else "Rear", "${f.name} · ${Format.bytes(f.sizeBytes)}")
-                }
+                if (c != null) Actions(c, ui, vm)
             }
-            Spacer(Modifier.height(24.dp))
         }
     }
 }
 
-/** Viewer board: the route map with the clip's place marked; its part of the trip drawn on top. */
+/** The picture block: front thumbnail full width, rear inset bottom right, peak g bottom left. */
 @Composable
-private fun ClipMap(c: Clip, p: TrackGeo.ClipPlace, onTrip: (Long) -> Unit) {
+private fun Pictures(ui: ViewerUi, c: Clip?, height: androidx.compose.ui.unit.Dp, statusTop: androidx.compose.ui.unit.Dp, onBack: () -> Unit, onPack: () -> Unit) {
+    val fixed = LocalFixedColors.current
+    Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) {
+        JpegImage(ui.front, contentDescription = "Front camera, first frame", modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxWidth().height(statusTop + 102.dp).background(Brush.verticalGradient(listOf(fixed.pictureShade, Color.Transparent))))
+        PictureIconButton(BoardIcons.Back, "Back to Library", onBack, Modifier.padding(start = 8.dp, top = statusTop + 6.dp))
+        if (c != null) MoreMenu(c, ui, onPack, Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = statusTop + 6.dp))
+        if (ui.rear != null) {
+            JpegImage(
+                ui.rear, contentDescription = "Rear camera, first frame",
+                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).fillMaxWidth(0.3f).aspectRatio(16f / 9f)
+                    .border(2.dp, Color.White, RoundedCornerShape(12.dp)).padding(2.dp).clip(RoundedCornerShape(10.dp)),
+            )
+        }
+        c?.gPeak?.let { g ->
+            Row(
+                Modifier.align(Alignment.BottomStart).padding(12.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim)
+                    .padding(start = 6.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Icon(BoardIcons.Bolt, contentDescription = null, tint = fixed.eventIcon, modifier = Modifier.size(14.dp))
+                Txt(Format.g(g), style = Dt.style(12f, 700), color = fixed.onScrim)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreMenu(c: Clip, ui: ViewerUi, onPack: () -> Unit, modifier: Modifier) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        PictureIconButton(BoardIcons.More, "More options", { open = true })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (ui.canPack) {
+                DropdownMenuItem(
+                    text = { Text("Incident pack") },
+                    leadingIcon = { Icon(BoardIcons.Shield, contentDescription = null) },
+                    onClick = { open = false; onPack() },
+                )
+            }
+            c.files.forEach { f ->
+                DropdownMenuItem(
+                    text = { Text("${if (f.camera == CameraSide.FRONT) "Front" else "Rear"} · ${f.name} · ${Format.bytes(f.sizeBytes)}") },
+                    leadingIcon = { Icon(BoardIcons.Videocam, contentDescription = null) },
+                    onClick = {}, enabled = false,
+                )
+            }
+        }
+    }
+}
+
+/** The clip's length with the impact marked; no playhead (playback isn't built). */
+@Composable
+private fun Timeline(durationS: Double, impactS: Long?) {
+    val track = MaterialTheme.colorScheme.secondaryContainer
+    val red = LocalFixedColors.current.recording
+    val total = durationS.roundToInt().coerceAtLeast(1)
+    Column(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp)
+            .semantics { contentDescription = "Clip length ${Format.clipDuration(durationS)}" + (impactS?.let { ", impact at ${mmss(it)}" } ?: "") },
+    ) {
+        Canvas(Modifier.fillMaxWidth().height(16.dp)) {
+            val y = size.height / 2
+            val w = 4.dp.toPx()
+            drawLine(track, Offset(w / 2, y), Offset(size.width - w / 2, y), strokeWidth = w, cap = StrokeCap.Round)
+            if (impactS != null) {
+                val x = (impactS.toFloat() / total).coerceIn(0f, 1f) * size.width
+                val mw = 5.dp.toPx()
+                val mh = 14.dp.toPx()
+                drawRoundRect(red, Offset(x - mw / 2, (size.height - mh) / 2), Size(mw, mh), CornerRadius(mw / 2))
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            val st = Dt.style(12f, tabular = true)
+            val col = MaterialTheme.colorScheme.onSurfaceVariant
+            Txt("0:00", style = st, color = col)
+            if (impactS != null) Txt("impact ${mmss(impactS)}", style = st, color = col)
+            Txt(Format.clipDuration(durationS), style = st, color = col)
+        }
+    }
+}
+
+private fun mmss(s: Long) = "%d:%02d".format(Locale.getDefault(), s / 60, s % 60)
+
+/** Seconds into the clip of the hard brake the GPS log places inside it (the Viewer's impact). */
+private fun impactOffset(c: Clip, p: TrackGeo.ClipPlace?): Long? {
+    if (p == null || p.parked || c.category != ClipCategory.EVENT) return null
+    if (p.trip?.brakePoints?.any { it.t == p.point.t } != true) return null
+    val start = c.localTime.atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+    // The brake can begin a few seconds before an impact clip starts (TrackGeo.clipPlace): then it is at 0:00.
+    val end = c.durationS?.toLong() ?: Long.MAX_VALUE
+    return (p.point.t - start).coerceIn(0L, end)
+}
+
+@Composable
+private fun Heading(c: Clip, ui: ViewerUi) {
+    val s = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Txt(Format.dayTime(c.localTime, LocalDate.now()), style = Dt.style(28f, 500, width = 112, lineHeight = 1.2f), maxLines = 1)
+            lockBadge(c)?.let { b ->
+                Box(Modifier.semantics { stateDescription = "Locked" }) {
+                    Badge(b, s.tertiaryContainer, s.onTertiaryContainer)
+                }
+            }
+        }
+        val parts = buildList {
+            val trip = ui.place?.trip
+            when {
+                ui.place?.parked == true -> add("Parked")
+                trip != null -> add("${trip.from} → ${trip.to}")
+            }
+            val front = c.files.any { it.camera == CameraSide.FRONT }
+            val rear = c.files.any { it.camera == CameraSide.REAR }
+            add(if (front && rear) "front + rear" else if (front) "front only" else "rear only")
+            c.durationS?.let { add(Format.clipDuration(it)) }
+        }
+        Txt(parts.joinToString(" · "), style = BoardText.rowSub, color = s.onSurfaceVariant)
+    }
+}
+
+private fun lockBadge(c: Clip): String? = when {
+    c.type == "MK" || c.reason == "marked" -> "Locked by you"
+    c.category == ClipCategory.PARKING -> "Parking event"
+    c.category == ClipCategory.EVENT -> "Locked event"
+    c.protected -> "Locked"
+    else -> null
+}
+
+/** Speed (at the impact, else mid-clip), peak g and the time, with hairlines between; only what is known. */
+@Composable
+private fun Figures(c: Clip, p: TrackGeo.ClipPlace?, atImpact: Boolean) {
+    val h24 = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
+    val locale = LocalConfiguration.current.locales[0]
+    data class Fig(val value: String, val unit: String?, val label: String)
+    val figs = buildList {
+        p?.point?.speed?.takeIf { !p.parked }?.let { add(Fig("${it.roundToInt()}", "km/h", if (atImpact) "speed at impact" else "speed")) }
+        c.gPeak?.let { add(Fig(String.format(locale, "%.1f", it), "g", "peak force")) }
+        val day = c.localTime.format(DateTimeFormatter.ofPattern("d MMM", locale))
+        if (h24) add(Fig(c.localTime.format(DateTimeFormatter.ofPattern("HH:mm")), null, day))
+        else add(Fig(c.localTime.format(DateTimeFormatter.ofPattern("h:mm")), null, c.localTime.format(DateTimeFormatter.ofPattern("a", locale)) + " · " + day))
+    }
+    val line = MaterialTheme.colorScheme.outlineVariant
+    // CSS flex: the 14 dp padding beside each hairline sits outside the equal shares.
+    Row(Modifier.fillMaxWidth()) {
+        figs.forEachIndexed { i, f ->
+            if (i > 0) Spacer(Modifier.width(14.dp))
+            Column(
+                Modifier.weight(1f).then(
+                    if (i > 0) Modifier.drawBehind { drawLine(line, Offset(-14.dp.toPx() + 0.5f, 0f), Offset(-14.dp.toPx() + 0.5f, size.height), strokeWidth = 1.dp.toPx()) } else Modifier,
+                ),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Txt(f.value, style = Dt.style(32f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true), maxLines = 1, modifier = Modifier.alignByBaseline())
+                    f.unit?.let { Txt(it, style = Dt.style(14f, 600), modifier = Modifier.alignByBaseline()) }
+                }
+                Txt(f.label, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** The route map with the clip's place marked; its part of the trip drawn on top. Tap opens the trip. */
+@Composable
+private fun ClipMap(c: Clip, p: TrackGeo.ClipPlace, onTrip: (Long) -> Unit, modifier: Modifier) {
     val content = remember(p) {
         MapContent(
             tracks = listOfNotNull(p.trip?.points?.takeIf { !p.parked }),
@@ -154,48 +326,66 @@ private fun ClipMap(c: Clip, p: TrackGeo.ClipPlace, onTrip: (Long) -> Unit) {
         c.category == ClipCategory.EVENT && p.trip?.brakePoints?.any { it.t == p.point.t } == true -> "Impact here"
         else -> "Recorded here"
     }
-    val speed = p.point.speed?.takeIf { !p.parked }?.let { " · ${it.roundToInt()} km/h" } ?: ""
+    val speed = p.point.speed?.takeIf { !p.parked }?.let { ", ${it.roundToInt()} km/h" } ?: ""
     val trip = p.trip
-    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
-        TrackMap(
-            content,
-            "$what: ${Trips.formatLatLon(p.point.lat, p.point.lon)}" + (trip?.let { ", on the drive from ${it.from} to ${it.to}" } ?: ""),
-            Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(28.dp))
-                .then(if (trip != null && !p.parked) Modifier.clickable(onClickLabel = "Open trip") { onTrip(trip.start.epochSecond) } else Modifier),
-            interactive = false,
-            fitPadding = PaddingValues(28.dp),
-        )
-        Text(
-            "$what$speed" + (trip?.takeIf { !p.parked }?.let { " · ${it.from} → ${it.to}" } ?: ""),
-            Modifier.padding(start = 4.dp, top = 6.dp),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+    TrackMap(
+        content,
+        "$what$speed: ${Trips.formatLatLon(p.point.lat, p.point.lon)}" + (trip?.let { ", on the drive from ${it.from} to ${it.to}" } ?: ""),
+        modifier.clip(RoundedCornerShape(28.dp))
+            .then(if (trip != null && !p.parked) Modifier.clickable(onClickLabel = "Open trip") { onTrip(trip.start.epochSecond) } else Modifier),
+        interactive = false,
+        fitPadding = PaddingValues(28.dp),
+    )
 }
 
-/** Expressive split button (SplitButtonLayout, stable in Material 3 1.5): Save | ▾ front only / rear only. */
+/** Save front + rear (split: front only / rear only), then Share and Unlock or Lock. */
 @Composable
-private fun SaveSplitButton(onSave: (CameraSide?) -> Unit) {
-    var menu by remember { mutableStateOf(false) }
-    Box {
-        SplitButtonLayout(
-            leadingButton = {
-                SplitButtonDefaults.LeadingButton(onClick = { onSave(null) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Icon(DttIcons.Download, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Save")
+private fun Actions(c: Clip, ui: ViewerUi, vm: ViewerViewModel) {
+    val s = MaterialTheme.colorScheme
+    val front = c.files.any { it.camera == CameraSide.FRONT }
+    val rear = c.files.any { it.camera == CameraSide.REAR }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            val label = if (front && rear) "Save front + rear" else if (front) "Save front" else "Save rear"
+            val both = front && rear
+            GroupButton(
+                label, BoardIcons.Download, { vm.save(null) }, index = 0, count = if (both) 2 else 1, primary = true,
+                height = 52.dp, outer = 26.dp, inner = 6.dp, style = BoardText.button,
+            )
+            if (both) {
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    Box(
+                        Modifier.size(52.dp).clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 26.dp, bottomEnd = 26.dp))
+                            .background(s.primary).clickable(role = Role.Button) { menu = true }
+                            .semantics { contentDescription = "More save options" },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(BoardIcons.ChevronDown, contentDescription = null, tint = s.onPrimary, modifier = Modifier.size(22.dp)) }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Front only") }, onClick = { menu = false; vm.save(CameraSide.FRONT) })
+                        DropdownMenuItem(text = { Text("Rear only") }, onClick = { menu = false; vm.save(CameraSide.REAR) })
+                    }
                 }
-            },
-            trailingButton = {
-                SplitButtonDefaults.TrailingButton(checked = menu, onCheckedChange = { menu = it }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Icon(DttIcons.ChevronDown, contentDescription = "Save options")
-                }
-            },
-        )
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("Front and rear") }, onClick = { menu = false; onSave(null) })
-            DropdownMenuItem(text = { Text("Front only") }, onClick = { menu = false; onSave(CameraSide.FRONT) })
-            DropdownMenuItem(text = { Text("Rear only") }, onClick = { menu = false; onSave(CameraSide.REAR) })
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            val lockAction: Pair<String, () -> Unit>? = when {
+                ui.canUnlock -> "Unlock" to vm::notAnEvent
+                ui.canLock -> "Lock" to vm::lock
+                else -> null
+            }
+            val count = if (lockAction != null) 2 else 1
+            GroupButton(
+                "Share", BoardIcons.Share, { vm.save(null, thenShare = true) }, index = 0, count = count,
+                height = 48.dp, outer = 24.dp, inner = 6.dp, style = Dt.style(14f, 600), iconSize = 18.dp,
+            )
+            lockAction?.let { (text, act) ->
+                GroupButton(
+                    text, if (text == "Unlock") BoardIcons.Unlock else BoardIcons.Lock, act, index = 1, count = 2,
+                    height = 48.dp, outer = 24.dp, inner = 6.dp, style = Dt.style(14f, 600), iconSize = 18.dp,
+                    contentDescription = if (text == "Unlock") "Not an event: unlock and move back to normal clips" else "Lock this clip",
+                )
+            }
         }
     }
 }

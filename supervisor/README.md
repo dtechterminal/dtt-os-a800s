@@ -109,6 +109,7 @@ error                                → {"ok":false,"error":"not permitted" | "
 | `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | dtt-ctl | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these |
 | `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl | `PUT /api/v1/time` sets the clock. Port 8080 needs nothing |
 | `updater` | updater (1003) | none | dtt-ctl, mtdw, media, dtt-update | Writes only the slot partitions and ENV (`/dev/mtdN` group `mtdw`, set by `dtt-updater mtd-perms`) |
+| `rearfix` | sdfix (1004) | `CAP_DAC_OVERRIDE`, `CAP_FOWNER` | media | `camweb rearfix`: hides the stock rear clip's disabled track on the card (CAMERA-ISSUES R3). The stock recorder mounts the card root-only, so writing those files needs DAC override, and putting their modified time back needs FOWNER. No network |
 | `dtt-supervisor` | root | all | — | PID 1's child; sets up the other services, writes the watchdog, signals init |
 
 Root in Phase 1 is limited to the vendor stack (cardv, module loading) and the Phase 1 screen and power services that stand in for the stock UI (powerd, stockbridge, ui). Those processes have no network listener of their own. Each one is a Phase 2 or Phase 3 replacement target. PHASE0: whether the stock `cardv` still opens network ports (RTSP on 554) when started with `-o -N 1`. If it does, those ports must be firewalled to loopback until `recorderd`.

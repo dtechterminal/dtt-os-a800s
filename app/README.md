@@ -21,6 +21,7 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 | Car Bluetooth and Android Auto triggers (UI-6): CDM association kept from pairing (Settings asks again when missing), "Tap to connect" notification when Android refuses the background start | Android Auto trigger run in a car (S23 Ultra, Android 16): Android refused the start, most likely for want of an association (the simulated build makes none); the fallback and the exempted start not yet run on a phone. Decision and view models unit-tested |
 | Android Auto: "A800S live" (Car App Library 1.8.0, POI, Car API 7+, package `dtt.a800s.live`) and "A800S rear" (Media3 1.11.1 media app) | Live video in full screen or beside Google Maps, parked and driving; media card with live artwork, browse tabs and actions. Run in the DHU on a Galaxy S23 Ultra against the fake (see "Android Auto") |
 | `CoreCameraRepository` | Every call the screens use is on dtt-core: hello, pairing, unpair, events (resume) and history, status, stills, live (fMP4), files, summary, thumbnails, downloads with progress and ETag resume, delete, GPS logs (Trips), moments, Not an event, Incident pack (verified, built on the phone), settings, actions, time, update upload and install. Host-tested against camweb in mock mode; not yet run on a phone |
+| Draft 3 look: Google Sans Flex, the boards' colours mapped onto dynamic colour, blob icons, grouped rows, Home, pairing, Live, Library, Viewer, Trips, Health, Update, Settings, System, the notification and the widget (see "Draft 3 look") | Each screen compared with its board render on a Galaxy S23 Ultra (simulated build, dark and light) |
 | Live video (`live/LivePlayer`: fMP4 → MediaCodec on any `Surface`) | Demuxer tested on the JVM and against camweb (ffmpeg decodes its output); the MediaCodec part has not run on a device |
 
 ## Build
@@ -619,25 +620,127 @@ Tested end to end with `-Pdtt.camera=core`; results, causes and fixes are rows A
 | ZXing core | 3.5.4 | https://repo1.maven.org/maven2/com/google/zxing/core/maven-metadata.xml |
 | androidx.biometric, biometric-compose | 1.4.0 | https://dl.google.com/android/maven2/androidx/biometric/biometric-compose/maven-metadata.xml |
 
+## Draft 3 look
+
+The screens follow the Draft 3 boards in `design/canvas/` (the files ending in `.dc.html`): Pair,
+PairCode, PairAllow, PairDone, Main, HomeSheet, HomeLight, Live, Library, Viewer, Trips, Health,
+Update, Settings and System. Board pixels are dp. The type is Google Sans Flex (variable: optical
+size, width and weight), set through `ui/theme/Type.kt`, which also reproduces the boards' CSS line
+boxes. Colours come from the boards and are mapped onto the Material roles, so dynamic colour still
+works; recording red, heat colours and picture overlays are fixed (`FixedColors`). The shared
+pieces are in `ui/common/` (`Board.kt`, `BlobShapes.kt`, `BoardIcons.kt`); the A800S illustration is
+the vector `res/drawable/art_dashcam.xml`.
+
+Where a later decision differs from a board, the decision wins:
+
+- **Pairing** uses the QR code, the camera's Approve and the 4-digit check (UI-12) and keeps the
+  passphrase field; PairDone adds the notification note.
+- **Real values only.** Figures the camera doesn't report are left out, not drawn from the board
+  (Live has no latency figure; Trips' hard braking and the Viewer's impact marker come only from the
+  GPS logs; Health has no 70° band, RAM or slot rows).
+- **Not built, so not drawn:** clip playback (the Viewer has no playhead or waveform), Trim,
+  search (Library, Settings) and the Trips date picker. Trips offers Week, Month and Year.
+- **Live** shows the whole 16:9 picture rather than a full-bleed crop, keeps the full-screen
+  button top right, and stopping a recording asks for the screen lock (S9).
+- **Viewer** keeps the map, the Incident pack (in the ⋮ menu with the file details) and *Not an
+  event*.
+- **Settings** is built from the camera's settings schema, so it has rows the board doesn't (and
+  heat copy from the camera, D18: the rear camera never turns off), plus *This phone* and *Device*.
+- **Widget** is 2×2: recording, storage and heat when connected, last seen and Connect when not. It
+  uses the launcher's font and follows the phone's dark or light mode.
+
+## Performance and video overlays (plan, not built)
+
+The camera side is done and host-tested; nothing here is built in the app yet:
+- API.md §17 (Performance) and §8.7 (clip telemetry);
+- dtt-core has every call (`performance*`, `lap_*`, `performance_results`, `export_performance_result`, `clip_telemetry*`, `set_performance_gps_mode`, `open_events_performance`) with UniFFI wrappers;
+- camweb in mock mode runs perfd with a simulated drive, so every screen can be built against it.
+
+The name is "Performance" and the look is Draft 3. No third-party product names, logos or styling.
+
+**Where it lives.**
+- A *Performance* entry on the Home hub, as a grouped row with a blob icon (`rocket_launch`). It shows only when `hello.features` has `performance`.
+- Four screens:
+  - Live;
+  - Tests (presets plus custom speeds in the user's unit);
+  - Laps;
+  - Results (list, detail, export).
+
+**Live.**
+- A big Google Sans Flex numeral for speed (wide, heavy optical size), with max and average under it.
+- `g_long`/`g_lat` as a small friction circle once `g_source` is `accel`.
+- GPS rate and satellites as a chip.
+- The four test-state colours from API.md §17.4 (waiting amber, armed green, running blue, done white, poor red) on one status pill, in the same places as on the camera.
+- Data comes from `open_events_performance()` frames. The app holds performance mode just by having that socket open while the screen is visible (UI-10 lifecycle rules: nothing in the background).
+
+**Tests.**
+- Preset cards, plus a custom sheet: kind, start and end speed, rollout, and the trigger (speed or accelerometer).
+- `set_performance_test` and `performance_arm`.
+- While armed, the screen follows `performance.state` and `waiting_for` with the camera's wording (STOP, SLOW DOWN, SPEED UP, NO GPS, CALIBRATE, READY).
+- The result card shows time, distance, MFDD (deceleration), quality with its notes, and `timing` (GPS or fused).
+
+**Laps.**
+- Set the line here or from a saved line; start and stop.
+- The current lap clock, delta bar (ahead green, behind red), and last and best laps.
+- The reference picker comes from saved sessions (`lap_reference_set`).
+
+**Results.**
+- A paged list (`performance_results`).
+- Detail: the speed–time and speed–distance trace (`performance_result(id, 2000)`), laps, and the clips it covers. Tapping a clip opens the Viewer at `clip_from_s`.
+- Export to CSV or VBO through the share sheet.
+- Delete asks for the S9 check.
+
+**Overlays (burnt in on the phone).** The four presets: Clean, Evidence, Performance and Trip.
+- Data: `clip_telemetry(clip_id)`, the parsed sidecar with records, marks and fused samples. Map each record to clip time with `t_ms + offset_ms − clip_start_local`. Interpolate between fixes for each video frame; use the fused lines for speed and g when present.
+- Evidence:
+  - date and time from the camera clock;
+  - position;
+  - speed;
+  - heading;
+  - satellites and accuracy;
+  - the clip id.
+- Performance:
+  - speed;
+  - g;
+  - the test timer from `test_start`/`test_end` marks;
+  - lap time and delta from `lap` marks.
+- Trip: speed, distance and a small map trace.
+- Clean: none.
+- The export is a Media3 Transformer composition with an overlay effect, and the original clip is never changed.
+
+**Not planned for the first cut.**
+- Sector times (not in API v1).
+- Editing lines on a map.
+- Comparing two sessions side by side.
+
+**Needs.**
+- A phone for everything above.
+- A drive for real data (the simulated drive covers the UI).
+
 ## Material 3 Expressive (material3 1.5.0)
 
 Checked against the release notes
 (https://developer.android.com/jetpack/androidx/releases/compose-material3) and the jar.
 
-- **Stable, used here:** `MaterialExpressiveTheme`, `MotionScheme.expressive()`, `ButtonGroup`
-  (Home: Photo, Lock clip and Mic), `ToggleButton`, `SplitButtonLayout` (Viewer: Save ▾),
-  `HorizontalFloatingToolbar` (Live), `LinearWavyProgressIndicator` and
-  `CircularWavyProgressIndicator` (downloads, update, connecting), the expressive `ListItem`,
-  and the flexible top app bars.
+- **Stable, used here:** `MaterialExpressiveTheme`, `MotionScheme.expressive()`,
+  `LinearWavyProgressIndicator` and `CircularWavyProgressIndicator` (storage, downloads, update,
+  connecting), and `Slider` (Settings, for short ranges).
+- **Stable, no longer used:** `ButtonGroup`, `ToggleButton`, `SplitButtonLayout`,
+  `HorizontalFloatingToolbar`, `ListItem` and the flexible top app bars. The Draft 3 boards draw
+  connected buttons (Home), segmented choices, the split Save (Viewer), the controls bar (Live) and
+  grouped rows with their own radii and sizes, so these are drawn in `ui/common/Board.kt`.
 - **Still `@ExperimentalMaterial3ExpressiveApi`, not used:** `LoadingIndicator` and
   `ContainedLoadingIndicator` (the app uses the wavy indicators), `MaterialShapes`,
-  `AppBarWithSearch`, carousel parallax, and the standalone `BottomSheet`. Home's sheet is a plain
+  `AppBarWithSearch`, carousel parallax, and the standalone `BottomSheet`. Update's busy
+  indicator is a turning blob from `BlobShapes`. Home's sheet is a plain
   animated two-height surface, not `BottomSheetScaffold`.
 
 ## Licences
 
 All dependencies are Apache-2.0, MIT or BSD, with these notes:
 
+- The font, Google Sans Flex (from Google Fonts), is under the SIL Open Font License 1.1; the
+  licence ships in `phone/src/main/assets/licenses/OFL-GoogleSansFlex.txt`.
 - UniFFI's runtime is MPL-2.0, the approved D13 exception. It is inside libdtt_core.
 - JNA is Apache-2.0 OR LGPL-2.1; the app uses it under Apache-2.0.
 - Car App brings Guava (Apache-2.0). Glance brings a shaded protobuf (BSD-3-Clause).
@@ -657,6 +760,10 @@ library for the camera API: dtt-core is the only client. OkHttp is there only fo
 map tiles, on the default network.
 
 ## Evidence (18 Dec 2026, this machine)
+
+- 19 Dec 2026, after the Draft 3 restyle: `./gradlew assembleDebug testDebugUnitTest :camera:test
+  lint`: BUILD SUCCESSFUL. 217 tests (camera 70, phone 136, core-bridge 11), 0 failures. Lint:
+  "No issues found" for phone (full and live) and core-bridge; camera has no errors and 1 warning (`GradleDependency`: activity-compose 1.13.1 is out).
 
 - `./gradlew assembleDebug testDebugUnitTest :camera:test lint`: BUILD SUCCESSFUL. 190 tests
   (camera 60, phone 119, core-bridge 11), 0 failures. Lint reports "No issues found" for phone
@@ -693,8 +800,8 @@ Justified lint suppressions:
 
 ## Limitations
 
-- **Clip playback.** The Viewer shows the thumbnails and offers save and share, but does not play
-  clips.
+- **Clip playback.** The Viewer shows the thumbnails, the clip's timeline with the impact marker,
+  and offers save and share, but does not play clips (no playhead) or trim them.
 - **Live video on a device is unverified.** The MediaCodec path of `LivePlayer` has not run on a
   phone or emulator, so its latency has not been measured; only the demuxer has (host). Video
   is scaled to the whole Surface: callers size the Surface to the stream's aspect ratio

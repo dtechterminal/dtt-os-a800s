@@ -25,6 +25,10 @@ must stay under the stock bootcmd read.
   `shutdown_pending` (nothing lowers bitrate yet). Without the stock UI, nothing shuts the
   camera down on power loss, low battery or the power key (docs/CAMERA-ISSUES.md S10); turning
   those on needs the DC/ACC values checked with the cable pulled (Hardware paths).
+- `power.stock_power_off` (with `stock_recorder`; off by default) brings back what the stock UI
+  did: power-off on power loss (after the 2 s grace), on a low battery (on battery below
+  `battery_shutdown_mv`, 3.4 V, at once instead of after the grace), and on ignition off when
+  the ignition wire is connected (after 10 s; never parking, which cardv cannot be told to do).
 - Heat: the stock rule, NTC above 84 °C for more than 10 one-second checks, then 5 s of
   *Too hot* on the shell, then `sync` and power-off through init. The chip (`TEMP_R`, 84–87 °C
   on the bench) is reported only.
@@ -38,7 +42,7 @@ must stay under the stock bootcmd read.
 ## Build and test
 
 ```sh
-cargo test -p powerd                       # 22 tests, one end to end over the socket
+cargo test -p powerd                       # 23 tests, one end to end over the socket
 cargo clippy -p powerd --all-targets -- -D warnings
 sh powerd/build.sh                         # powerd/dist/powerd (ARMv7, static, ~0.5 MB)
 cargo run -p powerd -- sim powerd/sim/drive-park.script   # a scenario through the decision core
@@ -86,6 +90,7 @@ Proposed thresholds from `docs/research/picture-quality.md` §5, to calibrate wi
 | In parking for `parking.max_h` (default 24 h) | `shutdown_pending`, shutdown (`parking_timeout`) |
 | External power without ACC ever seen (USB cable) | `source: usb`, never parks |
 | External power lost | `source: battery`, `shutdown_pending` after a 2 s grace (engine cranking), cancelled if power returns before files start closing; `battery_low` below 3.5 V |
+| On battery below 3.4 V (`battery_shutdown_mv`) | the power-loss countdown ends at once, reason `low_battery` |
 
 "ACC wired" is the `power.acc_wired` setting: `auto` (ACC has been seen on since boot), `yes`
 or `no`. Settings (`settings`, `set <id> <json>` on the socket; stored atomically in
@@ -93,7 +98,7 @@ or `no`. Settings (`settings`, `set <id> <json>` on the socket; stored atomicall
 `parking.max_h` (24, 1–168), `power.acc_wired` (`auto`). There is no rear-camera setting (D18).
 
 The `power` section adds two optional fields to API.md §5.2, both additive:
-`shutdown_reason` (`power_loss`, `acc_off`, `heat`, `parking_timeout`, `request`) next to
+`shutdown_reason` (`power_loss`, `low_battery`, `acc_off`, `heat`, `parking_timeout`, `request`) next to
 `shutdown_in_s`, so the display can say why.
 
 ## Shutdown

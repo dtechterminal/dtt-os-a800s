@@ -8,7 +8,7 @@ camweb is being rewritten in Rust (owner decision, 18 Dec 2026, reversing D3), s
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Items marked **(open)** wait for an owner decision (§15).
 
-Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication · 5 Status push · 6 Home still · 7 Live view · 8 Files · 9 UI-8 features · 10 Settings, actions, time, network, clients · 11 Updates · 12 Endpoint index · 13 Migration from Go camweb · 14 Implementation notes · 15 Open questions · 16 Test vectors
+Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication · 5 Status push · 6 Home still · 7 Live view · 8 Files · 9 UI-8 features · 10 Settings, actions, time, network, clients · 11 Updates · 12 Endpoint index · 13 Migration from Go camweb · 14 Implementation notes · 15 Open questions · 16 Test vectors · 17 Performance mode
 
 ---
 
@@ -74,8 +74,8 @@ Any status ≥ 400 that has a body uses:
 | 400 | `bad_request`, `invalid_json`, `invalid_value`, `unknown_setting`, `bad_voice_pack` |
 | 401 | `auth_required`, `unknown_key`, `bad_signature`, `stale_epoch`, `clock_skew`, `replay`, `session_expired` |
 | 403 | `csrf_header_missing`, `origin_mismatch`, `host_not_allowed`, `not_on_hotspot`, `pairing_denied` |
-| 404 | `not_found`, `no_thumbnail`, `not_hashed` |
-| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `confirm_required` |
+| 404 | `not_found`, `no_thumbnail`, `not_hashed`, `no_telemetry` |
+| 409 | `busy`, `pairing_closed`, `session_replaced`, `approval_pending`, `approval_timeout`, `upload_offset_mismatch`, `file_in_use`, `protected`, `confirm_required`, `no_fix`, `no_heading`, `no_line`, `no_session` |
 | 413 | `too_large` |
 | 416 | (no body) range not satisfiable |
 | 429 | `too_many_attempts`, `rate_limited` |
@@ -387,6 +387,7 @@ There is one WebSocket per client, which replaces polling (PLAN §7). Subprotoco
 | `state` | Changed sections. Each key in `data` replaces that whole section. |
 | `event` | Something happened (§5.3). |
 | `heartbeat` | Sent after 15 s without other messages. Carries the current `seq`. |
+| `performance` | Live Performance sample, only on connections opened with `?performance=1` (§17.2). Unnumbered, not replayed. |
 
 - `stream` is a random 64-bit id chosen when camweb starts. `seq` starts at 1 for each stream and increases by 1 for every `state` and `event` message. `snapshot`, `resumed` and `heartbeat` do not use up a number.
 - **Resume.** Reconnect with `?stream=<id>&since=<last seq seen>`. If the stream matches and the server's ring buffer (the last 256 messages) still holds `since+1`, it sends `resumed` and replays. Otherwise it sends a `snapshot`, with `"lost": true` if events may have been missed. In that case the client reads `GET /api/v1/events/history` (§5.4).
@@ -405,10 +406,11 @@ The same object is returned by `GET /api/v1/status`, which is meant for a one-of
 | `sd` | `state` (`ok`/`missing`/`error`/`full`/`formatting`/`slow`/`needs_format`), `total_bytes`, `free_bytes`, `protected_bytes`, `write_latency_ms` (recent p95), `loop_ok` (the loop can still free space) |
 | `gps` | `fix` (`none`/`2d`/`3d`), `satellites`, `lat`, `lon`, `speed_mps`, `heading_deg`, `hdop`. Position fields are omitted without a fix |
 | `thermal` | `step` 0–3, `step_name` (`normal`/`warm`/`hot`/`critical`), `soc_c`, `battery_c`, `actions` (any of `screen_dim`, `live_off`, `downloads_paused`, `fps_reduced`, `shutdown_pending`, cumulative: step 1 `screen_dim`, step 2 adds `live_off` and `downloads_paused`, step 3 adds `fps_reduced`; while parked at step 2 or above both channels drop to their lowest rate and keep recording; there is no `rear_off`: the rear camera never turns off on its own, D18). Thresholds belong to `powerd` (stock shuts down at an NTC reading of 85 °C, research §Heat) |
-| `power` | `source` (`acc`/`usb`/`battery`), `acc`, `parking`, `battery.mv`, `battery.charging`, optional `battery.pct`, optional `shutdown_in_s`, and with it `shutdown_reason` (`power_loss`/`acc_off`/`heat`/`parking_timeout`/`request`) |
+| `power` | `source` (`acc`/`usb`/`battery`), `acc`, `parking`, `battery.mv`, `battery.charging`, optional `battery.pct`, optional `shutdown_in_s`, and with it `shutdown_reason` (`power_loss`/`low_battery`/`acc_off`/`heat`/`parking_timeout`/`request`) |
 | `wifi` | `mode` (`hotspot`/`home`/`pairing`/`off`), `band` (`5ghz`/`2.4ghz`), `channel`, `clients` (stations on the hotspot), `home.configured`, `home.connected`, optional `home.ssid` |
 | `activity` | `live_viewers`, `downloads`, `downloads_throttled`, `event_clients` |
 | `update` | `state` (§11), optional `version`, optional `progress_pct` |
+| `performance` | Feature `performance` only: §17.1 |
 
 ### 5.3 Event kinds
 
@@ -427,6 +429,7 @@ Events that are also stored in history (§5.4) carry `history_id`.
 | `client` | `change` (`paired`/`revoked`), `kid`, `name`, `client_kind` | yes |
 | `epoch_changed` | `epoch`, `reason` (`clock_set`/`clock_jump`) | no |
 | `update` | `state`, optional `version`, optional `code` (on failure) | yes |
+| `performance_result` | `result_id`, `result_kind` (`accel`/`decel`/`lap`), `time_s`, `quality` (§17) | yes |
 
 Examples: `contracts/vectors/events.json`.
 
@@ -584,6 +587,30 @@ Line format (stock; checked on the owner's A800S, Q8): a `$V0n` header, then `ts
 - Differences from the Go camweb: it treats a bad `ts` as 0, accepts exponent notation, keeps out-of-range values, turns invalid speed into 0 and passes columns 5 and 6 on raw under swapped names.
 - The heuristic misreads `ddmm` values within about 1° of the equator or 2° of the prime meridian. The meaning of `a1–a3` needs a Phase 0 sample (Q8).
 
+### 8.7 Clip telemetry
+
+Feature `telemetry`. A clip can have a telemetry sidecar: GPS fixes at the GPS rate, the camera clock and the accelerometer, written while the clip records. The format is recorder-neutral: in Phase 1 `perfd` writes it next to cardv's clips, and later `recorderd` writes the same file (CONTRACTS "Storage"). The app's overlays (Clean, Evidence, Performance, Trip) read it; plain video players use the generated `.srt`.
+
+- Listings (§8.2) add `"telemetry": true|false` to each clip while the feature is on.
+- `GET /api/v1/telemetry/{clip_id}` (also `?format=jsonl`) → the sidecar as is, `application/x-ndjson`. `GET /api/v1/telemetry/{clip_id}?format=srt&units=kmh|mph` → SubRip, `application/x-subrip`, named `<base>F.srt` so players pick it up next to the front file. Both are `Cache-Control: no-store` while the file is still growing (changed in the last 10 s) and `private, max-age=60` afterwards.
+- Errors: 404 `not_found` (not a clip id), 404 `no_telemetry`, 400 `invalid_value` (format or units), 503 `sd_missing`.
+- Deleting a clip (§8.5) deletes its sidecar with its last recording. A lock (Normal → Event) moves it with the clip; `find_sidecar` also looks in the other categories by time and index, because the type code changes on a move.
+
+**File.** `<Category>/.tlm/<clip base>.jsonl`, one file for both cameras, JSON Lines (`core::telemetry`):
+
+1. Header, the first line:
+   ```json
+   {"format":"dtt-telemetry","version":1,"clip_id":"Normal/NO20261219-101500-000101","clip_start_local":"2026-12-19T10:15:00.240","clip_start_source":"created","writer":"perfd","gps":{"receiver":"URANUS5","rate_hz":10.0},"accel":{"chip":"MC3413","range_g":2.0,"rate_hz":32.0,"axes":"chip"},"fields":["t_ms","offset_ms","lat","lon","speed_mps","heading_deg","alt_m","fix","sats","hdop","acc_m","ax","ay","az","g_long","g_lat"]}
+   ```
+   `clip_start_source`: `recorder` (the recorder knows the first frame's time), `created` (the file appeared then; Phase 1, about ±0.5 s) or `name` (the second in the clip name).
+2. Records: arrays in `fields` order, one per GPS fix. `t_ms` is GPS time (UTC Unix ms). `offset_ms` is the camera clock minus GPS time, so the camera local time is `t_ms + offset_ms`, and the clip time is that minus `clip_start_local`. `fix` is 0, 2 or 3. `acc_m` is the 1σ horizontal accuracy from `GST`. `ax`/`ay`/`az` are in g on the chip's own axes, averaged since the previous record. `g_long` (forward positive) and `g_lat` (left positive) are in the vehicle frame, once the mounting is learned. Unknown values are `null`. New fields are only appended; readers map by name.
+3. Marks, objects at any point after the header: `{"mark":"test_start"|"test_end"|"lap","t_ms":…,"result_id":"…","lap":3,"time_s":6.17,"label":"0–100 km/h"}`.
+4. Fused samples at the accelerometer rate, once the axis is learned: `{"f":[t_ms,speed_mps,g_long,g_lat]}` (§17.6).
+
+Readers skip unknown objects and malformed lines (a power cut can cut the last one). A sidecar starts with up to 1 s of fixes from before the clip appeared.
+
+**SRT.** At most two cues a second from the clip's first frame. Text: camera local date and time, position, speed in the asked unit, heading and satellites. CRLF line ends.
+
 ---
 
 ## 9. UI-8 features
@@ -672,7 +699,9 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 
 - Atomic: every value is validated first. Any invalid value means 400 `invalid_value` (or `unknown_setting`), with `details.errors` listing the failures, and nothing is applied.
 - Setting ids are opaque. Clients render forms only from the schema. In Phase 1 the ids are the stock property names from the Go camweb's `settings.go`. From Phase 2, `recorderd`/`powerd` define their own ids, and the schema carries them, so clients need no change.
-- `apply` tells whether a change takes effect live or after a restart.
+- `apply` tells whether a change takes effect live or after a restart. In Phase 1 a `restart` setting takes effect the next time the camera starts; nothing restarts on its own (restarting the stock recorder within a boot is not safe, CAMERA-ISSUES R4).
+- `watermark` (group `Watermark`, `ON`/`OFF`, default `ON`, `apply: restart`): the DTT OS logo in the corner of every clip, front and rear; `OFF` leaves clips without a logo. The stock recorder reads it only when it starts, so a change takes effect the next time the camera starts. dtt-core: `SETTING_WATERMARK`, `watermark_on()`, `set_watermark(on)`.
+- There are no driver-assistance settings (ADAS, lane departure, forward collision, car-ahead-moved): the camera's ADAS is not used.
 
 ### 10.2 Actions
 
@@ -777,6 +806,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `GET /api/v1/media/{path}` | auth | 8.4 |
 | `POST /api/v1/files/delete` | auth | 8.5 |
 | `GET /api/v1/gps`, `/gps/{name}/points` | auth | 8.6 |
+| `GET /api/v1/telemetry/{clip_id}` (`?format=jsonl|srt`) | auth | 8.7 |
 | `POST /api/v1/moments`, `GET /api/v1/moments` | auth | 9.1 |
 | `POST /api/v1/files/not-event` | auth | 9.2 |
 | `GET /api/v1/manifest/{path}` | auth | 9.3 |
@@ -787,6 +817,9 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `GET /api/v1/clients`, `DELETE /api/v1/clients/{kid}` | auth | 10.5 |
 | `GET /api/v1/voice`, `PUT /api/v1/voice/pack`, `DELETE /api/v1/voice/pack` | auth | 10.6 |
 | `GET /api/v1/update`, `PUT`/`GET`/`DELETE /api/v1/update/package/{sha256}`, `POST /api/v1/update/install` | auth | 11 |
+| `GET /api/v1/performance`, `/performance/presets`, `PUT /api/v1/performance/test`, `POST /api/v1/performance/arm`, `/cancel`, `/speed/reset`, `PUT /api/v1/performance/gps` | auth | 17.1–17.3, 17.7 |
+| `POST`/`DELETE /api/v1/performance/lap/line`, `POST /api/v1/performance/lap/start`, `/lap/stop`, `PUT`/`DELETE /api/v1/performance/lap/reference` | auth | 17.5 |
+| `GET /api/v1/performance/results`, `GET`/`DELETE /api/v1/performance/results/{id}`, `GET /api/v1/performance/results/{id}/export` | auth | 17.6 |
 | `GET /api/v1/debug/*` | auth, development builds only | 13 |
 | `POST /api/v1/debug/pairing/open`, `/pairing/approve`, `/pairing/deny`, `/web-login/open` | mock only, loopback only, no auth (stand-ins for the camera display) | camweb README |
 
@@ -798,7 +831,7 @@ The old routes are unauthenticated, so they are removed in the same release that
 
 | Go camweb today | Rust camweb v1 | Change |
 |---|---|---|
-| `GET /api/status` | `GET /api/v1/status`, plus push on `/api/v1/events` | Reshaped into sections (§5.2). `nvconf`-derived fields (`adasCalibrated`, `newParkingVideo`) become settings or events |
+| `GET /api/status` | `GET /api/v1/status`, plus push on `/api/v1/events` | Reshaped into sections (§5.2). `nvconf`-derived fields (`newParkingVideo`) become settings or events; `adasCalibrated` is dropped (ADAS is not used) |
 | `GET /api/settings` | `GET /api/v1/settings` | `prop` → `id`; `store` (nvconf key) hidden; `apply` added |
 | `POST /api/settings {prop,value}` | `PATCH /api/v1/settings {values}` | Batch, atomic |
 | `GET`/`POST /api/nvconf` | removed (`/api/v1/debug/nvconf` in development builds, Phase 1 only) | Raw store access is not part of the API |
@@ -900,3 +933,170 @@ Still open, waiting for Phase 0 data from a real card:
 | `pairing_qr.json` | QR payloads (`DTT1:` + Base45 body), rejected payloads, RFC 9285 Base45 cases |
 | `events.json` | Event socket messages |
 | `incident_manifest.json` | Manifest, signature, fragment hashes, tampered cases |
+
+---
+
+## 17. Performance mode
+
+Feature `performance`. These are timed driving tests from the camera's GPS and accelerometer:
+- acceleration (0–100 km/h, 0–60 mph, or custom speeds);
+- deceleration, with stopping distance and MFDD;
+- lap timing against a reference lap;
+- live, average and maximum speed.
+
+Results are saved on the card and can be exported as CSV or VBO. The name in the UI is "Performance", and it has its own look. No third-party product names or marks are used.
+
+The service is `perfd` (perf/README.md, CONTRACTS "perfd socket"). camweb proxies the commands and reads results and telemetry from the card. The GPS is shared with the recorder through the mux (§17.8, DECISIONS D20 proposed). Units follow §2.1. In m/s, 100 km/h = 27.777… and 60 mph = 26.8224.
+
+**Activity.** The GPS runs at 10 Hz and live samples flow only while something wants performance mode:
+- a client looking (an events connection with `?performance=1`, or any Performance request in the last minute);
+- an armed or running test;
+- a lap session.
+
+Otherwise the chip stays at the recorder's 2 Hz, and the section's `state` is `inactive`.
+
+**Heat** (powerd's `thermal`, §5.2):
+- From step 2 (`hot`), only a test or a lap session keeps performance mode on; looking at it no longer does.
+- From step 3 (`critical`), or with `shutdown_pending`, an armed or running test is dropped, and a lap session is stopped with its laps saved.
+- While that lasts, `arm` and `lap/start` answer 503 `heat` with `Retry-After`.
+- The rear camera is never affected (D18).
+
+### 17.1 State: `GET /api/v1/performance`
+
+This returns the `performance` section. It is also a §5.2 section on the events socket and in `GET /api/v1/status`, and it changes on state changes, not on every fix. When perfd is not running, it is `{"state": "unavailable"}`.
+
+| Field | Meaning |
+|---|---|
+| `state` | `unavailable`, `inactive`, `idle`, `waiting` (armed, start condition not met), `armed` (starts on the next start condition), `running`, `done` (a result was just saved; the test re-arms) |
+| `waiting_for` | While `waiting`: `stop`, `slow_down`, `speed_up`, `gps`, `accel_axis` |
+| `test` | The current setup (§17.3) |
+| `gps` | `rate_hz` (measured, rounded to 0.5), `fix` (`none`/`2d`/`3d`), `satellites`, `quality` (`good`/`fair`/`poor`/`none`, §17.4), `mode` (constellation setting, §17.7), `used` (`{gps, glonass, galileo, bds}` satellites used) |
+| `accel` | `state` (`absent`/`calibrating`/`ready`), `range_g`, `rate_hz`, `axis_learned` |
+| `lap` | `state` (`off`/`waiting`/`timing`), `line` (§17.5), `laps`, `last_lap_s`, `best_lap_s`, `reference_lap_s`, `reference` (`session_best`/`result`) |
+| `last_result_id` | The newest saved result |
+
+### 17.2 Live samples
+
+Open the events socket with `?performance=1` (it combines with `stream`/`since`). Such a connection also gets one frame per GPS fix, up to 10 a second:
+
+```json
+{"type":"performance","stream":"9b4016925a383755","seq":42,"time":"2026-12-19T10:15:00Z","data":{"time":"2026-12-19T10:15:00.300Z","valid":true,"speed_mps":12.41,"heading_deg":88.2,"lat":52.52,"lon":13.405,"satellites":14,"rate_hz":10.0,"g_long":0.42,"g_lat":-0.03,"g_source":"accel","max_speed_mps":27.9,"avg_speed_mps":14.2,"trip_distance_m":1830.0,"trip_time_s":129.0,"run":{"elapsed_s":3.1,"distance_m":21.4}}}
+```
+
+- These frames take no sequence number (`seq` repeats the last one). They are not kept for resume, and they are dropped rather than queued when the connection's send buffer is over half full. They are for display only. Results come from the camera's own timing.
+- `run` is present while a test runs. `lap` (`lap`, `elapsed_s`, `distance_m`, `delta_s` against the reference at the same distance, negative meaning ahead) is present during a lap session.
+- `g_source` is `accel` once the mounting is learned (§17.6). Otherwise it is `gps` (the speed change between fixes), and `g_lat` is absent.
+- `max_speed_mps`, `avg_speed_mps` (moving), `trip_distance_m` and `trip_time_s` run until `POST /api/v1/performance/speed/reset`.
+
+A saved test or lap session sends the stored event `performance_result` (§5.3) with `result_id`, `result_kind`, `time_s` and `quality`. The section with the new `last_result_id` goes out before it.
+
+### 17.3 Tests
+
+- `GET /api/v1/performance/presets` → `{"items": [{"id": "0_100_kmh", "label": "0–100 km/h", "test": {…}}, …]}`. The presets are `0_100_kmh`, `0_60_mph`, `100_0_kmh` and `60_0_mph`.
+- `PUT /api/v1/performance/test` with a setup → the setup as stored. `{"preset": "0_60_mph"}` alone is enough. Custom setups look like `{"preset": "custom", "kind": "accel"|"decel", "start_speed_mps", "end_speed_mps", "rollout", "trigger": "speed"|"accel", "accel_trigger_g", "unit": "kmh"|"mph"}`.
+- `POST /api/v1/performance/arm` (an optional setup body sets the test first) → `{"ok": true}`. The test then re-arms itself after every result until `POST /api/v1/performance/cancel`.
+
+Rules (`TestSetup::validate`, 400 `invalid_value` otherwise):
+- Speeds must be 0–300 km/h.
+- Acceleration must end at least 5 km/h above its start.
+- Deceleration must start at least 5 km/h above its end and at 10 km/h or more.
+- `rollout` (one foot, 0.3048 m, drag-strip style) applies to standing acceleration starts only.
+- `accel_trigger_g` must be 0.1–1.5, with a default of 0.3.
+
+| Test | Waits for | Starts | Ends |
+|---|---|---|---|
+| Standing acceleration | Standing still: under 0.3 m/s for 0.3 s | Movement over 0.5 m/s. The launch instant is extrapolated back to 0 m/s; with rollout, timing starts after one foot | Speed crosses the end speed upward |
+| Rolling acceleration | 3 km/h below the start speed | Speed crosses the start speed upward | Speed crosses the end speed upward |
+| Deceleration, `trigger: speed` | 2 km/h above the start speed | Speed crosses the start speed downward | Speed crosses the end speed downward. At 0, below 0.3 m/s, with the stop extrapolated to 0 |
+| Deceleration, `trigger: accel` | As above, plus a learned axis | Two accelerometer samples in a row at −`accel_trigger_g` or beyond | As above |
+
+- Crossings are interpolated between the samples on either side of them, never snapped to a sample.
+- With the accelerometer's axis learned, a saved test is re-timed on the fused speed (§17.6). The result then says `timing: "fused"`; otherwise it says `gps`.
+- A run is aborted (not saved) on any of these:
+  - a standing run stops again for 1 s;
+  - a rolling run falls 3 km/h below its start;
+  - a deceleration speeds up 5 km/h past its start;
+  - more than 3 s pass between valid fixes;
+  - no end comes within 120 s.
+- Deceleration results add `distance_m` (stopping distance) and `mfdd_mps2`. MFDD is ECE R13's mean fully developed deceleration, (v_b² − v_e²) / (25.92·(s_e − s_b)) in km/h and metres, between 0.8·v0 and 0.1·v0.
+- `trigger: accel` results add `start_speed_mps` (the actual speed at the trigger) and `corrected_distance_m` = distance × (nominal / actual)².
+- After a saved test, perfd asks the recorder to lock the current clip (Phase 1: cardv `lock 1`). The result lists the overlapping clips in `clips` (§17.6).
+
+### 17.4 Quality
+
+Every result and lap carries `quality` and `quality_notes`, from the fixes between its start and end:
+
+| Note | `good` needs | `fair` needs | Otherwise |
+|---|---|---|---|
+| `low_rate` | ≥ 8 Hz | ≥ 1.8 Hz | `poor` |
+| `gap` (longest between valid fixes) | ≤ 0.25 s | ≤ 0.6 s | `poor` |
+| `invalid_fix` | none invalid | — | `poor` |
+| `few_satellites` (fewest) | ≥ 6 | 5 | `poor` |
+| `high_hdop` (highest) | ≤ 2.0 | ≤ 4.0 | `poor` |
+
+The worst row wins. The live `gps.quality` uses the same thresholds on the newest fix and the measured rate. Results also carry `rate_hz`, `max_gap_s`, `min_satellites` and `max_hdop`.
+
+The test-state colours on the camera and in the app follow the state, not the quality:
+
+| State | Colour |
+|---|---|
+| `waiting` | amber |
+| `armed` | green |
+| `running` | blue |
+| `done` | white |
+| no fix or `poor` | red |
+
+### 17.5 Lap timing
+
+- `POST /api/v1/performance/lap/line` with no body (or only `width_m`) sets the start/finish line through the current position, across the current heading. It needs a fix (409 `no_fix`) and movement (409 `no_heading`). `{"lat", "lon", "heading_deg", "width_m"}` sets the line explicitly: width 4–200 m, default 30 m. The response is the line.
+- `DELETE /api/v1/performance/lap/line`.
+- `POST /api/v1/performance/lap/start` (409 `no_line` without a line) and `POST /api/v1/performance/lap/stop` → `{"result_id": "…"|null}`. The result is `null` when no lap was completed.
+- `PUT /api/v1/performance/lap/reference {"result_id", "lap"}` compares against a lap of a saved session (by default its best). `DELETE` goes back to the session's best lap.
+
+A crossing counts when a segment between two fixes no more than 2 s apart crosses the line from behind to in front (along `heading_deg`), within its width, and at least 10 s after the previous crossing. Its instant is interpolated along the segment. The running `delta_s` compares time at the same distance into the lap. A session is saved as one result of kind `lap`, updated after every lap, with `laps_list`, `line`, `time_s` = best lap and `laps`. A new best lap locks the current clip. Sector times are not in v1.
+
+### 17.6 Results, exports and timing sources
+
+- `GET /api/v1/performance/results?limit=1-200&cursor=` → `{"items": [ResultSummary…], "next_cursor"}`, newest first.
+- `GET /api/v1/performance/results/{id}?max=2-20000` → the summary fields plus `laps_list`, `line` and `trace` (at most `max` points, default 2000, evenly downsampled). Each trace point is `{t_s, speed_mps, distance_m, lat, lon, heading_deg, g_long}`, with `t_s` relative to the start and negative in the 2 s lead-in.
+- `DELETE /api/v1/performance/results/{id}`.
+- `GET /api/v1/performance/results/{id}/export?format=csv|vbo` downloads the full trace:
+  - CSV: header row, then `time_utc`, `t_s` and `distance_m` counted from the start, speed in km/h, mph and m/s, `lat`, `lon`, `heading_deg`, `alt_m`, `satellites`, `hdop`, `g_long`, `valid`.
+  - VBO: the plain-text format that common motorsport analysis tools import. It has CRLF line ends, latitude in minutes north positive, longitude in minutes **west positive**, and velocity in km/h.
+- A result id is `YYYYMMDD-HHMMSS-a|d|l` in GPS time, with `-n` added on a clash. It is safe as a file name. An unknown id gives 404 `not_found`.
+
+`ResultSummary` has these fields:
+- `id`, `kind`, `test`;
+- `started_at` (GPS time) and `local_time` (camera clock);
+- `time_s`, `distance_m`, `start_speed_mps`, `mfdd_mps2`, `corrected_distance_m`, `peak_g`;
+- `quality`, `quality_notes`, `timing`, `rate_hz`, `max_gap_s`, `min_satellites`, `max_hdop`;
+- `laps`;
+- `clips`: `[{clip_id, clip_from_s, clip_to_s, result_from_s}]`, the clips the result overlaps (from 2 s before the start). A GPS instant `t` of the result lies `clip_from_s + (t − started_at − result_from_s)` seconds into that clip. The clip's telemetry (§8.7) has `test_start`/`test_end`/`lap` marks with the same `result_id`.
+
+**Fusion.** perfd fuses the 10 Hz GPS Doppler speed with the accelerometer's longitudinal axis. It uses a two-state Kalman filter (speed and accelerometer bias) that predicts at every accelerometer sample. GPS updates are applied at their own epoch by replaying a 3 s history, and are weighted by HDOP. The mounting is learned automatically: gravity while standing, then the forward axis from GPS acceleration. The fused speed comes at the accelerometer's output rate (32 Hz with the stock configuration; perfd does not change the chip's registers). Saved tests are re-timed on it (`timing: "fused"`), interpolating crossings between fused samples.
+
+The limits: without a gyroscope, fusion does not improve position, heading or road grade, and it assumes the camera does not move in its mount. A changed mount is detected (gravity moves) and relearned. Lap timing uses GPS positions only.
+
+### 17.7 GPS settings
+
+`PUT /api/v1/performance/gps {"mode": "…"}` → `{"ok": true, "mode"}`. It sets the receiver's constellations:
+- `chip` (leave the chip as it is; the A800S default is GPS + BeiDou);
+- `gps`, `bds`, `gps_bds`;
+- `glonass`, `gps_glonass`, `bds_glonass`, `gps_bds_glonass`.
+
+The setting is kept in `/data/perfd.json`, re-sent whenever perfd connects to the mux, and shown as `performance.gps.mode`. It is sent as a volatile CASIC `$PCAS04` and never saved to the chip's flash, so a power cycle returns the chip to its own mode. An unknown mode gives 400 `invalid_value`. The default stays `chip` until a drive shows which mode gives more satellites and lower HDOP at 10 Hz (docs/research/a800s-firmware.md "Constellations"). Galileo is not offered: no CASIC Galileo option is known for this chip.
+
+### 17.8 GPS sharing (proposed, D20)
+
+The chip (`/dev/ttyS3`, 115200 baud) has one reader. cardv opens it for its GPS log and its burnt-in speed. In Phase 1, `cardv-wrapper --gps-mux` starts a mux before it starts cardv, as follows:
+1. It renames the UART node to `/dev/dtt-gps-uart`.
+2. It points `/dev/ttyS3` at a pty, so cardv reads the pty.
+3. It serves `/tmp/gps.sock`.
+
+The mux behaves as follows:
+- cardv gets the NMEA stream decimated to 2 Hz (the `.000`/`.500` epochs).
+- cardv's `$P…` commands pass through to the chip, except `$PCAS00` (save to flash), `$PCAS02` (rate) and `$PCAS04` (constellations), which belong to the mux.
+- Socket clients get every line.
+- A `rate 2|5|10` lease per connection sets the chip's rate; the highest lease wins. The rate is re-sent if the measured rate falls below 0.7× the lease.
+
+Any setup failure leaves cardv on the real UART, and exit restores the node. Whether cardv accepts a pty in place of its UART needs the camera (perf/README.md "Camera checks"). `recorderd` (Phase 2) will own the UART directly and serve the same socket.

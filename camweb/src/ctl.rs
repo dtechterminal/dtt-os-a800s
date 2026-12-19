@@ -16,6 +16,8 @@
 //! | `revoke <kid>` | revoke one | `{"ok":true}` or `{"ok":false,"error":"…"}` |
 //! | `forget-all` | *Forget all* | `{"ok":true,"revoked":n}` |
 //! | `wifi-details` | *Wi-Fi details* | `{"ok":true,"ssid":"…","passphrase":"…"}`, or `{"ok":false,"error":"unavailable","message":"…"}` while the SSID or passphrase is unknown |
+//! | `watermark` | *DTT OS logo on clips* | `{"ok":true,"on":true}` |
+//! | `watermark on` / `watermark off` | the same row, changed | `{"ok":true,"on":false,"changed":true}`: takes effect the next time the camera starts (`v1::watermark`) |
 //!
 //! `wifi-details` returns the passphrase because the display shows it for joining the hotspot
 //! (CONTRACTS "camweb control socket", API.md Q3); the socket is mode 0600.
@@ -35,7 +37,7 @@ use tokio::net::UnixListener;
 
 use crate::logx::log;
 use crate::state::AppState;
-use crate::v1::{V1, control, pairing};
+use crate::v1::{V1, control, pairing, watermark};
 
 /// Runs one command against the running state.
 pub fn command(v1: &V1, line: &str) -> Value {
@@ -91,6 +93,13 @@ pub fn command(v1: &V1, line: &str) -> Value {
         }
         ("forget-all", None) => json!({"ok": true, "revoked": control::forget_all(v1)}),
         ("wifi-details", None) => wifi_details(v1),
+        ("watermark", None) => json!({"ok": true, "on": watermark::is_on(&v1.cfg.data_dir)}),
+        ("watermark", Some(w @ ("on" | "off"))) => {
+            match watermark::set(&v1.cfg.data_dir, w == "on") {
+                Ok(changed) => json!({"ok": true, "on": w == "on", "changed": changed}),
+                Err(e) => json!({"ok": false, "error": e}),
+            }
+        }
         _ => json!({"ok": false, "error": "unknown command"}),
     }
 }

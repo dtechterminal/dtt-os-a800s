@@ -6,7 +6,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.glance.Button
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
@@ -19,7 +18,15 @@ import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.updateAll
 import androidx.glance.background
+import androidx.glance.LocalSize
+import androidx.glance.appwidget.LinearProgressIndicator
+import androidx.glance.appwidget.SizeMode
+import androidx.glance.color.ColorProvider
 import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
+import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
+import androidx.glance.layout.size
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
@@ -37,8 +44,14 @@ import dtt.a800s.connection.CameraConnectionService
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.ui.common.Format
 
-/** Home-screen widget (UI-6, System board): "REC · A800S · Storage 62% · Heat 41°" or "not connected · Connect". */
+/**
+ * Home-screen widget (UI-6, System board). Connected: "● REC · A800S", storage as a big percentage
+ * over a bar, heat with its step badge. Not connected: "A800S · not connected", last seen and a
+ * Connect button. Glance draws with the launcher's font and a straight bar (no wavy indicator).
+ * Smaller than the board's 2 × 2: the title and one summary line.
+ */
 class CameraWidget : GlanceAppWidget() {
+    override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val container = (context.applicationContext as DttApp).container
@@ -53,26 +66,74 @@ class CameraWidget : GlanceAppWidget() {
     @Composable
     private fun Content(context: Context, c: ConnectionState, s: CameraState?, lastSeenMs: Long?) {
         val connected = c is ConnectionState.Connected
+        val roomy = LocalSize.current.height >= 140.dp
+        val colors = GlanceTheme.colors
         Column(
-            GlanceModifier.fillMaxSize().background(GlanceTheme.colors.widgetBackground).cornerRadius(24.dp).padding(14.dp)
+            GlanceModifier.fillMaxSize().background(colors.widgetBackground).cornerRadius(28.dp).padding(16.dp)
                 .clickable(actionStartActivity<MainActivity>()),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = if (roomy) Alignment.Top else Alignment.CenterVertically,
         ) {
-            val title = if (connected) {
-                val rec = if (s?.recording?.state == RecordingState.RECORDING) "REC · " else ""
-                "${rec}A800S"
-            } else {
-                "A800S · not connected"
+            val recording = connected && s?.recording?.state == RecordingState.RECORDING
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (recording) {
+                    Box(GlanceModifier.size(9.dp).cornerRadius(5.dp).background(ColorProvider(RED, RED))) {}
+                    Spacer(GlanceModifier.width(6.dp))
+                }
+                Text(
+                    if (connected) (if (recording) "REC · " else "") + "A800S" else "A800S · not connected",
+                    style = TextStyle(fontWeight = FontWeight.Medium, fontSize = 13.sp, color = if (connected) colors.onSurface else colors.onSurfaceVariant),
+                    maxLines = 1,
+                )
             }
-            Text(title, style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 15.sp, color = GlanceTheme.colors.onSurface))
-            Text(summary(context, c, s, lastSeenMs), style = TextStyle(fontSize = 13.sp, color = GlanceTheme.colors.onSurfaceVariant))
-            if (!connected && c !is ConnectionState.NotPaired) {
-                Row(GlanceModifier.padding(top = 6.dp)) {
-                    Button(
-                        text = if (c is ConnectionState.Connecting) "Connecting…" else "Connect",
-                        onClick = actionStartService(CameraConnectionService.intent(context, CameraConnectionService.ACTION_CONNECT, "widget"), isForegroundService = true),
+            if (!roomy) {
+                Text(summary(context, c, s, lastSeenMs), style = TextStyle(fontSize = 13.sp, color = colors.onSurfaceVariant), maxLines = 2)
+            } else if (connected) {
+                Spacer(GlanceModifier.defaultWeight())
+                s?.sd?.let { sd ->
+                    val used = 100 - (sd.freeBytes * 100 / sd.totalBytes.coerceAtLeast(1)).toInt()
+                    Text("Storage", style = TextStyle(fontSize = 12.sp, color = colors.onSurfaceVariant))
+                    Text("$used%", style = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, color = colors.onSurface))
+                    Spacer(GlanceModifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = used / 100f, modifier = GlanceModifier.fillMaxWidth().height(4.dp),
+                        color = colors.primary, backgroundColor = colors.secondaryContainer,
                     )
-                    Spacer(GlanceModifier.width(8.dp))
+                }
+                Spacer(GlanceModifier.defaultWeight())
+                s?.thermal?.let { t ->
+                    t.shownC?.let { c ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Heat", style = TextStyle(fontSize = 12.sp, color = colors.onSurfaceVariant))
+                            Spacer(GlanceModifier.width(8.dp))
+                            Text(Format.degrees(c), style = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.onSurface))
+                            val step = t.step
+                            if (step != null) {
+                                Spacer(GlanceModifier.width(8.dp))
+                                val good = step == 0
+                                Text(
+                                    (t.stepName ?: if (good) "normal" else "hot").replaceFirstChar(Char::uppercase),
+                                    style = TextStyle(fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = if (good) ColorProvider(GOOD_FG, GOOD_FG_DARK) else ColorProvider(HEAT_FG, HEAT_FG)),
+                                    modifier = GlanceModifier.background(if (good) ColorProvider(GOOD_BG, GOOD_BG_DARK) else ColorProvider(HEAT_BG, HEAT_BG)).cornerRadius(8.dp).padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Spacer(GlanceModifier.defaultWeight())
+                Text(summary(context, c, s, lastSeenMs), style = TextStyle(fontSize = 12.5.sp, color = colors.onSurfaceVariant), maxLines = 2)
+                if (c !is ConnectionState.NotPaired) {
+                    Spacer(GlanceModifier.height(8.dp))
+                    Box(
+                        GlanceModifier.fillMaxWidth().height(44.dp).cornerRadius(22.dp).background(colors.primary)
+                            .clickable(actionStartService(CameraConnectionService.intent(context, CameraConnectionService.ACTION_CONNECT, "widget"), isForegroundService = true)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (c is ConnectionState.Connecting) "Connecting…" else "Connect",
+                            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.onPrimary),
+                        )
+                    }
                 }
             }
         }
@@ -94,6 +155,15 @@ class CameraWidget : GlanceAppWidget() {
         }
     }
 }
+
+// Fixed colours (UI-1): recording red, the "Normal" badge (light and dark) and the heat badge.
+private val RED = androidx.compose.ui.graphics.Color(0xFFE5484D)
+private val GOOD_BG = androidx.compose.ui.graphics.Color(0xFFC9F2DC)
+private val GOOD_FG = androidx.compose.ui.graphics.Color(0xFF0A3D25)
+private val GOOD_BG_DARK = androidx.compose.ui.graphics.Color(0xFF173F2B)
+private val GOOD_FG_DARK = androidx.compose.ui.graphics.Color(0xFFB4F1CF)
+private val HEAT_BG = androidx.compose.ui.graphics.Color(0xFFFFDCBD)
+private val HEAT_FG = androidx.compose.ui.graphics.Color(0xFF4A2800)
 
 class CameraWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = CameraWidget()

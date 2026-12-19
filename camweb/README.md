@@ -35,6 +35,7 @@ has no second implementation of any of it. The old unauthenticated routes (`/api
 | Incident hashes | `manifest/{path}` | no: `incident` absent, 501 | signed manifests (all fragments `catch_up`) |
 | Network | `network`, `network/home`, `network/hotspot/rotate` | no: `network` absent, 501 (needs `netd`) | simulated |
 | Update | `update`, `update/package/{sha256}`, `update/install` | no: `update` absent, 501 (needs the updater) | simulated |
+| Performance, telemetry | `performance/*`, `telemetry/{clip_id}` (API.md §17, §8.7) | with `-perfd-socket /tmp/perfd.sock`: proxied to perfd (perf/README.md); off without it | perfd and a simulated GPS run in-process (off with `-mock-phase1`) |
 
 `hello.features` lists what the build can do and clients hide the rest. `-mock-phase1` runs the
 simulator with only the Phase 1 features, to develop against what the real camera will report.
@@ -97,7 +98,9 @@ local-only mechanisms that `shell` will use:
   `login-open`, `login-close`, `status` (the display file's content), `clients`, `revoke <kid>`,
   `forget-all`, `wifi-details` (`{"ok", "ssid", "passphrase"}` for shell's *Wi-Fi details*, which
   shows the passphrase for joining; from netd's `hotspot` answer, else the flags or the stock
-  configuration; `{"ok":false,"error":"unavailable"}` while the SSID or passphrase is unknown).
+  configuration; `{"ok":false,"error":"unavailable"}` while the SSID or passphrase is unknown),
+  `watermark` (`{"ok", "on"}`) and `watermark on|off` (`{"ok", "on", "changed"}`) for shell's
+  *DTT OS logo* row (the `watermark` setting below).
 
 Until `shell` exists, pair over telnet: `camweb -ctl pair-open` prints the QR code in UTF-8 half
 blocks (light modules drawn, so it scans from a dark terminal), the fallback code and the
@@ -212,7 +215,7 @@ before v1, the difference is mostly dtt-core's cryptography) and `dist/autorun_c
 Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-mock`, `-mock-dir`,
 and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
 bundle's address and an allowed `Host`), `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security`,
-`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-ctl-socket`, `-display-file`, `-ctl <command>`
+`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-ctl-socket`, `-display-file`, `-ctl <command>`
 (send one control command and exit), `-mock-phase1` and `-voice-builtin`. `-password` is gone.
 
 `-features LIST` (real camera only) replaces `hello.features` with a comma-separated subset of
@@ -278,8 +281,15 @@ Where API.md left room, camweb does this:
 * The `Host` allowlist (hotspot IP, `dashcam.local`, the connection's local address, and
   `localhost` in mock mode; port absent, the listening port or 8080) also covers the static UI.
   More than one `Host` header is 400.
-* `settings.apply` is always `live` (stock `MenuSet`). `web_on_home_wifi` is an `ON`/`OFF` enum
-  setting owned by camweb.
+* `settings.apply` is `live` (stock `MenuSet`) except for `watermark`. `web_on_home_wifi` is an
+  `ON`/`OFF` enum setting owned by camweb.
+* `watermark` (`ON`/`OFF`, `apply: restart`, owned by camweb): the DTT OS logo cardv burns into
+  every clip. The choice is `<data dir>/watermark` (`dtt` or `off`, missing = `dtt`), which
+  `/usr/sbin/dtt-watermark` reads each time the supervisor starts cardv. cardv reads the bitmaps
+  only when it starts, so a change takes effect the next time the camera starts. camweb does not
+  restart cardv: a second cardv start in one boot fails to mount the SD card and the camera reset
+  (docs/CAMERA-ISSUES.md R4). The schema has no ADAS, LDWS, FCWS or SAG settings: the camera's
+  ADAS is not used and its data are not in the image.
 * The files listing adds `total`. Clip ids use the folder's category. `reason` is only filled
   where it is known: `marked` for `MK`, `gsensor` for `EV` only with `recorderd` (mock), so Phase 1
   omits it for `EV`.
@@ -359,4 +369,3 @@ Differences that remain, all deliberate or outside what clients see:
   a phone.
 * The web UI's update card hashes the package in JavaScript (no WebCrypto on plain HTTP), which
   takes a few seconds for large packages.
-* ADAS calibration still has to be done on the camera's screen.

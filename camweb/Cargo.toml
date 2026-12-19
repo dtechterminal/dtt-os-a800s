@@ -22,6 +22,7 @@ path = "src/main.rs"
 base64 = "0.23.1"
 # API v1 protocol logic (signing, pairing, events, media names, manifests): docs/API.md.
 dtt-core = { path = "../core" }
+perf = { path = "../perf" }
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 libc = "0.2.191"
