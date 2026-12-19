@@ -377,7 +377,11 @@ mod camera {
                 &gps_socket,
                 &recorderd::sys::STOP,
             ) {
-                eprintln!("recorderd: GPS {gps_uart}: {e} (recording without GPS)");
+                // Another mux may still serve the socket; the client below uses it if so.
+                eprintln!(
+                    "recorderd: GPS mux on {gps_uart} not started: {e} (GPS only if a mux serves {})",
+                    gps_socket.display()
+                );
             }
             let hz = a
                 .value("--gps-hz")

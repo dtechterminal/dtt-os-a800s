@@ -21,8 +21,66 @@ use std::time::Duration;
 
 use super::{Clock, GpsPort};
 
+/// Processes other than this one with one of `paths` open, as `(pid, command)`.
+fn fd_holders(paths: &[PathBuf]) -> Vec<(u32, String)> {
+    let me = std::process::id();
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(e.path().join("fd")) else {
+            continue;
+        };
+        if fds
+            .flatten()
+            .any(|f| std::fs::read_link(f.path()).is_ok_and(|t| paths.contains(&t)))
+        {
+            let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+            out.push((pid, comm.trim().to_owned()));
+        }
+    }
+    out
+}
+
+/// Refuses to take the GPS over while someone else has it: a mux already answering on
+/// `socket` (cardv-wrapper's `--gps-mux`, lab15 and later), or a process holding the UART, its
+/// moved node or the pty `/dev/ttyS3` points at. Starting anyway would remove the live
+/// mux's socket and fight it for the chip.
+fn check_gps_free(cfg: &perf::muxd::Config) -> io::Result<()> {
+    if UnixStream::connect(&cfg.socket).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!(
+                "another GPS mux serves {} (cardv-wrapper still running?)",
+                cfg.socket.display()
+            ),
+        ));
+    }
+    let mut paths = vec![cfg.uart.clone(), cfg.moved.clone()];
+    if let Ok(t) = std::fs::canonicalize(&cfg.uart) {
+        paths.push(t);
+    }
+    let holders = fd_holders(&paths);
+    if !holders.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            format!("GPS UART in use: {holders:?}"),
+        ));
+    }
+    Ok(())
+}
+
 /// Starts the GPS mux on `uart` serving `socket`, on a thread that ends when `stop` is set.
-/// The UART runs raw at 115200 8N1 (the chip's rate on this camera).
+/// The UART runs raw at 115200 8N1 (the chip's rate on this camera). Refuses while another
+/// mux or process has the GPS ([`check_gps_free`]); a node left moved by a cardv-wrapper that
+/// died is put back first, and must then be the real character device.
 pub fn start_gps_mux(
     uart: &Path,
     socket: &Path,
@@ -33,7 +91,15 @@ pub fn start_gps_mux(
         socket: socket.to_path_buf(),
         ..perf::muxd::Config::default()
     };
+    check_gps_free(&cfg)?;
     perf::muxd::restore(&cfg);
+    let meta = std::fs::symlink_metadata(uart)?;
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::other(format!(
+            "{} is still a link (to a mux pty), not the UART",
+            uart.display()
+        )));
+    }
     let f = perf::muxd::open_tty(uart)?;
     perf::muxd::make_raw(&f, Some(libc::B115200))?;
     let mut mux = perf::muxd::Mux::new(f, None, socket)?;
@@ -208,6 +274,26 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     static STOP: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn refuses_a_second_mux() {
+        let dir = std::env::temp_dir().join(format!("recorderd-gps2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gps.sock");
+        let _ = std::fs::remove_file(&path);
+        let cfg = perf::muxd::Config {
+            uart: dir.join("ttyS3"),
+            moved: dir.join("dtt-gps-uart"),
+            socket: path.clone(),
+        };
+        // No mux: free (no /proc holders of these paths).
+        check_gps_free(&cfg).unwrap();
+        // A live mux on the socket (connections queue in the backlog unaccepted).
+        let _l = UnixListener::bind(&path).unwrap();
+        let e = check_gps_free(&cfg).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AddrInUse);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn socket_client_subscribes_and_reconnects() {

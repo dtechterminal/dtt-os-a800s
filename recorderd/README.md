@@ -352,7 +352,10 @@ keeps recording, and its burn-in regions come back with it.
 same mux cardv-wrapper runs in Phase 1 (`perf::muxd`, 115200 8N1, without a cardv pty), which
 serves `/tmp/gps.sock` to perfd and holds the fix-rate leases, and reads NMEA from that socket
 like any other client with a lease of its own (10 Hz by default: `$PCAS02,100`; never
-`$PCAS00`). A `/dev/ttyS3` left moved by a cardv-wrapper that died is put back first. The
+`$PCAS00`). It refuses to start a second mux: if something answers on `/tmp/gps.sock`
+(cardv-wrapper's `--gps-mux`, lab15 on) or another process holds `/dev/ttyS3`, its moved node
+`/dev/dtt-gps-uart` or the pty the link points at, it reports that and stays a client. A
+`/dev/ttyS3` left moved by a cardv-wrapper that died is put back first. The
 G-sensor is the MC3413 on i2c-2 at 0x4c, read the way perfd reads it (`perf::accel::i2c`):
 sample registers only, never a write, because `comGsnr.ko` owns its configuration (32 Hz,
 ±2 g, the parking wake interrupt). Either failing leaves recording running without it. Both are
