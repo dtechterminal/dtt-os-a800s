@@ -1005,6 +1005,88 @@ mod tests {
         assert!(read_some(&mut chip, 50).contains("$PCAS02,500*1A"));
     }
 
+    /// Several clients at once, as perfd (on demand) and an always-on reader (a speed-camera
+    /// alert service) will be: every subscriber gets every chip line; leases are per
+    /// connection, the highest wins and the next one takes over when it goes; a client that
+    /// stops reading is dropped at [`MAX_OUT`] without holding up the others or cardv.
+    #[test]
+    fn many_clients_leases_and_a_stalled_reader() {
+        let (mut chip, uart, _p) = open_pty().unwrap();
+        let (master, slave, cardv_path) = open_pty().unwrap();
+        let sock = std::env::temp_dir().join(format!("gps-mux-many-{}.sock", std::process::id()));
+        let mut mux = Mux::new(uart, Some((master, slave, cardv_path.clone())), &sock).unwrap();
+        mux.step(10);
+        let _ = read_some(&mut chip, 30);
+        let mut cardv = open_tty(&cardv_path).unwrap();
+        let drain = |c: &mut UnixStream, acc: &mut String| {
+            c.set_nonblocking(true).unwrap();
+            let mut b = [0u8; 8192];
+            while let Ok(n) = c.read(&mut b) {
+                if n == 0 {
+                    break;
+                }
+                acc.push_str(&String::from_utf8_lossy(&b[..n]));
+            }
+        };
+        // The always-on reader: subscribed, a 5 Hz lease. perfd: 10 Hz. A stalled client.
+        let mut always = UnixStream::connect(&sock).unwrap();
+        always.write_all(b"subscribe\nrate 5\n").unwrap();
+        let mut perfd = UnixStream::connect(&sock).unwrap();
+        perfd.write_all(b"subscribe\nrate 10\n").unwrap();
+        let stalled = UnixStream::connect(&sock).unwrap();
+        (&stalled).write_all(b"subscribe\n").unwrap();
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        assert!(read_some(&mut chip, 50).contains("$PCAS02,100*1E"), "highest lease");
+        // A status query is a client of its own while it is connected.
+        let clients = |mux: &mut Mux| {
+            let mut q = UnixStream::connect(&sock).unwrap();
+            ask(&mut q, mux, "status")["data"]["clients"].as_u64().unwrap() - 1
+        };
+        assert_eq!(clients(&mut mux), 3);
+        let (mut a_got, mut p_got) = (String::new(), String::new());
+        // About 150 KB of chip lines at 10 Hz: more than the stalled client may hold.
+        let n = 2000;
+        for i in 0..n {
+            let t = format!("{:02}{:02}{:02}.{}00", 10, (i / 600) % 60, (i / 10) % 60, i % 10);
+            let l = nmea::sentence(&format!(
+                "GNRMC,{t},A,5230.0000,N,01324.0000,E,10.0,90.0,191226,,,A,V"
+            ));
+            chip.write_all(l.as_bytes()).unwrap();
+            mux.step(0);
+            if i % 10 == 0 {
+                drain(&mut always, &mut a_got);
+                drain(&mut perfd, &mut p_got);
+                let _ = read_some(&mut cardv, 0);
+            }
+        }
+        for _ in 0..20 {
+            mux.step(5);
+            drain(&mut always, &mut a_got);
+            drain(&mut perfd, &mut p_got);
+        }
+        let rmc = |s: &str| s.lines().filter(|l| l.starts_with("$GNRMC")).count();
+        assert_eq!(rmc(&a_got), n, "the always-on reader got every line");
+        assert_eq!(rmc(&p_got), n, "perfd got every line");
+        assert_eq!(mux.stats.lines, n as u64);
+        assert_eq!(clients(&mut mux), 2, "the stalled client was dropped");
+        drop(stalled);
+        // perfd goes (idle exit): the always-on reader's 5 Hz lease takes over, not 2 Hz.
+        drop(perfd);
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        let got = read_some(&mut chip, 50);
+        assert!(got.contains("$PCAS02,200*1D"), "{got}");
+        // The always-on reader goes too: back to cardv's 2 Hz.
+        drop(always);
+        for _ in 0..5 {
+            mux.step(10);
+        }
+        assert!(read_some(&mut chip, 50).contains("$PCAS02,500*1A"));
+    }
+
     fn ask(c: &mut UnixStream, mux: &mut Mux, cmd: &str) -> Value {
         c.write_all(format!("{cmd}\n").as_bytes()).unwrap();
         c.set_read_timeout(Some(Duration::from_millis(20))).unwrap();

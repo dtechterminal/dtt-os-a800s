@@ -146,6 +146,23 @@ Once running:
 - Every step rolls back on failure, so cardv keeps the real UART. The node is restored on exit.
 - Line speed: the chip starts at 9600 baud after power-on, and cardv switches it to 115200 with `$PCAS01,5` soon after it starts. The mux opens the UART at 9600, forwards cardv's `$PCAS01` at the old speed, then follows it. If no line with a good checksum arrives for 3 s, it tries the other of 9600 and 115200. The first lab15 image opened the UART at 115200: the mux got no lines, cardv got no GPS, and the chip never got the 2 Hz rate.
 
+**Clients.** Up to 8 at once on `/tmp/gps.sock` (0600 root; CONTRACTS "GPS mux socket"). A
+second always-on reader, such as the planned speed-camera alerts, connects the way perfd does:
+- one long-lived connection, `subscribe`, then read every line as it comes; reconnect with a
+  back-off when the socket is gone (cardv-wrapper restarted, or the mux fell back to giving
+  cardv the UART) and expect the chip's rate to be whatever the leases say;
+- a lease (`rate 2|5|10`) only for what it needs, on the same connection: leases are per
+  connection, the highest wins, and when one goes the next highest takes over (2 Hz with none).
+  Alerts at driving speed need 1–2 Hz, which cardv's own 2 Hz already gives, so no lease is
+  needed; a `rate 5` would keep the chip at 5 Hz all drive long;
+- never `mode` or `rate 20|25 gps`: the constellation mode and the high-rate profile are global
+  and belong to perfd (§17.7);
+- keep reading: a client whose unread output passes 64 KiB is dropped (the others and cardv
+  never wait for it), so a busy service must read on its own thread;
+- root, or a change to the socket's mode and owner (it is cardv-wrapper's, 0600 root today);
+  give such a service its own group then rather than running it as root.
+`many_clients_leases_and_a_stalled_reader` (muxd.rs) tests exactly this.
+
 `perfd mux` runs a mux of its own on the plain UART, for checks while cardv is stopped (`perf/camera/high-rate-standalone.sh`). It refuses while another mux or any process has the GPS, moves the chip to 115200 baud and serves `/tmp/gps.sock`. At most `--seconds` (default 150) later, or on SIGTERM, it puts back 2 Hz, cardv's sentence set and the chip's constellation mode.
 
 ## Camera checks
