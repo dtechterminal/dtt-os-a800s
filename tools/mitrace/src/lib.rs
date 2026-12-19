@@ -1,7 +1,7 @@
-//! `mitrace`: an `LD_PRELOAD` library for the lab (docs/CAMERA-ISSUES.md R7) that logs every
-//! SigmaStar MI set-up call of the sensor, VIF, VPE, DIVP and SYS modules that `cardv` (or
-//! `recorderd`) makes, with its arguments and the bytes behind them, so the two rear bring-ups
-//! can be compared line by line. Nothing vendor-made is in here: the hooks forward to the
+//! `mitrace`: an `LD_PRELOAD` library for the lab (docs/CAMERA-ISSUES.md R7, R9, R10) that logs
+//! every SigmaStar MI set-up call of the sensor, VIF, VPE, DIVP, SYS, audio-in (AI) and region
+//! (RGN) modules that `cardv` (or `recorderd`) makes, with its arguments and the bytes behind
+//! them, so the two bring-ups can be compared line by line. Nothing vendor-made is in here: the hooks forward to the
 //! camera's own libraries.
 //!
 //! - **Forwarding.** Each hook takes six raw 32-bit words and passes them on unchanged. On ARM
@@ -15,8 +15,11 @@
 //!   name, the six words and the result. Every word that points at readable memory gets 96
 //!   bytes dumped before the call (`in`) and again after it when they changed (`out`). Memory is
 //!   read with `process_vm_readv` on the own process, so a word that only looks like a pointer
-//!   gives an error, never a crash. After 200 calls a function is no longer logged (per-frame
-//!   calls cannot flood the log).
+//!   gives an error, never a crash (`/proc/self/mem` where the kernel has no
+//!   `process_vm_readv`). After 200 calls a function is no longer logged in full (per-frame
+//!   calls such as `MI_AI_GetFrame` cannot flood the log); from then on one summary line at call
+//!   256, 512, 1024, … gives the count and the latest result, so a call that starts failing late
+//!   still shows.
 //! - **Where.** `$MITRACE_LOG`, else `/run/dtt-sdlog/dtt-lab/mitrace-<name>-<pid>.log` (the card,
 //!   mounted early by dtt-sdlog in lab images, so the log survives a reset), else `/tmp`.
 //!
@@ -206,6 +209,7 @@ fn call(h: &'static Hook, a: [usize; 6]) -> i32 {
     };
     let n = h.calls.fetch_add(1, Ordering::Relaxed);
     let traced = if n < MAX_CALLS { log() } else { None };
+    let summary = if summary_due(n) { log() } else { None };
     let before: Vec<Option<Vec<u8>>> = match traced {
         Some(_) => a.iter().map(|&w| peek(w)).collect(),
         None => Vec::new(),
@@ -246,7 +250,23 @@ fn call(h: &'static Hook, a: [usize; 6]) -> i32 {
             let _ = f.write_all(s.as_bytes());
         }
     }
+    if let Some(l) = summary
+        && let Ok(mut f) = l.lock()
+    {
+        let _ = writeln!(
+            f,
+            "{t} {}: {} calls, latest = {:#x}",
+            h.label(),
+            n + 1,
+            r as u32
+        );
+    }
     r
+}
+
+/// After the first [`MAX_CALLS`] calls, a summary line at the call counts that are powers of two.
+fn summary_due(n: u32) -> bool {
+    n >= MAX_CALLS && (n + 1).is_power_of_two()
 }
 
 macro_rules! hooks {
@@ -290,6 +310,20 @@ hooks! {
         MI_VPE_SkipFrame, MI_VPE_LDCBegViewConfig, MI_VPE_LDCEndViewConfig,
         MI_VPE_LDCSetViewConfig,
     ],
+    // Audio in (R9): everything cardv imports, plus the per-frame pair (summarised after 200).
+    "libmi_ai.so" => [
+        MI_AI_InitDev, MI_AI_DeInitDev, MI_AI_SetPubAttr, MI_AI_GetPubAttr, MI_AI_ClrPubAttr,
+        MI_AI_Enable, MI_AI_Disable, MI_AI_EnableChn, MI_AI_DisableChn, MI_AI_SetChnParam,
+        MI_AI_GetChnParam, MI_AI_EnableReSmp, MI_AI_DisableReSmp, MI_AI_SetVqeAttr,
+        MI_AI_GetVqeAttr, MI_AI_EnableVqe, MI_AI_DisableVqe, MI_AI_SetVqeVolume,
+        MI_AI_GetVqeVolume, MI_AI_SetMute, MI_AI_GetFrame, MI_AI_ReleaseFrame,
+    ],
+    // Regions (R10): cardv's imports plus recorderd's MI_RGN_SetBitMap and MI_RGN_GetAttr.
+    "libmi_rgn.so" => [
+        MI_RGN_Init, MI_RGN_DeInit, MI_RGN_Create, MI_RGN_Destroy, MI_RGN_GetAttr,
+        MI_RGN_AttachToChn, MI_RGN_DetachFromChn, MI_RGN_SetDisplayAttr, MI_RGN_GetDisplayAttr,
+        MI_RGN_SetBitMap, MI_RGN_GetCanvasInfo, MI_RGN_UpdateCanvas,
+    ],
     "libmi_divp.so" => [
         MI_DIVP_CreateChn, MI_DIVP_DestroyChn, MI_DIVP_StartChn, MI_DIVP_StopChn,
         MI_DIVP_SetChnAttr, MI_DIVP_GetChnAttr, MI_DIVP_SetOutputPortAttr,
@@ -323,6 +357,37 @@ mod tests {
         let mut b = vec![0u8; DUMP];
         assert_eq!(read_self_mem(v.as_ptr() as usize, &mut b), DUMP as isize);
         assert!(b.iter().all(|&x| x == 9));
+    }
+
+    #[test]
+    fn summaries_after_the_cap_at_powers_of_two() {
+        let due: Vec<u32> = (0..5000)
+            .filter(|&n| summary_due(n))
+            .map(|n| n + 1)
+            .collect();
+        assert_eq!(due, [256, 512, 1024, 2048, 4096]);
+    }
+
+    unsafe extern "C" fn fake(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> i32 {
+        (a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f) as i32
+    }
+
+    #[test]
+    fn calls_forward_all_six_words_and_the_result() {
+        static H: Hook = Hook::new("fake\0", "none.so");
+        H.real.store(fake as *mut c_void, Ordering::Release);
+        assert_eq!(call(&H, [1, 2, 3, 4, 5, 6]), 1 + 4 + 9 + 16 + 25 + 36);
+        assert_eq!(H.calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn ai_and_rgn_hooks_are_exported() {
+        // The symbols cardv imports from libmi_ai and libmi_rgn resolve to the hooks.
+        let ai: unsafe extern "C" fn(usize, usize, usize, usize, usize, usize) -> i32 =
+            MI_AI_GetFrame;
+        let rgn: unsafe extern "C" fn(usize, usize, usize, usize, usize, usize) -> i32 =
+            MI_RGN_AttachToChn;
+        assert_ne!(ai as usize, rgn as usize);
     }
 
     #[test]
