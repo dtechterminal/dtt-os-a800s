@@ -409,7 +409,12 @@ pub fn decode_clip(wav: &[u8]) -> Result<Vec<i16>, String> {
                 if nib & 1 != 0 {
                     diff += step >> 2;
                 }
-                pred = if nib & 8 != 0 { pred - diff } else { pred + diff }.clamp(-32768, 32767);
+                pred = if nib & 8 != 0 {
+                    pred - diff
+                } else {
+                    pred + diff
+                }
+                .clamp(-32768, 32767);
                 index = (index + INDEX_ADJ[(nib & 7) as usize]).clamp(0, 88);
                 out.push(pred as i16);
             }

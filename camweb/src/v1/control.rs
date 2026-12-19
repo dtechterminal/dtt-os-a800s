@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
 use super::store::{self, Prefs};
-use super::{V1, ctx_of, recorder, require_auth, watermark};
+use super::{V1, ctx_of, recorder, require_auth, speedcams, watermark};
 use crate::hotspot::HotspotInfo;
 use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, WRITE_TIMEOUT, handle_live};
 use crate::logx::log;
@@ -242,6 +242,12 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
         watermark::SETTING.into(),
         on_off_str(watermark::is_on(&s.v1.cfg.data_dir)).into(),
     );
+    if s.v1.has("speedcams") {
+        schema.extend(speedcams::schema());
+        for (id, v) in speedcams::values(&s.v1.speedcams.settings()) {
+            values.insert(id.into(), v.into());
+        }
+    }
     ok(&json!({"schema": schema, "values": values}))
 }
 
@@ -304,6 +310,7 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
     }
     let mut errors = Vec::new();
     let mut plan: Vec<(&str, String)> = Vec::new();
+    let mut sc_plan: Vec<(&str, String)> = Vec::new();
     let mut unknown = false;
     for (id, v) in &b.values {
         let Some(val) = v.as_str() else {
@@ -312,6 +319,23 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
             );
             continue;
         };
+        if speedcams::is_setting(id) && s.v1.has("speedcams") {
+            match speedcams::validate(id, val) {
+                Ok(()) => sc_plan.push((
+                    [
+                        dtt_core::speedcams::SETTING_ALERTS,
+                        dtt_core::speedcams::SETTING_VOLUME,
+                        dtt_core::speedcams::SETTING_TYPES,
+                    ]
+                    .into_iter()
+                    .find(|k| *k == id)
+                    .expect("is_setting"),
+                    val.to_owned(),
+                )),
+                Err(m) => errors.push(json!({"id": id, "code": "invalid_value", "message": m})),
+            }
+            continue;
+        }
         if id == WEB_ON_HOME_WIFI || id == watermark::SETTING {
             if val == "ON" || val == "OFF" {
                 let id = if id == WEB_ON_HOME_WIFI {
@@ -352,6 +376,13 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
         );
     }
     let mut applied = Map::new();
+    if !sc_plan.is_empty() {
+        speedcams::apply(&s.v1, &sc_plan)
+            .map_err(|e| super::http::internal(format!("speedcam settings: {e}")))?;
+        for (id, _) in &sc_plan {
+            applied.insert((*id).into(), "live".into());
+        }
+    }
     for (id, val) in plan {
         if id == WEB_ON_HOME_WIFI {
             s.v1.lock().prefs.web_on_home_wifi = val == "ON";
@@ -487,6 +518,7 @@ pub fn factory_reset(v1: &V1) {
         log(&format!("factory reset: {e}"));
     }
     super::voice::factory_reset(v1);
+    v1.speedcams.erase();
     let identity = match store::load_identity(&v1.store) {
         Ok(i) => i,
         Err(e) => {

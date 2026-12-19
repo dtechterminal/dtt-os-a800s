@@ -218,6 +218,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "dtt-core",
+ "flate2",
  "hyper",
  "hyper-util",
  "libc",

@@ -823,6 +823,89 @@ pub fn read_id(f: &std::fs::File, st: &Stored, i: usize) -> io::Result<String> {
     String::from_utf8(id).map_err(|_| invalid("id not UTF-8"))
 }
 
+/// Files in the camera's speed-camera directory (`/data/speedcams`).
+pub const STORE_FILE: &str = "speedcams.bin";
+pub const VOICE_FILE: &str = "voice.dttvoice";
+pub const SETTINGS_FILE: &str = "settings.json";
+
+/// Setting ids in `GET /api/v1/settings` (group "Speed cameras", `apply: live`).
+pub const SETTING_ALERTS: &str = "speedcam_alerts";
+pub const SETTING_VOLUME: &str = "speedcam_volume";
+pub const SETTING_TYPES: &str = "speedcam_types";
+/// `speedcam_volume` options: "0" (screen only) to "100" in steps of 10.
+pub const VOLUME_STEPS: [u8; 11] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
+/// Which camera types are announced (`speedcam_types`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Types {
+    /// Every type.
+    #[default]
+    All,
+    /// Not `mobile` or `other`.
+    NoMobile,
+    /// `speed_fixed` and `average_speed` only.
+    SpeedOnly,
+}
+
+impl Types {
+    pub const OPTIONS: [(Types, &'static str, &'static str); 3] = [
+        (Types::All, "ALL", "All cameras"),
+        (Types::NoMobile, "NO_MOBILE", "Fixed cameras only"),
+        (Types::SpeedOnly, "SPEED_ONLY", "Speed cameras only"),
+    ];
+
+    pub fn parse(s: &str) -> Option<Types> {
+        Types::OPTIONS.iter().find(|o| o.1 == s).map(|o| o.0)
+    }
+
+    pub fn name(self) -> &'static str {
+        Types::OPTIONS
+            .iter()
+            .find(|o| o.0 == self)
+            .map(|o| o.1)
+            .unwrap()
+    }
+
+    pub fn allows(self, k: Kind) -> bool {
+        match self {
+            Types::All => true,
+            Types::NoMobile => !matches!(k, Kind::Mobile | Kind::Other),
+            Types::SpeedOnly => matches!(k, Kind::SpeedFixed | Kind::AverageSpeed),
+        }
+    }
+}
+
+/// `settings.json` in the speed-camera directory: written by camweb, read by speedcamd.
+/// A missing or unreadable file means the defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub alerts: bool,
+    /// 0–100.
+    pub volume: u8,
+    pub types: Types,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            alerts: true,
+            volume: 70,
+            types: Types::All,
+        }
+    }
+}
+
+impl Settings {
+    /// Parses the file; anything unreadable gives the defaults, out-of-range volumes are clamped.
+    pub fn from_json(b: &[u8]) -> Settings {
+        let mut s: Settings = serde_json::from_slice(b).unwrap_or_default();
+        s.volume = s.volume.min(100);
+        s
+    }
+}
+
 /// Counts per type, for logs and tests.
 pub fn count_by_kind(cameras: &[Camera]) -> BTreeMap<&'static str, usize> {
     let mut m = BTreeMap::new();
@@ -993,6 +1076,25 @@ mod tests {
         s.push_str("]}");
         let e = parse(&s).unwrap_err();
         assert!(matches!(e, ListError::TooLarge(_)), "{e:?}");
+    }
+
+    #[test]
+    fn settings_defaults_and_filters() {
+        assert_eq!(Settings::from_json(b"garbage"), Settings::default());
+        let s = Settings::from_json(br#"{"alerts":false,"volume":250,"types":"SPEED_ONLY"}"#);
+        assert!(!s.alerts);
+        assert_eq!(s.volume, 100);
+        assert_eq!(s.types, Types::SpeedOnly);
+        assert_eq!(Settings::from_json(br#"{"volume":30}"#).types, Types::All);
+        assert!(Types::SpeedOnly.allows(Kind::AverageSpeed));
+        assert!(!Types::SpeedOnly.allows(Kind::RedLight));
+        assert!(Types::NoMobile.allows(Kind::RedLight));
+        assert!(!Types::NoMobile.allows(Kind::Mobile));
+        assert_eq!(Types::parse("NO_MOBILE"), Some(Types::NoMobile));
+        assert_eq!(
+            serde_json::to_string(&Settings::default()).unwrap(),
+            r#"{"alerts":true,"volume":70,"types":"ALL"}"#
+        );
     }
 
     #[test]

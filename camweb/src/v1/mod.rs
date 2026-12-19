@@ -20,6 +20,7 @@ pub mod mockrec;
 pub mod pairing;
 pub mod performance;
 pub mod recorder;
+pub mod speedcams;
 pub mod store;
 pub mod update;
 pub mod voice;
@@ -72,7 +73,15 @@ pub const MDNS_HOST: &str = "dashcam.local";
 
 /// Features Phase 1 (stock `cardv`, no `recorderd`, `netd` or updater yet) can provide.
 pub const FEATURES_PHASE1: &[&str] = &[
-    "events", "live", "files", "gps", "settings", "actions", "time", "clients",
+    "events",
+    "live",
+    "files",
+    "gps",
+    "settings",
+    "actions",
+    "time",
+    "clients",
+    "speedcams",
 ];
 /// Every v1 feature (mock mode simulates the ones Phase 1 lacks).
 pub const FEATURES_ALL: &[&str] = &[
@@ -94,6 +103,7 @@ pub const FEATURES_ALL: &[&str] = &[
     "voice",
     "performance",
     "telemetry",
+    "speedcams",
 ];
 
 /// How v1 is set up for this process.
@@ -125,6 +135,8 @@ pub struct V1Config {
     pub perfd: Option<performance::PerfdCfg>,
     /// recorderd's socket when it is the recorder (`None`: cardv; see [`recorder`]).
     pub recorderd: Option<PathBuf>,
+    /// The speed-camera directory ([`speedcams`]; `/data/speedcams` on the camera).
+    pub speedcams_dir: PathBuf,
 }
 
 impl V1Config {
@@ -137,7 +149,6 @@ impl V1Config {
                 FEATURES_PHASE1.to_vec()
             },
             hotspot_ip: IpAddr::V4(HOTSPOT_IP),
-            data_dir,
             display_file: None,
             update_dir: None,
             voice_builtin: None,
@@ -146,6 +157,8 @@ impl V1Config {
             netd_socket: None,
             perfd: None,
             recorderd: None,
+            speedcams_dir: data_dir.join("speedcams"),
+            data_dir,
         }
         .without_performance()
     }
@@ -282,6 +295,8 @@ pub struct V1 {
     pub voice: voice::Voice,
     /// recorderd, when it is the recorder ([`recorder`]).
     pub rec: Option<recorder::Recorder>,
+    /// The speed-camera list, its voice pack and settings (§18).
+    pub speedcams: speedcams::Speedcams,
     inner: Mutex<Inner>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// Downloads being sent (API.md §8.4: at most 2).
@@ -357,6 +372,7 @@ impl V1 {
             boot_id: read_boot_id(),
             voice,
             rec,
+            speedcams: speedcams::Speedcams::new(cfg.speedcams_dir.clone()),
             inner: Mutex::new(Inner {
                 verifier: Verifier::new(keys, random_id()),
                 pairing,
@@ -1054,6 +1070,18 @@ pub fn routes(state: &AppState, r: &mut Router) {
     r.route(g.clone(), "/api/v1/voice", Blocking(voice::status));
     r.route(Method::PUT, "/api/v1/voice/pack", Async(voice::install));
     r.route(Method::DELETE, "/api/v1/voice/pack", Blocking(voice::reset));
+    r.route(g.clone(), "/api/v1/speedcams", Blocking(speedcams::status));
+    r.route(Method::PUT, "/api/v1/speedcams", Async(speedcams::install));
+    r.route(
+        g.clone(),
+        "/api/v1/speedcams/voice",
+        Blocking(speedcams::voice_status),
+    );
+    r.route(
+        Method::PUT,
+        "/api/v1/speedcams/voice",
+        Async(speedcams::voice_install),
+    );
     if state.mock.is_some() {
         mockrec::debug_routes(r);
     }
