@@ -8,6 +8,8 @@
 //!               [--impact SECONDS:G]... [--power-loss SECONDS]
 //! recorderd recover --sd DIR
 //! recorderd verify-log --data DIR
+//! recorderd mi-probe [--lib DIR] [--sys-init]      (feature `sigmastar`, read-only)
+//! recorderd hw-test [--seconds N] [--out DIR] [--lib DIR] [--no-iq]   (feature `sigmastar`)
 //! ```
 
 use std::path::PathBuf;
@@ -28,7 +30,10 @@ fn usage() -> ExitCode {
                      [--audio aac|pcm|none]\n\
                      [--capacity-mb N] [--impact SECONDS:G]... [--power-loss SECONDS]\n\
          recover     run the boot-time recovery on a card: --sd DIR\n\
-         verify-log  check the activity log: --data DIR"
+         verify-log  check the activity log: --data DIR\n\
+         mi-probe    (sigmastar builds) read-only check of the MI structures: [--lib DIR]\n\
+         hw-test     (sigmastar builds) bench capture of every stream, cardv stopped:\n\
+                     [--seconds N] [--out DIR] [--no-iq]"
     );
     ExitCode::from(2)
 }
@@ -64,6 +69,34 @@ fn main() -> ExitCode {
             "this build has no camera backend: the SigmaStar MI layer needs the SDK headers (README, \"SigmaStar integration\"); use `recorderd sim`",
         )),
         "sim" => sim(&a),
+        #[cfg(feature = "sigmastar")]
+        "mi-probe" => {
+            let lib = a
+                .value("--lib")
+                .unwrap_or_else(|| recorderd::hal::sigmastar::dl::DEFAULT_LIB_DIR.into());
+            recorderd::hal::sigmastar::probe::run(
+                std::path::Path::new(&lib),
+                a.0.iter().any(|x| x == "--sys-init"),
+            )
+            .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+        }
+        #[cfg(feature = "sigmastar")]
+        "hw-test" => {
+            let mut cfg = recorderd::hal::sigmastar::BackendConfig::default();
+            if let Some(l) = a.value("--lib") {
+                cfg.lib_dir = l.into();
+            }
+            if a.0.iter().any(|x| x == "--no-iq") {
+                cfg.front.iq_file = None;
+            }
+            let secs = a
+                .value("--seconds")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(10);
+            let out = a.value("--out").unwrap_or_else(|| "/tmp/hw-test".into());
+            recorderd::hal::sigmastar::hwtest::run(cfg, secs, std::path::Path::new(&out))
+                .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+        }
         "recover" => match a.value("--sd") {
             Some(sd) => recorderd::recovery::recover_card(&PathBuf::from(sd))
                 .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default())),

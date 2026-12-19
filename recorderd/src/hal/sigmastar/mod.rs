@@ -1,68 +1,217 @@
-//! SigmaStar MI backend (feature `sigmastar`): a stub until the SDK headers are available.
+//! SigmaStar MI backend (feature `sigmastar`): the A800S's front IMX415 and rear TP9950
+//! through the camera's own MI libraries, opened at run time (README, "SigmaStar integration").
 //!
-//! What the real backend needs is in recorderd/README.md, "SigmaStar integration". In short,
-//! on the Infinity6E (SSC8629G) it opens the vendor's `libmi_*.so` at run time and drives:
-//!
-//! | HAL | MI modules (library) |
+//! | Part | What |
 //! |---|---|
-//! | init, binding, buffers, PTS base | SYS (`libmi_sys.so`): `MI_SYS_Init`, `MI_SYS_BindChnPort2`, `MI_SYS_InitPtsBase`/`MI_SYS_SyncPts`, `MI_SYS_SetChnOutputPortDepth` |
-//! | sensor modes | SNR (`libmi_sensor.so`): `MI_SNR_SetRes`, `MI_SNR_SetFps`, `MI_SNR_Enable`; TP9950 through `MI_SNR_GetAnadecSrcAttr` |
-//! | capture | VIF (`libmi_vif.so`): `MI_VIF_SetDevAttr`, `MI_VIF_EnableDev`, `MI_VIF_SetChnPortAttr`, `MI_VIF_EnableChnPort` |
-//! | ISP and IQ | ISP (`libmi_isp.so`, `libispalgo.so`, `libcus3a.so`): `MI_ISP_API_CmdLoadBinFile`, AE/AWB |
-//! | scaling (the "SCL" of newer families) | VPE (`libmi_vpe.so`), DIVP (`libmi_divp.so`) for extra outputs |
-//! | H.265 and JPEG | VENC (`libmi_venc.so`): `MI_VENC_CreateChn`, `MI_VENC_GetFd` + `select`, `MI_VENC_GetStream`/`ReleaseStream`, `MI_VENC_RequestIdr`, `MI_VENC_SetRcParam`, `MI_VENC_SetJpegParam` (JPEG is a VENC channel type; there is no separate JPE library on this family) |
-//! | microphone | AI (`libmi_ai.so`): `MI_AI_SetPubAttr`, `MI_AI_Enable`, `MI_AI_EnableChn`, `MI_AI_GetFrame`/`ReleaseFrame`, `MI_AI_EnableVqe` |
+//! | [`dl`] | `dlopen` of `/customer/.vendor/lib/libmi_*.so`, `libcus3a.so`, `libispalgo.so` |
+//! | [`types`] | `#[repr(C)]` declarations, written with reference to OpenIPC divinus (MIT), checked on the camera |
+//! | [`api`] | the MI functions, resolved once |
+//! | [`probe`] | `recorderd mi-probe`: read-only check of the declarations against cardv |
+//! | [`pipeline`] | SNR → VIF → VPE/DIVP → VENC bring-up, live rate and orientation changes |
+//! | [`venc`] | `MI_VENC_GetFd` + `poll` → [`VideoSource`] |
 //!
-//! Every constructor here returns [`NoSdk`] so that a build with the feature cannot be
-//! mistaken for a working camera backend.
+//! [`Backend`] owns the pipelines. Its [`VencControl`] is the engine's [`EncoderControl`]:
+//! rate changes are live; there is no way to stop a camera (D18), only to restart a faulted
+//! one.
 
 use std::io;
+use std::sync::{Arc, Mutex};
 
 use dtt_core::media::Camera;
 
 use crate::hal::{
-    AccessUnit, AudioConfig, AudioFrame, AudioSource, EncoderControl, JpegEncoder, JpegSize,
-    StreamId, StreamInfo, VideoSource,
+    AudioConfig, AudioFrame, AudioSource, Clock, EncoderControl, JpegEncoder, JpegSize, StreamId,
+    StreamKind, VideoSource,
 };
 
-/// The error every stub returns.
-#[derive(Debug, Clone, Copy)]
-pub struct NoSdk;
+pub mod api;
+pub mod dl;
+pub mod hwtest;
+pub mod pipeline;
+pub mod probe;
+pub mod types;
+pub mod venc;
 
-impl From<NoSdk> for io::Error {
-    fn from(_: NoSdk) -> Self {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "SigmaStar MI backend not built: the SDK headers are not available (recorderd/README.md)",
-        )
+pub use pipeline::{FrontConfig, Rate, RearConfig};
+pub use venc::VencSource;
+
+/// What to bring up.
+#[derive(Debug, Clone)]
+pub struct BackendConfig {
+    /// Library directory (default [`dl::DEFAULT_LIB_DIR`]).
+    pub lib_dir: std::path::PathBuf,
+    /// Front camera.
+    pub front: FrontConfig,
+    /// Rear camera (always brought up with the front, D18).
+    pub rear: RearConfig,
+}
+
+impl Default for BackendConfig {
+    fn default() -> Self {
+        Self {
+            lib_dir: dl::DEFAULT_LIB_DIR.into(),
+            front: FrontConfig::default(),
+            rear: RearConfig::default(),
+        }
     }
 }
 
-/// One VENC channel (H.265), once implemented: `MI_VENC_GetFd` + `select`, then
-/// `MI_VENC_Query` / `MI_VENC_GetStream` / `MI_VENC_ReleaseStream`, packs concatenated into an
-/// Annex-B access unit with the pack's PTS.
-pub struct VencSource {
-    _info: StreamInfo,
+/// The running pipelines.
+pub struct Backend {
+    api: &'static api::Api,
+    cfg: Mutex<BackendConfig>,
+    /// Error of the last rear bring-up (a rear fault, D18: reported, retried, never a stop).
+    pub rear_error: Mutex<Option<String>>,
+    /// Result of the front IQ load: `Ok(attempts)` or the error (the front records with the
+    /// driver's default tuning if it fails).
+    pub iq: Mutex<Option<Result<u32, String>>>,
 }
 
-impl VencSource {
-    /// Would create the VIF→VPE→VENC path of `stream`.
-    pub fn open(_stream: StreamId) -> io::Result<Self> {
-        Err(NoSdk.into())
+/// Processes other than this one that have an MI device (`/dev/mi_*`) open, as
+/// `(pid, command)`. MI objects are global: a second media process (cardv) would share them,
+/// and tearing down its objects crashed the kernel's `mi_rgn` once (README, "SigmaStar
+/// integration"), so recorderd refuses to start while one exists.
+pub fn other_mi_users() -> Vec<(u32, String)> {
+    let me = std::process::id();
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(e.path().join("fd")) else {
+            continue;
+        };
+        let uses = fds.flatten().any(|f| {
+            std::fs::read_link(f.path()).is_ok_and(|t| t.to_string_lossy().starts_with("/dev/mi_"))
+        });
+        if uses {
+            let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+            out.push((pid, comm.trim().to_owned()));
+        }
+    }
+    out
+}
+
+impl Backend {
+    /// Initialises MI, syncs its PTS base with `clock`, brings up the front (required) and
+    /// the rear (a failure is kept in `rear_error` and retried by [`EncoderControl::restart`]).
+    /// Refuses to start while another process uses MI ([`other_mi_users`]).
+    pub fn start(cfg: BackendConfig, clock: &dyn Clock) -> io::Result<Arc<Self>> {
+        let others = other_mi_users();
+        if !others.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                format!("another process uses the MI devices (stop it first): {others:?}"),
+            ));
+        }
+        let a = api::api(&cfg.lib_dir)?;
+        // SAFETY: plain calls; MI_SYS_InitPtsBase takes the PTS (µs) the system clock reads
+        // now, so encoder timestamps are on recorderd's monotonic clock.
+        unsafe {
+            api::check("MI_SYS_Init", (a.MI_SYS_Init)())?;
+            api::check(
+                "MI_SYS_InitPtsBase",
+                (a.MI_SYS_InitPtsBase)(clock.mono_us()),
+            )?;
+        }
+        pipeline::map_vif_pads(a)?;
+        pipeline::start_front(a, &cfg.front)?;
+        let rear_error = pipeline::start_rear(a, &cfg.rear)
+            .err()
+            .map(|e| e.to_string());
+        if let Some(e) = &rear_error {
+            eprintln!("recorderd: rear camera: {e}");
+        }
+        let iq_file = cfg.front.iq_file.clone();
+        let b = Arc::new(Self {
+            api: a,
+            cfg: Mutex::new(cfg),
+            rear_error: Mutex::new(rear_error),
+            iq: Mutex::new(None),
+        });
+        if let Some(path) = iq_file {
+            let b2 = b.clone();
+            std::thread::spawn(move || {
+                let r = pipeline::load_iq_when_ready(b2.api, &path).map_err(|e| e.to_string());
+                if let Err(e) = &r {
+                    eprintln!("recorderd: IQ file {}: {e}", path.display());
+                }
+                *b2.iq.lock().expect("iq") = Some(r);
+            });
+        }
+        Ok(b)
+    }
+
+    /// The MI functions.
+    pub fn api(&self) -> &'static api::Api {
+        self.api
+    }
+
+    /// The current configuration.
+    pub fn config(&self) -> BackendConfig {
+        self.cfg.lock().expect("config").clone()
+    }
+
+    /// One source per configured stream: front main, front low (if configured), rear main.
+    /// The rear source exists even while the rear is faulted (D18); it delivers frames once
+    /// the channel runs again.
+    pub fn venc_sources(&self) -> Vec<VencSource> {
+        let c = self.config();
+        let f = &c.front;
+        let mut v = vec![VencSource::new(
+            self.api,
+            pipeline::chn::FRONT_MAIN,
+            venc::info(StreamId::FRONT_MAIN, f.width, f.height, f.main.fps),
+        )];
+        if let Some((w, h, r)) = f.low {
+            v.push(VencSource::new(
+                self.api,
+                pipeline::chn::FRONT_LOW,
+                venc::info(StreamId::FRONT_LOW, w, h, r.fps),
+            ));
+        }
+        v.push(VencSource::new(
+            self.api,
+            pipeline::chn::REAR_MAIN,
+            venc::info(
+                StreamId::REAR_MAIN,
+                c.rear.width,
+                c.rear.height,
+                c.rear.main.fps,
+            ),
+        ));
+        v
+    }
+
+    /// [`Backend::venc_sources`] as HAL sources.
+    pub fn video_sources(&self) -> Vec<Box<dyn VideoSource>> {
+        self.venc_sources()
+            .into_iter()
+            .map(|s| Box::new(s) as Box<dyn VideoSource>)
+            .collect()
+    }
+
+    /// The engine's encoder control.
+    pub fn control(self: &Arc<Self>) -> VencControl {
+        VencControl(self.clone())
+    }
+
+    /// Stops everything (process exit, `prepare_shutdown`): front and rear together.
+    pub fn stop(&self) {
+        pipeline::stop_rear(self.api);
+        pipeline::stop_front(self.api);
+        // SAFETY: plain call, after every channel is gone.
+        unsafe { (self.api.MI_SYS_Exit)() };
     }
 }
 
-impl VideoSource for VencSource {
-    fn info(&self) -> StreamInfo {
-        self._info.clone()
-    }
-
-    fn next_au(&mut self) -> io::Result<Option<AccessUnit>> {
-        Err(NoSdk.into())
-    }
-}
-
-/// The microphone through MI_AI.
+/// The microphone through MI_AI (not wired yet: `next_frame` reports Unsupported).
 pub struct AiSource;
 
 impl AudioSource for AiSource {
@@ -75,28 +224,62 @@ impl AudioSource for AiSource {
     }
 
     fn next_frame(&mut self) -> io::Result<Option<AudioFrame>> {
-        Err(NoSdk.into())
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "MI_AI capture is not implemented yet",
+        ))
     }
 }
 
-/// JPEG through a VENC channel in JPEG mode.
+/// JPEG through a VENC channel in JPEG mode (not wired yet).
 pub struct VencJpeg;
 
 impl JpegEncoder for VencJpeg {
     fn encode(&mut self, _camera: Camera, _size: JpegSize) -> io::Result<Vec<u8>> {
-        Err(NoSdk.into())
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "VENC JPEG is not implemented yet",
+        ))
     }
 }
 
-/// Rate control and channel restart through MI_VENC / MI_VIF.
-pub struct VencControl;
+/// Rate control and channel restart.
+pub struct VencControl(Arc<Backend>);
 
 impl EncoderControl for VencControl {
-    fn set_rate(&mut self, _stream: StreamId, _max_bitrate_bps: u32, _fps: u32) -> io::Result<()> {
-        Err(NoSdk.into())
+    fn set_rate(&mut self, stream: StreamId, max_bitrate_bps: u32, fps: u32) -> io::Result<()> {
+        let b = &self.0;
+        let mut cfg = b.cfg.lock().expect("config");
+        let (chn, rate) = match (stream.camera, stream.kind) {
+            (Camera::Front, StreamKind::Main) => (pipeline::chn::FRONT_MAIN, &mut cfg.front.main),
+            (Camera::Front, StreamKind::Low) => match cfg.front.low.as_mut() {
+                Some((_, _, r)) => (pipeline::chn::FRONT_LOW, r),
+                None => return Ok(()),
+            },
+            (Camera::Rear, StreamKind::Main) => (pipeline::chn::REAR_MAIN, &mut cfg.rear.main),
+            (Camera::Rear, StreamKind::Low) => return Ok(()),
+        };
+        // Never below 15 fps or 1 Mbit/s on any channel (the D18 floor; policy.rs too).
+        rate.bitrate = max_bitrate_bps.max(1_000_000);
+        rate.fps = fps.clamp(15, 30);
+        let r = *rate;
+        pipeline::set_rate(b.api, chn, &r)
     }
 
-    fn restart(&mut self, _stream: StreamId) -> io::Result<()> {
-        Err(NoSdk.into())
+    fn restart(&mut self, stream: StreamId) -> io::Result<()> {
+        let b = &self.0;
+        let cfg = b.config();
+        match stream.camera {
+            Camera::Front => {
+                pipeline::stop_front(b.api);
+                pipeline::start_front(b.api, &cfg.front)
+            }
+            Camera::Rear => {
+                pipeline::stop_rear(b.api);
+                let r = pipeline::start_rear(b.api, &cfg.rear);
+                *b.rear_error.lock().expect("rear") = r.as_ref().err().map(|e| e.to_string());
+                r
+            }
+        }
     }
 }
