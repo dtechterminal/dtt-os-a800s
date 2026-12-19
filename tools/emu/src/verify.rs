@@ -166,7 +166,7 @@ pub(crate) struct Boot {
 const SD_UPDATE_FILES: [&str; 3] = ["FW_DR2800.bin", "FORCEUPD.txt", "SKIPMD5.txt"];
 
 /// U-Boot's update check at power-on, with the card in: an image already
-/// installed must be found "not newer", or the camera updates again on every
+/// installed must be found with the same PackTime, or the camera updates again on every
 /// power-on (the loop the owner saw, 19 Dec 2026).
 fn power_on_update_check(
     ub: &mut UBoot,
@@ -193,7 +193,7 @@ fn power_on_update_check(
     let ulog = ub.log[log0..].join("\n");
     let what = format!("card {names:?}, card PackTime {card_pt}, env PackTime {env_pt}");
     match res {
-        Ok(Update::NotNewer) => r.check(
+        Ok(Update::SamePackTime) => r.check(
             true,
             &format!("power-on {n}: U-Boot with the card in: \"current image is updated, return!\" (no update loop)"),
             &format!("{what}\n{ulog}"),
@@ -608,7 +608,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         Ok(u) => r.check(
             *u == Update::Done,
             &format!(
-                "update ran ({u:?}; image PackTime {} newer than the camera's {})",
+                "update ran ({u:?}; image PackTime {}, the camera's {})",
                 parsed.packtime,
                 env0.get("PackTime").cloned().unwrap_or_default()
             ),

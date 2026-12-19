@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 /// The update image's name on the card (U-Boot's `SdUpgradeImage`).
 pub const CARD_IMAGE: &str = "FW_DR2800.bin";
-/// Makes U-Boot install an image that is not newer than the installed one (PLAN §8).
+/// Makes U-Boot install an image with the installed one's PackTime (PLAN §8).
 pub const FORCE_FILE: &str = "FORCEUPD.txt";
 /// Partitions no image from this crate may name. `check_script` already allows
 /// only [`image::ALLOWED_TARGETS`]; this is a second, explicit refusal.
@@ -146,7 +146,7 @@ pub struct Install {
 
 /// Builds the install image from the owner's stock image, our slot image and
 /// our MISC pictures (names of stock MISC files, e.g. `boot0_480x854.jpg`), with
-/// `packtime` (14 digits, newer than the camera's). The same steps as
+/// `packtime` (14 digits, different from the camera's; use a fresh one). The same steps as
 /// `dtt-fwpack vendor` + `misc` + `pack --misc`, in memory; `progress` gets the
 /// vendor image's (bytes compressed, bytes in all). Does not check
 /// [`KNOWN_STOCK`]: callers that take files from people call [`identify_stock`] first.

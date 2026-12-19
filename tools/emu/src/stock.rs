@@ -229,7 +229,7 @@ fn sd_update(o: &Opts, flash: &Path, built: &phase0::Built, r: &mut Report) -> R
         Ok(u) => r.check(
             *u == Update::Done,
             &format!(
-                "update ran without FORCEUPD.txt ({u:?}; image PackTime {} newer than the camera's {})",
+                "update ran without FORCEUPD.txt ({u:?}; image PackTime {}, the camera's {})",
                 p.packtime,
                 env0.get("PackTime").cloned().unwrap_or_default()
             ),

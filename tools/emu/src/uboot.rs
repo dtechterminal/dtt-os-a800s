@@ -5,9 +5,13 @@
 //!
 //! The SD-update rules are the ones U-Boot's strings and the stock images show
 //! (PHASE0.md §8, E1): `FW_DR2800.bin` (env `SdUpgradeImage`), the MD5 trailer
-//! unless `SKIPMD5.txt`, run only if the image PackTime is newer than the env's
-//! or `FORCEUPD.txt` is there (`forceupd=1` then blocks a repeat), `PackTime` set
-//! to the image's. Their exact order inside U-Boot is not known; this is a model.
+//! unless `SKIPMD5.txt`, `PackTime` set to the image's. The PackTime rule is
+//! from U-Boot's code (the 18 Dec 2026 UBOOT0 dump and stock 2.2.31ww, both
+//! disassembled 20 Dec 2026): `strcmp(getenv("PackTime"), image PackTime)`, and
+//! only *equal* stops the update ("current image is updated, return!"), unless
+//! `FORCEUPD.txt` is there and env `forceupd` is not 1 ("already forceupded!").
+//! An image with any other PackTime, older included, is installed. Where
+//! U-Boot sets `forceupd=1` is not known; this model sets it on a forced run.
 //!
 //! U-Boot's own `setenv PackTime %s` is modelled after the script, in RAM only:
 //! nothing saves it. That is the case the owner's camera showed (modded
@@ -97,8 +101,8 @@ impl SdCard<'_> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Update {
     NoImage,
-    /// "current image is updated, return!"
-    NotNewer,
+    /// "current image is updated, return!": the env's PackTime equals the image's.
+    SamePackTime,
     /// "already forceupded!"
     AlreadyForced,
     Done,
@@ -193,16 +197,19 @@ impl<'a> UBoot<'a> {
         }
         let p = fwpack::image::parse(img)?;
         let forced = sd.get("FORCEUPD.txt").is_some();
-        let installed = self.env.get("PackTime").cloned().unwrap_or_default();
-        if forced {
+        // U-Boot: if (env && !strcmp(env, image)) { ... return; } (no ordering).
+        if self.env.get("PackTime") == Some(&p.packtime) {
+            self.log.push("current image is updated, return!".into());
             if self.env.get("forceupd").map(String::as_str) == Some("1") {
                 self.log.push("already forceupded!".into());
                 return Ok(Update::AlreadyForced);
             }
+            if !forced {
+                return Ok(Update::SamePackTime);
+            }
+        }
+        if forced {
             self.env.insert("forceupd".into(), "1".into());
-        } else if p.packtime.as_str() <= installed.as_str() {
-            self.log.push("current image is updated, return!".into());
-            return Ok(Update::NotNewer);
         }
         self.env.insert("SdUpgradeImage".into(), name.clone());
         for line in p.script.lines() {

@@ -97,8 +97,11 @@ Unlike a stock image, ours never writes CIS, IPL\*, UBOOT\*, KEY_CUST or UBI and
 does not set `bootargs`/`bootcmd`. It writes MISC only when given `--misc` (owner,
 19 Dec 2026: our power-on logo, as the 350d custom builds change MISC). Every stock
 update rewrites MISC as well, so stock firmware restores it. It does set `PackTime`, explicitly, right
-before the final `saveenv`. U-Boot updates only when the card's PackTime is
-newer than the env's. Stock U-Boot has a `setenv PackTime %s` of its own, but
+before the final `saveenv`. U-Boot skips the update only when the card's
+PackTime *equals* the env's (`strcmp`, disassembled from the 18 Dec 2026
+UBOOT0 dump and stock 2.2.31ww U-Boot, 20 Dec 2026): an older PackTime is
+installed too, so give every image a fresh one and never leave an old image
+on the card. Stock U-Boot has a `setenv PackTime %s` of its own, but
 where it applies it is unknown. The owner's camera (modded U-Boot 1.0.19ww)
 ran the same update again on the next power-on, in a loop, with an image that
 left it to U-Boot (19 Dec 2026). The camera keeps its own boot chain, its
