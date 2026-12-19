@@ -35,6 +35,12 @@ fn wait_for<F: FnMut() -> bool>(what: &str, mut f: F) {
     }
 }
 
+/// Waits until the control socket accepts connections. The file appears at `bind()`, before
+/// `listen()`, so `exists()` alone races with a connect (ECONNREFUSED under load).
+fn wait_socket(sock: &Path) {
+    wait_for("socket listening", || UnixStream::connect(sock).is_ok());
+}
+
 fn alive(pid: i64) -> bool {
     // SAFETY: signal 0 only checks existence.
     unsafe { libc::kill(pid as i32, 0) == 0 }
@@ -114,7 +120,7 @@ stop_timeout_s = 1
             .unwrap(),
     );
 
-    wait_for("socket", || sock.exists());
+    wait_socket(&sock);
     wait_for("all running", || {
         let st = call(&sock, r#"{"op":"status"}"#);
         svc(&st, "long")["state"] == "running" && svc(&st, "stubborn")["state"] == "running"
@@ -189,8 +195,9 @@ fn sigterm_to_the_supervisor_stops_everything() {
             .spawn()
             .unwrap(),
     );
+    wait_socket(&sock);
     wait_for("running", || {
-        sock.exists() && svc(&call(&sock, r#"{"op":"status"}"#), "a")["state"] == "running"
+        svc(&call(&sock, r#"{"op":"status"}"#), "a")["state"] == "running"
     });
     let pid = svc(&call(&sock, r#"{"op":"status"}"#), "a")["pid"]
         .as_i64()
@@ -210,11 +217,16 @@ fn cardv_wrapper_brings_up_once_and_stops_in_order() {
     let script = d.join("bringup.sh");
     std::fs::write(&script, format!("echo x >> {}\n", count.display())).unwrap();
     let fake_cardv = d.join("cardv.sh");
+    let ready = d.join("ready");
+    // "ready" only once the TERM trap is in place: a SIGTERM before that would kill the shell
+    // without logging. The wrapper installs its own handler before it spawns cardv, so
+    // "ready" also means the wrapper will take SIGTERM as a stop request.
     std::fs::write(
         &fake_cardv,
         format!(
-            "trap 'echo stopped >> {}; exit 0' TERM\nwhile true; do sleep 0.1; done\n",
-            d.join("log").display()
+            "trap 'echo stopped >> {}; exit 0' TERM\necho ready >> {}\nwhile true; do sleep 0.1; done\n",
+            d.join("log").display(),
+            ready.display()
         ),
     )
     .unwrap();
@@ -234,9 +246,14 @@ fn cardv_wrapper_brings_up_once_and_stops_in_order() {
             .spawn()
             .unwrap()
     };
-    for _ in 0..2 {
+    let lines = |p: &Path| {
+        std::fs::read_to_string(p)
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
+    };
+    for i in 0..2 {
         let mut w = run();
-        std::thread::sleep(Duration::from_millis(400));
+        wait_for("fake cardv ready", || lines(&ready) == i + 1);
         // SAFETY: signal our own child.
         unsafe { libc::kill(w.id() as i32, libc::SIGTERM) };
         let st = w.wait().unwrap();
@@ -279,7 +296,7 @@ fn control_socket_identifies_the_caller() {
             .spawn()
             .unwrap(),
     );
-    wait_for("socket", || sock.exists());
+    wait_socket(&sock);
     wait_for("running", || {
         svc(&call(&sock, r#"{"op":"status"}"#), "a")["state"] == "running"
     });
@@ -339,7 +356,7 @@ boot_if_file = "{d}/pending"
             .spawn()
             .unwrap(),
     );
-    wait_for("socket", || sock.exists());
+    wait_socket(&sock);
     let st = call(&sock, r#"{"op":"status"}"#);
     if !rec.exists() {
         assert_eq!(svc(&st, "wifi")["state"], "waiting");
