@@ -16,6 +16,10 @@ at 6000 status {"gps":{"fix":"3d","satellites":9,"speed_mps":13.1}}
 at 7500 snap 03-moving-live
 at 8000 key k2
 at 8300 snap 04-saved
+# A speed camera ahead (speedcamd's feed): the badge, bottom left of Live view.
+at 10200 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":350,"type":"speed_fixed","limit_kmh":60}}}
+at 10500 snap 04a-moving-live-speedcam
+at 10800 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":null}}
 
 # Heat steps: the amber field, then the clock while live view is off; amber dots when lowered.
 at 11000 status {"thermal":{"step":2,"step_name":"hot","soc_c":95.0,"battery_c":79.0,"actions":["screen_dim","live_off","downloads_paused"]}}
@@ -113,6 +117,9 @@ at 68000 key k4
 at 68500 snap 50-stopped
 at 69000 status {"gps":{"fix":"3d","satellites":9,"speed_mps":13.1}}
 at 70500 snap 51-moving-speed
+at 70600 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":100,"type":"red_light","limit_kmh":null}}}
+at 70800 snap 51a-moving-speed-speedcam
+at 70900 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":null}}
 
 # Clock view (Device › Screen › View again), moving, then with the rear camera lost (D18).
 at 71000 status {"gps":{"fix":"3d","satellites":9,"speed_mps":0.1}}
@@ -127,6 +134,9 @@ at 78500 status {"gps":{"fix":"3d","satellites":9,"speed_mps":13.1}}
 at 80000 snap 52-moving-clock
 at 80500 status {"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"absent"}}}
 at 81000 snap 53-moving-clock-no-rear
+at 81100 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":1000,"type":"speed_fixed","limit_kmh":80}}}
+at 81300 snap 53a-moving-clock-speedcam
+at 81400 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":null}}
 at 81500 status {"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"ok","resolution":"1080p"}}}
 
 # Not recording: the hazard tape until a key.

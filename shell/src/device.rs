@@ -493,6 +493,8 @@ pub struct Config {
     pub perfd: PathBuf,
     /// The supervisor's control socket (`status`: cardv stopped for a test, switch boots).
     pub supervisor: PathBuf,
+    /// speedcamd's feed (`speedcam` section: the camera-ahead badge).
+    pub speedcam: PathBuf,
     /// Settings file.
     pub settings: PathBuf,
     /// Frame buffer format.
@@ -511,6 +513,7 @@ impl Default for Config {
             netd: "/tmp/netd.sock".into(),
             perfd: "/tmp/perfd.sock".into(),
             supervisor: "/run/dtt/supervisor.sock".into(),
+            speedcam: "/tmp/speedcam.sock".into(),
             settings: "/data/shell.json".into(),
             format: PixelFormat::Argb4444,
         }
@@ -564,7 +567,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
     );
     let mut keys: Option<File> = None;
     let mut keys_retry = Instant::now();
-    let mut feeds: Vec<Feed> = [&cfg.powerd, &cfg.recorderd, &cfg.netd]
+    let mut feeds: Vec<Feed> = [&cfg.powerd, &cfg.recorderd, &cfg.netd, &cfg.speedcam]
         .into_iter()
         .map(|p| Feed::new(p.clone()))
         .collect();

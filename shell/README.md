@@ -14,7 +14,7 @@ renders in the simulator (screenshots below).
 ## Build and test
 
 ```sh
-cargo test -p shell                       # 66 tests
+cargo test -p shell                       # 70 tests
 cargo test -p stockbridge                 # Phase 1 feeds, one end to end over the sockets
 cargo clippy -p shell --all-targets -- -D warnings
 sh shell/build.sh                         # camera binary: shell/dist/shell (ARMv7, static, ~1.6 MB)
@@ -66,6 +66,14 @@ and a way back, values in large type, the setting in force white with `IN USE`.
 | Device | Card (facts) · Screen (View, Sleep, Unit) · More (Power and heat · Timing · More: Aim, About) · Back |
 | Device › More › Timing | Performance mode (API.md §17): `src/perf.rs`, its own module in the Two dots fonts and palette (`perf::style`). Live speed with max, average and GPS rate; test picker (three presets in the display unit first, one per key); the test screen (STOP / SLOW DOWN / SPEED UP / NO GPS / CALIBRATE in amber, READY in green, live speed in blue while timing, the result in tenths with its quality); lap timing (line, lap clock, delta to the reference, last and best); history (perfd `results`). Four state lights in the top bar: GPS quality, waiting, armed, timing (white after a result); errors and confirmations show in the top bar for 3 s. Keys: Live: Test · Laps · History (hold: reset max and average) · Back. Test: Arm/Cancel · Tests · – · Back (Back disarms). Laps: Set line · Start/Stop · – · Back |
 
+**Speed camera ahead** (speedcamd's `speedcam` feed, speedcam/README.md): while it reports a
+camera within 1 km, every driving view carries a badge, the camera icon and the distance (`350 M`,
+`1 KM`) in black on hazard yellow, 96 pixels high: bottom left in Live view (clear of the rear
+picture), centred at the bottom in Clock and Speed, where it takes the note's place until the
+camera is passed. Not on a board; the smallest thing that reads at a glance. It does not turn
+the panel on (View Off stays off: the voice speaks), and it goes with the alert, with alerts
+turned off, or when the feed closes. Screens `04a`, `51a`, `53a`.
+
 Pages share one layout (`Pair`): a large code, word or QR code, a line, quieter lines, keys.
 Pairing shows the code first, as the board does (QR on K1); the approval prompt is ALLOW? with
 the phone's name (sanitised per type style) and the check code, Deny · – · – · Allow; results
@@ -73,7 +81,7 @@ the phone's name (sanitised per type style) and the check code, Deny · – · �
 Aim (`Aim`) shows guide lines over the live picture with Front · Rear · – · Done.
 
 Screenshots from the simulator (ARGB4444 over a drawn stand-in for the video layer), in
-[`screens/`](screens/); the script produces all 47. Side by side with the boards: the gallery
+[`screens/`](screens/); the script produces all 50. Side by side with the boards: the gallery
 (`--dots-gallery`, the boards' own sample values) matches them to anti-aliasing (mean
 difference 0.3 to 2.0 levels of 255; Share differs by its QR code).
 
@@ -122,7 +130,7 @@ not answer.
    10/15); the hazard tape is flat stripes.
 4. **Glyphs and icons pre-rendered at build time; tiny-skia only for the boot screen.** `build.rs`
    renders 30 Google Sans Flex styles (only the characters each needs), Roboto for the boot screen and
-   MISC pictures, and ten Material Symbols into run-length coded 4-bit coverage (593 KB in the
+   MISC pictures, and eleven Material Symbols into run-length coded 4-bit coverage (593 KB in the
    binary, 232 KB gzipped). Glyph coverage comes from the varied outline's own box
    (`raster_glyph`; ab_glyph's default-instance box let narrow instances spill into the next
    row). Two dots uses only the built-in blitter; tiny-skia draws the boot
@@ -151,6 +159,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
 | netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
 | perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live`; `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (stored at once, drawn once a second), `performance_result` events (CONTRACTS "perfd socket") |
+| speedcamd | `/tmp/speedcam.sock` (`--speedcam`) | `subscribe` | `speedcam` section {`enabled`, `cameras`, `voice`, `gps`, `alert` {`distance_m`, `type`, `limit_kmh`} or null} (CONTRACTS "Speed cameras") |
 | Settings | `/data/shell.json` | read/write (atomic) | below |
 
 Status feeds use the local service protocol in CONTRACTS.md: `subscribe`, then
@@ -237,7 +246,7 @@ Budget: 8 MB (PLAN §7). Expected on the camera: heap about 1.8 MiB plus the tou
 - `assets/fonts/Roboto-{Medium,Bold}-subset.ttf` (boot screen and MISC pictures): Roboto 2.138 (`googlefonts/roboto` release
   v2.138, `roboto-unhinted.zip`), Apache-2.0 (`assets/fonts/LICENSE`). Subset with fontTools 4.69.1:
   `pyftsubset Roboto-X.ttf --unicodes="U+0020-007E,U+00A0-00FF,U+2013,U+2014,U+2018,U+2019,U+201C,U+201D,U+2022,U+2026,U+2212" --layout-features=kern --no-hinting --desubroutinize`.
-- `assets/icons/*.svg` (boot screen and MISC pictures): Material Symbols Rounded 24 px (`google/material-design-icons`,
+- `assets/icons/*.svg` (boot screen, MISC pictures, the speed-camera badge: `speed_camera`, filled, at 64 px only): Material Symbols Rounded 24 px (`google/material-design-icons`,
   `symbols/web/<name>/materialsymbolsrounded/`), Apache-2.0 (`assets/icons/LICENSE`).
 - `assets/fonts/GoogleSans-{Bold,Regular}-dtt.ttf`: Google Sans 14.000 (the M3 tree's
   `dtt-os/assets/fonts/GoogleSans.ttf`), OFL-1.1 (`assets/fonts/OFL-GoogleSans.txt`). Only the

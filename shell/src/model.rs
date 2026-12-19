@@ -157,6 +157,29 @@ pub struct Wifi {
     pub home: HomeWifi,
 }
 
+/// The camera ahead in `speedcam` (speedcamd's feed, speedcam/README.md).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SpeedcamAlert {
+    /// Distance, metres (rounded to 10).
+    pub distance_m: u32,
+    /// `speed_fixed`, `red_light`, `average_speed`, `mobile`, `other`.
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    /// The limit there, when the list has one.
+    #[serde(default)]
+    pub limit_kmh: Option<u32>,
+}
+
+/// `speedcam` section (speedcamd, `/tmp/speedcam.sock`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Speedcam {
+    /// Alerts on and a list loaded.
+    pub enabled: bool,
+    /// The nearest camera ahead within 1 km, while one is.
+    pub alert: Option<SpeedcamAlert>,
+}
+
 /// Every status section the display uses.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -174,6 +197,8 @@ pub struct Status {
     pub power: Option<Power>,
     /// Wi-Fi.
     pub wifi: Option<Wifi>,
+    /// Speed-camera alerts.
+    pub speedcam: Option<Speedcam>,
 }
 
 fn section<T: for<'de> Deserialize<'de>>(v: &Value) -> Option<T> {
@@ -194,6 +219,7 @@ impl Status {
                 "thermal" => self.thermal = section(v).or(self.thermal.take()),
                 "power" => self.power = section(v).or(self.power.take()),
                 "wifi" => self.wifi = section(v).or(self.wifi.take()),
+                "speedcam" => self.speedcam = section(v).or(self.speedcam.take()),
                 _ => {}
             }
         }
@@ -211,6 +237,7 @@ impl Status {
             "thermal" => self.thermal = None,
             "power" => self.power = None,
             "wifi" => self.wifi = None,
+            "speedcam" => self.speedcam = None,
             _ => {}
         }
     }
@@ -491,6 +518,24 @@ mod tests {
         assert_eq!(s.power.as_ref().unwrap().battery.mv, 4120);
         assert!((s.gps.as_ref().unwrap().speed_mps.unwrap() - 13.9).abs() < 1e-9);
         assert_eq!(s.recording.as_ref().unwrap().state, "recording");
+    }
+
+    #[test]
+    fn speedcam_section() {
+        let mut s = Status::default();
+        s.merge(
+            &serde_json::json!({"speedcam":{"enabled":true,"cameras":12,"voice":"pack",
+            "gps":"fix","alert":{"distance_m":350,"type":"speed_fixed","limit_kmh":60}}}),
+        );
+        let a = s.speedcam.as_ref().unwrap().alert.as_ref().unwrap();
+        assert_eq!(
+            (a.distance_m, a.kind.as_str(), a.limit_kmh),
+            (350, "speed_fixed", Some(60))
+        );
+        s.merge(&serde_json::json!({"speedcam":{"enabled":true,"alert":null}}));
+        assert!(s.speedcam.as_ref().unwrap().alert.is_none());
+        s.clear("speedcam");
+        assert!(s.speedcam.is_none());
     }
 
     #[test]

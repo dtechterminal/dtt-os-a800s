@@ -485,6 +485,7 @@ impl Shell {
                 note: self.cams_note().or_else(|| self.no_live_note()),
             })
         };
+        let cam = self.speedcam_distance();
         match self.settings.driving_view {
             DrivingView::Live if !self.live_off() => {
                 let v = dots::LiveView {
@@ -493,10 +494,31 @@ impl Shell {
                     speed: self.speed_text(),
                     rear: self.video == Some(VideoLayout::FrontRear) && self.video_ok,
                 };
-                (dots::live_view(&v), Rgba::CLEAR)
+                let mut out = dots::live_view(&v);
+                // Bottom left, clear of the rear picture in the corner.
+                if let Some(d) = cam {
+                    dots::speedcam_badge(&mut out, dots::MARGIN, dots::KEYS_Y, d);
+                }
+                (out, Rgba::CLEAR)
             }
             // Heat took the live picture away: the clock instead.
-            DrivingView::Live | DrivingView::Clock => (clock(), dots::GROUND),
+            DrivingView::Live | DrivingView::Clock => {
+                let mut out = if cam.is_some() {
+                    // The badge takes the note's place while a camera is ahead.
+                    dots::clock_view(&dots::ClockView {
+                        clock: self.clock_hm(),
+                        cams: self.cams(),
+                        night: self.night(),
+                        note: None,
+                    })
+                } else {
+                    clock()
+                };
+                if let Some(d) = cam {
+                    centred_badge(&mut out, d);
+                }
+                (out, dots::GROUND)
+            }
             DrivingView::Speed => {
                 let unit = match self.settings.speed_unit {
                     SpeedUnit::Kmh => "KM/H",
@@ -507,12 +529,27 @@ impl Shell {
                     cams: self.cams(),
                     speed: self.speed_text().map(|s| s.0),
                     unit: unit.into(),
-                    note: self.cams_note(),
+                    note: if cam.is_some() {
+                        None
+                    } else {
+                        self.cams_note()
+                    },
                 };
-                (dots::speed_view(&v), dots::GROUND)
+                let mut out = dots::speed_view(&v);
+                if let Some(d) = cam {
+                    centred_badge(&mut out, d);
+                }
+                (out, dots::GROUND)
             }
             DrivingView::Off => (dots::off(), dots::GROUND),
         }
+    }
+
+    /// Distance to the speed camera ahead, metres, while speedcamd reports one (its feed only
+    /// does within 1 km and while alerts are on).
+    fn speedcam_distance(&self) -> Option<u32> {
+        let s = self.status.speedcam.as_ref().filter(|s| s.enabled)?;
+        s.alert.as_ref().map(|a| a.distance_m)
     }
 
     // -------------------------------------------------------------- signals
@@ -1585,6 +1622,14 @@ fn dur_text(s: u64) -> String {
         60..3600 => format!("{} min", s / 60),
         _ => format!("{} h {:02} min", s / 3600, s / 60 % 60),
     }
+}
+
+/// The speed-camera badge centred near the bottom (Clock and Speed views), 12 pixels up:
+/// below the Speed view's digits, which reach down to about 395.
+fn centred_badge(out: &mut Vec<Widget>, distance_m: u32) {
+    let w = dots::speedcam_badge_w(distance_m);
+    let y = crate::gfx::H - 12 - dots::BADGE_H;
+    dots::speedcam_badge(out, (crate::gfx::W - w) / 2, y, distance_m);
 }
 
 #[cfg(test)]
