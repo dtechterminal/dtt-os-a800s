@@ -484,7 +484,7 @@ repeat: [kind u8][length u32 big-endian][payload: length bytes]
   - the stream has run for 10 minutes (`session_limit`). The app may reconnect if the view is still visible;
   - the client's key is revoked;
   - the recorder restarts its stream, after which the client reconnects.
-- **Phase 1 behaviour.** In Phase 1 the source is stock RTSP (`rtsp://127.0.0.1/liveRTSP/av4`/`av5`). camweb turns the streamer on for the first viewer and off 20 s after the last one, as it does today.
+- **Phase 1 behaviour.** In Phase 1 the source is stock RTSP (`rtsp://127.0.0.1/liveRTSP/av0`/`av1`). camweb turns the streamer on for the first viewer and off 20 s after the last one, as it does today.
 - **Client rules (normative).**
   - Start only on tap or sustained view (UI-10).
   - Stop when the sheet is raised, the app goes to the background or the screen turns off.

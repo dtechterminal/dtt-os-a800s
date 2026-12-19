@@ -140,6 +140,6 @@ Unix stream sockets under `/tmp`, mode 0600, one command per line (at most 256 b
 | SD recovery image | `FW_DR2800.bin` (+ `FORCEUPD.txt` to force) | owner, updater docs |
 | Stock control FIFO (Phase 1 only) | `/tmp/cardv_fifo` | camweb |
 | Stock settings store (Phase 1 only) | `nvconf get/set 0|1 KEY [VAL]` | camweb |
-| Stock live source (Phase 1 only) | `rtsp://127.0.0.1/liveRTSP/av4` (front), `av5` (rear) | camweb |
+| Stock live source (Phase 1 only) | `rtsp://127.0.0.1/liveRTSP/av0` (front), `av1` (rear); other channels answer 404 | camweb |
 | Stock hotspot (Phase 1 only) | `ApkAp.sh` writes `/tmp/hostapd.conf` at each AP start (`wpa=3`, `wpa_pairwise=TKIP`, `rsn_pairwise=CCMP`). Passphrase in nvconf 1 `wireless.ap.wpa.psk` and nvconf 0 `Camera.Menu.WifiPasswd`; on 350d from `config.txt` `wifi_ap_pass` (imported as nvconf 1 `CFG.wifi_ap_pass`) | netd stopgap |
 | Stopgap card files (Phase 1 only) | `/autorun_dtt_net.sh`; `/dtt-net/netd`, `ENABLE` (off without it), `ROTATE`, `bin/`, `stopgap.log` | netd stopgap |

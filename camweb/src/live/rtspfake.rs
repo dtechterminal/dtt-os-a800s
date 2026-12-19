@@ -28,6 +28,9 @@ pub struct FakeRtspConfig {
     pub use_agg: bool,
     /// Advertise parameter sets in the SDP.
     pub in_sdp: bool,
+    /// Like the A800S recorder's live555: stop sending media while the client has sent no
+    /// request for this long (`None`: never).
+    pub liveness: Option<Duration>,
 }
 
 impl FakeRtspConfig {
@@ -39,6 +42,7 @@ impl FakeRtspConfig {
             mtu: 1200,
             use_agg: true,
             in_sdp: true,
+            liveness: None,
         }
     }
 }
@@ -157,6 +161,7 @@ async fn handle(s: Arc<Shared>, c: TcpStream) {
         });
     }
     let mut playing = false;
+    let last_req = Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
     loop {
         let Ok(line) = read_line(&mut br).await else {
             break;
@@ -164,6 +169,7 @@ async fn handle(s: Arc<Shared>, c: TcpStream) {
         let Ok(hdr) = read_headers(&mut br).await else {
             break;
         };
+        *last_req.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
         let f: Vec<&str> = line.split_whitespace().collect();
         if f.len() < 2 {
             break;
@@ -195,7 +201,12 @@ async fn handle(s: Arc<Shared>, c: TcpStream) {
                     resp = format!("RTSP/1.0 454 Session Not Found\r\nCSeq: {cseq}\r\n\r\n");
                 } else if !playing {
                     playing = true;
-                    tokio::spawn(stream(s.clone(), writes.clone(), stop_rx.clone()));
+                    tokio::spawn(stream(
+                        s.clone(),
+                        writes.clone(),
+                        stop_rx.clone(),
+                        last_req.clone(),
+                    ));
                 }
             }
             "TEARDOWN" => {
@@ -215,7 +226,12 @@ async fn handle(s: Arc<Shared>, c: TcpStream) {
     drop(stop_tx);
 }
 
-async fn stream(s: Arc<Shared>, writes: mpsc::Sender<Vec<u8>>, mut stop: watch::Receiver<()>) {
+async fn stream(
+    s: Arc<Shared>,
+    writes: mpsc::Sender<Vec<u8>>,
+    mut stop: watch::Receiver<()>,
+    last_req: Arc<std::sync::Mutex<tokio::time::Instant>>,
+) {
     let cfg = &s.cfg;
     if cfg.aus.is_empty() {
         return;
@@ -228,6 +244,8 @@ async fn stream(s: Arc<Shared>, writes: mpsc::Sender<Vec<u8>>, mut stop: watch::
     let mut i = 0usize;
     loop {
         let au = &cfg.aus[i % cfg.aus.len()];
+        let idle = last_req.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+        let silent = cfg.liveness.is_some_and(|l| idle > l);
         for pl in packetize(cfg.codec, au, cfg.mtu, cfg.use_agg) {
             let mut frame = Vec::with_capacity(16 + pl.payload.len());
             frame.extend_from_slice(&[b'$', 0]);
@@ -239,6 +257,9 @@ async fn stream(s: Arc<Shared>, writes: mpsc::Sender<Vec<u8>>, mut stop: watch::
             frame.extend_from_slice(&0xC0FFEEu32.to_be_bytes());
             frame.extend_from_slice(&pl.payload);
             seq = seq.wrapping_add(1);
+            if silent {
+                continue;
+            }
             tokio::select! {
                 r = writes.send(frame) => if r.is_err() { return },
                 _ = stop.changed() => return,

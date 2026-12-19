@@ -58,8 +58,12 @@ so they sign in with a separate 6-digit code and get an `HttpOnly; SameSite=Stri
 the camera stores only its SHA-256.
 
 **Hotspot details.** The QR code and the pairing bundle carry the hotspot's SSID, BSSID, passphrase
-and security type. camweb gets them through the `HotspotSource` trait (`src/hotspot.rs`), which
-`netd` will implement over its socket. Until then `StaticHotspot` reads them once at start: from
+and security type. camweb gets them through the `HotspotSource` trait (`src/hotspot.rs`). On the camera,
+`NetdHotspot` asks netd (`{"v":1,"cmd":"hotspot"}` on `/run/netd/netd.sock`, `-netd-socket PATH`,
+`-netd-socket none` to skip) at start and every 5 s, keeps the last good answer, and lets the
+`-hotspot-*` flags below win field by field. camweb must be able to open the socket (netd makes it
+0600 today: see docs/CAMERA-ISSUES.md). When netd is unreachable, or in mock mode, `StaticHotspot`
+reads them once at start: from
 `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security` (`wpa2-psk`, `wpa3-sae-transition`,
 `wpa3-sae`; default `wpa2-psk`) and `-hotspot-passphrase-file` (a file, so the passphrase is not
 visible in `ps`), else from the stock configuration (`nvconf` `wireless.ap.ssid` and
@@ -154,11 +158,13 @@ camweb doesn't use the vendor's `Config.cgi`. That CGI requires per-request sign
 official app's pairing. camweb runs on the camera as root and does the same work directly. Everything
 below was taken from firmware 2.2.31ww and the official app's DR2800 configuration:
 
-* **Settings:** `nvconf set 0 Camera.Menu.<key> <value>`, then `MenuSet <prop>=<value>` written to
+* **Settings:** `nvconf set 0 Camera.Menu.<key> <value>` (`/customer/wifi/nvconf`, run with
+  `LD_LIBRARY_PATH` including `/customer/.vendor/lib` for its glibc; it needs `/dev/shm/sem.sem_nvconf`
+  and `/tmp/cgi_config.bin`, `/tmp/net_config.bin` writable), then `MenuSet <prop>=<value>` written to
   `/tmp/cardv_fifo`, which is exactly what `Config.cgi` does. Property names and allowed values are in
   [`src/settings.rs`](src/settings.rs); the v1 setting ids are these property names (API.md §10.1).
 * **Recorder:** `rec 0/1`, `capture`, `app 14` (format), `FactoryReset 0`, `rtsp 1/0` on the FIFO.
-* **Live:** live555 RTSP at `rtsp://127.0.0.1/liveRTSP/av4` (front) / `av5` (rear), TCP-interleaved.
+* **Live:** live555 RTSP at `rtsp://127.0.0.1/liveRTSP/av0` (front) / `av1` (rear), TCP-interleaved.
   camweb turns the streamer on while someone is watching and off 20 s after the last viewer leaves.
   v1 stop rules: heat step 2, 5 s without reading, 10-minute sessions, revocation.
 * **Files:** `/mnt/mmc/{Normal,Event,Parking,Lapse,Photo}/{Front,Back}`, with low-res previews in
@@ -166,7 +172,8 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   modified in the last 90 s are `growing` while recording and cannot be deleted. Downloads: 128 KiB
   reads at idle I/O priority, at most 2 at once, paused (up to 30 s) while the SD card is slow.
 * **Status:** sampled every 2 s (recording, SD with the 64 MB rule, new Event and Photo files,
-  activity) and every 10 s (cameras, mode, audio, Wi-Fi, SoC temperature), pushed as changed
+  activity, temperatures: SoC from `/sys/class/mstar/msys/TEMP_R`, battery from the ip6303 `NTC`;
+  recording from `/tmp/rec_status`, `"1\0"` when recording) and every 10 s (cameras, mode, audio, Wi-Fi), pushed as changed
   sections on the events stream.
 * **Time:** `PUT /api/v1/time` takes UTC plus offset and sets the system clock to local wall time
   (the camera keeps local time). The epoch rotates on every set, and when the wall-minus-monotonic
@@ -203,7 +210,7 @@ before v1, the difference is mostly dtt-core's cryptography) and `dist/autorun_c
 Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-mock`, `-mock-dir`,
 and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
 bundle's address and an allowed `Host`), `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security`,
-`-hotspot-passphrase-file` (see *Hotspot details*), `-ctl-socket`, `-display-file`, `-ctl <command>`
+`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-ctl-socket`, `-display-file`, `-ctl <command>`
 (send one control command and exit), `-mock-phase1` and `-voice-builtin`. `-password` is gone.
 
 `-features LIST` (real camera only) replaces `hello.features` with a comma-separated subset of
@@ -222,7 +229,7 @@ writes the stock settings store in flash (`nvconf set`, `FactoryReset`) or forma
 | `src/server.rs`, `src/router.rs` | HTTP server, security headers/CSP, Host allowlist, Origin and `X-Camweb` checks, routing |
 | `src/v1/` | the v1 API: `mod.rs` (state, routes, dispatch with `Dtt-Time`/`Dtt-Epoch`, clock watch), `auth.rs` (HMAC via `dtt_core::auth::Verifier`, cookie sessions), `pairing.rs`, `events.rs` (hub, WebSocket connections, status sampler), `files.rs`, `control.rs` (status, history, live, settings, actions, time, network, clients), `update.rs`, `mockrec.rs` (mock-only recorderd features and debug routes), `store.rs` (data directory), `ws.rs` (RFC 6455 framing), `http.rs` (error objects) |
 | `src/ctl.rs` | the local control socket, and the QR code as terminal text |
-| `src/hotspot.rs` | `HotspotSource` (hotspot SSID, BSSID, passphrase, security) and its Phase 1 implementation |
+| `src/hotspot.rs` | `HotspotSource` (hotspot SSID, BSSID, passphrase, security): `NetdHotspot` (netd's socket) and `StaticHotspot` (flags, stock configuration) |
 | `src/state.rs` | shared state passed to handlers (no globals) |
 | `src/device/` | camera access: `real.rs` (nvconf, cardv FIFO, `/proc/mounts`, …), `mock.rs` (simulated camera), `nvconf.rs` (output parsing) |
 | `src/live/` | RTSP client (TCP-interleaved), RTP depacketizer, SPS parsing, fMP4 muxer, live manager (viewer limit, `rtsp 1/0` with 20 s off-delay, v1 stop rules), fake RTSP server for mock mode and tests |

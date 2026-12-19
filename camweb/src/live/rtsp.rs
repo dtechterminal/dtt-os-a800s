@@ -57,6 +57,8 @@ impl Headers {
 }
 
 const MAX_LINE: usize = 64 << 10;
+/// How often a playing session sends GET_PARAMETER (see `run_rtsp`).
+const KEEPALIVE: Duration = Duration::from_secs(1);
 
 /// Reads one line ending in "\n" and strips "\r\n" / "\n" (textproto.ReadLine).
 pub async fn read_line<R: AsyncBufRead + Unpin>(r: &mut R) -> io::Result<String> {
@@ -482,12 +484,14 @@ pub async fn run_rtsp<S: AuSink + Send>(
     };
     sink.on_stream(&st);
 
-    // Keepalive: live555 drops sessions without client activity (~65 s).
+    // Keepalive: stock live555 drops sessions after ~65 s without client activity, but the
+    // A800S recorder's build stops sending after ~3 s (88 frames at 30 fps) without an RTSP
+    // request or RTCP report. One GET_PARAMETER a second keeps it streaming.
     let ka = {
         let w = w.clone();
         let base = base.clone();
         tokio::spawn(async move {
-            let period = Duration::from_secs(20);
+            let period = KEEPALIVE;
             let mut t = interval_at(Instant::now() + period, period);
             loop {
                 t.tick().await;

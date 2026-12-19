@@ -163,8 +163,10 @@ impl Device for RealDevice {
         b.windows(needle.len()).any(|w| w == needle.as_bytes())
     }
 
+    /// cardv's live555 serves `liveRTSP/av0` (front) and `av1` (rear); it logs both URLs at
+    /// start ("using url rtsp://0.0.0.0/liveRTSP/av0"), and other channels answer 404.
     fn rtsp_url(&self, cam: &str) -> String {
-        let ch = if cam == "rear" { 5 } else { 4 };
+        let ch = if cam == "rear" { 1 } else { 0 };
         format!("rtsp://{}/liveRTSP/av{ch}", self.rtsp_host)
     }
 
