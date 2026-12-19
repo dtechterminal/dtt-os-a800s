@@ -81,6 +81,24 @@ interface CameraRepository {
     /** `DELETE /api/v1/voice/pack`: the built-in English voice again. */
     suspend fun resetVoice(): VoiceStatus = notSupported("voice")
 
+    // ---- Speed cameras (feature `speedcams`) ----
+
+    /** `GET /api/v1/speedcams`: the list the camera holds, or null when it has none (404). */
+    suspend fun speedcams(): SpeedcamStatus? = notSupported("speedcams")
+
+    /**
+     * `PUT /api/v1/speedcams` with a gzipped `dtt-speedcams` v1 document ([SpeedcamLimits]); the
+     * camera answers with what it now holds (the same version again changes nothing). Throws
+     * `bad_speedcams` (`details.reason`), `too_large`.
+     */
+    suspend fun putSpeedcams(gzippedDoc: ByteArray): SpeedcamStatus = notSupported("speedcams")
+
+    /** `GET /api/v1/speedcams/voice`: the alert voice pack, if any. */
+    suspend fun speedcamVoice(): SpeedcamVoiceStatus = notSupported("speedcams")
+
+    /** `PUT /api/v1/speedcams/voice`: a `DTTVOX01` pack for the alerts. Throws `bad_voice_pack`, `too_large`. */
+    suspend fun installSpeedcamVoice(pack: ByteArray): SpeedcamVoiceStatus = notSupported("speedcams")
+
     /**
      * `POST /api/v1/network/hotspot/rotate` (§10.4, hotspot only): the new passphrase. The caller
      * stores it for its next join; the camera switches to it within a few seconds.
@@ -274,6 +292,8 @@ object ErrorCodes {
     const val REVOKED = "revoked"
     /** A voice pack the camera refused (API §10.6); `details.reason` says why. */
     const val BAD_VOICE_PACK = "bad_voice_pack"
+    /** A speed-camera list the camera refused; `details.reason` says why. */
+    const val BAD_SPEEDCAMS = "bad_speedcams"
     const val TOO_LARGE = "too_large"
     /** §17.5: lap timing needs a fix, movement, or a line first. */
     const val NO_FIX = "no_fix"

@@ -48,6 +48,9 @@ import dtt.a800s.camera.SettingOption
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingType
 import dtt.a800s.camera.SettingsDoc
+import dtt.a800s.camera.SpeedcamSource
+import dtt.a800s.camera.SpeedcamStatus
+import dtt.a800s.camera.SpeedcamVoiceStatus
 import dtt.a800s.camera.Thermal
 import dtt.a800s.camera.TimeSource
 import dtt.a800s.camera.UpdateBrief
@@ -95,6 +98,8 @@ import uniffi.dtt_core.PairingOutcome as CorePairingOutcome
 import uniffi.dtt_core.Status as CoreStatus
 import uniffi.dtt_core.UpdateStatus as CoreUpdateStatus
 import uniffi.dtt_core.Verification
+import uniffi.dtt_core.SpeedcamStatus as CoreSpeedcamStatus
+import uniffi.dtt_core.SpeedcamVoiceStatus as CoreSpeedcamVoiceStatus
 import uniffi.dtt_core.VoiceStatus as CoreVoiceStatus
 
 /**
@@ -203,6 +208,19 @@ object CoreMapping {
     fun voice(v: CoreVoiceStatus): VoiceStatus = VoiceStatus(
         active = VoicePackInfo(v.active.id, v.active.language, v.active.label, v.active.source, v.active.builtin, v.active.clips.toInt()),
         builtin = VoicePackInfo(v.builtin.id, v.builtin.language, v.builtin.label, builtin = true),
+        required = v.required,
+        maxBytes = v.maxBytes.toLong(),
+    )
+
+    fun speedcams(s: CoreSpeedcamStatus): SpeedcamStatus = SpeedcamStatus(
+        version = s.version,
+        count = s.count.coerceAtMost(Int.MAX_VALUE.toULong()).toInt(),
+        fetchedAt = instant(s.fetchedAt),
+        sources = s.sources.map { SpeedcamSource(it.name, it.licence, it.attribution, it.updated) },
+    )
+
+    fun speedcamVoice(v: CoreSpeedcamVoiceStatus): SpeedcamVoiceStatus = SpeedcamVoiceStatus(
+        active = v.active?.let { VoicePackInfo(it.id, it.language, it.label, builtin = false, clips = it.clips.toInt()) },
         required = v.required,
         maxBytes = v.maxBytes.toLong(),
     )

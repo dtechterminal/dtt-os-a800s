@@ -32,12 +32,14 @@ class TestRig(
     otherClients: List<Pair<String, String>> = emptyList(),
     /** BSSIDs the simulated CDM already holds associations for (ids 1, 2, …). */
     associated: List<String> = emptyList(),
+    /** The speed-camera list the simulated camera starts with. */
+    speedcams: dtt.a800s.camera.SpeedcamStatus? = dtt.a800s.camera.fake.FakeSpeedcams.OLDER,
 ) {
     val clock: () -> Instant = { T0.plusMillis(scope.testScheduler.currentTime) }
     val fake = FakeCameraRepository(
         TestFrames, scope.backgroundScope, clock, ZONE,
         FakeCameraRepository.Config(latencyMs = 0, simulateDriving = false, markWindowMs = 1_000, startInPairingMode = pairingMode,
-            liveSessionLimitMs = liveSessionLimitMs, otherClients = otherClients),
+            liveSessionLimitMs = liveSessionLimitMs, otherClients = otherClients, speedcams = speedcams),
     )
     val link = SimulatedCameraLink(fake, joinDelayMs = 0, reportedBssid = bssid ?: { fake.bssid }, associated = associated)
     val store = InMemoryPairingStore()

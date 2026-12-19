@@ -49,6 +49,7 @@ pub use types::{
     TransferProgress, UpdateCurrent, UpdateStaged, UpdateStatus, UpdateUploadOutcome,
     UploadProgress,
 };
+pub use types::{SpeedcamSource, SpeedcamStatus, SpeedcamVoicePack, SpeedcamVoiceStatus};
 
 /// Live-view framing constants and the frame decoder (§7).
 pub mod live_frames {
@@ -56,6 +57,10 @@ pub mod live_frames {
         KIND_ERROR, KIND_FRAGMENT, KIND_INIT, KIND_KEY_FRAGMENT, KIND_META, MAX_PAYLOAD, decode,
     };
 }
+
+/// Largest gzipped speed-camera list the client sends (the camera takes up to 2 MiB; 2 MB
+/// leaves a margin whichever way a limit is counted).
+pub const SPEEDCAMS_MAX_BYTES: usize = 2_000_000;
 
 use crate::auth::{AuthError, ClientSigner, ResponseMeta, encode_component, header};
 use crate::encoding::{b64u, hex, is_lower_hex, unb64u};
@@ -1611,6 +1616,66 @@ impl ApiClient {
     /// `DELETE /api/v1/voice/pack`: the built-in pack speaks again.
     pub fn voice_reset(&self) -> Result<VoiceStatus, ClientError> {
         self.json_call("DELETE", &["voice", "pack"], &[], None)
+    }
+
+    // --------------------------------------------------------------- speedcams
+
+    /// `GET /api/v1/speedcams` (feature `speedcams`): the speed-camera list the camera holds,
+    /// or `None` when it has none (404).
+    pub fn speedcams_status(&self) -> Result<Option<SpeedcamStatus>, ClientError> {
+        match self.json_call("GET", &["speedcams"], &[], None) {
+            Ok(s) => Ok(Some(s)),
+            Err(ClientError::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `PUT /api/v1/speedcams`: replaces the camera's list with `doc`, a gzipped
+    /// `dtt-speedcams` v1 document (`Content-Type: application/gzip`, at most
+    /// [`SPEEDCAMS_MAX_BYTES`]), signed with its body hash. Returns what the camera then holds:
+    /// the reply when it is the `GET` document, else a `GET` after it.
+    pub fn speedcams_put(&self, doc: &[u8]) -> Result<SpeedcamStatus, ClientError> {
+        if doc.len() > SPEEDCAMS_MAX_BYTES {
+            return Err(ClientError::InvalidInput(format!(
+                "speed-camera list over {SPEEDCAMS_MAX_BYTES} bytes"
+            )));
+        }
+        if !doc.starts_with(&[0x1f, 0x8b]) {
+            return Err(ClientError::InvalidInput(
+                "speed-camera list is not gzipped".into(),
+            ));
+        }
+        let mut r = Req::new("PUT", api_path(&["speedcams"]));
+        r.body = doc;
+        r.headers.push(("Content-Type", "application/gzip".into()));
+        let reply: Value = read_json(self.signed_call(&r)?)?;
+        match serde_json::from_value::<SpeedcamStatus>(reply) {
+            Ok(s) => Ok(s),
+            Err(_) => self
+                .speedcams_status()?
+                .ok_or_else(|| ClientError::Protocol("speedcams: no list after PUT".into())),
+        }
+    }
+
+    /// `GET /api/v1/speedcams/voice`: the pack speed-camera alerts are spoken from.
+    pub fn speedcams_voice_status(&self) -> Result<SpeedcamVoiceStatus, ClientError> {
+        self.json_call("GET", &["speedcams", "voice"], &[], None)
+    }
+
+    /// `PUT /api/v1/speedcams/voice`: installs `pack` (a `DTTVOX01` file, at most
+    /// [`crate::voicepack::MAX_PACK_BYTES`]) as the alert voice, signed with its body hash.
+    /// 400 `bad_voice_pack` (reason in the message), 413 `too_large`.
+    pub fn speedcams_voice_install(&self, pack: &[u8]) -> Result<SpeedcamVoiceStatus, ClientError> {
+        if pack.len() > crate::voicepack::MAX_PACK_BYTES {
+            return Err(ClientError::InvalidInput(format!(
+                "voice pack over {} bytes",
+                crate::voicepack::MAX_PACK_BYTES
+            )));
+        }
+        let mut r = Req::new("PUT", api_path(&["speedcams", "voice"]));
+        r.body = pack;
+        r.binary = true;
+        read_json(self.signed_call(&r)?)
     }
 
     fn socket_addr(&self) -> Result<SocketAddr, ClientError> {

@@ -304,4 +304,21 @@ class CoreMappingTest {
         assertEquals(3, d.result.laps)
         assertEquals(921.5, d.trace.single().altM)
     }
+
+    @Test
+    fun speedcamStatusMapsAndClampsTheCount() {
+        val s = CoreMapping.speedcams(
+            uniffi.dtt_core.SpeedcamStatus(
+                "2026-12-15-0123456789ab", 3837uL, "2026-12-20T08:00:00Z",
+                listOf(uniffi.dtt_core.SpeedcamSource("netbus.in OpenStreetMap layer", "ODbL 1.0", "© OpenStreetMap contributors via Geofabrik", "2026-12-15")),
+            ),
+        )
+        assertEquals("2026-12-15-0123456789ab", s.version)
+        assertEquals(3837, s.count)
+        assertEquals(Instant.parse("2026-12-20T08:00:00Z"), s.fetchedAt)
+        assertEquals("ODbL 1.0", s.sources.single().licence)
+        val odd = CoreMapping.speedcams(uniffi.dtt_core.SpeedcamStatus("v", ULong.MAX_VALUE, "yesterday", emptyList()))
+        assertEquals(Int.MAX_VALUE, odd.count)
+        assertNull(odd.fetchedAt)
+    }
 }

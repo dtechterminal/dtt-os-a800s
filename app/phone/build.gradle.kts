@@ -99,7 +99,37 @@ android {
     }
 }
 
+/**
+ * The speed-camera alert voice (API §18.2) is made and kept in the repository's voice/packs/
+ * (speedcam-<lang>.dttvoice). The app carries it from there as assets/speedcam/, so there is one
+ * copy of the binary; a checkout without it builds an app that sends no voice (the camera chimes).
+ */
+abstract class SpeedcamVoiceAssets : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val packs: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val out: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val dir = out.get().asFile.resolve("speedcam")
+        dir.deleteRecursively()
+        dir.mkdirs()
+        packs.files.filter { it.isFile }.forEach { it.copyTo(dir.resolve(it.name)) }
+    }
+}
+
+val speedcamVoice = tasks.register<SpeedcamVoiceAssets>("speedcamVoiceAssets") {
+    packs.from(fileTree(rootDir.resolve("../voice/packs")) { include("speedcam-*.dttvoice") })
+}
+
 androidComponents {
+    // Only the phone app talks to the camera; the live package carries no voice.
+    onVariants(selector().withFlavor("app" to "full")) { v ->
+        v.sources.assets?.addGeneratedSourceDirectory(speedcamVoice, SpeedcamVoiceAssets::out)
+    }
     // The live package never loads dtt-core or MapLibre (it draws decoded video only), so it ships
     // no native libraries; and its code is the full app's, so the full flavour's unit tests cover it.
     beforeVariants(selector().withFlavor("app" to "live")) { v ->

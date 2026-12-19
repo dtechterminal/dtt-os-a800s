@@ -41,6 +41,21 @@ class GatePolicy(private val graceMs: Long = 60_000) {
     }
 }
 
+/**
+ * Which camera settings need the [UserGate] (S9). The one place to change it: the owner is
+ * deciding whether harmless settings (speed-camera alerts, their volume and types) should stay
+ * behind the check. [HARMLESS_GATED] true keeps S9 as written (every camera setting is checked).
+ */
+object SettingGate {
+    const val HARMLESS_GATED = true
+
+    /** Setting ids (or id prefixes ending in `_`) that change nothing about recording, evidence or access. */
+    val HARMLESS = listOf("speedcam_")
+
+    fun needsCheck(settingId: String, harmlessGated: Boolean = HARMLESS_GATED): Boolean =
+        harmlessGated || HARMLESS.none { h -> if (h.endsWith("_")) settingId.startsWith(h) else settingId == h }
+}
+
 /** Runs an action once the phone's owner has proved it's them ([GatePolicy]). */
 fun interface UserGate {
     /** [reason] is shown in the system prompt ("Format the card"). [action] runs on success only. */
