@@ -5,6 +5,7 @@
 //! cardv-wrapper [--bringup SCRIPT] [--marker FILE] [--fifo PATH --stop-cmd TEXT]
 //!               [--grace-s N] [--share-group NAME [--share PATH]... [--share-ro PATH]...]
 //!               [--gps-mux [--gps-uart /dev/ttyS3] [--gps-socket /tmp/gps.sock]]
+//!               [--persist RAM_STORE:FLASH_STORE]...
 //!               -- /path/to/cardv ARGS...
 //! ```
 //!
@@ -29,6 +30,9 @@
 //!    serves `/tmp/gps.sock` to the Performance daemon (perf::muxd). If the setup
 //!    fails, cardv gets the real UART as before. The UART node is put back when
 //!    the wrapper exits.
+//! 6. `--persist`: saves the stock settings store from RAM to flash once it has stopped
+//!    changing (about a second) and is complete, by temporary file and rename, so a setting
+//!    changed from the phone survives a power cycle (`dtt_supervisor::nvpersist`, A43).
 
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -54,6 +58,7 @@ struct Opts {
     share: Vec<PathBuf>,
     share_ro: Vec<PathBuf>,
     gps: Option<perf::muxd::Config>,
+    persist: Vec<String>,
     cmd: Vec<String>,
 }
 
@@ -96,6 +101,11 @@ fn parse() -> Result<Opts, String> {
         share_gid,
         share,
         share_ro,
+        persist: opts
+            .windows(2)
+            .filter(|w| w[0] == "--persist")
+            .map(|w| w[1].clone())
+            .collect(),
         gps: opts.iter().any(|a| a == "--gps-mux").then(|| {
             let mut c = perf::muxd::Config::default();
             if let Some(u) = get("--gps-uart") {
@@ -209,6 +219,17 @@ pub(crate) fn main() {
         }
     };
     let pid = child.id() as libc::pid_t;
+    let mut persist: Vec<dtt_supervisor::nvpersist::Persist> = o
+        .persist
+        .iter()
+        .filter_map(|a| {
+            let p = dtt_supervisor::nvpersist::Persist::parse(a);
+            if p.is_none() {
+                eprintln!("cardv-wrapper: --persist {a}: want RAM_STORE:FLASH_STORE");
+            }
+            p
+        })
+        .collect();
 
     let mut stop_started: Option<Instant> = None;
     let mut termed = false;
@@ -222,6 +243,19 @@ pub(crate) fn main() {
             }
             for p in &o.share_ro {
                 share(p, gid, false);
+            }
+        }
+        if tick.is_multiple_of(10) && stop_started.is_none() {
+            for p in &mut persist {
+                match p.check() {
+                    Ok(true) => eprintln!(
+                        "cardv-wrapper: saved {} to {}",
+                        p.live.display(),
+                        p.persisted.display()
+                    ),
+                    Ok(false) => {}
+                    Err(e) => eprintln!("cardv-wrapper: saving {}: {e}", p.live.display()),
+                }
             }
         }
         tick = tick.wrapping_add(1);
