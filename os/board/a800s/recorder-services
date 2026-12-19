@@ -16,6 +16,7 @@
 #
 # Both:
 # - LD_LIBRARY_PATH as cardv's (libmi_ai opens its voice library by bare name).
+# - `oom_score_adj = -1000`, as cardv's: the recorder is the last thing the kernel may kill.
 # - `stockbridge` (Phase 1 stand-in that serves /tmp/recorderd.sock from cardv's files) stays
 #   for the shell's Wi-Fi feed only (`--netd-only`, /tmp/netd.sock), no longer tied to cardv:
 #   recorderd serves its own socket.
@@ -66,6 +67,7 @@ BEGIN {
 		rec = rec "env = [\"LD_LIBRARY_PATH=/customer/.vendor/lib\"]\n"
 		rec = rec "restart = \"never\"\n"
 		rec = rec "stop_timeout_s = 15\n"
+		rec = rec "oom_score_adj = -1000\n"
 	} else {
 		rec = "\n# recorderd in place of cardv (recorder-services): the vendor bring-up, the SD mount,\n"
 		rec = rec "# then recorderd from the image. Starts once per boot; an exit reboots the camera.\n"
@@ -79,6 +81,7 @@ BEGIN {
 		rec = rec "reboot_on_exit = true\n"
 		rec = rec "stable_s = 120\n"
 		rec = rec "stop_timeout_s = 15\n"
+		rec = rec "oom_score_adj = -1000\n"
 	}
 }
 /^\[\[service\]\]/ { flush(); blk = pend $0 "\n"; pend = ""; next }

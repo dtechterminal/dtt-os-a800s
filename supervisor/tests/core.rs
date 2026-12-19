@@ -470,6 +470,8 @@ fn lab_recorder_services_file_parses() {
     for n in ["cardv", "rearfix"] {
         assert!(!names.contains(&n), "{n}");
     }
+    let rec = c.services.iter().find(|s| s.name == "recorderd").unwrap();
+    assert_eq!(rec.oom_score_adj, Some(-1000));
     let sb = c.services.iter().find(|s| s.name == "stockbridge").unwrap();
     assert!(sb.exec.iter().any(|a| a == "--netd-only"));
     let rec = c.services.iter().find(|s| s.name == "recorderd").unwrap();

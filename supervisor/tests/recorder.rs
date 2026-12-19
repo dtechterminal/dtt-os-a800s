@@ -272,6 +272,7 @@ fn image_switch_file_runs_recorderd_in_place_of_cardv() {
     assert!(rec.critical && rec.reboot_on_exit);
     assert_eq!(rec.exec, ["/bin/sh", "/usr/sbin/dtt-recorderd"]);
     assert_eq!(rec.env, ["LD_LIBRARY_PATH=/customer/.vendor/lib"]);
+    assert_eq!(rec.oom_score_adj, Some(-1000), "as cardv's");
     // Same services, same order, with recorderd where cardv was and no rearfix (cardv's
     // rear-clip fault only).
     let want: Vec<&str> = names(&stock)
