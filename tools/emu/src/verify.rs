@@ -301,7 +301,13 @@ pub(crate) fn sh(q: &mut Qemu, cmd: &str) -> (i32, String) {
 /// image is not changed; the report notes that these services were stopped.
 /// A debug image (`DTT_DEBUG_SDLOG=1`) first lets cardv run to its first exit,
 /// so its SD boot log shows what cardv printed and how it ended.
-fn park_hardware_services(q: &mut Qemu, r: &mut Report, debug_sdlog: bool) {
+///
+/// With `boot_tiers`, cardv is stopped only once camweb has started. camweb starts after
+/// cardv (`after`), and its first start waits for `/tmp/cardv_rec` (cardv's first clip) or
+/// the 20 s fallback (supervisor/README.md "Boot tiers"). cardv cannot record under QEMU,
+/// as on a camera without a card, so this checks the fallback; the updater then has camweb
+/// to start after.
+fn park_hardware_services(q: &mut Qemu, r: &mut Report, debug_sdlog: bool, boot_tiers: bool) {
     if debug_sdlog {
         let t0 = std::time::Instant::now();
         while !q.transcript().contains("cardv-wrapper: cardv exited")
@@ -311,16 +317,43 @@ fn park_hardware_services(q: &mut Qemu, r: &mut Report, debug_sdlog: bool) {
         }
     }
     let ctl = "dtt-supervisor --config /etc/dtt/services.toml ctl";
-    let (_, out) = sh(
+    let (_, waited) = sh(
         q,
-        &format!(
-            "i=0; while [ $i -lt 180 ] && ! dmesg | grep -q 'apk_nand_protect=2'; do sleep 1; i=$((i+1)); done; \
-             echo waited=${{i}}s; {ctl} stop ui 2>&1; {ctl} stop cardv 2>&1"
-        ),
+        "i=0; while [ $i -lt 180 ] && ! dmesg | grep -q 'apk_nand_protect=2'; do sleep 1; i=$((i+1)); done; \
+         echo waited=${i}s",
     );
+    if boot_tiers {
+        let t0 = std::time::Instant::now();
+        let mut st = String::new();
+        while t0.elapsed() < Duration::from_secs(120) {
+            st = sh(q, &format!("{ctl} status 2>&1")).1;
+            if service_state(&st, "camweb") == Some("running") {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        let (_, rec) = sh(q, "[ -e /tmp/cardv_rec ] && echo present || echo absent");
+        // A debug image sends the supervisor's messages to the SD log, not the console.
+        let fallback = debug_sdlog
+            || q.transcript()
+                .contains("dtt-supervisor: camweb: no /tmp/cardv_rec after 20 s, starting anyway");
+        r.check(
+            service_state(&st, "camweb") == Some("running")
+                && service_state(&st, "cardv") == Some("running")
+                && rec.trim() == "absent"
+                && fallback,
+            "boot tiers: cardv runs but never records (no /tmp/cardv_rec), camweb starts on the 20 s fallback",
+            &format!(
+                "/tmp/cardv_rec {}, fallback message: {fallback}, after {} s\n{st}",
+                rec.trim(),
+                t0.elapsed().as_secs()
+            ),
+        );
+    }
+    let (_, out) = sh(q, &format!("{ctl} stop ui 2>&1; {ctl} stop cardv 2>&1"));
     r.note(
         "emulator only: stopped ui and cardv after the first bring-up (no SigmaStar hardware)",
-        &out,
+        &format!("{waited}{out}"),
     );
 }
 
@@ -688,7 +721,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     ) {
         return Ok(r);
     }
-    park_hardware_services(q, &mut r, debug_sdlog);
+    park_hardware_services(q, &mut r, debug_sdlog, true);
     let (_, disks) = sh(
         q,
         "for d in vda vdb; do echo \"$d $(cat /sys/block/$d/size)\"; done 2>&1",
@@ -850,9 +883,10 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         "dtt-supervisor --config /etc/dtt/services.toml ctl status 2>&1",
     );
     r.note("supervisor status after 45 s", &st);
-    // Boot tiers (supervisor/README.md): cardv cannot record here, so Wi-Fi and camweb start
-    // when their gate times out (20 s). The updater runs on demand: it must be stopped after
-    // boot (no pending trial), then start when asked for, as camweb would.
+    // Boot tiers (supervisor/README.md): cardv cannot record here, so camweb started on its
+    // 20 s fallback before cardv was parked (checked there). The updater runs on demand: it
+    // must be stopped after boot (no pending trial), then start when asked for, as camweb
+    // would.
     r.check(
         service_state(&st, "updater") == Some("stopped"),
         "updater on demand: not started at boot without a pending trial",
@@ -864,7 +898,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
          sleep 3; dtt-supervisor --config /etc/dtt/services.toml ctl status 2>&1",
     );
     r.note("supervisor status after `ctl start updater`", &st2);
-    let running: Vec<&str> = ["camweb", "netd", "updater"]
+    let running: Vec<&str> = ["camweb", "updater"]
         .into_iter()
         .filter(|n| service_state(&st2, n) == Some("running"))
         .collect();
@@ -873,9 +907,19 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         .iter()
         .any(|p| console.contains(p));
     r.check(
-        running == ["camweb", "netd", "updater"] && !sigill,
-        "our binaries (target-cpu=cortex-a7) run: camweb, netd, updater up, no SIGILL",
+        running == ["camweb", "updater"] && !sigill,
+        "our binaries (target-cpu=cortex-a7) run: camweb up, the updater on request, no SIGILL",
         &format!("running {running:?}, SIGILL seen: {sigill}"),
+    );
+    // netd starts after wifi-driver, which waits for wlan0: QEMU has no Wi-Fi chip. In the
+    // image netd is the same `dtt` binary as camweb (dtt/README.md).
+    r.note(
+        &format!(
+            "netd {} (after wifi-driver, {}; no Wi-Fi chip in QEMU)",
+            service_state(&st2, "netd").unwrap_or("?"),
+            service_state(&st2, "wifi-driver").unwrap_or("?")
+        ),
+        "",
     );
     let (_, vf) = sh(
         q,
@@ -1041,7 +1085,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     ) {
         return Ok(r);
     }
-    park_hardware_services(q, &mut r, debug_sdlog);
+    park_hardware_services(q, &mut r, debug_sdlog, false);
     let (_, m2) = sh(q, "cat /data/updater/emu-marker 2>&1");
     r.check(
         !marker.is_empty() && m2.trim() == marker,
@@ -1077,7 +1121,22 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         "boots after the power cut",
         up.as_ref().err().map_or("", |e| e.as_str()),
     ) {
-        park_hardware_services(q, &mut r, debug_sdlog);
+        park_hardware_services(q, &mut r, debug_sdlog, false);
+        // Boot tiers, recorded and not checked (a design question, not an emulator
+        // limit): here cardv was stopped before camweb's first start, and camweb starts
+        // only after a running cardv, so it waits until cardv runs again.
+        let (_, st3) = sh(
+            q,
+            "sleep 30; dtt-supervisor --config /etc/dtt/services.toml ctl status 2>&1",
+        );
+        r.note(
+            &format!(
+                "boot tiers with cardv stopped before camweb's first start: camweb {}, updater {} (30 s later)",
+                service_state(&st3, "camweb").unwrap_or("?"),
+                service_state(&st3, "updater").unwrap_or("?")
+            ),
+            &st3,
+        );
         let (_, m3) = sh(
             q,
             "grep -c ubifs /proc/mounts; cat /data/updater/emu-marker 2>&1; dmesg | grep -iE 'ubifs.*(recover|error|corrupt)' | head",
