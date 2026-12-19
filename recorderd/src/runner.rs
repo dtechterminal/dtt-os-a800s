@@ -17,9 +17,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
+use dtt_core::media::Camera;
+
 use crate::engine::{Engine, Input};
 use crate::hal::sim::SimClock;
-use crate::hal::{AudioSource, Clock, GpsPort, MotionSensor, Pmu, VideoSource};
+use crate::hal::{
+    AudioSource, Clock, GpsPort, MotionSensor, Pmu, StreamId, StreamKind, VideoSource,
+};
 
 /// The sources of one run.
 #[derive(Default)]
@@ -174,6 +178,27 @@ pub const QUEUE_BYTES: u64 = 16 << 20;
 /// Media bytes in the queue now.
 pub static QUEUED_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// Newest PTS (µs) each video stream delivered to its feed, whether queued or dropped: front
+/// main, front low, rear main, rear low. The engine's liveness check reads it so an engine that
+/// fell behind (a full queue) is not mistaken for a stream that stopped (CAMERA-ISSUES R13:
+/// the backlog's stale ticks reported every stream lost and restarted the cameras).
+static ARRIVED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn arrived_slot(s: StreamId) -> usize {
+    match (s.camera, s.kind) {
+        (Camera::Front, StreamKind::Main) => 0,
+        (Camera::Front, StreamKind::Low) => 1,
+        (Camera::Rear, StreamKind::Main) => 2,
+        (Camera::Rear, StreamKind::Low) => 3,
+    }
+}
+
+/// Newest PTS (µs) `s` delivered to its feed thread (0 if none yet, and always in the
+/// simulation, which has no feed threads).
+pub fn arrived_us(s: StreamId) -> u64 {
+    ARRIVED[arrived_slot(s)].load(Ordering::Relaxed)
+}
+
 /// Payload bytes of a media input (0 for the rest).
 fn media_bytes(i: &Input) -> u64 {
     match i {
@@ -193,6 +218,9 @@ fn feed<T: Send + 'static>(
         while let Ok(Some(item)) = next() {
             let input = wrap(item);
             if droppable {
+                if let Input::Video(a) = &input {
+                    ARRIVED[arrived_slot(a.stream)].fetch_max(a.pts_us, Ordering::Relaxed);
+                }
                 let n = media_bytes(&input);
                 // Counted before the send so the engine's subtraction never runs ahead.
                 if QUEUED_BYTES.fetch_add(n, Ordering::Relaxed) + n > QUEUE_BYTES {

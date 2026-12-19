@@ -54,6 +54,8 @@ pub struct BackendConfig {
     pub rear: RearConfig,
     /// Burn-in through MI_RGN (`hw-test --no-osd` turns it off for fault isolation).
     pub osd: bool,
+    /// Start the microphone, before the video pipelines ([`Backend::mic`]).
+    pub mic: bool,
 }
 
 impl Default for BackendConfig {
@@ -63,6 +65,7 @@ impl Default for BackendConfig {
             front: FrontConfig::default(),
             rear: RearConfig::default(),
             osd: true,
+            mic: true,
         }
     }
 }
@@ -82,6 +85,10 @@ pub struct Backend {
     tuning: Mutex<Option<CameraTuning>>,
     /// The burn-in (`None` if MI_RGN could not start: the video is then recorded clean).
     pub osd: Option<rgn::Osd>,
+    /// The microphone start: `None` if not asked for, else `Ok` or the error. Started in
+    /// cardv's order, after MI_SYS and before any VPE/VENC channel (CAMERA-ISSUES R9: started
+    /// after the video, MI_AI delivered nothing until a restart of the video pipelines).
+    pub mic: Option<Result<(), String>>,
 }
 
 /// Processes other than this one that have an MI device (`/dev/mi_*`) open, as
@@ -138,9 +145,15 @@ impl Backend {
             )?;
         }
         pipeline::map_vif_pads(a)?;
+        // The microphone before the video (cardv: sensor and VIF, then MI_AI, then VPE,
+        // DIVP and VENC). A failure records without sound.
+        let mic = cfg.mic.then(|| audio::start(a).map_err(|e| e.to_string()));
         // Front first: its real-time VIF device must get VIF pipe 0 (with the rear first,
         // "_mi_vif_GetFreePipeId: chn0, need use pipe 0").
-        pipeline::start_front(a, &cfg.front)?;
+        if let Err(e) = pipeline::start_front(a, &cfg.front) {
+            audio::stop(a);
+            return Err(e);
+        }
         let rear_error = pipeline::start_rear(a, &cfg.rear)
             .err()
             .map(|e| e.to_string());
@@ -158,7 +171,6 @@ impl Backend {
         } else {
             None
         };
-        let iq_file = cfg.front.iq_file.clone();
         let b = Arc::new(Self {
             api: a,
             cfg: Mutex::new(cfg),
@@ -167,9 +179,20 @@ impl Backend {
             pristine: Mutex::new(None),
             tuning: Mutex::new(None),
             osd,
+            mic,
         });
+        b.load_picture();
+        Ok(b)
+    }
+
+    /// Loads the IQ file in the background once the ISP runs, then applies the picture
+    /// settings ([`Self::picture_ready`]). At the bring-up and after every front restart:
+    /// destroying the VPE channel drops both (CAMERA-ISSUES R14: after a restart without
+    /// them the front stayed almost black, mean luma 6/255 instead of 77).
+    fn load_picture(self: &Arc<Self>) {
+        let iq_file = self.cfg.lock().expect("config").front.iq_file.clone();
         if let Some(path) = iq_file {
-            let b2 = b.clone();
+            let b2 = self.clone();
             std::thread::spawn(move || {
                 let r = pipeline::load_iq_when_ready(b2.api, &path).map_err(|e| e.to_string());
                 if let Err(e) = &r {
@@ -179,9 +202,8 @@ impl Backend {
                 b2.picture_ready();
             });
         } else {
-            b.picture_ready();
+            self.picture_ready();
         }
-        Ok(b)
     }
 
     /// Reads the ISP tables the picture settings scale from, then applies the picture part
@@ -279,6 +301,8 @@ impl Backend {
         pipeline::stop_rear(self.api);
         pipeline::trace("backend stop: front");
         pipeline::stop_front(self.api);
+        // The microphone, if this process started it (a no-op otherwise).
+        audio::stop(self.api);
         pipeline::trace("MI_SYS_Exit");
         // SAFETY: plain call, after every channel is gone.
         unsafe { (self.api.MI_SYS_Exit)() };
@@ -416,7 +440,11 @@ impl EncoderControl for VencControl {
         let r = match stream.camera {
             Camera::Front => {
                 pipeline::stop_front(b.api);
-                pipeline::start_front(b.api, &cfg.front)
+                let r = pipeline::start_front(b.api, &cfg.front);
+                if r.is_ok() {
+                    b.load_picture();
+                }
+                r
             }
             Camera::Rear => {
                 pipeline::stop_rear(b.api);
