@@ -3,14 +3,16 @@
 The display UI of DTT OS for the 70mai A800S (PLAN §5, §7; Phase 3): the driving overlay, the
 menus, pairing (UI-12), paired phones, and alerts. Rust, one thread, a static ARMv7 musl binary.
 
-Status (18 Dec 2026): built and tested in simulation only. Never run on a camera. Every screen
-renders in the simulator (screenshots below); hardware details marked "Phase 0" are guesses until
-the Phase 0 checklist confirms them.
+Status (19 Dec 2026): runs on the owner's camera as the screen UI of the lab image (Phase 1:
+stock cardv recorder underneath), with real data through `stockbridge` (below). Tested end to end
+there with injected keys and screenshots: docs/CAMERA-ISSUES.md, "Display UI". Every screen also
+renders in the simulator (screenshots below).
 
 ## Build and test
 
 ```sh
-cargo test -p shell                       # 35 tests
+cargo test -p shell                       # 38 tests
+cargo test -p stockbridge                 # Phase 1 feeds, one end to end over the sockets
 cargo clippy -p shell --all-targets -- -D warnings
 sh shell/build.sh                         # camera binary: shell/dist/shell (ARMv7, static, ~1.6 MB)
 cargo run -p shell --bin shell-sim -- shell/sim/screens.script OUTDIR   # every screen as PNG
@@ -18,16 +20,17 @@ cargo run --release -p shell --no-default-features -- bench 600         # redraw
 ```
 
 On the camera: `shell run` (defaults below), `shell probe-keys` (prints evdev key codes while
-the owner presses each button: the Phase 0 probe for the key map).
+the owner presses each button). Lab images: `shell stockbridge` (the Phase 1 feeds) and
+`shell stockbridge query SOCKET COMMAND [SECONDS]` (prints a feed; the camera has no `nc`).
 
 ## What it shows
 
 | Screen | Content | Keys (left to right) |
 |---|---|---|
-| Driving, full (UI-4 default) | REC pill with a static red dot and the recording time; resolution pill (`4K · 1080p`); microphone indicator (S12); GPS, Wi-Fi, temperature pills; one banner (SD fault, rear camera fault, heat step, toast); speed box; 4 px frame around the rear picture-in-picture | Photo · Lock (mark this moment, UI-8) · Mic on/off · Menu |
+| Driving, full (UI-4 default) | REC pill with a static red dot and the recording time; resolution pill (`4K · 1080p`); microphone indicator (S12); GPS, Wi-Fi, temperature and clock (`HH:MM`, camera clock; hidden while unset) pills; one banner (SD fault, rear camera fault, heat step, toast); speed box; 4 px frame around the rear picture-in-picture | Photo · Lock (mark this moment, UI-8) · Mic on/off · Menu |
 | Driving, minimal (UI-4 setting) | REC pill, microphone indicator, banner, speed. No rear window. Soft-key labels only for 5 s after a key press; that first press only shows them | same |
 | Menu | 4×2 tiles: Recording, Parking, Wi-Fi, Pair phone, Storage, Display, Power, About | Left · Right · OK · Back |
-| Pages | Lists. Recording (mic toggle; cameras read-only), Parking (powerd settings), Wi-Fi (network, *Wi-Fi details*, *Sign in a browser*), Pair phone (pair, paired phones, *Forget all*), Storage (read-only), Display (driving view, screen-off timeout, speed unit, S10 hold), Power (source, battery, heat, temperatures), About | Up · Down · OK · Back |
+| Pages | Lists. Recording (mic toggle; cameras read-only), Parking (powerd settings), Wi-Fi (mode, hotspot SSID and state, home network and address, phones on the hotspot, *Wi-Fi details*, *Sign in a browser*), Pair phone (pair, paired phones, *Forget all*), Storage (read-only), Display (driving view, screen-off timeout, speed unit, S10 hold), Power (source, battery, heat, temperatures), About | Up · Down · OK · Back |
 | Pairing (UI-12) | QR code from the display file, SSID, countdown, attempts left. *Code* shows the 6-digit fallback code and the hotspot passphrase | Code/QR code · – · – · Cancel |
 | Approval (UI-12) | "Pair “<client_name>”?" with the check code; the name is untrusted and sanitised (Latin-1 only, no control or direction-override characters, 32 characters) | Deny · – · – · Approve |
 | Results | Paired, Not paired, Approval timed out, Pairing closed (4 s, or OK) | OK |
@@ -78,18 +81,46 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | What | Path | Direction | Contract |
 |---|---|---|---|
 | Frame buffer | `/dev/fb0` | write | 896×512, two pages by panning (`FBIOPAN_DISPLAY`), `FBIOBLANK` for screen off |
-| Keys | `/dev/input/eventN` named `adc-keys` | read | `EV_KEY` press/release; repeats ignored; key map in settings |
+| Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power) |
 | camweb display file | `/tmp/camweb-display.json` | read (checked every 250 ms) | `pairing.state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `approval {state, client_name, check_code}`, `web_login`, `ssid`, `uptime_ms` |
-| camweb control | `/tmp/camweb.ctl` | commands | `pair-open`, `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`; **proposed** `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` |
-| powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md) |
-| recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front\|off` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events |
-| netd (**proposed**) | `/tmp/netd.sock` | `subscribe` | `wifi` section |
+| camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`; **proposed** `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (else the netd feed's) |
+| powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
+| recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front\|off` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
+| netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
 | Settings | `/data/shell.json` | read/write (atomic) | below |
 
 Status feeds use the local service protocol in CONTRACTS.md: `subscribe`, then
 `{"type":"snapshot"|"state","data":{<API §5.2 sections>}}` and `{"type":"event","data":{…}}`
 lines. When a feed closes, its sections are forgotten, so the screen never shows a stale REC.
-With no recorder feed the REC pill says *Not recording* in red.
+With no recorder feed the REC pill says *Not recording* in red. A value a feed leaves out is
+shown as *Unknown* or `–`, never as a default (`audio` and `parking` are optional for that).
+
+## Phase 1 data path (decision, 19 Dec 2026)
+
+In Phase 1 the camera has no recorderd, powerd or netd feed: the stock `cardv` records, and the
+facts live in its files, the IP6303 driver's sysfs and netd's own socket. **Decision: a separate
+adapter, `stockbridge` (stockbridge/README.md), serves the documented local feeds from those
+sources; shell has no Phase 1 special cases.** When recorderd and powerd arrive they bind the same
+sockets and stockbridge goes away, with no change to shell. Considered and rejected: reading the
+stock files inside shell (Phase 1 code in the UI forever, and every other client would need it
+again); running the real powerd now (its parking and power-loss shutdown policy would fight
+cardv's, which still governs in Phase 1).
+
+| Feed | Section | Phase 1 source (checked on the camera) |
+|---|---|---|
+| recorderd | `recording` | `/tmp/rec_status` (`0`, `1`, `2` = event lock; NUL after it), `since` = its mtime when recording starts (kept through locks); `audio` from nvconf `Camera.Menu.ApkGetMic`; `mode` from `Camera.Menu.Timelapse` |
+| recorderd | `cameras` | front `ok` while cardv records, `Camera.Menu.VideoRes`/`EnCodingFormat`; rear from nvconf `RearCamStatus` (`DISCONNECT` → `absent`, shown as *Rear camera not connected*). Never set by us (D18) |
+| recorderd | `sd` | `/mnt/mmc` in `/proc/mounts`, statvfs; not mounted: IP6303 `SDINSERT` tells `error` from `missing` |
+| recorderd | `gps` | last line of the newest `GPSData*.txt` (heading 1/100°, speed cm/s; flushed every ~4 s, so speed lags that much). `A` → `fix: 2d` (the log has no fix type or satellites) |
+| powerd | `power` | IP6303 `DC`, `ACC`, `VBAT`, `CHG`; `pct` = the battery driver's `capacity`. No `parking` (cardv does not say) |
+| powerd | `thermal` | IP6303 `NTC` and `TEMP_R` (`Temperature 81`) through powerd's own `heat` logic; `actions` empty because nothing acts on heat in Phase 1 |
+| netd | `wifi` | netd `status` every 5 s; station count from `iw` while the hotspot is up |
+| commands | | `photo` → FIFO `capture`; `mark` → `lock 1` (cardv locks the current clip for 30 s; not recorderd's 30 s before/after); `mic on/off` → nvconf + `audiorec 0/1`; `video …` → `unsupported` (cardv owns the video layer); powerd `settings`/`set` → `unsupported` (the Parking page says *Power service not available*) |
+
+Packaging: the lab slot must stay under the stock bootcmd read (0x780000; 712 KiB headroom before
+shell). shell alone is 574 KiB gzipped; a second binary with its own std and serde_json did not
+fit, so stockbridge is linked into the shell binary behind the feature `stockbridge` (+85 KiB)
+and runs as its own process and supervisor service (`shell stockbridge`).
 
 Settings (`/data/shell.json`): `driving_view` (`full`/`minimal`), `screen_off_s`, `speed_unit`
 (`kmh`/`mph`), `forget_all_hold` (S10, **false**), `forget_all_key` (`k3`), `keymap`
@@ -107,12 +138,12 @@ is not known: the A800S has four keys under the screen and a power key. `k3` is 
 
 | Item | Assumed | Probe |
 |---|---|---|
-| Key codes of the 4 keys and power | 59–62 and 116 (stock `libzkgui.so` injects 60 and 139 into `adc-keys/virtual_input`) | `shell probe-keys` |
-| `FBIOPUT_VSCREENINFO` accepts 4444 and a 1024-line virtual height | yes; falls back to one page | `shell run` log, or `fbset` |
+| Key codes of the 4 keys and power | **Confirmed** (camera, 19 Dec 2026): 139, 103, 108, 28 left to right; 116 power (docs/CAMERA-ISSUES.md U3) | `shell probe-keys` |
+| `FBIOPUT_VSCREENINFO` accepts 4444 and a 1024-line virtual height | **Works** on the camera (screenshots read ARGB4444 from the panned page) | `shell run` log, or `fbset` |
 | Overlay alpha | straight (not premultiplied) per-pixel alpha | look at the screen |
 | Panel off | `FBIOBLANK` | look at the screen |
 | Backlight for `screen_dim` | unknown | `ls /sys/class/backlight /sys/class/pwm` |
-| Input device name | `adc-keys` (driver registers `adc-keys/input0`) | `cat /proc/bus/input/devices` |
+| Input device name | **`soc:adc-keys`** (`event0`), matched by `input_name_matches` | `cat /proc/bus/input/devices` |
 
 ## Measurements (simulation, 18 Dec 2026)
 
@@ -162,5 +193,6 @@ display-file contract (countdown, new code after a failure, `closing` after appr
 - Client names outside Latin-1 show as `?` (only a Latin-1 subset of Roboto is built in).
 - The QR payload in the simulator is illustrative; camweb defines the real one.
 - `wifi-details` is a proposed camweb command; without it the passphrase shows "Not available".
-- recorderd and netd sockets are proposals; until they exist the REC pill says *Not recording*.
+- recorderd and netd sockets are proposals; in Phase 1 stockbridge serves them, otherwise the REC
+  pill says *Not recording*.
 - Settings that belong to recorderd (resolution, bitrate, format) are not editable here.
