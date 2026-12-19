@@ -144,13 +144,14 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 		else
 			rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd"
 		fi
-		# MI call tracer in cardv from boot (debug-sdlog/dtt-lab-mitrace; CAMERA-ISSUES R7). The
-		# library (tools/mitrace) comes from the card, not the image.
+		# MI call tracer in cardv from boot (debug-sdlog/dtt-lab-mitrace; CAMERA-ISSUES R7), after
+		# cardv-wrapper's bring-up (it loads the SD driver). The library (tools/mitrace) comes from
+		# the card, not the image.
 		if [ "${DTT_LAB_MI_TRACE:-0}" = 1 ]; then
 			install -m 0755 "$DBG_DIR/dtt-lab-mitrace" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace"
-			sed -i 's|^exec = \["/bin/sh", "/usr/sbin/dtt-watermark",|exec = ["/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bin/sh", "/usr/sbin/dtt-watermark",|' \
+			sed -i 's|"--", "/bootconfig/bin/cardv",|"--", "/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bootconfig/bin/cardv",|' \
 				"$TARGET_DIR/etc/dtt/services.toml"
-			grep -q '^exec = \["/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bin/sh", "/usr/sbin/dtt-watermark",' "$TARGET_DIR/etc/dtt/services.toml" ||
+			grep -q '"--", "/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bootconfig/bin/cardv",' "$TARGET_DIR/etc/dtt/services.toml" ||
 				fail "lab: the MI tracer was not added to cardv"
 		else
 			rm -f "$TARGET_DIR/usr/sbin/dtt-lab-mitrace"
