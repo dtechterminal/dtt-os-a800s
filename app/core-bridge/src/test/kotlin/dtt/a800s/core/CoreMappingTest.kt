@@ -30,6 +30,7 @@ import uniffi.dtt_core.EventKind
 import uniffi.dtt_core.FileEntry
 import uniffi.dtt_core.FilesPage
 import uniffi.dtt_core.GpsSection
+import uniffi.dtt_core.PerformanceSection
 import uniffi.dtt_core.FolderSummary
 import uniffi.dtt_core.GpsLogInfo
 import uniffi.dtt_core.GpsPoint
@@ -59,8 +60,8 @@ class CoreMappingTest {
 
     private fun status(
         device: DeviceSection? = null, recording: RecordingSection? = null, cameras: CamerasSection? = null,
-        sd: SdSection? = null, gps: GpsSection? = null,
-    ) = Status(device, recording, cameras, sd, gps, null, null, null, null, null)
+        sd: SdSection? = null, gps: GpsSection? = null, performance: PerformanceSection? = null,
+    ) = Status(device, recording, cameras, sd, gps, null, null, null, null, null, performance)
 
     @Test
     fun helloKeepsOnlyImplementedFeatures() {
@@ -99,6 +100,15 @@ class CoreMappingTest {
         assertEquals(SdState.SLOW, s.sd?.state)
         assertEquals(0L, s.sd?.protectedBytes, "a section is replaced whole, not field by field")
         assertEquals(TimeSource.UNSET, s.device?.timeSource)
+    }
+
+    @Test
+    fun performanceSectionSurvivesMergesAndResultsAreIgnored() {
+        val perf = PerformanceSection("armed", "gps_fix", null, null, null, null, "r1")
+        val merged = CoreMapping.merge(status(performance = perf), status(sd = SdSection("ok", 1u, 1u, null, null, null)))
+        assertEquals(perf, merged.performance, "a delta without the section keeps it")
+        val e = CoreMapping.event(EventKind.PerformanceResult("r1", "accel", 4.2, "good"), Instant.EPOCH, 3)
+        assertEquals(CameraEvent.Unknown(Instant.EPOCH, 3, "performance_result"), e)
     }
 
     @Test

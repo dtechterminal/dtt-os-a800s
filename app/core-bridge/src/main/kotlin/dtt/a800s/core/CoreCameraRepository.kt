@@ -242,7 +242,7 @@ class CoreCameraRepository(
                     cursor = step.cursor
                     when (val s = step.step) {
                         is CursorStep.Snapshot -> {
-                            status = m.status ?: Status(null, null, null, null, null, null, null, null, null, null)
+                            status = m.status ?: Status(null, null, null, null, null, null, null, null, null, null, null)
                             emit(CameraUpdate.State(CoreMapping.state(status), lost = s.lost))
                         }
                         CursorStep.Apply -> when (m.msgType) {
