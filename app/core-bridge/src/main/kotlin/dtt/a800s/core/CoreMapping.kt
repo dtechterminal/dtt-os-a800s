@@ -360,11 +360,15 @@ object CoreMapping {
     fun gpsLog(g: CoreGpsLog): GpsLog = GpsLog(g.name, g.sizeBytes.toLong(), instant(g.modifiedAt) ?: Instant.EPOCH)
 
     /**
-     * The A800S log's `speed` unit is not settled (API Q8; the lab logs read in the thousands at
-     * city speeds), and [GpsLines.Line.Point.speed] means km/h: it is left out rather than shown or
-     * used for hard braking in a wrong unit. `ts` is UTC Unix seconds.
+     * The A800S's own units (API Q8, lab 19 Dec 2026): column 5, which the line rules call `speed`,
+     * is the heading in 0.01° (0–35999), and column 6, `heading` there, is the speed in cm/s. Seven
+     * clips' burnt-in speed matched column 6 × 0.036 km/h to within 1.5 km/h. `ts` is UTC Unix
+     * seconds from the GPS. [GpsLines.Line.Point] wants km/h and degrees.
      */
-    fun gpsPoint(p: CoreGpsPoint): GpsLines.Line.Point = GpsLines.Line.Point(p.t, p.lat, p.lon, null, p.heading, p.aux, p.clip)
+    fun gpsPoint(p: CoreGpsPoint): GpsLines.Line.Point =
+        GpsLines.Line.Point(p.t, p.lat, p.lon, p.heading?.let { it * CMS_TO_KMH }, p.speed?.let { it / 100 }, p.aux, p.clip)
+
+    private const val CMS_TO_KMH = 0.036
 
     // ---- Incident packs (API §9.3) ----
 
