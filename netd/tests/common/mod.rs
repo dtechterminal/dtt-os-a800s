@@ -1,5 +1,6 @@
 //! A fake camera for the integration tests: hostapd 2.7 without SAE/PMF (as found in firmware
-//! 2.2.31ww, docs/PHASE0.md E9), an `iw` that reports AP mode and channels 36–48, no netfilter.
+//! 2.2.31ww, docs/PHASE0.md E9), an `iw` that reports AP mode and channels 36–48 (plus DFS 100
+//! and 149, outside the contract), no netfilter.
 
 #![allow(dead_code)]
 
@@ -35,6 +36,8 @@ pub fn iw(combos: bool) -> String {
 \t\t\t* 5200 MHz [40] (20.0 dBm)
 \t\t\t* 5220 MHz [44] (20.0 dBm)
 \t\t\t* 5240 MHz [48] (20.0 dBm)
+\t\t\t* 5500 MHz [100] (20.0 dBm) (no IR, radar detection)
+\t\t\t* 5745 MHz [149] (20.0 dBm)
 ",
     );
     if combos {

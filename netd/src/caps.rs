@@ -52,6 +52,8 @@ pub struct DriverCaps {
     /// Channels usable for an access point (not disabled, no-IR, passive or radar).
     pub channels_5ghz: Vec<u8>,
     pub channels_24ghz: Vec<u8>,
+    /// 5 GHz channels flagged `radar detection` (DFS): never usable for the hotspot.
+    pub radar_5ghz: Vec<u8>,
     pub ht40_5ghz: bool,
     pub vht: bool,
     /// A valid interface combination allows an access point and a station at once.
@@ -212,6 +214,9 @@ impl DriverCaps {
                 let usable = !["disabled", "no IR", "passive scanning", "radar detection"]
                     .iter()
                     .any(|f| flags.contains(f));
+                if flags.contains("radar detection") && (4900..5900).contains(&freq) {
+                    c.radar_5ghz.push(chan);
+                }
                 if usable {
                     if (2400..2500).contains(&freq) {
                         c.channels_24ghz.push(chan);
@@ -390,6 +395,7 @@ pub(crate) mod tests {
         assert!(!c.vht);
         assert_eq!(c.channels_24ghz, (1..=11).collect::<Vec<u8>>());
         assert_eq!(c.channels_5ghz, vec![36, 40, 44, 48]);
+        assert_eq!(c.radar_5ghz, vec![52]);
         assert!(c.ap_and_station);
     }
 
