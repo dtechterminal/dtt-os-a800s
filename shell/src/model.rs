@@ -60,8 +60,8 @@ pub struct Sd {
 pub struct Gps {
     /// `none`/`2d`/`3d`.
     pub fix: String,
-    /// Satellites in use.
-    pub satellites: u32,
+    /// Satellites in use, when the receiver says (the Phase 1 GPS log does not).
+    pub satellites: Option<u32>,
     /// Ground speed.
     pub speed_mps: Option<f64>,
 }
@@ -307,14 +307,42 @@ pub enum Key {
     Power,
 }
 
-/// Driving view (UI-4).
+/// What the screen shows while the car moves (Two dots, "While driving is your choice"; set in
+/// the app under Settings › While driving, and on the camera under Device › Screen).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DrivingView {
-    /// Speed and rear view (default).
-    Full,
-    /// REC and speed only; no rear picture, no soft-key labels until a key is pressed.
-    Minimal,
+    /// The road ahead with the time, speed and both dots; the rear camera in a corner
+    /// (default: what the camera did before). Was `full` (UI-4).
+    #[serde(alias = "full")]
+    Live,
+    /// A large GPS speed with the time and both dots; video off. Was `minimal`.
+    #[serde(alias = "minimal")]
+    Speed,
+    /// The time, with the two dots as its colon; video off.
+    Clock,
+    /// Nothing, not even the dots: the panel is off until a signal or a key.
+    Off,
+}
+
+impl DrivingView {
+    /// Every choice, in the order the camera cycles them.
+    pub const ALL: [DrivingView; 4] = [
+        DrivingView::Live,
+        DrivingView::Speed,
+        DrivingView::Clock,
+        DrivingView::Off,
+    ];
+
+    /// Its name on the screen.
+    pub fn label(self) -> &'static str {
+        match self {
+            DrivingView::Live => "Live",
+            DrivingView::Speed => "Speed",
+            DrivingView::Clock => "Clock",
+            DrivingView::Off => "Off",
+        }
+    }
 }
 
 /// Speed unit.
@@ -331,7 +359,7 @@ pub enum SpeedUnit {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// UI-4.
+    /// While moving (Two dots; UI-4).
     pub driving_view: DrivingView,
     /// Screen off after this many seconds without a key press while driving (0 = never).
     pub screen_off_s: u32,
@@ -352,7 +380,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
-            driving_view: DrivingView::Full,
+            driving_view: DrivingView::Live,
             screen_off_s: 0,
             speed_unit: SpeedUnit::Kmh,
             forget_all_hold: false,
@@ -497,9 +525,14 @@ mod tests {
     fn settings_defaults_keep_s10_off() {
         let s = Settings::default();
         assert!(!s.forget_all_hold);
-        assert_eq!(s.driving_view, DrivingView::Full);
+        assert_eq!(s.driving_view, DrivingView::Live);
+        // Settings files from before Two dots keep working.
         let partial: Settings = serde_json::from_str(r#"{"driving_view":"minimal"}"#).unwrap();
-        assert_eq!(partial.driving_view, DrivingView::Minimal);
+        assert_eq!(partial.driving_view, DrivingView::Speed);
+        let full: Settings = serde_json::from_str(r#"{"driving_view":"full"}"#).unwrap();
+        assert_eq!(full.driving_view, DrivingView::Live);
+        let clock: Settings = serde_json::from_str(r#"{"driving_view":"clock"}"#).unwrap();
+        assert_eq!(clock.driving_view, DrivingView::Clock);
         assert!(!partial.forget_all_hold);
     }
 }

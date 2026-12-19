@@ -272,12 +272,18 @@ pub trait Storage: Send + Sync {
 /// CONTRACTS "Rear picture-in-picture"). Display only: recording is not affected (D18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VideoLayout {
-    /// Front full screen, rear picture-in-picture.
+    /// Front full screen, the rear picture in the bottom-right corner (Live view while moving).
     #[serde(rename = "front+rear")]
     FrontRear,
+    /// Front full screen, the rear picture above the key row (Live view while stopped).
+    #[serde(rename = "front+rear-high")]
+    FrontRearHigh,
     /// Front only.
     #[serde(rename = "front")]
     Front,
+    /// Rear only (aiming the rear camera).
+    #[serde(rename = "rear")]
+    Rear,
     /// Video layer off.
     #[serde(rename = "off")]
     Off,

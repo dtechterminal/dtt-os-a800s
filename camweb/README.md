@@ -96,7 +96,9 @@ local-only mechanisms that `shell` will use:
   per line, one JSON line back: `pair-open` (`{"ok", "qr", "code", "ssid", "passphrase",
   "expires_in_s"}`), `pair-approve` and `pair-deny` (the camera's button), `pair-close`,
   `login-open`, `login-close`, `status` (the display file's content), `clients`, `revoke <kid>`,
-  `forget-all`, `wifi-details` (`{"ok", "ssid", "passphrase"}` for shell's *Wi-Fi details*, which
+  `forget-all`, `settings` (`{"ok", "values"}`, the values of `GET /api/v1/settings`) and
+  `setting <id> <value>` (one setting, validated and applied as `PATCH /api/v1/settings`; the
+  camera's Camera menus), `wifi-details` (`{"ok", "ssid", "passphrase"}` for shell's *Wi-Fi details*, which
   shows the passphrase for joining; from netd's `hotspot` answer, else the flags or the stock
   configuration; `{"ok":false,"error":"unavailable"}` while the SSID or passphrase is unknown),
   `watermark` (`{"ok", "on"}`) and `watermark on|off` (`{"ok", "on", "changed"}`) for shell's

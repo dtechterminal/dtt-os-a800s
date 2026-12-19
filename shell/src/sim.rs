@@ -89,6 +89,8 @@ pub struct Fakes {
     pub watermark: bool,
     /// powerd settings.
     pub powerd: Value,
+    /// camweb's camera settings (nvconf values).
+    pub cam: Value,
     /// Every command received.
     pub commands: Vec<String>,
     /// Services that are "down" (commands fail).
@@ -126,6 +128,8 @@ impl Default for Fakes {
             watermark: true,
             powerd: json!({"parking.enabled": true, "parking.delay_s": 300, "parking.max_h": 24,
                            "power.acc_wired": "auto"}),
+            cam: json!({"VideoRes": "3840x2160P30", "VideoClipTime": "1MIN", "ApkSetMic": "ON",
+                        "SpeedStamp": "ON", "GpsStamp": "OFF"}),
             commands: Vec::new(),
             down: Vec::new(),
             code_n: 0,
@@ -313,10 +317,32 @@ impl Fakes {
             (Service::Camweb, "wifi-details") => {
                 json!({"ok": true, "ssid": "DTT-A800S-7F2C", "passphrase": "k7m2p-xq4rt-9hnwe-c3vja"})
             }
+            (Service::Camweb, "settings") => json!({"ok": true, "values": self.cam}),
+            (Service::Camweb, "setting") => {
+                const OPTIONS: [(&str, &[&str]); 4] = [
+                    (
+                        "VideoRes",
+                        &["3840x2160P30", "2848x1600P30", "1920x1080P30"],
+                    ),
+                    ("VideoClipTime", &["1MIN", "2MIN", "3MIN"]),
+                    ("SpeedStamp", &["ON", "OFF"]),
+                    ("GpsStamp", &["ON", "OFF"]),
+                ];
+                let v = it.next().unwrap_or("");
+                let Some(id) =
+                    arg.filter(|id| OPTIONS.iter().any(|(k, opts)| k == id && opts.contains(&v)))
+                else {
+                    return json!({"ok": false, "error": "invalid_value"});
+                };
+                self.cam[id] = json!(v);
+                json!({"ok": true})
+            }
             (Service::Recorderd, "video") => {
                 self.video = match arg {
                     Some("front+rear") => VideoLayout::FrontRear,
+                    Some("front+rear-high") => VideoLayout::FrontRearHigh,
                     Some("front") => VideoLayout::Front,
+                    Some("rear") => VideoLayout::Rear,
                     _ => VideoLayout::Off,
                 };
                 json!({"ok": true})
@@ -705,17 +731,21 @@ pub fn peak_rss() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::Screen;
+    use crate::shell::{Menu, Mode, Screen};
 
+    /// Recording with both cameras, standing still (key words on the screen).
     fn sim() -> Sim {
         let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
         let now = s.now();
         s.shell.on_status(
             &json!({"recording": {"state": "recording", "audio": true, "since": "2026-12-18T08:58:37Z"},
                     "cameras": {"front": {"state": "ok", "resolution": "2160p"}, "rear": {"state": "ok", "resolution": "1080p"}},
-                    "gps": {"fix": "3d", "speed_mps": 13.9}}),
+                    "sd": {"state": "ok", "total_bytes": 128_000_000_000u64, "free_bytes": 48_000_000_000u64},
+                    "gps": {"fix": "3d", "speed_mps": 0.0}}),
             now,
         );
+        s.advance(s.t + 1000);
+        assert_eq!(s.shell.mode(), Mode::Stopped);
         s
     }
 
@@ -724,38 +754,29 @@ mod tests {
         s.run(&[(t, Step::Key(k, 100))], |_, _| {});
     }
 
+    fn sent(s: &Sim, cmd: &str) -> bool {
+        s.fakes.borrow().commands.iter().any(|c| c == cmd)
+    }
+
     #[test]
     fn pairing_flow_with_approval_sends_pair_approve() {
         let mut s = sim();
         press(&mut s, Key::K4); // menu
-        for _ in 0..3 {
-            press(&mut s, Key::K2); // to "Pair phone"
-        }
-        press(&mut s, Key::K3); // open page
-        press(&mut s, Key::K3); // "Pair a phone"
-        assert!(matches!(
-            s.shell.screen(),
-            Screen::Pairing { show_code: false }
-        ));
+        press(&mut s, Key::K2); // phone
+        assert_eq!(*s.shell.screen(), Screen::Menu(Menu::Phone));
+        press(&mut s, Key::K1); // pair
+        assert_eq!(*s.shell.screen(), Screen::Pairing { show_code: true });
         s.advance(s.t + 3000);
         assert_eq!(s.shell.df.pairing.code_expires_in_s, Some(117));
-        press(&mut s, Key::K1); // show code
-        assert!(matches!(
-            s.shell.screen(),
-            Screen::Pairing { show_code: true }
-        ));
+        press(&mut s, Key::K1); // the QR code instead
+        assert_eq!(*s.shell.screen(), Screen::Pairing { show_code: false });
         s.fakes.borrow_mut().phone_pair("Pixel 8", "4F2A");
         s.deliver();
-        press(&mut s, Key::K4); // approve
-        let cmds = s.fakes.borrow().commands.clone();
-        assert!(cmds.iter().any(|c| c == "Camweb pair-approve"), "{cmds:?}");
+        press(&mut s, Key::K4); // allow
+        assert!(sent(&s, "Camweb pair-approve"));
         assert!(matches!(s.shell.screen(), Screen::Message { .. }));
         s.advance(s.t + 5000);
-        assert!(
-            matches!(s.shell.screen(), Screen::List { .. }),
-            "{:?}",
-            s.shell.screen()
-        );
+        assert_eq!(*s.shell.screen(), Screen::Menu(Menu::Phone));
         assert_eq!(s.fakes.borrow().clients.len(), 3);
     }
 
@@ -771,20 +792,8 @@ mod tests {
         s.fakes.borrow_mut().phone_pair("Evil\u{202e}phone", "0000");
         s.deliver();
         press(&mut s, Key::K1);
-        assert!(
-            s.fakes
-                .borrow()
-                .commands
-                .iter()
-                .any(|c| c == "Camweb pair-deny")
-        );
-        assert!(
-            !s.fakes
-                .borrow()
-                .commands
-                .iter()
-                .any(|c| c == "Camweb pair-approve")
-        );
+        assert!(sent(&s, "Camweb pair-deny"));
+        assert!(!sent(&s, "Camweb pair-approve"));
     }
 
     #[test]
@@ -806,13 +815,7 @@ mod tests {
         let mut s = Sim::new(PixelFormat::Argb4444, st);
         let t = s.t;
         s.run(&[(t, Step::Key(Key::K3, 11_000))], |_, _| {});
-        assert!(
-            s.fakes
-                .borrow()
-                .commands
-                .iter()
-                .any(|c| c == "Camweb forget-all")
-        );
+        assert!(sent(&s, "Camweb forget-all"));
         assert!(
             !s.fakes
                 .borrow()
@@ -830,40 +833,51 @@ mod tests {
         press(&mut s, Key::Power);
         let t = s.t;
         s.run(&[(t, Step::Key(Key::Power, 2_500))], |_, _| {});
-        let sent = |s: &Sim| {
-            s.fakes
-                .borrow()
-                .commands
-                .iter()
-                .any(|c| c == "Powerd shutdown")
-        };
-        assert!(!sent(&s), "a press and a 2.5 s hold do not switch off");
+        assert!(
+            !sent(&s, "Powerd shutdown"),
+            "a press and a 2.5 s hold do not switch off"
+        );
         let t = s.t + 1_000;
         s.run(&[(t, Step::Key(Key::Power, 3_200))], |_, _| {});
-        assert!(sent(&s));
+        assert!(sent(&s, "Powerd shutdown"));
     }
 
     #[test]
-    fn revoke_from_clients_list() {
+    fn revoke_from_paired_phones() {
         let mut s = sim();
-        press(&mut s, Key::K4);
-        for _ in 0..3 {
-            press(&mut s, Key::K2);
-        }
-        press(&mut s, Key::K3);
-        press(&mut s, Key::K2); // "Paired phones"
-        press(&mut s, Key::K3);
-        assert!(matches!(s.shell.screen(), Screen::Clients { .. }));
-        press(&mut s, Key::K3); // Remove Pixel 8?
+        press(&mut s, Key::K4); // menu
+        press(&mut s, Key::K2); // phone
+        press(&mut s, Key::K3); // more
+        press(&mut s, Key::K1); // phones
+        assert!(matches!(s.shell.screen(), Screen::Phones { .. }));
+        press(&mut s, Key::K2); // remove Pixel 8?
         press(&mut s, Key::K4); // confirm
+        assert!(sent(&s, "Camweb revoke 3f9a0c1d2e4b5a67"));
+        assert_eq!(s.fakes.borrow().clients.len(), 1);
+    }
+
+    #[test]
+    fn front_resolution_through_the_menu() {
+        let mut s = sim();
+        press(&mut s, Key::K4); // menu
+        press(&mut s, Key::K1); // camera
+        press(&mut s, Key::K1); // front
+        assert_eq!(*s.shell.screen(), Screen::Menu(Menu::Front));
+        press(&mut s, Key::K3); // 2160p is in use: nothing to do
         assert!(
-            s.fakes
+            !s.fakes
                 .borrow()
                 .commands
                 .iter()
-                .any(|c| c == "Camweb revoke 3f9a0c1d2e4b5a67")
+                .any(|c| c.starts_with("Camweb setting "))
         );
-        assert_eq!(s.fakes.borrow().clients.len(), 1);
+        press(&mut s, Key::K1); // 1080p
+        assert!(sent(&s, "Camweb setting VideoRes 1920x1080P30"));
+        assert_eq!(s.fakes.borrow().cam["VideoRes"], "1920x1080P30");
+        press(&mut s, Key::K4); // back
+        press(&mut s, Key::K3); // more
+        press(&mut s, Key::K1); // clip 1 → 2 min
+        assert_eq!(s.fakes.borrow().cam["VideoClipTime"], "2MIN");
     }
 
     #[test]
@@ -915,7 +929,7 @@ mod tests {
     #[test]
     fn driving_redraws_once_a_second_at_most() {
         let r = bench(120, PixelFormat::Argb4444);
-        // Status at 5 Hz, but the overlay changes at most once a second, plus the menu visits.
+        // Status at 5 Hz, but the overlay changes at most once a second, plus the key presses.
         assert!(r.updates >= 600);
         assert!(r.frames <= 120 + 2 * 6 + 10, "{r:?}");
         assert!(r.pixels / r.frames.max(1) < 896 * 512 / 2, "{r:?}");
@@ -936,7 +950,7 @@ mod tests {
         assert!(s.panel.borrow().on);
         assert_eq!(
             *s.shell.screen(),
-            Screen::Driving,
+            Screen::Home,
             "the waking press does not open the menu"
         );
     }
@@ -953,7 +967,7 @@ mod tests {
         press(&mut s, Key::K4);
         assert_eq!(
             *s.shell.screen(),
-            Screen::Driving,
+            Screen::Home,
             "keys ignored while shutting down"
         );
         assert_eq!(s.fakes.borrow().video, VideoLayout::Off);

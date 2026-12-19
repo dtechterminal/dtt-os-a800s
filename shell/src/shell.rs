@@ -1,20 +1,22 @@
 //! The display controller: navigation, key handling, redraw policy and the interfaces to the
 //! rest of the camera (all behind traits, so the simulator drives the same code).
+//!
+//! What it draws is the Two dots design ([`crate::dots`]); `views` turns the state into those
+//! screens. The car decides how much the screen shows (`Dots-Notes`): moving, the view chosen
+//! under Device › Screen (or in the app) and every key saves the moment; stopped for 3 s, the trip,
+//! card, heat and key words; parked, the parked screen. Signals take the whole screen.
+
+mod views;
 
 use std::io;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use crate::assets::Icon;
-use crate::gfx::{Canvas, H, Rect, Rgba, W};
+use crate::gfx::{Canvas, H, Rect, W};
 use crate::input::{Gesture, Gestures};
-use crate::model::{
-    Approval, DisplayFile, DrivingView, Key, Settings, SpeedUnit, Status, parse_rfc3339,
-};
-use crate::screens::{self, Banner, PairView, PillSpec, Row, Soft, Tile, Tone, soft};
-use crate::text;
-use crate::widget::{Compositor, Widget};
+use crate::model::{Approval, DisplayFile, DrivingView, Key, Settings, SpeedUnit, Status};
+use crate::widget::Compositor;
 
 /// Local services the shell sends commands to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,20 +43,26 @@ pub trait Ctl {
 pub trait Display {
     /// Shows the scene; only `damage` changed since the last call.
     fn present(&mut self, scene: &Canvas, damage: &[Rect]) -> io::Result<()>;
-    /// Panel on or off (screen-off timeout, parking).
+    /// Panel on or off (screen-off timeout, parking, the Off view).
     fn set_power(&mut self, on: bool) -> io::Result<()>;
     /// Dimmed backlight (heat action `screen_dim`).
     fn set_dim(&mut self, dim: bool) -> io::Result<()>;
 }
 
-/// What the hardware video layer should show (recorderd owns it; PLAN §7 rule 1).
+/// What the hardware video layer should show (recorderd owns it; PLAN §7 rule 1). Display only:
+/// recording is never affected (D18).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoLayout {
-    /// Front full screen with the rear picture-in-picture at [`screens::REAR_PIP`].
+    /// Front full screen, the rear picture at [`crate::dots::REAR_INSET`] (Live view, moving).
     FrontRear,
+    /// Front full screen, the rear picture at [`crate::dots::REAR_INSET_STOPPED`], above the
+    /// key row (Live view, stopped).
+    FrontRearHigh,
     /// Front only.
     Front,
-    /// Video layer off (menus, screen off).
+    /// Rear only (Aim).
+    Rear,
+    /// Video layer off (Speed, Clock and Off views, menus, signals, screen off).
     Off,
 }
 
@@ -62,43 +70,68 @@ impl VideoLayout {
     fn cmd(self) -> &'static str {
         match self {
             VideoLayout::FrontRear => "video front+rear",
+            VideoLayout::FrontRearHigh => "video front+rear-high",
             VideoLayout::Front => "video front",
+            VideoLayout::Rear => "video rear",
             VideoLayout::Off => "video off",
         }
     }
 }
 
-/// Settings pages under the main menu.
+/// How much the home screen shows: the car decides (`Dots-Notes`, "The car decides").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Page {
-    /// Recording.
-    Recording,
-    /// Parking (powerd settings).
+pub enum Mode {
+    /// The start check, once after the boot screen (`Dots-StartCheck`).
+    Start,
+    /// Faster than walking pace: the chosen view, every key saves the moment.
+    Moving,
+    /// Standing still for 3 s, or no GPS speed: trip, card, heat, Photo · Save · Mic · Menu.
+    Stopped,
+    /// powerd says parked: Guard · Menu.
+    Parked,
+}
+
+/// Column menus ("three choices and a way back", `Dots-Menu`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    /// Camera · Phone · Device · Close.
+    Root,
+    /// Front · Rear · More · Back.
+    Camera,
+    /// The front camera's resolution (`Dots-Setting`).
+    Front,
+    /// Clip · Video · Parking · Back.
+    CameraMore,
+    /// On the video: Logo · Speed · Back (what cardv burns into the clips).
+    OnVideo,
+    /// Guard · Start · More · Back (powerd settings).
     Parking,
-    /// Wi-Fi.
-    Wifi,
-    /// Pair phone.
-    Pair,
-    /// Storage.
-    Storage,
-    /// Display (shell settings).
+    /// Limit · Wire · Back.
+    ParkingMore,
+    /// Pair · Wi-Fi · More · Back.
+    Phone,
+    /// Phones · Browser · Hold · Back.
+    PhoneMore,
+    /// Card · Screen · More · Back.
+    Device,
+    /// View · Sleep · Unit · Back (shell settings).
     Display,
+    /// Power · Timing · More · Back.
+    DeviceMore,
+    /// Aim · About · Back.
+    DeviceTools,
+}
+
+/// Pages of facts with one way back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Info {
+    /// The card.
+    Card,
     /// Power and heat.
     Power,
     /// About.
     About,
 }
-
-const TILES: [(Icon, &str, Page); 8] = [
-    (Icon::Videocam, "Recording", Page::Recording),
-    (Icon::LocalParking, "Parking", Page::Parking),
-    (Icon::Wifi, "Wi-Fi", Page::Wifi),
-    (Icon::Smartphone, "Pair phone", Page::Pair),
-    (Icon::SdCard, "Storage", Page::Storage),
-    (Icon::Monitor, "Display", Page::Display),
-    (Icon::BatteryFull, "Power", Page::Power),
-    (Icon::Info, "About", Page::About),
-];
 
 /// A paired client from `clients`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,50 +153,41 @@ pub enum Confirm {
     ForgetAll,
 }
 
-/// A full-screen message.
+/// A result or a failure: a word in capitals, a line and quieter lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Msg {
-    /// Icon.
-    pub icon: Icon,
-    /// Tone.
-    pub tone: Tone,
-    /// Title.
-    pub title: String,
-    /// Body.
-    pub body: String,
+    /// `PAIRED`, `NOT SAVED`.
+    pub word: String,
+    /// The line under it.
+    pub line: String,
+    /// Quieter lines.
+    pub body: Vec<String>,
 }
 
 /// Screens on the navigation stack.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
-    /// Driving overlay.
-    Driving,
-    /// Main menu.
-    Menu {
-        /// Selected tile.
-        sel: usize,
-    },
-    /// Settings page.
-    List {
-        /// Page.
-        page: Page,
-        /// Selected row.
-        sel: usize,
-    },
-    /// Pairing window.
+    /// The home screen: start check, moving, stopped or parked ([`Mode`]).
+    Home,
+    /// A column menu.
+    Menu(Menu),
+    /// Pairing window (`Dots-Pair`).
     Pairing {
-        /// Code and passphrase instead of the QR code.
+        /// The code (the board), else the QR code.
         show_code: bool,
     },
     /// Browser sign-in code.
     Login,
-    /// SSID and passphrase.
-    WifiDetails,
-    /// Paired phones.
-    Clients {
+    /// The hotspot.
+    Wifi {
+        /// The password is on the screen.
+        show_password: bool,
+    },
+    /// Paired phones, one at a time.
+    Phones {
         /// Clients.
         items: Vec<Client>,
-        /// Selected row (the last row is *Forget all*).
+        /// The one shown.
         sel: usize,
     },
     /// Confirmation.
@@ -175,8 +199,71 @@ pub enum Screen {
         /// Auto-close time (monotonic ms).
         until: Option<u64>,
     },
+    /// Facts.
+    Info(Info),
+    /// Aim (`Dots-Aim`).
+    Aim {
+        /// Showing the rear camera.
+        rear: bool,
+    },
     /// Performance mode ([`crate::perf`]).
     Performance(crate::perf::View),
+}
+
+/// What a menu column does.
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    None,
+    Back,
+    Close,
+    Open(Menu),
+    Info(Info),
+    Setting(&'static str, &'static str),
+    CycleSetting(&'static str, &'static [&'static str]),
+    PowerdBool(&'static str),
+    PowerdCycle(&'static str, &'static [i64]),
+    AccWired,
+    PairOpen,
+    Wifi,
+    Phones,
+    LoginOpen,
+    ToggleS10,
+    CycleView,
+    CycleScreenOff,
+    ToggleUnit,
+    Aim,
+    /// The DTT OS logo on the clips on or off (camweb `watermark`; at the next camera start).
+    Watermark,
+    /// Performance mode (perfd).
+    Performance,
+    /// Off → Speed → Speed + place → Place (camweb `SpeedStamp`, `GpsStamp`).
+    CycleStamp,
+}
+
+/// The speed and place stamps cardv burns into the clips, in the order the key cycles them:
+/// the label and (`SpeedStamp`, `GpsStamp`).
+const STAMPS: [(&str, (bool, bool)); 4] = [
+    ("Off", (false, false)),
+    ("Speed", (true, false)),
+    ("Speed + place", (true, true)),
+    ("Place", (false, true)),
+];
+
+/// What was saved (the SAVED signal and the trip tape).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saved {
+    /// A key or the app marked the moment.
+    Mark,
+    /// The G-sensor (recorderd `gsensor`).
+    Impact,
+    /// The recorder saved an event clip (stockbridge `clip_saved` `Event`).
+    Event,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Signal {
+    Saved { at: i64, what: Saved },
+    Heat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,26 +271,9 @@ enum Overlay {
     Shutdown,
     Approval,
     Boot,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowAction {
-    None,
-    Mic,
-    Watermark,
-    ToggleView,
-    CycleScreenOff,
-    ToggleUnit,
-    ToggleS10,
-    PowerdBool(&'static str),
-    PowerdCycle(&'static str, &'static [i64]),
-    PowerdAccWired,
-    PairOpen,
-    Clients,
-    ForgetAll,
-    LoginOpen,
-    WifiDetails,
-    Performance,
+    NotRecording(&'static str),
+    Hold(u32),
+    Signal(Signal),
 }
 
 /// Time as the controller sees it.
@@ -219,20 +289,32 @@ pub struct Now {
 const PARK_WAKE_MS: u64 = 30_000;
 /// Seconds the power key is held to switch the camera off (powerd `shutdown`).
 const POWER_OFF_HOLD_S: u32 = 3;
-/// Minimal view shows soft-key labels this long after a key press.
-const LABELS_MS: u64 = 5_000;
-/// Toasts.
-const TOAST_MS: u64 = 3_000;
 /// Results such as "Paired with …".
 const RESULT_MS: u64 = 4_000;
 /// The boot screen stays at least this long, so it never just flashes by.
 const BOOT_MIN_MS: u64 = 2_500;
-/// "Ready" stays this long before the driving view.
+/// "Ready" stays this long before the start check.
 const BOOT_READY_MS: u64 = 1_000;
 /// Wi-Fi gets this long to report before the boot screen stops waiting for it.
 const BOOT_WIFI_MS: u64 = 12_000;
 /// The boot screen gives up after this long (no card, a service that never answers).
 const BOOT_MAX_MS: u64 = 30_000;
+/// The start check stays this long unless a key or the car ends it.
+const START_MS: u64 = 10_000;
+/// Faster than this is moving (7.2 km/h, walking pace; `Dots-Notes` asks to tune it).
+const MOVING_MPS: f64 = 2.0;
+/// Standing still this long is stopped.
+const STOP_MS: u64 = 3_000;
+/// The white SAVED field.
+const SAVED_MS: u64 = 2_000;
+/// The amber HOT field.
+const HEAT_MS: u64 = 4_000;
+/// A key's feedback line (`taking`, `saved`).
+const NOTE_MS: u64 = 3_000;
+/// recorderd's `moment_marked` for a mark made here arrives later (stockbridge polls every 5 s).
+const MARK_ECHO_MS: u64 = 10_000;
+/// An event clip this soon after a saved moment is that moment's clip (30 s after the mark).
+const EVENT_ECHO_S: i64 = 90;
 
 /// The boot screen's progress (from [`Shell::show_boot`] until ready, a key or the time limit).
 #[derive(Clone, Copy, Debug)]
@@ -258,30 +340,41 @@ pub struct Shell {
     ctl: Box<dyn Ctl>,
     now: Now,
     shown_speed: Option<f64>,
-    rec_elapsed: Option<i64>,
-    toast: Option<(Banner, u64)>,
+    moving: bool,
+    slow_since: Option<u64>,
+    start_until: Option<u64>,
+    signal: Option<(Signal, u64)>,
+    saved: Vec<(i64, Saved)>,
+    last_mark_ms: Option<u64>,
+    heat_step: u8,
+    dismissed: Option<&'static str>,
+    photo_note: Option<(&'static str, u64)>,
     hold_s: Option<u32>,
     last_input: u64,
-    labels_until: u64,
     swallow: Option<Key>,
     force_off: bool,
     screen_on: bool,
     dimmed: bool,
     video: Option<VideoLayout>,
-    last_banner: Option<Banner>,
+    video_ok: bool,
     powerd_settings: Value,
+    cam_settings: Value,
     /// The DTT OS logo on clips (camweb `watermark`); `None` until camweb answers.
     watermark: Option<bool>,
+    /// Logo or stamps changed since this start: cardv takes them at the next camera start.
+    video_changed: bool,
+    /// Performance mode data (perfd's feed).
+    pub perf: crate::perf::Model,
+    /// When the last `hold` went to perfd (monotonic ms) while a Performance screen shows.
+    perf_hold_at: Option<u64>,
+    /// A Performance note in the top bar (error or confirmation) and until when (monotonic ms).
+    perf_note: Option<(&'static str, u64)>,
     passphrase: Option<String>,
     pair_code: Option<String>,
     pair_ssid: Option<String>,
     pair_cancelled: bool,
     clock: Option<String>,
     boot: Option<Boot>,
-    /// Performance mode data (perfd's feed).
-    pub perf: crate::perf::Model,
-    /// When the last `hold` went to perfd (monotonic ms) while a Performance screen shows.
-    perf_hold_at: Option<u64>,
     /// Lines describing what happened (simulator trace).
     pub log: Vec<String>,
 }
@@ -307,7 +400,7 @@ impl Shell {
             df: DisplayFile::default(),
             settings,
             settings_path,
-            stack: vec![Screen::Driving],
+            stack: vec![Screen::Home],
             gestures: Gestures::default(),
             comp: Compositor::default(),
             canvas: Canvas::new(W, H),
@@ -315,33 +408,42 @@ impl Shell {
             ctl,
             now: Now::default(),
             shown_speed: None,
-            rec_elapsed: None,
-            toast: None,
+            moving: false,
+            slow_since: None,
+            start_until: None,
+            signal: None,
+            saved: Vec::new(),
+            last_mark_ms: None,
+            heat_step: 0,
+            dismissed: None,
+            photo_note: None,
             hold_s: None,
             last_input: 0,
-            labels_until: 0,
             swallow: None,
             force_off: false,
             screen_on: false,
             dimmed: false,
             video: None,
-            last_banner: None,
+            video_ok: false,
             powerd_settings: Value::Null,
+            cam_settings: Value::Null,
             watermark: None,
+            video_changed: false,
+            perf: crate::perf::Model::default(),
+            perf_hold_at: None,
+            perf_note: None,
             passphrase: None,
             pair_code: None,
             pair_ssid: None,
             pair_cancelled: false,
             clock: None,
             boot: None,
-            perf: crate::perf::Model::default(),
-            perf_hold_at: None,
             log: Vec::new(),
         }
     }
 
     /// Shows the DTT OS boot screen until the camera is recording (the camera binary calls this
-    /// once at start; the simulator's `boot` step too).
+    /// once at start; the simulator's `boot` step too). The start check follows it.
     pub fn show_boot(&mut self, now: Now) {
         self.now = now;
         self.boot = Some(Boot {
@@ -358,8 +460,15 @@ impl Shell {
     }
 
     /// The boot steps, the progress line (0..1), the caption and whether the camera is ready.
-    fn boot_view(&self) -> ([(Icon, screens::Step); 8], f32, &'static str, bool) {
-        use screens::Step;
+    fn boot_view(
+        &self,
+    ) -> (
+        [(crate::assets::Icon, crate::screens::Step); 8],
+        f32,
+        &'static str,
+        bool,
+    ) {
+        use crate::screens::Step;
         let st = &self.status;
         let elapsed = self
             .boot
@@ -381,7 +490,7 @@ impl Shell {
         ];
         let ready = sd && cam && rec && (wifi || elapsed >= BOOT_WIFI_MS);
         let first = parts.iter().position(|p| !p.0);
-        let mut steps = screens::BOOT_ICONS.map(|i| (i, Step::Later));
+        let mut steps = crate::screens::BOOT_ICONS.map(|i| (i, Step::Later));
         for (i, p) in parts.iter().enumerate() {
             steps[i].1 = if p.0 {
                 Step::Done
@@ -407,7 +516,8 @@ impl Shell {
         (steps, done as f32 / 8.0, caption, ready)
     }
 
-    /// Ends the boot screen once ready (after its minimum time), or at the time limit.
+    /// Ends the boot screen once ready (after its minimum time), or at the time limit; the
+    /// start check follows.
     fn boot_tick(&mut self) {
         let Some(b) = self.boot else { return };
         let now = self.now.mono_ms;
@@ -422,14 +532,34 @@ impl Shell {
                 if ready { "" } else { " (not ready)" }
             ));
             self.boot = None;
+            self.begin_start_check();
         } else {
             self.boot = Some(Boot { ready_at, ..b });
         }
     }
 
+    fn begin_start_check(&mut self) {
+        self.start_until = Some(self.now.mono_ms + START_MS);
+        self.refresh_powerd_settings();
+        self.wake();
+    }
+
     /// The top screen.
     pub fn screen(&self) -> &Screen {
-        self.stack.last().unwrap_or(&Screen::Driving)
+        self.stack.last().unwrap_or(&Screen::Home)
+    }
+
+    /// How much the home screen shows now.
+    pub fn mode(&self) -> Mode {
+        if self.status.power.as_ref().and_then(|p| p.parking) == Some(true) {
+            Mode::Parked
+        } else if self.moving {
+            Mode::Moving
+        } else if self.start_until.is_some_and(|t| self.now.mono_ms < t) {
+            Mode::Start
+        } else {
+            Mode::Stopped
+        }
     }
 
     /// Redraw counters.
@@ -468,17 +598,6 @@ impl Shell {
         r
     }
 
-    fn toast(&mut self, tone: Tone, icon: Icon, text: &str) {
-        self.toast = Some((
-            Banner {
-                tone,
-                icon,
-                text: text.to_string(),
-            },
-            self.now.mono_ms + TOAST_MS,
-        ));
-    }
-
     fn push(&mut self, s: Screen) {
         self.stack.push(s);
     }
@@ -489,14 +608,19 @@ impl Shell {
         }
     }
 
-    fn message(&mut self, icon: Icon, tone: Tone, title: &str, body: &str, auto_ms: Option<u64>) {
+    fn set_top(&mut self, s: Screen) {
+        if let Some(t) = self.stack.last_mut() {
+            *t = s;
+        }
+    }
+
+    fn message(&mut self, word: &str, line: &str, body: &[&str], auto_ms: Option<u64>) {
         let until = auto_ms.map(|ms| self.now.mono_ms + ms);
         self.push(Screen::Message {
             msg: Msg {
-                icon,
-                tone,
-                title: title.into(),
-                body: body.into(),
+                word: word.into(),
+                line: line.into(),
+                body: body.iter().map(|s| s.to_string()).collect(),
             },
             until,
         });
@@ -512,9 +636,19 @@ impl Shell {
         if let Some(p) = self.settings_path.clone()
             && let Err(e) = self.settings.save(&p)
         {
-            self.toast(Tone::Amber, Icon::Warning, "Could not save the setting");
             self.note(format!("settings save {}: {e}", p.display()));
+            self.message(
+                "NOT SAVED",
+                "The setting could not be saved.",
+                &[],
+                Some(RESULT_MS),
+            );
         }
+    }
+
+    fn signal(&mut self, s: Signal, ms: u64) {
+        self.signal = Some((s, self.now.mono_ms + ms));
+        self.wake();
     }
 
     // ------------------------------------------------------------ inputs
@@ -522,16 +656,14 @@ impl Shell {
     /// A key went down (`pressed`) or up.
     pub fn on_key(&mut self, key: Key, pressed: bool, now: Now) {
         self.now = now;
-        if pressed && !self.screen_on {
+        // While moving every key saves the moment, even with the panel off (the Off view).
+        let saves = self.overlay().is_none()
+            && *self.screen() == Screen::Home
+            && self.mode() == Mode::Moving
+            && key != Key::Power;
+        if pressed && !self.screen_on && !saves {
             // The first press only wakes the screen.
             self.wake();
-            self.swallow = Some(key);
-            self.render();
-            return;
-        }
-        if pressed && self.minimal_labels_hidden() {
-            self.labels_until = now.mono_ms + LABELS_MS;
-            self.last_input = now.mono_ms;
             self.swallow = Some(key);
             self.render();
             return;
@@ -541,20 +673,10 @@ impl Shell {
             return;
         }
         self.last_input = now.mono_ms;
-        if self.settings.driving_view == DrivingView::Minimal {
-            self.labels_until = now.mono_ms + LABELS_MS;
-        }
         for g in self.gestures.key(key, pressed, now.mono_ms) {
             self.on_gesture(g);
         }
         self.render();
-    }
-
-    fn minimal_labels_hidden(&self) -> bool {
-        self.settings.driving_view == DrivingView::Minimal
-            && self.overlay().is_none()
-            && *self.screen() == Screen::Driving
-            && self.now.mono_ms >= self.labels_until
     }
 
     /// Status sections from a local service (`snapshot` or `state` data).
@@ -566,9 +688,24 @@ impl Shell {
             .as_ref()
             .and_then(|p| p.shutdown_in_s)
             .is_some();
+        let was_parked = self.mode() == Mode::Parked;
         self.status.merge(data);
         self.perf.merge(data);
         if !before_shutdown && self.overlay() == Some(Overlay::Shutdown) {
+            self.wake();
+        }
+        // A heat step up is the amber field for 4 s.
+        let step = self.status.thermal.as_ref().map_or(0, |t| t.step);
+        if step > self.heat_step && step >= 1 {
+            self.note(format!("heat step {step}"));
+            self.signal(Signal::Heat, HEAT_MS);
+        }
+        self.heat_step = step;
+        if self.not_recording().is_none() {
+            self.dismissed = None;
+        }
+        if !was_parked && self.mode() == Mode::Parked {
+            self.refresh_powerd_settings();
             self.wake();
         }
         self.boot_tick();
@@ -595,15 +732,32 @@ impl Shell {
         if self.perf.on_event(ev) && matches!(self.screen(), Screen::Performance(_)) {
             self.wake();
         }
+        let echo = self
+            .last_mark_ms
+            .is_some_and(|t| now.mono_ms.saturating_sub(t) < MARK_ECHO_MS);
         match ev["kind"].as_str().unwrap_or("") {
-            "gsensor" => self.toast(Tone::Neutral, Icon::Lock, "Event recorded"),
-            "moment_marked" => self.toast(Tone::Neutral, Icon::Lock, "Moment saved"),
+            "gsensor" => self.saved_signal(Saved::Impact),
+            // A mark made here comes back from the recorder; a mark from the app is new.
+            "moment_marked" if !echo => self.saved_signal(Saved::Mark),
             "clip_saved" if ev["category"] == "Photo" => {
-                self.toast(Tone::Neutral, Icon::PhotoCamera, "Photo saved")
+                self.photo_note = Some(("saved", now.mono_ms + NOTE_MS));
+            }
+            "clip_saved" if ev["category"] == "Event" => {
+                let recent = self
+                    .saved
+                    .last()
+                    .is_some_and(|(t, _)| now.unix_s - t < EVENT_ECHO_S);
+                if !recent {
+                    self.saved_signal(Saved::Event);
+                }
             }
             "power" if ev["change"] == "battery_low" => {
-                self.toast(Tone::Amber, Icon::BatteryFull, "Camera battery low");
-                self.wake();
+                self.message(
+                    "BATTERY LOW",
+                    "The camera battery is low.",
+                    &[],
+                    Some(RESULT_MS),
+                );
             }
             "heat" | "storage" => self.wake(),
             _ => {}
@@ -644,7 +798,7 @@ impl Shell {
                 .any(|s| matches!(s, Screen::Pairing { .. }))
         {
             // Opened here or by `camweb -ctl pair-open`.
-            self.push(Screen::Pairing { show_code: false });
+            self.push(Screen::Pairing { show_code: true });
             self.wake();
         }
         if self.df.pairing.state == "closing"
@@ -654,10 +808,9 @@ impl Shell {
             // camweb without the approval step: closing means a phone confirmed.
             self.close_pairing_screens();
             self.message(
-                Icon::Check,
-                Tone::Neutral,
-                "Phone paired",
+                "PAIRED",
                 "The phone can now use the camera.",
+                &[],
                 Some(RESULT_MS),
             );
         }
@@ -669,10 +822,9 @@ impl Shell {
                 && was_state == "open"
             {
                 self.message(
-                    Icon::Close,
-                    Tone::Amber,
-                    "Pairing closed",
-                    "The code expired or there were too many attempts.",
+                    "CLOSED",
+                    "Pairing closed.",
+                    &["The code expired or there were too many tries."],
                     Some(RESULT_MS),
                 );
             }
@@ -694,39 +846,36 @@ impl Shell {
         let n = self.stack.len();
         self.stack.retain(|s| !matches!(s, Screen::Pairing { .. }));
         if self.stack.is_empty() {
-            self.stack.push(Screen::Driving);
+            self.stack.push(Screen::Home);
         }
         self.stack.len() != n
     }
 
     fn pairing_result(&mut self, a: &Approval) {
-        let name = text::sanitize(&a.client_name, 32);
+        let name = views::name(&a.client_name);
         match a.state.as_str() {
             "approved" => self.message(
-                Icon::Check,
-                Tone::Neutral,
-                &format!("Paired with “{name}”"),
-                "The phone can now use the camera.",
+                "PAIRED",
+                &format!("“{name}”"),
+                &["The phone can now use the camera."],
                 Some(RESULT_MS),
             ),
             "denied" => self.message(
-                Icon::Close,
-                Tone::Neutral,
-                "Not paired",
-                &format!("“{name}” was not allowed."),
+                "NOT PAIRED",
+                &format!("“{name}”"),
+                &["It was not allowed."],
                 Some(RESULT_MS),
             ),
             _ => self.message(
-                Icon::Close,
-                Tone::Amber,
-                "Approval timed out",
-                "Nobody pressed a button in time. Pair again from the phone.",
+                "TIMED OUT",
+                "Nobody pressed a key in time.",
+                &["Pair again from the phone."],
                 Some(RESULT_MS),
             ),
         }
     }
 
-    /// Advances timers (gestures, toasts, messages); call at [`Shell::next_deadline`].
+    /// Advances timers (gestures, signals, messages); call at [`Shell::next_deadline`].
     pub fn on_timer(&mut self, now: Now) {
         let second = now.mono_ms / 1000 != self.now.mono_ms / 1000 || self.now == Now::default();
         self.now = now;
@@ -736,8 +885,17 @@ impl Shell {
         if second {
             self.on_second();
         }
-        if self.toast.as_ref().is_some_and(|(_, t)| now.mono_ms >= *t) {
-            self.toast = None;
+        if self.signal.is_some_and(|(_, t)| now.mono_ms >= t) {
+            self.signal = None;
+        }
+        if self.photo_note.is_some_and(|(_, t)| now.mono_ms >= t) {
+            self.photo_note = None;
+        }
+        if self.perf_note.is_some_and(|(_, t)| now.mono_ms >= t) {
+            self.perf_note = None;
+        }
+        if self.start_until.is_some_and(|t| now.mono_ms >= t) {
+            self.start_until = None;
         }
         if let Some(Screen::Message { until: Some(t), .. }) = self.stack.last()
             && now.mono_ms >= *t
@@ -748,7 +906,8 @@ impl Shell {
         self.render();
     }
 
-    /// Once a second: clock and speed are sampled here only (PLAN §7 rule 2).
+    /// Once a second: clock and speed are sampled here only (PLAN §7 rule 2), and the car's
+    /// state follows the speed.
     fn on_second(&mut self) {
         self.shown_speed = self
             .status
@@ -756,15 +915,27 @@ impl Shell {
             .as_ref()
             .filter(|g| g.fix == "2d" || g.fix == "3d")
             .and_then(|g| g.speed_mps);
-        self.rec_elapsed = self
-            .status
-            .recording
-            .as_ref()
-            .filter(|r| r.state == "recording")
-            .and_then(|r| r.since.as_deref())
-            .and_then(parse_rfc3339)
-            .map(|s| (self.now.unix_s - s).max(0));
         self.clock = clock_text(self.now.unix_s);
+        let fast = self.shown_speed.is_some_and(|v| v > MOVING_MPS);
+        if fast {
+            self.slow_since = None;
+            if !self.moving {
+                self.moving = true;
+                self.start_until = None;
+                self.note("moving".into());
+                // Detail goes away while moving; windows camweb opened stay.
+                self.stack
+                    .retain(|s| matches!(s, Screen::Home | Screen::Pairing { .. } | Screen::Login));
+            }
+        } else if self.moving {
+            let since = *self.slow_since.get_or_insert(self.now.mono_ms);
+            if self.now.mono_ms.saturating_sub(since) >= STOP_MS {
+                self.moving = false;
+                self.slow_since = None;
+                self.note("stopped".into());
+                self.wake();
+            }
+        }
         self.perf.second();
         self.perf_hold();
     }
@@ -791,16 +962,17 @@ impl Shell {
     /// Carries out what a Performance key asked for.
     fn perf_effects(&mut self, effects: Vec<crate::perf::Effect>) {
         use crate::perf::{Effect, View};
+        let until = self.now.mono_ms + NOTE_MS;
         for e in effects {
             match e {
                 Effect::Send { cmd, ok } => match self.call(Service::Perfd, &cmd) {
                     Ok(_) => {
                         if let Some(n) = ok {
-                            self.toast(Tone::Neutral, Icon::Check, n);
+                            self.perf_note = Some((n, until));
                         }
                     }
                     Err(code) => {
-                        self.toast(Tone::Amber, Icon::Warning, crate::perf::error_text(&code));
+                        self.perf_note = Some((crate::perf::error_text(&code), until));
                         return;
                     }
                 },
@@ -820,7 +992,7 @@ impl Shell {
                         self.push(Screen::Performance(View::History { items, sel: 0 }));
                     }
                     Err(code) => {
-                        self.toast(Tone::Amber, Icon::Warning, crate::perf::error_text(&code))
+                        self.perf_note = Some((crate::perf::error_text(&code), until));
                     }
                 },
             }
@@ -831,12 +1003,43 @@ impl Shell {
     /// The next time [`Shell::on_timer`] must run (monotonic ms).
     pub fn next_deadline(&self) -> u64 {
         let next_second = (self.now.mono_ms / 1000 + 1) * 1000;
-        self.gestures
-            .next_deadline()
-            .map_or(next_second, |g| g.min(next_second))
+        [
+            self.gestures.next_deadline(),
+            self.signal.map(|s| s.1),
+            self.photo_note.map(|n| n.1),
+            self.perf_note.map(|n| n.1),
+            self.start_until,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|t| *t > self.now.mono_ms)
+        .fold(next_second, u64::min)
     }
 
     // ------------------------------------------------------------ gestures
+
+    /// Why nothing is being recorded, when that is so (the hazard screen).
+    fn not_recording(&self) -> Option<&'static str> {
+        if self.boot.is_some() {
+            return None;
+        }
+        match self.status.sd.as_ref().map(|s| s.state.as_str()) {
+            Some("missing") => return Some("No card"),
+            Some("error") => return Some("Card error"),
+            Some("full") => return Some("Card full"),
+            Some("needs_format") => return Some("Card needs formatting"),
+            _ => {}
+        }
+        // Parked, the recorder may rest on purpose (parking guard).
+        if self.mode() == Mode::Parked {
+            return None;
+        }
+        match self.status.recording.as_ref().map(|r| r.state.as_str()) {
+            Some("stopped") => Some("Recording stopped"),
+            Some("error") => Some("Recorder error"),
+            _ => None,
+        }
+    }
 
     fn overlay(&self) -> Option<Overlay> {
         if self
@@ -853,6 +1056,21 @@ impl Shell {
         }
         if self.boot.is_some() {
             return Some(Overlay::Boot);
+        }
+        if let Some(r) = self.not_recording()
+            && self.dismissed != Some(r)
+        {
+            return Some(Overlay::NotRecording(r));
+        }
+        if let Some(s) = self.hold_s
+            && *self.screen() == Screen::Home
+        {
+            return Some(Overlay::Hold(s));
+        }
+        if let Some((s, t)) = self.signal
+            && self.now.mono_ms < t
+        {
+            return Some(Overlay::Signal(s));
         }
         None
     }
@@ -883,16 +1101,115 @@ impl Shell {
                 // Any key skips the boot screen; the key does nothing else.
                 self.note("boot screen skipped".into());
                 self.boot = None;
+                self.begin_start_check();
                 return;
             }
-            None => {}
+            Some(Overlay::NotRecording(r)) => {
+                // Until a key press (`Dots-NotRecording`); it comes back for a new reason.
+                if let Gesture::Short(k) = g
+                    && k != Key::Power
+                {
+                    self.dismissed = Some(r);
+                    return;
+                }
+            }
+            Some(Overlay::Signal(_)) => {
+                // Any key goes back (`Dots-Saved`).
+                if let Gesture::Short(k) = g
+                    && k != Key::Power
+                {
+                    self.signal = None;
+                    return;
+                }
+            }
+            Some(Overlay::Hold(_)) | None => {}
         }
         if let Gesture::Short(Key::Power) = g {
             self.force_off = true;
             return;
         }
+        let k = match g {
+            Gesture::Short(k) => Some(k),
+            _ => None,
+        };
         match self.screen().clone() {
-            Screen::Driving => self.driving_gesture(g),
+            Screen::Home => self.home_gesture(g),
+            Screen::Menu(m) => {
+                if let Some(i) = k.and_then(key_index) {
+                    let act = self.menu(m).cols[i].as_ref().map(|c| c.1.clone());
+                    if let Some(a) = act {
+                        self.act(a);
+                    }
+                }
+            }
+            Screen::Pairing { show_code } => match k {
+                Some(Key::K1) if self.df.pairing.qr.is_some() || !show_code => {
+                    if show_code && self.passphrase.is_none() {
+                        self.fetch_passphrase();
+                    }
+                    self.set_top(Screen::Pairing {
+                        show_code: !show_code,
+                    });
+                }
+                Some(Key::K4) => {
+                    self.pair_cancelled = true;
+                    let _ = self.call(Service::Camweb, "pair-close");
+                    self.close_pairing_screens();
+                }
+                _ => {}
+            },
+            Screen::Login => {
+                if k == Some(Key::K4) {
+                    let _ = self.call(Service::Camweb, "login-close");
+                    self.stack.retain(|s| *s != Screen::Login);
+                }
+            }
+            Screen::Wifi { show_password } => match k {
+                Some(Key::K1) => {
+                    if !show_password && self.passphrase.is_none() {
+                        self.fetch_passphrase();
+                    }
+                    self.set_top(Screen::Wifi {
+                        show_password: !show_password,
+                    });
+                }
+                Some(Key::K2) => self.act(Act::LoginOpen),
+                Some(Key::K4) => {
+                    self.passphrase = None;
+                    self.pop();
+                }
+                _ => {}
+            },
+            Screen::Phones { items, sel } => match k {
+                Some(Key::K1) if items.len() > 1 => self.set_top(Screen::Phones {
+                    sel: (sel + 1) % items.len(),
+                    items,
+                }),
+                Some(Key::K2) => {
+                    if let Some(c) = items.get(sel) {
+                        self.push(Screen::Confirm(Confirm::Revoke(c.clone())));
+                    }
+                }
+                Some(Key::K3) => self.push(Screen::Confirm(Confirm::ForgetAll)),
+                Some(Key::K4) => self.pop(),
+                _ => {}
+            },
+            Screen::Confirm(c) => match k {
+                Some(Key::K1) => self.pop(),
+                Some(Key::K4) => {
+                    self.pop();
+                    match c {
+                        Confirm::Revoke(cl) => self.revoke(&cl),
+                        Confirm::ForgetAll => self.forget_all(),
+                    }
+                }
+                _ => {}
+            },
+            Screen::Message { .. } | Screen::Info(_) => {
+                if k == Some(Key::K4) {
+                    self.pop();
+                }
+            }
             Screen::Performance(v) => {
                 let unit = self.settings.speed_unit;
                 let e = match g {
@@ -902,223 +1219,159 @@ impl Shell {
                 };
                 self.perf_effects(e);
             }
-            Screen::Menu { sel } => {
-                if let Gesture::Short(k) = g {
-                    match k {
-                        Key::K1 => self.set_top(Screen::Menu {
-                            sel: (sel + TILES.len() - 1) % TILES.len(),
-                        }),
-                        Key::K2 => self.set_top(Screen::Menu {
-                            sel: (sel + 1) % TILES.len(),
-                        }),
-                        Key::K3 => self.open_page(TILES[sel].2),
-                        Key::K4 => self.pop(),
-                        Key::Power => {}
-                    }
+            Screen::Aim { rear } => match k {
+                Some(Key::K1) if rear => self.set_top(Screen::Aim { rear: false }),
+                Some(Key::K2) if !rear && self.rear_ok() && self.video_ok => {
+                    self.set_top(Screen::Aim { rear: true })
                 }
-            }
-            Screen::List { page, sel } => {
-                if let Gesture::Short(k) = g {
-                    let rows = self.page_rows(page);
-                    let n = rows.len().max(1);
-                    match k {
-                        Key::K1 => self.set_top(Screen::List {
-                            page,
-                            sel: (sel + n - 1) % n,
-                        }),
-                        Key::K2 => self.set_top(Screen::List {
-                            page,
-                            sel: (sel + 1) % n,
-                        }),
-                        Key::K3 => {
-                            if let Some((_, a)) = rows.get(sel) {
-                                self.row_action(*a);
-                            }
-                        }
-                        Key::K4 => self.pop(),
-                        Key::Power => {}
-                    }
-                }
-            }
-            Screen::Pairing { show_code } => match g {
-                Gesture::Short(Key::K1) if self.df.pairing.qr.is_some() || !show_code => {
-                    if !show_code && self.passphrase.is_none() {
-                        self.fetch_passphrase();
-                    }
-                    self.set_top(Screen::Pairing {
-                        show_code: !show_code,
-                    });
-                }
-                Gesture::Short(Key::K4) => {
-                    self.pair_cancelled = true;
-                    let _ = self.call(Service::Camweb, "pair-close");
-                    self.close_pairing_screens();
-                }
+                Some(Key::K4) => self.pop(),
                 _ => {}
             },
-            Screen::Login => {
-                if let Gesture::Short(Key::K4) = g {
-                    let _ = self.call(Service::Camweb, "login-close");
-                    self.stack.retain(|s| *s != Screen::Login);
-                }
-            }
-            Screen::WifiDetails => {
-                if let Gesture::Short(Key::K4) = g {
-                    self.passphrase = None;
-                    self.pop();
-                }
-            }
-            Screen::Clients { items, sel } => {
-                if let Gesture::Short(k) = g {
-                    let n = items.len() + 1;
-                    match k {
-                        Key::K1 => self.set_top(Screen::Clients {
-                            items,
-                            sel: (sel + n - 1) % n,
-                        }),
-                        Key::K2 => self.set_top(Screen::Clients {
-                            items,
-                            sel: (sel + 1) % n,
-                        }),
-                        Key::K3 => match items.get(sel) {
-                            Some(c) => self.push(Screen::Confirm(Confirm::Revoke(c.clone()))),
-                            None => self.push(Screen::Confirm(Confirm::ForgetAll)),
-                        },
-                        Key::K4 => self.pop(),
-                        Key::Power => {}
-                    }
-                }
-            }
-            Screen::Confirm(c) => match g {
-                Gesture::Short(Key::K1) => self.pop(),
-                Gesture::Short(Key::K4) => {
-                    self.pop();
-                    match c {
-                        Confirm::Revoke(cl) => self.revoke(&cl),
-                        Confirm::ForgetAll => self.forget_all(),
-                    }
-                }
-                _ => {}
-            },
-            Screen::Message { .. } => {
-                if let Gesture::Short(Key::K4) = g {
-                    self.pop();
-                }
-            }
         }
     }
 
-    fn set_top(&mut self, s: Screen) {
-        if let Some(t) = self.stack.last_mut() {
-            *t = s;
-        }
-    }
-
-    fn driving_gesture(&mut self, g: Gesture) {
+    fn home_gesture(&mut self, g: Gesture) {
         let s10 = self.settings.forget_all_hold;
         let s10_key = self.settings.forget_all_key;
         match g {
-            Gesture::Short(Key::K1) => match self.call(Service::Recorderd, "photo") {
-                Ok(_) => self.toast(Tone::Neutral, Icon::PhotoCamera, "Taking a photo"),
-                Err(_) => self.toast(Tone::Amber, Icon::Warning, "Recorder not available"),
-            },
-            Gesture::Short(Key::K2) => match self.call(Service::Recorderd, "mark") {
-                Ok(_) => self.toast(Tone::Neutral, Icon::Lock, "Marking this moment"),
-                Err(_) => self.toast(Tone::Amber, Icon::Warning, "Recorder not available"),
-            },
-            Gesture::Short(Key::K3) => self.toggle_mic(),
-            Gesture::Short(Key::K4) => self.push(Screen::Menu { sel: 0 }),
             Gesture::Holding(k, s) if s10 && k == s10_key => self.hold_s = Some(s),
             Gesture::Released(_) => self.hold_s = None,
             Gesture::Hold10(k) if s10 && k == s10_key => {
                 self.hold_s = None;
                 self.forget_all();
             }
+            Gesture::Short(k) => match (self.mode(), k) {
+                // Any key goes on to the driving screen.
+                (Mode::Start, _) => self.start_until = None,
+                (Mode::Moving, _) => self.save_moment(),
+                (Mode::Stopped, Key::K1) => self.photo(),
+                (Mode::Stopped, Key::K2) => self.save_moment(),
+                (Mode::Stopped, Key::K3) => self.toggle_mic(),
+                (Mode::Stopped | Mode::Parked, Key::K4) => self.open_menu(),
+                (Mode::Parked, Key::K3) if !self.powerd_settings.is_null() => {
+                    self.act(Act::PowerdBool("parking.enabled"))
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
 
-    fn toggle_mic(&mut self) {
-        let on = self.status.recording.as_ref().and_then(|r| r.audio) == Some(true);
-        let cmd = if on { "mic off" } else { "mic on" };
-        match self.call(Service::Recorderd, cmd) {
-            Ok(_) => self.toast(
-                Tone::Neutral,
-                if on { Icon::MicOff } else { Icon::Mic },
-                if on {
-                    "Microphone off"
-                } else {
-                    "Microphone on"
-                },
+    fn open_menu(&mut self) {
+        self.refresh_powerd_settings();
+        self.refresh_cam_settings();
+        self.push(Screen::Menu(Menu::Root));
+    }
+
+    fn rear_ok(&self) -> bool {
+        self.status
+            .cameras
+            .as_ref()
+            .is_some_and(|c| c.rear.state == "ok")
+    }
+
+    /// Mark this moment: the white SAVED field when the recorder took it.
+    fn save_moment(&mut self) {
+        match self.call(Service::Recorderd, "mark") {
+            Ok(_) => {
+                self.last_mark_ms = Some(self.now.mono_ms);
+                self.saved_signal(Saved::Mark);
+            }
+            Err(_) => self.message(
+                "NOT SAVED",
+                "The recorder did not answer.",
+                &["Recording goes on as before."],
+                Some(RESULT_MS),
             ),
-            Err(_) => self.toast(Tone::Amber, Icon::Warning, "Recorder not available"),
         }
     }
 
-    /// camweb stores the choice; cardv reads the logo only when it starts, so it takes effect
-    /// the next time the camera starts.
-    fn toggle_watermark(&mut self) {
-        let Some(on) = self.watermark else {
-            self.toast(Tone::Amber, Icon::Warning, "Web service not available");
-            return;
-        };
-        let cmd = if on { "watermark off" } else { "watermark on" };
-        match self.call(Service::Camweb, cmd) {
-            Ok(v) => {
-                self.watermark = v["on"].as_bool();
-                self.toast(
-                    Tone::Neutral,
-                    Icon::DttMark,
-                    if on {
-                        "Logo off from the next start"
-                    } else {
-                        "Logo on from the next start"
-                    },
-                );
-            }
-            Err(_) => self.toast(Tone::Amber, Icon::Warning, "Web service not available"),
+    fn saved_signal(&mut self, what: Saved) {
+        let at = self.now.unix_s;
+        self.saved.push((at, what));
+        if self.saved.len() > 200 {
+            self.saved.remove(0);
         }
+        self.signal(Signal::Saved { at, what }, SAVED_MS);
+    }
+
+    fn photo(&mut self) {
+        let note = match self.call(Service::Recorderd, "photo") {
+            Ok(_) => "taking",
+            Err(_) => "failed",
+        };
+        self.photo_note = Some((note, self.now.mono_ms + NOTE_MS));
+    }
+
+    fn toggle_mic(&mut self) {
+        let on = self.mic() == Some(true);
+        let cmd = if on { "mic off" } else { "mic on" };
+        if self.call(Service::Recorderd, cmd).is_err() {
+            self.message(
+                "NOT CHANGED",
+                "The recorder did not answer.",
+                &[],
+                Some(RESULT_MS),
+            );
+        }
+    }
+
+    /// The microphone: the recorder's word, else camweb's setting.
+    fn mic(&self) -> Option<bool> {
+        self.status
+            .recording
+            .as_ref()
+            .and_then(|r| r.audio)
+            .or_else(|| match self.cam_settings["ApkSetMic"].as_str() {
+                Some("ON") => Some(true),
+                Some("OFF") => Some(false),
+                _ => None,
+            })
     }
 
     fn forget_all(&mut self) {
         match self.call(Service::Camweb, "forget-all") {
             Ok(v) => {
                 let n = v["revoked"].as_u64().unwrap_or(0);
-                let body = format!(
-                    "{n} {} signed out. The Wi-Fi passphrase changes, so phones must pair again.",
+                let line = format!(
+                    "{n} {} signed out.",
                     if n == 1 {
-                        "phone or browser was"
+                        "phone or browser"
                     } else {
-                        "phones and browsers were"
+                        "phones and browsers"
                     }
                 );
-                self.stack.retain(|s| !matches!(s, Screen::Clients { .. }));
+                self.stack.retain(|s| !matches!(s, Screen::Phones { .. }));
                 self.message(
-                    Icon::LinkOff,
-                    Tone::Neutral,
-                    "All phones forgotten",
-                    &body,
+                    "FORGOTTEN",
+                    &line,
+                    &["The Wi-Fi password changes, so phones pair again."],
                     None,
                 );
             }
-            Err(e) => self.message(Icon::Warning, Tone::Amber, "Forget all failed", &e, None),
+            Err(e) => {
+                let e = views::untrusted(&e);
+                self.message("FAILED", "Forget all did not work.", &[&e], None)
+            }
         }
     }
 
     fn revoke(&mut self, c: &Client) {
-        let name = text::sanitize(&c.name, 32);
+        let name = views::name(&c.name);
         match self.call(Service::Camweb, &format!("revoke {}", c.kid)) {
             Ok(_) => {
                 self.refresh_clients();
                 self.message(
-                    Icon::LinkOff,
-                    Tone::Neutral,
-                    &format!("“{name}” removed"),
-                    "It can no longer use the camera.",
+                    "REMOVED",
+                    &format!("“{name}”"),
+                    &["It can no longer use the camera."],
                     Some(RESULT_MS),
                 );
             }
-            Err(e) => self.message(Icon::Warning, Tone::Amber, "Could not remove", &e, None),
+            Err(e) => {
+                let e = views::untrusted(&e);
+                self.message("FAILED", "It could not be removed.", &[&e], None)
+            }
         }
     }
 
@@ -1146,8 +1399,8 @@ impl Shell {
     fn refresh_clients(&mut self) {
         if let Some(items) = self.fetch_clients() {
             for s in self.stack.iter_mut() {
-                if let Screen::Clients { items: old, sel } = s {
-                    *sel = (*sel).min(items.len());
+                if let Screen::Phones { items: old, sel } = s {
+                    *sel = (*sel).min(items.len().saturating_sub(1));
                     *old = items.clone();
                 }
             }
@@ -1165,19 +1418,6 @@ impl Shell {
             .or(self.passphrase.take());
     }
 
-    fn open_page(&mut self, page: Page) {
-        if page == Page::Parking {
-            self.refresh_powerd_settings();
-        }
-        if page == Page::Recording {
-            self.watermark = self
-                .call(Service::Camweb, "watermark")
-                .ok()
-                .and_then(|v| v["on"].as_bool());
-        }
-        self.push(Screen::List { page, sel: 0 });
-    }
-
     fn refresh_powerd_settings(&mut self) {
         self.powerd_settings = self
             .call(Service::Powerd, "settings")
@@ -1185,43 +1425,78 @@ impl Shell {
             .unwrap_or(Value::Null);
     }
 
-    fn row_action(&mut self, a: RowAction) {
+    /// camweb's camera settings (`settings`: nvconf values such as `VideoClipTime`).
+    fn refresh_cam_settings(&mut self) {
+        self.cam_settings = self
+            .call(Service::Camweb, "settings")
+            .map(|v| v["values"].clone())
+            .unwrap_or(Value::Null);
+    }
+
+    fn act(&mut self, a: Act) {
         match a {
-            RowAction::None => {}
-            RowAction::Mic => self.toggle_mic(),
-            RowAction::Watermark => self.toggle_watermark(),
-            RowAction::ToggleView => {
-                self.settings.driving_view = match self.settings.driving_view {
-                    DrivingView::Full => DrivingView::Minimal,
-                    DrivingView::Minimal => DrivingView::Full,
-                };
-                self.save_settings();
+            Act::None => {}
+            Act::Back => self.pop(),
+            Act::Close => self.stack.truncate(1),
+            Act::Open(m) => {
+                if matches!(m, Menu::Parking | Menu::CameraMore | Menu::Root) {
+                    self.refresh_powerd_settings();
+                }
+                if matches!(
+                    m,
+                    Menu::Camera | Menu::CameraMore | Menu::Front | Menu::OnVideo
+                ) {
+                    self.refresh_cam_settings();
+                }
+                if m == Menu::OnVideo {
+                    self.watermark = self
+                        .call(Service::Camweb, "watermark")
+                        .ok()
+                        .and_then(|v| v["on"].as_bool());
+                }
+                self.push(Screen::Menu(m));
             }
-            RowAction::CycleScreenOff => {
-                const STEPS: [u32; 5] = [0, 30, 60, 180, 600];
-                let i = STEPS
+            Act::Info(i) => self.push(Screen::Info(i)),
+            Act::Setting(id, v) => self.cam_set(id, v),
+            Act::CycleSetting(id, values) => {
+                let cur = self.cam_settings[id].as_str().unwrap_or("");
+                let i = values
                     .iter()
-                    .position(|s| *s == self.settings.screen_off_s)
-                    .unwrap_or(0);
-                self.settings.screen_off_s = STEPS[(i + 1) % STEPS.len()];
-                self.save_settings();
+                    .position(|v| *v == cur)
+                    .map_or(0, |i| (i + 1) % values.len());
+                self.cam_set(id, values[i]);
             }
-            RowAction::ToggleUnit => {
-                self.settings.speed_unit = match self.settings.speed_unit {
-                    SpeedUnit::Kmh => SpeedUnit::Mph,
-                    SpeedUnit::Mph => SpeedUnit::Kmh,
-                };
-                self.save_settings();
+            Act::Watermark => {
+                if let Some(on) = self.watermark {
+                    self.set_watermark(!on);
+                }
             }
-            RowAction::ToggleS10 => {
-                self.settings.forget_all_hold = !self.settings.forget_all_hold;
-                self.save_settings();
+            Act::Performance => {
+                self.push(Screen::Performance(crate::perf::View::Live));
+                self.perf_hold();
             }
-            RowAction::PowerdBool(id) => {
+            Act::CycleStamp => {
+                if let Some(i) = self.stamp() {
+                    let (speed, place) = STAMPS[(i + 1) % STAMPS.len()].1;
+                    let word = |on: bool| if on { "ON" } else { "OFF" };
+                    match self.call(
+                        Service::Camweb,
+                        &format!("setting SpeedStamp {}", word(speed)),
+                    ) {
+                        Ok(_) => {
+                            self.video_changed = true;
+                            self.cam_set("GpsStamp", word(place));
+                        }
+                        Err(e) => self.not_changed(&e),
+                    }
+                    self.refresh_cam_settings();
+                }
+            }
+            Act::PowerdBool(id) => {
                 let cur = self.powerd_settings[id].as_bool().unwrap_or(false);
                 self.powerd_set(id, json!(!cur));
             }
-            RowAction::PowerdCycle(id, steps) => {
+            Act::PowerdCycle(id, steps) => {
                 let cur = self.powerd_settings[id].as_i64().unwrap_or(steps[0]);
                 let i = steps
                     .iter()
@@ -1229,7 +1504,7 @@ impl Shell {
                     .map_or(0, |i| (i + 1) % steps.len());
                 self.powerd_set(id, json!(steps[i]));
             }
-            RowAction::PowerdAccWired => {
+            Act::AccWired => {
                 let next = match self.powerd_settings["power.acc_wired"]
                     .as_str()
                     .unwrap_or("auto")
@@ -1240,7 +1515,7 @@ impl Shell {
                 };
                 self.powerd_set("power.acc_wired", json!(next));
             }
-            RowAction::PairOpen => match self.call(Service::Camweb, "pair-open") {
+            Act::PairOpen => match self.call(Service::Camweb, "pair-open") {
                 Ok(v) => {
                     self.pair_code = v["code"].as_str().map(str::to_string);
                     // camweb's reply carries the network for the code view (camweb ctl.rs).
@@ -1257,50 +1532,108 @@ impl Shell {
                         .iter()
                         .any(|s| matches!(s, Screen::Pairing { .. }))
                     {
-                        self.push(Screen::Pairing { show_code: false });
+                        self.push(Screen::Pairing { show_code: true });
                     }
                 }
-                Err(e) => self.message(
-                    Icon::Warning,
-                    Tone::Amber,
-                    "Pairing not available",
-                    &e,
-                    None,
-                ),
+                Err(e) => {
+                    let e = views::untrusted(&e);
+                    self.message("NOT AVAILABLE", "Pairing did not open.", &[&e], None)
+                }
             },
-            RowAction::Clients => match self.fetch_clients() {
-                Some(items) => self.push(Screen::Clients { items, sel: 0 }),
-                None => self.message(
-                    Icon::Warning,
-                    Tone::Amber,
-                    "Not available",
-                    "camweb did not answer.",
-                    None,
-                ),
+            Act::Wifi => self.push(Screen::Wifi {
+                show_password: false,
+            }),
+            Act::Phones => match self.fetch_clients() {
+                Some(items) => self.push(Screen::Phones { items, sel: 0 }),
+                None => self.message("NOT AVAILABLE", "camweb did not answer.", &[], None),
             },
-            RowAction::ForgetAll => self.push(Screen::Confirm(Confirm::ForgetAll)),
-            RowAction::LoginOpen => match self.call(Service::Camweb, "login-open") {
+            Act::LoginOpen => match self.call(Service::Camweb, "login-open") {
                 Ok(_) => {
                     if !self.stack.contains(&Screen::Login) {
                         self.push(Screen::Login);
                     }
                 }
-                Err(e) => self.message(
-                    Icon::Warning,
-                    Tone::Amber,
-                    "Sign-in not available",
-                    &e,
-                    None,
-                ),
+                Err(e) => {
+                    let e = views::untrusted(&e);
+                    self.message(
+                        "NOT AVAILABLE",
+                        "Browser sign-in did not open.",
+                        &[&e],
+                        None,
+                    )
+                }
             },
-            RowAction::Performance => {
-                self.push(Screen::Performance(crate::perf::View::Live));
-                self.perf_hold();
+            Act::ToggleS10 => {
+                self.settings.forget_all_hold = !self.settings.forget_all_hold;
+                self.save_settings();
             }
-            RowAction::WifiDetails => {
-                self.fetch_passphrase();
-                self.push(Screen::WifiDetails);
+            Act::CycleView => {
+                let all = DrivingView::ALL;
+                let i = all
+                    .iter()
+                    .position(|v| *v == self.settings.driving_view)
+                    .unwrap_or(0);
+                self.settings.driving_view = all[(i + 1) % all.len()];
+                self.save_settings();
             }
+            Act::CycleScreenOff => {
+                const STEPS: [u32; 5] = [0, 30, 60, 180, 600];
+                let i = STEPS
+                    .iter()
+                    .position(|s| *s == self.settings.screen_off_s)
+                    .unwrap_or(0);
+                self.settings.screen_off_s = STEPS[(i + 1) % STEPS.len()];
+                self.save_settings();
+            }
+            Act::ToggleUnit => {
+                self.settings.speed_unit = match self.settings.speed_unit {
+                    SpeedUnit::Kmh => SpeedUnit::Mph,
+                    SpeedUnit::Mph => SpeedUnit::Kmh,
+                };
+                self.save_settings();
+            }
+            Act::Aim => self.push(Screen::Aim { rear: false }),
+        }
+    }
+
+    /// Which of [`STAMPS`] is in force, from camweb's `SpeedStamp` and `GpsStamp`.
+    fn stamp(&self) -> Option<usize> {
+        let on = |id: &str| match self.cam_settings[id].as_str() {
+            Some("ON") => Some(true),
+            Some("OFF") => Some(false),
+            _ => None,
+        };
+        let now = (on("SpeedStamp")?, on("GpsStamp")?);
+        STAMPS.iter().position(|(_, v)| *v == now)
+    }
+
+    /// camweb stores the choice; cardv reads the logo only when it starts, so it shows from the
+    /// next camera start. Nothing here restarts the recorder (R4).
+    fn set_watermark(&mut self, on: bool) {
+        let cmd = if on { "watermark on" } else { "watermark off" };
+        match self.call(Service::Camweb, cmd) {
+            Ok(v) => {
+                self.watermark = v["on"].as_bool();
+                self.video_changed = true;
+            }
+            Err(e) => self.not_changed(&e),
+        }
+    }
+
+    fn not_changed(&mut self, e: &str) {
+        let e = views::untrusted(e);
+        self.message(
+            "NOT CHANGED",
+            "The camera did not take the setting.",
+            &[&e],
+            None,
+        )
+    }
+
+    fn cam_set(&mut self, id: &str, v: &str) {
+        match self.call(Service::Camweb, &format!("setting {id} {v}")) {
+            Ok(_) => self.refresh_cam_settings(),
+            Err(e) => self.not_changed(&e),
         }
     }
 
@@ -1309,307 +1642,14 @@ impl Shell {
             .call(Service::Powerd, &format!("set {id} {v}"))
             .is_err()
         {
-            self.toast(Tone::Amber, Icon::Warning, "Power service not available");
+            self.message(
+                "NOT AVAILABLE",
+                "The power service did not answer.",
+                &[],
+                Some(RESULT_MS),
+            );
         }
         self.refresh_powerd_settings();
-    }
-
-    // ------------------------------------------------------------ pages
-
-    fn page_rows(&self, page: Page) -> Vec<(Row, RowAction)> {
-        let row = |l: &str, v: String| Row {
-            label: l.to_string(),
-            value: v,
-        };
-        let st = &self.status;
-        match page {
-            Page::Recording => {
-                let cam = |c: Option<&crate::model::Camera>| match c {
-                    Some(c) if c.state == "ok" => {
-                        c.resolution.clone().unwrap_or_else(|| "On".into())
-                    }
-                    Some(c) if !c.state.is_empty() => human(&c.state),
-                    _ => "Unknown".into(),
-                };
-                let rec = st
-                    .recording
-                    .as_ref()
-                    .map_or("Unknown".into(), |r| human(&r.state));
-                let mic = match st.recording.as_ref().and_then(|r| r.audio) {
-                    Some(true) => "On",
-                    Some(false) => "Off",
-                    None => "Unknown",
-                };
-                vec![
-                    (row("Recording", rec), RowAction::None),
-                    (row("Microphone", mic.into()), RowAction::Mic),
-                    (
-                        row("Front camera", cam(st.cameras.as_ref().map(|c| &c.front))),
-                        RowAction::None,
-                    ),
-                    (
-                        row("Rear camera", cam(st.cameras.as_ref().map(|c| &c.rear))),
-                        RowAction::None,
-                    ),
-                    (row("Performance", String::new()), RowAction::Performance),
-                    (
-                        row(
-                            "DTT OS logo",
-                            match self.watermark {
-                                Some(true) => "On",
-                                Some(false) => "Off",
-                                None => "Unknown",
-                            }
-                            .into(),
-                        ),
-                        RowAction::Watermark,
-                    ),
-                ]
-            }
-            Page::Parking => {
-                let s = &self.powerd_settings;
-                if s.is_null() {
-                    return vec![(
-                        row("Power service not available", String::new()),
-                        RowAction::None,
-                    )];
-                }
-                let on = s["parking.enabled"].as_bool().unwrap_or(false);
-                let delay = s["parking.delay_s"].as_i64().unwrap_or(0);
-                let max = s["parking.max_h"].as_i64().unwrap_or(0);
-                vec![
-                    (
-                        row("Parking mode", if on { "On" } else { "Off" }.into()),
-                        RowAction::PowerdBool("parking.enabled"),
-                    ),
-                    (
-                        row("Start after ignition off", dur(delay)),
-                        RowAction::PowerdCycle("parking.delay_s", &[60, 300, 600, 1800]),
-                    ),
-                    (
-                        row("Switch off after", format!("{max} h")),
-                        RowAction::PowerdCycle("parking.max_h", &[6, 12, 24, 48]),
-                    ),
-                    (
-                        row(
-                            "Ignition wire",
-                            human(s["power.acc_wired"].as_str().unwrap_or("auto")),
-                        ),
-                        RowAction::PowerdAccWired,
-                    ),
-                ]
-            }
-            Page::Wifi => {
-                let w = st.wifi.as_ref();
-                let mode = match w.and_then(|w| w.mode.as_deref()) {
-                    Some("home") => "Home Wi-Fi".to_string(),
-                    Some(m) => human(m),
-                    None => "Unknown".into(),
-                };
-                let hotspot = match (
-                    self.hotspot_ssid(),
-                    w.and_then(|w| w.hotspot.state.as_deref()),
-                ) {
-                    (Some(s), Some("up")) => format!("{s}, on"),
-                    (Some(s), Some(_)) => format!("{s}, off"),
-                    (Some(s), None) => s,
-                    (None, _) => "Unknown".into(),
-                };
-                let home = match w.map(|w| &w.home) {
-                    Some(h) if h.configured == Some(false) => "Not set".to_string(),
-                    Some(h) if h.ssid.is_some() => format!(
-                        "{}, {}",
-                        h.ssid.clone().unwrap_or_default(),
-                        match h.connected {
-                            Some(true) => "connected",
-                            Some(false) => "not connected",
-                            None => "state unknown",
-                        }
-                    ),
-                    _ => "Unknown".into(),
-                };
-                let mut rows = vec![
-                    (row("Mode", mode), RowAction::None),
-                    (row("Hotspot", hotspot), RowAction::None),
-                    (row("Home Wi-Fi", home), RowAction::None),
-                ];
-                if let Some(ip) = w.and_then(|w| w.home.ip.clone()) {
-                    rows.push((row("Home address", ip), RowAction::None));
-                }
-                if let Some(n) = w.and_then(|w| w.clients) {
-                    rows.push((row("Phones on the hotspot", n.to_string()), RowAction::None));
-                }
-                rows.push((row("Wi-Fi details", String::new()), RowAction::WifiDetails));
-                rows.push((
-                    row("Sign in a browser", String::new()),
-                    RowAction::LoginOpen,
-                ));
-                rows
-            }
-            Page::Pair => vec![
-                (row("Pair a phone", String::new()), RowAction::PairOpen),
-                (row("Paired phones", String::new()), RowAction::Clients),
-                (row("Forget all", String::new()), RowAction::ForgetAll),
-            ],
-            Page::Storage => {
-                let sd = st.sd.as_ref();
-                let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
-                vec![
-                    (
-                        row(
-                            "SD card",
-                            sd.map_or("Unknown".into(), |s| match s.state.as_str() {
-                                "ok" => "OK".into(),
-                                st => human(st),
-                            }),
-                        ),
-                        RowAction::None,
-                    ),
-                    (
-                        row(
-                            "Free",
-                            sd.map_or("–".into(), |s| {
-                                format!("{} of {}", gb(s.free_bytes), gb(s.total_bytes))
-                            }),
-                        ),
-                        RowAction::None,
-                    ),
-                    (
-                        row(
-                            "Write latency",
-                            sd.and_then(|s| s.write_latency_ms)
-                                .map_or("–".into(), |m| format!("{m} ms")),
-                        ),
-                        RowAction::None,
-                    ),
-                    (row("Format", "In the app".into()), RowAction::None),
-                ]
-            }
-            Page::Display => vec![
-                (
-                    row(
-                        "Driving view",
-                        match self.settings.driving_view {
-                            DrivingView::Full => "Speed + rear",
-                            DrivingView::Minimal => "Minimal",
-                        }
-                        .into(),
-                    ),
-                    RowAction::ToggleView,
-                ),
-                (
-                    row(
-                        "Screen off",
-                        if self.settings.screen_off_s == 0 {
-                            "Never".into()
-                        } else {
-                            dur(self.settings.screen_off_s as i64)
-                        },
-                    ),
-                    RowAction::CycleScreenOff,
-                ),
-                (
-                    row(
-                        "Speed unit",
-                        match self.settings.speed_unit {
-                            SpeedUnit::Kmh => "km/h",
-                            SpeedUnit::Mph => "mph",
-                        }
-                        .into(),
-                    ),
-                    RowAction::ToggleUnit,
-                ),
-                (
-                    row(
-                        "Hold key 10 s: forget all",
-                        if self.settings.forget_all_hold {
-                            "On"
-                        } else {
-                            "Off"
-                        }
-                        .into(),
-                    ),
-                    RowAction::ToggleS10,
-                ),
-            ],
-            Page::Power => {
-                let p = st.power.as_ref();
-                let t = st.thermal.as_ref();
-                let c = |v: Option<f64>| v.map_or("–".into(), |v| format!("{v:.0} °C"));
-                vec![
-                    (
-                        row(
-                            "Power",
-                            p.map_or("Unknown".into(), |p| match p.source.as_str() {
-                                "acc" => "Ignition".into(),
-                                "usb" => "USB".into(),
-                                "battery" => "Battery".into(),
-                                s => human(s),
-                            }),
-                        ),
-                        RowAction::None,
-                    ),
-                    (
-                        row(
-                            "Battery",
-                            p.filter(|p| p.battery.mv > 0).map_or("–".into(), |p| {
-                                format!(
-                                    "{}{:.2} V{}",
-                                    p.battery
-                                        .pct
-                                        .map(|v| format!("{v} %, "))
-                                        .unwrap_or_default(),
-                                    p.battery.mv as f64 / 1000.0,
-                                    if p.battery.charging { ", charging" } else { "" }
-                                )
-                            }),
-                        ),
-                        RowAction::None,
-                    ),
-                    (
-                        row(
-                            "Parking mode",
-                            match p.and_then(|p| p.parking) {
-                                Some(true) => "Active".into(),
-                                Some(false) => "Off".into(),
-                                None => "Unknown".into(),
-                            },
-                        ),
-                        RowAction::None,
-                    ),
-                    (
-                        row("Heat", t.map_or("Unknown".into(), |t| human(&t.step_name))),
-                        RowAction::None,
-                    ),
-                    (
-                        row("Battery temperature", c(t.and_then(|t| t.battery_c))),
-                        RowAction::None,
-                    ),
-                    (
-                        row("Chip temperature", c(t.and_then(|t| t.soc_c))),
-                        RowAction::None,
-                    ),
-                ]
-            }
-            Page::About => vec![
-                (
-                    row(
-                        "Software",
-                        format!("DTT OS shell {}", env!("CARGO_PKG_VERSION")),
-                    ),
-                    RowAction::None,
-                ),
-                (
-                    row("Network", self.hotspot_ssid().unwrap_or_else(|| "–".into())),
-                    RowAction::None,
-                ),
-                (
-                    row("Fonts and icons", "Roboto, Material Symbols".into()),
-                    RowAction::None,
-                ),
-                (row("Licence", "Apache-2.0".into()), RowAction::None),
-            ],
-        }
     }
 
     /// The hotspot SSID: netd's (the owner of the hotspot), else camweb's display file or its
@@ -1624,416 +1664,7 @@ impl Shell {
             .or_else(|| ok(&self.pair_ssid))
     }
 
-    // ------------------------------------------------------------ drawing
-
-    fn banner(&self) -> Option<Banner> {
-        if let Some(s) = self.hold_s {
-            return Some(Banner {
-                tone: Tone::Amber,
-                icon: Icon::LinkOff,
-                text: format!(
-                    "Keep holding to forget all phones: {}",
-                    10u32.saturating_sub(s)
-                ),
-            });
-        }
-        let sd = self
-            .status
-            .sd
-            .as_ref()
-            .map(|s| s.state.as_str())
-            .unwrap_or("");
-        let red = |icon, t: &str| {
-            Some(Banner {
-                tone: Tone::Red,
-                icon,
-                text: t.into(),
-            })
-        };
-        let amber = |icon, t: &str| {
-            Some(Banner {
-                tone: Tone::Amber,
-                icon,
-                text: t.into(),
-            })
-        };
-        match sd {
-            "missing" => return red(Icon::SdCardAlert, "No SD card: not recording"),
-            "error" => return red(Icon::SdCardAlert, "SD card error: not recording"),
-            "full" => return red(Icon::SdCardAlert, "SD card full: not recording"),
-            "needs_format" => return red(Icon::SdCardAlert, "SD card needs formatting"),
-            _ => {}
-        }
-        // D18: a lost rear feed is a fault, never a mode.
-        if let Some(c) = self.status.cameras.as_ref() {
-            match c.rear.state.as_str() {
-                "no_signal" => return red(Icon::Warning, "Rear camera: no signal"),
-                "absent" => return red(Icon::Warning, "Rear camera not connected"),
-                "error" => return red(Icon::Warning, "Rear camera error"),
-                _ => {}
-            }
-        }
-        if let Some(t) = self.status.thermal.as_ref().filter(|t| t.step >= 1) {
-            let temp = t
-                .battery_c
-                .or(t.soc_c)
-                .map(|c| format!(" ({c:.0} °C)"))
-                .unwrap_or_default();
-            let has = |a: &str| t.actions.iter().any(|x| x == a);
-            // D18: the rear camera never turns off on its own; heat lowers rate and bitrate.
-            let mut what = Vec::new();
-            if has("fps_reduced") {
-                what.push("frame rate lowered");
-            }
-            if has("live_off") {
-                what.push("live view off");
-            }
-            if what.is_empty() && has("screen_dim") {
-                what.push("screen dimmed");
-            }
-            let name = match t.step {
-                1 => "Warm",
-                2 => "Hot",
-                _ => "Too hot",
-            };
-            let tail = if what.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", what.join(", "))
-            };
-            return amber(Icon::DeviceThermostat, &format!("{name}{temp}{tail}"));
-        }
-        match sd {
-            "slow" => return amber(Icon::SdCardAlert, "SD card is slow"),
-            "formatting" => return amber(Icon::SdCard, "Formatting the SD card"),
-            _ => {}
-        }
-        self.toast.as_ref().map(|(b, _)| b.clone())
-    }
-
-    fn driving_keys(&self) -> [Option<Soft>; 4] {
-        let mic = self.status.recording.as_ref().and_then(|r| r.audio);
-        [
-            soft(Icon::PhotoCamera, "Photo"),
-            soft(Icon::Lock, "Lock"),
-            match mic {
-                Some(false) => soft(Icon::MicOff, "Mic off"),
-                _ => soft(Icon::Mic, "Mic"),
-            },
-            soft(Icon::Apps, "Menu"),
-        ]
-    }
-
-    fn driving_widgets(&self) -> Vec<Widget> {
-        let st = &self.status;
-        let minimal = self.settings.driving_view == DrivingView::Minimal;
-        let rec = match st.recording.as_ref() {
-            Some(r) if r.state == "recording" => {
-                let t = self
-                    .rec_elapsed
-                    .map(|s| format!(" {:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60))
-                    .unwrap_or_default();
-                let label = if r.mode == "parking" { "PARK" } else { "REC" };
-                PillSpec {
-                    dot: Some(screens::RED),
-                    icon: None,
-                    text: format!("{label}{t}"),
-                    bg: screens::PILL,
-                    fg: screens::WHITE,
-                }
-            }
-            Some(r) if r.state == "starting" => PillSpec {
-                dot: Some(screens::GREY),
-                icon: None,
-                text: "Starting".into(),
-                bg: screens::PILL,
-                fg: screens::WHITE,
-            },
-            _ => PillSpec {
-                dot: Some(screens::WHITE),
-                icon: None,
-                text: "Not recording".into(),
-                bg: screens::RED,
-                fg: screens::WHITE,
-            },
-        };
-        let res = st.cameras.as_ref().and_then(|c| {
-            let f = (c.front.state == "ok").then(|| short_res(c.front.resolution.as_deref()));
-            let r = (c.rear.state == "ok").then(|| short_res(c.rear.resolution.as_deref()));
-            match (f, r) {
-                (Some(f), Some(r)) => Some(format!("{f} · {r}")),
-                (Some(f), None) => Some(f),
-                (None, Some(r)) => Some(format!("Rear {r}")),
-                (None, None) => None,
-            }
-        });
-        let (unit, factor) = match self.settings.speed_unit {
-            SpeedUnit::Kmh => ("km/h", 3.6),
-            SpeedUnit::Mph => ("mph", 2.236_936),
-        };
-        let speed = Some((
-            self.shown_speed.map_or("--".into(), |v| {
-                format!("{:.0}", (v * factor).clamp(0.0, 999.0))
-            }),
-            unit,
-        ));
-        let d = screens::Driving {
-            rec: Some(rec),
-            resolution: res,
-            mic: st.recording.as_ref().and_then(|r| r.audio),
-            gps: st
-                .gps
-                .as_ref()
-                .is_some_and(|g| g.fix == "2d" || g.fix == "3d"),
-            wifi: st.wifi.as_ref().and_then(|w| w.clients).unwrap_or(0) > 0
-                || self.df.pairing_active(),
-            clock: self.clock.clone(),
-            toast: self
-                .toast
-                .as_ref()
-                .map(|(b, _)| b.clone())
-                .filter(|t| self.banner().as_ref() != Some(t)),
-            temp: st.thermal.as_ref().and_then(|t| {
-                t.battery_c
-                    .or(t.soc_c)
-                    .map(|c| (c.round() as i32, t.step >= 1))
-            }),
-            speed,
-            rear_frame: !minimal && st.cameras.as_ref().is_some_and(|c| c.rear.state == "ok"),
-            banner: self.banner(),
-            minimal,
-        };
-        let keys = self.driving_keys();
-        let show_keys = !minimal || self.now.mono_ms < self.labels_until;
-        screens::driving(&d, show_keys.then_some(&keys))
-    }
-
-    fn shutdown_widgets(&self) -> Vec<Widget> {
-        let p = self.status.power.as_ref();
-        let reason = p
-            .and_then(|p| p.shutdown_reason.clone())
-            .unwrap_or_else(|| {
-                let heat = self
-                    .status
-                    .thermal
-                    .as_ref()
-                    .is_some_and(|t| t.actions.iter().any(|a| a == "shutdown_pending"));
-                if heat {
-                    "heat".into()
-                } else if p.is_some_and(|p| p.source == "battery") {
-                    "power_loss".into()
-                } else {
-                    String::new()
-                }
-            });
-        let none = [None, None, None, None];
-        match reason.as_str() {
-            "heat" => {
-                let t = self
-                    .status
-                    .thermal
-                    .as_ref()
-                    .and_then(|t| t.battery_c)
-                    .map(|c| format!(": {c:.0} °C"))
-                    .unwrap_or_default();
-                screens::message(
-                    Icon::DeviceThermostat,
-                    Tone::Amber,
-                    &format!("Too hot{t}"),
-                    "The camera is switching off to protect itself. The last clip is saved. Let it cool down, then start it again.",
-                    &none,
-                )
-            }
-            "power_loss" => screens::message(
-                Icon::PowerSettingsNew,
-                Tone::Amber,
-                "Power lost",
-                "Saving the last clip and switching off.",
-                &none,
-            ),
-            "parking_timeout" => screens::message(
-                Icon::LocalParking,
-                Tone::Neutral,
-                "Parking time is over",
-                "Switching off to protect the car battery.",
-                &none,
-            ),
-            "low_battery" => screens::message(
-                Icon::PowerSettingsNew,
-                Tone::Amber,
-                "Battery low",
-                "Switching off.",
-                &none,
-            ),
-            _ => screens::message(
-                Icon::PowerSettingsNew,
-                Tone::Neutral,
-                "Switching off",
-                "Saving the last clip.",
-                &none,
-            ),
-        }
-    }
-
-    /// The widgets, background and whether the screen needs whole redraws (tiny-skia shapes).
-    fn build(&self) -> (Vec<Widget>, Rgba, bool) {
-        match self.overlay() {
-            Some(Overlay::Shutdown) => return (self.shutdown_widgets(), screens::BG, true),
-            Some(Overlay::Boot) => {
-                let (steps, progress, caption, _) = self.boot_view();
-                return (
-                    screens::boot(&steps, progress, caption),
-                    screens::BOOT_BG,
-                    true,
-                );
-            }
-            Some(Overlay::Approval) => {
-                let a = self.df.pending_approval().cloned().unwrap_or_default();
-                return (
-                    screens::approval(&a.client_name, &a.check_code),
-                    screens::BG,
-                    true,
-                );
-            }
-            None => {}
-        }
-        match self.screen() {
-            Screen::Driving => (self.driving_widgets(), Rgba::CLEAR, false),
-            Screen::Performance(v) => {
-                let note = self.toast.as_ref().map(|(b, _)| b.text.as_str());
-                (
-                    crate::perf::widgets(
-                        v,
-                        &self.perf,
-                        self.settings.speed_unit,
-                        self.clock.as_deref(),
-                        note,
-                    ),
-                    crate::perf::style::BG,
-                    true,
-                )
-            }
-            Screen::Menu { sel } => {
-                let tiles: Vec<Tile> = TILES
-                    .iter()
-                    .map(|(i, l, _)| Tile { icon: *i, label: l })
-                    .collect();
-                (screens::menu(&tiles, *sel), screens::BG, true)
-            }
-            Screen::List { page, sel } => {
-                let rows: Vec<Row> = self.page_rows(*page).into_iter().map(|(r, _)| r).collect();
-                let title = TILES.iter().find(|t| t.2 == *page).map_or("", |t| t.1);
-                let keys = [
-                    soft(Icon::KeyboardArrowUp, "Up"),
-                    soft(Icon::KeyboardArrowDown, "Down"),
-                    soft(Icon::Check, "OK"),
-                    soft(Icon::ArrowBack, "Back"),
-                ];
-                (screens::list(title, &rows, *sel, &keys), screens::BG, true)
-            }
-            Screen::Pairing { show_code } => {
-                let p = &self.df.pairing;
-                let open = self.df.pairing_active();
-                let ssid = self
-                    .hotspot_ssid()
-                    .or_else(|| p.ssid_suffix.as_ref().map(|s| format!("DTT-A800S-{s}")))
-                    .unwrap_or_else(|| "DTT-A800S".into());
-                let v = PairView {
-                    qr: p.qr.clone().filter(|_| open),
-                    code: p
-                        .code
-                        .clone()
-                        .filter(|_| open)
-                        .or_else(|| self.pair_code.clone()),
-                    ssid,
-                    expires_in_s: p.code_expires_in_s.filter(|_| open),
-                    attempts_left: p.attempts_left.filter(|_| open),
-                    passphrase: self.passphrase.clone(),
-                    show_code: *show_code,
-                };
-                (screens::pairing(&v), screens::BG, true)
-            }
-            Screen::Login => {
-                let l = &self.df.web_login;
-                (
-                    screens::login(l.code.as_deref(), l.code_expires_in_s),
-                    screens::BG,
-                    true,
-                )
-            }
-            Screen::WifiDetails => {
-                let ssid = self.hotspot_ssid().unwrap_or_else(|| "Unknown".into());
-                (
-                    screens::wifi_details(&ssid, self.passphrase.as_deref()),
-                    screens::BG,
-                    true,
-                )
-            }
-            Screen::Clients { items, sel } => {
-                let mut rows: Vec<Row> = items
-                    .iter()
-                    .map(|c| Row {
-                        label: text::sanitize(&c.name, 32),
-                        value: human(&c.kind),
-                    })
-                    .collect();
-                rows.push(Row {
-                    label: "Forget all".into(),
-                    value: String::new(),
-                });
-                let title = if items.is_empty() {
-                    "No paired phones".to_string()
-                } else {
-                    "Paired phones".to_string()
-                };
-                let keys = [
-                    soft(Icon::KeyboardArrowUp, "Up"),
-                    soft(Icon::KeyboardArrowDown, "Down"),
-                    if *sel < items.len() {
-                        soft(Icon::Delete, "Remove")
-                    } else {
-                        soft(Icon::Check, "OK")
-                    },
-                    soft(Icon::ArrowBack, "Back"),
-                ];
-                (screens::list(&title, &rows, *sel, &keys), screens::BG, true)
-            }
-            Screen::Confirm(c) => {
-                let (title, body, action) = match c {
-                    Confirm::Revoke(cl) => (
-                        format!("Remove “{}”?", text::sanitize(&cl.name, 32)),
-                        "It will no longer be able to use the camera.".to_string(),
-                        "Remove",
-                    ),
-                    Confirm::ForgetAll => (
-                        "Forget all phones?".to_string(),
-                        "Every phone and browser is signed out and the Wi-Fi passphrase changes."
-                            .to_string(),
-                        "Forget all",
-                    ),
-                };
-                let keys = [
-                    soft(Icon::Close, "Cancel"),
-                    None,
-                    None,
-                    soft(Icon::Delete, action),
-                ];
-                (
-                    screens::message(Icon::Warning, Tone::Amber, &title, &body, &keys),
-                    screens::BG,
-                    true,
-                )
-            }
-            Screen::Message { msg, .. } => {
-                let keys = [None, None, None, soft(Icon::Check, "OK")];
-                (
-                    screens::message(msg.icon, msg.tone, &msg.title, &msg.body, &keys),
-                    screens::BG,
-                    true,
-                )
-            }
-        }
-    }
+    // ------------------------------------------------------------ output
 
     fn wanted_on(&self) -> bool {
         if self.overlay().is_some() {
@@ -2042,30 +1673,56 @@ impl Shell {
         if self.force_off {
             return false;
         }
-        let idle = self.now.mono_ms.saturating_sub(self.last_input);
-        if *self.screen() != Screen::Driving {
+        if *self.screen() != Screen::Home {
             return true;
         }
-        if self.status.power.as_ref().and_then(|p| p.parking) == Some(true) && idle >= PARK_WAKE_MS
-        {
-            return false;
+        let idle = self.now.mono_ms.saturating_sub(self.last_input);
+        match self.mode() {
+            Mode::Moving if self.settings.driving_view == DrivingView::Off => return false,
+            Mode::Parked if idle >= PARK_WAKE_MS => return false,
+            Mode::Start => return true,
+            _ => {}
         }
         let off = self.settings.screen_off_s as u64 * 1000;
         !(off > 0 && idle >= off)
     }
 
+    /// Heat took the live picture away (powerd `live_off`): Live view shows as the Clock view.
+    fn live_off(&self) -> bool {
+        self.status
+            .thermal
+            .as_ref()
+            .is_some_and(|t| t.actions.iter().any(|a| a == "live_off"))
+    }
+
+    fn wanted_video(&self, on: bool) -> VideoLayout {
+        if !on || self.overlay().is_some() {
+            return VideoLayout::Off;
+        }
+        let live = self.settings.driving_view == DrivingView::Live && !self.live_off();
+        match (self.screen(), self.mode()) {
+            (Screen::Aim { rear: true }, _) => VideoLayout::Rear,
+            (Screen::Aim { rear: false }, _) => VideoLayout::Front,
+            (Screen::Home, Mode::Moving) if live => {
+                if self.rear_ok() {
+                    VideoLayout::FrontRear
+                } else {
+                    VideoLayout::Front
+                }
+            }
+            (Screen::Home, Mode::Stopped) if live => {
+                if self.rear_ok() {
+                    VideoLayout::FrontRearHigh
+                } else {
+                    VideoLayout::Front
+                }
+            }
+            _ => VideoLayout::Off,
+        }
+    }
+
     /// Applies panel, video and dimming state, then redraws what changed.
     pub fn render(&mut self) {
-        // A new warning wakes the screen.
-        let b = self.banner();
-        if b.is_some()
-            && b != self.last_banner
-            && b.as_ref().is_some_and(|b| b.tone != Tone::Neutral)
-        {
-            self.wake();
-        }
-        self.last_banner = b;
-
         let on = self.wanted_on();
         if on != self.screen_on {
             self.note(format!("panel {}", if on { "on" } else { "off" }));
@@ -2077,22 +1734,12 @@ impl Shell {
                 self.comp.invalidate();
             }
         }
-        let video = if !on || self.overlay().is_some() || *self.screen() != Screen::Driving {
-            VideoLayout::Off
-        } else if self.settings.driving_view == DrivingView::Minimal
-            || !self
-                .status
-                .cameras
-                .as_ref()
-                .is_some_and(|c| c.rear.state == "ok")
-        {
-            VideoLayout::Front
-        } else {
-            VideoLayout::FrontRear
-        };
+        let video = self.wanted_video(on);
         if self.video != Some(video) {
             self.video = Some(video);
-            let _ = self.call(Service::Recorderd, video.cmd());
+            // Phase 1 (stockbridge) answers `unsupported`: cardv's own live view stays, and no
+            // rear frame is drawn where the rear picture is not.
+            self.video_ok = self.call(Service::Recorderd, video.cmd()).is_ok();
         }
         let dim = self
             .status
@@ -2118,20 +1765,14 @@ impl Shell {
     }
 }
 
-fn human(s: &str) -> String {
-    let s = s.replace('_', " ");
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
-    }
-}
-
-fn dur(s: i64) -> String {
-    match s {
-        s if s < 60 => format!("{s} s"),
-        s if s % 3600 == 0 => format!("{} h", s / 3600),
-        s => format!("{} min", s / 60),
+/// Column index of a key under the screen.
+fn key_index(k: Key) -> Option<usize> {
+    match k {
+        Key::K1 => Some(0),
+        Key::K2 => Some(1),
+        Key::K3 => Some(2),
+        Key::K4 => Some(3),
+        Key::Power => None,
     }
 }
 
@@ -2144,286 +1785,5 @@ fn clock_text(unix_s: i64) -> Option<String> {
     })
 }
 
-fn short_res(r: Option<&str>) -> String {
-    match r {
-        Some("2160p") => "4K".into(),
-        Some("1440p") => "2K".into(),
-        Some(r) => r.into(),
-        None => "On".into(),
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::gfx::PixelFormat;
-    use crate::sim::Sim;
-
-    const PAGES: [Page; 8] = [
-        Page::Recording,
-        Page::Parking,
-        Page::Wifi,
-        Page::Pair,
-        Page::Storage,
-        Page::Display,
-        Page::Power,
-        Page::About,
-    ];
-
-    /// The sections stockbridge publishes on the camera in Phase 1 (stockbridge tests and the
-    /// camera, 19 Dec 2026): what is not known is shown as unknown, never as a default.
-    #[test]
-    fn phase1_sections_from_stockbridge() {
-        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
-        let t = Now {
-            mono_ms: 1000,
-            unix_s: 1_797_643_900,
-        };
-        s.shell.on_status(
-            &json!({
-                "recording": {"state": "recording", "since": "2026-12-19T01:30:32Z", "mode": "normal"},
-                "cameras": {"front": {"state": "ok", "resolution": "2160p", "fps": 30}, "rear": {"state": "absent"}},
-                "sd": {"state": "ok", "total_bytes": 128_145_489_920u64, "free_bytes": 29_407_051_776u64},
-                "gps": {"fix": "2d", "speed_mps": 13.89, "lat": 12.9, "lon": 77.7},
-                "thermal": {"step": 0, "step_name": "normal", "battery_c": 46.0, "soc_c": 81.0, "actions": []},
-                "power": {"source": "usb", "acc": false, "battery": {"mv": 4070, "charging": false, "pct": 81}},
-                "wifi": {"mode": "home", "hotspot": {"ssid": "DTT-A800S-7F2C", "state": "down"},
-                         "home": {"configured": true, "connected": true, "ssid": "dtt-lab", "ip": "10.85.62.195"}}
-            }),
-            t,
-        );
-        let page = |s: &Sim, p: Page| -> Vec<(String, String)> {
-            s.shell
-                .page_rows(p)
-                .into_iter()
-                .map(|(r, _)| (r.label, r.value))
-                .collect()
-        };
-        let rec = page(&s, Page::Recording);
-        assert_eq!(rec[1], ("Microphone".into(), "Unknown".into()));
-        assert_eq!(rec[2].1, "2160p");
-        assert_eq!(rec[3].1, "Absent");
-        let pw = page(&s, Page::Power);
-        assert_eq!(pw[0].1, "USB");
-        assert_eq!(pw[1].1, "81 %, 4.07 V");
-        assert_eq!(pw[2].1, "Unknown", "parking is not known in Phase 1");
-        assert_eq!(pw[4].1, "46 °C");
-        assert_eq!(pw[5].1, "81 °C");
-        let wifi = page(&s, Page::Wifi);
-        assert_eq!(wifi[0].1, "Home Wi-Fi");
-        assert_eq!(wifi[1].1, "DTT-A800S-7F2C, off");
-        assert_eq!(wifi[2].1, "dtt-lab, connected");
-        assert_eq!(wifi[3], ("Home address".into(), "10.85.62.195".into()));
-        assert_eq!(page(&s, Page::About)[1].1, "DTT-A800S-7F2C");
-        assert_eq!(page(&s, Page::Storage)[1].1, "29.4 GB of 128.1 GB");
-        // Clock and speed are sampled once a second.
-        s.shell.on_timer(Now {
-            mono_ms: 2000,
-            unix_s: 1_797_643_901,
-        });
-        assert_eq!(s.shell.clock.as_deref(), Some("01:31"));
-        assert_eq!(s.shell.rec_elapsed, Some(1_797_643_901 - 1_797_643_832));
-        assert!((s.shell.shown_speed.unwrap() - 13.89).abs() < 1e-9);
-        // An unset clock shows no time.
-        assert_eq!(clock_text(1_000), None);
-    }
-
-    /// Recording page: the DTT OS logo row reads camweb's `watermark` when the page opens and
-    /// toggles it (applied at the next camera start). Without camweb the row says so.
-    #[test]
-    fn watermark_row_toggles_through_camweb() {
-        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
-        let logo = |s: &Sim| {
-            let rows = s.shell.page_rows(Page::Recording);
-            let (r, a) = rows.last().expect("rows").clone();
-            assert_eq!((r.label.as_str(), a), ("DTT OS logo", RowAction::Watermark));
-            r.value
-        };
-        assert_eq!(logo(&s), "Unknown");
-        s.shell.open_page(Page::Recording);
-        assert_eq!(logo(&s), "On");
-        s.shell.row_action(RowAction::Watermark);
-        assert_eq!(logo(&s), "Off");
-        assert!(!s.fakes.borrow().watermark);
-        assert_eq!(
-            s.shell.toast.as_ref().map(|t| t.0.text.as_str()),
-            Some("Logo off from the next start")
-        );
-        s.shell.row_action(RowAction::Watermark);
-        assert!(s.fakes.borrow().watermark);
-        s.fakes.borrow_mut().down.push(Service::Camweb);
-        s.shell.open_page(Page::Recording);
-        assert_eq!(logo(&s), "Unknown");
-        s.shell.row_action(RowAction::Watermark);
-        assert_eq!(
-            s.shell.toast.as_ref().map(|t| t.0.text.as_str()),
-            Some("Web service not available")
-        );
-    }
-
-    /// Camera, 19 Dec 2026: with the rear camera absent the fault banner stays up, and the
-    /// Photo/Lock/Mic toasts were hidden behind it. They now show under it.
-    #[test]
-    fn toast_shows_under_a_standing_fault() {
-        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
-        let t = Now {
-            mono_ms: 1000,
-            unix_s: 1_797_643_900,
-        };
-        s.shell.on_status(
-            &json!({"cameras": {"front": {"state": "ok"}, "rear": {"state": "absent"}}}),
-            t,
-        );
-        s.shell
-            .toast(Tone::Neutral, Icon::PhotoCamera, "Taking a photo");
-        let w = s.shell.driving_widgets();
-        let texts: Vec<String> = w
-            .iter()
-            .filter_map(|w| match &w.kind {
-                crate::widget::Kind::Text { text, .. } => Some(text.clone()),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            texts
-                .iter()
-                .any(|t| t.contains("Rear camera not connected")),
-            "{texts:?}"
-        );
-        assert!(
-            texts.iter().any(|t| t.contains("Taking a photo")),
-            "{texts:?}"
-        );
-    }
-
-    fn run(script: &str) -> Sim {
-        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
-        s.run(&crate::sim::parse_script(script).unwrap(), |_, _| {});
-        s
-    }
-
-    const READY: &str = r#"{"sd": {"state": "ok"}, "cameras": {"front": {"state": "ok"}, "rear": {"state": "absent"}}, "recording": {"state": "recording", "mode": "normal"}}"#;
-
-    #[test]
-    fn boot_screen_stays_until_recording_then_driving() {
-        let s = run("at 0 boot\nat 1000 status {\"sd\": {\"state\": \"ok\"}}");
-        assert!(s.shell.booting(), "not ready yet");
-        let mut s = run(&format!(
-            "at 0 boot\nat 1000 status {READY}\nat 1000 status {{\"wifi\": {{\"mode\": \"hotspot\"}}}}"
-        ));
-        s.advance(2_000);
-        assert!(s.shell.booting(), "shown at least BOOT_MIN_MS");
-        s.advance(3_100);
-        assert!(!s.shell.booting());
-        assert_eq!(*s.shell.screen(), Screen::Driving);
-    }
-
-    #[test]
-    fn boot_screen_waits_for_wifi_only_so_long() {
-        let mut s = run(&format!("at 0 boot\nat 1000 status {READY}"));
-        s.advance(11_000);
-        assert!(s.shell.booting());
-        s.advance(14_100);
-        assert!(!s.shell.booting());
-    }
-
-    #[test]
-    fn boot_screen_gives_up_without_status() {
-        let mut s = run("at 0 boot");
-        s.advance(29_000);
-        assert!(s.shell.booting());
-        s.advance(31_000);
-        assert!(!s.shell.booting());
-        assert!(s.shell.log.iter().any(|l| l.contains("(not ready)")));
-    }
-
-    #[test]
-    fn a_key_skips_the_boot_screen_and_does_nothing_else() {
-        let s = run("at 0 boot\nat 500 key k4");
-        assert!(!s.shell.booting());
-        assert_eq!(*s.shell.screen(), Screen::Driving, "Menu key not acted on");
-    }
-
-    #[test]
-    fn boot_steps_follow_the_status() {
-        use screens::Step;
-        let s = run("at 0 boot\nat 100 status {\"sd\": {\"state\": \"ok\"}}");
-        let (steps, progress, caption, ready) = s.shell.boot_view();
-        let st: Vec<Step> = steps.iter().map(|s| s.1).collect();
-        assert_eq!(
-            &st[..5],
-            &[Step::Done, Step::Done, Step::Done, Step::Done, Step::Now]
-        );
-        assert_eq!(st[7], Step::Later);
-        assert_eq!(caption, "Starting the camera");
-        assert_eq!(progress, 0.5);
-        assert!(!ready);
-    }
-
-    #[test]
-    fn d18_no_rear_off_option_anywhere() {
-        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
-        s.shell.refresh_powerd_settings();
-        for p in PAGES {
-            for (row, action) in s.shell.page_rows(p) {
-                let text = format!("{} {}", row.label, row.value).to_lowercase();
-                assert!(
-                    !(text.contains("rear") && text.contains("off")),
-                    "{p:?}: {text}"
-                );
-                // The only rear-related choice is what the screen shows (UI-4); recording of the
-                // rear camera is never a setting here.
-                if text.contains("rear") {
-                    assert!(
-                        matches!(action, RowAction::None | RowAction::ToggleView),
-                        "{p:?}: {text}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn d18_lost_rear_feed_is_a_fault() {
-        let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
-        for (state, expect) in [
-            ("no_signal", "no signal"),
-            ("absent", "not connected"),
-            ("error", "error"),
-        ] {
-            let now = Now {
-                mono_ms: s.t,
-                unix_s: crate::sim::T0_UNIX,
-            };
-            s.shell.on_status(
-                &json!({"cameras": {"front": {"state": "ok"}, "rear": {"state": state}},
-                        "thermal": {"step": 3, "step_name": "critical", "battery_c": 82.0,
-                                    "actions": ["screen_dim", "live_off", "downloads_paused", "fps_reduced"]}}),
-                now,
-            );
-            let b = s.shell.banner().expect("fault banner");
-            assert_eq!(b.tone, Tone::Red);
-            assert!(b.text.contains(expect), "{}", b.text);
-            assert_eq!(
-                s.shell.video(),
-                Some(VideoLayout::Front),
-                "no rear window without a feed"
-            );
-        }
-        // Heat alone never mentions the rear camera.
-        let now = Now {
-            mono_ms: s.t,
-            unix_s: crate::sim::T0_UNIX,
-        };
-        s.shell.on_status(
-            &json!({"cameras": {"front": {"state": "ok"}, "rear": {"state": "ok"}}}),
-            now,
-        );
-        let b = s.shell.banner().unwrap();
-        assert!(
-            b.text.starts_with("Too hot") && !b.text.to_lowercase().contains("rear"),
-            "{}",
-            b.text
-        );
-    }
-}
+mod tests;

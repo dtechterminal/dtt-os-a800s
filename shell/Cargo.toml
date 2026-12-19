@@ -45,7 +45,11 @@ stockbridge = { path = "../stockbridge", optional = true }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
 
 [build-dependencies]
-# Build-time rasterisation of Roboto glyphs and Material Symbols icons (PLAN §7 rule 4).
+# Build-time rasterisation of Roboto and Google Sans Flex glyphs and Material Symbols icons (PLAN §7 rule 4).
 ab_glyph = "0.2.33"
+# Coverage from the varied outlines (`build.rs` `raster_glyph`).
+ab_glyph_rasterizer = "0.1.10"
+# Advances and GPOS kerning of the Google Sans Flex instances (Two dots styles).
+rustybuzz = "0.20.1"
 svgtypes = "0.16.2"
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }

@@ -4,8 +4,8 @@
 use std::io;
 use std::path::Path;
 
-use crate::gfx::{H, W};
-use crate::screens::REAR_PIP;
+use crate::dots::{REAR_INSET, REAR_INSET_STOPPED};
+use crate::gfx::{H, Rect, W};
 use crate::shell::VideoLayout;
 use crate::sim::Panel;
 
@@ -36,13 +36,13 @@ fn front_px(x: i32, y: i32) -> [u8; 3] {
     [(70.0 + 20.0 * t) as u8, (100.0 + 20.0 * t) as u8, 60]
 }
 
-/// Stand-in for the rear picture: a darker road and a car.
-fn rear_px(x: i32, y: i32) -> [u8; 3] {
-    let (lx, ly) = (x - REAR_PIP.x, y - REAR_PIP.y);
-    if (90..166).contains(&lx) && (60..112).contains(&ly) {
+/// Stand-in for the rear picture in `r`: a darker road and a car.
+fn rear_px(r: Rect, x: i32, y: i32) -> [u8; 3] {
+    let (lx, ly) = ((x - r.x) * 284 / r.w, (y - r.y) * 160 / r.h);
+    if (100..184).contains(&lx) && (66..124).contains(&ly) {
         return [150, 40, 40];
     }
-    if ly < 50 {
+    if ly < 56 {
         [90, 105, 130]
     } else {
         [55, 55, 60]
@@ -56,20 +56,16 @@ pub fn write(panel: &Panel, video: VideoLayout, path: &Path) -> io::Result<()> {
     if panel.on {
         for y in 0..H {
             for x in 0..W {
+                let inside = |r: Rect| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
                 let base = match video {
                     VideoLayout::Off => [0, 0, 0],
                     VideoLayout::Front => front_px(x, y),
-                    VideoLayout::FrontRear => {
-                        if x >= REAR_PIP.x
-                            && x < REAR_PIP.right()
-                            && y >= REAR_PIP.y
-                            && y < REAR_PIP.bottom()
-                        {
-                            rear_px(x, y)
-                        } else {
-                            front_px(x, y)
-                        }
+                    VideoLayout::Rear => rear_px(Rect::screen(), x, y),
+                    VideoLayout::FrontRear if inside(REAR_INSET) => rear_px(REAR_INSET, x, y),
+                    VideoLayout::FrontRearHigh if inside(REAR_INSET_STOPPED) => {
+                        rear_px(REAR_INSET_STOPPED, x, y)
                     }
+                    VideoLayout::FrontRear | VideoLayout::FrontRearHigh => front_px(x, y),
                 };
                 let i = (y * W + x) as usize;
                 let o = panel.format.read(&panel.fb[i * bpp..i * bpp + bpp]);

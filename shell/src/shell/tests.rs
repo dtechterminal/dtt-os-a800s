@@ -1,0 +1,504 @@
+use super::*;
+use crate::dots::{self, Cam};
+use crate::gfx::PixelFormat;
+use crate::gfx::Rgba;
+use crate::sim::{Sim, Step};
+use crate::widget::Kind;
+
+const T: Now = Now {
+    mono_ms: 1000,
+    unix_s: 1_797_643_900,
+};
+
+/// Every line of text on the screen.
+fn texts(s: &Sim) -> Vec<String> {
+    s.shell
+        .build()
+        .0
+        .iter()
+        .filter_map(|w| match &w.kind {
+            Kind::Run { text, .. } | Kind::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has(s: &Sim, needle: &str) -> bool {
+    texts(s).iter().any(|t| t.contains(needle))
+}
+
+fn sent(s: &Sim, cmd: &str) -> bool {
+    s.fakes.borrow().commands.iter().any(|c| c == cmd)
+}
+
+fn press(s: &mut Sim, k: Key) {
+    let t = s.t;
+    s.run(&[(t, Step::Key(k, 100))], |_, _| {});
+}
+
+fn status(s: &mut Sim, v: Value) {
+    let now = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX + (s.t / 1000) as i64,
+    };
+    s.shell.on_status(&v, now);
+}
+
+fn recording(s: &mut Sim, rear: &str, speed: f64) {
+    status(
+        s,
+        json!({
+            "recording": {"state": "recording", "mode": "normal", "audio": true, "since": "2026-12-18T08:30:00Z"},
+            "cameras": {"front": {"state": "ok", "resolution": "2160p"}, "rear": {"state": rear, "resolution": "1080p"}},
+            "sd": {"state": "ok", "total_bytes": 128_000_000_000u64, "free_bytes": 48_640_000_000u64},
+            "gps": {"fix": "3d", "speed_mps": speed},
+            "thermal": {"step": 0, "step_name": "normal", "battery_c": 41.0, "actions": []}
+        }),
+    );
+    s.advance(s.t + 1000);
+}
+
+/// The sections stockbridge publishes on the camera in Phase 1 (stockbridge tests and the
+/// camera, 19 Dec 2026): what is not known is left out, never shown as a default.
+#[test]
+fn phase1_sections_from_stockbridge() {
+    let st = Settings {
+        driving_view: DrivingView::Clock,
+        ..Settings::default()
+    };
+    let mut s = Sim::new(PixelFormat::Argb4444, st);
+    s.shell.on_status(
+        &json!({
+            "recording": {"state": "recording", "since": "2026-12-19T01:30:32Z", "mode": "normal"},
+            "cameras": {"front": {"state": "ok", "resolution": "2160p", "fps": 30}, "rear": {"state": "absent"}},
+            "sd": {"state": "ok", "total_bytes": 128_145_489_920u64, "free_bytes": 29_407_051_776u64},
+            "gps": {"fix": "2d", "speed_mps": 0.0, "lat": 12.9, "lon": 77.7},
+            "thermal": {"step": 0, "step_name": "normal", "battery_c": 46.0, "soc_c": 81.0, "actions": []},
+            "power": {"source": "usb", "acc": false, "battery": {"mv": 4070, "charging": false, "pct": 81}},
+            "wifi": {"mode": "home", "hotspot": {"ssid": "DTT-A800S-7F2C", "state": "down"},
+                     "home": {"configured": true, "connected": true, "ssid": "dtt-lab", "ip": "10.85.62.195"}}
+        }),
+        T,
+    );
+    // Clock and speed are sampled once a second.
+    s.shell.on_timer(Now {
+        mono_ms: 2000,
+        unix_s: 1_797_643_901,
+    });
+    assert_eq!(s.shell.clock.as_deref(), Some("01:31"));
+    assert_eq!(s.shell.shown_speed, Some(0.0));
+    assert_eq!(clock_text(1_000), None, "an unset clock shows no time");
+    // Stopped: card and heat in the band, the trip since recording started.
+    assert_eq!(s.shell.mode(), Mode::Stopped);
+    assert!(has(&s, "77%"), "{:?}", texts(&s));
+    assert!(has(&s, "46°"));
+    assert!(has(&s, "1 min · 0 saved"), "{:?}", texts(&s));
+    // The dots: front recording, rear not.
+    assert_eq!(s.shell.cams(), [Cam::Recording, Cam::Off]);
+    // The menu says what is true; the microphone is not known in Phase 1, so not shown.
+    s.shell.cam_settings = Value::Null;
+    let root = s.shell.menu(Menu::Root);
+    let lines = |i: usize| match &root.cols[i].as_ref().unwrap().0.body {
+        dots::Body::Lines(l) => l.clone(),
+        b => panic!("{b:?}"),
+    };
+    assert_eq!(lines(0), ["Front 2160p", "Rear not connected"]);
+    assert_eq!(lines(1), ["Pair a phone", "Home Wi-Fi"]);
+    assert_eq!(lines(2), ["Card 77%", "Heat 46°", "GPS fix"]);
+    // Facts pages.
+    s.shell.push(Screen::Info(Info::Power));
+    assert!(has(&s, "Power from USB."));
+    assert!(has(&s, "Battery 81 %, 4.07 V"));
+    assert!(!has(&s, "arked"), "parking is not known in Phase 1");
+    assert!(has(&s, "Heat normal · 46° camera · 81° chip"));
+    s.shell.set_top(Screen::Info(Info::Card));
+    assert!(has(&s, "77% full · 29.4 GB free of 128.1 GB"));
+    s.shell.set_top(Screen::Wifi {
+        show_password: false,
+    });
+    assert!(has(&s, "DTT-A800S-7F2C"));
+    assert!(has(&s, "On home Wi-Fi dtt-lab, connected"));
+    assert!(has(&s, "Address 10.85.62.195"));
+    assert!(has(&s, "Password hidden"));
+}
+
+#[test]
+fn moving_every_key_saves_and_stopping_brings_the_keys() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 13.9);
+    assert_eq!(s.shell.mode(), Mode::Moving);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRear);
+    assert!(has(&s, "50"), "speed in Live view: {:?}", texts(&s));
+    assert!(!has(&s, "MENU"), "no key words while moving");
+    press(&mut s, Key::K4);
+    assert!(sent(&s, "Recorderd mark"));
+    assert!(has(&s, "SAVED"));
+    assert!(has(&s, " · the current clip"));
+    assert_eq!(s.shell.build().1, dots::WORDS, "the white field");
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    // The recorder's own report of the same mark is not a second one.
+    let now = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX + (s.t / 1000) as i64,
+    };
+    s.shell.on_event(&json!({"kind": "moment_marked"}), now);
+    assert_eq!(s.shell.saved.len(), 1);
+    s.advance(s.t + 2_100);
+    assert!(!has(&s, "SAVED"), "2 s, then back");
+    // Standing still for 3 s: stopped, with the live picture and the keys.
+    status(&mut s, json!({"gps": {"fix": "3d", "speed_mps": 0.3}}));
+    s.advance(s.t + 2_000);
+    assert_eq!(s.shell.mode(), Mode::Moving);
+    s.advance(s.t + 2_000);
+    assert_eq!(s.shell.mode(), Mode::Stopped);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRearHigh);
+    for w in ["PHOTO", "SAVE", "MIC", "MENU", "REAR"] {
+        assert!(has(&s, w), "{w}: {:?}", texts(&s));
+    }
+    // Without the live picture: the trip with the saved moment.
+    s.shell.settings.driving_view = DrivingView::Clock;
+    s.shell.render();
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    for w in ["THIS TRIP", "1 saved", "SAVED "] {
+        assert!(has(&s, w), "{w}: {:?}", texts(&s));
+    }
+    s.shell.settings.driving_view = DrivingView::Live;
+    press(&mut s, Key::K1);
+    assert!(sent(&s, "Recorderd photo"));
+    assert!(has(&s, "taking"));
+    press(&mut s, Key::K4);
+    assert_eq!(*s.shell.screen(), Screen::Menu(Menu::Root));
+    // Moving again closes the menu.
+    status(&mut s, json!({"gps": {"fix": "3d", "speed_mps": 12.0}}));
+    s.advance(s.t + 1_000);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+}
+
+#[test]
+fn the_chosen_view_while_moving() {
+    for (view, video, bg) in [
+        (DrivingView::Speed, VideoLayout::Off, dots::GROUND),
+        (DrivingView::Clock, VideoLayout::Off, dots::GROUND),
+        (DrivingView::Live, VideoLayout::Front, Rgba::CLEAR),
+    ] {
+        let st = Settings {
+            driving_view: view,
+            ..Settings::default()
+        };
+        let mut s = Sim::new(PixelFormat::Argb4444, st);
+        recording(&mut s, "absent", 20.0);
+        assert_eq!(s.fakes.borrow().video, video, "{view:?}");
+        assert_eq!(s.shell.build().1, bg, "{view:?}");
+        if view != DrivingView::Live {
+            assert!(has(&s, "REAR CAMERA NOT RECORDING"), "{view:?}");
+        }
+    }
+    // Off: the panel is off, and a key still saves the moment.
+    let st = Settings {
+        driving_view: DrivingView::Off,
+        ..Settings::default()
+    };
+    let mut s = Sim::new(PixelFormat::Argb4444, st);
+    recording(&mut s, "ok", 20.0);
+    assert!(!s.panel.borrow().on);
+    press(&mut s, Key::K2);
+    assert!(sent(&s, "Recorderd mark"));
+    assert!(s.panel.borrow().on, "the SAVED field shows");
+    s.advance(s.t + 2_100);
+    assert!(!s.panel.borrow().on);
+}
+
+#[test]
+fn heat_takes_the_screen_and_never_pauses_a_camera() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    status(
+        &mut s,
+        json!({"thermal": {"step": 3, "step_name": "critical", "battery_c": 82.0,
+                "actions": ["screen_dim", "live_off", "downloads_paused", "fps_reduced"]}}),
+    );
+    assert_eq!(s.shell.build().1, dots::HEAT);
+    assert!(has(&s, "HOT 82°"));
+    assert!(has(&s, "Frame rate lowered. Recording goes on."));
+    for t in texts(&s) {
+        assert!(
+            !t.to_lowercase().contains("rear") && !t.contains("PAUSE"),
+            "{t}"
+        );
+    }
+    assert_eq!(s.shell.cams(), [Cam::Lowered, Cam::Lowered]);
+    assert!(s.panel.borrow().dim);
+    s.advance(s.t + 4_100);
+    assert_ne!(s.shell.build().1, dots::HEAT, "4 s, then back");
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off, "live view off");
+}
+
+#[test]
+fn not_recording_until_a_key_and_again_for_a_new_reason() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    status(&mut s, json!({"sd": {"state": "error"}}));
+    assert!(has(&s, "NOT RECORDING"));
+    assert!(has(&s, "Card error"));
+    press(&mut s, Key::K2);
+    assert!(!has(&s, "NOT RECORDING"));
+    assert!(!sent(&s, "Recorderd mark"), "the key only dismisses");
+    status(&mut s, json!({"sd": {"state": "error"}}));
+    assert!(!has(&s, "NOT RECORDING"), "the same reason stays dismissed");
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    assert!(has(&s, "No card"));
+}
+
+#[test]
+fn parked_has_guard_and_menu() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    status(
+        &mut s,
+        json!({"power": {"source": "battery", "acc": false, "parking": true, "battery": {"mv": 4000}}}),
+    );
+    assert_eq!(s.shell.mode(), Mode::Parked);
+    assert!(has(&s, "PARKED"));
+    assert!(has(&s, "Parking guard: on · off after 24 h"));
+    press(&mut s, Key::K3);
+    assert!(sent(&s, "Powerd set parking.enabled false"));
+    assert!(has(&s, "Parking guard: off"));
+    s.advance(s.t + 31_000);
+    assert!(!s.panel.borrow().on, "dark again after 30 s");
+}
+
+/// Camera › More › On the video: the logo key switches camweb's watermark and the speed key
+/// cycles the two camweb stamps, both taken by cardv at its next start (R4: never a restart);
+/// there is no TIME column (no backend), and without camweb the columns say so and do nothing.
+#[test]
+fn on_the_video_logo_and_speed() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    for k in [Key::K4, Key::K1, Key::K3] {
+        press(&mut s, k);
+    }
+    assert!(*s.shell.screen() == Screen::Menu(Menu::CameraMore));
+    press(&mut s, Key::K2);
+    assert!(*s.shell.screen() == Screen::Menu(Menu::OnVideo));
+    let cols = s.shell.menu(Menu::OnVideo).cols;
+    let words: Vec<_> = cols
+        .iter()
+        .map(|c| c.as_ref().map(|c| c.0.word.clone()))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            Some("LOGO".into()),
+            Some("SPEED".into()),
+            None,
+            Some("BACK".into())
+        ]
+    );
+    let logo = &cols[0].as_ref().expect("logo").0;
+    assert_eq!(logo.chosen.as_deref(), Some("ON"));
+    let speed = &cols[1].as_ref().expect("speed").0;
+    assert!(matches!(&speed.body, dots::Body::Options(_, 1)), "Speed");
+    // Speed → Speed + place → Place → Off.
+    for (speed, place) in [("ON", "ON"), ("OFF", "ON"), ("OFF", "OFF")] {
+        press(&mut s, Key::K2);
+        let f = s.fakes.borrow();
+        assert_eq!(
+            (f.cam["SpeedStamp"].as_str(), f.cam["GpsStamp"].as_str()),
+            (Some(speed), Some(place))
+        );
+    }
+    let speed = &s.shell.menu(Menu::OnVideo).cols[1]
+        .clone()
+        .expect("speed")
+        .0;
+    assert_eq!(speed.status.as_deref(), Some("OFF"));
+    // cardv takes the stamps and the logo at its next start (R4): the band says so.
+    assert!(has(&s, "AT NEXT START"));
+    // The logo: one press, stored for the next start; no recorder restart anywhere.
+    press(&mut s, Key::K1);
+    assert!(!s.fakes.borrow().watermark);
+    assert!(sent(&s, "Camweb watermark off"));
+    assert!(*s.shell.screen() == Screen::Menu(Menu::OnVideo));
+    assert!(
+        !s.fakes
+            .borrow()
+            .commands
+            .iter()
+            .any(|c| c.contains("restart")),
+        "nothing restarts cardv"
+    );
+    let logo = &s.shell.menu(Menu::OnVideo).cols[0].clone().expect("logo").0;
+    assert_eq!(
+        (logo.chosen.as_deref(), logo.status.as_deref()),
+        (None, Some("OFF"))
+    );
+    // Without camweb.
+    s.fakes.borrow_mut().down.push(Service::Camweb);
+    press(&mut s, Key::K4);
+    press(&mut s, Key::K2);
+    let cols = s.shell.menu(Menu::OnVideo).cols;
+    for c in cols.iter().take(2) {
+        let (c, a) = c.as_ref().expect("column");
+        assert_eq!(c.body, dots::Body::Lines(vec!["Not available".into()]));
+        assert_eq!(*a, Act::None);
+    }
+}
+
+fn run(script: &str) -> Sim {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    s.run(&crate::sim::parse_script(script).unwrap(), |_, _| {});
+    s
+}
+
+const READY: &str = r#"{"sd": {"state": "ok"}, "cameras": {"front": {"state": "ok"}, "rear": {"state": "absent"}}, "recording": {"state": "recording", "mode": "normal"}}"#;
+
+#[test]
+fn boot_screen_stays_until_recording_then_the_start_check() {
+    let s = run("at 0 boot\nat 1000 status {\"sd\": {\"state\": \"ok\"}}");
+    assert!(s.shell.booting(), "not ready yet");
+    let mut s = run(&format!(
+        "at 0 boot\nat 1000 status {READY}\nat 1000 status {{\"wifi\": {{\"mode\": \"hotspot\"}}}}"
+    ));
+    s.advance(2_000);
+    assert!(s.shell.booting(), "shown at least BOOT_MIN_MS");
+    s.advance(3_100);
+    assert!(!s.shell.booting());
+    assert_eq!(s.shell.mode(), Mode::Start);
+    assert!(has(&s, "READY"));
+    assert!(has(&s, "While moving, any key saves the moment."));
+    s.advance(13_200);
+    assert_eq!(
+        s.shell.mode(),
+        Mode::Stopped,
+        "the start check ends by itself"
+    );
+}
+
+#[test]
+fn boot_screen_waits_for_wifi_only_so_long() {
+    let mut s = run(&format!("at 0 boot\nat 1000 status {READY}"));
+    s.advance(11_000);
+    assert!(s.shell.booting());
+    s.advance(14_100);
+    assert!(!s.shell.booting());
+}
+
+#[test]
+fn boot_screen_gives_up_without_status() {
+    let mut s = run("at 0 boot");
+    s.advance(29_000);
+    assert!(s.shell.booting());
+    s.advance(31_000);
+    assert!(!s.shell.booting());
+    assert!(s.shell.log.iter().any(|l| l.contains("(not ready)")));
+}
+
+#[test]
+fn a_key_skips_the_boot_screen_and_the_start_check_and_does_nothing_else() {
+    let mut s = run("at 0 boot\nat 500 key k4");
+    assert!(!s.shell.booting());
+    assert_eq!(s.shell.mode(), Mode::Start);
+    press(&mut s, Key::K4);
+    assert_eq!(s.shell.mode(), Mode::Stopped);
+    assert_eq!(*s.shell.screen(), Screen::Home, "Menu key not acted on");
+}
+
+#[test]
+fn boot_steps_follow_the_status() {
+    use crate::screens::Step;
+    let s = run("at 0 boot\nat 100 status {\"sd\": {\"state\": \"ok\"}}");
+    let (steps, progress, caption, ready) = s.shell.boot_view();
+    let st: Vec<Step> = steps.iter().map(|s| s.1).collect();
+    assert_eq!(
+        &st[..5],
+        &[Step::Done, Step::Done, Step::Done, Step::Done, Step::Now]
+    );
+    assert_eq!(st[7], Step::Later);
+    assert_eq!(caption, "Starting the camera");
+    assert_eq!(progress, 0.5);
+    assert!(!ready);
+}
+
+const MENUS: [Menu; 13] = [
+    Menu::Root,
+    Menu::Camera,
+    Menu::Front,
+    Menu::CameraMore,
+    Menu::OnVideo,
+    Menu::Parking,
+    Menu::ParkingMore,
+    Menu::Phone,
+    Menu::PhoneMore,
+    Menu::Device,
+    Menu::Display,
+    Menu::DeviceMore,
+    Menu::DeviceTools,
+];
+
+#[test]
+fn d18_no_rear_off_option_anywhere() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    s.shell.refresh_powerd_settings();
+    s.shell.refresh_cam_settings();
+    for m in MENUS {
+        for (c, act) in s.shell.menu(m).cols.iter().flatten() {
+            let body = match &c.body {
+                dots::Body::Lines(l) | dots::Body::Options(l, _) => l.join(" "),
+                dots::Body::Value(v) => v.clone(),
+                dots::Body::None => String::new(),
+            };
+            let text = format!("{} {body}", c.word).to_lowercase();
+            assert!(
+                !(text.contains("rear") && text.contains("off")),
+                "{m:?}: {text}"
+            );
+            // Nothing about the rear camera does anything but open a menu.
+            if text.contains("rear") {
+                assert!(matches!(act, Act::None | Act::Open(_)), "{m:?}: {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn d18_lost_rear_feed_is_a_fault() {
+    for (state, expect) in [
+        ("no_signal", "no signal"),
+        ("absent", "not connected"),
+        ("error", "error"),
+    ] {
+        let st = Settings {
+            driving_view: DrivingView::Clock,
+            ..Settings::default()
+        };
+        let mut s = Sim::new(PixelFormat::Argb4444, st);
+        recording(&mut s, state, 0.0);
+        assert_eq!(
+            s.shell.cams()[1],
+            Cam::Off,
+            "{state}: the rear dot is a ring"
+        );
+        assert!(s.shell.rear_text().contains(expect), "{state}");
+        recording(&mut s, state, 20.0);
+        assert!(has(&s, "REAR CAMERA NOT RECORDING"), "{state}");
+        // Live view without a rear feed asks for no rear window.
+        s.shell.settings.driving_view = DrivingView::Live;
+        s.shell.render();
+        assert_eq!(s.fakes.borrow().video, VideoLayout::Front, "{state}");
+    }
+}
+
+#[test]
+fn the_board_words_fit_their_columns() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    s.shell.refresh_powerd_settings();
+    s.shell.refresh_cam_settings();
+    for m in MENUS {
+        for (c, _) in s.shell.menu(m).cols.iter().flatten() {
+            let w = dots::width(crate::assets::Font::Key50, &c.word);
+            assert!(w <= dots::COL_W - 48, "{m:?} {}: {w}", c.word);
+        }
+    }
+}

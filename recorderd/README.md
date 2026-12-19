@@ -185,7 +185,7 @@ One command per line (≤ 256 bytes), one JSON line back: `{"ok":true,…}` or
 | `photo` | `{"ok":true,"clip_id":…}`; JPEG from both cameras into `Photo/<Camera>` |
 | `mark` | `{"ok":true,"moment_id":…,"clip_ids_pending":true}`; 30 s before and after |
 | `mic on` / `mic off` | the `audio` setting; takes effect from the next clip |
-| `video front+rear` / `video front` / `video off` | what the screen's video layer shows (rear picture-in-picture at CONTRACTS "Rear picture-in-picture"); recording is unaffected |
+| `video front+rear` / `video front+rear-high` / `video front` / `video rear` / `video off` | what the screen's video layer shows (the rear picture at CONTRACTS "Rear picture-in-picture"); recording is unaffected |
 
 recorderd publishes only `recording`, `cameras`, `sd` and `gps`; `power` and `thermal` are
 powerd's.

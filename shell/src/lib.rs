@@ -1,12 +1,15 @@
 //! `shell`: the camera display of DTT OS for the 70mai A800S (PLAN §5, §7).
 //!
-//! Layers, top down: [`shell::Shell`] (navigation, keys, redraw policy) → [`screens`] (layouts
-//! as widget lists) → [`widget::Compositor`] (damage tracking) → [`gfx`] (CPU drawing) →
-//! a [`shell::Display`] (the Linux frame buffer in [`device`], or the simulator's memory panel
+//! Layers, top down: [`shell::Shell`] (navigation, keys, redraw policy) → [`dots`] (the Two
+//! dots screens as widget lists; [`screens`] for the boot screen) → [`widget::Compositor`]
+//! (damage tracking) → [`gfx`] (CPU drawing) → a [`shell::Display`] (the Linux frame buffer in [`device`], or the simulator's memory panel
 //! in [`sim`]). Everything that talks to other services goes through [`shell::Ctl`].
 
 pub mod assets;
 pub mod device;
+pub mod dots;
+#[cfg(feature = "sim")]
+pub mod gallery;
 pub mod gfx;
 pub mod input;
 #[cfg(feature = "sim")]

@@ -1,7 +1,7 @@
 //! Glyphs and icons pre-rendered by `build.rs` (PLAN §7 rule 4).
 
-/// One pre-rendered glyph: an 8-bit coverage bitmap placed relative to the pen position on the
-/// baseline.
+/// One pre-rendered glyph: an 8-bit coverage bitmap, run-length coded (`build.rs`
+/// `rle_encode`), placed relative to the pen position on the baseline.
 #[derive(Debug)]
 pub struct Glyph {
     /// The character.
@@ -9,26 +9,28 @@ pub struct Glyph {
     /// Horizontal advance in pixels.
     pub adv: f32,
     /// Bitmap left edge relative to the pen.
-    pub x0: i32,
+    pub x0: i16,
     /// Bitmap top edge relative to the baseline (negative is above).
-    pub y0: i32,
+    pub y0: i16,
     /// Bitmap width.
-    pub w: u32,
+    pub w: u16,
     /// Bitmap height.
-    pub h: u32,
-    /// Offset of the bitmap in [`BLOB`].
-    pub off: usize,
+    pub h: u16,
+    /// Offset of the coded bitmap in [`BLOB`].
+    pub off: u32,
+    /// Length of the coded bitmap in bytes.
+    pub len: u32,
 }
 
-/// A kerning pair (pixels, usually negative).
+/// A kerning pair between two Latin-1 characters.
 #[derive(Debug)]
 pub struct Kern {
     /// Left character.
-    pub a: char,
+    pub a: u8,
     /// Right character.
-    pub b: char,
-    /// Adjustment in pixels.
-    pub k: f32,
+    pub b: u8,
+    /// Adjustment in 1/64 pixels (usually negative).
+    pub k: i16,
 }
 
 /// One text style: a font file at one pixel size.
@@ -40,9 +42,11 @@ pub struct FontData {
     pub ascent: f32,
     /// Descent in pixels (negative).
     pub descent: f32,
+    /// Letter spacing in pixels, added after every character (CSS `letter-spacing`).
+    pub track: f32,
     /// Glyphs sorted by character.
     pub glyphs: &'static [Glyph],
-    /// Kerning pairs.
+    /// Kerning pairs, sorted by `(a, b)`.
     pub kerns: &'static [Kern],
 }
 
@@ -77,20 +81,19 @@ impl FontData {
 
     /// Kerning between two characters.
     pub fn kern(&self, a: char, b: char) -> f32 {
-        if self.kerns.is_empty() {
+        let (Ok(a), Ok(b)) = (u8::try_from(a), u8::try_from(b)) else {
             return 0.0;
-        }
+        };
         self.kerns
-            .iter()
-            .find(|k| k.a == a && k.b == b)
-            .map_or(0.0, |k| k.k)
+            .binary_search_by(|k| (k.a, k.b).cmp(&(a, b)))
+            .map_or(0.0, |i| f32::from(self.kerns[i].k) / 64.0)
     }
 }
 
 impl Glyph {
-    /// The coverage bitmap (`w * h` bytes).
-    pub fn bitmap(&self) -> &'static [u8] {
-        &BLOB[self.off..self.off + (self.w * self.h) as usize]
+    /// The run-length coded coverage bitmap ([`crate::gfx::Canvas::blit_rle`]).
+    pub fn rle(&self) -> &'static [u8] {
+        &BLOB[self.off as usize..(self.off + self.len) as usize]
     }
 }
 

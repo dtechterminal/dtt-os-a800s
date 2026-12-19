@@ -312,16 +312,51 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
                 .iter()
                 .find(|st| st.prop == id)
                 .expect("validated above");
-            s.dev
-                .nv_set(0, &format!("Camera.Menu.{}", st.store), &val)
-                .map_err(|e| super::http::internal(format!("nvconf: {e}")))?;
-            if let Err(e) = s.dev.fifo(&format!("MenuSet {}={val}", st.prop)) {
-                log(&format!("settings: MenuSet {}: {e}", st.prop));
-            }
+            apply_setting(s, st, &val).map_err(super::http::internal)?;
         }
         applied.insert(id.into(), "live".into());
     }
     ok(&json!({ "applied": applied }))
+}
+
+/// Stores a validated camera setting in nvconf and tells cardv (`MenuSet`).
+fn apply_setting(s: &AppState, st: &Setting, val: &str) -> Result<(), String> {
+    s.dev
+        .nv_set(0, &format!("Camera.Menu.{}", st.store), val)
+        .map_err(|e| format!("nvconf: {e}"))?;
+    if let Err(e) = s.dev.fifo(&format!("MenuSet {}={val}", st.prop)) {
+        log(&format!("settings: MenuSet {}: {e}", st.prop));
+    }
+    Ok(())
+}
+
+/// The camera settings' current values, for the camera's own display (ctl `settings`).
+pub fn setting_values(s: &AppState) -> Result<Map<String, Value>, String> {
+    let dump = s.dev.nv_dump(0).map_err(|e| format!("nvconf: {e}"))?;
+    let mut values = Map::new();
+    for st in &s.settings {
+        if let Some(v) = dump.get(&format!("Camera.Menu.{}", st.store)) {
+            values.insert(st.prop.into(), v.clone().into());
+        }
+    }
+    Ok(values)
+}
+
+/// One camera setting from the camera's own display (ctl `setting <id> <value>`), validated as
+/// `PATCH /api/v1/settings` validates it. Errors are the API codes.
+pub fn set_one(s: &AppState, id: &str, val: &str) -> Result<(), &'static str> {
+    let st = s
+        .settings
+        .iter()
+        .find(|st| st.prop == id)
+        .ok_or("unknown_setting")?;
+    if !st.allows(val) {
+        return Err("invalid_value");
+    }
+    apply_setting(s, st, val).map_err(|e| {
+        log(&format!("settings: {e}"));
+        "internal"
+    })
 }
 
 // ----------------------------------------------------------------- actions

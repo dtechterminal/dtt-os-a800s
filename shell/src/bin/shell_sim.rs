@@ -5,11 +5,14 @@
 //! shell-sim --uboot-logo OUT.jpg
 //! shell-sim --misc-pictures DIR
 //! shell-sim --watermarks DIR
+//! shell-sim --dots-gallery DIR
 //! ```
 //!
 //! `--uboot-logo` writes the power-on logo U-Boot shows from MISC (`os/board/a800s/misc/`);
 //! `--misc-pictures` writes it and the update pictures under their MISC file names;
-//! `--watermarks` writes the clip watermark bitmaps (`DIR/dtt`, `DIR/off`).
+//! `--watermarks` writes the clip watermark bitmaps (`DIR/dtt`, `DIR/off`);
+//! `--dots-gallery` writes the 19 Two dots boards with their own sample values, as RGBA overlays,
+//! for comparing with the design.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,6 +26,20 @@ fn main() -> ExitCode {
     if args.len() == 2 && args[0] == "--uboot-logo" {
         return match shell::png_out::uboot_logo(std::path::Path::new(&args[1])) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{}: {e}", args[1]);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.len() == 2 && args[0] == "--dots-gallery" {
+        return match shell::gallery::write_all(std::path::Path::new(&args[1])) {
+            Ok(files) => {
+                for f in files {
+                    println!("{}", f.display());
+                }
+                ExitCode::SUCCESS
+            }
             Err(e) => {
                 eprintln!("{}: {e}", args[1]);
                 ExitCode::FAILURE
