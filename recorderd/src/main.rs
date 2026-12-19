@@ -11,6 +11,7 @@
 //!               [--impact SECONDS:G]... [--power-loss SECONDS]
 //! recorderd recover --sd DIR
 //! recorderd verify-log --data DIR
+//! recorderd call --socket PATH '{"op":"status"}' [--out FILE]
 //! recorderd mi-probe [--lib DIR] [--sys-init]      (feature `sigmastar`, read-only)
 //! recorderd hw-test [--seconds N] [--out DIR] [--lib DIR] [--no-iq] [--no-osd] [--no-jpeg]
 //!                   [--no-mic]                                      (feature `sigmastar`)
@@ -38,6 +39,8 @@ fn usage() -> ExitCode {
                      [--capacity-mb N] [--impact SECONDS:G]... [--power-loss SECONDS]\n\
          recover     run the boot-time recovery on a card: --sd DIR\n\
          verify-log  check the activity log: --data DIR\n\
+         call        one framed socket request, response JSON to stdout, a binary body to\n\
+                     --out FILE: --socket PATH '{{\"op\":\"status\"}}' [--out FILE]\n\
          mi-probe    (sigmastar builds) read-only check of the MI structures: [--lib DIR]\n\
          hw-test     (sigmastar builds) bench capture of every stream, cardv stopped:\n\
                      [--seconds N] [--out DIR] [--no-iq]\n\
@@ -178,6 +181,7 @@ fn main() -> ExitCode {
                 .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default())),
             None => return usage(),
         },
+        "call" => call(&a),
         "verify-log" => match a.value("--data") {
             Some(d) => {
                 let data = PathBuf::from(d);
@@ -202,6 +206,54 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `call`: one request in framed mode (the bench client; there is no socket tool on the camera).
+/// The JSON request is the argument that is not a flag or a flag's value.
+fn call(a: &Args) -> std::io::Result<()> {
+    use recorderd::ipc::{K_BLOB, K_REQUEST, K_RESPONSE, read_frame, write_frame};
+    let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, m.to_owned());
+    let socket = a
+        .value("--socket")
+        .unwrap_or_else(|| "/tmp/recorderd.sock".into());
+    let out = a.value("--out");
+    let req =
+        a.0.iter()
+            .enumerate()
+            .find(|(i, x)| {
+                !x.starts_with("--")
+                    && (*i == 0 || !matches!(a.0[i - 1].as_str(), "--socket" | "--out"))
+            })
+            .map(|(_, x)| x.clone())
+            .ok_or_else(|| bad("a JSON request is required"))?;
+    serde_json::from_str::<serde_json::Value>(&req).map_err(|e| bad(&format!("request: {e}")))?;
+    let mut s = std::os::unix::net::UnixStream::connect(&socket)?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
+    write_frame(&mut s, K_REQUEST, req.as_bytes())?;
+    let Some((kind, payload)) = read_frame(&mut s)? else {
+        return Err(bad("no response"));
+    };
+    if kind != K_RESPONSE {
+        return Err(bad(&format!("unexpected frame kind {kind:#x}")));
+    }
+    println!("{}", String::from_utf8_lossy(&payload));
+    let resp: serde_json::Value = serde_json::from_slice(&payload).unwrap_or_default();
+    if resp
+        .get("length")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        > 0
+        && let Some((K_BLOB, body)) = read_frame(&mut s)?
+    {
+        match out {
+            Some(f) => std::fs::write(&f, &body)?,
+            None => eprintln!(
+                "recorderd call: {} byte body not saved (no --out)",
+                body.len()
+            ),
+        }
+    }
+    Ok(())
 }
 
 fn sim(a: &Args) -> std::io::Result<()> {
