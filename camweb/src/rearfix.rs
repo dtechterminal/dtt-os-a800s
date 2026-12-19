@@ -310,42 +310,61 @@ fn mounted(sd: &Path) -> bool {
         .any(|l| l.split_whitespace().nth(1).is_some_and(|p| p == want))
 }
 
-/// `camweb rearfix [--sd DIR]`: the card-side fix as its own service. camweb's own user
-/// cannot write the card (the stock recorder mounts it root-only), so the supervisor runs
-/// this mode as user `sdfix` with CAP_DAC_OVERRIDE and CAP_FOWNER only, and no network.
-/// Runs at idle I/O priority: 30 s after start, then every minute.
+/// One pass when the card is mounted, logged. False when it is not mounted.
+fn pass(sd: &Path, seen: &mut Seen) -> bool {
+    if !mounted(sd) {
+        seen.clear();
+        return false;
+    }
+    let (fixed, failed, err) = scan(sd, seen);
+    if fixed > 0 {
+        crate::logx::log(&format!("rearfix: {fixed} rear clip(s) fixed"));
+    }
+    if let Some(e) = err {
+        crate::logx::log(&format!(
+            "rearfix: {failed} rear clip(s) failed, first: {e}"
+        ));
+    }
+    true
+}
+
+/// `camweb rearfix [--once] [--sd DIR]`: the card-side fix as its own service. camweb's own
+/// user cannot write the card (the stock recorder mounts it root-only), so the supervisor
+/// runs this mode as user `sdfix` with CAP_DAC_OVERRIDE and CAP_FOWNER only, and no network.
+/// Runs at idle I/O priority. With `--once` (the shipped services.toml: a oneshot the
+/// supervisor starts once per boot, after recording has settled) it makes one pass and exits
+/// 0, also when no card is mounted; without it, 30 s after start, then every minute.
 pub fn run(args: &[String]) -> std::process::ExitCode {
     let mut sd = std::path::PathBuf::from("/mnt/mmc");
+    let mut once = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match (a.as_str(), it.clone().next()) {
+            ("--once", _) => once = true,
             ("--sd", Some(v)) => {
                 sd = v.into();
                 it.next();
             }
             _ => {
-                eprintln!("usage: camweb rearfix [--sd DIR]");
+                eprintln!("usage: camweb rearfix [--once] [--sd DIR]");
                 return std::process::ExitCode::from(2);
             }
         }
     }
     let _io = crate::v1::files::IdleIo::enter();
-    std::thread::sleep(FIRST_SCAN);
     let mut seen = Seen::new();
-    loop {
-        if mounted(&sd) {
-            let (fixed, failed, err) = scan(&sd, &mut seen);
-            if fixed > 0 {
-                crate::logx::log(&format!("rearfix: {fixed} rear clip(s) fixed"));
-            }
-            if let Some(e) = err {
-                crate::logx::log(&format!(
-                    "rearfix: {failed} rear clip(s) failed, first: {e}"
-                ));
-            }
-        } else {
-            seen.clear();
+    if once {
+        if !pass(&sd, &mut seen) {
+            crate::logx::log(&format!(
+                "rearfix: {} not mounted, nothing to do",
+                sd.display()
+            ));
         }
+        return std::process::ExitCode::SUCCESS;
+    }
+    std::thread::sleep(FIRST_SCAN);
+    loop {
+        pass(&sd, &mut seen);
         std::thread::sleep(PERIOD);
     }
 }
@@ -483,6 +502,22 @@ mod tests {
         let p = tmp("keep", &orig);
         assert_eq!(hide_disabled_video_tracks(&p).unwrap(), 0);
         assert_eq!(std::fs::read(&p).unwrap(), orig);
+    }
+
+    #[test]
+    fn once_without_a_card_exits_at_once() {
+        // The oneshot service: one pass, exit 0 even with nothing mounted; no 30 s wait.
+        let d = std::env::temp_dir().join(format!("rearfix-once-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let t = std::time::Instant::now();
+        let args = ["--once".to_string(), "--sd".into(), d.display().to_string()];
+        assert_eq!(run(&args), std::process::ExitCode::SUCCESS);
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            run(&["--bogus".to_string()]),
+            std::process::ExitCode::from(2)
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

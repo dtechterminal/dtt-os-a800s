@@ -34,7 +34,8 @@ pub enum Exit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// Not started yet (or asked to start): starts when its `after` list is up.
+    /// Not started yet (or asked to start): starts when its `after` list is up, and for a
+    /// first start also its `wait_for_file` and `start_delay_s` (see [`Service`]).
     Waiting,
     Running {
         pid: u32,
@@ -49,7 +50,8 @@ pub enum State {
         restart: bool,
         killed: bool,
     },
-    /// Stopped on request, or `restart = never` and it exited.
+    /// Stopped on request, or `restart = never` and it exited, or an `on_demand`
+    /// service nobody has asked for yet.
     Stopped,
     /// A oneshot that finished successfully.
     Done,
@@ -80,9 +82,23 @@ pub struct Service {
     /// Times it was started again after the first start.
     pub restarts: u32,
     started_once: bool,
-    /// For critical services: since when it has not been running.
+    /// The first-start gate (`wait_for_file`, `wait_for_timeout_s`, `start_delay_s`) is
+    /// behind it: it has started before, or a `start`/`restart` request asked for it.
+    gate_open: bool,
+    /// When its `after` list was first up with `wait_for_file` there (or timed out):
+    /// `start_delay_s` counts from here.
+    ready_since: Option<u64>,
+    /// Since when it has been due to run and not running. `None` while it waits for its
+    /// `after` list, its first-start gate or a `start` request: a delayed or on-demand
+    /// service is not "down", so it never counts towards `critical_down_reset_s`.
     pub down_since: Option<u64>,
 }
+
+/// How often a first-start gate looks for its `wait_for_file` (ms).
+pub const GATE_POLL_MS: u64 = 200;
+
+/// Whether a path exists (the runtime's is [`Path::exists`]; tests pass a fake).
+pub type Probe = Box<dyn Fn(&Path) -> bool>;
 
 pub struct Supervisor {
     pub cfg: SupervisorConfig,
@@ -91,6 +107,9 @@ pub struct Supervisor {
     last_pet: Option<u64>,
     /// `a` or `b`: which slot's service overrides apply.
     pub slot: String,
+    /// When the supervisor started (`wait_for_timeout_s` counts from here).
+    booted_at: u64,
+    probe: Probe,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,23 +129,52 @@ pub enum After {
 
 impl Supervisor {
     pub fn new(config: Config, slot: &str, now: u64) -> Supervisor {
-        Supervisor {
-            cfg: config.supervisor,
-            services: config
-                .services
-                .into_iter()
-                .map(|spec| Service {
+        Supervisor::with_probe(config, slot, now, Box::new(|p: &Path| p.exists()))
+    }
+
+    /// As [`Supervisor::new`], with `probe` answering whether a `wait_for_file` or
+    /// `boot_if_file` exists.
+    pub fn with_probe(config: Config, slot: &str, now: u64, probe: Probe) -> Supervisor {
+        let services = config
+            .services
+            .into_iter()
+            .map(|spec| {
+                // On-demand: stopped until asked for, unless its boot file is there now.
+                let boot = spec.boot_if_file.as_deref().is_some_and(&probe);
+                if boot {
+                    eprintln!(
+                        "dtt-supervisor: {}: {} exists, starting it at boot",
+                        spec.name,
+                        spec.boot_if_file
+                            .as_deref()
+                            .unwrap_or(Path::new(""))
+                            .display()
+                    );
+                }
+                Service {
+                    state: if spec.on_demand && !boot {
+                        State::Stopped
+                    } else {
+                        State::Waiting
+                    },
+                    gate_open: spec.on_demand,
                     spec,
-                    state: State::Waiting,
                     failures: 0,
                     restarts: 0,
                     started_once: false,
-                    down_since: Some(now),
-                })
-                .collect(),
+                    ready_since: None,
+                    down_since: None,
+                }
+            })
+            .collect();
+        Supervisor {
+            cfg: config.supervisor,
+            services,
             shutting_down: false,
             last_pet: None,
             slot: slot.into(),
+            booted_at: now,
+            probe,
         }
     }
 
@@ -167,15 +215,57 @@ impl Supervisor {
         })
     }
 
+    /// The first-start gate of service `i`, whose `after` list is up: `Ok` when it may
+    /// start now, else `Err(time to look again)`.
+    fn gate(&mut self, i: usize, now: u64) -> Result<(), u64> {
+        let booted = self.booted_at;
+        let s = &self.services[i];
+        if s.gate_open {
+            return Ok(());
+        }
+        if s.ready_since.is_none() {
+            if let Some(p) = &s.spec.wait_for_file
+                && !(self.probe)(p)
+            {
+                let limit = s.spec.wait_for_timeout_s * 1000;
+                if limit == 0 || now < booted + limit {
+                    let poll = now + GATE_POLL_MS;
+                    return Err(if limit > 0 {
+                        poll.min(booted + limit)
+                    } else {
+                        poll
+                    });
+                }
+                eprintln!(
+                    "dtt-supervisor: {}: no {} after {} s, starting anyway",
+                    s.spec.name,
+                    p.display(),
+                    s.spec.wait_for_timeout_s
+                );
+            }
+            self.services[i].ready_since = Some(now);
+        }
+        let s = &mut self.services[i];
+        let at = s.ready_since.unwrap_or(now) + s.spec.start_delay_s * 1000;
+        if now < at {
+            return Err(at);
+        }
+        s.gate_open = true;
+        Ok(())
+    }
+
     fn start(&mut self, i: usize, now: u64, sp: &mut dyn Spawner) {
         let exec = self.exec_for(&self.services[i].spec);
         let s = &mut self.services[i];
+        // Due to run from now on: a spawn failure keeps it down from here.
+        s.down_since.get_or_insert(now);
         match sp.spawn(&s.spec, &exec) {
             Ok(pid) => {
                 if s.started_once {
                     s.restarts += 1;
                 }
                 s.started_once = true;
+                s.gate_open = true;
                 s.state = State::Running { pid, since: now };
                 s.down_since = None;
             }
@@ -273,7 +363,10 @@ impl Supervisor {
                     _ => false,
                 };
                 if due && self.deps_up(i) {
-                    self.start(i, now, sp);
+                    match self.gate(i, now) {
+                        Ok(()) => self.start(i, now, sp),
+                        Err(at) => next = next.min(at),
+                    }
                 }
             }
         }
@@ -415,8 +508,17 @@ impl Supervisor {
                     State::Stopping { pid, .. } => (Some(pid), None),
                     _ => (None, None),
                 };
-                json!({"name": s.spec.name, "state": s.state.name(), "pid": pid, "restarts": s.restarts,
-                       "failures": s.failures, "uptime_s": uptime, "critical": s.spec.critical})
+                let mut v = json!({"name": s.spec.name, "state": s.state.name(), "pid": pid, "restarts": s.restarts,
+                       "failures": s.failures, "uptime_s": uptime, "critical": s.spec.critical});
+                if s.state == State::Waiting && !s.gate_open && s.ready_since.is_none()
+                    && let Some(p) = &s.spec.wait_for_file
+                {
+                    v["waiting_for"] = json!(p);
+                }
+                if s.spec.on_demand {
+                    v["on_demand"] = json!(true);
+                }
+                v
             })
             .collect();
         json!({"ok": true, "slot": self.slot, "shutting_down": self.shutting_down, "watchdog_ok": self.watchdog_ok(now),
@@ -480,10 +582,13 @@ impl Supervisor {
             ("restart" | "stop" | "start", None) => fail("unknown service"),
             (_, _) if self.shutting_down && req.op != "shutdown" => fail("shutting down"),
             ("restart", Some(i)) => {
+                // Asked for explicitly: no first-start gate.
+                self.services[i].gate_open = true;
                 self.stop(i, now, true, sp);
                 After::Reply(json!({"ok": true}).to_string())
             }
             ("start", Some(i)) => {
+                self.services[i].gate_open = true;
                 if !matches!(
                     self.services[i].state,
                     State::Running { .. } | State::Stopping { .. }

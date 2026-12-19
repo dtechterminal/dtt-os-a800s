@@ -288,3 +288,92 @@ fn control_socket_identifies_the_caller() {
     assert!(sup.0.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn boot_tiers_with_real_processes() {
+    // The recorder writes its readiness file 0.5 s in; the delayed service starts 1 s after
+    // that, the on-demand one only when asked for and stays stopped after an idle exit 0.
+    let d = tmp("tier");
+    let sock = d.join("s.sock");
+    let rec = d.join("rec");
+    let log = d.join("order.log");
+    let conf = format!(
+        r#"
+[supervisor]
+socket = "{sock}"
+cmdline = "/nonexistent"
+
+[[service]]
+name = "recorder"
+exec = ["/bin/sh", "-c", "echo recorder >> {log}; sleep 0.5; touch {rec}; exec sleep 60"]
+critical = true
+
+[[service]]
+name = "wifi"
+exec = ["/bin/sh", "-c", "test -e {rec} && echo wifi >> {log}; exec sleep 60"]
+critical = true
+wait_for_file = "{rec}"
+wait_for_timeout_s = 30
+start_delay_s = 1
+
+[[service]]
+name = "updater"
+exec = ["/bin/sh", "-c", "echo updater >> {log}; sleep 0.3"]
+restart = "on-failure"
+on_demand = true
+boot_if_file = "{d}/pending"
+"#,
+        sock = sock.display(),
+        log = log.display(),
+        rec = rec.display(),
+        d = d.display(),
+    );
+    let cfg = d.join("services.toml");
+    std::fs::write(&cfg, conf).unwrap();
+    let t0 = Instant::now();
+    let mut sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for("socket", || sock.exists());
+    let st = call(&sock, r#"{"op":"status"}"#);
+    if !rec.exists() {
+        assert_eq!(svc(&st, "wifi")["state"], "waiting");
+        assert_eq!(svc(&st, "wifi")["waiting_for"], rec.display().to_string());
+    }
+    assert_eq!(svc(&st, "updater")["state"], "stopped");
+    wait_for("wifi running", || {
+        svc(&call(&sock, r#"{"op":"status"}"#), "wifi")["state"] == "running"
+    });
+    assert!(
+        t0.elapsed() >= Duration::from_millis(1400),
+        "file at 0.5 s + 1 s delay: {:?}",
+        t0.elapsed()
+    );
+    assert!(call(&sock, r#"{"op":"status"}"#)["watchdog_ok"] == true);
+
+    // On demand: started over the socket, exits 0, stays stopped.
+    assert_eq!(
+        call(&sock, r#"{"op":"start","name":"updater"}"#)["ok"],
+        true
+    );
+    wait_for("updater ran and stopped", || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("updater")
+            && svc(&call(&sock, r#"{"op":"status"}"#), "updater")["state"] == "stopped"
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let order = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        order.lines().collect::<Vec<_>>(),
+        ["recorder", "wifi", "updater"]
+    );
+    assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
+    assert!(sup.0.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&d);
+}
