@@ -1,0 +1,63 @@
+# Performance screens (API.md §17) for `shell-sim shell/sim/performance.script OUTDIR`.
+# Data as perfd's feed sends it: `status` carries the `performance` section, `sample` the live
+# sample (shown at the next whole second), `event` the `performance_result`. Keys act on
+# release (150 ms after `key`), so a status meant to follow a key comes 200 ms or more later.
+
+at 0 status {"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:58:37Z"},"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"ok","resolution":"1080p"}},"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":61200000000},"gps":{"fix":"3d","satellites":14,"speed_mps":13.4},"thermal":{"step":0,"step_name":"normal","actions":[]},"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true}},"wifi":{"mode":"hotspot","clients":1}}
+
+# Menu → Recording → Performance (the row before the logo).
+at 500 key k4
+at 1000 key k3
+at 1300 key k2
+at 1600 key k2
+at 1900 key k2
+at 2200 key k2
+at 3000 key k3
+at 3600 snap 00-not-available
+
+at 4000 status {"performance":{"state":"idle","test":{"kind":"accel","preset":"0_100_kmh","start_speed_mps":0.0,"end_speed_mps":27.7778,"unit":"kmh"},"gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"accel":{"state":"ready","axis_learned":true},"lap":{"state":"off"}}}
+at 4100 sample {"time":"2026-12-18T09:00:04.100Z","valid":true,"speed_mps":13.4,"satellites":14,"rate_hz":10.0,"max_speed_mps":33.1,"avg_speed_mps":15.2,"trip_distance_m":1830.0,"trip_time_s":129.0}
+at 5200 snap 01-live
+
+# Test picker, then the 0–100 km/h run through its states.
+at 5500 key k1
+at 6000 snap 02-pick
+at 6500 key k1
+at 6600 status {"performance":{"state":"waiting","waiting_for":"stop","test":{"kind":"accel","preset":"0_100_kmh","start_speed_mps":0.0,"end_speed_mps":27.7778,"unit":"kmh"},"gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"lap":{"state":"off"}}}
+at 7200 snap 03-waiting-stop
+at 7500 status {"performance":{"state":"armed","test":{"kind":"accel","preset":"0_100_kmh","start_speed_mps":0.0,"end_speed_mps":27.7778,"unit":"kmh"},"gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"lap":{"state":"off"}}}
+at 7600 sample {"valid":true,"speed_mps":0.0,"satellites":14,"rate_hz":10.0,"max_speed_mps":33.1,"avg_speed_mps":15.2}
+at 8200 snap 04-ready
+at 8500 status {"performance":{"state":"running","test":{"kind":"accel","preset":"0_100_kmh","start_speed_mps":0.0,"end_speed_mps":27.7778,"unit":"kmh"},"gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"lap":{"state":"off"}}}
+at 8600 sample {"valid":true,"speed_mps":15.8,"satellites":14,"rate_hz":10.0,"max_speed_mps":33.1,"avg_speed_mps":15.2,"run":{"elapsed_s":3.4,"distance_m":26.0}}
+at 9200 snap 05-running
+at 9500 event {"kind":"performance_result","result_id":"20261218-090009-a","result_kind":"accel","time_s":6.17,"quality":"good"}
+at 9510 status {"performance":{"state":"done","waiting_for":"stop","test":{"kind":"accel","preset":"0_100_kmh","start_speed_mps":0.0,"end_speed_mps":27.7778,"unit":"kmh"},"gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"lap":{"state":"off"}}}
+at 10200 snap 06-result
+
+# Back (disarms), then lap timing.
+at 10500 key k4
+at 10600 status {"performance":{"state":"idle","test":{"kind":"accel","preset":"0_100_kmh","start_speed_mps":0.0,"end_speed_mps":27.7778,"unit":"kmh"},"gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"lap":{"state":"off"}}}
+at 11000 key k2
+at 11500 snap 07-laps-no-line
+at 12000 key k1
+at 12100 status {"performance":{"state":"idle","gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"lap":{"state":"off","line":{"lat":52.52,"lon":13.405,"heading_deg":90.0,"width_m":30.0}}}}
+at 12500 snap 08-line-set
+at 15000 key k2
+at 15300 status {"performance":{"state":"idle","gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"lap":{"state":"timing","line":{"lat":52.52,"lon":13.405,"heading_deg":90.0,"width_m":30.0},"laps":2,"last_lap_s":91.42,"best_lap_s":90.97,"reference_lap_s":90.97,"reference":"session_best"}}}
+at 15400 sample {"valid":true,"speed_mps":31.0,"satellites":14,"rate_hz":10.0,"max_speed_mps":41.3,"avg_speed_mps":24.0,"lap":{"lap":3,"elapsed_s":42.3,"distance_m":1180.0,"delta_s":-0.42}}
+at 16200 snap 09-lap-timing
+
+# History.
+at 16500 key k4
+at 17000 key k3
+at 17500 snap 10-history
+at 18000 key k2
+at 18500 snap 11-history-second
+at 19000 key k4
+
+# Poor GPS while waiting for speed (rolling test from the app).
+at 19500 status {"performance":{"state":"waiting","waiting_for":"gps","test":{"kind":"decel","preset":"100_0_kmh","start_speed_mps":27.7778,"end_speed_mps":0.0,"unit":"kmh"},"gps":{"rate_hz":2.0,"fix":"2d","satellites":4,"quality":"poor"},"lap":{"state":"off"}}}
+at 19600 key k1
+at 20000 key k2
+at 20600 snap 12-waiting-gps
