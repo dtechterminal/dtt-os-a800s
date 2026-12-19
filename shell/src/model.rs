@@ -28,6 +28,9 @@ pub struct Camera {
     pub state: String,
     /// For example `2160p`.
     pub resolution: Option<String>,
+    /// Frames per second (recorderd reports it, as a number that may have a fraction; the
+    /// Phase 1 bridge may not).
+    pub fps: Option<f64>,
 }
 
 /// `cameras` section.

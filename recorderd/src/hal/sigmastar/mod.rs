@@ -308,11 +308,28 @@ impl EncoderControl for VencControl {
     fn set_rate(&mut self, stream: StreamId, max_bitrate_bps: u32, fps: u32) -> io::Result<()> {
         let b = &self.0;
         let mut cfg = b.cfg.lock().expect("config");
-        // The policy speaks in 30 fps terms; a faster sensor mode (1080p60) scales with it.
-        // Never above the source, never below 15 fps or 1 Mbit/s (the D18 floor; policy.rs).
-        let source = match stream.camera {
-            Camera::Front => cfg.front.fps,
-            Camera::Rear => cfg.rear.fps,
+        // The policy speaks in 4K30 terms: the front's bit rate and frame rate scale to the
+        // running mode (1080p60: 45 → 20 Mbit/s, 30 → 60 fps). Never above the source, never
+        // below 15 fps or 1 Mbit/s (the D18 floor; policy.rs).
+        let (bps, fps) = match (stream.camera, stream.kind) {
+            (Camera::Front, StreamKind::Main) => (
+                cfg.front.scale_bitrate(max_bitrate_bps),
+                cfg.front.scale_fps(fps),
+            ),
+            (Camera::Front, StreamKind::Low) => {
+                // The low stream stays at 30 fps or less in every mode (live view, phone).
+                (
+                    max_bitrate_bps.max(1_000_000),
+                    fps.clamp(15, cfg.front.fps.clamp(15, 30)),
+                )
+            }
+            (Camera::Rear, _) => {
+                let source = cfg.rear.fps;
+                (
+                    max_bitrate_bps.max(1_000_000),
+                    (fps * source / 30).clamp(15, source.max(15)),
+                )
+            }
         };
         let (chn, rate) = match (stream.camera, stream.kind) {
             (Camera::Front, StreamKind::Main) => (pipeline::chn::FRONT_MAIN, &mut cfg.front.main),
@@ -323,8 +340,8 @@ impl EncoderControl for VencControl {
             (Camera::Rear, StreamKind::Main) => (pipeline::chn::REAR_MAIN, &mut cfg.rear.main),
             (Camera::Rear, StreamKind::Low) => return Ok(()),
         };
-        rate.bitrate = max_bitrate_bps.max(1_000_000);
-        rate.fps = (fps * source / 30).clamp(15, source.max(15));
+        rate.bitrate = bps;
+        rate.fps = fps;
         let r = *rate;
         drop(cfg);
         pipeline::set_rate(b.api, chn, &r)
@@ -347,7 +364,13 @@ impl EncoderControl for VencControl {
                 r.gop = e.gop.max(1);
                 r.qp = e.qp;
             };
-            set(&mut cfg.front.main, &t.front);
+            // Front bit rate and key-frame interval are set in 4K30 terms (README "D18").
+            let front = EncoderTuning {
+                bitrate_bps: cfg.front.scale_bitrate(t.front.bitrate_bps),
+                gop: cfg.front.scale_gop(t.front.gop),
+                ..t.front
+            };
+            set(&mut cfg.front.main, &front);
             set(&mut cfg.rear.main, &t.rear);
             cfg.front.mirror = t.front_mirror;
             cfg.front.flip = t.front_flip;

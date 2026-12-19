@@ -54,6 +54,25 @@ pub mod chn {
 /// VENC channels this process created (bit per channel): tear-down touches only these. A
 /// call on a channel that does not exist is not reliably harmless in libmi_venc.
 static CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The source port and its frame rate of each VENC channel this process bound
+/// ([`start_venc`]): [`set_rate`] re-binds with a new destination rate.
+static BINDS: std::sync::Mutex<[Option<(ChnPort, u32)>; 8]> = std::sync::Mutex::new([None; 8]);
+
+fn set_bind(chn: u32, v: Option<(ChnPort, u32)>) {
+    if let Some(slot) = BINDS.lock().expect("binds").get_mut(chn as usize) {
+        *slot = v;
+    }
+}
+
+fn bind_of(chn: u32) -> Option<(ChnPort, u32)> {
+    BINDS
+        .lock()
+        .expect("binds")
+        .get(chn as usize)
+        .copied()
+        .flatten()
+}
+
 /// VPE port 1 (large stills) enabled by this process.
 static PORT1: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -122,9 +141,32 @@ pub struct FrontConfig {
     pub iq_file: Option<PathBuf>,
     /// JPEG channels for stills (and VPE port 1).
     pub stills: bool,
+    /// This mode's normal main-stream rate. Owner and heat-policy bit rates are in 4K30 terms
+    /// ([`REF_BITRATE`]) and scale by `nominal_bitrate / REF_BITRATE` (README "D18").
+    pub nominal_bitrate: u32,
 }
 
+/// The 4K30 main-stream rate the owner's setting and the heat policy are expressed in.
+pub const REF_BITRATE: u32 = 45_000_000;
+
 impl FrontConfig {
+    /// An owner or policy bit rate (4K30 terms) for this mode, at least 1 Mbit/s.
+    pub fn scale_bitrate(&self, bps: u32) -> u32 {
+        let v = u64::from(bps) * u64::from(self.nominal_bitrate) / u64::from(REF_BITRATE);
+        u32::try_from(v).unwrap_or(u32::MAX).max(1_000_000)
+    }
+
+    /// A key-frame interval in frames at 30 fps (the setting's 0.5 / 1 / 2 s) for this mode.
+    pub fn scale_gop(&self, gop: u32) -> u32 {
+        (gop.saturating_mul(self.fps) / 30).max(1)
+    }
+
+    /// A heat-policy frame rate (30 fps terms) for this mode: never above the sensor, never
+    /// below 15 fps (D18). 1080p60: 60 at steps 0–2, 30 at step 3 and parking.
+    pub fn scale_fps(&self, fps: u32) -> u32 {
+        (fps.saturating_mul(self.fps) / 30).clamp(15, self.fps.max(15))
+    }
+
     /// The configuration for a `front_mode` setting (`2160p30`, `1440p30`, `1080p60`);
     /// unknown names give the default 4K30.
     pub fn for_mode(mode: &str) -> Self {
@@ -144,6 +186,7 @@ impl FrontConfig {
                 bitrate,
                 ..d.main
             },
+            nominal_bitrate: bitrate,
             ..d
         }
     }
@@ -178,6 +221,7 @@ impl Default for FrontConfig {
             nr3d: 1,
             iq_file: Some(PathBuf::from("/bootconfig/iqfile/imx415_api.bin")),
             stills: true,
+            nominal_bitrate: REF_BITRATE,
         }
     }
 }
@@ -339,8 +383,17 @@ fn add_jpeg(a: &Api, chn: u32, src: ChnPort, w: u16, h: u16, fps: u32) {
     }
 }
 
-/// Creates an H.265 channel, binds `src` to it and starts it.
-fn start_venc(a: &Api, chn: u32, src: ChnPort, w: u16, h: u16, r: &Rate) -> io::Result<()> {
+/// Creates an H.265 channel, binds `src` (running at `src_fps`) to it and starts it. MI_SYS
+/// drops frames from `src_fps` down to the channel's rate (1080p60's 30 fps low stream).
+fn start_venc(
+    a: &Api,
+    chn: u32,
+    src: ChnPort,
+    src_fps: u32,
+    w: u16,
+    h: u16,
+    r: &Rate,
+) -> io::Result<()> {
     let c = h265_chn(w, h, r);
     trace(&format!("venc {chn} create"));
     // SAFETY: valid attribute structure (layout checked on the camera).
@@ -350,9 +403,11 @@ fn start_venc(a: &Api, chn: u32, src: ChnPort, w: u16, h: u16, r: &Rate) -> io::
     mark_created(chn, true);
     let dst = venc_port(a, chn)?;
     // SAFETY: valid ports.
+    let dst_fps = r.fps.min(src_fps);
     check("MI_SYS_BindChnPort2 → VENC", unsafe {
-        (a.MI_SYS_BindChnPort2)(&src, &dst, r.fps, r.fps, bind::FRAME_BASE, 0)
+        (a.MI_SYS_BindChnPort2)(&src, &dst, src_fps, dst_fps, bind::FRAME_BASE, 0)
     })?;
+    set_bind(chn, Some((src, src_fps)));
     // SAFETY: plain call.
     check("MI_VENC_StartRecvPic", unsafe {
         (a.MI_VENC_StartRecvPic)(chn)
@@ -375,10 +430,13 @@ fn stop_venc(a: &Api, chn: u32, src: ChnPort) {
         trace(&format!("venc {chn} destroy"));
         (a.MI_VENC_DestroyChn)(chn);
     }
+    set_bind(chn, None);
     mark_created(chn, false);
 }
 
-/// Changes the rate control of a running channel (bitrate, fps, GOP, CBR/VBR, QP range).
+/// Changes the rate control of a running channel (bitrate, fps, GOP, CBR/VBR, QP range). A
+/// new frame rate also re-binds the channel's source with that destination rate: the VENC
+/// rate only budgets bits, MI_SYS's bind is what drops frames (not yet run on the camera).
 pub fn set_rate(a: &Api, chn: u32, r: &Rate) -> io::Result<()> {
     // SAFETY: zeroed POD, then filled by the getter.
     let mut c: VencChn = unsafe { std::mem::zeroed() };
@@ -386,11 +444,35 @@ pub fn set_rate(a: &Api, chn: u32, r: &Rate) -> io::Result<()> {
     check("MI_VENC_GetChnAttr", unsafe {
         (a.MI_VENC_GetChnAttr)(chn, &mut c)
     })?;
+    // Frame rate numerator: the third word in both the CBR and the VBR layout (`rc_of`).
+    let old_fps = c.rc.v[2];
     c.rc = rc_of(r);
     // SAFETY: valid structure read back from the library, rate control replaced.
     check("MI_VENC_SetChnAttr", unsafe {
         (a.MI_VENC_SetChnAttr)(chn, &c)
-    })
+    })?;
+    if old_fps != r.fps
+        && let Some((src, src_fps)) = bind_of(chn)
+    {
+        let dst = venc_port(a, chn)?;
+        trace(&format!("venc {chn} rebind {src_fps} -> {} fps", r.fps));
+        // SAFETY: valid ports; the channel is this process's and stays started.
+        unsafe {
+            (a.MI_SYS_UnBindChnPort)(&src, &dst);
+            check(
+                "MI_SYS_BindChnPort2 → VENC (rate)",
+                (a.MI_SYS_BindChnPort2)(
+                    &src,
+                    &dst,
+                    src_fps,
+                    r.fps.min(src_fps),
+                    bind::FRAME_BASE,
+                    0,
+                ),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Requests a key frame now.
@@ -656,7 +738,7 @@ fn start_front_inner(a: &Api, cfg: &FrontConfig) -> io::Result<()> {
             check("MI_VPE_SetPortMode", (a.MI_VPE_SetPortMode)(0, p, &mode))?;
             check("MI_VPE_EnablePort", (a.MI_VPE_EnablePort)(0, p))?;
         }
-        start_venc(a, venc, vpe_out(p), w, h, &r)?;
+        start_venc(a, venc, vpe_out(p), fps, w, h, &r)?;
     }
     // Stills: never fatal.
     if cfg.stills {
@@ -795,7 +877,15 @@ fn start_rear_inner(a: &Api, cfg: &RearConfig) -> io::Result<()> {
             (a.MI_SYS_BindChnPort2)(&REAR_VIF, &divp, fps, fps, bind::FRAME_BASE, 0),
         )?;
     }
-    start_venc(a, chn::REAR_MAIN, divp, cfg.width, cfg.height, &cfg.main)?;
+    start_venc(
+        a,
+        chn::REAR_MAIN,
+        divp,
+        fps,
+        cfg.width,
+        cfg.height,
+        &cfg.main,
+    )?;
     if cfg.stills {
         add_jpeg(a, chn::JPEG_REAR, divp, cfg.width, cfg.height, fps);
     }
@@ -855,5 +945,68 @@ pub fn set_rear_mirror(a: &Api, mirror: bool) -> io::Result<()> {
         )?;
         d.mirror = u8::from(mirror);
         check("MI_DIVP_SetChnAttr", (a.MI_DIVP_SetChnAttr)(REAR_DIVP, &d))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::targets;
+
+    #[test]
+    fn front_modes() {
+        let d = FrontConfig::for_mode("2160p30");
+        assert_eq!(
+            (d.width, d.height, d.fps, d.main.bitrate),
+            (3840, 2160, 30, 45_000_000)
+        );
+        assert_eq!(FrontConfig::for_mode("nonsense").width, 3840);
+        let m = FrontConfig::for_mode("1080p60");
+        assert_eq!((m.width, m.height, m.fps), (1920, 1080, 60));
+        assert_eq!(
+            (m.main.fps, m.main.gop, m.main.bitrate),
+            (60, 60, 20_000_000)
+        );
+        // The low stream stays at 30 fps: the bind drops every other frame.
+        assert_eq!(m.low.map(|(_, _, r)| r.fps), Some(30));
+        assert_eq!(FrontConfig::for_mode("1440p30").main.bitrate, 24_000_000);
+    }
+
+    #[test]
+    fn owner_settings_scale_to_the_mode() {
+        let k = FrontConfig::default();
+        assert_eq!(k.scale_bitrate(45_000_000), 45_000_000);
+        assert_eq!(k.scale_gop(30), 30);
+        let m = FrontConfig::for_mode("1080p60");
+        assert_eq!(m.scale_bitrate(45_000_000), 20_000_000);
+        assert_eq!(m.scale_bitrate(80_000_000), 35_555_555);
+        assert_eq!(m.scale_bitrate(0), 1_000_000);
+        // 0.5 / 1 / 2 s stay 0.5 / 1 / 2 s at 60 fps.
+        assert_eq!([15, 30, 60].map(|g| m.scale_gop(g)), [30, 60, 120]);
+    }
+
+    /// README "D18": what the heat steps and parking give each front mode.
+    #[test]
+    fn heat_steps_per_mode() {
+        let rows = |c: &FrontConfig| {
+            (0..=3u8)
+                .map(|s| targets(s, false).front)
+                .chain([targets(0, true).front])
+                .map(|r| {
+                    (
+                        c.scale_bitrate(r.max_bitrate_bps) / 100_000,
+                        c.scale_fps(r.fps),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(&FrontConfig::default()),
+            [(450, 30), (400, 30), (300, 30), (300, 15), (80, 15)]
+        );
+        assert_eq!(
+            rows(&FrontConfig::for_mode("1080p60")),
+            [(200, 60), (177, 60), (133, 60), (133, 30), (35, 30)]
+        );
     }
 }

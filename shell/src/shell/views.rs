@@ -194,6 +194,27 @@ impl Shell {
             .or_else(|| self.cam_settings["VideoRes"].as_str().and_then(res_label))
     }
 
+    /// The running front mode as recorderd names it (`1080p60`, `2160p30`), from the status
+    /// (`resolution` `1920x1080` or `1080p`, `fps` 60).
+    fn front_mode_running(&self) -> Option<String> {
+        let f = &self
+            .status
+            .cameras
+            .as_ref()
+            .filter(|c| c.front.state == "ok")?
+            .front;
+        let r = f.resolution.as_deref()?;
+        let h = match r.split_once('x') {
+            Some((_, h)) => h,
+            None => r.strip_suffix('p')?,
+        };
+        Some(format!(
+            "{}p{}",
+            h.parse::<u32>().ok()?,
+            f.fps?.round() as u32
+        ))
+    }
+
     pub(super) fn rear_text(&self) -> String {
         match self.status.cameras.as_ref().map(|c| &c.rear) {
             Some(c) if c.state == "ok" => c.resolution.clone().unwrap_or_else(|| "on".into()),
@@ -742,6 +763,44 @@ impl Shell {
                             &["Clip length".into(), "Microphone".into(), "Parking".into()],
                             Act::Open(Menu::CameraMore),
                         ),
+                        back("BACK", Act::Back),
+                    ],
+                }
+            }
+            // recorderd (Phase 2) serves `front_mode`; a change applies when recorderd next
+            // starts its pipeline (recorderd/README.md "Live settings"). The stock recorder has no
+            // 60 fps mode, so Phase 1 shows its own three.
+            Menu::Front if self.cam_settings["front_mode"].is_string() => {
+                let set = self.cam_settings["front_mode"].as_str().unwrap_or_default();
+                let running = self.front_mode_running();
+                let opt = |label: &str, v: &'static str, why: &str| {
+                    let chosen = set == v;
+                    let note = if running.as_deref() == Some(v) {
+                        "IN USE"
+                    } else {
+                        "AT RESTART"
+                    };
+                    Some((
+                        Column {
+                            word: label.into(),
+                            body: Body::Lines(vec![why.into()]),
+                            tone: Tone::Active,
+                            chosen: chosen.then(|| note.to_string()),
+                            status: None,
+                        },
+                        if chosen {
+                            Act::None
+                        } else {
+                            Act::Setting("front_mode", v)
+                        },
+                    ))
+                };
+                MenuView {
+                    crumb: "CAMERA › FRONT CAMERA",
+                    cols: [
+                        opt("1080p60", "1080p60", "Smoothest"),
+                        opt("1440p", "1440p30", "In between"),
+                        opt("2160p", "2160p30", "Most detail"),
                         back("BACK", Act::Back),
                     ],
                 }
