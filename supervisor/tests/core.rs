@@ -496,32 +496,27 @@ fn lab_recorder_services_file_parses() {
     );
 }
 
-/// Lab image A (DTT_LAB_MI_TRACE=1 with DTT_LAB_GPS_MUX=1): post-build.sh's two seds on the
-/// cardv service must both match the overlay, and the result must still parse.
+/// Lab image with DTT_LAB_MI_TRACE=1: post-build.sh's sed on the cardv service must match the
+/// overlay, and the result must still parse, with the shipping GPS mux kept.
 #[test]
-fn lab_mi_trace_and_gps_mux_edit_cardv() {
+fn lab_mi_trace_edits_cardv_and_keeps_the_gps_mux() {
     let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
     let text =
         std::fs::read_to_string(format!("{os}/rootfs_overlay/etc/dtt/services.toml")).unwrap();
     let post = std::fs::read_to_string(format!("{os}/post-build.sh")).unwrap();
-    let edits = [
-        (
-            r#""--", "/bootconfig/bin/cardv","#,
-            r#""--", "/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bootconfig/bin/cardv","#,
-        ),
-        (
-            r#""/usr/bin/cardv-wrapper", "--bringup""#,
-            r#""/usr/bin/cardv-wrapper", "--gps-mux", "--bringup""#,
-        ),
-    ];
-    let mut out = text.clone();
-    for (from, to) in edits {
-        // The same expressions as post-build.sh's (sed escapes only the bracket).
-        assert!(post.contains(&from.replace('[', r"\[")), "{from}");
-        assert!(post.contains(to), "{to}");
-        assert_eq!(text.matches(from).count(), 1, "{from}");
-        out = out.replace(from, to);
-    }
+    let (from, to) = (
+        r#""--", "/bootconfig/bin/cardv","#,
+        r#""--", "/bin/sh", "/usr/sbin/dtt-lab-mitrace", "/bootconfig/bin/cardv","#,
+    );
+    // The same expressions as post-build.sh's (sed escapes only the bracket).
+    assert!(post.contains(&from.replace('[', r"\[")), "{from}");
+    assert!(post.contains(to), "{to}");
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    assert!(
+        !post.contains("DTT_LAB_GPS_MUX"),
+        "the lab GPS mux switch is gone"
+    );
+    let out = text.replace(from, to);
     let c = Config::parse(&out).unwrap();
     let cardv = c.services.iter().find(|s| s.name == "cardv").unwrap();
     assert_eq!(
@@ -543,6 +538,148 @@ fn lab_mi_trace_and_gps_mux_edit_cardv() {
             "/bootconfig/bin/cardv"
         ]
     );
+}
+
+/// post-build.sh 4c (every image): runs that section of the script against services.toml as
+/// shipped (passes), as a lab image with recorderd makes it (passes: no cardv line), and with
+/// each part of Performance changed (fails).
+#[test]
+fn post_build_checks_the_shipping_performance_lines() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let shipped =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/etc/dtt/services.toml")).unwrap();
+    let post = std::fs::read_to_string(format!("{os}/post-build.sh")).unwrap();
+    let start = post.find("# 4d.").expect("section 4d");
+    let end = post[start..].find("\n# 5.").expect("section 5") + start;
+    let dir = std::env::temp_dir().join(format!("post-build-4d-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("t/etc/dtt")).unwrap();
+    std::fs::create_dir_all(dir.join("t/usr/bin")).unwrap();
+    std::fs::write(dir.join("t/usr/bin/dtt"), "").unwrap();
+    std::os::unix::fs::symlink("dtt", dir.join("t/usr/bin/perfd")).unwrap();
+    let script = dir.join("4d.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "set -eu\nTARGET_DIR=$1\nfail() {{ echo \"post-build: $*\" >&2; exit 1; }}\n{}",
+            &post[start..end]
+        ),
+    )
+    .unwrap();
+    // `toml` as services.toml, `switch` (if any) as the recorder switch's
+    // services-recorderd.toml (post-build 4c makes it).
+    let run_with = |toml: &str, switch: Option<&str>| {
+        std::fs::write(dir.join("t/etc/dtt/services.toml"), toml).unwrap();
+        let sw = dir.join("t/etc/dtt/services-recorderd.toml");
+        match switch {
+            Some(t) => std::fs::write(&sw, t).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(&sw);
+            }
+        }
+        let o = std::process::Command::new("sh")
+            .arg(&script)
+            .arg(dir.join("t"))
+            .output()
+            .unwrap();
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let run = |toml: &str| run_with(toml, None);
+    let (ok, err) = run(&shipped);
+    assert!(ok, "shipped services.toml refused: {err}");
+    // The recorder switch's file (G6): recorderd in place of cardv, perfd's lines unchanged,
+    // perfd after recorderd. recorderd serves /tmp/gps.sock itself there.
+    let recorder_services = |args: &[&std::path::Path]| {
+        let o = std::process::Command::new("sh")
+            .arg(format!("{os}/recorder-services"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    std::fs::write(dir.join("shipped.toml"), &shipped).unwrap();
+    let switch = recorder_services(&[&dir.join("shipped.toml")]);
+    let (ok, err) = run_with(&shipped, Some(&switch));
+    assert!(ok, "services-recorderd.toml refused: {err}");
+    for (from, to, what) in [
+        (
+            r#"name = "perfd""#,
+            r#"name = "perf""#,
+            "switch file without perfd",
+        ),
+        (
+            r#", "start:perfd""#,
+            "",
+            "switch file without the control rule",
+        ),
+        (
+            r#", "-perfd-on-demand""#,
+            "",
+            "switch file's camweb not on demand",
+        ),
+    ] {
+        assert_eq!(switch.matches(from).count(), 1, "{what}: {from}");
+        let (ok, _) = run_with(&shipped, Some(&switch.replacen(from, to, 1)));
+        assert!(!ok, "{what}: accepted");
+    }
+    let perfd_block = &switch[switch.find(r#"name = "perfd""#).unwrap()..];
+    let perfd_block = &perfd_block[..perfd_block.find("[[service]]").unwrap_or(perfd_block.len())];
+    let (ok, _) = run_with(
+        &shipped,
+        Some(&switch.replacen(
+            perfd_block,
+            &perfd_block.replace(r#"after = ["recorderd"]"#, r#"after = ["cardv"]"#),
+            1,
+        )),
+    );
+    assert!(!ok, "switch file with perfd after cardv: accepted");
+    // A lab image with recorderd in place of cardv.
+    let lab = format!(
+        "{shipped}{}",
+        std::fs::read_to_string(format!("{os}/debug-sdlog/services-lab.toml")).unwrap()
+    );
+    std::fs::write(dir.join("lab.toml"), &lab).unwrap();
+    let rec = std::process::Command::new("sh")
+        .arg(format!("{os}/recorder-services"))
+        .arg("--lab")
+        .arg(dir.join("lab.toml"))
+        .output()
+        .unwrap();
+    assert!(rec.status.success());
+    let (ok, err) = run(&String::from_utf8(rec.stdout).unwrap());
+    assert!(ok, "lab recorderd services.toml refused: {err}");
+    let bad = [
+        (r#""--gps-mux", "#, "", "no GPS mux"),
+        (
+            r#""--gps-mux", "--bringup""#,
+            r#""--gps-mux", "--gps-uart", "/dev/ttyS1", "--bringup""#,
+            "other mux arguments",
+        ),
+        (
+            "on_demand = true\nmax_failures = 3\n",
+            "max_failures = 3\n",
+            "perfd at boot",
+        ),
+        (
+            "on_demand = true\nmax_failures = 3\n",
+            "on_demand = true\nmax_failures = 3\ncritical = true\n",
+            "critical perfd",
+        ),
+        (r#""--sidecars", "off", "#, "", "sidecars on"),
+        (r#", "-perfd-on-demand""#, "", "camweb not on demand"),
+        (r#", "start:perfd""#, "", "no control rule"),
+        (r#"name = "perfd""#, r#"name = "perf""#, "no perfd service"),
+    ];
+    for (from, to, what) in bad {
+        assert_eq!(shipped.matches(from).count(), 1, "{what}: {from}");
+        let (ok, _) = run(&shipped.replacen(from, to, 1));
+        assert!(!ok, "{what}: accepted");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -963,9 +1100,34 @@ fn shipped_boot_tiers() {
         u.wait_for_file.is_some() && u.wait_for_timeout_s > 0,
         "trial boot start gated"
     );
-    // camweb may start the updater; nothing new may touch cardv (R4).
+    // perfd (Performance) on demand: never at boot, never critical (it must not reset the
+    // board), exits when idle and then stays stopped until camweb asks again; no sidecars
+    // (they would need it always on).
+    let p = svc("perfd");
+    assert!(p.on_demand && p.boot_if_file.is_none() && !p.critical);
+    assert_eq!(p.restart, dtt_supervisor::config::Restart::OnFailure);
+    assert!(p.exec.windows(2).any(|w| w == ["--idle-exit-s", "120"]));
+    assert!(p.exec.windows(2).any(|w| w == ["--sidecars", "off"]));
+    assert!(
+        p.exec
+            .windows(2)
+            .any(|w| w == ["--socket", "/tmp/perfd.sock"])
+    );
+    let cw = svc("camweb");
+    assert!(
+        cw.exec
+            .windows(2)
+            .any(|w| w == ["-perfd-socket", "/tmp/perfd.sock"])
+    );
+    assert!(cw.exec.iter().any(|a| a == "-perfd-on-demand"));
+    // The GPS mux is cardv-wrapper's, set up before cardv starts.
+    let cv = svc("cardv");
+    let dashes = cv.exec.iter().position(|a| a == "--").unwrap();
+    assert!(cv.exec[..dashes].iter().any(|a| a == "--gps-mux"));
+    // camweb may start the updater and perfd; nothing new may touch cardv (R4).
     let rules = &c.supervisor.control;
     assert!(rules["camweb"].iter().any(|r| r == "start:updater"));
+    assert!(rules["camweb"].iter().any(|r| r == "start:perfd"));
     assert!(
         !rules["updater"]
             .iter()

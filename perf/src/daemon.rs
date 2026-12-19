@@ -69,6 +69,10 @@ pub struct Opts {
     pub socket_mode: u32,
     /// Group given to our socket (from `/etc/group`), e.g. `dtt-ctl`.
     pub socket_group: Option<String>,
+    /// On demand (supervisor `start:perfd`): [`Daemon::run`] returns once nothing has needed
+    /// perfd for this many seconds: no client connected, no hold, no armed or running test,
+    /// no lap session. 0: never.
+    pub idle_exit_s: u64,
 }
 
 /// perfd's settings.
@@ -127,6 +131,7 @@ impl Default for Opts {
             powerd_socket: Some("/tmp/powerd.sock".into()),
             socket_mode: 0o600,
             socket_group: None,
+            idle_exit_s: 0,
         }
     }
 }
@@ -1237,10 +1242,29 @@ impl Daemon {
         self.clients_io(fds[0].revents != 0);
     }
 
-    /// Runs until `stop` is set; closes the open sidecar on the way out.
+    /// Whether anything needs perfd now: a client (camweb's subscription), a hold, an armed
+    /// or running test, a lap session, or a lap waiting to be saved.
+    pub fn busy(&self) -> bool {
+        !self.clients.is_empty()
+            || !self.holds.is_empty()
+            || self.engine.wants_sensors()
+            || self.pending_lap.is_some()
+    }
+
+    /// Runs until `stop` is set, or with `idle_exit_s` until [`Daemon::busy`] has been false
+    /// that long; closes the open sidecar on the way out.
     pub fn run(&mut self, stop: &AtomicBool) {
+        let mut idle_since = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             self.step(1000);
+            if self.busy() {
+                idle_since = Instant::now();
+            } else if self.opts.idle_exit_s > 0
+                && idle_since.elapsed() >= Duration::from_secs(self.opts.idle_exit_s)
+            {
+                eprintln!("perfd: idle for {} s, exiting", self.opts.idle_exit_s);
+                break;
+            }
         }
         if let Some(sc) = self.sidecars.as_mut() {
             sc.close();

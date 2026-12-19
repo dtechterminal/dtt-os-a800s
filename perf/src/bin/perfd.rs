@@ -3,10 +3,15 @@
 //! ```text
 //! perfd run [--sd DIR] [--socket P] [--gps-socket P] [--recorder-socket P|none]
 //!             [--powerd-socket P|none] [--settings F|none] [--socket-mode 660 --socket-group G]
-//!             [--accel on|off] [--sidecars on|off] [--clock-offset-s N]
+//!             [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--idle-exit-s N]
 //!                                             the daemon; `run` is required: a bare `perfd`
 //!                                             prints usage (it once started the daemon against
-//!                                             cardv's mux when only a check was meant)
+//!                                             cardv's mux when only a check was meant).
+//!                                             --idle-exit-s: exit 0 after N s with no client,
+//!                                             hold, test or lap session (on demand)
+//! perfd ctl [--socket P] COMMAND...          sends one command (CONTRACTS "perfd socket") to
+//!                                             a running perfd, prints its reply line; exit 1
+//!                                             when perfd is not there or says `ok: false`
 //! perfd sim [--gps-socket P] [--speed X]     a simulated chip and mux (host development)
 //! perfd gps [--gps-socket P] [--rate 2|5|10|20|25] [--seconds N]
 //!           [--mode M | --alternate M1,M2 --every S] [--log FILE.csv] [--pcas BODY]...
@@ -45,7 +50,7 @@ extern "C" fn on_stop(_: libc::c_int) {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: perfd run|sim|gps|mux|accel [--uart P] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
+        "usage: perfd run|ctl|sim|gps|mux|accel [--uart P] [--sd D] [--socket P] [--gps-socket P] [--recorder-socket P|none] [--powerd-socket P|none] [--socket-mode OCT] [--socket-group G] [--accel on|off] [--sidecars on|off] [--clock-offset-s N] [--idle-exit-s N] [--speed X] [--rate HZ] [--seconds N] [--mode M] [--alternate M1,M2] [--every S] [--log F] [--pcas BODY]"
     );
     ExitCode::from(2)
 }
@@ -94,6 +99,10 @@ pub(crate) fn main() -> ExitCode {
                 Ok(n) => o.clock_offset_s = n,
                 Err(_) => return usage(),
             },
+            "idle-exit-s" => match v.parse() {
+                Ok(n) => o.idle_exit_s = n,
+                Err(_) => return usage(),
+            },
             "speed" => match v.parse() {
                 Ok(n) => speed = n,
                 Err(_) => return usage(),
@@ -140,6 +149,7 @@ pub(crate) fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "ctl" if pos.len() > 1 => ctl(&o.socket, &pos[1..].join(" ")),
         "sim" => {
             let stop = Arc::new(AtomicBool::new(false));
             let sim = match perf::sim::spawn(&o.gps_socket, speed, stop.clone()) {
@@ -175,6 +185,34 @@ pub(crate) fn main() -> ExitCode {
             },
         ),
         _ => usage(),
+    }
+}
+
+/// `perfd ctl`: one command line to perfd's socket, its one reply line to stdout.
+fn ctl(socket: &std::path::Path, cmd: &str) -> ExitCode {
+    let run = || -> std::io::Result<String> {
+        let mut s = UnixStream::connect(socket)?;
+        s.set_read_timeout(Some(Duration::from_secs(5)))?;
+        writeln!(s, "{cmd}")?;
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line)?;
+        Ok(line)
+    };
+    match run() {
+        Ok(line) => {
+            print!("{line}");
+            let ok = serde_json::from_str::<serde_json::Value>(&line)
+                .is_ok_and(|v| v["ok"] == true || v["type"] == "snapshot");
+            if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(e) => {
+            eprintln!("perfd ctl: {}: {e}", socket.display());
+            ExitCode::FAILURE
+        }
     }
 }
 

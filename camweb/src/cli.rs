@@ -48,6 +48,12 @@ pub struct Config {
     /// recorderd's socket when recorderd is the recorder ("" = cardv): settings, actions,
     /// moments, stills, deletes, the time zone and live view go to recorderd (v1/recorder.rs).
     pub recorderd: String,
+    /// perfd runs on demand (services.toml): ask the supervisor (`supervisor_socket`) to
+    /// `start:perfd` when Performance is wanted and perfd's socket does not answer. Serves
+    /// Performance mode only: telemetry sidecars need a perfd that runs while recording.
+    pub perfd_on_demand: bool,
+    /// The supervisor's control socket ("" = /run/dtt/supervisor.sock).
+    pub supervisor_socket: String,
 }
 
 impl Default for Config {
@@ -77,12 +83,14 @@ impl Default for Config {
             perfd_socket: String::new(),
             recorderd_live: String::new(),
             recorderd: String::new(),
+            perfd_on_demand: false,
+            supervisor_socket: String::new(),
         }
     }
 }
 
 /// (name, type, usage, default shown in usage).
-const FLAGS: [(&str, &str, &str, &str); 24] = [
+const FLAGS: [(&str, &str, &str, &str); 26] = [
     (
         "ctl",
         "string",
@@ -171,6 +179,12 @@ const FLAGS: [(&str, &str, &str, &str); 24] = [
         "",
     ),
     (
+        "perfd-on-demand",
+        "",
+        "perfd runs on demand: ask the supervisor to start it when Performance is wanted (start:perfd); Performance mode only, no clip telemetry",
+        "",
+    ),
+    (
         "perfd-socket",
         "string",
         "perfd's socket: serves Performance mode and clip telemetry (default: off on the camera, a simulated perfd with -mock; \"none\" turns it off)",
@@ -201,6 +215,12 @@ const FLAGS: [(&str, &str, &str, &str); 24] = [
         "true",
     ),
     ("sd", "string", "SD card mount point", "\"/mnt/mmc\""),
+    (
+        "supervisor-socket",
+        "string",
+        "dtt-supervisor's control socket, for -perfd-on-demand (default /run/dtt/supervisor.sock)",
+        "",
+    ),
     (
         "voice-builtin",
         "string",
@@ -328,6 +348,10 @@ pub fn parse(args: &[String]) -> Result<Config, CliError> {
             "perfd-socket" => c.perfd_socket = value.clone(),
             "recorderd-live" => c.recorderd_live = value.clone(),
             "recorderd" => c.recorderd = value.clone(),
+            "perfd-on-demand" => {
+                c.perfd_on_demand = parse_bool(&value).ok_or_else(|| invalid("parse error"))?
+            }
+            "supervisor-socket" => c.supervisor_socket = value.clone(),
             "mock-phase1" => {
                 c.mock_phase1 = parse_bool(&value).ok_or_else(|| invalid("parse error"))?
             }

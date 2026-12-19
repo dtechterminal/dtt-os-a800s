@@ -190,8 +190,9 @@ pub struct Inputs<'a> {
     pub vendor: &'a [u8],
     /// A littlefs image for MISC (`dtt-fwpack misc`), or `None` to leave MISC alone.
     pub misc: Option<&'a [u8]>,
-    /// 14 digits, YYYYMMDDhhmmss. Must be newer than the installed PackTime,
-    /// or FORCEUPD.txt must be on the card.
+    /// 14 digits, YYYYMMDDhhmmss. Must differ from the installed PackTime
+    /// (U-Boot skips only an equal one; older is installed too), or
+    /// FORCEUPD.txt must be on the card. Use a fresh one for every image.
     pub packtime: &'a str,
 }
 
@@ -298,7 +299,7 @@ fn header_packtime(script: &str) -> Option<&str> {
 
 /// The script must record its own PackTime in the environment it saves: the
 /// last two commands are `setenv PackTime <header PackTime>` and `saveenv`.
-/// U-Boot only updates when the card's PackTime is newer than the env's, so
+/// U-Boot skips the update only when the card's PackTime equals the env's, so
 /// without this a U-Boot that does not save PackTime itself (the owner's
 /// modded 1.0.19ww, 19 Dec 2026) runs the same update again on every power-on.
 pub fn check_packtime(script: &str) -> Result<(), String> {

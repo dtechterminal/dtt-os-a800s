@@ -39,7 +39,7 @@ critical_down_reset_s = 300       # stop petting if a critical service is down t
 pkg_dir = "/pkg"                  # updater overrides: /pkg/<slot>/bin/<name>
 
 [supervisor.control]              # who may change state (below)
-camweb = ["reboot", "restart:cardv", "start:updater"]
+camweb = ["reboot", "restart:cardv", "start:updater", "start:perfd"]
 
 [supervisor.recorder]             # the recorder switch (below); read from --config's file only
 file = "/data/recorder"           # `recorder=recorderd` selects `config`
@@ -129,6 +129,7 @@ Only what the camera needs to record starts at boot (the owner, 19 Dec 2026: "wh
 | At boot | `powerd`, `cardv` (later `recorderd`) | no `after`, no gate: nothing the recorder needs waits on Wi-Fi |
 | Once recording | `stockbridge`, `ui` | stockbridge `requires = ["cardv"]`; ui `after = ["cardv"]`, and `dtt-ui` itself waits for `/tmp/cardv_rec` plus 2 s before it draws (CAMERA-ISSUES S7) |
 | Delayed | `wifi-driver` → `netd` (hostapd, udhcpd), `camweb` | `wait_for_file = "/tmp/cardv_rec"`, `start_delay_s = 2`, `wait_for_timeout_s = 20` |
+| On demand | `perfd` | `on_demand`; camweb's rule `start:perfd` when the app opens Performance; `run --idle-exit-s 120` and `restart = "on-failure"`; not critical, `max_failures = 3` |
 | On demand | `updater` | `on_demand`; camweb's rule `start:updater`; `boot_if_file = "/data/updater/pending"` for a trial boot, which then waits like camweb (after camweb, `/tmp/cardv_rec` + 2 s, 20 s at most); `serve --idle-exit-s 120` and `restart = "on-failure"` |
 | Once per boot | `rearfix` | `oneshot`, `restart = "never"`, `--once`, gate `/tmp/cardv_rec` + 120 s (60 s timeout), `nice = 19` |
 | Inside netd | wpa_supplicant, udhcpc | only while a home network is configured (netd/README.md) |
@@ -166,7 +167,7 @@ Recording paused" card (shell/README.md "Test running and switch boots").
 - Root, and the supervisor's own user, may do everything.
 - Any other user may call `status`. Everything else needs a rule in `[supervisor.control]`: `op` (any service) or `op:service`.
 - Shipped rules:
-  - camweb: `reboot` (`POST /api/v1/actions/reboot`), `restart:cardv` (settings whose `apply` is `restart`) and `start:updater` (the updater runs on demand: camweb starts it before it talks to the updater socket).
+  - camweb: `reboot` (`POST /api/v1/actions/reboot`), `restart:cardv` (settings whose `apply` is `restart`), `start:updater` (the updater runs on demand: camweb starts it before it talks to the updater socket) and `start:perfd` (Performance, on demand the same way).
   - updater: `restart:camweb`, `restart:netd` and `reboot`.
   - netd: nothing.
 
@@ -181,6 +182,7 @@ Recording paused" card (shell/README.md "Test running and switch boots").
 | `wifi-driver` (oneshot, delayed tier) | **root** | all | — | `insmod` of the vendor Wi-Fi module, once cardv records |
 | `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | dtt-ctl | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these |
 | `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl | `PUT /api/v1/time` sets the clock. Port 8080 needs nothing |
+| `perfd` (on demand) | **root** | all | — | Reads the MC3413 on `/dev/i2c-2` (read only, root-only node), connects to cardv-wrapper's 0600 root `/tmp/gps.sock`, writes results to `/mnt/mmc/DTT/Performance` (cardv's vfat mount, root-only writes). Not critical: a failure never resets the board. Not running unless camweb started it |
 | `updater` (on demand) | updater (1003) | none | dtt-ctl, mtdw, media, dtt-update | Writes only the slot partitions and ENV (`/dev/mtdN` group `mtdw`, set by `dtt-updater mtd-perms`). Not running unless camweb started it or a trial boot waits for confirmation |
 | `rearfix` (oneshot, once per boot) | sdfix (1004) | `CAP_DAC_OVERRIDE`, `CAP_FOWNER` | media | `camweb rearfix --once`: hides the stock rear clip's disabled track on the card (CAMERA-ISSUES R3), one pass 120 s after recording starts, then exits. The stock recorder mounts the card root-only, so writing those files needs DAC override, and putting their modified time back needs FOWNER. No network. Gone with `recorderd` |
 | `dtt-supervisor` | root | all | — | PID 1's child; sets up the other services, writes the watchdog, signals init |

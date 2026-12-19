@@ -166,7 +166,7 @@ pub(crate) struct Boot {
 const SD_UPDATE_FILES: [&str; 3] = ["FW_DR2800.bin", "FORCEUPD.txt", "SKIPMD5.txt"];
 
 /// U-Boot's update check at power-on, with the card in: an image already
-/// installed must be found "not newer", or the camera updates again on every
+/// installed must be found with the same PackTime, or the camera updates again on every
 /// power-on (the loop the owner saw, 19 Dec 2026).
 fn power_on_update_check(
     ub: &mut UBoot,
@@ -193,7 +193,7 @@ fn power_on_update_check(
     let ulog = ub.log[log0..].join("\n");
     let what = format!("card {names:?}, card PackTime {card_pt}, env PackTime {env_pt}");
     match res {
-        Ok(Update::NotNewer) => r.check(
+        Ok(Update::SamePackTime) => r.check(
             true,
             &format!("power-on {n}: U-Boot with the card in: \"current image is updated, return!\" (no update loop)"),
             &format!("{what}\n{ulog}"),
@@ -299,8 +299,10 @@ pub(crate) fn sh(q: &mut Qemu, cmd: &str) -> (i32, String) {
 /// under QEMU they crash-loop, and every cardv restart reruns the bring-up; that
 /// saturates the emulated CPU and each console command then takes minutes. The
 /// image is not changed; the report notes that these services were stopped.
-/// A debug image (`DTT_DEBUG_SDLOG=1`) first lets cardv run to its first exit,
-/// so its SD boot log shows what cardv printed and how it ended.
+/// A debug image (`DTT_DEBUG_SDLOG=1`) is parked the same way: the stock cardv of the current
+/// vendor image no longer crashes early (exit 139) but runs until its own UI authorization check
+/// reboots the emulated board, about 27 s in, so waiting for its exit broke every later check
+/// (lab9, lab16a). Its SD boot log still shows what cardv printed and how it ended (stopped).
 ///
 /// With `boot_tiers`, cardv is stopped only once camweb has started, so this checks the
 /// fallback of the normal order: camweb's first start comes after cardv's (`after`) and waits
@@ -308,14 +310,6 @@ pub(crate) fn sh(q: &mut Qemu, cmd: &str) -> (i32, String) {
 /// tiers"). cardv cannot record under QEMU, as on a camera without a card. The third boot
 /// checks the other case: cardv stopped before camweb's first start.
 fn park_hardware_services(q: &mut Qemu, r: &mut Report, debug_sdlog: bool, boot_tiers: bool) {
-    if debug_sdlog {
-        let t0 = std::time::Instant::now();
-        while !q.transcript().contains("cardv-wrapper: cardv exited")
-            && t0.elapsed() < Duration::from_secs(180)
-        {
-            std::thread::sleep(Duration::from_millis(500));
-        }
-    }
     let ctl = "dtt-supervisor --config /etc/dtt/services.toml ctl";
     let (_, waited) = sh(
         q,
@@ -355,6 +349,31 @@ fn park_hardware_services(q: &mut Qemu, r: &mut Report, debug_sdlog: bool, boot_
         "emulator only: stopped ui and cardv after the first bring-up (no SigmaStar hardware)",
         &format!("{waited}{out}"),
     );
+    if boot_tiers {
+        check_gps_mux(q, r, debug_sdlog);
+    }
+}
+
+/// The shipping cardv exec has `--gps-mux` (services.toml). QEMU has no GPS chip behind
+/// `/dev/ttyS3`, so the mux must take its fallback (cardv gets the UART), and once cardv-wrapper
+/// has exited nothing of it may be left: the node back in place, no link, no moved node.
+fn check_gps_mux(q: &mut Qemu, r: &mut Report, debug_sdlog: bool) {
+    let (_, nodes) = sh(
+        q,
+        "sleep 2; ls -l /dev/ttyS3 /dev/dtt-gps-uart /dev/ttyS3.dtt-new /tmp/gps.sock 2>&1; \
+         [ -L /dev/ttyS3 ] && echo ttyS3=link; [ -e /dev/dtt-gps-uart ] && echo moved=present; \
+         grep -o '\"/usr/bin/cardv-wrapper\", \"--gps-mux\"' /etc/dtt/services.toml",
+    );
+    // A debug image sends cardv-wrapper's messages to the SD log (checked in 6a).
+    let said = q.transcript().contains("cardv-wrapper: GPS mux");
+    r.check(
+        nodes.contains("\"--gps-mux\"")
+            && !nodes.contains("ttyS3=link")
+            && !nodes.contains("moved=present")
+            && (said || debug_sdlog),
+        "GPS mux in the shipping cardv exec: no chip here, so cardv kept the UART, and nothing is left after cardv-wrapper exited",
+        &format!("mux message on the console: {said}\n{nodes}"),
+    );
 }
 
 /// One line of `/proc/mounts`.
@@ -393,6 +412,16 @@ pub fn service_state<'a>(status: &'a str, name: &str) -> Option<&'a str> {
     let obj = &status[obj_start..obj_start + status[obj_start..].find('}')?];
     let v = obj.split("\"state\":\"").nth(1)?;
     v.split('"').next()
+}
+
+/// A number field (`restarts`, `failures`, ...) of a service in `ctl status` output.
+pub fn service_number(status: &str, name: &str, field: &str) -> Option<u64> {
+    let key = format!("\"name\":\"{name}\"");
+    let at = status.find(&key)?;
+    let obj_start = status[..at].rfind('{')?;
+    let obj = &status[obj_start..obj_start + status[obj_start..].find('}')?];
+    let v = obj.split(&format!("\"{field}\":")).nth(1)?;
+    v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 /// The card in every power-on: room for FW_DR2800.bin and the debug logs.
@@ -451,16 +480,25 @@ fn check_first_sd_log(r: &mut Report, log: &str, secrets: &[String]) {
         &format!("SD log: {steps} rcS steps with their exit status, and rcS's own exit"),
         &rcs.iter().take(12).copied().collect::<Vec<_>>().join("\n"),
     );
+    r.check(
+        has(&svc, "cardv-wrapper: GPS mux"),
+        "SD log: cardv-wrapper reports the GPS mux (its fallback here: no chip in QEMU)",
+        &svc.iter()
+            .copied()
+            .filter(|l| l.contains("GPS mux"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     let cardv: Vec<&str> = svc
         .iter()
         .copied()
         .filter(|l| l.contains("cardv") || l.contains("check_UI"))
         .collect();
     r.check(
-        has(&svc, "[check_UI_authorization]ERROR: open mtd device failed")
-            && has(&svc, "cardv-wrapper: cardv exited (139)")
-            && has(&svc, "dtt-supervisor: cardv exited: Code(139)"),
-        "SD log: stock cardv's own output (check_UI_authorization) and its exit 139, through the supervisor's pty",
+        (has(&svc, "[check_UI_authorization]ERROR: open mtd device failed")
+            || has(&svc, "Ui auth error"))
+            && has(&svc, "cardv-wrapper: cardv exited ("),
+        "SD log: stock cardv's own output (its UI authorization check) and how it ended, through the supervisor's pty",
         &cardv.join("\n"),
     );
     let status = log
@@ -570,7 +608,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         Ok(u) => r.check(
             *u == Update::Done,
             &format!(
-                "update ran ({u:?}; image PackTime {} newer than the camera's {})",
+                "update ran ({u:?}; image PackTime {}, the camera's {})",
                 parsed.packtime,
                 env0.get("PackTime").cloned().unwrap_or_default()
             ),
@@ -911,6 +949,37 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         "our binaries (target-cpu=cortex-a7) run: camweb up, the updater on request, no SIGILL",
         &format!("running {running:?}, SIGILL seen: {sigill}"),
     );
+    // Performance (services.toml, perf/README.md "On the camera: on demand"): perfd is not
+    // started at boot; `start:perfd` (as camweb asks) starts it with its socket 0660 group
+    // dtt-ctl, it answers, and it is not critical. Its idle exit is checked before the reboot.
+    r.check(
+        service_state(&st, "perfd") == Some("stopped"),
+        "perfd on demand: not started at boot",
+        &st,
+    );
+    let (_, pf) = sh(
+        q,
+        "dtt-supervisor --config /etc/dtt/services.toml ctl start perfd >/dev/null 2>&1; \
+         i=0; while [ $i -lt 15 ] && [ ! -S /tmp/perfd.sock ]; do sleep 1; i=$((i+1)); done; \
+         ls -l /tmp/perfd.sock 2>&1; perfd ctl status 2>&1; echo ctl=$?; \
+         dtt-supervisor --config /etc/dtt/services.toml ctl status 2>&1",
+    );
+    let perfd_started = std::time::Instant::now();
+    let sock_line = pf
+        .lines()
+        .find(|l| l.ends_with("/tmp/perfd.sock"))
+        .unwrap_or("");
+    r.check(
+        service_state(&pf, "perfd") == Some("running")
+            && sock_line.starts_with("srw-rw----")
+            && sock_line.contains(" root ")
+            && sock_line.contains(" dtt-ctl ")
+            && pf.contains("\"ok\":true")
+            && pf.contains("\"performance\"")
+            && pf.contains("ctl=0"),
+        "perfd on request (`ctl start perfd`, as camweb asks): running, /tmp/perfd.sock 0660 root:dtt-ctl, answers `perfd ctl status`",
+        &pf,
+    );
     // netd starts after wifi-driver, which waits for wlan0: QEMU has no Wi-Fi chip. In the
     // image netd is the same `dtt` binary as camweb (dtt/README.md).
     r.note(
@@ -1025,6 +1094,25 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     );
     let marker = mark.trim().to_string();
 
+    // perfd's idle exit (`--idle-exit-s 120`): nothing has used it since its start in step 4,
+    // so it exits 0 and the supervisor leaves it stopped (`restart = "on-failure"`).
+    let left = Duration::from_secs(135).saturating_sub(perfd_started.elapsed());
+    let (_, pst) = sh(
+        q,
+        &format!(
+            "sleep {}; dtt-supervisor --config /etc/dtt/services.toml ctl status 2>&1; \
+             [ -e /tmp/perfd.sock ] && echo sock=present || echo sock=gone",
+            left.as_secs()
+        ),
+    );
+    r.check(
+        service_state(&pst, "perfd") == Some("stopped")
+            && service_number(&pst, "perfd", "restarts") == Some(0)
+            && pst.contains("sock=gone"),
+        "perfd exits on its own after 120 s idle and stays stopped (no restart)",
+        &pst,
+    );
+
     r.section("6. Reboot (clean) and second boot");
     let _ = q.send_line("reboot");
     let st = q.wait_exit(Duration::from_secs(120));
@@ -1132,16 +1220,18 @@ pub fn run(o: &Opts) -> Result<Report, String> {
             q,
             &format!(
                 "{ctl} restart camweb >/dev/null 2>&1; {ctl} start updater >/dev/null 2>&1; \
-                 sleep 5; {ctl} status 2>&1"
+                 {ctl} start perfd >/dev/null 2>&1; sleep 5; {ctl} status 2>&1"
             ),
         );
         r.check(
             service_state(&st3, "camweb") == Some("running")
+                && service_state(&st3, "perfd") == Some("stopped")
                 && service_state(&st4, "camweb") == Some("running")
                 && service_state(&st4, "updater") == Some("running")
+                && service_state(&st4, "perfd") == Some("running")
                 && service_state(&st4, "cardv") == Some("stopped"),
-            "boot tiers with cardv stopped before camweb's first start: camweb starts and restarts, the updater starts, cardv stays stopped",
-            &format!("30 s later:\n{st3}\nafter restart camweb, start updater:\n{st4}"),
+            "boot tiers with cardv stopped before camweb's first start: camweb starts and restarts, the updater and perfd start on request, cardv stays stopped",
+            &format!("30 s later:\n{st3}\nafter restart camweb, start updater, start perfd:\n{st4}"),
         );
         let (_, m3) = sh(
             q,

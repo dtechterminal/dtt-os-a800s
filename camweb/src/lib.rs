@@ -90,16 +90,30 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         ("", false) => Some(PathBuf::from(hotspot::NETD_SOCKET)),
         (p, false) => Some(PathBuf::from(p)),
     };
+    // On demand (services.toml): the supervisor starts perfd when camweb asks.
+    let supervisor = (cfg.perfd_on_demand && !cfg.mock).then(|| {
+        PathBuf::from(match cfg.supervisor_socket.as_str() {
+            "" => v1::performance::SUPERVISOR_SOCKET,
+            p => p,
+        })
+    });
     match (cfg.perfd_socket.as_str(), cfg.mock) {
-        ("none", _) | ("", false) => {}
+        ("none", _) => {}
+        ("", false) if supervisor.is_none() => {}
         ("", true) if cfg.mock_phase1 => {}
         ("", true) => v.enable_performance(v1::performance::PerfdCfg {
             socket: v.data_dir.join("perfd.sock"),
             mock_speed: Some(1.0),
+            supervisor: None,
         }),
         (p, _) => v.enable_performance(v1::performance::PerfdCfg {
-            socket: PathBuf::from(p),
+            socket: PathBuf::from(if p.is_empty() {
+                v1::performance::PERFD_SOCKET
+            } else {
+                p
+            }),
             mock_speed: None,
+            supervisor,
         }),
     }
     if !cfg.recorderd.is_empty() && !cfg.mock {

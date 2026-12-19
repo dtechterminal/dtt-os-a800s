@@ -197,14 +197,14 @@ fn sd_update_writes_only_our_partitions_and_honours_packtime() {
     assert_eq!(u.env["PackTime"], "20261218000000");
     assert_eq!(u.env["initrd_size"], "1388");
     assert_eq!(u.env["bootcmd"], STOCK_BOOTCMD);
-    // Same image again: not newer.
+    // Same image again: same PackTime, skipped.
     let mut u = UBoot::power_on(&f).unwrap();
     assert_eq!(
         u.sd_update(&SdCard {
             files: vec![("FW_DR2800.bin", &img)]
         })
         .unwrap(),
-        Update::NotNewer
+        Update::SamePackTime
     );
     // FORCEUPD.txt once, then "already forceupded!".
     let files = || SdCard {
@@ -214,6 +214,20 @@ fn sd_update_writes_only_our_partitions_and_honours_packtime() {
     assert_eq!(u.sd_update(&files()).unwrap(), Update::Done);
     let mut u = UBoot::power_on(&f).unwrap();
     assert_eq!(u.sd_update(&files()).unwrap(), Update::AlreadyForced);
+    // An *older* PackTime is installed too: U-Boot only skips an equal one
+    // (strcmp), even with forceupd=1 left in the env.
+    let older = image("20250101000000");
+    let mut u = UBoot::power_on(&f).unwrap();
+    assert_eq!(u.env["forceupd"], "1");
+    assert_eq!(
+        u.sd_update(&SdCard {
+            files: vec![("FW_DR2800.bin", &older)]
+        })
+        .unwrap(),
+        Update::Done
+    );
+    let u = UBoot::power_on(&f).unwrap();
+    assert_eq!(u.env["PackTime"], "20250101000000");
 }
 
 /// The same image with the script's own `setenv PackTime` blanked out (same
@@ -263,7 +277,7 @@ fn update_loops_unless_the_script_saves_packtime() {
     assert_eq!(u.sd_update(&files()).unwrap(), Update::Done);
     let mut u = UBoot::power_on(&f).unwrap();
     assert_eq!(u.env["PackTime"], "20261219120000");
-    assert_eq!(u.sd_update(&files()).unwrap(), Update::NotNewer);
+    assert_eq!(u.sd_update(&files()).unwrap(), Update::SamePackTime);
     assert!(
         u.log
             .iter()
