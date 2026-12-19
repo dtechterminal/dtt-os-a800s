@@ -62,6 +62,11 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
+    // The simulated camera's generated sample frames (labelled SIMULATED) ship only in the fake
+    // build; the real build has no sample pictures to fall back to.
+    if (cameraBackend == "fake") {
+        sourceSets["main"].assets.directories += "src/simulated/assets"
+    }
     compileOptions {
         val v = JavaVersion.toVersion(libs.versions.jvm.get())
         sourceCompatibility = v
