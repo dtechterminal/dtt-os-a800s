@@ -271,6 +271,9 @@ pub struct V1 {
     pub boot_id: String,
     fw_version: String,
     save_lock: Mutex<HashMap<&'static str, u64>>,
+    /// Held from reading the display state to renaming the display file into place, so the
+    /// file always ends up with the latest state ([`V1::refresh_display`]).
+    display_write: Mutex<()>,
 }
 
 /// SD write latency above which downloads pause (API.md §8.4).
@@ -355,6 +358,7 @@ impl V1 {
             started: Instant::now(),
             fw_version,
             save_lock: Mutex::new(HashMap::new()),
+            display_write: Mutex::new(()),
         };
         {
             let mut g = v1.lock();
@@ -725,6 +729,10 @@ impl V1 {
         let Some(path) = &self.cfg.display_file else {
             return;
         };
+        // Writers take the state and write the file in the same order: otherwise the
+        // every-second tick could read the state just before a change, lose the race to the
+        // change's own write, and rename its older file over the new one.
+        let _w = self.display_write.lock().unwrap_or_else(|e| e.into_inner());
         let text = {
             let mut g = self.lock();
             let v = self.display_state(&mut g);
