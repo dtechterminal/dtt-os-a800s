@@ -660,11 +660,15 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
             actions: Some(Vec::new()),
             ..Default::default()
         });
-    } else if let Some(c) = soc_temp() {
-        st.thermal = Some(ThermalSection {
-            soc_c: Some(c),
-            ..Default::default()
-        });
+    } else {
+        let (soc, battery) = (soc_temp(), battery_temp());
+        if soc.is_some() || battery.is_some() {
+            st.thermal = Some(ThermalSection {
+                soc_c: soc,
+                battery_c: battery,
+                ..Default::default()
+            });
+        }
     }
     if v1.has("update") {
         let g = v1.lock();
@@ -679,11 +683,35 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
     (st, events)
 }
 
-/// SoC temperature from the kernel's thermal zone, if there is one.
+/// SoC temperature: the kernel's thermal zone if there is one, else the SigmaStar driver's
+/// `TEMP_R` (`Temperature 83`, °C; the A800S kernel has no thermal class).
 fn soc_temp() -> Option<f64> {
-    let s = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp").ok()?;
-    let v: f64 = s.trim().parse().ok()?;
-    Some(if v > 1000.0 { v / 1000.0 } else { v })
+    if let Ok(s) = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp") {
+        let v: f64 = s.trim().parse().ok()?;
+        return Some(if v > 1000.0 { v / 1000.0 } else { v });
+    }
+    parse_celsius(&std::fs::read_to_string("/sys/class/mstar/msys/TEMP_R").ok()?)
+}
+
+/// Battery temperature from the ip6303 PMIC's NTC input (°C), when camweb may read it (the
+/// node is root-only on the Phase 1 image; see docs/CAMERA-ISSUES.md).
+fn battery_temp() -> Option<f64> {
+    parse_celsius(
+        &std::fs::read_to_string(
+            "/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC",
+        )
+        .ok()?,
+    )
+}
+
+/// The last number in `text` as °C, if it is a plausible temperature (`"Temperature 83"`, `"47"`).
+pub fn parse_celsius(text: &str) -> Option<f64> {
+    let v: f64 = text
+        .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+        .rfind(|t| !t.is_empty())?
+        .parse()
+        .ok()?;
+    (-40.0..=150.0).contains(&v).then_some(v)
 }
 
 pub fn activity(v1: &V1) -> ActivitySection {
@@ -742,4 +770,24 @@ pub fn start(state: Arc<AppState>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod camera_readings {
+    #[test]
+    fn celsius_from_the_camera_nodes() {
+        assert_eq!(super::parse_celsius("Temperature 83\n"), Some(83.0));
+        assert_eq!(super::parse_celsius("47\n"), Some(47.0));
+        assert_eq!(super::parse_celsius("garbage"), None);
+        assert_eq!(super::parse_celsius("Temperature 9999"), None);
+    }
+
+    #[test]
+    fn rec_status_with_trailing_nul() {
+        use crate::device::real::rec_status_on;
+        assert!(rec_status_on(b"1\0"));
+        assert!(rec_status_on(b"1\n"));
+        assert!(!rec_status_on(b"0\0"));
+        assert!(!rec_status_on(b""));
+    }
 }

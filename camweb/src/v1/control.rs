@@ -424,7 +424,8 @@ pub fn set_time(s: &AppState, req: &Req) -> HResult {
     let snap = {
         let mut g = v1.lock();
         let disciplined = v1.time_valid(&g) && g.prefs.time_source.as_deref() == Some("gps");
-        if disciplined && (utc - v1.camera_now_in(&g)).abs() < 2 && b.source != "gps" {
+        let same_zone = g.prefs.utc_offset_s == b.utc_offset_s;
+        if disciplined && same_zone && (utc - v1.camera_now_in(&g)).abs() < 2 && b.source != "gps" {
             return ok(&json!({"time": v1.now_str(&g), "epoch": g.verifier.epoch()}));
         }
         v1.dev
