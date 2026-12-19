@@ -115,4 +115,13 @@ class LiveVideoTest {
         assertEquals("heat", end?.code)
         assertEquals(listOf("meta:jpeg", "frag:[9]:true", "end:heat", "stop"), sink.calls)
     }
+
+    /** A37: a render time on another clock (the S23's) must not make the latency negative. */
+    @Test
+    fun renderTimeOnAnotherClockFallsBackToNow() {
+        val now = 97_165_000_000_000L
+        assertEquals(now - 30_000_000L, dtt.a800s.live.LiveClock.renderedAt(now - 30_000_000L, now), "on the same clock: kept")
+        assertEquals(now, dtt.a800s.live.LiveClock.renderedAt(now - 96_994_580_000_000L, now), "27 h behind: the callback's time")
+        assertEquals(now, dtt.a800s.live.LiveClock.renderedAt(now + 10_000_000_000L, now), "ahead: the callback's time")
+    }
 }
