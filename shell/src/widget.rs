@@ -85,6 +85,39 @@ pub enum Kind {
         /// Payload.
         payload: String,
     },
+    /// One line of text with an explicit pen position and baseline; the widget's rectangle only
+    /// bounds the ink (Two dots layouts, `dots::run`).
+    Run {
+        /// Style.
+        font: Font,
+        /// Colour.
+        color: Rgba,
+        /// Content.
+        text: String,
+        /// Pen x.
+        x: i32,
+        /// Baseline y.
+        baseline: i32,
+    },
+    /// Hazard tape: diagonal stripes of `a` and `b`, `stripe` pixels each, at 135° (CSS
+    /// `repeating-linear-gradient(135deg, a 0 s, b s 2s)` over the whole screen), clipped to the
+    /// widget's rectangle.
+    Hazard {
+        /// First stripe.
+        a: Rgba,
+        /// Second stripe.
+        b: Rgba,
+        /// Stripe width.
+        stripe: i32,
+    },
+    /// QR code in a white square with square corners and a `quiet` margin, modules as large as
+    /// fit in whole pixels (Two dots pages).
+    QrSquare {
+        /// Payload.
+        payload: String,
+        /// Quiet margin inside the square.
+        quiet: i32,
+    },
     /// Rounded rectangle drawn by tiny-skia (menu screens only).
     Shape {
         /// Colour.
@@ -264,6 +297,17 @@ impl Compositor {
                 }
             }
             Kind::Qr { payload } => self.draw_qr(c, r, payload),
+            Kind::Run {
+                font,
+                color,
+                text: s,
+                x,
+                baseline,
+            } => {
+                text::draw(c, *font, *x, *baseline, s, *color);
+            }
+            Kind::Hazard { a, b, stripe } => c.fill_stripes(r, Rect::screen(), *stripe, *a, *b),
+            Kind::QrSquare { payload, quiet } => self.draw_qr_square(c, r, payload, *quiet),
             Kind::Shape { color, radius } => {
                 let clip = c.clip();
                 let mut pm = c.pixmap();
@@ -286,17 +330,37 @@ impl Compositor {
         }
     }
 
-    fn draw_qr(&mut self, c: &mut Canvas, r: Rect, payload: &str) {
+    fn encode_qr(&mut self, payload: &str) {
         if self.qr.as_ref().is_none_or(|(p, _)| p != payload) {
             let code = qrcodegen::QrCode::encode_text(payload, qrcodegen::QrCodeEcc::Medium)
                 .or_else(|_| qrcodegen::QrCode::encode_text(payload, qrcodegen::QrCodeEcc::Low));
             self.qr = code.ok().map(|q| (payload.to_string(), q));
         }
+    }
+
+    fn draw_qr_square(&mut self, c: &mut Canvas, r: Rect, payload: &str, quiet: i32) {
+        self.encode_qr(payload);
+        c.fill_rect(r, Rgba::hex(0xffffff));
+        let Some((_, q)) = &self.qr else { return };
+        let n = q.size();
+        let inner = r.inset(quiet);
+        let scale = (inner.w.min(inner.h) / n).max(1);
+        Self::modules(c, q, inner, scale);
+    }
+
+    fn draw_qr(&mut self, c: &mut Canvas, r: Rect, payload: &str) {
+        self.encode_qr(payload);
         c.fill_round_rect(r, 12, Rgba::hex(0xffffff));
         let Some((_, q)) = &self.qr else { return };
         let n = q.size();
         let quiet = 4;
         let scale = (r.w.min(r.h) / (n + 2 * quiet)).max(1);
+        Self::modules(c, q, r, scale);
+    }
+
+    /// Dark modules of `q` at `scale` pixels each, centred in `r`.
+    fn modules(c: &mut Canvas, q: &qrcodegen::QrCode, r: Rect, scale: i32) {
+        let n = q.size();
         let total = scale * n;
         let ox = r.x + (r.w - total) / 2;
         let oy = r.y + (r.h - total) / 2;

@@ -292,6 +292,93 @@ impl Canvas {
         }
     }
 
+    /// Blends a run-length coded 4-bit coverage mask (`w`×`h`, `build.rs` `rle_encode`) tinted
+    /// with `c`, top-left at (`x`, `y`). Solid runs of an opaque colour are plain stores.
+    pub fn blit_rle(&mut self, x: i32, y: i32, w: u32, h: u32, rle: &[u8], c: Rgba) {
+        let clip = self.clip.intersect(&Rect::new(x, y, w as i32, h as i32));
+        if clip.is_empty() {
+            return;
+        }
+        let solid = c.premul(255);
+        let mut i = 0;
+        for yy in y..y + h as i32 {
+            if yy >= clip.bottom() {
+                return;
+            }
+            let draw = yy >= clip.y;
+            let row = (yy * self.w) as usize;
+            let mut xx = x;
+            let end = x + w as i32;
+            while xx < end && i < rle.len() {
+                let op = rle[i];
+                i += 1;
+                match op {
+                    0x00..=0x3f => xx += op as i32 + 1,
+                    0x40..=0x7f => {
+                        let n = (op - 0x3f) as i32;
+                        if draw {
+                            for px in xx.max(clip.x)..(xx + n).min(clip.right()) {
+                                let k = (row + px as usize) * 4;
+                                over(&mut self.px[k..k + 4], solid);
+                            }
+                        }
+                        xx += n;
+                    }
+                    _ => {
+                        let n = (op - 0x7f) as usize;
+                        if draw {
+                            for j in 0..n {
+                                let px = xx + j as i32;
+                                if px >= clip.x && px < clip.right() {
+                                    let k = (row + px as usize) * 4;
+                                    let v = rle[i + j / 2] >> (4 - 4 * (j % 2)) & 15;
+                                    over(&mut self.px[k..k + 4], c.premul(v as u32 * 17));
+                                }
+                            }
+                        }
+                        i += n.div_ceil(2);
+                        xx += n as i32;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fills `r` with hazard tape: stripes of `a` and `b`, each `stripe` wide, running at 135°
+    /// across `frame` as CSS `repeating-linear-gradient(135deg, a 0 s, b s 2s)` lays them out on
+    /// an element covering `frame`. Stripe edges are anti-aliased over one pixel.
+    pub fn fill_stripes(&mut self, r: Rect, frame: Rect, stripe: i32, a: Rgba, b: Rgba) {
+        let area = r.intersect(&self.clip);
+        if area.is_empty() || stripe <= 0 {
+            return;
+        }
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        // The gradient line runs through the frame's centre, from corner to corner.
+        let len = (frame.w as f32 + frame.h as f32) * s;
+        let cx = frame.x as f32 + frame.w as f32 / 2.0;
+        let cy = frame.y as f32 + frame.h as f32 / 2.0;
+        let period = 2.0 * stripe as f32;
+        let pa = a.premul(255);
+        let pb = b.premul(255);
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                let t = ((x as f32 + 0.5 - cx) + (y as f32 + 0.5 - cy)) * s + len / 2.0;
+                let f = t.rem_euclid(period);
+                // Distance into stripe a (positive) or b (negative), in pixels.
+                let d = if f < stripe as f32 {
+                    (f).min(stripe as f32 - f)
+                } else {
+                    -((f - stripe as f32).min(period - f))
+                };
+                let cov_a = (d + 0.5).clamp(0.0, 1.0);
+                let px = [0, 1, 2, 3]
+                    .map(|k| (pa[k] as f32 * cov_a + pb[k] as f32 * (1.0 - cov_a) + 0.5) as u8);
+                let i = ((y * self.w + x) * 4) as usize;
+                self.px[i..i + 4].copy_from_slice(&px);
+            }
+        }
+    }
+
     /// The premultiplied pixel at (`x`, `y`).
     pub fn pixel(&self, x: i32, y: i32) -> [u8; 4] {
         let i = ((y * self.w + x) * 4) as usize;

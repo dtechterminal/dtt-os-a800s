@@ -9,15 +9,22 @@
 //!   `assets/fonts/OFL-GoogleSans.txt`), instanced at wght 700/400 and subset to "DTOS ".
 //! - `assets/logo/dtt-logo-paths.json`: the DTT mark v3 (owner approved 2026-12-11), copied
 //!   from the M3 tree (`dtt-os/assets/logo`).
+//! - `assets/fonts/GoogleSansFlex-dtt.ttf`: Google Sans Flex 5.000 (OFL-1.1,
+//!   `assets/fonts/OFL-GoogleSansFlex.txt`), the camera's one typeface (owner, 19 Dec 2026: Google
+//!   Sans in place of the Two dots boards' Roboto Flex). A variable font (opsz, wght, wdth); every Two dots text
+//!   style is an instance of it, made here: `wght` and `wdth` as the design's CSS sets them and
+//!   `opsz` at the pixel size (CSS `font-optical-sizing: auto`). Advances and kerning come from
+//!   rustybuzz shaping that instance (GPOS `kern`), outlines from ab_glyph.
 //!
-//! Output: `$OUT_DIR/assets.bin` (8-bit coverage bitmaps, concatenated) and `$OUT_DIR/assets.rs`
-//! (glyph, kerning and icon tables pointing into the blob, plus the `Font` and `Icon` enums).
+//! Output: `$OUT_DIR/assets.bin` (glyphs as run-length coded 4-bit coverage, icons as plain
+//! coverage, concatenated) and `$OUT_DIR/assets.rs` (glyph, kerning and icon tables pointing into
+//! the blob, plus the `Font` and `Icon` enums).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use ab_glyph::{Font as _, FontRef, PxScale, ScaleFont as _};
+use ab_glyph::{Font as _, FontRef, PxScale, ScaleFont as _, VariableFont as _};
 
 /// Latin-1 printable plus the punctuation the UI text uses.
 fn full_charset() -> Vec<char> {
@@ -25,7 +32,7 @@ fn full_charset() -> Vec<char> {
         .chain(0xa0..=0xff)
         .filter_map(char::from_u32)
         .collect();
-    v.extend(['–', '—', '‘', '’', '“', '”', '•', '…', '−']);
+    v.extend(['–', '—', '‘', '’', '“', '”', '•', '…', '−', '›']);
     v
 }
 
@@ -34,71 +41,87 @@ struct FontSpec {
     file: &'static str,
     px: f32,
     chars: Charset,
+    /// Variable-font instance (Google Sans Flex); `None` for the static fonts.
+    var: Option<Var>,
+}
+
+/// One instance of the variable font, as the design's CSS sets it.
+struct Var {
+    wght: f32,
+    wdth: f32,
+    /// CSS `letter-spacing` in em (added after every character).
+    track_em: f32,
+    /// CSS `font-variant-numeric: tabular-nums` (the `tnum` feature): Google Sans Flex's
+    /// default digits are proportional.
+    tnum: bool,
 }
 
 enum Charset {
+    /// Latin-1 and the punctuation above: styles that may show a phone's name.
     Full,
+    /// Printable ASCII and the punctuation the UI's own strings use.
+    Text,
     Only(&'static str),
+}
+
+/// Key words: capitals, digits and the `p` of a resolution (`2160p`).
+const KEY: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 p°?-–:./…";
+/// The note under the Clock view (`REAR LOWERED TO 720p · HOT 79°`).
+const NOTE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 p°·-:…";
+/// Sentences written into the firmware (no numbers, names or other data).
+const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz .,'’-";
+
+/// A Two dots text style: Google Sans Flex at `px` with `wght`, `wdth` and letter spacing (em).
+const fn flex(
+    name: &'static str,
+    px: f32,
+    wght: f32,
+    wdth: f32,
+    track_em: f32,
+    chars: Charset,
+    tnum: bool,
+) -> FontSpec {
+    FontSpec {
+        name,
+        file: "GoogleSansFlex-dtt.ttf",
+        px,
+        chars,
+        var: Some(Var {
+            wght,
+            wdth,
+            track_em,
+            tnum,
+        }),
+    }
 }
 
 /// The fixed set of text styles. Sizes are CSS pixels on the 896×512 panel (2× the design
 /// canvas, which draws the display at 448×256).
 const FONTS: &[FontSpec] = &[
-    // Pills, soft-key labels, small print.
+    // ---- The boot screen and the MISC pictures (Roboto).
+    // Boot captions, small print.
     FontSpec {
         name: "M22",
         file: "Roboto-Medium-subset.ttf",
         px: 22.0,
         chars: Charset::Full,
+        var: None,
     },
-    // Menu rows and body text.
+    // MISC picture body text.
     FontSpec {
         name: "M28",
         file: "Roboto-Medium-subset.ttf",
         px: 28.0,
         chars: Charset::Full,
+        var: None,
     },
-    // Banners and row values.
-    FontSpec {
-        name: "B26",
-        file: "Roboto-Bold-subset.ttf",
-        px: 26.0,
-        chars: Charset::Full,
-    },
-    // Screen titles.
-    FontSpec {
-        name: "B36",
-        file: "Roboto-Bold-subset.ttf",
-        px: 36.0,
-        chars: Charset::Full,
-    },
-    // Prompt titles ("Pair Pixel 8?").
+    // MISC picture titles.
     FontSpec {
         name: "B48",
         file: "Roboto-Bold-subset.ttf",
         px: 48.0,
         chars: Charset::Full,
-    },
-    // Speed.
-    FontSpec {
-        name: "B64",
-        file: "Roboto-Bold-subset.ttf",
-        px: 64.0,
-        chars: Charset::Only("0123456789-–"),
-    },
-    // Check code, countdown on the S10 hold.
-    FontSpec {
-        name: "B80",
-        file: "Roboto-Bold-subset.ttf",
-        px: 80.0,
-        chars: Charset::Only("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz -:"),
-    },
-    // Pairing and sign-in codes; Performance numerals (speed, times: `.`, `:`, `–`).
-    FontSpec {
-        name: "B104",
-        file: "Roboto-Bold-subset.ttf",
-        px: 104.0,
-        chars: Charset::Only("0123456789 -.:–"),
+        var: None,
     },
     // "DTT OS" on the boot screen (the M3 lockup: Google Sans 700 and 400, 24 px at 240 lines).
     FontSpec {
@@ -106,40 +129,219 @@ const FONTS: &[FontSpec] = &[
         file: "GoogleSans-Bold-dtt.ttf",
         px: 52.0,
         chars: Charset::Only("DTOS "),
+        var: None,
     },
     FontSpec {
         name: "Gsr52",
         file: "GoogleSans-Regular-dtt.ttf",
         px: 52.0,
         chars: Charset::Only("DTOS "),
+        var: None,
     },
+    // ---- Two dots (design/canvas `Dots-*`): Google Sans Flex instances, named by role and size.
+    // Labels in capitals: 700, wdth 90, letter spacing 0.1 em.
+    flex(
+        "Caps16",
+        16.0,
+        700.0,
+        90.0,
+        0.1,
+        Charset::Only("REAR"),
+        false,
+    ),
+    flex("Caps20", 20.0, 700.0, 90.0, 0.1, Charset::Text, false),
+    flex("Caps22", 22.0, 700.0, 90.0, 0.1, Charset::Text, false),
+    flex("Caps26", 26.0, 700.0, 90.0, 0.1, Charset::Only(NOTE), false),
+    flex(
+        "Caps34",
+        34.0,
+        700.0,
+        90.0,
+        0.1,
+        Charset::Only("KMPH/"),
+        false,
+    ),
+    // The small line under a key word.
+    flex("Sub20", 20.0, 500.0, 100.0, 0.0, Charset::Text, false),
+    // Lines of text: 500, wdth 92. Line23 (column lines) also shows phone names.
+    flex("Line23", 23.0, 500.0, 92.0, 0.0, Charset::Full, false),
+    flex("Line24", 24.0, 500.0, 92.0, 0.0, Charset::Text, false),
+    flex("Line26", 26.0, 500.0, 92.0, 0.0, Charset::Text, false),
+    flex("Line28", 28.0, 500.0, 92.0, 0.0, Charset::Text, false),
+    // Leading lines: 600 to 700, wdth 75 to 88.
+    flex("Lead30", 30.0, 600.0, 80.0, 0.0, Charset::Text, false),
+    flex(
+        "Lead30w",
+        30.0,
+        600.0,
+        88.0,
+        0.0,
+        Charset::Only(LETTERS),
+        false,
+    ),
+    flex(
+        "Lead34",
+        34.0,
+        600.0,
+        80.0,
+        0.0,
+        Charset::Only(LETTERS),
+        false,
+    ),
+    flex(
+        "Lead36",
+        36.0,
+        600.0,
+        80.0,
+        0.0,
+        Charset::Only(LETTERS),
+        false,
+    ),
+    flex("Lead40", 40.0, 600.0, 75.0, 0.0, Charset::Text, false),
+    flex("Lead46", 46.0, 600.0, 75.0, 0.0, Charset::Text, false),
+    flex(
+        "Lead46b",
+        46.0,
+        700.0,
+        75.0,
+        0.0,
+        Charset::Only(LETTERS),
+        false,
+    ),
+    // Values beside a label in the top band (CARD 62%).
+    flex(
+        "Num40",
+        40.0,
+        500.0,
+        70.0,
+        0.0,
+        Charset::Only("0123456789%°–- "),
+        true,
+    ),
+    // The clock in the top band, and the speed beside it.
+    flex(
+        "Clock52",
+        52.0,
+        500.0,
+        60.0,
+        0.0,
+        Charset::Only("0123456789–- "),
+        true,
+    ),
+    // Key words: 800, wdth 45.
+    flex("Key50", 50.0, 800.0, 45.0, 0.0, Charset::Only(KEY), false),
+    flex(
+        "Key64",
+        64.0,
+        800.0,
+        45.0,
+        0.0,
+        Charset::Only("FRONTREA "),
+        false,
+    ),
+    // A setting's value in its column (2160p).
+    flex(
+        "Value72",
+        72.0,
+        300.0,
+        70.0,
+        0.0,
+        Charset::Only("0123456789 abcdefghijklmnopqrstuvwxyzLSCONMKV/–-."),
+        true,
+    ),
+    // Signal words: 900, wdth 40 to 50.
+    flex(
+        "Head84",
+        84.0,
+        900.0,
+        40.0,
+        0.0,
+        Charset::Only("ABCDEFGHIJKLMNOPQRSTUVWXYZ "),
+        false,
+    ),
+    flex(
+        "Head130",
+        130.0,
+        900.0,
+        40.0,
+        0.0,
+        Charset::Only("ABCDEFGHIJKLMNOPQRSTUVWXYZ ?"),
+        false,
+    ),
+    flex(
+        "Head164",
+        164.0,
+        900.0,
+        40.0,
+        0.0,
+        Charset::Only("TOH0123456789° "),
+        false,
+    ),
+    flex(
+        "Head236",
+        236.0,
+        900.0,
+        40.0,
+        0.0,
+        Charset::Only("HOT0123456789° "),
+        false,
+    ),
+    flex(
+        "Head244",
+        244.0,
+        900.0,
+        50.0,
+        0.0,
+        Charset::Only("SAVED"),
+        false,
+    ),
+    // Performance numerals (`perf::style::NUMERAL`: speed, times, the lap delta).
+    flex(
+        "Perf104",
+        104.0,
+        700.0,
+        80.0,
+        0.0,
+        Charset::Only("0123456789 -+−.:–"),
+        true,
+    ),
+    // The pairing code.
+    flex(
+        "Code200",
+        200.0,
+        700.0,
+        80.0,
+        0.0,
+        Charset::Only("0123456789 "),
+        true,
+    ),
+    // The Clock and Speed views: 300, wdth 60.
+    flex(
+        "Clock300",
+        300.0,
+        300.0,
+        60.0,
+        0.0,
+        Charset::Only("0123456789"),
+        true,
+    ),
+    flex(
+        "Speed400",
+        400.0,
+        300.0,
+        60.0,
+        0.0,
+        Charset::Only("0123456789–"),
+        true,
+    ),
 ];
 
-/// Icon sizes in pixels. Every icon gets the small sizes; menu tiles and alerts add larger ones.
-const SMALL: &[u32] = &[24, 32];
-const TILE: &[(&str, u32)] = &[
-    ("videocam", 56),
-    ("local_parking", 56),
-    ("wifi", 56),
-    ("smartphone", 56),
-    ("sd_card", 56),
-    ("monitor", 56),
-    ("battery_full", 56),
-    ("info", 56),
-];
+/// Icon sizes in pixels: the boot screen's steps and the MISC pictures' keys at 32, the MISC
+/// pictures' marks at 96.
+const SMALL: &[u32] = &[32];
 /// The DTT mark on the boot screen: the M3's 0.92 px per mark unit, scaled to the 512-pixel panel.
 const MARK_PX: u32 = 192;
-const ALERT: &[&str] = &[
-    "device_thermostat",
-    "power_settings_new",
-    "sd_card_alert",
-    "check",
-    "close",
-    "smartphone",
-    "warning",
-    "link_off",
-    "local_parking",
-];
+const ALERT: &[&str] = &["check", "close"];
 
 fn main() {
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -156,71 +358,143 @@ fn main() {
     let mut font_items = String::new();
     for spec in FONTS {
         let bytes = std::fs::read(dir.join("assets/fonts").join(spec.file)).expect("font file");
-        let font = FontRef::try_from_slice(&bytes).expect("font parse");
+        let mut font = FontRef::try_from_slice(&bytes).expect("font parse");
+        let mut hb = rustybuzz::Face::from_slice(&bytes, 0).expect("font parse (rustybuzz)");
+        let track = spec.var.as_ref().map_or(0.0, |v| v.track_em * spec.px);
+        if let Some(v) = &spec.var {
+            // CSS font-optical-sizing: auto sets opsz to the size in CSS pixels.
+            let opsz = spec.px.clamp(8.0, 144.0);
+            let axes = [(*b"wght", v.wght), (*b"wdth", v.wdth), (*b"opsz", opsz)];
+            for (tag, val) in axes {
+                assert!(font.set_variation(&tag, val), "{}: no axis", spec.name);
+            }
+            let vars: Vec<rustybuzz::Variation> = axes
+                .iter()
+                .map(|(tag, val)| rustybuzz::Variation {
+                    tag: rustybuzz::ttf_parser::Tag::from_bytes(tag),
+                    value: *val,
+                })
+                .collect();
+            hb.set_variations(&vars);
+        }
         // CSS font-size is the em size; ab_glyph's PxScale is ascent − descent.
         let upem = font.units_per_em().expect("units per em");
         let h = font.ascent_unscaled() - font.descent_unscaled();
         let scale = PxScale::from(spec.px * h / upem);
         let sf = font.as_scaled(scale);
-        let chars: Vec<char> = match spec.chars {
-            Charset::Full => full_charset(),
-            Charset::Only(s) => {
-                let mut v: Vec<char> = s.chars().collect();
-                v.sort_unstable();
-                v.dedup();
-                v
-            }
+        let px_per_unit = spec.px / upem;
+        // The glyph and advance the shaper picks for `s` (one character or a pair).
+        let features: Vec<rustybuzz::Feature> = spec
+            .var
+            .as_ref()
+            .filter(|v| v.tnum)
+            .map(|_| {
+                rustybuzz::Feature::new(rustybuzz::ttf_parser::Tag::from_bytes(b"tnum"), 1, ..)
+            })
+            .into_iter()
+            .collect();
+        let shape = |s: &str| {
+            let mut buf = rustybuzz::UnicodeBuffer::new();
+            buf.push_str(s);
+            // WebKit shapes the spaces between words on their own, so `tnum` never reaches
+            // them (the board's `482 913` has a plain space between tabular digits).
+            let feats: &[rustybuzz::Feature] = if s == " " { &[] } else { &features };
+            let out = rustybuzz::shape(&hb, feats, buf);
+            out.glyph_infos()
+                .iter()
+                .zip(out.glyph_positions())
+                .map(|(i, p)| (i.glyph_id as u16, p.x_advance as f32 * px_per_unit))
+                .collect::<Vec<_>>()
         };
-        let mut glyphs = String::new();
+        let chars: Vec<char> = match spec.chars {
+            // The static Roboto subsets predate `›` (README "Assets").
+            Charset::Full => full_charset()
+                .into_iter()
+                .filter(|c| spec.var.is_some() || *c != '›')
+                .collect(),
+            Charset::Text => (0x20u8..=0x7e)
+                .map(char::from)
+                .chain("°·›–—‘’“”…•−".chars())
+                .collect(),
+            Charset::Only(s) => s.chars().collect(),
+        };
         let mut sorted = chars.clone();
         sorted.sort_unstable();
+        sorted.dedup();
+        let mut glyphs = String::new();
+        let mut advs: BTreeMap<char, f32> = BTreeMap::new();
         for &ch in &sorted {
-            let gid = font.glyph_id(ch);
+            let (gid, adv) = if spec.var.is_some() {
+                let g = shape(&ch.to_string());
+                assert_eq!(
+                    g.len(),
+                    1,
+                    "{}: {:?} shapes to {} glyphs",
+                    spec.name,
+                    ch,
+                    g.len()
+                );
+                (ab_glyph::GlyphId(g[0].0), g[0].1)
+            } else {
+                let gid = font.glyph_id(ch);
+                (gid, sf.h_advance(gid))
+            };
             if gid.0 == 0 && ch != ' ' {
                 panic!("font {} has no glyph for {:?}", spec.file, ch);
             }
-            let adv = sf.h_advance(gid);
-            let glyph = gid.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
-            let (x0, y0, w, hh, off) = match font.outline_glyph(glyph) {
-                Some(og) => {
-                    let b = og.px_bounds();
-                    let w = b.width() as u32;
-                    let hh = b.height() as u32;
-                    let mut buf = vec![0u8; (w * hh) as usize];
-                    og.draw(|x, y, c| {
-                        let i = (y * w + x) as usize;
-                        if i < buf.len() {
-                            buf[i] = (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        }
-                    });
-                    let off = blob.len();
-                    blob.extend_from_slice(&buf);
-                    (b.min.x as i32, b.min.y as i32, w, hh, off)
-                }
-                None => (0, 0, 0, 0, 0),
-            };
+            advs.insert(ch, adv);
+            // Two dots styles: edge coverage lifted a little (γ 0.75), which brings the
+            // pre-rendered text to the weight the boards show (measured against WebKit renders
+            // of the Dots boards: smallest difference).
+            let gamma = if spec.var.is_some() { 0.75 } else { 1.0 };
+            let (x0, y0, w, hh, off, len) =
+                match raster_glyph(&font, gid, sf.h_scale_factor(), sf.v_scale_factor()) {
+                    Some((x0, y0, w, hh, cov)) => {
+                        let buf: Vec<u8> = cov
+                            .iter()
+                            .map(|c| (c.clamp(0.0, 1.0).powf(gamma) * 255.0 + 0.5) as u8)
+                            .collect();
+                        let rle = rle_encode(&buf, w as usize);
+                        let off = blob.len();
+                        blob.extend_from_slice(&rle);
+                        (x0, y0, w, hh, off, rle.len())
+                    }
+                    None => (0, 0, 0, 0, 0, 0),
+                };
             writeln!(
                 glyphs,
-                "        Glyph {{ ch: {:?}, adv: {:.3}, x0: {}, y0: {}, w: {}, h: {}, off: {} }},",
-                ch, adv, x0, y0, w, hh, off
+                "        Glyph {{ ch: {:?}, adv: {:.3}, x0: {}, y0: {}, w: {}, h: {}, off: {}, len: {} }},",
+                ch, adv, x0, y0, w, hh, off, len
             )
             .unwrap();
         }
-        // Kerning among printable ASCII only (the UI's own strings).
+        // Kerning among printable ASCII and `°` `·` (the UI's own strings), sorted for binary
+        // search; one byte per character, 1/64 px.
         let mut kerns = String::new();
         let ascii: Vec<char> = sorted
             .iter()
             .copied()
-            .filter(|c| c.is_ascii_graphic() || *c == ' ')
+            .filter(|c| c.is_ascii_graphic() || *c == ' ' || matches!(c, '°' | '·'))
             .collect();
         for &a in &ascii {
             for &b in &ascii {
-                let k = sf.kern(font.glyph_id(a), font.glyph_id(b));
-                if k.abs() >= 0.25 {
+                let k = if spec.var.is_some() {
+                    // No kerning across a space: WebKit shapes word by word.
+                    if a == ' ' || b == ' ' {
+                        continue;
+                    }
+                    let g = shape(&format!("{a}{b}"));
+                    if g.len() == 2 { g[0].1 - advs[&a] } else { 0.0 }
+                } else {
+                    sf.kern(font.glyph_id(a), font.glyph_id(b))
+                };
+                if k.abs() >= 0.5 {
                     writeln!(
                         kerns,
-                        "        Kern {{ a: {:?}, b: {:?}, k: {:.3} }},",
-                        a, b, k
+                        "        Kern {{ a: {}, b: {}, k: {} }},",
+                        a as u32,
+                        b as u32,
+                        (k * 64.0).round() as i16
                     )
                     .unwrap();
                 }
@@ -228,10 +502,11 @@ fn main() {
         }
         writeln!(
             font_items,
-            "    FontData {{ px: {:.1}, ascent: {:.3}, descent: {:.3}, glyphs: &[\n{}    ], kerns: &[\n{}    ] }},",
+            "    FontData {{ px: {:.1}, ascent: {:.3}, descent: {:.3}, track: {:.3}, glyphs: &[\n{}    ], kerns: &[\n{}    ] }},",
             spec.px,
             sf.ascent(),
             sf.descent(),
+            track,
             glyphs,
             kerns
         )
@@ -269,11 +544,6 @@ fn main() {
     for (i, (name, path)) in icons.iter().enumerate() {
         writeln!(enum_rs, "    {},", camel(name)).unwrap();
         let mut sizes: Vec<u32> = SMALL.to_vec();
-        for (n, s) in TILE {
-            if n == name {
-                sizes.push(*s);
-            }
-        }
         if ALERT.contains(&name.as_str()) {
             sizes.push(96);
         }
@@ -310,6 +580,99 @@ fn main() {
 
     std::fs::write(out.join("assets.bin"), &blob).unwrap();
     std::fs::write(out.join("assets.rs"), rs).unwrap();
+}
+
+/// Coverage of glyph `gid` at the font's current variation: `(x0, y0, w, h, coverage)`, top-left
+/// relative to the pen on the baseline. The pixel box comes from the varied outline itself:
+/// ab_glyph's `outline_glyph` uses the bounding box of the default instance, and a narrow
+/// instance whose outline reaches outside it (Google Sans Flex `v` at wdth 88) spilled
+/// coverage into the next row.
+fn raster_glyph(
+    font: &FontRef,
+    gid: ab_glyph::GlyphId,
+    hs: f32,
+    vs: f32,
+) -> Option<(i32, i32, u32, u32, Vec<f32>)> {
+    use ab_glyph::{OutlineCurve, Point, point};
+    let outline = font.outline(gid)?;
+    let scaled = |p: &Point| point(p.x * hs, -p.y * vs);
+    let pts: Vec<Point> = outline
+        .curves
+        .iter()
+        .flat_map(|c| match c {
+            OutlineCurve::Line(a, b) => vec![scaled(a), scaled(b)],
+            OutlineCurve::Quad(a, b, c) => vec![scaled(a), scaled(b), scaled(c)],
+            OutlineCurve::Cubic(a, b, c, d) => vec![scaled(a), scaled(b), scaled(c), scaled(d)],
+        })
+        .collect();
+    let fold = |f: fn(f32, f32) -> f32, init: f32, y: bool| {
+        pts.iter().map(|p| if y { p.y } else { p.x }).fold(init, f)
+    };
+    let (x0, y0) = (
+        fold(f32::min, f32::MAX, false).floor(),
+        fold(f32::min, f32::MAX, true).floor(),
+    );
+    let (x1, y1) = (
+        fold(f32::max, f32::MIN, false).ceil(),
+        fold(f32::max, f32::MIN, true).ceil(),
+    );
+    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let at = |p: &Point| {
+        let q = scaled(p);
+        point(q.x - x0, q.y - y0)
+    };
+    let mut r = ab_glyph_rasterizer::Rasterizer::new(w, h);
+    for c in &outline.curves {
+        match c {
+            OutlineCurve::Line(a, b) => r.draw_line(at(a), at(b)),
+            OutlineCurve::Quad(a, b, c) => r.draw_quad(at(a), at(b), at(c)),
+            OutlineCurve::Cubic(a, b, c, d) => r.draw_cubic(at(a), at(b), at(c), at(d)),
+        }
+    }
+    let mut cov = vec![0.0; w * h];
+    r.for_each_pixel(|i, c| cov[i] = c);
+    Some((x0 as i32, y0 as i32, w as u32, h as u32, cov))
+}
+
+/// Run-length codes a coverage bitmap row by row (runs never cross a row), with coverage cut to
+/// 4 bits, the alpha depth of the ARGB4444 panel: `0x00..=0x3f` n+1 transparent pixels,
+/// `0x40..=0x7f` n−0x3f solid pixels, `0x80..=0xff` n−0x7f pixels of partial coverage, packed two
+/// to a byte (high nibble first, ×17 for 8 bits). Large glyphs are mostly solid or empty, so the
+/// signal words and the big clock cost a fraction of their plain bitmaps (`assets::Glyph`).
+fn rle_encode(buf: &[u8], w: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for row in buf.chunks(w) {
+        let row: Vec<u8> = row
+            .iter()
+            .map(|&v| ((v as u16 * 15 + 127) / 255) as u8)
+            .collect();
+        let mut i = 0;
+        while i < row.len() {
+            let v = row[i];
+            if v == 0 || v == 15 {
+                let mut n = 1;
+                while i + n < row.len() && row[i + n] == v && n < 64 {
+                    n += 1;
+                }
+                out.push(if v == 0 { 0 } else { 0x40 } + (n as u8 - 1));
+                i += n;
+            } else {
+                let mut n = 1;
+                while i + n < row.len() && row[i + n] != 0 && row[i + n] != 15 && n < 128 {
+                    n += 1;
+                }
+                out.push(0x80 + (n as u8 - 1));
+                for pair in row[i..i + n].chunks(2) {
+                    out.push(pair[0] << 4 | pair.get(1).copied().unwrap_or(0));
+                }
+                i += n;
+            }
+        }
+    }
+    out
 }
 
 fn camel(s: &str) -> String {

@@ -20,7 +20,7 @@ pub fn measure(font: Font, s: &str) -> i32 {
             x += d.kern(p, ch);
         }
         if let Some(g) = glyph(font, ch) {
-            x += g.adv;
+            x += g.adv + d.track;
         }
         prev = Some(ch);
     }
@@ -38,7 +38,7 @@ pub fn cap_height(font: Font) -> i32 {
     font.data()
         .glyph('0')
         .or_else(|| font.data().glyph('H'))
-        .map_or(0, |g| -g.y0)
+        .map_or(0, |g| -i32::from(g.y0))
 }
 
 /// Draws `s` with its baseline at `baseline`, starting at `x`. Returns the width.
@@ -52,16 +52,16 @@ pub fn draw(c: &mut Canvas, font: Font, x: i32, baseline: i32, s: &str, color: R
         }
         if let Some(g) = glyph(font, ch) {
             if g.w > 0 {
-                c.blit_mask(
-                    pen.round() as i32 + g.x0,
-                    baseline + g.y0,
-                    g.w,
-                    g.h,
-                    g.bitmap(),
+                c.blit_rle(
+                    pen.round() as i32 + i32::from(g.x0),
+                    baseline + i32::from(g.y0),
+                    u32::from(g.w),
+                    u32::from(g.h),
+                    g.rle(),
                     color,
                 );
             }
-            pen += g.adv;
+            pen += g.adv + d.track;
         }
         prev = Some(ch);
     }
@@ -161,7 +161,13 @@ mod tests {
 
     #[test]
     fn digit_styles_have_digits() {
-        for f in [Font::B64, Font::B80, Font::B104] {
+        for f in [
+            Font::Clock52,
+            Font::Clock300,
+            Font::Speed400,
+            Font::Code200,
+            Font::Num40,
+        ] {
             for ch in '0'..='9' {
                 assert!(f.data().glyph(ch).is_some(), "{f:?} {ch}");
             }

@@ -5,7 +5,7 @@
 //!
 //! Everything Performance-specific is here: the model, the views, the key handling (pure: it
 //! returns [`Effect`]s for the controller to carry out) and the layouts. [`style`] is the one
-//! place for fonts and colours, so the Dots fonts replace the stand-ins there only.
+//! place for fonts and colours: the Two dots styles and palette.
 //!
 //! Redraw policy (PLAN §7 rule 2): live samples arrive at up to 10 Hz but are only copied to
 //! the screen once a second ([`Model::second`]); state changes and results show at once.
@@ -22,40 +22,46 @@ use crate::widget::{Align, Kind, Widget};
 /// Fonts and colours of the Performance screens (the only place they are chosen).
 pub mod style {
     use super::{Font, Rgba};
+    use crate::dots;
+
+    // Colours: the Two dots palette (`crate::dots`), plus the three state colours of API.md
+    // §17.4, snapped to three-digit hex so they sit exactly on ARGB4444.
 
     /// Screen background.
-    pub const BG: Rgba = Rgba::hex(0x000000);
+    pub const BG: Rgba = dots::GROUND;
     /// Main text and numerals.
-    pub const TEXT: Rgba = Rgba::hex(0xffffff);
+    pub const TEXT: Rgba = dots::WORDS;
     /// Secondary text (labels, units, the clock).
-    pub const MUTED: Rgba = Rgba::hex(0x9e9e9e);
+    pub const MUTED: Rgba = dots::QUIET;
     /// Hairlines between the top bar, columns and the body.
-    pub const LINE: Rgba = Rgba::hex(0x3a3a3a);
+    pub const LINE: Rgba = dots::RULE;
     /// An unlit state light.
-    pub const OFF: Rgba = Rgba::hex(0x2c2c2c);
+    pub const OFF: Rgba = dots::RULE;
     /// Clock dots and errors.
-    pub const RED: Rgba = Rgba::hex(0xef4444);
+    pub const RED: Rgba = dots::REC;
     /// Waiting for the start condition.
-    pub const AMBER: Rgba = Rgba::hex(0xffb020);
+    pub const AMBER: Rgba = Rgba::hex(0xffbb22);
     /// Armed, ahead of the reference.
-    pub const GREEN: Rgba = Rgba::hex(0x34d399);
+    pub const GREEN: Rgba = Rgba::hex(0x33dd99);
     /// Timing.
-    pub const BLUE: Rgba = Rgba::hex(0x60a5fa);
+    pub const BLUE: Rgba = Rgba::hex(0x66aaff);
 
-    /// Big numerals (speed, times). Stand-in until the Dots numeral face lands.
-    pub const NUMERAL: Font = Font::B104;
-    /// Heavy headlines (READY, STOP).
-    pub const HEADLINE: Font = Font::B80;
+    // Fonts: Two dots styles (Google Sans Flex instances, build.rs).
+
+    /// Big numerals (speed, times): 104 px, 700, wdth 80, tabular.
+    pub const NUMERAL: Font = Font::Perf104;
+    /// Heavy headlines (READY, STOP): the Dots signal words.
+    pub const HEADLINE: Font = Font::Head84;
     /// Column headlines and secondary numbers.
-    pub const TITLE: Font = Font::B48;
-    /// Top bar clock.
-    pub const CLOCK: Font = Font::B36;
-    /// Key labels, top bar title, small headings.
-    pub const LABEL: Font = Font::B26;
+    pub const TITLE: Font = Font::Lead46;
+    /// Top bar clock: the Dots band clock.
+    pub const CLOCK: Font = Font::Clock52;
+    /// Key labels, top bar title, small headings: the Dots capitals.
+    pub const LABEL: Font = Font::Caps22;
     /// Body lines.
-    pub const BODY: Font = Font::M28;
+    pub const BODY: Font = Font::Line28;
     /// Small print.
-    pub const SMALL: Font = Font::M22;
+    pub const SMALL: Font = Font::Line24;
 }
 
 /// `performance.test` (the fields the screens use).
@@ -524,14 +530,15 @@ fn top_bar(out: &mut Vec<Widget>, clock: Option<&str>, title: &str, note: Option
             h,
             Align::Left,
         );
-        x += hw + 6;
-        for y in [26, 42] {
+        // The Dots band's clock: two 12-pixel dots, 10 apart, 8 from the digits.
+        x += hw + 8;
+        for y in [19, 41] {
             out.push(Widget::new(
-                Rect::new(x, y, 8, 8),
+                Rect::new(x, y, 12, 12),
                 Kind::Dot { color: style::RED },
             ));
         }
-        x += 14;
+        x += 20;
         let mw = text::measure(style::CLOCK, mi);
         text_w(
             out,

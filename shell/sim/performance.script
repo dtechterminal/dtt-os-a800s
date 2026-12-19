@@ -3,16 +3,13 @@
 # sample (shown at the next whole second), `event` the `performance_result`. Keys act on
 # release (150 ms after `key`), so a status meant to follow a key comes 200 ms or more later.
 
-at 0 status {"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:58:37Z"},"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"ok","resolution":"1080p"}},"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":61200000000},"gps":{"fix":"3d","satellites":14,"speed_mps":13.4},"thermal":{"step":0,"step_name":"normal","actions":[]},"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true}},"wifi":{"mode":"hotspot","clients":1}}
+at 0 status {"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:58:37Z"},"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"ok","resolution":"1080p"}},"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":61200000000},"gps":{"fix":"3d","satellites":14,"speed_mps":0.0},"thermal":{"step":0,"step_name":"normal","actions":[]},"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true}},"wifi":{"mode":"hotspot","clients":1}}
 
-# Menu → Recording → Performance (the row before the logo).
-at 500 key k4
-at 1000 key k3
-at 1300 key k2
-at 1600 key k2
-at 1900 key k2
-at 2200 key k2
-at 3000 key k3
+# Menu → Device → More → Timing.
+at 1200 key k4
+at 1700 key k3
+at 2200 key k3
+at 2700 key k2
 at 3600 snap 00-not-available
 
 at 4000 status {"performance":{"state":"idle","test":{"kind":"accel","preset":"0_100_kmh","start_speed_mps":0.0,"end_speed_mps":27.7778,"unit":"kmh"},"gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"accel":{"state":"ready","axis_learned":true},"lap":{"state":"off"}}}

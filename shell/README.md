@@ -1,7 +1,9 @@
 # shell: the camera display
 
-The display UI of DTT OS for the 70mai A800S (PLAN §5, §7; Phase 3): the driving overlay, the
-menus, pairing (UI-12), paired phones, and alerts. Rust, one thread, a static ARMv7 musl binary.
+The display UI of DTT OS for the 70mai A800S (PLAN §5, §7; Phase 3), in the owner's **Two dots**
+design (Claude Design boards `Dots-*` and `Dots-Notes`, 19 Dec 2026): the driving screens, the
+signals, the column menus, pairing (UI-12), paired phones, and alerts. Rust, one thread, a static
+ARMv7 musl binary.
 
 Status (19 Dec 2026): the screen UI of every DTT OS image (Phase 1: stock cardv recorder
 underneath; the stock UI is gone, os/README.md "Screen UI"), with real data through
@@ -12,11 +14,12 @@ renders in the simulator (screenshots below).
 ## Build and test
 
 ```sh
-cargo test -p shell                       # 46 tests
+cargo test -p shell                       # 66 tests
 cargo test -p stockbridge                 # Phase 1 feeds, one end to end over the sockets
 cargo clippy -p shell --all-targets -- -D warnings
 sh shell/build.sh                         # camera binary: shell/dist/shell (ARMv7, static, ~1.6 MB)
 cargo run -p shell --bin shell-sim -- shell/sim/screens.script OUTDIR   # every screen as PNG
+cargo run -p shell --bin shell-sim -- --dots-gallery OUTDIR             # the 19 boards' sample values
 cargo run --release -p shell --no-default-features -- bench 600         # redraws and memory
 ```
 
@@ -24,56 +27,114 @@ On the camera: `shell run` (defaults below), `shell probe-keys` (prints evdev ke
 the owner presses each button). Lab images: `shell stockbridge` (the Phase 1 feeds) and
 `shell stockbridge query SOCKET COMMAND [SECONDS]` (prints a feed; the camera has no `nc`).
 
-## What it shows
+## What it shows: Two dots
 
-| Screen | Content | Keys (left to right) |
-|---|---|---|
-| Driving, full (UI-4 default) | REC pill with a static red dot and the recording time; resolution pill (`4K · 1080p`); microphone indicator (S12); GPS, Wi-Fi, temperature and clock (`HH:MM`, camera clock; hidden while unset) pills; one banner (SD fault, rear camera fault, heat step, toast); speed box; 4 px frame around the rear picture-in-picture | Photo · Lock (mark this moment, UI-8) · Mic on/off · Menu |
-| Driving, minimal (UI-4 setting) | REC pill, microphone indicator, banner, speed. No rear window. Soft-key labels only for 5 s after a key press; that first press only shows them | same |
-| Menu | 4×2 tiles: Recording, Parking, Wi-Fi, Pair phone, Storage, Display, Power, About | Left · Right · OK · Back |
-| Pages | Lists. Recording (mic toggle; cameras read-only), Parking (powerd settings), Wi-Fi (mode, hotspot SSID and state, home network and address, phones on the hotspot, *Wi-Fi details*, *Sign in a browser*), Pair phone (pair, paired phones, *Forget all*), Storage (read-only), Display (driving view, screen-off timeout, speed unit, S10 hold), Power (source, battery, heat, temperatures), About | Up · Down · OK · Back |
-| Pairing (UI-12) | QR code from the display file, SSID, countdown, attempts left. *Code* shows the 6-digit fallback code and the hotspot passphrase | Code/QR code · – · – · Cancel |
-| Approval (UI-12) | "Pair “<client_name>”?" with the check code; the name is untrusted and sanitised (Latin-1 only, no control or direction-override characters, 32 characters) | Deny · – · – · Approve |
-| Results | Paired, Not paired, Approval timed out, Pairing closed (4 s, or OK) | OK |
-| Paired phones | Clients from `clients`, then *Forget all*; Remove asks first | Up · Down · Remove · Back |
-| Sign in a browser, *Wi-Fi details* | Browser code with countdown; SSID and passphrase | Cancel / Back |
-| Alerts | Switching off: power lost, too hot (`CamOverheat`), parking time over, battery low | none |
-| Performance (API.md §17; *Recording → Performance*) | Own module `src/perf.rs`, Dots style (black, big numerals, headlines, four key labels with bars). Live speed with max, average and GPS rate; test picker (three presets in the display unit first, one per key); the test screen (STOP / SLOW DOWN / SPEED UP / NO GPS / CALIBRATE in amber, READY in green, live speed in blue while timing, the result with its quality); lap timing (line, lap clock, delta to the reference, last and best); history (perfd `results`). Four state lights in the top bar: GPS quality, waiting, armed, timing (white after a result). Errors and confirmations show in the top bar for 3 s | Live: Test · Laps · History (hold: reset max and average) · Back. Test: Arm/Cancel · Tests · – · Back (Back disarms). Laps: Set line · Start/Stop · – · Back |
+One dot per camera sits in the clock in the top-left corner of every screen: filled red while
+recording, filled amber while heat lowers the stream (powerd `fps_reduced`/`bitrate_reduced`), a
+white ring when not recording (unplugged, no feed, a card fault). Top dot front, bottom dot rear.
+The design system and every screen are pure functions in `src/dots.rs`; `src/shell/views.rs`
+fills them with real values; `src/shell.rs` decides which one is up.
 
-Design: the Claude Design boards `CamRecording`, `CamMenu`, `CamPair`, `CamHeat`, `CamOverheat`
-at 2× (896×512), with their tokens: pills `#121318`, tiles `#292a2f`, text `#e4e1e9`, selection
-`#bac3ff`/`#08218a` (UI-1 indigo fallback), recording red `#e5484d`, heat amber `#ffdcbd`/`#4a2800`.
-Differences from the canvas: the menu has *Display* and *Power* instead of *Time* and *Sound*
-(time comes from the phone or GPS; the camera has no sound settings yet), the pairing screen is
-the UI-12 QR layout (the canvas still shows the code layout of UI-3), and the heat banner names
-what was lowered, never the rear camera (D18).
+**The car decides how much it shows** (GPS speed sampled once a second):
 
-Screenshots (ARGB4444, over a drawn stand-in for the video layer), in [`screens/`](screens/):
-driving, hot, no SD card, rear fault with mic off, minimal, S10 hold, menu, Parking page, pairing
-QR and code, approval, paired phones, overheat. The full set of 39 is produced by the script.
+| State | When | Screen (board) | Keys |
+|---|---|---|---|
+| Start check | once, after the boot screen, for 10 s or until a key or the car moves | `StartCheck`: READY, both cameras with resolution, CARD (% full, GB free), GPS (fix), PARKING (powerd guard) | any key continues |
+| Moving | faster than 2 m/s (7.2 km/h) | the view chosen under Device › Screen › View (or `driving_view`): **Live** (`DriveLive`: video, band with clock and speed, rear frame), **Speed** (`DriveSpeed`), **Clock** (`Moving`, `MovingNight` 19:00–07:00), **Off** (panel off). Clock and Speed carry the note `REAR CAMERA NOT RECORDING`, `LOWERED FOR HEAT`… (the `Moving` board's rules) | every key saves the moment (`mark`), even with the panel off |
+| Stopped | 3 s at or under 2 m/s, or no fix | `StoppedLive` (Live view: the picture stays, rear frame above the keys) or `Stopped` (trip: duration and saves, the trip tape with saved moments, card and heat) | Photo · Save · Mic · Menu |
+| Parked | powerd `power.parking` | `Parked`: trip, parking guard line; dark again 30 s after a key | – · – · Guard (powerd `parking.enabled`) · Menu |
+
+**Signals take the whole screen:** SAVED (`Saved`, white, 2 s: a mark from a key or the app, an
+impact from recorderd's `gsensor`, an event clip from stockbridge's `clip_saved`), HOT (`Heat`,
+amber, 4 s on each powerd heat step up: what was lowered and the steps SCREEN · LIVE VIEW · FRAME
+RATE as powerd takes them), NOT RECORDING (`NotRecording`, hazard tape until a key: no card, card
+error, card full, card needs formatting, recording stopped, recorder error; back for a new reason),
+and the shutdown hazards (`Overheat` TOO HOT 85°, POWER LOST, PARKING OVER, BATTERY LOW). Any key
+leaves a signal; the key does nothing else.
+
+**Menus are columns, each the key under it** (`Menu`, `MenuCamera`, `Setting`): three choices
+and a way back, values in large type, the setting in force white with `IN USE`.
+
+| Menu | Columns |
+|---|---|
+| Menu | Camera (front, rear, clip, mic) · Phone (pair, Wi-Fi, phones on the hotspot) · Device (card, heat, GPS) · Close |
+| Camera | Front (resolution → 1080p / 1600p / 2160p, camweb `setting VideoRes …`) · Rear (its resolution; nothing to choose, never off: D18) · More · Back |
+| Camera › More | Clip (1 / 2 / 3 min, camweb `setting VideoClipTime …`) · Video (On the video) · Parking · Back |
+| Camera › More › On the video | Logo (the DTT OS mark on the clips, camweb `watermark on/off`) · Speed (Off → Speed → Speed + place → Place: camweb `setting SpeedStamp …` and `setting GpsStamp …`) · – · Back. cardv reads the logo only when it starts, and nothing restarts it within a boot (R4); the stamps go to cardv as `MenuSet` like any camweb setting, but whether cardv redraws them before its next start is not verified, so after either change the band says AT NEXT START. No Time column: cardv has no switch for the date on the video |
+| Parking | Guard · Start (delay) · More (Limit, Wire) · Back (powerd settings) |
+| Phone | Pair · Wi-Fi (name, hotspot, password on request, sign in a browser) · More (Phones, Web sign-in, Hold) · Back |
+| Device | Card (facts) · Screen (View, Sleep, Unit) · More (Power and heat · Timing · More: Aim, About) · Back |
+| Device › More › Timing | Performance mode (API.md §17): `src/perf.rs`, its own module in the Two dots fonts and palette (`perf::style`). Live speed with max, average and GPS rate; test picker (three presets in the display unit first, one per key); the test screen (STOP / SLOW DOWN / SPEED UP / NO GPS / CALIBRATE in amber, READY in green, live speed in blue while timing, the result in tenths with its quality); lap timing (line, lap clock, delta to the reference, last and best); history (perfd `results`). Four state lights in the top bar: GPS quality, waiting, armed, timing (white after a result); errors and confirmations show in the top bar for 3 s. Keys: Live: Test · Laps · History (hold: reset max and average) · Back. Test: Arm/Cancel · Tests · – · Back (Back disarms). Laps: Set line · Start/Stop · – · Back |
+
+Pages share one layout (`Pair`): a large code, word or QR code, a line, quieter lines, keys.
+Pairing shows the code first, as the board does (QR on K1); the approval prompt is ALLOW? with
+the phone's name (sanitised per type style) and the check code, Deny · – · – · Allow; results
+(PAIRED, NOT PAIRED, TIMED OUT, REMOVED, FORGOTTEN, NOT SAVED…) close after 4 s or on OK.
+Aim (`Aim`) shows guide lines over the live picture with Front · Rear · – · Done.
+
+Screenshots from the simulator (ARGB4444 over a drawn stand-in for the video layer), in
+[`screens/`](screens/); the script produces all 47. Side by side with the boards: the gallery
+(`--dots-gallery`, the boards' own sample values) matches them to anti-aliasing (mean
+difference 0.3 to 2.0 levels of 255; Share differs by its QR code).
+
+### Two dots: decisions taken here
+
+- Ten colours, all three-digit hex (exact on ARGB4444); one typeface, Google Sans Flex (owner,
+  19 Dec 2026, in place of the boards' Roboto Flex), pre-rendered per style at the boards' sizes,
+  weights and widths (wght, wdth, opsz = px, letter spacing) at build time; advances and kerning
+  from rustybuzz, `tnum` where the boards ask for tabular figures (not on spaces, as WebKit does),
+  kerning pairs under 0.5 px left out (size); square corners; see-through bands are black at
+  10/15 alpha. The matches above are against the boards rendered with Google Sans Flex.
+- Camera › More holds Clip · Video · Parking: the microphone left it for On the video, and stays
+  on the stopped screen's third key and in the menu's Camera summary.
+- Performance is *Device › More › Timing*; Aim and About moved one level down
+  (*Device › More › More*).
+- Heat never pauses a camera: the board's `PAUSE REAR` step is not offered (D18). The camera's
+  ladder is powerd's: screen dimmed, live view off, frame rate lowered.
+- While powerd's `live_off` is in force, Live view shows as the Clock view.
+- The trip is the current recording (`recording.since`); a resolution change restarts it.
+- The front resolutions are the A800S's real ones: 1080p, 1600p, 2160p (the board says 1440p).
+
+### Hidden for now (no source yet)
+
+Shown on the boards, left out on the camera until something measures it: trip distance and the
+impact's g value; "loops after 9 h 40 m"; GPS satellites and "time synced" (the Phase 1 GPS log
+has neither; satellites show when a feed sends them); parking guard "buffered", "cut-off 12.0 V"
+and "GUARD ON IN 10 s"; the heat thresholds `HEAT STEPS FROM 70° · OFF AT 85°` (powerd does not
+publish them); Review (no playback on the camera) and Share by QR (needs a guest mode in camweb,
+UI-14 on the notes); Aim's tilt (`LEFT SIDE 2° LOW`); Phone "Home sync" and Device "Update
+ready". In Phase 1 the rear frame is not drawn (stockbridge answers `video …` with
+`unsupported`, cardv's own live view stays), and the Parking columns say the power service did
+not answer.
 
 ## How PLAN §7 is met
 
 1. **Video stays on the video layer.** The overlay is transparent where video shows; the shell
-   asks recorderd for the layout (`video front+rear`, `video front`, `video off`) and only draws
-   the frame around the rear window. Menus are opaque and switch the video layer off.
-2. **Redraw only on change; clock and speed once a second; static REC dot.** Screens are lists of
+   asks recorderd for the layout (`video front+rear`, `front+rear-high`, `front`, `rear`, `off`)
+   and draws the frame round the rear window only after recorderd said `ok`. Speed, Clock, menus
+   and signals are opaque and switch the video layer off.
+2. **Redraw only on change; clock and speed once a second; static dots.** Screens are lists of
    widgets; the compositor redraws only widgets that changed (multiset diff, damage rectangles
    merged) and sends only those rectangles to the frame buffer. Speed and the recording time are
    sampled once a second, however often GPS updates arrive.
-3. **No gradients, blur or full-screen transparency over video; solid pills.** The drawing code
-   has no gradient or blur. Pills are opaque; alpha appears only on anti-aliased edges.
-4. **Glyphs and icons pre-rendered at build time; tiny-skia only for menus.** `build.rs`
-   rasterises Roboto and Material Symbols into 8-bit coverage bitmaps (728 KB in the binary). The
-   driving overlay uses only the built-in blitter; tiny-skia draws the rounded tiles and rows of
-   menu screens, which are redrawn whole when anything on them changes.
+3. **No gradients or blur; no full-screen transparency over video.** The drawing code has no
+   gradient or blur. Over video only the top band and the key row are see-through (one black at
+   10/15); the hazard tape is flat stripes.
+4. **Glyphs and icons pre-rendered at build time; tiny-skia only for the boot screen.** `build.rs`
+   renders 30 Google Sans Flex styles (only the characters each needs), Roboto for the boot screen and
+   MISC pictures, and ten Material Symbols into run-length coded 4-bit coverage (593 KB in the
+   binary, 232 KB gzipped). Glyph coverage comes from the varied outline's own box
+   (`raster_glyph`; ab_glyph's default-instance box let narrow instances spill into the next
+   row). Two dots uses only the built-in blitter; tiny-skia draws the boot
+   screen's rounded shapes, which is redrawn whole.
 5. **ARGB4444.** Default format; `--format argb8888|argb1555` switch. 4444 keeps 16 alpha levels
    for text edges and the palette survives (dark grey `#121318` becomes `#111111`, losing its blue
    tint). 1555 loses anti-aliasing.
 6. **No animation.** Every change is instant.
-7. **Screen off after a timeout while driving.** *Display → Screen off* (Never, 30 s, 1, 3, 10 min);
-   also off in parking mode (30 s after a key press), and the power key toggles it. The first
-   press on a dark screen only wakes it. New warnings, pairing, approvals and shutdowns wake it.
+7. **Screen off after a timeout.** *Device › Screen › Sleep* (never, 30 s, 1, 3, 10 min); off
+   while moving in the Off view; off when parked (30 s after a key press); the power key toggles
+   it. The first press on a dark screen only wakes it, except while moving, where it saves the
+   moment. Signals, pairing, approvals and shutdowns wake it.
 
 ## Interfaces
 
@@ -85,18 +146,18 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | Frame buffer | `/dev/fb0` | write | 896×512, two pages by panning (`FBIOPAN_DISPLAY`), `FBIOBLANK` for screen off |
 | Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power). Power: a press turns the screen off or on; held 3 s it sends powerd `shutdown` (the camera switches off; the stock UI did that on a press) |
 | camweb display file | `/tmp/camweb-display.json` | read (checked every 250 ms) | `pairing.state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `approval {state, client_name, check_code}`, `web_login`, `ssid`, `uptime_ms` |
-| camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`, `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
+| camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`, `settings` and `setting <id> <value>` (front resolution, clip length), `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
 | powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
-| recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front\|off` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
+| recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
 | netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
 | perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live`; `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (stored at once, drawn once a second), `performance_result` events (CONTRACTS "perfd socket") |
 | Settings | `/data/shell.json` | read/write (atomic) | below |
 
 Status feeds use the local service protocol in CONTRACTS.md: `subscribe`, then
 `{"type":"snapshot"|"state","data":{<API §5.2 sections>}}` and `{"type":"event","data":{…}}`
-lines. When a feed closes, its sections are forgotten, so the screen never shows a stale REC.
-With no recorder feed the REC pill says *Not recording* in red. A value a feed leaves out is
-shown as *Unknown* or `–`, never as a default (`audio` and `parking` are optional for that).
+lines. When a feed closes, its sections are forgotten, so the screen never shows a stale red dot:
+with no recorder feed both dots are rings. A value a feed leaves out is left off the screen,
+never shown as a default (`audio`, `parking` and `satellites` are optional for that).
 
 ## Phase 1 data path (decision, 19 Dec 2026)
 
@@ -112,28 +173,29 @@ cardv's, which still governs in Phase 1).
 | Feed | Section | Phase 1 source (checked on the camera) |
 |---|---|---|
 | recorderd | `recording` | `/tmp/rec_status` (`0`, `1`, `2` = event lock; NUL after it), `since` = its mtime when recording starts (kept through locks; moved with the clock when a phone sets it, Phase 1 local time); `audio` from nvconf `Camera.Menu.ApkGetMic`; `mode` from `Camera.Menu.Timelapse` |
-| recorderd | `cameras` | front `ok` while cardv records, `Camera.Menu.VideoRes`/`EnCodingFormat`; rear from nvconf `RearCamStatus` (`DISCONNECT` → `absent`, shown as *Rear camera not connected*). Never set by us (D18) |
+| recorderd | `cameras` | front `ok` while cardv records, `Camera.Menu.VideoRes`/`EnCodingFormat`; rear from nvconf `RearCamStatus` (`DISCONNECT` → `absent`: the rear dot is a ring, "Rear not connected"). Never set by us (D18) |
 | recorderd | `sd` | `/mnt/mmc` in `/proc/mounts`, statvfs; not mounted: IP6303 `SDINSERT` tells `error` from `missing` |
 | recorderd | `gps` | last line of the newest `GPSData*.txt` (heading 1/100°, speed cm/s; flushed every ~4 s, so speed lags that much). `A` → `fix: 2d` (the log has no fix type or satellites) |
 | powerd | `power` | IP6303 `DC`, `ACC`, `VBAT`, `CHG`; `pct` = the battery driver's `capacity`. No `parking` (cardv does not say) |
 | powerd | `thermal` | IP6303 `NTC` and `TEMP_R` (`Temperature 81`) through powerd's own `heat` logic; `actions` empty because nothing acts on heat in Phase 1 |
 | netd | `wifi` | netd `status` every 5 s; station count from `iw` while the hotspot is up |
-| commands | | `photo` → FIFO `capture`; `mark` → `lock 1` (cardv locks the current clip for 30 s; not recorderd's 30 s before/after); `mic on/off` → nvconf + `audiorec 0/1`; `video …` → `unsupported` (cardv owns the video layer); powerd `settings`/`set` → `unsupported` (the Parking page says *Power service not available*) |
+| commands | | `photo` → FIFO `capture`; `mark` → `lock 1` (cardv locks the current clip for 30 s; not recorderd's 30 s before/after); `mic on/off` → nvconf + `audiorec 0/1`; `video …` → `unsupported` (cardv owns the video layer, so no rear frame is drawn); powerd `settings`/`set` → `unsupported` (the Parking columns say the power service did not answer) |
 
 Packaging: the lab slot must stay under the stock bootcmd read (0x780000; 712 KiB headroom before
 shell). shell alone is 574 KiB gzipped; a second binary with its own std and serde_json did not
 fit, so stockbridge is linked into the shell binary behind the feature `stockbridge` (+85 KiB)
 and runs as its own process and supervisor service (`shell stockbridge`).
 
-Settings (`/data/shell.json`): `driving_view` (`full`/`minimal`), `screen_off_s`, `speed_unit`
+Settings (`/data/shell.json`): `driving_view` (`live`/`speed`/`clock`/`off`; files with the old
+`full`/`minimal` read as `live`/`speed`), `screen_off_s`, `speed_unit`
 (`kmh`/`mph`), `forget_all_hold` (S10, **false**), `forget_all_key` (`k3`), `keymap`
 (`[[code, "k1"], …]`), `backlight` (path of a `brightness` file for `screen_dim`, none by default).
 
 ## S10: hold to forget all
 
-The gesture is implemented and **off by default** (`forget_all_hold: false`; *Display → Hold key
-10 s: forget all*). When on, holding `forget_all_key` on the driving screen shows "Keep holding to
-forget all phones: N" from the third second and sends `forget-all` at 10 s; releasing earlier does
+The gesture is implemented and **off by default** (`forget_all_hold: false`; *Phone › More ›
+Hold*). When on, holding `forget_all_key` on the home screen shows a countdown page ("Keep
+holding to forget all phones.") from the third second and sends `forget-all` at 10 s; releasing earlier does
 nothing (and does not toggle the microphone). Which physical button S10 calls "the Wi-Fi button"
 is not known: the A800S has four keys under the screen and a power key. `k3` is a placeholder.
 
@@ -167,10 +229,15 @@ Budget: 8 MB (PLAN §7). Expected on the camera: heap about 1.8 MiB plus the tou
 
 ## Assets and licences
 
-- `assets/fonts/Roboto-{Medium,Bold}-subset.ttf`: Roboto 2.138 (`googlefonts/roboto` release
+- `assets/fonts/GoogleSansFlex-dtt.ttf`: Google Sans Flex 5.000 (the phone app's
+  `app/phone/src/main/res/font/google_sans_flex.ttf`, from Google Fonts), OFL-1.1
+  (`assets/fonts/OFL-GoogleSansFlex.txt`), the camera's typeface; opsz, wdth and wght stay
+  variable. Subset with fontTools 4.69.1 `Subsetter`: U+0020-007E, U+00A0-00FF,
+  U+2013/2014/2018/2019/201C/201D/2022/2026/2039/203A/2212, `kern` and `tnum` kept, no hinting.
+- `assets/fonts/Roboto-{Medium,Bold}-subset.ttf` (boot screen and MISC pictures): Roboto 2.138 (`googlefonts/roboto` release
   v2.138, `roboto-unhinted.zip`), Apache-2.0 (`assets/fonts/LICENSE`). Subset with fontTools 4.69.1:
   `pyftsubset Roboto-X.ttf --unicodes="U+0020-007E,U+00A0-00FF,U+2013,U+2014,U+2018,U+2019,U+201C,U+201D,U+2022,U+2026,U+2212" --layout-features=kern --no-hinting --desubroutinize`.
-- `assets/icons/*.svg`: Material Symbols Rounded 24 px (`google/material-design-icons`,
+- `assets/icons/*.svg` (boot screen and MISC pictures): Material Symbols Rounded 24 px (`google/material-design-icons`,
   `symbols/web/<name>/materialsymbolsrounded/`), Apache-2.0 (`assets/icons/LICENSE`).
 - `assets/fonts/GoogleSans-{Bold,Regular}-dtt.ttf`: Google Sans 14.000 (the M3 tree's
   `dtt-os/assets/fonts/GoogleSans.ttf`), OFL-1.1 (`assets/fonts/OFL-GoogleSans.txt`). Only the
@@ -181,14 +248,18 @@ Budget: 8 MB (PLAN §7). Expected on the camera: heap about 1.8 MiB plus the tou
   (ring even-odd, letters clipped by the clip circle).
 - Crates (versions checked on crates.io 18 Dec 2026): `tiny-skia` 0.12.0 (BSD-3-Clause; no PNG
   feature), `qrcodegen` 1.8.0 (MIT), `serde` 1.0.230 and `serde_json` 1.0.157, `libc` 0.2.191,
-  `png` 0.18.1 (simulator only); build time: `ab_glyph` 0.2.33 (Apache-2.0), `svgtypes` 0.16.2.
+  `png` 0.18.1 (simulator only); build time: `ab_glyph` 0.2.33 (Apache-2.0), `svgtypes` 0.16.2,
+  `rustybuzz` 0.20.1 (MIT; advances and kerning of the Google Sans Flex instances),
+  `ab_glyph_rasterizer` 0.1.10 (Apache-2.0; glyph coverage), checked 19 Dec 2026.
 - No 70mai UI assets, fonts or sounds.
 
 ## Layout
 
 `src/gfx.rs` scene buffer, fills, rounded rectangles, pixel formats · `src/text.rs` text from the
 pre-rendered glyphs · `src/widget.rs` widgets and the damage-tracking compositor ·
-`src/screens.rs` layouts · `src/shell.rs` navigation, keys, redraw policy, traits ·
+`src/dots.rs` the Two dots design system and screens · `src/screens.rs` boot screen and MISC
+pictures · `src/shell.rs` navigation, keys, redraw policy, traits · `src/shell/views.rs` state to
+screens · `src/gallery.rs` the boards with their sample values (simulator only) ·
 `src/input.rs` short/long/hold gestures · `src/model.rs` status sections, display file, settings ·
 `src/device.rs` frame buffer, evdev, sockets, main loop · `src/sim.rs` fakes, script runner,
 bench · `src/png_out.rs` simulator PNGs and the U-Boot logo · `src/jpeg.rs` baseline JPEG
@@ -209,7 +280,7 @@ The camera binary starts on the DTT OS boot screen (`screens::boot`), the M3's b
 (`dtt-os/bootlogo/CONTRACTS.md` "Frame geometry") scaled by 32/15 to the panel: the mark,
 "DTT OS", eight step icons over a progress line, and what is starting. Bootloader, kernel and
 system are done when the shell runs; the memory card, camera, recording and Wi-Fi steps follow
-the status feeds; then "Ready". It gives way to the driving view 1 s after ready (at least
+the status feeds; then "Ready". It gives way to the start check 1 s after ready (at least
 2.5 s after start), stops waiting for Wi-Fi after 12 s, gives up after 30 s, and any key skips
 it (the key does nothing else). Approval and shutdown overlays still take precedence.
 
@@ -222,9 +293,10 @@ car charger, battery low) in the same colours, under their MISC file names.
 
 ## Limitations
 
-- Client names outside Latin-1 show as `?` (only a Latin-1 subset of Roboto is built in).
+- Client names outside Latin-1 show as `?` (only a Latin-1 subset is built in; the large styles
+  carry fewer characters, and anything they cannot draw is `?` too).
 - The QR payload in the simulator is illustrative; camweb defines the real one.
 - `wifi-details`: when neither camweb nor the netd feed answers, the passphrase shows "Not available".
-- recorderd and netd sockets are proposals; in Phase 1 stockbridge serves them, otherwise the REC
-  pill says *Not recording*.
-- Settings that belong to recorderd (resolution, bitrate, format) are not editable here.
+- recorderd and netd sockets are proposals; in Phase 1 stockbridge serves them, otherwise both
+  dots are rings.
+- Bitrate and codec are not editable here (the app has them).
