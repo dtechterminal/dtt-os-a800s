@@ -59,12 +59,17 @@ perfd and the GPS mux (DECISIONS D20, proposed) need these measured on the camer
 - that the 115200 baud UART keeps up (it carries about 11.5 KB/s; GSV for three constellations at 10 Hz is the risk);
 - that cardv's log still gets its 1 Hz from the 2 Hz decimated copy.
 
-**pty sharing with cardv.**
-- Check that `devpts` is mounted.
-- Check that `/dev/ttyS3` can be renamed and symlinked.
-- Check that cardv opens the pty and keeps logging (`ls -l /proc/<cardv>/fd`, `GPSData*.txt` growing).
-- Check that the burnt-in speed still updates.
-- Check that removing the mux restores the node.
+**pty sharing with cardv.** cardv is never stopped, started or restarted within a boot: on lab14 a cardv restart ended in an SD mount failure (`SD0=NEEDFORMAT`) and an unclean reset (CAMERA-ISSUES R4). So the mux goes in at boot:
+1. Install a `/pkg/a/bin/cardv-wrapper` override that adds `--gps-mux`.
+2. Check there is no `FW_*.bin` on `/mnt/mmc`, then run `dtt-supervisor ctl reboot`. cardv starts fresh under the mux.
+3. Run the checks:
+   - `devpts` is mounted;
+   - `/dev/ttyS3` is a symlink to the pty and the UART is at `/dev/dtt-gps-uart`;
+   - cardv holds the pty and keeps logging (`ls -l /proc/<cardv>/fd`, `GPSData*.txt` growing);
+   - the burnt-in speed still updates.
+4. Remove the override and reboot the same way, then confirm `/dev/ttyS3` is the plain UART again.
+
+If the camera is not back within 5 minutes of a reboot, stop.
 
 **Accelerometer rate.**
 - Read `0x0D`–`0x12` in a loop with combined `I2C_RDWR` transfers, alongside `comGsnr`. Count distinct samples a second (duplicates mean the loop outran the 32 Hz ODR).

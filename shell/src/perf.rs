@@ -458,6 +458,18 @@ pub fn time_text(s: f64) -> String {
     }
 }
 
+/// A result on the result screen: tenths (owner default, 19 Dec 2026: sub-second digits on
+/// the result screen only; live screens stay at whole seconds, D11). The API and exports keep
+/// the full value.
+pub fn result_text(s: f64) -> String {
+    if s >= 60.0 {
+        let m = (s / 60.0).floor();
+        format!("{}:{:04.1}", m as i64, s - m * 60.0)
+    } else {
+        format!("{s:.1}")
+    }
+}
+
 /// Lap clock while timing (whole seconds: the screen redraws once a second).
 fn lap_clock(s: f64) -> String {
     let s = s.max(0.0) as i64;
@@ -857,7 +869,7 @@ pub fn widgets(
                     big_number(
                         &mut out,
                         100,
-                        &r.time_s.map_or("–".into(), time_text),
+                        &r.time_s.map_or("–".into(), result_text),
                         "S",
                         style::TEXT,
                     );
@@ -1155,6 +1167,8 @@ mod tests {
     fn texts() {
         assert_eq!(time_text(6.174), "6.17");
         assert_eq!(time_text(91.42), "1:31.42");
+        assert_eq!(result_text(6.17), "6.2");
+        assert_eq!(result_text(91.42), "1:31.4");
         assert_eq!(lap_clock(75.9), "1:15");
         assert_eq!(id_date("20261219-101500-a"), "19 Dec 10:15");
         assert_eq!(
