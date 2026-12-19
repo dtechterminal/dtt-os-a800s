@@ -7,8 +7,10 @@
 //! - [`engine`]: which camera is ahead, and what to say when.
 //! - [`speech`]: clip sequences, PCM WAVs for the stock recorder, the chime without a voice pack.
 //!
-//! Camera side (Linux): [`player`] (the stock recorder's FIFO), [`feed`] (the socket the
-//! screen reads) and [`daemon`] (speedcamd).
+//! - [`sim`]: bench test tracks (`--sim-track`).
+//!
+//! Camera side (Linux): [`player`] (the recorder's speaker: cardv's FIFO or recorderd's audio
+//! socket), [`feed`] (the socket the screen reads) and [`daemon`] (speedcamd).
 
 pub mod daemon;
 pub mod engine;
@@ -16,4 +18,5 @@ pub mod feed;
 pub mod geo;
 pub mod index;
 pub mod player;
+pub mod sim;
 pub mod speech;

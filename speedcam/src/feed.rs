@@ -93,6 +93,14 @@ impl Feed {
         });
     }
 
+    /// The listening socket and the clients, for the caller's `poll`.
+    pub fn fds(&self) -> Vec<std::os::fd::RawFd> {
+        use std::os::fd::AsRawFd as _;
+        std::iter::once(self.listener.as_raw_fd())
+            .chain(self.clients.iter().map(|c| c.stream.as_raw_fd()))
+            .collect()
+    }
+
     /// Sets the section; subscribers get it when it changed.
     pub fn publish(&mut self, section: Value) {
         if section == self.section {
