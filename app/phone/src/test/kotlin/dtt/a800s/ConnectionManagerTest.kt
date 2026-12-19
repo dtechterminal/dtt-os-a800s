@@ -104,4 +104,30 @@ class ConnectionManagerTest {
         runCurrent()
         assertEquals(ConnectionState.NotPaired, rig.manager.connection.value)
     }
+
+    @Test
+    fun removedOnTheCameraStopsRetryingAndAsksToPairAgain() = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        rig.manager.want(Want.UI)
+        advanceTimeBy(100)
+        assertIs<ConnectionState.Connected>(rig.manager.connection.value)
+        // The camera's own screen removes this phone (Paired phones › Remove).
+        rig.fake.revokeFromCamera(rig.store.load()!!.credentials.kid)
+        runCurrent()
+        val c = assertIs<ConnectionState.Disconnected>(rig.manager.connection.value)
+        assertTrue(c.needsPairing, "problem: ${c.problem}")
+        val joins = rig.link.joins
+        advanceTimeBy(120_000)
+        assertEquals(joins, rig.link.joins, "no more joins: the camera would refuse every one")
+        assertTrue(assertIs<ConnectionState.Disconnected>(rig.manager.connection.value).needsPairing)
+    }
+
+    @Test
+    fun pairingProblemsAreRecognised() {
+        assertTrue(dtt.a800s.connection.isPairingProblem("unknown_key: Unknown or revoked key."))
+        assertTrue(dtt.a800s.connection.isPairingProblem("revoked: This phone was unpaired from the camera"))
+        assertTrue(!dtt.a800s.connection.isPairingProblem("not_connected: The camera did not answer in time"))
+        assertTrue(!dtt.a800s.connection.isPairingProblem(null))
+    }
 }

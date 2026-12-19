@@ -499,6 +499,17 @@ class FakeCameraRepository(
         return p
     }
 
+    /** The camera's own screen removes a phone (Paired phones › Remove): no API call, no auth. */
+    fun revokeFromCamera(kid: String): Boolean {
+        val m = synchronized(lock) {
+            if (clients.remove(kid) == null) return false
+            clientMeta.remove(kid)
+        }
+        emitEvent(CameraEvent.Client(clock(), ++historyId, "revoked", kid, m?.name ?: "phone", m?.kind ?: "phone"))
+        revoked.tryEmit(kid)
+        return true
+    }
+
     /** Names of the clients the camera knows (tests). */
     fun clientNames(): List<String> = synchronized(lock) { clients.keys.map { clientMeta[it]?.name ?: "Phone" } }
 

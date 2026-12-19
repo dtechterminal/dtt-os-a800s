@@ -44,9 +44,6 @@ object CarModel {
     const val NOT_AVAILABLE = "Not available on this camera yet"
     const val PAIR_ON_PHONE = "Pair the camera in the DTT app on your phone when it's safe to do so."
 
-    /** API §2.3 codes that mean the camera no longer knows this phone's key. */
-    private val PAIRING_CODES = setOf("unknown_key", "auth_required", "session_expired")
-
     fun linkView(c: ConnectionState): LinkView = when (c) {
         is ConnectionState.Connected -> LinkView.CONNECTED
         is ConnectionState.Connecting -> LinkView.CONNECTING
@@ -55,11 +52,7 @@ object CarModel {
     }
 
     /** The connection manager keeps `CameraApiException.message` ("code: message") as the problem. */
-    fun needsPairing(problem: String?): Boolean {
-        if (problem == null) return false
-        val code = problem.substringBefore(':').trim()
-        return code in PAIRING_CODES || problem.contains("revoked", ignoreCase = true)
-    }
+    fun needsPairing(problem: String?): Boolean = dtt.a800s.connection.isPairingProblem(problem)
 
     /** Which feature (API §1 `hello`) a command needs. The core build hides what core lacks. */
     fun requiredFeature(cmd: CarCommand): Feature? = when (cmd) {

@@ -28,9 +28,26 @@ import java.time.ZoneId
 
 sealed interface ConnectionState {
     data object NotPaired : ConnectionState
-    data class Disconnected(val lastSeen: Instant?, val problem: String? = null) : ConnectionState
+    data class Disconnected(val lastSeen: Instant?, val problem: String? = null) : ConnectionState {
+        /** The camera no longer knows this phone's key: only pairing again helps. */
+        val needsPairing: Boolean get() = isPairingProblem(problem)
+    }
     data class Connecting(val attempt: Int) : ConnectionState
     data class Connected(val networkHandle: Long, val since: Instant) : ConnectionState
+}
+
+/** API §2.3 codes that mean the camera no longer knows this phone's key. */
+private val PAIRING_CODES = setOf("unknown_key", "auth_required", "session_expired", "revoked")
+
+/**
+ * True when [problem] (a `CameraApiException` message, "code: message", as the connection loop
+ * keeps it) says the camera removed or never knew this phone: reconnecting cannot help.
+ */
+fun isPairingProblem(problem: String?): Boolean {
+    if (problem == null) return false
+    val code = problem.substringBefore(':').trim()
+    return code in PAIRING_CODES || problem.contains("revoked", ignoreCase = true) ||
+        problem.contains("unpaired", ignoreCase = true)
 }
 
 /** Why the app wants the camera link. The link is held while any reason is active (API §5.1). */
@@ -173,10 +190,14 @@ class ConnectionManager(
                     e.message ?: e.javaClass.simpleName
                 }
                 _connection.value = ConnectionState.Disconnected(lastSeen(), problem)
+                // Removed on the camera (its screen, another phone, Forget all): every retry would
+                // join the camera's Wi-Fi only to be refused. Wait for Pair again or Connect.
+                if (isPairingProblem(problem)) return
                 delay(backoffMs(attempt))
             }
         } finally {
-            if (_connection.value !is ConnectionState.NotPaired) {
+            val c = _connection.value
+            if (c !is ConnectionState.NotPaired && !(c is ConnectionState.Disconnected && c.needsPairing)) {
                 _connection.value = ConnectionState.Disconnected(lastSeen())
             }
         }

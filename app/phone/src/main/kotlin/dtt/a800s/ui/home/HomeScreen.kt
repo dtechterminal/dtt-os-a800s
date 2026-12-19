@@ -166,7 +166,7 @@ private fun connectionLine(ui: HomeUi): String = when (val c = ui.connection) {
         else -> "Connected"
     }
     is ConnectionState.Connecting -> "Connecting…"
-    is ConnectionState.Disconnected -> c.lastSeen?.let { "Not connected · last seen ${Format.time(it)}" } ?: "Not connected"
+    is ConnectionState.Disconnected -> if (c.needsPairing) "Removed from the camera" else c.lastSeen?.let { "Not connected · last seen ${Format.time(it)}" } ?: "Not connected"
     ConnectionState.NotPaired -> "Not paired"
 }
 
@@ -269,7 +269,11 @@ private fun Sheet(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit, vm: H
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
                 when (ui.connection) {
                     ConnectionState.NotPaired -> NotConnected("No camera paired yet.", "Pair camera", nav.pair)
-                    is ConnectionState.Disconnected -> NotConnected("The camera isn't in range, or it is off.", "Connect", vm::reconnect)
+                    is ConnectionState.Disconnected -> if (ui.connection.needsPairing) {
+                        NotConnected("This phone was removed from the camera. Pair it again to use the camera.", "Pair again", nav.pair)
+                    } else {
+                        NotConnected("The camera isn't in range, or it is off.", "Connect", vm::reconnect)
+                    }
                     else -> Unit
                 }
                 if (ui.connection != ConnectionState.NotPaired) LocalNetworkPrompt(vm::reconnect)

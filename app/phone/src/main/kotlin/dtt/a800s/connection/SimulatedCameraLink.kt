@@ -43,7 +43,12 @@ class SimulatedCameraLink(
         return Association(1, camera.ssid, bssid)
     }
 
+    /** How many times the app asked to join (tests: no retry storm). */
+    @Volatile var joins = 0
+        private set
+
     override suspend fun join(spec: JoinSpec): JoinedLink {
+        joins++
         delay(joinDelayMs)
         if (spec.ssid != camera.ssid) throw LinkException(LinkException.Reason.UNAVAILABLE, "No such network.")
         // A wrong passphrase looks like an unavailable network to the app (onUnavailable).
