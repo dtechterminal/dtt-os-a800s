@@ -538,6 +538,13 @@ fn enable_sensor(
             (a.MI_SNR_GetPlaneInfo)(pad, 0, &mut plane),
         )?;
         check("MI_SNR_Enable", (a.MI_SNR_Enable)(pad))?;
+        // Enable puts the sensor back on 30 fps: in 1080p60 mode (resolution 6, max 60) the pad
+        // still ran at 29.98 fps with the rate set only before it (run31, 19 Dec). Set it again.
+        check("MI_SNR_SetFps", (a.MI_SNR_SetFps)(pad, fps))?;
+        let mut got = 0u32;
+        if (a.MI_SNR_GetFps)(pad, &mut got) == 0 && got != fps {
+            eprintln!("recorderd: sensor pad {pad} runs at {got} fps, asked for {fps}");
+        }
         Ok(plane)
     }
 }
