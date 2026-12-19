@@ -226,6 +226,9 @@ pub struct Config {
     pub streams: Vec<StreamInfo>,
     /// Audio format, if a microphone source exists.
     pub audio: Option<AudioConfig>,
+    /// The start-up card recovery, when the caller ran it before the bring-up (so its time
+    /// costs no frames); `None` runs it in [`Engine::open`].
+    pub recovered: Option<crate::recovery::Report>,
 }
 
 /// Default writer settings: 1 s fragments, `hvc1`, default fsync policy.
@@ -613,15 +616,10 @@ impl Engine {
         if !self.sd_present {
             return Ok(());
         }
-        let t0 = std::time::Instant::now();
-        let report = crate::recovery::recover_card(&root)?;
-        // Recovery reads every recorderd clip on the card in full (R12): log its cost.
-        eprintln!(
-            "recorderd: card recovery: {} clips, {} not recorderd's (left alone), {} ms",
-            report.scanned,
-            report.foreign,
-            t0.elapsed().as_millis()
-        );
+        let report = match self.cfg.recovered.take() {
+            Some(r) => r,
+            None => crate::recovery::recover_at_start(&root, &self.cfg.data_dir)?,
+        };
         let completed = crate::incident::complete_pending(&root, &self.key, self.clock.as_ref())?;
         let at = self.now_str();
         let valid = self.clock.valid();
@@ -1659,11 +1657,22 @@ impl Engine {
         let was = self.recording;
         self.flush_all();
         self.stop_recording_quiet();
+        self.mark_clean();
         if was {
             let at = self.now_str();
             let valid = self.clock.valid();
             self.activity("stop", "recorderd", json!({"reason": reason}));
             let _ = self.log.checkpoint(&at, valid, &self.key);
+        }
+    }
+
+    /// Every clip is closed and synced: the next start need not scan any of them
+    /// ([`crate::recovery::CleanMark`]).
+    fn mark_clean(&self) {
+        if self.sd_present
+            && let Err(e) = crate::recovery::write_clean_mark(&self.cfg.data_dir, &self.cfg.sd_root)
+        {
+            eprintln!("recorderd: clean-stop mark: {e}");
         }
     }
 
@@ -1724,6 +1733,7 @@ impl Engine {
     /// Clean stop: closes every file, waits for the hasher, checkpoints the activity log.
     pub fn shutdown(&mut self) {
         self.stop_recording_quiet();
+        self.mark_clean();
         self.hasher.barrier();
         let at = self.now_str();
         let valid = self.clock.valid();

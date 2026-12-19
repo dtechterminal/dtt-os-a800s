@@ -312,9 +312,9 @@ mod camera {
     use recorderd::hal::devices;
     use recorderd::hal::sigmastar::{AiSource, Backend, BackendConfig, audio};
     use recorderd::hal::sim::SystemClock;
-    use recorderd::hal::{AudioSource, Clock, GpsPort, MotionSensor};
+    use recorderd::hal::{AudioSource, Clock, GpsPort, MotionSensor, Storage};
     use recorderd::ipc::{Ctx, Server, StillCache};
-    use recorderd::runner::{Sources, queue, run_threads};
+    use recorderd::runner::{Sources, queue, run_threads, start_media_feeds};
     use recorderd::storage::CardStorage;
 
     use super::Args;
@@ -339,16 +339,36 @@ mod camera {
             bcfg.lib_dir = l.into();
         }
         recorderd::sys::install_stop_signals();
+        // Card recovery before the bring-up: no encoder runs yet, so its time costs no
+        // frames (CAMERA-ISSUES R12). It scans only the clips that can have been open at a
+        // cut (none after a clean stop).
+        let t_rec = Instant::now();
+        let recovered = if CardStorage::new(&sd).mounted() {
+            let r = recorderd::recovery::recover_at_start(&sd, &data)?;
+            eprintln!(
+                "recorderd: card recovery: {} clips checked, {} skipped (closed before a clean stop or older), {} not recorderd's (left alone), {} ms",
+                r.scanned,
+                r.skipped,
+                r.foreign,
+                t_rec.elapsed().as_millis()
+            );
+            Some(r)
+        } else {
+            None
+        };
+        let recovery_ms = t_rec.elapsed().as_millis();
         let clock: Arc<SystemClock> = Arc::new(SystemClock::default());
         let t0 = Instant::now();
         let backend = Backend::start(bcfg, clock.as_ref())?;
         let bringup_ms = t0.elapsed().as_millis();
+        // The encoders are drained from their first frame: the feeds queue media while the
+        // rest starts (up to runner::QUEUE_BYTES).
+        let (tx, rx) = queue();
         let video = backend.video_sources();
         let streams = video.iter().map(|v| v.info()).collect();
+        start_media_feeds(video, None, &tx);
         let fps = f64::from(backend.config().front.main.fps);
         let dyn_clock: Arc<dyn Clock> = clock.clone();
-        // Start-up phases after the bring-up, logged with "recording": until `run_threads`
-        // nothing drains the encoders, so this time is missing from the first clip (R12).
         let t_mic = Instant::now();
         // The microphone: a failure records without sound (the `audio` setting still decides
         // whether a started microphone is recorded).
@@ -363,12 +383,19 @@ mod camera {
                 None
             }
         };
+        let audio_cfg = mic.as_ref().map(AudioSource::config);
+        start_media_feeds(
+            Vec::new(),
+            mic.map(|m| Box::new(m) as Box<dyn AudioSource>),
+            &tx,
+        );
         let cfg = Config {
             sd_root: sd.clone(),
             data_dir: data,
             writer: default_writer(fps),
             streams,
-            audio: mic.as_ref().map(AudioSource::config),
+            audio: audio_cfg,
+            recovered,
         };
         let mic_ms = t_mic.elapsed().as_millis();
         let t_open = Instant::now();
@@ -425,7 +452,6 @@ mod camera {
                 }
             }
         };
-        let (tx, rx) = queue();
         if let Some(p) = a.value("--powerd") {
             recorderd::powerd::spawn(PathBuf::from(p), tx.clone(), dyn_clock.clone());
         }
@@ -453,7 +479,7 @@ mod camera {
             });
         }
         eprintln!(
-            "recorderd: recording (bring-up {bringup_ms} ms, microphone {mic_ms} ms, engine and card recovery {open_ms} ms, devices and socket {} ms)",
+            "recorderd: recording (card recovery {recovery_ms} ms, bring-up {bringup_ms} ms, microphone {mic_ms} ms, engine {open_ms} ms, devices and socket {} ms; media queued from the bring-up on)",
             t_rest.elapsed().as_millis()
         );
         let before = recorderd::sys::usage();
@@ -462,8 +488,6 @@ mod camera {
             &mut engine,
             dyn_clock,
             Sources {
-                video,
-                audio: mic.map(|m| Box::new(m) as Box<dyn AudioSource>),
                 gps,
                 motion,
                 ..Sources::default()

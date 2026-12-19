@@ -59,11 +59,14 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 ## Architecture
 
 One engine thread owns all state and all clip writes; everything else talks to it through one
-bounded queue (`runner::queue`, 512 inputs, about 2 s of three video streams and audio).
+bounded queue (`runner::queue`, 4096 inputs and at most 16 MB of media, about 5 s of every
+stream at 4K30). On the camera the video and audio feeders start right after the bring-up,
+before the engine opens, so the encoders are drained from their first frame and the start-up
+costs no frames (CAMERA-ISSUES R12).
 
 | Thread | Work |
 |---|---|
-| source feeders (one per stream, audio, GPS, G-sensor, PMU) | block on the HAL, push inputs; video and audio are dropped (counted) if the queue is full, never blocked |
+| source feeders (one per stream, audio, GPS, G-sensor, PMU) | block on the HAL, push inputs; video and audio are dropped (counted) if the queue is full or holds 16 MB of media, never blocked |
 | engine (`engine.rs`) | muxing, clip sets, rotation, loop, events, protection, live-hash of protected fragments, GPS log, status; I/O priority realtime 4 (best effort 0 if refused) |
 | hasher (`incident.rs`) | catch-up hashing of fragments written before an impact, whole-file hashes, manifest signing; best-effort 7 I/O priority |
 | socket (`ipc.rs`) | one thread per connection (max 16); live view from `live.rs` (GOP cache, at most 4 viewers per camera) |
@@ -104,7 +107,7 @@ parameter sets (resolution, after a channel restart) starts a new clip set.
 protected clips; everything on a power-loss warning, on `prepare_shutdown`, and on close.
 Directories are synced after create, rename and delete.
 
-**Recovery** (`recovery.rs`, at every start and on card insertion) walks every clip: box sizes,
+**Recovery** (`recovery.rs`, at every start and on card insertion) walks each clip it checks: box sizes,
 `moof` structure, increasing `mfhd` sequence, `trun` data offsets inside the `mdat`, and every
 H.265 sample's NAL length chain and NAL header (zero-filled data fails), then `ftruncate`s to the
 last complete fragment. Files without a complete init segment are deleted. Only recorderd's own
@@ -112,9 +115,19 @@ clips are touched: a file that does not start with recorderd's `ftyp` (`iso5`, o
 is counted as `foreign` and left alone. Stock cardv writes the same names into the same folders,
 and before this check recovery deleted its clips (CAMERA-ISSUES R12). Half-finished Event
 moves (front moved, rear not) are completed. Pending Incident journals are completed and signed.
-Each repair is one `recover` activity entry. Recovery reads every recorderd clip in full before
-the streams are read, so its time is missing from the first clip. It is logged ("card recovery:
-N clips … ms"). Bounding it to the clips that can have been open at a cut is an open item (R12).
+Each repair is one `recover` activity entry. Another recorder's sets are never moved.
+
+What it checks (`recovery::Scope`): the start-up pass checks only the clips that can have been
+open at a cut. Clips are closed and synced at every rotation, so that is the newest own clip set
+of each category (by index, plus the set of the most recently modified clip in case the index
+wrapped). After a clean stop it checks none: `Engine::shutdown` and the whole-camera stop write
+`<data>/recorderd-clean.json` naming each category's newest own set, and a category whose newest
+set is still that one is skipped. The mark goes by names because the camera clock may be unset;
+a new set (recorderd ran again, or another card) is checked. `recorderd recover` checks every
+clip. A full pass reads every byte of every clip; on the camera that cost 11–19 s before the
+first frame (R12). On the camera the start-up pass runs before the bring-up, so it costs no
+frames either way. The log gives its time ("card recovery: N clips checked, M skipped, …") and
+the "recording" line splits the start-up into its phases.
 
 **I/O priorities** (`sys::set_io_priority`, Linux `ioprio_set`): engine realtime class level 4
 (falls back to best effort 0), hasher best effort 7, other threads unchanged.
@@ -129,7 +142,10 @@ N clips … ms"). Bounding it to the clips that can have been open at a cut is a
 - **Loop** (`storage::make_room`): before each set and every 10 s, free space must be at least
   64 MB plus 1.5 clip sets at the measured bit rate. Oldest sets go first (by index), only
   `Normal`/`Parking`/`Lapse` sets that are not EV/MK and contain no open file. `Event` and
-  `Photo` are never deleted by the loop. If nothing deletable is left and free space is under
+  `Photo` are never deleted by the loop. Clips that are not recorderd's own (stock cardv's,
+  `storage::set_is_own`: not every `.mp4` starts with recorderd's `ftyp`) go only from
+  `Normal`, oldest first as cardv does; in `Event`, `Photo`, `Parking` and `Lapse` they are
+  never deleted (owner decision, CAMERA-ISSUES R12; `tests/foreign_clips.rs`). If nothing deletable is left and free space is under
   64 MB, recording stops with `sd.state: full`, `loop_ok: false` and a `storage` event
   (`low_space`). `sd.free_bytes` is reported with 64 MB hysteresis so it does not chatter.
 - **Write latency**: each fragment write (write + any fsync) is timed; `sd.write_latency_ms` is
@@ -285,7 +301,7 @@ at 45 + 8 Mbit/s), SHA-256 of protected clips (live hashing on the engine thread
 the hasher; NEON-less SHA-256 on an A7 is in the tens of MB/s, so hashing a 53 Mbit/s Event
 clip could take a noticeable share of one core while protected), and fsyncs. Phase 0 step 6
 measures the CPU budget (PLAN §7, < 15 %); measure these on the device before relying on them.
-Memory is bounded by the queue (512 inputs), the live GOP cache (≤ 300 access units per
+Memory is bounded by the queue (16 MB of media), the live GOP cache (≤ 300 access units per
 camera) and one fragment per open file.
 
 ## SigmaStar integration

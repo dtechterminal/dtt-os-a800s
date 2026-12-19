@@ -1,7 +1,11 @@
 //! Boot-time recovery after a power cut.
 //!
-//! 1. Every `.mp4` in a recording or low-resolution folder is scanned
-//!    ([`crate::mp4::parse::scan`]). A file with a complete init segment and a damaged or
+//! 1. The `.mp4`s in the recording and low-resolution folders that can have been open at a
+//!    cut are scanned ([`crate::mp4::parse::scan`]); the `recover` command scans every one
+//!    ([`Scope`]). Clips are closed and synced at every rotation, so only the newest own clip
+//!    set of each category can hold a damaged tail, and none after a clean stop
+//!    ([`CleanMark`]). A full pass reads every clip on the card, which took 11–19 s before the
+//!    first frame on the camera and would take minutes on a full card (CAMERA-ISSUES R12). A file with a complete init segment and a damaged or
 //!    partial tail is cut back to its last complete, checked fragment (`ftruncate` + sync).
 //!    A file without a complete init segment holds no playable video and is deleted.
 //!    Only recorderd's own clips are touched: a file that does not start with recorderd's
@@ -18,12 +22,15 @@
 //! Because clips are append-only fMP4, "finalising" needs nothing beyond the cut: there is no
 //! index to rebuild.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
 
 use dtt_core::media::{Category, ClipName, FolderKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::storage::ClipSet;
 
 use crate::mp4::parse;
 
@@ -56,6 +63,14 @@ fn is_ours(f: &mut File) -> io::Result<bool> {
     Ok(want.starts_with(&head))
 }
 
+/// Whether the file at `path` is one of recorderd's clips ([`is_ours`]); false when it cannot
+/// be read.
+pub fn is_own_clip(path: &Path) -> bool {
+    File::open(path)
+        .and_then(|mut f| is_ours(&mut f))
+        .unwrap_or(false)
+}
+
 /// Recovers one file in place.
 pub fn recover_file(path: &Path) -> io::Result<FileOutcome> {
     let mut f = OpenOptions::new().read(true).write(true).open(path)?;
@@ -85,6 +100,8 @@ pub fn recover_file(path: &Path) -> io::Result<FileOutcome> {
 pub struct Report {
     /// Files scanned.
     pub scanned: u64,
+    /// Clip files not scanned because they cannot have been open at a cut.
+    pub skipped: u64,
     /// Files cut back: (path, from, to).
     pub truncated: Vec<(String, u64, u64)>,
     /// Files deleted (no init segment).
@@ -97,8 +114,124 @@ pub struct Report {
     pub moved: Vec<(String, String)>,
 }
 
-/// Runs steps 1–3 on the card.
+/// Which clips a pass scans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// Every clip (the `recover` command).
+    All,
+    /// Only the clips that can have been open at a cut: per category, the newest own clip set
+    /// by index and the own set holding the most recently modified clip, unless the category's
+    /// newest set is the one the clean-stop mark names.
+    OpenAtCut(Option<CleanMark>),
+}
+
+/// Written when recorderd stops with every clip closed and synced: the newest own clip set
+/// per category at that moment. A category whose newest set is still that one has nothing
+/// that can have been open at a cut; a new set (recorderd ran again, or another card) means
+/// it is checked. The camera clock may be unset, so this goes by names, not times.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanMark {
+    /// Category folder → base name of its newest own set.
+    pub newest: BTreeMap<String, String>,
+}
+
+/// The clean-stop mark's file in the data directory.
+pub const CLEAN_MARK: &str = "recorderd-clean.json";
+
+/// The newest own clip set of each category by index (`sets` oldest index first, as
+/// [`crate::storage::scan`] returns them).
+fn newest_own_by_index<'a>(root: &Path, sets: &'a [ClipSet]) -> BTreeMap<String, &'a ClipSet> {
+    let mut out = BTreeMap::new();
+    for cat in Category::ALL {
+        if let Some(s) = sets
+            .iter()
+            .rev()
+            .filter(|s| s.category == cat)
+            .find(|s| crate::storage::set_is_own(root, s))
+        {
+            out.insert(cat.folder().to_owned(), s);
+        }
+    }
+    out
+}
+
+/// The mark for the card as it is now.
+pub fn clean_mark_now(root: &Path) -> CleanMark {
+    let sets = crate::storage::scan(root);
+    CleanMark {
+        newest: newest_own_by_index(root, &sets)
+            .into_iter()
+            .map(|(c, s)| (c, s.base.clone()))
+            .collect(),
+    }
+}
+
+/// Writes the clean-stop mark (atomically) for the card at `root`.
+pub fn write_clean_mark(data_dir: &Path, root: &Path) -> io::Result<()> {
+    let b = serde_json::to_vec(&clean_mark_now(root)).map_err(io::Error::other)?;
+    let tmp = data_dir.join(format!(".{CLEAN_MARK}.tmp"));
+    std::fs::write(&tmp, b)?;
+    File::open(&tmp)?.sync_all()?;
+    std::fs::rename(&tmp, data_dir.join(CLEAN_MARK))?;
+    crate::sys::sync_dir(data_dir);
+    Ok(())
+}
+
+/// Reads the clean-stop mark, `None` when there is none (the last stop was a cut or a crash).
+pub fn read_clean_mark(data_dir: &Path) -> Option<CleanMark> {
+    serde_json::from_slice(&std::fs::read(data_dir.join(CLEAN_MARK)).ok()?).ok()
+}
+
+/// The start-up pass: [`Scope::OpenAtCut`] with the data directory's clean-stop mark.
+pub fn recover_at_start(root: &Path, data_dir: &Path) -> io::Result<Report> {
+    recover_card_scoped(root, &Scope::OpenAtCut(read_clean_mark(data_dir)))
+}
+
+/// Relative paths of the clips a [`Scope::OpenAtCut`] pass scans.
+fn open_at_cut(root: &Path, mark: Option<&CleanMark>) -> HashSet<String> {
+    let sets = crate::storage::scan(root);
+    let by_index = newest_own_by_index(root, &sets);
+    let mut out = HashSet::new();
+    for cat in Category::ALL {
+        let folder = cat.folder();
+        let Some(newest) = by_index.get(folder) else {
+            continue;
+        };
+        if mark.and_then(|m| m.newest.get(folder)) == Some(&newest.base) {
+            continue;
+        }
+        let mut pick = vec![*newest];
+        // The most recently modified clip's set, in case the index wrapped.
+        let latest = sets
+            .iter()
+            .filter(|s| s.category == cat)
+            .flat_map(|s| s.files.iter().map(move |f| (s, f)))
+            .filter(|(_, f)| f.to_ascii_lowercase().ends_with(".mp4"))
+            .filter_map(|(s, f)| Some((std::fs::metadata(root.join(f)).ok()?.modified().ok()?, s)))
+            .max_by_key(|(t, _)| *t)
+            .map(|(_, s)| s);
+        if let Some(s) = latest
+            && s.base != newest.base
+            && crate::storage::set_is_own(root, s)
+        {
+            pick.push(s);
+        }
+        out.extend(pick.into_iter().flat_map(|s| s.files.iter().cloned()));
+    }
+    out
+}
+
+/// Runs steps 1–3 on the card, scanning every clip.
 pub fn recover_card(root: &Path) -> io::Result<Report> {
+    recover_card_scoped(root, &Scope::All)
+}
+
+/// Runs steps 1–3 on the card, scanning the clips `scope` names.
+pub fn recover_card_scoped(root: &Path, scope: &Scope) -> io::Result<Report> {
+    let check = match scope {
+        Scope::All => None,
+        Scope::OpenAtCut(mark) => Some(open_at_cut(root, mark.as_ref())),
+    };
     let mut r = Report::default();
     for cat in Category::ALL {
         for dir in crate::storage::camera_dirs() {
@@ -121,8 +254,12 @@ pub fn recover_card(root: &Path) -> io::Result<Report> {
                 if !media || !name.to_ascii_lowercase().ends_with(".mp4") {
                     continue;
                 }
-                r.scanned += 1;
                 let rel = format!("{}/{dir}/{name}", cat.folder());
+                if check.as_ref().is_some_and(|c| !c.contains(&rel)) {
+                    r.skipped += 1;
+                    continue;
+                }
+                r.scanned += 1;
                 match recover_file(&p)? {
                     FileOutcome::Clean => {}
                     FileOutcome::Foreign => r.foreign += 1,
@@ -143,10 +280,11 @@ pub fn recover_card(root: &Path) -> io::Result<Report> {
 }
 
 /// Step 3: a clip index present in `Event` and also in a loop folder is moved to `Event`
-/// with the type code already used there.
+/// with the type code already used there. Only recorderd's own sets: another recorder's
+/// files are never moved.
 fn complete_moves(root: &Path, r: &mut Report) -> io::Result<()> {
     let sets = crate::storage::scan(root);
-    let events: Vec<&crate::storage::ClipSet> = sets
+    let events: Vec<&ClipSet> = sets
         .iter()
         .filter(|s| s.category == Category::Event)
         .collect();
@@ -157,6 +295,9 @@ fn complete_moves(root: &Path, r: &mut Report) -> io::Result<()> {
         else {
             continue;
         };
+        if !crate::storage::set_is_own(root, s) || !crate::storage::set_is_own(root, ev) {
+            continue;
+        }
         for f in &s.files {
             let (dir, name) = f.rsplit_once('/').expect("cat/dir/name");
             let dir = dir.split_once('/').map(|x| x.1).unwrap_or("");

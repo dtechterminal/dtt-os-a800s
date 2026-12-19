@@ -33,7 +33,9 @@ pub fn media_kind(name: &str) -> &'static str {
     }
 }
 
-/// Reads the duration from mvhd in moov without loading the file.
+/// Reads a clip's duration without loading the file: `mvhd` in `moov`, or for a fragmented
+/// MP4 whose `mvhd` says 0 (recorderd's clips, which ffprobe reads as 60 s) the span of its
+/// fragments, from the first `moof`'s `tfdt` to the end of the last `moof`'s samples.
 pub fn mp4_duration(name: &Path) -> Result<f64, String> {
     let f = File::open(name).map_err(|e| e.to_string())?;
     let size = f.metadata().map_err(|e| e.to_string())?.len();
@@ -56,7 +58,237 @@ pub fn mp4_duration(name: &Path) -> Result<f64, String> {
     if ts == 0 {
         return Err("zero timescale".into());
     }
+    if dur == 0.0 {
+        return fragmented_duration(&f, size, moov, end);
+    }
     Ok(dur / f64::from(ts))
+}
+
+/// Largest `moov` read into memory (recorderd's is about 1 KB).
+const MAX_MOOV: i64 = 1 << 20;
+/// Largest `moof` read into memory (one fragment's sample table).
+const MAX_MOOF: i64 = 1 << 20;
+
+/// The child boxes of `buf`: (type, payload). Stops at the first malformed box.
+fn children(buf: &[u8]) -> Vec<([u8; 4], &[u8])> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    while off + 8 <= buf.len() {
+        let size = u32::from_be_bytes(buf[off..off + 4].try_into().unwrap_or_default()) as usize;
+        let typ: [u8; 4] = buf[off + 4..off + 8].try_into().unwrap_or_default();
+        let (size, hdr) = match size {
+            0 => (buf.len() - off, 8),
+            1 if off + 16 <= buf.len() => (
+                u64::from_be_bytes(buf[off + 8..off + 16].try_into().unwrap_or_default()) as usize,
+                16,
+            ),
+            _ => (size, 8),
+        };
+        if size < hdr || off.checked_add(size).is_none_or(|e| e > buf.len()) {
+            break;
+        }
+        out.push((typ, &buf[off + hdr..off + size]));
+        off += size;
+    }
+    out
+}
+
+fn child<'a>(buf: &'a [u8], typ: &[u8; 4]) -> Option<&'a [u8]> {
+    children(buf)
+        .into_iter()
+        .find(|(t, _)| t == typ)
+        .map(|(_, b)| b)
+}
+
+fn be32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn be64(b: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
+}
+
+/// A track of a fragmented MP4: its timescale and the `trex` default sample duration.
+#[derive(Clone, Copy, Default)]
+struct FragTrack {
+    timescale: u32,
+    default_duration: u32,
+}
+
+/// Track id → timescale (`mdhd`) and default duration (`mvex`/`trex`).
+fn frag_tracks(moov: &[u8]) -> std::collections::HashMap<u32, FragTrack> {
+    let mut tracks = std::collections::HashMap::new();
+    for (t, trak) in children(moov) {
+        if &t != b"trak" {
+            continue;
+        }
+        let id = child(trak, b"tkhd").and_then(|h| match h.first()? {
+            1 => be32(h, 20),
+            _ => be32(h, 12),
+        });
+        let ts = child(trak, b"mdia")
+            .and_then(|m| child(m, b"mdhd"))
+            .and_then(|h| match h.first()? {
+                1 => be32(h, 20),
+                _ => be32(h, 12),
+            });
+        if let (Some(id), Some(ts)) = (id, ts) {
+            tracks.insert(
+                id,
+                FragTrack {
+                    timescale: ts,
+                    default_duration: 0,
+                },
+            );
+        }
+    }
+    if let Some(mvex) = child(moov, b"mvex") {
+        for (t, trex) in children(mvex) {
+            if &t == b"trex"
+                && let (Some(id), Some(d)) = (be32(trex, 4), be32(trex, 12))
+                && let Some(tr) = tracks.get_mut(&id)
+            {
+                tr.default_duration = d;
+            }
+        }
+    }
+    tracks
+}
+
+/// Per track in one `moof`: (track id, `tfdt`, sum of its sample durations).
+fn moof_spans(
+    moof: &[u8],
+    tracks: &std::collections::HashMap<u32, FragTrack>,
+) -> Vec<(u32, u64, u64)> {
+    let mut out = Vec::new();
+    for (t, traf) in children(moof) {
+        if &t != b"traf" {
+            continue;
+        }
+        let Some(tfhd) = child(traf, b"tfhd") else {
+            continue;
+        };
+        let (Some(flags), Some(id)) = (be32(tfhd, 0).map(|v| v & 0x00ff_ffff), be32(tfhd, 4))
+        else {
+            continue;
+        };
+        // Optional tfhd fields in order: base data offset (8), sample description (4),
+        // default duration (4).
+        let mut at = 8;
+        if flags & 0x01 != 0 {
+            at += 8;
+        }
+        if flags & 0x02 != 0 {
+            at += 4;
+        }
+        let default = if flags & 0x08 != 0 {
+            be32(tfhd, at)
+        } else {
+            None
+        }
+        .or_else(|| tracks.get(&id).map(|t| t.default_duration))
+        .unwrap_or(0);
+        let base = child(traf, b"tfdt")
+            .and_then(|d| match d.first()? {
+                1 => be64(d, 4),
+                _ => be32(d, 4).map(u64::from),
+            })
+            .unwrap_or(0);
+        let mut sum = 0u64;
+        for (t, trun) in children(traf) {
+            if &t != b"trun" {
+                continue;
+            }
+            let (Some(flags), Some(count)) =
+                (be32(trun, 0).map(|v| v & 0x00ff_ffff), be32(trun, 4))
+            else {
+                continue;
+            };
+            let mut at = 8;
+            if flags & 0x001 != 0 {
+                at += 4;
+            }
+            if flags & 0x004 != 0 {
+                at += 4;
+            }
+            if flags & 0x100 == 0 {
+                sum += u64::from(count) * u64::from(default);
+                continue;
+            }
+            let per = 4 * [0x100, 0x200, 0x400, 0x800]
+                .iter()
+                .filter(|f| flags & *f != 0)
+                .count();
+            for i in 0..count as usize {
+                match be32(trun, at + i * per) {
+                    Some(d) => sum += u64::from(d),
+                    None => break,
+                }
+            }
+        }
+        out.push((id, base, sum));
+    }
+    out
+}
+
+/// The duration of a fragmented MP4: the longest track's span from the first `moof`'s decode
+/// time to the end of the last `moof`'s samples.
+fn fragmented_duration(f: &File, size: i64, moov: i64, moov_end: i64) -> Result<f64, String> {
+    let read = |off: i64, len: i64, max: i64| -> Result<Vec<u8>, String> {
+        if len > max || off < 0 || len < 0 {
+            return Err("box too large".into());
+        }
+        let mut b = vec![0u8; len as usize];
+        f.read_exact_at(&mut b, off as u64)
+            .map_err(|e| e.to_string())?;
+        Ok(b)
+    };
+    let tracks = frag_tracks(&read(moov, moov_end - moov, MAX_MOOV)?);
+    // The first and last moof among the top-level boxes after moov.
+    let (mut first, mut last) = (None, None);
+    let mut off = moov_end;
+    let mut h = [0u8; 16];
+    while off + 8 <= size {
+        f.read_exact_at(&mut h[..8], off as u64)
+            .map_err(|e| e.to_string())?;
+        let (len, hdr) = match u32::from_be_bytes([h[0], h[1], h[2], h[3]]) {
+            0 => (size - off, 8),
+            1 => {
+                f.read_exact_at(&mut h[8..16], off as u64 + 8)
+                    .map_err(|e| e.to_string())?;
+                (
+                    u64::from_be_bytes(h[8..16].try_into().unwrap_or_default()) as i64,
+                    16,
+                )
+            }
+            n => (i64::from(n), 8),
+        };
+        if len < hdr || off + len > size {
+            break; // a torn tail: the fragments before it still count
+        }
+        if &h[4..8] == b"moof" {
+            first.get_or_insert((off + hdr, len - hdr));
+            last = Some((off + hdr, len - hdr));
+        }
+        off += len;
+    }
+    let (Some(first), Some(last)) = (first, last) else {
+        return Ok(0.0);
+    };
+    let start: std::collections::HashMap<u32, u64> =
+        moof_spans(&read(first.0, first.1, MAX_MOOF)?, &tracks)
+            .into_iter()
+            .map(|(id, base, _)| (id, base))
+            .collect();
+    let mut best = 0.0f64;
+    for (id, base, sum) in moof_spans(&read(last.0, last.1, MAX_MOOF)?, &tracks) {
+        let Some(t) = tracks.get(&id).filter(|t| t.timescale > 0) else {
+            continue;
+        };
+        let span = (base + sum).saturating_sub(start.get(&id).copied().unwrap_or(0));
+        best = best.max(span as f64 / f64::from(t.timescale));
+    }
+    Ok(best)
 }
 
 /// Scans sibling boxes in [start, end) and returns the payload offset and

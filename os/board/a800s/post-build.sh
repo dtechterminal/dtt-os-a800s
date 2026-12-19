@@ -141,6 +141,10 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 			grep -q '^name = "recorderd"$' "$TARGET_DIR/etc/dtt/services.toml" &&
 				! grep -q '^name = "cardv"$' "$TARGET_DIR/etc/dtt/services.toml" ||
 				fail "lab: recorderd did not replace cardv"
+			# Lab rule (CAMERA-ISSUES R12): never the card root, which holds the owner's footage.
+			grep -q '^SD=/mnt/mmc/dtt-test/' "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" &&
+				! grep -q -- '--sd /mnt/mmc ' "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" ||
+				fail "lab: recorderd must record under /mnt/mmc/dtt-test/, not the card root"
 		else
 			rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd"
 		fi
