@@ -46,7 +46,8 @@ object Notifications {
             is ConnectionState.Connected -> {
                 val rec = if (state?.recording?.state == RecordingState.RECORDING) context.getString(R.string.recording) else context.getString(R.string.not_recording)
                 val heat = state?.thermal?.shownC?.let { " · " + Format.degrees(it) } ?: ""
-                "$name · $rec$heat"
+                // The board's "A800S · Recording · 41°": the model, not the hotspot name, so it fits.
+                "${dtt.a800s.ui.home.homeTitle(name)} · $rec$heat"
             }
             is ConnectionState.Connecting -> context.getString(R.string.connecting_to, name)
             else -> context.getString(R.string.not_connected_to, name)

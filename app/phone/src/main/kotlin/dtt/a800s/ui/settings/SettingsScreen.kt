@@ -5,9 +5,44 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.unit.sp
+import dtt.a800s.R
+import dtt.a800s.ui.common.Badge
+import dtt.a800s.ui.common.BlobIcon
+import dtt.a800s.ui.common.BlobShapes
+import dtt.a800s.ui.common.BlobTone
+import dtt.a800s.ui.common.BoardGroup
+import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.BoardRow
+import dtt.a800s.ui.common.BoardSection
+import dtt.a800s.ui.common.BoardSwitch
+import dtt.a800s.ui.common.BoardText
+import dtt.a800s.ui.common.Chevron
+import dtt.a800s.ui.common.GoodBadge
+import dtt.a800s.ui.common.Segmented
+import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.home.homeTitle
+import dtt.a800s.ui.theme.Dt
+import dtt.a800s.ui.theme.Txt
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -32,7 +67,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -44,11 +78,9 @@ import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingType
 import dtt.a800s.media.MediaPicture
 import dtt.a800s.media.RearMedia
-import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
 import dtt.a800s.ui.common.LazySubScreen
-import dtt.a800s.ui.common.SectionTitle
 import dtt.a800s.ui.common.rememberUserGate
 import dtt.a800s.ui.haptics.HapticEvent
 import dtt.a800s.ui.haptics.rememberHaptics
@@ -82,97 +114,115 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
         onPauseOrDispose {}
     }
 
+    val haptics = rememberHaptics()
+    val connectWithCar: (Boolean) -> Unit = { on ->
+        if (on && Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            btPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            vm.prefs.setConnectWithCar(on)
+        }
+    }
+    // The phone's own connection rows; the board puts them at the top of "Connections".
+    val phoneConnections: List<Item> = buildList {
+        add(Item.Toggle(BoardIcons.Car, "Connect when the car connects", "Car Bluetooth or Android Auto", car, onChange = connectWithCar))
+        if (car && ui.carStartMissing) {
+            // Without a CDM association Android blocks the car triggers' background start.
+            add(
+                Item.Nav(
+                    BoardIcons.Link, "Let the car start the connection",
+                    if (ui.carStartAsking) "Waiting for Android…" else "Android asks you once. Have the camera on and nearby.",
+                ) { vm.allowCarStart() },
+            )
+        }
+        add(Item.Toggle(BoardIcons.Gauge, "Connect when driving is detected", "Needs Google Play services activity recognition, which this app doesn't use", false, enabled = false) {})
+        add(Item.Badge(BoardIcons.Tiles, "Quick Settings tile and widget", "Connect by hand at any time", "Always on", nav.system))
+    }
+    val phoneRows: List<Item> = listOf(
+        Item.Toggle(DttIcons.Moon, "Dark theme", "Always dark, also when the phone is light", dark, onChange = vm.prefs::setDarkTheme),
+        Item.Toggle(
+            BoardIcons.Route, "Map tiles from OpenStreetMap",
+            if (tiles) "Trip and clip maps load map pictures from openstreetmap.org, which tells it roughly where you drove"
+            else "Routes are drawn on a plain background; nothing is fetched",
+            tiles, onChange = vm.prefs::setMapTiles,
+        ),
+        // Android Auto shows both: "A800S rear" (this app, the media card) and "A800S live"
+        // (the dtt.a800s.live package, the live view). Only the card's picture is a choice.
+        Item.Nav(BoardIcons.Car, "Android Auto media card picture", picture.label + when (picture) {
+            RearMedia.Picture.FIT -> ": the whole picture, smaller, on a blurred backdrop"
+            RearMedia.Picture.CROP_4_3 -> ": the middle of the picture, as wide as the card"
+            RearMedia.Picture.SQUARE -> ": the middle of the picture filling the card"
+        }) { choosingPicture = true },
+    )
+    val voiceRow = if (Feature.VOICE in ui.features) Item.Nav(DttIcons.Speaker, "Camera voice", "Spoken warnings from the camera's own speaker, in your language", nav.voice) else null
+    val deviceRows: List<Item> = buildList {
+        add(Item.Nav(BoardIcons.Chip, "Device health", "Heat, SD card, power, GPS", nav.health))
+        if (Feature.UPDATE in ui.features) add(Item.Nav(BoardIcons.PhoneUpdate, "Software update", null, nav.update))
+        if (Feature.CLIENTS in ui.features) add(Item.Nav(BoardIcons.Shield, "Paired phones", "Who the camera accepts; remove a lost phone", nav.phones))
+        if (Feature.ACTIONS in ui.features) {
+            add(Item.Nav(BoardIcons.Videocam, "Restart camera", null) { vm.action(CameraAction.REBOOT) })
+            add(Item.Nav(BoardIcons.Storage, "Format card", "Erases every clip, also locked ones") { confirm = CameraAction.FORMAT_SD })
+            add(Item.Nav(BoardIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET })
+        }
+        add(Item.Nav(BoardIcons.Link, "Unpair ${ui.cameraName ?: "camera"}", "The camera forgets this phone, and this phone forgets the camera") { unpair = true })
+    }
+
     // Lazy: predictive back from a sub-screen composes this screen in the gesture's first frame.
-    LazySubScreen("Settings", nav.back) {
+    // Settings board: an empty top bar, the big title, the camera card, then the sections.
+    LazySubScreen("", nav.back) {
+        item(key = "title") {
+            Txt("Settings", style = BoardText.bigTitle.copy(lineHeight = 30.sp * 1.35f), modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp).semantics { heading() })
+        }
+        item(key = "camera-card") { CameraCard(ui) }
         ui.message?.let { m ->
             item(key = "message") {
                 Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(m, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Txt(m, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                     TextButton(onClick = vm::messageShown) { Text("OK") }
                 }
             }
         }
         // Camera settings come from the camera's own schema (API §10.1); the app hardcodes none.
         val doc = ui.doc
+        var connectionsShown = false
+        var voiceShown = false
         if (doc == null) {
             item(key = "camera-offline") {
-                Column {
-                    SectionTitle("Camera")
-                    Text("Connect to the camera to change its settings.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                Txt(
+                    "Connect to the camera to change its settings.", style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
             }
         } else {
             ui.groups.forEach { (group, specs) ->
+                val extra = when {
+                    group.equals("Connections", ignoreCase = true) -> phoneConnections.also { connectionsShown = true }
+                    group.equals("Voice", ignoreCase = true) && voiceRow != null -> listOf(voiceRow).also { voiceShown = true }
+                    else -> emptyList()
+                }
+                val tone = toneFor(group)
+                val rows: List<Item> = if (group.equals("Voice", ignoreCase = true)) specs.map { Item.Setting(it) } + extra else extra + specs.map { Item.Setting(it) }
                 item(key = "group-$group") {
-                    Column {
-                        SectionTitle(group)
-                        CardGroup {
-                            specs.forEach { spec -> SettingRow(spec, doc.values[spec.id], pending = spec.id in ui.pending, onSet = { set(spec.id, spec.label, it) }, onChoose = { choosing = spec }) }
+                    Section(group, rows, tone) { row, shape, blob ->
+                        when (row) {
+                            is Item.Setting -> SettingRow(
+                                row.spec, doc.values[row.spec.id], pending = row.spec.id in ui.pending, shape = shape, blob = blob, tone = tone,
+                                onSet = { v -> set(row.spec.id, row.spec.label, v) }, onChoose = { choosing = row.spec },
+                            )
+                            else -> PlainRow(row, shape, blob, toneFor(if (row in extra && group.equals("Connections", true)) "Connections" else group), haptics)
                         }
                     }
                 }
             }
         }
-
-        item(key = "this-phone") {
-            Column {
-                SectionTitle("This phone")
-                CardGroup {
-                    ToggleRow(DttIcons.Bluetooth, "Connect when I get in the car", "When the phone joins the car's Bluetooth or Android Auto", car) { on ->
-                        if (on && Build.VERSION.SDK_INT >= 31 &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            btPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                        } else {
-                            vm.prefs.setConnectWithCar(on)
-                        }
-                    }
-                    if (car && ui.carStartMissing) {
-                        // Without a CDM association Android blocks the car triggers' background start.
-                        NavRow(
-                            DttIcons.Wifi, "Let the car start the connection",
-                            if (ui.carStartAsking) "Waiting for Android…" else "Android asks you once. Have the camera on and nearby.",
-                        ) { vm.allowCarStart() }
-                    }
-                    InfoRow(DttIcons.Car, "Connect when driving starts", "Needs Google Play services activity recognition, which this app doesn't use") {
-                        Switch(checked = false, onCheckedChange = null, enabled = false)
-                    }
-                    ToggleRow(DttIcons.Moon, "Dark theme", "Always dark, also when the phone is light", dark, onChange = vm.prefs::setDarkTheme)
-                    ToggleRow(
-                        DttIcons.Gps, "Map tiles from OpenStreetMap",
-                        if (tiles) "Trip and clip maps load map pictures from openstreetmap.org, which tells it roughly where you drove"
-                        else "Routes are drawn on a plain background; nothing is fetched",
-                        tiles, onChange = vm.prefs::setMapTiles,
-                    )
-                    NavRow(DttIcons.Bell, "Notification, tile and widget", "Quick ways to reach the camera", nav.system)
-                    // Android Auto shows both: "A800S rear" (this app, the media card) and "A800S live"
-                    // (the dtt.a800s.live package, the live view). Only the card's picture is a choice.
-                    NavRow(DttIcons.Car, "Android Auto media card picture", picture.label + when (picture) {
-                        RearMedia.Picture.FIT -> ": the whole picture, smaller, on a blurred backdrop"
-                        RearMedia.Picture.CROP_4_3 -> ": the middle of the picture, as wide as the card"
-                        RearMedia.Picture.SQUARE -> ": the middle of the picture filling the card"
-                    }) { choosingPicture = true }
-                }
-            }
+        if (!connectionsShown) item(key = "connections") { Section("Connections", phoneConnections, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary, haptics) } }
+        item(key = "this-phone") { Section("This phone", phoneRows, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary, haptics) } }
+        item(key = "device") {
+            val rows = if (voiceRow != null && !voiceShown) listOf(voiceRow) + deviceRows else deviceRows
+            Section("Device", rows, BlobTone.Secondary) { r, sh, b -> PlainRow(r, sh, b, BlobTone.Secondary, haptics) }
         }
-
-        item(key = "camera") {
-            Column {
-                SectionTitle("Camera")
-                CardGroup {
-                    NavRow(DttIcons.Info, "Health", "Storage, heat, power, GPS", nav.health)
-                    if (Feature.UPDATE in ui.features) NavRow(DttIcons.Update, "Software update", null, nav.update)
-                    if (Feature.ACTIONS in ui.features) {
-                        NavRow(DttIcons.Camera, "Restart camera", null) { vm.action(CameraAction.REBOOT) }
-                        NavRow(DttIcons.Storage, "Format card", "Erases every clip, also locked ones") { confirm = CameraAction.FORMAT_SD }
-                        NavRow(DttIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET }
-                    }
-                    if (Feature.VOICE in ui.features) NavRow(DttIcons.Speaker, "Camera voice", "Spoken warnings from the camera's own speaker, in your language", nav.voice)
-                    if (Feature.CLIENTS in ui.features) NavRow(DttIcons.Shield, "Paired phones", "Who the camera accepts; remove a lost phone", nav.phones)
-                    NavRow(DttIcons.Link, "Unpair ${ui.cameraName ?: "camera"}", "The camera forgets this phone, and this phone forgets the camera") { unpair = true }
-                }
-            }
-        }
+        item(key = "end") { Spacer(Modifier.height(20.dp)) }
     }
 
     choosing?.let { spec ->
@@ -271,26 +321,166 @@ fun SettingsScreen(vm: SettingsViewModel, nav: SettingsNav) {
     }
 }
 
-@Composable
-private fun SettingRow(spec: SettingSpec, value: String?, pending: Boolean, onSet: (String) -> Unit, onChoose: () -> Unit) {
-    when (spec.type) {
-        SettingType.BOOL -> ToggleRow(null, spec.label, spec.help, value == "true", enabled = !pending) { onSet(it.toString()) }
-        SettingType.ENUM -> {
-            val label = spec.options.firstOrNull { it.value == value }?.label ?: value
-            NavRow(null, spec.label, label, onChoose)
-        }
-        SettingType.INT -> {
-            val v = value?.toIntOrNull()
-            InfoRow(null, spec.label, spec.help) {
-                Stepper(spec.label, v, spec.min, spec.max, enabled = !pending, onSet = { onSet(it.toString()) })
-            }
-        }
-        // Strings (names, Wi-Fi credentials) and unknown types are shown, not edited, in this skeleton.
-        SettingType.STRING, SettingType.UNKNOWN -> InfoRow(null, spec.label, value)
+/** One row of a section: a camera setting from the schema, or one of the app's own rows. */
+private sealed interface Item {
+    data class Setting(val spec: SettingSpec) : Item
+    data class Toggle(val icon: ImageVector, val title: String, val sub: String?, val checked: Boolean, val enabled: Boolean = true, val onChange: (Boolean) -> Unit) : Item
+    data class Nav(val icon: ImageVector, val title: String, val sub: String?, val onClick: () -> Unit) : Item
+    data class Badge(val icon: ImageVector, val title: String, val sub: String?, val badge: String, val onClick: () -> Unit) : Item
+}
+
+private val SHAPES = listOf(BlobShapes.Cookie, BlobShapes.Clover, BlobShapes.Pent, BlobShapes.Burst, BlobShapes.Sunny)
+
+/** The board's tone per section: events tertiary, heat amber, connections and the app's own rows neutral, the rest primary. */
+private fun toneFor(group: String): BlobTone = group.lowercase().let { g ->
+    when {
+        "event" in g -> BlobTone.Tertiary
+        "heat" in g -> BlobTone.Heat
+        "connect" in g || "wi-fi" in g || "web" in g || "phone" in g || "device" in g -> BlobTone.Secondary
+        else -> BlobTone.Primary
     }
 }
 
-/** − value + for whole-number settings: tonal round buttons with the current value between them. */
+/** A decorative icon for a camera setting, from words in its label (ids are opaque, API §10.1). */
+private fun iconFor(spec: SettingSpec): ImageVector {
+    val l = spec.label.lowercase()
+    return when {
+        "front" in l -> BoardIcons.Videocam
+        "rear" in l -> BoardIcons.Photo
+        "clip" in l || "loop" in l || "length" in l -> BoardIcons.Timer
+        "before" in l || "after" in l -> BoardIcons.History
+        "sensitiv" in l || "impact" in l || "g-sensor" in l -> BoardIcons.Bolt
+        "sync" in l || "nas" in l -> BoardIcons.Nas
+        "ssh" in l || "login" in l -> BoardIcons.Terminal
+        "heat" in l || "hot" in l -> BoardIcons.Heat
+        "minimal" in l -> BoardIcons.Eye
+        "screen" in l || "display" in l -> BoardIcons.Monitor
+        "sound" in l || "mic" in l || "audio" in l -> BoardIcons.Mic
+        "speed" in l -> BoardIcons.Gauge
+        "voice" in l || "volume" in l || "prompt" in l || "warn" in l -> DttIcons.Speaker
+        "park" in l -> BoardIcons.Parking
+        "wi-fi" in l || "wifi" in l -> BoardIcons.Wifi
+        else -> BoardIcons.Tiles
+    }
+}
+
+@Composable
+private fun Section(title: String, rows: List<Item>, tone: BlobTone, row: @Composable (Item, androidx.compose.ui.graphics.Shape, androidx.compose.ui.graphics.Shape) -> Unit) {
+    if (rows.isEmpty()) return
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+        BoardSection(title, Modifier.padding(bottom = 12.dp))
+        BoardGroup {
+            rows.forEachIndexed { i, r -> row(r, groupShape(i, rows.size), SHAPES[i % SHAPES.size]) }
+        }
+    }
+}
+
+/** The camera card: dash cam art, the camera's name and the Connected badge. */
+@Composable
+private fun CameraCard(ui: SettingsUi) {
+    val s = MaterialTheme.colorScheme
+    Row(
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(s.surfaceContainerLow)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Image(painterResource(R.drawable.art_dashcam), contentDescription = "Illustration of the A800S dash cam", modifier = Modifier.width(104.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val name = ui.cameraName
+            Txt(name?.let { homeTitle(it) } ?: "Camera", style = Dt.style(18f, 600), maxLines = 1)
+            if (name != null && homeTitle(name) != name) Txt(name, style = BoardText.rowSub, color = s.onSurfaceVariant, maxLines = 1)
+        }
+        if (ui.connected) GoodBadge("Connected") else Badge("Not connected", s.secondaryContainer, s.onSecondaryContainer)
+    }
+}
+
+@Composable
+private fun PlainRow(row: Item, shape: androidx.compose.ui.graphics.Shape, blob: androidx.compose.ui.graphics.Shape, tone: BlobTone, haptics: dtt.a800s.ui.haptics.Haptics) {
+    when (row) {
+        is Item.Toggle -> BoardRow(
+            row.title, shape, subtitle = row.sub, leading = { BlobIcon(row.icon, blob, tone) },
+            toggled = row.checked, enabled = row.enabled,
+            onToggle = { haptics.perform(if (it) HapticEvent.ToggleOn else HapticEvent.ToggleOff); row.onChange(it) },
+            trailing = { BoardSwitch(row.checked, null, enabled = row.enabled) },
+        )
+        is Item.Nav -> BoardRow(row.title, shape, subtitle = row.sub, leading = { BlobIcon(row.icon, blob, tone) }, onClick = row.onClick, trailing = { Chevron() })
+        is Item.Badge -> {
+            val s = MaterialTheme.colorScheme
+            BoardRow(row.title, shape, subtitle = row.sub, leading = { BlobIcon(row.icon, blob, tone) }, onClick = row.onClick, trailing = { Badge(row.badge, s.secondaryContainer, s.onSecondaryContainer) })
+        }
+        is Item.Setting -> Unit
+    }
+}
+
+/**
+ * A camera setting drawn the board's way by its type: a switch; a connected segmented choice for an
+ * enum of up to three short options (clip length); a stepped slider for a small whole-number range
+ * (impact sensitivity); otherwise a row that opens the options.
+ */
+@Composable
+private fun SettingRow(
+    spec: SettingSpec, value: String?, pending: Boolean, shape: androidx.compose.ui.graphics.Shape, blob: androidx.compose.ui.graphics.Shape, tone: BlobTone,
+    onSet: (String) -> Unit, onChoose: () -> Unit,
+) {
+    val haptics = rememberHaptics()
+    val icon: @Composable () -> Unit = { BlobIcon(iconFor(spec), blob, tone) }
+    when (spec.type) {
+        SettingType.BOOL -> {
+            val on = value == "true"
+            BoardRow(
+                spec.label, shape, subtitle = spec.help, leading = icon, toggled = on, enabled = !pending,
+                onToggle = { haptics.perform(if (it) HapticEvent.ToggleOn else HapticEvent.ToggleOff); onSet(it.toString()) },
+                trailing = { BoardSwitch(on, null, enabled = !pending) },
+            )
+        }
+        SettingType.ENUM -> {
+            val chosen = spec.options.firstOrNull { it.value == value }
+            if (spec.options.size in 2..3 && spec.options.all { it.label.length <= 8 }) {
+                BoardRow(spec.label, shape, subtitle = spec.help, leading = icon, below = {
+                    Segmented(spec.options, chosen, { it.label }, { o -> haptics.perform(HapticEvent.Tick); onSet(o.value) }, enabled = !pending)
+                })
+            } else {
+                BoardRow(spec.label, shape, subtitle = chosen?.label ?: value, leading = icon, onClick = onChoose, trailing = { Chevron() })
+            }
+        }
+        SettingType.INT -> {
+            val v = value?.toIntOrNull()
+            val min = spec.min
+            val max = spec.max
+            if (v != null && min != null && max != null && max > min && max - min <= 10) {
+                var drag by remember(v) { mutableFloatStateOf(v.toFloat()) }
+                val shown = drag.roundToInt()
+                BoardRow(
+                    spec.label, shape, subtitle = listOfNotNull("$shown of $max", spec.help).joinToString(" · "), leading = icon,
+                    below = {
+                        Slider(
+                            value = drag,
+                            onValueChange = { n -> if (n.roundToInt() != drag.roundToInt()) haptics.perform(HapticEvent.Tick); drag = n },
+                            onValueChangeFinished = {
+                                val n = drag.roundToInt()
+                                drag = v.toFloat()
+                                if (n != v) onSet(n.toString())
+                            },
+                            valueRange = min.toFloat()..max.toFloat(),
+                            steps = max - min - 1,
+                            enabled = !pending,
+                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = spec.label },
+                        )
+                    },
+                )
+            } else {
+                BoardRow(spec.label, shape, subtitle = spec.help, leading = icon, trailing = {
+                    Stepper(spec.label, v, min, max, enabled = !pending, onSet = { onSet(it.toString()) })
+                })
+            }
+        }
+        // Strings (names, Wi-Fi credentials) and unknown types are shown, not edited.
+        SettingType.STRING, SettingType.UNKNOWN -> BoardRow(spec.label, shape, subtitle = value, leading = icon)
+    }
+}
+
+/** − value + for whole-number settings with a wide range: tonal round buttons with the value between them. */
 @Composable
 private fun Stepper(label: String, value: Int?, min: Int?, max: Int?, enabled: Boolean, onSet: (Int) -> Unit) {
     val lo = min ?: Int.MIN_VALUE
@@ -304,11 +494,8 @@ private fun Stepper(label: String, value: Int?, min: Int?, max: Int?, enabled: B
         FilledTonalIconButton(onClick = { value?.let { onSet((it - 1).coerceIn(lo, hi)) } }, enabled = enabled && value != null && value > lo) {
             Icon(DttIcons.Minus, contentDescription = "Lower $label")
         }
-        Text(
-            value?.toString() ?: "–",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
+        Txt(
+            value?.toString() ?: "–", style = Dt.style(20f, 600), textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(min = 40.dp).padding(horizontal = 4.dp),
         )
         FilledTonalIconButton(onClick = { value?.let { onSet((it + 1).coerceIn(lo, hi)) } }, enabled = enabled && value != null && value < hi) {

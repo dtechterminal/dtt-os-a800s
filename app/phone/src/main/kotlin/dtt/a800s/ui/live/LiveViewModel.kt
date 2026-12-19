@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /** The stream's codec (`avc1.…`, `hvc1.…`, or `jpeg` from the simulated camera) and picture size, from its Meta. */
 data class LiveVideo(val codec: String, val width: Int, val height: Int)
@@ -49,6 +50,12 @@ data class LiveUi(
     val mic: Boolean = true,
     /** The camera reports no rear camera (`cameras.rear.state = absent`): nothing to swap to. */
     val rearAbsent: Boolean = false,
+    /** What the camera reports; null until it has said. */
+    val recording: dtt.a800s.camera.RecordingState? = null,
+    /** GPS speed and position, only while the camera has a fix and reports them. */
+    val speedKmh: Int? = null,
+    val lat: Double? = null,
+    val lon: Double? = null,
 )
 
 /**
@@ -80,6 +87,14 @@ class LiveViewModel(
         start()
         viewModelScope.launch { session.state.collect { s -> s?.recording?.audio?.let { a -> _ui.update { it.copy(mic = a) } } } }
         viewModelScope.launch {
+            session.state.map { s ->
+                val g = s?.gps?.takeIf { it.fix == dtt.a800s.camera.GpsFix.FIX_2D || it.fix == dtt.a800s.camera.GpsFix.FIX_3D }
+                Readout(s?.recording?.state, g?.speedMps?.let { (it * 3.6).roundToInt() }, g?.lat, g?.lon)
+            }.distinctUntilChanged().collect { r ->
+                _ui.update { it.copy(recording = r.recording, speedKmh = r.speedKmh, lat = r.lat, lon = r.lon) }
+            }
+        }
+        viewModelScope.launch {
             session.state.map { it?.cameras?.get(CameraSide.REAR)?.state == dtt.a800s.camera.FeedState.ABSENT }.distinctUntilChanged()
                 .collect { absent -> _ui.update { it.copy(rearAbsent = absent) } }
         }
@@ -95,6 +110,8 @@ class LiveViewModel(
                 .collectLatest { run(it) }
         }
     }
+
+    private data class Readout(val recording: dtt.a800s.camera.RecordingState?, val speedKmh: Int?, val lat: Double?, val lon: Double?)
 
     private data class Run(val foreground: Boolean, val side: CameraSide, val connected: Boolean, val heat: Boolean, val attempt: Int)
 
@@ -209,6 +226,11 @@ class LiveViewModel(
     fun takePhoto() = act("Photo") { repo.action(CameraAction.PHOTO); _messages.tryEmit("Photo saved") }
     fun lockClip() = act("Lock clip") { repo.markMoment(); _messages.tryEmit("Locking this moment…") }
     fun setMic(on: Boolean) = act("Mic") { KnownSettings.setAudio(repo, on) }
+
+    /** Start or stop recording (both cameras together, D18). */
+    fun setRecording(on: Boolean) = act(if (on) "Start recording" else "Stop recording") {
+        repo.action(if (on) CameraAction.RECORD_START else CameraAction.RECORD_STOP)
+    }
 
     private fun act(what: String, block: suspend () -> Unit) {
         viewModelScope.launch {

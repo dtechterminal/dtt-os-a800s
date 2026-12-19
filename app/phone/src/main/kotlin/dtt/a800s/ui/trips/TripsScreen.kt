@@ -1,25 +1,23 @@
 package dtt.a800s.ui.trips
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularWavyProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -28,16 +26,23 @@ import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
-import dtt.a800s.ui.common.BigNumber
-import dtt.a800s.ui.common.CardGroup
-import dtt.a800s.ui.common.DttIcons
+import dtt.a800s.ui.common.Badge
+import dtt.a800s.ui.common.BlobIcon
+import dtt.a800s.ui.common.BlobShapes
+import dtt.a800s.ui.common.BoardGroup
+import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.BoardRow
+import dtt.a800s.ui.common.BoardText
+import dtt.a800s.ui.common.Chevron
 import dtt.a800s.ui.common.Format
-import dtt.a800s.ui.common.InfoRow
-import dtt.a800s.ui.common.SectionTitle
+import dtt.a800s.ui.common.Segmented
+import dtt.a800s.ui.common.groupShape
 import dtt.a800s.ui.map.MapContent
 import dtt.a800s.ui.map.MapMarker
 import dtt.a800s.ui.map.MapSheetScreen
 import dtt.a800s.ui.map.TrackMap
+import dtt.a800s.ui.theme.Dt
+import dtt.a800s.ui.theme.Txt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,8 +50,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.math.roundToInt
 
-enum class TripPeriod(val label: String, val days: Long) { WEEK("7 days", 7), MONTH("30 days", 30), ALL("All", 36_500) }
+enum class TripPeriod(val label: String, val days: Long) { WEEK("Week", 7), MONTH("Month", 30), YEAR("Year", 365) }
 
 data class TripsUi(
     val period: TripPeriod = TripPeriod.WEEK,
@@ -95,10 +101,17 @@ class TripsViewModel(
     }
 }
 
+/**
+ * Trips board: this period's routes on the map, Week / Month / Year, distance and hard braking as
+ * big figures, and the drives as rows with coloured route icons. The board's date-picker button is
+ * left out (there is no date picker); hard braking is counted from the GPS logs' speed and is left
+ * out when the logs can't tell.
+ */
 @Composable
 fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val map = remember(ui.trips) { TripMaps.overview(ui.trips) }
+    val s = MaterialTheme.colorScheme
     MapSheetScreen(
         title = "Trips",
         onBack = onBack,
@@ -109,35 +122,66 @@ fun TripsScreen(vm: TripsViewModel, onBack: () -> Unit, onTrip: (Trips.Trip) -> 
             )
         },
     ) {
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(TripPeriod.entries) { p ->
-                FilterChip(selected = ui.period == p, onClick = { vm.setPeriod(p) }, label = { Text(p.label) }, modifier = Modifier.heightIn(min = 48.dp))
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Segmented(TripPeriod.entries, ui.period, { it.label }, vm::setPeriod)
+            Figures(ui.summary)
+            if (ui.loading) Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
+            ui.error?.let { Txt(it, style = BoardText.rowSub, color = s.error) }
+            if (!ui.loading && ui.error == null && ui.trips.isEmpty()) {
+                Txt("No drives in this period.", style = BoardText.body, color = s.onSurfaceVariant)
             }
-        }
-        Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            BigNumber(Format.km(ui.summary.distanceM), "Driven")
-            BigNumber("${ui.summary.trips}", "Trips")
-            BigNumber(ui.summary.hardBrakes?.toString() ?: "–", "Hard brakes")
-        }
-        if (ui.loading) Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularWavyProgressIndicator() }
-        ui.error?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error) }
-        SectionTitle("Drives")
-        CardGroup {
             val zone = ZoneId.systemDefault()
-            ui.trips.forEach { t ->
-                InfoRow(
-                    DttIcons.Route, "${t.from} → ${t.to}",
-                    "${Format.dayTime(t.start.atZone(zone).toLocalDateTime())} · ${Format.km(t.distanceM)} · ${Format.minutes(t.durationS)}" +
-                        (t.hardBrakes?.takeIf { it > 0 }?.let { " · $it hard brake${if (it == 1) "" else "s"}" } ?: ""),
-                    modifier = Modifier.clickable(onClickLabel = "Open trip") { onTrip(t) },
-                ) { Icon(DttIcons.ChevronRight, contentDescription = null) }
+            BoardGroup {
+                ui.trips.forEachIndexed { i, t ->
+                    val (shape, bg, fg) = when (i % 3) {
+                        0 -> Triple(BlobShapes.Cookie, s.primary, s.onPrimary)
+                        1 -> Triple(BlobShapes.Clover, s.tertiary, s.onTertiary)
+                        else -> Triple(BlobShapes.Pent, s.onSurfaceVariant, s.surface)
+                    }
+                    BoardRow(
+                        "${t.from} → ${t.to}", groupShape(i, ui.trips.size),
+                        subtitle = "${Format.dayTime(t.start.atZone(zone).toLocalDateTime())} · ${Format.km(t.distanceM)} · ${Format.minutes(t.durationS)}",
+                        leading = { BlobIcon(if (i % 3 == 2) BoardIcons.Navigate else BoardIcons.Route, shape, bg, fg) },
+                        onClick = { onTrip(t) }, onClickLabel = "Open trip",
+                        trailing = {
+                            val n = t.hardBrakes ?: 0
+                            if (n > 0) Badge(if (n == 1) "1 hard brake" else "$n hard brakes", s.secondaryContainer, s.onSecondaryContainer) else Chevron()
+                        },
+                    )
+                }
             }
         }
-        Text(
-            "Worked out on this phone from the camera's GPS logs." +
-                if (ui.summary.hardBrakes == null && ui.trips.isNotEmpty()) " Hard brakes need the logs' speed, which this camera doesn't give in a known unit yet." else "",
-            Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    }
+}
+
+/** Distance and hard braking, 56 sp, with a hairline between (CSS flex: the padding sits outside the shares). */
+@Composable
+private fun Figures(sum: Trips.Summary) {
+    val s = MaterialTheme.colorScheme
+    val km = sum.distanceM / 1000
+    val distance = if (km >= 100) "${km.roundToInt()}" else String.format(LocalConfiguration.current.locales[0], "%.1f", km)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        Figure("Distance", distance, "km", if (sum.trips == 1) "1 trip" else "${sum.trips} trips", Modifier.weight(1f))
+        sum.hardBrakes?.let { n ->
+            Spacer(Modifier.width(18.dp))
+            Figure(
+                "Hard braking", "$n", null, "from the GPS logs",
+                Modifier.weight(1f).drawBehind { drawLine(s.outlineVariant, Offset(-18.dp.toPx() + 0.5f, 0f), Offset(-18.dp.toPx() + 0.5f, size.height), 1.dp.toPx()) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun Figure(label: String, value: String, unit: String?, sub: String, modifier: Modifier) {
+    val s = MaterialTheme.colorScheme
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Txt(label, style = Dt.style(13f), color = s.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Txt(value, style = Dt.style(56f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true), maxLines = 1, modifier = Modifier.alignByBaseline())
+            unit?.let { Txt(it, style = Dt.style(18f, 600), modifier = Modifier.alignByBaseline()) }
+        }
+        Txt(sub, style = BoardText.rowSub, color = s.onSurfaceVariant)
     }
 }
 

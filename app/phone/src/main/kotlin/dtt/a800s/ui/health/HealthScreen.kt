@@ -1,143 +1,294 @@
 package dtt.a800s.ui.health
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dtt.a800s.R
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.FeedState
 import dtt.a800s.camera.GpsFix
 import dtt.a800s.camera.PowerSource
 import dtt.a800s.camera.SdState
+import dtt.a800s.camera.Thermal
+import dtt.a800s.camera.TimeSource
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.TempSample
-import dtt.a800s.ui.common.CardGroup
-import dtt.a800s.ui.common.DttIcons
+import dtt.a800s.ui.common.Badge
+import dtt.a800s.ui.common.BlobIcon
+import dtt.a800s.ui.common.BlobShapes
+import dtt.a800s.ui.common.BlobTone
+import dtt.a800s.ui.common.BoardGroup
+import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.BoardRow
+import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.Format
-import dtt.a800s.ui.common.InfoRow
-import dtt.a800s.ui.common.SectionTitle
+import dtt.a800s.ui.common.GoodBadge
 import dtt.a800s.ui.common.SubScreen
+import dtt.a800s.ui.common.groupShape
+import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
+import dtt.a800s.ui.theme.Txt
 import java.util.Locale
 
-/** Health board: storage, heat, power, GPS and the cameras. Read-only; reads the session directly. */
+/**
+ * Health board ("Device health"): heat now as one big number with its step badge, the last hour's
+ * chip and battery temperatures against the 85 °C shutdown line, then rows for the card, its
+ * writes, power and system. Read-only; reads the session directly; only what the camera reports.
+ *
+ * Differences from the board: no "heat steps from 70°" band (the thresholds belong to powerd and the
+ * camera doesn't report them), no write speed in MB/s (the camera reports write latency), no RAM or
+ * slot, no Export logs (not built). Kept from before: GPS and the two cameras' feeds, as rows.
+ */
 @Composable
 fun HealthScreen(session: CameraSession, onBack: () -> Unit) {
     val s by session.state.collectAsStateWithLifecycle()
     val temps by session.temperatures.collectAsStateWithLifecycle()
-    SubScreen("Health", onBack) {
+    SubScreen("Device health", onBack) {
         val st = s ?: CameraState()
-        Storage(st)
-        Heat(st, temps)
-        SectionTitle("Power")
-        CardGroup {
-            val p = st.power
-            InfoRow(
-                DttIcons.Bolt, when (p?.source) {
-                    PowerSource.ACC -> "Car power"; PowerSource.USB -> "USB power"; PowerSource.BATTERY -> "Backup battery"; else -> "Power unknown"
-                },
-                p?.let { listOfNotNull(if (it.parking) "Parking mode" else null, it.supplyMv?.let { mv -> volts(mv) + " supply" }).joinToString(" · ").ifEmpty { null } },
-            )
-            p?.battery?.let { b -> InfoRow(null, "Backup battery", volts(b.mv) + (b.pct?.let { " · $it%" } ?: "") + if (b.charging) " · charging" else "") }
-            p?.shutdownInS?.let { InfoRow(null, "Shutting down", "in $it s") }
-        }
-        SectionTitle("GPS")
-        CardGroup {
-            val g = st.gps
-            InfoRow(
-                DttIcons.Gps, when (g?.fix) { GpsFix.FIX_3D -> "3D fix"; GpsFix.FIX_2D -> "2D fix"; GpsFix.NONE -> "No fix"; else -> "Unknown" },
-                g?.let { "${it.satellites} satellites" + (it.hdop?.let { h -> " · HDOP ${"%.1f".format(Locale.ROOT, h)}" } ?: "") + " · ${Format.speedKmh(it.speedMps)}" },
-            )
-            st.device?.let { d -> InfoRow(null, "Camera clock", "${Format.time(d.time)} · set by ${d.timeSource.name.lowercase()}" + if (!d.timeValid) " · not set" else "") }
-        }
-        SectionTitle("Cameras")
-        CardGroup {
-            for (side in CameraSide.entries) {
-                val f = st.cameras[side]
-                InfoRow(
-                    DttIcons.Camera, if (side == CameraSide.FRONT) "Front" else "Rear",
-                    when (f?.state) {
-                        FeedState.OK -> listOfNotNull(f.resolution, f.fps?.let { "$it fps" }, f.codec?.uppercase()).joinToString(" · ")
-                        FeedState.ABSENT -> "Not connected"
-                        FeedState.NO_SIGNAL -> "No signal"
-                        FeedState.ERROR -> "Error"
-                        else -> "Unknown"
-                    },
-                )
-            }
-        }
-        st.device?.let { d ->
-            SectionTitle("Software")
-            CardGroup {
-                InfoRow(DttIcons.Info, d.model, "${d.osVersion} · API ${d.apiRevision} · up ${Format.minutes(d.uptimeS)}")
-            }
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            HeatNow(st.thermal)
+            Chart(temps)
+            Rows(st)
         }
     }
 }
 
 @Composable
-private fun Storage(st: CameraState) {
-    SectionTitle("Storage")
-    CardGroup {
+private fun HeatNow(t: Thermal?) {
+    val s = MaterialTheme.colorScheme
+    val fixed = LocalFixedColors.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(BoardIcons.Heat, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                Txt("Heat now", style = Dt.style(13f), color = s.onSurfaceVariant)
+            }
+            // CSS lets this line overflow into the gap rather than squeeze the number or the badge.
+            Row(
+                Modifier.wrapContentWidth(Alignment.Start, unbounded = true),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Txt(t?.shownC?.let(Format::degrees) ?: "–", style = Dt.style(84f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true), maxLines = 1)
+                val step = t?.step
+                val name = (t?.stepName ?: "").replaceFirstChar(Char::uppercase)
+                val badge = Dt.style(13f, 700)
+                when {
+                    step == 0 -> Badge(name.ifEmpty { "Normal" }, fixed.goodContainer, fixed.onGoodContainer, style = badge)
+                    step != null -> Badge(name.ifEmpty { "Hot" }, fixed.heatContainer, fixed.onHeatContainer, style = badge)
+                }
+            }
+            val parts = listOfNotNull(t?.socC?.let { "chip ${Format.degrees(it)}" }, t?.batteryC?.let { "battery ${Format.degrees(it)}" })
+            if (parts.isNotEmpty()) Txt(parts.joinToString(" · "), style = BoardText.rowSub, color = s.onSurfaceVariant)
+            t?.actions?.takeIf { it.isNotEmpty() }?.let { a ->
+                Txt(a.joinToString(" · ") { heatAction(it) }, style = BoardText.rowSub, color = s.onSurface)
+            }
+        }
+        Image(painterResource(R.drawable.art_dashcam), contentDescription = "Illustration of the A800S dash cam", modifier = Modifier.width(118.dp))
+    }
+}
+
+/** The board's chart: 20–90 °C, the 85 °C shutdown line, chip solid and battery dotted, last hour. */
+@Composable
+private fun Chart(samples: List<TempSample>) {
+    val s = MaterialTheme.colorScheme
+    val red = LocalFixedColors.current.recording
+    val last = samples.lastOrNull()
+    val chipNow = samples.lastOrNull { it.socC != null }?.socC
+    val batteryNow = samples.lastOrNull { it.batteryC != null }?.batteryC
+    Column(Modifier.padding(horizontal = 2.dp)) {
+        Txt("Temperature · last hour", style = Dt.style(14f, 600), modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(380f / 190f).semantics {
+                contentDescription = if (last == null) "No temperature history yet" else
+                    "Temperatures over the last hour: chip now ${chipNow?.let(Format::degrees) ?: "unknown"}, battery now ${batteryNow?.let(Format::degrees) ?: "unknown"}; the camera shuts down at 85 degrees"
+            },
+        ) {
+            Canvas(Modifier.matchParentSize()) {
+                val k = size.width / 380f
+                fun y(c: Double) = ((14.0 + (85.0 - c) * 2.4).coerceIn(2.0, 170.0) * k).toFloat()
+                drawLine(red, Offset(0f, 14f * k), Offset(size.width, 14f * k), strokeWidth = 2.5f * k)
+                drawLine(s.outlineVariant, Offset(0f, 170f * k), Offset(size.width, 170f * k), strokeWidth = 1.dp.toPx())
+                if (samples.size < 2) return@Canvas
+                val now = samples.last().at.toEpochMilli()
+                val from = now - 3_600_000L
+                fun x(ms: Long) = ((ms - from).toFloat() / 3_600_000f).coerceIn(0f, 1f) * size.width
+                fun series(v: (TempSample) -> Double?, c: Color, dotted: Boolean) {
+                    val p = Path()
+                    var first = true
+                    var end: Offset? = null
+                    samples.forEach { t ->
+                        val value = v(t) ?: return@forEach
+                        val o = Offset(x(t.at.toEpochMilli()), y(value))
+                        if (first) p.moveTo(o.x, o.y) else p.lineTo(o.x, o.y)
+                        first = false
+                        end = o
+                    }
+                    val w = 3f * k
+                    drawPath(
+                        p, c,
+                        style = Stroke(
+                            width = w, cap = StrokeCap.Round, join = StrokeJoin.Round,
+                            pathEffect = if (dotted) PathEffect.dashPathEffect(floatArrayOf(1f * k, 6f * k)) else null,
+                        ),
+                    )
+                    end?.let { drawCircle(c, 4.5f * k, it) }
+                }
+                series({ it.batteryC }, s.tertiary, dotted = true)
+                series({ it.socC }, s.primary, dotted = false)
+            }
+            Txt("shutdown at 85°", style = Dt.style(11f, 700), modifier = Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = (-4).dp))
+            Txt("60 min ago", style = Dt.style(11f), color = s.onSurfaceVariant, modifier = Modifier.align(Alignment.BottomStart))
+            Txt("now", style = Dt.style(11f), color = s.onSurfaceVariant, modifier = Modifier.align(Alignment.BottomEnd))
+        }
+        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            chipNow?.let { Legend("chip", Format.degrees(it), s.primary, dotted = false) }
+            batteryNow?.let { Legend("battery", Format.degrees(it), s.tertiary, dotted = true) }
+        }
+    }
+}
+
+@Composable
+private fun Legend(name: String, value: String, color: Color, dotted: Boolean) {
+    val s = MaterialTheme.colorScheme
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (dotted) {
+            Canvas(Modifier.width(16.dp).height(4.dp)) {
+                var x = size.height / 2
+                while (x < size.width) { drawCircle(color, size.height / 2, Offset(x, size.height / 2)); x += size.height * 2 }
+            }
+        } else {
+            Box(Modifier.width(16.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(color))
+        }
+        Txt(name, style = BoardText.rowSub, color = s.onSurfaceVariant)
+        Txt(value, style = Dt.style(12.5f, 700, width = 122), color = s.onSurface)
+    }
+}
+
+private data class HealthRow(
+    val title: String,
+    val subtitle: String?,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val badge: (@Composable () -> Unit)? = null,
+)
+
+@Composable
+private fun Rows(st: CameraState) {
+    val fixed = LocalFixedColors.current
+    val rows = buildList {
         val sd = st.sd
         if (sd == null) {
-            InfoRow(DttIcons.Storage, "Card", "Unknown")
-            return@CardGroup
-        }
-        val used = (sd.totalBytes - sd.freeBytes).coerceAtLeast(0)
-        val frac = if (sd.totalBytes > 0) used.toFloat() / sd.totalBytes else 0f
-        InfoRow(
-            DttIcons.Storage, sd.label ?: "microSD card",
-            "${Format.bytes(used)} of ${Format.bytes(sd.totalBytes)} · ${Format.bytes(sd.protectedBytes)} locked" +
-                when (sd.loopOk) { true -> " · loop recording"; false -> " · loop can't free space"; null -> "" },
-        )
-        LinearWavyProgressIndicator(progress = { frac }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
-        val stateText = when (sd.state) {
-            SdState.OK -> "Healthy"; SdState.SLOW -> "Slow card: replace it soon"; SdState.FULL -> "Full"; SdState.MISSING -> "No card"
-            SdState.NEEDS_FORMAT -> "Needs formatting"; SdState.FORMATTING -> "Formatting"; SdState.ERROR -> "Card error"; SdState.UNKNOWN -> "Unknown"
-        }
-        InfoRow(null, stateText, sd.writeLatencyMs?.let { "Write latency $it ms" })
-    }
-}
-
-@Composable
-private fun Heat(st: CameraState, temps: List<TempSample>) {
-    SectionTitle("Heat")
-    val fixed = LocalFixedColors.current
-    val t = st.thermal
-    if (t != null && (t.step ?: 0) >= 1) {
-        Surface(color = fixed.heatContainer, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-            Column(Modifier.padding(16.dp)) {
-                Text((t.stepName ?: "Hot").replaceFirstChar(Char::uppercase), color = fixed.onHeatContainer, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    t.actions.joinToString { heatAction(it) }.ifEmpty { "Recording normally" },
-                    color = fixed.onHeatContainer, style = MaterialTheme.typography.bodyMedium,
-                )
+            add(HealthRow("SD card", "Unknown", BoardIcons.Storage))
+        } else {
+            val parts = listOfNotNull(
+                sd.label ?: "microSD · ${Format.bytes(sd.totalBytes)}",
+                "${Format.bytes(sd.freeBytes)} free",
+                sd.protectedBytes.takeIf { it > 0 }?.let { "${Format.bytes(it)} locked" },
+            )
+            val state = when (sd.state) {
+                SdState.OK -> "Healthy"; SdState.SLOW -> "Slow card"; SdState.FULL -> "Full"; SdState.MISSING -> "No card"
+                SdState.NEEDS_FORMAT -> "Needs formatting"; SdState.FORMATTING -> "Formatting"; SdState.ERROR -> "Card error"; SdState.UNKNOWN -> null
             }
+            add(
+                HealthRow(
+                    "SD card", parts.joinToString(" · "), BoardIcons.Storage,
+                    badge = state?.let { b -> { if (sd.state == SdState.OK) GoodBadge(b) else Badge(b, fixed.heatContainer, fixed.onHeatContainer) } },
+                ),
+            )
+            val writes = listOfNotNull(
+                sd.writeLatencyMs?.let { "latency $it ms" },
+                when (sd.loopOk) { true -> "loop recording"; false -> "loop can't free space"; null -> null },
+            )
+            if (writes.isNotEmpty()) add(HealthRow("Card writes", writes.joinToString(" · "), BoardIcons.Gauge))
+        }
+        st.power?.let { p ->
+            val parts = listOfNotNull(
+                when (p.source) { PowerSource.ACC -> "Car"; PowerSource.USB -> "USB"; PowerSource.BATTERY -> "Backup battery"; PowerSource.UNKNOWN -> null }
+                    ?.let { src -> p.supplyMv?.let { "$src ${volts(it)}" } ?: src },
+                if (p.acc) "ignition on" else null,
+                if (p.parking) "parking mode" else null,
+                "battery ${volts(p.battery.mv)}" + (p.battery.pct?.let { " · $it%" } ?: "") + if (p.battery.charging) " · charging" else "",
+                p.shutdownInS?.let { "shutting down in $it s" },
+            )
+            add(HealthRow("Power", parts.joinToString(" · "), BoardIcons.Battery))
+        }
+        st.device?.let { d ->
+            val clock = when {
+                !d.timeValid -> "clock not set"
+                d.timeSource == TimeSource.GPS -> "clock from GPS"
+                d.timeSource == TimeSource.PHONE -> "clock from this phone"
+                d.timeSource == TimeSource.NTP -> "clock from the internet"
+                else -> null
+            }
+            add(HealthRow("System", listOfNotNull("Up ${Format.minutes(d.uptimeS)}", "DTT OS ${d.osVersion}", "API ${d.apiRevision}", clock).joinToString(" · "), BoardIcons.Chip))
+        }
+        st.gps?.let { g ->
+            val fix = when (g.fix) { GpsFix.FIX_3D -> "3D fix"; GpsFix.FIX_2D -> "2D fix"; GpsFix.NONE -> "No fix"; GpsFix.UNKNOWN -> null }
+            add(
+                HealthRow(
+                    "GPS",
+                    listOfNotNull(fix, "${g.satellites} satellites", g.hdop?.let { "HDOP ${"%.1f".format(Locale.ROOT, it)}" }).joinToString(" · "),
+                    BoardIcons.Target,
+                ),
+            )
+        }
+        if (st.cameras.isNotEmpty()) {
+            val text = CameraSide.entries.joinToString(" · ") { side ->
+                val f = st.cameras[side]
+                val name = if (side == CameraSide.FRONT) "Front" else "Rear"
+                name + " " + when (f?.state) {
+                    FeedState.OK -> listOfNotNull(Format.resolution(f.resolution), f.fps?.let { "$it fps" }).joinToString(" ").ifEmpty { "OK" }
+                    FeedState.ABSENT -> "not connected"
+                    FeedState.NO_SIGNAL -> "no signal"
+                    FeedState.ERROR -> "error"
+                    else -> "unknown"
+                }
+            }
+            add(HealthRow("Cameras", text, BoardIcons.Videocam))
         }
     }
-    CardGroup {
-        InfoRow(DttIcons.Heat, "Battery ${t?.batteryC?.let { Format.degrees(it) } ?: "–"} · chip ${t?.socC?.let { Format.degrees(it) } ?: "–"}", "Last hour")
-        TempChart(temps, Modifier.fillMaxWidth().height(120.dp).padding(16.dp))
+    val shapes = listOf(BlobShapes.Cookie, BlobShapes.Clover, BlobShapes.Pent, BlobShapes.Burst, BlobShapes.Sunny)
+    BoardGroup {
+        rows.forEachIndexed { i, r ->
+            BoardRow(
+                r.title, groupShape(i, rows.size), subtitle = r.subtitle,
+                leading = { BlobIcon(r.icon, shapes[i % shapes.size], BlobTone.Primary) },
+                trailing = r.badge?.let { b -> { b() } },
+            )
+        }
     }
 }
 
@@ -147,35 +298,3 @@ private fun heatAction(a: String) = when (a) {
 }
 
 private fun volts(mv: Int) = "%.1f V".format(Locale.getDefault(), mv / 1000.0)
-
-@Composable
-private fun TempChart(samples: List<TempSample>, modifier: Modifier) {
-    val bat = MaterialTheme.colorScheme.primary
-    val soc = MaterialTheme.colorScheme.tertiary
-    val grid = MaterialTheme.colorScheme.outlineVariant
-    val last = samples.lastOrNull()
-    Row(modifier.semantics { contentDescription = last?.let { "Temperature chart, battery now ${it.batteryC?.let(Format::degrees) ?: "unknown"}, chip ${it.socC?.let(Format::degrees) ?: "unknown"}" } ?: "No temperature history yet" }) {
-        Canvas(Modifier.fillMaxWidth().height(88.dp)) {
-            drawLine(grid, Offset(0f, size.height), Offset(size.width, size.height))
-            val values = samples.flatMap { listOfNotNull(it.batteryC, it.socC) }
-            if (samples.size < 2 || values.isEmpty()) return@Canvas
-            val lo = values.min() - 2
-            val hi = values.max() + 2
-            val t0 = samples.first().at.toEpochMilli(); val t1 = samples.last().at.toEpochMilli().coerceAtLeast(t0 + 1)
-            fun series(v: (TempSample) -> Double?, c: Color) {
-                val p = Path()
-                var first = true
-                samples.forEach { s ->
-                    val value = v(s) ?: return@forEach
-                    val x = (s.at.toEpochMilli() - t0).toFloat() / (t1 - t0) * size.width
-                    val y = size.height - ((value - lo) / (hi - lo)).toFloat() * size.height
-                    if (first) p.moveTo(x, y) else p.lineTo(x, y)
-                    first = false
-                }
-                drawPath(p, c, style = Stroke(width = 4f))
-            }
-            series({ it.socC }, soc)
-            series({ it.batteryC }, bat)
-        }
-    }
-}
