@@ -779,25 +779,33 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         "dmesg | grep -iE 'ubi|nand|mtd' | grep -v 'dtt-emu: erase' | tail -60; ls /data /pkg 2>&1",
     );
     r.note("UBI kernel log and /data, /pkg", &rcs);
-    let (_, devs) = sh(q, "ls -l /dev/mtd* /dev/apk_nand_protect 2>&1");
+    let (_, devs) = sh(
+        q,
+        "ls -l /dev/mtd* /dev/apk_nand_protect 2>&1; \
+         for n in 0 1 2 3 4 9; do echo \"blkro$n=$(cat /sys/block/mtdblock$n/ro 2>/dev/null)\"; done",
+    );
     let node = |n: &str| {
         devs.lines()
             .find(|l| l.ends_with(&format!(" /dev/{n}")) || l.ends_with(&format!(" {n}")))
             .map(str::to_string)
     };
-    // Protected partitions: no block node, and /dev/mtdN is the read-only minor
-    // (2N+1), root-only, so stock code can still read where it reads on stock.
+    // Protected partitions: /dev/mtdN is the read-only minor (2N+1), root-only, and
+    // /dev/mtdblockN is root-only with the block layer's read-only flag, so stock
+    // code can still read where it reads on stock (mtd-perms removes a block node
+    // whose flag it cannot set).
     let read_only = |n: u32| {
         node(&format!("mtd{n}")).is_some_and(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
             l.starts_with("cr--------")
                 && f.get(4) == Some(&"90,")
                 && f.get(5) == Some(&(2 * n + 1).to_string().as_str())
-        }) && node(&format!("mtdblock{n}")).is_none()
+        }) && node(&format!("mtdblock{n}")).is_none_or(|l| {
+            l.starts_with("br--------") && devs.lines().any(|x| x == format!("blkro{n}=1"))
+        })
     };
     r.check(
         [0, 1, 2, 3, 4, 9].into_iter().all(read_only),
-        "IPL0, IPL_CUST0/1, UBOOT0/1, KEY_CUST: /dev/mtdN read-only minor, no block node (mtd-perms)",
+        "IPL0, IPL_CUST0/1, UBOOT0/1, KEY_CUST: /dev/mtdN read-only minor, block node read-only or absent (mtd-perms)",
         &devs,
     );
     r.check(

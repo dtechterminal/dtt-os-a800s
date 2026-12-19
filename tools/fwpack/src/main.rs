@@ -82,6 +82,9 @@ fn cmd_vendor(src: &str, out: &str, voice: Option<&str>) -> Result<(), String> {
     let nlib = vendor::extract_subtree(&rootfs, "lib", &v.join("lib"))?;
     let nbc = vendor::extract_subtree(&rootfs, "bootconfig", &v.join("bootconfig"))?;
     vendor::extract_file(&rootfs, "bin/lfs", &v.join("bin/lfs"))?;
+    // The stock UI's settings (font, resources, language paths); without it zkgui
+    // draws nothing. Our rootfs links /etc/EasyUI.cfg here (post-build.sh).
+    vendor::extract_file(&rootfs, "etc/EasyUI.cfg", &v.join("etc/EasyUI.cfg"))?;
     let rcs = rootfs
         .iter()
         .find(|e| e.path.trim_start_matches("./") == "etc/init.d/rcS")

@@ -24,6 +24,7 @@ dtt-fwpack check FW_DR2800.bin
 | `.vendor/lib` | stock rootfs `/lib` (glibc, libfuse, the MI libraries) |
 | `.vendor/bootconfig` | stock rootfs `/bootconfig` (kernel modules, cardv, ISP files) |
 | `.vendor/bin/lfs` | stock rootfs `/bin/lfs`, the littlefs FUSE program for `/misc` |
+| `.vendor/etc/EasyUI.cfg` | stock rootfs `/etc/EasyUI.cfg`, the stock UI's settings (our rootfs links `/etc/EasyUI.cfg` to it) |
 | `.vendor/bringup.sh` | generated from stock `/bootconfig/demo.sh` plus the `/misc` mount from stock rcS |
 | `.vendor/wifi-driver.sh` | generated from `checkModule()` in stock `/customer/wifi/ApkAp.sh` |
 | `.vendor/SOURCE` | sha256 and PackTime of the stock image used |

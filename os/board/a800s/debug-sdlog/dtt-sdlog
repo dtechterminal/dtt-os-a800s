@@ -130,6 +130,8 @@ refresh_secrets() {
 			sed -n 's/^wpa_passphrase=//p' /run/netd/hostapd.conf /tmp/hostapd.conf
 			sed -n 's/^[[:space:]]*psk="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /run/netd/wpa_supplicant.conf
 			grep -o '"passphrase": *"[^"]*"' /data/netd/state.json | sed 's/^"passphrase": *"//; s/"$//'
+			# Lab images: the lab access point (dtt-debug-lab passes it on netd's command line).
+			sed -n 's/^LAB_PSK=//p' /etc/dtt/debug-lab/wifi.conf
 		} 2>/dev/null | sort -u > "$STATE/secrets.new"
 		mv "$STATE/secrets.new" "$STATE/secrets"
 	)

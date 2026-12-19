@@ -48,6 +48,8 @@ rm -rf "$TARGET_DIR/usr/lib/ossl-modules/legacy.so"
 #    "Vendor image"). They point into the vendor image mounted at /customer.
 ln -sfn /customer/.vendor/bootconfig "$TARGET_DIR/bootconfig"
 ln -sfn /customer/.vendor/lib/ld-linux-armhf.so.3 "$TARGET_DIR/lib/ld-linux-armhf.so.3"
+# The stock UI reads its settings from /etc/EasyUI.cfg (stock rootfs; fwpack vendor copies it).
+ln -sfn /customer/.vendor/etc/EasyUI.cfg "$TARGET_DIR/etc/EasyUI.cfg"
 mkdir -p "$TARGET_DIR/var/empty" "$TARGET_DIR/mnt/mmc" "$TARGET_DIR/misc"
 
 # 4b. Debug images only (DTT_DEBUG_SDLOG=1 os/build.sh): the SD boot log

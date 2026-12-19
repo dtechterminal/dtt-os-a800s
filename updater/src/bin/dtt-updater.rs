@@ -369,6 +369,33 @@ fn group_id(name: &str) -> Option<libc::gid_t> {
 /// its read-only twin mtdNro is 2N+1.
 const MTD_CHAR_MAJOR: u32 = 90;
 
+/// Sets the block layer's read-only flag on a block device node (BLKROSET, then
+/// BLKROGET to confirm). Writes through it then fail with EPERM, even for root.
+#[cfg(target_os = "linux")]
+fn block_set_read_only(node: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // include/uapi/linux/fs.h: _IO(0x12, 93) and _IO(0x12, 94).
+    const BLKROSET: libc::c_ulong = 0x125D;
+    const BLKROGET: libc::c_ulong = 0x125E;
+    let f = std::fs::File::open(node)?;
+    let on: libc::c_int = 1;
+    // SAFETY: BLKROSET reads one int from the pointer, which outlives the call.
+    if unsafe { libc::ioctl(f.as_raw_fd(), BLKROSET as _, &on) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut ro: libc::c_int = 0;
+    // SAFETY: BLKROGET writes one int through the pointer, which outlives the call.
+    if unsafe { libc::ioctl(f.as_raw_fd(), BLKROGET as _, &mut ro) } != 0 || ro != 1 {
+        return Err(std::io::Error::other("BLKROGET does not report read-only"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn block_set_read_only(_node: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("BLKROSET is Linux-only"))
+}
+
 fn mtd_perms(layout_path: &Path) -> Result<()> {
     let dev = std::env::var("MDEV").map_err(|_| UpdateError::new(Code::Io, "MDEV not set"))?;
     if std::env::var("ACTION").as_deref() == Ok("remove") {
@@ -390,16 +417,30 @@ fn mtd_perms(layout_path: &Path) -> Result<()> {
             .offset
             .is_some_and(|o| guard::overlaps_boot_chain(o, info.size));
     if protected {
-        // No writable node for the boot chain or KEY_CUST. The block node goes. The
-        // char node is replaced by the partition's read-only minor (mtdNro, 2N+1) at
-        // the same path, root-only: stock vendor code that opens /dev/mtdN to read
-        // (as it does on stock firmware) still can, and the kernel refuses any write
-        // through a read-only minor, even for root.
-        std::fs::remove_file(&node)?;
+        // No writable node for the boot chain or KEY_CUST, but the stock vendor code
+        // keeps the read access it has on stock firmware (the stock UI reads KEY_CUST
+        // through /dev/mtdblock9; camera, 19 Dec 2026).
+        // Block node: kept, root-only, with the block layer's read-only flag
+        // (BLKROSET), so the kernel refuses every write through it with EPERM. If the
+        // flag cannot be set, the node goes.
         if block {
-            eprintln!("mtd-perms: removed {} ({})", node.display(), info.name);
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o400))?;
+            if let Err(e) = block_set_read_only(&node) {
+                std::fs::remove_file(&node)?;
+                eprintln!(
+                    "mtd-perms: removed {} ({}): cannot make it read-only: {e}",
+                    node.display(),
+                    info.name
+                );
+                return Ok(());
+            }
+            eprintln!("mtd-perms: {} is read-only ({})", node.display(), info.name);
             return Ok(());
         }
+        // Char node: replaced by the partition's read-only minor (mtdNro, 2N+1) at the
+        // same path, root-only; the kernel refuses any write through it, even for root.
+        std::fs::remove_file(&node)?;
         let c = std::ffi::CString::new(node.as_os_str().as_encoded_bytes()).expect("path");
         // `as _`: makedev takes u32 on Linux and i32 on the macOS host the tests run on.
         let dev = libc::makedev(MTD_CHAR_MAJOR as _, (2 * index + 1) as _);
