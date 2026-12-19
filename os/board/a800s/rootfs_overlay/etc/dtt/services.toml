@@ -116,6 +116,22 @@ after = ["cardv"]
 critical = true
 pkg_override = true
 
+# perfd (perf/README.md; proposed with DECISIONS D20): Performance mode and per-clip telemetry
+# sidecars. Not in the image yet. Off until two things are settled: the GPS mux has been
+# checked on the camera, and the packaging is decided (perfd is ~720 KB on its own; it could be
+# linked into the shell binary like powerd and stockbridge).
+# To turn it on, all three of these:
+# - add "--gps-mux" to the cardv line above, before "--";
+# - un-comment this service;
+# - add "-perfd-socket", "/tmp/perfd.sock" to camweb's exec.
+# Root in Phase 1: /dev/i2c-2 (the MC3413, read only) and /mnt/mmc (cardv's vfat mount, where
+# only root may write). The socket is 0660 group dtt-ctl so camweb (and shell) can reach it.
+# Not critical: Performance must never reset the board or stop recording.
+# [[service]]
+# name = "perfd"
+# exec = ["/usr/bin/perfd", "run", "--socket-mode", "660", "--socket-group", "dtt-ctl"]
+# after = ["cardv"]
+
 # Updater: verifies and installs packages camweb staged (updater/README.md).
 # No capabilities: writes only the slot partitions and ENV (device nodes group
 # mtdw, set by mdev), asks the supervisor to restart services or reboot.
