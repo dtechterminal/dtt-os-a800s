@@ -95,5 +95,8 @@ class PairingRulesTest {
         assertTrue(TimeSyncPolicy.shouldSet(dev.copy(time = now - Duration.ofSeconds(5)), Gps(GpsFix.NONE, 0), now))
         assertFalse(TimeSyncPolicy.shouldSet(dev.copy(time = now - Duration.ofSeconds(5)), Gps(GpsFix.FIX_3D, 9), now))
         assertFalse(TimeSyncPolicy.shouldSet(null, null, now))
+        // Right clock, wrong zone (a camera never set by a phone names clips in UTC).
+        assertTrue(TimeSyncPolicy.shouldSet(dev, Gps(GpsFix.FIX_3D, 9), now, phoneOffsetS = 19800))
+        assertFalse(TimeSyncPolicy.shouldSet(dev, null, now, phoneOffsetS = 0))
     }
 }

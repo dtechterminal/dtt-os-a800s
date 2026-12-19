@@ -75,13 +75,18 @@ object PairingRules {
     fun suffix(ssid: String): String = ssid.takeLast(4)
 }
 
-/** API §10.3 app policy: set the time on connect when `time_valid` is false, or off by > 2 s with no GPS fix. */
+/**
+ * API §10.3 app policy: set the time on connect when `time_valid` is false, or off by > 2 s with no GPS fix.
+ * Also when the camera's UTC offset is not the phone's: Phase 1 cameras keep local time in the system
+ * clock and name clips by it, so a camera left at offset 0 names clips in UTC though its clock is right.
+ */
 object TimeSyncPolicy {
     val MAX_SKEW: Duration = Duration.ofSeconds(2)
 
-    fun shouldSet(device: DeviceInfo?, gps: Gps?, phoneNow: Instant): Boolean {
+    fun shouldSet(device: DeviceInfo?, gps: Gps?, phoneNow: Instant, phoneOffsetS: Int? = null): Boolean {
         if (device == null) return false
         if (!device.timeValid) return true
+        if (phoneOffsetS != null && device.utcOffsetS != phoneOffsetS) return true
         val skew = Duration.between(device.time, phoneNow).abs()
         val hasFix = gps != null && (gps.fix == GpsFix.FIX_2D || gps.fix == GpsFix.FIX_3D)
         return skew > MAX_SKEW && !hasFix
