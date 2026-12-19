@@ -53,8 +53,10 @@ Source: `src/engine.rs` (pure, tested with synthetic tracks), `src/index.rs`, `s
 - **Early warning**, once: due at `1.5 s × v + (v² − v_limit²) / (2 × 1.2 m/s²)`, at least 10 s of
   travel, limit 60 km/h when the list has none, at most 1 km; corrected for half a fix interval
   and 0.4 s of audio start. Said as "… ahead, in N metres" in 50 m steps from 250 m, with "Speed
-  limit X" when known, and only if the sentence (its real length, from the voice pack) ends before
-  the 200 m mark. Under 250 m due, the callouts are enough.
+  limit X" when known. The sentence (its real length, from the voice pack) must end 1 s before
+  the 200 m mark: when the warning distance is too close for that (100 km/h towards a 60 km/h
+  camera: due at 278 m, a 4.1 s sentence needs 342 m), it is said earlier, never dropped; only a
+  warning that would then be beyond 1 km is skipped. Under 250 m due, the callouts are enough.
 - **Callouts**: 200 m (if more than 140 m are left), 100 m (if more than 60 m), 10 m (if not yet
   5 m past), once each per pass. When one is due, larger ones not yet said are skipped. They wait
   for a previous sound to end only briefly (1.5 s, 0.3 s for 10 m), else they are skipped.

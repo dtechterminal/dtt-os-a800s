@@ -21,8 +21,10 @@
 //! **Announcements** go to the nearest camera ahead only. Cameras within [`MERGE_M`] of it
 //! (the same camera from two layers, a camera pair at a junction) share its callouts.
 //! - Early warning at [`warn_distance_m`]: "Speed camera ahead, in N metres[, speed limit
-//!   X]", N to the nearest 50 m, at most 1000. Skipped when N would be under 250 or the
-//!   sentence would still be playing at the 200 m mark.
+//!   X]", N to the nearest 50 m, at most 1000. None when the warning distance is under 250 m
+//!   (a slow approach: the callouts are enough). When the sentence would still be playing
+//!   [`EARLY_MARGIN_S`] before the 200 m mark, it is said earlier instead; skipped only when
+//!   that would be beyond 1 km.
 //! - Callouts at 200, 100 and 10 m. Each fires when the predicted distance at the moment the
 //!   speaker starts (distance minus speed × (half a fix interval + [`AUDIO_LATENCY_S`])) has
 //!   reached it, and only if the car is not already well inside it (a camera first seen at
@@ -80,6 +82,9 @@ pub const MIN_WARN_S: f64 = 10.0;
 /// Length of an early-warning sentence, seconds, when the daemon has not said how long its
 /// sentences are ([`Engine::set_speech_len`]): it must end before the 200 m mark.
 pub const EARLY_SPEECH_S: f64 = 4.5;
+/// The early warning ends at least this long before the 200 m callout is due: when the
+/// warning distance is too close to 200 m for that, the warning comes earlier.
+pub const EARLY_MARGIN_S: f64 = 1.0;
 /// Lose everything after this long without a valid fix.
 pub const STALE_S: f64 = 10.0;
 
@@ -463,26 +468,34 @@ impl Engine {
             }
         }
         if say.is_none() && done & EARLY == 0 {
-            let warn = warn_distance_m(v, c.limit_kmh).min(1000.0);
-            if eff <= warn.max(250.0) && warn >= 250.0 {
-                if let Some(n_m) = spoken_distance(eff) {
-                    let early = Callout::Early { distance_m: n_m };
-                    let len = self.speech_len.as_ref().map_or(EARLY_SPEECH_S, |f| {
+            let warn = warn_distance_m(v, c.limit_kmh);
+            if warn < 250.0 {
+                // Slow approach: the fixed callouts are enough.
+                done |= EARLY;
+            } else {
+                // Due at the warning distance, or earlier when the sentence (said at this
+                // distance) would not end EARLY_MARGIN_S before the 200 m mark.
+                let early = spoken_distance(eff).map(|n_m| Callout::Early { distance_m: n_m });
+                let len = early.map_or(EARLY_SPEECH_S, |early| {
+                    self.speech_len.as_ref().map_or(EARLY_SPEECH_S, |f| {
                         (f.0)(&Announcement {
                             cam: n.idx,
                             callout: early,
                             kind: c.kind,
                             limit_kmh: c.limit_kmh,
                         })
-                    });
-                    if eff - 200.0 >= v * len && busy_s <= 1.0 {
+                    })
+                });
+                let due = warn.max(200.0 + v * (len + EARLY_MARGIN_S)).min(1000.0);
+                if eff <= due {
+                    if let Some(early) = early
+                        && eff - 200.0 >= v * len
+                        && busy_s <= 1.0
+                    {
                         say = Some(early);
                     }
+                    done |= EARLY;
                 }
-                done |= EARLY;
-            } else if warn < 250.0 {
-                // Slow approach: the fixed callouts are enough.
-                done |= EARLY;
             }
         }
         // Share with cameras next to the target.
@@ -650,22 +663,64 @@ mod tests {
     }
 
     #[test]
-    fn a_long_sentence_is_not_said_into_the_200_m_mark() {
-        // 120 km/h, limit 40: due at ~450 m. 4.5 s of speech ends at 450 − 150 = 300 m: said.
-        // 8 s would end at 450 − 267 < 200 m: only the callouts.
+    fn a_long_sentence_comes_earlier_and_never_into_the_200_m_mark() {
+        // 120 km/h, limit 40: due at ~450 m. 4.5 s of speech ends at 450 − 150 = 300 m: said
+        // there. 8 s (+ 1 s margin) needs 200 + 33.3 × 9 = 500 m: said at 500 instead, and
+        // ends at 500 − 267 > 200 m. 30 s would need over 1 km: only the callouts.
         let idx = index(vec![cam_at(LAT, LON, Some(0.0), false, Some(40))]);
+        for (len, first) in [
+            (8.0, Some(Callout::Early { distance_m: 500 })),
+            (30.0, None),
+        ] {
+            let mut e = Engine::new();
+            e.set_speech_len(Some(SpeechLen(std::sync::Arc::new(move |_| len))));
+            e.reset();
+            let mut d = Drive::south_of(2000.0);
+            let mut said = vec![];
+            for _ in 0..180 {
+                let f = d.step(120.0 / 3.6, 0.5, (0.0, 0.0));
+                if let Some(a) = e.update(&idx, &f, |_| true, 0.0).announce {
+                    let c = idx.cameras[a.cam as usize];
+                    said.push((a.callout, dist_bearing(f.lat, f.lon, c.lat(), c.lon()).0));
+                }
+            }
+            let calls: Vec<Callout> = said.iter().map(|s| s.0).collect();
+            let mut want: Vec<Callout> = first.into_iter().collect();
+            want.extend([Callout::At(200), Callout::At(100), Callout::At(10)]);
+            assert_eq!(calls, want, "{len}: {said:?}");
+            if first.is_some() {
+                // Ends before the 200 m mark with the margin.
+                assert!(said[0].1 - 120.0 / 3.6 * len >= 200.0, "{said:?}");
+            }
+        }
+    }
+
+    /// The common highway case: 100 km/h towards a 60 km/h camera with the shipped English
+    /// pack's sentence length (about 4.1 s). The warning distance (278 m) is too close to the
+    /// 200 m mark for the sentence, so the warning comes earlier instead of not at all.
+    #[test]
+    fn highway_speed_gets_its_early_warning() {
+        let idx = index(vec![cam_at(LAT, LON, Some(0.0), false, Some(60))]);
         let mut e = Engine::new();
-        e.set_speech_len(Some(SpeechLen(std::sync::Arc::new(|_| 8.0))));
+        e.set_speech_len(Some(SpeechLen(std::sync::Arc::new(|_| 4.1))));
         e.reset();
         let mut d = Drive::south_of(2000.0);
         let mut said = vec![];
-        for _ in 0..180 {
-            let f = d.step(120.0 / 3.6, 0.5, (0.0, 0.0));
+        for _ in 0..160 {
+            let f = d.step(100.0 / 3.6, 0.5, (0.0, 0.0));
             if let Some(a) = e.update(&idx, &f, |_| true, 0.0).announce {
                 said.push(a.callout);
             }
         }
-        assert_eq!(said, [Callout::At(200), Callout::At(100), Callout::At(10)]);
+        assert_eq!(
+            said,
+            [
+                Callout::Early { distance_m: 350 },
+                Callout::At(200),
+                Callout::At(100),
+                Callout::At(10)
+            ]
+        );
     }
 
     #[test]
@@ -711,13 +766,19 @@ mod tests {
         let s = run(&idx, &mut d, 25.0, 100.0, 0.5, |_| (0.0, 0.0));
         assert!(s.is_empty(), "{s:?}");
         // The same camera bidirectional is announced (90 km/h, no limit: the warning point,
-        // 250 m, is too close to the 200 m callout, so only the callouts).
+        // 250 m, is too close to the 200 m callout for a 4.5 s sentence, so it comes at
+        // 200 + 25 × 5.5 = 337 m: "in 350 metres").
         let idx = index(vec![cam_at(LAT, LON, Some(180.0), true, None)]);
         let mut d = Drive::south_of(2000.0);
         let s = run(&idx, &mut d, 25.0, 100.0, 0.5, |_| (0.0, 0.0));
         assert_eq!(
             callouts(&s),
-            vec![Callout::At(200), Callout::At(100), Callout::At(10)],
+            vec![
+                Callout::Early { distance_m: 350 },
+                Callout::At(200),
+                Callout::At(100),
+                Callout::At(10)
+            ],
             "{s:?}"
         );
     }
@@ -882,7 +943,15 @@ mod tests {
                 said.push(a.callout);
             }
         }
-        assert_eq!(said, vec![Callout::At(200), Callout::At(100)], "{said:?}");
+        assert_eq!(
+            said,
+            vec![
+                Callout::Early { distance_m: 350 },
+                Callout::At(200),
+                Callout::At(100)
+            ],
+            "{said:?}"
+        );
     }
 
     #[test]
@@ -909,7 +978,8 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 3);
+        // Early warning and the three callouts.
+        assert_eq!(n, 4);
     }
 
     #[test]
