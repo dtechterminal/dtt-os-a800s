@@ -4,7 +4,8 @@
 //! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock]
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
-//!               [--gsensor /dev/i2c-2|none] [--no-osd]          (feature `sigmastar`)
+//!               [--gsensor /dev/i2c-2|none] [--no-osd] [--lab-restart-front S]
+//!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
 //!               [--impact SECONDS:G]... [--power-loss SECONDS]
@@ -495,6 +496,22 @@ mod camera {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(s));
                 recorderd::sys::STOP.store(true, Ordering::SeqCst);
+            });
+        }
+        // Bench only: restart the front pipeline once, S seconds in, as the liveness check
+        // does after a fault (CAMERA-ISSUES R14: the picture after a restart).
+        if let Some(s) = a
+            .value("--lab-restart-front")
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            let mut control = backend.control();
+            std::thread::spawn(move || {
+                use recorderd::hal::EncoderControl as _;
+                std::thread::sleep(Duration::from_secs(s));
+                eprintln!("recorderd: --lab-restart-front: restarting the front");
+                if let Err(e) = control.restart(recorderd::hal::StreamId::FRONT_MAIN) {
+                    eprintln!("recorderd: --lab-restart-front: {e}");
+                }
             });
         }
         eprintln!(
