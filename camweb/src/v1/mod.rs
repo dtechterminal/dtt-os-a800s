@@ -944,6 +944,11 @@ pub fn routes(state: &AppState, r: &mut Router) {
         Blocking(performance::arm),
     );
     r.route(
+        Method::PUT,
+        "/api/v1/performance/gps",
+        Blocking(performance::gps_settings),
+    );
+    r.route(
         p.clone(),
         "/api/v1/performance/cancel",
         Blocking(performance::cancel),

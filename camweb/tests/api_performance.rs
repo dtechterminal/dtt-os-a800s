@@ -61,6 +61,22 @@ fn performance_end_to_end() {
         ..bad
     };
     assert_eq!(api_code(c.performance_arm(Some(&bad)).unwrap_err()).0, 400);
+    // Constellation setting.
+    c.set_performance_gps_mode("gps_bds_glonass").unwrap();
+    assert_eq!(
+        api_code(c.set_performance_gps_mode("galileo").unwrap_err()).0,
+        400
+    );
+    let end = Instant::now() + Duration::from_secs(10);
+    // The section reaches camweb on perfd's next state line.
+    let mode = loop {
+        let m = c.performance().unwrap().gps.and_then(|g| g.mode);
+        if m.as_deref() == Some("gps_bds_glonass") || Instant::now() > end {
+            break m;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(mode.as_deref(), Some("gps_bds_glonass"));
 
     // Live samples on the opted-in events socket, then the result event.
     let mut ev = c.open_events_with(None, true).unwrap();
@@ -187,7 +203,9 @@ fn telemetry_jsonl_srt_and_delete() {
         .unwrap()
         .clone();
     assert_eq!(item["telemetry"], true);
-    let r = c.delete_files(&[], std::slice::from_ref(&id), false).unwrap();
+    let r = c
+        .delete_files(&[], std::slice::from_ref(&id), false)
+        .unwrap();
     assert_eq!(r.deleted, vec![id.clone()], "{r:?}");
     assert!(!sd.join(format!("Normal/.tlm/{base}.jsonl")).exists());
 }

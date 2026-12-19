@@ -502,6 +502,11 @@ impl DttClient {
         Ok(self.inner.performance_speed_reset()?)
     }
 
+    /// `PUT /api/v1/performance/gps`.
+    pub fn set_performance_gps_mode(&self, mode: String) -> Result<(), DttError> {
+        Ok(self.inner.set_performance_gps_mode(&mode)?)
+    }
+
     /// `POST /api/v1/performance/lap/line`.
     pub fn lap_line_set(
         &self,

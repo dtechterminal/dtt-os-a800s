@@ -1919,6 +1919,17 @@ impl ApiClient {
         self.ok_call("POST", &["performance", "speed", "reset"], None)
     }
 
+    /// `PUT /api/v1/performance/gps`: the GNSS constellation mode (`chip`, `gps`, `bds`,
+    /// `gps_bds`, `glonass`, `gps_glonass`, `bds_glonass`, `gps_bds_glonass`). The camera keeps
+    /// it across restarts; the current one is `performance.gps.mode`.
+    pub fn set_performance_gps_mode(&self, mode: &str) -> Result<(), ClientError> {
+        self.ok_call(
+            "PUT",
+            &["performance", "gps"],
+            Some(&serde_json::json!({ "mode": mode })),
+        )
+    }
+
     /// `POST /api/v1/performance/lap/line`: `line` sets it explicitly; without it the camera
     /// takes its current position and heading (`width_m` optional).
     pub fn lap_line_set(

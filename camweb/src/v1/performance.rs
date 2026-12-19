@@ -77,6 +77,7 @@ pub fn start(v1: &Arc<V1>) {
                     clock_offset_s: 0,
                     receiver: None,
                     clock: (speed != 1.0).then_some(sim.gps_ms),
+                    settings: Some(cfg.socket.with_file_name("perfd.json")),
                 };
                 std::thread::spawn(move || match perf::daemon::Daemon::new(opts) {
                     Ok(mut d) => d.run(&stop),
@@ -274,6 +275,22 @@ pub fn cancel(s: &AppState, _: &Req) -> HResult {
     need(&s.v1)?;
     call(&s.v1, "cancel")?;
     ok_true()
+}
+
+#[derive(Deserialize)]
+struct GpsReq {
+    mode: String,
+}
+
+/// `PUT /api/v1/performance/gps {"mode": "chip"|"gps_bds_glonass"|…}` (§17.7).
+pub fn gps_settings(s: &AppState, req: &Req) -> HResult {
+    need(&s.v1)?;
+    let g: GpsReq = body_json(req)?.ok_or_else(|| invalid_value("mode is required"))?;
+    if g.mode != "chip" && perf::mux::mode_number(&g.mode).is_none() {
+        return Err(invalid_value("unknown constellation mode"));
+    }
+    call(&s.v1, &format!("gps mode {}", g.mode))?;
+    ok(&json!({"ok": true, "mode": g.mode}))
 }
 
 /// `POST /api/v1/performance/speed/reset`.
