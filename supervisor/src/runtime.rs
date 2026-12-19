@@ -380,11 +380,14 @@ fn handle(
 }
 
 /// `dtt-supervisor ctl ...`: one request, prints the reply. Exit 0 if `ok`.
-pub fn ctl(socket: &std::path::Path, op: &str, name: Option<&str>) -> i32 {
-    let req = match name {
+pub fn ctl(socket: &std::path::Path, op: &str, name: Option<&str>, reason: Option<&str>) -> i32 {
+    let mut req = match name {
         Some(n) => serde_json::json!({"op": op, "name": n}),
         None => serde_json::json!({"op": op}),
     };
+    if let Some(r) = reason {
+        req["reason"] = serde_json::json!(r);
+    }
     let Ok(mut s) = UnixStream::connect(socket) else {
         eprintln!("dtt-supervisor: cannot connect to {}", socket.display());
         return 1;

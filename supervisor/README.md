@@ -149,10 +149,17 @@ Delay chosen without a camera measurement (no camera access for this change): in
                                         "failures":0,"uptime_s":41,"critical":true}, ...]}
 {"op":"restart","name":"camweb"}     → {"ok":true}
 {"op":"start"|"stop","name":"..."}   → {"ok":true}
+{"op":"stop","name":"cardv","reason":"recorderd bench run"} → {"ok":true}
 {"op":"reboot"}                      → {"ok":true}      (then a clean shutdown and reboot)
 {"op":"shutdown"}                    → {"ok":true,"stopped":true}  (when everything has stopped)
 error                                → {"ok":false,"error":"not permitted" | "unknown service" | "bad request" | ...}
 ```
+
+**Stop requests.** While a service stopped by `stop` is `stopping` or `stopped`, `status` adds
+`"stop_request": {"since_s": 45, "reason": "..."}` (`reason` null when none was given; at most
+80 characters kept). `start` and `restart` clear it. `dtt-supervisor ctl stop NAME [REASON...]`
+sends the reason. The shell reads it: cardv stopped for a test shows the "Test running ·
+Recording paused" card (shell/README.md "Test running and switch boots").
 
 **Who may do what (S14).** The caller is identified by `SO_PEERCRED`.
 

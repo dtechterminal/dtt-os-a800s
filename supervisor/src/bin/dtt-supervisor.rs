@@ -27,14 +27,17 @@ pub(crate) fn main() {
     if args.first().map(String::as_str) == Some("ctl") {
         let Some(op) = args.get(1) else {
             eprintln!(
-                "usage: dtt-supervisor ctl status|restart NAME|start NAME|stop NAME|shutdown|reboot"
+                "usage: dtt-supervisor ctl status|restart NAME|start NAME|stop NAME [REASON...]|shutdown|reboot"
             );
             std::process::exit(2);
         };
+        // `stop NAME REASON...`: the reason the screen shows while it is stopped.
+        let reason = (op == "stop" && args.len() > 3).then(|| args[3..].join(" "));
         std::process::exit(runtime::ctl(
             &config.supervisor.socket,
             op,
             args.get(2).map(String::as_str),
+            reason.as_deref(),
         ));
     }
     // cardv's file or recorderd's (supervisor/README.md "Recorder switch"); `ctl` above only

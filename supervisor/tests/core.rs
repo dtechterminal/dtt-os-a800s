@@ -270,6 +270,56 @@ fn restart_request_stops_then_starts_again() {
     assert_eq!(sys.0, 1);
 }
 
+/// A `stop` request with a reason shows in `status` while the service is stopped, with its
+/// age; `start` clears it (the screen's "Test running · Recording paused" card reads it).
+#[test]
+fn stop_request_and_reason_show_in_status_until_started() {
+    let (mut s, mut sp, mut wd) = sup();
+    let mut sys = FakeSystem::default();
+    running(&mut s, &mut sp, &mut wd);
+    let pid = pid_of(&s, "camweb").unwrap();
+    let long = "x".repeat(200);
+    let req = format!(r#"{{"op":"stop","name":"camweb","reason":"bench test\n{long}"}}"#);
+    assert_eq!(
+        s.request(&req, 1000, &mut sp, &mut sys),
+        After::Reply(r#"{"ok":true}"#.into())
+    );
+    let st = s.status(2000);
+    let svc = &st["services"][3];
+    assert_eq!(svc["state"], "stopping");
+    assert_eq!(svc["stop_request"]["since_s"], 1);
+    let reason = svc["stop_request"]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("bench testx"), "{reason}");
+    assert_eq!(reason.chars().count(), 80);
+    s.on_exit(pid, Exit::Signal(15), 2100);
+    s.tick(2100, &mut sp, &mut wd);
+    let st = s.status(46_000);
+    assert_eq!(st["services"][3]["state"], "stopped");
+    assert_eq!(st["services"][3]["stop_request"]["since_s"], 45);
+    // Without a reason: null. A service that runs never has the field.
+    s.request(
+        r#"{"op":"start","name":"camweb"}"#,
+        46_000,
+        &mut sp,
+        &mut sys,
+    );
+    s.tick(46_000, &mut sp, &mut wd);
+    assert!(
+        s.status(46_000)["services"][3]
+            .get("stop_request")
+            .is_none()
+    );
+    let pid = pid_of(&s, "camweb").unwrap();
+    s.request(
+        r#"{"op":"stop","name":"camweb"}"#,
+        50_000,
+        &mut sp,
+        &mut sys,
+    );
+    s.on_exit(pid, Exit::Signal(15), 50_100);
+    assert!(s.status(51_000)["services"][3]["stop_request"]["reason"].is_null());
+}
+
 #[test]
 fn shutdown_stops_in_reverse_order_one_at_a_time_and_kills_after_timeout() {
     let (mut s, mut sp, mut wd) = sup();
@@ -518,6 +568,7 @@ exec = ["/bin/camweb"]
     let req = |op: &str, name: Option<&str>| Request {
         op: op.into(),
         name: name.map(Into::into),
+        reason: None,
     };
     assert!(sup.permitted("netd", &req("status", None)));
     assert!(!sup.permitted("netd", &req("restart", Some("cardv"))));

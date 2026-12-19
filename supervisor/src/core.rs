@@ -95,6 +95,9 @@ pub struct Service {
     /// `after` list, its first-start gate or a `start` request: a delayed or on-demand
     /// service is not "down", so it never counts towards `critical_down_reset_s`.
     pub down_since: Option<u64>,
+    /// A `stop` request holds it: when (ms) and the reason given, if any. Cleared by
+    /// `start` and `restart`. `status` reports it, so the screen can say why recording paused.
+    pub stop_request: Option<(u64, Option<String>)>,
 }
 
 /// How often a first-start gate looks for its `wait_for_file` (ms).
@@ -122,7 +125,13 @@ pub struct Request {
     pub op: String,
     #[serde(default)]
     pub name: Option<String>,
+    /// Why (`stop`; shown on the screen, at most [`REASON_MAX`] characters kept).
+    #[serde(default)]
+    pub reason: Option<String>,
 }
+
+/// Longest `stop` reason kept.
+pub const REASON_MAX: usize = 80;
 
 /// What the runtime must do after a request.
 #[derive(Debug, PartialEq, Eq)]
@@ -171,6 +180,7 @@ impl Supervisor {
                     done_once: false,
                     ready_since: None,
                     down_since: None,
+                    stop_request: None,
                 }
             })
             .collect();
@@ -613,6 +623,12 @@ impl Supervisor {
                 if s.spec.on_demand {
                     v["on_demand"] = json!(true);
                 }
+                if let Some((at, reason)) = &s.stop_request
+                    && matches!(s.state, State::Stopping { .. } | State::Stopped)
+                {
+                    v["stop_request"] =
+                        json!({"since_s": now.saturating_sub(*at) / 1000, "reason": reason});
+                }
                 v
             })
             .collect();
@@ -684,11 +700,13 @@ impl Supervisor {
             ("restart", Some(i)) => {
                 // Asked for explicitly: no first-start gate.
                 self.services[i].gate_open = true;
+                self.services[i].stop_request = None;
                 self.stop(i, now, true, sp);
                 After::Reply(json!({"ok": true}).to_string())
             }
             ("start", Some(i)) => {
                 self.services[i].gate_open = true;
+                self.services[i].stop_request = None;
                 if !matches!(
                     self.services[i].state,
                     State::Running { .. } | State::Stopping { .. }
@@ -699,6 +717,13 @@ impl Supervisor {
                 After::Reply(json!({"ok": true}).to_string())
             }
             ("stop", Some(i)) => {
+                let reason = req.reason.as_deref().map(|r| {
+                    r.chars()
+                        .filter(|c| !c.is_control())
+                        .take(REASON_MAX)
+                        .collect()
+                });
+                self.services[i].stop_request = Some((now, reason));
                 self.stop(i, now, false, sp);
                 After::Reply(json!({"ok": true}).to_string())
             }
