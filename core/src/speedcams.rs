@@ -10,7 +10,7 @@
 //!  "cameras":[{"id","lat","lon","type","limit_kmh","bearing_deg","bidirectional","layer"}]}
 //! ```
 //!
-//! [`parse_json`] reads the (already gunzipped) document as a stream, so a 200,000-camera
+//! [`parse_json`] reads the (already gunzipped) document as a stream, so a 50,000-camera
 //! list never sits in memory as text or as a JSON tree: every camera is checked and packed
 //! into 12 bytes as it is read. Unknown fields are ignored (v1 changes are additive).
 //!
@@ -42,11 +42,13 @@ pub const FORMAT: &str = "dtt-speedcams";
 pub const LIST_VERSION: u32 = 1;
 /// The gzipped body (`PUT /api/v1/speedcams`).
 pub const MAX_GZIP_BYTES: usize = 2 << 20;
-/// The document once gunzipped: about 140 bytes a camera at the most cameras allowed, with
-/// room to spare. More is refused as too large (a gzip bomb stops here).
-pub const MAX_JSON_BYTES: u64 = 48 << 20;
-/// Cameras in one list.
-pub const MAX_CAMERAS: usize = 200_000;
+/// The document once gunzipped: about 140 bytes a camera at the most cameras allowed (7 MB),
+/// with room to spare. More is refused as too large (a gzip bomb stops here).
+pub const MAX_JSON_BYTES: u64 = 16 << 20;
+/// Cameras in one list (default pending owner, speedcam/README.md "Defaults pending owner"):
+/// 20 bytes each in speedcamd's memory (1.0 MB), 12 plus the id on `/data`; 40 times the
+/// 1,244 cameras netbus.in lists for India today.
+pub const MAX_CAMERAS: usize = 50_000;
 /// Bytes of one camera id.
 pub const MAX_ID_BYTES: usize = 64;
 /// Entries of `sources`.

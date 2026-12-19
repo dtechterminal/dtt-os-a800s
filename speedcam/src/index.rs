@@ -1,8 +1,8 @@
 //! Spatial grid over the stored list. The records are already sorted by 0.01° cell
 //! (`dtt_core::speedcams::cell_key`, row-major), so the cells of one grid row that a search
 //! box covers are one contiguous run of records: a search is one binary search pair per row,
-//! with no extra memory beyond the records themselves (12 bytes a camera: 2.4 MB at the
-//! 200,000-camera limit, 60 KB for today's ~5,000 Indian cameras).
+//! with no extra memory beyond the records themselves (one 20-byte `Camera` each: 1.0 MB at
+//! the 50,000-camera limit, 25 KB for the 1,244 Indian cameras netbus.in lists today).
 
 use dtt_core::speedcams::{Camera, cell_key, cell_of};
 
@@ -142,6 +142,12 @@ mod tests {
         assert!(out.is_empty());
         idx.near(f64::NAN, 0.0, 1000.0, &mut out);
         assert!(out.is_empty());
+    }
+
+    /// The memory figure above (speedcam/README.md "Memory").
+    #[test]
+    fn a_camera_is_20_bytes_in_memory() {
+        assert_eq!(std::mem::size_of::<Camera>(), 20);
     }
 
     /// 200,000 cameras: a search stays well under a millisecond on the host.
