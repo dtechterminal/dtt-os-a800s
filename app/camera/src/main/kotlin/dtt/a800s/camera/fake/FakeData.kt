@@ -46,6 +46,10 @@ object FakeSettingIds {
     const val VOICE_MODE = "voice.mode"
     const val VOICE_VOLUME = "voice.volume"
     const val VOICE_DETER = "voice.deter"
+    // Speed-camera alerts (the dtt-speedcams contract's settings, group "Speed cameras").
+    const val SPEEDCAM_ALERTS = "speedcam_alerts"
+    const val SPEEDCAM_VOLUME = "speedcam_volume"
+    const val SPEEDCAM_TYPES = "speedcam_types"
 
     // What the recorder burns into the clips, with camweb's ids (Phase 1 stock group "Watermark").
     const val WATERMARK = "watermark"
@@ -310,6 +314,12 @@ class FakeData(val now: Instant, val zone: ZoneId) {
             listOf(SettingOption("off", "Off"), SettingOption("important", "Important only"), SettingOption("all", "All")), apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.VOICE_VOLUME, "Voice", "Volume", null, SettingType.INT, min = 0, max = 10, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.VOICE_DETER, "Voice", "Warn when bumped while parked", "Says \"This vehicle is being recorded\"", SettingType.BOOL, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEEDCAM_ALERTS, "Speed cameras", "Speed camera alerts", "The camera says how far the next camera is, sooner at higher speed, then at 200, 100 and 10 m",
+            SettingType.ENUM, onOff, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEEDCAM_VOLUME, "Speed cameras", "Alert volume", "0 shows the alert on the camera's screen only", SettingType.ENUM,
+            (0..100 step 10).map { SettingOption("$it", if (it == 0) "Screen only" else "$it %") }, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEEDCAM_TYPES, "Speed cameras", "Which cameras", null, SettingType.ENUM,
+            listOf(SettingOption("ALL", "All cameras"), SettingOption("NO_MOBILE", "Not mobile or other"), SettingOption("SPEED_ONLY", "Speed cameras only")), apply = ApplyMode.LIVE),
         // camweb adds the logo at the end of its schema, with apply restart (API §10.1).
         SettingSpec(FakeSettingIds.WATERMARK, "Watermark", "DTT OS logo on clips", "The DTT OS logo in the corner of every clip.", SettingType.ENUM, onOff,
             apply = ApplyMode.RESTART),
@@ -334,6 +344,9 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         FakeSettingIds.SPEED_STAMP to "ON",
         FakeSettingIds.GPS_STAMP to "OFF",
         FakeSettingIds.VOICE_DETER to "false",
+        FakeSettingIds.SPEEDCAM_ALERTS to "ON",
+        FakeSettingIds.SPEEDCAM_VOLUME to "70",
+        FakeSettingIds.SPEEDCAM_TYPES to "ALL",
     )
 
     companion object {

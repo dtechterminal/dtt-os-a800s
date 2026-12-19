@@ -33,6 +33,8 @@ import dtt.a800s.camera.PairingPassword
 import dtt.a800s.camera.PairingSession
 import dtt.a800s.camera.SettingSpec
 import dtt.a800s.camera.SettingsDoc
+import dtt.a800s.camera.SpeedcamStatus
+import dtt.a800s.camera.SpeedcamVoiceStatus
 import dtt.a800s.camera.Still
 import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.TimeResult
@@ -227,6 +229,16 @@ class CoreCameraRepository(
     override suspend fun installVoice(pack: ByteArray): VoiceStatus = call { CoreMapping.voice(it.voiceInstall(pack)) }
 
     override suspend fun resetVoice(): VoiceStatus = call { CoreMapping.voice(it.voiceReset()) }
+
+    // ---- speed cameras (feature speedcams) ----
+
+    override suspend fun speedcams(): SpeedcamStatus? = call { c -> c.speedcamsStatus()?.let(CoreMapping::speedcams) }
+
+    override suspend fun putSpeedcams(gzippedDoc: ByteArray): SpeedcamStatus = call { CoreMapping.speedcams(it.speedcamsPut(gzippedDoc)) }
+
+    override suspend fun speedcamVoice(): SpeedcamVoiceStatus = call { CoreMapping.speedcamVoice(it.speedcamsVoiceStatus()) }
+
+    override suspend fun installSpeedcamVoice(pack: ByteArray): SpeedcamVoiceStatus = call { CoreMapping.speedcamVoice(it.speedcamsVoiceInstall(pack)) }
 
     override suspend fun rotateHotspotPassphrase(): String = call { it.rotateHotspotPassphrase().passphrase }
 

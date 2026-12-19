@@ -700,3 +700,66 @@ pub struct VoiceStatus {
     #[serde(default)]
     pub max_bytes: u64,
 }
+
+/// One source of a speed-camera list (`dtt-speedcams` v1 `sources`), as the phone credited it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SpeedcamSource {
+    /// What the source is, e.g. `netbus.in OpenStreetMap layer`.
+    #[serde(default)]
+    pub name: String,
+    /// Its licence, e.g. `ODbL 1.0`.
+    #[serde(default)]
+    pub licence: String,
+    /// The credit the licence asks for.
+    #[serde(default)]
+    pub attribution: String,
+    /// The source's own date (`YYYY-MM-DD`).
+    #[serde(default)]
+    pub updated: Option<String>,
+}
+
+/// `GET /api/v1/speedcams` (feature `speedcams`): the speed-camera list the camera holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SpeedcamStatus {
+    /// The phone's hash of the list; the phone sends its list when this differs.
+    pub version: String,
+    /// Cameras in the list.
+    pub count: u64,
+    /// When the phone fetched the list (RFC 3339).
+    #[serde(default)]
+    pub fetched_at: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<SpeedcamSource>,
+}
+
+/// `speedcams/voice` `active`: the pack the camera speaks speed-camera alerts from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SpeedcamVoicePack {
+    /// SHA-256 of the pack file.
+    pub id: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub clips: u32,
+}
+
+/// `GET /api/v1/speedcams/voice`: the speed-camera alert voice. Without a pack the camera
+/// chimes and shows the alert on its screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SpeedcamVoiceStatus {
+    /// The installed pack, `None` when there is none.
+    #[serde(default)]
+    pub active: Option<SpeedcamVoicePack>,
+    /// Clip ids a pack must carry.
+    #[serde(default)]
+    pub required: Vec<String>,
+    /// Largest pack the camera takes.
+    #[serde(default)]
+    pub max_bytes: u64,
+}

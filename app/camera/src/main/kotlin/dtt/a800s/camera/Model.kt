@@ -22,7 +22,9 @@ enum class Feature(val wire: String) {
     MOMENTS("moments"), NOT_EVENT("not_event"), INCIDENT("incident"), SETTINGS("settings"),
     ACTIONS("actions"), TIME("time"), NETWORK("network"), CLIENTS("clients"), UPDATE("update"), VOICE("voice"),
     /** API §17: timed tests, laps and results (perfd). */
-    PERFORMANCE("performance");
+    PERFORMANCE("performance"),
+    /** Speed-camera alerts: the camera takes a list of cameras from the phone (`/api/v1/speedcams`). */
+    SPEEDCAMS("speedcams");
 
     companion object {
         fun parse(values: Iterable<String>): Set<Feature> =
@@ -518,6 +520,51 @@ data class VoiceStatus(
     val required: List<String> = emptyList(),
     val maxBytes: Long = 1536L shl 10,
 )
+
+/** One source of a speed-camera list, as the phone credits it (`dtt-speedcams` document, `sources`). */
+data class SpeedcamSource(
+    val name: String,
+    val licence: String,
+    val attribution: String,
+    /** The source's own date (`YYYY-MM-DD`), when it has one. */
+    val updated: String? = null,
+)
+
+/**
+ * `GET /api/v1/speedcams`: the list the camera holds. [version] is the phone's hash of the list
+ * (`dtt-speedcams` v1), so the phone sends its list again only when it differs.
+ */
+data class SpeedcamStatus(
+    val version: String,
+    val count: Int,
+    /** When the phone fetched the list from its sources (RFC 3339), as the phone sent it. */
+    val fetchedAt: Instant? = null,
+    val sources: List<SpeedcamSource> = emptyList(),
+)
+
+/**
+ * `GET /api/v1/speedcams/voice`: the pack speed-camera alerts are spoken from ([active] null: none,
+ * so the camera chimes and shows the alert). [VoicePackInfo.id] is the pack file's SHA-256.
+ */
+data class SpeedcamVoiceStatus(
+    val active: VoicePackInfo?,
+    val required: List<String> = emptyList(),
+    val maxBytes: Long = 1536L shl 10,
+)
+
+/** Limits of `PUT /api/v1/speedcams` (contract `dtt-speedcams` v1). */
+object SpeedcamLimits {
+    /** The gzipped document. The camera takes 2 MiB; the phone stays under 2 MB. */
+    const val MAX_GZIP_BYTES = 2_000_000
+    const val MAX_CAMERAS = 200_000
+    /** Camera ids: 1–64 bytes (UTF-8). */
+    const val MAX_ID_BYTES = 64
+    const val MIN_LIMIT_KMH = 1
+    const val MAX_LIMIT_KMH = 250
+    const val MAX_SOURCES = 16
+    /** Each source string. */
+    const val MAX_SOURCE_CHARS = 256
+}
 
 enum class CameraAction(val wire: String, val needsConfirm: Boolean = false) {
     RECORD_START("record_start"),
