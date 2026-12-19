@@ -365,9 +365,26 @@ pub struct ResultSummary {
     /// Lap sessions: completed laps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub laps: Option<u32>,
-    /// Clips that overlap the result (open them with the files API, §8).
+    /// Clips that overlap the result, with the part of each clip it covers (open them with the
+    /// files API, §8; their telemetry with §8.7).
     #[serde(default)]
-    pub clip_ids: Vec<String>,
+    pub clips: Vec<ClipRange>,
+}
+
+/// The part of a clip a result covers. A GPS instant `t` of the result inside this piece is at
+/// `clip_from_s + (t − started_at − result_from_s)` seconds into the clip.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ClipRange {
+    /// Clip id (`<Category>/<base>`).
+    pub clip_id: String,
+    /// Seconds into the clip where this piece starts (≥ 0).
+    pub clip_from_s: f64,
+    /// Seconds into the clip where it ends.
+    pub clip_to_s: f64,
+    /// Seconds after the result's `started_at` where this piece starts (negative for the lead-in
+    /// before a test's start).
+    pub result_from_s: f64,
 }
 
 /// One trace point of a saved result.
