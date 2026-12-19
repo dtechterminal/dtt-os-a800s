@@ -20,7 +20,7 @@ DTT_BINS_INSTALL_STAGING = NO
 # under the path the separate binary had, so services.toml, scripts and pidof see the same
 # names. Must match dtt/src/main.rs APPLETS (a test there checks this line).
 # shell carries powerd and stockbridge (`shell powerd`, `shell stockbridge`).
-DTT_BINS_APPLETS = camweb cardv-wrapper dtt-supervisor dtt-updater netd perfd shell
+DTT_BINS_APPLETS = camweb cardv-wrapper dtt-supervisor dtt-updater netd perfd shell speedcamd
 
 define DTT_BINS_INSTALL_TARGET_CMDS
 	if [ -f $(@D)/dtt ]; then \

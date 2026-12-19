@@ -673,6 +673,7 @@ dependencies = [
  "powerd",
  "serde_json",
  "shell",
+ "speedcam",
  "stockbridge",
  "tokio",
 ]

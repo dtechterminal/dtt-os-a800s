@@ -187,6 +187,26 @@ wait_for_timeout_s = 60
 start_delay_s = 120
 nice = 19
 
+# speedcamd (speedcam/README.md): spoken speed-camera alerts from the list the phone pushes to
+# /data/speedcams (camweb, API.md §18). Reads GPS from the mux (/tmp/gps.sock) and plays
+# through cardv's FIFO (`AoVol`, `audioplay 1` of its own files under /tmp/dtt-speedcam only);
+# never starts, stops or reconfigures cardv. It idles (no GPS connection) with no list or with
+# alerts off, and while the mux is not there (cardv-wrapper fell back to the plain UART).
+# Not critical: an alert failure must never reset the board or stop recording; after 3 quick
+# failures in a row it stays stopped. Delayed tier: nothing to say before the car moves.
+# Root in Phase 1: the mux socket is 0600 root (a group for it would let it run as its own
+# user, speedcam/README.md "Open points").
+[[service]]
+name = "speedcamd"
+exec = ["/usr/bin/speedcamd", "run"]
+after = ["cardv"]
+wait_for_file = "/tmp/cardv_rec"
+wait_for_timeout_s = 20
+start_delay_s = 5
+stable_s = 120
+max_failures = 3
+nice = 5
+
 # perfd (perf/README.md; DECISIONS D20): Performance mode (timed runs, lap timing, live speed
 # and g), linked into /usr/bin/dtt like every daemon here. Nothing the camera needs to record:
 # on demand, never at boot. camweb asks `start:perfd` when the app opens Performance (an
