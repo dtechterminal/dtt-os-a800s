@@ -491,6 +491,8 @@ pub struct Config {
     pub netd: PathBuf,
     /// perfd socket (Performance mode).
     pub perfd: PathBuf,
+    /// The supervisor's control socket (`status`: cardv stopped for a test, switch boots).
+    pub supervisor: PathBuf,
     /// Settings file.
     pub settings: PathBuf,
     /// Frame buffer format.
@@ -508,6 +510,7 @@ impl Default for Config {
             powerd: "/tmp/powerd.sock".into(),
             netd: "/tmp/netd.sock".into(),
             perfd: "/tmp/perfd.sock".into(),
+            supervisor: "/run/dtt/supervisor.sock".into(),
             settings: "/data/shell.json".into(),
             format: PixelFormat::Argb4444,
         }
@@ -522,6 +525,15 @@ fn now(start: Instant) -> Now {
         mono_ms: start.elapsed().as_millis() as u64,
         unix_s,
     }
+}
+
+/// How often the supervisor's `status` is read.
+const SUPERVISOR_POLL: Duration = Duration::from_secs(3);
+
+/// Seconds since boot (`/proc/uptime`).
+fn boot_uptime_s() -> Option<u64> {
+    let t = std::fs::read_to_string("/proc/uptime").ok()?;
+    t.split('.').next()?.trim().parse().ok()
 }
 
 fn file_stamp(p: &Path) -> Option<(SystemTime, u64, u64)> {
@@ -559,6 +571,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
     feeds.push(Feed::live(cfg.perfd.clone()));
     let mut df_stamp = None;
     let mut df_check = Instant::now();
+    let mut sup_check = Instant::now();
     shell.show_boot(now(start));
     shell.on_timer(now(start));
     let mut evbuf = vec![0u8; EVENT_SIZE * 32];
@@ -640,6 +653,13 @@ pub fn run(cfg: Config) -> io::Result<()> {
                     .and_then(|t| DisplayFile::parse(&t))
                     .unwrap_or_default();
                 shell.on_display_file(df, t);
+            }
+        }
+        if Instant::now() >= sup_check {
+            sup_check = Instant::now() + SUPERVISOR_POLL;
+            // No supervisor (the simulator, a bench run): nothing changes.
+            if let Ok(st) = request(&cfg.supervisor, r#"{"op":"status"}"#) {
+                shell.on_supervisor(&st, boot_uptime_s(), t);
             }
         }
         shell.on_timer(t);

@@ -272,8 +272,61 @@ enum Overlay {
     Approval,
     Boot,
     NotRecording(&'static str),
+    /// cardv stopped by `dtt-supervisor ctl stop` (a bench test): recording paused on purpose.
+    Paused,
     Hold(u32),
     Signal(Signal),
+}
+
+/// The recorder as the supervisor reports it (`dtt-supervisor` `status`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecorderInfo {
+    /// cardv was stopped on request (`ctl stop cardv [REASON]`) and is not running.
+    pub paused: Option<Paused>,
+    /// No live picture under the overlay: the supervisor runs recorderd and no cardv (a G6
+    /// switch boot). Until recorderd drives the video layer (G2), the panel would show the
+    /// stale power-on logo through a see-through view, so the views stay opaque.
+    pub no_live: bool,
+    /// Seconds since boot (`/proc/uptime`), when known.
+    pub uptime_s: Option<u64>,
+}
+
+/// cardv stopped on request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paused {
+    /// The reason given with the stop, if any.
+    pub reason: Option<String>,
+    /// When it was stopped, on the shell's clock (before the shell started: negative).
+    pub since_ms: i64,
+}
+
+impl RecorderInfo {
+    /// From a supervisor `status` reply; `uptime_s` from `/proc/uptime`.
+    pub fn from_status(st: &Value, uptime_s: Option<u64>, now_ms: u64) -> RecorderInfo {
+        let services = st["services"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let find = |n: &str| services.iter().find(|s| s["name"] == n);
+        let cardv = find("cardv");
+        let paused = cardv.and_then(|c| {
+            let req = c.get("stop_request")?;
+            let since_s = req["since_s"].as_u64().unwrap_or(0);
+            Some(Paused {
+                reason: req["reason"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_owned),
+                since_ms: now_ms as i64 - (since_s as i64).saturating_mul(1000),
+            })
+        });
+        RecorderInfo {
+            paused,
+            no_live: cardv.is_none() && find("recorderd").is_some(),
+            uptime_s,
+        }
+    }
 }
 
 /// Time as the controller sees it.
@@ -357,6 +410,8 @@ pub struct Shell {
     dimmed: bool,
     video: Option<VideoLayout>,
     video_ok: bool,
+    /// What the supervisor says about the recorder ([`Shell::on_supervisor`]).
+    recorder: RecorderInfo,
     powerd_settings: Value,
     cam_settings: Value,
     /// The DTT OS logo on clips (camweb `watermark`); `None` until camweb answers.
@@ -425,6 +480,7 @@ impl Shell {
             dimmed: false,
             video: None,
             video_ok: false,
+            recorder: RecorderInfo::default(),
             powerd_settings: Value::Null,
             cam_settings: Value::Null,
             watermark: None,
@@ -709,6 +765,38 @@ impl Shell {
             self.wake();
         }
         self.boot_tick();
+        self.render();
+    }
+
+    /// The supervisor's `status` (polled by the camera loop every few seconds): whether cardv
+    /// was stopped for a test, and whether there is a live picture at all.
+    pub fn on_supervisor(&mut self, st: &Value, uptime_s: Option<u64>, now: Now) {
+        self.now = now;
+        let mut info = RecorderInfo::from_status(st, uptime_s, now.mono_ms);
+        // Keep the first sighting's time: the reply's age is rounded to seconds.
+        if let (Some(old), Some(new)) = (&self.recorder.paused, &mut info.paused)
+            && old.reason == new.reason
+        {
+            new.since_ms = old.since_ms;
+        }
+        if info.paused.is_some() != self.recorder.paused.is_some() {
+            self.note(format!(
+                "recorder {}",
+                if info.paused.is_some() {
+                    "paused (cardv stopped on request)"
+                } else {
+                    "back"
+                }
+            ));
+            self.wake();
+        }
+        if info.no_live != self.recorder.no_live {
+            self.note(format!(
+                "live picture: {}",
+                if info.no_live { "none" } else { "cardv" }
+            ));
+        }
+        self.recorder = info;
         self.render();
     }
 
@@ -1057,6 +1145,9 @@ impl Shell {
         if self.boot.is_some() {
             return Some(Overlay::Boot);
         }
+        if self.recorder.paused.is_some() {
+            return Some(Overlay::Paused);
+        }
         if let Some(r) = self.not_recording()
             && self.dismissed != Some(r)
         {
@@ -1103,6 +1194,13 @@ impl Shell {
                 self.boot = None;
                 self.begin_start_check();
                 return;
+            }
+            Some(Overlay::Paused) => {
+                // Stays while cardv is stopped: no recorder to take a photo or a mark. Only
+                // the power key (screen off) does anything.
+                if g != Gesture::Short(Key::Power) {
+                    return;
+                }
             }
             Some(Overlay::NotRecording(r)) => {
                 // Until a key press (`Dots-NotRecording`); it comes back for a new reason.
@@ -1687,12 +1785,15 @@ impl Shell {
         !(off > 0 && idle >= off)
     }
 
-    /// Heat took the live picture away (powerd `live_off`): Live view shows as the Clock view.
+    /// No live picture: heat took it away (powerd `live_off`), or there is none (a switch boot,
+    /// [`RecorderInfo::no_live`]). Live view shows as the Clock view.
     fn live_off(&self) -> bool {
-        self.status
-            .thermal
-            .as_ref()
-            .is_some_and(|t| t.actions.iter().any(|a| a == "live_off"))
+        self.recorder.no_live
+            || self
+                .status
+                .thermal
+                .as_ref()
+                .is_some_and(|t| t.actions.iter().any(|a| a == "live_off"))
     }
 
     fn wanted_video(&self, on: bool) -> VideoLayout {

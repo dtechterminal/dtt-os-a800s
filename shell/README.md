@@ -291,6 +291,26 @@ the 480×854 baseline JPEG U-Boot takes (`os/board/a800s/misc/boot0_480x854.jpg`
 (`screens::MiscPicture`: updating, update done, update failed, install the update?, connect the
 car charger, battery low) in the same colours, under their MISC file names.
 
+## Test running and switch boots
+
+The camera binary reads the supervisor's `status` every 3 s (`--supervisor`, default
+`/run/dtt/supervisor.sock`) and `/proc/uptime`:
+
+- **cardv stopped for a test** (`dtt-supervisor ctl stop cardv [REASON]`, so `cardv` has a
+  `stop_request`): a full-screen hazard card, "TEST RUNNING", "Recording paused", the reason
+  and how long ago, and "Camera up N min · it is not stuck". It stays until cardv runs again;
+  keys do nothing but the power key. Why: the live view is see-through, and with cardv's
+  display gone the panel showed the stale power-on logo ("Starting bootloader") through it,
+  which the owner took for a hang three times (docs/CAMERA-ISSUES.md U18).
+- **Recorder switch boot** (the supervisor runs `recorderd` and no `cardv`): nothing drives
+  the video layer yet (G2), so Live view shows as the Clock view and the Stopped view stays
+  opaque, both with "RECORDING · NO LIVE PICTURE" while recording. `dtt-ui` skips cardv's
+  `/tmp/cardv_rec` wait and `disp start` in such a boot and waits for recorderd's socket.
+
+Not yet shown on the camera: whether the panel shows fb0 at all once cardv's display has gone
+(U13 needed cardv's `disp start` before fb0 showed), so both may need a display step of their
+own (G2's MI_DISP work) before they are seen.
+
 ## Limitations
 
 - Client names outside Latin-1 show as `?` (only a Latin-1 subset is built in; the large styles

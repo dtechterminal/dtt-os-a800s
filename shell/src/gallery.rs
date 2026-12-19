@@ -124,6 +124,22 @@ pub fn entries() -> Vec<Entry> {
     add(
         "Stopped",
         dots::stopped(&dots::Stopped {
+            note: None,
+            clock: c.clone(),
+            cams: [R, R],
+            card: Some("62%".into()),
+            heat: Some("41°".into()),
+            trip: trip(),
+            live: false,
+            rear: false,
+            keys: stopped_keys.clone(),
+        }),
+        black,
+    );
+    add(
+        "StoppedNoLive",
+        dots::stopped(&dots::Stopped {
+            note: Some(("RECORDING · NO LIVE PICTURE".into(), dots::WORDS)),
             clock: c.clone(),
             cams: [R, R],
             card: Some("62%".into()),
@@ -138,6 +154,7 @@ pub fn entries() -> Vec<Entry> {
     add(
         "StoppedLive",
         dots::stopped(&dots::Stopped {
+            note: None,
             clock: c.clone(),
             cams: [R, R],
             card: Some("62%".into()),
@@ -264,6 +281,21 @@ pub fn entries() -> Vec<Entry> {
             body: vec![
                 "Nothing is being saved.".into(),
                 "Stop when safe, then press any key.".into(),
+            ],
+        }),
+        black,
+    );
+    add(
+        "TestRunning",
+        dots::hazard(&dots::Hazard {
+            clock: c.clone(),
+            cams: [Cam::Off, Cam::Off],
+            word: "TEST RUNNING".into(),
+            hot: false,
+            reason: "Recording paused".into(),
+            body: vec![
+                "recorderd bench run · 45 s ago".into(),
+                "Camera up 12 min · it is not stuck".into(),
             ],
         }),
         black,

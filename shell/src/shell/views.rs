@@ -283,6 +283,14 @@ impl Shell {
 
     /// The note under the Clock and Speed views (`Dots-Moving`): yellow when a camera stopped,
     /// amber when heat lowered it.
+    /// A switch boot shows no picture (nothing drives the video layer yet, G2): say that
+    /// recording goes on.
+    fn no_live_note(&self) -> Option<(String, Rgba)> {
+        let rec = self.status.recording.as_ref().map(|r| r.state.as_str());
+        (self.recorder.no_live && rec == Some("recording"))
+            .then(|| ("RECORDING · NO LIVE PICTURE".to_owned(), dots::WORDS))
+    }
+
     fn cams_note(&self) -> Option<(String, Rgba)> {
         let [f, r] = self.cams();
         let mut notes = Vec::new();
@@ -365,6 +373,7 @@ impl Shell {
                         key("MIC", mic),
                         key("MENU", None),
                     ],
+                    note: self.no_live_note(),
                 };
                 let bg = if live { Rgba::CLEAR } else { dots::GROUND };
                 (dots::stopped(&v), bg)
@@ -473,7 +482,7 @@ impl Shell {
                 clock: self.clock_hm(),
                 cams: self.cams(),
                 night: self.night(),
-                note: self.cams_note(),
+                note: self.cams_note().or_else(|| self.no_live_note()),
             })
         };
         match self.settings.driving_view {
@@ -574,6 +583,31 @@ impl Shell {
                 "Nothing is being saved.".into(),
                 "Stop when safe, then press any key.".into(),
             ],
+        })
+    }
+
+    /// cardv stopped for a test: a full-screen card, so the panel never shows the stale
+    /// power-on logo through the see-through live view and nobody takes it for a hang.
+    fn paused_view(&self) -> Vec<Widget> {
+        let p = self.recorder.paused.as_ref();
+        let ago = p.map(|p| (self.now.mono_ms as i64 - p.since_ms).max(0) as u64 / 1000);
+        let first = match (p.and_then(|p| p.reason.clone()), ago) {
+            (Some(r), Some(a)) => format!("{r} · {}", ago_text(a)),
+            (None, Some(a)) => format!("Recorder stopped for a test {}", ago_text(a)),
+            (r, None) => r.unwrap_or_else(|| "Recorder stopped for a test".into()),
+        };
+        let up = self
+            .recorder
+            .uptime_s
+            .map(|u| format!("Camera up {} · it is not stuck", dur_text(u)))
+            .unwrap_or_else(|| "The camera is not stuck".into());
+        dots::hazard(&dots::Hazard {
+            clock: self.clock_hm(),
+            cams: self.cams(),
+            word: "TEST RUNNING".into(),
+            hot: false,
+            reason: "Recording paused".into(),
+            body: vec![first, up],
         })
     }
 
@@ -1495,6 +1529,7 @@ impl Shell {
                 return (screens::boot(&steps, progress, caption), screens::BOOT_BG);
             }
             Some(Overlay::Approval) => return (self.approval_view(), dots::GROUND),
+            Some(Overlay::Paused) => return (self.paused_view(), dots::GROUND),
             Some(Overlay::NotRecording(r)) => return (self.not_recording_view(r), dots::GROUND),
             Some(Overlay::Hold(s)) => return (self.hold_view(s), dots::GROUND),
             Some(Overlay::Signal(Signal::Saved { at, what })) => {
@@ -1534,12 +1569,35 @@ impl Shell {
     }
 }
 
+/// `45 s ago`, `3 min ago`.
+fn ago_text(s: u64) -> String {
+    if s < 60 {
+        format!("{s} s ago")
+    } else {
+        format!("{} min ago", s / 60)
+    }
+}
+
+/// `40 s`, `12 min`, `2 h 05 min`.
+fn dur_text(s: u64) -> String {
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min", s / 60),
+        _ => format!("{} h {:02} min", s / 3600, s / 60 % 60),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn dates_and_labels() {
+        assert_eq!(ago_text(45), "45 s ago");
+        assert_eq!(ago_text(185), "3 min ago");
+        assert_eq!(dur_text(40), "40 s");
+        assert_eq!(dur_text(12 * 60 + 5), "12 min");
+        assert_eq!(dur_text(2 * 3600 + 5 * 60), "2 h 05 min");
         assert_eq!(date(1_797_465_600), "17 DEC"); // 2026-12-17
         assert_eq!(date(1_709_164_800), "29 FEB"); // 2024-02-29
         assert_eq!(res_label("3840x2160P30").as_deref(), Some("2160p"));

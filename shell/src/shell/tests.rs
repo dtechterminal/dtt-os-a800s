@@ -502,3 +502,101 @@ fn the_board_words_fit_their_columns() {
         }
     }
 }
+
+fn supervisor(s: &mut Sim, services: Value, uptime_s: Option<u64>) {
+    let now = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX + (s.t / 1000) as i64,
+    };
+    s.shell
+        .on_supervisor(&json!({"ok": true, "services": services}), uptime_s, now);
+}
+
+/// `dtt-supervisor ctl stop cardv REASON` (a bench test): a full-screen card instead of the
+/// see-through live view, under which the panel showed the stale power-on logo; keys do
+/// nothing but the power key; the card goes when cardv runs again.
+#[test]
+fn cardv_stopped_for_a_test_shows_test_running() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    assert_eq!(s.shell.build().1, Rgba::CLEAR, "Live view: see-through");
+    supervisor(
+        &mut s,
+        json!([{"name": "cardv", "state": "running"}, {"name": "ui", "state": "running"}]),
+        Some(700),
+    );
+    assert!(!has(&s, "TEST RUNNING"));
+    supervisor(
+        &mut s,
+        json!([{"name": "cardv", "state": "stopped",
+                "stop_request": {"since_s": 45, "reason": "recorderd bench run"}}]),
+        Some(745),
+    );
+    assert!(has(&s, "TEST RUNNING"), "{:?}", texts(&s));
+    assert!(has(&s, "Recording paused"));
+    assert!(has(&s, "recorderd bench run · 45 s ago"), "{:?}", texts(&s));
+    assert!(has(&s, "Camera up 12 min · it is not stuck"));
+    assert_eq!(s.shell.build().1, dots::GROUND, "opaque");
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    // Keys do nothing on it (no recorder to save to).
+    press(&mut s, Key::K4);
+    assert!(!sent(&s, "Recorderd mark"));
+    assert!(has(&s, "TEST RUNNING"));
+    // The age counts on from the first sighting.
+    s.advance(s.t + 120_000);
+    supervisor(
+        &mut s,
+        json!([{"name": "cardv", "state": "stopped",
+                "stop_request": {"since_s": 166, "reason": "recorderd bench run"}}]),
+        Some(866),
+    );
+    assert!(has(&s, "· 2 min ago"), "{:?}", texts(&s));
+    // Without a reason.
+    supervisor(
+        &mut s,
+        json!([{"name": "cardv", "state": "stopping", "stop_request": {"since_s": 3, "reason": null}}]),
+        None,
+    );
+    assert!(
+        has(&s, "Recorder stopped for a test 3 s ago"),
+        "{:?}",
+        texts(&s)
+    );
+    assert!(has(&s, "The camera is not stuck"));
+    // cardv back (a start, or the reboot's new shell): the card goes.
+    supervisor(
+        &mut s,
+        json!([{"name": "cardv", "state": "running"}]),
+        Some(900),
+    );
+    assert!(!has(&s, "TEST RUNNING"));
+    assert_eq!(s.shell.build().1, Rgba::CLEAR);
+}
+
+/// A G6 switch boot: recorderd records, no cardv, nothing on the video layer yet (G2). The
+/// views stay opaque (Live view shows as the Clock view) and say so; never see-through.
+#[test]
+fn switch_boot_has_no_live_picture_and_says_recording() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 13.9);
+    assert_eq!(s.shell.mode(), Mode::Moving);
+    supervisor(
+        &mut s,
+        json!([{"name": "recorderd", "state": "running"}, {"name": "ui", "state": "running"}]),
+        Some(60),
+    );
+    assert_eq!(s.shell.build().1, dots::GROUND, "opaque while moving");
+    assert!(has(&s, "RECORDING · NO LIVE PICTURE"), "{:?}", texts(&s));
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    supervisor(
+        &mut s,
+        json!([{"name": "recorderd", "state": "running"}]),
+        Some(60),
+    );
+    assert_eq!(s.shell.mode(), Mode::Stopped);
+    assert_eq!(s.shell.build().1, dots::GROUND, "opaque while stopped");
+    assert!(has(&s, "RECORDING · NO LIVE PICTURE"), "{:?}", texts(&s));
+    assert!(!has(&s, "TEST RUNNING"));
+}
