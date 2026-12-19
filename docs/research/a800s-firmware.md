@@ -27,6 +27,17 @@ Source: official `FW_DR2800.bin` 2.2.30ww and 2.2.31ww (packed 2026-02-04), spli
 - The chip temperature (`/sys/devices/virtual/mstar/msys/TEMP_R`, `ApkGetCPUTemp`) is only read by factory tests.
 - The shutdown message `IDS_DS_POWEROFF_HIGHTEMP` is empty in every language except Chinese ("高温，即将关机"); there is no voice prompt.
 
+## GPS and motion sensors (measured on the owner's A800S, 19 Dec 2026, lab11)
+
+- GPS: on `/dev/ttyS3` at 115200 baud, held by `cardv`. It answers `$PCAS06` with `$GPTXT,01,01,02,SW=URANUS5,V5.3.0.0` (Unicore firmware; CASIC-style `$PCAS` commands).
+- Default output: NMEA 4.1 at **2 Hz** (`hhmmss.000` / `.500`), with GPS + BeiDou (`$GNRMC`, `$GNGGA`, `$GNGLL`, two `$GNGSA` with system IDs 1 and 4, `$GPGSV`, `$BDGSV`). That is about 235 bytes an epoch with no fix.
+- `$PCAS02,100*1E` switched it to **10 Hz**: a steady 10 fixes a second for 10 s, measured without a fix. `$PCAS02,500*1A` put it back to 2 Hz. Nothing was saved (`$PCAS00` was not sent), so a power cycle restores the default. 10 Hz with a fix and moving is not measured yet.
+- The stock GPS log (`GPSData*.txt`) records once a second, in whole seconds, so it uses half the chip's default rate.
+- Accelerometer: **mCube MC3413** on i2c-2 at 0x4c (product code `0x3B` = 0x10; mode `0x07` = 0xc1, rate `0x08` = 0x00, output config `0x20` = 0x04, not yet decoded against the datasheet). It is driven by `comGsnr.ko` (`/dev/gsensor`, `I2C_NUM=2`, `LEVEL=1`).
+- The `da380_acc` entry at i2c-2 0x27 is a driver candidate with no chip behind it: reads time out and `i2cdetect` sees nothing there.
+- No gyro chip answers on I2C. `mi_gyro.ko` and `/dev/mi_gyro` are loaded anyway.
+- Other I2C devices: GT911 touch at i2c-0 0x5d, and the IP6303 power chip at i2c-2 0x30 (in use).
+
 ## Display
 
 - `fbdev.ini`: 896×512, two buffers, GOP overlay; formats ARGB8888/4444/1555 with colour key.
