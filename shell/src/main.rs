@@ -120,7 +120,20 @@ pub(crate) fn main() -> ExitCode {
         cmd = c.clone();
     }
     let result = match cmd.as_str() {
-        "run" => device::run(cfg),
+        "run" => {
+            // The overlay is cleared on every way out (device::guard_overlay), so dtt-ui
+            // `exec`s the shell instead of staying resident to clear it.
+            let fb = cfg.fb.clone();
+            device::guard_overlay(&fb);
+            let r = device::run(cfg);
+            let why = match &r {
+                Ok(()) => "stop signal".to_string(),
+                Err(e) => format!("exited ({e})"),
+            };
+            device::clear_overlay(&fb, &why);
+            device::end_by_stop_signal();
+            r
+        }
         "probe-keys" => device::probe_keys(&cfg.keys_device),
         "bench" => {
             let secs = positional

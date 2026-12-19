@@ -177,6 +177,61 @@ stop_timeout_s = 1
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// `oom_score_adj` is written in the child at spawn, and a service without one gets 0, not the
+/// supervisor's own value (Linux only: /proc; raising the value needs no privilege, so this runs
+/// unprivileged in CI; the supervisor's -1000 needs root and is not tried here).
+#[cfg(target_os = "linux")]
+#[test]
+fn oom_score_adj_is_written_at_spawn() {
+    let d = tmp("oom");
+    let sock = d.join("s.sock");
+    let conf = format!(
+        r#"
+[supervisor]
+socket = "{sock}"
+cmdline = "/nonexistent"
+
+[[service]]
+name = "high"
+exec = ["/bin/sh", "-c", "cat /proc/self/oom_score_adj > {d}/high; exec sleep 60"]
+oom_score_adj = 700
+
+[[service]]
+name = "plain"
+exec = ["/bin/sh", "-c", "cat /proc/self/oom_score_adj > {d}/plain; exec sleep 60"]
+"#,
+        sock = sock.display(),
+        d = d.display()
+    );
+    let cfg = d.join("services.toml");
+    std::fs::write(&cfg, conf).unwrap();
+    let _sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let read = |n: &str| {
+        std::fs::read_to_string(d.join(n))
+            .ok()
+            .filter(|t| t.ends_with('\n'))
+    };
+    wait_for("both report", || {
+        read("high").is_some() && read("plain").is_some()
+    });
+    assert_eq!(read("high").unwrap().trim(), "700");
+    // 0 unless this test already runs above 0 (lowering that needs CAP_SYS_RESOURCE).
+    let own: i32 = std::fs::read_to_string("/proc/self/oom_score_adj")
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(read("plain").unwrap().trim(), own.max(0).to_string());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn sigterm_to_the_supervisor_stops_everything() {
     let d = tmp("term");

@@ -7,8 +7,9 @@
 //!                                             the daemon; `run` is required: a bare `perfd`
 //!                                             prints usage (it once started the daemon against
 //!                                             cardv's mux when only a check was meant).
-//!                                             --idle-exit-s: exit 0 after N s with no client,
-//!                                             hold, test or lap session (on demand)
+//!                                             --idle-exit-s: exit 0 after N s with no hold,
+//!                                             test or lap session (on demand; subscribed
+//!                                             clients alone do not keep it)
 //! perfd ctl [--socket P] COMMAND...          sends one command (CONTRACTS "perfd socket") to
 //!                                             a running perfd, prints its reply line; exit 1
 //!                                             when perfd is not there or says `ok: false`

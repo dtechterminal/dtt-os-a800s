@@ -48,6 +48,54 @@ pub struct Drop {
     pub groups: Vec<u32>,
     pub caps: Vec<u32>,
     pub nice: i32,
+    /// Written to `/proc/self/oom_score_adj` in the child (0 resets the supervisor's -1000).
+    pub oom_score_adj: i32,
+}
+
+/// `v` in decimal, into `buf`, without allocating (the child after fork may not allocate).
+pub fn decimal(v: i32, buf: &mut [u8; 12]) -> &[u8] {
+    let mut n = v.unsigned_abs();
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if v < 0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    &buf[i..]
+}
+
+/// Writes `/proc/self/oom_score_adj`. Async-signal-safe (open, write, close; no allocation),
+/// so it runs in the child between fork and exec. Lowering it needs CAP_SYS_RESOURCE, so the
+/// child does it as root, before the privilege drop.
+#[cfg(target_os = "linux")]
+pub fn write_oom_score_adj(v: i32) -> std::io::Result<()> {
+    use std::io::Error;
+    let mut buf = [0u8; 12];
+    let text = decimal(v, &mut buf);
+    // SAFETY: a NUL-terminated path, a valid buffer and its length; the fd is closed here.
+    unsafe {
+        let fd = libc::open(
+            c"/proc/self/oom_score_adj".as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC,
+        );
+        if fd < 0 {
+            return Err(Error::last_os_error());
+        }
+        let n = libc::write(fd, text.as_ptr().cast(), text.len());
+        let err = Error::last_os_error();
+        libc::close(fd);
+        if n != text.len() as isize {
+            return Err(err);
+        }
+    }
+    Ok(())
 }
 
 /// Runs in the child after fork, before exec. Only async-signal-safe libc calls.
@@ -67,6 +115,9 @@ pub fn apply_in_child(d: &Drop) -> std::io::Result<()> {
         if d.nice != 0 {
             libc::setpriority(libc::PRIO_PROCESS, 0, d.nice);
         }
+        // Always written: 0 undoes the -1000 a service would inherit from the supervisor.
+        // A failure (no /proc) must not keep the service from starting, so it is ignored.
+        let _ = write_oom_score_adj(d.oom_score_adj);
         if let Some(uid) = d.uid {
             for c in 0..=LAST_CAP_4_9 {
                 if !d.caps.contains(&c) {

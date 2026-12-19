@@ -335,6 +335,161 @@ pub fn probe_keys(name: &str) -> io::Result<()> {
     }
 }
 
+// ------------------------------------------------------------------ exit
+
+/// The signal number of a SIGTERM, SIGINT or SIGHUP ([`guard_overlay`]), 0 before one came:
+/// [`run`] returns `Ok`, and the caller clears the overlay and ends by that signal
+/// ([`end_by_stop_signal`]).
+static STOP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// The frame buffer, for the panic hook and the fatal-signal handler.
+static FB_PATH: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
+/// What the overlay is cleared with: alpha 0 (transparent) in every pixel format.
+static ZEROS: [u8; 16 * 1024] = [0; 16 * 1024];
+/// Never write more than this (a frame buffer is 896×512×4×2 = 3.5 MiB at most).
+const CLEAR_MAX: u64 = 64 << 20;
+
+/// Whether a stop signal came ([`guard_overlay`]).
+pub fn stop_requested() -> bool {
+    STOP.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+
+/// After a stop signal: ends the process by that signal with its default action, so the
+/// supervisor sees the same exit as before the handler (an exit it did not ask for counts as a
+/// failure). Returns only when no stop signal came.
+pub fn end_by_stop_signal() {
+    let sig = STOP.load(std::sync::atomic::Ordering::Relaxed);
+    if sig == 0 {
+        return;
+    }
+    // SAFETY: default action back, then the signal to this process.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+    std::process::exit(128 + sig);
+}
+
+/// Writes zeros over the whole frame buffer (both pages), as `dd if=/dev/zero of=/dev/fb0`
+/// did in dtt-ui: the overlay is transparent and the panel shows cardv's live view alone. A
+/// device is written until it ends (ENOSPC); a regular file (tests, a bench `--fb`) up to its
+/// size. Async-signal-safe (open, fstat, write, close; no allocation), so the fatal-signal
+/// handler can use it. Whether it could be opened.
+fn clear_fb(path: &std::ffi::CStr) -> bool {
+    // SAFETY: a NUL-terminated path, a zeroed stat buffer, a static source buffer; the fd is
+    // closed here.
+    unsafe {
+        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+        if fd < 0 {
+            return false;
+        }
+        let mut st: libc::stat = std::mem::zeroed();
+        let limit = if libc::fstat(fd, &mut st) == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+        {
+            (st.st_size as u64).min(CLEAR_MAX)
+        } else {
+            CLEAR_MAX
+        };
+        let mut done = 0u64;
+        while done < limit {
+            let n = (limit - done).min(ZEROS.len() as u64) as usize;
+            let w = libc::write(fd, ZEROS.as_ptr().cast(), n);
+            if w > 0 {
+                done += w as u64;
+            } else if w < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            } else {
+                break;
+            }
+        }
+        libc::close(fd);
+    }
+    true
+}
+
+/// Clears the overlay ([`clear_fb`]) and says so on stderr (the service log).
+pub fn clear_overlay(fb: &Path, why: &str) {
+    use std::os::unix::ffi::OsStrExt as _;
+    let ok = std::ffi::CString::new(fb.as_os_str().as_bytes()).is_ok_and(|c| clear_fb(&c));
+    if ok {
+        eprintln!("shell: {why}: overlay cleared, live view only");
+    } else {
+        eprintln!(
+            "shell: {why}: cannot open {} to clear the overlay",
+            fb.display()
+        );
+    }
+}
+
+extern "C" fn on_stop(sig: libc::c_int) {
+    STOP.store(sig, std::sync::atomic::Ordering::Relaxed);
+}
+
+extern "C" fn on_fatal(sig: libc::c_int) {
+    if let Some(p) = FB_PATH.get() {
+        clear_fb(p);
+    }
+    // SAFETY: back to the default action, then the same signal again: it is blocked while this
+    // handler runs, so it is delivered (and ends the process as before) once this returns.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+fn handle(sig: libc::c_int, f: extern "C" fn(libc::c_int), flags: libc::c_int) {
+    // SAFETY: a zeroed sigaction with an empty mask and a handler that only does
+    // async-signal-safe work.
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = f as *const () as libc::sighandler_t;
+        sa.sa_flags = flags;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(sig, &sa, std::ptr::null_mut());
+    }
+}
+
+/// Makes sure the overlay is cleared however the screen UI ends, so `dtt-ui` can `exec` the
+/// shell instead of staying resident to clear it (docs/BOOT-TIERS.md):
+/// - a panic: a hook after the default one (the camera build aborts on panic; the hook runs
+///   first);
+/// - SIGABRT (an allocation failure, an abort), SIGSEGV (also a stack overflow: on the
+///   alternate stack std sets up), SIGBUS, SIGILL, SIGFPE: cleared in the handler, then the
+///   signal's default action as before;
+/// - SIGTERM, SIGINT, SIGHUP (the supervisor stops `ui` with SIGTERM): [`run`] returns, the
+///   caller clears it ([`clear_overlay`]) and ends by the same signal
+///   ([`end_by_stop_signal`]); an error return is cleared the same way.
+///
+/// Only SIGKILL leaves the last frame up; the next start draws over it.
+pub fn guard_overlay(fb: &Path) {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(c) = std::ffi::CString::new(fb.as_os_str().as_bytes()) else {
+        return;
+    };
+    let _ = FB_PATH.set(c);
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        prev(info);
+        if let Some(p) = FB_PATH.get()
+            && clear_fb(p)
+        {
+            eprintln!("shell: panic: overlay cleared, live view only");
+        }
+    }));
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // No SA_RESTART: poll(2) in the loop returns at once (EINTR).
+        handle(sig, on_stop, 0);
+    }
+    for sig in [
+        libc::SIGABRT,
+        libc::SIGSEGV,
+        libc::SIGBUS,
+        libc::SIGILL,
+        libc::SIGFPE,
+    ] {
+        handle(sig, on_fatal, libc::SA_ONSTACK);
+    }
+}
+
 // ------------------------------------------------------------------ sockets
 
 /// [`Ctl`] over Unix sockets, one connection per command.
@@ -349,6 +504,8 @@ pub struct UnixCtl {
     pub netd: PathBuf,
     /// perfd's socket.
     pub perfd: PathBuf,
+    /// dtt-supervisor's control socket.
+    pub supervisor: PathBuf,
 }
 
 /// Sends one line and reads one JSON line back (2 s timeout).
@@ -370,6 +527,7 @@ impl Ctl for UnixCtl {
             Service::Powerd => &self.powerd,
             Service::Netd => &self.netd,
             Service::Perfd => &self.perfd,
+            Service::Supervisor => &self.supervisor,
         };
         request(p, cmd)
     }
@@ -558,6 +716,7 @@ pub fn run(cfg: Config) -> io::Result<()> {
         powerd: cfg.powerd.clone(),
         netd: cfg.netd.clone(),
         perfd: cfg.perfd.clone(),
+        supervisor: cfg.supervisor.clone(),
     };
     let mut shell = Shell::new(
         Box::new(display),
@@ -579,6 +738,10 @@ pub fn run(cfg: Config) -> io::Result<()> {
     shell.on_timer(now(start));
     let mut evbuf = vec![0u8; EVENT_SIZE * 32];
     loop {
+        // SIGTERM (the supervisor's stop) and friends: the caller clears the overlay.
+        if stop_requested() {
+            return Ok(());
+        }
         // Gestures, control calls, panel on/off and errors: to the service log (the debug
         // image copies it to the SD card), so a bench test can see what the screen did.
         for l in shell.log.drain(..) {

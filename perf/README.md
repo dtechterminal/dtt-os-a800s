@@ -74,7 +74,7 @@ The socket is `/tmp/perfd.sock`, mode 0600 (`--socket-mode 660 --socket-group dt
 perfd is linked into `/usr/bin/dtt` (`/usr/bin/perfd` is a link to it), like every daemon. Nothing the camera needs to record depends on it, so it does not start at boot (docs/BOOT-TIERS.md). services.toml:
 
 - camweb (`-perfd-on-demand`) asks the supervisor `start:perfd` when Performance is wanted and perfd's socket does not answer: an events connection with `?performance=1` (the app's Performance screen), a Performance request in the last minute, or perfd reporting an armed test or a lap session. Otherwise camweb drops its subscription.
-- `perfd run --idle-exit-s 120` exits 0 once 120 s pass with no client, no hold, no armed or running test and no lap session; `restart = "on-failure"` leaves it stopped until camweb asks again. A crash is restarted, at most 3 times in a row (`max_failures`).
+- `perfd run --idle-exit-s 120` exits 0 once 120 s pass with no hold, no armed or running test and no lap session; `restart = "on-failure"` leaves it stopped until camweb or the shell asks again. A subscribed client alone does not keep it: the screen (shell) stays subscribed to perfd's feed for as long as it runs and reconnects every 2 s, so whoever shows Performance holds perfd instead (`hold camweb 30` or `hold shell 30`, renewed every 10 s), and perfd exits 120 s after the last hold ran out. A crash is restarted, at most 3 times in a row (`max_failures`).
 - Not critical: a perfd failure never resets the board, and perfd never touches cardv itself (the GPS rate goes through the mux lease; a clip lock is a `mark` to stockbridge).
 - `--sidecars off`: telemetry sidecars would need perfd running whenever cardv records, which is always on. They stay off until cardv's tolerance of `.tlm` folders has been checked on the camera and the owner wants that resident process; camweb then offers only `performance`, not `telemetry`.
 - Root: `/dev/i2c-2` (read only) and `/mnt/mmc` (results). `/tmp/gps.sock` alone would not need it any more (`root:gps` 0660).
@@ -83,7 +83,7 @@ perfd is linked into `/usr/bin/dtt` (`/usr/bin/perfd` is a link to it), like eve
 Which features would need it always on: telemetry sidecars (they cover a clip only while perfd runs) and clip locks for runs nobody watches. Timed runs, lap timing and live speed only need it while the app is on Performance or a test or lap session is armed, which keeps it running.
 
 **Sensors only when wanted.** The GPS lease is 10 Hz only while one of these holds:
-- a `hold <name> <s>` is live (camweb holds while a client watches);
+- a `hold <name> <s>` is live (camweb holds while a client watches, the shell while its Performance screen shows);
 - a test is armed or running;
 - a lap session is open.
 

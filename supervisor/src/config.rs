@@ -48,7 +48,14 @@ pub struct SupervisorConfig {
     /// `--config`; ignored in the file it selects.
     #[serde(default)]
     pub recorder: Option<crate::recorder::Switch>,
+    /// The supervisor's own `/proc/self/oom_score_adj`, set at start (-1000: the kernel's OOM
+    /// killer never picks it; supervisor/README.md "OOM priorities"). Absent: unchanged.
+    #[serde(default)]
+    pub oom_score_adj: Option<i32>,
 }
+
+/// The kernel's range for `/proc/<pid>/oom_score_adj` (OOM_SCORE_ADJ_MIN..=MAX).
+pub const OOM_SCORE_ADJ: std::ops::RangeInclusive<i32> = -1000..=1000;
 
 fn default_watchdog_interval() -> u64 {
     5
@@ -148,6 +155,11 @@ pub struct ServiceSpec {
     pub working_dir: Option<PathBuf>,
     #[serde(default)]
     pub nice: i32,
+    /// The child's `/proc/self/oom_score_adj` (-1000..=1000), written at spawn before the
+    /// privilege drop. Absent: 0, the kernel default, so a service never inherits the
+    /// supervisor's own -1000 (supervisor/README.md "OOM priorities").
+    #[serde(default)]
+    pub oom_score_adj: Option<i32>,
     /// Starts once per boot, and any exit the supervisor did not ask for reboots the camera
     /// cleanly (recorderd: a second MI start in one boot is not known to be safe,
     /// docs/CAMERA-ISSUES.md R5). Needs `restart = "never"`; `start`/`restart` requests are
@@ -193,6 +205,13 @@ impl Config {
 
     fn check(&self) -> Result<(), String> {
         let names: Vec<&str> = self.services.iter().map(|s| s.name.as_str()).collect();
+        if self
+            .supervisor
+            .oom_score_adj
+            .is_some_and(|v| !OOM_SCORE_ADJ.contains(&v))
+        {
+            return Err("supervisor: oom_score_adj must be -1000 to 1000".into());
+        }
         for (user, rules) in &self.supervisor.control {
             for r in rules {
                 let (op, svc) = r
@@ -234,6 +253,9 @@ impl Config {
                         s.name
                     ));
                 }
+            }
+            if s.oom_score_adj.is_some_and(|v| !OOM_SCORE_ADJ.contains(&v)) {
+                return Err(format!("{}: oom_score_adj must be -1000 to 1000", s.name));
             }
             if signal_number(&s.stop_signal).is_none() {
                 return Err(format!("{}: unknown stop_signal {}", s.name, s.stop_signal));

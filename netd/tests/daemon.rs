@@ -259,6 +259,89 @@ fn rotation_that_cannot_be_saved_changes_nothing() {
     assert_eq!(n.hotspot()["generation"], 1);
 }
 
+/// The debug image's lab access point (`home_set` with `persist: false`, dtt-debug-lab) runs
+/// but never reaches state.json, whatever else saves the state meanwhile, so a release image
+/// flashed later does not join it.
+#[test]
+fn home_set_without_persist_runs_but_is_never_saved() {
+    let state = |sys: &FakeSys| {
+        serde_json::from_str::<Value>(&sys.get_string("/data/netd/state.json").unwrap()).unwrap()
+    };
+    let sys = camera(true);
+    sys.on_ok("/usr/sbin/iw dev wlan0 interface add", "");
+    let n = netd(&sys, Config::default());
+    n.start();
+    // The owner's own home network, saved as before.
+    n.home_set("Owner Home", "correct horse battery", true)
+        .unwrap();
+    assert_eq!(state(&sys)["home"]["ssid"], "Owner Home");
+
+    // Over the socket, as dtt-debug-lab sends it.
+    let path = socket_path("lab");
+    let l = netd::ipc::bind(&path, 0o600).unwrap();
+    let n2 = n.clone();
+    std::thread::spawn(move || netd::ipc::serve(n2, l, Arc::new(AtomicBool::new(false))));
+    let mut c = Client::connect(&path);
+    let r = c.send(json!({"v": 1, "cmd": "home_set", "ssid": "Lab AP", "passphrase": "lab passphrase", "persist": false}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["home"]["ssid"], "Lab AP");
+    assert_eq!(n.status()["home"]["ssid"], "Lab AP", "it runs");
+    assert_eq!(running(&sys, "/usr/sbin/wpa_supplicant -i wlan1"), 1);
+    let wpa = sys.get_string("/run/netd/wpa_supplicant.conf").unwrap();
+    assert!(
+        wpa.contains(
+            &"Lab AP"
+                .bytes()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        )
+    );
+    assert_eq!(state(&sys)["home"]["ssid"], "Owner Home", "not saved");
+    // Saves for other reasons keep the saved home network, not the lab one.
+    assert_eq!(
+        c.send(json!({"v": 1, "cmd": "mode", "mode": "hotspot"}))["ok"],
+        true
+    );
+    n.rotate(0, "api").unwrap();
+    let st = state(&sys);
+    assert_eq!(st["home"]["ssid"], "Owner Home");
+    assert_eq!(st["generation"], 2, "the rotation itself is saved");
+    assert!(
+        !sys.get_string("/data/netd/state.json")
+            .unwrap()
+            .contains("lab passphrase")
+    );
+    // A restart (the next image) has only the saved network.
+    let n3 = netd(&sys, Config::default());
+    assert_eq!(n3.status()["home"]["ssid"], "Owner Home");
+
+    // An older debug image saved the lab network: the next lab run removes that copy, and
+    // home mode is never saved without a saved home network to run it on.
+    let sys = camera(false);
+    let cfg = || Config {
+        home_iface: "wlan0".into(),
+        ..Config::default()
+    };
+    let n = netd(&sys, cfg());
+    n.start();
+    n.home_set("Lab AP", "lab passphrase", true).unwrap();
+    n.home_set("Lab AP", "lab passphrase", false).unwrap();
+    assert!(state(&sys)["home"].is_null(), "{}", state(&sys));
+    n.set_mode(netd::state::Mode::Home).unwrap();
+    assert_eq!(n.status()["mode"], "home", "runs in home mode");
+    assert_eq!(state(&sys)["mode"], "hotspot", "but does not save it");
+    // A persistent home_set afterwards is saved as usual.
+    n.home_set("Owner Home", "correct horse battery", true)
+        .unwrap();
+    assert_eq!(state(&sys)["home"]["ssid"], "Owner Home");
+    assert_eq!(state(&sys)["mode"], "home");
+    // And home_clear clears both.
+    n.home_set("Lab AP", "lab passphrase", false).unwrap();
+    n.home_clear().unwrap();
+    assert!(state(&sys)["home"].is_null());
+    assert!(netd(&sys, cfg()).status()["home"]["ssid"].is_null());
+}
+
 #[test]
 fn firewall_is_applied_when_netfilter_exists() {
     let sys = camera(false);
@@ -288,7 +371,9 @@ fn single_interface_home_mode_stops_the_hotspot() {
         n.set_mode(netd::state::Mode::Home).is_err(),
         "no home network yet"
     );
-    let h = n.home_set("Home Net", "correct horse battery").unwrap();
+    let h = n
+        .home_set("Home Net", "correct horse battery", true)
+        .unwrap();
     assert_eq!(h["configured"], true);
     assert_eq!(h["running"], false, "hotspot mode: not joined yet");
     assert!(
@@ -340,7 +425,7 @@ fn concurrent_home_wifi_answers_mdns_only_there() {
     assert_eq!(running(&sys, "/usr/sbin/wpa_supplicant"), 0);
     assert_eq!(running(&sys, "/sbin/udhcpc"), 0);
     assert!(cmds(&sys, "run: /usr/sbin/iw dev wlan0 interface add").is_empty());
-    n.home_set("Home", "correct horse battery").unwrap();
+    n.home_set("Home", "correct horse battery", true).unwrap();
     assert_eq!(n.status()["capabilities"]["concurrent_home"], true);
     assert_eq!(
         running(&sys, "/usr/sbin/hostapd"),
@@ -498,6 +583,10 @@ fn socket_contract() {
     );
     assert_eq!(
         e(&c.send(json!({"v": 1, "cmd": "home_set", "ssid": "x", "passphrase": "short"}))),
+        "invalid_value"
+    );
+    assert_eq!(
+        e(&c.send(json!({"v": 1, "cmd": "home_set", "ssid": "Lab", "passphrase": "correct horse", "persist": "no"}))),
         "invalid_value"
     );
     assert_eq!(

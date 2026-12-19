@@ -7,10 +7,11 @@
 name = "debug-sshd"
 exec = ["/bin/sh", "/usr/sbin/dtt-debug-lab", "sshd"]
 
-# Joins the lab access point through netd's socket.
+# Joins the lab access point through netd's socket, not saved (`persist: false`), so a release
+# image flashed later does not join it. Stays (a sh polling netd's socket inode every 5 s)
+# to join again after a netd restart, which forgets an unsaved network.
 [[service]]
 name = "debug-wifi"
 exec = ["/bin/sh", "/usr/sbin/dtt-debug-lab", "wifi"]
 after = ["netd"]
-oneshot = true
 restart = "on-failure"

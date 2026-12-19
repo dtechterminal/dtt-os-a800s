@@ -51,7 +51,7 @@ impl Cam {
         let stations = answer(&sys, "/usr/sbin/iw dev wlan0 station dump", "");
         let n = Arc::new(Netd::new(sys.clone(), Config::default()).unwrap());
         n.start();
-        n.home_set("Home", "correct horse battery").unwrap();
+        n.home_set("Home", "correct horse battery", true).unwrap();
         let mut c = Cam {
             sys,
             n,
@@ -345,7 +345,7 @@ fn hotspot_only_and_single_interface_are_unchanged() {
     )
     .unwrap();
     n.start();
-    n.home_set("Home", "correct horse battery").unwrap();
+    n.home_set("Home", "correct horse battery", true).unwrap();
     sys.clear_log();
     for _ in 0..600 {
         sys.advance(1);

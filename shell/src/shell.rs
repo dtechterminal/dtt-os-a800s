@@ -31,6 +31,9 @@ pub enum Service {
     Netd,
     /// perfd (`/tmp/perfd.sock`, CONTRACTS "perfd socket"): Performance mode.
     Perfd,
+    /// dtt-supervisor's control socket (`/run/dtt/supervisor.sock`, supervisor/README.md
+    /// "Control socket"): JSON requests such as `{"op":"start","name":"perfd"}`.
+    Supervisor,
 }
 
 /// One-line commands with one JSON line back.
@@ -344,6 +347,12 @@ const PARK_WAKE_MS: u64 = 30_000;
 const POWER_OFF_HOLD_S: u32 = 3;
 /// Results such as "Paired with …".
 const RESULT_MS: u64 = 4_000;
+/// perfd runs on demand: what the shell asks the supervisor when perfd does not answer.
+const START_PERFD: &str = r#"{"op":"start","name":"perfd"}"#;
+/// Ask the supervisor again after this long if perfd still does not answer.
+const PERF_START_RETRY_MS: u64 = 10_000;
+/// A failed Performance `hold` is tried again after this long (perfd starting).
+const PERF_HOLD_RETRY_MS: u64 = 1_000;
 /// The boot screen stays at least this long, so it never just flashes by.
 const BOOT_MIN_MS: u64 = 2_500;
 /// "Ready" stays this long before the start check.
@@ -424,6 +433,10 @@ pub struct Shell {
     pub perf: crate::perf::Model,
     /// When the last `hold` went to perfd (monotonic ms) while a Performance screen shows.
     perf_hold_at: Option<u64>,
+    /// A `hold` failed (perfd not running): the next try, not before (monotonic ms).
+    perf_hold_retry: Option<u64>,
+    /// When the supervisor was last asked to start perfd (monotonic ms).
+    perf_start_at: Option<u64>,
     /// A Performance note in the top bar (error or confirmation) and until when (monotonic ms).
     perf_note: Option<(&'static str, u64)>,
     passphrase: Option<String>,
@@ -490,6 +503,8 @@ impl Shell {
             video_changed: false,
             perf: crate::perf::Model::default(),
             perf_hold_at: None,
+            perf_hold_retry: None,
+            perf_start_at: None,
             perf_note: None,
             passphrase: None,
             pair_code: None,
@@ -1039,21 +1054,40 @@ impl Shell {
     }
 
     /// While a Performance screen shows, perfd keeps the GPS at 10 Hz (`hold`, renewed every
-    /// 10 s for 30 s); leaving lets it go back to the recorder's rate.
+    /// 10 s for 30 s); leaving lets it go back to the recorder's rate. The hold is also what
+    /// keeps an on-demand perfd running (services.toml: it exits 120 s after the last hold,
+    /// test or lap session). When perfd does not answer, the supervisor is asked to start it
+    /// (`start:perfd`; the shell runs as root, which the supervisor lets do anything), at most
+    /// every [`PERF_START_RETRY_MS`], and the hold is tried again every [`PERF_HOLD_RETRY_MS`].
     fn perf_hold(&mut self) {
         let on = matches!(self.screen(), Screen::Performance(_)) && self.screen_on;
         let now = self.now.mono_ms;
         match (on, self.perf_hold_at) {
             (true, Some(t)) if now.saturating_sub(t) < 10_000 => {}
             (true, _) => {
-                self.perf_hold_at = Some(now);
-                let _ = self.call(Service::Perfd, "hold shell 30");
+                if self.perf_hold_retry.is_some_and(|r| now < r) {
+                    return;
+                }
+                if self.call(Service::Perfd, "hold shell 30").is_ok() {
+                    self.perf_hold_at = Some(now);
+                    self.perf_hold_retry = None;
+                    return;
+                }
+                self.perf_hold_at = None;
+                self.perf_hold_retry = Some(now + PERF_HOLD_RETRY_MS);
+                if self
+                    .perf_start_at
+                    .is_none_or(|t| now.saturating_sub(t) >= PERF_START_RETRY_MS)
+                {
+                    self.perf_start_at = Some(now);
+                    let _ = self.call(Service::Supervisor, START_PERFD);
+                }
             }
             (false, Some(_)) => {
                 self.perf_hold_at = None;
                 let _ = self.call(Service::Perfd, "release shell");
             }
-            (false, None) => {}
+            (false, None) => self.perf_hold_retry = None,
         }
     }
 
