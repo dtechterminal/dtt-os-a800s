@@ -6,9 +6,17 @@
 //!
 //! ```text
 //! front  SNR pad 0 (IMX415) → VIF dev 0 chn 0 ═realtime═▶ VPE chn 0 ─port 0 (4K NV12)──▶ VENC 0 (H.265)
+//!                                                                   │                  └▶ VENC 6 (JPEG photo)
+//!                                                                   ├port 1 (1280×720)──▶ VENC 5 (JPEG large)
 //!                                                                   └port 2 (640×360)───▶ VENC 2 (H.265)
+//!                                                                                      └▶ VENC 4 (JPEG small)
 //! rear   SNR pad 1 (TP9950) → VIF dev 2 chn 8 (UYVY) ──▶ DIVP 1 (NV12, mirror) ─────────▶ VENC 1 (H.265)
+//!                                                                                      └▶ VENC 7 (JPEG)
 //! ```
+//!
+//! JPEG channels are bound but receive pictures only while a still is being taken
+//! ([`super::jpeg`]); VPE can feed one port to several encoders, as cardv does with its 4K
+//! port. A JPEG channel that fails to start costs stills only, never recording.
 //!
 //! The front IQ file (`/bootconfig/iqfile/imx415_api.bin`, the camera's own tuning) is loaded
 //! into the ISP once the VPE channel runs, as cardv does.
@@ -20,8 +28,8 @@ use std::path::PathBuf;
 use super::api::{Api, check};
 use super::types::{
     ChnPort, DivpChn, DivpPort, SnrPad, SnrPlane, SnrRes, SysWindow, VencAttr, VencAttrU, VencChn,
-    VencH26x, VencRc, VifDev, VifPadMux, VifPort, VpeChn, VpeParam, VpePort, bind, codec, intf,
-    module, pixfmt, rc, vif_work,
+    VencH26x, VencJpegAttr, VencRc, VifDev, VifPadMux, VifPort, VpeChn, VpeParam, VpePort, bind,
+    codec, intf, module, pixfmt, rc, vif_work,
 };
 use crate::hal::RateControl;
 
@@ -33,7 +41,20 @@ pub mod chn {
     pub const REAR_MAIN: u32 = 1;
     /// Front low-resolution.
     pub const FRONT_LOW: u32 = 2;
+    /// Front JPEG from the low-res port (small stills, thumbnails).
+    pub const JPEG_SMALL: u32 = 4;
+    /// Front JPEG from VPE port 1, 1280×720 (large stills).
+    pub const JPEG_LARGE: u32 = 5;
+    /// Front JPEG from the main port (photos at full size).
+    pub const JPEG_PHOTO: u32 = 6;
+    /// Rear JPEG from the rear DIVP output.
+    pub const JPEG_REAR: u32 = 7;
 }
+
+/// Size of the large-still port (VPE port 1).
+pub const LARGE: (u16, u16) = (1280, 720);
+/// JPEG quality (cardv: 50 for stills, 60 for thumbnails).
+const JPEG_QUALITY: u32 = 60;
 
 /// Rate control of one H.265 channel. All of it can change while recording
 /// (`MI_VENC_SetChnAttr` with the same size), see [`set_rate`].
@@ -230,6 +251,56 @@ fn h265_chn(w: u16, h: u16, r: &Rate) -> VencChn {
             },
         },
         rc: rc_of(r),
+    }
+}
+
+fn jpeg_chn(w: u16, h: u16, fps: u32) -> VencChn {
+    let (w, h) = (u32::from(w), u32::from(h));
+    let mut v = [0u32; 7];
+    v[..3].copy_from_slice(&[fps, 1, JPEG_QUALITY]);
+    VencChn {
+        attr: VencAttr {
+            codec: codec::JPEG,
+            u: VencAttrU {
+                jpeg: VencJpegAttr {
+                    max_w: w,
+                    max_h: h,
+                    // cardv: w×h/4 for 4K, w×h for 1080p; capped at its 2 MB.
+                    buf_size: (w * h).clamp(256 * 1024, 2 * 1024 * 1024),
+                    by_frame: 1,
+                    w,
+                    h,
+                    dcf_thumbs: 0,
+                    mark_per_row: 0,
+                },
+            },
+        },
+        rc: VencRc {
+            mode: rc::MJPEG_FIXQP,
+            v,
+            ext: std::ptr::null_mut(),
+        },
+    }
+}
+
+/// Creates a JPEG channel and binds `src` to it, without starting it (stills start and stop
+/// it, `jpeg.rs`). Errors are logged: a missing JPEG channel costs stills only.
+fn add_jpeg(a: &Api, chn: u32, src: ChnPort, w: u16, h: u16, fps: u32) {
+    let c = jpeg_chn(w, h, fps);
+    // SAFETY: valid attribute structure.
+    let r = check("MI_VENC_CreateChn (JPEG)", unsafe {
+        (a.MI_VENC_CreateChn)(chn, &c)
+    })
+    .and_then(|()| venc_port(a, chn))
+    .and_then(|dst| {
+        // SAFETY: valid ports.
+        check("MI_SYS_BindChnPort2 → JPEG", unsafe {
+            (a.MI_SYS_BindChnPort2)(&src, &dst, fps, fps, bind::FRAME_BASE, 0)
+        })
+    });
+    if let Err(e) = r {
+        eprintln!("recorderd: JPEG channel {chn}: {e}");
+        stop_venc(a, chn, src);
     }
 }
 
@@ -543,6 +614,35 @@ fn start_front_inner(a: &Api, cfg: &FrontConfig) -> io::Result<()> {
         }
         start_venc(a, venc, vpe_out(p), w, h, &r)?;
     }
+    // Stills: never fatal.
+    add_jpeg(
+        a,
+        chn::JPEG_PHOTO,
+        vpe_out(0),
+        cfg.width,
+        cfg.height,
+        cfg.fps,
+    );
+    if let Some((w, h, _)) = cfg.low {
+        add_jpeg(a, chn::JPEG_SMALL, vpe_out(2), w, h, cfg.fps);
+    }
+    let large = VpePort {
+        size: super::types::Size {
+            w: LARGE.0,
+            h: LARGE.1,
+        },
+        pixfmt: pixfmt::YUV420SP,
+        ..VpePort::default()
+    };
+    // SAFETY: valid structure, plain calls.
+    let port1 = unsafe {
+        check("MI_VPE_SetPortMode 1", (a.MI_VPE_SetPortMode)(0, 1, &large))
+            .and_then(|()| check("MI_VPE_EnablePort 1", (a.MI_VPE_EnablePort)(0, 1)))
+    };
+    match port1 {
+        Ok(()) => add_jpeg(a, chn::JPEG_LARGE, vpe_out(1), LARGE.0, LARGE.1, cfg.fps),
+        Err(e) => eprintln!("recorderd: large-still port: {e}"),
+    }
     Ok(())
 }
 
@@ -574,11 +674,15 @@ pub fn load_iq_when_ready(a: &Api, path: &std::path::Path) -> io::Result<u32> {
 
 /// Tears the front path down (errors ignored).
 pub fn stop_front(a: &Api) {
+    stop_venc(a, chn::JPEG_LARGE, vpe_out(1));
+    stop_venc(a, chn::JPEG_SMALL, vpe_out(2));
+    stop_venc(a, chn::JPEG_PHOTO, vpe_out(0));
     stop_venc(a, chn::FRONT_LOW, vpe_out(2));
     stop_venc(a, chn::FRONT_MAIN, vpe_out(0));
     // SAFETY: plain calls; failures only mean the object was not there.
     unsafe {
         (a.MI_VPE_DisablePort)(0, 2);
+        (a.MI_VPE_DisablePort)(0, 1);
         (a.MI_VPE_DisablePort)(0, 0);
         (a.MI_SYS_UnBindChnPort)(&FRONT_VIF, &FRONT_VPE_IN);
         (a.MI_VPE_StopChannel)(0);
@@ -635,12 +739,15 @@ fn start_rear_inner(a: &Api, cfg: &RearConfig) -> io::Result<()> {
             (a.MI_SYS_BindChnPort2)(&REAR_VIF, &divp, fps, fps, bind::FRAME_BASE, 0),
         )?;
     }
-    start_venc(a, chn::REAR_MAIN, divp, cfg.width, cfg.height, &cfg.main)
+    start_venc(a, chn::REAR_MAIN, divp, cfg.width, cfg.height, &cfg.main)?;
+    add_jpeg(a, chn::JPEG_REAR, divp, cfg.width, cfg.height, fps);
+    Ok(())
 }
 
 /// Tears the rear path down (errors ignored).
 pub fn stop_rear(a: &Api) {
     let divp = port(module::DIVP, 0, REAR_DIVP, 0);
+    stop_venc(a, chn::JPEG_REAR, divp);
     stop_venc(a, chn::REAR_MAIN, divp);
     // SAFETY: plain calls; failures only mean the object was not there.
     unsafe {

@@ -299,7 +299,7 @@ mod camera {
 
     use recorderd::engine::{Config, Engine, default_writer};
     use recorderd::hal::devices;
-    use recorderd::hal::sigmastar::{AiSource, Backend, BackendConfig, VencJpeg, audio};
+    use recorderd::hal::sigmastar::{AiSource, Backend, BackendConfig, audio};
     use recorderd::hal::sim::SystemClock;
     use recorderd::hal::{AudioSource, Clock, GpsPort, MotionSensor};
     use recorderd::ipc::{Ctx, Server, StillCache};
@@ -360,7 +360,7 @@ mod camera {
             cfg,
             Arc::new(CardStorage::new(&sd)),
             dyn_clock.clone(),
-            Box::new(VencJpeg),
+            Box::new(backend.jpeg()),
             Box::new(backend.control()),
         )?;
         // GPS: the mux on the UART (also serving perfd), recorderd one of its clients.

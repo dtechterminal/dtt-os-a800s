@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use dtt_core::media::Camera;
 
 use crate::hal::{
-    CameraTuning, Clock, EncoderControl, EncoderTuning, JpegEncoder, JpegSize, OverlayFrame,
-    StreamId, StreamKind, VideoSource,
+    CameraTuning, Clock, EncoderControl, EncoderTuning, OverlayFrame, StreamId, StreamKind,
+    VideoSource,
 };
 
 pub mod ab;
@@ -30,6 +30,7 @@ pub mod audio;
 pub mod dl;
 pub mod hwtest;
 pub mod isp;
+pub mod jpeg;
 pub mod osd;
 pub mod pipeline;
 pub mod probe;
@@ -38,6 +39,7 @@ pub mod types;
 pub mod venc;
 
 pub use audio::AiSource;
+pub use jpeg::VencJpeg;
 pub use pipeline::{FrontConfig, Rate, RearConfig};
 pub use venc::VencSource;
 
@@ -250,6 +252,11 @@ impl Backend {
             .collect()
     }
 
+    /// The engine's JPEG encoder (stills, thumbnails, photos).
+    pub fn jpeg(self: &Arc<Self>) -> VencJpeg {
+        VencJpeg(self.clone())
+    }
+
     /// The engine's encoder control.
     pub fn control(self: &Arc<Self>) -> VencControl {
         VencControl(self.clone())
@@ -265,18 +272,6 @@ impl Backend {
         pipeline::stop_front(self.api);
         // SAFETY: plain call, after every channel is gone.
         unsafe { (self.api.MI_SYS_Exit)() };
-    }
-}
-
-/// JPEG through a VENC channel in JPEG mode (not wired yet).
-pub struct VencJpeg;
-
-impl JpegEncoder for VencJpeg {
-    fn encode(&mut self, _camera: Camera, _size: JpegSize) -> io::Result<Vec<u8>> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "VENC JPEG is not implemented yet",
-        ))
     }
 }
 

@@ -3,7 +3,7 @@
 //! Brings up front and rear exactly as `recorderd run` does, writes every stream as raw
 //! Annex-B H.265 (`<out>/<stream>.h265`) for `seconds`, and reports frames, key frames, frame
 //! rate, bit rate, PTS spacing, process and system CPU, and the SoC and board temperatures.
-//! The microphone goes to `<out>/mic.pcm` (s16le, 16 kHz mono: `ffplay -f s16le -ar 16000
+//! At the end one still per size is taken (`still-*.jpg`). The microphone goes to `<out>/mic.pcm` (s16le, 16 kHz mono: `ffplay -f s16le -ar 16000
 //! -ch_layout mono mic.pcm`). Then tears everything down. cardv must not be running.
 
 use std::fs::File;
@@ -151,6 +151,30 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
     let (t1, i1) = cpu_jiffies();
     let u1 = crate::sys::usage();
     let mono_now = clock.mono_us();
+    // One still per size and camera, as the engine would ask (`<out>/still-*.jpg`).
+    let mut stills = Vec::new();
+    {
+        use crate::hal::{JpegEncoder as _, JpegSize};
+        use dtt_core::media::Camera;
+        let mut j = backend.jpeg();
+        for (cam, size) in [
+            (Camera::Front, JpegSize::Thumb),
+            (Camera::Front, JpegSize::Large),
+            (Camera::Front, JpegSize::Photo),
+            (Camera::Rear, JpegSize::Small),
+        ] {
+            let t = Instant::now();
+            let name = format!("still-{cam:?}-{size:?}.jpg").to_lowercase();
+            let r = j.encode(cam, size);
+            stills.push(match r {
+                Ok(b) => {
+                    std::fs::write(out.join(&name), &b)?;
+                    json!({"file": name, "bytes": b.len(), "ms": t.elapsed().as_millis() as u64})
+                }
+                Err(e) => json!({"file": name, "error": e.to_string()}),
+            });
+        }
+    }
     stop.store(true, Ordering::Relaxed);
     let mut errors = Vec::new();
     for t in threads {
@@ -208,6 +232,7 @@ pub fn run(cfg: BackendConfig, seconds: u64, out: &Path) -> io::Result<Value> {
         "errors": errors,
         "streams": streams,
         "mic": mic,
+        "stills": stills,
         "system_cpu_pct": (busy * 1000.0).round() / 10.0,
         "process_cpu_pct_of_one_core": (proc_cpu / wall * 1000.0).round() / 10.0,
         "max_rss_mib": (u1.max_rss_bytes as f64 / 1048576.0 * 10.0).round() / 10.0,

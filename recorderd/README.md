@@ -308,7 +308,7 @@ sentinel-filled buffers) and by first light:
 | `DivpChn` / `DivpPort` | 32 / 16 | rear scaler |
 | `VencChn` (`VencAttr` 40 + `VencRc` 36) | 76 | H.265 CBR/VBR/AVBR layouts |
 | `VencStream` / `VencPack` / `VencStat` | 64 / 168 / 40 | packets read with `GetFd` + `poll` |
-| `VencJpegParam` | 136 | not used yet |
+| `VencJpegAttr` (in `VencAttr`) / `VencJpegParam` | 32 / 136 | JPEG channels: fixed quality 60 |
 | `IspExpoLimit` | 32 | AE limits |
 | `AiAttr` | 44 | cardv's live attributes (`mi-probe`); the frame structure is picked at run time (Audio) |
 | `RgnAttr` / `RgnBitmap` / `RgnChnAttr` / `RgnPalette` | 16 / 16 / 40 / 1024 | burn-in; **not yet checked on the camera** |
@@ -321,6 +321,13 @@ main (VENC 0) and port 2 low-res (VENC 2). The front must start first (its real-
 pipe 0; rear first gives "_mi_vif_GetFreePipeId: chn0, need use pipe 0"). The IQ file
 (`/bootconfig/iqfile/imx415_api.bin`) loads once the ISP has processed frames
 (`load_iq_when_ready`). Rear: SNR 1 (TP9950) → VIF dev 2 chn 8 → DIVP chn 1 → VENC 1.
+
+**Stills** (`jpeg.rs`), after cardv's JPEG channels (it has four, quality 50–60): VENC 4 on
+the 640×360 port (small stills and clip thumbnails; thumbnails are not scaled further), VENC 5
+on VPE port 1 at 1280×720 (large stills), VENC 6 on the 4K port (photos, with the burn-in), VENC
+7 on the rear DIVP output (every rear size, 1080p). Each is bound but only receives pictures
+while a still is taken (start, one picture, stop; 1.5 s deadline). A JPEG channel that fails
+costs stills only. `hw-test` takes one of each. Not yet run on the camera.
 
 **First light** (bench, 19 Dec, run7–run13 in `~/a800s-dtt-build/recorderd-hw/`): front 4K
 H.265 at 29.9–30 fps and about 36 Mbit/s, low-res 0.65–0.8 Mbit/s, 603 frames each decoded
