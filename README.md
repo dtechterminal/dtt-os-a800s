@@ -1,32 +1,362 @@
-# DTT OS for the 70mai A800S
+<div align="center">
 
-Our own firmware and companion app for the 70mai A800S dash cam (A800S-1 with the rear camera): everything above the bootloader is ours, with no 70mai account, no cloud and no telemetry. The plan is [docs/PLAN.md](docs/PLAN.md), the decision register is [docs/DECISIONS.md](docs/DECISIONS.md), and shared identifiers are in [docs/CONTRACTS.md](docs/CONTRACTS.md).
+<img src="docs/images/icon.svg" width="96" height="96" alt="DTT app icon">
 
-DTT OS is an independent project. It is not made, endorsed or supported by 70mai or SigmaStar. "70mai" and "A800S" are their owners' trademarks and are used here only to say which camera DTT OS runs on. This repository holds no 70mai firmware images, binaries, logos or artwork; the first install is built from the camera owner's own 70mai firmware file.
+# DTT OS
 
-| Dir | Plan section | What | Status |
-|---|---|---|---|
-| `camweb/` | §5 | Local API and web UI, served by the camera (Rust, static ARMv7 musl binary, D3). Talks to the stock recorder today; to `recorderd` from Phase 2. | Ported from Go at parity (199 endpoint checks and live fMP4 byte-identical, also on emulated ARMv7); v1 API on `dtt-core` (pairing, signed requests, events socket; Phase 2 features reported absent); 40 tests. Not yet run on real hardware. |
-| `design/` | §7 | UI design: the Claude Design canvas (link and working copies) and the first draft. | Draft 3 under review. |
-| `docs/research/` | §2 | What the stock firmware does, with evidence: hardware, recovery, heat limits, radios. | Current for firmware 2.2.31ww. |
-| `core/` | §5, D12 | Shared Rust library (`dtt-core`): v1 signing and verification, SPAKE2 pairing, media names, events, Incident packs, a blocking API client, Kotlin bindings (UniFFI) and Android builds. | 41 tests incl. every contract vector. |
-| `app/` | §6, §7, D12 | Android app (Kotlin, Compose, Material 3 Expressive): Draft 3 screens, connection layer (CDM, pinned-BSSID Wi-Fi, foreground service, tile, widget), Android Auto session; real camera via `dtt-core`, simulated camera for development. | 67 tests, lint clean. Not yet run on a phone. |
-| `spikes/connect/` | §6, §10 | Throwaway Android app that checks two things on the owner's phones: whether pairing lets later connections skip the prompt (CDM), and whether the phone can stay on its own Wi-Fi at the same time (STA+STA). | Builds (latest stable toolchain, 70 logic checks pass). Not yet run on a phone. |
-| `docs/PHASE0.md`, `tools/phase0/` | §9, §10 | Phase 0 checklist for the owner. A read-only collection script for the camera (backup, system facts, budget sampling; refuses to run if it contains a flash-writing command) and a computer-side helper to verify the backup and summarise the samples. | Host tools in Rust (`phase0-host`); 17 tests pass against a fake camera (sh, dash, busybox 1.36). Not yet run on the camera (busybox 1.20). |
-| `shell/` | §5, UI-12 | Camera display UI on the 896×512 screen: driving view with rear picture, menus, QR pairing and approval, paired phones, alerts. Simulator writes PNGs. | 35 tests; static ARMv7 build 1.6 MB, peak heap about 2.7 MB. Key codes, display format and backlight wait for Phase 0. |
-| `powerd/` | §5, D18 | Temperatures, battery, ACC and parking, heat steps, watchdog, clean shutdown with a handshake to other services; state on `/tmp/powerd.sock`. Never turns the rear camera off. | 20 tests; static ARMv7 build 0.5 MB. Power-chip sysfs paths wait for Phase 0 (`powerd probe`). |
-| `netd/` | §5, §11 | Network daemon: hotspot (WPA2 CCMP, WPA3 where supported, never open), home Wi-Fi, mDNS `dashcam.local`, S1 firewall rules; JSON-lines socket for camweb. Includes the Phase 1 stopgap for 350d (off unless `dtt-net/ENABLE`). | 55 tests (also on emulated ARMv7); static ARMv7 build 0.6 MB; firewall rules load in real iptables. Needs Phase 0 network facts. |
-| `recorderd/` | §5, D18, S11 | Recorder: power-safe fragmented MP4, loop storage, events, Incident hashing, hash-chained activity log; `/tmp/recorderd.sock` for camweb (framed) and shell (lines); powerd shutdown handshake. Never turns the rear camera off. | 28 tests, including a power cut at every offset class; static ARMv7 build 1.07 MB. Simulated hardware only: the SigmaStar backend waits for SDK headers. |
-| `updater/`, `supervisor/`, `os/` | §4, §5, §8, S13 | Signed A/B updates (Ed25519, anti-rollback counter, zstd deltas, refuses the boot chain in code); `dtt-supervisor` under busybox init; Buildroot 2026.11 image with no telnet, SSH or flash tools. CI workflows and `deny.toml`. | 52 tests; image builds (slot 6.65 MiB with netd). Partition layout waits for Phase 0. |
-| `tools/testkit/` | §9, §11 | Camera test kit for the owner: camweb (real mode, no settings or actions, voice) and the netd stopgap (off) run from the SD card on stock + 350d, writing no flash; plus the Phase 1 slot image, marked not for flashing until Phase 0 passes. Output in `out/camera-test-kit/` (git-ignored). | Built; smoke test passes under the camera's own busybox 1.20.2 and 350d autorun hook (emulated ARMv7). Not yet run on the camera. |
-| `tools/firmware/` | §2 | `fwtool` (Rust): firmware split and ARM disassembly helpers used for the research. | Working; output matches the former Python scripts on real images. |
+**Open firmware and an Android app for the 70mai A800S dash cam: no account, no cloud, no telemetry.**
 
+[![rust](https://github.com/dtechterminal/dtt-os-a800s/actions/workflows/rust.yml/badge.svg)](https://github.com/dtechterminal/dtt-os-a800s/actions/workflows/rust.yml)
+[![android](https://github.com/dtechterminal/dtt-os-a800s/actions/workflows/android.yml/badge.svg)](https://github.com/dtechterminal/dtt-os-a800s/actions/workflows/android.yml)
+[![release](https://github.com/dtechterminal/dtt-os-a800s/actions/workflows/release.yml/badge.svg)](https://github.com/dtechterminal/dtt-os-a800s/actions/workflows/release.yml)
+[![latest release](https://img.shields.io/github/v/release/dtechterminal/dtt-os-a800s?sort=semver&display_name=tag)](https://github.com/dtechterminal/dtt-os-a800s/releases/latest)
+[![licence: MIT OR Apache-2.0](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue)](#licence)
+<br>
+[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-b7410e?logo=rust)](rust-toolchain.toml)
+[![Kotlin 2.5.0](https://img.shields.io/badge/Kotlin-2.5.0-7f52ff?logo=kotlin&logoColor=white)](app/gradle/libs.versions.toml)
+[![Android 10+](https://img.shields.io/badge/Android-10%2B%20·%20target%20API%2037-3ddc84?logo=android&logoColor=white)](app/README.md)
+[![Android Auto](https://img.shields.io/badge/Android%20Auto-Car%20App%20Library%201.8-4285f4)](app/README.md#android-auto)
 
+</div>
 
-Rules for everyone working here:
-- Never write the boot chain (IPL, IPL_CUST, UBOOT, CIS). It holds the SD-card recovery.
-- Agents never flash a camera. The owner flashes, by SD card or the lab path.
-- Never commit 70mai firmware images or extracted vendor files (`.gitignore` blocks the usual names).
-- Do not reverse-engineer or reuse the official 70mai app's signing (BanyacKey native library) or forge 70mai API or device signatures. Our app talks only to our own API.
-- Each component lives in its own top-level directory with a README stating status, how to build, how to test, and the evidence.
-- Licences: MIT, Apache or BSD dependencies only, unless the owner approves otherwise. Approved exceptions: UniFFI (MPL-2.0, D13).
+> [!WARNING]
+> **Unofficial firmware, use at your own risk.** DTT OS is an independent project. It is not made,
+> endorsed or supported by 70mai or SigmaStar, and installing it may void your warranty. It never writes the
+> camera's bootloader, so the stock SD-card update can always [put the original firmware
+> back](#going-back-to-stock), but you are responsible for your camera and for anything it records.
+
+DTT OS replaces everything on the camera above the bootloader with our own system, written in Rust,
+and pairs it with a Material 3 Expressive Android app that talks only to the camera, over the camera's
+own Wi-Fi. Your clips stay on your SD card and your phone. Nothing is sent anywhere else.
+
+It runs on the **A800S-1** (front 4K camera with the rear camera) on stock firmware 2.2.31ww. It is
+early software: see [Status](#status) for what has run on a real camera and what has only run in
+simulation.
+
+## Contents
+
+- [Features](#features)
+- [Screenshots](#screenshots)
+- [Install](#install)
+- [Build from source](#build-from-source)
+- [Project layout](#project-layout)
+- [Documentation](#documentation)
+- [Status](#status)
+- [Contributing and reporting problems](#contributing-and-reporting-problems)
+- [Licence](#licence)
+- [Trademarks](#trademarks)
+
+## Features
+
+### 🎥 Recording you can trust
+- **`recorderd`**, our own recorder: front 4K H.265 and rear 1080p H.265 into power-safe
+  fragmented MP4, so a power cut loses at most the last half-second fragment, never the clip.
+- Loop recording, impact detection with locked **Event** clips, parking guard, and a
+  hash-chained activity log of deletes, formats and settings changes.
+- **Incident packs:** event clips are hashed as they are written and signed by the camera, so you
+  can show later that a clip was not edited.
+- The rear camera never turns off on its own: not for heat, parking, space or power.
+- Every image carries both recorders; the stock recorder stays the default while `recorderd` is
+  validated on the camera ([recorderd/README.md](recorderd/README.md)).
+
+### 📡 Live view on the phone
+- A still picture every few seconds on Home, live video on a tap: the camera's own low-resolution
+  stream, repackaged and never re-encoded, so recording always wins.
+- Front and rear, full screen, picture-in-picture, and *Photo*, *Lock clip* and *Mic* buttons.
+- The phone joins the camera's Wi-Fi **only for this app**: it keeps its own internet, and the
+  camera never shows up as your Wi-Fi network.
+
+### 🚗 Android Auto
+- **A800S live**: live video beside Google Maps or in full screen, parked or driving.
+- **A800S rear**: the rear camera as live artwork on the media card, with recent events.
+- The app connects by itself when your car's Bluetooth or Android Auto connects
+  ([app/README.md › Android Auto](app/README.md#android-auto)).
+
+### ⏱️ Performance timing
+- 0–100 km/h, 0–60 mph, rolling 80–120 km/h, ⅛ and ¼ mile with trap speed, 100–0 km/h braking with
+  stopping distance, and lap timing against a reference lap.
+- Timed from the camera's GPS and accelerometer, with the road grade of every run, graphs, a share
+  card, and CSV/VBO export. Also on the camera's own screen ([perf/README.md](perf/README.md)).
+
+### 🚨 Speed-camera alerts in English and Hindi
+- The camera speaks through its own speaker, early enough to slow down gently, then at 200, 100 and
+  10 m, and shows the distance on screen. Your music and your car's audio are never touched.
+- The phone keeps the list current (India: [netbus.in](https://netbus.in) plus OpenStreetMap) and
+  sends it to the camera only when it changes ([speedcam/README.md](speedcam/README.md),
+  [voice/README.md](voice/README.md)).
+
+### 🗺️ Trips and GPS
+- Trips, distance and hard braking, worked out **on your phone** from the camera's GPS logs, on
+  OpenStreetMap maps.
+- Every clip shows where it was recorded and how fast you were going.
+
+### 🔒 Private by design, paired in seconds
+- No account, no cloud, no telemetry, no 70mai app.
+- Pair once: scan the QR code on the camera's screen, press **Allow** on the camera, done.
+  SPAKE2 pairing, signed requests, a per-camera WPA2 passphrase, and a *Paired phones* list with
+  per-phone removal and *Forget all*.
+- Telnet, shared SSH keys and the stock network services are gone; the firewall leaves only our API
+  reachable on the hotspot.
+
+### 🔄 Updates from GitHub Releases
+- The app checks this repository's [Releases](https://github.com/dtechterminal/dtt-os-a800s/releases)
+  once a day, updates itself, and installs camera updates over Wi-Fi.
+- Camera packages are Ed25519-signed with an anti-rollback counter; APKs are checked against their
+  SHA-256 and signing certificate before they are offered ([RELEASING.md](RELEASING.md)).
+
+## Screenshots
+
+### On the camera
+
+The camera's own 896×512 screen, rendered by the `shell` simulator
+([shell/README.md](shell/README.md); all screens in [`shell/screens/`](shell/screens/)).
+
+<table>
+  <tr>
+    <td><img src="shell/screens/09-stopped-live.png" width="280" alt="Stopped: live picture with Photo, Save, Mic and Menu"></td>
+    <td><img src="shell/screens/51a-moving-speed-speedcam.png" width="280" alt="Driving: speed with a speed camera 100 m ahead"></td>
+    <td><img src="shell/screens/04-saved.png" width="280" alt="Saved: the current clip is locked"></td>
+  </tr>
+  <tr>
+    <td align="center">Stopped, live picture</td>
+    <td align="center">Speed camera ahead</td>
+    <td align="center">Clip saved</td>
+  </tr>
+  <tr>
+    <td><img src="shell/screens/32-approval.png" width="280" alt="Pairing: allow this phone?"></td>
+    <td><img src="shell/screens/perf-06-result.png" width="280" alt="Performance: 0–100 km/h in 6.2 s"></td>
+    <td><img src="shell/screens/20-menu.png" width="280" alt="Menu: camera, phone and device"></td>
+  </tr>
+  <tr>
+    <td align="center">Approve a new phone</td>
+    <td align="center">0–100 km/h result</td>
+    <td align="center">Menu</td>
+  </tr>
+</table>
+
+### Phone app
+
+Taken on an Android emulator against the app's simulated camera (pictures labelled SIMULATED,
+synthetic trips). They follow your GitHub theme; [docs/images/README.md](docs/images/README.md)
+says how they are made.
+
+<table>
+  <tr>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/pair-done-dark.png"><img src="docs/images/app/pair-done-light.png" width="200" alt="Paired"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/home-dark.png"><img src="docs/images/app/home-light.png" width="200" alt="Home with live view"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/library-dark.png"><img src="docs/images/app/library-light.png" width="200" alt="Library"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/player-dark.png"><img src="docs/images/app/player-light.png" width="200" alt="Clip player with map"></picture></td>
+  </tr>
+  <tr>
+    <td align="center">Paired</td>
+    <td align="center">Home, live view</td>
+    <td align="center">Library</td>
+    <td align="center">Clip player</td>
+  </tr>
+  <tr>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/perf-armed-dark.png"><img src="docs/images/app/perf-armed-light.png" width="200" alt="Performance, armed"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/perf-result-dark.png"><img src="docs/images/app/perf-result-light.png" width="200" alt="0–100 km/h result"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/trips-dark.png"><img src="docs/images/app/trips-light.png" width="200" alt="Trips"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/health-dark.png"><img src="docs/images/app/health-light.png" width="200" alt="Device health"></picture></td>
+  </tr>
+  <tr>
+    <td align="center">Performance, armed</td>
+    <td align="center">0–100 km/h result</td>
+    <td align="center">Trips</td>
+    <td align="center">Device health</td>
+  </tr>
+  <tr>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/settings-dark.png"><img src="docs/images/app/settings-light.png" width="200" alt="Settings"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/speedcams-dark.png"><img src="docs/images/app/speedcams-light.png" width="200" alt="Speed-camera settings"></picture></td>
+    <td colspan="2" align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app/widget-dark.png"><img src="docs/images/app/widget-light.png" width="200" alt="Home-screen widget"></picture></td>
+  </tr>
+  <tr>
+    <td align="center">Settings</td>
+    <td align="center">Speed cameras</td>
+    <td colspan="2" align="center">Home-screen widget</td>
+  </tr>
+</table>
+
+<!-- Android Auto: no screenshots yet. The emulator image here only has the Android Auto stub, so
+     the Desktop Head Unit cannot connect; app/README.md "Desktop Head Unit" has the steps on a phone. -->
+
+## Install
+
+Two parts: DTT OS goes onto the camera **once by SD card**; after that the app keeps both itself and
+the camera up to date from this repository's [GitHub Releases](https://github.com/dtechterminal/dtt-os-a800s/releases).
+
+> [!IMPORTANT]
+> Read [Going back to stock](#going-back-to-stock) first, and keep the official firmware file. The
+> camera only installs an SD-card update on **DC power** (car or USB power, not the battery alone).
+> Don't cut power while the update runs.
+
+### 1. First install, by SD card
+
+You need the camera on stock firmware **2.2.31ww**, a microSD card, and **your own copy of the official
+2.2.31ww update file** (`FW_DR2800.bin`, downloaded from 70mai). DTT OS never distributes 70mai files:
+the installer builds the SD image from your copy, keeping only the stock kernel and the media drivers
+our recorder still needs, and tells you whether your file is the supported stock image.
+
+```sh
+# The slot image is a release asset: dtt-os-X.Y.Z-slot.img (see RELEASING.md for every asset).
+cargo run --release -p dtt-fwpack -- vendor FW_DR2800.stock.bin out/
+cargo run --release -p dtt-fwpack -- pack --stock FW_DR2800.stock.bin \
+    --slot dtt-os-X.Y.Z-slot.img --vendor out/vendor.sqfs -o FW_DR2800.bin
+cargo run --release -p dtt-fwpack -- check FW_DR2800.bin
+```
+
+Then:
+
+1. Copy the new `FW_DR2800.bin` to the root of the card, and nothing else of ours.
+2. Put the card in the camera and power it from DC. The bootloader installs the image and restarts.
+3. When the camera records again, take the card out and delete `FW_DR2800.bin` from it.
+
+The image writes only the kernel, our system and the vendor image; it never writes IPL, IPL_CUST,
+UBOOT, CIS or the factory data. [tools/fwpack/README.md](tools/fwpack/README.md) has the details and
+a browser build of the same packer.
+
+### 2. The app
+
+Install **both** APKs from the [latest release](https://github.com/dtechterminal/dtt-os-a800s/releases/latest)
+(Android 10 or newer): `dtt-a800s-full-X.Y.Z.apk` (the app) and `dtt-a800s-live-X.Y.Z.apk` (the
+Android Auto live view). Open **DTT**, scan the QR code the camera shows under *Menu › Phone › Pair a
+phone*, and press **Allow** on the camera.
+
+The apps are distributed on GitHub only, never on Google Play. In a real car, Android Auto lists
+sideloaded apps only with its developer setting **Unknown sources** turned on
+([app/README.md › Distribution and set-up](app/README.md#distribution-and-set-up)).
+
+### 3. Updates
+
+Nothing to do: the app checks the latest release once a day (or *Check now*), installs its own update
+after checking the APK's SHA-256 and signing certificate, and offers the camera update when you are
+connected. The camera verifies the package's signature and its anti-rollback counter before it
+installs, and goes back to the previous version if the new one doesn't start.
+
+### Going back to stock
+
+The camera's bootloader is never modified, so its own recovery always works:
+
+1. Put the **official** `FW_DR2800.bin` and an empty file named `FORCEUPD.txt` on the root of the card.
+2. Power the camera from DC and let the stock update run. It rewrites the whole firmware and resets
+   the camera's settings.
+3. When it records again, delete both files from the card. Uninstall the DTT apps from your phone.
+
+The stock update path is documented with evidence in [docs/PLAN.md §8](docs/PLAN.md#8-recovery) and
+[docs/research/a800s-firmware.md](docs/research/a800s-firmware.md).
+
+## Build from source
+
+Toolchains: Rust from [`rust-toolchain.toml`](rust-toolchain.toml) (installed by rustup), JDK 17 and
+the Android SDK for the app, NDK 30 and `cargo-ndk` for the app's native library, Docker for the
+camera image. [docs/research/toolchain.md](docs/research/toolchain.md) lists the versions.
+
+```sh
+git clone https://github.com/dtechterminal/dtt-os-a800s && cd dtt-os-a800s
+
+cargo test --workspace                                   # every Rust component, on the host
+cargo run -p shell --bin shell-sim -- shell/sim/screens.script /tmp/screens   # camera screens as PNG
+os/build.sh                                              # the camera image (Buildroot in Docker)
+
+cd app
+./gradlew :core-bridge:buildCore assembleDebug           # the app, on a simulated camera
+./gradlew assembleDebug -Pdtt.camera=core                # the app, for a real camera
+```
+
+The debug app runs entirely against a simulated camera on an emulator: live pictures, clips, trips,
+pairing and updates included ([app/README.md › Build](app/README.md#build)).
+
+## Project layout
+
+| Directory | What |
+|---|---|
+| [`recorderd/`](recorderd/) | The recorder: front and rear capture, power-safe clips, events, Incident hashing |
+| [`camweb/`](camweb/) | The camera's local API and web UI, the only thing reachable on its hotspot |
+| [`shell/`](shell/) | The camera's display UI and its simulator ([`shell/screens/`](shell/screens/)) |
+| [`powerd/`](powerd/), [`netd/`](netd/) | Power, heat, ignition and parking; Wi-Fi hotspot, home Wi-Fi and firewall |
+| [`perf/`](perf/), [`speedcam/`](speedcam/), [`voice/`](voice/) | Performance timing, speed-camera alerts, voice prompts (English, Hindi) |
+| [`updater/`](updater/), [`supervisor/`](supervisor/) | Signed updates with anti-rollback; service supervision |
+| [`dtt/`](dtt/) | The single static binary that holds the camera daemons |
+| [`core/`](core/) | Shared Rust library: API client, pairing, signing, clip and GPS parsing; Kotlin bindings |
+| [`app/`](app/) | The Android app (Kotlin, Jetpack Compose), widget, Quick Settings tile and Android Auto |
+| [`os/`](os/) | The Buildroot image: init, configuration, no telnet, SSH or flash tools |
+| [`stockbridge/`](stockbridge/) | Phase 1 bridge between our display and the stock recorder |
+| [`contracts/`](contracts/) | Shared identifiers and test vectors ([docs/CONTRACTS.md](docs/CONTRACTS.md)) |
+| [`tools/`](tools/) | SD image packer, release tools, emulator, benchmarks, firmware research helpers, screenshots |
+| [`docs/`](docs/) | Plan, decisions, API, research and test records |
+| [`design/`](design/), [`spikes/`](spikes/) | Design notes; throwaway experiments |
+
+## Documentation
+
+| Document | What |
+|---|---|
+| [docs/PLAN.md](docs/PLAN.md) | Goals, hardware, components, phases and security model |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Every decision, with its date and reason |
+| [docs/API.md](docs/API.md) | The camera's local API (v1) |
+| [docs/CONTRACTS.md](docs/CONTRACTS.md) | Identifiers, file names and formats shared by camera and app |
+| [RELEASING.md](RELEASING.md) | How releases are built, signed and found by the app |
+| [docs/research/](docs/research/) | What the stock firmware does, with evidence |
+| [docs/BOOT-TIERS.md](docs/BOOT-TIERS.md) | Boot order and timing on the camera |
+| [docs/RECORDERD-VALIDATION.md](docs/RECORDERD-VALIDATION.md) | How `recorderd` is validated before it becomes the default |
+| [docs/PERFORMANCE-PARITY.md](docs/PERFORMANCE-PARITY.md) | Performance mode against dedicated timers |
+| [docs/CAMERA-ISSUES.md](docs/CAMERA-ISSUES.md) | Issues found on the camera, and their fixes |
+| [docs/PHASE0.md](docs/PHASE0.md) | The read-only groundwork: backup, measurements, recovery test |
+| [app/README.md](app/README.md) | The Android app in depth, including Android Auto and the Desktop Head Unit |
+| [docs/images/README.md](docs/images/README.md) | How the screenshots in this README are made |
+
+Each component's own README states its status, how to build and test it, and the evidence.
+
+## Status
+
+| Part | State |
+|---|---|
+| Camera system (Phase 1) | Boots on a real camera from SD-card images: our init, Wi-Fi, API and display; the stock recorder records |
+| `recorderd` (Phase 2) | In every image behind a switch; front 4K and rear 1080p capture work on the camera; validation continues |
+| Android app | Tested end to end against a real camera on a phone, and against the simulated camera on an emulator |
+| Android Auto | Runs in the Desktop Head Unit against the simulated camera |
+| Updates and releases | Signing, packages and the release workflow are built and tested; over-the-air camera updates are still to be proven on a camera. Real releases start at 0.1.0 |
+
+<!-- TODO(owner): refresh this table at each release. -->
+
+## Contributing and reporting problems
+
+Bug reports, measurements from your own camera and pull requests are welcome.
+
+- **Something wrong?** Open an [issue](https://github.com/dtechterminal/dtt-os-a800s/issues/new/choose).
+  Issue templates (`.github/ISSUE_TEMPLATE/`) and a *Report a problem* screen in the app, which
+  collects the diagnostics described in `docs/DIAGNOSTICS.md`, are on their way.
+- **Before you attach anything:** clips, GPS logs and screenshots can show where you live and drive,
+  number plates, and your camera's Wi-Fi name. Never post a pairing code or Wi-Fi passphrase.
+- **Code:** each component's README says how to build and test it; CI runs `cargo fmt`, `clippy`,
+  tests, `cargo deny` and `cargo audit` for Rust, and the unit tests and lint for the app.
+  Dependencies must be MIT, Apache-2.0 or BSD licensed (exceptions are listed in
+  [docs/DECISIONS.md](docs/DECISIONS.md)).
+- **Ground rules:** never write the camera's boot chain (IPL, IPL_CUST, UBOOT, CIS); never commit
+  70mai firmware images or files extracted from them; never reverse-engineer or reuse the official
+  70mai app's signing. Our app talks only to our own API.
+
+## Licence
+
+DTT OS is dual-licensed under [MIT](LICENSE-MIT) **or** [Apache-2.0](LICENSE-APACHE), at your
+option. Unless you say otherwise, any contribution you submit is licensed the same way.
+
+Third-party material keeps its own licence:
+
+| Material | Licence |
+|---|---|
+| Fonts: Google Sans and Google Sans Flex (app and camera screen), Roboto (camera screen) | SIL Open Font License 1.1; Roboto Apache-2.0 (texts in `shell/assets/fonts/` and the app's `assets/licenses/`) |
+| Voice clips, rendered with Kokoro-82M | Apache-2.0 ([voice/README.md](voice/README.md)) |
+| Map styles (`@versatiles/style`) and map data | MIT with CC0 metadata; map data © OpenStreetMap contributors, ODbL |
+| GPL and other open-source components of the firmware image (Buildroot userland) | Their own licences, listed per release in `dtt-os-X.Y.Z-legal-manifest.csv`; their source archives are to be attached to each release |
+| Rust and Android dependencies | MIT, Apache-2.0 or BSD, with the exceptions in [docs/DECISIONS.md](docs/DECISIONS.md) (UniFFI, MPL-2.0) and [app/README.md › Licences](app/README.md#licences) |
+
+<!-- TODO(owner): release.yml publishes the legal manifest but not yet the sources
+     (Buildroot `make legal-info` sources); attach them to each release so the row above holds. -->
+
+## Trademarks
+
+DTT OS is an independent project. It is not made, endorsed or supported by 70mai or SigmaStar.
+"70mai" and "A800S" are their owners' trademarks and are used here only to say which camera DTT OS
+runs on. This repository holds no 70mai firmware images, binaries, logos or artwork; the first
+install is built from the camera owner's own 70mai firmware file. The camera pictures in the app
+and in these screenshots are our own 3D render.
