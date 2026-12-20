@@ -89,6 +89,9 @@ pub struct Fakes {
     /// `unsupported` in recorderd's own error format, as recorderd does for the rear until it
     /// is traced.
     pub unsupported: Vec<&'static str>,
+    /// Layouts recorderd refuses for now (`video` answers `unavailable`): the rear full screen
+    /// while the rear camera restarts or its preview failed (`run --display-rear`).
+    pub unavailable: Vec<&'static str>,
     /// Mic state.
     pub mic: bool,
     /// camweb's clip watermark (the DTT OS logo).
@@ -132,6 +135,7 @@ impl Default for Fakes {
             video: VideoLayout::Off,
             no_display: false,
             unsupported: Vec::new(),
+            unavailable: Vec::new(),
             mic: true,
             watermark: true,
             powerd: json!({"parking.enabled": true, "parking.delay_s": 300, "parking.max_h": 24,
@@ -362,6 +366,9 @@ impl Fakes {
             }
             (Service::Recorderd, "video") if arg.is_some_and(|a| self.unsupported.contains(&a)) => {
                 json!({"error": {"code": "unsupported", "message": "display: not yet traced"}})
+            }
+            (Service::Recorderd, "video") if arg.is_some_and(|a| self.unavailable.contains(&a)) => {
+                json!({"error": {"code": "unavailable", "message": "rear preview not running"}})
             }
             (Service::Recorderd, "video") => {
                 self.video = match arg {

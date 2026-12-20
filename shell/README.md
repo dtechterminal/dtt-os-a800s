@@ -71,8 +71,12 @@ video layer is on only while the viewer is. Two layout switches per look (`rear`
 When S10's hold key is K1 (`forget_all_key`), the hold stays S10's. The inset in Live view stays
 off (`REAR_INSET_CHECKED`) until the rear picture is checked in the car (V17).
 
-A recorder that cannot show the rear (recorderd answers `video rear` with `unsupported` until
-the rear is traced, RECORDERD-VALIDATION G2) does not cost the live picture: the shell goes
+recorderd shows the rear full screen when it runs with `--display-rear` (`display_rear=on` in
+`/data/recorder`, recorderd/README.md "Rear full screen on the camera display"); a refusal of
+`video rear` for a while (`unavailable`: the rear camera restarting, its preview failed), at the
+viewer or at a supervisor poll, closes the viewer to the front with `no picture` and never
+takes the front picture away. A recorder that cannot show the rear (recorderd without
+`--display-rear` answers `video rear` with `unsupported`) does not cost the live picture: the shell goes
 straight back to the front layout, says `not available yet` under PHOTO, and does not ask for
 the rear again until the recorder changes; Aim drops its REAR key. Likewise an `unsupported`
 inset layout (`front+rear`, `front+rear-high`) falls back to `front`, also when the refusal comes

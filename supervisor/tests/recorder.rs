@@ -529,6 +529,52 @@ fn recorderd_wrapper_takes_a_folder_quota() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// dtt-recorderd passes `--display-rear` (the rear full screen) only for `display_rear=on` in
+/// /data/recorder: off by default, so a bad rear preview cannot freeze the panel unasked.
+#[test]
+fn recorderd_wrapper_takes_the_rear_display_switch() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let start = script.find("REAR=\n").unwrap();
+    let end = script
+        .find("echo \"recorderd: [$(up) s] recording into")
+        .unwrap();
+    let part = &script[start..end];
+    assert!(script.contains("--display $REAR --ready-file"));
+    let dir = std::env::temp_dir().join(format!("recorderd-rear-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sw = dir.join("recorder");
+    let cases = [
+        ("recorder=recorderd\ndisplay_rear=on\n", "--display-rear"),
+        ("display_rear = on \n", "--display-rear"),
+        ("display_rear=on\ndisplay_rear=off\n", ""),
+        ("display_rear=1\n", ""),
+        ("recorder=recorderd\n", ""),
+    ];
+    for (text, want) in cases {
+        std::fs::write(&sw, text).unwrap();
+        let prog = format!("SWITCH='{}'\n{part}echo \"=$REAR\"\n", sw.display());
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let got = stdout.lines().last().unwrap_or("").trim_start_matches('=');
+        assert_eq!(got, want, "{text:?}: {stdout}");
+    }
+    // No switch file: off.
+    let prog = format!("SWITCH='{}/none'\n{part}echo \"=$REAR\"\n", dir.display());
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&prog)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "=");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// dtt-recorderd gives group cardv-ctl (camweb) read-only access to the battery chip's NTC,
 /// as cardv-wrapper's `--share-ro` does in cardv boots (CAMERA-ISSUES A51); a link is left
 /// alone and a missing node is no error.

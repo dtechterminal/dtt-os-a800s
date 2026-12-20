@@ -1303,6 +1303,46 @@ fn the_rear_viewer_in_one_hold() {
     assert!(has(&s, "no rear signal"), "{:?}", texts(&s));
 }
 
+/// A switch boot whose recorderd shows the rear (`run --display-rear`): the viewer asks for
+/// `rear`; when recorderd refuses it for a while (the rear camera restarting answers
+/// `unavailable`), at the viewer or at a supervisor poll, the viewer closes to the front with
+/// "no picture", and the front picture stays: never "no picture for the rest of the boot".
+/// The rear is offered again afterwards.
+#[test]
+fn a_rear_refused_for_a_while_keeps_the_front_picture() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    let services = json!([{"name": "recorderd", "state": "running"}]);
+    supervisor(&mut s, services.clone(), Some(60));
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Rear);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Rear);
+    // The rear restarts while the viewer shows: the next poll's `video rear` is refused.
+    s.fakes.borrow_mut().unavailable = vec!["rear"];
+    supervisor(&mut s, services.clone(), Some(63));
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRearHigh);
+    assert!(!s.shell.no_picture());
+    assert_eq!(s.shell.build().1, Rgba::CLEAR);
+    assert!(has(&s, "no picture"), "{:?}", texts(&s));
+    // Asked for while refused: the same, at once.
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert!(!s.shell.no_picture());
+    // Back: offered and shown again.
+    s.fakes.borrow_mut().unavailable.clear();
+    s.advance(s.t + 4_000);
+    assert!(has(&s, "hold: rear"), "{:?}", texts(&s));
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Rear);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Rear);
+    // A stall refuses the front too: then, and only then, no picture for the boot.
+    s.fakes.borrow_mut().no_display = true;
+    supervisor(&mut s, services, Some(66));
+    assert!(s.shell.no_picture());
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+}
+
 /// A switch boot whose recorderd cannot show the rear yet (`video rear` answers `unsupported`,
 /// recorderd's own error format): the viewer closes with "not available yet", the front
 /// picture stays, and it is never "no picture for the rest of the boot"; the rear is not asked

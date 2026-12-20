@@ -21,10 +21,18 @@
 //! output task never finished and the panel froze (CAMERA-ISSUES R18, car test boot 139). cardv
 //! rebuilds DIVP 12 on `disp switch` but always binds a preview straight back; recorderd needs
 //! no rebuild, since every layout uses the same front preview, so a layout change makes no MI
-//! call ([`crate::hal::panel`]). The rear and the picture-in-picture layouts need a rear camera
-//! to trace (the bench has none, R1): `rear` answers `unsupported`, the inset layouts show the
-//! front alone. When the rear is traced, its inset must also be bound once and fed for good,
-//! never bound per layout.
+//! call ([`crate::hal::panel`]).
+//!
+//! The rear full screen (`run --display-rear`; off by default until the camera shows it is
+//! safe, RECORDERD-VALIDATION V8r): cardv's picture-in-picture (`CarDV_DispStartPreviewTwoCams`,
+//! from its disassembly; never traced, the bench has no rear camera) adds DIVP 13 from the
+//! second camera's last stage into VDISP input channel 16 at a quarter of the canvas, free
+//! run, over channel 0. recorderd builds the same once, at the whole canvas: rear DIVP 1
+//! (1920×1080 NV12, mirrored as recorded) → DIVP 13 (896×512) → VDISP channel 16, bound at
+//! start and kept bound. `rear` enables channel 16 and a front layout disables it; nothing is
+//! bound or unbound for a switch, and channel 0 keeps the front flowing. The inset layouts
+//! still show the front alone (channel 16 has one size; an inset needs DIVP 13's output
+//! resized, not built).
 //!
 //! The structures are written as the words cardv passed, in buffers far larger than the
 //! library's structures (the same approach as `log_anadec`).
@@ -76,6 +84,10 @@ pub const CANVAS: (u16, u16) = (896, 512);
 const PREVIEW_SRC: (u16, u16) = super::pipeline::LARGE;
 /// cardv's DIVP channels: the preview scaler, the panel crop and the rotation.
 const DIVP_PREVIEW: u32 = 12;
+/// cardv's second preview DIVP (its picture-in-picture camera); here the rear full screen.
+const DIVP_REAR_PREVIEW: u32 = 13;
+/// VDISP's overlay input channel (cardv's picture-in-picture channel), drawn over channel 0.
+const VDISP_OVERLAY: u32 = 16;
 const DIVP_PANEL: u32 = 14;
 const DIVP_ROTATE: u32 = 15;
 /// DIVP rotation code for the quarter turn (cardv's `eRotateType` 3).
@@ -105,6 +117,11 @@ fn divp(chn: u32) -> ChnPort {
     port(module::DIVP, chn, 0)
 }
 
+/// The rear DIVP's output (the rear encoder's source, [`super::pipeline::REAR_DIVP`]).
+fn rear_out() -> ChnPort {
+    divp(super::pipeline::REAR_DIVP)
+}
+
 const VDISP_OUT: ChnPort = ChnPort {
     module: module::VDISP,
     dev: 0,
@@ -112,6 +129,12 @@ const VDISP_OUT: ChnPort = ChnPort {
     port: 0,
 };
 const VDISP_IN0: ChnPort = VDISP_OUT;
+const VDISP_IN_OVERLAY: ChnPort = ChnPort {
+    module: module::VDISP,
+    dev: 0,
+    chn: VDISP_OVERLAY,
+    port: 0,
+};
 const DISP_IN: ChnPort = ChnPort {
     module: module::DISP,
     dev: 0,
@@ -134,6 +157,8 @@ fn wh(w: u16, h: u16) -> u32 {
 pub struct MiChain {
     a: &'static Api,
     d: DispApi,
+    /// The rear DIVP's output size (the rear preview's source).
+    rear: (u16, u16),
 }
 
 /// The panel's video path on the camera.
@@ -141,10 +166,11 @@ pub type Display = PanelVideo<MiChain>;
 
 /// Turns the panel's video path on, as cardv's `disp start` does, with the front preview bound
 /// in from the start and kept bound (CAMERA-ISSUES R18), and starts the kernel-log reader that
-/// reports stalls ([`watch_kmsg`]).
-pub fn start(a: &'static Api) -> io::Result<Display> {
+/// reports stalls ([`watch_kmsg`]). `rear` is the rear DIVP's output size, for the rear
+/// preview if it is asked for ([`PanelVideo::enable_rear`]).
+pub fn start(a: &'static Api, rear: (u16, u16)) -> io::Result<Display> {
     let d = DispApi::resolve(a)?;
-    let p = PanelVideo::start(MiChain { a, d })?;
+    let p = PanelVideo::start(MiChain { a, d, rear })?;
     watch_kmsg(p.watch(), p.epoch());
     Ok(p)
 }
@@ -270,6 +296,81 @@ impl PanelChain for MiChain {
             (a.MI_SYS_UnBindChnPort)(&divp(DIVP_PREVIEW), &VDISP_IN0);
             (a.MI_DIVP_StopChn)(DIVP_PREVIEW);
             (a.MI_DIVP_DestroyChn)(DIVP_PREVIEW);
+        }
+    }
+
+    /// cardv's second camera of `CarDV_DispStartPreviewTwoCams`, at the whole canvas, left
+    /// hidden (channel 16 disabled).
+    fn start_rear(&mut self) -> io::Result<()> {
+        let (a, d) = (self.a, &self.d);
+        let (w, h) = self.rear;
+        start_divp(
+            a,
+            DIVP_REAR_PREVIEW,
+            (w, h),
+            0,
+            SysWindow { x: 0, y: 0, w, h },
+            CANVAS,
+        )?;
+        // x, y, width, height on the canvas, free run (cardv's words for channel 16, at the
+        // whole canvas instead of its quarter).
+        let mut chn: Words = [0; 64];
+        chn[2] = u32::from(CANVAS.0);
+        chn[3] = u32::from(CANVAS.1);
+        chn[4] = 1;
+        // SAFETY: a zero-filled word buffer larger than the library's structure.
+        check("MI_VDISP_SetInputChannelAttr 16", unsafe {
+            (d.MI_VDISP_SetInputChannelAttr)(0, VDISP_OVERLAY, chn.as_ptr().cast())
+        })?;
+        bind_pair(a, &rear_out(), &divp(DIVP_REAR_PREVIEW), "DIVP 1 → DIVP 13")?;
+        bind_pair(
+            a,
+            &divp(DIVP_REAR_PREVIEW),
+            &VDISP_IN_OVERLAY,
+            "DIVP 13 → VDISP 16",
+        )
+    }
+
+    fn rear_visible(&mut self, on: bool) -> io::Result<()> {
+        let d = &self.d;
+        // SAFETY: plain calls on the overlay channel of the open device.
+        unsafe {
+            if on {
+                check(
+                    "MI_VDISP_EnableInputChannel 16",
+                    (d.MI_VDISP_EnableInputChannel)(0, VDISP_OVERLAY),
+                )
+            } else {
+                check(
+                    "MI_VDISP_DisableInputChannel 16",
+                    (d.MI_VDISP_DisableInputChannel)(0, VDISP_OVERLAY),
+                )
+            }
+        }
+    }
+
+    fn rear_feed(&mut self, on: bool) -> io::Result<()> {
+        let a = self.a;
+        if on {
+            bind_pair(a, &rear_out(), &divp(DIVP_REAR_PREVIEW), "DIVP 1 → DIVP 13")
+        } else {
+            // SAFETY: valid ports, plain call.
+            check("MI_SYS_UnBindChnPort DIVP 1 → DIVP 13", unsafe {
+                (a.MI_SYS_UnBindChnPort)(&rear_out(), &divp(DIVP_REAR_PREVIEW))
+            })
+        }
+    }
+
+    /// cardv's `CarDV_DispStopPreviewTwoCams` for the second camera, channel 16 disabled first.
+    fn stop_rear(&mut self) {
+        let (a, d) = (self.a, &self.d);
+        // SAFETY: plain calls; failures only mean the object was not there.
+        unsafe {
+            (d.MI_VDISP_DisableInputChannel)(0, VDISP_OVERLAY);
+            (a.MI_SYS_UnBindChnPort)(&divp(DIVP_REAR_PREVIEW), &VDISP_IN_OVERLAY);
+            (a.MI_SYS_UnBindChnPort)(&rear_out(), &divp(DIVP_REAR_PREVIEW));
+            (a.MI_DIVP_StopChn)(DIVP_REAR_PREVIEW);
+            (a.MI_DIVP_DestroyChn)(DIVP_REAR_PREVIEW);
         }
     }
 

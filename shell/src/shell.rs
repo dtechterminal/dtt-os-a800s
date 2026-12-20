@@ -894,14 +894,15 @@ impl Shell {
                 .as_str()
                 .or_else(|| r["error"].as_str())
                 .unwrap_or("refused");
-            if code == "unsupported"
-                && matches!(
-                    v,
-                    VideoLayout::Rear | VideoLayout::FrontRear | VideoLayout::FrontRearHigh
-                )
+            // The rear or the inset alone: `render` asks again and falls back to the front, as
+            // at a layout change; only a refused front latches "no picture". The rear full
+            // screen is refused for reasons of its own too (recorderd `--display-rear`: the
+            // rear camera restarting, its preview failed), so any refusal of it counts here;
+            // a display stall then refuses the front as well.
+            if v == VideoLayout::Rear
+                || code == "unsupported"
+                    && matches!(v, VideoLayout::FrontRear | VideoLayout::FrontRearHigh)
             {
-                // The rear or the inset alone: `render` asks again and falls back to the
-                // front, as at a layout change; only a refused front latches "no picture".
                 self.video = None;
                 return;
             }
