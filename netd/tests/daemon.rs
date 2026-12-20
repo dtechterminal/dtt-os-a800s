@@ -65,7 +65,7 @@ fn first_start_wpa2_on_5ghz_with_the_hardware_bssid() {
     // hostapd 2.7 of firmware 2.2.31ww has no SAE and no PMF: WPA2-PSK, CCMP only.
     assert_eq!(h["security"], "wpa2-psk");
     assert_eq!(h["bssid"], HW_MAC);
-    assert_eq!(h["ssid"], "DTT-A800S-DA2C");
+    assert_eq!(h["ssid"], "DTT-A800S-532C");
     assert_eq!(h["generation"], 1);
     assert!(
         h.get("passphrase").is_none(),

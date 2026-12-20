@@ -77,7 +77,7 @@ freshly built bindings: core gained the performance API in bc1e4ff (`Status.perf
 | signer | Android Debug, cert SHA-256 `df79e1a7…831931` (same key as this machine's debug keystore) | same |
 | paired | yes: `no_backup/pairing.bin` 486 B, written 19 Dec 12:58:36 (the A30 re-pair) | – |
 | permissions | Nearby devices (`ACCESS_LOCAL_NETWORK`) and notifications granted | – |
-| CDM | 7 associations (ids 4–10), all the same SSID `DTT-A800S-7F2C` and BSSID, approved 07:08–07:16 and 12:57 | – |
+| CDM | 7 associations (ids 4–10), all the same SSID `DTT-A800S-xxxx` and BSSID, approved 07:08–07:16 and 12:57 | – |
 | widget | no instance placed | – |
 
 The raw records (dumpsys output, the pulled APK, CDM output with MACs) are in
