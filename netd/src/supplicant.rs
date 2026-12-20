@@ -11,7 +11,13 @@
 //! - With the hotspot up on the same radio (concurrent mode), `freq_list` limits the BSS choice
 //!   to the hotspot's frequency: the driver runs both on one channel only, so a BSS elsewhere
 //!   can only fail ("Authentication request to the driver failed") and get the network
-//!   temporarily disabled (CAMERA-ISSUES A29). Scans still cover every channel.
+//!   temporarily disabled (CAMERA-ISSUES A29). `scan_freq` (network block) and the global
+//!   `freq_list` keep its scans on that frequency too: every scan of another channel takes the
+//!   radio off the hotspot's channel and stalls the phone's live video (CAMERA-ISSUES A57).
+//!   wpa_supplicant 2.7 (`wpa_supplicant_scan`): a network's `scan_freq` sets the scan's
+//!   frequencies, and the retry list after a failed connection (`next_scan_freqs`) and the
+//!   global `freq_list` are used only when no network has set one; scheduled scans use the
+//!   global `freq_list` only. Searching other channels is netd's job ([`crate::daemon`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -56,7 +62,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// `freq` is the only frequency (MHz) wpa_supplicant may pick a BSS on, if any.
+/// `freq` is the only frequency (MHz) wpa_supplicant may pick a BSS on and scan, if any.
 pub fn render(
     home: &HomeNetwork,
     caps: &Capabilities,
@@ -69,11 +75,16 @@ pub fn render(
     if let Some(d) = ctrl_dir {
         s += &format!("ctrl_interface={d}\n");
     }
-    s += "update_config=0\nap_scan=1\nnetwork={\n";
+    s += "update_config=0\nap_scan=1\n";
+    if let Some(f) = freq {
+        // Scheduled scans (if the driver offers them) use only this one.
+        s += &format!("freq_list={f}\n");
+    }
+    s += "network={\n";
     s += &format!("\tssid={}\n", hex(home.ssid.as_bytes()));
     s += "\tscan_ssid=1\n\tproto=RSN\n\tpairwise=CCMP\n\tgroup=CCMP TKIP\n";
     if let Some(f) = freq {
-        s += &format!("\tfreq_list={f}\n");
+        s += &format!("\tfreq_list={f}\n\tscan_freq={f}\n");
     }
     if caps.home_sae() {
         s += "\tkey_mgmt=WPA-PSK SAE\n\tieee80211w=1\n";
@@ -118,9 +129,13 @@ mod tests {
             t.contains("\tkey_mgmt=WPA-PSK\n") && !t.contains("SAE") && !t.contains("ieee80211w")
         );
         assert!(t.contains("\tpsk=\"pa\"ss word\"\n"));
-        assert!(!t.contains("freq_list"));
+        assert!(!t.contains("freq_list") && !t.contains("scan_freq"));
         let t = render(&home, &Capabilities::default(), None, Some(5200));
-        assert!(t.contains("\tgroup=CCMP TKIP\n\tfreq_list=5200\n"), "{t}");
+        assert!(
+            t.contains("\tgroup=CCMP TKIP\n\tfreq_list=5200\n\tscan_freq=5200\n"),
+            "{t}"
+        );
+        assert!(t.contains("ap_scan=1\nfreq_list=5200\nnetwork={\n"), "{t}");
         let caps = Capabilities {
             supplicant: SupplicantCaps {
                 found: true,

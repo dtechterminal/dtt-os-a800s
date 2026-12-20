@@ -1,6 +1,6 @@
 //! Parsers for the `iw` output netd uses to follow the home network's channel in concurrent
-//! mode (README "Concurrent home Wi-Fi"): `iw dev IF scan [dump]`, `iw dev IF link` and
-//! `iw dev IF station dump`. iw is already on the image (netd adds `wlan1` with it).
+//! mode (README "Concurrent home Wi-Fi"): `iw dev IF scan [dump]`, `iw dev IF link`,
+//! `iw dev IF station dump` and `iw dev IF info`. iw is already on the image (netd adds `wlan1` with it).
 
 /// One BSS of a scan.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,6 +144,20 @@ pub fn count_stations(text: &str) -> usize {
     text.lines().filter(|l| l.starts_with("Station ")).count()
 }
 
+/// The operating (primary) frequency in `iw dev IF info`:
+/// `channel 40 (5200 MHz), width: 40 MHz, center1: 5190 MHz` → 5200. This is where the
+/// interface really runs, which can differ from hostapd.conf's `channel=` (hostapd swaps the
+/// primary and secondary channel of an HT40 pair when it sees beacons on the secondary only).
+pub fn parse_info_freq(text: &str) -> Option<u32> {
+    text.lines().find_map(|l| {
+        let rest = l.trim_start().strip_prefix("channel ")?;
+        let inner = rest.split_once('(')?.1;
+        let (num, unit) = inner.split_once(')')?.0.trim().split_once(' ')?;
+        (unit.trim() == "MHz").then_some(())?;
+        leading_u32(num).filter(|f| *f > 0)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +250,25 @@ BSS 99:22:33:44:55:66(on wlan1)
         let dump = "Station 4a:11:22:33:44:55 (on wlan0)\n\tinactive time:\t10 ms\nStation 4a:11:22:33:44:56 (on wlan0)\n";
         assert_eq!(count_stations(dump), 2);
         assert_eq!(count_stations(""), 0);
+    }
+
+    #[test]
+    fn info_gives_the_operating_frequency() {
+        // Read on the owner's camera (21 Dec): hostapd.conf channel=36 [HT40+], running on 40.
+        let info = "Interface wlan0\n\tifindex 5\n\twdev 0x2\n\taddr 02:00:5e:00:53:2c\n\tssid DTT-A800S-532C\n\ttype AP\n\twiphy 0\n\tchannel 40 (5200 MHz), width: 40 MHz, center1: 5190 MHz\n\ttxpower 20.00 dBm\n";
+        assert_eq!(parse_info_freq(info), Some(5200));
+        assert_eq!(
+            parse_info_freq("\tchannel 6 (2437 MHz), width: 20 MHz (no HT), center1: 2437 MHz\n"),
+            Some(2437)
+        );
+        // No channel yet (hostapd still starting) or an error.
+        assert_eq!(
+            parse_info_freq("Interface wlan0\n\ttype AP\n\twiphy 0\n"),
+            None
+        );
+        assert_eq!(
+            parse_info_freq("command failed: No such device (-19)"),
+            None
+        );
     }
 }
