@@ -321,6 +321,8 @@ signed manifests; process CPU (all threads) 0.7–1.1 s for 300 simulated second
 files pass `ffprobe -count_frames`. With `--audio pcm --power-loss 100`, recording stops at
 100 s with 6 complete files (HEVC + `pcm_s16le`) and both Event manifests signed.
 
+`run` and `sim` start with `mallopt(M_ARENA_MAX, 2)` (glibc): in a switch boot (sw3, 18 threads) recorderd held 16 malloc arenas of about 1 MB each, RSS 21–27 MB against about 10 MB before the speaker, audio-socket and card-watch threads. The simulation is single-threaded and shows no difference (8.2 MiB either way, Linux aarch64); measure it on the camera.
+
 This is not the camera. On the SSC8629G (2× Cortex-A7, no SHA extensions) the costs that scale
 with bit rate are: one extra copy of each access unit into the fragment buffer (about 6.6 MB/s
 at 45 + 8 Mbit/s), SHA-256 of protected clips (live hashing on the engine thread, catch-up on

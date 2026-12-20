@@ -73,12 +73,28 @@ impl Args {
     }
 }
 
+/// At most two malloc arenas (glibc; nothing elsewhere). glibc gives each thread that
+/// allocates while another holds the lock an arena of its own, up to 8 per core, and keeps
+/// what it grew: in a switch boot (sw3, 18 threads) recorderd held 16 of about 1 MB each,
+/// RSS 21–27 MB against about 10 MB before three threads were added. Called first in `run`
+/// and `sim`, before any thread starts.
+fn limit_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: mallopt only changes allocator parameters; called before any thread exists.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = argv.first().cloned() else {
         return usage();
     };
     let a = Args(argv[1..].to_vec());
+    if cmd == "run" || cmd == "sim" {
+        limit_malloc_arenas();
+    }
     let res = match cmd.as_str() {
         #[cfg(feature = "sigmastar")]
         "run" => camera::run(&a),
