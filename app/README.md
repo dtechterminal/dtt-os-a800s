@@ -23,6 +23,7 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 | `CoreCameraRepository` | Every call the screens use is on dtt-core: hello, pairing, unpair, events (resume) and history, status, stills, live (fMP4), files, summary, thumbnails, downloads with progress and ETag resume, delete, GPS logs (Trips), moments, Not an event, Incident pack (verified, built on the phone), settings, actions, time, update upload and install. Host-tested against camweb in mock mode; not yet run on a phone |
 | Draft 3 look: Google Sans Flex, the boards' colours mapped onto dynamic colour, blob icons, grouped rows, Home, pairing, Live, Library, Viewer, Trips, Health, Update, Settings, System, the notification and the widget (see "Draft 3 look") | Each screen compared with its board render on a Galaxy S23 Ultra (simulated build, dark and light) |
 | Performance (API §17): dashboard (speed, §17.4 state pill, GPS chip, friction circle, HUD mirror), tests (catalogue and a custom builder with the camera's rules), arm and cancel, history with trend graphs, result (graphs, splits, timeslip, level-road estimate, power from the garage car, clips, share card, CSV/VBO, delete), laps (line, session, delta, reference, saved lines), garage. Home tile when `hello.features` has `performance` | View models and maths unit-tested on `FakePerformance`; core bridge mapping unit-tested. Run on a Galaxy S23 Ultra against the fake (side-by-side `.perfdev` build). Not yet against perfd on a camera |
+| Clip downloads and the gallery (see "Clip downloads and the gallery"): Save keeps going after leaving the app on Android 14+ (foreground service with progress and Cancel, resume after a dropped link), *Save to gallery* (MediaStore, Movies/DTT and Pictures/DTT, A26), explicit read grants on every share, System › Background jobs (why the speed-camera check waits) | Unit-tested on the fake; not run on a phone |
 | Live video (`live/LivePlayer`: fMP4 → MediaCodec on any `Surface`) | Demuxer tested on the JVM and against camweb (ffmpeg decodes its output); the MediaCodec part has not run on a device |
 
 ## Build
@@ -76,6 +77,7 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 | camera | 60 | Contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
 | phone | 58 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (QR: approve, deny, timeout, other QR codes ignored, QR for a camera that isn't there, stale QR code; typed code and passphrase, wrong passphrase uses no attempt, short input, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PairedPhonesTest` (list, remove, own phone not removable here, *Forget all* stores the new passphrase), `SecurityTest` (ZXing decodes the pairing code from a padded Y plane and light-on-dark, gate grace window and no lock, S14 artwork rule), `MotionHapticsTest`, `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
 | phone, car/ | 48 | Android Auto: the real Car App Library templates built on the JVM (the live view's pane and its full-screen form: no card, action-strip buttons, PAN for taps, click wiring through `OnClickDelegate`, nothing parked-only), `RearLayout` (video boxes measured in the DHU at 1280×720 and 800×480), `FullScreenToggle` (tap exits only while the buttons show), `LiveWire` (bridge records round trip, EOF, garbage), `RearViewPolicy`, `RearViewFeed` against the fake, `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager`, the car's status words |
+| phone, transfer/ and diagnostics/ | 24 | `TransfersTest`: MediaStore values (column names, Movies/Pictures, DATE_TAKEN, IS_PENDING 1 then 0), the pending row deleted after a failed write, a failed publish and a cancel, the path by Android version (29–33 in the app, 34+ the service, Share always in the app), a refused service start, saving to the phone and to the gallery against the fake (clip time, no second copy), a dropped link resumed from the partial file, final answers not retried, the Viewer on API 33 and 34, notification words, share types, and a source check that every ACTION_SEND sets ClipData and the read grant. `JobDiagnosticsTest`: words for every pending reason, ranking, "since" from the history, what each Android version can tell, the System line |
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
@@ -128,7 +130,8 @@ app/
                 ConnectionManager, CameraConnectionService, ConnectTileService, Triggers),
                 data/ (Keystore pairing store, prefs), live/ (LivePlayer: live view on any Surface),
                 ui/ (screens + view models, Nav3), widget/ (Glance), car/ (Car App Library),
-                ui/map/ (MapLibre wrapper, base-map choice)
+                ui/map/ (MapLibre wrapper, base-map choice), transfer/ (clip downloads, the
+                download service, MediaStore), diagnostics/ (JobScheduler pending reasons)
 ```
 
 - **Repository.** `CameraRepository` mirrors API v1: hello, pairing steps (`pairStart` with a
@@ -346,6 +349,69 @@ language voices); without it the app sends no voice and the camera chimes. Passi
 netbus list (count, date, last check, *Check now*), what the camera holds, and the credits. Changing those settings goes through S9's
 check like every camera setting; `SettingGate.HARMLESS_GATED` in `ui/common/UserGate.kt` is the
 one switch if the owner decides harmless settings should not ask.
+
+**Why the check is waiting.** System › Background jobs shows, for the check after start and the
+daily one, WorkManager's state and what JobScheduler says holds it back, read-only
+(`diagnostics/JobDiagnostics.kt`). WorkManager 2.12 puts its jobs in the JobScheduler namespace
+`androidx.work.systemjobscheduler` on Android 14+ and stores the WorkSpec id in the job's extras
+(`EXTRA_WORK_SPEC_ID`); that is how a unique work name finds its job id. What a phone can tell
+(checked against `android-37.2/data/api-versions.xml`): Android 14–15 one reason
+(`getPendingJobReason`, API 34); Android 16 every current reason and a short history with
+timestamps (`getPendingJobReasons`, `getPendingJobReasonsHistory`, API 36), from which the line
+says since when the first reason has held; Android 17 also the total time per reason over the
+job's life (`getPendingJobReasonStats`, API 37). Android 10–13: only WorkManager's state and next
+run time. Neither history nor totals survive a reboot.
+
+## Clip downloads and the gallery
+
+`phone/src/main/kotlin/dtt/a800s/transfer/`. Viewer › Save (front + rear, or one), *Gallery*,
+Share, and Library's selection bar (save, save to gallery, share) all build a `TransferRequest`
+and run it through `ClipTransferRunner`: each file is downloaded into the app's folder
+(`Android/data/dtt.a800s/files/Movies/DTT`) with resume (Range + If-Range against the stored
+ETag, API §8.4, as before); for *Save to gallery* it is then copied into MediaStore and the app
+copy it made is removed (a file already saved to the phone stays). When the link drops mid-file
+the runner waits up to 90 s for it and resumes from the bytes on the phone, three times at most;
+answers that another try cannot change (`not_found`, `file_in_use`, a revoked key, …) end it.
+
+**By Android version** (`TransferPolicy`):
+
+| | Save, Save to gallery | Share |
+|---|---|---|
+| Android 14+ (API 34) | `ClipDownloadService`: foreground service of type `connectedDevice`, started from the tap while the app is on screen. It holds the camera link (`Want.DOWNLOAD`), so leaving the app does not end the download; notification channel `downloads` with progress, "1 of 2 · Front", "Paused while the camera records", "Waiting for the camera to come back", and Cancel; then "Saved 2 files to the gallery" (a tap opens a single file). Several saves queue | in the app (the share sheet opens at the end) |
+| Android 10–13 | in the app, as before: the download stops when the screen goes away | in the app |
+
+**Gallery** (A26). `MediaStore.Video` (`Movies/DTT`) for clips, `MediaStore.Images`
+(`Pictures/DTT`) for photos (`PH`, `FileKind.PHOTO`), on `VOLUME_EXTERNAL_PRIMARY`, with
+`DISPLAY_NAME` the camera's file name, `DATE_TAKEN` the clip's time, and `IS_PENDING` 1 while
+writing, then 0. No storage permission (Android 10+). A failed or cancelled copy deletes the
+pending row. Gallery items stay when the app is uninstalled; the app folder does not.
+
+**Why not a user-initiated data transfer job (UIDT).** Android 14's UIDT jobs
+(`JobInfo.Builder.setUserInitiated(true)`, `RUN_USER_INITIATED_JOBS`) must have a network
+constraint, and JobScheduler cannot match that constraint to the camera's Wi-Fi:
+
+- `ConnectivityController` (AOSP `apex/jobscheduler/service/.../controllers/ConnectivityController.java`,
+  main) evaluates every job against the app's **default network** only: `getNetworkLocked()`
+  returns `UidDefaultNetworkCallback.mDefaultNetwork`, from
+  `registerDefaultNetworkCallbackForUid`, and `isSatisfied()` then checks
+  `getRequiredNetwork().canBeSatisfiedBy(capabilities)` for that network; the network it hands
+  the job (`jobStatus.network`) is the same one. Its class comment: constraints are checked "on a
+  per-UID basis" against each app's default network.
+- The camera link is a `WifiNetworkSpecifier` request without `NET_CAPABILITY_INTERNET`
+  (`AndroidCameraLink.join`). Such a network is never a default network, for the system or for
+  the app (nothing calls `bindProcessToNetwork`, and that would not change the per-UID default
+  JobScheduler tracks anyway).
+- So: a job request with the camera's specifier is accepted (`JobInfo` only refuses specifiers
+  on persisted jobs) but is never satisfied. Without the specifier (`TRANSPORT_WIFI`, internet
+  removed), the job runs only while the phone's *internet* network is Wi-Fi, and is stopped when
+  that network goes: in the car on mobile data it would wait for ever. With any network
+  (`NETWORK_TYPE_ANY`) it runs on the phone's mobile data or home Wi-Fi, which has nothing to do
+  with the camera, and is stopped when that drops (a tunnel, an underground car park).
+- A foreground service has none of these conditions, and Android 15's time limit applies to
+  `dataSync` and `mediaProcessing`, not to `connectedDevice`. The app already holds that type.
+
+Not checked on a phone: this follows from the AOSP source and the platform docs, not from a
+scheduled job.
 
 ## Android Auto
 
@@ -615,7 +681,9 @@ passphrases), the biometric and screen-lock prompt, `android_setsocknetwork` soc
 service start rules and `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`, the car
 Bluetooth and Android Auto triggers, the QS tile and widget pin prompts, Android Auto in a car
 (the DHU has run, see "Android Auto"), MediaCodec live playback and its latency, and everything against a real camera:
-signing with camera time, events resume, downloads and stills. `x86_64` libraries are included, so the core path can start in an emulator,
+signing with camera time, events resume, downloads and stills. Also the download service
+leaving the app mid-download, *Save to gallery* in the phone's gallery app, and System ›
+Background jobs on Android 14, 16 and 17. `x86_64` libraries are included, so the core path can start in an emulator,
 but the emulator has no camera Wi-Fi.
 
 ## Against the real camera (S23, Android 17, Phase 1 lab image, 19 Dec 2026)
@@ -883,7 +951,9 @@ Justified lint suppressions:
 - **Not wired, no screen:** `network` (home Wi-Fi), `setHomeWifi`, `forgetHomeWifi`, `moments` (list), `cancelUpdate`,
   `updateUploadProgress`, `gpsPoints` (Trips use the full logs). Their feature flags are hidden.
 - **Downloads** do not report `throttled` on the core path (core's progress has no such field;
-  the camera's `activity.downloads_throttled` is in the state instead).
+  the camera's `activity.downloads_throttled` is in the state instead). Below Android 14 a save
+  still stops when the screen goes away. The download service, MediaStore and the job
+  diagnostics have run only in unit tests (see "Clip downloads and the gallery").
 - **Pairing on a phone is unverified.** The scanner, the exact CDM filter (and whether the
   chooser then only confirms one device), the WPA3 join and the biometric prompt have not run on
   a phone. On Android 10 the CDM filter cannot hold a BSSID; the app checks it after the

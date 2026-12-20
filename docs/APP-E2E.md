@@ -44,7 +44,7 @@ The script changes four things:
   `dtt.a800s.permission.LIVE_BRIDGE` is replaced by `dtt.a800s.e2e.permission.LIVE_BRIDGE`.
 - The launcher label becomes "DTT e2e" and the QS tile label "A800S e2e".
 - Everything else is per package already: app data and the Keystore pairing, CDM associations,
-  notification channels (`link`, `events`), the QS tile, the widget, and the FileProvider
+  notification channels (`link`, `events`, `downloads`), the QS tile, the widget, and the FileProvider
   (`${applicationId}.files`).
 
 Checked on 19 Dec (aapt2 dump, then `adb install`):
@@ -196,6 +196,35 @@ chooser cannot show over the keyguard (A19).
    - Compare with the camera's original: the streamed patch must change only the 4 bytes of
      the box type.
 
+6. **Download that survives leaving the app (Android 14+).** Viewer › Save on a front clip, then
+   press Home at once. PASS when:
+   - the `downloads` notification shows progress ("Front", a moving bar) and Cancel;
+   - `dumpsys activity services dtt.a800s.e2e` lists `ClipDownloadService` as a foreground
+     service of type `connectedDevice`;
+   - the link stays up past the UI's 10 s grace (`connected` in the `link` notification);
+   - "Saved 1 file to the phone" follows, and the file's md5 matches the camera's.
+
+   Then start another Save, leave the app and tap Cancel: the notification says "Save
+   cancelled", the service is gone from `dumpsys`, and a new Save of the same clip resumes from
+   the partial file (camweb's log shows a `Range` request).
+7. **Link drop mid-download.** During a background Save, kill hostapd on the camera (as in
+   2.2). The notification says "Waiting for the camera to come back"; after the reconnect the
+   file resumes (a `Range` request) and finishes with the camera's md5. Over 90 s away, it ends
+   "Save failed (not_connected)".
+8. **Save to gallery (A26).** Viewer › Gallery on a front clip, and Library › select a photo
+   (`PH`, if the card has one) › Save to gallery. PASS when:
+   - Google Photos / the Samsung Gallery show the clip under the album *DTT* (Movies/DTT) and
+     the photo under Pictures/DTT, dated at the clip's time, not at the download time;
+   - `adb shell content query --uri content://media/external_primary/video/media --projection _display_name:relative_path:is_pending:datetaken --where "relative_path LIKE 'Movies/DTT%'"`
+     shows `is_pending=0`;
+   - no storage permission was asked;
+   - the app's own folder has no second copy of that clip.
+
+   Then start a gallery save and Cancel it in the notification: the same query shows no row for
+   that clip (the pending row was deleted).
+9. **Share grants (Android 18 readiness).** Viewer › Share → pick Gmail or Drive. The file
+   attaches (a missing read grant shows as a "couldn't attach" error in the target app).
+
 ### 4. Data and settings
 
 1. **Trips and GPS logs.** Check the list, one trip's map and its numbers (speeds in km/h, A20),
@@ -211,7 +240,12 @@ chooser cannot show over the keyguard (A19).
    Record `pidof cardv` before and after each change; PASS needs the same pid (no restart, R4).
    The app must say the change applies at the next start (H2). Restore every value to what it
    was.
-5. **Performance API.** If perfd runs, `GET /api/v1/performance` and the events with
+5. **Background jobs.** Settings › System › Background jobs. Record both speed-camera lines.
+   With mobile data and Wi-Fi off for a few minutes, *Read again*: Android 16+ should say
+   "Waiting for internet · since …" (17: with the time waited in total). Compare with
+   `adb shell dumpsys jobscheduler dtt.a800s.e2e` (namespace `androidx.work.systemjobscheduler`,
+   its unsatisfied constraints). Data back on afterwards.
+6. **Performance API.** If perfd runs, `GET /api/v1/performance` and the events with
    `?performance=1` should give live samples. Record their rate and fields, and what the app's
    Performance screen shows if the final build has one.
 
