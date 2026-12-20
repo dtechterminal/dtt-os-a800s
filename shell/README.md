@@ -75,9 +75,11 @@ A recorder that cannot show the rear (recorderd answers `video rear` with `unsup
 the rear is traced, RECORDERD-VALIDATION G2) does not cost the live picture: the shell goes
 straight back to the front layout, says `not available yet` under PHOTO, and does not ask for
 the rear again until the recorder changes; Aim drops its REAR key. Likewise an `unsupported`
-inset layout (`front+rear`, `front+rear-high`) falls back to `front`. Only a refused front
-picture means "no picture for this boot" (opaque views, `RECORDING · NO LIVE PICTURE`). Screen
-`12`.
+inset layout (`front+rear`, `front+rear-high`) falls back to `front`, also when the refusal comes
+at a supervisor poll (a switch boot asks for the picture shown again at each poll, every 3 s, so
+a display stall is noticed, CAMERA-ISSUES R18). Only a refused front picture, or any refusal other
+than `unsupported` (a stall answers `unavailable`), means "no picture for this boot" (opaque
+views, `RECORDING · NO LIVE PICTURE`). Screen `12`.
 
 **Signals take the whole screen:** SAVED (`Saved`, white, 2 s: a mark from a key or the app, an
 impact from recorderd's `gsensor`, an event clip from stockbridge's `clip_saved`), HOT (`Heat`,

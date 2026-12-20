@@ -16,10 +16,15 @@
 //! - binds VDISP → DIVP 15 → DIVP 14 → DISP, 30/30 fps, frame by frame.
 //!
 //! The front preview (`disp start` and `disp switch`): VPE port 1 (1280×720, which recorderd
-//! already runs for the large stills) → DIVP 12 (896×512) → VDISP input channel 0. Switching
-//! the view tears DIVP 12 down and builds it again, as cardv does. The rear and the
-//! picture-in-picture layouts need a rear camera to trace (the bench has none, R1): they answer
-//! `unsupported` until then, and the front keeps showing.
+//! already runs for the large stills) → DIVP 12 (896×512) → VDISP input channel 0. It is bound
+//! at start and stays bound: tearing it down for `video off` left VDISP without a source, its
+//! output task never finished and the panel froze (CAMERA-ISSUES R18, car test boot 139). cardv
+//! rebuilds DIVP 12 on `disp switch` but always binds a preview straight back; recorderd needs
+//! no rebuild, since every layout uses the same front preview, so a layout change makes no MI
+//! call ([`crate::hal::panel`]). The rear and the picture-in-picture layouts need a rear camera
+//! to trace (the bench has none, R1): `rear` answers `unsupported`, the inset layouts show the
+//! front alone. When the rear is traced, its inset must also be bound once and fed for good,
+//! never bound per layout.
 //!
 //! The structures are written as the words cardv passed, in buffers far larger than the
 //! library's structures (the same approach as `log_anadec`).
@@ -27,11 +32,14 @@
 #![allow(non_snake_case)]
 
 use std::ffi::c_void;
-use std::io;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use super::api::{Api, check, mi_group};
 use super::types::{ChnPort, DivpChn, DivpPort, SysWindow, bind, module, pixfmt};
-use crate::hal::{VideoLayout, VideoOut};
+use crate::hal::panel::{PanelChain, PanelVideo, StallWatch};
 
 mi_group! {
     /// The MI_DISP and MI_VDISP functions. Signatures from cardv's calls (trace1).
@@ -122,40 +130,28 @@ fn wh(w: u16, h: u16) -> u32 {
     u32::from(w) | (u32::from(h) << 16)
 }
 
-/// The display chain and the preview on it.
-pub struct Display {
+/// The MI side of the panel's video path ([`PanelChain`]); [`PanelVideo`] decides when.
+pub struct MiChain {
     a: &'static Api,
     d: DispApi,
-    /// The base chain is up (DISP, VDISP, DIVP 14 and 15, their binds).
-    up: bool,
-    /// The front preview runs (DIVP 12 bound in).
-    front: bool,
-    /// The layout asked for last (kept across front restarts).
-    layout: VideoLayout,
 }
 
-impl Display {
-    /// Turns the panel's video path on, as cardv's `disp start` does, with no picture yet
-    /// (the video layer shows black under fb0 until [`Display::show`] asks for one).
-    pub fn start(a: &'static Api) -> io::Result<Self> {
-        let d = DispApi::resolve(a)?;
-        let mut s = Self {
-            a,
-            d,
-            up: false,
-            front: false,
-            layout: VideoLayout::Off,
-        };
-        if let Err(e) = s.base() {
-            s.stop();
-            return Err(e);
-        }
-        Ok(s)
-    }
+/// The panel's video path on the camera.
+pub type Display = PanelVideo<MiChain>;
 
-    fn base(&mut self) -> io::Result<()> {
+/// Turns the panel's video path on, as cardv's `disp start` does, with the front preview bound
+/// in from the start and kept bound (CAMERA-ISSUES R18), and starts the kernel-log reader that
+/// reports stalls ([`watch_kmsg`]).
+pub fn start(a: &'static Api) -> io::Result<Display> {
+    let d = DispApi::resolve(a)?;
+    let p = PanelVideo::start(MiChain { a, d })?;
+    watch_kmsg(p.watch(), p.epoch());
+    Ok(p)
+}
+
+impl PanelChain for MiChain {
+    fn start_base(&mut self) -> io::Result<()> {
         let (a, d) = (self.a, &self.d);
-        self.up = true;
         // SAFETY (whole block): plain calls; every structure is a zero-filled word buffer
         // larger than the library's, holding the words cardv passed.
         unsafe {
@@ -232,14 +228,10 @@ impl Display {
         Ok(())
     }
 
-    /// The front preview on (cardv's `CarDV_DispStartPreview`, camera 0).
-    fn front_on(&mut self) -> io::Result<()> {
-        if self.front {
-            return Ok(());
-        }
+    /// cardv's `CarDV_DispStartPreview`, camera 0.
+    fn start_preview(&mut self) -> io::Result<()> {
         let a = self.a;
-        self.front = true;
-        let r = start_divp(
+        start_divp(
             a,
             DIVP_PREVIEW,
             PREVIEW_SRC,
@@ -251,20 +243,26 @@ impl Display {
                 h: PREVIEW_SRC.1,
             },
             CANVAS,
-        )
-        .and_then(|()| bind_pair(a, &PREVIEW_VPE, &divp(DIVP_PREVIEW), "VPE 1 → DIVP 12"))
-        .and_then(|()| bind_pair(a, &divp(DIVP_PREVIEW), &VDISP_IN0, "DIVP 12 → VDISP"));
-        if r.is_err() {
-            self.front_off();
-        }
-        r
+        )?;
+        bind_pair(a, &PREVIEW_VPE, &divp(DIVP_PREVIEW), "VPE 1 → DIVP 12")?;
+        bind_pair(a, &divp(DIVP_PREVIEW), &VDISP_IN0, "DIVP 12 → VDISP")
     }
 
-    /// The front preview off (cardv's `CarDV_DispStopPreview`); the layer shows black.
-    fn front_off(&mut self) {
-        if !std::mem::take(&mut self.front) {
-            return;
+    fn feed(&mut self, on: bool) -> io::Result<()> {
+        let a = self.a;
+        if on {
+            bind_pair(a, &PREVIEW_VPE, &divp(DIVP_PREVIEW), "VPE 1 → DIVP 12")
+        } else {
+            // SAFETY: valid ports, plain call.
+            check("MI_SYS_UnBindChnPort VPE 1 → DIVP 12", unsafe {
+                (a.MI_SYS_UnBindChnPort)(&PREVIEW_VPE, &divp(DIVP_PREVIEW))
+            })
         }
+    }
+
+    /// cardv's `CarDV_DispStopPreview`. Only at exit or after a failure: a layout change never
+    /// stops the preview (CAMERA-ISSUES R18).
+    fn stop_preview(&mut self) {
         let a = self.a;
         // SAFETY: plain calls; failures only mean the object was not there.
         unsafe {
@@ -275,52 +273,7 @@ impl Display {
         }
     }
 
-    /// Before the front pipeline stops (a front restart): the preview lets go of VPE port 1.
-    pub fn suspend_front(&mut self) {
-        self.front_off();
-    }
-
-    /// After the front pipeline runs again: the preview comes back if it was showing.
-    pub fn resume_front(&mut self) {
-        let layout = self.layout;
-        if let Err(e) = self.show(layout) {
-            eprintln!("recorderd: display: front preview after a restart: {e}");
-        }
-    }
-
-    /// Shows `layout`: the front preview, or none (`off`). The rear layouts need the rear
-    /// traced first (module docs).
-    pub fn show(&mut self, layout: VideoLayout) -> io::Result<()> {
-        if !self.up {
-            return Err(io::Error::other("display not running"));
-        }
-        let r = match layout {
-            VideoLayout::Off => {
-                self.front_off();
-                Ok(())
-            }
-            VideoLayout::Front => self.front_on(),
-            VideoLayout::FrontRear | VideoLayout::FrontRearHigh => {
-                // The front alone until the rear inset is traced (a reported limitation).
-                self.front_on()
-            }
-            VideoLayout::Rear => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "rear preview not yet traced (needs a rear camera)",
-            )),
-        };
-        if r.is_ok() {
-            self.layout = layout;
-        }
-        r
-    }
-
-    /// Tears the chain down in reverse (errors ignored), the panel back to its logo layer.
-    pub fn stop(&mut self) {
-        self.front_off();
-        if !std::mem::take(&mut self.up) {
-            return;
-        }
+    fn stop_base(&mut self) {
         let (a, d) = (self.a, &self.d);
         // SAFETY: plain calls; failures only mean the object was not there.
         unsafe {
@@ -340,6 +293,53 @@ impl Display {
             (d.MI_DISP_UnBindVideoLayer)(0, 0);
             (d.MI_DISP_Disable)(0);
         }
+    }
+}
+
+/// Reads the kernel log (`/dev/kmsg`, from now on) in a thread and feeds each record to the
+/// stall watch; logs the first report of each stall. MI writes its watchdog reports there
+/// (`output not finished`, `no wakeup event`). Without `/dev/kmsg` there is no stall report,
+/// nothing else changes.
+fn watch_kmsg(watch: Arc<Mutex<StallWatch>>, epoch: Instant) {
+    let spawn = std::thread::Builder::new()
+        .name("display-watch".into())
+        .spawn(move || {
+            let mut f = match std::fs::File::open("/dev/kmsg") {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("recorderd: display: no stall reports (/dev/kmsg: {e})");
+                    return;
+                }
+            };
+            // SAFETY: plain call on our descriptor; /dev/kmsg's SEEK_END skips the backlog.
+            unsafe { libc::lseek(f.as_raw_fd(), 0, libc::SEEK_END) };
+            let mut buf = vec![0u8; 8192];
+            loop {
+                match f.read(&mut buf) {
+                    Ok(0) => std::thread::sleep(Duration::from_secs(1)),
+                    Ok(n) => {
+                        // `prio,seq,time,flags;message` then continuation lines.
+                        let rec = String::from_utf8_lossy(&buf[..n]);
+                        let msg = rec.split_once(';').map_or(&*rec, |(_, m)| m);
+                        let msg = msg.lines().next().unwrap_or("");
+                        let now = epoch.elapsed().as_millis() as u64;
+                        if let Some(m) = watch.lock().expect("stall watch").line(now, msg) {
+                            eprintln!("recorderd: {m}");
+                        }
+                    }
+                    // EPIPE: records were overwritten before we read them; go on.
+                    Err(e)
+                        if e.raw_os_error() == Some(libc::EPIPE)
+                            || e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        eprintln!("recorderd: display: stall reports stopped (/dev/kmsg: {e})");
+                        return;
+                    }
+                }
+            }
+        });
+    if let Err(e) = spawn {
+        eprintln!("recorderd: display: no stall reports (thread: {e})");
     }
 }
 
@@ -382,15 +382,6 @@ fn bind_pair(a: &Api, src: &ChnPort, dst: &ChnPort, what: &str) -> io::Result<()
     check(&format!("MI_SYS_BindChnPort2 {what}"), unsafe {
         (a.MI_SYS_BindChnPort2)(src, dst, FPS, FPS, bind::FRAME_BASE, 0)
     })
-}
-
-/// The engine's view of the display ([`VideoOut`]), shared with the backend's front restarts.
-pub struct DisplayOut(pub std::sync::Arc<std::sync::Mutex<Display>>);
-
-impl VideoOut for DisplayOut {
-    fn show(&mut self, layout: VideoLayout) -> io::Result<()> {
-        self.0.lock().expect("display").show(layout)
-    }
 }
 
 #[cfg(test)]

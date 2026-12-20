@@ -812,11 +812,17 @@ impl EncoderControl for SimEncoderControl {
 pub struct SimVideoOut {
     /// Layouts shown, in order.
     pub shown: Arc<Mutex<Vec<VideoLayout>>>,
+    /// What [`VideoOut::health`] reports (tests set a stall).
+    pub health: Arc<Mutex<Option<super::panel::DisplayHealth>>>,
 }
 
 impl VideoOut for SimVideoOut {
     fn show(&mut self, layout: VideoLayout) -> io::Result<()> {
         self.shown.lock().expect("shown").push(layout);
         Ok(())
+    }
+
+    fn health(&self) -> Option<super::panel::DisplayHealth> {
+        self.health.lock().expect("health").clone()
     }
 }

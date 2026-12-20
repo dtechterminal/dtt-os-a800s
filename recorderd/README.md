@@ -247,12 +247,21 @@ One command per line (≤ 256 bytes), one JSON line back: `{"ok":true,…}` or
 
 | Command | Reply |
 |---|---|
-| `status` | `{"ok":true,"data":{"recording":…,"cameras":…,"sd":…,"gps":…}}` (API.md §5.2 shapes) |
+| `status` | `{"ok":true,"data":{"recording":…,"cameras":…,"sd":…,"gps":…},"display":{…}}` (API.md §5.2 shapes; `display` below) |
 | `subscribe` | `{"type":"snapshot","data":{…}}`, then `{"type":"state","data":{<changed sections>}}` and `{"type":"event","data":{"kind":…}}` (API.md §5.3, no `seq`/`history_id`) |
 | `photo` | `{"ok":true,"clip_id":…}`; JPEG from both cameras into `Photo/<Camera>` |
 | `mark` | `{"ok":true,"moment_id":…,"clip_ids_pending":true}`; 30 s before and after |
 | `mic on` / `mic off` | the `audio` setting; takes effect from the next clip |
-| `video front+rear` / `video front+rear-high` / `video front` / `video rear` / `video off` | what the screen's video layer shows (the rear picture at CONTRACTS "Rear picture-in-picture"); recording is unaffected |
+| `video front+rear` / `video front+rear-high` / `video front` / `video rear` / `video off` | what the screen's video layer shows (the rear picture at CONTRACTS "Rear picture-in-picture"); recording is unaffected. With `--display` no layout change touches the MI chain: the front preview is bound at start and stays bound, `off` relies on the shell's opaque views (CAMERA-ISSUES R18). `rear` answers `unsupported` (not traced yet; the inset layouts show the front alone). A layout with a picture answers `unavailable` while the preview is down or a display stall is active |
+
+`display` in `status` (both modes; not an API.md section): `layout` (the last `video` asked for,
+or `null`) and `out`, `null` without `--display`, else `running`, `preview`
+(`running`/`suspended` during a front restart/`failed`, with `preview_error`), `stall` (the
+last stall MI reported about VDISP, DISP or the display's DIVPs 12/14/15: `active` (a report in
+the last 30 s), `module`, `stuck_ms`, `since_s_ago`, `last_report_s_ago`, `reports`, `line`; or
+`null`), `stalls` (since start) and `restart_reports` (reports within 15 s of a front restart,
+not counted as stalls). The first report of each stall is logged as `recorderd: display stalled:
+…`; recorderd reads them from `/dev/kmsg`.
 
 recorderd publishes only `recording`, `cameras`, `sd` and `gps`; `power` and `thermal` are
 powerd's.
