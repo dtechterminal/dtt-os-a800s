@@ -36,6 +36,7 @@ pub mod osd;
 pub mod pipeline;
 pub mod probe;
 pub mod rgn;
+pub mod sound;
 pub mod types;
 pub mod venc;
 

@@ -38,6 +38,7 @@ fn schema() -> Value {
         {"id": "burnin_logo", "type": "bool", "apply": "live"},
         {"id": "gsensor_sensitivity", "type": "enum", "options": [{"value": "off"}, {"value": "low"}, {"value": "mid"}, {"value": "high"}], "apply": "live"},
         {"id": "event_pre_s", "type": "int", "min": 0, "max": 30, "apply": "live"},
+        {"id": "speaker_volume", "type": "enum", "options": [{"value": 0}, {"value": 40}, {"value": 70}, {"value": 100}], "apply": "live"},
     ])
 }
 
@@ -279,6 +280,7 @@ fn cardv_settings_carry_over_once() {
         ("SpeedUnit", "mph"),
         ("DateFormat", "2"),
         ("Timelapse", "OFF"),
+        ("ApkGetVol", "VOL4"),
     ] {
         nv.insert(format!("Camera.Menu.{k}"), v.to_owned());
     }
@@ -288,13 +290,14 @@ fn cardv_settings_carry_over_once() {
         json!({"clip_length_s": 180, "audio": false, "gsensor_sensitivity": "high",
                "gsensor_parking_sensitivity": "low", "front_mode": "1080p60", "anti_flicker": "50",
                "burnin_speed": true, "burnin_gps": false, "burnin_speed_unit": "mph",
-               "burnin_date_format": "dmy", "burnin_logo": false})
+               "burnin_date_format": "dmy", "speaker_volume": 40, "burnin_logo": false})
     );
     // Only what the schema has and allows reaches recorderd.
     let kept = filter_to_schema(m, schema().as_array().unwrap());
     assert_eq!(
         Value::Object(kept),
-        json!({"clip_length_s": 180, "audio": false, "gsensor_sensitivity": "high", "burnin_logo": false})
+        json!({"clip_length_s": 180, "audio": false, "gsensor_sensitivity": "high",
+               "speaker_volume": 40, "burnin_logo": false})
     );
 
     let f = fake_recorderd();
@@ -324,6 +327,38 @@ fn cardv_settings_carry_over_once() {
     let d2 = TempDir::new();
     migrate_once(&none, d2.path(), &nv, None);
     assert!(!d2.path().join(camweb::v1::recorder::MIGRATED_FILE).exists());
+}
+
+/// A camera migrated before the speaker volume existed gets that one setting carried over,
+/// once, and nothing else again (the owner may have changed the rest since).
+#[test]
+fn settings_added_later_carry_over_once_on_migrated_cameras() {
+    let mut nv = BTreeMap::new();
+    for (k, v) in [("ApkGetVol", "OFF"), ("VideoClipTime", "3MIN")] {
+        nv.insert(format!("Camera.Menu.{k}"), v.to_owned());
+    }
+    let f = fake_recorderd();
+    let r = Recorder::new(f.socket.clone());
+    let data = TempDir::new();
+    std::fs::write(
+        data.path().join(camweb::v1::recorder::MIGRATED_FILE),
+        "11\n",
+    )
+    .unwrap();
+    assert!(!camweb::v1::recorder::migrated(data.path()));
+    migrate_once(&r, data.path(), &nv, Some(true));
+    migrate_once(&r, data.path(), &nv, Some(true));
+    let patches: Vec<Value> = f
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|q| q["op"] == "settings_patch")
+        .cloned()
+        .collect();
+    assert_eq!(patches.len(), 1, "once only");
+    assert_eq!(patches[0]["values"], json!({"speaker_volume": 0}));
+    assert!(camweb::v1::recorder::migrated(data.path()));
 }
 
 #[test]

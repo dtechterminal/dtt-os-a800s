@@ -29,58 +29,35 @@
 use std::ffi::c_void;
 use std::io;
 
-use super::api::{Api, check};
+use super::api::{Api, check, mi_group};
 use super::types::{ChnPort, DivpChn, DivpPort, SysWindow, bind, module, pixfmt};
 use crate::hal::{VideoLayout, VideoOut};
 
-macro_rules! disp_api {
-    ($( $name:ident ( $($arg:ty),* ); )*) => {
-        /// The MI_DISP and MI_VDISP functions, resolved apart from [`Api`] so that a library
-        /// without them only costs the screen picture. Signatures from cardv's calls (trace1).
-        struct DispApi {
-            $( $name: unsafe extern "C" fn($($arg),*) -> i32, )*
-        }
-
-        impl DispApi {
-            fn resolve(a: &Api) -> io::Result<Self> {
-                Ok(Self {
-                    $(
-                        // SAFETY: the exported MI function of that name, with the C
-                        // signature declared here.
-                        $name: unsafe {
-                            std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) -> i32>(
-                                a.libs.need(stringify!($name))?,
-                            )
-                        },
-                    )*
-                })
-            }
-        }
-    };
-}
-
-disp_api! {
-    MI_DISP_Enable(u32);
-    MI_DISP_Disable(u32);
-    MI_DISP_BindVideoLayer(u32, u32);
-    MI_DISP_UnBindVideoLayer(u32, u32);
-    MI_DISP_EnableVideoLayer(u32);
-    MI_DISP_DisableVideoLayer(u32);
-    MI_DISP_GetInputPortAttr(u32, u32, *mut c_void);
-    MI_DISP_SetInputPortAttr(u32, u32, *const c_void);
-    MI_DISP_EnableInputPort(u32, u32);
-    MI_DISP_DisableInputPort(u32, u32);
-    MI_DISP_SetInputPortSyncMode(u32, u32, u32);
-    MI_VDISP_Init();
-    MI_VDISP_Exit();
-    MI_VDISP_OpenDevice(u32);
-    MI_VDISP_CloseDevice(u32);
-    MI_VDISP_SetInputChannelAttr(u32, u32, *const c_void);
-    MI_VDISP_SetOutputPortAttr(u32, u32, *const c_void);
-    MI_VDISP_EnableInputChannel(u32, u32);
-    MI_VDISP_DisableInputChannel(u32, u32);
-    MI_VDISP_StartDev(u32);
-    MI_VDISP_StopDev(u32);
+mi_group! {
+    /// The MI_DISP and MI_VDISP functions. Signatures from cardv's calls (trace1).
+    struct DispApi {
+        MI_DISP_Enable(u32);
+        MI_DISP_Disable(u32);
+        MI_DISP_BindVideoLayer(u32, u32);
+        MI_DISP_UnBindVideoLayer(u32, u32);
+        MI_DISP_EnableVideoLayer(u32);
+        MI_DISP_DisableVideoLayer(u32);
+        MI_DISP_GetInputPortAttr(u32, u32, *mut c_void);
+        MI_DISP_SetInputPortAttr(u32, u32, *const c_void);
+        MI_DISP_EnableInputPort(u32, u32);
+        MI_DISP_DisableInputPort(u32, u32);
+        MI_DISP_SetInputPortSyncMode(u32, u32, u32);
+        MI_VDISP_Init();
+        MI_VDISP_Exit();
+        MI_VDISP_OpenDevice(u32);
+        MI_VDISP_CloseDevice(u32);
+        MI_VDISP_SetInputChannelAttr(u32, u32, *const c_void);
+        MI_VDISP_SetOutputPortAttr(u32, u32, *const c_void);
+        MI_VDISP_EnableInputChannel(u32, u32);
+        MI_VDISP_DisableInputChannel(u32, u32);
+        MI_VDISP_StartDev(u32);
+        MI_VDISP_StopDev(u32);
+    }
 }
 
 /// The panel, portrait (the UI is drawn landscape and rotated).

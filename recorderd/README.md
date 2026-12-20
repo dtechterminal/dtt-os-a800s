@@ -35,7 +35,7 @@ MI device open):
 
 ```sh
 recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--socket-group G] \
-    [--seconds N] \
+    [--audio-socket /tmp/recorderd-audio.sock [--audio-socket-group G]] [--seconds N] \
     [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none] [--sd-quota-mb N]
                                                           # quota: loop tests in a test folder
 recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic]
@@ -297,6 +297,21 @@ rear together), checkpoints the activity log, and answers `ready` within `deadli
 manifests still being hashed are finished from their journals at the next start, so the
 handshake does not wait for the hasher. It retries the connection every 2 s.
 
+### Audio socket (G3)
+
+`--audio-socket /tmp/recorderd-audio.sock` serves the speaker to other services (speedcamd),
+exactly as speedcam/README.md "recorderd audio socket" defines it (`src/speaker.rs`): one
+request per connection, the line `{"op":"play","volume":1-100,"bytes":N[,"force":true]}` then N
+bytes of WAV (PCM s16le, mono, 16 kHz, N ≤ 524,288); one reply line once the clip is queued,
+`{"ok":true,"duration_ms":D,"volume":applied}` or `{"ok":false,"error":"speaker_off"|"busy"|
+"bad_clip"|"invalid_value"|"unavailable","message":…}`. The level is the lower of `volume` and
+the `speaker_volume` setting (0/40/70/100; 0 refuses unless `force`), at speedcam's scale
+(100 → 0 dB, 70 → -10, 40 → -20, 1 → -33), applied to the samples. One clip plays, one waits;
+recording, the microphone and the clips are never touched. On the camera the player is MI_AO
+in cardv's set-up (`hal/sigmastar/sound.rs`, trace1) with the amplifier on GPIO 8 only while a
+clip plays. A speaker that does not open, a socket that cannot be made or a missing group is
+logged and never stops recording.
+
 ## CPU and memory (simulation)
 
 `recorderd sim --seconds 300 --impact 70:3.0` (release, macOS arm64 host, 1280×720 front and
@@ -336,7 +351,9 @@ target-cpu=cortex-a7`, rpath `/customer/.vendor/lib` (`build.sh`). It needs only
 `/usr/bin/recorderd`; it runs only when the recorder switch selects it (`/data/recorder`,
 os/README.md "Recorder switch"), as the `recorderd` service through `/usr/sbin/dtt-recorderd`
 (bring-up, card mount, `run --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl
---powerd ...`; the socket is 0660 group `dtt-ctl` so camweb, not root, can call it). The service
+--powerd ... --audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio`; the
+socket is 0660 group `dtt-ctl` so camweb, not root, can call it, and the audio socket 0660 group
+`dtt-audio` for speedcamd). The service
 starts once per boot; if recorderd exits, the supervisor reboots the camera, and two boots in a
 row in which it does not run 120 s fall back to cardv.
 

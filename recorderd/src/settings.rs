@@ -42,6 +42,10 @@ pub struct Settings {
     pub gps_log_days: u32,
     /// S7: encrypt recordings (only with the `encryption` feature; off by default).
     pub encryption: bool,
+    /// Speaker volume: 0 (off), 40, 70 or 100, the stock Off/Low/Medium/High
+    /// (`Camera.Menu.ApkGetVol` OFF/VOL4/VOL7/VOL10). Caps what other services play through
+    /// the audio socket (speedcam/README.md "recorderd audio socket").
+    pub speaker_volume: u32,
 
     // ---- video: front --------------------------------------------------------------------
     /// Front sensor mode: `2160p30` (default) or `1440p30` (1080p60 hidden while R11 is open).
@@ -123,6 +127,7 @@ impl Default for Settings {
             event_post_s: 10,
             gps_log_days: 30,
             encryption: false,
+            speaker_volume: 70,
             front_mode: "2160p30".into(),
             front_bitrate_mbps: 45,
             front_rate_control: "vbr".into(),
@@ -278,6 +283,15 @@ static SPECS: &[Spec] = &[
             (90, "90 days"),
         ]),
     ),
+    Spec {
+        help: Some("Speed-camera alerts and other sounds play at this level or lower."),
+        ..spec(
+            "speaker_volume",
+            "Sound",
+            "Speaker volume",
+            Kind::IntSet(&[(0, "Off"), (40, "Low"), (70, "Medium"), (100, "High")]),
+        )
+    },
     // Video: front.
     Spec {
         apply: "restart",

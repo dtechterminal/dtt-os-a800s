@@ -70,5 +70,8 @@ echo "recorderd: recording into $SD"
 # --socket-group: camweb (group dtt-ctl, not root) calls the socket. --display: no cardv drives
 # the panel in this boot, so recorderd does (G2: the shell over the live front picture).
 # --ready-file: made at the first clip; Wi-Fi and camweb wait for it (recorder-services).
+# --audio-socket: the speaker for speedcamd (group dtt-audio; G3, speedcam/README.md
+# "recorderd audio socket").
 exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl \
-	--powerd /tmp/powerd.sock --display --ready-file /tmp/recorderd_rec
+	--powerd /tmp/powerd.sock --display --ready-file /tmp/recorderd_rec \
+	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio

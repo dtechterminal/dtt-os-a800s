@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--socket-group G]
+//!               [--audio-socket /tmp/recorderd-audio.sock [--audio-socket-group G]]
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
 //!               [--gsensor /dev/i2c-2|none] [--no-osd] [--display] [--ready-file PATH]
@@ -565,6 +566,28 @@ mod camera {
         if let Some(g) = a.value("--socket-group") {
             recorderd::ipc::share_socket(&PathBuf::from(&socket), &g)
                 .map_err(|e| std::io::Error::other(format!("socket group {g}: {e}")))?;
+        }
+        // --audio-socket: the speaker for other services (speedcamd; G3). A speaker that does
+        // not open answers `unavailable`; nothing here stops recording.
+        if let Some(p) = a.value("--audio-socket") {
+            let speaker = match recorderd::hal::sigmastar::sound::Ao::open(backend.api())
+                .and_then(|ao| recorderd::speaker::Speaker::start(Box::new(ao)))
+            {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("recorderd: speaker: {e} (the audio socket answers unavailable)");
+                    None
+                }
+            };
+            let shared = engine.shared.clone();
+            if let Err(e) = recorderd::speaker::serve(
+                &PathBuf::from(&p),
+                a.value("--audio-socket-group").as_deref(),
+                speaker,
+                move || shared.speaker_volume.load(Ordering::Relaxed),
+            ) {
+                eprintln!("recorderd: audio socket {p}: {e} (no sounds for other services)");
+            }
         }
         if let Some(s) = seconds {
             std::thread::spawn(move || {

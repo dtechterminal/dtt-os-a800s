@@ -14,7 +14,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use dtt_core::events::{
@@ -211,6 +211,8 @@ pub struct Shared {
     pub write_latency_us: AtomicU64,
     /// Recording.
     pub recording: AtomicBool,
+    /// The `speaker_volume` setting (0 = off), for the audio socket ([`crate::speaker`]).
+    pub speaker_volume: AtomicU32,
 }
 
 /// Engine configuration.
@@ -478,6 +480,7 @@ impl Engine {
     ) -> io::Result<Self> {
         std::fs::create_dir_all(&cfg.data_dir)?;
         let settings = Settings::load(&cfg.data_dir.join("recorderd.json"))?;
+        let settings_speaker = settings.speaker_volume;
         let persist: Persist = std::fs::read(cfg.data_dir.join("recorderd-state.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -528,7 +531,10 @@ impl Engine {
             log,
             live: Arc::new(LiveHub::new()),
             bus: Arc::new(Bus::default()),
-            shared: Arc::new(Shared::default()),
+            shared: Arc::new(Shared {
+                speaker_volume: AtomicU32::new(settings_speaker),
+                ..Shared::default()
+            }),
             writers,
             encoder,
             heat_step: 0,
@@ -2010,6 +2016,9 @@ impl Engine {
                     {
                         return err("unavailable", &e.to_string());
                     }
+                    self.shared
+                        .speaker_volume
+                        .store(self.settings.speaker_volume, Ordering::Relaxed);
                     self.detector.threshold_g = if self.parking {
                         self.settings.parking_threshold()
                     } else {
