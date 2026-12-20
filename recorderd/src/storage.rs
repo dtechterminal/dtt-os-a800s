@@ -603,7 +603,13 @@ fn format_card(card: &MountEntry, mounts: &[MountEntry], label: &str) -> io::Res
         }
         Err(e) => return Err(io::Error::other(format!("mkdosfs: {e}"))),
     }
-    mounted.map_err(|e| io::Error::other(format!("mount after formatting: {e}")))
+    mounted.map_err(|e| io::Error::other(format!("mount after formatting: {e}")))?;
+    // Linux counts a fresh FAT's free clusters on the first statfs by reading the whole FAT
+    // (it trusts FSInfo only with `usefree`, unsafe after power cuts): about 3.5 s for the
+    // 30 MB FAT of a 128 GB card. Paid here, on the format thread; the engine's statvfs then
+    // gets the cached count (it froze live view for 3.5 s when the engine paid it, 21 Dec).
+    let _ = crate::sys::statvfs(&card.dir);
+    Ok(())
 }
 
 fn umount_retrying(dir: &Path) -> io::Result<()> {
