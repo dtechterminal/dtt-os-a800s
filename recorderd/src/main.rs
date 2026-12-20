@@ -600,6 +600,9 @@ mod camera {
         let seconds: Option<u64> = a.value("--seconds").and_then(|s| s.parse().ok());
         std::fs::create_dir_all(&sd)?;
         std::fs::create_dir_all(&data)?;
+        // The preflight line (the card's mount and scheduler, the CPU clock, the write-back
+        // limits, the first statvfs), read on its own thread while the cameras come up.
+        let mut preflight = recorderd::preflight::Preflight::start(&sd);
         // The sensor mode is fixed at bring-up (`front_mode` applies on restart); everything
         // else the engine pushes live right after opening (EncoderControl::tune).
         let mut settings = recorderd::settings::Settings::load(&data.join("recorderd.json"))?;
@@ -663,14 +666,19 @@ mod camera {
         let t0 = Instant::now();
         let backend = Backend::start(bcfg, clock.as_ref())?;
         let bringup_ms = t0.elapsed().as_millis();
+        // The media drivers' kernel threads exist now: the preflight reads their priorities.
+        preflight.pipelines_up();
         // The encoders are drained from their first frame: the feeds queue media while the
         // rest starts (up to runner::QUEUE_BYTES).
         let (tx, rx) = queue();
         let video = backend.video_sources();
         let streams = video.iter().map(|v| v.info()).collect();
+        let dyn_clock: Arc<dyn Clock> = clock.clone();
+        // The backend synced the encoders' time base to this clock: the feeds measure the
+        // capture latency against it.
+        recorderd::runner::set_capture_clock(dyn_clock.clone());
         start_media_feeds(video, None, &tx);
         let fps = f64::from(backend.config().front.main.fps);
-        let dyn_clock: Arc<dyn Clock> = clock.clone();
         // Rear presence (CAMERA-ISSUES R19): the decoder's status every 500 ms, queued from
         // the bring-up on like the media, so the first read comes before the first rear frames.
         if let Err(e) = recorderd::presence::spawn_poller(
@@ -734,6 +742,7 @@ mod camera {
         if let Some(v) = backend.video_out() {
             engine.set_video_out(v);
         }
+        engine.set_preflight(preflight.report());
         // The zone camweb keeps (clip names, burn-in); recorderd-state.json's copy otherwise.
         engine.set_zone_file(PathBuf::from(
             a.value("--zone-file")
@@ -866,10 +875,13 @@ mod camera {
             }
         }
         if let Some(s) = seconds {
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(s));
-                recorderd::sys::STOP.store(true, Ordering::SeqCst);
-            });
+            std::thread::Builder::new()
+                .name("run-seconds".into())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_secs(s));
+                    recorderd::sys::STOP.store(true, Ordering::SeqCst);
+                })
+                .expect("thread");
         }
         // Bench only: restart the front pipeline once, S seconds in, as the liveness check
         // does after a fault (CAMERA-ISSUES R14: the picture after a restart).
@@ -878,14 +890,17 @@ mod camera {
             .and_then(|v| v.parse::<u64>().ok())
         {
             let mut control = backend.control();
-            std::thread::spawn(move || {
-                use recorderd::hal::EncoderControl as _;
-                std::thread::sleep(Duration::from_secs(s));
-                eprintln!("recorderd: --lab-restart-front: restarting the front");
-                if let Err(e) = control.restart(recorderd::hal::StreamId::FRONT_MAIN) {
-                    eprintln!("recorderd: --lab-restart-front: {e}");
-                }
-            });
+            std::thread::Builder::new()
+                .name("lab-restart".into())
+                .spawn(move || {
+                    use recorderd::hal::EncoderControl as _;
+                    std::thread::sleep(Duration::from_secs(s));
+                    eprintln!("recorderd: --lab-restart-front: restarting the front");
+                    if let Err(e) = control.restart(recorderd::hal::StreamId::FRONT_MAIN) {
+                        eprintln!("recorderd: --lab-restart-front: {e}");
+                    }
+                })
+                .expect("thread");
         }
         eprintln!(
             "recorderd: recording at uptime {} s (bring-up {bringup_ms} ms, microphone {mic_ms} ms, engine {open_ms} ms, devices and socket {} ms; media queued from the bring-up on)",
@@ -916,7 +931,7 @@ mod camera {
             "cpu_pct_of_one_core": (cpu / run_s.max(0.001) * 1e4).round() / 100.0,
             "max_rss_mib": (after.max_rss_bytes as f64 / 1048576.0 * 10.0).round() / 10.0,
             "dropped_aus": recorderd::runner::DROPPED.load(Ordering::Relaxed),
-            "pipeline": engine.pipeline_status(),
+            "pipeline": engine.pipeline_detail(),
             "rear_error": backend.rear_error.lock().ok().and_then(|e| e.clone()),
             "iq_load": format!("{:?}", backend.iq.lock().ok().and_then(|i| i.clone())),
             "counters": engine.counters,

@@ -10,12 +10,18 @@
 //!   [`start_media_feeds`] right after the bring-up, before the engine opens, so the encoders
 //!   are drained from their first frame: the queue holds up to [`QUEUE_BYTES`] of media
 //!   meanwhile (CAMERA-ISSUES R12: without it the VENC dropped the first 11–19 s).
+//!
+//! Every thread started here has a name (at most 15 characters, the kernel's limit), so
+//! `/proc/<pid>/task/*/comm` and the per-thread CPU table ([`crate::sampler`]) tell them
+//! apart: `venc-front-main`, `venc-front-low`, `venc-rear-main`, `venc-rear-low`, `audio-in`,
+//! `gps-in`, `motion-in`, `pmu-in` and `tick`. The media feeds count what they take and what
+//! becomes of it ([`crate::ledger::FEEDS`]).
 
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dtt_core::media::Camera;
@@ -25,6 +31,7 @@ use crate::hal::sim::SimClock;
 use crate::hal::{
     AudioSource, Clock, GpsPort, MotionSensor, Pmu, StreamId, StreamKind, VideoSource,
 };
+use crate::ledger::{FEEDS, FeedProbe, FeedState};
 use crate::pipeline::{AUDIO_SLOT, GopGate, QUEUE_DROPS, Verdict, slot};
 
 /// The sources of one run.
@@ -260,7 +267,8 @@ pub fn dequeued(input: &Input) {
 }
 
 /// Offers one media input to the queue through its stream's gate. False when the queue is
-/// gone.
+/// gone. What does not go into the queue is counted for the ledger: dropped by the gate
+/// ([`QUEUE_DROPS`]), or discarded as a frame of a rear camera that is not recorded.
 fn offer(tx: &SyncSender<Input>, gate: &mut GopGate, input: Input) -> bool {
     let (key, slot) = match &input {
         Input::Video(a) => {
@@ -270,6 +278,7 @@ fn offer(tx: &SyncSender<Input>, gate: &mut GopGate, input: Input) -> bool {
         // Audio frames stand alone: each is its own "GOP".
         _ => (true, AUDIO_SLOT),
     };
+    let counters = &FEEDS[slot];
     let fifo = rear_fifo(&input);
     if let Some(f) = fifo
         && !REAR_RECORDED.load(Ordering::Relaxed)
@@ -280,7 +289,11 @@ fn offer(tx: &SyncSender<Input>, gate: &mut GopGate, input: Input) -> bool {
             Ok(()) => true,
             Err(e) => {
                 f.lock().expect("rear fifo").pop_back();
-                matches!(e, TrySendError::Full(_))
+                let full = matches!(e, TrySendError::Full(_));
+                if full {
+                    counters.unrecorded();
+                }
+                full
             }
         };
     }
@@ -330,24 +343,88 @@ fn offer(tx: &SyncSender<Input>, gate: &mut GopGate, input: Input) -> bool {
     }
 }
 
+/// The thread name of a video stream's feed (`venc-front-main`, …).
+pub fn feed_name(s: StreamId) -> &'static str {
+    [
+        "venc-front-main",
+        "venc-front-low",
+        "venc-rear-main",
+        "venc-rear-low",
+    ][slot(s)]
+}
+
+/// The audio feed's thread name.
+pub const AUDIO_FEED: &str = "audio-in";
+/// The GPS feed's thread name.
+pub const GPS_FEED: &str = "gps-in";
+/// The G-sensor feed's thread name.
+pub const MOTION_FEED: &str = "motion-in";
+/// The PMU feed's thread name.
+pub const PMU_FEED: &str = "pmu-in";
+/// The name of the thread that sends the once-a-second tick and samples the threads' CPU.
+pub const TICK_THREAD: &str = "tick";
+
+/// The clock the encoders stamp with ([`set_capture_clock`]).
+static CAPTURE_CLOCK: OnceLock<Arc<dyn Clock>> = OnceLock::new();
+
+/// Gives the feeds the clock the encoders' presentation times are on (the one the backend
+/// synced MI_SYS to), so they measure the capture latency: the clock's now minus the access
+/// unit's time. Set once, before [`start_media_feeds`]; without it the latency is not
+/// measured (the simulation, tests).
+pub fn set_capture_clock(clock: Arc<dyn Clock>) {
+    let _ = CAPTURE_CLOCK.set(clock);
+}
+
+/// Spawns a named thread; as `std::thread::spawn`, it panics if the system refuses one.
+fn spawn_named(name: &'static str, body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(body)
+        .expect("thread");
+}
+
+/// A feed of inputs that are never dropped (GPS, G-sensor, PMU): blocks on the queue.
 fn feed<T: Send + 'static>(
+    name: &'static str,
     tx: SyncSender<Input>,
     mut next: impl FnMut() -> io::Result<Option<T>> + Send + 'static,
     wrap: impl Fn(T) -> Input + Send + 'static,
-    droppable: bool,
 ) {
-    std::thread::spawn(move || {
-        let mut gate = GopGate::default();
+    spawn_named(name, move || {
         while let Ok(Some(item)) = next() {
-            let input = wrap(item);
-            if droppable {
-                if !offer(&tx, &mut gate, input) {
-                    return;
-                }
-            } else if tx.send(input).is_err() {
+            if tx.send(wrap(item)).is_err() {
                 return;
             }
         }
+    });
+}
+
+/// A feed of media: each input goes through [`offer`], and `next` counts what it took with
+/// the probe it is given. The thread leaves when the source ends or fails, or the queue is
+/// gone; the ledger keeps why.
+fn media_feed(
+    name: &'static str,
+    tx: SyncSender<Input>,
+    mut probe: FeedProbe,
+    mut next: impl FnMut(&mut FeedProbe) -> io::Result<Option<Input>> + Send + 'static,
+) {
+    spawn_named(name, move || {
+        let mut gate = GopGate::default();
+        let state = loop {
+            match next(&mut probe) {
+                Ok(Some(input)) => {
+                    if !offer(&tx, &mut gate, input) {
+                        break FeedState::Closed;
+                    }
+                }
+                Ok(None) => break FeedState::Ended,
+                Err(e) => {
+                    eprintln!("recorderd: {name}: the feed ended: {e}");
+                    break FeedState::Error;
+                }
+            }
+        };
+        probe.ended(state);
     });
 }
 
@@ -359,11 +436,43 @@ pub fn start_media_feeds(
     audio: Option<Box<dyn AudioSource>>,
     tx: &SyncSender<Input>,
 ) {
+    let clock = || CAPTURE_CLOCK.get().cloned();
     for mut v in video {
-        feed(tx.clone(), move || v.next_au(), Input::Video, true);
+        let info = v.info();
+        let rear = info.stream.camera == Camera::Rear;
+        let probe = FeedProbe::new(slot(info.stream), info.fps, clock());
+        media_feed(feed_name(info.stream), tx.clone(), probe, move |p| {
+            match v.next_au() {
+                Ok(Some(au)) => {
+                    // A rear camera that is not recorded shows the decoder's no-signal
+                    // picture: its times are not judged for gaps.
+                    let judged = !rear || REAR_RECORDED.load(Ordering::Relaxed);
+                    p.took(au.pts_us, au.data.len(), v.ring(), judged);
+                    Ok(Some(Input::Video(au)))
+                }
+                Ok(None) => Ok(None),
+                Err(e) => {
+                    p.error(v.ring());
+                    Err(e)
+                }
+            }
+        });
     }
     if let Some(mut a) = audio {
-        feed(tx.clone(), move || a.next_frame(), Input::Audio, true);
+        let probe = FeedProbe::new(AUDIO_SLOT, 0.0, clock());
+        media_feed(AUDIO_FEED, tx.clone(), probe, move |p| {
+            match a.next_frame() {
+                Ok(Some(f)) => {
+                    p.took(f.pts_us, f.data.len(), None, true);
+                    Ok(Some(Input::Audio(f)))
+                }
+                Ok(None) => Ok(None),
+                Err(e) => {
+                    p.error(None);
+                    Err(e)
+                }
+            }
+        });
     }
 }
 
@@ -379,31 +488,44 @@ pub fn run_threads(
     stop: &AtomicBool,
 ) {
     start_media_feeds(src.video, src.audio, &tx);
+    // The media comes through feed threads: the ledger starts from their counters.
+    engine.ledger_from_feeds();
     if let Some(mut g) = src.gps {
         feed(
+            GPS_FEED,
             tx.clone(),
             move || g.next_line(),
             |(t, l)| Input::Gps(t, l),
-            false,
         );
     }
     if let Some(mut m) = src.motion {
-        feed(tx.clone(), move || m.next_sample(), Input::Motion, false);
+        feed(
+            MOTION_FEED,
+            tx.clone(),
+            move || m.next_sample(),
+            Input::Motion,
+        );
     }
     if let Some(mut p) = src.pmu {
         feed(
+            PMU_FEED,
             tx.clone(),
             move || p.next_event(),
             |(t, e)| Input::Pmu(t, e),
-            false,
         );
     }
     let ticker = tx.clone();
-    std::thread::spawn(move || {
+    let shared = engine.shared.clone();
+    spawn_named(TICK_THREAD, move || {
+        // Per-thread CPU every 10 s (status `pipeline.threads`); its cost is this thread's.
+        let mut sampler = crate::sampler::Sampler::default();
         loop {
             std::thread::sleep(Duration::from_secs(1));
             if ticker.send(Input::Tick(clock.mono_us())).is_err() {
                 return;
+            }
+            if let Some(table) = sampler.second() {
+                *shared.threads.lock().expect("threads") = Some(table);
             }
         }
     });
@@ -424,4 +546,38 @@ pub fn run_threads(
 /// The engine queue.
 pub fn queue() -> (SyncSender<Input>, Receiver<Input>) {
     mpsc::sync_channel(QUEUE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thread_names_fit_the_kernel_limit_and_differ() {
+        let mut names: Vec<&str> = [
+            StreamId::FRONT_MAIN,
+            StreamId::FRONT_LOW,
+            StreamId::REAR_MAIN,
+            StreamId::REAR_LOW,
+        ]
+        .into_iter()
+        .map(feed_name)
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "venc-front-main",
+                "venc-front-low",
+                "venc-rear-main",
+                "venc-rear-low"
+            ]
+        );
+        names.extend([AUDIO_FEED, GPS_FEED, MOTION_FEED, PMU_FEED, TICK_THREAD]);
+        for n in &names {
+            // TASK_COMM_LEN is 16 with the terminator: a longer name is cut by the kernel.
+            assert!(n.len() <= 15, "{n}");
+        }
+        let unique: std::collections::HashSet<&&str> = names.iter().collect();
+        assert_eq!(unique.len(), names.len());
+    }
 }

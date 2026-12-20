@@ -17,6 +17,13 @@
 //! on only after every write queued before it. [`Io::barrier`] waits until everything queued
 //! is done: the engine calls it before a clean-stop mark, at a power-loss warning, and before
 //! the rare commands that read the card themselves (delete, Not an event, format).
+//!
+//! What the writer measures ([`IoStats`], status `pipeline.writer`): every op's time under a
+//! static name (no string is built per op), the slowest op of each [`Kind`], and for fragment
+//! writes the `write` and the `fdatasync` apart, each with a histogram, since a card that is
+//! slow to take data and one that is slow to commit it need different cures. For the frame
+//! ledger ([`crate::ledger`]) it counts the video frames of the fragments it was handed,
+//! wrote, and could not write.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -26,12 +33,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::clip::WriteStat;
 use crate::hal::{Storage, StreamId};
 use crate::incident::Job;
-use crate::pipeline::Slowest;
+use crate::ledger::{CARD_US, Hist, HistSnap};
+use crate::pipeline::{AUDIO_SLOT, Slowest, slot};
 use crate::storage::LoopOutcome;
 
 /// Default budget of the writer queue: media bytes waiting for the card before the engine
@@ -75,6 +83,8 @@ pub enum Op {
         end_us: Option<u64>,
         /// Incident journal line to append (and sync) once the fragment is written.
         journal: Option<(PathBuf, Vec<u8>)>,
+        /// Video frames in the fragment (the frame ledger counts them written or failed).
+        frames: u32,
     },
     /// `fdatasync` now (power-loss warning).
     Sync {
@@ -96,16 +106,123 @@ pub enum Op {
     Barrier(mpsc::Sender<()>),
 }
 
-impl Op {
-    fn name(&self) -> String {
+/// The kinds of card work timed apart (`pipeline.writer.slowest_by_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Creating a clip: the file, its init segment, both synced.
+    Create,
+    /// The `write` of a fragment (and the simulation's slow-card hook).
+    Write,
+    /// An `fdatasync`: a fragment's, or the one of a power-loss warning.
+    Sync,
+    /// `fsync` and close.
+    Close,
+    /// An Incident journal line appended after its fragment.
+    Journal,
+    /// Anything else by name ([`Op::Run`]): renames, thumbnails, the GPS log, the loop.
+    Run,
+}
+
+impl Kind {
+    /// How many kinds there are.
+    pub const N: usize = 6;
+
+    /// All of them, in counter order.
+    pub const ALL: [Kind; Self::N] = [
+        Kind::Create,
+        Kind::Write,
+        Kind::Sync,
+        Kind::Close,
+        Kind::Journal,
+        Kind::Run,
+    ];
+
+    /// The name status uses.
+    pub fn name(self) -> &'static str {
         match self {
-            Op::Create { stream, .. } => format!("create {}", stream.name()),
-            Op::Write { stream, .. } => format!("write {}", stream.name()),
-            Op::Sync { .. } => "sync".into(),
-            Op::Close { stream, .. } => format!("close {}", stream.name()),
-            Op::Hash(_) => "hash job".into(),
-            Op::Run(n, _) => (*n).into(),
-            Op::Barrier(_) => "barrier".into(),
+            Kind::Create => "create",
+            Kind::Write => "write",
+            Kind::Sync => "sync",
+            Kind::Close => "close",
+            Kind::Journal => "journal",
+            Kind::Run => "run",
+        }
+    }
+}
+
+/// `create front-main`, `write rear-low`, …: an op's name, without building a string for it.
+fn stream_op(kind: Kind, stream: StreamId) -> &'static str {
+    const NAMES: [[&str; AUDIO_SLOT]; 4] = [
+        [
+            "create front-main",
+            "create front-low",
+            "create rear-main",
+            "create rear-low",
+        ],
+        [
+            "write front-main",
+            "write front-low",
+            "write rear-main",
+            "write rear-low",
+        ],
+        [
+            "sync front-main",
+            "sync front-low",
+            "sync rear-main",
+            "sync rear-low",
+        ],
+        [
+            "close front-main",
+            "close front-low",
+            "close rear-main",
+            "close rear-low",
+        ],
+    ];
+    let row = match kind {
+        Kind::Create => 0,
+        Kind::Write => 1,
+        Kind::Sync => 2,
+        _ => 3,
+    };
+    NAMES[row][slot(stream)]
+}
+
+/// What the counters need of an op once it has been handed over.
+#[derive(Debug, Clone, Copy)]
+struct OpMeta {
+    name: &'static str,
+    kind: Option<Kind>,
+    /// A fragment write's sync, named apart.
+    sync_name: &'static str,
+    bytes: u64,
+    /// A fragment write: its stream's slot and its video frames.
+    frames: Option<(usize, u64)>,
+}
+
+impl Op {
+    fn meta(&self) -> OpMeta {
+        let (name, kind) = match self {
+            Op::Create { stream, .. } => (stream_op(Kind::Create, *stream), Some(Kind::Create)),
+            Op::Write { stream, .. } => (stream_op(Kind::Write, *stream), Some(Kind::Write)),
+            Op::Sync { .. } => ("sync", Some(Kind::Sync)),
+            Op::Close { stream, .. } => (stream_op(Kind::Close, *stream), Some(Kind::Close)),
+            Op::Hash(_) => ("hash job", None),
+            Op::Run(n, _) => (*n, Some(Kind::Run)),
+            Op::Barrier(_) => ("barrier", None),
+        };
+        let (sync_name, frames) = match self {
+            Op::Write { stream, frames, .. } => (
+                stream_op(Kind::Sync, *stream),
+                Some((slot(*stream), u64::from(*frames))),
+            ),
+            _ => ("sync", None),
+        };
+        OpMeta {
+            name,
+            kind,
+            sync_name,
+            bytes: self.bytes(),
+            frames,
         }
     }
 
@@ -152,8 +269,38 @@ pub enum Event {
     Activity(&'static str, Value),
 }
 
-/// Writer counters (shared).
+/// The slowest ops: since the start, in the current period, and of each [`Kind`].
 #[derive(Debug, Default)]
+struct Slow {
+    all: Slowest,
+    period: Slowest,
+    kinds: [Slowest; Kind::N],
+}
+
+/// Video frames of one stream's fragments, as the writer saw them (the frame ledger).
+#[derive(Debug, Default)]
+struct FrameCounters {
+    submitted: AtomicU64,
+    written: AtomicU64,
+    failed: AtomicU64,
+    clip_lost: AtomicU64,
+}
+
+/// [`Io::frames`]: one stream's video frames at the writer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Frames {
+    /// In fragments handed to the writer.
+    pub submitted: u64,
+    /// In fragments whose write returned.
+    pub written: u64,
+    /// In fragments whose write failed, or that were skipped after their file failed.
+    pub failed: u64,
+    /// Lost before the writer got them ([`Io::frames_lost`]).
+    pub clip_lost: u64,
+}
+
+/// Writer counters (shared).
+#[derive(Debug)]
 pub struct IoStats {
     queued: AtomicU64,
     max_queued: AtomicU64,
@@ -162,24 +309,96 @@ pub struct IoStats {
     ops: AtomicU64,
     slow_ops: AtomicU64,
     period_slow_ops: AtomicU64,
-    slow: Mutex<(Slowest, Slowest)>,
+    slow: Mutex<Slow>,
+    /// The `write` of each fragment.
+    write: Hist,
+    /// Each `fdatasync`.
+    sync: Hist,
+    frames: [FrameCounters; AUDIO_SLOT],
+}
+
+impl Default for IoStats {
+    fn default() -> Self {
+        Self {
+            queued: AtomicU64::new(0),
+            max_queued: AtomicU64::new(0),
+            period_max_queued: AtomicU64::new(0),
+            next_id: AtomicU64::new(0),
+            ops: AtomicU64::new(0),
+            slow_ops: AtomicU64::new(0),
+            period_slow_ops: AtomicU64::new(0),
+            slow: Mutex::default(),
+            write: Hist::new(CARD_US),
+            sync: Hist::new(CARD_US),
+            frames: Default::default(),
+        }
+    }
 }
 
 impl IoStats {
-    fn op_done(&self, took: Duration, name: impl FnOnce() -> String) {
+    /// An op is handed over (queued, or about to run in line).
+    fn submitted(&self, m: &OpMeta) {
+        if let Some((slot, n)) = m.frames {
+            self.frames[slot].submitted.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// An op that was handed over never ran (the writer stopped).
+    fn never_ran(&self, m: &OpMeta) {
+        if let Some((slot, n)) = m.frames {
+            self.frames[slot].failed.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// An op ran: `ok` unless it failed or was skipped after its file failed; `stat` for a
+    /// fragment that was written.
+    fn op_done(&self, m: &OpMeta, took: Duration, ok: bool, stat: Option<&WriteStat>) {
         self.ops.fetch_add(1, Ordering::Relaxed);
         let ms = took.as_secs_f64() * 1000.0;
         if ms >= SLOW_OP_MS {
             self.slow_ops.fetch_add(1, Ordering::Relaxed);
             self.period_slow_ops.fetch_add(1, Ordering::Relaxed);
         }
+        if let Some((slot, n)) = m.frames {
+            let f = &self.frames[slot];
+            let c = if ok { &f.written } else { &f.failed };
+            c.fetch_add(n, Ordering::Relaxed);
+        }
+        let us = |ms: f64| (ms * 1000.0) as u64;
+        match stat {
+            Some(w) => {
+                self.write.add(us(w.write_ms));
+                if w.synced {
+                    self.sync.add(us(w.sync_ms));
+                }
+            }
+            None if ok && m.kind == Some(Kind::Sync) => self.sync.add(us(ms)),
+            None => {}
+        }
         let mut s = self.slow.lock().expect("writer stats");
-        if ms > s.0.ms || ms > s.1.ms {
-            let n = name();
-            s.0.note(ms, &n);
-            s.1.note(ms, &n);
+        s.all.note(ms, m.name);
+        s.period.note(ms, m.name);
+        match (stat, m.kind) {
+            // A fragment: its write, its sync and its journal line apart.
+            (Some(w), _) => {
+                s.kinds[Kind::Write as usize].note(w.write_ms, m.name);
+                if w.synced {
+                    s.kinds[Kind::Sync as usize].note(w.sync_ms, m.sync_name);
+                }
+                if w.journal_ms > 0.0 {
+                    s.kinds[Kind::Journal as usize].note(w.journal_ms, "journal");
+                }
+            }
+            (None, Some(k)) => s.kinds[k as usize].note(ms, m.name),
+            (None, None) => {}
         }
     }
+}
+
+/// How an op ended on the writer.
+struct Outcome {
+    ok: bool,
+    stat: Option<WriteStat>,
 }
 
 struct OpenClip {
@@ -268,36 +487,50 @@ impl Worker {
                 journal,
                 ..
             } => {
+                let ms = |d: Duration| d.as_secs_f64() * 1000.0;
                 let t = Instant::now();
                 let f = self.file(id)?;
                 f.file.write_all(&bytes)?;
                 crate::sys::start_writeback(&f.file, offset, bytes.len() as u64);
                 f.end = offset + bytes.len() as u64;
+                let mut write = t.elapsed();
+                let mut sync_ms = 0.0;
                 if sync {
+                    let ts = Instant::now();
                     f.file.sync_data()?;
                     let end = f.end;
                     drop_synced(f, end);
+                    sync_ms = ms(ts.elapsed());
                 }
                 if let Some(s) = &self.storage {
+                    // The simulation's slow card: part of the write, as the trait says.
+                    let th = Instant::now();
                     s.after_write(bytes.len());
+                    write += th.elapsed();
                 }
                 // The journal line after its fragment: a line never names bytes a cut lost.
                 // A journal error is reported; the clip goes on (the manifest is completed
                 // from the clip at the next start if the journal is short).
-                if let Some((path, line)) = journal
-                    && let Err(e) = crate::incident::append_journal(&path, &line)
-                {
-                    self.emit(Event::Failed {
-                        stream,
-                        id,
-                        what: "journal",
-                        message: format!("{}: {e}", path.display()),
-                    });
+                let mut journal_ms = 0.0;
+                if let Some((path, line)) = journal {
+                    let tj = Instant::now();
+                    if let Err(e) = crate::incident::append_journal(&path, &line) {
+                        self.emit(Event::Failed {
+                            stream,
+                            id,
+                            what: "journal",
+                            message: format!("{}: {e}", path.display()),
+                        });
+                    }
+                    journal_ms = ms(tj.elapsed());
                 }
                 Ok(Some(WriteStat {
                     bytes: bytes.len(),
-                    latency_ms: t.elapsed().as_secs_f64() * 1000.0,
+                    latency_ms: ms(t.elapsed()),
                     synced: sync,
+                    write_ms: ms(write),
+                    sync_ms,
+                    journal_ms,
                 }))
             }
             Op::Sync { id } => {
@@ -333,7 +566,7 @@ impl Worker {
     }
 
     /// Thread mode: one op, its result turned into events.
-    fn run_queued(&mut self, op: Op) {
+    fn run_queued(&mut self, op: Op) -> Outcome {
         let (id, stream, what) = match &op {
             Op::Create { id, stream, .. } => (Some(*id), Some(*stream), "open"),
             Op::Write { id, stream, .. } => (Some(*id), Some(*stream), "write"),
@@ -348,7 +581,10 @@ impl Worker {
             if matches!(op, Op::Close { .. }) {
                 self.failed.remove(&id);
             }
-            return;
+            return Outcome {
+                ok: false,
+                stat: None,
+            };
         }
         let end_us = match &op {
             Op::Write { end_us, .. } => *end_us,
@@ -365,8 +601,15 @@ impl Worker {
                         end_us,
                     });
                 }
+                Outcome {
+                    ok: true,
+                    stat: Some(stat),
+                }
             }
-            Ok(None) => {}
+            Ok(None) => Outcome {
+                ok: true,
+                stat: None,
+            },
             Err(e) => {
                 if let (Some(id), Some(stream)) = (id, stream) {
                     if what != "close" {
@@ -379,6 +622,10 @@ impl Worker {
                         what,
                         message: e.to_string(),
                     });
+                }
+                Outcome {
+                    ok: false,
+                    stat: None,
                 }
             }
         }
@@ -452,12 +699,11 @@ impl Io {
             .spawn(move || {
                 crate::sys::set_io_priority(crate::sys::IoPriority::Recording);
                 while let Ok(op) = rx.recv() {
-                    let n = op.bytes();
+                    let meta = op.meta();
                     let t = Instant::now();
-                    let name = op.name();
-                    w.run_queued(op);
-                    st.queued.fetch_sub(n, Ordering::Relaxed);
-                    st.op_done(t.elapsed(), || name);
+                    let out = w.run_queued(op);
+                    st.queued.fetch_sub(meta.bytes, Ordering::Relaxed);
+                    st.op_done(&meta, t.elapsed(), out.ok, out.stat.as_ref());
                 }
             })?;
         Ok((
@@ -501,12 +747,60 @@ impl Io {
 
     /// Slowest op since the start, and in the current period ([`Io::take_period`]).
     pub fn slowest(&self) -> (Slowest, Slowest) {
-        self.stats.slow.lock().expect("writer stats").clone()
+        let s = self.stats.slow.lock().expect("writer stats");
+        (s.all.clone(), s.period.clone())
+    }
+
+    /// The slowest op of each [`Kind`] since the start. A fragment's `write` and `fdatasync`
+    /// are timed apart, so `sync` names the stream whose sync it was.
+    pub fn slowest_by_kind(&self) -> [Slowest; Kind::N] {
+        self.stats.slow.lock().expect("writer stats").kinds.clone()
+    }
+
+    /// The `write` of every fragment and every `fdatasync`, as histograms.
+    pub fn write_sync(&self) -> (HistSnap, HistSnap) {
+        (self.stats.write.snapshot(), self.stats.sync.snapshot())
+    }
+
+    /// JSON for status: `write` and `sync` (count, mean, shortest, longest, the bounds the
+    /// 95 % and 99 % quantiles stay under); with `detail` also their counts per bucket and
+    /// `slowest_by_kind`.
+    pub fn timing_json(&self, detail: bool) -> Value {
+        let (write, sync) = self.write_sync();
+        let mut v = json!({"write": write.json(detail), "sync": sync.json(detail)});
+        if detail {
+            let kinds: serde_json::Map<String, Value> = Kind::ALL
+                .iter()
+                .zip(self.slowest_by_kind())
+                .map(|(k, s)| (k.name().to_owned(), s.json()))
+                .collect();
+            v["slowest_by_kind"] = Value::Object(kinds);
+        }
+        v
+    }
+
+    /// One stream's video frames at the writer (the frame ledger).
+    pub fn frames(&self, stream: StreamId) -> Frames {
+        let f = &self.stats.frames[slot(stream)];
+        Frames {
+            submitted: f.submitted.load(Ordering::Relaxed),
+            written: f.written.load(Ordering::Relaxed),
+            failed: f.failed.load(Ordering::Relaxed),
+            clip_lost: f.clip_lost.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Video frames a clip lost before the writer got them: a fragment whose journal record
+    /// failed, a file given up with samples pending.
+    pub fn frames_lost(&self, stream: StreamId, n: u64) {
+        self.stats.frames[slot(stream)]
+            .clip_lost
+            .fetch_add(n, Ordering::Relaxed);
     }
 
     /// Ends a reporting period: its slowest op, slow-op count and queue high-water mark.
     pub fn take_period(&self) -> (Slowest, u64, u64) {
-        let slowest = std::mem::take(&mut self.stats.slow.lock().expect("writer stats").1);
+        let slowest = std::mem::take(&mut self.stats.slow.lock().expect("writer stats").period);
         (
             slowest,
             self.stats.period_slow_ops.swap(0, Ordering::Relaxed),
@@ -519,21 +813,24 @@ impl Io {
     /// Queues one op (direct: runs it). File ops in direct mode return their result; in
     /// thread mode their result comes as an [`Event`] and this returns `Ok(None)`.
     pub fn submit(&self, op: Op) -> io::Result<Option<WriteStat>> {
+        let meta = op.meta();
+        self.stats.submitted(&meta);
         match &self.mode {
             Mode::Direct(w) => {
                 let t = Instant::now();
-                let name = op.name();
                 let r = w.lock().expect("writer").exec(op);
-                self.stats.op_done(t.elapsed(), || name);
+                let stat = r.as_ref().ok().and_then(Option::as_ref);
+                self.stats.op_done(&meta, t.elapsed(), r.is_ok(), stat);
                 r
             }
             Mode::Thread(tx) => {
-                let n = op.bytes();
+                let n = meta.bytes;
                 let q = self.stats.queued.fetch_add(n, Ordering::Relaxed) + n;
                 self.stats.max_queued.fetch_max(q, Ordering::Relaxed);
                 self.stats.period_max_queued.fetch_max(q, Ordering::Relaxed);
-                tx.send(op).map_err(|e| {
-                    self.stats.queued.fetch_sub(e.0.bytes(), Ordering::Relaxed);
+                tx.send(op).map_err(|_| {
+                    self.stats.queued.fetch_sub(n, Ordering::Relaxed);
+                    self.stats.never_ran(&meta);
                     io::Error::other("the card writer stopped")
                 })?;
                 Ok(None)
@@ -615,6 +912,7 @@ mod tests {
                 sync: k == 2,
                 end_us: Some(k),
                 journal: None,
+                frames: 30,
             })
             .unwrap();
         }
@@ -637,10 +935,36 @@ mod tests {
             sync: false,
             end_us: None,
             journal: None,
+            frames: 7,
         })
         .unwrap();
         io.barrier();
         assert_eq!(io.queued_bytes(), 0);
+        // The ledger's view: 90 frames written, the 7 of the file that never opened failed.
+        let f = io.frames(s);
+        assert_eq!((f.submitted, f.written, f.failed), (97, 90, 7));
+        assert_eq!(io.frames(StreamId::FRONT_MAIN), Frames::default());
+        // Three writes and one fdatasync, timed apart; the slowest of each kind is named
+        // without a string per op.
+        let (write, sync) = io.write_sync();
+        assert_eq!((write.n, sync.n), (3, 1));
+        let kinds = io.slowest_by_kind();
+        assert_eq!(kinds[Kind::Create as usize].what, "create rear-main");
+        assert_eq!(kinds[Kind::Write as usize].what, "write rear-main");
+        assert_eq!(kinds[Kind::Sync as usize].what, "sync rear-main");
+        assert_eq!(kinds[Kind::Close as usize].what, "close rear-main");
+        let j = io.timing_json(true);
+        assert_eq!(j["write"]["n"], 3);
+        assert_eq!(j["sync"]["n"], 1);
+        assert_eq!(j["slowest_by_kind"]["sync"]["in"], "sync rear-main");
+        assert!(j["write"]["le_ms"].is_object());
+        // For every status poll: the two figures without the tables.
+        let brief = io.timing_json(false);
+        assert_eq!(
+            (&brief["write"]["n"], &brief["sync"]["n"]),
+            (&j["write"]["n"], &j["sync"]["n"])
+        );
+        assert!(brief.get("slowest_by_kind").is_none() && brief["write"].get("le_ms").is_none());
         let got: Vec<Event> = ev.try_iter().collect();
         let written = got
             .iter()

@@ -350,6 +350,16 @@ pub fn status(r: &Recorder) -> Option<Value> {
         .and_then(|v| v.get("status").cloned())
 }
 
+/// recorderd's whole status with the instruments' tables in its `pipeline` object (the frame
+/// ledger by reason, the feeds' counters, per-thread CPU, the preflight), for the diagnostics
+/// bundle. recorderd builds them only when asked: they are too much for every poll. A
+/// recorderd that does not know `detail` answers with its plain status.
+pub fn status_detail(r: &Recorder) -> Option<Value> {
+    r.call(&json!({"op": "status", "detail": true}))
+        .ok()
+        .and_then(|v| v.get("status").cloned())
+}
+
 // ---------------------------------------------------------------- migration
 
 /// The marker in camweb's data directory: the cardv settings have been carried over.

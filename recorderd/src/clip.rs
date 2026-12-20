@@ -68,10 +68,17 @@ pub struct WriterConfig {
 pub struct WriteStat {
     /// Bytes written.
     pub bytes: usize,
-    /// Time spent in `write` (and `fdatasync` if one ran), milliseconds.
+    /// Time the whole op took: the `write`, the `fdatasync` if one ran, the card hook and the
+    /// journal line, milliseconds (what `sd.write_latency_ms` is made from).
     pub latency_ms: f64,
     /// Whether it was synced.
     pub synced: bool,
+    /// Of that, the `write` itself (with the simulation's slow-card hook), milliseconds.
+    pub write_ms: f64,
+    /// The `fdatasync`, milliseconds (0 if none ran).
+    pub sync_ms: f64,
+    /// The Incident journal line, milliseconds (0 if the fragment had none).
+    pub journal_ms: f64,
 }
 
 struct PendingVideo {
@@ -275,6 +282,11 @@ impl ClipWriter {
         self.last_pts_us
     }
 
+    /// Video samples collected for the next fragment (the frame ledger's "in a fragment").
+    pub fn pending_frames(&self) -> u64 {
+        self.video.len() as u64
+    }
+
     /// Adds one access unit (Annex-B). Cuts a fragment first when the pending samples span
     /// the fragment duration.
     pub fn push_video(
@@ -401,6 +413,9 @@ impl ClipWriter {
                 });
             }
         }
+        // From here the pending samples are in `runs`: the writer counts them written or
+        // failed once it has the fragment; lost before that, they are counted here.
+        let frames = self.video.len() as u32;
         self.video.clear();
         if runs.is_empty() {
             return Ok(None);
@@ -421,7 +436,13 @@ impl ClipWriter {
         let off = self.offset;
         let len = bytes.len() as u64;
         let journal = match &mut self.hash {
-            Some(h) => Some((h.journal.clone(), h.record(i, off, &bytes, at)?)),
+            Some(h) => match h.record(i, off, &bytes, at) {
+                Ok(line) => Some((h.journal.clone(), line)),
+                Err(e) => {
+                    self.io.frames_lost(self.stream, u64::from(frames));
+                    return Err(e);
+                }
+            },
             None => None,
         };
         self.spans.push((off, len));
@@ -434,6 +455,7 @@ impl ClipWriter {
             sync: synced,
             end_us,
             journal,
+            frames,
         })
     }
 
@@ -457,6 +479,16 @@ impl ClipWriter {
             spans: std::mem::take(&mut self.spans),
             frames: FrameCount::from_intervals(&self.intervals),
         })
+    }
+}
+
+impl Drop for ClipWriter {
+    /// A file given up with samples pending (its create failed on the writer): the frame
+    /// ledger counts them lost. After [`ClipWriter::close`] nothing is pending.
+    fn drop(&mut self) {
+        if !self.video.is_empty() {
+            self.io.frames_lost(self.stream, self.video.len() as u64);
+        }
     }
 }
 

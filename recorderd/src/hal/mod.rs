@@ -205,12 +205,37 @@ pub struct Space {
     pub free_bytes: u64,
 }
 
+/// What a source knows about its encoder's ring buffer at its last read, for the feed's
+/// counters ([`crate::ledger`]). The source only keeps these; whoever feeds the engine counts
+/// them, so reads that are not the feed's (stills, bench captures) never reach the ledger.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RingStat {
+    /// The frame number the encoder gave the access unit (`MI_VENC_GetStream`); it may never
+    /// advance.
+    pub seq: u32,
+    /// Bytes waiting in the ring when the access unit was taken (it included).
+    pub left_bytes: u32,
+    /// Frames waiting in the ring then.
+    pub left_frames: u32,
+    /// The ring's size in bytes.
+    pub capacity_bytes: u32,
+    /// Failed `MI_VENC_GetStream` calls of this source so far.
+    pub get_errors: u32,
+    /// Failed `MI_VENC_ReleaseStream` calls of this source so far.
+    pub release_errors: u32,
+}
+
 /// A source of encoded video, one per stream.
 pub trait VideoSource: Send {
     /// Stream facts.
     fn info(&self) -> StreamInfo;
     /// The next access unit (blocking); `None` at the end (simulation only).
     fn next_au(&mut self) -> io::Result<Option<AccessUnit>>;
+    /// The encoder's ring as the last [`VideoSource::next_au`] found it; `None` where there
+    /// is no ring to look at (the simulation).
+    fn ring(&self) -> Option<RingStat> {
+        None
+    }
 }
 
 /// A source of encoded or PCM audio.

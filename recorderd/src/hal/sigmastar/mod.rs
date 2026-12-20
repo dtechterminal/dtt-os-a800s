@@ -248,14 +248,18 @@ impl Backend {
         let iq_file = self.cfg.lock().expect("config").front.iq_file.clone();
         if let Some(path) = iq_file {
             let b2 = self.clone();
-            std::thread::spawn(move || {
-                let r = pipeline::load_iq_when_ready(b2.api, &path).map_err(|e| e.to_string());
-                if let Err(e) = &r {
-                    eprintln!("recorderd: IQ file {}: {e}", path.display());
-                }
-                *b2.iq.lock().expect("iq") = Some(r);
-                b2.picture_ready();
-            });
+            // Named, so its CPU is not the main thread's in the per-thread table.
+            std::thread::Builder::new()
+                .name("iq-load".into())
+                .spawn(move || {
+                    let r = pipeline::load_iq_when_ready(b2.api, &path).map_err(|e| e.to_string());
+                    if let Err(e) = &r {
+                        eprintln!("recorderd: IQ file {}: {e}", path.display());
+                    }
+                    *b2.iq.lock().expect("iq") = Some(r);
+                    b2.picture_ready();
+                })
+                .expect("thread");
         } else {
             self.picture_ready();
         }

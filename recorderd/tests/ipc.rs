@@ -133,6 +133,27 @@ fn reference_client() {
     assert_eq!(st["ok"], true, "{st}");
     assert_eq!(st["status"]["recording"]["state"], "recording", "{st}");
     assert_eq!(st["status"]["cameras"]["rear"]["state"], "ok", "{st}");
+    // Every poll gets the frame ledger's equation and the card's write and sync times; the
+    // instruments' tables (per-thread CPU, the feeds, the preflight) only when asked for.
+    let p = &st["status"]["pipeline"];
+    let front = &p["ledger"]["streams"]["front_main"];
+    assert!(front["fed"].as_u64().unwrap() > 0, "{p}");
+    assert_eq!(front["unaccounted"], 0, "{p}");
+    assert!(p["writer"]["write"]["n"].is_u64(), "{p}");
+    assert!(
+        p.get("threads").is_none() && p.get("preflight").is_none(),
+        "{p}"
+    );
+    let st = c.request(&json!({"op": "status", "detail": true}));
+    let p = &st["status"]["pipeline"];
+    for k in ["threads", "feeds", "preflight"] {
+        assert!(p.get(k).is_some(), "{k}: {p}");
+    }
+    assert!(
+        p["ledger"]["streams"]["front_main"]["dropped_by"].is_object(),
+        "{p}"
+    );
+    assert!(p["writer"]["slowest_by_kind"].is_object(), "{p}");
 
     // Live view of the front camera: meta, init, a key frame, then frames.
     let live_file = dir.join("live.mp4");

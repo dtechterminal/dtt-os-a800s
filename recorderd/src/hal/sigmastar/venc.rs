@@ -6,7 +6,7 @@ use std::os::fd::RawFd;
 
 use super::api::{Api, check};
 use super::types::{VencPack, VencStat, VencStream};
-use crate::hal::{AccessUnit, StreamId, StreamInfo, VideoSource};
+use crate::hal::{AccessUnit, RingStat, StreamId, StreamInfo, VideoSource};
 
 /// Poll interval of `next_au`. It never gives up on a silent channel: a rear camera without
 /// signal is a D18 fault the engine reports and recovers from (it sees no frames for 2 s),
@@ -43,6 +43,10 @@ pub struct VencSource {
     fd: Option<RawFd>,
     info: StreamInfo,
     packs: Vec<VencPack>,
+    /// The ring as the last read found it, and this source's error counts. Only kept here:
+    /// the feed thread counts them ([`VideoSource::ring`]), so the reads of the still
+    /// encoder and the bench captures through [`VencSource::read`] never reach the ledger.
+    ring: RingStat,
 }
 
 // SAFETY: the pack buffer only holds pointers between GetStream and ReleaseStream inside
@@ -56,8 +60,12 @@ impl VencSource {
             api,
             chn,
             fd: None,
-            info,
             packs: Vec::new(),
+            ring: RingStat {
+                capacity_bytes: super::pipeline::h265_buf_size(info.width, info.height),
+                ..RingStat::default()
+            },
+            info,
         }
     }
 
@@ -120,6 +128,8 @@ impl VencSource {
         if st.cur_packs == 0 {
             return Ok(None);
         }
+        self.ring.left_bytes = st.left_bytes;
+        self.ring.left_frames = st.left_frames;
         let count = st.cur_packs as usize;
         // SAFETY: VencPack is POD; zeroed entries are filled by GetStream.
         self.packs.resize(count, unsafe { std::mem::zeroed() });
@@ -131,9 +141,12 @@ impl VencSource {
             info: [0; 12],
         };
         // SAFETY: `s.packs` points at `count` packs owned by self, alive across the call.
-        check("MI_VENC_GetStream", unsafe {
-            (a.MI_VENC_GetStream)(self.chn, &mut s, 40)
-        })?;
+        let got = unsafe { (a.MI_VENC_GetStream)(self.chn, &mut s, 40) };
+        if got != 0 {
+            self.ring.get_errors = self.ring.get_errors.wrapping_add(1);
+        }
+        check("MI_VENC_GetStream", got)?;
+        self.ring.seq = s.seq;
         let mut data = Vec::new();
         let mut pts = 0u64;
         for (i, p) in self.packs.iter().take(s.count as usize).enumerate() {
@@ -149,6 +162,9 @@ impl VencSource {
         }
         // SAFETY: releases exactly the stream obtained above.
         let rel = unsafe { (a.MI_VENC_ReleaseStream)(self.chn, &mut s) };
+        if rel != 0 {
+            self.ring.release_errors = self.ring.release_errors.wrapping_add(1);
+        }
         check("MI_VENC_ReleaseStream", rel)?;
         Ok(Some(AccessUnit {
             stream: self.info.stream,
@@ -176,6 +192,10 @@ impl VideoSource for VencSource {
                 return Ok(Some(au));
             }
         }
+    }
+
+    fn ring(&self) -> Option<RingStat> {
+        Some(self.ring)
     }
 }
 

@@ -327,7 +327,7 @@ fn serve_lines(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
         let by = Some("shell".to_owned());
         let reply = match (cmd, arg.trim()) {
             ("status", "") => {
-                let r = engine_call(ctx, Command::Status);
+                let r = engine_call(ctx, Command::Status { detail: false });
                 if r.get("error").is_some() {
                     line_reply(&r)
                 } else {
@@ -370,7 +370,7 @@ fn serve_lines(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
 fn subscribe_lines(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
     // Subscribe before the snapshot so nothing between them is lost.
     let rx = ctx.bus.subscribe();
-    let st = engine_call(ctx, Command::Status);
+    let st = engine_call(ctx, Command::Status { detail: false });
     write_line(
         &mut conn,
         &json!({"type": "snapshot", "data": owned_sections(&st["status"])}),
@@ -490,7 +490,7 @@ fn serve_framed(
 fn subscribe(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
     let rx = ctx.bus.subscribe();
     respond(&mut conn, &ok(json!({})))?;
-    let st = engine_call(ctx, Command::Status);
+    let st = engine_call(ctx, Command::Status { detail: false });
     write_frame(
         &mut conn,
         K_PUSH,

@@ -11,6 +11,8 @@
 //! - [`policy`]: heat-step encoder rates under D18 (the rear camera never turns off on its own).
 //! - [`engine`], [`runner`]: the recorder state machine and what drives it; [`writer`]: the
 //!   card writer thread; [`pipeline`]: GOP-aligned dropping and the stall telemetry.
+//! - [`ledger`], [`sampler`], [`preflight`]: the pipeline's instruments: where every access
+//!   unit went, per-thread CPU, and what the system under recorderd is set to.
 //! - [`presence`]: whether a rear camera is on the cable (CAMERA-ISSUES R19).
 //! - [`live`], [`ipc`]: live view and the local socket camweb uses.
 //! - `crypto` (feature `encryption`): the S7 prototype.
@@ -31,15 +33,18 @@ pub mod hal;
 pub mod identity;
 pub mod incident;
 pub mod ipc;
+pub mod ledger;
 pub mod live;
 pub mod mp4;
 pub mod perfcard;
 pub mod pipeline;
 pub mod policy;
 pub mod powerd;
+pub mod preflight;
 pub mod presence;
 pub mod recovery;
 pub mod runner;
+pub mod sampler;
 pub mod settings;
 pub mod simulation;
 pub mod speaker;

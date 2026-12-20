@@ -40,7 +40,7 @@ fn front_clips(sd: &Path) -> Vec<String> {
 }
 
 fn status(e: &mut Engine) -> Value {
-    e.command(Command::Status)["status"].clone()
+    e.command(Command::Status { detail: false })["status"].clone()
 }
 
 fn format(e: &mut Engine) -> Value {

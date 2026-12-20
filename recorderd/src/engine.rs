@@ -45,9 +45,13 @@ use crate::hal::{
 use crate::incident::{
     ClockInfo, Hasher, Job, JournalHeader, LiveHash, create_journal, journal_path,
 };
+use crate::ledger::{FEEDS, Gaps, LEDGER_EVERY_US, Period, PtsSteps, Row, Skip};
 use crate::live::{LiveAu, LiveHub};
 use crate::mp4::write::{HevcEntry, hevc_sample};
-use crate::pipeline::{DropCounters, FrameCount, GopGate, QUEUE_DROPS, Slowest, Verdict};
+use crate::pipeline::{
+    AUDIO_SLOT, DropCounters, FrameCount, GopGate, QUEUE_DROPS, Slowest, VIDEO_STREAMS, Verdict,
+    slot, slot_name,
+};
 use crate::presence::{Change, Presence, PresenceConfig, Prompter, Rear};
 use crate::settings::Settings;
 use crate::storage::{FLOOR_BYTES, LatencyMonitor, LoopOutcome, LoopPolicy};
@@ -80,8 +84,14 @@ pub enum Input {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command {
-    /// Full state.
-    Status,
+    /// Full state. With `detail` its `pipeline` object carries the instruments' tables too
+    /// (per-thread CPU, the feeds' counters, the preflight, the ledger by reason, the
+    /// writer's histograms): too much to build for every poll.
+    Status {
+        /// Whether to include them.
+        #[serde(default)]
+        detail: bool,
+    },
     /// Mark this moment (API.md §9.1).
     Mark {
         /// Camera Unix seconds (default now).
@@ -184,7 +194,7 @@ impl Command {
     /// The `op` name (stall reports).
     pub fn name(&self) -> &'static str {
         match self {
-            Command::Status => "status",
+            Command::Status { .. } => "status",
             Command::Mark { .. } => "mark",
             Command::Moments => "moments",
             Command::NotEvent { .. } => "not_event",
@@ -255,6 +265,9 @@ pub struct Shared {
     pub speaker_volume: AtomicU32,
     /// No rear camera on the cable ([`crate::presence`]): rear stills are refused.
     pub rear_absent: AtomicBool,
+    /// Per-thread CPU of the last sampling window, written by the `tick` thread
+    /// ([`crate::sampler`]; status `pipeline.threads`).
+    pub threads: Mutex<Option<Value>>,
 }
 
 /// Engine configuration.
@@ -402,6 +415,48 @@ struct StreamWriter {
     set: Option<u32>,
     params: Option<(ParamSets, SpsInfo)>,
     info: StreamInfo,
+    /// Why the stream has no file, for the frames that come meanwhile ([`Skip::NoFile`]
+    /// unless a fault, new parameter sets or a card error closed it).
+    idle: Skip,
+}
+
+/// The engine's side of one stream's frame ledger ([`crate::ledger`]).
+#[derive(Debug, Default)]
+struct StreamLedger {
+    /// Access units taken from the queue.
+    received: u64,
+    /// Of them, not put into a clip, by reason.
+    skipped: [u64; Skip::N],
+    /// Put into a clip.
+    admitted: u64,
+    /// Parameter-set changes seen.
+    params_changed: u64,
+    /// Continuity of what went into the files, across clip seams.
+    file_pts: PtsSteps,
+}
+
+/// The engine's side of the frame ledger, and what the last ledger line reported.
+#[derive(Debug, Default)]
+struct LedgerState {
+    /// Per video stream, by [`crate::pipeline::slot`].
+    streams: [StreamLedger; AUDIO_SLOT],
+    /// Audio frames taken from the queue.
+    audio_received: u64,
+    /// The media comes through feed threads ([`Engine::ledger_from_feeds`]).
+    feeds: bool,
+    /// When the last line was due, and the uptime then.
+    at_us: u64,
+    uptime: String,
+    /// The rows of the last line, and the gap counts then.
+    then: [Row; AUDIO_SLOT],
+    gaps_then: [Gaps; AUDIO_SLOT],
+    /// Frames the lines so far reported lost, and how many of them said LOST.
+    lost: u64,
+    lost_lines: u64,
+    /// The frame rate was lowered (a heat step, parking) at some time since the last line.
+    rate_lowered: bool,
+    /// The last line (status `pipeline.ledger.last_line`).
+    line: Option<String>,
 }
 
 /// Small state kept across restarts in `/data/recorderd-state.json`.
@@ -557,6 +612,10 @@ pub struct Engine {
     reported: (crate::pipeline::DropSnapshot, crate::pipeline::DropSnapshot),
     /// The last closed file of each stream and its frame count.
     last_clips: HashMap<StreamId, (String, FrameCount)>,
+    /// The frame ledger ([`crate::ledger`]).
+    ledger: LedgerState,
+    /// The preflight's facts, once read ([`Engine::set_preflight`]).
+    preflight: Option<crate::preflight::Report>,
     /// Counters.
     pub counters: Counters,
 }
@@ -633,6 +692,7 @@ impl Engine {
                         set: None,
                         params: None,
                         info: i.clone(),
+                        idle: Skip::NoFile,
                     },
                 )
             })
@@ -735,6 +795,11 @@ impl Engine {
             last_report: None,
             reported: Default::default(),
             last_clips: HashMap::new(),
+            ledger: LedgerState {
+                uptime: crate::sys::uptime(),
+                ..LedgerState::default()
+            },
+            preflight: None,
             counters: Counters::default(),
             cfg,
         };
@@ -793,6 +858,19 @@ impl Engine {
     /// recording does instead of on their 20 s timeout.
     pub fn set_ready_file(&mut self, path: PathBuf) {
         self.ready_file = Some(path);
+    }
+
+    /// The media comes through feed threads ([`crate::runner::run_threads`]): the ledger's
+    /// `fed` and queue drops are theirs ([`crate::ledger::FEEDS`]). Without it (the merged
+    /// simulation, which hands each access unit straight to the engine) what the engine
+    /// received is what was fed.
+    pub fn ledger_from_feeds(&mut self) {
+        self.ledger.feeds = true;
+    }
+
+    /// Where the preflight keeps its facts (status `pipeline.preflight`).
+    pub fn set_preflight(&mut self, report: crate::preflight::Report) {
+        self.preflight = Some(report);
     }
 
     /// The zone file camweb keeps (docs/CONTRACTS.md "Camera clock"): its offset names the clips
@@ -861,10 +939,15 @@ impl Engine {
                             .get_mut(&stream)
                             .filter(|w| w.cw.as_ref().is_some_and(|c| c.id == id))
                             .and_then(|w| w.set.take().zip(w.cw.take()));
-                        if let Some((set, cw)) = dropped
-                            && let Some(s) = self.set_mut(set)
-                        {
-                            s.files.retain(|f| f.rel != cw.rel);
+                        if let Some((set, cw)) = dropped {
+                            // Until the next file opens, this stream's frames are a card
+                            // error's (the samples pending in `cw` are counted when it drops).
+                            if let Some(w) = self.writers.get_mut(&stream) {
+                                w.idle = Skip::WriteError;
+                            }
+                            if let Some(s) = self.set_mut(set) {
+                                s.files.retain(|f| f.rel != cw.rel);
+                            }
                         }
                     }
                     self.write_error(&format!("{what} {}: {message}", stream.name()));
@@ -1206,6 +1289,7 @@ impl Engine {
             }
             Input::Audio(f) => {
                 self.now = self.now.max(f.pts_us);
+                self.ledger.audio_received += 1;
                 if self.settings.audio {
                     for w in self.writers.values_mut() {
                         if let Some(cw) = &mut w.cw {
@@ -1290,6 +1374,9 @@ impl Engine {
     /// steps and parking only ever lower it.
     fn apply_rates(&mut self) {
         let t = crate::policy::targets(self.heat_step, self.parking);
+        if self.heat_step > 0 || self.parking {
+            self.ledger.rate_lowered = true;
+        }
         for (stream, rate) in [
             (StreamId::FRONT_MAIN, t.front),
             (StreamId::REAR_MAIN, t.rear),
@@ -1380,6 +1467,10 @@ impl Engine {
                 if let Some(cw) = self.writers.get_mut(&s).and_then(|w| w.cw.take()) {
                     self.close_writer(s, cw);
                 }
+                // What comes back before the stream joins the next clip set is the fault's.
+                if let Some(w) = self.writers.get_mut(&s) {
+                    w.idle = Skip::Fault;
+                }
                 let msg = format!(
                     "{} camera: no video from the {} stream; restarting the channel",
                     s.camera.api_name(),
@@ -1420,6 +1511,10 @@ impl Engine {
         for s in [StreamId::REAR_MAIN, StreamId::REAR_LOW] {
             if let Some(cw) = self.writers.get_mut(&s).and_then(|w| w.cw.take()) {
                 self.close_writer(s, cw);
+            }
+            // Back on the cable, the rear starts a file at its key frame like at a start.
+            if let Some(w) = self.writers.get_mut(&s) {
+                w.idle = Skip::NoFile;
             }
         }
     }
@@ -1466,7 +1561,18 @@ impl Engine {
         }
     }
 
+    /// Counts an access unit that does not go into a clip ([`crate::ledger`]). Where nothing
+    /// was being recorded for the stream, the next frame written follows no other.
+    fn skip(&mut self, stream: StreamId, why: Skip) {
+        let l = &mut self.ledger.streams[slot(stream)];
+        l.skipped[why as usize] += 1;
+        if !why.is_loss() {
+            l.file_pts.reset();
+        }
+    }
+
     fn on_video(&mut self, au: AccessUnit) {
+        self.ledger.streams[slot(au.stream)].received += 1;
         self.last_au.insert(au.stream, au.pts_us);
         if au.stream == StreamId::REAR_MAIN {
             self.rear.note_bytes(au.data.len());
@@ -1510,12 +1616,14 @@ impl Engine {
             self.step("live", t);
         }
         if !self.recording || !self.sd_present {
+            self.skip(au.stream, Skip::NotRecording);
             return;
         }
         // No rear camera on the cable (or not decided yet): its frames are the decoder's
         // no-signal picture, nothing to record (crate::presence). Before the writer budget:
         // they use none of it and are not counted as drops.
         if au.stream.camera == Camera::Rear && !self.rear.records() {
+            self.skip(au.stream, Skip::RearNotRecorded);
             return;
         }
         // The card writer's budget: what it cannot take is dropped from the files GOP by GOP,
@@ -1532,7 +1640,8 @@ impl Engine {
                 .or_default()
                 .admit(au.key, room);
             if v != Verdict::Keep {
-                self.writer_drops.count(crate::pipeline::slot(au.stream), v);
+                self.writer_drops.count(slot(au.stream), v);
+                self.skip(au.stream, Skip::WriterDrop);
                 return;
             }
         }
@@ -1541,6 +1650,13 @@ impl Engine {
             if due || self.force_rotate {
                 self.force_rotate = false;
                 if !self.new_set(au.pts_us) {
+                    // No room (recording stopped), or the card did not say how much.
+                    let why = if self.recording {
+                        Skip::WriteError
+                    } else {
+                        Skip::NotRecording
+                    };
+                    self.skip(au.stream, why);
                     return;
                 }
             }
@@ -1551,6 +1667,7 @@ impl Engine {
             .filter(|s| s.end_us.is_none())
             .map(|s| s.index)
         else {
+            self.skip(au.stream, Skip::NoFile);
             return;
         };
         let at = self.now_str();
@@ -1559,6 +1676,7 @@ impl Engine {
         let mut open_new = false;
         {
             let Some(w) = self.writers.get_mut(&au.stream) else {
+                self.skip(au.stream, Skip::NoFile);
                 return;
             };
             if let Some(p) = &params {
@@ -1576,13 +1694,23 @@ impl Engine {
             self.close_writer(au.stream, cw);
         }
         if changed_params {
-            // New parameter sets mid-set: a new clip set (names must stay unique).
+            // New parameter sets mid-set: a new clip set (names must stay unique). This key
+            // frame and what follows until the stream joins that set are not written.
             self.force_rotate = true;
             if let Some(w) = self.writers.get_mut(&au.stream) {
                 w.set = None;
+                w.idle = Skip::ParamsRotate;
             }
+            self.ledger.streams[slot(au.stream)].params_changed += 1;
+            self.skip(au.stream, Skip::ParamsRotate);
             return;
         }
+        // Why this stream has no file, if it has none (a fault, new parameter sets, a card
+        // error; else it only waits for its key frame).
+        let idle = self
+            .writers
+            .get(&au.stream)
+            .map_or(Skip::NoFile, |w| w.idle);
         // A stream that already wrote a file in this set (closed at a fault) rejoins at the
         // next set.
         let already = self
@@ -1591,22 +1719,43 @@ impl Engine {
             .find(|s| s.index == current)
             .is_some_and(|s| s.files.iter().any(|f| f.stream == au.stream));
         if open_new && already {
+            self.skip(au.stream, idle);
             return;
         }
         if open_new && let Err(e) = self.open_writer(au.stream, current, au.pts_us, &at) {
             self.write_error(&format!("open {}: {e}", au.stream.name()));
+            if let Some(w) = self.writers.get_mut(&au.stream) {
+                w.idle = Skip::WriteError;
+            }
+            self.skip(au.stream, Skip::WriteError);
             return;
         }
         let t = Instant::now();
         let res = match self.writers.get_mut(&au.stream).and_then(|w| w.cw.as_mut()) {
             Some(cw) => cw.push_video(au.pts_us, au.key, &au.data, &at),
-            None => return,
+            None => {
+                self.skip(au.stream, idle);
+                return;
+            }
         };
         self.step("fragment", t);
         match res {
-            Ok(Some(stat)) => self.after_write(au.stream, stat, au.pts_us),
-            Ok(None) => {}
-            Err(e) => self.write_error(&format!("write {}: {e}", au.stream.name())),
+            Ok(stat) => {
+                // In the clip: the first sample of a new file continues the stream's times
+                // across the seam.
+                let l = &mut self.ledger.streams[slot(au.stream)];
+                l.admitted += 1;
+                l.file_pts.note(au.pts_us, open_new);
+                if let Some(stat) = stat {
+                    self.after_write(au.stream, stat, au.pts_us);
+                }
+            }
+            Err(e) => {
+                // Not taken (the fragment before it failed: its samples are counted by the
+                // clip or the writer).
+                self.skip(au.stream, Skip::WriteError);
+                self.write_error(&format!("write {}: {e}", au.stream.name()));
+            }
         }
     }
 
@@ -1796,6 +1945,7 @@ impl Engine {
         let w = self.writers.get_mut(&stream).expect("writer");
         w.cw = Some(cw);
         w.set = Some(set_index);
+        w.idle = Skip::NoFile;
         if stream.kind == StreamKind::Main
             && let Some(p) = self.ready_file.take()
         {
@@ -2569,6 +2719,10 @@ impl Engine {
             if let Some(cw) = self.writers.get_mut(&s).and_then(|w| w.cw.take()) {
                 self.close_writer(s, cw);
             }
+            // Recording again later starts every stream at its key frame.
+            if let Some(w) = self.writers.get_mut(&s) {
+                w.idle = Skip::NoFile;
+            }
         }
         if let Some(prev) = self.sets.back_mut()
             && prev.end_us.is_none()
@@ -2618,6 +2772,7 @@ impl Engine {
         self.stop_recording_quiet();
         self.mark_clean();
         self.hasher.barrier();
+        self.report_ledger(true);
         let at = self.now_str();
         let valid = self.clock.valid();
         self.activity("stop", "recorderd", json!({"reason": "shutdown"}));
@@ -2674,6 +2829,7 @@ impl Engine {
             }
         }
         self.report_pipeline();
+        self.report_ledger(false);
         let st = self.status();
         let mut changed = Status::default();
         let mut any = false;
@@ -2847,13 +3003,40 @@ impl Engine {
         self.poll_io();
     }
 
-    /// Drops, stalls and the queues (status `pipeline`, the diagnostics bundle's
-    /// `recorderd.json`).
+    /// Drops, stalls and the queues, the card's `write` and `fdatasync` times and the frame
+    /// ledger's equation per stream (status `pipeline`). Built for every status poll, so it
+    /// stays small: the tables are [`Engine::pipeline_detail`]'s.
     pub fn pipeline_status(&self) -> Value {
+        self.pipeline_json(false)
+    }
+
+    /// [`Engine::pipeline_status`] with the instruments' tables (status with `detail`, the
+    /// diagnostics bundle's `recorderd.json`, the bench report): the writer's histograms and
+    /// its slowest op of each kind, the ledger by reason with the files' continuity, the
+    /// feeds' counters, per-thread CPU and the preflight.
+    pub fn pipeline_detail(&self) -> Value {
+        self.pipeline_json(true)
+    }
+
+    fn pipeline_json(&self, detail: bool) -> Value {
         let q = QUEUE_DROPS.snapshot();
         let w = self.writer_drops.snapshot();
         let total: u64 = q.iter().chain(w.iter()).map(|d| d.0).sum();
         let (w_all, w_recent) = self.io.slowest();
+        // The writer's `write` and `fdatasync` apart.
+        let mut writer = self.io.timing_json(detail);
+        for (k, v) in [
+            ("thread", json!(!self.io.is_direct())),
+            ("bytes", json!(self.io.queued_bytes())),
+            ("max_bytes", json!(self.io.max_queued_bytes())),
+            ("budget_bytes", json!(self.cfg.writer_bytes)),
+            ("ops", json!(self.io.ops())),
+            ("slow_ops", json!(self.io.slow_ops())),
+            ("slowest", w_all.json()),
+            ("recent_slowest", w_recent.json()),
+        ] {
+            writer[k] = v;
+        }
         let queue_high = crate::runner::PERIOD_MAX_QUEUED_BYTES.load(Ordering::Relaxed);
         let clips: serde_json::Map<String, Value> = self
             .last_clips
@@ -2864,7 +3047,7 @@ impl Engine {
                 (s.name().replace('-', "_"), v)
             })
             .collect();
-        json!({
+        let mut v = json!({
             "dropped_aus": total,
             "dropped": crate::pipeline::drops_json(&q, &w),
             "queue": {
@@ -2873,16 +3056,7 @@ impl Engine {
                 "recent_max_bytes": queue_high,
                 "budget_bytes": crate::runner::QUEUE_BYTES,
             },
-            "writer": {
-                "thread": !self.io.is_direct(),
-                "bytes": self.io.queued_bytes(),
-                "max_bytes": self.io.max_queued_bytes(),
-                "budget_bytes": self.cfg.writer_bytes,
-                "ops": self.io.ops(),
-                "slow_ops": self.io.slow_ops(),
-                "slowest": w_all.json(),
-                "recent_slowest": w_recent.json(),
-            },
+            "writer": writer,
             "engine": {
                 "slowest": self.stall.0.json(),
                 "recent_slowest": self.stall.1.json(),
@@ -2892,7 +3066,173 @@ impl Engine {
             "impacts_in_perf_run": self.counters.impacts_in_perf_run,
             "last_report": self.last_report,
             "last_clips": clips,
+            "ledger": self.ledger_status(detail),
+        });
+        if detail {
+            // The feeds' counters are process-wide: only an engine fed by them shows them.
+            v["feeds"] = if self.ledger.feeds {
+                crate::ledger::feeds_json()
+            } else {
+                json!({})
+            };
+            v["threads"] = json!(*self.shared.threads.lock().expect("threads"));
+            v["preflight"] = json!(
+                self.preflight
+                    .as_ref()
+                    .and_then(|p| p.lock().expect("preflight").clone())
+            );
+        }
+        v
+    }
+
+    /// One stream's ledger row now. With feed threads the queue's drop count is read before
+    /// `fed` ([`crate::ledger::FeedCounters::flow`]); without them what the engine received
+    /// is what was fed.
+    fn ledger_row(&self, i: usize) -> Row {
+        let stream = VIDEO_STREAMS[i];
+        let l = &self.ledger.streams[i];
+        let (queue_drops, unrecorded, fed) = if self.ledger.feeds {
+            let dropped = QUEUE_DROPS.snapshot()[i].0;
+            let (unrecorded, fed) = FEEDS[i].flow();
+            (dropped, unrecorded, fed)
+        } else {
+            (0, 0, l.received)
+        };
+        let f = self.io.frames(stream);
+        Row {
+            fed,
+            queue_drops,
+            unrecorded,
+            received: l.received,
+            skipped: l.skipped,
+            admitted: l.admitted,
+            pending: self
+                .writers
+                .get(&stream)
+                .and_then(|w| w.cw.as_ref())
+                .map_or(0, ClipWriter::pending_frames),
+            submitted: f.submitted,
+            clip_lost: f.clip_lost,
+            written: f.written,
+            write_failed: f.failed,
+            params_changed: l.params_changed,
+        }
+    }
+
+    /// The continuity counts of one stream since the start.
+    fn ledger_gaps(&self, i: usize) -> Gaps {
+        let file = &self.ledger.streams[i].file_pts.counts;
+        Gaps {
+            encoder: if self.ledger.feeds {
+                FEEDS[i].encoder_missing()
+            } else {
+                0
+            },
+            file: file.gaps,
+            seam: file.seam_gaps,
+        }
+    }
+
+    /// The ledger since the last line, and the gap counts it was made from.
+    fn ledger_period(&self, at_stop: bool) -> (Period, [Gaps; AUDIO_SLOT]) {
+        let mut streams = [None; AUDIO_SLOT];
+        let mut gaps = [Gaps::default(); AUDIO_SLOT];
+        let totals: [Gaps; AUDIO_SLOT] = std::array::from_fn(|i| self.ledger_gaps(i));
+        for i in 0..AUDIO_SLOT {
+            let row = self.ledger_row(i);
+            if !self.writers.contains_key(&VIDEO_STREAMS[i]) && row.fed == 0 {
+                continue;
+            }
+            streams[i] = Some((row, self.ledger.then[i]));
+            let then = self.ledger.gaps_then[i];
+            gaps[i] = Gaps {
+                encoder: totals[i].encoder.saturating_sub(then.encoder),
+                file: totals[i].file.saturating_sub(then.file),
+                seam: totals[i].seam.saturating_sub(then.seam),
+            };
+        }
+        let received = self.ledger.audio_received;
+        let audio = if self.ledger.feeds {
+            let dropped = QUEUE_DROPS.snapshot()[AUDIO_SLOT].0;
+            (FEEDS[AUDIO_SLOT].flow().1, dropped, received)
+        } else {
+            (received, 0, received)
+        };
+        let period = Period {
+            streams,
+            gaps,
+            judge_gaps: !self.ledger.rate_lowered && self.heat_step == 0 && !self.parking,
+            audio,
+            at_stop,
+            lost_before: self.ledger.lost,
+        };
+        (period, totals)
+    }
+
+    /// The frame ledger for status (`pipeline.ledger`): whether anything was lost, per
+    /// stream the equation every access unit satisfies, and the last line. With `detail`
+    /// each stream also says where its access units are and why, and gives the continuity
+    /// of what went into its files.
+    pub fn ledger_status(&self, detail: bool) -> Value {
+        let (p, _) = self.ledger_period(false);
+        let mut streams = serde_json::Map::new();
+        for (i, s) in p.streams.iter().enumerate() {
+            let Some((now, _)) = s else { continue };
+            let mut v = now.json(detail);
+            if detail {
+                v["file_pts"] = self.ledger.streams[i].file_pts.counts.json();
+            }
+            streams.insert(slot_name(i).replace('-', "_"), v);
+        }
+        let lost = self.ledger.lost + p.lost();
+        json!({
+            "ok": lost == 0 && self.ledger.lost_lines == 0 && p.ok(),
+            "lost": lost,
+            "lost_lines": self.ledger.lost_lines,
+            "every_s": LEDGER_EVERY_US / 1_000_000,
+            "from_feeds": self.ledger.feeds,
+            "streams": streams,
+            "audio": {"fed": p.audio.0, "queue_drops": p.audio.1, "received": p.audio.2},
+            "last_line": self.ledger.line,
         })
+    }
+
+    /// The ledger line, every [`LEDGER_EVERY_US`] and at the stop (stderr, so the log store
+    /// keeps it): `recorderd: frames ok uptime 150-180 s: …` when nothing was lost since the
+    /// line before, `recorderd: frames LOST: …` otherwise. Every 30 s, so a drive that ends in
+    /// a power cut leaves at most that much unreported. At the stop the writer has finished
+    /// first: nothing may be left on the way to the card.
+    fn report_ledger(&mut self, at_stop: bool) {
+        if !at_stop && self.now.saturating_sub(self.ledger.at_us) < LEDGER_EVERY_US {
+            return;
+        }
+        if at_stop {
+            self.io.barrier();
+        }
+        self.ledger.at_us = self.now;
+        let (p, totals) = self.ledger_period(at_stop);
+        let up = crate::sys::uptime();
+        let from = std::mem::replace(&mut self.ledger.uptime, up.clone());
+        let span = if at_stop {
+            format!("at stop, uptime {from}-{up} s")
+        } else {
+            format!("uptime {from}-{up} s")
+        };
+        let line = p.line(&span);
+        self.ledger.lost += p.lost();
+        self.ledger.lost_lines += u64::from(line.is_some() && !p.ok());
+        for (i, s) in p.streams.iter().enumerate() {
+            if let Some((now, _)) = s {
+                self.ledger.then[i] = *now;
+            }
+        }
+        self.ledger.gaps_then = totals;
+        self.ledger.rate_lowered = self.heat_step > 0 || self.parking;
+        if let Some(line) = line {
+            let line = format!("recorderd: {line}");
+            eprintln!("{line}");
+            self.ledger.line = Some(line);
+        }
     }
 
     /// The pipeline report, at most every [`REPORT_EVERY_US`] (stderr, so the log store
@@ -2972,13 +3312,18 @@ impl Engine {
             return err("sd_busy", "The card is being formatted.");
         }
         match c {
-            Command::Status => {
+            Command::Status { detail } => {
                 let t = Instant::now();
                 let st = self.status();
                 let mut st = serde_json::to_value(st).unwrap_or_else(|_| json!({}));
                 // Not an API.md section: camweb passes only its own sections on, and the
-                // diagnostics bundle keeps all of it (`recorderd.json`).
-                st["pipeline"] = self.pipeline_status();
+                // diagnostics bundle (which asks for the detail) keeps all of it
+                // (`recorderd.json`).
+                st["pipeline"] = if detail {
+                    self.pipeline_detail()
+                } else {
+                    self.pipeline_status()
+                };
                 self.step("status", t);
                 ok(json!({"status": st, "display": self.display_status()}))
             }

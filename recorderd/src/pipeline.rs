@@ -1,5 +1,6 @@
 //! Dropping access units without breaking reference chains, and the counters that make drops
-//! and stalls visible (status `pipeline`, the "dropped …" log line).
+//! and stalls visible (status `pipeline`, the "dropped …" log line). Where every access unit
+//! went, drops included, is the frame ledger's ([`crate::ledger`]).
 //!
 //! Media can be dropped at two places, both GOP-aligned by [`GopGate`]:
 //! - **queue**: a feed thread finds the engine queue over its byte budget or full
@@ -84,6 +85,14 @@ pub fn slot(s: StreamId) -> usize {
         (Camera::Rear, StreamKind::Low) => 3,
     }
 }
+
+/// The video streams in slot order.
+pub const VIDEO_STREAMS: [StreamId; AUDIO_SLOT] = [
+    StreamId::FRONT_MAIN,
+    StreamId::FRONT_LOW,
+    StreamId::REAR_MAIN,
+    StreamId::REAR_LOW,
+];
 
 /// Name of a counter slot as logs and status use it.
 pub fn slot_name(i: usize) -> &'static str {
@@ -277,6 +286,14 @@ mod tests {
         // The next key frame with room starts again.
         assert_eq!(g.admit(true, true), Verdict::Keep);
         assert_eq!(g.admit(false, true), Verdict::Keep);
+    }
+
+    #[test]
+    fn video_streams_are_in_slot_order() {
+        for (i, s) in VIDEO_STREAMS.iter().enumerate() {
+            assert_eq!(slot(*s), i);
+            assert_eq!(slot_name(i), s.name());
+        }
     }
 
     #[test]

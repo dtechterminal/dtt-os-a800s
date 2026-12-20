@@ -1195,7 +1195,7 @@ The camera's speaker is the stock recorder's in Phase 1: the alerts go through i
 | `versions.json` | `release` (`/etc/dtt/release.json`), `camweb`, `git_rev`, `os_version`, `recorder_firmware`, `recorder` (`cardv`/`recorderd`), `recorderd_md5`, `boot` (the U-Boot `PackTime` and `dtt_*` variables, from the supervisor), `kernel`, `cmdline` |
 | `status.json` | the status document (§5.2) |
 | `system.json` | `uptime`, `loadavg`, `memory`, `temperatures` (SoC, battery NTC, thermal zones), `card` (mount, file system, total and free bytes; the card's `name`, `manfid`, `oemid`, `date`, `type`: never its serial or CID), `supervisor` (its `status` reply: each service's state, restarts and failures) |
-| `recorderd.json` | recorderd's `status` (recorderd boots only) |
+| `recorderd.json` | recorderd's `status` with its pipeline's instruments (the frame ledger, per-thread CPU, the card's write and sync times, the preflight; recorderd/README.md "Instruments"); recorderd boots only |
 | `netd.json` | netd's `status`, passphrases and network names redacted |
 | `settings.json` | `{"values"}`: enumerated, boolean and numeric settings; any free-text value is `"[text]"` |
 | `events.json` | the last 100 history items (§5.4): heat, storage, faults |
