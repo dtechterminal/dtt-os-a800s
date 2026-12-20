@@ -170,12 +170,16 @@ class AndroidCameraLink(
             .build()
         val lost = MutableStateFlow(false)
         val available = CompletableDeferred<Network>()
+        // After onUnavailable (the request's timeout) Android has already removed the request:
+        // unregistering again only logs "NetworkCallback was already unregistered".
+        val released = java.util.concurrent.atomic.AtomicBoolean(false)
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 available.complete(network)
             }
 
             override fun onUnavailable() {
+                released.set(true)
                 available.completeExceptionally(LinkException(LinkException.Reason.UNAVAILABLE, "The camera's Wi-Fi is not available."))
             }
 
@@ -189,7 +193,7 @@ class AndroidCameraLink(
             cm.requestNetwork(request, cb, main, spec.timeoutMs)
             available.await()
         } catch (e: Throwable) {
-            runCatching { cm.unregisterNetworkCallback(cb) }
+            if (!released.get()) runCatching { cm.unregisterNetworkCallback(cb) }
             throw e
         } finally {
             if (failures != null && Build.VERSION.SDK_INT >= 34) runCatching { wifi?.removeLocalOnlyConnectionFailureListener(failures) }

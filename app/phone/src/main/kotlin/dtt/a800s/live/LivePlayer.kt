@@ -120,6 +120,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
     private var jpeg: Pair<ByteArray, Long>? = null
     private var jpegDrawPosted = false
     private var decodeMode = DecodeMode.ALL
+    private val catchUp = LiveCatchUp()
     /** presentation time (µs) → when its fragment arrived (System.nanoTime), until rendered. */
     private val arrivals = LinkedHashMap<Long, Long>()
 
@@ -228,6 +229,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
                 }
                 // New parameter sets, or decode times restarting at 0: a fresh decoder either way.
                 releaseCodec()
+                catchUp.reset()
                 track = t
                 configure()
             }
@@ -308,6 +310,15 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
             AppLog.w(TAG, "bad fragment: ${e.message}")
             waitingForKey = true
             return
+        }
+        // After a stall the camera's backlog arrives in a burst: skip it and pick up at the next
+        // key frame instead of replaying seconds of old video at speed.
+        got.firstOrNull()?.let { first ->
+            if (catchUp.drop(first.timeUs / 1_000, arrivedNs / 1_000_000, key)) {
+                countDropped(got.size)
+                waitingForKey = true
+                return
+            }
         }
         waitingForKey = false
         if (pending.size >= MAX_PENDING) {
@@ -463,6 +474,45 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
 
         /** A decoded frame older than this (since its fragment arrived) is dropped, not shown. */
         const val LATE_MS = 400L
+    }
+}
+
+/**
+ * Keeps the live picture current after a gap (unit-tested without a decoder). Each fragment's
+ * lag is its arrival time minus its stream time; the smallest lag seen is the link's own delay.
+ * A fragment more than [behindMs] later than that is backlog (the camera's recorder stalled and
+ * then sent what it had, or the link stalled and caught up): it and everything up to the next
+ * key frame are dropped. A key frame is never dropped: it becomes the new reference, so a stream
+ * whose times jump (camweb's RTSP path folds long gaps into one frame time) resyncs there
+ * instead of dropping forever.
+ */
+class LiveCatchUp(private val behindMs: Long = BEHIND_MS) {
+    private var minLagMs: Long? = null
+
+    /** True: drop this fragment and wait for a key frame. */
+    fun drop(streamMs: Long, arrivedMs: Long, key: Boolean): Boolean {
+        val lag = arrivedMs - streamMs
+        val min = minLagMs
+        if (min == null || lag < min) {
+            minLagMs = lag
+            return false
+        }
+        if (lag - min <= behindMs) return false
+        if (key) {
+            minLagMs = lag
+            return false
+        }
+        return true
+    }
+
+    /** A new stream or new parameter sets: times start again. */
+    fun reset() {
+        minLagMs = null
+    }
+
+    companion object {
+        /** Further behind than this is backlog, not jitter. */
+        const val BEHIND_MS = 1_000L
     }
 }
 

@@ -690,7 +690,26 @@ and the car screen says "Install both A800S apps from the same release"):
   decoded frames for the surface, status, the pane's line, and a ping every 2 s so either side
   notices the other going away. The full app runs the same `RearViewFeed` as before.
 - `openFile("session")` carries the car session: `CameraConnectionService` start, heads-up
-  alerts, disconnect alerts, toasts.
+  alerts, disconnect alerts, toasts, and (wire version 2, asked for as `session?v=2`) the car
+  overlay's camera state (`CarOverlay`: speed with a GPS fix, recording). A full app sends a
+  record only to readers that asked for its version, so mixed builds keep working.
+- The live app opens the pipes through an **unstable** `ContentProviderClient`. With
+  `ContentResolver.openFileDescriptor` it held a stable reference, and Android kills the holders
+  of stable references when the provider's process dies: every crash or kill of the full app
+  also killed the car app (drive of 20 Dec 2026). Now the pipe just ends; the live app retries
+  after 0.25, 1, then every 2 s, saying "Reconnecting…" for the first two tries. Releasing
+  `Want.CAR` keeps the link for the same 10 s grace as the screens, so a reopened pipe finds it up.
+- Short gaps don't reconnect (`LiveGap`): the camera's recorder stalled for 1–2.7 s on the drive
+  and its Wi-Fi drops frames during off-channel scans. The last picture stays; after 1.5 s
+  without a frame "Waiting for the camera…" goes over it (no black cover), and only 6 s without
+  a frame ends the stream (`RearViewPolicy.STALL_MS`, above recorderd's own 5 s). camweb's
+  `unavailable` is retried at once. After a gap `LivePlayer` drops backlog more than 1 s behind
+  and resyncs at the next key frame (`LiveCatchUp`).
+- The car overlay (speed, the phone's clock, recording) is drawn by the live app at the video's
+  top left for both cameras. The camera's burned-in stamp can't serve: it is on the main streams
+  only, and the front's live view is its clean low-res stream while the rear's is the rear main
+  stream (API.md Q7), so the stamp showed on the rear only and came and went with the rear's
+  regions. On the rear the camera's own stamp still shows as well (bottom corner).
 - `call("mark")` is Lock clip (it checks the permission itself; `call` isn't covered by the
   manifest permission).
 
