@@ -206,7 +206,7 @@ Reading it: power off, take the card out, read `dtt-log/boot-*.txt` on a compute
 
 ## Recorder switch
 
-Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv records unless `/data/recorder` says `recorder=recorderd`; dtt-supervisor then runs `/etc/dtt/services-recorderd.toml` instead of `services.toml` for that boot (supervisor/README.md "Recorder switch": the attempts count, the fall-back to cardv after 2 boots in a row in which recorderd did not settle, and why anything unexpected means cardv). No camera has the file today, so nothing changes until someone writes it.
+Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv records unless `/data/recorder` says `recorder=recorderd`; dtt-supervisor then runs `/etc/dtt/services-recorderd.toml` instead of `services.toml` for that boot (supervisor/README.md "Recorder switch": the attempts count, the fall-back to cardv after 2 boots in a row in which recorderd did not reach recording or crashed before it settled, and why anything unexpected means cardv). No camera has the file today, so nothing changes until someone writes it.
 
 `post-build.sh` makes `services-recorderd.toml` from the final `services.toml` (lab services included) with `board/a800s/recorder-services`, and checks the result:
 
