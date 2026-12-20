@@ -1,6 +1,9 @@
 package dtt.a800s.speedcam
 
 import dtt.a800s.camera.SpeedcamStatus
+import dtt.a800s.camera.SpeedcamVoiceStatus
+import dtt.a800s.camera.VoicePackInfo
+import dtt.a800s.camera.logic.VoicePackRef
 import dtt.a800s.ui.common.SettingGate
 import dtt.a800s.ui.settings.SpeedcamSettings
 import dtt.a800s.ui.settings.SpeedcamText
@@ -90,5 +93,44 @@ class SpeedcamUiTest {
         assertTrue(SpeedcamSettings.isLevel(specs.first { it.id == "speedcam_volume" }), "0…100 in tens is a slider")
         assertFalse(SpeedcamSettings.isLevel(specs.first { it.id == "speedcam_types" }))
         assertFalse(SpeedcamSettings.isLevel(specs.first { it.id == "ScreenTimeout" }), "30, 60, 300, 0 is not rising")
+    }
+
+    private val en = VoicePackRef("e1", "en", "English · Kokoro Heart")
+    private val hi = VoicePackRef("h1", "hi", "हिन्दी · Kokoro Alpha")
+
+    @Test
+    fun theAlertVoiceLine() {
+        val carried = listOf(hi, en)
+        val on = CameraSpeedcams(connected = true, supported = true, read = true)
+        fun voice(cam: CameraSpeedcams, language: String = "en") = SpeedcamText.ui(have, false, cam, now, zone, Locale.UK, carried, language).voice!!
+        assertEquals("English · Kokoro Heart\nThe camera's voice shows when it is connected", voice(CameraSpeedcams()).sub)
+        assertEquals("हिन्दी · Kokoro Alpha\nReading the camera…", voice(on, "hi").sub)
+        assertEquals("हिन्दी · Kokoro Alpha\nOn the camera: none yet (it chimes)", voice(on.copy(voice = SpeedcamVoiceStatus(null)), "hi").sub)
+        val enOnCamera = on.copy(voice = SpeedcamVoiceStatus(VoicePackInfo("e1", "en", "English · Kokoro Heart")))
+        assertEquals("हिन्दी · Kokoro Alpha\nOn the camera: English · Kokoro Heart", voice(enOnCamera, "hi").sub)
+        assertEquals("हिन्दी · Kokoro Alpha\nSending to the camera…", voice(enOnCamera.copy(voiceSending = true), "hi").sub)
+        val hiOnCamera = on.copy(voice = SpeedcamVoiceStatus(VoicePackInfo("h1", "hi", "हिन्दी · Kokoro Alpha")))
+        assertEquals("हिन्दी · Kokoro Alpha\nOn the camera: हिन्दी · Kokoro Alpha", voice(hiOnCamera, "hi").sub)
+        // English first; each with its label in English words; the chosen one selected.
+        val options = voice(hiOnCamera, "hi").options
+        assertEquals(listOf("en", "hi"), options.map { it.language })
+        assertEquals(listOf("English · Kokoro Heart", "हिन्दी · Kokoro Alpha"), options.map { it.label })
+        assertEquals(listOf("English · Kokoro Heart", "Hindi · Kokoro Alpha"), options.map { it.sub })
+        assertEquals(listOf(false, true), options.map { it.selected })
+        // A language the app does not carry shows (and sends) English.
+        assertEquals(listOf(true, false), voice(on, "ta").options.map { it.selected })
+        // No carried voice: no row (the camera chimes).
+        assertEquals(null, SpeedcamText.ui(have, false, on, now, zone, Locale.UK).voice)
+    }
+
+    @Test
+    fun voiceNames() {
+        assertEquals("Hindi · Kokoro Alpha", SpeedcamVoices.englishLabel(hi))
+        assertEquals("English · Kokoro Heart", SpeedcamVoices.englishLabel(en))
+        assertEquals("Hindi", SpeedcamVoices.englishLabel(VoicePackRef("x", "hi", "हिन्दी")))
+        assertEquals(hi, SpeedcamVoices.pick(listOf(en, hi), "hi"))
+        assertEquals(en, SpeedcamVoices.pick(listOf(hi, en), "fr"))
+        assertEquals(hi, SpeedcamVoices.pick(listOf(hi), "en"))
+        assertEquals(null, SpeedcamVoices.pick(emptyList(), "en"))
     }
 }

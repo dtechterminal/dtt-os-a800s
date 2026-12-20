@@ -5,9 +5,11 @@ import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.SpeedcamSource
+import dtt.a800s.camera.logic.VoicePackRef
 import dtt.a800s.camera.logic.VoicePacks
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
+import dtt.a800s.voice.VoiceSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
@@ -59,20 +61,31 @@ class SpeedcamPushTest {
         }
     }
 
-    private fun voicePack(label: String = "English alerts"): ByteArray {
-        val header = """{"v":1,"language":"en","label":"$label","source":"test","clips":[]}""".toByteArray()
+    private fun voicePack(label: String = "English alerts", language: String = "en", order: Boolean = false): ByteArray {
+        val o = if (order) ""","order":["distance","type","limit"]""" else ""
+        val header = """{"v":1,"language":"$language","label":"$label","source":"test"$o,"clips":[]}""".toByteArray()
         val n = header.size
         return "DTTVOX01".toByteArray() + byteArrayOf(n.toByte(), (n shr 8).toByte(), (n shr 16).toByte(), (n shr 24).toByte()) + header
     }
 
+    private val english = voicePack("English · Kokoro Heart")
+    private val hindi = voicePack("हिन्दी · Kokoro Alpha", "hi", order = true)
+
+    /** The packs the app carries (assets/speedcam/ in the app). */
+    private class Packs(files: List<ByteArray>) : VoiceSource {
+        val byId = files.associateBy { VoicePacks.sha256(it) }
+        override suspend fun packs(): List<VoicePackRef> = byId.values.map { VoicePacks.read(it)!! }
+        override suspend fun bytes(id: String): ByteArray? = byId[id]
+    }
+
     private suspend fun TestScope.rig(
         local: Local, feature: Boolean = true, voice: ByteArray? = null, cameraList: dtt.a800s.camera.SpeedcamStatus? = dtt.a800s.camera.fake.FakeSpeedcams.OLDER,
+        voices: List<ByteArray> = listOfNotNull(voice), store: SpeedcamStore = SpeedcamStore(Files.createTempDirectory("push").toFile()),
     ): Pair<TestRig, SpeedcamPush> {
         val rig = TestRig(this, speedcams = cameraList)
         if (!feature) rig.fake.features = Feature.entries.toSet() - Feature.SPEEDCAMS
         rig.pairDirectly()
-        val store = SpeedcamStore(Files.createTempDirectory("push").toFile())
-        val push = SpeedcamPush(rig.fake, rig.manager, local, { voice }, store, backgroundScope, clock = { testScheduler.currentTime })
+        val push = SpeedcamPush(rig.fake, rig.manager, local, Packs(voices), store, backgroundScope, clock = { testScheduler.currentTime })
         push.start()
         rig.manager.want(Want.UI)
         advanceTimeBy(200)
@@ -243,5 +256,77 @@ class SpeedcamPushTest {
         assertEquals(VoicePacks.sha256(pack), rig.fake.speedcamVoice().active!!.id, "the app's pack is back")
         assertEquals(VoicePacks.sha256(pack), push.camera.value.voice!!.active!!.id)
         rig.manager.release(Want.UI)
+    }
+
+    @Test
+    fun englishIsTheAlertVoiceUntilTheOwnerPicksAnother() = runTest {
+        val local = Local(sources).apply { set(5) }
+        val (rig, push) = rig(local, voices = listOf(hindi, english))
+        assertEquals("en", push.voiceLanguage.value)
+        assertEquals(VoicePacks.sha256(english), rig.fake.speedcamVoice().active!!.id)
+        assertEquals(listOf("en", "hi"), push.carriedVoices().map { it.language }.sorted())
+        rig.manager.release(Want.UI)
+    }
+
+    @Test
+    fun choosingHindiSendsTheHindiPackAndIsKept() = runTest {
+        val local = Local(sources).apply { set(5) }
+        val dir = Files.createTempDirectory("push").toFile()
+        val (rig, push) = rig(local, voices = listOf(english, hindi), store = SpeedcamStore(dir))
+        assertEquals(1, rig.fake.speedcamVoiceInstalls)
+        push.chooseVoice("hi")
+        advanceTimeBy(200)
+        assertEquals("hi", push.voiceLanguage.value)
+        assertEquals(2, rig.fake.speedcamVoiceInstalls)
+        val active = push.camera.value.voice!!.active!!
+        assertEquals(VoicePacks.sha256(hindi), active.id)
+        assertEquals("हिन्दी · Kokoro Alpha", active.label)
+        assertFalse(push.camera.value.voiceSending)
+        push.chooseVoice("hi")
+        advanceTimeBy(200)
+        assertEquals(2, rig.fake.speedcamVoiceInstalls, "the same choice sends nothing")
+        rig.manager.release(Want.UI)
+
+        // The choice outlives the app: a new push (next launch) reads it from the store.
+        val again = SpeedcamPush(rig.fake, rig.manager, local, Packs(listOf(english, hindi)), SpeedcamStore(dir), backgroundScope)
+        assertEquals("hi", again.voiceLanguage.value)
+    }
+
+    @Test
+    fun aChoiceMadeOfflineGoesOnTheNextConnect() = runTest {
+        val local = Local(sources).apply { set(5) }
+        val (rig, push) = rig(local, voices = listOf(english, hindi))
+        rig.manager.release(Want.UI)
+        advanceTimeBy(20_000)
+        push.chooseVoice("hi")
+        assertEquals(1, rig.fake.speedcamVoiceInstalls, "not connected: nothing sent yet")
+        rig.manager.want(Want.UI)
+        advanceTimeBy(200)
+        assertEquals(2, rig.fake.speedcamVoiceInstalls)
+        assertEquals(VoicePacks.sha256(hindi), rig.fake.speedcamVoice().active!!.id)
+        rig.manager.release(Want.UI)
+    }
+
+    @Test
+    fun aLanguageTheAppNoLongerCarriesFallsBackToEnglish() = runTest {
+        val local = Local(sources).apply { set(5) }
+        val dir = Files.createTempDirectory("push").toFile()
+        SpeedcamStore(dir).writeVoiceChoice(VoiceChoiceRecord("ta"))
+        val (rig, push) = rig(local, voices = listOf(english, hindi), store = SpeedcamStore(dir))
+        assertEquals("ta", push.voiceLanguage.value)
+        assertEquals(VoicePacks.sha256(english), rig.fake.speedcamVoice().active!!.id)
+        rig.manager.release(Want.UI)
+    }
+
+    @Test
+    fun oldFirmwareRefusingTheHindiPackSaysToUpdate() {
+        val old = CameraApiException(
+            ErrorCodes.BAD_VOICE_PACK, "bad", 400,
+            details = mapOf("reason" to "header: unknown field `order`, expected one of `v`, `language`, `label`, `source`, `clips` at line 1 column 80"),
+        )
+        assertEquals("The camera's software is too old for this alert voice; update the camera", SpeedcamPush.message(old))
+        val other = CameraApiException(ErrorCodes.BAD_VOICE_PACK, "bad", 400, details = mapOf("reason" to "clip sc_at_10 missing"))
+        assertEquals("The camera refused the alert voice (clip sc_at_10 missing)", SpeedcamPush.message(other))
+        assertFalse(SpeedcamPush.transient(old))
     }
 }
