@@ -415,6 +415,13 @@ pub trait Storage: Send + Sync {
     /// Called right after each fragment write; time spent here counts as part of that
     /// write's latency, so a simulation can inject a slow card (the real card needs nothing).
     fn after_write(&self, _bytes: usize) {}
+    /// The test quota in bytes (`--sd-quota-mb`), if the card has one.
+    fn quota(&self) -> Option<u64> {
+        None
+    }
+    /// Raises the quota to `bytes` (never lowers it; nothing without a quota): a quota smaller
+    /// than the loop needs would end recording ([`crate::storage::min_quota`]).
+    fn raise_quota(&self, _bytes: u64) {}
 }
 
 /// What the camera's own screen shows on the hardware video layer (shell asks with `video …`;

@@ -843,7 +843,9 @@ class FakeCameraRepository(
         scope.launch {
             delay(config.markWindowMs)
             val clip = synchronized(lock) {
-                val c = data.clip("MK", atLocal, nextIndex(), (preS + postS).toDouble(), liveScene(CameraSide.FRONT) to liveScene(CameraSide.REAR), reason = "marked")
+                // As recorderd since R16: a marked moment is an EV set (cardv's locked-clip form,
+                // so cardv counts it); "marked" is the reason, not the type code.
+                val c = data.clip("EV", atLocal, nextIndex(), (preS + postS).toDouble(), liveScene(CameraSide.FRONT) to liveScene(CameraSide.REAR), reason = "marked")
                 clips.add(0, c)
                 clips.sortWith(FakeData.NEWEST_FIRST)
                 c

@@ -155,7 +155,14 @@ the "recording" line splits the start-up into its phases.
   names; a lab run under `--sd /mnt/mmc/dtt-test/<run>` is not, and the loop never deletes
   outside its `--sd` directory. So a lab run must be pulled and deleted before cardv records
   again (docs/RECORDERD-VALIDATION.md "Ground rules"); `--sd-quota-mb` keeps a long run's
-  folder bounded.
+  folder bounded. A quota below what the loop needs (the 64 MB floor plus 2.5 clip sets at the
+  current front mode's bit-rate ceilings, low-res streams at 1 Mbit/s: about 1030 MB at 4K,
+  45 + 8 Mbit/s and 60 s clips) is raised to it at the start and after a settings change, with a
+  stderr line and a `settings` activity entry (`sd_quota_mb` `{from, to}`, reason
+  `below_loop_minimum`); it is never lowered (CAMERA-ISSUES R17).
+- **Stops are logged.** A stop for a full card is a `stop` activity entry with `reason: sd_full`
+  and the message; the first card error after a start (open, write, close, space) is a `fault`
+  entry with `sd: error` (recording retries at the next set).
 - **Write latency**: each fragment write (write + any fsync) is timed; `sd.write_latency_ms` is
   the p95 of the last 64 writes; above 200 ms (camweb's `SD_LATENCY_LIMIT_MS`) the card is
   `slow`, a `slow_writes` event goes out once, and stills refresh every 5 s instead of 3.

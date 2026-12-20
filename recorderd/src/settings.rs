@@ -836,6 +836,21 @@ impl Settings {
         }
     }
 
+    /// What a stream records at most in the current front mode, in bit/s: the ceiling, with
+    /// the front scaled to the mode as the encoder does (1440p 24/45, 1080p60 20/45), and
+    /// 1 Mbit/s for a low-resolution stream. The loop's minimum quota is sized from it.
+    pub fn recorded_bps(&self, stream: StreamId) -> u64 {
+        if stream.kind == crate::hal::StreamKind::Low {
+            return 1_000_000;
+        }
+        let ceiling = u64::from(self.bitrate_ceiling(stream));
+        match (stream.camera, self.front_mode.as_str()) {
+            (dtt_core::media::Camera::Front, "1440p30") => ceiling * 24 / 45,
+            (dtt_core::media::Camera::Front, "1080p60") => ceiling * 20 / 45,
+            _ => ceiling,
+        }
+    }
+
     /// The user's bit-rate ceiling of a main stream (the heat policy only lowers it).
     pub fn bitrate_ceiling(&self, stream: StreamId) -> u32 {
         let t = self.tuning();

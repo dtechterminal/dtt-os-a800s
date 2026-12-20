@@ -231,7 +231,9 @@ class FakeCameraRepositoryTest {
         assertTrue(ack.clipIdsPending)
         advanceTimeBy(1_500)
         val clip = cam.files(FileQuery(category = ClipCategory.EVENT)).items.first()
-        assertEquals("MK", clip.type)
+        assertEquals("EV", clip.type)
+        assertEquals("marked", clip.reason)
+        assertTrue(clip.id.startsWith("Event/EV"), clip.id)
         assertTrue(clip.protected && clip.hashed)
     }
 

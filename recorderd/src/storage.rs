@@ -329,10 +329,53 @@ impl LatencyMonitor {
     }
 }
 
+/// The smallest quota the loop works in: the floor plus 2.5 clip sets of `set_bytes` (one set
+/// being written, one closed, room for the next). Below it the loop has nothing to delete
+/// before the card is full and recording stops (CAMERA-ISSUES R17).
+pub fn min_quota(set_bytes: u64) -> u64 {
+    FLOOR_BYTES + set_bytes.saturating_mul(5) / 2
+}
+
+/// A quota in bytes shared between threads; 0 is none.
+#[derive(Debug, Default)]
+pub struct Quota(std::sync::atomic::AtomicU64);
+
+impl Quota {
+    /// A quota of `bytes` (`None`: no quota).
+    pub fn new(bytes: Option<u64>) -> Self {
+        Self(std::sync::atomic::AtomicU64::new(bytes.unwrap_or(0)))
+    }
+
+    /// The quota, if any.
+    pub fn get(&self) -> Option<u64> {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            q => Some(q),
+        }
+    }
+
+    /// Raises a quota to at least `bytes`; no quota stays none.
+    pub fn raise(&self, bytes: u64) {
+        // Set once at the start, never cleared: no quota stays none.
+        if self.get().is_some() {
+            self.0
+                .fetch_max(bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// `space` capped by the quota, `used` being what the root holds (asked only with a quota).
+    pub fn cap(&self, space: Space, used: impl FnOnce() -> u64) -> Space {
+        match self.get() {
+            Some(q) => quota_space(space, q, used()),
+            None => space,
+        }
+    }
+}
+
 /// The real card: statvfs on the mount point, optionally capped by a quota.
 pub struct CardStorage {
     root: PathBuf,
-    quota: Option<u64>,
+    quota: Quota,
 }
 
 impl CardStorage {
@@ -340,7 +383,7 @@ impl CardStorage {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
-            quota: None,
+            quota: Quota::default(),
         }
     }
 
@@ -348,7 +391,7 @@ impl CardStorage {
     /// then works on a nearly full test folder (`/mnt/mmc/dtt-test/<run>`) without filling the
     /// owner's card (docs/RECORDERD-VALIDATION.md, `--sd-quota-mb`).
     pub fn with_quota(mut self, bytes: u64) -> Self {
-        self.quota = Some(bytes);
+        self.quota = Quota::new(Some(bytes));
         self
     }
 }
@@ -372,10 +415,15 @@ impl Storage for CardStorage {
             total_bytes,
             free_bytes,
         };
-        Ok(match self.quota {
-            Some(q) => quota_space(space, q, dir_bytes(&self.root)),
-            None => space,
-        })
+        Ok(self.quota.cap(space, || dir_bytes(&self.root)))
+    }
+
+    fn quota(&self) -> Option<u64> {
+        self.quota.get()
+    }
+
+    fn raise_quota(&self, bytes: u64) {
+        self.quota.raise(bytes);
     }
 
     fn mounted(&self) -> bool {
