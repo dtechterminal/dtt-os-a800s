@@ -12,6 +12,11 @@
 //! clips                       each clip's bytes, in header order, nothing after the last
 //! ```
 //!
+//! A speed-camera pack may say in which order its early warning's parts are joined
+//! ([`Header::order`]), so a language can put the distance first (Hindi: "साढ़े चार सौ मीटर
+//! आगे" "स्पीड कैमरा।"). The field is left out when it is the default order, so a pack without
+//! it is byte for byte what older tools made, and every older pack reads the same.
+//!
 //! A clip is a 16 kHz mono IMA ADPCM WAV (format 0x0011, 256-byte blocks, 505 samples a
 //! block), at most [`MAX_CLIP_MS`] long. The pack's id is the SHA-256 of the whole file.
 
@@ -31,6 +36,9 @@ pub const MAX_CLIP_MS: u32 = 15_000;
 pub const SAMPLE_RATE: u32 = 16_000;
 const BLOCK_ALIGN: u16 = 256;
 const SAMPLES_PER_BLOCK: u16 = 505;
+/// The parts of a speed-camera early warning (`speedcamd`'s sentence), in the default order:
+/// what is ahead (`sc_ahead_<type>`), how far (`sc_in_<metres>`), the limit (`sc_limit_<km/h>`).
+pub const ORDER_PARTS: [&str; 3] = ["type", "distance", "limit"];
 
 /// Every clip a pack must have: the ids in `voice/catalog.toml` (voicegen's tests keep the two
 /// equal). A pack may carry more, for newer firmware; the camera ignores ids it does not use.
@@ -90,7 +98,23 @@ pub struct Header {
     pub label: String,
     /// Where the audio came from, e.g. `sarvam:bulbul:v4-flash:simran_en_customer:pace1`.
     pub source: String,
+    /// Speed-camera packs only: the order of the early warning's parts, a permutation of
+    /// [`ORDER_PARTS`]. Absent (and never written) for the default order. Firmware before this
+    /// field refuses a pack that has it (`deny_unknown_fields`), so a pack only carries it when
+    /// its language needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
     pub clips: Vec<ClipEntry>,
+}
+
+impl Header {
+    /// The early warning's parts in this pack's order ([`ORDER_PARTS`] when it has none).
+    pub fn order(&self) -> Vec<&str> {
+        match &self.order {
+            Some(o) => o.iter().map(String::as_str).collect(),
+            None => ORDER_PARTS.to_vec(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -240,6 +264,22 @@ pub fn build_with(
     clips: &[(String, Vec<u8>)],
     required: &[&str],
 ) -> Result<Vec<u8>, PackError> {
+    build_ordered(language, label, source, None, clips, required)
+}
+
+/// [`build_with`] for a speed-camera pack whose early warning is not in the default order
+/// ([`Header::order`]). `None`, or the default order itself, writes no `order` field.
+pub fn build_ordered(
+    language: &str,
+    label: &str,
+    source: &str,
+    order: Option<&[&str]>,
+    clips: &[(String, Vec<u8>)],
+    required: &[&str],
+) -> Result<Vec<u8>, PackError> {
+    let order = order
+        .filter(|o| *o != ORDER_PARTS.as_slice())
+        .map(|o| o.iter().map(|s| s.to_string()).collect());
     let mut entries = Vec::with_capacity(clips.len());
     for (id, wav) in clips {
         let samples = check_clip(wav).map_err(|reason| PackError::BadClip {
@@ -258,6 +298,7 @@ pub fn build_with(
         language: language.into(),
         label: label.into(),
         source: source.into(),
+        order,
         clips: entries,
     };
     let h = serde_json::to_vec(&header).map_err(|e| PackError::BadHeader(e.to_string()))?;
@@ -316,6 +357,18 @@ pub fn parse_with(file: &[u8], required: &[&str]) -> Result<Pack, PackError> {
     }
     if header.source.len() > 128 || header.source.chars().any(char::is_control) {
         return Err(PackError::BadHeader("source too long".into()));
+    }
+    if let Some(o) = &header.order {
+        let mut sorted: Vec<&str> = o.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
+        let mut want = ORDER_PARTS;
+        want.sort_unstable();
+        if sorted != want {
+            return Err(PackError::BadHeader(format!(
+                "order must be {} in any order",
+                ORDER_PARTS.join(", ")
+            )));
+        }
     }
     if header.clips.len() > MAX_CLIPS {
         return Err(PackError::BadHeader(format!("more than {MAX_CLIPS} clips")));
@@ -547,6 +600,51 @@ pub(crate) mod tests {
             build("english", "x", "t", &clips[..REQUIRED_CLIPS.len()]),
             Err(PackError::BadHeader(_))
         ));
+    }
+
+    /// The default order is never written, so a pack built without one is the same bytes as
+    /// before the field existed; another order is written, read back and checked.
+    #[test]
+    fn early_warning_order() {
+        let clips = vec![("sc_one".to_string(), test_clip(300))];
+        let plain = build_with("en", "T", "t", &clips, &["sc_one"]).unwrap();
+        let same = build_ordered("en", "T", "t", Some(&ORDER_PARTS), &clips, &["sc_one"]).unwrap();
+        assert_eq!(plain, same);
+        let hlen = u32::from_le_bytes(plain[8..12].try_into().unwrap()) as usize;
+        assert!(!String::from_utf8_lossy(&plain[12..12 + hlen]).contains("order"));
+        let p = parse_with(&plain, &["sc_one"]).unwrap();
+        assert_eq!(p.header.order, None);
+        assert_eq!(p.header.order(), ["type", "distance", "limit"]);
+
+        let hi = ["distance", "type", "limit"];
+        let f = build_ordered("hi", "T", "t", Some(&hi), &clips, &["sc_one"]).unwrap();
+        let p = parse_with(&f, &["sc_one"]).unwrap();
+        assert_eq!(p.header.order(), hi);
+
+        for bad in [
+            &["distance", "type"][..],
+            &["distance", "type", "type"],
+            &["distance", "type", "limit", "limit"],
+            &["distance", "kind", "limit"],
+        ] {
+            assert!(
+                matches!(
+                    build_ordered("hi", "T", "t", Some(bad), &clips, &["sc_one"]),
+                    Err(PackError::BadHeader(m)) if m.starts_with("order")
+                ),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// A header from before `order` existed (the shipped English packs) still parses.
+    #[test]
+    fn header_without_order_parses() {
+        let h: Header = serde_json::from_str(
+            r#"{"v":1,"language":"en","label":"English","source":"s","clips":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(h.order, None);
     }
 
     #[test]

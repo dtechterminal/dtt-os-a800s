@@ -26,19 +26,44 @@ cargo run -p voicegen -- pack --lang en
 ## Speed-camera alerts
 
 A separate clip set for speedcamd (speedcam/README.md): `speedcam/catalog.toml` (45 clips, ids =
-`dtt_core::speedcams::VOICE_CLIPS`), clips in `speedcam/clips/`, the pack
-`packs/speedcam-en.dttvoice` (about 550 KB). It is never in the firmware: the app pushes it with
-`PUT /api/v1/speedcams/voice` (API.md §18.2). English is Kokoro-82M `af_heart` as above; the Hindi
-lines are written but not rendered. Every voicegen command takes `--set speedcam`:
+`dtt_core::speedcams::VOICE_CLIPS`), clips in `speedcam/clips/`, the packs
+`packs/speedcam-en.dttvoice` and `packs/speedcam-hi.dttvoice`. They are never in the firmware: the
+app carries both and pushes the one the owner picks (*Settings › Speed cameras › Alert voice*) with
+`PUT /api/v1/speedcams/voice` (API.md §18.2). Every voicegen command takes `--set speedcam`:
 
 ```sh
 cargo run -p voicegen -- render --set speedcam --import DIR --label kokoro-82m:af_heart:speed1 --lang en
-cargo run -p voicegen -- check --set speedcam --lang en
-cargo run -p voicegen -- pack --set speedcam --lang en
+cargo run -p voicegen -- render --set speedcam --import DIR --label kokoro-82m:hf_alpha:speed1.1 --lang hi
+cargo run -p voicegen -- render --set speedcam --import DIR2 --label kokoro-82m:hf_alpha:speed1.25 --lang hi --only sc_at_10
+cargo run -p voicegen -- check --set speedcam
+cargo run -p voicegen -- pack --set speedcam
 ```
 
-Render `speedcam/catalog.toml`'s `en` lines into `DIR/en/<id>.wav` the same way as the main
-catalogue (the Kokoro venv above, outside the repo).
+- **English**: Kokoro-82M `af_heart` as above, `English · Kokoro Heart`.
+- **Hindi** (owner, 20 Dec 2026): Kokoro-82M `hf_alpha` (female) at speed 1.1, and "दस मीटर।"
+  at 1.25 so it stays under a second (0.92 s; at 60 km/h the last 10 m take 0.6 s), labelled
+  `हिन्दी · Kokoro Alpha` (`KPipeline(lang_code="h")`). Kokoro's Hindi goes through misaki's
+  espeak-ng G2P, already in the venv, so nothing more is installed; the voices come from the same
+  Hugging Face repo (`voices/hf_alpha.pt`). Chosen without listening, by speech recognition
+  (Whisper large-v3-turbo, Hindi, offline) of every clip in all four Hindi voices (`hf_alpha`,
+  `hf_beta`, `hm_omega`, `hm_psi`): at speed 1.0 `hf_alpha` and `hm_omega` were best (character
+  error 0.10, loanwords and digits normalised), `hf_beta` misheard limits (25 as 20, 105 as 120)
+  and `hm_psi` dropped "साठ"; at 1.1 `hf_alpha` scored 0.083 and `hm_omega` 0.115 (95 heard as
+  90). Joined as speedcamd joins them, the pack's sentences come back as "साधे 400 मीटर आगे,
+  स्पीर कैमरा, स्पीर लिमिट साथ" and "एक किलो मीटर आगे, एवरेज स्पीड कैमरा, स्पीड लिमिट सौ"
+  (Whisper drops some aspiration). A person has not listened to it yet. Weak spots shared by every voice: "एक सौ पाँच" is often heard as 150, and espeak says
+  ढ़ as r + h ("सारहे").
+- **Word order.** English says "Speed camera ahead" "in 450 metres." "Speed limit 60."; Hindi
+  puts the distance first: "साढ़े चार सौ मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।". The Hindi
+  voice has `order = ["distance", "type", "limit"]` in the catalogue, which `pack` writes into the
+  pack's header (`dtt_core::voicepack::Header::order`); speedcamd joins the parts in that order.
+  So the Hindi distance lines end in "आगे" and its type lines do not. English packs leave the field
+  out and are the same bytes as before. Firmware from before the field refuses the Hindi pack.
+
+Render a language's lines into `DIR/<lang>/<id>.wav` with the Kokoro venv above (outside the
+repo): `VENV/bin/python tools/voicegen/kokoro_render.py voice/speedcam/catalog.toml DIR VOICE 1.0
+LANG` renders each line's text exactly, as 24 kHz 16-bit WAVs, with
+`KPipeline(lang_code=VOICE[0])`, and writes `DIR/report-VOICE.json` (length, level, phonemes).
 
 Licences (checked 20 Dec 2026): the Kokoro-82M weights are Apache-2.0 (model card); the `kokoro`
 0.9.4 and `misaki` 0.9.4 packages are Apache-2.0 (package metadata). misaki loads espeak-ng

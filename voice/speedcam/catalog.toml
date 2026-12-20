@@ -1,6 +1,10 @@
 # Speed-camera alerts (speedcam/README.md). The camera plays a sequence of clip ids:
 #   early warning: sc_ahead_<type>, sc_in_<metres>[, sc_limit_<km/h>]
 #     ("Speed camera ahead" "in four hundred and fifty metres." "Speed limit sixty.")
+#     A voice's `order` changes that order for its language (dtt_core::voicepack::Header::order).
+#     Hindi says the distance first: sc_in_<metres>, sc_ahead_<type>[, sc_limit_<km/h>]
+#     ("साढ़े चार सौ मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।"), so its distance lines end in
+#     "आगे" and its type lines do not have it.
 #   fixed callouts: sc_at_200, sc_at_100, sc_at_10
 # The ids must be exactly dtt_core::speedcams::VOICE_CLIPS (a voicegen test checks it): the
 # camera refuses a pack without every one. `voicegen --set speedcam` renders this file into
@@ -9,7 +13,7 @@
 #
 # Kept short: the early warning has to end before the 200 m mark (engine EARLY_SPEECH_S, 4.5 s)
 # and "Ten metres." is said with well under a second to go at town speeds.
-# Hindi lines are written but not rendered yet (no Hindi voice: voice/README.md).
+# Both languages are Kokoro-82M, imported (voice/README.md "Speed-camera alerts").
 
 [engine]
 name = "sarvam"
@@ -27,8 +31,9 @@ pace = 1.0
 [engine.voices.hi]
 language_code = "hi-IN"
 speaker = "ritu_hi_customer"
-label = "हिन्दी · Ritu"
+label = "हिन्दी · Kokoro Alpha"
 pace = 1.0
+order = ["distance", "type", "limit"]
 
 # ---- What is ahead (the type from the list) ----
 
@@ -37,149 +42,150 @@ id = "sc_ahead_speed"
 group = "speedcam"
 level = "important"
 en = "Speed camera ahead"
-hi = "आगे स्पीड कैमरा है"
+hi = "स्पीड कैमरा।"
 
 [[clip]]
 id = "sc_ahead_red_light"
 group = "speedcam"
 level = "important"
 en = "Red light camera ahead"
-hi = "आगे रेड लाइट कैमरा है"
+hi = "रेड लाइट कैमरा।"
 
 [[clip]]
 id = "sc_ahead_average"
 group = "speedcam"
 level = "important"
 en = "Average speed camera ahead"
-hi = "आगे एवरेज स्पीड कैमरा है"
+hi = "एवरेज स्पीड कैमरा।"
 
 [[clip]]
 id = "sc_ahead_mobile"
 group = "speedcam"
 level = "important"
 en = "Mobile speed camera ahead"
-hi = "आगे मोबाइल स्पीड कैमरा है"
+hi = "मोबाइल स्पीड कैमरा।"
 
 [[clip]]
 id = "sc_ahead_other"
 group = "speedcam"
 level = "important"
 en = "Traffic camera ahead"
-hi = "आगे ट्रैफ़िक कैमरा है"
+hi = "ट्रैफ़िक कैमरा।"
 
 # ---- How far: the early-warning distance, 250 m to 1 km in 50 m steps ----
+# English follows the type ("… ahead, in N metres"); Hindi comes first ("N मीटर आगे …").
 
 [[clip]]
 id = "sc_in_250"
 group = "speedcam"
 level = "important"
 en = "in two hundred and fifty metres."
-hi = "ढाई सौ मीटर पर।"
+hi = "ढाई सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_300"
 group = "speedcam"
 level = "important"
 en = "in three hundred metres."
-hi = "तीन सौ मीटर पर।"
+hi = "तीन सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_350"
 group = "speedcam"
 level = "important"
 en = "in three hundred and fifty metres."
-hi = "साढ़े तीन सौ मीटर पर।"
+hi = "साढ़े तीन सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_400"
 group = "speedcam"
 level = "important"
 en = "in four hundred metres."
-hi = "चार सौ मीटर पर।"
+hi = "चार सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_450"
 group = "speedcam"
 level = "important"
 en = "in four hundred and fifty metres."
-hi = "साढ़े चार सौ मीटर पर।"
+hi = "साढ़े चार सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_500"
 group = "speedcam"
 level = "important"
 en = "in five hundred metres."
-hi = "पाँच सौ मीटर पर।"
+hi = "पाँच सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_550"
 group = "speedcam"
 level = "important"
 en = "in five hundred and fifty metres."
-hi = "साढ़े पाँच सौ मीटर पर।"
+hi = "साढ़े पाँच सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_600"
 group = "speedcam"
 level = "important"
 en = "in six hundred metres."
-hi = "छह सौ मीटर पर।"
+hi = "छह सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_650"
 group = "speedcam"
 level = "important"
 en = "in six hundred and fifty metres."
-hi = "साढ़े छह सौ मीटर पर।"
+hi = "साढ़े छह सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_700"
 group = "speedcam"
 level = "important"
 en = "in seven hundred metres."
-hi = "सात सौ मीटर पर।"
+hi = "सात सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_750"
 group = "speedcam"
 level = "important"
 en = "in seven hundred and fifty metres."
-hi = "साढ़े सात सौ मीटर पर।"
+hi = "साढ़े सात सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_800"
 group = "speedcam"
 level = "important"
 en = "in eight hundred metres."
-hi = "आठ सौ मीटर पर।"
+hi = "आठ सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_850"
 group = "speedcam"
 level = "important"
 en = "in eight hundred and fifty metres."
-hi = "साढ़े आठ सौ मीटर पर।"
+hi = "साढ़े आठ सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_900"
 group = "speedcam"
 level = "important"
 en = "in nine hundred metres."
-hi = "नौ सौ मीटर पर।"
+hi = "नौ सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_950"
 group = "speedcam"
 level = "important"
 en = "in nine hundred and fifty metres."
-hi = "साढ़े नौ सौ मीटर पर।"
+hi = "साढ़े नौ सौ मीटर आगे"
 
 [[clip]]
 id = "sc_in_1000"
 group = "speedcam"
 level = "important"
 en = "in one kilometre."
-hi = "एक किलोमीटर पर।"
+hi = "एक किलोमीटर आगे"
 
 # ---- The limit, when the list has one (20 to 120 km/h in 5s) ----
 
@@ -337,14 +343,14 @@ id = "sc_at_200"
 group = "speedcam"
 level = "important"
 en = "Camera in two hundred metres."
-hi = "कैमरा दो सौ मीटर पर।"
+hi = "दो सौ मीटर आगे कैमरा।"
 
 [[clip]]
 id = "sc_at_100"
 group = "speedcam"
 level = "important"
 en = "Camera in one hundred metres."
-hi = "कैमरा सौ मीटर पर।"
+hi = "सौ मीटर आगे कैमरा।"
 
 [[clip]]
 id = "sc_at_10"

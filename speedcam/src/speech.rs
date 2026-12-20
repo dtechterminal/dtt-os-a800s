@@ -6,6 +6,10 @@
 //!   metres"), and the limit when it is known and has a clip ("Speed limit sixty");
 //! - callouts: one clip each ("Camera in two hundred metres").
 //!
+//! The pack may put the early warning's parts in another order (its header's `order`,
+//! [`dtt_core::voicepack::Header::order`]): the Hindi pack says the distance first, "साढ़े चार
+//! सौ मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।".
+//!
 //! The pack's clips are IMA ADPCM; the stock recorder plays plain 16-bit PCM WAVs (its own
 //! prompts are 16 kHz mono PCM, docs/CONTRACTS.md "Speed cameras"), so the sequence is decoded
 //! and written as one PCM WAV.
@@ -14,7 +18,7 @@
 //! warning and the 200 and 100 m callouts, three quick high tones at 10 m.
 
 use dtt_core::speedcams::{SPOKEN_LIMITS_KMH, VOICE_CLIPS};
-use dtt_core::voicepack::{self, Pack};
+use dtt_core::voicepack::{self, ORDER_PARTS, Pack};
 
 use crate::engine::{Announcement, Callout};
 
@@ -23,21 +27,28 @@ pub const RATE: u32 = 16_000;
 /// Silence between joined clips.
 pub const GAP_MS: u32 = 90;
 
-/// The clip ids of an announcement.
+/// The clip ids of an announcement, in the default order (type, distance, limit).
 pub fn clips(a: &Announcement) -> Vec<String> {
+    clips_in(a, &ORDER_PARTS)
+}
+
+/// The clip ids of an announcement, the early warning's parts in `order` (a permutation of
+/// [`ORDER_PARTS`], checked when the pack was read). The limit is left out when it is unknown
+/// or has no clip.
+pub fn clips_in<S: AsRef<str>>(a: &Announcement, order: &[S]) -> Vec<String> {
     match a.callout {
-        Callout::Early { distance_m } => {
-            let mut v = vec![
-                a.kind.ahead_clip().to_string(),
-                format!("sc_in_{distance_m}"),
-            ];
-            if let Some(l) = a.limit_kmh
-                && SPOKEN_LIMITS_KMH.contains(&(l as u32))
-            {
-                v.push(format!("sc_limit_{l}"));
-            }
-            v
-        }
+        Callout::Early { distance_m } => order
+            .iter()
+            .filter_map(|part| match part.as_ref() {
+                "type" => Some(a.kind.ahead_clip().to_string()),
+                "distance" => Some(format!("sc_in_{distance_m}")),
+                "limit" => a
+                    .limit_kmh
+                    .filter(|l| SPOKEN_LIMITS_KMH.contains(&u32::from(*l)))
+                    .map(|l| format!("sc_limit_{l}")),
+                _ => None,
+            })
+            .collect(),
         Callout::At(m) => vec![format!("sc_at_{m}")],
     }
 }
@@ -63,16 +74,29 @@ impl Voice {
         &self.pack.header.label
     }
 
-    /// Each clip's length, from the pack's header (no decoding).
+    /// The clip ids of `a` in this pack's order.
+    pub fn clips(&self, a: &Announcement) -> Vec<String> {
+        clips_in(a, &self.pack.header.order())
+    }
+
+    /// Each clip's length, from the pack's header (no decoding), and the pack's order.
     pub fn times(&self) -> ClipTimes {
-        ClipTimes(
-            self.pack
+        ClipTimes {
+            samples: self
+                .pack
                 .header
                 .clips
                 .iter()
                 .map(|c| (c.id.clone(), c.samples))
                 .collect(),
-        )
+            order: self
+                .pack
+                .header
+                .order()
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        }
     }
 
     /// The joined PCM of `ids`; `None` when a clip is missing or damaged.
@@ -90,16 +114,30 @@ impl Voice {
     }
 }
 
-/// Clip lengths in samples, by id: what [`Voice::render`] of a sequence will last.
+/// Clip lengths in samples, by id: what [`Voice::render`] of a sequence will last; and the
+/// pack's order, so the engine plans with the sequence that will be said.
 #[derive(Debug, Clone, Default)]
-pub struct ClipTimes(std::collections::HashMap<String, u32>);
+pub struct ClipTimes {
+    samples: std::collections::HashMap<String, u32>,
+    order: Vec<String>,
+}
 
 impl ClipTimes {
+    /// The clip ids of `a` in the pack's order ([`Voice::clips`]).
+    pub fn clips(&self, a: &Announcement) -> Vec<String> {
+        clips_in(a, &self.order)
+    }
+
+    /// How long `a` takes to say, gaps included, seconds.
+    pub fn seconds_for(&self, a: &Announcement) -> f64 {
+        self.seconds_of(&self.clips(a))
+    }
+
     /// How long `ids` take to say, gaps included, seconds.
     pub fn seconds_of(&self, ids: &[String]) -> f64 {
         let samples: u64 = ids
             .iter()
-            .filter_map(|id| self.0.get(id))
+            .filter_map(|id| self.samples.get(id))
             .map(|&n| u64::from(n))
             .sum();
         let gaps = ids.len().saturating_sub(1) as u64 * u64::from(RATE * GAP_MS / 1000);
@@ -252,18 +290,72 @@ mod tests {
         assert!(Voice::parse(b"DTTVOX01".to_vec()).is_err());
     }
 
-    /// The pack the app pushes (voice/packs/speedcam-en.dttvoice) is accepted, and its
-    /// sentences are short enough for the timing the engine plans with.
+    /// A pack whose header puts the distance first (the Hindi pack) is said in that order:
+    /// "साढ़े चार सौ मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।". Callouts are one clip either way.
     #[test]
-    fn the_shipped_english_pack() {
-        let b = std::fs::read(concat!(
+    fn a_pack_with_the_distance_first() {
+        let clip = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../voice/packs/speedcam-en.dttvoice"
+            "/../voice/clips/en/digit_3.wav"
         ))
         .unwrap();
-        let v = Voice::parse(b).unwrap();
+        let all: Vec<(String, Vec<u8>)> = VOICE_CLIPS
+            .iter()
+            .map(|id| (id.to_string(), clip.clone()))
+            .collect();
+        let order = ["distance", "type", "limit"];
+        let pack =
+            voicepack::build_ordered("hi", "T", "t", Some(&order), &all, VOICE_CLIPS).unwrap();
+        let v = Voice::parse(pack).unwrap();
+        let early = ann(
+            Callout::Early { distance_m: 450 },
+            Kind::SpeedFixed,
+            Some(60),
+        );
+        assert_eq!(
+            v.clips(&early),
+            vec!["sc_in_450", "sc_ahead_speed", "sc_limit_60"]
+        );
+        // The engine plans with the same sequence.
+        assert_eq!(v.times().clips(&early), v.clips(&early));
+        assert_eq!(
+            v.clips(&ann(
+                Callout::Early { distance_m: 1000 },
+                Kind::RedLight,
+                Some(33)
+            )),
+            vec!["sc_in_1000", "sc_ahead_red_light"]
+        );
+        assert_eq!(
+            v.clips(&ann(Callout::Early { distance_m: 250 }, Kind::Mobile, None)),
+            vec!["sc_in_250", "sc_ahead_mobile"]
+        );
+        assert_eq!(
+            v.clips(&ann(Callout::At(200), Kind::Mobile, Some(60))),
+            vec!["sc_at_200"]
+        );
+        let one = voicepack::decode_clip(&clip).unwrap().len();
+        let pcm = v.render(&v.clips(&early)).unwrap();
+        assert_eq!(pcm.len(), 3 * one + 2 * (RATE * GAP_MS / 1000) as usize);
+        // Any order of the three parts works; the same parts are said.
+        assert_eq!(
+            clips_in(&early, &["limit", "type", "distance"]),
+            vec!["sc_limit_60", "sc_ahead_speed", "sc_in_450"]
+        );
+    }
+
+    fn shipped(lang: &str) -> Voice {
+        let path = format!(
+            "{}/../voice/packs/speedcam-{lang}.dttvoice",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        Voice::parse(std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// A shipped pack's sentences are short enough for the timing the engine plans with.
+    fn check_timing(v: &Voice) {
         let t = v.times();
-        let typical = clips(&ann(
+        let typical = v.clips(&ann(
             Callout::Early { distance_m: 450 },
             Kind::SpeedFixed,
             Some(60),
@@ -274,8 +366,8 @@ mod tests {
         for k in Kind::ALL {
             for d in dtt_core::speedcams::EARLY_DISTANCES_M {
                 for l in SPOKEN_LIMITS_KMH {
-                    let ids = clips(&ann(Callout::Early { distance_m: d }, k, Some(l as u8)));
-                    worst = worst.max(t.seconds_of(&ids));
+                    let a = ann(Callout::Early { distance_m: d }, k, Some(l as u8));
+                    worst = worst.max(t.seconds_for(&a));
                 }
             }
         }
@@ -283,6 +375,41 @@ mod tests {
         // "Ten metres." is short: under a second.
         assert!(t.seconds_of(&["sc_at_10".to_string()]) < 1.0);
         assert!(v.render(&typical).is_some());
+    }
+
+    /// The English pack the app pushes (voice/packs/speedcam-en.dttvoice) is accepted, has no
+    /// `order` (so firmware from before the field takes it too) and is said type first.
+    #[test]
+    fn the_shipped_english_pack() {
+        let v = shipped("en");
+        assert_eq!(v.pack.header.language, "en");
+        assert_eq!(v.pack.header.order, None);
+        let early = ann(
+            Callout::Early { distance_m: 450 },
+            Kind::SpeedFixed,
+            Some(60),
+        );
+        assert_eq!(v.clips(&early), clips(&early));
+        assert_eq!(v.clips(&early)[0], "sc_ahead_speed");
+        check_timing(&v);
+    }
+
+    /// The Hindi pack is accepted, labelled for the app ("हिन्दी · …") and said distance first:
+    /// "साढ़े चार सौ मीटर आगे स्पीड कैमरा। स्पीड लिमिट साठ।"
+    #[test]
+    fn the_shipped_hindi_pack() {
+        let v = shipped("hi");
+        assert_eq!(v.pack.header.language, "hi");
+        assert!(v.label().starts_with("हिन्दी · "), "{}", v.label());
+        assert_eq!(
+            v.clips(&ann(
+                Callout::Early { distance_m: 450 },
+                Kind::SpeedFixed,
+                Some(60)
+            )),
+            vec!["sc_in_450", "sc_ahead_speed", "sc_limit_60"]
+        );
+        check_timing(&v);
     }
 
     #[test]

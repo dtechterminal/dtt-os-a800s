@@ -1133,7 +1133,9 @@ Body: the list as gzipped JSON, `Content-Type: application/gzip` (or `applicatio
 
 ### 18.2 Voice: `GET`/`PUT /api/v1/speedcams/voice`
 
-The alerts speak from their own voice pack: the `DTTVOX01` format of §10.6, with the speed-camera clip set (`dtt_core::speedcams::VOICE_CLIPS`, 45 clips: `sc_ahead_<type>`, `sc_in_250`…`sc_in_1000`, `sc_limit_20`…`sc_limit_120`, `sc_at_200`/`100`/`10`). It is not in the firmware: the app carries `voice/packs/speedcam-<lang>.dttvoice` and pushes it. Without a pack the camera chimes instead of speaking.
+The alerts speak from their own voice pack: the `DTTVOX01` format of §10.6, with the speed-camera clip set (`dtt_core::speedcams::VOICE_CLIPS`, 45 clips: `sc_ahead_<type>`, `sc_in_250`…`sc_in_1000`, `sc_limit_20`…`sc_limit_120`, `sc_at_200`/`100`/`10`). It is not in the firmware: the app carries `voice/packs/speedcam-<lang>.dttvoice` (English and Hindi) and pushes the one the owner picks (*Settings › Speed cameras › Alert voice*, English until then). Without a pack the camera chimes instead of speaking.
+
+A speed-camera pack's header may carry `"order": ["distance", "type", "limit"]`: the early warning's parts in that order (any permutation of `type`, `distance`, `limit`; without it, `type, distance, limit`). The Hindi pack has it: "साढ़े चार सौ मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।". English packs leave it out, so they are the same bytes as before. Firmware from before the field refuses a pack that has it (400 `bad_voice_pack`, reason `header: unknown field ``order`` …`); the app then says to update the camera, and the camera keeps the pack it had.
 
 - `GET` → `{"active": {"id", "language", "label", "clips"} | null, "required": [ids], "max_bytes": 1572864}`.
 - `PUT`, body the pack (`application/octet-stream`, at most `max_bytes`, signed) → 200 with the `GET` document. Checked whole (every clip and every required id) before it replaces the active pack atomically. 400 `bad_voice_pack` with `details.reason`; 413 `too_large`.
@@ -1152,7 +1154,7 @@ Ordinary settings (§10.1), group `Speed cameras`, `apply: live` (speedcamd pick
 
 With a list, alerts on and a GPS fix, above about 10 km/h, for the nearest camera ahead only (in the direction of travel, closing in, and facing the car when the list gives a bearing):
 
-- **Early warning**, once per camera: "Speed camera ahead, in 450 metres. Speed limit 60." The distance is where a driver at the current speed has 1.5 s to react and can slow to the limit (60 km/h when unknown) at 1.2 m/s², or at least 10 s of travel; said in 50 m steps from 250 m to 1 km, and only when the sentence ends before the 200 m mark.
-- **Callouts**, once each per pass: "Camera in two hundred metres", "Camera in one hundred metres", "Ten metres".
+- **Early warning**, once per camera: "Speed camera ahead, in 450 metres. Speed limit 60." (Hindi: "साढ़े चार सौ मीटर आगे स्पीड कैमरा। स्पीड लिमिट साठ।") The distance is where a driver at the current speed has 1.5 s to react and can slow to the limit (60 km/h when unknown) at 1.2 m/s², or at least 10 s of travel; said in 50 m steps from 250 m to 1 km, and only when the sentence ends before the 200 m mark.
+- **Callouts**, once each per pass: "Camera in two hundred metres", "Camera in one hundred metres", "Ten metres" (Hindi: "दो सौ मीटर आगे कैमरा।", "सौ मीटर आगे कैमरा।", "दस मीटर।").
 
 The camera's speaker is the stock recorder's in Phase 1: the alerts go through its control FIFO (CONTRACTS "Speed cameras"). Nothing about the alerts is written to the activity log or the card.

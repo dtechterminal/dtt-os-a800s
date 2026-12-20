@@ -249,9 +249,7 @@ mod tests {
         ))
         .unwrap();
         let times = crate::speech::Voice::parse(pack).unwrap().times();
-        let pack_len = SpeechLen(std::sync::Arc::new(move |a| {
-            times.seconds_of(&crate::speech::clips(a))
-        }));
+        let pack_len = SpeechLen(std::sync::Arc::new(move |a| times.seconds_for(a)));
         let chime_len = SpeechLen(std::sync::Arc::new(|a| {
             crate::speech::seconds(&crate::speech::chime(a.callout))
         }));

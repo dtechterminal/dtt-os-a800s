@@ -334,7 +334,7 @@ impl State {
         let len: SpeechLen = match &voice {
             Some(v) => {
                 let t = v.times();
-                SpeechLen(Arc::new(move |a| t.seconds_of(&speech::clips(a))))
+                SpeechLen(Arc::new(move |a| t.seconds_for(a)))
             }
             None => SpeechLen(Arc::new(|a| speech::seconds(&speech::chime(a.callout)))),
         };
@@ -416,7 +416,7 @@ impl State {
     fn say(&mut self, a: &Announcement, f: &Fix) {
         let samples = match &self.voice {
             Some(v) => v
-                .render(&speech::clips(a))
+                .render(&v.clips(a))
                 .unwrap_or_else(|| speech::chime(a.callout)),
             None => speech::chime(a.callout),
         };
