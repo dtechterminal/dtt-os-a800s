@@ -40,6 +40,11 @@ at 26000 key k1
 at 26300 snap 10-stopped-photo
 at 27000 event {"kind":"clip_saved","category":"Photo"}
 at 27300 snap 11-stopped-photo-saved
+# The rear viewer in one press: hold PHOTO; any key back to the front.
+at 27500 key k1 1000
+at 28700 snap 12-stopped-rear
+at 29000 key k2
+at 29500 snap 13-stopped-front-again
 
 # The menu and every column.
 at 30000 key k4

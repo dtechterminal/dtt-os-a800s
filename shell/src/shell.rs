@@ -213,6 +213,9 @@ pub enum Screen {
     },
     /// Performance mode ([`crate::perf`]).
     Performance(crate::perf::View),
+    /// The rear camera full screen, from the Stopped screen in one press (hold PHOTO); any key
+    /// goes back to the front.
+    Rear,
 }
 
 /// What a menu column does.
@@ -425,6 +428,13 @@ pub struct Shell {
     video_ok: bool,
     /// In a switch boot, recorderd refused a picture ([`Shell::no_picture`]).
     picture_failed: bool,
+    /// The recorder answered `unsupported` to `video rear` (recorderd until the rear is
+    /// traced): the rear viewer is not offered again until the recorder changes.
+    rear_unsupported: bool,
+    /// The recorder answered `unsupported` to the inset layouts: the front alone instead.
+    inset_unsupported: bool,
+    /// Why the rear viewer did not open or closed, under the PHOTO key for a moment.
+    rear_note: Option<(&'static str, u64)>,
     /// What the supervisor says about the recorder ([`Shell::on_supervisor`]).
     recorder: RecorderInfo,
     powerd_settings: Value,
@@ -459,7 +469,13 @@ pub struct Shell {
 fn ok(v: io::Result<Value>) -> Result<Value, String> {
     match v {
         Ok(v) if v["ok"] == true => Ok(v),
-        Ok(v) => Err(v["error"].as_str().unwrap_or("refused").to_string()),
+        // camweb and stockbridge answer `"error": "code"`, recorderd
+        // `"error": {"code": …, "message": …}`.
+        Ok(v) => Err(v["error"]
+            .as_str()
+            .or_else(|| v["error"]["code"].as_str())
+            .unwrap_or("refused")
+            .to_string()),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -494,6 +510,9 @@ impl Shell {
             heat_step: 0,
             dismissed: None,
             photo_note: None,
+            rear_note: None,
+            rear_unsupported: false,
+            inset_unsupported: false,
             hold_s: None,
             last_input: 0,
             swallow: None,
@@ -820,6 +839,8 @@ impl Shell {
             // Another recorder: ask it for the picture again.
             self.video = None;
             self.picture_failed = false;
+            self.rear_unsupported = false;
+            self.inset_unsupported = false;
             self.note(format!(
                 "live picture: {}",
                 if info.switch_boot {
@@ -1042,6 +1063,9 @@ impl Shell {
         if self.photo_note.is_some_and(|(_, t)| now.mono_ms >= t) {
             self.photo_note = None;
         }
+        if self.rear_note.is_some_and(|(_, t)| now.mono_ms >= t) {
+            self.rear_note = None;
+        }
         if self.perf_note.is_some_and(|(_, t)| now.mono_ms >= t) {
             self.perf_note = None;
         }
@@ -1177,6 +1201,7 @@ impl Shell {
             self.gestures.next_deadline(),
             self.signal.map(|s| s.1),
             self.photo_note.map(|n| n.1),
+            self.rear_note.map(|n| n.1),
             self.perf_note.map(|n| n.1),
             self.start_until,
         ]
@@ -1399,9 +1424,15 @@ impl Shell {
                 };
                 self.perf_effects(e);
             }
+            // Any key goes back to the front (a hold too; its release is not a key).
+            Screen::Rear => {
+                if matches!(g, Gesture::Short(_) | Gesture::Long(_)) {
+                    self.pop();
+                }
+            }
             Screen::Aim { rear } => match k {
                 Some(Key::K1) if rear => self.set_top(Screen::Aim { rear: false }),
-                Some(Key::K2) if !rear && self.rear_ok() && self.video_ok => {
+                Some(Key::K2) if !rear && self.rear_offered() && self.video_ok => {
                     self.set_top(Screen::Aim { rear: true })
                 }
                 Some(Key::K4) => self.pop(),
@@ -1419,6 +1450,12 @@ impl Shell {
             Gesture::Hold10(k) if s10 && k == s10_key => {
                 self.hold_s = None;
                 self.forget_all();
+            }
+            // The rear viewer: hold PHOTO (unless S10 holds that key).
+            Gesture::Long(Key::K1)
+                if self.mode() == Mode::Stopped && !(s10 && s10_key == Key::K1) =>
+            {
+                self.open_rear();
             }
             Gesture::Short(k) => match (self.mode(), k) {
                 // Any key goes on to the driving screen.
@@ -1448,6 +1485,82 @@ impl Shell {
             .cameras
             .as_ref()
             .is_some_and(|c| c.rear.state == "ok")
+    }
+
+    /// The rear picture can be asked for: a rear signal, and the recorder did not say it cannot
+    /// show one.
+    fn rear_offered(&self) -> bool {
+        self.rear_ok() && !self.rear_unsupported
+    }
+
+    /// Why the rear viewer cannot show now, if it cannot (the PHOTO key's note).
+    fn rear_refusal(&self) -> Option<&'static str> {
+        if !self.rear_ok() {
+            Some("no rear signal")
+        } else if self.rear_unsupported {
+            Some("not available yet")
+        } else if self.no_picture() {
+            Some("no live picture")
+        } else if self.live_off() {
+            Some("off for heat")
+        } else {
+            None
+        }
+    }
+
+    /// Hold PHOTO on the Stopped screen: the rear camera full screen, or a note under the key
+    /// saying why not (no video layout is asked for then).
+    fn open_rear(&mut self) {
+        match self.rear_refusal() {
+            Some(why) => self.rear_note = Some((why, self.now.mono_ms + NOTE_MS)),
+            None => {
+                self.rear_note = None;
+                self.push(Screen::Rear);
+            }
+        }
+        self.wake();
+    }
+
+    /// The rear viewer closes when it cannot stay: the car moves (the driving view chosen takes
+    /// over, as `driving_view` and `driving_keys` say), parking, the rear signal lost, heat
+    /// taking the live picture away. A signal on top only covers it for a while.
+    fn close_rear_if_unfit(&mut self) {
+        if *self.screen() != Screen::Rear {
+            return;
+        }
+        let why = if self.mode() != Mode::Stopped {
+            None
+        } else if let Some(why) = self.rear_refusal() {
+            Some(why)
+        } else {
+            return;
+        };
+        self.stack.retain(|s| *s != Screen::Rear);
+        if let Some(why) = why {
+            self.rear_note = Some((why, self.now.mono_ms + NOTE_MS));
+        }
+    }
+
+    /// The recorder refused the rear picture: back to the front, a note why; `unsupported`
+    /// (recorderd until the rear is traced) is remembered for this recorder, and never stands
+    /// for "no picture at all" ([`Shell::no_picture`]).
+    fn rear_refused(&mut self, e: &str) {
+        if e == "unsupported" {
+            if !self.rear_unsupported {
+                self.note("rear picture: the recorder cannot show it yet".into());
+            }
+            self.rear_unsupported = true;
+        }
+        self.stack.retain(|s| *s != Screen::Rear);
+        if let Some(Screen::Aim { rear: true }) = self.stack.last() {
+            self.set_top(Screen::Aim { rear: false });
+        }
+        let why = if e == "unsupported" {
+            "not available yet"
+        } else {
+            "no picture"
+        };
+        self.rear_note = Some((why, self.now.mono_ms + NOTE_MS));
     }
 
     /// Mark this moment: the white SAVED field when the recorder took it.
@@ -1926,22 +2039,25 @@ impl Shell {
             return VideoLayout::Off;
         }
         let live = self.settings.driving_view == DrivingView::Live && !self.live_off();
+        // The inset layouts only when the recorder did not refuse them.
+        let inset = self.rear_ok() && !self.inset_unsupported;
         match (self.screen(), self.mode()) {
+            (Screen::Rear, Mode::Stopped) => VideoLayout::Rear,
             (Screen::Aim { rear: true }, _) => VideoLayout::Rear,
             (Screen::Aim { rear: false }, _) => VideoLayout::Front,
             (Screen::Home, Mode::Moving) if live => {
-                if self.rear_ok() && self.moving_keys_shown() {
+                if inset && self.moving_keys_shown() {
                     // The key row is where the low corner would be: the rear picture goes up,
                     // as on the Stopped screen.
                     VideoLayout::FrontRearHigh
-                } else if self.rear_ok() {
+                } else if inset {
                     VideoLayout::FrontRear
                 } else {
                     VideoLayout::Front
                 }
             }
             (Screen::Home, Mode::Stopped) if live => {
-                if self.rear_ok() {
+                if inset {
                     VideoLayout::FrontRearHigh
                 } else {
                     VideoLayout::Front
@@ -1964,12 +2080,38 @@ impl Shell {
                 self.comp.invalidate();
             }
         }
+        self.close_rear_if_unfit();
         let video = self.wanted_video(on);
         if self.video != Some(video) {
             self.video = Some(video);
             // Phase 1: stockbridge turns it into cardv's `disp switch N` (cardv's own live
             // view); in a switch boot recorderd shows it (G2).
-            self.video_ok = self.call(Service::Recorderd, video.cmd()).is_ok();
+            let mut r = self.call(Service::Recorderd, video.cmd());
+            // The rear and the inset are refused on their own (recorderd answers
+            // `unsupported` until the rear is traced): the front instead, never "no picture
+            // for the rest of the boot".
+            let retry = match (&r, video) {
+                (Err(e), VideoLayout::Rear) => {
+                    let e = e.clone();
+                    self.rear_refused(&e);
+                    true
+                }
+                (Err(e), VideoLayout::FrontRear | VideoLayout::FrontRearHigh)
+                    if e == "unsupported" =>
+                {
+                    self.note("rear inset: the recorder cannot show it; the front alone".into());
+                    self.inset_unsupported = true;
+                    true
+                }
+                _ => false,
+            };
+            let mut video = video;
+            if retry {
+                video = self.wanted_video(on);
+                self.video = Some(video);
+                r = self.call(Service::Recorderd, video.cmd());
+            }
+            self.video_ok = r.is_ok();
             if !self.video_ok && video != VideoLayout::Off && self.recorder.switch_boot {
                 // Nothing would show under a see-through view but the power-on logo.
                 if !self.picture_failed {

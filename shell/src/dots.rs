@@ -1424,6 +1424,29 @@ pub fn aim(v: &Aim) -> Vec<Widget> {
     out
 }
 
+/// The rear viewer (no board: the Live view's band and the Stopped screen's key row on a
+/// see-through ground, everything else the rear picture).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RearView {
+    /// Clock.
+    pub clock: Option<(String, String)>,
+    /// Dots.
+    pub cams: Cams,
+    /// Keys: Front (any key goes back).
+    pub keys: Keys,
+}
+
+/// The rear viewer.
+pub fn rear_view(v: &RearView) -> Vec<Widget> {
+    let mut out = Vec::new();
+    let mut b = Band::new(&v.clock, v.cams, BandGround::See);
+    b.title = Some(("REAR".into(), WORDS));
+    band(&mut out, &b);
+    rect(&mut out, Rect::new(0, KEYS_Y, W, H - KEYS_Y), SEE);
+    keys(&mut out, &v.keys, KeysGround::Video);
+    out
+}
+
 /// Nothing (the Off view): the panel stays dark until a signal or a key.
 pub fn off() -> Vec<Widget> {
     Vec::new()

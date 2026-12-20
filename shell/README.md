@@ -41,7 +41,7 @@ fills them with real values; `src/shell.rs` decides which one is up.
 |---|---|---|---|
 | Start check | once, after the boot screen, for 10 s or until a key or the car moves | `StartCheck`: READY, both cameras with resolution, CARD (% full, GB free), GPS (fix), PARKING (powerd guard) | any key continues |
 | Moving | faster than 2 m/s (7.2 km/h) | the view chosen under Device › Screen › View (or `driving_view`): **Live** (`DriveLive`: video, band with clock and speed, rear frame), **Speed** (`DriveSpeed`), **Clock** (`Moving`, `MovingNight` 19:00–07:00), **Off** (panel off). Clock and Speed carry the note `REAR CAMERA NOT RECORDING`, `LOWERED FOR HEAT`… (the `Moving` board's rules). No key labels, unless the app's *Buttons while driving* is Shown (`driving_keys`, below) | every key saves the moment (`mark`), even with the panel off |
-| Stopped | 3 s at or under 2 m/s, or no fix | `StoppedLive` (Live view: the picture stays, rear frame above the keys) or `Stopped` (trip: duration and saves, the trip tape with saved moments, card and heat) | Photo · Save · Mic · Menu |
+| Stopped | 3 s at or under 2 m/s, or no fix | `StoppedLive` (Live view: the picture stays, rear frame above the keys) or `Stopped` (trip: duration and saves, the trip tape with saved moments, card and heat) | Photo · Save · Mic · Menu; hold Photo: the rear camera (below) |
 | Parked | powerd `power.parking` | `Parked`: trip, parking guard line; dark again 30 s after a key | – · – · Guard (powerd `parking.enabled`) · Menu |
 
 **Buttons while driving** (`driving_keys`, owner 20 Dec 2026: "the menu buttons should usually
@@ -55,6 +55,29 @@ the clock or the speed moves up 24 pixels; Clock's note sits between the clock a
 Speed's goes to the right of the band (the only room left); while a camera is ahead, its badge
 takes the key row's place there as it takes the note's (the keys still save). Stopped, Start and
 Parked do not change. Screens `54`, `55`, `56`, `56a`.
+
+**The rear camera in one press** (asked after the car test of 20 Dec 2026: a direct way to
+see the rear from the live screen). On the Stopped screen, holding PHOTO (0.8 s, the long press; a hold takes no
+photo) shows the rear picture full screen (`video rear`): the band with the clock, the dots and
+REAR, and FRONT under the first key; any key goes back to the front (and does nothing else).
+PHOTO says `hold: rear` while the viewer can open; otherwise the hold leaves a note there for
+3 s instead: `no rear signal` (stockbridge or recorderd says the rear is not `ok`; cardv's
+`disp switch 1` would only restart the front), `not available yet` (the recorder answered
+`unsupported`), `no live picture`, `off for heat` (powerd `live_off`). Stopped only: while
+moving every key saves the moment as before (`driving_keys` changes only the labels), and the
+viewer closes when the car moves (the chosen `driving_view` takes over, Off included), parks, or
+loses the rear signal. From the trip board (View Speed, Clock or Off) the hold works too: the
+video layer is on only while the viewer is. Two layout switches per look (`rear`, then back).
+When S10's hold key is K1 (`forget_all_key`), the hold stays S10's. The inset in Live view stays
+off (`REAR_INSET_CHECKED`) until the rear picture is checked in the car (V17).
+
+A recorder that cannot show the rear (recorderd answers `video rear` with `unsupported` until
+the rear is traced, RECORDERD-VALIDATION G2) does not cost the live picture: the shell goes
+straight back to the front layout, says `not available yet` under PHOTO, and does not ask for
+the rear again until the recorder changes; Aim drops its REAR key. Likewise an `unsupported`
+inset layout (`front+rear`, `front+rear-high`) falls back to `front`. Only a refused front
+picture means "no picture for this boot" (opaque views, `RECORDING · NO LIVE PICTURE`). Screen
+`12`.
 
 **Signals take the whole screen:** SAVED (`Saved`, white, 2 s: a mark from a key or the app, an
 impact from recorderd's `gsensor`, an event clip from stockbridge's `clip_saved`), HOT (`Heat`,
@@ -93,7 +116,7 @@ the phone's name (sanitised per type style) and the check code, Deny · – · �
 Aim (`Aim`) shows guide lines over the live picture with Front · Rear · – · Done.
 
 Screenshots from the simulator (ARGB4444 over a drawn stand-in for the video layer), in
-[`screens/`](screens/); the script produces all 57. Side by side with the boards: the gallery
+[`screens/`](screens/); the script produces all 58. Side by side with the boards: the gallery
 (`--dots-gallery`, the boards' own sample values) matches them to anti-aliasing (mean
 difference 0.3 to 2.0 levels of 255; Share differs by its QR code).
 

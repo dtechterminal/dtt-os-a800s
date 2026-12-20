@@ -398,7 +398,7 @@ impl Shell {
                     live,
                     rear: self.video == Some(VideoLayout::FrontRearHigh) && self.inset_shown(),
                     keys: [
-                        key("PHOTO", self.photo_note.map(|n| n.0)),
+                        key("PHOTO", self.photo_key_note()),
                         key("SAVE", Some("this moment")),
                         key("MIC", mic),
                         key("MENU", None),
@@ -448,6 +448,16 @@ impl Shell {
                 (dots::parked(&v), dots::GROUND)
             }
         }
+    }
+
+    /// Under PHOTO: the photo's progress, else why the rear viewer did not open, else how to
+    /// open it (hold the key) while it can.
+    fn photo_key_note(&self) -> Option<&'static str> {
+        let s10_k1 = self.settings.forget_all_hold && self.settings.forget_all_key == Key::K1;
+        self.photo_note
+            .map(|n| n.0)
+            .or(self.rear_note.map(|n| n.0))
+            .or_else(|| (!s10_k1 && self.rear_refusal().is_none()).then_some("hold: rear"))
     }
 
     fn start_view(&self) -> dots::StartCheck {
@@ -1524,7 +1534,11 @@ impl Shell {
                 keys: ok_key,
             },
             Screen::Info(i) => self.info_page(*i, back_key),
-            Screen::Home | Screen::Menu(_) | Screen::Aim { .. } | Screen::Performance(_) => Page {
+            Screen::Home
+            | Screen::Menu(_)
+            | Screen::Aim { .. }
+            | Screen::Rear
+            | Screen::Performance(_) => Page {
                 band: self.band(BandGround::Ruled),
                 lead: Lead::None,
                 line: None,
@@ -1633,7 +1647,7 @@ impl Shell {
             tilt: None,
             keys: [
                 key("FRONT", showing(false)),
-                (self.rear_ok() && self.video_ok)
+                (self.rear_offered() && self.video_ok)
                     .then(|| key("REAR", showing(true)))
                     .flatten(),
                 None,
@@ -1692,6 +1706,14 @@ impl Shell {
                 crate::perf::style::BG,
             ),
             Screen::Aim { rear } => (self.aim_view(*rear), Rgba::CLEAR),
+            Screen::Rear => (
+                dots::rear_view(&dots::RearView {
+                    clock: self.clock_hm(),
+                    cams: self.cams(),
+                    keys: [key("FRONT", Some("any key")), None, None, None],
+                }),
+                Rgba::CLEAR,
+            ),
             s => (dots::page(&self.page_view(s)), dots::GROUND),
         }
     }

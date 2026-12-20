@@ -1048,3 +1048,143 @@ fn shell_socket_settings() {
     assert_eq!(s.shell.settings.driving_keys, DrivingKeys::Shown);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Holds `k` past the long-press time and lets it go.
+fn hold(s: &mut Sim, k: Key) {
+    let t = s.t;
+    s.run(&[(t, Step::Key(k, 1_000))], |_, _| {});
+    s.advance(s.t + 100);
+}
+
+fn video_requests(s: &Sim, layout: &str) -> usize {
+    let cmd = format!("Recorderd video {layout}");
+    s.fakes
+        .borrow()
+        .commands
+        .iter()
+        .filter(|c| **c == cmd)
+        .count()
+}
+
+/// The rear camera in one press from the Stopped screen (hold PHOTO): full screen, any key back
+/// to the front; the car moving closes it (the driving view takes over); no rear signal, no
+/// viewer and a note why.
+#[test]
+fn the_rear_viewer_in_one_hold() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    assert_eq!(s.shell.mode(), Mode::Stopped);
+    assert!(has(&s, "hold: rear"), "{:?}", texts(&s));
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Rear);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Rear);
+    assert!(has(&s, "REAR"), "{:?}", texts(&s));
+    assert_eq!(
+        s.shell.build().1,
+        Rgba::CLEAR,
+        "see-through over the rear picture"
+    );
+    assert!(!sent(&s, "Recorderd photo"), "a hold takes no photo");
+    // Any key goes back to the front, and does nothing else.
+    press(&mut s, Key::K3);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRearHigh);
+    assert!(!sent(&s, "Recorderd mic off"));
+    // From the trip board (another driving view) too: the video layer only for the viewer.
+    s.shell.settings.driving_view = DrivingView::Clock;
+    s.shell.render();
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    hold(&mut s, Key::K1);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Rear);
+    press(&mut s, Key::K1);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    assert!(!sent(&s, "Recorderd photo"));
+    s.shell.settings.driving_view = DrivingView::Live;
+    // Moving closes it: the driving view, and keys save the moment again.
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Rear);
+    status(&mut s, json!({"gps": {"fix": "3d", "speed_mps": 13.9}}));
+    s.advance(s.t + 1_000);
+    assert_eq!(s.shell.mode(), Mode::Moving);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRear);
+    // While moving a hold opens nothing.
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    // Stopped without a rear signal: a note under PHOTO, no video request.
+    status(&mut s, json!({"gps": {"fix": "3d", "speed_mps": 0.0}}));
+    s.advance(s.t + 4_000);
+    recording(&mut s, "absent", 0.0);
+    assert_eq!(s.shell.mode(), Mode::Stopped);
+    assert!(!has(&s, "hold: rear"));
+    let before = video_requests(&s, "rear");
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert!(has(&s, "no rear signal"), "{:?}", texts(&s));
+    assert_eq!(video_requests(&s, "rear"), before);
+    // The rear lost while the viewer shows: back to the front, with the note.
+    recording(&mut s, "ok", 0.0);
+    s.advance(s.t + 3_000);
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Rear);
+    recording(&mut s, "absent", 0.0);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert!(has(&s, "no rear signal"), "{:?}", texts(&s));
+}
+
+/// A switch boot whose recorderd cannot show the rear yet (`video rear` answers `unsupported`,
+/// recorderd's own error format): the viewer closes with "not available yet", the front
+/// picture stays, and it is never "no picture for the rest of the boot"; the rear is not asked
+/// for again. The same for the inset layouts: the front alone.
+#[test]
+fn a_recorder_without_the_rear_keeps_the_front_picture() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    s.fakes.borrow_mut().unsupported = vec!["rear"];
+    recording(&mut s, "ok", 0.0);
+    supervisor(
+        &mut s,
+        json!([{"name": "recorderd", "state": "running"}]),
+        Some(60),
+    );
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRearHigh);
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRearHigh);
+    assert!(has(&s, "not available yet"), "{:?}", texts(&s));
+    assert!(!s.shell.no_picture());
+    assert_eq!(s.shell.build().1, Rgba::CLEAR, "still see-through");
+    assert!(!has(&s, "NO LIVE PICTURE"));
+    assert_eq!(video_requests(&s, "rear"), 1);
+    // Asked again: the note, no second request; the hint is gone.
+    s.advance(s.t + 5_000);
+    assert!(!has(&s, "hold: rear"), "{:?}", texts(&s));
+    hold(&mut s, Key::K1);
+    assert!(has(&s, "not available yet"));
+    assert_eq!(video_requests(&s, "rear"), 1);
+    // Aim offers no REAR key then.
+    s.shell.push(Screen::Aim { rear: false });
+    s.shell.render();
+    assert!(!has(&s, "REAR"), "{:?}", texts(&s));
+
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    s.fakes.borrow_mut().unsupported = vec!["front+rear", "front+rear-high"];
+    recording(&mut s, "ok", 13.9);
+    supervisor(
+        &mut s,
+        json!([{"name": "recorderd", "state": "running"}]),
+        Some(60),
+    );
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Front);
+    assert!(!s.shell.no_picture());
+    assert_eq!(s.shell.build().1, Rgba::CLEAR);
+    let high = video_requests(&s, "front+rear-high");
+    status(&mut s, json!({"gps": {"fix": "3d", "speed_mps": 0.0}}));
+    s.advance(s.t + 4_000);
+    assert_eq!(s.shell.mode(), Mode::Stopped);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Front);
+    assert_eq!(
+        video_requests(&s, "front+rear-high"),
+        high,
+        "not asked again"
+    );
+}
