@@ -51,17 +51,12 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "uniffi_parse_rs" },
     { allow = ["MPL-2.0"], crate = "uniffi_pipeline" },
     { allow = ["MPL-2.0"], crate = "uniffi_udl" },
-    # OPEN DECISION (owner): two crates in the graph today are outside the
-    # policy and fail this check until decided:
-    #   unicode-ident: "(MIT OR Apache-2.0) AND Unicode-3.0" (Unicode data
-    #     tables; build-time only, via proc-macro2 -> serde_derive, so every
-    #     #[derive(Serialize)] needs it).
-    #   foldhash: "Zlib", via serde_json's `preserve_order` feature, enabled
-    #     only by contracts/vectors/gen (a host tool) but unified into every
-    #     workspace build.
-    # To accept them, uncomment:
-    # { allow = ["Unicode-3.0"], crate = "unicode-ident" },
-    # { allow = ["Zlib"], crate = "foldhash" },
+    # Permissive licences outside the list above, accepted by the owner (20 Dec 2026) with the
+    # project licence MIT OR Apache-2.0: Unicode data tables (build-time and the shell's text
+    # shaping) and foldhash (serde_json's `preserve_order`, a host tool's feature).
+    { allow = ["Unicode-3.0"], crate = "unicode-ident" },
+    { allow = ["Unicode-3.0"], crate = "unicode-properties" },
+    { allow = ["Zlib"], crate = "foldhash" },
 ]
 
 [licenses.private]

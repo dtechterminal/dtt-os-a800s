@@ -12,8 +12,9 @@ ifeq ($(BR2_PACKAGE_DTT_BINS)$(DTT_BINS_SITE),y)
 $(error dtt-bins: set DTT_PREBUILT_DIR or BR2_PACKAGE_DTT_BINS_DIR)
 endif
 DTT_BINS_SITE_METHOD = local
-# The repository has no LICENSE file yet (open question for the owner).
-DTT_BINS_LICENSE = PROPRIETARY
+# Our code is MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE; os/build.sh copies them here).
+DTT_BINS_LICENSE = MIT or Apache-2.0
+DTT_BINS_LICENSE_FILES = LICENSE-MIT LICENSE-APACHE
 DTT_BINS_INSTALL_STAGING = NO
 
 # One multi-call binary, /usr/bin/dtt (dtt/, built by os/build.sh), and a link per applet

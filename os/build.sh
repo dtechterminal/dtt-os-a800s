@@ -48,6 +48,8 @@ fi
 
 BINS="$OS_DIR/out/bins"
 mkdir -p "$BINS" "$OS_DIR/out"
+# Licence texts for dtt-bins (DTT_BINS_LICENSE_FILES; Buildroot legal-info reads them here).
+cp "$REPO/LICENSE-MIT" "$REPO/LICENSE-APACHE" "$BINS/"
 if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
 	# One static musl binary, linked with rust-lld (no cross C toolchain needed): dtt/ holds
 	# every daemon as an applet (camweb, netd, shell with powerd and stockbridge, the supervisor,

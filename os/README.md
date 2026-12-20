@@ -264,7 +264,7 @@ Non-copyleft:
 | hostapd, wpa_supplicant | BSD-3-Clause |
 | iw | ISC |
 | dropbear (lab images only, `DTT_DEBUG_LAB=1`; never in a release image) | MIT, BSD-2-Clause and others |
-| our binaries | no licence file yet |
+| our binaries | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) |
 
 Releases must ship or offer the corresponding source of the GPL and LGPL packages. `make legal-info` collects it under `output/legal-info/sources/` in the build volume. The release workflow publishes `legal-manifest.csv` with each release (`dtt-os-X.Y.Z-legal-manifest.csv`) but not the sources yet: open before the repository is public (attach the GPL/LGPL source archives, or a written offer). The vendor files (stock kernel, glibc, vendor libraries) are not in our image; they stay on the owner's camera.
 

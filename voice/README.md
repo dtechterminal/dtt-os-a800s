@@ -82,7 +82,7 @@ cargo run -p voicegen -- pack [--lang en]        # built-in English + the app's 
 cargo run -p voicegen -- decode clips/hi/rear_lost.wav /tmp/rear_lost.wav   # plain PCM to listen to
 ```
 
-- **Voices.** The Sarvam voices are the defaults, `simran_en_customer` and `ritu_hi_customer`. The key is (`SARVAM_API_KEY` in its worker secrets). It is read from the environment only, never written to disk, and never printed. Sarvam's raw replies are cached in `target/voicegen-cache/`, so a rerun or a change to the clean-up costs nothing.
+- **Voices.** Every clip that ships is rendered with **Kokoro-82M** (Apache-2.0): English `af_heart`, Hindi `hf_alpha`, imported with `render --import`. The Sarvam path in `voicegen` is optional: it needs your own `SARVAM_API_KEY` in the environment (never written to disk or printed), and no shipped clip uses it. Raw replies are cached in `target/voicegen-cache/`, so a rerun or a change to the clean-up costs nothing.
 - **Cost.** The whole catalogue is 2,347 characters across 86 clips in both languages. Bulbul v4 Flash costs ₹20 per 10,000 characters, so a full render costs about ₹5.
 - **Other engines.** Any engine works through `render --import DIR --label NAME`. Put `DIR/<lang>/<id>.wav` files there (16-bit PCM, any sample rate, for example Kokoro at 24 kHz). They are resampled to 16 kHz and go through the same clean-up.
 - **Clean-up.** Every clip gets:
@@ -90,7 +90,7 @@ cargo run -p voicegen -- decode clips/hi/rear_lost.wav /tmp/rear_lost.wav   # pl
   - silence trimmed to 30 ms before and 80 ms after;
   - 5 ms fades;
   - the peak normalised to -1 dBFS.
-- **Rights.** Sarvam's EULA assigns the generated audio to the account that paid for it (the owner's) and allows commercial use on paid credits. Kokoro-82M is Apache-2.0.
+- **Rights.** Every shipped clip is Kokoro-82M output (Apache-2.0); `voice/clips/manifest.json` and `voice/speedcam/clips/manifest.json` record each clip's source. If you render with Sarvam yourself, its EULA assigns the audio to the account that paid for it.
 
 ## Writing lines
 - Short and plain: the driver hears it once, at speed. The tool refuses lines over 120 characters.

@@ -14,7 +14,8 @@ sample_rate = 16000
 # ships in the app (app/phone/src/full/assets/voice/<lang>.dttvoice) and replaces it on the camera.
 builtin = "en"
 
-# Same voices as the defaults (DEFAULT_IVR_FLASH_VOICE_EN / _HI).
+# Speakers for the optional Sarvam renderer. Every shipped clip is Kokoro-82M, imported
+# (voice/README.md "Built-in voice"); the pack labels say so.
 # For now the English clips are Kokoro-82M af_heart, imported (voice/README.md "Built-in voice"),
 # so the pack's label says so; set it back to "English · Simran" when Sarvam renders English.
 [engine.voices.en]
