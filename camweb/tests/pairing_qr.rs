@@ -41,7 +41,18 @@ fn ctl_socket(ts: &TestServer) -> PathBuf {
 }
 
 fn ctl(path: &Path, cmd: &str) -> Value {
-    let reply = camweb::ctl::send(path, cmd).expect("ctl");
+    // The socket file appears at bind(), a moment before listen(): under load a connect can land
+    // in between and be refused, so retry that briefly.
+    let mut tries = 0;
+    let reply = loop {
+        match camweb::ctl::send(path, cmd) {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            r => break r.expect("ctl"),
+        }
+    };
     serde_json::from_str(&reply).expect("ctl json")
 }
 
