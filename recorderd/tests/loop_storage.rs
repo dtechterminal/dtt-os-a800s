@@ -165,6 +165,18 @@ fn only_protected_clips_left_stops_recording() {
     assert!(mp4s(&sd.join("Normal")).is_empty(), "nothing recorded");
     let low = events.try_iter().any(|p| matches!(p, Push::Event(EventKind::Storage { ref reason, .. }) if reason == "low_space"));
     assert!(low, "low_space event");
+    // The stop is in the activity log with its reason (CAMERA-ISSUES R17: never silent).
+    let log = std::fs::read_to_string(data.join("activity.jsonl")).unwrap();
+    let stops: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains(r#""kind":"stop""#))
+        .collect();
+    assert!(
+        stops
+            .first()
+            .is_some_and(|l| l.contains(r#""reason":"sd_full""#)),
+        "{stops:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

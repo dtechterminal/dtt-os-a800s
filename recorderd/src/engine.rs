@@ -585,6 +585,7 @@ impl Engine {
         e.mount()?;
         e.apply_tuning();
         e.apply_rates();
+        e.check_quota();
         e.log.checkpoint(&at, valid, &e.key)?;
         Ok(e)
     }
@@ -788,6 +789,38 @@ impl Engine {
                 eprintln!("recorderd: set_rate {}: {e}", stream.name());
             }
         }
+    }
+
+    /// A test quota (`--sd-quota-mb`) below what the loop needs is raised to the minimum
+    /// ([`crate::storage::min_quota`]: 2.5 clip sets at the current mode's bit rates), at the
+    /// start and when a setting changes: a smaller one fills before the loop can delete and
+    /// recording stops (CAMERA-ISSUES R17). Logged to stderr and the activity log.
+    fn check_quota(&mut self) {
+        let Some(quota) = self.storage.quota() else {
+            return;
+        };
+        let bps: u64 = self
+            .cfg
+            .streams
+            .iter()
+            .map(|s| self.settings.recorded_bps(s.stream))
+            .sum();
+        let clip_s = u64::from(self.settings.clip_length_s);
+        let min = crate::storage::min_quota(bps / 8 * clip_s);
+        if quota >= min {
+            return;
+        }
+        self.storage.raise_quota(min);
+        let (from_mb, to_mb) = (quota >> 20, min.div_ceil(1 << 20));
+        eprintln!(
+            "recorderd: sd quota {from_mb} MB is below 2.5 clip sets ({} Mbit/s, {clip_s} s clips); raised to {to_mb} MB",
+            bps as f64 / 1e6
+        );
+        self.activity(
+            "settings",
+            "recorderd",
+            json!({"sd_quota_mb": {"from": from_mb, "to": to_mb}, "reason": "below_loop_minimum", "bitrate_bps": bps, "clip_length_s": clip_s}),
+        );
     }
 
     fn set_heat(&mut self, step: u8) {
@@ -1022,9 +1055,14 @@ impl Engine {
         }
     }
 
+    /// A card error. Recording goes on (the next set or fragment retries); the first error
+    /// after a start is also an activity `fault` entry, so the log shows why clips are missing.
     fn write_error(&mut self, msg: &str) {
         self.counters.write_errors += 1;
         eprintln!("recorderd: {msg}");
+        if self.rec_error.is_none() {
+            self.activity("fault", "recorderd", json!({"sd": "error", "message": msg}));
+        }
         self.rec_error = Some(msg.to_owned());
         self.bus.send(Push::Event(EventKind::Storage {
             level: "critical".into(),
@@ -1346,7 +1384,7 @@ impl Engine {
         self.sd_full = below_floor;
         if below_floor && (starting || out.exhausted) {
             if self.recording {
-                self.stop_recording("SD card full: only protected clips are left");
+                self.stop_recording("sd_full", "SD card full: only protected clips are left");
             }
             return false;
         }
@@ -1751,9 +1789,20 @@ impl Engine {
         self.complete_windows();
     }
 
-    fn stop_recording(&mut self, why: &str) {
+    /// Recording stops on an error: `reason` (a code) and `why` go to the activity log as a
+    /// `stop` entry, `why` to the app as a recording error. Never silent (CAMERA-ISSUES R17).
+    fn stop_recording(&mut self, reason: &str, why: &str) {
+        let was = self.recording;
         self.stop_recording_quiet();
         self.rec_error = Some(why.to_owned());
+        if was {
+            eprintln!("recorderd: recording stopped: {why}");
+            self.activity(
+                "stop",
+                "recorderd",
+                json!({"reason": reason, "message": why}),
+            );
+        }
         self.bus.send(Push::Event(EventKind::RecordingError {
             message: why.to_owned(),
         }));
@@ -2043,6 +2092,9 @@ impl Engine {
                     if changed.keys().any(|k| crate::settings::is_camera_tuning(k)) {
                         failed = self.apply_tuning();
                         self.apply_rates();
+                    }
+                    if !changed.is_empty() {
+                        self.check_quota();
                     }
                     let mut applied: serde_json::Map<String, Value> = changed
                         .keys()
@@ -2472,6 +2524,7 @@ impl Engine {
                     })
                     .unwrap_or_default();
                 self.activity("settings", by, json!({"reset": true, "changed": changed}));
+                self.check_quota();
                 let failed: serde_json::Map<String, Value> =
                     failed.into_iter().map(|(k, v)| (k, json!(v))).collect();
                 ok(json!({"failed": failed}))

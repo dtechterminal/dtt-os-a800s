@@ -56,6 +56,8 @@ pub struct SimSpec {
     pub boot_id: String,
     /// Card size.
     pub capacity: u64,
+    /// A test quota on the card (`--sd-quota-mb`).
+    pub sd_quota: Option<u64>,
     /// GPS fix after this many seconds.
     pub gps_fix_after_s: u64,
     /// Rear signal-loss intervals `[from, to)` (D18 fault tests).
@@ -85,6 +87,7 @@ impl SimSpec {
             clock_valid: true,
             boot_id: "sim-boot".into(),
             capacity: 8 << 30,
+            sd_quota: None,
             gps_fix_after_s: 3,
             rear_gaps: Vec::new(),
         }
@@ -166,7 +169,11 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
     }
     let clock =
         Arc::new(SimClock::new(spec.start_utc_s, spec.clock_valid).with_boot_id(&spec.boot_id));
-    let storage = Arc::new(SimStorage::new(sd, spec.capacity));
+    let mut storage = SimStorage::new(sd, spec.capacity);
+    if let Some(q) = spec.sd_quota {
+        storage = storage.with_quota(q);
+    }
+    let storage = Arc::new(storage);
     let encoder = SimEncoderControl::default();
     let fps = f64::from(spec.front.fps);
     let cfg = Config {

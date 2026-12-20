@@ -728,6 +728,8 @@ pub struct SimStorage {
     pub latency_ms: Arc<AtomicU64>,
     /// When false the card reports not mounted.
     pub present: Arc<AtomicBool>,
+    /// A test quota, as `--sd-quota-mb` gives the real card.
+    pub quota: Arc<crate::storage::Quota>,
 }
 
 impl SimStorage {
@@ -738,7 +740,14 @@ impl SimStorage {
             capacity,
             latency_ms: Arc::new(AtomicU64::new(0)),
             present: Arc::new(AtomicBool::new(true)),
+            quota: Arc::default(),
         }
+    }
+
+    /// With a quota of `bytes` (capacity still caps it).
+    pub fn with_quota(mut self, bytes: u64) -> Self {
+        self.quota = Arc::new(crate::storage::Quota::new(Some(bytes)));
+        self
     }
 }
 
@@ -749,10 +758,19 @@ impl Storage for SimStorage {
 
     fn space(&self) -> io::Result<Space> {
         let used = crate::storage::dir_bytes(&self.root);
-        Ok(Space {
+        let space = Space {
             total_bytes: self.capacity,
             free_bytes: self.capacity.saturating_sub(used),
-        })
+        };
+        Ok(self.quota.cap(space, || used))
+    }
+
+    fn quota(&self) -> Option<u64> {
+        self.quota.get()
+    }
+
+    fn raise_quota(&self, bytes: u64) {
+        self.quota.raise(bytes);
     }
 
     fn mounted(&self) -> bool {
