@@ -46,6 +46,8 @@ fn usage() -> ExitCode {
          verify-log  check the activity log: --data DIR\n\
          call        one framed socket request, response JSON to stdout, a binary body to\n\
                      --out FILE: --socket PATH '{{\"op\":\"status\"}}' [--out FILE]\n\
+         live-probe  watch one live stream like a viewer and report its smoothness as JSON:\n\
+                     [--socket PATH] [--camera front|rear] [--seconds N] [--gap-ms N]\n\
          mi-probe    (sigmastar builds) read-only check of the MI structures: [--lib DIR]\n\
          rear-probe  (sigmastar builds) read-only rear presence signals every 500 ms, one\n\
                      JSON line each, beside the running recorder: [--seconds N] [--every-ms N]\n\
@@ -247,6 +249,7 @@ fn main() -> ExitCode {
             None => return usage(),
         },
         "call" => call(&a),
+        "live-probe" => live_probe(&a),
         "verify-log" => match a.value("--data") {
             Some(d) => {
                 let data = PathBuf::from(d);
@@ -318,6 +321,115 @@ fn call(a: &Args) -> std::io::Result<()> {
             ),
         }
     }
+    Ok(())
+}
+
+/// `live-probe`: one live stream, read the way camweb reads it, for `--seconds`. Reports the
+/// frames, their arrival gaps and their media-time gaps (`tfdt`), and how the stream ended.
+/// A gap is an interval over `--gap-ms` (default 100: three frames at 30 fps).
+fn live_probe(a: &Args) -> std::io::Result<()> {
+    use recorderd::ipc::{K_REQUEST, K_RESPONSE, read_frame, write_frame};
+    use std::time::{Duration, Instant};
+    let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, m.to_owned());
+    let socket = a
+        .value("--socket")
+        .unwrap_or_else(|| "/tmp/recorderd.sock".into());
+    let camera = a.value("--camera").unwrap_or_else(|| "front".into());
+    let seconds: f64 = a
+        .value("--seconds")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30.0);
+    let gap_ms: f64 = a
+        .value("--gap-ms")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(100.0);
+    let mut s = std::os::unix::net::UnixStream::connect(&socket)?;
+    s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let req = serde_json::json!({"op": "live", "camera": camera}).to_string();
+    write_frame(&mut s, K_REQUEST, req.as_bytes())?;
+    match read_frame(&mut s)? {
+        Some((K_RESPONSE, p)) => {
+            let v: serde_json::Value = serde_json::from_slice(&p).unwrap_or_default();
+            if v.get("error").is_some() || v.get("ok") == Some(&serde_json::Value::Bool(false)) {
+                return Err(bad(&format!(
+                    "live refused: {}",
+                    String::from_utf8_lossy(&p)
+                )));
+            }
+        }
+        _ => return Err(bad("no response")),
+    }
+    // baseMediaDecodeTime of a moof (timescale 90 000).
+    fn tfdt(p: &[u8]) -> Option<u64> {
+        let i = p.windows(4).position(|w| w == b"tfdt")?;
+        let v = *p.get(i + 4)?;
+        let b = p.get(i + 8..)?;
+        Some(if v == 1 {
+            u64::from_be_bytes(b.get(..8)?.try_into().ok()?)
+        } else {
+            u64::from(u32::from_be_bytes(b.get(..4)?.try_into().ok()?))
+        })
+    }
+    let start = Instant::now();
+    let (mut frames, mut keys, mut bytes) = (0u64, 0u64, 0u64);
+    let (mut last_at, mut last_dt): (Option<Instant>, Option<u64>) = (None, None);
+    let (mut gaps, mut max_gap, mut media_gaps, mut max_media_gap) = (0u64, 0f64, 0u64, 0f64);
+    let mut worst: Vec<(f64, f64)> = Vec::new();
+    let mut end = "time".to_owned();
+    while start.elapsed().as_secs_f64() < seconds {
+        let Some((kind, p)) = read_frame(&mut s)? else {
+            end = "closed".into();
+            break;
+        };
+        match kind {
+            3 | 5 => {
+                let now = Instant::now();
+                frames += 1;
+                keys += u64::from(kind == 5);
+                bytes += p.len() as u64;
+                if let Some(t) = last_at {
+                    let ms = now.duration_since(t).as_secs_f64() * 1000.0;
+                    if ms > gap_ms {
+                        gaps += 1;
+                        worst.push((start.elapsed().as_secs_f64(), ms));
+                    }
+                    max_gap = max_gap.max(ms);
+                }
+                last_at = Some(now);
+                if let Some(dt) = tfdt(&p) {
+                    if let Some(prev) = last_dt {
+                        let ms = dt.saturating_sub(prev) as f64 / 90.0;
+                        if ms > gap_ms {
+                            media_gaps += 1;
+                        }
+                        max_media_gap = max_media_gap.max(ms);
+                    }
+                    last_dt = Some(dt);
+                }
+            }
+            4 => {
+                end = format!("error: {}", String::from_utf8_lossy(&p));
+                break;
+            }
+            _ => {}
+        }
+    }
+    let el = start.elapsed().as_secs_f64();
+    worst.sort_by(|x, y| y.1.total_cmp(&x.1));
+    worst.truncate(10);
+    println!(
+        "{}",
+        serde_json::json!({
+            "camera": camera, "seconds": (el * 10.0).round() / 10.0, "frames": frames,
+            "fps": ((frames as f64 / el) * 100.0).round() / 100.0, "key_frames": keys,
+            "kbit_s": (bytes as f64 * 8.0 / el / 1000.0).round(),
+            "arrival_gaps": gaps, "max_arrival_gap_ms": max_gap.round(),
+            "media_gaps": media_gaps, "max_media_gap_ms": max_media_gap.round(),
+            "worst_arrival_gaps_at_s_ms": worst.iter()
+                .map(|(t, ms)| [(t * 10.0).round() / 10.0, ms.round()]).collect::<Vec<_>>(),
+            "end": end,
+        })
+    );
     Ok(())
 }
 
