@@ -5,6 +5,7 @@ import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
+import dtt.a800s.camera.FeedState
 import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.Still
 import dtt.a800s.camera.StillSize
@@ -49,7 +50,8 @@ class PictureController(
         val capturedAt: Instant? = null,
         /** Why the picture is not live or not updating (heat, viewers, no rear camera). */
         val note: String? = null,
-        val rearAvailable: Boolean = true,
+        /** The camera's current `cameras` section reports the rear camera working (A52). */
+        val rearAvailable: Boolean = false,
         /**
          * A camera stream (fMP4 H.264/H.265) is the picture: it goes to the [LiveFrameSink] given
          * to [attachVideo], not to [front], which holds JPEGs only (stills, the simulated camera).
@@ -72,8 +74,8 @@ class PictureController(
     private val replay = mutableListOf<LiveFrame>()
 
     private var visibleSince: Long? = null
-    private var frontEtag: String? = null
-    private var rearEtag: String? = null
+    @Volatile private var frontEtag: String? = null
+    @Volatile private var rearEtag: String? = null
 
     fun setForeground(v: Boolean) { foreground.value = v }
     fun setOnScreen(v: Boolean) { onScreen.value = v }
@@ -119,6 +121,25 @@ class PictureController(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start() {
+        // A52: the rear inset follows the camera's current `cameras` section. A still kept from an
+        // earlier connection or boot (a recorderd switch boot with a rear stream) is dropped on
+        // every new connection and whenever the rear is not reported working; a camera without
+        // stills (cardv boots) would otherwise never replace it.
+        scope.launch {
+            session.connection.map { it is ConnectionState.Connected }.distinctUntilChanged().collect { connected ->
+                if (connected) {
+                    frontEtag = null
+                    rearEtag = null
+                    _picture.update { it.copy(rear = null) }
+                }
+            }
+        }
+        scope.launch {
+            session.state.map { it?.cameras?.get(CameraSide.REAR)?.state == FeedState.OK }.distinctUntilChanged().collect { ok ->
+                if (!ok) rearEtag = null
+                _picture.update { if (ok) it.copy(rearAvailable = true) else it.copy(rearAvailable = false, rear = null) }
+            }
+        }
         val ui = combine(foreground, onScreen, sheetRaised, liveTapped) { f, o, s, t -> listOf(f, o, s, t) }
         val cam = combine(
             session.connection.map { it is ConnectionState.Connected }.distinctUntilChanged(),
@@ -202,18 +223,22 @@ class PictureController(
     }
 
     private suspend fun rearStill() {
+        if (!_picture.value.rearAvailable) return
         try {
             when (val r = repo.still(CameraSide.REAR, StillSize.SMALL, rearEtag)) {
                 is Still.Frame -> {
                     rearEtag = r.etag
-                    _picture.update { it.copy(rear = r.jpeg, rearAvailable = true) }
+                    _picture.update { if (it.rearAvailable) it.copy(rear = r.jpeg) else it }
                 }
                 is Still.NotModified -> Unit
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: CameraApiException) {
-            if (e.code == ErrorCodes.CAMERA_UNAVAILABLE) _picture.update { it.copy(rearAvailable = false) }
+            if (e.code == ErrorCodes.CAMERA_UNAVAILABLE) {
+                rearEtag = null
+                _picture.update { it.copy(rear = null) }
+            }
         }
     }
 

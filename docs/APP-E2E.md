@@ -227,13 +227,51 @@ tested (rule).
 2. After a disconnect (camera hostapd down, or Disconnect in the app), check that the
    notification and widget show the disconnected state and no stale REC (A14).
 
+### 7. recorderd switch boot
+
+Stock cardv unmounts a card that holds too many files that are not its own ("StorageMount: Too
+many other files", `unmount ok1`, CAMERA-ISSUES S13). In run 3 a 5-minute switch boot left
+1.41 GB in `dtt-test/e2e`, and at the switch back cardv refused the card: nothing was recorded
+for 7.5 minutes until the run was pulled, deleted and the camera rebooted again. So the switch
+boot records into `dtt-test` under a quota, and the run is pulled and deleted **before** the
+switch back, while recorderd still owns the card.
+
+1. **Before.** `ls /mnt/mmc/FW_*.bin` and `ls /mnt/mmc/dtt-test` print nothing; apart from
+   cardv's folders and logs the card root holds at most `FW_DR2800.bin.final` and `.keep`.
+2. **Switch on.**
+   `printf 'recorder=recorderd\nsd=/mnt/mmc/dtt-test/e2e\nsd_quota_mb=768\n' > /data/recorder; sync; dtt-supervisor ctl reboot`.
+   The boot log must say `recorderd: recording into /mnt/mmc/dtt-test/e2e (quota 768 MB)`.
+   - `sd_quota_mb=` needs an image from 42e3b4e on (os/README.md "Recorder switch"); an older
+     image ignores the line, so keep that boot under 3 minutes.
+   - Why not 300 MB: at the switch boot's settings (4K 45 Mbit/s plus rear 8 Mbit/s, 60 s
+     clips) one clip set is about 400 MB, and recorderd's loop needs the open set plus 64 MB
+     free in its folder; below that it stops recording with `sd.state: full`. 768 MB holds one
+     set. The quota only bounds the worst case: 768 MB of foreign files is still more than
+     cardv took in S13 (about 600 MB refused), so step 4 is not optional.
+3. **Checks**, about 5 minutes in all: Home (live picture, rear inset, REC pill), Live, Library,
+   Settings readout against `camweb -ctl settings`, Health (the headline names its sensor,
+   A51), clip names against the camera's time (A49).
+4. **Pull and delete, still in the recorderd boot:**
+   1. `rm -f /data/recorder /data/recorder.attempts; sync`: the next boot is cardv's.
+   2. Pull `/mnt/mmc/dtt-test/e2e` to `~/a800s-dtt-build/app-e2e<N>/dtt-test-e2e/` and check
+      the sizes and the GPS logs' md5. The set being written is incomplete; that is expected.
+   3. `rm -r /mnt/mmc/dtt-test; sync; ls /mnt/mmc`: only cardv's folders and logs, `.final`
+      and `.keep` are left.
+   4. At once: `ls /mnt/mmc/FW_*.bin` (nothing), then `dtt-supervisor ctl reboot`. recorderd
+      may report a `recording_error` for the seconds between the delete and the reboot.
+5. **Back on cardv.** Within 2 minutes: `rec_status` 1, a new clip in `Normal`, and no
+   `Too many other files` or `unmount ok1` in the log. App: Home "Recording · connected" with no
+   rear inset, Health "Rear not connected" (A52).
+
 ### End of the batch
 
-1. Check `ls /mnt/mmc/FW_*.bin` (expect nothing), then run `dtt-supervisor ctl reboot`.
-2. The owner app's `lastUpdateTime`, `pairing.bin` and association count must match the
+1. The owner app's `lastUpdateTime`, `pairing.bin` and association count must match the
    baseline, and the owner's `kid` must still be in `camweb -ctl clients`.
-3. Remove the `.e2e` pairing from the camera with `camweb -ctl revoke <e2e kid>`, only that
-   `kid`. Then `adb uninstall dtt.a800s.e2e`. The `.e2e` CDM associations go with the package.
+2. Remove the `.e2e` pairing from the camera with `camweb -ctl "revoke <e2e kid>"` (quoted:
+   camweb takes the command and its argument as one string), only that `kid`. Then
+   `adb uninstall dtt.a800s.e2e`. The `.e2e` CDM associations go with the package.
+3. Check `ls /mnt/mmc/FW_*.bin` (expect nothing) and that no `dtt-test` is left, then run
+   `dtt-supervisor ctl reboot`. The revoke comes first, so this one reboot ends the batch.
 
 ## Image
 

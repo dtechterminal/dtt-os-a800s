@@ -2,6 +2,8 @@ package dtt.a800s
 
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.CameraSide
+import dtt.a800s.camera.FeedState
+import dtt.a800s.camera.Feature
 import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.Want
@@ -19,6 +21,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** UI-10 lifecycle on Home, against the simulated camera. */
@@ -167,5 +170,47 @@ class PictureControllerTest {
         assertTrue(sink.stopped >= 1)
         assertFalse(pc.picture.value.video)
         pc.attachVideo(null)
+    }
+
+    @Test
+    fun aRearStillFromAnEarlierBootIsDroppedWhenTheCameraReportsNoRear() = runTest {
+        // A52, run 3: a recorderd switch boot (stills, rear stream), then back on cardv (no stills,
+        // rear not connected). Home kept the switch boot's rear inset while Health said no rear.
+        val (rig, pc) = connected()
+        pc.setForeground(true)
+        advanceTimeBy(1_000)
+        assertNotNull(pc.picture.value.rear, "the switch boot's rear still")
+        assertTrue(pc.picture.value.rearAvailable)
+        rig.manager.release(Want.UI)
+        advanceTimeBy(20_000)
+        // The camera comes back as a cardv boot: no stills, no rear camera.
+        rig.fake.features = Feature.entries.toSet() - Feature.STILL
+        rig.fake.setRearCamera(FeedState.ABSENT)
+        rig.manager.want(Want.UI)
+        advanceTimeBy(200)
+        assertEquals(FeedState.ABSENT, rig.manager.state.value!!.cameras[CameraSide.REAR]?.state)
+        assertNull(pc.picture.value.rear, "no stale rear inset")
+        assertFalse(pc.picture.value.rearAvailable)
+        rig.manager.release(Want.UI)
+    }
+
+    @Test
+    fun theRearInsetFollowsTheCamerasSectionWhileConnected() = runTest {
+        val (rig, pc) = connected()
+        pc.setForeground(true)
+        advanceTimeBy(1_000)
+        assertNotNull(pc.picture.value.rear)
+        val requests = rig.fake.stillRequests
+        rig.fake.setRearCamera(FeedState.ABSENT)
+        advanceTimeBy(100)
+        assertNull(pc.picture.value.rear)
+        assertFalse(pc.picture.value.rearAvailable)
+        advanceTimeBy(3_100) // one more still round, under the 8 s dwell
+        assertEquals(1, rig.fake.stillRequests - requests, "the front still only")
+        rig.fake.setRearCamera(FeedState.OK)
+        advanceTimeBy(3_100)
+        assertEquals(PictureRules.Mode.STILL, pc.picture.value.mode)
+        assertNotNull(pc.picture.value.rear, "back once the camera reports it")
+        rig.manager.release(Want.UI)
     }
 }
