@@ -36,7 +36,8 @@ MI device open):
 ```sh
 recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--socket-group G] \
     [--audio-socket /tmp/recorderd-audio.sock [--audio-socket-group G]] [--seconds N] \
-    [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none] [--sd-quota-mb N]
+    [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none] [--sd-quota-mb N] \
+    [--no-osd] [--perfd-socket /tmp/perfd.sock|none]
                                                           # quota: loop tests in a test folder
 recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic]
                                                           # bench capture of every stream
@@ -464,6 +465,7 @@ the user's ceiling; the rear never drops below 2 Mbit/s and has no off switch (D
 | Picture | `denoise_temporal` | live | VPE 3DNR level (50 = cardv's level 1) |
 | Picture | `ev_comp` (±6 thirds), `anti_flicker`, `ae_max_shutter_us`, `ae_max_gain` | live | AE: EV compensation, flicker, exposure limit |
 | Burn-in | `burnin_logo`, `burnin_datetime`, `burnin_speed`, `burnin_gps`, `burnin_background`, `burnin_date_format`, `burnin_time_format`, `burnin_speed_unit` | live | redrawn at the next second |
+| Burn-in | `burnin_performance` (default on) | live | the performance card (below) shows or goes within a second |
 | Recording | `clip_length_s`, `audio` | live (next clip) | |
 | Events, Privacy | sensitivities, protect windows, `gps_log_days` | live | |
 
@@ -522,7 +524,41 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
   ("Get ch port List fail", CAMERA-ISSUES R10). Confirmed on the camera in run33: all four
   regions attach (front VPE and rear DIVP) and the front clip shows both cards.
 - **To measure on the camera**: that the attach works, the x/y alignment rules (x is kept a
-  multiple of 16, y even), and the CPU cost of a 4K redraw. The performance overlay (G-circle, lap timer) is not built yet.
+  multiple of 16, y even), and the CPU cost of a 4K redraw. A G-circle is not built.
+- **Performance card** (`burnin_performance`, on by default; `src/perfcard.rs`, `osd.rs`
+  `PerfPainter`, `rgn.rs`): while a Performance test is armed, waiting or timing, for 10 s
+  after its result (even if it is cancelled meanwhile), and while a lap session is open, a
+  third card in the same look (fonts, palette, the `burnin_background` style) sits at the top
+  left of the **front main stream only**, as its own region (handle 4), so the stamp and the
+  logo are untouched. Not on the rear: the rear looks backwards, and a second card would double
+  the RGN work for little use. It shows:
+  - tests: the test name in its own unit (`0–100 km/h`, `1/4 mile`) and the state word
+    (STOP / SLOW DOWN / SPEED UP / CALIBRATE amber, NO GPS red, READY green, TIMING blue; after
+    the result its quality, GOOD white, FAIR amber, POOR red); the speed big, in the test's unit
+    (km/h or mph; the burn-in's unit when the test has none); the timer in hundredths (grey
+    `0.00` until it starts, blue while timing, the result in white); split rows for distance
+    tests at the drag-strip marks they pass (60 ft, 330 ft, 1/8 mile, 1000 ft, …, at most four),
+    interpolated between live samples (display only; the saved result keeps perfd's figures).
+    Speed tests have no splits.
+  - laps: `LAPS` / TO THE LINE before the first crossing, then `LAP n`, TIMING, the lap clock
+    (`m:ss.hh`), the delta to the reference (`−0.42` green ahead, `+0.42` red behind), and
+    LAST and BEST rows; speed in the burn-in's unit.
+
+  **Feed.** A `perf-feed` thread subscribes to perfd (`subscribe live` on
+  `--perfd-socket`, default `/tmp/perfd.sock`) only while recording with the setting on. It
+  never sends `hold` and never asks the supervisor to start perfd: perfd runs on demand (the
+  shell's Timing screen, the app, an armed test or a lap session keep it), and a subscriber
+  alone does not. While perfd is not there the feed tries again every 2 s and shows no card; a
+  closed feed hides the card at once. `--perfd-socket none` leaves it out.
+
+  **Drawing.** The card's speed, timer and delta change at the sample rate (10 Hz, or what
+  perfd's lease gives); the painter keeps the card's ARGB4444 bitmap and redraws only those
+  cells (pixel-identical to a whole redraw: `perf_cells_match_a_full_draw`), the rest only when
+  the state changes. Each change is one `MI_RGN_SetBitMap` of the card. The stamp and the card
+  share one mailbox to the `osd` thread, each slot keeping only its newest value, so neither
+  waits for or drops the other. Every 30 s the thread logs the card's draws and their mean and
+  longest time (`recorderd: performance card: …`). An RGN error on the card hides it for 10 s
+  (then it tries again) and touches nothing else; recording never waits for the card.
 - **`run --no-osd`** leaves MI_RGN out entirely (no `MI_RGN_Init`, no regions), whatever the
   burn-in settings: for bench runs in a boot where cardv ran and was stopped.
 - **Never after a killed cardv in the same boot** (CAMERA-ISSUES R8): the first bench run with

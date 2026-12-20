@@ -114,6 +114,9 @@ pub struct Settings {
     pub burnin_time_format: String,
     /// `kmh` or `mph`.
     pub burnin_speed_unit: String,
+    /// The performance card (speed, test, timer, result, laps) while perfd times a test or a
+    /// lap session (README "Performance card").
+    pub burnin_performance: bool,
 }
 
 impl Default for Settings {
@@ -158,6 +161,7 @@ impl Default for Settings {
             burnin_date_format: "text".into(),
             burnin_time_format: "24h".into(),
             burnin_speed_unit: "kmh".into(),
+            burnin_performance: true,
         }
     }
 }
@@ -482,6 +486,18 @@ static SPECS: &[Spec] = &[
         "Speed unit",
         Kind::StrSet(&[("kmh", "km/h"), ("mph", "mph")]),
     ),
+    Spec {
+        help: Some(
+            "While a Performance test is armed or timing, for 10 s after its result, and \
+             during lap timing: speed, timer, result and laps on the front video.",
+        ),
+        ..spec(
+            "burnin_performance",
+            "Burn-in",
+            "Performance timing",
+            Kind::Bool,
+        )
+    },
 ];
 
 const ENCRYPTION: Spec = Spec {
@@ -833,6 +849,7 @@ impl Settings {
             },
             time_12h: self.burnin_time_format == "12h",
             mph: self.burnin_speed_unit == "mph",
+            performance: self.burnin_performance,
         }
     }
 

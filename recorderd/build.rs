@@ -16,10 +16,14 @@
 use std::path::Path;
 
 /// Characters the stamp uses: printable ASCII (dates with month and day names, units,
-/// hemispheres) plus the degree sign and the middle dot.
+/// hemispheres) plus the degree sign and the middle dot; the performance card adds the en
+/// dash of test names (`0–100 km/h`) and the minus sign.
 #[cfg(feature = "sigmastar")]
 fn charset() -> String {
-    (0x20u8..=0x7e).map(char::from).chain(['°', '·']).collect()
+    (0x20u8..=0x7e)
+        .map(char::from)
+        .chain(['°', '·', '\u{2013}', '\u{2212}'])
+        .collect()
 }
 
 /// Faces: (name, font file, wght, px). Sizes follow the Dots "Clean" render, which is drawn
@@ -78,9 +82,11 @@ fn render(blob: &mut Vec<u8>, rs: &mut String) {
         let chars: &str = if file.contains("GoogleSans-") {
             "DTOS "
         } else if name.starts_with("SPEED") {
-            "0123456789- "
+            // Speed; the performance card's timer and lap clock.
+            "0123456789-.: "
         } else if name.starts_with("TIME") {
-            "0123456789:- APM"
+            // Time of day; the performance card's lap delta.
+            "0123456789:-.+\u{2212} APM"
         } else {
             &all
         };

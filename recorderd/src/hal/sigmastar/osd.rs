@@ -9,8 +9,13 @@
 //!
 //! Background ([`Background`]): `Translucent` is black at 10/15 alpha (Dots), `Solid` is
 //! opaque, `None` drops the card and gives the text a thin dark outline instead.
+//!
+//! The performance card ([`PerfPainter`], [`crate::perfcard`]) is a third card, at the top
+//! left, in the same look. Its speed, timer and delta change at the GNSS rate; only their
+//! cells are redrawn then ([`PerfPainter::paint`]), the rest only when the state changes.
 
 use crate::hal::{Background, BurnIn, DateStyle, OverlayFrame};
+use crate::perfcard::{Card, CardKind, Tone};
 use crate::timefmt::unix_to_local;
 
 /// A pre-rendered glyph (8-bit coverage in [`BLOB`]).
@@ -124,6 +129,22 @@ impl Scale {
 const WHITE: [u8; 3] = [0xf9, 0xfa, 0xfa];
 const GREY: [u8; 3] = [0xc4, 0xc8, 0xd0];
 const BLUE: [u8; 3] = [0x47, 0x97, 0xff];
+// The Performance state colours (API.md §17.4), as the shell's Timing screens have them.
+const AMBER: [u8; 3] = [0xff, 0xbb, 0x22];
+const GREEN: [u8; 3] = [0x33, 0xdd, 0x99];
+const STATE_BLUE: [u8; 3] = [0x66, 0xaa, 0xff];
+const RED: [u8; 3] = [0xee, 0x44, 0x44];
+
+fn tone(t: Tone) -> [u8; 3] {
+    match t {
+        Tone::White => WHITE,
+        Tone::Grey => GREY,
+        Tone::Amber => AMBER,
+        Tone::Green => GREEN,
+        Tone::Blue => STATE_BLUE,
+        Tone::Red => RED,
+    }
+}
 
 /// Straight-alpha RGBA canvas, composited "over".
 struct Canvas {
@@ -157,6 +178,11 @@ impl Canvas {
             d[i] = c as u8;
         }
         d[3] = oa as u8;
+    }
+
+    /// Black at alpha `a` everywhere (an inner cell of a card: no corners).
+    fn flat(&mut self, a: u8) {
+        self.px.fill([0, 0, 0, a]);
     }
 
     /// A rounded rectangle of black at alpha `a`, anti-aliased corners.
@@ -292,10 +318,13 @@ fn draw(layer: &mut Layer, face: &Face, s: &str, x: i32, y: i32, rgb: [u8; 3]) -
     pen
 }
 
-/// Composites `layer` over a card in `style` and returns the bitmap.
+/// Composites `layer` over a card in `style` and returns the bitmap. `radius` 0: a flat
+/// inner cell of a card (the same pixels the card has away from its corners).
 fn finish(layer: Layer, bg: Background, radius: u32, outline: i32) -> Bitmap {
     let mut c = Canvas::new(layer.w, layer.h);
     match bg {
+        Background::Solid if radius == 0 => c.flat(255),
+        Background::Translucent if radius == 0 => c.flat(170),
         Background::Solid => c.card(255, radius),
         Background::Translucent => c.card(170, radius),
         Background::None => {
@@ -475,6 +504,343 @@ pub fn logo(b: &BurnIn, scale: Scale) -> Option<Bitmap> {
     Some(finish(layer, b.background, 14 * scale.k(), k + 1))
 }
 
+// ------------------------------------------------------------------ performance card
+
+/// How far the digits of `face` reach above (negative) and below the baseline.
+fn digit_extent(face: &Face) -> (i32, i32) {
+    let mut top = 0;
+    let mut bottom = 0;
+    for g in face.glyphs.iter().filter(|g| g.ch.is_ascii_digit()) {
+        top = top.min(g.top);
+        bottom = bottom.max(g.top + g.h as i32);
+    }
+    (top, bottom)
+}
+
+/// A rectangle redrawn on its own: right-aligned text with its baseline at `base`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cell {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    /// Right edge of the text.
+    right: i32,
+    /// Baseline.
+    base: i32,
+}
+
+/// Where everything of a card goes.
+#[derive(Debug, Clone, PartialEq)]
+struct PerfGeom {
+    w: u32,
+    h: u32,
+    k: i32,
+    pad_x: i32,
+    head_base: i32,
+    main_base: i32,
+    speed: Cell,
+    unit_x: i32,
+    timer: Cell,
+    timer_unit_x: i32,
+    delta: Option<Cell>,
+    row_base: Vec<i32>,
+    rows_w: i32,
+}
+
+/// The timer's widest text in this layout (fixed, so the card does not jitter).
+fn timer_template(c: &Card) -> &'static str {
+    if c.kind == CardKind::Laps || c.timer.contains(':') {
+        "8:88.88"
+    } else {
+        "88.88"
+    }
+}
+
+fn perf_geom(c: &Card, scale: Scale) -> PerfGeom {
+    let k = scale.k() as i32;
+    let (sf, tf, mf) = (scale.speed(), scale.time(), scale.small());
+    let (pad_x, pad_y, gap, col_gap) = (28 * k, 18 * k, 12 * k, 40 * k);
+    // Cells reach this far past their text: the `None` style's outline and a pixel.
+    let m = k + 2;
+    let line = mf.ascent - mf.descent;
+    let head_base = pad_y + mf.ascent;
+    let (dtop, dbot) = digit_extent(sf);
+    let main_base = pad_y + line + 10 * k - dtop;
+    let cell = |x: i32, w: i32, face: &Face| {
+        let (t, b) = digit_extent(face);
+        let (t, b) = (t.min(dtop), b.max(dbot));
+        Cell {
+            x: x - m,
+            y: main_base + t - m,
+            w: w + 2 * m,
+            h: b - t + 2 * m,
+            right: x + w,
+            base: main_base,
+        }
+    };
+    let speed_w = text_width(sf, "888") as i32;
+    let speed = cell(pad_x, speed_w, sf);
+    let unit_x = pad_x + speed_w + gap;
+    let unit_w = text_width(mf, "km/h").max(text_width(mf, "mph")) as i32;
+    let timer_x = unit_x + unit_w + col_gap;
+    let timer_w = text_width(sf, timer_template(c)) as i32;
+    let timer = cell(timer_x, timer_w, sf);
+    let timer_unit_x = timer_x + timer_w + gap;
+    let mut end = timer_unit_x + text_width(mf, c.timer_unit) as i32;
+    let delta = c.delta.as_ref().map(|_| {
+        let x = end + col_gap;
+        let w = text_width(tf, "\u{2212}88.88") as i32;
+        end = x + w;
+        cell(x, w, tf)
+    });
+    let head_w = text_width(mf, &c.title) as i32 + 3 * gap + text_width(mf, &c.state) as i32;
+    let rows_top = speed.y + speed.h + 6 * k;
+    let row_base: Vec<i32> = (0..c.rows.len() as i32)
+        .map(|i| rows_top + mf.ascent + i * line)
+        .collect();
+    let rows_w = c
+        .rows
+        .iter()
+        .map(|(l, v)| text_width(mf, l) as i32 + 3 * gap + text_width(mf, v) as i32)
+        .max()
+        .unwrap_or(0);
+    let w = pad_x * 2 + (end - pad_x).max(head_w).max(rows_w);
+    let h = row_base
+        .last()
+        .map_or(speed.y + speed.h, |b| b - mf.descent)
+        + pad_y;
+    PerfGeom {
+        w: round_up(w as u32, 16),
+        h: round_up(h as u32, 2),
+        k,
+        pad_x,
+        head_base,
+        main_base,
+        speed,
+        unit_x,
+        timer,
+        timer_unit_x,
+        delta,
+        row_base,
+        rows_w,
+    }
+}
+
+/// Draws `s` right-aligned at `right`.
+fn draw_right(layer: &mut Layer, face: &Face, s: &str, right: i32, base: i32, rgb: [u8; 3]) {
+    let x = right - text_width(face, s) as i32;
+    draw(layer, face, s, x, base, rgb);
+}
+
+/// The fast cells' texts: speed, timer, delta (with its colour).
+type Fast = (String, String, Option<(String, Tone)>);
+
+fn fast(c: &Card) -> Fast {
+    (c.speed.clone(), c.timer.clone(), c.delta.clone())
+}
+
+/// What decides the layout and the slow parts: the card without its fast texts.
+fn slow_key(c: &Card, bg: Background, scale: Scale) -> (Card, Background, Scale, &'static str) {
+    let mut k = c.clone();
+    k.speed.clear();
+    k.timer.clear();
+    k.delta = k.delta.map(|_| (String::new(), Tone::Grey));
+    (k, bg, scale, timer_template(c))
+}
+
+/// Which fast cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fastcell {
+    Speed,
+    Timer,
+    Delta,
+}
+
+fn draw_fast(layer: &mut Layer, c: &Card, g: &PerfGeom, scale: Scale, which: Fastcell) {
+    match which {
+        Fastcell::Speed => draw_right(
+            layer,
+            scale.speed(),
+            &c.speed,
+            g.speed.right,
+            g.speed.base,
+            WHITE,
+        ),
+        Fastcell::Timer => draw_right(
+            layer,
+            scale.speed(),
+            &c.timer,
+            g.timer.right,
+            g.timer.base,
+            tone(c.timer_tone),
+        ),
+        Fastcell::Delta => {
+            if let (Some(cell), Some((d, t))) = (g.delta, &c.delta) {
+                draw_right(layer, scale.time(), d, cell.right, cell.base, tone(*t));
+            }
+        }
+    }
+}
+
+/// The whole card.
+fn perf_full(c: &Card, g: &PerfGeom, bg: Background, scale: Scale) -> Bitmap {
+    let mf = scale.small();
+    let mut layer = Layer::new(g.w, g.h);
+    let right = g.w as i32 - g.pad_x;
+    draw(&mut layer, mf, &c.title, g.pad_x, g.head_base, GREY);
+    draw_right(
+        &mut layer,
+        mf,
+        &c.state,
+        right,
+        g.head_base,
+        tone(c.state_tone),
+    );
+    draw(&mut layer, mf, c.unit, g.unit_x, g.main_base, GREY);
+    draw(
+        &mut layer,
+        mf,
+        c.timer_unit,
+        g.timer_unit_x,
+        g.main_base,
+        GREY,
+    );
+    // Row values line up under the timer.
+    let vr = g.timer.right.max(g.pad_x + g.rows_w);
+    for ((l, v), base) in c.rows.iter().zip(&g.row_base) {
+        draw(&mut layer, mf, l, g.pad_x, *base, GREY);
+        draw_right(&mut layer, mf, v, vr, *base, WHITE);
+    }
+    for f in [Fastcell::Speed, Fastcell::Timer, Fastcell::Delta] {
+        draw_fast(&mut layer, c, g, scale, f);
+    }
+    finish(layer, bg, 16 * scale.k(), g.k + 1)
+}
+
+/// One fast cell on its own, as the full card has it there.
+fn perf_cell(
+    c: &Card,
+    g: &PerfGeom,
+    cell: Cell,
+    which: Fastcell,
+    bg: Background,
+    scale: Scale,
+) -> Bitmap {
+    let mut layer = Layer::new(cell.w as u32, cell.h as u32);
+    // Shift the card's coordinates into the cell.
+    let mut gc = g.clone();
+    let sh = |c: &mut Cell| {
+        c.right -= cell.x;
+        c.base -= cell.y;
+    };
+    sh(&mut gc.speed);
+    sh(&mut gc.timer);
+    if let Some(d) = gc.delta.as_mut() {
+        sh(d);
+    }
+    draw_fast(&mut layer, c, &gc, scale, which);
+    finish(layer, bg, 0, g.k + 1)
+}
+
+/// Copies `src` into `dst` at (`x`, `y`).
+fn blit(dst: &mut Bitmap, src: &Bitmap, x: i32, y: i32) {
+    for row in 0..src.h as i32 {
+        let dy = y + row;
+        if dy < 0 || dy >= dst.h as i32 {
+            continue;
+        }
+        let x0 = x.max(0);
+        let x1 = (x + src.w as i32).min(dst.w as i32);
+        if x1 <= x0 {
+            continue;
+        }
+        let s = (row as u32 * src.w + (x0 - x) as u32) as usize;
+        let d = (dy as u32 * dst.w + x0 as u32) as usize;
+        let n = (x1 - x0) as usize;
+        dst.px[d..d + n].copy_from_slice(&src.px[s..s + n]);
+    }
+}
+
+/// What one [`PerfPainter::paint`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Painted {
+    /// Nothing changed.
+    Nothing,
+    /// The whole card (a new state or layout).
+    Full,
+    /// This many fast cells.
+    Cells(u8),
+}
+
+/// The performance card's bitmap, kept between frames: a new state draws it whole, a new
+/// speed, timer or delta only its own cell.
+#[derive(Debug, Default)]
+pub struct PerfPainter {
+    slow: Option<(Card, Background, Scale, &'static str)>,
+    fast: Option<Fast>,
+    geom: Option<PerfGeom>,
+    bm: Option<Bitmap>,
+}
+
+impl PerfPainter {
+    /// Brings the bitmap up to `c` and returns it with what was drawn.
+    pub fn paint(&mut self, c: &Card, bg: Background, scale: Scale) -> (&Bitmap, Painted) {
+        let slow = slow_key(c, bg, scale);
+        let f = fast(c);
+        let painted = match (&self.geom, &mut self.bm) {
+            (Some(g), Some(bm)) if self.slow.as_ref() == Some(&slow) => {
+                if self.fast.as_ref() == Some(&f) {
+                    Painted::Nothing
+                } else {
+                    let old = self.fast.as_ref();
+                    let mut n = 0;
+                    let cells = [
+                        (
+                            Fastcell::Speed,
+                            Some(g.speed),
+                            old.is_none_or(|o| o.0 != f.0),
+                        ),
+                        (
+                            Fastcell::Timer,
+                            Some(g.timer),
+                            old.is_none_or(|o| o.1 != f.1),
+                        ),
+                        (Fastcell::Delta, g.delta, old.is_none_or(|o| o.2 != f.2)),
+                    ];
+                    for (which, cell, changed) in cells {
+                        if let (Some(cell), true) = (cell, changed) {
+                            let part = perf_cell(c, g, cell, which, bg, scale);
+                            blit(bm, &part, cell.x, cell.y);
+                            n += 1;
+                        }
+                    }
+                    Painted::Cells(n)
+                }
+            }
+            _ => {
+                let g = perf_geom(c, scale);
+                self.bm = Some(perf_full(c, &g, bg, scale));
+                self.geom = Some(g);
+                self.slow = Some(slow);
+                Painted::Full
+            }
+        };
+        self.fast = Some(f);
+        (self.bm.as_ref().expect("bitmap"), painted)
+    }
+
+    /// The bitmap last painted.
+    pub fn bitmap(&self) -> Option<&Bitmap> {
+        self.bm.as_ref()
+    }
+
+    /// Forgets everything (the next card is drawn whole).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,6 +855,108 @@ mod tests {
             date: DateStyle::Text,
             time_12h: false,
             mph: false,
+            performance: true,
+        }
+    }
+
+    fn card(speed: &str, timer: &str) -> Card {
+        Card {
+            kind: CardKind::Test,
+            title: "0\u{2013}100 km/h".into(),
+            state: "TIMING".into(),
+            state_tone: Tone::Blue,
+            speed: speed.into(),
+            unit: "km/h",
+            timer: timer.into(),
+            timer_tone: Tone::Blue,
+            timer_unit: "s",
+            delta: None,
+            rows: vec![("60 ft".into(), "2.13".into())],
+        }
+    }
+
+    fn laps(delta: f64) -> Card {
+        Card {
+            kind: CardKind::Laps,
+            title: "LAP 3".into(),
+            state: "TIMING".into(),
+            state_tone: Tone::Blue,
+            speed: "123".into(),
+            unit: "mph",
+            timer: "1:23.45".into(),
+            timer_tone: Tone::Blue,
+            timer_unit: "",
+            delta: Some(crate::perfcard::delta_text(delta)),
+            rows: vec![
+                ("LAST".into(), "1:31.42".into()),
+                ("BEST".into(), "1:30.88".into()),
+            ],
+        }
+    }
+
+    /// Redrawing only the fast cells gives exactly the card a full draw gives.
+    #[test]
+    fn perf_cells_match_a_full_draw() {
+        for bg in [Background::Translucent, Background::Solid, Background::None] {
+            for scale in [Scale::Fhd, Scale::Uhd] {
+                for (a, b) in [
+                    (card("0", "0.00"), card("47", "3.42")),
+                    (card("--", "9.99"), card("123", "88.88")),
+                    (laps(-0.42), laps(0.07)),
+                ] {
+                    let mut p = PerfPainter::default();
+                    assert_eq!(p.paint(&a, bg, scale).1, Painted::Full);
+                    let (inc, what) = p.paint(&b, bg, scale);
+                    assert!(matches!(what, Painted::Cells(1..=3)), "{what:?}");
+                    let inc = inc.clone();
+                    let full = PerfPainter::default().paint(&b, bg, scale).0.clone();
+                    assert_eq!((inc.w, inc.h), (full.w, full.h));
+                    let diff = inc.px.iter().zip(&full.px).filter(|(x, y)| x != y).count();
+                    assert_eq!(diff, 0, "{bg:?} {scale:?} {}", b.timer);
+                    assert_eq!(p.paint(&b, bg, scale).1, Painted::Nothing);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn perf_card_layout() {
+        let mut p = PerfPainter::default();
+        let c = card("47", "3.42");
+        let bm = p.paint(&c, Background::Translucent, Scale::Uhd).0.clone();
+        assert_eq!(bm.w % 16, 0);
+        assert_eq!(bm.h % 2, 0);
+        assert_eq!(bm.px.len(), (bm.w * bm.h) as usize);
+        // A state change redraws the whole card; the size stays while the layout does.
+        let mut done = c.clone();
+        done.state = "GOOD".into();
+        done.state_tone = Tone::White;
+        let (bm2, what) = p.paint(&done, Background::Translucent, Scale::Uhd);
+        assert_eq!(what, Painted::Full);
+        assert_eq!((bm2.w, bm2.h), (bm.w, bm.h));
+        // Speed and timer cells sit inside the card, clear of its rounded corners.
+        let g = perf_geom(&c, Scale::Uhd);
+        for cell in [g.speed, g.timer] {
+            assert!(cell.x >= 16 * 2 && cell.y >= 16 * 2, "{cell:?}");
+            assert!(cell.x + cell.w <= g.w as i32 && cell.y + cell.h <= g.h as i32);
+        }
+        assert!(
+            g.speed.x + g.speed.w < g.unit_x,
+            "speed cell clear of its unit"
+        );
+        // The 4K card is about twice the 1080p one, and a lap card has a delta cell.
+        let small = perf_geom(&c, Scale::Fhd);
+        assert!(g.w > small.w * 3 / 2 && g.h > small.h * 3 / 2);
+        assert!(perf_geom(&laps(0.1), Scale::Fhd).delta.is_some());
+        // Every character the card uses is built in.
+        for (face, s) in [
+            (Scale::Uhd.small(), "0\u{2013}100 km/h 1/4 mile TO THE LINE"),
+            (Scale::Uhd.speed(), "0123456789.:-"),
+            (Scale::Uhd.time(), "+\u{2212}0.42"),
+        ] {
+            for ch in s.chars().filter(|c| *c != ' ') {
+                assert!(glyph(face, ch).is_some_and(|g| g.w > 0), "{ch:?}");
+            }
         }
     }
 
@@ -574,6 +1042,20 @@ mod tests {
             for (name, bm) in [
                 ("stamp", stamp(&f, Scale::Fhd).unwrap()),
                 ("logo", logo(&f.burnin, Scale::Fhd).unwrap()),
+                (
+                    "perf-test",
+                    PerfPainter::default()
+                        .paint(&card("87", "4.37"), bg, Scale::Fhd)
+                        .0
+                        .clone(),
+                ),
+                (
+                    "perf-laps",
+                    PerfPainter::default()
+                        .paint(&laps(-0.42), bg, Scale::Fhd)
+                        .0
+                        .clone(),
+                ),
             ] {
                 let mut out = format!(
                     "P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",

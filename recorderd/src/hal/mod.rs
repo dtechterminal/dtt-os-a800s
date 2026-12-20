@@ -293,6 +293,8 @@ pub struct BurnIn {
     pub time_12h: bool,
     /// Miles per hour instead of km/h.
     pub mph: bool,
+    /// The performance card (`burnin_performance`, [`crate::perfcard`]).
+    pub performance: bool,
 }
 
 /// One second of overlay content.

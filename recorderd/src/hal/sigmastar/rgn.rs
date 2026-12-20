@@ -13,19 +13,35 @@
 //! Regions must be gone before the channel they sit on is destroyed: [`Osd::suspend`] runs
 //! before a channel stops and [`Osd::resume`] after it runs again. Any RGN failure only
 //! loses the burn-in; recording goes on.
+//!
+//! The performance card ([`crate::perfcard`]) is a fifth region, on the front main stream
+//! only, at the top left. A `perf-feed` thread follows perfd's live feed while
+//! `burnin_performance` is on and posts each change of the card; the drawing thread redraws
+//! only the card's fast cells (speed, timer, delta) at the GNSS rate. The stamp and the card
+//! share one mailbox, each slot keeping only its newest value, so neither ever waits for or
+//! drops the other. An RGN error on the card hides it for [`PERF_BACKOFF`] and touches
+//! nothing else.
 
 use std::ffi::c_void;
 use std::io;
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use super::api::{Api, check};
-use super::osd::{self, Bitmap, Scale};
+use super::osd::{self, Bitmap, Painted, PerfPainter, Scale};
 use super::types::{
     ChnPort, RgnAttr, RgnBitmap, RgnChnAttr, RgnColor, RgnPalette, RgnSize, rgn_mod, rgn_pixfmt,
 };
 use crate::hal::{BurnIn, OverlayFrame};
+use crate::perfcard::{Card, FeedConfig, FeedFlags};
 use dtt_core::media::Camera;
+
+/// After an RGN error on the performance card, it stays hidden this long.
+pub const PERF_BACKOFF: Duration = Duration::from_secs(10);
+/// Slot of the performance card (front only).
+const PERF: usize = 4;
 
 macro_rules! rgn_api {
     ($( $name:ident ( $($arg:ty),* ); )*) => {
@@ -69,6 +85,8 @@ rgn_api! {
 enum Anchor {
     BottomLeft,
     BottomRight,
+    TopLeft,
+    TopRight,
 }
 
 /// One region: a card on one channel.
@@ -113,11 +131,15 @@ impl Target {
 /// Region state shared by the drawing thread and the channel restarts.
 struct Regions {
     rgn: RgnApi,
-    /// Front stamp, front logo, rear stamp, rear logo.
-    slots: [Slot; 4],
+    /// Front stamp, front logo, rear stamp, rear logo, front performance card.
+    slots: [Slot; 5],
     targets: [Option<Target>; 2],
     /// The last cards drawn, for re-showing after a resume.
     last: Option<OverlayFrame>,
+    /// The performance card's bitmap and the burn-in it was drawn for.
+    perf: PerfPainter,
+    /// Whether the card shows (re-shown after a front resume).
+    perf_on: Option<BurnIn>,
 }
 
 fn cam_index(c: Camera) -> usize {
@@ -160,10 +182,16 @@ impl Regions {
         }
         let s = &self.slots[i];
         let (w, h) = s.size.unwrap_or((bm.w, bm.h));
-        let mut px = pad(bm, w, h, s.anchor);
-        if target.mirror {
-            mirror_rows(&mut px, w);
-        }
+        // The card as it is when it fills the region and is not mirrored (no copy).
+        let px: std::borrow::Cow<[u16]> = if (bm.w, bm.h) == (w, h) && !target.mirror {
+            std::borrow::Cow::Borrowed(&bm.px)
+        } else {
+            let mut px = pad(bm, w, h, s.anchor);
+            if target.mirror {
+                mirror_rows(&mut px, w);
+            }
+            std::borrow::Cow::Owned(px)
+        };
         let b = RgnBitmap {
             pixfmt: rgn_pixfmt::ARGB4444,
             size: RgnSize { w, h },
@@ -179,10 +207,13 @@ impl Regions {
         let s = &mut self.slots[i];
         let (mx, my) = target.scale().margin();
         let x = match placed(s.anchor, target.mirror) {
-            Anchor::BottomLeft => mx,
-            Anchor::BottomRight => target.width.saturating_sub(mx + w),
+            Anchor::BottomLeft | Anchor::TopLeft => mx,
+            Anchor::BottomRight | Anchor::TopRight => target.width.saturating_sub(mx + w),
         } & !15;
-        let y = target.height.saturating_sub(my + h) & !1;
+        let y = match s.anchor {
+            Anchor::TopLeft | Anchor::TopRight => my,
+            Anchor::BottomLeft | Anchor::BottomRight => target.height.saturating_sub(my + h),
+        } & !1;
         let attr = RgnAttr {
             kind: 0,
             pixfmt: rgn_pixfmt::ARGB4444,
@@ -222,6 +253,9 @@ impl Regions {
             let Some(t) = self.targets[c] else {
                 self.hide(c * 2);
                 self.hide(c * 2 + 1);
+                if cam == Camera::Front {
+                    self.hide(PERF);
+                }
                 continue;
             };
             let cards = [osd::stamp(f, t.scale()), osd::logo(&f.burnin, t.scale())];
@@ -241,6 +275,43 @@ impl Regions {
         self.last = Some(*f);
         errors
     }
+
+    /// Paints `card` and shows it on the front, or hides the card (`None`, or no front).
+    fn draw_perf(&mut self, card: Option<&Card>, burnin: BurnIn) -> io::Result<Painted> {
+        let (Some(c), Some(t)) = (card, self.targets[0]) else {
+            self.hide(PERF);
+            self.perf_on = None;
+            if card.is_none() {
+                self.perf.reset();
+            }
+            return Ok(Painted::Nothing);
+        };
+        // The painter is taken out for the call, so its bitmap is shown without a copy.
+        let mut painter = std::mem::take(&mut self.perf);
+        let (bm, what) = painter.paint(c, burnin.background, t.scale());
+        let r = if what == Painted::Nothing && self.perf_on == Some(burnin) {
+            Ok(what)
+        } else {
+            self.show(PERF, t, bm, burnin).map(|()| what)
+        };
+        self.perf = painter;
+        if r.is_ok() {
+            self.perf_on = Some(burnin);
+        }
+        r
+    }
+
+    /// Shows the card again after a front resume.
+    fn reshow_perf(&mut self) {
+        let painter = std::mem::take(&mut self.perf);
+        if let (Some(b), Some(t), Some(bm)) = (self.perf_on, self.targets[0], painter.bitmap())
+            && self.show(PERF, t, bm, b).is_err()
+        {
+            self.hide(PERF);
+            self.perf_on = None;
+        }
+        self.perf = painter;
+    }
 }
 
 /// Where a region sits on the channel before its mirror: the opposite corner when mirrored.
@@ -249,6 +320,8 @@ fn placed(anchor: Anchor, mirror: bool) -> Anchor {
         (a, false) => a,
         (Anchor::BottomLeft, true) => Anchor::BottomRight,
         (Anchor::BottomRight, true) => Anchor::BottomLeft,
+        (Anchor::TopLeft, true) => Anchor::TopRight,
+        (Anchor::TopRight, true) => Anchor::TopLeft,
     }
 }
 
@@ -265,10 +338,13 @@ fn pad(bm: &Bitmap, w: u32, h: u32, anchor: Anchor) -> Vec<u16> {
         return bm.px.clone();
     }
     let mut out = vec![0u16; (w * h) as usize];
-    let oy = h - bm.h;
+    let oy = match anchor {
+        Anchor::TopLeft | Anchor::TopRight => 0,
+        Anchor::BottomLeft | Anchor::BottomRight => h - bm.h,
+    };
     let ox = match anchor {
-        Anchor::BottomLeft => 0,
-        Anchor::BottomRight => w - bm.w,
+        Anchor::BottomLeft | Anchor::TopLeft => 0,
+        Anchor::BottomRight | Anchor::TopRight => w - bm.w,
     };
     for y in 0..bm.h {
         let src = &bm.px[(y * bm.w) as usize..((y + 1) * bm.w) as usize];
@@ -300,18 +376,151 @@ fn draw_key(f: &OverlayFrame) -> (BurnIn, String, String, String) {
     (*b, td, sp, pos)
 }
 
-/// The burn-in: a drawing thread and the regions.
+/// What waits for the drawing thread: the newest stamp frame and the newest card.
+#[derive(Default)]
+struct Mail {
+    stamp: Option<OverlayFrame>,
+    /// `Some(None)`: hide the card.
+    perf: Option<Option<Card>>,
+    stop: bool,
+}
+
+#[derive(Default)]
+struct Mailbox {
+    mail: Mutex<Mail>,
+    cv: Condvar,
+}
+
+impl Mailbox {
+    fn put(&self, f: impl FnOnce(&mut Mail)) {
+        f(&mut self.mail.lock().expect("osd mail"));
+        self.cv.notify_one();
+    }
+}
+
+/// Drawing time of the performance card, logged every [`PerfStats::EVERY`].
+#[derive(Debug, Default)]
+struct PerfStats {
+    since: Option<Instant>,
+    full: u32,
+    cells: u32,
+    total: Duration,
+    max: Duration,
+}
+
+impl PerfStats {
+    const EVERY: Duration = Duration::from_secs(30);
+
+    fn add(&mut self, what: Painted, took: Duration) {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        match what {
+            Painted::Full => self.full += 1,
+            Painted::Cells(_) => self.cells += 1,
+            Painted::Nothing => return,
+        }
+        self.total += took;
+        self.max = self.max.max(took);
+        if since.elapsed() >= Self::EVERY {
+            let n = self.full + self.cells;
+            eprintln!(
+                "recorderd: performance card: {n} draws in {:.0} s ({} whole, {} cells only), \
+                 mean {:.2} ms, max {:.2} ms",
+                since.elapsed().as_secs_f64(),
+                self.full,
+                self.cells,
+                self.total.as_secs_f64() * 1000.0 / f64::from(n.max(1)),
+                self.max.as_secs_f64() * 1000.0
+            );
+            *self = Self::default();
+        }
+    }
+}
+
+/// The drawing thread's own state.
+struct Painter {
+    regions: Arc<Mutex<Regions>>,
+    error: Arc<Mutex<Option<String>>>,
+    last_key: Option<(BurnIn, String, String, String)>,
+    burnin: Option<BurnIn>,
+    card: Option<Card>,
+    perf_off_until: Option<Instant>,
+    stats: PerfStats,
+}
+
+impl Painter {
+    /// Draws a stamp frame; true when it also redrew the card (the burn-in changed).
+    fn stamp(&mut self, f: &OverlayFrame) -> bool {
+        let changed = self.burnin != Some(f.burnin);
+        self.burnin = Some(f.burnin);
+        let key = draw_key(f);
+        if self.last_key.as_ref() != Some(&key) {
+            let errors = self.regions.lock().expect("regions").draw(f);
+            let mut e = self.error.lock().expect("osd error");
+            if errors.is_empty() {
+                *e = None;
+                self.last_key = Some(key);
+            } else {
+                if e.is_none() {
+                    eprintln!("recorderd: burn-in: {}", errors.join("; "));
+                }
+                *e = Some(errors.join("; "));
+                // Retry with the next frame.
+                self.last_key = None;
+            }
+        }
+        // A new background, unit or the card switched off: the card follows at once.
+        if changed {
+            self.perf();
+        }
+        changed
+    }
+
+    fn perf(&mut self) {
+        let Some(b) = self.burnin else { return };
+        let card = self.card.as_ref().filter(|_| b.performance);
+        if card.is_some() && self.perf_off_until.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        self.perf_off_until = None;
+        let t0 = Instant::now();
+        let r = self.regions.lock().expect("regions").draw_perf(card, b);
+        match r {
+            Ok(what) => self.stats.add(what, t0.elapsed()),
+            Err(e) => {
+                eprintln!(
+                    "recorderd: performance card: {e}; hidden for {} s",
+                    PERF_BACKOFF.as_secs()
+                );
+                *self.error.lock().expect("osd error") = Some(format!("performance card: {e}"));
+                let mut r = self.regions.lock().expect("regions");
+                r.hide(PERF);
+                r.perf_on = None;
+                r.perf.reset();
+                self.perf_off_until = Some(Instant::now() + PERF_BACKOFF);
+            }
+        }
+    }
+}
+
+/// The burn-in: a drawing thread, the regions and the performance feed.
 pub struct Osd {
     regions: Arc<Mutex<Regions>>,
-    tx: SyncSender<OverlayFrame>,
+    mail: Arc<Mailbox>,
+    flags: Arc<FeedFlags>,
     /// Last drawing error (reported by `status`), cleared by a clean draw.
     pub error: Arc<Mutex<Option<String>>>,
 }
 
 impl Osd {
     /// Initialises MI_RGN and starts the drawing thread. `front` and `rear` are the main
-    /// streams' outputs (`rear` is `None` while the rear is down).
-    pub fn start(a: &Api, front: Target, rear: Option<Target>) -> io::Result<Self> {
+    /// streams' outputs (`rear` is `None` while the rear is down). `perfd`: perfd's socket for
+    /// the performance card (`None`: no card).
+    pub fn start(
+        a: &Api,
+        front: Target,
+        rear: Option<Target>,
+        perfd: Option<PathBuf>,
+    ) -> io::Result<Self> {
         let rgn = RgnApi::resolve(a)?;
         let mut pal = RgnPalette([RgnColor::default(); 256]);
         // SAFETY: valid palette; plain call.
@@ -331,45 +540,72 @@ impl Osd {
                 slot(1, front.dest, Anchor::BottomRight),
                 slot(2, ChnPort::default(), Anchor::BottomLeft),
                 slot(3, ChnPort::default(), Anchor::BottomRight),
+                slot(4, front.dest, Anchor::TopLeft),
             ],
             targets: [Some(front), rear],
             last: None,
+            perf: PerfPainter::default(),
+            perf_on: None,
         }));
         let error = Arc::new(Mutex::new(None));
-        let (tx, rx) = sync_channel::<OverlayFrame>(1);
-        let (r2, e2) = (regions.clone(), error.clone());
+        let mail = Arc::new(Mailbox::default());
+        let mut p = Painter {
+            regions: regions.clone(),
+            error: error.clone(),
+            last_key: None,
+            burnin: None,
+            card: None,
+            perf_off_until: None,
+            stats: PerfStats::default(),
+        };
+        let m2 = mail.clone();
         std::thread::Builder::new()
             .name("osd".into())
             .spawn(move || {
-                let mut last_key = None;
-                while let Ok(f) = rx.recv() {
-                    let key = draw_key(&f);
-                    if last_key.as_ref() == Some(&key) {
-                        continue;
-                    }
-                    let errors = r2.lock().expect("regions").draw(&f);
-                    let mut e = e2.lock().expect("osd error");
-                    if errors.is_empty() {
-                        *e = None;
-                        last_key = Some(key);
-                    } else {
-                        if e.is_none() {
-                            eprintln!("recorderd: burn-in: {}", errors.join("; "));
+                loop {
+                    let (stamp, perf) = {
+                        let mut m = m2.mail.lock().expect("osd mail");
+                        while m.stamp.is_none() && m.perf.is_none() && !m.stop {
+                            m = m2.cv.wait(m).expect("osd mail");
                         }
-                        *e = Some(errors.join("; "));
-                        // Retry with the next frame.
-                        last_key = None;
+                        if m.stop {
+                            return;
+                        }
+                        (m.stamp.take(), m.perf.take())
+                    };
+                    let new_card = perf.is_some();
+                    if let Some(c) = perf {
+                        p.card = c;
+                    }
+                    let redrawn = stamp.is_some_and(|f| p.stamp(&f));
+                    if new_card && !redrawn {
+                        p.perf();
                     }
                 }
             })?;
-        Ok(Self { regions, tx, error })
+        let flags = Arc::new(FeedFlags::default());
+        if let Some(sock) = perfd {
+            let m3 = mail.clone();
+            crate::perfcard::spawn_feed(FeedConfig::new(sock), flags.clone(), move |c| {
+                m3.put(|m| m.perf = Some(c));
+            })?;
+        }
+        Ok(Self {
+            regions,
+            mail,
+            flags,
+            error,
+        })
     }
 
-    /// Hands a frame to the drawing thread; never blocks (a busy thread drops it).
+    /// Hands a frame to the drawing thread; never blocks (a newer frame replaces one not yet
+    /// drawn). The frame's `burnin_performance` and unit switch the performance feed.
     pub fn post(&self, f: &OverlayFrame) {
-        match self.tx.try_send(*f) {
-            Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
-        }
+        self.flags
+            .enabled
+            .store(f.burnin.performance, Ordering::Relaxed);
+        self.flags.mph.store(f.burnin.mph, Ordering::Relaxed);
+        self.mail.put(|m| m.stamp = Some(*f));
     }
 
     /// Removes `cam`'s regions before its channel stops.
@@ -379,6 +615,9 @@ impl Osd {
         r.targets[c] = None;
         r.hide(c * 2);
         r.hide(c * 2 + 1);
+        if cam == Camera::Front {
+            r.hide(PERF);
+        }
     }
 
     /// Shows `cam`'s regions again on `target` (after its channel runs again).
@@ -388,13 +627,18 @@ impl Osd {
         if let Some(f) = r.last {
             r.draw(&f);
         }
+        if cam == Camera::Front {
+            r.reshow_perf();
+        }
     }
 
     /// Removes every region and ends MI_RGN (before the pipelines stop).
     pub fn stop(&self) {
+        self.flags.stop.store(true, Ordering::Relaxed);
+        self.mail.put(|m| m.stop = true);
         let mut r = self.regions.lock().expect("regions");
         r.targets = [None, None];
-        for i in 0..4 {
+        for i in 0..r.slots.len() {
             r.hide(i);
         }
         // SAFETY: plain call, every region destroyed.
@@ -495,6 +739,7 @@ mod tests {
             date: crate::hal::DateStyle::Text,
             time_12h: false,
             mph: false,
+            performance: true,
         };
         let f = |speed, pos| OverlayFrame {
             burnin: b,

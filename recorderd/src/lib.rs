@@ -7,6 +7,7 @@
 //! - [`storage`]: folders, the clip index, loop deletion, write latency.
 //! - [`gsensor`], [`gps`], [`incident`], [`activity`]: events, the GPS log, Incident hashing
 //!   and signing, the S11 hash-chained activity log.
+//! - [`perfcard`]: the performance card burned into the front video, from perfd's feed.
 //! - [`policy`]: heat-step encoder rates under D18 (the rear camera never turns off on its own).
 //! - [`engine`], [`runner`]: the recorder state machine and what drives it.
 //! - [`live`], [`ipc`]: live view and the local socket camweb uses.
@@ -30,6 +31,7 @@ pub mod incident;
 pub mod ipc;
 pub mod live;
 pub mod mp4;
+pub mod perfcard;
 pub mod policy;
 pub mod powerd;
 pub mod recovery;
