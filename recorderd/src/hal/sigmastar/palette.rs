@@ -120,6 +120,56 @@ impl Format {
         }
     }
 
+    /// The palette index of each of `px` in `out`, a byte each (indexed formats; [`Format::pack`]
+    /// packs them).
+    pub fn indices(self, px: &[u16], out: &mut [u8]) {
+        let t = table(self);
+        for (o, p) in out.iter_mut().zip(px) {
+            *o = t[usize::from(*p)];
+        }
+    }
+
+    /// The palette index of one pixel.
+    pub fn index_of(self, p: u16) -> u8 {
+        table(self)[usize::from(p)]
+    }
+
+    /// Writes indices `ix` (from an [`Format::align`]ed column) as a row of the format.
+    pub fn pack(self, ix: &[u8], out: &mut [u8]) {
+        let Self::I4 { hi_first } = self else {
+            out[..ix.len()].copy_from_slice(ix);
+            return;
+        };
+        // Four indices (each below 16) read as one little-endian word v = i0 | i1 << 8 |
+        // i2 << 16 | i3 << 24 give both bytes with one shift and or: low nibble first,
+        // v | v >> 4 holds i0 | i1 << 4 in byte 0 and i2 | i3 << 4 in byte 2; high first,
+        // v << 4 | v >> 8 holds i0 << 4 | i1 and i2 << 4 | i3 there.
+        let (quads, rest) = ix.as_chunks::<4>();
+        let (head, tail) = out.split_at_mut((quads.len() * 2).min(out.len()));
+        let pairs = head.as_chunks_mut::<2>().0.iter_mut().zip(quads);
+        if hi_first {
+            for (o, q) in pairs {
+                let v = u32::from_le_bytes(*q);
+                let w = (v << 4) | (v >> 8);
+                *o = [w as u8, (w >> 16) as u8];
+            }
+        } else {
+            for (o, q) in pairs {
+                let v = u32::from_le_bytes(*q);
+                let w = v | (v >> 4);
+                *o = [w as u8, (w >> 16) as u8];
+            }
+        }
+        let pack = |a: u8, b: u8| if hi_first { a << 4 | b } else { b << 4 | a };
+        let (two, one) = rest.as_chunks::<2>();
+        for (o, [a, b]) in tail.iter_mut().zip(two) {
+            *o = pack(*a, *b);
+        }
+        if let ([a], Some(o)) = (one, tail.get_mut(two.len())) {
+            *o = pack(*a, 0);
+        }
+    }
+
     /// The ARGB4444 value each index stands for (tests, and what the camera should show).
     pub fn decode(self, i: u8) -> u16 {
         seeds()[usize::from(i)]
@@ -229,6 +279,27 @@ mod tests {
         Format::I4 { hi_first: true }.encode(&px, &mut hi);
         assert_eq!(hi, [3 << 4 | 2, 5 << 4]);
         assert_eq!(Format::I4 { hi_first: true }.row_bytes(3), 2);
+    }
+
+    /// Packing indices gives what encoding the pixels gives, for every length and order.
+    #[test]
+    fn packed_indices_match_the_encoder() {
+        let px: Vec<u16> = (0..23u32).map(|i| seeds()[(i * 7 % 16) as usize]).collect();
+        for f in [
+            Format::I8,
+            Format::I4 { hi_first: false },
+            Format::I4 { hi_first: true },
+        ] {
+            for n in 0..px.len() {
+                let mut want = vec![0u8; f.row_bytes(n as u32) as usize];
+                f.encode(&px[..n], &mut want);
+                let mut ix = vec![0u8; n];
+                f.indices(&px[..n], &mut ix);
+                let mut got = vec![0u8; want.len()];
+                f.pack(&ix, &mut got);
+                assert_eq!(got, want, "{f:?} {n}");
+            }
+        }
     }
 
     #[test]

@@ -628,9 +628,10 @@ impl Regions {
             }
             Some(Painted::Nothing) if self.slots[i].shown_on(t, f.burnin) => Ok(Painted::Nothing),
             Some(what) => {
-                let bm = painter.bitmap().expect("painted");
+                let (bm, dirty, rows) = painter.for_canvas(self.format_of(i));
+                let bm = bm.expect("painted");
                 let t0 = Instant::now();
-                let r = self.show_canvas(i, t, bm, painter.dirty(), f.burnin);
+                let r = self.show_canvas(i, t, bm, dirty, &rows, f.burnin);
                 *upload += t0.elapsed();
                 r.map(|()| what)
             }
@@ -652,12 +653,13 @@ impl Regions {
         // The painter is taken out for the call, so its bitmap is shown without a copy.
         let mut painter = std::mem::take(&mut self.perf);
         let what = painter.paint(c, burnin.background, t.scale()).1;
-        let bm = painter.bitmap().expect("painted");
+        let (bm, dirty, rows) = painter.for_canvas(self.format_of(PERF));
+        let bm = bm.expect("painted");
         let t0 = Instant::now();
         let r = if what == Painted::Nothing && self.perf_on == Some(burnin) {
             Ok(what)
         } else {
-            self.show_canvas(PERF, t, bm, painter.dirty(), burnin)
+            self.show_canvas(PERF, t, bm, dirty, &rows, burnin)
                 .map(|()| what)
         };
         self.upload = t0.elapsed();
@@ -669,7 +671,8 @@ impl Regions {
     }
 
     /// Shows `bm` in slot `i`: through the region's canvas, copying into each canvas buffer
-    /// only what changed (`dirty`: the painter's rectangles since its last paint), or with
+    /// only what changed (`dirty`: the painter's rectangles since its last paint; `rows`: the
+    /// palette indices of those copied from sprites, [`osd::ForCanvas`]), or with
     /// `MI_RGN_SetBitMap` of the whole card when the slot's canvas did not check out.
     fn show_canvas(
         &mut self,
@@ -677,6 +680,7 @@ impl Regions {
         t: Target,
         bm: &Bitmap,
         dirty: &[Rect],
+        rows: &[Option<&[u8]>],
         burnin: BurnIn,
     ) -> io::Result<()> {
         if self.canvas[i].ok == Some(false) {
@@ -693,7 +697,14 @@ impl Regions {
             let rects: Vec<Rect> = dirty.iter().map(|r| place.to_region(*r)).collect();
             cs.log.record(&rects);
         }
-        if self.update_canvas(i, bm, place)? {
+        // This paint's sprite rectangles in region coordinates: their pixels are the bitmap's
+        // now, so a buffer needing that rectangle gets the indices as they are.
+        let sprites: Vec<Sprite> = dirty
+            .iter()
+            .zip(rows)
+            .filter_map(|(r, ix)| Some((place.to_region(*r), *r, (*ix)?)))
+            .collect();
+        if self.update_canvas(i, bm, place, &sprites)? {
             return Ok(());
         }
         eprintln!(
@@ -708,7 +719,13 @@ impl Regions {
     /// canvas is not what recorderd made. Every `MI_RGN_GetCanvasInfo` that succeeds is paired
     /// with one `MI_RGN_UpdateCanvas`, and both are only called on the region while it is
     /// attached.
-    fn update_canvas(&mut self, i: usize, bm: &Bitmap, place: Place) -> io::Result<bool> {
+    fn update_canvas(
+        &mut self,
+        i: usize,
+        bm: &Bitmap,
+        place: Place,
+        sprites: &[Sprite],
+    ) -> io::Result<bool> {
         let s = &self.slots[i];
         let Some((w, h)) = s.size else {
             return Err(io::Error::other(format!("{}: no region", label(i))));
@@ -740,9 +757,12 @@ impl Regions {
                 cs.ok = Some(true);
             }
             let rects = cs.log.needs(c.phy).unwrap_or_else(|| vec![Rect::all(w, h)]);
+            let (dst, stride) = (c.virt as *mut u8, c.stride as usize);
             for r in rects {
-                self.work[i].canvas_bytes +=
-                    copy_placed(bm, place, r, c.virt as *mut u8, c.stride as usize, f);
+                self.work[i].canvas_bytes += match sprites.iter().find(|s| s.0 == r) {
+                    Some(&(_, b, ix)) => copy_indexed(bm, place, r, b, ix, dst, stride, f),
+                    None => copy_placed(bm, place, r, dst, stride, f),
+                };
             }
             cs.log.wrote(c.phy);
         }
@@ -758,7 +778,7 @@ impl Regions {
     fn reshow_perf(&mut self) {
         let painter = std::mem::take(&mut self.perf);
         if let (Some(b), Some(t), Some(bm)) = (self.perf_on, self.targets[0], painter.bitmap())
-            && self.show_canvas(PERF, t, bm, &[], b).is_err()
+            && self.show_canvas(PERF, t, bm, &[], &[], b).is_err()
         {
             self.hide(PERF);
             self.perf_on = None;
@@ -864,6 +884,76 @@ fn copy_placed(bm: &Bitmap, p: Place, r: Rect, dst: *mut u8, stride: usize, f: F
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), d, row_bytes) };
     }
     (row_bytes * (y1 - r.y) as usize) as u64
+}
+
+/// A rectangle copied from a sprite: in the region, in the bitmap, and its palette indices
+/// (a byte a pixel, bitmap orientation).
+type Sprite<'a> = (Rect, Rect, &'a [u8]);
+
+/// The pixel of `bm` region column `x`, row `y` shows ([`Place`]; transparent outside it).
+fn region_px(bm: &Bitmap, p: Place, x: u32, y: u32) -> u16 {
+    let a = if p.mirror { p.w - p.ox - bm.w } else { p.ox };
+    if y < p.oy || y >= p.oy + bm.h || x < a || x >= a + bm.w {
+        return 0;
+    }
+    let col = if p.mirror { a + bm.w - 1 - x } else { x - a };
+    bm.px[((y - p.oy) * bm.w + col) as usize]
+}
+
+/// [`copy_placed`] for rectangle `r` of an indexed region that a sprite filled: its indices
+/// `ix` (rectangle `b` of the bitmap) are copied, mirrored as the region is; only the pixel
+/// a row gains at either end from I4's byte alignment is looked up.
+#[allow(clippy::too_many_arguments)]
+fn copy_indexed(
+    bm: &Bitmap,
+    p: Place,
+    r: Rect,
+    b: Rect,
+    ix: &[u8],
+    dst: *mut u8,
+    stride: usize,
+    f: Format,
+) -> u64 {
+    let x1 = (r.x + r.w).next_multiple_of(f.align()).min(p.w);
+    let x0 = r.x - r.x % f.align();
+    if (r.w, r.h) != (b.w, b.h)
+        || ix.len() != (b.w * b.h) as usize
+        || r.y + r.h > p.h
+        || x1 < r.x + r.w
+    {
+        return copy_placed(bm, p, r, dst, stride, f);
+    }
+    let row_bytes = f.row_bytes(x1 - x0) as usize;
+    let mut row = vec![0u8; (x1 - x0) as usize];
+    let mut out = vec![0u8; row_bytes];
+    let (lead, w) = ((r.x - x0) as usize, r.w as usize);
+    for (src, y) in ix.chunks_exact(w).zip(r.y..r.y + r.h) {
+        let mid = &mut row[lead..lead + w];
+        if p.mirror {
+            for (o, v) in mid.iter_mut().zip(src.iter().rev()) {
+                *o = *v;
+            }
+        } else {
+            mid.copy_from_slice(src);
+        }
+        if lead > 0 {
+            row[0] = f.index_of(region_px(bm, p, x0, y));
+        }
+        if lead + w < row.len() {
+            row[lead + w] = f.index_of(region_px(bm, p, r.x + r.w, y));
+        }
+        f.pack(&row, &mut out);
+        // SAFETY: the canvas holds p.h rows of `stride` ≥ row_bytes(p.w) bytes
+        // (RgnCanvas::fits); x0 is on a byte boundary and x1 ≤ p.w, y < p.h (checked above).
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                out.as_ptr(),
+                dst.add(y as usize * stride + f.row_bytes(x0) as usize),
+                row_bytes,
+            );
+        }
+    }
+    (row_bytes * r.h as usize) as u64
 }
 
 /// Where a region sits on the channel before its mirror: the opposite corner when mirrored.

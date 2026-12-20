@@ -18,6 +18,7 @@
 //! left, in the same look. Its speed, timer and delta change at the GNSS rate; only their
 //! cells are redrawn then ([`PerfPainter::paint`]), the rest only when the state changes.
 
+use super::palette::Format;
 use crate::hal::{Background, BurnIn, DateStyle, OverlayFrame};
 use crate::perfcard::{Card, CardKind, Tone};
 use crate::timefmt::unix_to_local;
@@ -713,7 +714,7 @@ pub struct StampPainter {
     bm: Option<Bitmap>,
     glyphs: Glyphs,
     /// What the last [`StampPainter::paint`] changed.
-    dirty: Vec<Rect>,
+    dirty: Dirty,
 }
 
 impl StampPainter {
@@ -797,7 +798,7 @@ impl StampPainter {
             _ => {
                 let sc = stamp_scene(&t, &g, scale);
                 let full = sc.full();
-                dirty.push(Rect::all(full.w, full.h));
+                dirty.push(Rect::all(full.w, full.h), None);
                 *bm = Some(full);
                 *scene = Some(sc);
                 Painted::Full
@@ -822,7 +823,12 @@ impl StampPainter {
     /// The parts of the bitmap the last [`StampPainter::paint`] changed (the whole bitmap
     /// after a full draw, nothing when nothing changed).
     pub fn dirty(&self) -> &[Rect] {
-        &self.dirty
+        &self.dirty.rects
+    }
+
+    /// The bitmap, the last paint's rectangles and their sprites' indices ([`ForCanvas`]).
+    pub fn for_canvas(&mut self, f: Format) -> ForCanvas<'_> {
+        for_canvas(&mut self.glyphs, &self.dirty, self.bm.as_ref(), f)
     }
 
     /// Forgets everything (the next frame is drawn whole).
@@ -1098,6 +1104,8 @@ pub struct Glyphs {
     maps: Map<(Scale, FaceSel, char, i32), Maps>,
     flat: Map<([u8; 3], u8), [u16; 256]>,
     sprites: Map<SpriteKey, Vec<u16>>,
+    /// Palette indices of sprites (I4's or I8's), for the indexed canvases ([`for_canvas`]).
+    indices: Map<(SpriteKey, bool), Vec<u8>>,
     /// Pixels composed so far (sprite copies not counted): the painting work, which the
     /// overlay budget test holds down.
     composed: u64,
@@ -1303,7 +1311,7 @@ fn retext(
     rgb: [u8; 3],
     g: &mut Glyphs,
     bm: &mut Bitmap,
-    dirty: &mut Vec<Rect>,
+    dirty: &mut Dirty,
 ) {
     let (scale, r, bg) = (s.scale, s.r(), s.bg);
     let Item::Text {
@@ -1382,7 +1390,7 @@ fn retext(
             continue;
         };
         let whole = (rc.w as i32, rc.h as i32) == (w, h);
-        match k.filter(|k| whole && alone(s, i, *k, rc)) {
+        let sprite = match k.filter(|k| whole && alone(s, i, *k, rc)) {
             Some(k) => {
                 let key = (
                     scale,
@@ -1407,6 +1415,7 @@ fn retext(
                         compose(s, rc, g, bm);
                         if g.sprites.len() >= Glyphs::SPRITES {
                             g.sprites.clear();
+                            g.indices.clear();
                         }
                         let px = rows
                             .flat_map(|row| bm.px[row..row + rc.w as usize].iter().copied())
@@ -1414,11 +1423,71 @@ fn retext(
                         g.sprites.insert(key, px);
                     }
                 }
+                Some(key)
             }
-            None => compose(s, rc, g, bm),
-        }
-        dirty.push(rc);
+            None => {
+                compose(s, rc, g, bm);
+                None
+            }
+        };
+        dirty.push(rc, sprite);
     }
+}
+
+/// The rectangles a paint changed, each with the sprite it was copied from, if it was.
+#[derive(Debug, Default)]
+pub struct Dirty {
+    rects: Vec<Rect>,
+    sprites: Vec<Option<SpriteKey>>,
+}
+
+impl Dirty {
+    fn clear(&mut self) {
+        self.rects.clear();
+        self.sprites.clear();
+    }
+
+    fn push(&mut self, r: Rect, sprite: Option<SpriteKey>) {
+        self.rects.push(r);
+        self.sprites.push(sprite);
+    }
+}
+
+/// What a canvas needs from a painter: its bitmap, the rectangles the last paint changed, and
+/// for each the palette indices of format `f` when it was copied from a sprite (`None` for the
+/// others, and for ARGB4444). The indices of a sprite are made once per format and kept with
+/// it, so an indexed canvas copies a repeated character instead of encoding it again.
+pub type ForCanvas<'a> = (Option<&'a Bitmap>, &'a [Rect], Vec<Option<&'a [u8]>>);
+
+fn for_canvas<'a>(
+    g: &'a mut Glyphs,
+    d: &'a Dirty,
+    bm: Option<&'a Bitmap>,
+    f: Format,
+) -> ForCanvas<'a> {
+    let (Some(b), false) = (bm, f == Format::Argb4444) else {
+        return (bm, &d.rects, vec![None; d.rects.len()]);
+    };
+    let i4 = matches!(f, Format::I4 { .. });
+    for (rc, k) in d.rects.iter().zip(&d.sprites) {
+        let Some(k) = k else { continue };
+        g.indices.entry((*k, i4)).or_insert_with(|| {
+            let w = rc.w as usize;
+            let mut out = vec![0u8; w * rc.h as usize];
+            for (o, y) in out.chunks_exact_mut(w).zip(rc.y..rc.y + rc.h) {
+                let at = (y * b.w + rc.x) as usize;
+                f.indices(&b.px[at..at + w], o);
+            }
+            out
+        });
+    }
+    let g = &*g;
+    let rows = d
+        .sprites
+        .iter()
+        .map(|k| k.and_then(|k| g.indices.get(&(k, i4))).map(Vec::as_slice))
+        .collect();
+    (bm, &d.rects, rows)
 }
 
 // ------------------------------------------------------------------ performance card
@@ -1682,7 +1751,7 @@ pub struct PerfPainter {
     bm: Option<Bitmap>,
     glyphs: Glyphs,
     /// What the last [`PerfPainter::paint`] changed.
-    dirty: Vec<Rect>,
+    dirty: Dirty,
 }
 
 impl PerfPainter {
@@ -1741,7 +1810,7 @@ impl PerfPainter {
                 let g = perf_geom(c, scale);
                 let sc = perf_scene(c, &g, bg, scale);
                 let full = sc.full();
-                dirty.push(Rect::all(full.w, full.h));
+                dirty.push(Rect::all(full.w, full.h), None);
                 *bm = Some(full);
                 *scene = Some(sc);
                 *geom = Some(g);
@@ -1756,7 +1825,12 @@ impl PerfPainter {
     /// The parts of the bitmap the last [`PerfPainter::paint`] changed (the whole bitmap
     /// after a full draw, nothing when nothing changed).
     pub fn dirty(&self) -> &[Rect] {
-        &self.dirty
+        &self.dirty.rects
+    }
+
+    /// The bitmap, the last paint's rectangles and their sprites' indices ([`ForCanvas`]).
+    pub fn for_canvas(&mut self, f: Format) -> ForCanvas<'_> {
+        for_canvas(&mut self.glyphs, &self.dirty, self.bm.as_ref(), f)
     }
 
     /// The bitmap last painted.

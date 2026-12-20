@@ -7,6 +7,7 @@
 # driver's canvases (the MI_RGN ioctls themselves are the camera's: `hw-test --rgn-bench`).
 #
 #   tools/bench/osd-insns.sh [argb4444|i8|i4 ...]
+#   OSD_CARGO_ARGS="--config profile.release.package.recorderd.opt-level=3" tools/bench/osd-insns.sh
 #
 # Needs qemu-arm built with plugins (docs/research/toolchain.md §2, §6): QEMU_BUILD is its
 # build directory, run in the Linux image QEMU_IMAGE (the arm64 Mac runs it through docker).
@@ -16,8 +17,10 @@ QEMU_BUILD="${QEMU_BUILD:-$HOME/a800s-dtt-build/qemu-plugin-build/src/build}"
 QEMU_IMAGE="${QEMU_IMAGE:-dtt-bench-tools:latest}"
 TARGET=armv7-unknown-linux-musleabihf
 DIR="${CARGO_TARGET_DIR:-target}/osd-insns"
+# shellcheck disable=SC2086 # OSD_CARGO_ARGS is a list of arguments
 CARGO_TARGET_DIR="$DIR" CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
-	cargo test --release --locked --no-run --target "$TARGET" -p recorderd --features sigmastar --lib
+	cargo test --release --locked --no-run --target "$TARGET" -p recorderd --features sigmastar --lib \
+	${OSD_CARGO_ARGS:-}
 BIN=$(ls -t "$DIR"/$TARGET/release/build/recorderd/*/out/recorderd-* "$DIR"/$TARGET/release/deps/recorderd-* 2>/dev/null \
 	| grep -v '\.d$' | head -1)
 case "$BIN" in /*) ;; *) BIN="$PWD/$BIN" ;; esac
