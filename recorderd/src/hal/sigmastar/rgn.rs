@@ -41,8 +41,9 @@ use std::time::{Duration, Instant};
 
 use super::api::{Api, check};
 use super::osd::{self, Bitmap, Painted, PerfPainter, Rect, Scale, StampPainter};
+use super::palette::Format;
 use super::types::{
-    ChnPort, RgnAttr, RgnBitmap, RgnChnAttr, RgnColor, RgnPalette, RgnSize, rgn_mod, rgn_pixfmt,
+    ChnPort, RgnAttr, RgnBitmap, RgnChnAttr, RgnColor, RgnPalette, RgnSize, rgn_mod,
 };
 use crate::hal::{BurnIn, OverlayFrame};
 use crate::perfcard::{Card, FeedConfig, FeedFlags};
@@ -118,16 +119,17 @@ const _: () = {
 };
 
 impl RgnCanvas {
-    /// Whether the driver's answer describes the `w`×`h` ARGB4444 region recorderd made; the
-    /// canvas is written only then.
-    fn fits(&self, w: u32, h: u32) -> bool {
+    /// Whether the driver's answer describes the `w`×`h` region of format `f` recorderd made;
+    /// the canvas is written only then.
+    fn fits(&self, w: u32, h: u32, f: Format) -> bool {
+        let row = f.row_bytes(w);
         self.virt != 0
             && self.virt.is_multiple_of(4)
             && (self.size.w, self.size.h) == (w, h)
-            && self.pixfmt == rgn_pixfmt::ARGB4444
-            && self.stride >= w * 2
-            && self.stride <= w * 2 + 64
-            && self.stride.is_multiple_of(4)
+            && self.pixfmt == f.pixfmt()
+            && self.stride >= row
+            && self.stride <= row + 64
+            && self.stride.is_multiple_of(2)
     }
 }
 
@@ -361,6 +363,9 @@ struct Regions {
     upload: Duration,
     /// MI_RGN work per slot since it was last taken ([`Regions::take_work`]).
     work: [Work; 5],
+    /// How the stamps' and the card's regions hold their pixels (the logos, drawn once, stay
+    /// ARGB4444).
+    format: Format,
 }
 
 fn cam_index(c: Camera) -> usize {
@@ -382,8 +387,9 @@ fn label(i: usize) -> &'static str {
 }
 
 impl Regions {
-    /// No region yet: the front's cards go on `front`, the rear's on `rear`.
-    fn new(rgn: RgnApi, front: Target, rear: Option<Target>) -> Self {
+    /// No region yet: the front's cards go on `front`, the rear's on `rear`; the busy regions
+    /// in `format`.
+    fn new(rgn: RgnApi, front: Target, rear: Option<Target>, format: Format) -> Self {
         let slot = |handle, dest, anchor| Slot {
             handle,
             dest,
@@ -409,6 +415,16 @@ impl Regions {
             perf_on: None,
             upload: Duration::ZERO,
             work: Default::default(),
+            format,
+        }
+    }
+
+    /// The format of slot `i`'s region.
+    fn format_of(&self, i: usize) -> Format {
+        if i == 1 || i == 3 {
+            Format::Argb4444
+        } else {
+            self.format
         }
     }
 
@@ -438,12 +454,14 @@ impl Regions {
 
     /// The region size slot `i` needs for `bm`: the card's own for the performance card, else
     /// the largest card seen while the settings stay (a stamp's date changes its width).
+    /// The width is whole bytes of the region's format.
     fn size_for(&self, i: usize, bm: &Bitmap, burnin: BurnIn) -> (u32, u32) {
         let s = &self.slots[i];
-        match s.size {
+        let (w, h) = match s.size {
             Some((w, h)) if i != PERF && s.made_for == Some(burnin) => (w.max(bm.w), h.max(bm.h)),
             _ => (bm.w, bm.h),
-        }
+        };
+        (w.next_multiple_of(self.format_of(i).align()), h)
     }
 
     /// (Re)creates slot `i`'s region when it is not `size` for `burnin` on `t`.
@@ -474,23 +492,38 @@ impl Regions {
             }
             std::borrow::Cow::Owned(px)
         };
+        let f = self.format_of(i);
+        let bytes: Vec<u8>;
+        let data = if f == Format::Argb4444 {
+            px.as_ptr().cast()
+        } else {
+            let row = f.row_bytes(w) as usize;
+            let mut b = vec![0u8; row * h as usize];
+            for (o, p) in b.chunks_exact_mut(row).zip(px.chunks_exact(w as usize)) {
+                f.encode(p, o);
+            }
+            bytes = b;
+            bytes.as_ptr()
+        };
         let b = RgnBitmap {
-            pixfmt: rgn_pixfmt::ARGB4444,
+            pixfmt: f.pixfmt(),
             size: RgnSize { w, h },
-            data: px.as_ptr().cast(),
+            data: data.cast(),
         };
         // A canvas written before no longer knows what it holds.
         self.canvas[i].log = CanvasLog::default();
         self.canvas[i].placed = None;
         self.work[i].bitmaps += 1;
-        self.work[i].bitmap_bytes += u64::from(w * h * 2);
-        // SAFETY: `px` holds w×h pixels and lives across the call; the driver copies it.
+        self.work[i].bitmap_bytes += u64::from(f.row_bytes(w) * h);
+        // SAFETY: `data` holds the w×h pixels in format `f` and lives across the call; the
+        // driver copies it.
         check("MI_RGN_SetBitMap", unsafe {
             (self.rgn.MI_RGN_SetBitMap)(handle, &b)
         })
     }
 
     fn create(&mut self, i: usize, target: Target, w: u32, h: u32) -> io::Result<()> {
+        let pixfmt = self.format_of(i).pixfmt();
         let s = &mut self.slots[i];
         let (mx, my) = target.scale().margin();
         let x = match placed(s.anchor, target.mirror) {
@@ -503,7 +536,7 @@ impl Regions {
         } & !1;
         let attr = RgnAttr {
             kind: 0,
-            pixfmt: rgn_pixfmt::ARGB4444,
+            pixfmt,
             size: RgnSize { w, h },
         };
         let show = RgnChnAttr {
@@ -681,6 +714,7 @@ impl Regions {
             return Err(io::Error::other(format!("{}: no region", label(i))));
         };
         let handle = s.handle;
+        let f = self.format_of(i);
         let mut c = RgnCanvas::default();
         // SAFETY: `c` is larger than the driver's struct; a plain call on an attached region.
         let got = check("MI_RGN_GetCanvasInfo", unsafe {
@@ -695,7 +729,7 @@ impl Regions {
                 Err(e)
             };
         }
-        let fits = c.fits(w, h) && (place.w, place.h) == (w, h);
+        let fits = c.fits(w, h, f) && (place.w, place.h) == (w, h);
         if fits {
             if cs.ok.is_none() {
                 eprintln!(
@@ -708,7 +742,7 @@ impl Regions {
             let rects = cs.log.needs(c.phy).unwrap_or_else(|| vec![Rect::all(w, h)]);
             for r in rects {
                 self.work[i].canvas_bytes +=
-                    copy_placed(bm, place, r, c.virt as *mut u8, c.stride as usize);
+                    copy_placed(bm, place, r, c.virt as *mut u8, c.stride as usize, f);
             }
             cs.log.wrote(c.phy);
         }
@@ -733,15 +767,21 @@ impl Regions {
     }
 }
 
-/// Writes rectangle `r` of a region (region coordinates, clipped to it) into its canvas at
-/// `dst`, whose rows are `stride` bytes apart: the pixels of `bm` where it sits ([`Place`]),
-/// transparent elsewhere. Returns the bytes written.
-fn copy_placed(bm: &Bitmap, p: Place, r: Rect, dst: *mut u8, stride: usize) -> u64 {
-    let x1 = (r.x + r.w).min(p.w);
+/// Writes rectangle `r` of a region (region coordinates, clipped to it, widened to whole
+/// bytes of format `f`) into its canvas at `dst`, whose rows are `stride` bytes apart: the
+/// pixels of `bm` where it sits ([`Place`]), transparent elsewhere. Returns the bytes written.
+fn copy_placed(bm: &Bitmap, p: Place, r: Rect, dst: *mut u8, stride: usize, f: Format) -> u64 {
+    let x1 = (r.x + r.w).next_multiple_of(f.align()).min(p.w);
     let y1 = (r.y + r.h).min(p.h);
+    let r = Rect {
+        x: r.x - r.x % f.align(),
+        ..r
+    };
     if x1 <= r.x || y1 <= r.y {
         return 0;
     }
+    let row_bytes = f.row_bytes(x1 - r.x) as usize;
+    let mut out = vec![0u8; row_bytes];
     // The columns of the region the bitmap covers.
     let (a, b) = if p.mirror {
         (p.w - p.ox - bm.w, p.w - p.ox)
@@ -765,17 +805,19 @@ fn copy_placed(bm: &Bitmap, p: Place, r: Rect, dst: *mut u8, stride: usize) -> u
                 out.copy_from_slice(&src[(lo - a) as usize..(hi - a) as usize]);
             }
         }
-        // SAFETY: the canvas holds p.h rows of `stride` ≥ p.w×2 bytes (RgnCanvas::fits), so
-        // row y < p.h from byte 2·r.x on has room for x1 − r.x ≤ p.w − r.x pixels.
+        f.encode(&row, &mut out);
+        // SAFETY: the canvas holds p.h rows of `stride` ≥ row_bytes(p.w) bytes
+        // (RgnCanvas::fits), and r.x is on a byte boundary, so row y < p.h from byte
+        // row_bytes(r.x) on has room for the x1 − r.x ≤ p.w − r.x pixels.
         unsafe {
             std::ptr::copy_nonoverlapping(
-                row.as_ptr().cast::<u8>(),
-                dst.add(y as usize * stride + r.x as usize * 2),
-                row.len() * 2,
+                out.as_ptr(),
+                dst.add(y as usize * stride + f.row_bytes(r.x) as usize),
+                row_bytes,
             );
         }
     }
-    u64::from((x1 - r.x) * (y1 - r.y) * 2)
+    (row_bytes * (y1 - r.y) as usize) as u64
 }
 
 /// Where a region sits on the channel before its mirror: the opposite corner when mirrored.
@@ -1105,12 +1147,19 @@ impl Osd {
         front: Target,
         rear: Option<Target>,
         perfd: Option<PathBuf>,
+        format: Format,
     ) -> io::Result<Self> {
         let rgn = RgnApi::resolve(a)?;
-        let mut pal = RgnPalette([RgnColor::default(); 256]);
+        let mut pal = match format {
+            Format::Argb4444 => RgnPalette([RgnColor::default(); 256]),
+            _ => super::palette::palette(),
+        };
         // SAFETY: valid palette; plain call.
         check("MI_RGN_Init", unsafe { (rgn.MI_RGN_Init)(&mut pal) })?;
-        let regions = Arc::new(Mutex::new(Regions::new(rgn, front, rear)));
+        if format != Format::Argb4444 {
+            eprintln!("recorderd: burn-in: stamps and card as {format:?} through a palette");
+        }
+        let regions = Arc::new(Mutex::new(Regions::new(rgn, front, rear, format)));
         let error = Arc::new(Mutex::new(None));
         let mail = Arc::new(Mailbox::default());
         let mut p = Painter {
@@ -1207,6 +1256,27 @@ impl Osd {
         }
     }
 
+    /// What MI_RGN costs on this camera (`hw-test --rgn-bench`): for each format and two
+    /// region sizes, a spare region on the front is made, and the calling thread's CPU time
+    /// (user and system: the ioctls run in it) and wall time are taken per
+    /// `GetCanvasInfo`/`UpdateCanvas` pair writing nothing, a digit's rectangle, and the
+    /// whole canvas. The fit `pair + bytes × per_byte (+ region size)` is the burn-in's cost
+    /// model (README "Burn-in"). Writes only transparent pixels; the burn-in must be idle.
+    pub fn bench(&self) -> serde_json::Value {
+        let r = self.regions.lock().expect("regions");
+        let Some(t) = r.targets[0] else {
+            return serde_json::json!({"error": "no front"});
+        };
+        let formats = [Format::Argb4444, Format::I8, Format::I4 { hi_first: false }];
+        let mut out = Vec::new();
+        for f in formats {
+            for (w, h) in [(256u32, 128u32), (1136, 368)] {
+                out.push(bench_one(&r.rgn, t, f, w, h));
+            }
+        }
+        serde_json::Value::Array(out)
+    }
+
     /// Removes every region and ends MI_RGN (before the pipelines stop).
     pub fn stop(&self) {
         self.flags.stop.store(true, Ordering::Relaxed);
@@ -1219,6 +1289,109 @@ impl Osd {
         // SAFETY: plain call, every region destroyed.
         unsafe { (r.rgn.MI_RGN_DeInit)() };
     }
+}
+
+/// Handle of [`Osd::bench`]'s spare region (the slots use 0–4).
+const BENCH_HANDLE: u32 = 7;
+
+/// One region of [`Osd::bench`].
+fn bench_one(rgn: &RgnApi, t: Target, f: Format, w: u32, h: u32) -> serde_json::Value {
+    use serde_json::json;
+    let attr = RgnAttr {
+        kind: 0,
+        pixfmt: f.pixfmt(),
+        size: RgnSize { w, h },
+    };
+    let show = RgnChnAttr {
+        show: 1,
+        x: 64,
+        y: 64,
+        layer: 0,
+        const_alpha: 0,
+        alpha: [0, 0xff],
+        ..RgnChnAttr::default()
+    };
+    let name = format!("{f:?} {w}x{h}");
+    // SAFETY: valid structures, plain calls on a handle no slot uses.
+    if let Err(e) = check("MI_RGN_Create", unsafe {
+        (rgn.MI_RGN_Create)(BENCH_HANDLE, &attr)
+    }) {
+        return json!({"region": name, "error": e.to_string()});
+    }
+    // SAFETY: as above.
+    if let Err(e) = check("MI_RGN_AttachToChn", unsafe {
+        (rgn.MI_RGN_AttachToChn)(BENCH_HANDLE, &t.dest, &show)
+    }) {
+        // SAFETY: plain call on the region just made.
+        unsafe { (rgn.MI_RGN_Destroy)(BENCH_HANDLE) };
+        return json!({"region": name, "error": e.to_string()});
+    }
+    let mut phys = Vec::new();
+    let mut info = RgnCanvas::default();
+    let mut fits = false;
+    // (bytes per row written, rows): nothing, a 4K speed digit (96×112), everything.
+    let mut run = |cols: u32, rows: u32, n: u32| -> Result<(f64, f64), String> {
+        let (c0, w0) = (crate::sys::thread_cpu_ns(), Instant::now());
+        for _ in 0..n {
+            let mut c = RgnCanvas::default();
+            // SAFETY: `c` is larger than the driver's struct; a plain call.
+            check("MI_RGN_GetCanvasInfo", unsafe {
+                (rgn.MI_RGN_GetCanvasInfo)(BENCH_HANDLE, &mut c)
+            })
+            .map_err(|e| e.to_string())?;
+            if !phys.contains(&c.phy) {
+                phys.push(c.phy);
+            }
+            fits = c.fits(w, h, f);
+            info = c;
+            if fits {
+                let row = f.row_bytes(cols.min(w)) as usize;
+                for y in 0..rows.min(h) as usize {
+                    // SAFETY: the canvas holds h rows of `stride` ≥ row_bytes(w) bytes.
+                    unsafe {
+                        std::ptr::write_bytes(
+                            (c.virt as *mut u8).add(y * c.stride as usize),
+                            0,
+                            row,
+                        )
+                    };
+                }
+            }
+            // SAFETY: plain call, pairing the GetCanvasInfo above.
+            check("MI_RGN_UpdateCanvas", unsafe {
+                (rgn.MI_RGN_UpdateCanvas)(BENCH_HANDLE)
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        let n = f64::from(n);
+        Ok((
+            (crate::sys::thread_cpu_ns() - c0) as f64 / 1e3 / n,
+            w0.elapsed().as_secs_f64() * 1e6 / n,
+        ))
+    };
+    let us = |r: Result<(f64, f64), String>| match r {
+        Ok((cpu, wall)) => json!({"cpu_us": (cpu * 10.0).round() / 10.0,
+                                  "wall_us": (wall * 10.0).round() / 10.0}),
+        Err(e) => json!({"error": e}),
+    };
+    let empty = us(run(0, 0, 200));
+    let digit = us(run(96, 112, 200));
+    let full = us(run(w, h, 100));
+    // SAFETY: plain calls on the region made above.
+    unsafe {
+        (rgn.MI_RGN_DetachFromChn)(BENCH_HANDLE, &t.dest);
+        (rgn.MI_RGN_Destroy)(BENCH_HANDLE);
+    }
+    json!({
+        "region": name,
+        "canvas": {"pixfmt": info.pixfmt, "stride": info.stride, "fits": fits,
+                   "buffers": phys.len()},
+        "pair_writing_nothing": empty,
+        "pair_writing_a_digit": digit,
+        "digit_bytes": f.row_bytes(96) * 112,
+        "pair_writing_everything": full,
+        "region_bytes": f.row_bytes(w) * h,
+    })
 }
 
 /// The front main stream's output.
@@ -1257,6 +1430,7 @@ pub fn rear_target(divp_chn: u32, width: u16, height: u16, mirror: bool) -> Targ
 mod tests {
     use super::*;
     use crate::hal::sigmastar::osdload;
+    use crate::hal::sigmastar::types::rgn_pixfmt;
 
     #[test]
     fn targets_use_the_rgn_module_ids() {
@@ -1383,39 +1557,39 @@ mod tests {
             pixfmt: rgn_pixfmt::ARGB4444,
             spare: [0; 8],
         };
-        assert!(good.fits(640, 80));
-        assert!(!good.fits(656, 80));
-        assert!(!good.fits(640, 82));
-        // cardv's I4 region: another format and half the stride.
-        assert!(
-            !RgnCanvas {
-                stride: 320,
-                pixfmt: 3,
-                ..good
-            }
-            .fits(640, 80)
-        );
-        assert!(!RgnCanvas { virt: 0, ..good }.fits(640, 80));
+        assert!(good.fits(640, 80, Format::Argb4444));
+        assert!(!good.fits(656, 80, Format::Argb4444));
+        assert!(!good.fits(640, 82, Format::Argb4444));
+        // cardv's I4 region: another format and a quarter of the stride; it fits as I4.
+        let i4 = RgnCanvas {
+            stride: 320,
+            pixfmt: 3,
+            ..good
+        };
+        assert!(!i4.fits(640, 80, Format::Argb4444));
+        assert!(i4.fits(640, 80, Format::I4 { hi_first: false }));
+        assert!(!good.fits(640, 80, Format::I8));
+        assert!(!RgnCanvas { virt: 0, ..good }.fits(640, 80, Format::Argb4444));
         assert!(
             !RgnCanvas {
                 stride: 1200,
                 ..good
             }
-            .fits(640, 80)
+            .fits(640, 80, Format::Argb4444)
         );
         assert!(
             !RgnCanvas {
                 stride: 4096,
                 ..good
             }
-            .fits(640, 80)
+            .fits(640, 80, Format::Argb4444)
         );
         assert!(
             RgnCanvas {
                 stride: 1344,
                 ..good
             }
-            .fits(640, 80)
+            .fits(640, 80, Format::Argb4444)
         );
     }
 
@@ -1431,7 +1605,14 @@ mod tests {
         let mut canvas = vec![0u8; stride * 4];
         let p = Place::new(&bm, (16, 4), Anchor::TopLeft, false);
         assert_eq!(
-            copy_placed(&bm, p, r(2, 1, 3, 2), canvas.as_mut_ptr(), stride),
+            copy_placed(
+                &bm,
+                p,
+                r(2, 1, 3, 2),
+                canvas.as_mut_ptr(),
+                stride,
+                Format::Argb4444
+            ),
             12
         );
         for y in 0..4usize {
@@ -1449,7 +1630,14 @@ mod tests {
         );
         // Clipped to the bitmap.
         let mut canvas = vec![0u8; stride * 4];
-        copy_placed(&bm, p, r(14, 3, 8, 8), canvas.as_mut_ptr(), stride);
+        copy_placed(
+            &bm,
+            p,
+            r(14, 3, 8, 8),
+            canvas.as_mut_ptr(),
+            stride,
+            Format::Argb4444,
+        );
         let written: Vec<(usize, u16)> = canvas
             .chunks(2)
             .enumerate()
@@ -1525,6 +1713,7 @@ mod tests {
         pub struct Region {
             pub w: u32,
             pub h: u32,
+            pub pixfmt: u32,
             pub stride: usize,
             /// u32 storage keeps the buffers 4-byte aligned, as `RgnCanvas::fits` wants.
             pub bufs: Vec<Vec<u32>>,
@@ -1534,9 +1723,28 @@ mod tests {
             pub mapped: bool,
         }
 
+        /// Bytes of a row of `w` pixels in `pixfmt`.
+        pub fn row_of(pixfmt: u32, w: u32) -> usize {
+            match pixfmt {
+                rgn_pixfmt::I8 => w as usize,
+                rgn_pixfmt::I4 => w.div_ceil(2) as usize,
+                _ => w as usize * 2,
+            }
+        }
+
         impl Region {
-            /// Buffer `b` as w×h pixels.
+            /// Buffer `b`'s rows, without the padding.
+            pub fn raw(&self, b: usize) -> Vec<u8> {
+                let bytes: Vec<u8> = self.bufs[b].iter().flat_map(|v| v.to_ne_bytes()).collect();
+                let row = row_of(self.pixfmt, self.w);
+                (0..self.h as usize)
+                    .flat_map(|y| bytes[y * self.stride..][..row].to_vec())
+                    .collect()
+            }
+
+            /// Buffer `b` as w×h pixels (ARGB4444 regions).
             pub fn pixels(&self, b: usize) -> Vec<u16> {
+                assert_eq!(self.pixfmt, rgn_pixfmt::ARGB4444);
                 let bytes: Vec<u8> = self.bufs[b].iter().flat_map(|v| v.to_ne_bytes()).collect();
                 (0..self.h as usize)
                     .flat_map(|y| {
@@ -1579,7 +1787,7 @@ mod tests {
             pub regions: HashMap<u32, Region>,
             /// Canvas buffers per region (1 when 0).
             pub buffers: usize,
-            /// Answer `GetCanvasInfo` with another pixel format (cardv's I4).
+            /// Answer `GetCanvasInfo` with another pixel format.
             pub wrong_format: bool,
         }
 
@@ -1601,7 +1809,7 @@ mod tests {
             // SAFETY: the caller passes a valid attribute.
             let a = unsafe { *a };
             with(|d| {
-                let stride = a.size.w as usize * 2 + 8;
+                let stride = (row_of(a.pixfmt, a.size.w) + 8).next_multiple_of(4);
                 let n = d.buffers.max(1);
                 let words = stride * a.size.h as usize / 4;
                 d.regions.insert(
@@ -1609,6 +1817,7 @@ mod tests {
                     Region {
                         w: a.size.w,
                         h: a.size.h,
+                        pixfmt: a.pixfmt,
                         stride,
                         bufs: vec![vec![0; words]; n],
                         next: 0,
@@ -1630,26 +1839,22 @@ mod tests {
             0
         }
         unsafe extern "C" fn set_bitmap(handle: u32, b: *const RgnBitmap) -> i32 {
-            // SAFETY: the caller passes a bitmap of size.w × size.h pixels.
+            // SAFETY: the caller passes a bitmap of size.w × size.h pixels in its format.
             let b = unsafe { *b };
-            let px = unsafe {
-                std::slice::from_raw_parts(b.data.cast::<u16>(), (b.size.w * b.size.h) as usize)
-            };
+            let row = row_of(b.pixfmt, b.size.w);
+            let data =
+                unsafe { std::slice::from_raw_parts(b.data.cast::<u8>(), row * b.size.h as usize) };
             with(|d| {
                 let r = d.regions.get_mut(&handle).expect("region");
-                assert_eq!((b.size.w, b.size.h), (r.w, r.h));
+                assert_eq!((b.size.w, b.size.h, b.pixfmt), (r.w, r.h, r.pixfmt));
                 r.set_bitmaps += 1;
                 let stride = r.stride;
                 for buf in &mut r.bufs {
                     let bytes = buf.as_mut_ptr().cast::<u8>();
-                    for (y, row) in px.chunks(r.w as usize).enumerate() {
-                        // SAFETY: row y of the buffer has room for w pixels.
+                    for (y, src) in data.chunks(row).enumerate() {
+                        // SAFETY: row y of the buffer has room for a row of the format.
                         unsafe {
-                            std::ptr::copy_nonoverlapping(
-                                row.as_ptr().cast::<u8>(),
-                                bytes.add(y * stride),
-                                row.len() * 2,
-                            );
+                            std::ptr::copy_nonoverlapping(src.as_ptr(), bytes.add(y * stride), row);
                         }
                     }
                 }
@@ -1672,7 +1877,7 @@ mod tests {
                         virt: r.bufs[b].as_mut_ptr() as usize,
                         size: RgnSize { w: r.w, h: r.h },
                         stride: r.stride as u32,
-                        pixfmt: if wrong { 3 } else { rgn_pixfmt::ARGB4444 },
+                        pixfmt: if wrong { 0x7f } else { r.pixfmt },
                         spare: [0; 8],
                     };
                 }
@@ -1731,6 +1936,11 @@ mod tests {
     /// Front 4K and the rear 1080p mirrored (the default `rear_mirror`), on the fake driver
     /// with `buffers` canvas buffers per region.
     fn regions(buffers: usize, wrong_format: bool) -> Regions {
+        regions_in(buffers, wrong_format, Format::Argb4444)
+    }
+
+    /// [`regions`] with the busy regions in `format`.
+    fn regions_in(buffers: usize, wrong_format: bool, format: Format) -> Regions {
         fake::with(|d| {
             *d = fake::Driver {
                 buffers,
@@ -1742,6 +1952,7 @@ mod tests {
             fake::api(),
             front_target(3840, 2160),
             Some(rear_target(3, 1920, 1080, true)),
+            format,
         )
     }
 
@@ -2015,7 +2226,14 @@ mod tests {
         );
         let stride = 5 * 2 + 2;
         let mut canvas = vec![0xffu8; stride * 3];
-        copy_placed(&bm, p, Rect::all(5, 3), canvas.as_mut_ptr(), stride);
+        copy_placed(
+            &bm,
+            p,
+            Rect::all(5, 3),
+            canvas.as_mut_ptr(),
+            stride,
+            Format::Argb4444,
+        );
         let got: Vec<u16> = (0..3)
             .flat_map(|y| (0..5).map(move |x| (x, y)))
             .map(|(x, y)| {
@@ -2026,6 +2244,87 @@ mod tests {
         let mut want = pad(&bm, 5, 3, Anchor::BottomLeft);
         mirror_rows(&mut want, 5);
         assert_eq!(got, want);
+    }
+
+    /// The MI_RGN bench makes, times and removes its spare region in every format.
+    #[test]
+    fn rgn_bench_times_each_format_and_cleans_up() {
+        for (f, buffers) in [(Format::Argb4444, 2), (Format::I4 { hi_first: false }, 1)] {
+            regions_in(buffers, false, f);
+            let v = bench_one(&fake::api(), front_target(3840, 2160), f, 256, 128);
+            assert_eq!(v["canvas"]["fits"], true, "{v}");
+            assert_eq!(v["canvas"]["buffers"], buffers, "{v}");
+            assert_eq!(v["region_bytes"], f.row_bytes(256) * 128);
+            assert!(v["pair_writing_a_digit"]["cpu_us"].is_number(), "{v}");
+            assert!(fake::with(|d| d.regions.is_empty()), "the region is gone");
+        }
+    }
+
+    /// `px` (`w` wide) as rows of format `f`.
+    fn encoded(f: Format, px: &[u16], w: u32) -> Vec<u8> {
+        let row = f.row_bytes(w) as usize;
+        let mut out = vec![0u8; row * px.len() / w as usize];
+        for (o, p) in out.chunks_exact_mut(row).zip(px.chunks_exact(w as usize)) {
+            f.encode(p, o);
+        }
+        out
+    }
+
+    /// The indexed formats: the busy regions' canvases (the newest buffer) always hold the
+    /// encoded cards, as `MI_RGN_SetBitMap` of them would; the logos stay ARGB4444. The same
+    /// when the canvas does not check out and every frame goes through `SetBitMap`.
+    #[test]
+    fn indexed_canvases_match_set_bitmap() {
+        let formats = [
+            Format::I8,
+            Format::I4 { hi_first: false },
+            Format::I4 { hi_first: true },
+        ];
+        for (f, buffers, wrong) in formats
+            .iter()
+            .flat_map(|f| [(*f, 1, false), (*f, 2, false), (*f, 1, true)])
+        {
+            let script = osdload::Script {
+                load: osdload::Load::Worst,
+            };
+            let mut r = regions_in(buffers, wrong, f);
+            let mut tracker = crate::perfcard::Tracker::default();
+            for k in 0..24 {
+                let fr = script.frame(k);
+                assert!(r.draw(&fr).errors.is_empty());
+                tracker.on_line(&script.feed_line(k).expect("line"), k as f64 / 10.0);
+                if let Some(card) = tracker.card(k as f64 / 10.0, false) {
+                    r.draw_perf(Some(&card), fr.burnin).expect("card");
+                }
+                let newest = |g: &fake::Region| (g.next + g.bufs.len() - 1) % g.bufs.len();
+                for c in [0, 1] {
+                    let want = expected_stamp(&r, c, &fr);
+                    let (w, _) = r.slots[c * 2].size.expect("region");
+                    let got = region(c as u32 * 2, |g| {
+                        assert_eq!(g.pixfmt, f.pixfmt());
+                        g.raw(if wrong { 0 } else { newest(g) })
+                    });
+                    assert!(
+                        got == encoded(f, &want, w),
+                        "{f:?} {buffers} {wrong} step {k} cam {c}"
+                    );
+                    assert_eq!(region(c as u32 * 2 + 1, |g| g.pixfmt), rgn_pixfmt::ARGB4444);
+                }
+                if k > 0 {
+                    let bm = r.perf.bitmap().expect("card");
+                    let (w, h) = r.slots[PERF].size.expect("region");
+                    let want = encoded(f, &pad(bm, w, h, Anchor::TopLeft), w);
+                    let got = region(PERF as u32, |g| g.raw(if wrong { 0 } else { newest(g) }));
+                    assert!(got == want, "{f:?} {buffers} {wrong} step {k} card");
+                }
+            }
+            let sb = region(0, |g| g.set_bitmaps);
+            assert_eq!(
+                sb > 1,
+                wrong,
+                "{f:?} {buffers} {wrong}: SetBitMap only as a fallback"
+            );
+        }
     }
 
     /// What one simulated second of a [`osdload::Script`] asked of MI_RGN, per slot, and how
@@ -2052,9 +2351,9 @@ mod tests {
     /// Plays `load` through [`Regions`] as the drawing thread would ([`Painter`]: a frame
     /// only when its text changed, the card only when it changed) for `seconds`, measuring
     /// from second `from` on (the sweep has drawn every digit once by then).
-    fn play(load: osdload::Load, buffers: usize, seconds: u64, from: u64) -> Budget {
+    fn play(load: osdload::Load, buffers: usize, f: Format, seconds: u64, from: u64) -> Budget {
         let script = osdload::Script { load };
-        let mut r = regions(buffers, false);
+        let mut r = regions_in(buffers, false, f);
         let mut tracker = crate::perfcard::Tracker::default();
         let (mut key, mut shown) = (None, None);
         let mut base = script.frame(0);
@@ -2123,49 +2422,46 @@ mod tests {
     /// prints the table.
     #[test]
     fn overlay_budget() {
-        for (load, buffers) in [
-            (osdload::Load::Worst, 1),
-            (osdload::Load::Worst, 2),
-            (osdload::Load::Idle, 1),
-        ] {
-            let b = play(load, buffers, 32, 22);
+        use osdload::Load::{Idle, Worst};
+        let i4 = Format::I4 { hi_first: false };
+        // (load, canvas buffers, format, at most: updates/s, KB/s, px/s composed). The bounds
+        // sit a few percent above what the design does (README "Burn-in", the budget table);
+        // a change that hands MI_RGN more or composes glyphs it could copy fails here.
+        let cases = [
+            // A canvas update per busy region per fix; the whole frame rides on a fix.
+            (Worst, 1, Format::Argb4444, 30, 800, 10_000),
+            // A double-buffered canvas also catches up with the fix before.
+            (Worst, 2, Format::Argb4444, 30, 1600, 10_000),
+            (Worst, 1, Format::I8, 30, 400, 10_000),
+            (Worst, 1, i4, 30, 205, 10_000),
+            (Idle, 1, Format::Argb4444, 2, 6, 1_000),
+            (Idle, 1, i4, 2, 2, 1_000),
+        ];
+        for (load, buffers, f, pairs, kb, px) in cases {
+            let b = play(load, buffers, f, 32, 22);
             let t = b.total();
-            for (i, w) in b.per_s.iter().enumerate() {
+            let case = format!("{load:?}, {f:?}, {buffers} buffer(s)");
+            for (i, w) in b.per_s.iter().enumerate().filter(|(_, w)| w.pairs > 0) {
                 eprintln!(
-                    "{load:?}, {buffers} buffer(s): {:16} {:3} updates/s {:7.1} KB/s",
+                    "{case}: {:16} {:3} updates/s {:7.1} KB/s",
                     label(i),
                     w.pairs,
                     w.bytes() as f64 / 1024.0
                 );
             }
+            let got = t.bytes() as f64 / 1024.0;
             eprintln!(
-                "{load:?}, {buffers} buffer(s): total {} updates/s, {:.1} KB/s, \
-                 {} px/s composed, painting and copying {:.2} ms/s here",
+                "{case}: total {} updates/s, {got:.1} KB/s, {} px/s composed, \
+                 painting and copying {:.2} ms/s here",
                 t.pairs,
-                t.bytes() as f64 / 1024.0,
                 b.composed_per_s,
                 b.cpu_per_s.as_secs_f64() * 1000.0
             );
-            assert_eq!(t.bitmaps, 0, "{load:?}: no SetBitMap while it runs");
-            // The bounds sit a few percent above what the design does (README "Burn-in",
-            // the budget table); a change that passes more to MI_RGN or composes glyphs it
-            // could copy fails here.
-            let (pairs, kb, px) = match (load, buffers) {
-                // A canvas update per region per fix; the whole frame rides on a fix.
-                (osdload::Load::Worst, 1) => (30, 800, 10_000),
-                // A double-buffered canvas also catches up with the fix before.
-                (osdload::Load::Worst, _) => (30, 1600, 10_000),
-                (osdload::Load::Idle, _) => (2, 6, 1_000),
-            };
-            assert!(
-                t.pairs <= pairs,
-                "{load:?}/{buffers}: {} updates/s",
-                t.pairs
-            );
-            let got = t.bytes() as f64 / 1024.0;
-            assert!(got <= f64::from(kb), "{load:?}/{buffers}: {got:.1} KB/s");
+            assert_eq!(t.bitmaps, 0, "{case}: no SetBitMap while it runs");
+            assert!(t.pairs <= pairs, "{case}: {} updates/s", t.pairs);
+            assert!(got <= f64::from(kb), "{case}: {got:.1} KB/s");
             let c = b.composed_per_s;
-            assert!(c <= px, "{load:?}/{buffers}: {c} px/s composed");
+            assert!(c <= px, "{case}: {c} px/s composed");
         }
     }
 }

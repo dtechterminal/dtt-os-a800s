@@ -37,6 +37,7 @@ pub mod isp;
 pub mod jpeg;
 pub mod osd;
 pub mod osdload;
+pub mod palette;
 pub mod pipeline;
 pub mod probe;
 pub mod rearprobe;
@@ -61,6 +62,9 @@ pub struct BackendConfig {
     pub rear: RearConfig,
     /// Burn-in through MI_RGN (`hw-test --no-osd` turns it off for fault isolation).
     pub osd: bool,
+    /// How the stamps' and the card's regions hold their pixels (`--osd-format`,
+    /// [`palette`]).
+    pub osd_format: palette::Format,
     /// perfd's socket for the performance card (`None`: no card, perfd never contacted).
     pub perfd_socket: Option<std::path::PathBuf>,
     /// Start the microphone, before the video pipelines ([`Backend::mic`]).
@@ -81,6 +85,7 @@ impl Default for BackendConfig {
             front: FrontConfig::default(),
             rear: RearConfig::default(),
             osd: true,
+            osd_format: palette::Format::Argb4444,
             perfd_socket: Some("/tmp/perfd.sock".into()),
             mic: true,
             display: false,
@@ -194,6 +199,7 @@ impl Backend {
                 rgn::front_target(cfg.front.width, cfg.front.height),
                 rear_error.is_none().then(|| rear_target(&cfg.rear)),
                 cfg.perfd_socket.clone(),
+                cfg.osd_format,
             )
             .map_err(|e| eprintln!("recorderd: burn-in unavailable: {e}"))
             .ok()

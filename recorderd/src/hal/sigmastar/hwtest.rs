@@ -20,6 +20,9 @@
 //! (their MI_RGN ioctls run in them), and how much more the kernel threads used than in the
 //! quiet: all of it against the budget of 2 % of one core. A stand-in perfd (its own thread,
 //! not counted) feeds the card's lap session to the real `perf-feed` thread.
+//!
+//! `--rgn-bench` first measures MI_RGN itself ([`super::rgn::Osd::bench`]): the CPU of a
+//! canvas update writing nothing, a digit and the whole region, per format and size.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
@@ -93,6 +96,7 @@ pub fn run(
     mic: bool,
     rear_toggles: u32,
     osd_load: Option<Load>,
+    rgn_bench: bool,
 ) -> io::Result<Value> {
     std::fs::create_dir_all(out)?;
     if rear_toggles > 0 {
@@ -241,6 +245,10 @@ pub fn run(
     let u0 = crate::sys::usage();
     let mut temps = Vec::new();
     let begin = Instant::now();
+    let bench = rgn_bench.then(|| match backend.osd.as_ref() {
+        Some(o) => o.bench(),
+        None => json!({"error": "MI_RGN did not start"}),
+    });
     let osd = osd_load.map(|load| measure_osd(&backend, load, seconds));
     stop_perfd.store(true, Ordering::Relaxed);
     while osd.is_none() && begin.elapsed() < Duration::from_secs(seconds) {
@@ -357,6 +365,7 @@ pub fn run(
         "temps": temps,
         "rear_display": rear_display,
         "osd_load": osd,
+        "rgn_bench": bench,
     }))
 }
 

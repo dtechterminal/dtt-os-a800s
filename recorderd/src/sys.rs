@@ -286,6 +286,14 @@ pub fn rtc_fields(unix_s: i64) -> [libc::c_int; 9] {
     ]
 }
 
+/// CPU time of the calling thread, user and system (`CLOCK_THREAD_CPUTIME_ID`), nanoseconds.
+pub fn thread_cpu_ns() -> u64 {
+    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: valid out-pointer.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
 /// CPU time of one task (a thread of this process, or a kernel thread), as `/proc` gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskCpu {

@@ -248,6 +248,40 @@ fn outline_px(a: u8, o: u8, rgb: [u8; 3]) -> u16 {
     argb4444(d)
 }
 
+/// The pixels the indexed canvas formats ([`super::palette`]) get palette entries for, most
+/// needed first: the 16 of I4 (transparent, the two card backgrounds, every text colour solid,
+/// the half-covered edge of white and grey text on each card, the outline style's outline and
+/// its edges), then for I8 the edges of every colour at 12 coverages on each background and
+/// the outline's alpha ramp. Built with the functions that draw the cards, so a pixel of a
+/// card finds its own value.
+pub fn palette_seeds() -> Vec<u16> {
+    let mut v = vec![0, flat_px(0, WHITE, 170), flat_px(0, WHITE, 255)];
+    let colours = [WHITE, GREY, AMBER, GREEN, STATE_BLUE, RED];
+    v.extend(colours.iter().map(|c| flat_px(255, *c, 255)));
+    for c in [WHITE, GREY] {
+        v.extend([flat_px(128, c, 170), flat_px(128, c, 255)]);
+    }
+    v.extend([
+        outline_px(0, 255, WHITE),
+        outline_px(0, 128, WHITE),
+        outline_px(128, 255, WHITE),
+    ]);
+    for c in colours {
+        for k in 1..=12u32 {
+            let a = (k * 255 / 13) as u8;
+            v.extend([
+                flat_px(a, c, 170),
+                flat_px(a, c, 255),
+                outline_px(a, 255, c),
+            ]);
+        }
+    }
+    v.extend((1..15u32).map(|k| outline_px(0, (k * 255 / 15) as u8, WHITE)));
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|p| seen.insert(*p));
+    v
+}
+
 /// The card alpha of a style's flat part (`None`: no card).
 fn card_alpha(bg: Background) -> Option<u8> {
     match bg {
