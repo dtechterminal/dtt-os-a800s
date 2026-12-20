@@ -428,3 +428,57 @@ fn recorderd_wrapper_takes_a_folder_quota() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// dtt-recorderd gives group cardv-ctl (camweb) read-only access to the battery chip's NTC,
+/// as cardv-wrapper's `--share-ro` does in cardv boots (CAMERA-ISSUES A51); a link is left
+/// alone and a missing node is no error.
+#[cfg(unix)]
+#[test]
+fn recorderd_wrapper_shares_the_battery_temperature_read_only() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let ntc = "/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC";
+    let start = script.find("NTC=").unwrap();
+    let end = script.find("# /misc (MISC").unwrap();
+    assert!(start < script.find("exec \"$BIN\" run").unwrap());
+    let part = &script[start..end];
+    assert!(part.contains(&format!("NTC={ntc}\n")) && part.contains("NTC_GROUP=cardv-ctl\n"));
+
+    let dir = std::env::temp_dir().join(format!("recorderd-ntc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let node = dir.join("NTC");
+    let link = dir.join("link");
+    // The test runs unprivileged: share with our own group instead of cardv-ctl.
+    let gid = std::fs::metadata(&dir).unwrap().gid();
+    let run = |path: &std::path::Path| {
+        let prog = part
+            .replace(&format!("NTC={ntc}"), &format!("NTC='{}'", path.display()))
+            .replace("NTC_GROUP=cardv-ctl", &format!("NTC_GROUP={gid}"));
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let mode = |p: &std::path::Path| std::fs::symlink_metadata(p).unwrap().mode() & 0o777;
+
+    // Missing: nothing happens.
+    assert_eq!(run(&node), "");
+    // The node (sysfs: 0644 root:root; here 0620 to see group write go).
+    std::fs::write(&node, "47\n").unwrap();
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o620)).unwrap();
+    let out = run(&node);
+    assert!(out.contains("readable by"), "{out}");
+    assert_eq!(mode(&node), 0o640);
+    assert_eq!(std::fs::metadata(&node).unwrap().gid(), gid);
+    // A link is not followed.
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&node, &link).unwrap();
+    assert_eq!(run(&link), "");
+    assert_eq!(mode(&node), 0o600);
+    let _ = std::fs::remove_dir_all(&dir);
+}

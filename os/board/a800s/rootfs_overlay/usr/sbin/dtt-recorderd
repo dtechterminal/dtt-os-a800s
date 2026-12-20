@@ -37,6 +37,18 @@ if [ ! -e "$MARKER" ]; then
 	mkdir -p /run/dtt
 	: > "$MARKER"
 fi
+# The battery chip's temperature for camweb (group cardv-ctl, read only), as cardv-wrapper's
+# --share-ro gives it in cardv boots (CAMERA-ISSUES A51): camweb reports battery_c from it.
+# A root-owned sysfs attribute that only root can replace; a link is left alone.
+NTC=/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC
+NTC_GROUP=cardv-ctl
+if [ -f "$NTC" ] && [ ! -L "$NTC" ]; then
+	if chgrp "$NTC_GROUP" "$NTC" && chmod g+r,g-w "$NTC"; then
+		echo "recorderd: battery temperature readable by $NTC_GROUP"
+	else
+		echo "recorderd: cannot share the battery temperature"
+	fi
+fi
 # /misc (MISC through the stock lfs FUSE daemon, mounted by the bring-up) is read only by cardv
 # (config.ini). Nothing in a recorderd boot opens it (sw2, 33 min: no open file, map or cwd), so
 # it goes, and lfs (about 1.2 MB) exits with it. U-Boot reads MISC directly; updates write it
