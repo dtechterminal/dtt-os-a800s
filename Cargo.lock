@@ -708,6 +708,7 @@ dependencies = [
 name = "dtt-updater"
 version = "0.1.0"
 dependencies = [
+ "dtt-fwpack",
  "ed25519-dalek",
  "libc",
  "ruzstd",

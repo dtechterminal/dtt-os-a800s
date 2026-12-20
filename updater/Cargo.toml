@@ -26,6 +26,8 @@ sha2 = "0.11.3"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
+# The U-Boot command-line model (tools/fwpack `uboot`) for the boot-script simulator.
+dtt-fwpack = { path = "../tools/fwpack", default-features = false }
 # Test fixtures only: signing test packages and making zstd deltas the way
 # dtt-release does (host C libzstd; never on the camera).
 zstd = { version = "0.14.5", default-features = false }

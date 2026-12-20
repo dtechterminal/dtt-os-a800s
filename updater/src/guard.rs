@@ -176,7 +176,9 @@ pub fn env_var_allowed(name: &str) -> bool {
 /// U-Boot commands our boot script may contain. No write, erase, `sf`, `mw`,
 /// `ubi`, `mtdparts`, `env default` or `reset`: reading and booting only, plus
 /// `saveenv` for the trial counter and `bootlogo 0 0 0 0` (draws the power-on
-/// picture from MISC, as the stock `bootcmd` does; it reads only).
+/// picture from MISC, as the stock `bootcmd` does; it reads only). `env` only in the
+/// two shapes `dtt_boot_<x>` uses to set `bootargs` (slots.rs), checked in
+/// [`check_uboot_script`].
 pub const ALLOWED_UBOOT_COMMANDS: &[&str] = &[
     "run",
     "setenv",
@@ -185,10 +187,27 @@ pub const ALLOWED_UBOOT_COMMANDS: &[&str] = &[
     "bootm",
     "echo",
     "bootlogo 0 0 0 0",
+    "env export",
+    "env import",
 ];
+
+fn hex_arg(s: &str) -> bool {
+    s.strip_prefix("0x")
+        .is_some_and(|h| !h.is_empty() && h.len() <= 8 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
 
 /// Checks one environment value that U-Boot will execute.
 pub fn check_uboot_script(script: &str) -> Result<()> {
+    if script.len() > crate::slots::SCRIPT_MAX {
+        return err(
+            Code::Refused,
+            format!(
+                "boot script of {} bytes (U-Boot runs at most 511; ours stay within {})",
+                script.len(),
+                crate::slots::SCRIPT_MAX
+            ),
+        );
+    }
     let mut bootargs_changed = false;
     for cmd in script.split(';') {
         let cmd = cmd.trim();
@@ -203,6 +222,27 @@ pub fn check_uboot_script(script: &str) -> Result<()> {
                 Code::Refused,
                 format!("U-Boot command not allowed in a boot script: {cmd:?}"),
             );
+        }
+        if cmd.starts_with("env ") {
+            let w: Vec<&str> = cmd.split_whitespace().collect();
+            let ok = match w.as_slice() {
+                // Writes text to RAM, nothing else.
+                ["env", "export", "-t", "-s", size, addr, var] => {
+                    hex_arg(size)
+                        && hex_arg(addr)
+                        && (*var == "dtt_a_bootargs" || *var == "dtt_b_bootargs")
+                }
+                // Adds variables to the RAM copy; never `-d`, which clears the environment.
+                ["env", "import", "-t", addr, size] => hex_arg(addr) && hex_arg(size),
+                _ => false,
+            };
+            if !ok {
+                return err(
+                    Code::Refused,
+                    format!("env command not allowed in a boot script: {cmd:?}"),
+                );
+            }
+            bootargs_changed |= w[1] == "import";
         }
         if let Some(rest) = cmd.strip_prefix("setenv ") {
             let var = rest.split_whitespace().next().unwrap_or("");

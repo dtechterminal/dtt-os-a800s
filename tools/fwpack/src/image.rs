@@ -157,10 +157,11 @@ pub fn verify_packed(img: &[u8], i: &Inputs) -> Result<Parsed, String> {
     check_trailer(img)?;
     check_script(&p.script)?;
     check_packtime(&p.script)?;
-    let (env, len) = bootenv::check(&p.script)?;
+    let (env, len) = bootenv::check(&p.script, img)?;
     if &env != i.boot || len != i.slot.len() as u64 {
         return Err("the boot-slot environment is not the one asked for".into());
     }
+    let block = bootenv::env_block(i.boot, len);
     let mut want: Vec<(&str, &[u8])> = vec![
         ("kernel.es", i.kernel),
         ("rootfs.es", i.slot),
@@ -168,6 +169,9 @@ pub fn verify_packed(img: &[u8], i: &Inputs) -> Result<Parsed, String> {
     ];
     if let Some(m) = i.misc {
         want.push(("misc.es", m));
+    }
+    if let Some(b) = &block {
+        want.push((bootenv::ENV_SECTION, b));
     }
     for (name, want) in want {
         if payload(img, &p, name)? != want {
@@ -181,7 +185,7 @@ pub fn verify_packed(img: &[u8], i: &Inputs) -> Result<Parsed, String> {
 }
 
 fn want_len(i: &Inputs) -> usize {
-    3 + usize::from(i.misc.is_some())
+    3 + usize::from(i.misc.is_some()) + usize::from(i.boot.mode() == bootenv::Mode::Ab)
 }
 
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -267,9 +271,10 @@ pub fn check_misc(m: &[u8]) -> Result<(), String> {
 /// The script must write only the allowed partitions and never touch the boot
 /// chain, KEY_CUST, MISC, UBI or the partition table (PLAN §8). Besides the
 /// stock initrd variables it may set `PackTime`, only to the image's own
-/// PackTime (the `#PackTime` header), and the boot-slot variables, only exactly
-/// as [`bootenv::script_lines`] writes them (checked by [`bootenv::check`]). No
-/// line is longer than [`bootenv::LINE_MAX`].
+/// PackTime (the `#PackTime` header), and the boot-slot block, only in the shape
+/// [`bootenv::script_lines`] writes it ([`bootenv::check_shape`]; with the image,
+/// [`bootenv::check`] compares it byte for byte). No line is longer than
+/// [`bootenv::LINE_MAX`] (U-Boot runs at most 511 bytes).
 pub fn check_script(script: &str) -> Result<(), String> {
     let header = header_packtime(script);
     let mut env_lines = false;
@@ -308,7 +313,7 @@ pub fn check_script(script: &str) -> Result<(), String> {
         }
     }
     if env_lines {
-        bootenv::check(script)?;
+        bootenv::check_shape(script)?;
     }
     Ok(())
 }
@@ -362,6 +367,10 @@ pub fn pack(i: &Inputs) -> Result<Vec<u8>, String> {
     }
     parts.push(("customer.es", i.vendor));
     let customer = parts.len() - 1;
+    let block = bootenv::env_block(i.boot, i.slot.len() as u64);
+    if let Some(b) = &block {
+        parts.push((bootenv::ENV_SECTION, b));
+    }
     let mut offsets = Vec::new();
     let mut off = SCRIPT_AREA;
     for (_, d) in &parts {
@@ -410,13 +419,16 @@ pub fn pack(i: &Inputs) -> Result<Vec<u8>, String> {
     // PackTime explicitly, right before saveenv: stock U-Boot has a
     // `setenv PackTime %s` of its own, but where it applies it is unknown, and
     // the owner's camera updated again on the next power-on without this.
-    s += "# File Partition: set_config\n";
-    s += &bootenv::script_lines(i.boot, i.slot.len() as u64);
+    let block_offset = if block.is_some() {
+        offsets[parts.len() - 1]
+    } else {
+        0
+    };
+    s += &bootenv::script_lines(i.boot, i.slot.len() as u64, block_offset);
     s += &format!("setenv PackTime {}\nsaveenv\n", i.packtime);
     s += END_OF_SCRIPT;
     check_script(&s)?;
     check_packtime(&s)?;
-    bootenv::check(&s)?;
     if s.len() > SCRIPT_AREA {
         return Err("script longer than the script area".into());
     }
@@ -430,5 +442,6 @@ pub fn pack(i: &Inputs) -> Result<Vec<u8>, String> {
     let n = img.len();
     let md5 = hex_lower(&Md5::digest(&img));
     img.extend_from_slice(format!(" MYMD5={md5} FILE_SIZE={n}\n").as_bytes());
+    bootenv::check(&s, &img)?;
     Ok(img)
 }

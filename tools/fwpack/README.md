@@ -129,11 +129,18 @@ Those are `fatload` to 0x21000000, `nand erase.part` / `nand write.e` to
 KERNEL, RECOVERY, rootfs, MISC or customer, the three initrd `setenv`s, the
 boot-slot block, `setenv PackTime` to the header's own value, and `saveenv`. It
 also checks that the script ends with `setenv PackTime <header PackTime>` and
-`saveenv`, that no line is longer than 321 bytes (the longest line stock
-2.2.31ww's own script has), and that the boot-slot block is one contiguous run
-right before `setenv PackTime`, equal byte for byte to what `pack` writes for
-the one `nand write.e … rootfs LEN` in the script (either mode). It prints the
-mode and the values. `phase0-host fwcheck` is an independent second check.
+`saveenv`, that no line is longer than 480 bytes, and that the boot-slot block
+is one contiguous run right before `setenv PackTime`, equal byte for byte (with
+its `dtt_env.es` section in `ab` mode) to what `pack` writes for the one
+`nand write.e … rootfs LEN` in the script (either mode). It then measures what
+U-Boot will run on the environment the image leaves, in every trial state, with
+U-Boot 2015.01's parser (`src/uboot.rs`): every script line, boot command and
+expanded `;`-token within 480 bytes (U-Boot refuses 512 or more and cuts a token
+at 511), every slot's kernel command line within 496 bytes (70mai's `bootm`
+copies it into a 516-byte buffer to append ` Acc=0 gsnr=0 upd=0`), also for the
+largest slot. It prints the mode, the values and the lengths
+(`U-Boot limits: ok (longest script line …)`). `phase0-host fwcheck` is an
+independent second check.
 
 ### Boot slots (`--boot-env`)
 
@@ -147,17 +154,27 @@ written:
 - `--boot-env ab` (default): exactly what `dtt-updater arm` writes, for slot A
   of the written length: `dtt_boot_a`, `dtt_boot_b`, `dtt_t_a1..3`,
   `dtt_t_b1..3`, `dtt_t_` (`echo`), `dtt_args` (the stock image's `setenv
-  bootargs` line without `initrd=`, with `mtdparts=` and `ROOTFS_B` in place of
-  `$(mtdparts)`, `panic=5` added; two lines, each within 321 bytes),
-  `dtt_len_a` (the slot length, `0x…`), `dtt_slot=a`, `dtt_try` deleted and the
-  A/B `bootcmd`. The camera is armed: slot packages install from the app.
+  bootargs` line without `initrd=` and the first of two `loglevel=`, with
+  `mtdparts=` and `ROOTFS_B` (sizes in k/m, `bootenv::MTDPARTS`) in place of
+  `$(mtdparts)`, `panic=5` added), `dtt_a_bootargs` (slot A's whole kernel
+  command line: `dtt_args initrd=528M,<length> dtt.slot=a`), `dtt_len_a` (the
+  slot length, `0x…`), `dtt_slot=a`, `dtt_try` deleted and the A/B `bootcmd`.
+  The camera is armed: slot packages install from the app. `dtt_a_bootargs` is
+  about 490 bytes, more than any command U-Boot runs, so these variables are not
+  `setenv` lines: they are a text block in the image's own section `dtt_env.es`
+  (`name=value` lines, `name=` deletes, a NUL), and the script runs
+  `setenv bootcmd '<70mai's>`, `fatload mmc 0 0x21000000 $(SdUpgradeImage)
+  <size> <offset>` and `env import -t 0x21000000 <size>` (no `-d`). If the import
+  does not run, 70mai's `bootcmd` still boots slot A.
 - `--boot-env stock` (recovery): 70mai's own `bootcmd` (reads 0x780000 of
   rootfs, the path every camera booted before A/B), `dtt_len_a`, `dtt_slot=a`,
-  `dtt_try` deleted. The camera is not armed. For a camera on which the A/B boot
-  does not come up.
+  `dtt_try` deleted, as plain `setenv` lines (only commands 70mai's scripts use,
+  no section added). The camera is not armed. For a camera on which the A/B boot
+  does not come up; the board's SD auto-upgrade runs before `bootcmd`, so it
+  works whatever the environment holds.
 
-Both keep `dtt_counter`, `dtt_floor` (anti-rollback), `dtt_len_b` and
-`dtt_stock_bootcmd`. The SD install erases all of `customer` in U-Boot's table,
+Both keep `dtt_counter`, `dtt_floor` (anti-rollback), `dtt_len_b`,
+`dtt_b_bootargs` and `dtt_stock_bootcmd`. The SD install erases all of `customer` in U-Boot's table,
 which includes slot B, so slot B holds nothing until the next slot update.
 Values with `;` or `$` are written as 70mai's script writes its `bootcmd`: with
 an opening quote only, so U-Boot neither splits nor expands them.

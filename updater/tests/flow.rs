@@ -87,12 +87,104 @@ fn arm_writes_our_boot_script_once_and_keeps_the_stock_values() {
     assert_eq!(booted.initrd_source, A_SRC);
     assert_eq!(booted.kernel, "KERNEL");
     assert_eq!(booted.initrd_len, format!("{:#x}", img_a.len()));
-    assert!(booted.bootargs.contains("dtt.slot=a"));
-    assert!(
-        booted
-            .bootargs
-            .contains(&format!("initrd=0x21000000,{:#x}", img_a.len()))
+    // The whole command line comes from dtt_a_bootargs (env export/import), never a command.
+    assert_eq!(booted.bootargs, env["dtt_a_bootargs"]);
+    assert_eq!(
+        booted.bootargs,
+        format!(
+            "{} initrd=528M,{} dtt.slot=a",
+            env["dtt_args"],
+            slots::mem_arg(img_a.len() as u64)
+        )
     );
+    assert!(!env.contains_key("dtt_b_bootargs"), "no slot B yet");
+}
+
+/// Kernel arguments as long as the camera's (stock bootargs 489 bytes with `loglevel=3
+/// loglevel=0` and the 186-byte stock table; vendor tokens replaced by others of the same
+/// length): every U-Boot command stays within its limits and the command line within what the
+/// vendor bootm takes. One byte more than that is refused before anything is written.
+#[test]
+fn camera_length_kernel_arguments_fit_every_u_boot_limit() {
+    let key = test_key(1);
+    let img_a = image(1, 0x40000);
+    let mut cam = Cam::new("arm-long", &key);
+    cam.cmdline = String::new();
+    cam.put_slot_a(&img_a);
+    let mut env = cam.env_vars();
+    env.insert("bootargs".into(), CAMERA_LENGTH_BOOTARGS.into());
+    cam.env.write_vars(&env).unwrap();
+    cam.env.writes = 0;
+    assert_eq!(CAMERA_LENGTH_BOOTARGS.len(), 489);
+    cam.updater()
+        .arm(
+            img_a.len() as u64,
+            &sha(&img_a),
+            Some(ARMED_MTDPARTS),
+            "panic=5",
+        )
+        .unwrap();
+    let env = cam.env_vars();
+    let a = &env["dtt_a_bootargs"];
+    assert_eq!(a.len(), 488, "{a}");
+    assert!(a.contains("loglevel=0") && !a.contains("loglevel=3"));
+    assert!(a.ends_with("panic=5 initrd=528M,256k dtt.slot=a"), "{a}");
+    // The largest slot (0x8C0000, `8960k`) on the camera's arguments: 489 of 496 bytes.
+    let max = slots::slot_bootargs(&cam.layout, &env["dtt_args"], Slot::B, 0x8C_0000).unwrap();
+    assert_eq!(max.len(), 489, "{max}");
+    assert!(max.len() <= slots::BOOTARGS_MAX);
+    for k in [
+        "bootcmd",
+        "dtt_boot_a",
+        "dtt_boot_b",
+        "dtt_t_a3",
+        "dtt_t_b1",
+    ] {
+        assert!(env[k].len() <= slots::SCRIPT_MAX, "{k}: {}", env[k].len());
+    }
+    let (booted, hits) = UBoot::power_on_report(&mut cam.env, &|_| true);
+    assert!(hits.is_empty(), "{hits:?}");
+    assert_eq!(booted.unwrap().bootargs, *a);
+
+    // A vendor token 9 bytes longer: 497 bytes, refused, nothing written.
+    let mut cam = Cam::new("arm-too-long", &key);
+    cam.put_slot_a(&img_a);
+    let mut env = cam.env_vars();
+    env.insert(
+        "bootargs".into(),
+        CAMERA_LENGTH_BOOTARGS.replace("cma=2M", "cma=2M-pad-1234"),
+    );
+    cam.env.write_vars(&env).unwrap();
+    cam.env.writes = 0;
+    let e = cam
+        .updater()
+        .arm(
+            img_a.len() as u64,
+            &sha(&img_a),
+            Some(ARMED_MTDPARTS),
+            "panic=5",
+        )
+        .unwrap_err();
+    assert_eq!(e.code, Code::Refused, "{}", e.message);
+    assert_eq!(cam.env.writes, 0);
+}
+
+/// The old design built bootargs with a `setenv` in the boot command: with the camera's
+/// arguments the token expands past 511 bytes and U-Boot cuts it. The simulator must see that.
+#[test]
+fn the_simulator_catches_a_token_over_u_boot_s_buffer() {
+    let key = test_key(1);
+    let mut cam = Cam::new("long-token", &key);
+    let mut env = cam.env_vars();
+    env.insert("dtt_args".into(), "x".repeat(470));
+    env.insert(
+        "bootcmd".into(),
+        "setenv bootargs ${dtt_args} initrd=0x21000000,${dtt_len_a} dtt.slot=a; bootm 0x22000000"
+            .into(),
+    );
+    cam.env.write_vars(&env).unwrap();
+    let (_, hits) = UBoot::power_on_report(&mut cam.env, &|_| false);
+    assert!(hits.iter().any(|h| h.contains("cut at 511")), "{hits:?}");
 }
 
 #[test]
@@ -526,7 +618,9 @@ fn sd_install(cam: &mut Cam, img_a: &[u8], packtime: &str) {
         img_a.len() as u64,
         None,
         "panic=5 console=ttyS0,115200",
-    ) {
+    )
+    .unwrap()
+    {
         if k == "dtt_stock_bootcmd" {
             continue;
         }

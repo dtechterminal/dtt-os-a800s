@@ -270,7 +270,7 @@ impl Updater<'_> {
             if c.name == SLOT_COMPONENT {
                 let target = status.running.other();
                 let packtime = env.get("PackTime").cloned().unwrap_or_default();
-                self.install_slot(target, &content, &m, packtime)?;
+                self.install_slot(target, &content, &m, packtime, &env)?;
                 progress("restarting", 100);
                 return Ok(Outcome::RebootRequired(target));
             }
@@ -293,8 +293,12 @@ impl Updater<'_> {
         content: &[u8],
         m: &Manifest,
         packtime: String,
+        env: &EnvVars,
     ) -> Result<()> {
         let cfg = self.layout.slot(target).clone();
+        // The trial's variables first: a kernel command line that would not fit fails here,
+        // before the slot is erased.
+        let trial = slots::trial_changes(&self.layout, env, target, content.len() as u64)?;
         let info = self.flash.find(&cfg.partition)?;
         let part = guard::check_writable(&info, &self.layout.writable_partitions())?;
         let len = content.len() as u64;
@@ -321,8 +325,7 @@ impl Updater<'_> {
         // The pending install belongs to this SD install of slot A (boot_check).
         st.packtime = packtime;
         self.state.save(&st)?;
-        self.env
-            .apply(&slots::trial_changes(&self.layout, target, len))
+        self.env.apply(&trial)
     }
 
     fn install_service(
@@ -511,7 +514,7 @@ impl Updater<'_> {
                 "slot A content does not match the given SHA-256",
             );
         }
-        let changes: Vec<_> = slots::arm_changes(&self.layout, &env, slot_a_len, mtdparts, extra)
+        let changes: Vec<_> = slots::arm_changes(&self.layout, &env, slot_a_len, mtdparts, extra)?
             .into_iter()
             .filter(|(k, v)| env.get(k) != v.as_ref())
             .collect();

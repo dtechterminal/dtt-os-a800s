@@ -251,7 +251,7 @@ fn sd_update(o: &Opts, flash: &Path, built: &phase0::Built, r: &mut Report) -> R
         "flash writes: only KERNEL, RECOVERY, rootfs, customer, then the environment",
         &ub.writes.join("\n"),
     );
-    let (env_ok, env_what, diff) = sd_env_check(&env0, &ub.env, &p.script);
+    let (env_ok, env_what, diff) = sd_env_check(&env0, &ub.env, &p.script, &img);
     r.check(
         env_ok,
         &format!(

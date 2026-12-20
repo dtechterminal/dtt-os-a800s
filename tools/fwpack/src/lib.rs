@@ -11,4 +11,5 @@ pub mod sdset;
 pub mod sqfs;
 pub mod synth;
 pub mod tree;
+pub mod uboot;
 pub mod vendor;

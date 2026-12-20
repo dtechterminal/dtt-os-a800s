@@ -430,6 +430,7 @@ fn arm_changes(len: u64) -> Vec<(String, Option<String>)> {
         Some(fwpack::bootenv::MTDPARTS),
         fwpack::bootenv::EXTRA_ARGS,
     )
+    .unwrap()
 }
 
 /// An armed camera that runs slot B (confirmed), with a trial of A pending and the
@@ -437,11 +438,13 @@ fn arm_changes(len: u64) -> Vec<(String, Option<String>)> {
 fn armed_on_b(f: &Nand) -> EnvVars {
     let mut env = camera_env();
     apply(&mut env, &arm_changes(0x3000));
+    let b_args = format!("{} initrd=528M,16k dtt.slot=b", env["dtt_args"]);
     apply(
         &mut env,
         &[
             ("dtt_slot".into(), Some("b".into())),
             ("dtt_len_b".into(), Some("0x4000".into())),
+            ("dtt_b_bootargs".into(), Some(b_args)),
             ("dtt_try".into(), Some("a2".into())),
             ("dtt_counter".into(), Some("10200".into())),
             ("dtt_floor".into(), Some("10100".into())),
@@ -495,6 +498,7 @@ fn sd_install_resets_an_armed_camera_to_slot_a() {
         "dtt_counter",
         "dtt_floor",
         "dtt_len_b",
+        "dtt_b_bootargs",
         "dtt_stock_bootcmd",
         "bootargs",
         "mtdparts",
@@ -517,7 +521,8 @@ fn sd_install_resets_an_armed_camera_to_slot_a() {
     assert_eq!(b.initrd.len(), 0x5800);
     assert!(b.bootargs.contains("dtt.slot=a") && b.bootargs.contains("(ROOTFS_B)"));
     assert!(
-        b.bootargs.ends_with("initrd=0x21000000,0x5800 dtt.slot=a"),
+        b.bootargs
+            .ends_with("initrd=528M,22k dtt.slot=a Acc=0 gsnr=0 upd=0"),
         "{}",
         b.bootargs
     );
@@ -582,10 +587,8 @@ fn after_an_sd_reset_a_failed_trial_of_b_falls_back_to_a() {
     f.erase_range(0x4EE0000, 0x900000).unwrap();
     f.write_skip_bad(0x4EE0000, 0x57E0000, &b).unwrap();
     let mut env = UBoot::power_on(&f).unwrap().env;
-    apply(
-        &mut env,
-        &slots::trial_changes(&layout(), Slot::B, b.len() as u64),
-    );
+    let trial = slots::trial_changes(&layout(), &env, Slot::B, b.len() as u64).unwrap();
+    apply(&mut env, &trial);
     save(&f, &env);
     for left in ["b2", "b1", ""] {
         let mut u = UBoot::power_on(&f).unwrap();
@@ -621,4 +624,91 @@ fn sd_install_leaves_slot_b_erased_and_slot_a_first() {
     sd_install(&f, &image_with("20261220130000", &a, &ab()));
     assert_eq!(f.read(0x4EE0000, 16).unwrap(), [0xFF; 16]);
     assert_boots_slot_a(&f, &a);
+}
+
+/// The camera's real lengths (a 489-byte `bootargs`, updater/tests/common
+/// `CAMERA_LENGTH_BOOTARGS`): the SD install and every boot path stay within U-Boot's
+/// 512-byte command buffer and 70mai's 516-byte `bootm` buffer.
+#[test]
+fn camera_length_arguments_fit_u_boot() {
+    const ARGS: &str = "ubi.mtd=UBI,2048 rootfstype=ramfs initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 \
+        vendor_00=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa vendor_01=bbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+        vendor_02=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc \
+        vendor_03=ddddddddddd cma=2M loglevel=3 loglevel=0 $(mtdparts)";
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    let mut env = camera_env();
+    let stock = ARGS.replace("$(mtdparts)", CAMERA);
+    env.insert("bootargs".into(), stock.clone());
+    save(&f, &env);
+    let boot = fwpack::bootenv::BootEnv::Ab {
+        dtt_args: fwpack::bootenv::dtt_args(ARGS).unwrap(),
+    };
+    let a = slot_image(0x4bd000, 1);
+    sd_install(&f, &image_with("20261221100000", &a, &boot));
+    let mut u = UBoot::power_on(&f).unwrap();
+    let b = u.boot().unwrap().unwrap();
+    assert!(u.limits.is_empty(), "{:?}", u.limits);
+    // The kernel gets dtt_a_bootargs (489 bytes) and what 70mai's bootm appends: 508,
+    // the length /proc/cmdline has on stock firmware.
+    assert_eq!(b.bootargs.len(), 508, "{}", b.bootargs);
+    assert_eq!(b.initrd.len(), 0x4bd000);
+    assert!(b.initrd.starts_with(&a));
+    // The trial of B through the updater's own variables, at the largest slot.
+    let mut env = UBoot::power_on(&f).unwrap().env;
+    let big = slot_image(0x8C0000, 2);
+    f.erase_range(0x4EE0000, 0x900000).unwrap();
+    f.write_skip_bad(0x4EE0000, 0x57E0000, &big).unwrap();
+    let trial = slots::trial_changes(&layout(), &env, Slot::B, big.len() as u64).unwrap();
+    apply(&mut env, &trial);
+    save(&f, &env);
+    let mut u = UBoot::power_on(&f).unwrap();
+    let bt = u.boot().unwrap().unwrap();
+    assert!(
+        bt.bootargs.contains("initrd=528M,8960k dtt.slot=b"),
+        "{}",
+        bt.bootargs
+    );
+    assert_eq!(bt.initrd.len(), 0x8C0000);
+}
+
+/// The model fails where the camera would: a token past 511 bytes once expanded (the old
+/// `setenv bootargs ${dtt_args} initrd=… dtt.slot=a`), a `run` of 512 bytes or more, and
+/// `bootargs` longer than 70mai's `bootm` copies.
+#[test]
+fn the_model_enforces_u_boot_s_limits() {
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    let k = uimage(&[0xAB; 5000]);
+    f.write_skip_bad(0x3C0000, 0x7C0000, &k).unwrap();
+    let long = "x".repeat(460);
+    let boot = "nand read.e 0x22000000 KERNEL 0x240000; bootm 0x22000000";
+    let cases = [
+        (
+            format!("setenv bootargs ${{dtt_args}} initrd=0x21000000,0x8c0000 dtt.slot=a; {boot}"),
+            None,
+        ),
+        (format!("echo {}", "y".repeat(520)), None),
+        (boot.to_string(), Some("z".repeat(497))),
+    ];
+    for (i, (case, bootargs)) in cases.iter().enumerate() {
+        let mut env = camera_env();
+        env.insert("dtt_args".into(), long.clone());
+        env.insert("dtt_x".into(), case.clone());
+        env.insert("bootcmd".into(), "run dtt_x".into());
+        if let Some(b) = bootargs {
+            env.insert("bootargs".into(), b.clone());
+        }
+        save(&f, &env);
+        let mut u = UBoot::power_on(&f).unwrap();
+        let e = u.boot().unwrap_err();
+        assert!(e.contains("U-Boot length limits"), "case {i}: {e}");
+    }
+    // 496 bytes boot.
+    let mut env = camera_env();
+    env.insert("bootargs".into(), "z".repeat(496));
+    env.insert("bootcmd".into(), boot.into());
+    save(&f, &env);
+    let mut u = UBoot::power_on(&f).unwrap();
+    assert!(u.boot().unwrap().is_some(), "{:?}", u.log);
 }

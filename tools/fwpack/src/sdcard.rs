@@ -118,10 +118,10 @@ pub fn check_ours(img: &[u8]) -> Result<Parsed, String> {
     image::check_trailer(img)?;
     image::check_script(&p.script)?;
     image::check_packtime(&p.script)?;
-    bootenv::check(&p.script)?;
+    bootenv::check(&p.script, img)?;
     for line in p.script.lines().map(str::trim) {
-        // The boot-slot lines are compared byte for byte by bootenv::check; they only
-        // read flash at boot, and `dtt_args` names every partition in its mtdparts.
+        // The boot-slot lines and block are compared byte for byte by bootenv::check; they
+        // only read flash at boot, and `dtt_args` names every partition in its mtdparts.
         if line.starts_with('#') || line.starts_with('%') || bootenv::is_env_line(line) {
             continue;
         }

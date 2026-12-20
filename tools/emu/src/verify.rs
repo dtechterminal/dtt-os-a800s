@@ -109,9 +109,14 @@ pub(crate) fn env_diff(a: &EnvVars, b: &EnvVars) -> Vec<String> {
 /// variables, and the boot-slot variables (fwpack `bootenv`), each set to exactly the value
 /// the image's script writes. bootargs and mtdparts are kept. Returns (ok, what the image
 /// leaves, the differences).
-pub(crate) fn sd_env_check(env0: &EnvVars, env1: &EnvVars, script: &str) -> (bool, String, String) {
+pub(crate) fn sd_env_check(
+    env0: &EnvVars,
+    env1: &EnvVars,
+    script: &str,
+    img: &[u8],
+) -> (bool, String, String) {
     let diff = env_diff(env0, env1);
-    let (env, len) = match fwpack::bootenv::check(script) {
+    let (env, len) = match fwpack::bootenv::check(script, img) {
         Ok(x) => x,
         Err(e) => return (false, "no boot-slot environment".into(), e),
     };
@@ -674,7 +679,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         &ub.writes.join("\n"),
     );
     let env1 = ub.env.clone();
-    let (env_ok, env_what, diff) = sd_env_check(&env0, &env1, &parsed.script);
+    let (env_ok, env_what, diff) = sd_env_check(&env0, &env1, &parsed.script, &img);
     r.check(
         env_ok,
         &format!(
@@ -683,7 +688,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         &diff,
     );
     // An A/B image arms the camera: the first boot already runs our boot script.
-    let ab = fwpack::bootenv::check(&parsed.script)
+    let ab = fwpack::bootenv::check(&parsed.script, &img)
         .is_ok_and(|(e, _)| e.mode() == fwpack::bootenv::Mode::Ab);
     drop(ub);
     // What ENV0 holds, not U-Boot's RAM copy: the next power-on reads this.

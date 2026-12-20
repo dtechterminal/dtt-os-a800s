@@ -209,8 +209,23 @@ fn cmd_check(path: &str) -> Result<(), String> {
         "script saves PackTime {} before saveenv: ok (the next power-on does not update again)",
         p.packtime
     );
-    let (env, len) = bootenv::check(&p.script)?;
+    let (env, len) = bootenv::check(&p.script, &img)?;
     print_boot_env(&env, len, "script sets");
+    let ((line, token, args), _) = bootenv::limits(&p.script, &env, len);
+    println!(
+        "U-Boot limits: ok (longest script line {line}, longest boot command or expanded token {token}, of {}; kernel command line {}{})",
+        fwpack::uboot::TOKEN_MAX,
+        if args > 0 {
+            format!("{args} of {}", fwpack::uboot::VENDOR_BOOTARGS_MAX)
+        } else {
+            "70mai's".into()
+        },
+        if args > 0 {
+            ", with the largest slot"
+        } else {
+            ""
+        }
+    );
     if let Ok(m) = image::payload(&img, &p, "misc.es") {
         image::check_misc(m)?;
         println!("MISC littlefs: ok, config.ini and its boot logo present");
@@ -244,8 +259,14 @@ fn print_boot_env(env: &BootEnv, len: u64, what: &str) {
         println!(
             "  dtt_boot_a, dtt_boot_b, dtt_t_, dtt_t_a1..3, dtt_t_b1..3 as `dtt-updater boot-script`"
         );
+        println!(
+            "  (set by `env import -t` of section {}; 70mai's bootcmd is set first, for if the import does not run)",
+            bootenv::ENV_SECTION
+        );
     }
-    println!("  kept: dtt_counter, dtt_floor, dtt_len_b, dtt_stock_bootcmd, bootargs, mtdparts");
+    println!(
+        "  kept: dtt_counter, dtt_floor, dtt_len_b, dtt_b_bootargs, dtt_stock_bootcmd, bootargs, mtdparts"
+    );
 }
 
 fn cmd_pack(args: &[String]) -> Result<(), String> {
