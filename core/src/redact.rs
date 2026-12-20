@@ -1245,7 +1245,12 @@ mod tests {
 
     #[test]
     fn private_key_blocks() {
-        let pem = "before\n-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIJ+abc\n-----END PRIVATE KEY-----\nafter";
+        // Put together at run time, so secret scanners don't take the fixture for a key.
+        let (dash, label) = ("-----", ["PRIVATE", "KEY"].join(" "));
+        let pem = format!(
+            "before\n{dash}BEGIN {label}{dash}\nnot-a-real-key\n{dash}END {label}{dash}\nafter"
+        );
+        let pem = pem.as_str();
         assert_eq!(r(pem), format!("before\n{PRIVATE_KEY}\nafter"));
         let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
         assert_eq!(r(cert), cert);
