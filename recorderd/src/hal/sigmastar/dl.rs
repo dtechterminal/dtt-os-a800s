@@ -132,7 +132,7 @@ impl Libs {
         if !mi_libraries_allowed() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "this subcommand does not load the MI libraries (only run, mi-probe, hw-test and ab-test do)",
+                "this subcommand does not load the MI libraries (only run, mi-probe, rear-probe, hw-test and ab-test do)",
             ));
         }
         // SAFETY: a C string literal; libm's constructors are the C library's own.

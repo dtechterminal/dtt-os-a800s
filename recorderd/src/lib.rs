@@ -10,6 +10,7 @@
 //! - [`perfcard`]: the performance card burned into the front video, from perfd's feed.
 //! - [`policy`]: heat-step encoder rates under D18 (the rear camera never turns off on its own).
 //! - [`engine`], [`runner`]: the recorder state machine and what drives it.
+//! - [`presence`]: whether a rear camera is on the cable (CAMERA-ISSUES R19).
 //! - [`live`], [`ipc`]: live view and the local socket camweb uses.
 //! - `crypto` (feature `encryption`): the S7 prototype.
 //! - [`abcrops`]: side-by-side crops for the picture A/B harness (Mac side).
@@ -34,6 +35,7 @@ pub mod mp4;
 pub mod perfcard;
 pub mod policy;
 pub mod powerd;
+pub mod presence;
 pub mod recovery;
 pub mod runner;
 pub mod settings;

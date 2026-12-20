@@ -46,6 +46,9 @@ fn usage() -> ExitCode {
          call        one framed socket request, response JSON to stdout, a binary body to\n\
                      --out FILE: --socket PATH '{{\"op\":\"status\"}}' [--out FILE]\n\
          mi-probe    (sigmastar builds) read-only check of the MI structures: [--lib DIR]\n\
+         rear-probe  (sigmastar builds) read-only rear presence signals every 500 ms, one\n\
+                     JSON line each, beside the running recorder: [--seconds N] [--every-ms N]\n\
+                     [--i2c BUS[:ADDR]|scan] [--vif] [--sys-init] [--lib DIR]\n\
          hw-test     (sigmastar builds) bench capture of every stream, cardv stopped:\n\
                      [--seconds N] [--out DIR] [--no-iq]\n\
          ab-test     (sigmastar builds) picture A/B clips, cardv stopped:\n\
@@ -100,7 +103,10 @@ fn main() -> ExitCode {
     // reach into the running media stack (README "Client subcommands"). Every other
     // subcommand (`call`, `verify-log`, `recover`, usage) fails rather than load them.
     #[cfg(feature = "sigmastar")]
-    if matches!(cmd.as_str(), "run" | "mi-probe" | "hw-test" | "ab-test") {
+    if matches!(
+        cmd.as_str(),
+        "run" | "mi-probe" | "rear-probe" | "hw-test" | "ab-test"
+    ) {
         recorderd::hal::sigmastar::dl::allow_mi_libraries();
     }
     let res = match cmd.as_str() {
@@ -122,6 +128,34 @@ fn main() -> ExitCode {
                 a.0.iter().any(|x| x == "--sys-init"),
             )
             .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
+        }
+        #[cfg(feature = "sigmastar")]
+        "rear-probe" => {
+            use recorderd::hal::sigmastar::{dl, rearprobe};
+            let lib = a
+                .value("--lib")
+                .unwrap_or_else(|| dl::DEFAULT_LIB_DIR.into());
+            let i2c = match a.value("--i2c").map(|v| rearprobe::parse_i2c(&v)) {
+                None => Ok(None),
+                Some(Ok(x)) => Ok(Some(x)),
+                Some(Err(e)) => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)),
+            };
+            recorderd::sys::install_stop_signals();
+            i2c.and_then(|i2c| {
+                rearprobe::run(
+                    std::path::Path::new(&lib),
+                    &rearprobe::Opts {
+                        seconds: a.value("--seconds").and_then(|s| s.parse().ok()),
+                        every_ms: a
+                            .value("--every-ms")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(500),
+                        i2c,
+                        vif: a.0.iter().any(|x| x == "--vif"),
+                        sys_init: a.0.iter().any(|x| x == "--sys-init"),
+                    },
+                )
+            })
         }
         "ab-crops" => {
             let dir = PathBuf::from(a.value("--in").unwrap_or_else(|| ".".into()));
@@ -469,6 +503,16 @@ mod camera {
         start_media_feeds(video, None, &tx);
         let fps = f64::from(backend.config().front.main.fps);
         let dyn_clock: Arc<dyn Clock> = clock.clone();
+        // Rear presence (CAMERA-ISSUES R19): the decoder's status every 500 ms, queued from
+        // the bring-up on like the media, so the first read comes before the first rear frames.
+        if let Err(e) = recorderd::presence::spawn_poller(
+            Box::new(backend.rear_signal()),
+            tx.clone(),
+            dyn_clock.clone(),
+            &recorderd::sys::STOP,
+        ) {
+            eprintln!("recorderd: rear presence thread: {e} (the rear records whatever it shows)");
+        }
         let t_mic = Instant::now();
         // The microphone, started by the backend before the video (CAMERA-ISSUES R9): a
         // failure records without sound (the `audio` setting still decides whether a started
@@ -631,6 +675,15 @@ mod camera {
                     None
                 }
             };
+            // recorderd's own prompts (rear_lost, rear_back) go to the same speaker.
+            if let Some(sp) = &speaker {
+                let shared = engine.shared.clone();
+                engine.set_prompter(Box::new(recorderd::speaker::PackPrompter::new(
+                    sp.clone(),
+                    recorderd::speaker::default_packs(),
+                    move || shared.speaker_volume.load(Ordering::Relaxed),
+                )));
+            }
             let shared = engine.shared.clone();
             if let Err(e) = recorderd::speaker::serve(
                 &PathBuf::from(&p),

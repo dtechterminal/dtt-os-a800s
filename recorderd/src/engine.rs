@@ -39,6 +39,7 @@ use crate::incident::{
 };
 use crate::live::{LiveAu, LiveHub};
 use crate::mp4::write::{HevcEntry, hevc_sample};
+use crate::presence::{Change, Presence, PresenceConfig, Prompter, Rear};
 use crate::settings::Settings;
 use crate::storage::{FLOOR_BYTES, LatencyMonitor, LoopPolicy};
 use crate::timefmt::{rfc3339_us, unix_to_local};
@@ -59,6 +60,8 @@ pub enum Input {
     Tick(u64),
     /// Heat step from powerd (0–3).
     Heat(u64, u8),
+    /// The rear decoder's status word, polled ([`crate::presence`]; `None`: the read failed).
+    RearSignal(u64, Option<u32>),
     /// A socket command and where to send the reply.
     Command(Command, mpsc::Sender<Value>),
 }
@@ -217,6 +220,8 @@ pub struct Shared {
     pub recording: AtomicBool,
     /// The `speaker_volume` setting (0 = off), for the audio socket ([`crate::speaker`]).
     pub speaker_volume: AtomicU32,
+    /// No rear camera on the cable ([`crate::presence`]): rear stills are refused.
+    pub rear_absent: AtomicBool,
 }
 
 /// Engine configuration.
@@ -463,6 +468,10 @@ pub struct Engine {
     video_layout: Option<VideoLayout>,
     /// The background card recovery still running ([`Config::background_recovery`]).
     recovery: Option<PendingRecovery>,
+    /// Whether a rear camera is on the cable ([`crate::presence`]).
+    rear: Presence,
+    /// Voice prompts (`rear_lost`, `rear_back`); none in tests by default.
+    prompter: Option<Box<dyn Prompter>>,
     /// Counters.
     pub counters: Counters,
 }
@@ -603,6 +612,8 @@ impl Engine {
             gps_sets: 0,
             video_layout: None,
             recovery: None,
+            rear: Presence::default(),
+            prompter: None,
             counters: Counters::default(),
             cfg,
         };
@@ -638,6 +649,21 @@ impl Engine {
     /// The display's video layer (shell's `video` command); none in tests by default.
     pub fn set_video_out(&mut self, out: Box<dyn VideoOut>) {
         self.video_out = Some(out);
+    }
+
+    /// Rear presence debounce times and picture guard ([`crate::presence`]; tests).
+    pub fn set_rear_presence(&mut self, cfg: PresenceConfig) {
+        self.rear = Presence::new(cfg);
+    }
+
+    /// Where the voice prompts go.
+    pub fn set_prompter(&mut self, p: Box<dyn Prompter>) {
+        self.prompter = Some(p);
+    }
+
+    /// Whether a rear camera is on the cable.
+    pub fn rear_presence(&self) -> Rear {
+        self.rear.state()
     }
 
     /// A file to create when the first main clip opens: the supervisor's "recording" gate
@@ -900,6 +926,17 @@ impl Engine {
                 self.now = self.now.max(t);
                 self.set_heat(step);
             }
+            Input::RearSignal(t, status) => {
+                self.now = self.now.max(t);
+                let recorded = self.rear.records();
+                let change = self.rear.sample(self.now, status);
+                if recorded && !self.rear.records() {
+                    self.close_rear();
+                }
+                if let Some(c) = change {
+                    self.rear_changed(c);
+                }
+            }
             Input::Command(c, reply) => {
                 let v = self.command(c);
                 let _ = reply.send(v);
@@ -1063,8 +1100,65 @@ impl Engine {
         }
     }
 
+    // ---- rear presence (crate::presence) ----------------------------------------------
+
+    /// Closes the rear files (complete and synced, as at a fault): the camera went, or the
+    /// first decision is pending. The pipeline keeps running.
+    fn close_rear(&mut self) {
+        for s in [StreamId::REAR_MAIN, StreamId::REAR_LOW] {
+            if let Some(cw) = self.writers.get_mut(&s).and_then(|w| w.cw.take()) {
+                self.close_writer(s, cw);
+            }
+        }
+    }
+
+    /// A rear presence decision. Not connected: no rear file opens (the open one was closed
+    /// when the frames stopped counting) and the status says `absent`. Connected: the rear
+    /// joins the open clip set at its next key frame if it has no file in it yet; otherwise a
+    /// new set starts at the front's next key frame, as a stream back from a fault does (one
+    /// file per stream and set).
+    fn rear_changed(&mut self, c: Change) {
+        eprintln!(
+            "recorderd: rear camera {} (was {}): decoder status {}, rear stream {} B/s{}",
+            c.to.name(),
+            c.from.name(),
+            c.status,
+            c.bytes_per_s,
+            if c.by_picture {
+                "; connected by its picture, not the status"
+            } else {
+                ""
+            }
+        );
+        self.shared
+            .rear_absent
+            .store(c.to == Rear::NotConnected, Ordering::Relaxed);
+        self.activity(
+            "camera",
+            "recorderd",
+            json!({"camera": "rear", "state": c.to.name(), "decoder_status": c.status,
+                   "bytes_per_s": c.bytes_per_s, "by_picture": c.by_picture}),
+        );
+        if c.to == Rear::Connected {
+            let in_set = self.sets.back().is_some_and(|s| {
+                s.end_us.is_none() && s.files.iter().any(|f| f.stream.camera == Camera::Rear)
+            });
+            if in_set {
+                self.force_rotate = true;
+            }
+        }
+        if let Some(id) = self.rear.prompt(&c, self.now)
+            && let Some(p) = self.prompter.as_mut()
+        {
+            p.say(id);
+        }
+    }
+
     fn on_video(&mut self, au: AccessUnit) {
         self.last_au.insert(au.stream, au.pts_us);
+        if au.stream == StreamId::REAR_MAIN {
+            self.rear.note_bytes(au.data.len());
+        }
         if let Some(f) = self.faults.remove(&au.stream) {
             let lost_s = (au.pts_us.saturating_sub(f.since_us)) as f64 / 1e6;
             self.activity(
@@ -1102,6 +1196,11 @@ impl Engine {
             );
         }
         if !self.recording || !self.sd_present {
+            return;
+        }
+        // No rear camera on the cable (or not decided yet): its frames are the decoder's
+        // no-signal picture, nothing to record (crate::presence).
+        if au.stream.camera == Camera::Rear && !self.rear.records() {
             return;
         }
         if au.stream == self.leader() && au.key {
@@ -2129,8 +2228,15 @@ impl Engine {
                 camera: cam,
                 kind: StreamKind::Main,
             });
+            let unplugged = cam == Camera::Rear && self.rear.state() == Rear::NotConnected;
             let sec = match main {
+                // Not configured, or nothing on the cable: the API's `absent` ("not
+                // connected" on the screen and in the app).
                 None => CameraSection {
+                    state: Some("absent".into()),
+                    ..CameraSection::default()
+                },
+                Some(_) if unplugged => CameraSection {
                     state: Some("absent".into()),
                     ..CameraSection::default()
                 },
@@ -2680,7 +2786,8 @@ impl Engine {
                     if !self.writers.contains_key(&StreamId {
                         camera: cam,
                         kind: StreamKind::Main,
-                    }) {
+                    }) || (cam == Camera::Rear && !self.rear.records())
+                    {
                         continue;
                     }
                     let Ok(jpg) = self.jpeg.lock().expect("jpeg").encode(cam, JpegSize::Photo)

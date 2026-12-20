@@ -308,6 +308,99 @@ pub fn serve(
     Ok(())
 }
 
+/// The voice packs recorderd's own prompts come from, first found first (docs/CONTRACTS.md
+/// "Voice prompts"): the one the app installed (camweb's data directory), then the built-in.
+pub fn default_packs() -> Vec<std::path::PathBuf> {
+    vec![
+        "/data/camweb/voice/active.dttvoice".into(),
+        "/customer/.dtt/voice/en.dttvoice".into(),
+    ]
+}
+
+/// recorderd's own prompts ([`crate::presence::Prompter`]): the clip from the first voice pack
+/// that has it, through the speaker at the `speaker_volume` setting (0 = off: nothing plays).
+/// The pack is read on a thread of its own when a prompt is due (at most a few a minute), so
+/// the engine never waits on the flash. A pack that is missing or damaged, a full queue or no
+/// such clip is logged and the prompt dropped; recording is never touched.
+pub struct PackPrompter {
+    speaker: Speaker,
+    packs: Arc<Vec<std::path::PathBuf>>,
+    volume: Arc<dyn Fn() -> u32 + Send + Sync>,
+}
+
+impl PackPrompter {
+    /// Prompts through `speaker` from `packs`, at `volume()` (1–100, 0 = off).
+    pub fn new(
+        speaker: Speaker,
+        packs: Vec<std::path::PathBuf>,
+        volume: impl Fn() -> u32 + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            speaker,
+            packs: Arc::new(packs),
+            volume: Arc::new(volume),
+        }
+    }
+
+    /// The decoded clip `id` from the first pack that has it.
+    fn clip(packs: &[std::path::PathBuf], id: &str) -> Result<Vec<i16>, String> {
+        let mut why = Vec::new();
+        for p in packs {
+            let bytes = match std::fs::read(p) {
+                Ok(b) if b.len() <= dtt_core::voicepack::MAX_PACK_BYTES => b,
+                Ok(b) => {
+                    why.push(format!("{}: {} bytes", p.display(), b.len()));
+                    continue;
+                }
+                Err(e) => {
+                    why.push(format!("{}: {e}", p.display()));
+                    continue;
+                }
+            };
+            let pack = match dtt_core::voicepack::parse(&bytes) {
+                Ok(pk) => pk,
+                Err(e) => {
+                    why.push(format!("{}: {}", p.display(), e.reason()));
+                    continue;
+                }
+            };
+            match pack.clip(&bytes, id) {
+                Some(wav) => return dtt_core::voicepack::decode_clip(wav),
+                None => why.push(format!("{}: no clip {id}", p.display())),
+            }
+        }
+        Err(why.join("; "))
+    }
+}
+
+impl crate::presence::Prompter for PackPrompter {
+    fn say(&mut self, id: &str) {
+        let volume = (self.volume)();
+        if volume == 0 {
+            eprintln!("recorderd: prompt {id}: speaker off");
+            return;
+        }
+        let (speaker, packs, owned) = (self.speaker.clone(), self.packs.clone(), id.to_owned());
+        let spawned = std::thread::Builder::new()
+            .name("prompt".into())
+            .spawn(move || {
+                let id = owned;
+                let r = Self::clip(&packs, &id).and_then(|pcm| {
+                    speaker
+                        .enqueue(pcm, volume_db(volume.min(100)))
+                        .map_err(|(code, m)| format!("{code}: {m}"))
+                });
+                match r {
+                    Ok(()) => eprintln!("recorderd: prompt {id} at volume {volume}"),
+                    Err(e) => eprintln!("recorderd: prompt {id} not played: {e}"),
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("recorderd: prompt {id}: {e}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,6 +487,40 @@ mod tests {
         handle(&mut d, speaker, setting).unwrap();
         assert_eq!(d.output.last(), Some(&b'\n'), "one line");
         serde_json::from_slice(&d.output).unwrap()
+    }
+
+    /// The rear prompts come from the first pack that has them, at the speaker setting; with
+    /// the speaker off nothing plays.
+    #[test]
+    fn rear_prompts_play_from_the_voice_pack() {
+        use crate::presence::Prompter as _;
+        let dir = std::env::temp_dir().join(format!("rd-prompt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pack = dir.join("en.dttvoice");
+        std::fs::write(
+            &pack,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../voice/packs/en.dttvoice"
+            )),
+        )
+        .unwrap();
+        let (s, played, go) = gate();
+        let level = Arc::new(std::sync::atomic::AtomicU32::new(70));
+        let l = level.clone();
+        let mut p = PackPrompter::new(s, vec![dir.join("missing.dttvoice"), pack], move || {
+            l.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        p.say("rear_lost");
+        let (len, db) = played.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(len > 8000, "a spoken clip, {len} samples");
+        assert_eq!(db, -10);
+        go.send(()).unwrap();
+        level.store(0, std::sync::atomic::Ordering::Relaxed);
+        p.say("rear_back");
+        assert!(played.recv_timeout(Duration::from_millis(300)).is_err());
+        assert!(PackPrompter::clip(&[dir.join("missing.dttvoice")], "rear_back").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

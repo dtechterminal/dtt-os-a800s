@@ -43,6 +43,8 @@ recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--
                                                           # bench capture of every stream
 recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S] [--seconds N]
 recorderd mi-probe [--sys-init]                           # read-only MI structure check
+recorderd rear-probe [--seconds N] [--i2c BUS[:ADDR]|scan] [--vif]
+                                                          # read-only rear presence signals
 ```
 
 The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the paths; default
@@ -53,6 +55,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 |---|---|
 | `tests/power_cut.rs` | A clip cut at every byte of the init segment, at every box boundary and 1–15 bytes either side, at every box midpoint and at 200 random offsets (AAC, PCM, and hev1 video-only variants) is repaired to exactly the last complete fragment, parses cleanly, and ffprobe decodes every kept frame. Zero-filled tails (FAT size updated before data) are cut. An Event clip cut mid-fragment by a power loss gets its Incident manifest completed from the journal at the next start; dtt-core's verifier accepts it. |
 | `tests/d18_rear.rs` | D18: rear signal loss is a reported fault (event, activity log, `cameras.rear.state = no_signal`, channel restarts every 5 s) that recovers by itself while the front keeps recording; heat steps 0–3 and parking set both channels, the rear never below 15 fps or 0 bit/s; only a whole-camera stop stops the rear, and no setting or command switches it off. |
+| `tests/rear_presence.rs` | R19: with no rear camera on the cable no rear clip is written and the rear is `absent`; unplugged, the rear clip closes after 2 s (a 1 s glitch changes nothing), stills are refused, `rear_lost` is said once, and the rear comes back with a new clip set about 1 s after the decoder locks (`rear_back`); a camera plugged in later joins the open set; a rear picture records whatever the status says (guard); with no status reads the rear records as before. No fault, no restart, no error event. |
 | `tests/e2e_sim.rs` | Loop recording with audio, impact → Event, Mark this moment, Not an event, thumbnails, GPS log lines, signed manifests verified with the device key, events on the bus, activity log verified, tampering detected. |
 | `tests/loop_storage.rs` | Oldest-first deletion keeps the 64 MB floor and never touches Event clips; a card with only protected clips left stops recording with `loop_ok: false` and a `low_space` event; a slow card shows in `write_latency_ms`, `sd.state: slow` and a `slow_writes` event. |
 | `tests/ipc.rs` | The reference client for camweb (framed mode: hello, status, subscribe, live view assembled into an fMP4 that ffprobe plays, stills with ETags, settings, mark, delete of an open file, heat) and for shell (line mode). |
@@ -74,11 +77,12 @@ costs no frames (CAMERA-ISSUES R12).
 | hasher (`incident.rs`) | catch-up hashing of fragments written before an impact, whole-file hashes, manifest signing; best-effort 7 I/O priority |
 | socket (`ipc.rs`) | one thread per connection (max 16); live view from `live.rs` (GOP cache, at most 4 viewers per camera) |
 | powerd client (`powerd.rs`) | heat steps, parking and ACC from powerd; the shutdown handshake |
+| rear presence (`presence.rs`) | every 500 ms, the rear decoder's status word (`MI_SNR_GetAnadecSrcAttr`, one I2C read in the driver) into the queue |
 
 Modules: `hal` (traits, `sim`, `sigmastar` stub) · `h265` (NAL, parameter sets, SPS) · `mp4`
 (write/parse fMP4) · `clip` (one file) · `recovery` · `storage` (names, sets, loop, latency) ·
 `incident` · `activity` · `gps` · `gsensor` · `settings` · `policy` (D18 rates) · `identity` ·
-`live` · `ipc` · `powerd` · `runner` · `simulation` · `sys` (fsync, ioprio, statvfs) · `crypto`
+`live` · `ipc` · `powerd` · `presence` (rear camera on the cable) · `runner` · `simulation` · `sys` (fsync, ioprio, statvfs) · `crypto`
 (S7, feature) · `timefmt`.
 
 ### HAL
@@ -256,6 +260,47 @@ queued or dropped, so an engine that falls behind is not taken for a silent enco
 A whole-camera stop (owner `record_stop`, power
 loss, powerd's shutdown, card full) stops front and rear together.
 
+### Rear camera on the cable (CAMERA-ISSUES R19)
+
+D18 is about a connected camera. With no camera on the cable there is nothing to record: the
+TP9950 still sends a uniform dark frame at 25 fps, which recorderd used to write as rear clips
+for ever. `presence.rs` decides whether a camera is there, the way stock cardv does
+(`vifDetectTask`, from its disassembly and the vendor `tp9950_MIPI.ko`, read offline):
+
+- **Signal.** `MI_SNR_GetAnadecSrcAttr(pad 1, plane 0, ..)`, word 0. The tp9950 driver
+  (`pCus_BT656_GetSrcAttr`) reads TP9950 register 0x01: video loss (bit 7) → 1, both lock bits
+  (6 and 5) → 2, neither after three reads 40 ms apart → 1, I2C failure → 0. Nothing else in
+  the structure is written. Right after the bring-up the decoder has not locked yet, so the
+  single read logged there (`rear MI_SNR_GetAnadecSrcAttr = 0x0: 00000001 …`) is 1 with and
+  without a camera.
+- **Polling.** A thread reads it every 500 ms (cardv: 300 ms) into the engine queue, from the
+  bring-up on (before the engine opens, so the first read comes before the first rear frame).
+  It holds the backend's rear lock, so a rear restart (D18 fault path) is never asked mid-way.
+- **Debounce.** Connected after 1 s of status 2 (cardv: five more reads over 0.5 s); not
+  connected after 2 s of anything else, and not before 5 s of polling (the first lock).
+  A failed read breaks the run. Guard: a rear stream above 16 kB/s is a picture and counts as
+  connected whatever the status (the no-signal frame encodes to about 2.3 kB/s, run28), so a
+  status that never says 2 cannot cost real footage.
+- **Recording.** Rear frames go to clips only while connected, or when no status ever came
+  (no poller). While the first decision is pending nothing rear is written (before its lock
+  the decoder sends only its no-signal frame). Not connected: the rear file closes (complete,
+  as at a fault), no rear file opens, the pipeline keeps running (VIF, DIVP, encoder, the
+  screen's preview chain), the liveness check still sees frames, so there is no fault and no
+  restart. Connected again: the rear joins the open set at its next key frame if it has no
+  file there, else a new set starts at the front's next key frame (one file per stream and
+  set, as after a fault).
+- **Reported.** `cameras.rear.state` is `absent` (the API's "not connected": the shell's ring
+  and "not connected", the app's "Rear not connected", camweb refuses rear live view with 503
+  `camera_unavailable`); rear stills and the rear photo are refused; a `camera` activity entry
+  `{camera: rear, state: connected|not_connected, decoder_status, bytes_per_s, by_picture}` and
+  a stderr line at each decision. Prompts `rear_lost` (connected → not connected) and
+  `rear_back` (back again) play from the voice pack through the speaker at `speaker_volume`
+  (needs `--audio-socket`, which starts the speaker), each at most once a minute, never for
+  the first decision after the start.
+- **Checking it on the camera.** `recorderd rear-probe` (read-only, beside the running
+  recorder) prints the status word, the rear encoder's bit rate, TP9950 register 0x01 over
+  I2C (`--i2c BUS` or `--i2c scan`) and the VIF counters (`--vif`) every 500 ms.
+
 ## Socket
 
 `/tmp/recorderd.sock`, mode 0600, at most 16 connections (CONTRACTS "Local services"). The first
@@ -349,7 +394,10 @@ the `speaker_volume` setting (0/40/70/100; 0 refuses unless `force`), at speedca
 recording, the microphone and the clips are never touched. On the camera the player is MI_AO
 in cardv's set-up (`hal/sigmastar/sound.rs`, trace1) with the amplifier on GPIO 8 only while a
 clip plays. A speaker that does not open, a socket that cannot be made or a missing group is
-logged and never stops recording.
+logged and never stops recording. recorderd's own rear prompts (`rear_lost`, `rear_back`, R19)
+use the same player: the clip from `/data/camweb/voice/active.dttvoice`, else the built-in
+`/customer/.dtt/voice/en.dttvoice`, read on a thread of its own, at the `speaker_volume`
+setting (0: nothing plays).
 
 ## CPU and memory (simulation)
 
@@ -390,7 +438,7 @@ target-cpu=cortex-a7`, rpath `/customer/.vendor/lib` (`build.sh`). It needs only
 camera build, `build.sh` runs it). The musl build stays as the no-camera build check.
 
 **Client subcommands** (`call`, `verify-log`, `recover`, `ab-crops`, the usage text) never load
-the MI libraries: only `run`, `mi-probe`, `hw-test` and `ab-test` call
+the MI libraries: only `run`, `mi-probe`, `rear-probe`, `hw-test` and `ab-test` call
 `dl::allow_mi_libraries`, and `dl::Libs::open` / `api::api` refuse otherwise (unit test
 `libraries_are_refused_unless_allowed`). The car test of 20 Dec 2026 read the SD log's
 `CUS3A ver …` / `Load iq file /bootconfig/iqfile/iqfile0.bin` lines at each `recorderd call` as
@@ -460,16 +508,12 @@ cleanly by ffprobe, colour right and upright (`run7/front-main-300.png`); IQ loa
 try; bring-up 540–670 ms; CPU about 25–29 % system, a third of one core for the process; SoC
 74–77 °C, NTC 45–46 °C.
 
-**Rear (open).** VIF dev 2 takes interrupts but every frame fails (`FailCount` = frames,
-`BarCnt` 0), and mi_sys shows VIF chn 8's output port disabled while cardv's shows it enabled.
-`DisableChnPort` reports "chn 8 pipe 255, over range max 8": no VIF pipe is assigned to chn 8.
-cardv gets rear frames even with no rear camera connected (DIVP 1 at 25 fps), so a missing
-signal is not the whole story. Ruled out: start order, TP9950 init order, re-enabling the port
-after binding, plane 0xff, the dev attr tail. Next: what assigns a pipe to a frame-mode VIF
-channel (`mi_vif.ko`'s pipe allocation), and rear detection through `MI_SNR_GetAnadecSrcAttr`
-as cardv's `vifDetectTask` does. Design: the rear may appear or vanish at any time; a missing
-rear is a reported fault (D18: event, `cameras.rear.state`, retry every 5 s) while the front
-keeps recording, and its burn-in regions come back with it.
+**Rear.** Fixed 19 Dec (CAMERA-ISSUES R7): recorderd bound the rear from VIF device 0, cardv
+from device 2; since 9db6749 the rear delivers 1080p25, also with no camera on the cable (a
+uniform dark frame). Whether a camera is there comes from the decoder's status word, polled as
+cardv's `vifDetectTask` does ("Rear camera on the cable" above, R19). A rear whose frames stop
+is a reported fault (D18: event, `cameras.rear.state = no_signal`, retry every 5 s) while the
+front keeps recording, and its burn-in regions come back with it.
 
 ### Boot to recording
 

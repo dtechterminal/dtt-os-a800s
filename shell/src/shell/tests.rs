@@ -569,6 +569,40 @@ fn d18_no_rear_off_option_anywhere() {
     }
 }
 
+/// CAMERA-ISSUES R19: recorderd reports an unplugged rear camera as `absent` and a camera
+/// plugged in again as `ok`; the rear dot, its text, the banner and the screen's layout follow
+/// each change.
+#[test]
+fn rear_unplugged_and_plugged_in_again_follows_the_status() {
+    let st = Settings {
+        driving_view: DrivingView::Clock,
+        ..Settings::default()
+    };
+    let mut s = Sim::new(PixelFormat::Argb4444, st);
+    let live = |s: &mut Sim| {
+        s.shell.settings.driving_view = DrivingView::Live;
+        s.shell.render();
+        let v = s.fakes.borrow().video;
+        s.shell.settings.driving_view = DrivingView::Clock;
+        v
+    };
+    recording(&mut s, "ok", 20.0);
+    assert_eq!(s.shell.cams(), [Cam::Recording, Cam::Recording]);
+    assert!(!has(&s, "REAR CAMERA NOT RECORDING"));
+    let with_rear = live(&mut s);
+    assert_ne!(with_rear, VideoLayout::Front);
+    recording(&mut s, "absent", 20.0);
+    assert_eq!(s.shell.cams(), [Cam::Recording, Cam::Off]);
+    assert_eq!(s.shell.rear_text(), "not connected");
+    assert!(has(&s, "REAR CAMERA NOT RECORDING"));
+    assert_eq!(live(&mut s), VideoLayout::Front);
+    recording(&mut s, "ok", 20.0);
+    assert_eq!(s.shell.cams(), [Cam::Recording, Cam::Recording]);
+    assert_eq!(s.shell.rear_text(), "1080p");
+    assert!(!has(&s, "REAR CAMERA NOT RECORDING"));
+    assert_eq!(live(&mut s), with_rear);
+}
+
 #[test]
 fn d18_lost_rear_feed_is_a_fault() {
     for (state, expect) in [

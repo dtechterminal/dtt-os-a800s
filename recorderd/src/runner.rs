@@ -60,6 +60,7 @@ fn time_of(i: &Input) -> u64 {
         Input::Audio(f) => f.pts_us,
         Input::Motion(m) => m.mono_us,
         Input::Gps(t, _) | Input::Pmu(t, _) | Input::Tick(t) | Input::Heat(t, _) => *t,
+        Input::RearSignal(t, _) => *t,
         Input::Command(..) => 0,
     }
 }

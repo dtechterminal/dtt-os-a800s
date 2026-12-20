@@ -126,6 +126,12 @@ impl StillCache {
         let fresh = s
             .captured_mono
             .is_some_and(|t| now.saturating_sub(t) < 1_000_000);
+        if camera == Camera::Rear && self.shared.rear_absent.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "rear camera not connected",
+            ));
+        }
         if !fresh {
             let bytes = self.jpeg.lock().expect("jpeg").encode(camera, size)?;
             s.counter += 1;
