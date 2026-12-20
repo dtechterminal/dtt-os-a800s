@@ -103,3 +103,62 @@ pub fn mp4s(root: &Path) -> Vec<PathBuf> {
     v.sort();
     v
 }
+
+/// What [`gop_chain`] found in one file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chain {
+    /// Video samples.
+    pub samples: u64,
+    /// Places where frames are missing (always right before a key frame when the chain holds).
+    pub gaps: u64,
+}
+
+/// Checks the reference chain of a clip's video track, test side: the simulation's streams are
+/// IPPP with a key frame every `gop` frames at `fps`, so a sample may follow the previous one by
+/// exactly one frame, or start a later GOP as a sync sample. Anything else (a P-frame after a
+/// hole) is a broken reference. `Err` names the first problem.
+pub fn gop_chain(path: &Path, fps: u32, gop: u64) -> Result<Chain, String> {
+    use recorderd::mp4::{FLAGS_SYNC, VIDEO_TIMESCALE, parse::scan_bytes};
+    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    let l = scan_bytes(&b);
+    if let Some(p) = &l.problem {
+        return Err(format!("layout: {p}"));
+    }
+    let video = l
+        .tracks
+        .iter()
+        .find(|t| &t.handler == b"vide")
+        .ok_or("no video track")?
+        .id;
+    let mut c = Chain::default();
+    let mut prev: Option<u64> = None;
+    for f in &l.fragments {
+        for t in f.moof.trafs.iter().filter(|t| t.track_id == video) {
+            let mut dt = t.base_decode_time;
+            for s in &t.samples {
+                let frame =
+                    (dt as f64 * f64::from(fps) / f64::from(VIDEO_TIMESCALE)).round() as u64;
+                let sync = s.flags == FLAGS_SYNC;
+                if sync != frame.is_multiple_of(gop) {
+                    return Err(format!("frame {frame}: sync flag {sync}"));
+                }
+                match prev {
+                    None if !sync => return Err(format!("starts at non-key frame {frame}")),
+                    Some(p) if frame != p + 1 => {
+                        if !sync || frame <= p {
+                            return Err(format!(
+                                "frame {frame} after frame {p}: missing references"
+                            ));
+                        }
+                        c.gaps += 1;
+                    }
+                    _ => {}
+                }
+                prev = Some(frame);
+                c.samples += 1;
+                dt += u64::from(s.duration);
+            }
+        }
+    }
+    Ok(c)
+}

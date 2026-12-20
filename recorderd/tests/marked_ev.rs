@@ -59,6 +59,9 @@ fn a_marked_moment_is_an_ev_set_with_reason_marked() {
         },
     )
     .unwrap();
+    // The protect runs on the card writer when its thread is on; wait for it (and the hasher).
+    engine.writer_barrier();
+    engine.hasher_barrier();
     let moments = engine.command(Command::Moments);
     engine.shutdown();
 

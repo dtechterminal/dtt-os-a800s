@@ -10,12 +10,20 @@
 //!   `Event`, Incident hashing) and events;
 //! - publishes the live stream, status changes and events to the socket subscribers;
 //! - writes the GPS log and the activity log.
+//!
+//! The engine does no card I/O itself while recording: writes, syncs, renames, journals,
+//! thumbnails, the GPS log and loop deletions go to the card writer in order
+//! ([`crate::writer`]), so a slow card never holds up live view, commands or the queue
+//! (CAMERA-ISSUES R20). What the card cannot take is dropped from the files GOP by GOP
+//! ([`crate::pipeline`]). The rare commands that read the card themselves (delete, Not an
+//! event, format) and the stops wait for the writer first ([`crate::writer::Io::barrier`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 
 use dtt_core::events::{
     CameraSection, CamerasSection, EventKind, RecordingSection, SdSection, Status,
@@ -39,10 +47,12 @@ use crate::incident::{
 };
 use crate::live::{LiveAu, LiveHub};
 use crate::mp4::write::{HevcEntry, hevc_sample};
+use crate::pipeline::{DropCounters, FrameCount, GopGate, QUEUE_DROPS, Slowest, Verdict};
 use crate::presence::{Change, Presence, PresenceConfig, Prompter, Rear};
 use crate::settings::Settings;
-use crate::storage::{FLOOR_BYTES, LatencyMonitor, LoopPolicy};
+use crate::storage::{FLOOR_BYTES, LatencyMonitor, LoopOutcome, LoopPolicy};
 use crate::timefmt::{rfc3339_us, unix_to_local};
+use crate::writer::{Event as IoEvent, Io, WorkerEnv};
 
 /// One input to the engine.
 pub enum Input {
@@ -170,6 +180,29 @@ fn default_window() -> u32 {
     30
 }
 
+impl Command {
+    /// The `op` name (stall reports).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::Status => "status",
+            Command::Mark { .. } => "mark",
+            Command::Moments => "moments",
+            Command::NotEvent { .. } => "not_event",
+            Command::Delete { .. } => "delete",
+            Command::OpenFiles => "open_files",
+            Command::SettingsGet => "settings_get",
+            Command::SettingsPatch { .. } => "settings_patch",
+            Command::Action { .. } => "action",
+            Command::Time { .. } => "time",
+            Command::ActivityVerify => "activity_verify",
+            Command::Clock => "clock",
+            Command::Heat { .. } => "heat",
+            Command::Video { .. } => "video",
+            Command::PrepareShutdown { .. } => "prepare_shutdown",
+        }
+    }
+}
+
 /// Messages to event subscribers.
 #[derive(Debug, Clone)]
 pub enum Push {
@@ -242,6 +275,12 @@ pub struct Config {
     /// run on a thread while recording ([`crate::recovery::repair`], README "Card recovery").
     /// Off: the whole pass runs in [`Engine::open`] and at a card insertion.
     pub background_recovery: bool,
+    /// Card I/O on the `card-writer` thread (`run` on the camera); off: at once in the engine
+    /// thread, as simulations do by default (deterministic).
+    pub writer_thread: bool,
+    /// Media bytes the card writer may hold before GOPs are dropped from the files
+    /// ([`crate::writer::WRITER_BYTES`]); low-resolution streams get half.
+    pub writer_bytes: u64,
 }
 
 /// The background part of a card recovery that has not reported yet.
@@ -390,6 +429,11 @@ pub struct Counters {
     pub faults: u64,
     /// Channel restarts requested.
     pub restarts: u64,
+    /// Impacts below [`crate::perfcard::PERF_RUN_IMPACT_G`] during a performance run, not
+    /// protected.
+    pub impacts_in_perf_run: u64,
+    /// Inputs that took the engine [`SLOW_INPUT_MS`] or more.
+    pub slow_inputs: u64,
 }
 
 /// A stream that stopped delivering access units is a fault after this long.
@@ -441,7 +485,6 @@ pub struct Engine {
     moments: Vec<Moment>,
     detector: Detector,
     gps: GpsState,
-    gps_log: Option<GpsLog>,
     last_gps_log_s: i64,
     latency: LatencyMonitor,
     bytes_per_s: f64,
@@ -472,9 +515,46 @@ pub struct Engine {
     rear: Presence,
     /// Voice prompts (`rear_lost`, `rear_back`); none in tests by default.
     prompter: Option<Box<dyn Prompter>>,
+    /// The card writer.
+    io: Io,
+    io_events: mpsc::Receiver<IoEvent>,
+    /// GOP-aligned dropping at the writer queue, per stream.
+    write_gates: HashMap<StreamId, GopGate>,
+    /// Drops at the writer queue.
+    writer_drops: DropCounters,
+    /// `sd.protected_bytes`, scanned by the writer.
+    protected_bytes: u64,
+    protected_pending: bool,
+    protected_dirty: bool,
+    protected_at: u64,
+    /// A loop pass is queued.
+    room_pending: bool,
+    /// Slowest input since the start and since the last report.
+    stall: (Slowest, Slowest),
+    /// Slowest named step of the input being handled.
+    step: Option<(&'static str, f64)>,
+    /// Last pipeline report (drops, stalls) and the counters it reported.
+    last_report_us: u64,
+    /// Uptime (s) at the last report, the period's slow inputs and impacts not protected.
+    report_uptime: String,
+    period_slow_inputs: u64,
+    period_perf_impacts: u64,
+    /// The last report line (status `pipeline.last_report`).
+    last_report: Option<String>,
+    reported: (crate::pipeline::DropSnapshot, crate::pipeline::DropSnapshot),
+    /// The last closed file of each stream and its frame count.
+    last_clips: HashMap<StreamId, (String, FrameCount)>,
     /// Counters.
     pub counters: Counters,
 }
+
+/// An input that takes the engine this long is slow: counted, and reported (with what it was
+/// doing) even without drops.
+pub const SLOW_INPUT_MS: f64 = 150.0;
+/// At most one pipeline report this often.
+pub const REPORT_EVERY_US: u64 = 10_000_000;
+/// The writer rescans `protected_bytes` this often (camera; direct I/O: at every status).
+pub const PROTECTED_EVERY_US: u64 = 10_000_000;
 
 /// Reply helpers: `{"ok": true, …}` and the API.md §2.3 error object.
 pub fn ok(v: Value) -> Value {
@@ -555,6 +635,15 @@ impl Engine {
             json!({"version": env!("CARGO_PKG_VERSION"), "log_ok": verification.ok(), "log_problem": verification.problem}),
         )?;
         let hasher = Hasher::start(key.clone(), clock.clone());
+        let env = WorkerEnv {
+            storage: Some(storage.clone()),
+            hasher: Some(hasher.sender()),
+        };
+        let (io, io_events) = if cfg.writer_thread {
+            Io::thread(env)?
+        } else {
+            Io::direct(env)
+        };
         let mut e = Self {
             detector: Detector::new(settings.driving_threshold()),
             settings,
@@ -590,7 +679,6 @@ impl Engine {
             windows: Vec::new(),
             moments: Vec::new(),
             gps: GpsState::default(),
-            gps_log: None,
             last_gps_log_s: 0,
             latency: LatencyMonitor::default(),
             bytes_per_s: 0.0,
@@ -614,6 +702,24 @@ impl Engine {
             recovery: None,
             rear: Presence::default(),
             prompter: None,
+            io,
+            io_events,
+            write_gates: HashMap::new(),
+            writer_drops: DropCounters::new(),
+            protected_bytes: 0,
+            protected_pending: false,
+            protected_dirty: true,
+            protected_at: 0,
+            room_pending: false,
+            stall: Default::default(),
+            step: None,
+            last_report_us: 0,
+            report_uptime: crate::sys::uptime(),
+            period_slow_inputs: 0,
+            period_perf_impacts: 0,
+            last_report: None,
+            reported: Default::default(),
+            last_clips: HashMap::new(),
             counters: Counters::default(),
             cfg,
         };
@@ -654,6 +760,7 @@ impl Engine {
     /// Rear presence debounce times and picture guard ([`crate::presence`]; tests).
     pub fn set_rear_presence(&mut self, cfg: PresenceConfig) {
         self.rear = Presence::new(cfg);
+        crate::runner::set_rear_recorded(self.rear.records());
     }
 
     /// Where the voice prompts go.
@@ -692,9 +799,69 @@ impl Engine {
         }
     }
 
-    /// Waits until the hasher has finished every queued job (tests, shutdown).
+    /// Waits until the card writer and then the hasher have finished every queued job (tests,
+    /// shutdown).
     pub fn hasher_barrier(&self) {
+        self.io.barrier();
         self.hasher.barrier();
+    }
+
+    /// Waits until the card writer has done everything queued (tests; the stops do it).
+    pub fn writer_barrier(&mut self) {
+        let t = Instant::now();
+        self.io.barrier();
+        self.step("barrier", t);
+        self.poll_io();
+    }
+
+    /// Records a named step of the input being handled (the slowest names a stall).
+    fn step(&mut self, name: &'static str, t: Instant) {
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if self.step.is_none_or(|(_, m)| ms > m) {
+            self.step = Some((name, ms));
+        }
+    }
+
+    /// Takes the card writer's results: fragments written, failures, loop passes.
+    fn poll_io(&mut self) {
+        while let Ok(ev) = self.io_events.try_recv() {
+            match ev {
+                IoEvent::Written {
+                    stream,
+                    stat,
+                    end_us,
+                    ..
+                } => self.after_write(stream, stat, end_us.unwrap_or(self.now)),
+                IoEvent::Failed {
+                    stream,
+                    id,
+                    what,
+                    message,
+                } => {
+                    if what == "open" {
+                        // The file never opened: forget it, so the stream opens a file again
+                        // at its next key frame (as a synchronous open failure did).
+                        let dropped = self
+                            .writers
+                            .get_mut(&stream)
+                            .filter(|w| w.cw.as_ref().is_some_and(|c| c.id == id))
+                            .and_then(|w| w.set.take().zip(w.cw.take()));
+                        if let Some((set, cw)) = dropped
+                            && let Some(s) = self.set_mut(set)
+                        {
+                            s.files.retain(|f| f.rel != cw.rel);
+                        }
+                    }
+                    self.write_error(&format!("{what} {}: {message}", stream.name()));
+                }
+                IoEvent::Room(r) => self.apply_room(r),
+                IoEvent::ProtectedBytes(b) => {
+                    self.protected_bytes = b;
+                    self.protected_pending = false;
+                }
+                IoEvent::Activity(kind, data) => self.activity(kind, "recorderd", data),
+            }
+        }
     }
 
     /// Manifests signed so far.
@@ -738,6 +905,7 @@ impl Engine {
         let spawned = std::thread::Builder::new()
             .name("card-recovery".into())
             .spawn(move || {
+                crate::sys::set_thread_nice(10);
                 let t = std::time::Instant::now();
                 let mut r = crate::recovery::Report::default();
                 let res = crate::recovery::repair(
@@ -876,6 +1044,7 @@ impl Engine {
     }
 
     fn activity(&mut self, kind: &str, by: &str, data: Value) {
+        let t = Instant::now();
         let at = self.now_str();
         let valid = self.clock.valid();
         let gps = self.gps_at();
@@ -885,10 +1054,42 @@ impl Engine {
         if self.log.checkpoint_due() {
             let _ = self.log.checkpoint(&at, valid, &self.key);
         }
+        self.step("activity log", t);
     }
 
     /// Handles one input.
     pub fn handle(&mut self, input: Input) {
+        let t0 = Instant::now();
+        let kind = match &input {
+            Input::Video(_) => "video",
+            Input::Audio(_) => "audio",
+            Input::Motion(_) => "motion",
+            Input::Gps(..) => "gps",
+            Input::Pmu(..) => "pmu",
+            Input::Tick(_) => "tick",
+            Input::Heat(..) => "heat",
+            Input::RearSignal(..) => "rear_signal",
+            Input::Command(c, _) => c.name(),
+        };
+        self.step = None;
+        self.poll_io();
+        self.handle_inner(input);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if ms >= SLOW_INPUT_MS {
+            self.counters.slow_inputs += 1;
+            self.period_slow_inputs += 1;
+        }
+        if ms > self.stall.0.ms || ms > self.stall.1.ms {
+            let what = match self.step {
+                Some((step, _)) => format!("{kind}/{step}"),
+                None => kind.to_owned(),
+            };
+            self.stall.0.note(ms, &what);
+            self.stall.1.note(ms, &what);
+        }
+    }
+
+    fn handle_inner(&mut self, input: Input) {
         match input {
             Input::Video(au) => {
                 self.now = self.now.max(au.pts_us);
@@ -930,6 +1131,8 @@ impl Engine {
                 self.now = self.now.max(t);
                 let recorded = self.rear.records();
                 let change = self.rear.sample(self.now, status);
+                // A rear that is not recorded uses no queue budget (crate::runner).
+                crate::runner::set_rear_recorded(self.rear.records());
                 if recorded && !self.rear.records() {
                     self.close_rear();
                 }
@@ -1182,6 +1385,7 @@ impl Engine {
             }
         };
         if au.stream == live_stream {
+            let t = Instant::now();
             let nals = crate::h265::split_annex_b(&au.data);
             let fps = self.writers.get(&au.stream).map_or(30.0, |w| w.info.fps);
             self.live.publish(
@@ -1194,14 +1398,34 @@ impl Engine {
                 params.clone(),
                 fps,
             );
+            self.step("live", t);
         }
         if !self.recording || !self.sd_present {
             return;
         }
         // No rear camera on the cable (or not decided yet): its frames are the decoder's
-        // no-signal picture, nothing to record (crate::presence).
+        // no-signal picture, nothing to record (crate::presence). Before the writer budget:
+        // they use none of it and are not counted as drops.
         if au.stream.camera == Camera::Rear && !self.rear.records() {
             return;
+        }
+        // The card writer's budget: what it cannot take is dropped from the files GOP by GOP,
+        // low-resolution streams first (live view above already has the access unit).
+        if self.writers.contains_key(&au.stream) {
+            let limit = match au.stream.kind {
+                StreamKind::Low => self.cfg.writer_bytes / 2,
+                StreamKind::Main => self.cfg.writer_bytes,
+            };
+            let room = self.io.queued_bytes() + au.data.len() as u64 <= limit;
+            let v = self
+                .write_gates
+                .entry(au.stream)
+                .or_default()
+                .admit(au.key, room);
+            if v != Verdict::Keep {
+                self.writer_drops.count(crate::pipeline::slot(au.stream), v);
+                return;
+            }
         }
         if au.stream == self.leader() && au.key {
             let due = self.rotate_at.is_none_or(|t| au.pts_us >= t);
@@ -1264,10 +1488,12 @@ impl Engine {
             self.write_error(&format!("open {}: {e}", au.stream.name()));
             return;
         }
+        let t = Instant::now();
         let res = match self.writers.get_mut(&au.stream).and_then(|w| w.cw.as_mut()) {
             Some(cw) => cw.push_video(au.pts_us, au.key, &au.data, &at),
             None => return,
         };
+        self.step("fragment", t);
         match res {
             Ok(Some(stat)) => self.after_write(au.stream, stat, au.pts_us),
             Ok(None) => {}
@@ -1278,13 +1504,8 @@ impl Engine {
     fn after_write(&mut self, stream: StreamId, stat: WriteStat, end_us: u64) {
         self.counters.fragments += 1;
         self.counters.bytes += stat.bytes as u64;
-        let t = std::time::Instant::now();
-        self.storage.after_write(stat.bytes);
-        self.latency.record(
-            stat.latency_ms + t.elapsed().as_secs_f64() * 1000.0,
-            self.now,
-            stat.synced,
-        );
+        // The writer timed the write, its sync and the card hook (`Storage::after_write`).
+        self.latency.record(stat.latency_ms, self.now, stat.synced);
         let p95 = self.latency.p95();
         self.shared
             .write_latency_us
@@ -1343,6 +1564,7 @@ impl Engine {
 
     /// Starts a clip set at `pts`. False if there is no room.
     fn new_set(&mut self, pts: u64) -> bool {
+        let t = Instant::now();
         if !self.ensure_space(true) {
             return false;
         }
@@ -1388,9 +1610,13 @@ impl Engine {
             self.sets.pop_front();
         }
         self.counters.sets += 1;
-        if self.gps_log.is_none() {
-            self.gps_log = GpsLog::create(&self.cfg.sd_root).ok();
-        }
+        let root = self.cfg.sd_root.clone();
+        self.io.run("gps log", move |w| {
+            if w.gps.is_none() {
+                w.gps = GpsLog::create(&root).ok();
+            }
+        });
+        self.step("new_set", t);
         true
     }
 
@@ -1405,6 +1631,7 @@ impl Engine {
         pts: u64,
         at: &str,
     ) -> io::Result<()> {
+        let t = Instant::now();
         let set = self
             .sets
             .iter()
@@ -1432,7 +1659,19 @@ impl Engine {
         let audio = self.cfg.audio.clone().filter(|_| self.settings.audio);
         let mut writer_cfg = self.cfg.writer;
         writer_cfg.fps = self.writers[&stream].info.fps;
-        let mut cw = ClipWriter::create(&abs, &rel, ps, sps, audio, writer_cfg, pts, hash, at)?;
+        let mut cw = ClipWriter::create_with(
+            self.io.clone(),
+            stream,
+            &abs,
+            &rel,
+            ps,
+            sps,
+            audio,
+            writer_cfg,
+            pts,
+            hash,
+            at,
+        )?;
         cw.protected = set.protected();
         if stream.kind == StreamKind::Main {
             self.write_thumb(stream.camera, set.category, &base);
@@ -1460,23 +1699,25 @@ impl Engine {
                 eprintln!("recorderd: ready file {}: {e}", p.display());
             }
         }
+        self.step("open_writer", t);
         Ok(())
     }
 
+    /// The thumbnail of a clip, encoded and written on the card writer (the JPEG encoder is
+    /// shared with the still requests of the socket: the engine does not wait for it).
     fn write_thumb(&self, camera: Camera, category: Category, base: &str) {
-        let jpeg = self
-            .jpeg
-            .lock()
-            .expect("jpeg")
-            .encode(camera, JpegSize::Thumb);
-        if let Ok(bytes) = jpeg {
-            let rel = rel_of(category, FolderKind::Thumbnail, camera, base, "jpg");
-            let p = self.cfg.sd_root.join(rel);
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
+        let jpeg = self.jpeg.clone();
+        let rel = rel_of(category, FolderKind::Thumbnail, camera, base, "jpg");
+        let p = self.cfg.sd_root.join(rel);
+        self.io.run("thumbnail", move |_| {
+            let bytes = jpeg.lock().expect("jpeg").encode(camera, JpegSize::Thumb);
+            if let Ok(bytes) = bytes {
+                if let Some(d) = p.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let _ = std::fs::write(p, bytes);
             }
-            let _ = std::fs::write(p, bytes);
-        }
+        });
     }
 
     fn clock_info(&self) -> ClockInfo {
@@ -1525,7 +1766,16 @@ impl Engine {
             started_at: rfc3339_us(self.utc_at(set.start_us)),
             clock: Some(self.clock_info()),
         };
-        create_journal(&journal, &header)?;
+        // Created by the writer before the clip's first journal line (and after a protect's
+        // renames queued before it).
+        {
+            let (journal, header) = (journal.clone(), header.clone());
+            self.io.run("journal", move |_| {
+                if let Err(e) = create_journal(&journal, &header) {
+                    eprintln!("recorderd: journal {}: {e}", journal.display());
+                }
+            });
+        }
         let job = self.next_job;
         self.next_job += 1;
         Ok(LiveHash {
@@ -1539,6 +1789,7 @@ impl Engine {
     }
 
     fn close_writer(&mut self, stream: StreamId, cw: ClipWriter) {
+        let t = Instant::now();
         let at = self.now_str();
         let rel = cw.rel.clone();
         let abs = cw.abs.clone();
@@ -1549,6 +1800,18 @@ impl Engine {
                 let (hash, stat) = (c.hash, c.stat);
                 spans = c.spans;
                 self.counters.files_closed += 1;
+                if c.frames.missing() > 1 {
+                    let f = &c.frames;
+                    eprintln!(
+                        "recorderd: clip {rel}: {} of {} frames written ({} missing, {} gaps, longest {} ms)",
+                        f.written,
+                        f.expected,
+                        f.missing(),
+                        f.gaps,
+                        f.longest_gap_ms
+                    );
+                }
+                self.last_clips.insert(stream, (rel.clone(), c.frames));
                 if let Some(s) = stat {
                     self.after_write(stream, s, self.now);
                 }
@@ -1557,7 +1820,8 @@ impl Engine {
                         use sha2::Digest as _;
                         dtt_core::encoding::hex(&w.finalize())
                     });
-                    self.hasher.send(Job::Finish {
+                    // After the close on the writer: the hasher may read the whole file.
+                    self.io.to_hasher(Job::Finish {
                         id: h.job,
                         file: abs,
                         journal: h.journal,
@@ -1582,6 +1846,7 @@ impl Engine {
             w.set = None;
         }
         self.emit_saved();
+        self.step("close_writer", t);
     }
 
     /// `clip_saved` for protected sets whose files are all closed.
@@ -1615,19 +1880,72 @@ impl Engine {
 
     /// Frees space for the loop. `starting`: before a new clip set. False when recording must
     /// stop (free space below the floor and nothing deletable).
+    ///
+    /// The pass itself ([`crate::storage::make_room`]: a card listing with sizes and the
+    /// deletions) runs on the card writer; its result comes back as an event. Only at the
+    /// floor does a new set wait for it.
     fn ensure_space(&mut self, starting: bool) -> bool {
+        let t = Instant::now();
         self.last_space_check = self.now;
         let policy = LoopPolicy {
             floor_bytes: FLOOR_BYTES,
             clip_us: u64::from(self.settings.clip_length_s) * 1_000_000,
         };
         let need = policy.need(self.bytes_per_s);
-        let open = self.open_paths();
-        let out = match crate::storage::make_room(self.storage.as_ref(), need, &open) {
+        if !self.room_pending {
+            self.room_pending = true;
+            let open = self.open_paths();
+            let storage = self.storage.clone();
+            self.io.run("loop", move |w| {
+                // Files the writer has open now count too (the engine's list is older).
+                let mut open = open;
+                open.extend(w.open_rels());
+                let r = crate::storage::make_room(storage.as_ref(), need, &open)
+                    .map_err(|e| e.to_string());
+                w.emit(IoEvent::Room(r));
+            });
+        }
+        self.poll_io();
+        let mut ok = true;
+        if starting {
+            match self.storage.space() {
+                Err(e) => {
+                    self.write_error(&format!("space: {e}"));
+                    ok = false;
+                }
+                Ok(sp) if sp.free_bytes < FLOOR_BYTES => {
+                    if self.room_pending {
+                        // At the floor: the pass decides whether a set may start.
+                        self.io.barrier();
+                        self.poll_io();
+                    }
+                    let free = self.storage.space().map_or(0, |s| s.free_bytes);
+                    if free < FLOOR_BYTES {
+                        self.sd_full = true;
+                        if self.recording {
+                            self.stop_recording(
+                                "sd_full",
+                                "SD card full: only protected clips are left",
+                            );
+                        }
+                        ok = false;
+                    }
+                }
+                Ok(_) => {}
+            }
+        }
+        self.step("loop", t);
+        ok && self.recording
+    }
+
+    /// The result of a loop pass.
+    fn apply_room(&mut self, r: Result<LoopOutcome, String>) {
+        self.room_pending = false;
+        let out = match r {
             Ok(o) => o,
             Err(e) => {
                 self.write_error(&format!("space: {e}"));
-                return false;
+                return;
             }
         };
         self.counters.loop_deleted += out.deleted.len() as u64;
@@ -1655,19 +1973,25 @@ impl Engine {
         }
         let below_floor = out.free_bytes < FLOOR_BYTES;
         self.sd_full = below_floor;
-        if below_floor && (starting || out.exhausted) {
-            if self.recording {
-                self.stop_recording("sd_full", "SD card full: only protected clips are left");
-            }
-            return false;
+        if below_floor && out.exhausted && self.recording {
+            self.stop_recording("sd_full", "SD card full: only protected clips are left");
         }
-        true
     }
 
     // ---- events -----------------------------------------------------------------------
 
     fn on_impact(&mut self, i: Impact) {
         self.counters.impacts += 1;
+        // A performance run's launches and stops are not collisions: only a harder pulse
+        // protects meanwhile. Marks still protect.
+        if !i.parking
+            && i.g_peak < crate::perfcard::PERF_RUN_IMPACT_G
+            && crate::perfcard::PERF_RUN.load(Ordering::Relaxed)
+        {
+            self.counters.impacts_in_perf_run += 1;
+            self.period_perf_impacts += 1;
+            return;
+        }
         let pre = u64::from(self.settings.event_pre_s) * 1_000_000;
         let post = u64::from(self.settings.event_post_s) * 1_000_000;
         let reason = if i.parking { "parking" } else { "gsensor" };
@@ -1757,8 +2081,10 @@ impl Engine {
         new.reason = Some(reason.to_owned());
         let new_base = new.base();
         let root = self.cfg.sd_root.clone();
-        let mut dirs = HashSet::new();
-        // Thumbnails move with the files.
+        let t = Instant::now();
+        // The moves run on the card writer, after everything queued for these files (a clip
+        // still being created is created first); the engine's names change now.
+        let mut thumbs = Vec::new();
         for cam in [Camera::Front, Camera::Rear] {
             let from = rel_of(set.category, FolderKind::Thumbnail, cam, &set.base(), "jpg");
             let to = rel_of(
@@ -1768,11 +2094,9 @@ impl Engine {
                 &new_base,
                 "jpg",
             );
-            if root.join(&from).exists() {
-                let _ = std::fs::create_dir_all(root.join(&to).parent().expect("parent"));
-                let _ = std::fs::rename(root.join(&from), root.join(&to));
-            }
+            thumbs.push((from, to));
         }
+        let mut moves = Vec::new();
         for f in new.files.iter_mut() {
             let to = rel_of(
                 Category::Event,
@@ -1781,31 +2105,41 @@ impl Engine {
                 &new_base,
                 "mp4",
             );
-            let (a, b) = (root.join(&f.rel), root.join(&to));
-            if let Some(d) = b.parent() {
-                let _ = std::fs::create_dir_all(d);
-                dirs.insert(d.to_owned());
-            }
-            if let Some(d) = a.parent() {
-                dirs.insert(d.to_owned());
-            }
-            if let Err(e) = std::fs::rename(&a, &b) {
-                eprintln!("recorderd: protect {}: {e}", f.rel);
-                continue;
-            }
             if let Some(w) = self.writers.get_mut(&f.stream)
                 && let Some(cw) = &mut w.cw
                 && cw.rel == f.rel
             {
                 cw.rel = to.clone();
-                cw.abs = b.clone();
+                cw.abs = root.join(&to);
                 cw.protected = true;
             }
+            moves.push((f.rel.clone(), to.clone()));
             f.rel = to;
         }
-        for d in &dirs {
-            crate::sys::sync_dir(d);
+        {
+            let root = root.clone();
+            self.io.run("protect", move |w| {
+                for (from, to) in thumbs {
+                    if root.join(&from).exists() {
+                        crate::writer::rename_on(w, &root, &from, &to);
+                    }
+                }
+                let mut dirs = HashSet::new();
+                for (from, to) in moves {
+                    if crate::writer::rename_on(w, &root, &from, &to) {
+                        for p in [&from, &to] {
+                            if let Some(d) = root.join(p).parent() {
+                                dirs.insert(d.to_owned());
+                            }
+                        }
+                    }
+                }
+                for d in &dirs {
+                    crate::sys::sync_dir(d);
+                }
+            });
         }
+        self.protected_dirty = true;
         *self.set_mut(index)? = new.clone();
         // Hashing: open main files live from now (with catch-up of what is written), closed
         // ones fully by catch-up.
@@ -1834,7 +2168,7 @@ impl Engine {
                         .enumerate()
                         .map(|(i, (o, l))| (i as u64, *o, *l))
                         .collect();
-                    self.hasher.send(Job::CatchUp {
+                    self.io.to_hasher(Job::CatchUp {
                         id: hash.job,
                         file: abs,
                         spans,
@@ -1849,13 +2183,13 @@ impl Engine {
                         .enumerate()
                         .map(|(i, (o, l))| (i as u64, *o, *l))
                         .collect();
-                    self.hasher.send(Job::CatchUp {
+                    self.io.to_hasher(Job::CatchUp {
                         id: hash.job,
                         file: abs.clone(),
                         spans,
                         journal: hash.journal.clone(),
                     });
-                    self.hasher.send(Job::Finish {
+                    self.io.to_hasher(Job::Finish {
                         id: hash.job,
                         file: abs,
                         journal: hash.journal,
@@ -1869,6 +2203,7 @@ impl Engine {
             }
         }
         let id = new.id();
+        self.step("protect", t);
         self.activity(
             "protect",
             "recorderd",
@@ -1937,9 +2272,11 @@ impl Engine {
                 self.detector.take_log_sample(),
                 &clip,
             );
-            if let Some(log) = &mut self.gps_log {
-                let _ = log.append(&line);
-            }
+            self.io.run("gps log", move |w| {
+                if let Some(log) = &mut w.gps {
+                    let _ = log.append(&line);
+                }
+            });
         }
     }
 
@@ -2034,6 +2371,8 @@ impl Engine {
         if !self.sd_present {
             return;
         }
+        // Every close queued so far is synced before the mark says so.
+        self.writer_barrier();
         self.poll_recovery();
         if let Some(p) = self.recovery.take() {
             let mut r = crate::recovery::Report::default();
@@ -2084,6 +2423,8 @@ impl Engine {
                 self.after_write(s, stat, self.now);
             }
         }
+        // On the card before the reply (power-loss warning, powerd's shutdown).
+        self.writer_barrier();
     }
 
     fn close_all(&mut self) {
@@ -2100,13 +2441,18 @@ impl Engine {
         }
         self.rotate_at = None;
         self.emit_saved();
-        if let Some(l) = &mut self.gps_log {
-            let _ = l.sync();
-        }
+        self.io.run("gps log", |w| {
+            if let Some(l) = &mut w.gps {
+                let _ = l.sync();
+            }
+        });
     }
 
     fn stop_recording_quiet(&mut self) {
         self.close_all();
+        if self.sd_present {
+            self.writer_barrier();
+        }
         self.recording = false;
         self.shared.recording.store(false, Ordering::Relaxed);
         self.complete_windows();
@@ -2167,22 +2513,30 @@ impl Engine {
         {
             self.last_retention = self.now.max(1);
             if self.settings.gps_log_days > 0 {
-                let keep = self
-                    .gps_log
-                    .as_ref()
-                    .map(|l| l.path().to_owned())
-                    .unwrap_or_default();
-                let removed = crate::gps::apply_retention(
-                    &self.cfg.sd_root,
-                    self.settings.gps_log_days,
-                    std::time::SystemTime::now(),
-                    &keep,
-                );
-                if !removed.is_empty() {
-                    self.activity("delete", "recorderd", json!({"gps_retention": removed}));
-                }
+                let (root, days) = (self.cfg.sd_root.clone(), self.settings.gps_log_days);
+                self.io.run("gps retention", move |w| {
+                    let keep = w
+                        .gps
+                        .as_ref()
+                        .map(|l| l.path().to_owned())
+                        .unwrap_or_default();
+                    let removed = crate::gps::apply_retention(
+                        &root,
+                        days,
+                        std::time::SystemTime::now(),
+                        &keep,
+                    );
+                    if !removed.is_empty() {
+                        w.emit(IoEvent::Activity(
+                            "delete",
+                            json!({"gps_retention": removed}),
+                        ));
+                    }
+                });
+                self.poll_io();
             }
         }
+        self.report_pipeline();
         let st = self.status();
         let mut changed = Status::default();
         let mut any = false;
@@ -2288,7 +2642,8 @@ impl Engine {
             "ok"
         };
         let protected = if self.sd_present {
-            crate::storage::protected_bytes_on(&self.cfg.sd_root)
+            self.refresh_protected_bytes();
+            self.protected_bytes
         } else {
             0
         };
@@ -2330,6 +2685,135 @@ impl Engine {
         }
     }
 
+    /// Asks the writer to size the protected clips again (a listing of the card and a `stat`
+    /// per protected file, once a second before R20 on the engine thread): with direct I/O at
+    /// every status, on the camera every [`PROTECTED_EVERY_US`] or after a change.
+    fn refresh_protected_bytes(&mut self) {
+        let due = self.io.is_direct()
+            || (!self.protected_pending
+                && (self.protected_dirty
+                    || self.now.saturating_sub(self.protected_at) >= PROTECTED_EVERY_US));
+        if !due {
+            return;
+        }
+        self.protected_pending = true;
+        self.protected_dirty = false;
+        self.protected_at = self.now;
+        let root = self.cfg.sd_root.clone();
+        self.io.run("protected bytes", move |w| {
+            w.emit(IoEvent::ProtectedBytes(crate::storage::protected_bytes_on(
+                &root,
+            )));
+        });
+        self.poll_io();
+    }
+
+    /// Drops, stalls and the queues (status `pipeline`, the diagnostics bundle's
+    /// `recorderd.json`).
+    pub fn pipeline_status(&self) -> Value {
+        let q = QUEUE_DROPS.snapshot();
+        let w = self.writer_drops.snapshot();
+        let total: u64 = q.iter().chain(w.iter()).map(|d| d.0).sum();
+        let (w_all, w_recent) = self.io.slowest();
+        let queue_high = crate::runner::PERIOD_MAX_QUEUED_BYTES.load(Ordering::Relaxed);
+        let clips: serde_json::Map<String, Value> = self
+            .last_clips
+            .iter()
+            .map(|(s, (rel, f))| {
+                let mut v = f.json();
+                v["file"] = json!(rel);
+                (s.name().replace('-', "_"), v)
+            })
+            .collect();
+        json!({
+            "dropped_aus": total,
+            "dropped": crate::pipeline::drops_json(&q, &w),
+            "queue": {
+                "bytes": crate::runner::QUEUED_BYTES.load(Ordering::Relaxed),
+                "max_bytes": crate::runner::MAX_QUEUED_BYTES.load(Ordering::Relaxed),
+                "recent_max_bytes": queue_high,
+                "budget_bytes": crate::runner::QUEUE_BYTES,
+            },
+            "writer": {
+                "thread": !self.io.is_direct(),
+                "bytes": self.io.queued_bytes(),
+                "max_bytes": self.io.max_queued_bytes(),
+                "budget_bytes": self.cfg.writer_bytes,
+                "ops": self.io.ops(),
+                "slow_ops": self.io.slow_ops(),
+                "slowest": w_all.json(),
+                "recent_slowest": w_recent.json(),
+            },
+            "engine": {
+                "slowest": self.stall.0.json(),
+                "recent_slowest": self.stall.1.json(),
+                "slow_inputs": self.counters.slow_inputs,
+                "slow_input_ms": SLOW_INPUT_MS,
+            },
+            "impacts_in_perf_run": self.counters.impacts_in_perf_run,
+            "last_report": self.last_report,
+            "last_clips": clips,
+        })
+    }
+
+    /// The pipeline report, at most every [`REPORT_EVERY_US`] (stderr, so the log store
+    /// keeps it): one line when access units were dropped, an input took the engine
+    /// [`SLOW_INPUT_MS`] or more, or impacts went unprotected in a performance run. It names
+    /// the uptime span, the streams and GOPs dropped, the slowest engine step and card-writer
+    /// op of the period (a write includes its fsync), and the queues' high-water marks.
+    fn report_pipeline(&mut self) {
+        if self.now.saturating_sub(self.last_report_us) < REPORT_EVERY_US {
+            return;
+        }
+        self.last_report_us = self.now;
+        let q = QUEUE_DROPS.snapshot();
+        let w = self.writer_drops.snapshot();
+        let drops = crate::pipeline::drops_text(
+            &crate::pipeline::delta(&q, &self.reported.0),
+            &crate::pipeline::delta(&w, &self.reported.1),
+        );
+        let (writer, writer_slow, writer_high) = self.io.take_period();
+        let queue_high = crate::runner::PERIOD_MAX_QUEUED_BYTES.swap(
+            crate::runner::QUEUED_BYTES.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        let engine = std::mem::take(&mut self.stall.1);
+        let slow = std::mem::take(&mut self.period_slow_inputs);
+        let perf = std::mem::take(&mut self.period_perf_impacts);
+        let up = crate::sys::uptime();
+        let from = std::mem::replace(&mut self.report_uptime, up.clone());
+        self.reported = (q, w);
+        if drops.is_none() && slow == 0 && perf == 0 {
+            return;
+        }
+        let dash = |s: &str| {
+            if s.is_empty() {
+                "-".to_owned()
+            } else {
+                s.to_owned()
+            }
+        };
+        let mut line = format!(
+            "recorderd: pipeline uptime {from}-{up} s: {}; {slow} engine inputs over {SLOW_INPUT_MS:.0} ms, slowest {:.0} ms in {}; card writer: {writer_slow} ops over {:.0} ms, slowest {:.0} ms in {}; high water: queue {} KiB, writer {} KiB",
+            drops.unwrap_or_else(|| "no access units dropped".into()),
+            engine.ms,
+            dash(&engine.what),
+            crate::writer::SLOW_OP_MS,
+            writer.ms,
+            dash(&writer.what),
+            queue_high >> 10,
+            writer_high >> 10,
+        );
+        if perf > 0 {
+            line.push_str(&format!(
+                "; {perf} impacts under {} g not protected (performance run)",
+                crate::perfcard::PERF_RUN_IMPACT_G
+            ));
+        }
+        eprintln!("{line}");
+        self.last_report = Some(line);
+    }
+
     fn save_persist(&self) {
         if let Ok(b) = serde_json::to_vec_pretty(&self.persist) {
             let _ = crate::sys::write_atomic(&self.cfg.data_dir.join("recorderd-state.json"), &b);
@@ -2342,7 +2826,13 @@ impl Engine {
     pub fn command(&mut self, c: Command) -> Value {
         match c {
             Command::Status => {
+                let t = Instant::now();
                 let st = self.status();
+                let mut st = serde_json::to_value(st).unwrap_or_else(|_| json!({}));
+                // Not an API.md section: camweb passes only its own sections on, and the
+                // diagnostics bundle keeps all of it (`recorderd.json`).
+                st["pipeline"] = self.pipeline_status();
+                self.step("status", t);
                 ok(json!({"status": st, "display": self.display_status()}))
             }
             Command::Mark {
@@ -2540,6 +3030,9 @@ impl Engine {
     }
 
     fn not_event(&mut self, ids: Vec<String>, by: &str) -> Value {
+        // Reads and moves files itself: everything queued for the card first.
+        self.writer_barrier();
+        self.protected_dirty = true;
         let mut moved = serde_json::Map::new();
         let mut failed = serde_json::Map::new();
         let root = self.cfg.sd_root.clone();
@@ -2666,6 +3159,8 @@ impl Engine {
         if paths.len() + ids.len() > 500 {
             return err("too_large", "At most 500 entries.");
         }
+        self.writer_barrier();
+        self.protected_dirty = true;
         let root = self.cfg.sd_root.clone();
         let open = self.open_paths();
         let sets = crate::storage::scan(&root);
@@ -2833,7 +3328,9 @@ impl Engine {
                         }
                     }
                 }
-                self.gps_log = None;
+                self.io.run("gps log", |w| w.gps = None);
+                self.writer_barrier();
+                self.protected_dirty = true;
                 self.next_index = 1;
                 self.sets.clear();
                 if was {

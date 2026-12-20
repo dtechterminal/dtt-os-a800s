@@ -63,6 +63,10 @@ pub struct SimSpec {
     /// Card recovery on a thread while recording, as `run` does on the camera
     /// ([`crate::engine::Config::background_recovery`]); off: before the engine opens.
     pub background_recovery: bool,
+    /// Card I/O on the writer thread, as `run` does ([`Config::writer_thread`]).
+    pub writer_thread: bool,
+    /// The writer's media budget ([`Config::writer_bytes`]).
+    pub writer_bytes: u64,
 }
 
 impl SimSpec {
@@ -91,8 +95,22 @@ impl SimSpec {
             gps_fix_after_s: 3,
             rear_gaps: Vec::new(),
             background_recovery: false,
+            writer_thread: writer_thread_from_env(),
+            writer_bytes: if writer_thread_from_env() {
+                // Unpaced sims feed far faster than real time: a budget that never drops, so
+                // the same assertions hold in both modes (slow_card sets its own).
+                1 << 30
+            } else {
+                crate::writer::WRITER_BYTES
+            },
         }
     }
+}
+
+/// `RECORDERD_SIM_WRITER_THREAD=1` runs every simulation with card I/O on the writer thread,
+/// as on the camera (CI runs the suite in both modes; CAMERA-ISSUES R20).
+pub fn writer_thread_from_env() -> bool {
+    std::env::var("RECORDERD_SIM_WRITER_THREAD").is_ok_and(|v| v == "1")
 }
 
 /// A built simulation.
@@ -111,7 +129,7 @@ pub struct SimEnv {
 
 fn name(spec: &VideoSpec, tag: &str) -> String {
     format!(
-        "{tag}-{}x{}-{}fps-{}s-{}.h265",
+        "{tag}-{}x{}-{}fps-{}s-{}-idr.h265",
         spec.width, spec.height, spec.fps, spec.seconds, spec.pattern
     )
 }
@@ -183,6 +201,8 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
         streams,
         audio: audio.as_ref().map(|a| a.config()),
         background_recovery: spec.background_recovery,
+        writer_thread: spec.writer_thread,
+        writer_bytes: spec.writer_bytes,
     };
     let engine = Engine::open(
         cfg,

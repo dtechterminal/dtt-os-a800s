@@ -545,6 +545,9 @@ mod camera {
             streams,
             audio: audio_cfg,
             background_recovery: true,
+            // Card I/O off the engine thread (CAMERA-ISSUES R20).
+            writer_thread: true,
+            writer_bytes: recorderd::writer::WRITER_BYTES,
         };
         let mic_ms = t_mic.elapsed().as_millis();
         let t_open = Instant::now();
@@ -745,6 +748,7 @@ mod camera {
             "cpu_pct_of_one_core": (cpu / run_s.max(0.001) * 1e4).round() / 100.0,
             "max_rss_mib": (after.max_rss_bytes as f64 / 1048576.0 * 10.0).round() / 10.0,
             "dropped_aus": recorderd::runner::DROPPED.load(Ordering::Relaxed),
+            "pipeline": engine.pipeline_status(),
             "rear_error": backend.rear_error.lock().ok().and_then(|e| e.clone()),
             "iq_load": format!("{:?}", backend.iq.lock().ok().and_then(|i| i.clone())),
             "counters": engine.counters,

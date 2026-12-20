@@ -11,20 +11,25 @@
 //! - Each fragment is one `write` of `moof`+`mdat`, followed by `fdatasync` every
 //!   [`FsyncPolicy::every_fragments`] fragments (every fragment while protected or after a
 //!   power-loss warning). The loss window after a cut is therefore the unsynced fragments plus
-//!   the one being collected.
+//!   the one being collected, plus (camera) what waits in the card writer's queue (bounded by
+//!   [`crate::writer::WRITER_BYTES`], empty while the card keeps up). Media in RAM is the same
+//!   budget as before the writer existed: it used to wait in the engine queue instead.
+//!
+//! The I/O itself goes through [`Io`] ([`crate::writer`]): on the camera the card writer
+//! thread does it in order, so this type only builds fragments and keeps the file's layout.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use crate::h265::{self, ParamSets, SpsInfo};
-use crate::hal::{AudioCodec, AudioConfig, AudioFrame};
+use crate::hal::{AudioCodec, AudioConfig, AudioFrame, StreamId};
 use crate::incident::LiveHash;
 use crate::mp4::VIDEO_TIMESCALE;
 use crate::mp4::write::{
     HevcEntry, Run, Sample, TrackRun, TrackSpec, fragment, hevc_sample, init_segment,
 };
+use crate::pipeline::FrameCount;
+use crate::writer::{Io, Op, WorkerEnv};
 
 /// When to `fdatasync`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +62,8 @@ pub struct WriterConfig {
     pub fsync: FsyncPolicy,
 }
 
-/// Result of one fragment write.
+/// Result of one fragment write (direct I/O at once; the card writer's later, as
+/// [`crate::writer::Event::Written`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WriteStat {
     /// Bytes written.
@@ -103,6 +109,8 @@ pub struct Closed {
     /// writer, so closing never reads the clip back (CAMERA-ISSUES R13: re-reading a 270 MB 4K
     /// clip from the card held the engine thread about 15 s at every clip change).
     pub spans: Vec<(u64, u64)>,
+    /// Frames written against what the clip's span implies.
+    pub frames: FrameCount,
 }
 
 /// A clip file being written.
@@ -111,10 +119,14 @@ pub struct ClipWriter {
     pub rel: String,
     /// Absolute path.
     pub abs: PathBuf,
-    file: File,
+    /// Stream (for the writer's events).
+    pub stream: StreamId,
+    /// File id at the writer.
+    pub id: u64,
+    io: Io,
     offset: u64,
-    /// Bytes on the card and out of the page cache ([`crate::sys::drop_cached`]).
-    synced_to: u64,
+    /// Intervals between video samples (µs), for [`FrameCount`].
+    intervals: Vec<u32>,
     /// Spans written: index 0 is the init segment, then one per fragment.
     pub spans: Vec<(u64, u64)>,
     seq: u32,
@@ -138,7 +150,8 @@ fn dt90k(us: u64) -> u64 {
 }
 
 impl ClipWriter {
-    /// Creates the file and writes the init segment (synced, with its directory).
+    /// Creates the file and writes the init segment (synced, with its directory), with I/O
+    /// done at once in this thread.
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         abs: &Path,
@@ -151,10 +164,38 @@ impl ClipWriter {
         hash: Option<LiveHash>,
         at: &str,
     ) -> io::Result<Self> {
-        if let Some(d) = abs.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        let mut file = OpenOptions::new().write(true).create_new(true).open(abs)?;
+        let (io, _) = Io::direct(WorkerEnv::default());
+        Self::create_with(
+            io,
+            StreamId::FRONT_MAIN,
+            abs,
+            rel,
+            ps,
+            sps,
+            audio,
+            cfg,
+            first_pts_us,
+            hash,
+            at,
+        )
+    }
+
+    /// [`ClipWriter::create`] through `io` (the card writer on the camera: the create is
+    /// queued and its failure comes back as an event).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with(
+        io: Io,
+        stream: StreamId,
+        abs: &Path,
+        rel: &str,
+        ps: ParamSets,
+        sps: SpsInfo,
+        audio: Option<AudioConfig>,
+        cfg: WriterConfig,
+        first_pts_us: u64,
+        hash: Option<LiveHash>,
+        at: &str,
+    ) -> io::Result<Self> {
         let mut tracks = vec![TrackSpec::Video {
             ps: ps.clone(),
             sps,
@@ -164,18 +205,37 @@ impl ClipWriter {
             tracks.push(TrackSpec::Audio(a.clone()));
         }
         let init = init_segment(&tracks);
-        file.write_all(&init)?;
-        file.sync_data()?;
-        if let Some(d) = abs.parent() {
-            crate::sys::sync_dir(d);
+        let id = io.next_id();
+        let init_len = init.len() as u64;
+        let mut hash = hash;
+        let journal = match &mut hash {
+            Some(h) => Some((h.journal.clone(), h.record(0, 0, &init, at)?)),
+            None => None,
+        };
+        io.submit(Op::Create {
+            id,
+            stream,
+            abs: abs.to_owned(),
+            rel: rel.to_owned(),
+            init,
+        })?;
+        if let Some((path, line)) = journal {
+            let task = move |_: &mut crate::writer::Worker| {
+                if let Err(e) = crate::incident::append_journal(&path, &line) {
+                    eprintln!("recorderd: journal {}: {e}", path.display());
+                }
+            };
+            io.run("journal", task);
         }
-        let mut w = Self {
+        let w = Self {
             rel: rel.to_owned(),
             abs: abs.to_owned(),
-            file,
-            offset: init.len() as u64,
-            synced_to: 0,
-            spans: vec![(0, init.len() as u64)],
+            stream,
+            id,
+            io,
+            offset: init_len,
+            intervals: Vec::new(),
+            spans: vec![(0, init_len)],
             seq: 0,
             first_pts_us,
             last_pts_us: first_pts_us,
@@ -192,9 +252,6 @@ impl ClipWriter {
             hash,
             ps,
         };
-        if let Some(h) = &mut w.hash {
-            h.add(0, 0, &init, at)?;
-        }
         Ok(w)
     }
 
@@ -228,6 +285,10 @@ impl ClipWriter {
         at: &str,
     ) -> io::Result<Option<WriteStat>> {
         let pts_us = pts_us.max(self.last_pts_us);
+        if self.seq > 0 || !self.video.is_empty() {
+            self.intervals
+                .push(u32::try_from(pts_us - self.last_pts_us).unwrap_or(u32::MAX));
+        }
         let mut stat = None;
         if !self.video.is_empty()
             && pts_us.saturating_sub(self.frag_start_us) >= self.cfg.fragment_us
@@ -346,9 +407,6 @@ impl ClipWriter {
         }
         self.seq += 1;
         let bytes = fragment(self.seq, &runs);
-        let t = Instant::now();
-        self.file.write_all(&bytes)?;
-        crate::sys::start_writeback(&self.file, self.offset, bytes.len() as u64);
         self.unsynced += 1;
         let every = if self.protected {
             self.cfg.fsync.protected_every
@@ -357,50 +415,47 @@ impl ClipWriter {
         };
         let synced = self.unsynced >= every.max(1);
         if synced {
-            self.file.sync_data()?;
             self.unsynced = 0;
-            self.drop_synced(self.offset + bytes.len() as u64);
         }
-        let latency_ms = t.elapsed().as_secs_f64() * 1000.0;
         let i = self.spans.len() as u64;
         let off = self.offset;
-        self.spans.push((off, bytes.len() as u64));
-        self.offset += bytes.len() as u64;
-        if let Some(h) = &mut self.hash {
-            h.add(i, off, &bytes, at)?;
-        }
-        Ok(Some(WriteStat {
-            bytes: bytes.len(),
-            latency_ms,
-            synced,
-        }))
+        let len = bytes.len() as u64;
+        let journal = match &mut self.hash {
+            Some(h) => Some((h.journal.clone(), h.record(i, off, &bytes, at)?)),
+            None => None,
+        };
+        self.spans.push((off, len));
+        self.offset += len;
+        self.io.submit(Op::Write {
+            id: self.id,
+            stream: self.stream,
+            bytes,
+            offset: off,
+            sync: synced,
+            end_us,
+            journal,
+        })
     }
 
     /// Syncs now (power-loss warning).
     pub fn sync(&mut self) -> io::Result<()> {
         self.unsynced = 0;
-        self.file.sync_data()?;
-        self.drop_synced(self.offset);
-        Ok(())
-    }
-
-    /// Everything up to `end` is on the card: out of the page cache.
-    fn drop_synced(&mut self, end: u64) {
-        if end > self.synced_to {
-            crate::sys::drop_cached(&self.file, self.synced_to, end - self.synced_to);
-            self.synced_to = end;
-        }
+        self.io.submit(Op::Sync { id: self.id }).map(|_| ())
     }
 
     /// Writes what is pending and syncs.
     pub fn close(mut self, at: &str) -> io::Result<Closed> {
         let stat = self.flush(None, at)?;
-        self.file.sync_all()?;
+        self.io.submit(Op::Close {
+            id: self.id,
+            stream: self.stream,
+        })?;
         Ok(Closed {
             len: self.offset,
             hash: self.hash.take(),
             stat,
             spans: std::mem::take(&mut self.spans),
+            frames: FrameCount::from_intervals(&self.intervals),
         })
     }
 }
