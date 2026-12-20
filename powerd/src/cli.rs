@@ -122,7 +122,8 @@ pub fn main(args: &[String]) -> ExitCode {
                     (true, true) => {
                         "; stock recorder (Phase 1): power-off on power loss, low battery and ignition off, no parking"
                     }
-                    _ => "",
+                    _ =>
+                        "; recorderd: parking, ignition and power-loss shutdown (prepare_shutdown first)",
                 }
             );
             let mut watchdogs: Vec<Box<dyn Watchdog>> = Vec::new();

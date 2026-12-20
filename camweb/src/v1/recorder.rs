@@ -342,6 +342,16 @@ pub fn status(r: &Recorder) -> Option<Value> {
 
 /// The marker in camweb's data directory: the cardv settings have been carried over.
 pub const MIGRATED_FILE: &str = "recorderd-migrated";
+/// The second marker: the settings recorderd gained after the first migration
+/// ([`LATER_IDS`]) have been carried over too. A camera migrated before them gets only those.
+pub const MIGRATED_LATER_FILE: &str = "recorderd-migrated-2";
+/// recorderd settings added after the first migration (G3: the speaker volume).
+pub const LATER_IDS: &[&str] = &["speaker_volume"];
+
+/// Both markers written: nothing left to carry over.
+pub fn migrated(data_dir: &Path) -> bool {
+    data_dir.join(MIGRATED_FILE).exists() && data_dir.join(MIGRATED_LATER_FILE).exists()
+}
 
 /// recorderd settings from the owner's cardv settings (`Camera.Menu.*` in nvconf) and camweb's
 /// watermark setting. Only values that map cleanly; everything else keeps recorderd's default.
@@ -420,6 +430,16 @@ pub fn migration_values(
     } {
         m.insert("burnin_date_format".into(), json!(f));
     }
+    // The stock web CGI's levels (speedcam::player::stock_db): OFF, VOL4, VOL7, VOL10.
+    if let Some(v) = match get("ApkGetVol") {
+        Some("OFF") => Some(0),
+        Some("VOL4") => Some(40),
+        Some("VOL7") => Some(70),
+        Some("VOL10") => Some(100),
+        _ => None,
+    } {
+        m.insert("speaker_volume".into(), json!(v));
+    }
     if let Some(b) = watermark_on {
         m.insert("burnin_logo".into(), json!(b));
     }
@@ -468,9 +488,12 @@ pub fn migrate_once(
     watermark_on: Option<bool>,
 ) {
     let marker = data_dir.join(MIGRATED_FILE);
-    if marker.exists() {
+    let later = data_dir.join(MIGRATED_LATER_FILE);
+    if later.exists() && marker.exists() {
         return;
     }
+    // Migrated before LATER_IDS existed: only those, so the owner's changes since stay.
+    let only_later = marker.exists();
     let (schema, _) = match settings_get(r) {
         Ok(s) => s,
         Err(e) => {
@@ -481,7 +504,10 @@ pub fn migrate_once(
             return;
         }
     };
-    let values = filter_to_schema(migration_values(nv, watermark_on), &schema);
+    let mut values = filter_to_schema(migration_values(nv, watermark_on), &schema);
+    if only_later {
+        values.retain(|k, _| LATER_IDS.contains(&k.as_str()));
+    }
     let n = values.len();
     if n > 0
         && let Err(e) = settings_patch(r, values, "migration")
@@ -489,7 +515,12 @@ pub fn migrate_once(
         log(&format!("settings migration: {}", e.message));
         return;
     }
-    match std::fs::write(&marker, format!("{n}\n")) {
+    let written = if only_later {
+        std::fs::write(&later, format!("{n}\n"))
+    } else {
+        std::fs::write(&marker, format!("{n}\n")).and_then(|()| std::fs::write(&later, "0\n"))
+    };
+    match written {
         Ok(()) => log(&format!(
             "settings migration: {n} cardv settings carried over to recorderd"
         )),
@@ -515,7 +546,7 @@ pub fn start_migration(s: &AppState) {
         return;
     };
     let data = s.v1.cfg.data_dir.clone();
-    if data.join(MIGRATED_FILE).exists() {
+    if migrated(&data) {
         return;
     }
     std::thread::spawn(move || {
@@ -523,7 +554,7 @@ pub fn start_migration(s: &AppState) {
         let watermark = super::watermark::is_on(&data);
         for _ in 0..60 {
             migrate_once(&r, &data, &nv, Some(watermark));
-            if data.join(MIGRATED_FILE).exists() {
+            if migrated(&data) {
                 return;
             }
             std::thread::sleep(Duration::from_secs(10));

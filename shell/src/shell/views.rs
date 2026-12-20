@@ -226,8 +226,25 @@ impl Shell {
     }
 
     fn clip_min(&self) -> Option<u32> {
+        if let Some(s) = self.cam_settings["clip_length_s"].as_u64() {
+            return u32::try_from(s / 60).ok();
+        }
         let v = self.cam_settings["VideoClipTime"].as_str()?;
         v.strip_suffix("MIN")?.parse().ok()
+    }
+
+    /// camweb answers with recorderd's settings (a recorder switch boot): its ids, not cardv's.
+    pub(super) fn recorderd_settings(&self) -> bool {
+        self.cam_settings["clip_length_s"].is_number()
+    }
+
+    /// The logo on the video: recorderd's `burnin_logo`, else camweb's watermark (cardv).
+    pub(super) fn logo_on(&self) -> Option<bool> {
+        if self.recorderd_settings() {
+            self.cam_settings["burnin_logo"].as_bool()
+        } else {
+            self.watermark
+        }
     }
 
     fn card_pct(&self) -> Option<u32> {
@@ -283,11 +300,11 @@ impl Shell {
 
     /// The note under the Clock and Speed views (`Dots-Moving`): yellow when a camera stopped,
     /// amber when heat lowered it.
-    /// A switch boot shows no picture (nothing drives the video layer yet, G2): say that
-    /// recording goes on.
+    /// A switch boot whose recorderd shows no picture (no display): say that recording goes
+    /// on.
     fn no_live_note(&self) -> Option<(String, Rgba)> {
         let rec = self.status.recording.as_ref().map(|r| r.state.as_str());
-        (self.recorder.no_live && rec == Some("recording"))
+        (self.no_picture() && rec == Some("recording"))
             .then(|| ("RECORDING · NO LIVE PICTURE".to_owned(), dots::WORDS))
     }
 
@@ -366,7 +383,7 @@ impl Shell {
                     heat: self.heat_c().map(|c| format!("{c}°")),
                     trip: self.trip(),
                     live,
-                    rear: self.video == Some(VideoLayout::FrontRearHigh) && self.video_ok,
+                    rear: self.video == Some(VideoLayout::FrontRearHigh) && self.inset_shown(),
                     keys: [
                         key("PHOTO", self.photo_note.map(|n| n.0)),
                         key("SAVE", Some("this moment")),
@@ -492,7 +509,7 @@ impl Shell {
                     clock: self.clock_hm(),
                     cams: self.cams(),
                     speed: self.speed_text(),
-                    rear: self.video == Some(VideoLayout::FrontRear) && self.video_ok,
+                    rear: self.video == Some(VideoLayout::FrontRear) && self.inset_shown(),
                 };
                 let mut out = dots::live_view(&v);
                 // Bottom left, clear of the rear picture in the corner.
@@ -927,7 +944,11 @@ impl Shell {
                         value(
                             "CLIP",
                             self.clip_min().map(|m| format!("{m} min")),
-                            Act::CycleSetting("VideoClipTime", &["1MIN", "2MIN", "3MIN"]),
+                            if self.recorderd_settings() {
+                                Act::CycleSetting("clip_length_s", &["60", "120", "180"])
+                            } else {
+                                Act::CycleSetting("VideoClipTime", &["1MIN", "2MIN", "3MIN"])
+                            },
                         ),
                         col(
                             "VIDEO",
@@ -941,7 +962,7 @@ impl Shell {
             }
             Menu::OnVideo => {
                 // No TIME column: cardv has no switch for the date and time on the video.
-                let logo = match self.watermark {
+                let logo = match self.logo_on() {
                     Some(on) => Some((
                         Column {
                             word: "LOGO".into(),

@@ -27,6 +27,7 @@ use crate::hal::{
 pub mod ab;
 pub mod api;
 pub mod audio;
+pub mod display;
 pub mod dl;
 pub mod hwtest;
 pub mod isp;
@@ -35,6 +36,7 @@ pub mod osd;
 pub mod pipeline;
 pub mod probe;
 pub mod rgn;
+pub mod sound;
 pub mod types;
 pub mod venc;
 
@@ -56,6 +58,9 @@ pub struct BackendConfig {
     pub osd: bool,
     /// Start the microphone, before the video pipelines ([`Backend::mic`]).
     pub mic: bool,
+    /// Drive the panel's video layer ([`display`], G2): `run` in a recorder switch boot,
+    /// where no cardv shows the screen. Off for the bench tools.
+    pub display: bool,
 }
 
 impl Default for BackendConfig {
@@ -66,6 +71,7 @@ impl Default for BackendConfig {
             rear: RearConfig::default(),
             osd: true,
             mic: true,
+            display: false,
         }
     }
 }
@@ -89,6 +95,9 @@ pub struct Backend {
     /// cardv's order, after MI_SYS and before any VPE/VENC channel (CAMERA-ISSUES R9: started
     /// after the video, MI_AI delivered nothing until a restart of the video pipelines).
     pub mic: Option<Result<(), String>>,
+    /// The panel's video layer, if asked for and it started (`None`: the panel keeps showing
+    /// the power-on logo layer; fb0 is not seen).
+    pub display: Option<Arc<Mutex<display::Display>>>,
 }
 
 /// Processes other than this one that have an MI device (`/dev/mi_*`) open, as
@@ -171,6 +180,18 @@ impl Backend {
         } else {
             None
         };
+        // The screen after the pipelines: the preview reads VPE port 1.
+        let display = if cfg.display {
+            match display::Display::start(a) {
+                Ok(d) => Some(Arc::new(Mutex::new(d))),
+                Err(e) => {
+                    eprintln!("recorderd: display unavailable: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let b = Arc::new(Self {
             api: a,
             cfg: Mutex::new(cfg),
@@ -180,6 +201,7 @@ impl Backend {
             tuning: Mutex::new(None),
             osd,
             mic,
+            display,
         });
         b.load_picture();
         Ok(b)
@@ -286,6 +308,13 @@ impl Backend {
         VencJpeg(self.clone())
     }
 
+    /// The engine's display output, if the display runs.
+    pub fn video_out(&self) -> Option<Box<dyn crate::hal::VideoOut>> {
+        self.display
+            .clone()
+            .map(|d| Box::new(display::DisplayOut(d)) as Box<dyn crate::hal::VideoOut>)
+    }
+
     /// The engine's encoder control.
     pub fn control(self: &Arc<Self>) -> VencControl {
         VencControl(self.clone())
@@ -293,6 +322,10 @@ impl Backend {
 
     /// Stops everything (process exit, `prepare_shutdown`): front and rear together.
     pub fn stop(&self) {
+        // The screen first: its preview reads the front's VPE port 1.
+        if let Some(d) = &self.display {
+            d.lock().expect("display").stop();
+        }
         // Regions go before the channels they sit on (CAMERA-ISSUES R5: mi_rgn).
         if let Some(o) = &self.osd {
             o.stop();
@@ -322,7 +355,7 @@ pub fn nr3d_level(denoise: u8) -> i32 {
 
 /// The rear main stream's output, for the burn-in.
 fn rear_target(r: &RearConfig) -> rgn::Target {
-    rgn::rear_target(pipeline::REAR_DIVP, r.width, r.height)
+    rgn::rear_target(pipeline::REAR_DIVP, r.width, r.height, r.mirror)
 }
 
 /// Rate control and channel restart.
@@ -412,10 +445,12 @@ impl EncoderControl for VencControl {
                 "rear_bitrate_mbps",
                 pipeline::set_rate(b.api, pipeline::chn::REAR_MAIN, &rear),
             );
-            note(
-                "rear_mirror",
-                pipeline::set_rear_mirror(b.api, t.rear_mirror),
-            );
+            let mirrored = pipeline::set_rear_mirror(b.api, t.rear_mirror);
+            if let (Some(o), Ok(())) = (&b.osd, &mirrored) {
+                // The cards follow the mirror (rgn::Target::mirror).
+                o.resume(Camera::Rear, rear_target(&b.config().rear));
+            }
+            note("rear_mirror", mirrored);
         }
         note(
             "front_mirror",
@@ -439,10 +474,16 @@ impl EncoderControl for VencControl {
         }
         let r = match stream.camera {
             Camera::Front => {
+                if let Some(d) = &b.display {
+                    d.lock().expect("display").suspend_front();
+                }
                 pipeline::stop_front(b.api);
                 let r = pipeline::start_front(b.api, &cfg.front);
                 if r.is_ok() {
                     b.load_picture();
+                    if let Some(d) = &b.display {
+                        d.lock().expect("display").resume_front();
+                    }
                 }
                 r
             }

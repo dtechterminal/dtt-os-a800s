@@ -113,6 +113,8 @@ pub struct ClipWriter {
     pub abs: PathBuf,
     file: File,
     offset: u64,
+    /// Bytes on the card and out of the page cache ([`crate::sys::drop_cached`]).
+    synced_to: u64,
     /// Spans written: index 0 is the init segment, then one per fragment.
     pub spans: Vec<(u64, u64)>,
     seq: u32,
@@ -172,6 +174,7 @@ impl ClipWriter {
             abs: abs.to_owned(),
             file,
             offset: init.len() as u64,
+            synced_to: 0,
             spans: vec![(0, init.len() as u64)],
             seq: 0,
             first_pts_us,
@@ -345,6 +348,7 @@ impl ClipWriter {
         let bytes = fragment(self.seq, &runs);
         let t = Instant::now();
         self.file.write_all(&bytes)?;
+        crate::sys::start_writeback(&self.file, self.offset, bytes.len() as u64);
         self.unsynced += 1;
         let every = if self.protected {
             self.cfg.fsync.protected_every
@@ -355,6 +359,7 @@ impl ClipWriter {
         if synced {
             self.file.sync_data()?;
             self.unsynced = 0;
+            self.drop_synced(self.offset + bytes.len() as u64);
         }
         let latency_ms = t.elapsed().as_secs_f64() * 1000.0;
         let i = self.spans.len() as u64;
@@ -374,7 +379,17 @@ impl ClipWriter {
     /// Syncs now (power-loss warning).
     pub fn sync(&mut self) -> io::Result<()> {
         self.unsynced = 0;
-        self.file.sync_data()
+        self.file.sync_data()?;
+        self.drop_synced(self.offset);
+        Ok(())
+    }
+
+    /// Everything up to `end` is on the card: out of the page cache.
+    fn drop_synced(&mut self, end: u64) {
+        if end > self.synced_to {
+            crate::sys::drop_cached(&self.file, self.synced_to, end - self.synced_to);
+            self.synced_to = end;
+        }
     }
 
     /// Writes what is pending and syncs.

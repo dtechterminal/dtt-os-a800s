@@ -13,7 +13,8 @@
 # so the card can go away under it (dtt-lab-recorderd).
 #
 # No card after 20 s: recorderd starts anyway and reports it (the screen and the app say so).
-# A card inserted later is not mounted (a gap, docs/RECORDERD-VALIDATION.md G8).
+# A card inserted later is mounted by mdev's hook (dtt-card-hotplug, only in this boot: the
+# /run/dtt/recorderd-boot marker), and recorderd picks it up (G8).
 MARKER=/run/dtt/vendor-bringup.done
 BRINGUP=/customer/.vendor/bringup.sh
 CARD=/dev/mmcblk0p1
@@ -35,6 +36,16 @@ if [ ! -e "$MARKER" ]; then
 	mkdir -p /run/dtt
 	: > "$MARKER"
 fi
+# /misc (MISC through the stock lfs FUSE daemon, mounted by the bring-up) is read only by cardv
+# (config.ini). Nothing in a recorderd boot opens it (sw2, 33 min: no open file, map or cwd), so
+# it goes, and lfs (about 1.2 MB) exits with it. U-Boot reads MISC directly; updates write it
+# through the updater, not this mount.
+if grep -q ' /misc fuse' /proc/mounts; then
+	umount /misc 2>/dev/null && echo "recorderd: /misc unmounted (only cardv reads it)" ||
+		echo "recorderd: /misc stays mounted"
+fi
+mkdir -p /run/dtt
+: > /run/dtt/recorderd-boot
 mkdir -p /mnt/mmc
 i=0
 while ! mountpoint -q /mnt/mmc; do
@@ -67,4 +78,11 @@ fi
 echo "recorderd: recording into $SD"
 # --powerd: heat steps, parking/ACC and the shutdown handshake from powerd
 # (docs/RECORDERD-VALIDATION.md G4).
-exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --powerd /tmp/powerd.sock
+# --socket-group: camweb (group dtt-ctl, not root) calls the socket. --display: no cardv drives
+# the panel in this boot, so recorderd does (G2: the shell over the live front picture).
+# --ready-file: made at the first clip; Wi-Fi and camweb wait for it (recorder-services).
+# --audio-socket: the speaker for speedcamd (group dtt-audio; G3, speedcam/README.md
+# "recorderd audio socket").
+exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl \
+	--powerd /tmp/powerd.sock --display --ready-file /tmp/recorderd_rec \
+	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio

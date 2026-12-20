@@ -36,6 +36,7 @@ pub mod recovery;
 pub mod runner;
 pub mod settings;
 pub mod simulation;
+pub mod speaker;
 pub mod storage;
 pub mod sys;
 pub mod timefmt;

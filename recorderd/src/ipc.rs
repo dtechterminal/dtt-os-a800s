@@ -160,6 +160,26 @@ pub struct Ctx {
     pub stills: Arc<StillCache>,
 }
 
+/// Opens the socket to a group (`run --socket-group dtt-ctl`): mode 0660 and that group, so
+/// camweb (in `dtt-ctl`, not root) can call it in a recorder switch boot. Without it the socket
+/// stays 0600 and root's.
+pub fn share_socket(path: &Path, group: &str) -> io::Result<()> {
+    let groups = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    let gid =
+        group_id(&groups, group).ok_or_else(|| io::Error::other(format!("no group {group}")))?;
+    std::os::unix::fs::chown(path, None, Some(gid))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
+}
+
+/// A group's id from `/etc/group` text.
+pub fn group_id(groups: &str, name: &str) -> Option<u32> {
+    groups.lines().find_map(|l| {
+        let mut f = l.split(':');
+        (f.next()? == name).then_some(())?;
+        f.nth(1)?.parse().ok()
+    })
+}
+
 /// A running server.
 pub struct Server {
     /// Socket path.
@@ -526,5 +546,16 @@ fn live(mut conn: UnixStream, ctx: &Ctx, cam: Camera) -> io::Result<()> {
         if end {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn group_lookup() {
+        let g = "root:x:0:\ndtt-ctl:x:2001:camweb,netd\nmedia:x:2002:\n";
+        assert_eq!(super::group_id(g, "dtt-ctl"), Some(2001));
+        assert_eq!(super::group_id(g, "dtt"), None);
+        assert_eq!(super::group_id("dtt-ctl:x:\n", "dtt-ctl"), None);
     }
 }

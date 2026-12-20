@@ -29,6 +29,35 @@ pub fn check(call: &str, ret: i32) -> io::Result<()> {
     }
 }
 
+/// A group of MI functions resolved apart from [`Api`], so that a library without them only
+/// costs that feature (the display, the speaker). Used as
+/// `mi_group! { /// doc \n struct Name { MI_X_Fn(u32); ... } }` in the feature's module.
+macro_rules! mi_group {
+    ($(#[$m:meta])* struct $s:ident { $( $name:ident ( $($arg:ty),* ); )* }) => {
+        $(#[$m])*
+        struct $s {
+            $( $name: unsafe extern "C" fn($($arg),*) -> i32, )*
+        }
+
+        impl $s {
+            fn resolve(a: &$crate::hal::sigmastar::api::Api) -> std::io::Result<Self> {
+                Ok(Self {
+                    $(
+                        // SAFETY: the exported MI function of that name, with the C
+                        // signature declared here.
+                        $name: unsafe {
+                            std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn($($arg),*) -> i32>(
+                                a.libs.need(stringify!($name))?,
+                            )
+                        },
+                    )*
+                })
+            }
+        }
+    };
+}
+pub(crate) use mi_group;
+
 macro_rules! mi_api {
     ($( $name:ident ( $($arg:ty),* ); )*) => {
         /// Function pointers into the camera's MI libraries.
@@ -166,6 +195,7 @@ mi_api! {
     MI_AI_SetPubAttr(u32, *const AiAttr);
     MI_AI_Enable(u32);
     MI_AI_Disable(u32);
+    MI_AI_SetVqeVolume(u32, u32, i32);
     MI_AI_EnableChn(u32, u32);
     MI_AI_DisableChn(u32, u32);
     MI_AI_GetFrame(u32, u32, *mut c_void, *mut c_void, i32);

@@ -14,7 +14,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use dtt_core::events::{
@@ -211,6 +211,8 @@ pub struct Shared {
     pub write_latency_us: AtomicU64,
     /// Recording.
     pub recording: AtomicBool,
+    /// The `speaker_volume` setting (0 = off), for the audio socket ([`crate::speaker`]).
+    pub speaker_volume: AtomicU32,
 }
 
 /// Engine configuration.
@@ -430,6 +432,8 @@ pub struct Engine {
     leader_written_us: u64,
     slow_reported: bool,
     video_out: Option<Box<dyn VideoOut>>,
+    /// Created when the first main clip opens ([`Engine::set_ready_file`]), then `None`.
+    ready_file: Option<PathBuf>,
     video_layout: Option<VideoLayout>,
     /// Counters.
     pub counters: Counters,
@@ -476,6 +480,7 @@ impl Engine {
     ) -> io::Result<Self> {
         std::fs::create_dir_all(&cfg.data_dir)?;
         let settings = Settings::load(&cfg.data_dir.join("recorderd.json"))?;
+        let settings_speaker = settings.speaker_volume;
         let persist: Persist = std::fs::read(cfg.data_dir.join("recorderd-state.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -526,7 +531,10 @@ impl Engine {
             log,
             live: Arc::new(LiveHub::new()),
             bus: Arc::new(Bus::default()),
-            shared: Arc::new(Shared::default()),
+            shared: Arc::new(Shared {
+                speaker_volume: AtomicU32::new(settings_speaker),
+                ..Shared::default()
+            }),
             writers,
             encoder,
             heat_step: 0,
@@ -562,6 +570,7 @@ impl Engine {
             leader_written_us: 0,
             slow_reported: false,
             video_out: None,
+            ready_file: None,
             video_layout: None,
             counters: Counters::default(),
             cfg,
@@ -597,6 +606,13 @@ impl Engine {
     /// The display's video layer (shell's `video` command); none in tests by default.
     pub fn set_video_out(&mut self, out: Box<dyn VideoOut>) {
         self.video_out = Some(out);
+    }
+
+    /// A file to create when the first main clip opens: the supervisor's "recording" gate
+    /// (`/tmp/recorderd_rec`, as cardv's `/tmp/cardv_rec`), so Wi-Fi and camweb start once
+    /// recording does instead of on their 20 s timeout.
+    pub fn set_ready_file(&mut self, path: PathBuf) {
+        self.ready_file = Some(path);
     }
 
     /// Waits until the hasher has finished every queued job (tests, shutdown).
@@ -957,8 +973,11 @@ impl Engine {
         self.counters.bytes += stat.bytes as u64;
         let t = std::time::Instant::now();
         self.storage.after_write(stat.bytes);
-        self.latency
-            .push(stat.latency_ms + t.elapsed().as_secs_f64() * 1000.0);
+        self.latency.record(
+            stat.latency_ms + t.elapsed().as_secs_f64() * 1000.0,
+            self.now,
+            stat.synced,
+        );
         let p95 = self.latency.p95();
         self.shared
             .write_latency_us
@@ -1117,6 +1136,12 @@ impl Engine {
         let w = self.writers.get_mut(&stream).expect("writer");
         w.cw = Some(cw);
         w.set = Some(set_index);
+        if stream.kind == StreamKind::Main
+            && let Some(p) = self.ready_file.take()
+            && let Err(e) = std::fs::write(&p, b"")
+        {
+            eprintln!("recorderd: ready file {}: {e}", p.display());
+        }
         Ok(())
     }
 
@@ -1991,6 +2016,9 @@ impl Engine {
                     {
                         return err("unavailable", &e.to_string());
                     }
+                    self.shared
+                        .speaker_volume
+                        .store(self.settings.speaker_volume, Ordering::Relaxed);
                     self.detector.threshold_g = if self.parking {
                         self.settings.parking_threshold()
                     } else {
@@ -2063,10 +2091,23 @@ impl Engine {
                 ok(json!({"step": self.heat_step}))
             }
             Command::Video { layout } => {
-                if let Some(out) = &mut self.video_out
-                    && let Err(e) = out.show(layout)
-                {
-                    return err("unavailable", &format!("display: {e}"));
+                match &mut self.video_out {
+                    Some(out) => {
+                        if let Err(e) = out.show(layout) {
+                            let code = if e.kind() == std::io::ErrorKind::Unsupported {
+                                "unsupported"
+                            } else {
+                                "unavailable"
+                            };
+                            return err(code, &format!("display: {e}"));
+                        }
+                    }
+                    // No display to drive (bench runs, a display that did not start): a
+                    // picture cannot be shown, so the shell draws opaque views instead.
+                    None if layout != VideoLayout::Off => {
+                        return err("unsupported", "no display in this run");
+                    }
+                    None => {}
                 }
                 self.video_layout = Some(layout);
                 ok(json!({"layout": layout}))
@@ -2387,6 +2428,42 @@ impl Engine {
                     self.shared.recording.store(true, Ordering::Relaxed);
                 }
                 ok(json!({}))
+            }
+            // Factory reset (camweb's `factory_reset` with recorderd as the recorder): every
+            // setting back to its default, applied as a patch would be.
+            "reset_settings" => {
+                let old = self.settings.values();
+                self.settings = Settings::default();
+                if let Err(e) = self
+                    .settings
+                    .save(&self.cfg.data_dir.join("recorderd.json"))
+                {
+                    return err("unavailable", &e.to_string());
+                }
+                self.shared
+                    .speaker_volume
+                    .store(self.settings.speaker_volume, Ordering::Relaxed);
+                self.detector.threshold_g = if self.parking {
+                    self.settings.parking_threshold()
+                } else {
+                    self.settings.driving_threshold()
+                };
+                let failed = self.apply_tuning();
+                self.apply_rates();
+                let new = self.settings.values();
+                let changed: Vec<&String> = new
+                    .as_object()
+                    .map(|n| {
+                        n.iter()
+                            .filter(|(k, v)| old.get(*k) != Some(v))
+                            .map(|(k, _)| k)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.activity("settings", by, json!({"reset": true, "changed": changed}));
+                let failed: serde_json::Map<String, Value> =
+                    failed.into_iter().map(|(k, v)| (k, json!(v))).collect();
+                ok(json!({"failed": failed}))
             }
             _ => err("not_supported", "Unknown action."),
         }

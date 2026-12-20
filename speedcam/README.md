@@ -122,12 +122,13 @@ and reboots, `AOOpen`/`AOClose`) are refused by `player::safe_path`.
 
 ### recorderd boots
 
-There is no cardv, so no FIFO. recorderd plays nothing yet (docs/RECORDERD-VALIDATION.md G3:
-no MI_AO player). speedcamd uses the interface below; until recorderd serves it, the connection
-fails, speedcamd logs `cannot play through recorderd: … alerts on the screen only` once, and the
-screen badge works as in a cardv boot. No ring files are written in this mode.
+There is no cardv, so no FIFO. recorderd plays the alerts through MI_AO (docs/RECORDERD-VALIDATION.md
+G3) on the interface below (`recorderd run --audio-socket`, `recorderd/src/speaker.rs`). If the
+socket is not there, the connection fails, speedcamd logs `cannot play through recorderd: …
+alerts on the screen only` once, and the screen badge works as in a cardv boot. No ring files are
+written in this mode.
 
-#### recorderd audio socket (to implement in recorderd, G3)
+#### recorderd audio socket (recorderd, G3)
 
 - **Socket** `/tmp/recorderd-audio.sock`, a Unix stream socket served by recorderd, mode 0660,
   group `dtt-audio` (speedcamd's user is a member; nobody else needs it yet). A socket of its own,
@@ -144,7 +145,7 @@ screen badge works as in a cardv boot. No ring files are written in this mode.
   when the speaker is off.
 - **What recorderd does**: queues it behind whatever is playing (its own prompts or an earlier
   `play`), at most one waiting; plays it at the lower of `volume` and its own speaker volume
-  setting (the setting G3 adds; a mute or OFF refuses it unless `force`); never changes its
+  setting (`speaker_volume`: 0, 40, 70 or 100; 0 refuses it unless `force`); never changes its
   own prompt volume; never touches recording, the clip's audio track or the mic.
 - **Reply**, one JSON line, sent once the clip is queued (not when it ends):
   ```json
@@ -264,5 +265,5 @@ Without a voice pack the early warning is the chime at about 300 m (sim 28 s). W
   0.4 s), that putting the stock volume back 1.5 s after does not cut the tail, that −33 dB
   (`--volume-min`) is audible (else −30, `speedcam_volume` 10), that the clip and recording are
   unaffected, and the volume levels in a car.
-- **recorderd boots**: alerts are on the screen only until recorderd serves the audio socket
-  above (G3).
+- **recorderd boots**: the bench run with `--audio recorderd` (recorderd's socket, above):
+  each announcement plays once at the level the reply names, and the clips record on.

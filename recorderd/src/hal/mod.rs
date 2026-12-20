@@ -444,6 +444,13 @@ pub trait VideoOut: Send {
     fn show(&mut self, layout: VideoLayout) -> io::Result<()>;
 }
 
+/// The speaker (SigmaStar MI_AO and the amplifier; tests use a recorder of the calls).
+pub trait SoundOut: Send {
+    /// Plays 16 kHz mono PCM at `db` (0 = as recorded, negative = quieter; at most 0) and
+    /// returns once it has been played out.
+    fn play(&mut self, pcm: &[i16], db: i32) -> io::Result<()>;
+}
+
 /// Wall clock. recorderd keeps the system clock in UTC (API.md §2.2, Q9).
 pub trait Clock: Send + Sync {
     /// Current monotonic time.

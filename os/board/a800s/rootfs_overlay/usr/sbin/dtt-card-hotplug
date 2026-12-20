@@ -1,0 +1,25 @@
+#!/bin/sh
+# dtt-card-hotplug: mdev's hook for the SD card's partition (mdev.conf; MDEV, ACTION from mdev).
+# Only in a recorder switch boot (G8, docs/RECORDERD-VALIDATION.md): dtt-recorderd made
+# /run/dtt/recorderd-boot. There a card inserted after the start is mounted at /mnt/mmc, as
+# dtt-recorderd mounts it at the start, and a removed one is let go (lazily: recorderd's
+# watcher sees the mount gone within a second and closes its clips). recorderd notices both
+# through /proc/mounts. In a cardv boot this does nothing: cardv mounts the card itself.
+[ -e /run/dtt/recorderd-boot ] || exit 0
+case "$MDEV" in
+mmcblk0p1) ;;
+*) exit 0 ;;
+esac
+case "$ACTION" in
+add)
+	mountpoint -q /mnt/mmc && exit 0
+	mkdir -p /mnt/mmc
+	mount -t vfat -o rw,noatime,nosuid,nodev "/dev/$MDEV" /mnt/mmc &&
+		echo "dtt-card-hotplug: /dev/$MDEV mounted at /mnt/mmc" >/dev/kmsg
+	;;
+remove)
+	mountpoint -q /mnt/mmc || exit 0
+	umount -l /mnt/mmc && echo "dtt-card-hotplug: /mnt/mmc let go (card removed)" >/dev/kmsg
+	;;
+esac
+exit 0

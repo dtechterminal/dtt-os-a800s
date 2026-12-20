@@ -170,11 +170,20 @@ fn feeds_and_commands() {
     let mut c = Conn::open(&sock("recorderd"));
     assert_eq!(c.cmd("photo")["ok"], true);
     assert_eq!(c.cmd("mic on")["ok"], true);
-    assert_eq!(c.cmd("video front")["error"], "unsupported");
+    // The view switch: only changes reach cardv; `off` needs nothing.
+    assert_eq!(c.cmd("video front")["ok"], true);
+    assert_eq!(c.cmd("video rear")["ok"], true);
+    assert_eq!(c.cmd("video off")["ok"], true);
+    assert_eq!(c.cmd("video rear")["ok"], true);
+    assert_eq!(c.cmd("video front+rear-high")["ok"], true);
+    assert_eq!(c.cmd("video sideways")["error"], "invalid_value");
     assert_eq!(c.cmd("bogus")["error"], "unknown_command");
     assert_eq!(c.cmd("mark")["ok"], true);
     let fifo = std::fs::read_to_string(root.join("tmp/cardv_fifo")).unwrap();
-    assert_eq!(fifo, "capture\naudiorec 0\nlock 1\n");
+    assert_eq!(
+        fifo,
+        "capture\naudiorec 0\ndisp switch 1\ndisp switch 2\nlock 1\n"
+    );
     // cardv moves the clip to Event: a moment_marked event follows; the mic change shows up.
     w(
         &root,

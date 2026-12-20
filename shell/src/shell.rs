@@ -286,10 +286,10 @@ enum Overlay {
 pub struct RecorderInfo {
     /// cardv was stopped on request (`ctl stop cardv [REASON]`) and is not running.
     pub paused: Option<Paused>,
-    /// No live picture under the overlay: the supervisor runs recorderd and no cardv (a G6
-    /// switch boot). Until recorderd drives the video layer (G2), the panel would show the
-    /// stale power-on logo through a see-through view, so the views stay opaque.
-    pub no_live: bool,
+    /// A G6 switch boot: the supervisor runs recorderd and no cardv. recorderd then drives
+    /// the video layer itself (`run --display`, G2); if it cannot (`video` answers an error),
+    /// the views stay opaque ([`Shell::live_off`]).
+    pub switch_boot: bool,
     /// Seconds since boot (`/proc/uptime`), when known.
     pub uptime_s: Option<u64>,
 }
@@ -326,7 +326,7 @@ impl RecorderInfo {
         });
         RecorderInfo {
             paused,
-            no_live: cardv.is_none() && find("recorderd").is_some(),
+            switch_boot: cardv.is_none() && find("recorderd").is_some(),
             uptime_s,
         }
     }
@@ -419,6 +419,8 @@ pub struct Shell {
     dimmed: bool,
     video: Option<VideoLayout>,
     video_ok: bool,
+    /// In a switch boot, recorderd refused a picture ([`Shell::no_picture`]).
+    picture_failed: bool,
     /// What the supervisor says about the recorder ([`Shell::on_supervisor`]).
     recorder: RecorderInfo,
     powerd_settings: Value,
@@ -493,6 +495,7 @@ impl Shell {
             dimmed: false,
             video: None,
             video_ok: false,
+            picture_failed: false,
             recorder: RecorderInfo::default(),
             powerd_settings: Value::Null,
             cam_settings: Value::Null,
@@ -805,10 +808,17 @@ impl Shell {
             ));
             self.wake();
         }
-        if info.no_live != self.recorder.no_live {
+        if info.switch_boot != self.recorder.switch_boot {
+            // Another recorder: ask it for the picture again.
+            self.video = None;
+            self.picture_failed = false;
             self.note(format!(
                 "live picture: {}",
-                if info.no_live { "none" } else { "cardv" }
+                if info.switch_boot {
+                    "recorderd"
+                } else {
+                    "cardv"
+                }
             ));
         }
         self.recorder = info;
@@ -1591,18 +1601,26 @@ impl Shell {
             Act::Info(i) => self.push(Screen::Info(i)),
             Act::Setting(id, v) => self.cam_set(id, v),
             Act::CycleSetting(id, values) => {
-                let cur = self.cam_settings[id].as_str().unwrap_or("");
+                // Options as text: cardv's strings, recorderd's numbers (clip_length_s).
+                let cur = match &self.cam_settings[id] {
+                    Value::String(s) => s.clone(),
+                    Value::Null => String::new(),
+                    v => v.to_string(),
+                };
                 let i = values
                     .iter()
-                    .position(|v| *v == cur)
+                    .position(|v| **v == cur)
                     .map_or(0, |i| (i + 1) % values.len());
                 self.cam_set(id, values[i]);
             }
-            Act::Watermark => {
-                if let Some(on) = self.watermark {
-                    self.set_watermark(!on);
+            Act::Watermark => match self.logo_on() {
+                // recorderd draws the burn-in itself and applies it at once.
+                Some(on) if self.recorderd_settings() => {
+                    self.cam_set("burnin_logo", if on { "OFF" } else { "ON" });
                 }
-            }
+                Some(on) => self.set_watermark(!on),
+                None => {}
+            },
             Act::Performance => {
                 self.push(Screen::Performance(crate::perf::View::Live));
                 self.perf_hold();
@@ -1611,13 +1629,15 @@ impl Shell {
                 if let Some(i) = self.stamp() {
                     let (speed, place) = STAMPS[(i + 1) % STAMPS.len()].1;
                     let word = |on: bool| if on { "ON" } else { "OFF" };
+                    let (speed_id, place_id) = self.stamp_ids();
                     match self.call(
                         Service::Camweb,
-                        &format!("setting SpeedStamp {}", word(speed)),
+                        &format!("setting {speed_id} {}", word(speed)),
                     ) {
                         Ok(_) => {
-                            self.video_changed = true;
-                            self.cam_set("GpsStamp", word(place));
+                            // cardv takes the stamps at its next start; recorderd at once.
+                            self.video_changed |= !self.recorderd_settings();
+                            self.cam_set(place_id, word(place));
                         }
                         Err(e) => self.not_changed(&e),
                     }
@@ -1728,14 +1748,26 @@ impl Shell {
         }
     }
 
-    /// Which of [`STAMPS`] is in force, from camweb's `SpeedStamp` and `GpsStamp`.
+    /// The speed and place burn-in ids: recorderd's in a recorder switch boot, else cardv's.
+    fn stamp_ids(&self) -> (&'static str, &'static str) {
+        if self.recorderd_settings() {
+            ("burnin_speed", "burnin_gps")
+        } else {
+            ("SpeedStamp", "GpsStamp")
+        }
+    }
+
+    /// Which of [`STAMPS`] is in force, from camweb's `SpeedStamp` and `GpsStamp` (recorderd:
+    /// `burnin_speed` and `burnin_gps`).
     fn stamp(&self) -> Option<usize> {
-        let on = |id: &str| match self.cam_settings[id].as_str() {
-            Some("ON") => Some(true),
-            Some("OFF") => Some(false),
+        let on = |id: &str| match &self.cam_settings[id] {
+            Value::Bool(b) => Some(*b),
+            Value::String(s) if s == "ON" => Some(true),
+            Value::String(s) if s == "OFF" => Some(false),
             _ => None,
         };
-        let now = (on("SpeedStamp")?, on("GpsStamp")?);
+        let (speed_id, place_id) = self.stamp_ids();
+        let now = (on(speed_id)?, on(place_id)?);
         STAMPS.iter().position(|(_, v)| *v == now)
     }
 
@@ -1819,15 +1851,31 @@ impl Shell {
         !(off > 0 && idle >= off)
     }
 
-    /// No live picture: heat took it away (powerd `live_off`), or there is none (a switch boot,
-    /// [`RecorderInfo::no_live`]). Live view shows as the Clock view.
+    /// No live picture: heat took it away (powerd `live_off`), or there is none (a switch boot
+    /// whose recorderd answered a picture request with an error). Live view shows as the
+    /// Clock view.
     fn live_off(&self) -> bool {
-        self.recorder.no_live
+        self.no_picture()
             || self
                 .status
                 .thermal
                 .as_ref()
                 .is_some_and(|t| t.actions.iter().any(|a| a == "live_off"))
+    }
+
+    /// The rear inset is on screen where the shell frames it. Off until the rear picture is
+    /// checked in the car (RECORDERD-VALIDATION V17): cardv's own picture-in-picture
+    /// (`disp switch 2`, Phase 1) sits where cardv puts it, and recorderd shows the front
+    /// alone for the inset layouts until the rear is traced (G2). A frame around nothing would
+    /// mislead.
+    fn inset_shown(&self) -> bool {
+        const REAR_INSET_CHECKED: bool = false;
+        REAR_INSET_CHECKED && self.video_ok
+    }
+
+    /// A switch boot without a picture: recorderd could not show one (no display).
+    fn no_picture(&self) -> bool {
+        self.recorder.switch_boot && self.picture_failed
     }
 
     fn wanted_video(&self, on: bool) -> VideoLayout {
@@ -1872,9 +1920,20 @@ impl Shell {
         let video = self.wanted_video(on);
         if self.video != Some(video) {
             self.video = Some(video);
-            // Phase 1 (stockbridge) answers `unsupported`: cardv's own live view stays, and no
-            // rear frame is drawn where the rear picture is not.
+            // Phase 1: stockbridge turns it into cardv's `disp switch N` (cardv's own live
+            // view); in a switch boot recorderd shows it (G2).
             self.video_ok = self.call(Service::Recorderd, video.cmd()).is_ok();
+            if !self.video_ok && video != VideoLayout::Off && self.recorder.switch_boot {
+                // Nothing would show under a see-through view but the power-on logo.
+                if !self.picture_failed {
+                    self.note("live picture: recorderd cannot show it; opaque views".into());
+                }
+                self.picture_failed = true;
+                // Now the views are opaque: the video layer goes off.
+                let off = self.wanted_video(on);
+                self.video = Some(off);
+                self.video_ok = self.call(Service::Recorderd, off.cmd()).is_ok();
+            }
         }
         let dim = self
             .status

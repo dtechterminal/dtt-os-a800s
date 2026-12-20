@@ -1,10 +1,12 @@
 //! `recorderd` command line.
 //!
 //! ```text
-//! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock]
+//! recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--socket-group G]
+//!               [--audio-socket /tmp/recorderd-audio.sock [--audio-socket-group G]]
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
-//!               [--gsensor /dev/i2c-2|none] [--no-osd] [--lab-restart-front S]
+//!               [--gsensor /dev/i2c-2|none] [--no-osd] [--display] [--ready-file PATH]
+//!               [--lab-restart-front S]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
@@ -406,6 +408,9 @@ mod camera {
             bcfg.osd = false;
             eprintln!("recorderd: --no-osd: no burn-in, MI_RGN unused");
         }
+        // --display: the panel's video layer (G2), for a recorder switch boot where no cardv
+        // drives the screen (dtt-recorderd passes it). Bench runs leave the display alone.
+        bcfg.display = a.0.iter().any(|x| x == "--display");
         recorderd::sys::install_stop_signals();
         // Card recovery before the bring-up: no encoder runs yet, so its time costs no
         // frames (CAMERA-ISSUES R12). It scans only the clips that can have been open at a
@@ -484,6 +489,14 @@ mod camera {
             Box::new(backend.jpeg()),
             Box::new(backend.control()),
         )?;
+        if let Some(v) = backend.video_out() {
+            engine.set_video_out(v);
+        }
+        // --ready-file: the supervisor's "recording" gate (os/board/a800s/recorder-services).
+        if let Some(p) = a.value("--ready-file") {
+            let _ = std::fs::remove_file(&p);
+            engine.set_ready_file(PathBuf::from(p));
+        }
         let open_ms = t_open.elapsed().as_millis();
         let t_rest = Instant::now();
         // GPS: the mux on the UART (also serving perfd), recorderd one of its clients.
@@ -533,6 +546,26 @@ mod camera {
         if let Some(p) = a.value("--powerd") {
             recorderd::powerd::spawn(PathBuf::from(p), tx.clone(), dyn_clock.clone());
         }
+        // G8: a card mounted or unmounted while running (the mdev hook in a switch boot).
+        {
+            let (tx, clock, sd) = (tx.clone(), dyn_clock.clone(), sd.clone());
+            std::thread::Builder::new()
+                .name("card-watch".into())
+                .spawn(move || {
+                    use recorderd::hal::Storage as _;
+                    let card = CardStorage::new(&sd);
+                    recorderd::storage::watch_card(
+                        || card.mounted(),
+                        |e| {
+                            eprintln!("recorderd: card {e:?}");
+                            tx.send(recorderd::engine::Input::Pmu(clock.mono_us(), e))
+                                .is_ok()
+                        },
+                        &recorderd::sys::STOP,
+                        Duration::from_secs(1),
+                    );
+                })?;
+        }
         let socket = a
             .value("--socket")
             .unwrap_or_else(|| "/tmp/recorderd.sock".into());
@@ -542,7 +575,7 @@ mod camera {
             engine.shared.clone(),
         ));
         let _server = Server::start(
-            &PathBuf::from(socket),
+            &PathBuf::from(&socket),
             Ctx {
                 tx: tx.clone(),
                 bus: engine.bus.clone(),
@@ -550,6 +583,32 @@ mod camera {
                 stills,
             },
         )?;
+        if let Some(g) = a.value("--socket-group") {
+            recorderd::ipc::share_socket(&PathBuf::from(&socket), &g)
+                .map_err(|e| std::io::Error::other(format!("socket group {g}: {e}")))?;
+        }
+        // --audio-socket: the speaker for other services (speedcamd; G3). A speaker that does
+        // not open answers `unavailable`; nothing here stops recording.
+        if let Some(p) = a.value("--audio-socket") {
+            let speaker = match recorderd::hal::sigmastar::sound::Ao::open(backend.api())
+                .and_then(|ao| recorderd::speaker::Speaker::start(Box::new(ao)))
+            {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("recorderd: speaker: {e} (the audio socket answers unavailable)");
+                    None
+                }
+            };
+            let shared = engine.shared.clone();
+            if let Err(e) = recorderd::speaker::serve(
+                &PathBuf::from(&p),
+                a.value("--audio-socket-group").as_deref(),
+                speaker,
+                move || shared.speaker_volume.load(Ordering::Relaxed),
+            ) {
+                eprintln!("recorderd: audio socket {p}: {e} (no sounds for other services)");
+            }
+        }
         if let Some(s) = seconds {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(s));

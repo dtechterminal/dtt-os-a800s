@@ -16,8 +16,14 @@
 #
 # Both:
 # - LD_LIBRARY_PATH as cardv's (libmi_ai opens its voice library by bare name).
-# - `stockbridge` (Phase 1 stand-in that serves /tmp/recorderd.sock from cardv's files) goes:
-#   recorderd serves that socket itself.
+# - `oom_score_adj = -1000`, as cardv's: the recorder is the last thing the kernel may kill.
+# - `stockbridge` (Phase 1 stand-in that serves /tmp/recorderd.sock from cardv's files) stays
+#   for the shell's Wi-Fi feed only (`--netd-only`, /tmp/netd.sock), no longer tied to cardv:
+#   recorderd serves its own socket.
+# - `rearfix` goes: it hides the stock recorder's rear-clip fault (CAMERA-ISSUES R3), which
+#   recorderd's clips do not have.
+# - The services that wait for cardv's first clip (`wait_for_file = "/tmp/cardv_rec"`) wait for
+#   recorderd's (`/tmp/recorderd_rec`, `run --ready-file`) instead of their 20 s timeout.
 # - `after = ["cardv"]` follows the rename. camweb's `restart:cardv` control rule goes (not
 #   renamed: restarting recorderd would be a second MI start).
 # - camweb talks to recorderd: `-recorderd` (settings, actions, moments, stills, deletes, the
@@ -25,6 +31,9 @@
 #   is no cardv RTSP stream.
 # - speedcamd plays its alerts through recorderd's audio socket (`--audio recorderd`,
 #   speedcam/README.md "recorderd boots"): there is no cardv FIFO.
+# - powerd runs with /etc/dtt/powerd-recorderd.json (`stock_recorder` off): parking, ignition
+#   and power-loss shutdown, with recorderd closing its clips first (`prepare_shutdown`), and
+#   heat steps acted on by recorderd. The cardv file keeps Phase 1 (cardv cannot be told).
 # - The `[supervisor.recorder]` table goes: the switch is read from the cardv file only.
 # Comment lines directly above a dropped block go with it. POSIX awk only (the tests run it on
 # the build machine).
@@ -45,7 +54,7 @@ function flush() {
 	if (blk != "") {
 		if (name == "cardv") {
 			printf "%s", rec
-		} else if (name != "stockbridge" && name != "-switch") {
+		} else if (name != "rearfix" && name != "-switch") {
 			printf "%s", blk
 		}
 	}
@@ -61,6 +70,7 @@ BEGIN {
 		rec = rec "env = [\"LD_LIBRARY_PATH=/customer/.vendor/lib\"]\n"
 		rec = rec "restart = \"never\"\n"
 		rec = rec "stop_timeout_s = 15\n"
+		rec = rec "oom_score_adj = -1000\n"
 	} else {
 		rec = "\n# recorderd in place of cardv (recorder-services): the vendor bring-up, the SD mount,\n"
 		rec = rec "# then recorderd from the image. Starts once per boot; an exit reboots the camera.\n"
@@ -74,6 +84,7 @@ BEGIN {
 		rec = rec "reboot_on_exit = true\n"
 		rec = rec "stable_s = 120\n"
 		rec = rec "stop_timeout_s = 15\n"
+		rec = rec "oom_score_adj = -1000\n"
 	}
 }
 /^\[\[service\]\]/ { flush(); blk = pend $0 "\n"; pend = ""; next }
@@ -89,10 +100,17 @@ BEGIN {
 		name = $0; sub(/^name = "/, "", name); sub(/"$/, "", name)
 	}
 	gsub(/after = \["cardv"\]/, "after = [\"recorderd\"]")
+	gsub(/wait_for_file = "\/tmp\/cardv_rec"/, "wait_for_file = \"/tmp/recorderd_rec\"")
+	if (name == "stockbridge") {
+		if ($0 ~ /^requires = \["cardv"\]$/) next
+		sub(/"stockbridge"\]/, "\"stockbridge\", \"--netd-only\"]")
+	}
 	gsub(/"restart:cardv", /, "")
 	gsub(/, "restart:cardv"/, "")
 	if (name == "camweb")
 		sub(/"\/usr\/bin\/camweb", /, "\"/usr/bin/camweb\", \"" camflag "\", \"/tmp/recorderd.sock\", ")
+	if (name == "powerd")
+		gsub(/"\/etc\/dtt\/powerd.json"/, "\"/etc/dtt/powerd-recorderd.json\"")
 	if (name == "speedcamd")
 		sub(/"\/usr\/bin\/speedcamd", "run"/, "\"/usr/bin/speedcamd\", \"run\", \"--audio\", \"recorderd\"")
 	blk = blk $0 "\n"
