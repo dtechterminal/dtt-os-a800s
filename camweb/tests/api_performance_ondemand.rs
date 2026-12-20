@@ -104,8 +104,17 @@ fn on_demand_perfd_is_started_through_the_supervisor() {
     );
 
     // The first look starts perfd, and answers with perfd's own section.
-    let p = c.performance().unwrap();
+    let mut p = c.performance().unwrap();
     assert!(starts.load(Ordering::SeqCst) >= 1, "start:perfd asked");
+    // perfd's first answer can come before its GPS section is filled in (seen under a loaded
+    // workspace run): look again for up to 3 s.
+    for _ in 0..30 {
+        if p.gps.as_ref().and_then(|g| g.mode.as_deref()).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        p = c.performance().unwrap();
+    }
     assert_ne!(p.state.as_deref(), Some("unavailable"), "{p:?}");
     assert_eq!(p.gps.and_then(|g| g.mode).as_deref(), Some("chip"));
     c.set_performance_gps_mode("gps_bds").unwrap();
