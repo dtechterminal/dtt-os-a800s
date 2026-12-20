@@ -1215,7 +1215,10 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     r.section("7. Power cut while writing /data, then third boot");
     let _ = sh(
         q,
-        "(dd if=/dev/urandom of=/data/updater/emu-big bs=4096 count=2000 2>/dev/null; sync) &",
+        // Half of /data's free space, so the cut lands mid-write without ever filling /data
+        // (a full /data is not what this section tests).
+        "(n=$(df -k /data | awk 'NR==2{print int($4/8)}'); \
+         dd if=/dev/urandom of=/data/updater/emu-big bs=4096 count=$n 2>/dev/null; sync) &",
     );
     std::thread::sleep(Duration::from_secs(3));
     q.kill();
