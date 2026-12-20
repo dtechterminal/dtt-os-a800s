@@ -373,7 +373,17 @@ pub struct Stats {
     pub bad_checksums: u64,
     /// UART speed changes (cardv's `$PCAS01` or the 3 s fallback).
     pub baud_changes: u64,
+    /// Poll rounds that had something to do (the chip, a client, cardv).
+    pub wakeups: u64,
 }
+
+/// How long the loop waits after reading the chip before it polls again, so the rest of the
+/// epoch's sentences arrive in one read. The UART wakes a reader every 2-3 characters: at
+/// 115200 baud and 10 Hz that was about 1,050 wake-ups a second and 25 % of one core on the
+/// camera (21 Dec 2026). A 10 Hz burst takes about 25 ms on the wire, so 5 ms makes it about
+/// 5 reads. It also adds at most 5 ms to a line's arrival, which perf's fusion takes as part
+/// of the GPS delay (the smallest of the last 20); its accelerometer period is 31 ms.
+pub const CHIP_BATCH: Duration = Duration::from_millis(5);
 
 /// The mux loop state.
 pub struct Mux {
@@ -596,6 +606,7 @@ impl Mux {
             "measured_hz": (self.measured_hz() * 10.0).round() / 10.0,
             "clients": self.clients.len(),
             "lines": self.stats.lines,
+            "wakeups": self.stats.wakeups,
             "to_cardv": self.stats.to_cardv,
             "decimated": self.stats.decimated,
             "cardv_overflow_bytes": self.stats.cardv_overflow,
@@ -716,8 +727,9 @@ impl Mux {
         }
     }
 
-    /// One poll round (at most `timeout_ms`).
-    pub fn step(&mut self, timeout_ms: i32) {
+    /// One poll round (at most `timeout_ms`). Returns whether the chip had data: a loop then
+    /// waits [`CHIP_BATCH`] before the next round.
+    pub fn step(&mut self, timeout_ms: i32) -> bool {
         let mut fds = vec![
             libc::pollfd {
                 fd: self.uart.as_raw_fd(),
@@ -752,10 +764,14 @@ impl Mux {
         // SAFETY: fds is a valid array of pollfd for the duration of the call.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
         if n < 0 {
-            return;
+            return false;
+        }
+        if n > 0 {
+            self.stats.wakeups += 1;
         }
         // Chip.
-        if fds[0].revents != 0 {
+        let chip = fds[0].revents != 0;
+        if chip {
             let mut buf = [0u8; 2048];
             loop {
                 match self.uart.read(&mut buf) {
@@ -902,12 +918,15 @@ impl Mux {
         if want != self.rate || (stale && self.measured_hz() < want as f64 * 0.7) {
             self.set_rate(want);
         }
+        chip
     }
 
     /// Runs until `stop` is set.
     pub fn run(&mut self, stop: &AtomicBool) {
         while !stop.load(Ordering::Relaxed) {
-            self.step(500);
+            if self.step(500) {
+                std::thread::sleep(CHIP_BATCH);
+            }
         }
     }
 }
@@ -1052,6 +1071,44 @@ mod tests {
             mux.step(10);
         }
         assert!(read_some(&mut chip, 50).contains("$PCAS02,500*1A"));
+    }
+
+    /// A chip burst that trickles in a few characters at a time (as the camera's UART wakes a
+    /// reader every 2-3 characters) is read in a handful of rounds, not one per wake-up.
+    #[test]
+    fn a_trickled_burst_is_read_in_a_few_wakeups() {
+        let (chip, uart, _p) = open_pty().unwrap();
+        let sock = std::env::temp_dir().join(format!("gps-mux-batch-{}.sock", std::process::id()));
+        let mut mux = Mux::new(uart, None, &sock).unwrap();
+        mux.step(10);
+        let burst: String = (0..3)
+            .map(|i| {
+                nmea::sentence(&format!(
+                    "GNRMC,10000{i}.000,A,5230.0000,N,01324.0000,E,10.0,90.0,191226,,,A,V"
+                ))
+            })
+            .collect();
+        let bytes = burst.into_bytes();
+        let before = mux.stats.wakeups;
+        let writer = std::thread::spawn(move || {
+            let mut chip = chip;
+            // About 25 ms for the burst, 3 characters at a time, as at 115200 baud.
+            for c in bytes.chunks(3) {
+                chip.write_all(c).unwrap();
+                std::thread::sleep(Duration::from_micros(260));
+            }
+            chip
+        });
+        let end = Instant::now() + Duration::from_secs(2);
+        while mux.stats.lines < 3 && Instant::now() < end {
+            if mux.step(50) {
+                std::thread::sleep(CHIP_BATCH);
+            }
+        }
+        let _chip = writer.join().unwrap();
+        assert_eq!(mux.stats.lines, 3);
+        let wakeups = mux.stats.wakeups - before;
+        assert!(wakeups <= 12, "{wakeups} wake-ups for one burst");
     }
 
     /// Several clients at once, as perfd (on demand) and an always-on reader (a speed-camera
