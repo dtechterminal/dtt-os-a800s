@@ -460,6 +460,175 @@ impl Storage for CardStorage {
             Err(_) => self.root.is_dir(),
         }
     }
+
+    fn whole_card(&self) -> bool {
+        std::fs::read_to_string("/proc/mounts")
+            .is_ok_and(|m| card_mount(&parse_mounts(&m), &self.root).is_some())
+    }
+
+    fn format(&self, label: &str) -> io::Result<()> {
+        let mounts = parse_mounts(&std::fs::read_to_string("/proc/mounts")?);
+        let card = card_mount(&mounts, &self.root)
+            .ok_or_else(|| io::Error::other("the recording folder is not a card's mount point"))?
+            .clone();
+        format_card(&card, &mounts, label)
+    }
+}
+
+/// The volume label `format_sd` gives the card.
+pub const CARD_LABEL: &str = "DTTOS";
+
+/// One line of `/proc/mounts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountEntry {
+    pub dev: String,
+    pub dir: PathBuf,
+    pub fstype: String,
+    /// Options as listed, comma-separated.
+    pub options: String,
+}
+
+/// `/proc/mounts` as entries (octal escapes such as `\040` decoded).
+pub fn parse_mounts(text: &str) -> Vec<MountEntry> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split(' ');
+            Some(MountEntry {
+                dev: unescape_mount(f.next()?),
+                dir: PathBuf::from(unescape_mount(f.next()?)),
+                fstype: f.next()?.to_owned(),
+                options: f.next()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn unescape_mount(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\'
+            && i + 3 < b.len()
+            && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c))
+        {
+            out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The mount whose mount point is `root` itself, of a block device (`/dev/...`): only then is
+/// the whole card recorderd's to format. The last such line wins (the one in effect).
+pub fn card_mount<'a>(mounts: &'a [MountEntry], root: &Path) -> Option<&'a MountEntry> {
+    mounts
+        .iter()
+        .rev()
+        .find(|m| m.dir == root && m.dev.starts_with("/dev/"))
+}
+
+/// A mount's options as the flags `mount(2)` takes and the file system's own options.
+pub fn split_mount_options(options: &str) -> (crate::sys::MountFlags, String) {
+    let mut f = crate::sys::MountFlags::default();
+    let mut data = Vec::new();
+    for o in options.split(',').filter(|o| !o.is_empty()) {
+        match o {
+            "rw" => {}
+            "ro" => f.read_only = true,
+            "nosuid" => f.nosuid = true,
+            "nodev" => f.nodev = true,
+            "noexec" => f.noexec = true,
+            "sync" => f.sync = true,
+            "dirsync" => f.dirsync = true,
+            "noatime" => f.noatime = true,
+            "nodiratime" => f.nodiratime = true,
+            "relatime" => f.relatime = true,
+            other => data.push(other),
+        }
+    }
+    (f, data.join(","))
+}
+
+/// Where busybox keeps `mkdosfs` (it always makes FAT32; the cluster size follows the card's).
+const MKFS: &[&str] = &[
+    "/sbin/mkdosfs",
+    "/sbin/mkfs.vfat",
+    "/usr/sbin/mkdosfs",
+    "/usr/sbin/mkfs.vfat",
+];
+
+/// Unmounts the card (also its other mount points, such as the debug logger's), formats it
+/// FAT32 with `label` and mounts it again where it was, with the options it had. Refuses
+/// rather than force: a file still open on the card makes the unmount fail (`EBUSY`, retried
+/// for about 3 s), and nothing is written to the device then. If `mkdosfs` fails, the card is
+/// mounted again as it was.
+fn format_card(card: &MountEntry, mounts: &[MountEntry], label: &str) -> io::Result<()> {
+    let meta = std::fs::metadata(&card.dev)?;
+    if !std::os::unix::fs::FileTypeExt::is_block_device(&meta.file_type()) {
+        return Err(io::Error::other(format!(
+            "{} is not a block device",
+            card.dev
+        )));
+    }
+    let mkfs = MKFS
+        .iter()
+        .find(|p| Path::new(p).exists())
+        .ok_or_else(|| io::Error::other("no mkdosfs on this camera"))?;
+    crate::sys::sync_all();
+    for other in mounts
+        .iter()
+        .filter(|m| m.dev == card.dev && m.dir != card.dir)
+    {
+        umount_retrying(&other.dir)?;
+    }
+    umount_retrying(&card.dir)?;
+    let made = std::process::Command::new(mkfs)
+        .args(["-n", label, &card.dev])
+        .output();
+    crate::sys::sync_all();
+    let (flags, data) = split_mount_options(&card.options);
+    let mounted = crate::sys::mount(&card.dev, &card.dir, &card.fstype, flags, &data);
+    match made {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            return Err(io::Error::other(format!(
+                "mkdosfs: {} {}",
+                o.status,
+                String::from_utf8_lossy(&o.stderr).trim()
+            )));
+        }
+        Err(e) => return Err(io::Error::other(format!("mkdosfs: {e}"))),
+    }
+    mounted.map_err(|e| io::Error::other(format!("mount after formatting: {e}")))
+}
+
+fn umount_retrying(dir: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match crate::sys::umount(dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.raw_os_error() == Some(16) && tries < 15 => {
+                // EBUSY: a writer that closes its file soon (the supervisor's log store).
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(e) => {
+                let busy = if e.raw_os_error() == Some(16) {
+                    " (a file is open on the card)"
+                } else {
+                    ""
+                };
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("unmount {}: {e}{busy}", dir.display()),
+                ));
+            }
+        }
+    }
 }
 
 /// The card's mount, watched once a second: a card mounted after the start (the mdev hook in a
@@ -625,5 +794,64 @@ mod tests {
         }
         assert!(m.busy_share() > BUSY_SLOW);
         assert!(m.slow());
+    }
+
+    /// The camera's own `/proc/mounts` (21 Dec 2026), with a debug logger's second mount.
+    const CAMERA_MOUNTS: &str = "ubi0:rootfs / ubifs rw,relatime 0 0\n\
+        tmpfs /run tmpfs rw,nosuid,nodev 0 0\n\
+        /dev/mmcblk0p1 /run/dtt-sdlog vfat rw,nosuid,nodev,noexec,noatime 0 0\n\
+        /dev/mmcblk0p1 /mnt/mmc vfat rw,nosuid,nodev,noatime,fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro 0 0\n\
+        /dev/sd\\040x /mnt/with\\040space vfat ro 0 0\n";
+
+    #[test]
+    fn only_the_cards_own_mount_point_is_a_whole_card() {
+        let m = parse_mounts(CAMERA_MOUNTS);
+        let card = card_mount(&m, Path::new("/mnt/mmc")).expect("card");
+        assert_eq!(card.dev, "/dev/mmcblk0p1");
+        assert_eq!(card.fstype, "vfat");
+        // A lab folder on the owner's card is never formatted (only its folders cleared).
+        assert!(card_mount(&m, Path::new("/mnt/mmc/dtt-test/run")).is_none());
+        // Not a block device.
+        assert!(card_mount(&m, Path::new("/run")).is_none());
+        // Escapes in /proc/mounts are decoded.
+        assert_eq!(m[4].dir, Path::new("/mnt/with space"));
+        assert_eq!(m[4].dev, "/dev/sd x");
+        // The other mount of the same card is found (it is unmounted first).
+        let others: Vec<_> = m
+            .iter()
+            .filter(|e| e.dev == card.dev && e.dir != card.dir)
+            .map(|e| e.dir.clone())
+            .collect();
+        assert_eq!(others, vec![PathBuf::from("/run/dtt-sdlog")]);
+    }
+
+    #[test]
+    fn a_remount_gets_the_options_the_card_had() {
+        let m = parse_mounts(CAMERA_MOUNTS);
+        let card = card_mount(&m, Path::new("/mnt/mmc")).unwrap();
+        let (f, data) = split_mount_options(&card.options);
+        assert_eq!(
+            f,
+            crate::sys::MountFlags {
+                nosuid: true,
+                nodev: true,
+                noatime: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            data,
+            "fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro"
+        );
+        let (f, data) = split_mount_options("ro,noexec,sync");
+        assert!(f.read_only && f.noexec && f.sync && !f.nosuid);
+        assert_eq!(data, "");
+    }
+
+    #[test]
+    fn the_label_fits_fat() {
+        // FAT volume labels: at most 11 characters, upper case.
+        assert!(CARD_LABEL.len() <= 11);
+        assert_eq!(CARD_LABEL, CARD_LABEL.to_uppercase());
     }
 }

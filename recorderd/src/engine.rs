@@ -296,6 +296,15 @@ struct PendingRecovery {
     done: Option<RecoveryResult>,
 }
 
+/// A whole-card format that has not reported yet (`format_sd`).
+struct PendingFormat {
+    /// The format thread's result.
+    done: mpsc::Receiver<io::Result<()>>,
+    /// Record again once the card is back (`record_start`/`record_stop` meanwhile change it).
+    resume: bool,
+    started: Instant,
+}
+
 type RecoveryResult = mpsc::Receiver<io::Result<(crate::recovery::Report, Vec<String>, u128)>>;
 
 /// Default writer settings: 1 s fragments, `hvc1`, default fsync policy.
@@ -513,6 +522,8 @@ pub struct Engine {
     video_layout: Option<VideoLayout>,
     /// The background card recovery still running ([`Config::background_recovery`]).
     recovery: Option<PendingRecovery>,
+    /// A whole-card format running on its own thread (`format_sd`).
+    formatting: Option<PendingFormat>,
     /// Whether a rear camera is on the cable ([`crate::presence`]).
     rear: Presence,
     /// Voice prompts (`rear_lost`, `rear_back`); none in tests by default.
@@ -703,6 +714,7 @@ impl Engine {
             gps_sets: 0,
             video_layout: None,
             recovery: None,
+            formatting: None,
             rear: Presence::default(),
             prompter: None,
             io,
@@ -1030,6 +1042,100 @@ impl Engine {
                 self.recovery = Some(PendingRecovery { done: None, ..p });
             }
         }
+    }
+
+    /// Formats the whole card on a thread (FAT32, [`crate::storage::CARD_LABEL`]): nothing of
+    /// recorderd's is open on it, the GPS log closed and the writer idle. Live view goes on;
+    /// recording comes back with the card ([`Engine::poll_format`]).
+    fn start_format(&mut self, was_recording: bool) -> Value {
+        self.io.run("gps log", |w| w.gps = None);
+        self.writer_barrier();
+        self.sd_present = false;
+        let storage = self.storage.clone();
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("card-format".into())
+            .spawn(move || {
+                let _ = tx.send(storage.format(crate::storage::CARD_LABEL));
+            });
+        if let Err(e) = spawned {
+            self.sd_present = self.storage.mounted();
+            if was_recording && self.sd_present {
+                self.resume_recording();
+            }
+            return err("unavailable", &format!("format thread: {e}"));
+        }
+        eprintln!(
+            "recorderd: formatting the card as {}",
+            crate::storage::CARD_LABEL
+        );
+        self.formatting = Some(PendingFormat {
+            done: rx,
+            resume: was_recording,
+            started: Instant::now(),
+        });
+        ok(json!({"formatting": true}))
+    }
+
+    /// The format's end: the card is mounted again (or not), looked at as at a start, and
+    /// recording resumes if it was on. A failure is a recording error the app shows.
+    fn poll_format(&mut self) {
+        self.end_format(false);
+    }
+
+    /// Waits for a running format to end, then handles it as [`Engine::poll_format`] (tests).
+    pub fn format_barrier(&mut self) {
+        self.end_format(true);
+    }
+
+    fn end_format(&mut self, wait: bool) {
+        let Some(f) = &self.formatting else {
+            return;
+        };
+        let gone = || Err(io::Error::other("the format thread ended without a result"));
+        let res = if wait {
+            f.done.recv().unwrap_or_else(|_| gone())
+        } else {
+            match f.done.try_recv() {
+                Ok(r) => r,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => gone(),
+            }
+        };
+        let f = self.formatting.take().expect("pending format");
+        let ms = f.started.elapsed().as_millis();
+        if res.is_ok() {
+            // Its snapshot named clips that are gone.
+            self.recovery = None;
+        }
+        self.protected_dirty = true;
+        self.sets.clear();
+        if let Err(e) = self.mount() {
+            self.write_error(&format!("mount: {e}"));
+        }
+        if f.resume && self.sd_present {
+            self.resume_recording();
+        }
+        match res {
+            Ok(()) => eprintln!(
+                "recorderd: card formatted as {} in {ms} ms",
+                crate::storage::CARD_LABEL
+            ),
+            Err(e) => {
+                eprintln!("recorderd: formatting the card failed after {ms} ms: {e}");
+                let why = format!("Formatting the card failed: {e}");
+                self.rec_error = Some(why.clone());
+                self.bus
+                    .send(Push::Event(EventKind::RecordingError { message: why }));
+            }
+        }
+    }
+
+    fn resume_recording(&mut self) {
+        self.recording = true;
+        self.rec_error = None;
+        self.rotate_at = None;
+        self.shared.recording.store(true, Ordering::Relaxed);
     }
 
     fn now_str(&self) -> String {
@@ -2353,6 +2459,11 @@ impl Engine {
                 let _ = mv;
                 self.bus.send(power("battery_low"));
             }
+            // While a format runs, the card is unmounted and mounted again on purpose; the
+            // format's own end mounts it ([`Engine::poll_format`]). An event that is out of
+            // date by the time it is handled (the card is back) changes nothing.
+            PmuEvent::SdRemoved if self.formatting.is_some() || self.storage.mounted() => {}
+            PmuEvent::SdInserted if self.formatting.is_some() || self.sd_present => {}
             PmuEvent::SdRemoved => {
                 self.close_all();
                 self.sd_present = false;
@@ -2518,6 +2629,7 @@ impl Engine {
 
     fn on_tick(&mut self) {
         self.poll_recovery();
+        self.poll_format();
         self.check_streams();
         if self.recording {
             let has_fix = self.gps.has_fix();
@@ -2651,7 +2763,9 @@ impl Engine {
             _ => space.free_bytes,
         };
         self.free_reported = Some(free);
-        let sd_state = if !self.sd_present {
+        let sd_state = if self.formatting.is_some() {
+            "formatting"
+        } else if !self.sd_present {
             "missing"
         } else if self.sd_full {
             "full"
@@ -2849,6 +2963,14 @@ impl Engine {
 
     /// Runs one socket command and returns the reply.
     pub fn command(&mut self, c: Command) -> Value {
+        if self.formatting.is_some()
+            && matches!(
+                c,
+                Command::Mark { .. } | Command::Delete { .. } | Command::NotEvent { .. }
+            )
+        {
+            return err("sd_busy", "The card is being formatted.");
+        }
         match c {
             Command::Status => {
                 let t = Instant::now();
@@ -3270,6 +3392,23 @@ impl Engine {
     }
 
     fn action(&mut self, name: &str, by: &str) -> Value {
+        if let Some(f) = &mut self.formatting {
+            match name {
+                // Applied once the card is back.
+                "record_start" | "record_stop" => {
+                    let start = name == "record_start";
+                    if f.resume != start {
+                        f.resume = start;
+                        let state = if start { "start" } else { "stop" };
+                        self.activity("record", by, json!({"state": state}));
+                    }
+                    return ok(json!({}));
+                }
+                "format_sd" => return ok(json!({"formatting": true})),
+                "photo" => return err("sd_busy", "The card is being formatted."),
+                _ => {}
+            }
+        }
         match name {
             "record_start" => {
                 if !self.recording {
@@ -3330,19 +3469,30 @@ impl Engine {
                 ok(json!({"clip_id": clip_id}))
             }
             "format_sd" => {
+                // The start-up check still reads the card on its thread.
+                if self.recovery.as_ref().is_some_and(|p| p.done.is_some()) {
+                    return err(
+                        "sd_busy",
+                        "The card is still being checked after the start. Try again in a minute.",
+                    );
+                }
                 let root = self.cfg.sd_root.clone();
                 let before = crate::storage::scan(&root);
                 let was = self.recording;
                 self.stop_recording_quiet();
                 self.hasher.barrier();
+                // The whole card when the recording folder is its mount point; a folder on a
+                // card (a lab run) only loses recorderd's folders.
+                let whole = self.sd_present && self.storage.whole_card();
                 self.activity(
                     "format",
                     by,
                     json!({"clips": before.len(), "protected_clips": before.iter().filter(|s| !s.loopable()).count(),
-                           "bytes": before.iter().map(|s| s.bytes).sum::<u64>()}),
+                           "bytes": before.iter().map(|s| s.bytes).sum::<u64>(), "whole_card": whole}),
                 );
-                // The camera runs mkfs.vfat on the unmounted card (outside this crate); the
-                // simulation removes what recorderd owns.
+                if whole {
+                    return self.start_format(was);
+                }
                 for cat in Category::ALL {
                     let _ = std::fs::remove_dir_all(root.join(cat.folder()));
                 }

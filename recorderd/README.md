@@ -476,7 +476,7 @@ live-stream framing of API.md §7, so camweb forwards live frames unchanged.
 | `open_files` | – | `open`: paths being written (camweb refuses downloads of them as API.md §8 says) |
 | `settings_get` | – | `schema`, `values` (API.md §11 shapes; ids below) |
 | `settings_patch` | `values`, `by`? | `applied`; all-or-nothing, `unknown_setting`/`invalid_value` with per-id `details` |
-| `action` | `name` (`record_start`, `record_stop`, `photo`, `format_sd`, `reset_settings`: every setting to its default, for camweb's factory reset), `by`? | per action |
+| `action` | `name` (`record_start`, `record_stop`, `photo`, `format_sd`: on the card's own mount point the whole card is formatted FAT32 as `DTTOS` on a `card-format` thread, `sd.state` `formatting` meanwhile, recording back from clip 1 (docs/API.md §10.2; a lab folder only loses recorderd's folders), `reset_settings`: every setting to its default, for camweb's factory reset), `by`? | per action |
 | `time` | `utc_offset_s`, `source`, `by`? | after camweb sets the system clock (UTC) and the zone file (API.md §10.3): zone for clip names and the burn-in, source. The clock is never shifted (CONTRACTS "Camera clock") |
 | `clock` | | `camera_utc`, `camera_valid`, `camera_source`, `gps_utc`?, `camera_minus_gps_ms`?, `gps_sets` (clock sets from GPS in this run; camweb asks at start and after a clock jump) |
 | `activity_verify` | – | the verification report (head, entries, checkpoints) |

@@ -94,6 +94,7 @@ pub fn static_code(code: &str) -> (u16, &'static str) {
         ("busy", 409),
         ("no_card", 503),
         ("sd_unavailable", 503),
+        ("sd_busy", 503),
         ("camera_unavailable", 503),
         ("heat", 503),
         ("unavailable", 503),

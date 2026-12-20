@@ -443,6 +443,20 @@ pub trait Storage: Send + Sync {
     /// Raises the quota to `bytes` (never lowers it; nothing without a quota): a quota smaller
     /// than the loop needs would end recording ([`crate::storage::min_quota`]).
     fn raise_quota(&self, _bytes: u64) {}
+    /// Whether [`Storage::format`] can format the whole card: the root is the card's own
+    /// mount point. A folder on a card (a lab run in `/mnt/mmc/dtt-test/<run>`) cannot, and
+    /// `format_sd` then only clears recorderd's folders there.
+    fn whole_card(&self) -> bool {
+        false
+    }
+    /// Formats the whole card again (FAT32, volume `label`) and mounts it where it was.
+    /// Takes seconds: the engine runs it on its own thread, with no file open on the card.
+    fn format(&self, _label: &str) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this storage cannot be formatted",
+        ))
+    }
 }
 
 /// What the camera's own screen shows on the hardware video layer (shell asks with `video …`;
