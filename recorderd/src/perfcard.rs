@@ -437,6 +437,28 @@ impl FeedConfig {
 
 /// Switches shared with the drawing side: whether the card is wanted (`burnin_performance`
 /// and recording), the burn-in unit, and the end of the thread.
+/// A performance test is armed or timing (or a lap session waits or times), as perfd's feed
+/// says while the card follows it. The engine raises the impact threshold meanwhile
+/// ([`PERF_RUN_IMPACT_G`]): hard launches and braking set the G-sensor off at the driving
+/// thresholds, and each protect costs card work (drive 2: 21 protects, mostly during runs).
+pub static PERF_RUN: AtomicBool = AtomicBool::new(false);
+
+/// Impact threshold (g, driving) while [`PERF_RUN`] is set: the `low` sensitivity's, above any
+/// launch or stop a car can do on its tyres and still below a collision's pulse.
+pub const PERF_RUN_IMPACT_G: f32 = 2.0;
+
+impl Tracker {
+    /// A test is armed or timing, or a lap session waits or times ([`PERF_RUN`]).
+    pub fn run_active(&self) -> bool {
+        let lap = self
+            .section
+            .as_ref()
+            .and_then(|s| s.lap.as_ref())
+            .and_then(|l| l.state.as_deref());
+        matches!(self.state(), "armed" | "running") || matches!(lap, Some("waiting" | "timing"))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct FeedFlags {
     /// The card is wanted: subscribe to perfd.
@@ -498,6 +520,7 @@ pub fn spawn_feed(
                             Ok(_) => {
                                 if let Ok(v) = serde_json::from_str::<Value>(line.trim_end()) {
                                     tr.on_line(&v, now());
+                                    PERF_RUN.store(tr.run_active(), Ordering::Relaxed);
                                 }
                                 line.clear();
                             }
@@ -521,6 +544,7 @@ pub fn spawn_feed(
                     reported = true;
                 }
                 tr.disconnected();
+                PERF_RUN.store(false, Ordering::Relaxed);
                 post(None, &mut shown);
                 sleep_while(&flags, cfg.retry);
             }

@@ -51,6 +51,11 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked --workspace
+      # The recorder simulations again with card I/O on the writer thread, as on the camera
+      # (CAMERA-ISSUES R20); the run above is the deterministic in-line mode.
+      - run: cargo test --locked -p recorderd
+        env:
+          RECORDERD_SIM_WRITER_THREAD: "1"
       # The boot-chain refusal tests by name, so a rename cannot drop them silently.
       - run: cargo test --locked -p dtt-updater --test boot_chain
       # The release scripts with throwaway keys (RELEASING.md "Testing the pipeline").

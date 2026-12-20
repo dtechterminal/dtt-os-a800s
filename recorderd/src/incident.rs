@@ -104,11 +104,21 @@ pub fn journal_path(manifest_json: &Path) -> PathBuf {
     manifest_json.with_extension("partial")
 }
 
-fn append_line(path: &Path, value: &impl Serialize) -> io::Result<()> {
+fn json_line(value: &impl Serialize) -> io::Result<Vec<u8>> {
     let mut line = serde_json::to_vec(value).map_err(io::Error::other)?;
     line.push(b'\n');
+    Ok(line)
+}
+
+fn append_line(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    append_journal(path, &json_line(value)?)
+}
+
+/// Appends one journal line and syncs it (the card writer does this after the fragment the
+/// line describes is written: [`crate::writer`]).
+pub fn append_journal(path: &Path, line: &[u8]) -> io::Result<()> {
     let mut f = OpenOptions::new().create(true).append(true).open(path)?;
-    f.write_all(&line)?;
+    f.write_all(line)?;
     f.sync_data()
 }
 
@@ -176,6 +186,13 @@ pub struct LiveHash {
 impl LiveHash {
     /// Hashes one fragment as it is written and journals it.
     pub fn add(&mut self, i: u64, offset: u64, bytes: &[u8], at: &str) -> io::Result<()> {
+        let line = self.record(i, offset, bytes, at)?;
+        append_journal(&self.journal, &line)
+    }
+
+    /// Hashes one fragment and returns its journal line, for the caller to append once the
+    /// fragment is on the card ([`append_journal`]).
+    pub fn record(&mut self, i: u64, offset: u64, bytes: &[u8], at: &str) -> io::Result<Vec<u8>> {
         if let Some(w) = &mut self.whole {
             w.update(bytes);
         }
@@ -187,9 +204,9 @@ impl LiveHash {
             "live",
             at,
         );
-        append_line(&self.journal, &f)?;
+        let line = json_line(&f)?;
         self.records.push(f);
-        Ok(())
+        Ok(line)
     }
 }
 
@@ -353,6 +370,9 @@ impl Hasher {
             .stack_size(256 * 1024)
             .spawn(move || {
                 crate::sys::set_io_priority(crate::sys::IoPriority::BestEffortLow);
+                // SHA-256 of a mid-way protected 4K clip is up to ~250 MB read back and
+                // hashed in software: below the engine, writer and feeds for the CPU too.
+                crate::sys::set_thread_nice(10);
                 let mut state: HashMap<u64, CatchState> = HashMap::new();
                 for job in rx {
                     if let Err(e) = run_job(job, &mut state, &key, clock.as_ref(), &st, &cx) {
@@ -378,6 +398,11 @@ impl Hasher {
         if c.0.len() > 64 {
             c.0.remove(0);
         }
+    }
+
+    /// The job queue (the card writer passes jobs on in order: [`crate::writer::Op::Hash`]).
+    pub fn sender(&self) -> mpsc::Sender<Job> {
+        self.tx.clone()
     }
 
     /// Queues a job.

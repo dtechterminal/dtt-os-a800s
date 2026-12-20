@@ -81,6 +81,24 @@ pub fn set_io_priority(p: IoPriority) -> bool {
     }
 }
 
+/// Sets the calling thread's nice value (Linux `setpriority` on the thread id; a no-op
+/// elsewhere). Raising it (lower priority) needs no privilege. Returns whether it was set.
+pub fn set_thread_nice(nice: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: gettid has no arguments; setpriority takes integers.
+        unsafe {
+            let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+            libc::setpriority(libc::PRIO_PROCESS, tid, nice) == 0
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = nice;
+        false
+    }
+}
+
 /// Starts writing `len` bytes of `file` at `offset` to the card without waiting
 /// (`sync_file_range(SYNC_FILE_RANGE_WRITE)`; a no-op off Linux). Clip fragments go out as
 /// they are written, so the periodic `sync_data` finds little left and blocks briefly (sw1:

@@ -15,7 +15,10 @@ use recorderd::runner::{Hook, SimOptions, queue, run_merged};
 use recorderd::storage::FLOOR_BYTES;
 use serde_json::Value;
 
+/// Status once the card writer has caught up (with the writer thread on, loop passes and
+/// latency samples arrive as its results).
 fn status(e: &mut Engine) -> Value {
+    e.writer_barrier();
     serde_json::to_value(e.status()).unwrap()
 }
 
@@ -203,6 +206,9 @@ fn slow_card_is_reported() {
         (
             11_000_000,
             Box::new(move |e: &mut Engine| {
+                // The writes queued during the slow patch are done slowly (a writer thread
+                // runs behind the unpaced simulation).
+                e.writer_barrier();
                 l2.store(0, Ordering::Relaxed);
                 s2.lock().unwrap().push(status(e));
             }),

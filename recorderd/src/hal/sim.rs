@@ -182,7 +182,9 @@ fn run_ffmpeg(args: &[&str]) -> io::Result<()> {
 }
 
 /// Encodes an Annex-B H.265 elementary stream like the VENC output: 1 s GOP, no B-frames,
-/// parameter sets repeated before every key frame.
+/// parameter sets repeated before every key frame, every key frame an IDR (closed GOPs: with
+/// open GOPs the key frames are CRAs whose POC runs on, and a dropped GOP across the looped
+/// file's start reads as a duplicate POC to a decoder).
 pub fn make_h265(spec: &VideoSpec, out: &Path) -> io::Result<()> {
     if out.exists() {
         return Ok(());
@@ -192,7 +194,7 @@ pub fn make_h265(spec: &VideoSpec, out: &Path) -> io::Result<()> {
         spec.pattern, spec.width, spec.height, spec.fps
     );
     let params = format!(
-        "keyint={0}:min-keyint={0}:bframes=0:repeat-headers=1:scenecut=0:log-level=error",
+        "keyint={0}:min-keyint={0}:bframes=0:repeat-headers=1:scenecut=0:open-gop=0:log-level=error",
         spec.fps
     );
     let tmp = out.with_extension(format!("{}.tmp.h265", dtt_core::encoding::random_id()));

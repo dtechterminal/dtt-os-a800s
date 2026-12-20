@@ -237,3 +237,78 @@ impl LiveMuxer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params() -> (ParamSets, SpsInfo) {
+        (
+            ParamSets {
+                vps: vec![0x40, 1],
+                sps: vec![0x42, 1],
+                pps: vec![0x44, 1],
+            },
+            SpsInfo {
+                width: 320,
+                height: 180,
+                ptl: [0; 12],
+                chroma_format: 1,
+                bit_depth_luma: 8,
+                bit_depth_chroma: 8,
+                codec: "hvc1.1.6.L60.B0".into(),
+            },
+        )
+    }
+
+    fn au(n: u64) -> LiveAu {
+        LiveAu {
+            pts_us: n * 40_000,
+            key: n.is_multiple_of(25),
+            sample: vec![0, 0, 0, 1, n as u8],
+        }
+    }
+
+    /// What the recorder publishes after a GOP-aligned drop (CAMERA-ISSUES R20): a GOP's
+    /// prefix, a hole, the next key frame. A viewer gets every access unit in order, the key
+    /// frame after the hole as a resync fragment (kind 5), and decode times that keep the
+    /// hole, so the picture holds the last frame instead of decoding past missing references.
+    #[test]
+    fn a_dropped_gop_reaches_a_viewer_as_a_hole_then_a_key_frame() {
+        let hub = LiveHub::new();
+        let sub = hub.subscribe(Camera::Rear).unwrap();
+        let kept: Vec<u64> = (0..10).chain(50..60).collect();
+        for &n in &kept {
+            let p = n.is_multiple_of(25).then(params);
+            hub.publish(Camera::Rear, au(n), p, 25.0);
+        }
+        let mut mux = LiveMuxer::default();
+        let mut frags = Vec::new();
+        for m in sub.rx.try_iter() {
+            match &m {
+                // The init segment is built from real parameter sets; only its arrival matters.
+                LiveMsg::Init(..) => frags.push((0, 0)),
+                LiveMsg::Au(a) => {
+                    let out = mux.frames(&m);
+                    assert_eq!(out.len(), 1);
+                    let (kind, frag) = &out[0];
+                    let moof_len = u32::from_be_bytes(frag[..4].try_into().unwrap()) as usize;
+                    let moof = crate::mp4::parse::parse_moof(&frag[8..moof_len]).unwrap();
+                    let tfdt = moof.trafs[0].base_decode_time;
+                    assert_eq!(*kind == 5, a.key);
+                    frags.push((*kind, tfdt));
+                }
+                LiveMsg::End(_) => panic!("ended"),
+            }
+        }
+        // One init (parameter sets unchanged at the second key frame), then 20 fragments.
+        assert_eq!(frags.iter().filter(|f| f.0 == 0).count(), 1);
+        let aus: Vec<_> = frags.iter().filter(|f| f.0 != 0).collect();
+        assert_eq!(aus.len(), kept.len());
+        assert_eq!(aus[10].0, 5, "resync at the key frame after the hole");
+        // Decode times (90 kHz) follow the presentation times, hole included.
+        for (i, &n) in kept.iter().enumerate() {
+            assert_eq!(aus[i].1, n * 3600, "access unit {n}");
+        }
+    }
+}

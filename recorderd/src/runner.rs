@@ -5,16 +5,17 @@
 //!   inputs. With `speed` set it paces itself against the wall clock.
 //! - [`run_threads`]: the camera. One thread per source pushes into a bounded queue (the
 //!   encoder's ring buffer is the real back-pressure; a full queue drops the access unit and
-//!   counts it), a ticker adds one tick per second, and the engine thread consumes. Socket
+//!   counts it, GOP-aligned: [`crate::pipeline`]), a ticker adds one tick per second, and the engine thread consumes. Socket
 //!   commands use the same queue. The camera starts the video and audio feeds with
 //!   [`start_media_feeds`] right after the bring-up, before the engine opens, so the encoders
 //!   are drained from their first frame: the queue holds up to [`QUEUE_BYTES`] of media
 //!   meanwhile (CAMERA-ISSUES R12: without it the VENC dropped the first 11–19 s).
 
+use std::collections::VecDeque;
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dtt_core::media::Camera;
@@ -24,6 +25,7 @@ use crate::hal::sim::SimClock;
 use crate::hal::{
     AudioSource, Clock, GpsPort, MotionSensor, Pmu, StreamId, StreamKind, VideoSource,
 };
+use crate::pipeline::{AUDIO_SLOT, GopGate, QUEUE_DROPS, Verdict, slot};
 
 /// The sources of one run.
 #[derive(Default)]
@@ -165,7 +167,8 @@ pub fn run_merged(
     Ok(())
 }
 
-/// Access units dropped because the engine queue was full.
+/// Access units dropped because the engine queue was full (all streams; per stream and GOP:
+/// [`crate::pipeline::QUEUE_DROPS`]).
 pub static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Queue depth of the engine (inputs): about 30 s of four video streams plus audio, so the
@@ -173,11 +176,18 @@ pub static DROPPED: AtomicU64 = AtomicU64::new(0);
 pub const QUEUE: usize = 4096;
 
 /// Media bytes the queue holds before access units are dropped: about 5 s of every stream at
-/// 4K30 (front main 14.7 Mb/s, low, rear, audio), covering the engine's start-up.
+/// 4K30 (front main 14.7 Mb/s, low, rear, audio), covering the engine's start-up. Main streams
+/// and audio may fill all of it, low-resolution streams half ([`crate::pipeline`]).
 pub const QUEUE_BYTES: u64 = 16 << 20;
 
 /// Media bytes in the queue now.
 pub static QUEUED_BYTES: AtomicU64 = AtomicU64::new(0);
+/// Media inputs in the queue now.
+pub static QUEUED_INPUTS: AtomicU64 = AtomicU64::new(0);
+/// Most media bytes the queue held at once.
+pub static MAX_QUEUED_BYTES: AtomicU64 = AtomicU64::new(0);
+/// Most media bytes the queue held since the last pipeline report (the engine swaps it).
+pub static PERIOD_MAX_QUEUED_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// Newest PTS (µs) each video stream delivered to its feed, whether queued or dropped: front
 /// main, front low, rear main, rear low. The engine's liveness check reads it so an engine that
@@ -185,19 +195,36 @@ pub static QUEUED_BYTES: AtomicU64 = AtomicU64::new(0);
 /// the backlog's stale ticks reported every stream lost and restarted the cameras).
 static ARRIVED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-fn arrived_slot(s: StreamId) -> usize {
-    match (s.camera, s.kind) {
-        (Camera::Front, StreamKind::Main) => 0,
-        (Camera::Front, StreamKind::Low) => 1,
-        (Camera::Rear, StreamKind::Main) => 2,
-        (Camera::Rear, StreamKind::Low) => 3,
-    }
-}
-
 /// Newest PTS (µs) `s` delivered to its feed thread (0 if none yet, and always in the
 /// simulation, which has no feed threads).
 pub fn arrived_us(s: StreamId) -> u64 {
-    ARRIVED[arrived_slot(s)].load(Ordering::Relaxed)
+    ARRIVED[crate::pipeline::slot(s)].load(Ordering::Relaxed)
+}
+
+/// Whether rear frames are recorded now ([`crate::presence::Presence::records`], set by the
+/// engine). A rear that is not recorded (no camera on the cable, or the first decision pending)
+/// still reaches the engine (its picture guard counts the bytes, live view shows it), but
+/// outside the queue's budget and the GOP gate: it never makes another stream drop, and what
+/// the channel cannot take is not counted as a drop.
+static REAR_RECORDED: AtomicBool = AtomicBool::new(true);
+
+/// Sets whether rear frames are recorded (the engine, at every presence sample).
+pub fn set_rear_recorded(on: bool) {
+    REAR_RECORDED.store(on, Ordering::Relaxed);
+}
+
+/// Per rear stream (main, low), in queue order: whether each queued access unit was outside
+/// the budget, so [`dequeued`] undoes exactly what [`offer`] counted. One feed thread pushes
+/// per stream; the consumer pops.
+static REAR_UNBUDGETED: [Mutex<VecDeque<bool>>; 2] = [const { Mutex::new(VecDeque::new()) }; 2];
+
+fn rear_fifo(i: &Input) -> Option<&'static Mutex<VecDeque<bool>>> {
+    match i {
+        Input::Video(a) if a.stream.camera == Camera::Rear => {
+            Some(&REAR_UNBUDGETED[usize::from(a.stream.kind == StreamKind::Low)])
+        }
+        _ => None,
+    }
 }
 
 /// Payload bytes of a media input (0 for the rest).
@@ -209,6 +236,100 @@ fn media_bytes(i: &Input) -> u64 {
     }
 }
 
+/// What the queue lets one media input take: `(bytes, inputs)`. Low-resolution streams get
+/// half, so they are dropped first.
+fn budget(i: &Input) -> (u64, u64) {
+    match i {
+        Input::Video(a) if a.stream.kind == StreamKind::Low => (QUEUE_BYTES / 2, QUEUE as u64 / 2),
+        _ => (QUEUE_BYTES, QUEUE as u64 - 64),
+    }
+}
+
+/// Accounts for one input the consumer took from the queue. Every consumer of a queue fed by
+/// [`start_media_feeds`] calls it once per input.
+pub fn dequeued(input: &Input) {
+    if let Some(f) = rear_fifo(input)
+        && f.lock().expect("rear fifo").pop_front() == Some(true)
+    {
+        return;
+    }
+    if matches!(input, Input::Video(_) | Input::Audio(_)) {
+        QUEUED_BYTES.fetch_sub(media_bytes(input), Ordering::Relaxed);
+        QUEUED_INPUTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Offers one media input to the queue through its stream's gate. False when the queue is
+/// gone.
+fn offer(tx: &SyncSender<Input>, gate: &mut GopGate, input: Input) -> bool {
+    let (key, slot) = match &input {
+        Input::Video(a) => {
+            ARRIVED[slot(a.stream)].fetch_max(a.pts_us, Ordering::Relaxed);
+            (a.key, slot(a.stream))
+        }
+        // Audio frames stand alone: each is its own "GOP".
+        _ => (true, AUDIO_SLOT),
+    };
+    let fifo = rear_fifo(&input);
+    if let Some(f) = fifo
+        && !REAR_RECORDED.load(Ordering::Relaxed)
+    {
+        // Not recorded: outside the budget and the gate, never a counted drop.
+        f.lock().expect("rear fifo").push_back(true);
+        return match tx.try_send(input) {
+            Ok(()) => true,
+            Err(e) => {
+                f.lock().expect("rear fifo").pop_back();
+                matches!(e, TrySendError::Full(_))
+            }
+        };
+    }
+    let n = media_bytes(&input);
+    let (max_bytes, max_inputs) = budget(&input);
+    // Counted before the send so the engine's subtraction never runs ahead.
+    let bytes = QUEUED_BYTES.fetch_add(n, Ordering::Relaxed) + n;
+    let inputs = QUEUED_INPUTS.fetch_add(1, Ordering::Relaxed) + 1;
+    let room = bytes <= max_bytes && inputs <= max_inputs;
+    let undo = || {
+        QUEUED_BYTES.fetch_sub(n, Ordering::Relaxed);
+        QUEUED_INPUTS.fetch_sub(1, Ordering::Relaxed);
+    };
+    let v = gate.admit(key, room);
+    if v != Verdict::Keep {
+        undo();
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+        QUEUE_DROPS.count(slot, v);
+        return true;
+    }
+    MAX_QUEUED_BYTES.fetch_max(bytes, Ordering::Relaxed);
+    PERIOD_MAX_QUEUED_BYTES.fetch_max(bytes, Ordering::Relaxed);
+    if let Some(f) = fifo {
+        f.lock().expect("rear fifo").push_back(false);
+    }
+    let unpush = || {
+        if let Some(f) = fifo {
+            f.lock().expect("rear fifo").pop_back();
+        }
+    };
+    match tx.try_send(input) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) => {
+            // The channel itself is full (commands count too): the rest of the GOP goes.
+            unpush();
+            undo();
+            let v = gate.admit(key, false);
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+            QUEUE_DROPS.count(slot, v);
+            true
+        }
+        Err(TrySendError::Disconnected(_)) => {
+            unpush();
+            undo();
+            false
+        }
+    }
+}
+
 fn feed<T: Send + 'static>(
     tx: SyncSender<Input>,
     mut next: impl FnMut() -> io::Result<Option<T>> + Send + 'static,
@@ -216,26 +337,12 @@ fn feed<T: Send + 'static>(
     droppable: bool,
 ) {
     std::thread::spawn(move || {
+        let mut gate = GopGate::default();
         while let Ok(Some(item)) = next() {
             let input = wrap(item);
             if droppable {
-                if let Input::Video(a) = &input {
-                    ARRIVED[arrived_slot(a.stream)].fetch_max(a.pts_us, Ordering::Relaxed);
-                }
-                let n = media_bytes(&input);
-                // Counted before the send so the engine's subtraction never runs ahead.
-                if QUEUED_BYTES.fetch_add(n, Ordering::Relaxed) + n > QUEUE_BYTES {
-                    QUEUED_BYTES.fetch_sub(n, Ordering::Relaxed);
-                    DROPPED.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                }
-                match tx.try_send(input) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(_)) => {
-                        QUEUED_BYTES.fetch_sub(n, Ordering::Relaxed);
-                        DROPPED.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(TrySendError::Disconnected(_)) => return,
+                if !offer(&tx, &mut gate, input) {
+                    return;
                 }
             } else if tx.send(input).is_err() {
                 return;
@@ -305,7 +412,7 @@ pub fn run_threads(
     while !stop.load(Ordering::SeqCst) {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(input) => {
-                QUEUED_BYTES.fetch_sub(media_bytes(&input), Ordering::Relaxed);
+                dequeued(&input);
                 engine.handle(input);
             }
             Err(RecvTimeoutError::Timeout) => {}

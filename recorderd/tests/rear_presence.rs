@@ -364,3 +364,59 @@ fn rear_stills_are_refused_while_unplugged() {
     assert!(stills.get(front, JpegSize::Small).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// With the card writer thread on (CAMERA-ISSUES R20), presence gating sits before the
+/// writer's budget: an unplugged rear's frames use none of it and do not count as drops. The
+/// budget here is 1 byte, so every frame reaching the budget of an open clip is dropped.
+#[test]
+fn an_unplugged_rear_is_not_counted_as_writer_drops() {
+    let dir = tempdir("presence-budget");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(30);
+    spec.writer_thread = true;
+    spec.writer_bytes = 1;
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    engine.set_rear_presence(status_only());
+    let mut hooks = signal(30, |t| match t {
+        10_000..25_000 => Some(1),
+        _ => Some(2),
+    });
+    let seen: Arc<Mutex<Vec<(u64, u64, u64)>>> = Arc::default();
+    for t in [8, 14, 24] {
+        let seen = seen.clone();
+        hooks.push((
+            t * 1_000_000 + 250_000,
+            Box::new(move |e: &mut Engine| {
+                let p = &e.pipeline_status()["dropped"];
+                let aus = |s: &str| p[s]["writer_aus"].as_u64().unwrap();
+                seen.lock()
+                    .unwrap()
+                    .push((t, aus("rear_main"), aus("front_main")));
+            }),
+        ));
+    }
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    engine.shutdown();
+    let seen = seen.lock().unwrap().clone();
+    let (rear8, rear14, rear24) = (seen[0].1, seen[1].1, seen[2].1);
+    assert!(rear8 > 0, "a connected rear is budgeted: {seen:?}");
+    // Unplugged at 10 s, decided about 2 s later: nothing more counted from then on.
+    assert_eq!(rear24, rear14, "{seen:?}");
+    assert!(
+        seen[2].2 > seen[1].2,
+        "the front is still budgeted: {seen:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
