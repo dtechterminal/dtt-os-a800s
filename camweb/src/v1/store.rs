@@ -67,7 +67,13 @@ impl Store {
     /// Opens (creating it with mode 0700) the data directory.
     pub fn open(dir: &Path) -> io::Result<Store> {
         std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        // Only change the mode when it is wrong: on a full /data a metadata write can fail
+        // with ENOSPC, and camweb (the phone's recovery path) must still start and serve
+        // what it can read.
+        let mode = std::fs::metadata(dir)?.permissions().mode() & 0o7777;
+        if mode != 0o700 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
         Ok(Store {
             dir: dir.to_path_buf(),
         })
