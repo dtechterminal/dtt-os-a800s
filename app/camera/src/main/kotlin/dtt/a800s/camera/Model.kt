@@ -24,7 +24,9 @@ enum class Feature(val wire: String) {
     /** API §17: timed tests, laps and results (perfd). */
     PERFORMANCE("performance"),
     /** Speed-camera alerts: the camera takes a list of cameras from the phone (`/api/v1/speedcams`). */
-    SPEEDCAMS("speedcams");
+    SPEEDCAMS("speedcams"),
+    /** API §19: the redacted diagnostics bundle for problem reports (`GET /api/v1/diagnostics`). */
+    DIAGNOSTICS("diagnostics");
 
     companion object {
         fun parse(values: Iterable<String>): Set<Feature> =
