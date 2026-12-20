@@ -32,8 +32,8 @@
 //! first line of each read, so two commands that reach it in one read lose the second (seen on
 //! the camera: `AoVol` and `audioplay` written back to back, the sound never played).
 //!
-//! **Volume** (default pending owner, speedcam/README.md "Defaults"): the alert is never
-//! louder than the user's speaker volume and never plays when it is off.
+//! **Volume** (speedcam/README.md "Volume"): the alert is never louder than the user's speaker
+//! volume, and by default never plays when it is off.
 //! - cardv: the stock *Speaker volume* (nvconf `Camera.Menu.ApkGetVol` in cardv's settings
 //!   store) is read before each alert. `OFF`, or a store that cannot be read: nothing is
 //!   played (the screen still shows the alert). Otherwise the alert plays at the lower of
@@ -43,16 +43,24 @@
 //! - recorderd: the same rule, applied by recorderd, which owns the speaker volume setting;
 //!   it answers `speaker_off` when it is off.
 //!
+//! **Speaker off, alerts on** ([`Level::EvenWhenOff`], the user's
+//! `speedcam_speak_when_speaker_off`, default off): with the speaker off the alert is still
+//! played, at [`SPEAKER_OFF_VOLUME`] (the stock "Low") or `speedcam_volume` if lower; with the
+//! speaker on nothing changes. cardv: the lab's `AoVol` path below, at that level, OFF back
+//! after the sound; a store that cannot be read stays silent (OFF could not be put back).
+//! recorderd: the usual request first; only on `speaker_off` it is sent again at that level
+//! with `force` (recorderd then plays it at `volume`).
+//!
 //! The WAV is a file in tmpfs (a ring of [`RING`] names) that is deleted
 //! [`RESTORE_AFTER_S`] after the sound's estimated end ([`Player::tick`]; tmpfs is small).
 //!
 //! **Lab** ([`Level::LabMin`], `speedcamd run --sim-track … --volume-min` only): the lowest
 //! non-zero level (setting 1, cardv −33 dB), played even when the user's speaker is off, for a
 //! bench test next to someone asleep. Never in a service. With the stock speaker on it is
-//! scaled like any alert. With it off (or unknown) cardv would play nothing, so only here is
-//! `AoVol -33` sent: alone, then speedcamd waits until cardv has read it from the FIFO
-//! ([`wait_read`]) before the `audioplay`, and the stock level is put back
-//! [`RESTORE_AFTER_S`] after the sound.
+//! scaled like any alert. With it off (or unknown) cardv would play nothing, so only here (and
+//! for [`Level::EvenWhenOff`] with the speaker off) is `AoVol` sent: alone, then speedcamd
+//! waits until cardv has read it from the FIFO ([`wait_read`]) before the `audioplay`, and the
+//! stock level (read again then) is put back [`RESTORE_AFTER_S`] after the sound.
 
 use std::fs::OpenOptions;
 use std::io::{self, BufRead as _, Write as _};
@@ -85,6 +93,8 @@ pub const MAX_WAV_BYTES: usize = 512 << 10;
 pub const DB_OFF: i32 = -100;
 /// The lowest non-zero alert level (the `speedcam_volume` scale).
 pub const LAB_MIN_VOLUME: u8 = 1;
+/// The level of an alert played with the speaker off ([`Level::EvenWhenOff`]): the stock "Low".
+pub use dtt_core::speedcams::SPEAKER_OFF_VOLUME;
 
 /// The stock *Speaker volume* in cardv's dB, from its settings store: the stock web CGI's
 /// `setAoVol` mapping, `OFF` → -100 (cardv plays nothing), `VOL4` → -20, `VOL7` → -10,
@@ -172,8 +182,49 @@ impl Output {
 pub enum Level {
     /// `speedcam_volume` (0–100), capped by the user's speaker volume, nothing when it is off.
     Setting(u8),
+    /// `speedcam_speak_when_speaker_off` on: as [`Level::Setting`] with the speaker on; with it
+    /// off, the lower of `speedcam_volume` and [`SPEAKER_OFF_VOLUME`]. 0: nothing.
+    EvenWhenOff(u8),
     /// Lab only: [`LAB_MIN_VOLUME`], also when the speaker is off.
     LabMin,
+}
+
+impl Level {
+    /// `speedcam_volume` 0: screen only, nothing is played.
+    pub fn is_zero(self) -> bool {
+        matches!(self, Level::Setting(0) | Level::EvenWhenOff(0))
+    }
+}
+
+/// cardv: the level to play at (dB) and the `AoVol` it needs (only with the speaker off),
+/// given the stock speaker level (`None`: unknown). `Err`: silent on purpose.
+pub fn cardv_level(level: Level, stock: Option<i32>) -> Result<(i32, Option<i32>), Silence> {
+    match (level, stock) {
+        (Level::Setting(0) | Level::EvenWhenOff(0), _) => Err(Silence::VolumeZero),
+        (Level::LabMin, Some(s)) if s != DB_OFF => Ok((volume_db(LAB_MIN_VOLUME).min(s), None)),
+        (Level::LabMin, _) => {
+            let db = volume_db(LAB_MIN_VOLUME);
+            Ok((db, Some(db)))
+        }
+        // Unknown: OFF could not be put back after an AoVol, so nothing is played.
+        (Level::Setting(_) | Level::EvenWhenOff(_), None) => Err(Silence::SpeakerUnknown),
+        (Level::Setting(_), Some(DB_OFF)) => Err(Silence::SpeakerOff),
+        (Level::EvenWhenOff(v), Some(DB_OFF)) => {
+            let db = volume_db(v.min(SPEAKER_OFF_VOLUME));
+            Ok((db, Some(db)))
+        }
+        (Level::Setting(v) | Level::EvenWhenOff(v), Some(s)) => Ok((volume_db(v).min(s), None)),
+    }
+}
+
+/// recorderd: the request's `volume` and `force`, and, on `speaker_off`, the retry (`None`: no
+/// retry, silent).
+pub fn recorderd_level(level: Level) -> ((u8, bool), Option<(u8, bool)>) {
+    match level {
+        Level::Setting(v) => ((v.min(100), false), None),
+        Level::EvenWhenOff(v) => ((v.min(100), false), Some((v.min(SPEAKER_OFF_VOLUME), true))),
+        Level::LabMin => ((LAB_MIN_VOLUME, true), None),
+    }
 }
 
 /// What became of one announcement.
@@ -208,6 +259,17 @@ impl Silence {
     }
 }
 
+/// cardv's level to put back after an `AoVol`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Restore {
+    /// The stock level when the `AoVol` was sent (used if the store cannot be read then).
+    stock: i32,
+    /// Monotonic time to put it back.
+    at: f64,
+    /// The `AoVol` cardv is at meanwhile.
+    set: i32,
+}
+
 /// The player.
 #[derive(Debug)]
 pub struct Player {
@@ -219,8 +281,9 @@ pub struct Player {
     failed_logged: bool,
     /// The last silence reason logged (until it changes).
     silence_logged: Option<Silence>,
-    /// cardv, lab only: the stock volume to put back, and when.
-    restore: Option<(i32, f64)>,
+    /// cardv, after an `AoVol` (speaker off): the stock volume to put back, when, and the level
+    /// cardv is at until then.
+    restore: Option<Restore>,
     /// cardv: ring files to delete, and when.
     delete: Vec<(PathBuf, f64)>,
 }
@@ -242,14 +305,23 @@ impl Player {
         &self.out
     }
 
-    /// Deletes played ring files and (lab) puts the stock volume back once the last
-    /// announcement is over (call every loop).
+    /// Deletes played ring files and (after an `AoVol`) puts the stock volume back once the
+    /// last announcement is over (call every loop).
     pub fn tick(&mut self, now: f64) {
-        if let Some((db, at)) = self.restore
-            && now >= at
+        if let Some(r) = self.restore
+            && now >= r.at
         {
             self.restore = None;
-            if let Output::Cardv { fifo, .. } = &self.out {
+            if let Output::Cardv {
+                fifo, stock_store, ..
+            } = &self.out
+            {
+                // The stock level now (the user may have changed it meanwhile), else as it was.
+                let db = stock_store
+                    .as_deref()
+                    .and_then(|p| std::fs::read(p).ok())
+                    .and_then(|b| stock_db(&b))
+                    .unwrap_or(r.stock);
                 let _ = send(fifo, &format!("AoVol {db}"));
             }
         }
@@ -266,13 +338,16 @@ impl Player {
     pub fn next_tick(&self) -> Option<f64> {
         let del = self.delete.iter().map(|d| d.1);
         self.restore
-            .map(|r| r.1)
+            .map(|r| r.at)
             .into_iter()
             .chain(del)
             .reduce(f64::min)
     }
 
     /// At exit: the stock volume back and the ring files gone at once.
+    ///
+    /// (A stopped speedcamd with an `AoVol` pending puts the stock level back here; a killed one
+    /// leaves cardv at the alert level until the next stock volume change or reboot.)
     pub fn finish(&mut self) {
         self.tick(f64::INFINITY);
     }
@@ -287,7 +362,7 @@ impl Player {
         if samples.is_empty() {
             return Outcome::Failed;
         }
-        if level == Level::Setting(0) {
+        if level.is_zero() {
             return self.silent(Silence::VolumeZero);
         }
         let res = match self.out.clone() {
@@ -306,8 +381,8 @@ impl Player {
                     + speech::seconds(samples)
                     + crate::engine::AUDIO_LATENCY_S;
                 let after = self.busy_until + RESTORE_AFTER_S;
-                if let Some((db, _)) = self.restore {
-                    self.restore = Some((db, after));
+                if let Some(r) = &mut self.restore {
+                    r.at = after;
                 }
                 Outcome::Played { volume }
             }
@@ -336,9 +411,9 @@ impl Player {
         Outcome::Silent(why)
     }
 
-    /// cardv: the samples scaled to the alert level, the ring file, one `audioplay`. Lab with
-    /// the speaker off: `AoVol` first, read by cardv before the `audioplay`. `Ok(Err(_))`:
-    /// silent on purpose.
+    /// cardv: the samples scaled to the alert level, the ring file, one `audioplay`. Speaker
+    /// off (lab, or [`Level::EvenWhenOff`]): `AoVol` first, read by cardv before the
+    /// `audioplay`. `Ok(Err(_))`: silent on purpose.
     fn play_cardv(
         &mut self,
         fifo: &Path,
@@ -349,15 +424,12 @@ impl Player {
         now: f64,
     ) -> io::Result<Result<i32, Silence>> {
         let stock = store.and_then(|p| std::fs::read(p).ok().and_then(|b| stock_db(&b)));
-        // The level to play at, and the AoVol it needs (lab with the speaker off only).
-        let (db, aovol) = match (level, stock) {
-            (Level::LabMin, Some(s)) if s != DB_OFF => (volume_db(LAB_MIN_VOLUME).min(s), None),
-            (Level::LabMin, _) => (volume_db(LAB_MIN_VOLUME), Some(volume_db(LAB_MIN_VOLUME))),
-            (Level::Setting(_), None) => return Ok(Err(Silence::SpeakerUnknown)),
-            (Level::Setting(_), Some(DB_OFF)) => return Ok(Err(Silence::SpeakerOff)),
-            (Level::Setting(v), Some(s)) => (volume_db(v).min(s), None),
+        // The level to play at, and the AoVol it needs (speaker off only).
+        let (db, aovol) = match cardv_level(level, stock) {
+            Ok(l) => l,
+            Err(why) => return Ok(Err(why)),
         };
-        // cardv plays at its current level: the stock one, or (lab) the AoVol.
+        // cardv plays at its current level: the stock one, or the AoVol.
         let at = aovol.or(stock).unwrap_or(db);
         std::fs::create_dir_all(ring)?;
         let path = ring.join(format!("say-{}.wav", self.next % RING));
@@ -372,8 +444,9 @@ impl Player {
         let end =
             self.busy_until.max(now) + speech::seconds(samples) + crate::engine::AUDIO_LATENCY_S;
         self.delete.push((path.clone(), end + RESTORE_AFTER_S));
+        // Not again while cardv is still at this AoVol from the last alert.
         if let Some(v) = aovol
-            && self.restore.is_none()
+            && self.restore.is_none_or(|r| r.set != v)
         {
             let sent = send(fifo, &format!("AoVol {v}")).and_then(|f| wait_read(&f));
             if let Err(e) = sent {
@@ -388,9 +461,13 @@ impl Player {
             return Err(e);
         }
         self.next += 1;
-        if aovol.is_some() {
-            // Lab: the stock level back after the sound; unknown: left at the lab level.
-            self.restore = stock.map(|s| (s, now));
+        if let Some(v) = aovol {
+            // The stock level back after the sound; unknown (lab only): left at the lab level.
+            self.restore = stock.map(|s| Restore {
+                stock: s,
+                at: now,
+                set: v,
+            });
         }
         Ok(Ok(db))
     }
@@ -459,10 +536,19 @@ fn play_recorderd(
     if wav.len() > MAX_WAV_BYTES {
         return Err(io::Error::other("sentence too long for recorderd"));
     }
-    let (volume, force) = match level {
-        Level::Setting(v) => (v.min(100), false),
-        Level::LabMin => (LAB_MIN_VOLUME, true),
-    };
+    let (first, retry) = recorderd_level(level);
+    match (request_recorderd(socket, &wav, first)?, retry) {
+        (Err(Silence::SpeakerOff), Some(r)) => request_recorderd(socket, &wav, r),
+        (res, _) => Ok(res),
+    }
+}
+
+/// One `play` request (`volume`, `force`) on its own connection.
+fn request_recorderd(
+    socket: &Path,
+    wav: &[u8],
+    (volume, force): (u8, bool),
+) -> io::Result<Result<i32, Silence>> {
     let mut req = serde_json::json!({"op": "play", "volume": volume, "bytes": wav.len()});
     if force {
         req["force"] = true.into();
@@ -472,7 +558,7 @@ fn play_recorderd(
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut msg = req.to_string().into_bytes();
     msg.push(b'\n');
-    msg.extend_from_slice(&wav);
+    msg.extend_from_slice(wav);
     s.write_all(&msg)?;
     let mut line = String::new();
     // A reply is one short line.
@@ -904,6 +990,266 @@ mod tests {
         );
         // No ring files in recorderd boots, and no FIFO.
         assert!(!d.join("ring").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The level decision for cardv: `speedcam_speak_when_speaker_off` changes only the speaker
+    /// OFF case (the Low level by AoVol, or `speedcam_volume` if lower); never louder than the
+    /// speaker when it is on; unknown stays silent.
+    #[test]
+    fn cardv_level_decision() {
+        let off = Some(DB_OFF);
+        for v in [10, 40, 70, 100] {
+            for s in [Some(-20), Some(-10), Some(0), off, None] {
+                let normal = cardv_level(Level::Setting(v), s);
+                let even = cardv_level(Level::EvenWhenOff(v), s);
+                if s == off {
+                    assert_eq!(normal, Err(Silence::SpeakerOff));
+                    let db = volume_db(v.min(40));
+                    assert_eq!(even, Ok((db, Some(db))), "v {v}");
+                    assert!(db <= -20, "never above Low");
+                } else {
+                    // Speaker on (or unknown): exactly as without the setting.
+                    assert_eq!(even, normal, "v {v}, stock {s:?}");
+                }
+            }
+        }
+        assert_eq!(
+            cardv_level(Level::EvenWhenOff(70), off),
+            Ok((-20, Some(-20)))
+        );
+        assert_eq!(
+            cardv_level(Level::EvenWhenOff(100), off),
+            Ok((-20, Some(-20)))
+        );
+        assert_eq!(
+            cardv_level(Level::EvenWhenOff(10), off),
+            Ok((-30, Some(-30)))
+        );
+        assert_eq!(
+            cardv_level(Level::EvenWhenOff(70), Some(-10)),
+            Ok((-10, None))
+        );
+        assert_eq!(
+            cardv_level(Level::EvenWhenOff(100), Some(-20)),
+            Ok((-20, None))
+        );
+        assert_eq!(
+            cardv_level(Level::EvenWhenOff(70), None),
+            Err(Silence::SpeakerUnknown)
+        );
+        assert_eq!(
+            cardv_level(Level::EvenWhenOff(0), off),
+            Err(Silence::VolumeZero)
+        );
+        assert_eq!(
+            cardv_level(Level::Setting(0), Some(0)),
+            Err(Silence::VolumeZero)
+        );
+        // The lab level is unchanged.
+        assert_eq!(cardv_level(Level::LabMin, off), Ok((-33, Some(-33))));
+        assert_eq!(cardv_level(Level::LabMin, None), Ok((-33, Some(-33))));
+        assert_eq!(cardv_level(Level::LabMin, Some(-20)), Ok((-33, None)));
+    }
+
+    /// The level decision for recorderd: the usual request first; the retry with `force` only
+    /// for the setting, at the Low level or `speedcam_volume` if lower.
+    #[test]
+    fn recorderd_level_decision() {
+        assert_eq!(recorderd_level(Level::Setting(70)), ((70, false), None));
+        assert_eq!(
+            recorderd_level(Level::EvenWhenOff(70)),
+            ((70, false), Some((40, true)))
+        );
+        assert_eq!(
+            recorderd_level(Level::EvenWhenOff(100)),
+            ((100, false), Some((40, true)))
+        );
+        assert_eq!(
+            recorderd_level(Level::EvenWhenOff(10)),
+            ((10, false), Some((10, true)))
+        );
+        assert_eq!(recorderd_level(Level::LabMin), ((1, true), None));
+    }
+
+    /// cardv, speaker OFF, the setting on: `AoVol -20` alone, the audioplay with the samples as
+    /// they are, OFF back after the sound; a second alert before that sends no second AoVol.
+    /// With the speaker on: scaled, no AoVol, as without the setting.
+    #[test]
+    fn cardv_speaks_at_low_with_the_speaker_off_when_asked() {
+        let d = tmp("evenoff");
+        let (mut p, fifo, ring) = cardv(&d, Some(b"Camera.Menu.ApkGetVol=OFF;;\n"));
+        let s = vec![10_000i16; 16_000];
+        assert_eq!(
+            p.play(&s, Level::EvenWhenOff(70), 1.0),
+            Outcome::Played { volume: -20 }
+        );
+        assert_eq!(pcm(&ring.join("say-0.wav"))[0], 10_000);
+        // Back to back: cardv is still at -20, so only the audioplay.
+        assert_eq!(
+            p.play(&s, Level::EvenWhenOff(70), 1.5),
+            Outcome::Played { volume: -20 }
+        );
+        // OFF back 1.5 s after the second sound's end: 1 + 1.4 + 1.4 + 1.5.
+        assert_eq!(p.restore.map(|r| r.at), Some(5.3));
+        p.tick(5.0);
+        assert!(
+            !std::fs::read_to_string(&fifo)
+                .unwrap()
+                .contains("AoVol -100")
+        );
+        p.tick(5.3);
+        let r = ring.display();
+        assert_eq!(
+            writes(),
+            [
+                "AoVol -20\n".to_string(),
+                format!("audioplay 1 {r}/say-0.wav\n"),
+                format!("audioplay 1 {r}/say-1.wav\n"),
+                "AoVol -100\n".to_string(),
+            ]
+        );
+        // speedcam_volume 10 with the speaker off: its own -30, not Low.
+        assert_eq!(
+            p.play(&s, Level::EvenWhenOff(10), 20.0),
+            Outcome::Played { volume: -30 }
+        );
+        assert_eq!(writes()[4], "AoVol -30\n");
+        p.finish();
+        assert_eq!(writes().last().unwrap(), "AoVol -100\n");
+        // Without the setting the same speaker stays silent.
+        assert_eq!(
+            p.play(&s, Level::Setting(70), 30.0),
+            Outcome::Silent(Silence::SpeakerOff)
+        );
+        assert_eq!(writes().len(), 7);
+
+        // Speaker on (VOL7): exactly the normal rule, by scaling, no AoVol.
+        let d2 = tmp("evenon");
+        let (mut q, fifo2, ring2) = cardv(&d2, Some(b"Camera.Menu.ApkGetVol=VOL7;;\n"));
+        assert_eq!(
+            q.play(&s, Level::EvenWhenOff(100), 1.0),
+            Outcome::Played { volume: -10 }
+        );
+        assert_eq!(
+            q.play(&s, Level::EvenWhenOff(40), 2.0),
+            Outcome::Played { volume: -20 }
+        );
+        assert_eq!(pcm(&ring2.join("say-1.wav"))[0], 3162);
+        q.finish();
+        assert!(!std::fs::read_to_string(&fifo2).unwrap().contains("AoVol"));
+        assert_eq!(q.restore, None);
+
+        // Unknown speaker: silent, nothing sent.
+        let d3 = tmp("evenunknown");
+        let (mut u, fifo3, _) = cardv(&d3, None);
+        assert_eq!(
+            u.play(&s, Level::EvenWhenOff(70), 1.0),
+            Outcome::Silent(Silence::SpeakerUnknown)
+        );
+        assert_eq!(std::fs::read_to_string(&fifo3).unwrap(), "");
+        for d in [d, d2, d3] {
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    /// The level put back after an AoVol is the stock one at that time: a speaker turned on
+    /// meanwhile is not turned off again.
+    #[test]
+    fn cardv_puts_back_the_current_stock_level() {
+        let d = tmp("restore");
+        let (mut p, fifo, _) = cardv(&d, Some(b"Camera.Menu.ApkGetVol=OFF;;\n"));
+        let s = vec![1i16; 16_000];
+        assert_eq!(
+            p.play(&s, Level::EvenWhenOff(70), 1.0),
+            Outcome::Played { volume: -20 }
+        );
+        std::fs::write(d.join("cgi_config.bin"), b"Camera.Menu.ApkGetVol=VOL10;;\n").unwrap();
+        p.tick(10.0);
+        assert!(
+            std::fs::read_to_string(&fifo)
+                .unwrap()
+                .ends_with("AoVol 0\n")
+        );
+        // Store gone by then: the level it had.
+        let (mut q, fifo2, _) = cardv(&tmp("restore2"), Some(b"Camera.Menu.ApkGetVol=OFF;;\n"));
+        assert!(matches!(
+            q.play(&s, Level::EvenWhenOff(70), 1.0),
+            Outcome::Played { .. }
+        ));
+        std::fs::remove_file(fifo2.with_file_name("cgi_config.bin")).unwrap();
+        q.tick(10.0);
+        assert!(
+            std::fs::read_to_string(&fifo2)
+                .unwrap()
+                .ends_with("AoVol -100\n")
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+        std::fs::remove_dir_all(fifo2.parent().unwrap()).unwrap();
+    }
+
+    /// recorderd, the setting on: speaker on, one request as usual; `speaker_off`, the same WAV
+    /// again at the Low level (or lower) with `force`. Without the setting, no retry.
+    #[test]
+    fn recorderd_speaks_at_low_with_the_speaker_off_when_asked() {
+        let d = tmp("recoff");
+        let sock = d.join("a.sock");
+        let mut p = Player::new(Output::Recorderd {
+            socket: sock.clone(),
+        });
+        let h = fake_recorderd(
+            &sock,
+            vec![
+                // Speaker at 70: played at the lower of the two, one request.
+                "{\"ok\":true,\"duration_ms\":500,\"volume\":70}\n",
+                // Speaker off: refused, then forced at 40.
+                "{\"ok\":false,\"error\":\"speaker_off\",\"message\":\"speaker volume is off\"}\n",
+                "{\"ok\":true,\"duration_ms\":500,\"volume\":40}\n",
+                // speedcam_volume 10: forced at 10.
+                "{\"ok\":false,\"error\":\"speaker_off\",\"message\":\"speaker volume is off\"}\n",
+                "{\"ok\":true,\"duration_ms\":500,\"volume\":10}\n",
+                // Without the setting: refused, no retry.
+                "{\"ok\":false,\"error\":\"speaker_off\",\"message\":\"speaker volume is off\"}\n",
+            ],
+        );
+        let s = vec![7i16; 8_000];
+        assert_eq!(
+            p.play(&s, Level::EvenWhenOff(100), 1.0),
+            Outcome::Played { volume: 70 }
+        );
+        assert_eq!(
+            p.play(&s, Level::EvenWhenOff(70), 5.0),
+            Outcome::Played { volume: 40 }
+        );
+        assert_eq!(
+            p.play(&s, Level::EvenWhenOff(10), 10.0),
+            Outcome::Played { volume: 10 }
+        );
+        assert_eq!(
+            p.play(&s, Level::Setting(70), 15.0),
+            Outcome::Silent(Silence::SpeakerOff)
+        );
+        // Volume 0: nothing is sent at all.
+        assert_eq!(
+            p.play(&s, Level::EvenWhenOff(0), 20.0),
+            Outcome::Silent(Silence::VolumeZero)
+        );
+        let got = h.join().unwrap();
+        let bytes = 44 + 16_000;
+        let reqs: Vec<_> = got.iter().map(|g| g.0.clone()).collect();
+        assert_eq!(
+            reqs,
+            [
+                serde_json::json!({"op": "play", "volume": 100, "bytes": bytes}),
+                serde_json::json!({"op": "play", "volume": 70, "bytes": bytes}),
+                serde_json::json!({"op": "play", "volume": 40, "bytes": bytes, "force": true}),
+                serde_json::json!({"op": "play", "volume": 10, "bytes": bytes}),
+                serde_json::json!({"op": "play", "volume": 10, "bytes": bytes, "force": true}),
+                serde_json::json!({"op": "play", "volume": 70, "bytes": bytes}),
+            ]
+        );
+        // The retry carries the same WAV.
+        assert_eq!(got[2].1, speech::wav(&s));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

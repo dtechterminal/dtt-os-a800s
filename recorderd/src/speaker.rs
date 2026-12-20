@@ -6,7 +6,8 @@
 //!   `{"op":"play","volume":1-100,"bytes":N[,"force":true]}`, then exactly `N` bytes of WAV
 //!   (RIFF/WAVE, PCM s16le, mono, 16,000 Hz, `N` ≤ [`MAX_WAV`]).
 //! - The clip plays at the lower of `volume` and the `speaker_volume` setting; with the speaker
-//!   off it is refused (`speaker_off`) unless `force` (lab only), which plays it at `volume`.
+//!   off it is refused (`speaker_off`) unless `force` (speedcamd: its lab bench, and its
+//!   `speedcam_speak_when_speaker_off` retry at 40), which plays it at `volume`.
 //!   One clip plays and at most one waits behind it (`busy` beyond that).
 //! - One reply line once the clip is queued: `{"ok":true,"duration_ms":D,"volume":applied}`, or
 //!   `{"ok":false,"error":"speaker_off|busy|bad_clip|invalid_value|unavailable","message":…}`.

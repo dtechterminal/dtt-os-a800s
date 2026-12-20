@@ -49,6 +49,8 @@ object FakeSettingIds {
     // Speed-camera alerts (the dtt-speedcams contract's settings, group "Speed cameras").
     const val SPEEDCAM_ALERTS = "speedcam_alerts"
     const val SPEEDCAM_VOLUME = "speedcam_volume"
+    /** ON: with the camera's speaker off, alerts are still spoken at its Low level. Default OFF. */
+    const val SPEEDCAM_SPEAK_WHEN_OFF = "speedcam_speak_when_speaker_off"
     const val SPEEDCAM_TYPES = "speedcam_types"
 
     // What the recorder burns into the clips, with camweb's ids (Phase 1 stock group "Watermark").
@@ -316,8 +318,11 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         SettingSpec(FakeSettingIds.VOICE_DETER, "Voice", "Warn when bumped while parked", "Says \"This vehicle is being recorded\"", SettingType.BOOL, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SPEEDCAM_ALERTS, "Speed cameras", "Speed camera alerts", "The camera says how far the next camera is, sooner at higher speed, then at 200, 100 and 10 m",
             SettingType.ENUM, onOff, apply = ApplyMode.LIVE),
-        SettingSpec(FakeSettingIds.SPEEDCAM_VOLUME, "Speed cameras", "Alert volume", "Never louder than the camera's speaker volume. With the speaker off, alerts are on the screen only", SettingType.ENUM,
+        SettingSpec(FakeSettingIds.SPEEDCAM_VOLUME, "Speed cameras", "Alert volume", "Never louder than the camera's speaker volume. With the speaker off, alerts are on the screen only unless \"Speak alerts with the speaker off\" is on.", SettingType.ENUM,
             (0..100 step 10).map { SettingOption("$it", if (it == 0) "Screen only" else "$it %") }, apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SPEEDCAM_SPEAK_WHEN_OFF, "Speed cameras", "Speak alerts with the speaker off",
+            "When the camera's speaker is off, speed camera alerts are still spoken, quietly: at the Low speaker level, or the alert volume if that is lower. The speaker setting stays off.",
+            SettingType.ENUM, onOff, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SPEEDCAM_TYPES, "Speed cameras", "Which cameras", null, SettingType.ENUM,
             listOf(SettingOption("ALL", "All cameras"), SettingOption("NO_MOBILE", "Not mobile or other"), SettingOption("SPEED_ONLY", "Speed cameras only")), apply = ApplyMode.LIVE),
         // camweb adds the logo at the end of its schema, with apply restart (API §10.1).
@@ -346,6 +351,7 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         FakeSettingIds.VOICE_DETER to "false",
         FakeSettingIds.SPEEDCAM_ALERTS to "ON",
         FakeSettingIds.SPEEDCAM_VOLUME to "70",
+        FakeSettingIds.SPEEDCAM_SPEAK_WHEN_OFF to "OFF",
         FakeSettingIds.SPEEDCAM_TYPES to "ALL",
     )
 

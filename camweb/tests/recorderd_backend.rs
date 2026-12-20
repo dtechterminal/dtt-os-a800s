@@ -412,6 +412,7 @@ fn speedcam_settings_stay_with_camweb() {
     let v = ts.signed(&s, "GET", "/api/v1/settings", None, &[]).json();
     assert_eq!(v["values"]["speedcam_alerts"], "ON");
     assert_eq!(v["values"]["speedcam_volume"], "70");
+    assert_eq!(v["values"]["speedcam_speak_when_speaker_off"], "OFF");
     // A bad speed-camera value: nothing applied, recorderd not asked.
     let before = f.requests.lock().unwrap().len();
     let body = json!({"values": {"clip_length_s": 120, "speedcam_volume": "75"}}).to_string();
@@ -424,15 +425,19 @@ fn speedcam_settings_stay_with_camweb() {
     assert_eq!(f.requests.lock().unwrap().len(), before);
     // Good: recorderd gets only its own id.
     let body =
-        json!({"values": {"clip_length_s": 180, "speedcam_volume": "40", "speedcam_alerts": "OFF"}})
-            .to_string();
+        json!({"values": {"clip_length_s": 180, "speedcam_volume": "40", "speedcam_alerts": "OFF",
+                          "speedcam_speak_when_speaker_off": "ON"}})
+        .to_string();
     let r = ts.signed(&s, "PATCH", "/api/v1/settings", Some(body.as_bytes()), &[]);
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(r.json()["applied"]["speedcam_volume"], "live");
     let last = f.requests.lock().unwrap().last().cloned().unwrap();
     assert_eq!(last["values"], json!({"clip_length_s": 180}));
     let st = ts.state.v1.speedcams.settings();
-    assert_eq!((st.volume, st.alerts), (40, false));
+    assert_eq!(
+        (st.volume, st.alerts, st.speak_when_speaker_off),
+        (40, false, true)
+    );
 }
 
 /// Factory reset with recorderd: recorderd's settings go back to their defaults (its

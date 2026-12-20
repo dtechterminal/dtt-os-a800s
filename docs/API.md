@@ -703,7 +703,7 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 - `watermark` (group `Watermark`, `ON`/`OFF`, default `ON`, `apply: restart`): the DTT OS logo in the corner of every clip, front and rear; `OFF` leaves clips without a logo. The stock recorder reads it only when it starts, so a change takes effect the next time the camera starts. dtt-core: `SETTING_WATERMARK`, `watermark_on()`, `set_watermark(on)`.
 - `front_mode` (Phase 2, recorderd; group `Video`; `2160p30` default, `1440p30`; `1080p60` is not offered while it records at 30 fps, CAMERA-ISSUES R11; `apply: restart`): the front camera's resolution and frame rate. `restart` here means recorderd restarts its own pipeline; the camera does not reboot and the stock recorder is not involved. Phase 1 has no such id: the stock `VideoRes` has no 60 fps mode, so clients built from the schema never offer 1080p60 while the stock recorder records. The front bit rate (`front_bitrate_mbps`) is given as the 4K value and scaled to the mode (1080p60: 45 → 20 Mbit/s); the rear stays 1080p30. Status `cameras.front` then reports `resolution` `1920x1080` and `fps` 60.
 - There are no driver-assistance settings (ADAS, lane departure, forward collision, car-ahead-moved): the camera's ADAS is not used.
-- Speed-camera alerts (group `Speed cameras`, all `apply: live`, §18): `speedcam_alerts`, `speedcam_volume`, `speedcam_types`.
+- Speed-camera alerts (group `Speed cameras`, all `apply: live`, §18): `speedcam_alerts`, `speedcam_volume`, `speedcam_types`, `speedcam_speak_when_speaker_off`.
 
 ### 10.2 Actions
 
@@ -1145,8 +1145,9 @@ Ordinary settings (§10.1), group `Speed cameras`, `apply: live` (speedcamd pick
 | id | values | default |
 |---|---|---|
 | `speedcam_alerts` | `ON`, `OFF` | `ON` |
-| `speedcam_volume` | `"0"`, `"10"` … `"100"` (`"0"`: screen only, nothing is played). Never louder than the camera's speaker volume, and nothing is played while that is off (speedcam/README.md "Defaults pending owner") | `"70"` |
+| `speedcam_volume` | `"0"`, `"10"` … `"100"` (`"0"`: screen only, nothing is played). Never louder than the camera's speaker volume, and nothing is played while that is off unless `speedcam_speak_when_speaker_off` is `ON` (speedcam/README.md "Volume") | `"70"` |
 | `speedcam_types` | `ALL`, `NO_MOBILE`, `SPEED_ONLY` (fixed and average speed only) | `ALL` |
+| `speedcam_speak_when_speaker_off` | `ON`, `OFF`. `ON`: while the camera's speaker volume is off, alerts are still spoken, at the speaker's quietest step (`"40"`, the stock Low) or `speedcam_volume` if lower; with the speaker on nothing changes. `OFF`: with the speaker off, alerts are on the screen only. Speed-camera alerts only, no other sound (owner, 20 Dec 2026) | `OFF` |
 
 ### 18.4 What the camera says
 

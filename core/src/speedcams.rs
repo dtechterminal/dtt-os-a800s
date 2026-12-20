@@ -835,6 +835,13 @@ pub const SETTINGS_FILE: &str = "settings.json";
 pub const SETTING_ALERTS: &str = "speedcam_alerts";
 pub const SETTING_VOLUME: &str = "speedcam_volume";
 pub const SETTING_TYPES: &str = "speedcam_types";
+/// `ON`: with the speaker off, alerts are still spoken, at [`SPEAKER_OFF_VOLUME`] (owner,
+/// 20 Dec 2026). Default `OFF`: with the speaker off they are on the screen only.
+pub const SETTING_SPEAK_WHEN_OFF: &str = "speedcam_speak_when_speaker_off";
+/// The level of an alert spoken with the speaker off (`speedcam_speak_when_speaker_off`): the
+/// quietest speaker step, the stock "Low" (speaker steps 0/40/70/100), never above
+/// `speedcam_volume`.
+pub const SPEAKER_OFF_VOLUME: u8 = 40;
 /// `speedcam_volume` options: "0" (screen only) to "100" in steps of 10.
 pub const VOLUME_STEPS: [u8; 11] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
 
@@ -888,6 +895,9 @@ pub struct Settings {
     /// 0–100.
     pub volume: u8,
     pub types: Types,
+    /// `speedcam_speak_when_speaker_off`: with the speaker off, speak at
+    /// [`SPEAKER_OFF_VOLUME`] instead of showing the alert on the screen only.
+    pub speak_when_speaker_off: bool,
 }
 
 impl Default for Settings {
@@ -896,6 +906,7 @@ impl Default for Settings {
             alerts: true,
             volume: 70,
             types: Types::All,
+            speak_when_speaker_off: false,
         }
     }
 }
@@ -1089,6 +1100,12 @@ mod tests {
         assert_eq!(s.volume, 100);
         assert_eq!(s.types, Types::SpeedOnly);
         assert_eq!(Settings::from_json(br#"{"volume":30}"#).types, Types::All);
+        // A file from before the setting: off (screen only with the speaker off).
+        assert!(
+            !Settings::from_json(br#"{"alerts":true,"volume":70,"types":"ALL"}"#)
+                .speak_when_speaker_off
+        );
+        assert!(Settings::from_json(br#"{"speak_when_speaker_off":true}"#).speak_when_speaker_off);
         assert!(Types::SpeedOnly.allows(Kind::AverageSpeed));
         assert!(!Types::SpeedOnly.allows(Kind::RedLight));
         assert!(Types::NoMobile.allows(Kind::RedLight));
@@ -1096,7 +1113,7 @@ mod tests {
         assert_eq!(Types::parse("NO_MOBILE"), Some(Types::NoMobile));
         assert_eq!(
             serde_json::to_string(&Settings::default()).unwrap(),
-            r#"{"alerts":true,"volume":70,"types":"ALL"}"#
+            r#"{"alerts":true,"volume":70,"types":"ALL","speak_when_speaker_off":false}"#
         );
     }
 

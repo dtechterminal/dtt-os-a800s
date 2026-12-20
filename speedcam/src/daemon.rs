@@ -14,7 +14,8 @@
 //!   [`Player`].
 //!
 //! It never touches recording: with cardv only `audioplay` (of our own ring files; also `AoVol`
-//! in a lab bench with the speaker off) goes to its FIFO; with recorderd only `play` to its
+//! with the speaker off, in a lab bench or with `speedcam_speak_when_speaker_off` on) goes to
+//! its FIFO; with recorderd only `play` to its
 //! audio socket. The recorder is never started or stopped.
 
 use std::fs::File;
@@ -208,6 +209,18 @@ fn key(p: &Path) -> Option<FileKey> {
     Some((m.len(), m.ino(), m.modified().ok()))
 }
 
+/// How loud an alert is: the lab's lowest level, or `speedcam_volume`, and whether it is spoken
+/// with the speaker off (`speedcam_speak_when_speaker_off`).
+pub fn level_for(volume_min: bool, s: &Settings) -> Level {
+    if volume_min {
+        Level::LabMin
+    } else if s.speak_when_speaker_off {
+        Level::EvenWhenOff(s.volume)
+    } else {
+        Level::Setting(s.volume)
+    }
+}
+
 /// What the main loop holds.
 struct State {
     opts: Opts,
@@ -257,6 +270,8 @@ impl State {
             if s != self.settings {
                 self.engine.reset();
                 self.settings = s;
+                // Known again at the next alert.
+                self.speaker_off = false;
             }
         }
         if self.sim() {
@@ -347,11 +362,7 @@ impl State {
     }
 
     fn level(&self) -> Level {
-        if self.opts.volume_min {
-            Level::LabMin
-        } else {
-            Level::Setting(self.settings.volume)
-        }
+        level_for(self.opts.volume_min, &self.settings)
     }
 
     fn section(&self) -> Value {
@@ -363,7 +374,7 @@ impl State {
                 json!({"distance_m": ((t.distance_m / 10.0).round() * 10.0) as u32,
                    "type": t.kind.name(), "limit_kmh": t.limit_kmh})
             });
-        let silent = self.level() == Level::Setting(0) || self.speaker_off;
+        let silent = self.level().is_zero() || self.speaker_off;
         json!({
             "enabled": self.active(),
             "cameras": self.index.len(),
@@ -753,6 +764,24 @@ mod tests {
         );
         assert!(seen_alert);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `speedcam_speak_when_speaker_off` picks the level that plays with the speaker off; the lab
+    /// flag wins over both.
+    #[test]
+    fn level_from_the_settings() {
+        let mut s = Settings::default();
+        assert_eq!(level_for(false, &s), Level::Setting(70));
+        s.speak_when_speaker_off = true;
+        assert_eq!(level_for(false, &s), Level::EvenWhenOff(70));
+        s.volume = 0;
+        assert!(level_for(false, &s).is_zero());
+        assert_eq!(level_for(true, &s), Level::LabMin);
+        // From the file camweb writes.
+        let f = Settings::from_json(
+            br#"{"alerts":true,"volume":30,"types":"ALL","speak_when_speaker_off":true}"#,
+        );
+        assert_eq!(level_for(false, &f), Level::EvenWhenOff(30));
     }
 
     /// Idle (no list): no GPS connection is ever made, and stop is noticed promptly.

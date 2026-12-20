@@ -184,6 +184,20 @@ fn voice_pack_and_settings() {
     assert_eq!(s["values"]["speedcam_alerts"], "ON");
     assert_eq!(s["values"]["speedcam_volume"], "70");
     assert_eq!(s["values"]["speedcam_types"], "ALL");
+    assert_eq!(s["values"]["speedcam_speak_when_speaker_off"], "OFF");
+    let speak = s["schema"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "speedcam_speak_when_speaker_off")
+        .expect("in the schema");
+    assert_eq!(speak["group"], "Speed cameras");
+    assert_eq!(speak["type"], "enum");
+    assert_eq!(speak["apply"], "live");
+    assert_eq!(
+        speak["options"],
+        json!([{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}])
+    );
     assert!(
         s["schema"]
             .as_array()
@@ -210,6 +224,30 @@ fn voice_pack_and_settings() {
     let on_disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(
         on_disk,
-        json!({"alerts": true, "volume": 40, "types": "NO_MOBILE"})
+        json!({"alerts": true, "volume": 40, "types": "NO_MOBILE", "speak_when_speaker_off": false})
     );
+    // Speak with the speaker off: ON/OFF only, stored for speedcamd, shown back.
+    let r = patch(json!({"speedcam_speak_when_speaker_off": "true"}));
+    assert_eq!(r.status, 400, "{}", r.text());
+    assert_eq!(
+        r.json()["error"]["details"]["errors"][0]["id"],
+        "speedcam_speak_when_speaker_off"
+    );
+    let r = patch(json!({"speedcam_speak_when_speaker_off": "ON"}));
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(
+        r.json()["applied"]["speedcam_speak_when_speaker_off"],
+        "live"
+    );
+    let on_disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(on_disk["speak_when_speaker_off"], true);
+    assert_eq!(on_disk["volume"], 40, "the other settings unchanged");
+    let s = ts
+        .signed(&signer, "GET", "/api/v1/settings", None, &[])
+        .json();
+    assert_eq!(s["values"]["speedcam_speak_when_speaker_off"], "ON");
+    let r = patch(json!({"speedcam_speak_when_speaker_off": "OFF"}));
+    assert_eq!(r.status, 200, "{}", r.text());
+    let on_disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(on_disk["speak_when_speaker_off"], false);
 }

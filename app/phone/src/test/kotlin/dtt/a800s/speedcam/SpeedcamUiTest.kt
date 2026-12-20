@@ -86,9 +86,25 @@ class SpeedcamUiTest {
     @Test
     fun theCamerasSpeedcamSettings() {
         val specs = dtt.a800s.camera.fake.FakeData(Instant.ofEpochMilli(now), zone).schema
-        assertEquals(listOf("speedcam_alerts", "speedcam_volume", "speedcam_types"), specs.filter { SpeedcamSettings.owns(it.id) }.map { it.id })
+        assertEquals(
+            listOf("speedcam_alerts", "speedcam_volume", "speedcam_speak_when_speaker_off", "speedcam_types"),
+            specs.filter { SpeedcamSettings.owns(it.id) }.map { it.id },
+        )
         assertTrue(SpeedcamSettings.isLevel(specs.first { it.id == "speedcam_volume" }), "0…100 in tens is a slider")
         assertFalse(SpeedcamSettings.isLevel(specs.first { it.id == "speedcam_types" }))
         assertFalse(SpeedcamSettings.isLevel(specs.first { it.id == "ScreenTimeout" }), "30, 60, 300, 0 is not rising")
+    }
+
+    @Test
+    fun speakWithTheSpeakerOff() {
+        val data = dtt.a800s.camera.fake.FakeData(Instant.ofEpochMilli(now), zone)
+        val spec = data.schema.first { it.id == "speedcam_speak_when_speaker_off" }
+        assertTrue(SpeedcamSettings.owns(spec.id), "in Settings › Speed cameras, not a group of its own")
+        assertEquals("Speed cameras", spec.group)
+        assertEquals(listOf("ON", "OFF"), spec.options.map { it.value })
+        assertFalse(SpeedcamSettings.isLevel(spec), "an On/Off choice, not a slider")
+        assertEquals("OFF", data.initialValues[spec.id], "off by default: with the speaker off, alerts stay on the screen only")
+        assertEquals(dtt.a800s.camera.ApplyMode.LIVE, spec.apply)
+        assertFalse(SettingGate.needsCheck(spec.id, harmlessGated = false), "harmless like the other speed-camera settings")
     }
 }
