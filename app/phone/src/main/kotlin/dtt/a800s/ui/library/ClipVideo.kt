@@ -1,0 +1,161 @@
+package dtt.a800s.ui.library
+
+import android.net.Uri
+import android.view.SurfaceView
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import dtt.a800s.diag.AppLog
+import dtt.a800s.ui.common.BoardIcons
+import dtt.a800s.ui.common.PictureIconButton
+import dtt.a800s.ui.theme.Dt
+import dtt.a800s.ui.theme.LocalFixedColors
+import dtt.a800s.ui.theme.Txt
+import kotlinx.coroutines.delay
+import java.io.File
+import java.util.Locale
+
+/**
+ * Plays a clip file from the phone (the Viewer's copy, [PlayCache]) with Media3's ExoPlayer on a
+ * SurfaceView: play/pause, a seek bar and the time. Starts at [startMs] (a Performance result's
+ * run). Pauses when the screen goes to the background and releases the player when it leaves.
+ * Audio follows the media rules: it asks for audio focus, so music pauses while a clip plays.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun ClipVideo(file: File, startMs: Long, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val player = remember(file) {
+        ExoPlayer.Builder(context).build().apply {
+            setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+            prepare()
+            if (startMs > 0) seekTo(startMs)
+            playWhenReady = true
+        }
+    }
+    var playing by remember(file) { mutableStateOf(true) }
+    var position by remember(file) { mutableLongStateOf(startMs) }
+    var duration by remember(file) { mutableLongStateOf(0L) }
+    var aspect by remember(file) { mutableFloatStateOf(16f / 9f) }
+    var dragging by remember(file) { mutableStateOf<Float?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(player, lifecycle) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying || player.playWhenReady && player.playbackState == Player.STATE_BUFFERING }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) playing = false
+                if (player.duration != C.TIME_UNSET) duration = player.duration
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                AppLog.w("DttLibrary", "player: ${error.errorCodeName} ${error.message}")
+                onError("This clip can't be played on the phone (${error.errorCodeName})")
+            }
+        }
+        player.addListener(listener)
+        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) player.pause() }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    LaunchedEffect(player) {
+        while (true) {
+            if (dragging == null) position = player.currentPosition
+            if (player.duration != C.TIME_UNSET) duration = player.duration
+            delay(200)
+        }
+    }
+    val fixed = LocalFixedColors.current
+    Box(modifier.background(Color.Black)) {
+        AndroidView(
+            factory = { SurfaceView(it).also { v -> player.setVideoSurfaceView(v) } },
+            modifier = Modifier.align(Alignment.Center).aspectRatio(aspect).semantics { contentDescription = label },
+            onRelease = { v -> player.clearVideoSurfaceView(v) },
+        )
+        Row(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(fixed.scrim).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PictureIconButton(
+                if (playing) BoardIcons.Pause else BoardIcons.Play, if (playing) "Pause" else "Play",
+                {
+                    if (player.isPlaying) player.pause()
+                    else {
+                        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+                        player.play()
+                    }
+                    playing = !playing
+                },
+            )
+            val total = duration.coerceAtLeast(1)
+            Slider(
+                value = dragging ?: (position.toFloat() / total).coerceIn(0f, 1f),
+                onValueChange = { dragging = it },
+                onValueChangeFinished = {
+                    dragging?.let { player.seekTo((it * total).toLong()) ; position = (it * total).toLong() }
+                    dragging = null
+                },
+                enabled = duration > 0,
+                modifier = Modifier.weight(1f).semantics { stateDescription = "${clock(position)} of ${clock(duration)}" },
+            )
+            Txt("${clock(position)} / ${clock(duration)}", style = Dt.style(12f, 600, tabular = true), color = fixed.onScrim)
+        }
+    }
+}
+
+private fun clock(ms: Long): String {
+    val s = (ms.coerceAtLeast(0) / 1000)
+    return "%d:%02d".format(Locale.getDefault(), s / 60, s % 60)
+}
+
+/** While the Viewer fetches the file: the thumbnail stays, with this over it. */
+@Composable
+fun FetchingNote(text: String, modifier: Modifier = Modifier) {
+    val fixed = LocalFixedColors.current
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Txt(text, style = Dt.style(14f, 600), color = fixed.onScrim, modifier = Modifier.background(fixed.scrim).padding(horizontal = 12.dp, vertical = 6.dp))
+    }
+}

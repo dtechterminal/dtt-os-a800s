@@ -24,7 +24,7 @@ cargo test -p recorderd --features sigmastar # adds the backend's pure parts (bu
 recorderd/build.sh                           # the camera binary (sigmastar, glibc 2.30, zigbuild)
 recorderd/build.sh --musl                    # static ARMv7 musl binary without cameras (build check)
 cargo run --release -p recorderd -- sim --sd /tmp/sd --data /tmp/data --seconds 300 \
-    --impact 70:3.0 [--socket /tmp/recorderd.sock] [--powerd /tmp/powerd.sock] [--speed 1]
+    --impact 70:3.0 [--socket /tmp/recorderd.sock] [--powerd /tmp/powerd.sock] [--speed 1] [--start-utc now]
 cargo run --release -p recorderd -- recover --sd DIR        # the boot recovery pass on a card copy
 cargo run --release -p recorderd -- verify-log --data DIR   # check activity.jsonl
 cargo run --release -p recorderd -- ab-crops --in DIR       # side-by-side crops of an ab-test run

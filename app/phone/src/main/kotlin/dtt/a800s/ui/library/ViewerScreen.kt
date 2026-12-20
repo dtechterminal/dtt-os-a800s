@@ -86,10 +86,12 @@ import kotlin.math.roundToInt
  * marked, the title with its lock badge, speed / g / time figures, the route map, Save front + rear
  * (split: front only, rear only), Share and Unlock (Not an event, UI-8) or Lock.
  *
- * Differences from the board, all for "real values or nothing": playback isn't built, so the
- * timeline has no playhead or played wave, only the clip's length and the impact when the GPS log
- * places one; figures the clip doesn't have are left out; Trim is left out (no trimming yet).
- * Incident pack (UI-8) and the clip's files are in the More menu.
+ * Play (over the front picture, or a tap on the rear inset) fetches that camera's file to the
+ * phone and plays it in place of the pictures ([ClipVideo]: play/pause, seek bar, time); Switch
+ * camera plays the other one. Differences from the board, all for "real values or nothing": the
+ * timeline below shows the clip's length and the impact when the GPS log places one (the player
+ * has its own seek bar); figures the clip doesn't have are left out; Trim is left out (no
+ * trimming yet). Incident pack (UI-8) and the clip's files are in the More menu.
  */
 @Composable
 fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, onTrip: (startS: Long) -> Unit = {}) {
@@ -103,7 +105,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     val impact = c?.let { impactOffset(it, ui.place) }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Pictures(ui, c, statusTop + 234.dp, statusTop, onBack, onPack = vm::incidentPack)
+            Pictures(ui, c, statusTop + 234.dp, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onPlayerError = { vm.stopPlayback(it) })
             c?.durationS?.let { Timeline(it, impact) }
             Column(
                 Modifier.fillMaxWidth().weight(1f).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = maxOf(28.dp, navBottom + 12.dp)),
@@ -135,6 +137,12 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
                         style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                ui.playback?.error?.let { e ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Txt(e, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { vm.stopPlayback() }) { Text("OK") }
+                    }
+                }
                 if (c != null) ui.message?.let { m ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Txt(m, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -147,23 +155,70 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     }
 }
 
-/** The picture block: front thumbnail full width, rear inset bottom right, peak g bottom left. */
+/**
+ * The picture block: front thumbnail full width, rear inset bottom right, peak g bottom left, Play
+ * in the middle; while a camera plays, its video instead, with Switch camera beside More.
+ */
 @Composable
-private fun Pictures(ui: ViewerUi, c: Clip?, height: androidx.compose.ui.unit.Dp, statusTop: androidx.compose.ui.unit.Dp, onBack: () -> Unit, onPack: () -> Unit) {
+private fun Pictures(
+    ui: ViewerUi,
+    c: Clip?,
+    height: androidx.compose.ui.unit.Dp,
+    statusTop: androidx.compose.ui.unit.Dp,
+    onBack: () -> Unit,
+    onPack: () -> Unit,
+    onPlay: (CameraSide) -> Unit,
+    onPlayerError: (String) -> Unit,
+) {
     val fixed = LocalFixedColors.current
+    val pb = ui.playback
+    val file = pb?.file
     Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) {
-        JpegImage(ui.front, contentDescription = "Front camera, first frame", modifier = Modifier.fillMaxSize())
+        if (file != null) {
+            val which = if (pb.side == CameraSide.FRONT) "Front camera" else "Rear camera"
+            ClipVideo(
+                file, pb.startMs, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError,
+                Modifier.fillMaxSize().padding(top = statusTop + 60.dp),
+            )
+        } else {
+            JpegImage(ui.front, contentDescription = "Front camera, first frame", modifier = Modifier.fillMaxSize())
+        }
         Box(Modifier.fillMaxWidth().height(statusTop + 102.dp).background(Brush.verticalGradient(listOf(fixed.pictureShade, Color.Transparent))))
         PictureIconButton(BoardIcons.Back, "Back to Library", onBack, Modifier.padding(start = 8.dp, top = statusTop + 6.dp))
-        if (c != null) MoreMenu(c, ui, onPack, Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = statusTop + 6.dp))
-        if (ui.rear != null) {
-            JpegImage(
-                ui.rear, contentDescription = "Rear camera, first frame",
-                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).fillMaxWidth(0.3f).aspectRatio(16f / 9f)
-                    .border(2.dp, Color.White, RoundedCornerShape(12.dp)).padding(2.dp).clip(RoundedCornerShape(10.dp)),
-            )
+        if (c != null) {
+            Row(Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = statusTop + 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (pb != null && ui.playable.size > 1) {
+                    val other = if (pb.side == CameraSide.FRONT) CameraSide.REAR else CameraSide.FRONT
+                    PictureIconButton(BoardIcons.Videocam, "Switch camera: play the ${if (other == CameraSide.FRONT) "front" else "rear"}", { onPlay(other) })
+                }
+                MoreMenu(c, ui, onPack, Modifier)
+            }
         }
-        c?.gPeak?.let { g ->
+        if (file == null) {
+            if (ui.rear != null) {
+                val rearPlays = CameraSide.REAR in ui.playable
+                JpegImage(
+                    ui.rear, contentDescription = if (rearPlays) "Rear camera, first frame. Play the rear camera" else "Rear camera, first frame",
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).fillMaxWidth(0.3f).aspectRatio(16f / 9f)
+                        .border(2.dp, Color.White, RoundedCornerShape(12.dp)).padding(2.dp).clip(RoundedCornerShape(10.dp))
+                        .then(if (rearPlays) Modifier.clickable(role = Role.Button, onClickLabel = "Play the rear camera") { onPlay(CameraSide.REAR) } else Modifier),
+                )
+            }
+            when {
+                pb != null && pb.fetching -> {
+                    val pct = pb.fraction?.let { " ${(it * 100).roundToInt()} %" } ?: ""
+                    val what = if (pb.side == CameraSide.FRONT) (if (pb.lowRes) "front preview" else "front") else "rear"
+                    FetchingNote("Getting the $what from the camera…$pct", Modifier.padding(top = statusTop))
+                }
+                CameraSide.FRONT in ui.playable -> PictureIconButton(
+                    BoardIcons.Play, "Play the front camera", { onPlay(CameraSide.FRONT) }, Modifier.align(Alignment.Center), iconSize = 28.dp,
+                )
+                CameraSide.REAR in ui.playable -> PictureIconButton(
+                    BoardIcons.Play, "Play the rear camera", { onPlay(CameraSide.REAR) }, Modifier.align(Alignment.Center), iconSize = 28.dp,
+                )
+            }
+        }
+        c?.gPeak?.takeIf { file == null }?.let { g ->
             Row(
                 Modifier.align(Alignment.BottomStart).padding(12.dp).clip(RoundedCornerShape(8.dp)).background(fixed.scrim)
                     .padding(start = 6.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
@@ -201,7 +256,7 @@ private fun MoreMenu(c: Clip, ui: ViewerUi, onPack: () -> Unit, modifier: Modifi
     }
 }
 
-/** The clip's length with the impact marked; no playhead (playback isn't built). */
+/** The clip's length with the impact marked (the player has its own seek bar). */
 @Composable
 private fun Timeline(durationS: Double, impactS: Long?) {
     val track = MaterialTheme.colorScheme.secondaryContainer

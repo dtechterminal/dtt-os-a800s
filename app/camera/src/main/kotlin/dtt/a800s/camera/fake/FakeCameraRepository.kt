@@ -24,6 +24,7 @@ import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.Feed
 import dtt.a800s.camera.FeedState
+import dtt.a800s.camera.FileKind
 import dtt.a800s.camera.FilePage
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.FilesSummary
@@ -144,6 +145,11 @@ class FakeCameraRepository(
         val startInPairingMode: Boolean = true,
         /** Bytes actually written by a simulated download (the listed sizes are realistic, the data is not). */
         val downloadBytesCap: Long = 2L * 1024 * 1024,
+        /**
+         * A real (small, synthetic) fragmented MP4 sent for every video file instead of filler bytes,
+         * so the Viewer can play the simulated camera's clips; null: filler bytes up to [downloadBytesCap].
+         */
+        val sampleClip: (() -> ByteArray?)? = null,
         /** Other clients the camera already knows (name to kind), for the *Paired phones* screen. */
         val otherClients: List<Pair<String, String>> = emptyList(),
         /** The speed-camera list the camera starts with (null: none); by default an older one, so the app sends its own. */
@@ -825,7 +831,8 @@ class FakeCameraRepository(
         val file = synchronized(lock) { clips.flatMap { it.files }.firstOrNull { it.path == path || it.lowResPath == path } }
             ?: throw CameraApiException("not_found", "No such file.", 404)
         if (file.growing) throw CameraApiException(ErrorCodes.FILE_IN_USE, "Still being recorded.", 409)
-        val total = minOf(file.sizeBytes, config.downloadBytesCap)
+        val sample = if (file.kind == FileKind.VIDEO) config.sampleClip?.invoke() else null
+        val total = sample?.size?.toLong() ?: minOf(file.sizeBytes, config.downloadBytesCap)
         var sent = resumeFrom.coerceIn(0, total)
         val etag = "\"${file.sizeBytes}-${file.modifiedAt.epochSecond}\""
         val chunk = 256 * 1024
@@ -833,7 +840,7 @@ class FakeCameraRepository(
             val buf = ByteArray(chunk) { (it % 251).toByte() }
             while (sent < total) {
                 val n = minOf(chunk.toLong(), total - sent).toInt()
-                out.write(buf, 0, n)
+                if (sample != null) out.write(sample, sent.toInt(), n) else out.write(buf, 0, n)
                 sent += n
                 val throttled = (_state.value.thermal?.actions ?: emptySet()).contains("downloads_paused")
                 emit(TransferProgress(sent, total, throttled = throttled, etag = etag))

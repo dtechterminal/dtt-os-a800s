@@ -8,6 +8,89 @@ table at the end. Failures become new A-rows there, numbered from A31.
 The run waits for the coordinator's go and uses one final lab image built from api-core head.
 Its PackTime and md5 are recorded under "Image" below.
 
+## Coverage so far, and what the owner uses (21 Dec)
+
+The owner's drive on 20 Dec ran an app build from 19 Dec 20:58 (20adeeb) against recorderd
+(image 0c8a6dd) and found: Library shows no clips to watch, Performance does not update live
+after Arm, and a run's clips cannot be viewed. None of those flows had been run on the phone.
+
+**What the on-phone runs covered.** Evidence folders `~/a800s-dtt-build/app-e2e4` and
+`app-e2e5` (file names and notes only):
+
+| Run | Build | Covered | Not covered |
+|---|---|---|---|
+| 4 (20 Dec morning) | a0420f5 `.e2e` | pairing (three attempts), speed-camera list sync, the Performance dashboard opened (idle: "NOT ARMED · No fix", perfd started on demand), revoke, uninstall, reboot | arming, a run, a result, its clips; Library; Viewer |
+| 5 (20 Dec ~10:20) | a0420f5 `.e2e` | pairing, connection, Health, time sync, the recorderd switch boot (clip names on the card), back to cardv | Library list and playback, downloads, Performance, Android Auto |
+
+Before 21 Dec there were no automated tests of these flows on recorderd's card layout: the host
+test `CoreCamwebTest` uses `camweb -mock`, whose card has cardv's layout and plain MP4s, and the
+JVM tests use the simulated camera. And the app could not play a clip at all: the Viewer showed
+thumbnails only ("playing the MP4s is not built yet").
+
+**What the owner's flows need, and where each is tested now.**
+
+| Flow | Automated (before every hand-over) | On the phone (checklist below) |
+|---|---|---|
+| Library: list normal, event and performance clips | camweb `tests/recorderd_card.rs` (recorderd's engine writes the card: listing, thumbnails, ranged and whole downloads ffprobe decodes); core-bridge `CoreRecorderdTest` (the app's repository on a `recorderd sim` card through camweb) | L1 |
+| Library: play | `Fmp4IndexTest` (sidx on recorderd-shaped files), `ViewerPlaybackTest` (simulated camera, a real MP4), `CoreRecorderdTest` (front low-res, rear and full front files of Normal and Event clips fetched, indexed, every frame decoded, a seek) | L2–L3 |
+| Library: download | `CoreCamwebTest`, `TransfersTest`, `CoreRecorderdTest` (whole downloads) | L4 |
+| Performance: arm → live → result | `PerformanceViewModelsTest` (simulated camera), camweb `api_performance*.rs`, `CoreRecorderdTest` (arm with the live stream open: state on the stream within 2 s, ≥ 5 samples/s and no 2 s gap while armed, the result event) | P1–P3 |
+| Performance: the run's clips | camweb `recorderd_card.rs` (a result without clips and a renamed clip resolved on the card), `ViewerPlaybackTest` (result → Viewer at `clip_from_s`), `CoreRecorderdTest` (the result's clip is listed, plays, and again from a fresh connection) | P4–P5 |
+| Android Auto live view | the AA unit tests (another branch owns that code) | A1–A3 |
+
+Robolectric and instrumented (`androidTest`) tests are not used: both run on JUnit 4, which is
+EPL, outside the repository's MIT/Apache/BSD rule (app/README.md). The screens' logic is in view
+models tested on the JVM with TestNG; what only a phone shows (the video on screen, the car) is
+in the checklist.
+
+### Before every hand-over
+
+From the repository root:
+
+```sh
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+CARGO_TARGET_DIR=/tmp/dtt-host cargo rustc -p dtt-core --lib --features uniffi --crate-type cdylib
+CARGO_TARGET_DIR=/tmp/dtt-host cargo build -p camweb -p recorderd
+cd app
+./gradlew :core-bridge:buildCore assembleDebug testDebugUnitTest :camera:test lint
+./gradlew :core-bridge:testDebugUnitTest -Pdtt.core.hostLibDir=/tmp/dtt-host/debug \
+    -Pdtt.camweb.bin=/tmp/dtt-host/debug/camweb -Pdtt.recorderd.bin=/tmp/dtt-host/debug/recorderd
+```
+
+The last line runs `CoreCamwebTest` and `CoreRecorderdTest` (about 3 minutes; ffmpeg and
+ffprobe needed). Each must report its tests as run, not skipped.
+
+### On-phone checklist (side-by-side `.e2e` build)
+
+Build and install the `.e2e` package as in "Test build (side by side)" below, never the owner's
+`dtt.a800s` or `dtt.a800s.live`. Record PASS/FAIL with a screenshot or a logcat line
+(`adb logcat -d --pid=$(adb shell pidof dtt.a800s.e2e)`, tags `DttLibrary`, `DttPerf`, `DttLive`)
+in `~/a800s-dtt-build/app-e2e<N>/run/`. Pairing as in step 1. With recorderd recording (switch
+boot, step 7) unless a step says cardv.
+
+- **L1 Library list.** Library loads within 10 s of "Recording · connected"; Normal and Events
+  filters both show clips; thumbnails show for front and rear; the clip being recorded is there.
+- **L2 Play, Normal clip.** Open a Normal clip, tap Play: "Getting the front preview from the
+  camera… NN %" then the video plays (record the time: the preview is about 8 MB a minute). Drag the
+  seek bar to the middle: it plays from there. Pause, play. Tap Switch camera: the rear plays.
+- **L3 Play, Event clip.** The same on an Events clip (the impact's), front and rear.
+- **L4 Download.** Viewer › Save on the same clip: "Saved to the phone"; pull the file and compare
+  its md5 with the camera's. Gallery: the clip shows under Movies/DTT.
+- **P1 Arm.** Performance › Test: 0–100 km/h (or a lower custom target for a short test) › Arm:
+  the state word changes at once from NOT ARMED to STOP, NO GPS or READY, then TIMING during the run.
+- **P2 Live.** While armed and driving: speed and g update several times a second (watch for 30 s;
+  a screen recording of the dashboard is enough); no "NOT CONNECTED".
+- **P3 Result.** At the target speed the result card shows the time; History lists it.
+- **P4 Its clip.** Open the result › Video › Play the run: the Viewer opens playing from the
+  launch (2 s before it). The clip is also in Library (Normal, or Events after the clip lock).
+- **P5 After a reconnect.** Disconnect (Settings or hostapd down, step 2.2), reconnect, open the
+  same result: the same clip is listed and plays.
+- **A1–A3 Android Auto** (needs the car; the AA branch's own plan has the details): live view
+  starts in the car and stays connected for 10 minutes (no reconnect, logcat `DttLive`); the
+  overlays (speed, REC, time) show on the front view and on the rear view; switching front ↔
+  rear keeps the overlays. Not possible with the `.e2e` build (its artwork authority, see
+  below): run it with the owner's go on the build that will be installed.
+
 ## Rules
 
 - **The owner's apps.** Never install over, uninstall, `pm clear` or open `dtt.a800s` or
@@ -196,8 +279,8 @@ chooser cannot show over the keyguard (A19).
      screenshot series).
    - Swap stays disabled (no rear camera, R1).
 2. **Library.** Time from connect to a full list. Front clip thumbnails show.
-3. **Viewer.** Open a front clip; check what plays. The first run found no playhead; record
-   what the current build does.
+3. **Viewer.** Open a front clip and tap Play (checklist L2): the front low-res copy plays with a
+   seek bar. The first run found no playhead: playback was not built until 21 Dec.
 4. **Download a front clip.** Use Viewer › Save. Record the time and throughput. Pull the file
    and compare its md5 with the camera's file.
 5. **Download an older rear clip (R3).** Use a clip from 13 Dec, recorded in the car.

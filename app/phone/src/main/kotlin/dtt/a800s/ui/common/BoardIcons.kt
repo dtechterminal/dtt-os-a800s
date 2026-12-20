@@ -34,6 +34,8 @@ object BoardIcons {
     val Monitor = icon("monitor", rrect(3f, 4f, 18f, 12f, 2.5f), "M9 20h6M12 16v4")
     val Car = icon("car", "M5 15l1.5-5h11L19 15M4 15h16v4H4zM7 19v1.5M17 19v1.5M7.5 17h.01M16.5 17h.01")
     val Link = icon("link", "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1")
+    val Play = icon("play", "M8 5.5v13l10.5-6.5z")
+    val Pause = icon("pause", "M8.5 5.5v13M15.5 5.5v13")
     val Videocam = icon("videocam", rrect(3f, 6f, 13f, 12f, 2.5f), "M16 10l5-3v10l-5-3")
     val Back = icon("back", "M19 12H5M11 6l-6 6 6 6")
     val Check = icon("check", "M5 12.5l4.5 4.5L19 7.5")

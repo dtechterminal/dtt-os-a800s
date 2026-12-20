@@ -71,7 +71,11 @@ class AppContainer(context: Context) {
         if (simulated) FakeCameraRepository(
             AssetFrameSource(app.assets), scope,
             // Two more clients for the Paired phones screen.
-            config = FakeCameraRepository.Config(otherClients = listOf("Pixel 8" to "phone", "Laptop browser" to "browser")),
+            config = FakeCameraRepository.Config(
+                otherClients = listOf("Pixel 8" to "phone", "Laptop browser" to "browser"),
+                // A 6 s synthetic clip (ffmpeg testsrc2 + a tone, fragmented like recorderd's), so the Viewer plays.
+                sampleClip = { runCatching { app.assets.open("fake/clip.mp4").use { it.readBytes() } }.getOrNull() },
+            ),
         ) else null
 
     val repository: CameraRepository = fakeCamera ?: CoreCameraRepository(scratchDir = app.cacheDir)
@@ -103,6 +107,8 @@ class AppContainer(context: Context) {
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 
     val files = DeviceFiles(app)
+    /** The Viewer's clip copies to play. */
+    val playCache = dtt.a800s.ui.library.PlayCache(repository, { files.playback })
 
     /** Settings › System › Report a problem (docs/DIAGNOSTICS.md). */
     val reports: ReportSource = AndroidReportSource(app, repository, connectionManager, prefs, files)

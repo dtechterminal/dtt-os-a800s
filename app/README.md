@@ -98,8 +98,8 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 
 | Module | Tests | What |
 |---|---|---|
-| camera | 60 | Contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
-| phone | 58 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (QR: approve, deny, timeout, other QR codes ignored, QR for a camera that isn't there, stale QR code; typed code and passphrase, wrong passphrase uses no attempt, short input, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PairedPhonesTest` (list, remove, own phone not removable here, *Forget all* stores the new passphrase), `SecurityTest` (ZXing decodes the pairing code from a padded Y plane and light-on-dark, gate grace window and no lock, S14 artwork rule), `MotionHapticsTest`, `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
+| camera | 121 | `Fmp4IndexTest` (a `sidx` for recorderd-shaped clips: references at key frames covering every fragment, a cut tail dropped, files with a `sidx` or not fragmented copied as they are; which file the Viewer plays and from where), contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
+| phone | 62 | `ViewerPlaybackTest` (Library → Viewer → Play against the simulated camera sending a real MP4: the front low-res copy fetched, made seekable, played again from the cache, the rear's own file, player errors and a file that is not a clip in words; a Performance result opens its clip playing at the run), `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (QR: approve, deny, timeout, other QR codes ignored, QR for a camera that isn't there, stale QR code; typed code and passphrase, wrong passphrase uses no attempt, short input, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PairedPhonesTest` (list, remove, own phone not removable here, *Forget all* stores the new passphrase), `SecurityTest` (ZXing decodes the pairing code from a padded Y plane and light-on-dark, gate grace window and no lock, S14 artwork rule), `MotionHapticsTest`, `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
 | phone, connection | 26 | `JoinFailureTest` (A53: every `STATUS_LOCAL_ONLY_CONNECTION_FAILURE_*`, retry policy, wrong password stops after two and asks to pair again, cancelled dialog waits for the user or a new drive, not-found keeps retrying with the reason, no reason = as before), `CarPresenceTest` (which Bluetooth event starts the link with and without a chosen car, presence events, car vs user triggers, the camera link never sees or removes the car's association, choose/remove/removed-in-settings in Settings), `LinkNotificationTest` (Lock clip, status/tone/chip/bar for every connection state and camera trouble, promotion only while the link is up or coming up, progress segments, semantic styles, the Wi-Fi sharing words) |
 | phone, car/ | 48 | Android Auto: the real Car App Library templates built on the JVM (the live view's pane and its full-screen form: no card, action-strip buttons, PAN for taps, click wiring through `OnClickDelegate`, nothing parked-only), `RearLayout` (video boxes measured in the DHU at 1280×720 and 800×480), `FullScreenToggle` (tap exits only while the buttons show), `LiveWire` (bridge records round trip, EOF, garbage), `RearViewPolicy`, `RearViewFeed` against the fake, `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager`, the car's status words |
 | phone, platform | 21 | `PhoneHeatTest` (thresholds, hysteresis, tap to resume, and the view model: reduce keeps the stream, pause stops it, resume restarts it, recording untouched, covered → nothing decoded, PiP ignores cover), `PlatformPolicyTest` (PiP actions by version and limits, aspect clamp, exit reasons incl. Memory Limiter on 37.0/37.1/37.2, profile cap and the gzip store, jank tally, occlusion by version, memory budget, Handoff routes, extras and pairing fallback) |
@@ -109,6 +109,7 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
 | core-bridge, opt-in | 12 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
+| core-bridge, opt-in | 3 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback and Performance on a card recorderd wrote, see below |
 
 `./gradlew testDebugUnitTest` runs all of them except the opt-in group. Unit tests stay on the
 fake and do not need `libdtt_core`.
@@ -143,6 +144,22 @@ the events stream ends with `revoked` and the old key gets 401.
 ```sh
 CARGO_TARGET_DIR=/tmp/dtt-host cargo build -p camweb                                                 # from the repo root
 ./gradlew :core-bridge:testDebugUnitTest -Pdtt.core.hostLibDir=/tmp/dtt-host/debug -Pdtt.camweb.bin=/tmp/dtt-host/debug/camweb
+```
+
+**On a card recorderd wrote (no phone).** `CoreRecorderdTest` (group `camweb`, skipped without
+`-Pdtt.recorderd.bin`) records a card with `recorderd sim` (130 s on 18 Dec with an impact, then
+recording on in real time with `--start-utc now`), serves it with `camweb -mock -mock-dir` (the
+`.camweb-mock` marker keeps the mock's own clips out) and drives `CoreCameraRepository` like
+the app: the listing (Normal and Event clips, `.s_Front` low-res copies, thumbnails, lengths of
+fragmented clips), the Viewer's play path (front low-res, rear and full front files fetched,
+indexed by `Fmp4Index`, every frame decoded by ffprobe, a seek with ffmpeg), and Performance
+with the live stream open: the armed state on the stream within 2 s, at least 5 samples a
+second while armed, the result event, the result's clip in the listing and playable, and the
+same clips from a fresh connection.
+
+```sh
+CARGO_TARGET_DIR=/tmp/dtt-host cargo build -p camweb -p recorderd                                    # from the repo root
+./gradlew :core-bridge:testDebugUnitTest -Pdtt.core.hostLibDir=/tmp/dtt-host/debug -Pdtt.camweb.bin=/tmp/dtt-host/debug/camweb -Pdtt.recorderd.bin=/tmp/dtt-host/debug/recorderd
 ```
 
 ## Architecture
@@ -933,7 +950,7 @@ passphrases), the biometric and screen-lock prompt, `android_setsocknetwork` soc
 service start rules and `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`, the car
 Bluetooth and Android Auto triggers, the chosen car's CDM presence events, the join failure
 listener (14+), STA+STA reporting, the Live Update (16 QPR1+) and its semantic colours (17), the QS tile and widget pin prompts, Android Auto in a car
-(the DHU has run, see "Android Auto"), MediaCodec live playback and its latency, and everything against a real camera:
+(the DHU has run, see "Android Auto"), MediaCodec live playback and its latency, the Viewer's ExoPlayer on screen, and everything against a real camera:
 signing with camera time, events resume, downloads and stills. Also the download service
 leaving the app mid-download, *Save to gallery* in the phone's gallery app, and System ›
 Background jobs on Android 14, 16 and 17. `x86_64` libraries are included, so the core path can start in an emulator,
@@ -1020,7 +1037,7 @@ Where a later decision differs from a board, the decision wins:
 - **Real values only.** Figures the camera doesn't report are left out, not drawn from the board
   (Live has no latency figure; Trips' hard braking and the Viewer's impact marker come only from the
   GPS logs; Health has no 70° band, RAM or slot rows).
-- **Not built, so not drawn:** clip playback (the Viewer has no playhead or waveform), Trim,
+- **Not built, so not drawn:** the Viewer's waveform (the player has its own seek bar), Trim,
   search (Library, Settings) and the Trips date picker. Trips offers Week, Month and Year.
 - **Live** shows the whole 16:9 picture rather than a full-bleed crop, keeps the full-screen
   button top right, and stopping a recording asks for the screen lock (S9).
@@ -1204,8 +1221,13 @@ Justified lint suppressions:
 
 ## Limitations
 
-- **Clip playback.** The Viewer shows the thumbnails, the clip's timeline with the impact marker,
-  and offers save and share, but does not play clips (no playhead) or trim them.
+- **Clip playback** (21 Dec). Play fetches one camera's file into the phone's cache and plays
+  it there with Media3's ExoPlayer: the front low-res copy recorderd writes (`.s_Front`, about
+  8 MB a minute), else the front file (cardv's card), and the rear's own file. recorderd's
+  fragmented clips get a `sidx` on the phone (`Fmp4Index`) so the seek bar works. Not streamed
+  while fetching: a long rear clip waits for its whole file. No full-quality playback in the
+  Viewer (Save fetches the 4K file), no trimming. Playback has run against the simulated camera
+  on the JVM and against camweb on the host, not yet on a phone.
 - **Newer Android features are unverified on a phone** (PiP, heat, cover, jank, budgets,
   profiling, Handoff). Compositor frame drops are not available for the phone's own Live and Home
   views (TextureView); only the car view reports them, and only in its log.

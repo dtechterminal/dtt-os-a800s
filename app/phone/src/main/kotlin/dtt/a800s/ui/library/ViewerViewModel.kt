@@ -10,6 +10,7 @@ import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.IncidentPack
+import dtt.a800s.camera.logic.ClipPlayback
 import dtt.a800s.camera.logic.TrackGeo
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
@@ -24,6 +25,7 @@ import dtt.a800s.transfer.TransferStatus
 import dtt.a800s.transfer.TransferWords
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.trips.TripsRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,7 +52,11 @@ data class ViewerUi(
     val place: TrackGeo.ClipPlace? = null,
     /** Not connected (A35): the clip loads once the camera is back. */
     val offline: OfflineNote? = null,
+    /** Playing (or fetching to play) one camera of the clip; null: the thumbnails show. */
+    val playback: PlaybackUi? = null,
 ) {
+    /** Cameras that can play, front first. */
+    val playable: List<CameraSide> get() = clip?.let(ClipPlayback::sides).orEmpty()
     val locked: Boolean get() = clip?.protected == true
     /** "Not an event" moves EV and MK clips back to Normal (UI-8, API §9.2). */
     val canUnlock: Boolean get() = clip != null && (clip.type == "EV" || clip.type == "MK") && Feature.NOT_EVENT in features
@@ -59,9 +65,27 @@ data class ViewerUi(
     val canPack: Boolean get() = clip?.hashed == true && Feature.INCIDENT in features
 }
 
+/** The Viewer's player: which camera, the fetch, then the phone's copy to play. */
+data class PlaybackUi(
+    val side: CameraSide,
+    /** The front low-res copy (preview quality, [ClipPlayback]). */
+    val lowRes: Boolean,
+    /** Fetching: the share fetched (null until the size is known). */
+    val fraction: Float? = null,
+    /** Ready: the phone's copy, made seekable. */
+    val file: java.io.File? = null,
+    /** Where to start, ms into the clip (a Performance result's run). */
+    val startMs: Long = 0,
+    val error: String? = null,
+) {
+    val fetching: Boolean get() = file == null && error == null
+}
+
 /**
- * One clip (Viewer board). Shows both cameras' thumbnails: playing the MP4s is not built yet (it
- * needs a player for files on the phone or streamed over the camera link; no network library).
+ * One clip (Viewer board): both cameras' thumbnails, and Play, which fetches one camera's file
+ * into the phone's cache ([PlayCache]: the front low-res copy when the camera wrote one) and plays
+ * it there. Opened from a Performance result ([atS], seconds into the clip), it plays the front
+ * at once from the run.
  */
 class ViewerViewModel(
     private var clipId: String,
@@ -72,7 +96,12 @@ class ViewerViewModel(
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
     /** Save, Save to gallery and Share; null: saving is not offered (tests). */
     private val transfers: ClipTransfers? = null,
+    /** Fetches files to play; null: Play is not offered (tests that don't play). */
+    private val player: PlayCache? = null,
+    /** Opened at this point of the clip (a Performance result's `clip_from_s`): plays the front from there. */
+    private val atS: Double? = null,
 ) : ViewModel() {
+    private var playJob: Job? = null
     private val _ui = MutableStateFlow(ViewerUi(features = session.features.value))
     val ui: StateFlow<ViewerUi> = _ui.asStateFlow()
     private val _share = MutableSharedFlow<Pair<List<File>, String>>(extraBufferCapacity = 1)
@@ -105,6 +134,7 @@ class ViewerViewModel(
                     return@launch
                 }
                 _ui.update { it.copy(clip = found) }
+                if (atS != null && _ui.value.playback == null) play(CameraSide.FRONT)
                 locate(found)
                 val f = found.files.firstOrNull { it.camera == CameraSide.FRONT && it.thumb }?.let { repo.thumbnail(it.path) }
                 val r = found.files.firstOrNull { it.camera == CameraSide.REAR && it.thumb }?.let { repo.thumbnail(it.path) }
@@ -114,6 +144,48 @@ class ViewerViewModel(
                 _ui.update { it.copy(message = "Couldn't load the clip (${e.code})") }
             }
         }
+    }
+
+    /**
+     * Plays [side]: fetches its file to the phone if it isn't there yet (progress in
+     * [PlaybackUi.fraction]), then [PlaybackUi.file] is ready for the player. Another call
+     * replaces the one before.
+     */
+    fun play(side: CameraSide = CameraSide.FRONT, fullQuality: Boolean = false) {
+        val c = _ui.value.clip ?: return
+        val cache = player ?: return
+        val src = ClipPlayback.source(c, side, fullQuality) ?: return
+        val growing = c.files.any { it.camera == side && it.growing }
+        val startMs = (ClipPlayback.startS(atS, c.durationS) * 1000).toLong()
+        playJob?.cancel()
+        _ui.update { it.copy(playback = PlaybackUi(side, src.lowRes, startMs = startMs)) }
+        playJob = viewModelScope.launch {
+            try {
+                cache.prepare(src, growing).collect { step ->
+                    when (step) {
+                        is PlayCache.Step.Fetching -> _ui.update { u -> u.copy(playback = u.playback?.copy(fraction = step.fraction)) }
+                        is PlayCache.Step.Ready -> _ui.update { u ->
+                            // A start past what the copy holds (a clip still being recorded) plays from 0.
+                            val start = step.durationS?.let { d -> if (startMs >= d * 1000) 0L else startMs } ?: startMs
+                            u.copy(playback = u.playback?.copy(file = step.file, fraction = 1f, startMs = start))
+                        }
+                    }
+                }
+            } catch (e: CameraApiException) {
+                AppLog.w("DttLibrary", "play ${src.path}: ${e.message}")
+                _ui.update { u -> u.copy(playback = u.playback?.copy(error = PlayCache.message(e))) }
+            } catch (e: PlayCache.NotPlayable) {
+                AppLog.w("DttLibrary", "play ${src.path}: ${e.message}")
+                _ui.update { u -> u.copy(playback = u.playback?.copy(error = PlayCache.message(e))) }
+            }
+        }
+    }
+
+    /** The player failed on the phone's copy (its message), or the user closed it (null). */
+    fun stopPlayback(error: String? = null) {
+        playJob?.cancel()
+        playJob = null
+        _ui.update { u -> if (error == null) u.copy(playback = null) else u.copy(playback = u.playback?.copy(error = error, file = null)) }
     }
 
     /** The clip on the map: its part of the trip and the point to mark (PLAN §7: on the phone). */

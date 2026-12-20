@@ -53,14 +53,18 @@ android {
             //   -Pdtt.core.hostLibDir=<dir holding libdtt_core.dylib/.so>, see app/README.md.
             // Also against a real camweb in mock mode (needs ffmpeg), with the host library:
             //   -Pdtt.camweb.bin=<path to a host build of camweb>
+            // And on a card recorderd writes (CoreRecorderdTest; skipped without it):
+            //   -Pdtt.recorderd.bin=<path to a host build of recorderd>
             val hostLibDir = providers.gradleProperty("dtt.core.hostLibDir").orNull
             val camwebBin = providers.gradleProperty("dtt.camweb.bin").orNull
+            val recorderdBin = providers.gradleProperty("dtt.recorderd.bin").orNull
             all {
                 it.useTestNG {
                     if (hostLibDir == null) excludeGroups("host", "camweb") else if (camwebBin == null) excludeGroups("camweb")
                 }
                 if (hostLibDir != null) it.systemProperty("jna.library.path", hostLibDir)
                 if (camwebBin != null) it.systemProperty("dtt.camweb.bin", camwebBin)
+                if (recorderdBin != null) it.systemProperty("dtt.recorderd.bin", recorderdBin)
                 it.testLogging {
                     events("failed")
                     exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

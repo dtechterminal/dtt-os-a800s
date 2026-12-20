@@ -1,0 +1,235 @@
+package dtt.a800s.camera
+
+import dtt.a800s.camera.logic.ClipPlayback
+import dtt.a800s.camera.logic.Fmp4Index
+import org.testng.annotations.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.time.Instant
+import java.time.LocalDateTime
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * [Fmp4Index] on files laid out as recorderd writes them (recorderd/src/mp4/write.rs): `ftyp` +
+ * `moov` (video `hvc1` at 90 kHz and AAC audio, `mvex`/`trex`, `mvhd` duration 0), then per
+ * 0.5 s one `moof` (tfhd default-base-is-moof, tfdt v1, trun 0x701 with per-sample duration,
+ * size and flags; one traf per track) + `mdat`. A key frame every second fragment (1 s GOP).
+ * The host test (core-bridge `CoreRecorderdTest`) runs the same code on clips recorderd itself
+ * wrote and checks the result with ffprobe and an ffmpeg seek.
+ */
+class Fmp4IndexTest {
+
+    private fun u16(v: Int) = byteArrayOf((v shr 8).toByte(), v.toByte())
+    private fun u32(v: Long) = byteArrayOf((v shr 24).toByte(), (v shr 16).toByte(), (v shr 8).toByte(), v.toByte())
+    private fun u64(v: Long) = u32(v ushr 32) + u32(v and 0xffffffffL)
+    private fun cat(vararg parts: ByteArray): ByteArray = ByteArrayOutputStream().apply { parts.forEach { write(it) } }.toByteArray()
+    private fun box(type: String, vararg payload: ByteArray): ByteArray {
+        val body = cat(*payload)
+        return cat(u32(8L + body.size), type.toByteArray(Charsets.ISO_8859_1), body)
+    }
+    private fun full(type: String, version: Int, flags: Int, vararg payload: ByteArray) =
+        box(type, byteArrayOf(version.toByte(), (flags shr 16).toByte(), (flags shr 8).toByte(), flags.toByte()), *payload)
+
+    private fun trak(id: Long, timescale: Long, handler: String) = box(
+        "trak",
+        full("tkhd", 0, 3, u32(0), u32(0), u32(id), u32(0), u32(0)),
+        box(
+            "mdia",
+            full("mdhd", 0, 0, u32(0), u32(0), u32(timescale), u32(0), u16(0), u16(0)),
+            full("hdlr", 0, 0, u32(0), handler.toByteArray(Charsets.ISO_8859_1), u32(0), u32(0), u32(0), byteArrayOf(0)),
+        ),
+    )
+
+    private val init = cat(
+        box("ftyp", "iso5".toByteArray(), u32(512), "iso5".toByteArray(), "iso6".toByteArray(), "mp41".toByteArray()),
+        box(
+            "moov",
+            full("mvhd", 0, 0, u32(0), u32(0), u32(1000), u32(0)),
+            trak(1, 90_000, "vide"),
+            trak(2, 48_000, "soun"),
+            box("mvex", full("trex", 0, 0, u32(1), u32(1), u32(0), u32(0), u32(0)), full("trex", 0, 0, u32(2), u32(1), u32(1024), u32(0), u32(0))),
+        ),
+    )
+
+    /** One 0.5 s fragment: 15 video samples of 3000 ticks, then 23 AAC frames. */
+    private fun fragment(seq: Int, key: Boolean): ByteArray {
+        val video = 15
+        val audio = 23
+        fun trun(n: Int, dur: Long, size: Long, first: Long, rest: Long, dataOffset: Int) =
+            full("trun", 0, 0x701, u32(n.toLong()), u32(dataOffset.toLong()), *(0 until n).flatMap { i -> listOf(u32(dur), u32(size), u32(if (i == 0) first else rest)) }.toTypedArray())
+        val keyFlags = 0x0200_0000L
+        val nonKey = 0x0101_0000L
+        fun moof(off: Int) = box(
+            "moof",
+            full("mfhd", 0, 0, u32(seq.toLong())),
+            box("traf", full("tfhd", 0, 0x02_0000, u32(1)), full("tfdt", 1, 0, u64(seq * 45_000L)), trun(video, 3000, 10, if (key) keyFlags else nonKey, nonKey, off)),
+            box("traf", full("tfhd", 0, 0x02_0000, u32(2)), full("tfdt", 1, 0, u64(seq * 24_000L)), trun(audio, 1024, 4, keyFlags, keyFlags, off + video * 10)),
+        )
+        val size = moof(0).size
+        return cat(moof(size + 8), box("mdat", ByteArray(video * 10 + audio * 4) { seq.toByte() }))
+    }
+
+    private fun clip(fragments: Int, keyEvery: Int = 2): ByteArray = cat(init, *(0 until fragments).map { fragment(it, it % keyEvery == 0) }.toTypedArray())
+
+    private fun tmp(name: String, bytes: ByteArray): File = Files.createTempDirectory("fmp4ix").toFile().resolve(name).also { it.writeBytes(bytes) }
+
+    private fun boxesOf(b: ByteArray): List<Pair<String, IntRange>> {
+        val out = mutableListOf<Pair<String, IntRange>>()
+        var at = 0
+        while (at + 8 <= b.size) {
+            val size = ((b[at].toInt() and 0xff) shl 24) or ((b[at + 1].toInt() and 0xff) shl 16) or ((b[at + 2].toInt() and 0xff) shl 8) or (b[at + 3].toInt() and 0xff)
+            out += String(b, at + 4, 4, Charsets.ISO_8859_1) to (at until at + size)
+            at += size
+        }
+        return out
+    }
+
+    private fun be32(b: ByteArray, at: Int): Long = ((b[at].toLong() and 0xff) shl 24) or ((b[at + 1].toLong() and 0xff) shl 16) or ((b[at + 2].toLong() and 0xff) shl 8) or (b[at + 3].toLong() and 0xff)
+
+    @Test
+    fun aRecorderdClipGetsASidxAfterItsInitSegment() {
+        val src = tmp("NO20261218-090000-000001F.mp4", clip(120))
+        val dst = File(src.parentFile, "play.mp4")
+        val ix = Fmp4Index.seekable(src, dst)
+        assertEquals(1, ix.trackId)
+        assertEquals(90_000, ix.timescale)
+        assertEquals(120, ix.fragments.size)
+        assertEquals(60.0, ix.durationS, 1e-9)
+        assertEquals(init.size.toLong(), ix.initSize)
+        // A reference per key frame: 60 one-second runs, each starting at a key frame.
+        assertEquals(60, ix.references.size)
+        assertTrue(ix.references.all { it.first().key && it.size == 2 })
+        assertEquals((0 until 60).map { it.toDouble() }, ix.seekPointsS)
+
+        val out = dst.readBytes()
+        val boxes = boxesOf(out)
+        assertEquals(listOf("ftyp", "moov", "sidx"), boxes.take(3).map { it.first })
+        assertEquals(120, boxes.count { it.first == "moof" })
+        assertEquals(src.length() + boxes[2].second.count(), dst.length())
+        // Init and fragments unchanged, only moved behind the sidx.
+        assertContentEquals(src.readBytes().copyOfRange(0, init.size), out.copyOfRange(0, init.size))
+        val sidxEnd = boxes[2].second.last + 1
+        assertContentEquals(src.readBytes().copyOfRange(init.size, src.length().toInt()), out.copyOfRange(sidxEnd, out.size))
+
+        // sidx v1: reference_ID 1, timescale 90 000, earliest time 0, first_offset 0, 60 references.
+        val s = boxes[2].second.first
+        assertEquals(1L shl 24, be32(out, s + 8))
+        assertEquals(1, be32(out, s + 12))
+        assertEquals(90_000, be32(out, s + 16))
+        assertEquals(0, be32(out, s + 20) shl 32 or be32(out, s + 24))
+        assertEquals(0, be32(out, s + 28) shl 32 or be32(out, s + 32))
+        assertEquals(60, be32(out, s + 36) and 0xffff)
+        var offset = sidxEnd.toLong()
+        for (r in 0 until 60) {
+            val at = s + 40 + r * 12
+            val size = be32(out, at)
+            assertEquals(90_000, be32(out, at + 4), "one second per reference")
+            assertEquals(0x9000_0000L, be32(out, at + 8), "starts with a key frame (SAP type 1)")
+            assertEquals("moof", String(out, offset.toInt() + 4, 4, Charsets.ISO_8859_1), "reference $r starts at a moof")
+            offset += size
+        }
+        assertEquals(out.size.toLong(), offset, "the references cover every fragment")
+    }
+
+    @Test
+    fun aCutTailIsDroppedAtTheLastWholeFragment() {
+        val whole = clip(10)
+        // A download that stopped (or a clip still being recorded): half of the last mdat, then
+        // a moof without its mdat, then a lone header.
+        val f9 = fragment(9, false)
+        for (cut in listOf(whole.size - f9.size / 2, whole.size - 4, whole.size - f9.size + 20)) {
+            val src = tmp("cut.mp4", whole.copyOf(cut))
+            val dst = File(src.parentFile, "play.mp4")
+            val ix = Fmp4Index.seekable(src, dst)
+            assertEquals(9, ix.fragments.size, "cut at $cut")
+            assertEquals(4.5, ix.durationS, 1e-9)
+            assertEquals("mdat", boxesOf(dst.readBytes()).last().first)
+            assertEquals(whole.size - f9.size + Fmp4Index.sidx(ix).size, dst.length().toInt())
+        }
+        // Only the init segment: nothing to play yet, nothing to index.
+        val bare = Fmp4Index.seekable(tmp("init.mp4", init), File(Files.createTempDirectory("x").toFile(), "o.mp4"))
+        assertTrue(bare.fragments.isEmpty())
+        assertTrue(bare.fragmented, "an init segment alone: fragmented, nothing recorded yet")
+    }
+
+    @Test
+    fun aClipThatStartsWithoutAKeyFrameStillCoversEveryByte() {
+        // Key frames every third fragment from fragment 1: the first reference starts without one.
+        val bytes = cat(init, *(0 until 7).map { fragment(it, it % 3 == 1) }.toTypedArray())
+        val ix = Fmp4Index.seekable(tmp("k.mp4", bytes), File(Files.createTempDirectory("x").toFile(), "o.mp4"))
+        assertEquals(listOf(1, 3, 3), ix.references.map { it.size })
+        assertFalse(ix.references.first().first().key)
+        val sidx = Fmp4Index.sidx(ix)
+        assertEquals(0L, be32(sidx, 40 + 8), "no SAP claimed for the first run")
+        assertEquals(0x9000_0000L, be32(sidx, 52 + 8))
+    }
+
+    @Test
+    fun aFileThatHasASidxOrIsNotFragmentedIsCopiedAsItIs() {
+        val withSidx = cat(init, full("sidx", 1, 0, ByteArray(28)), fragment(0, true), fragment(1, false))
+        val src = tmp("s.mp4", withSidx)
+        val dst = File(src.parentFile, "o.mp4")
+        assertTrue(Fmp4Index.seekable(src, dst).hadSidx)
+        assertContentEquals(withSidx, dst.readBytes())
+
+        val plain = cat(box("ftyp", "isom".toByteArray(), u32(0)), box("mdat", ByteArray(100)), box("moov", full("mvhd", 0, 0, u32(0), u32(0), u32(1000), u32(5000)), trak(1, 1000, "vide")))
+        val p = tmp("p.mp4", plain)
+        val pd = File(p.parentFile, "o.mp4")
+        val px = Fmp4Index.seekable(p, pd)
+        assertTrue(px.fragments.isEmpty())
+        assertFalse(px.fragmented, "a plain MP4 plays as it is")
+        assertContentEquals(plain, pd.readBytes())
+    }
+
+    @Test
+    fun notAnMp4IsRefused() {
+        assertFailsWith<Fmp4Index.Fmp4IndexException> { Fmp4Index.index(tmp("x.mp4", ByteArray(4096) { 7 })) }
+        assertFailsWith<Fmp4Index.Fmp4IndexException> { Fmp4Index.index(tmp("y.mp4", cat(box("ftyp", "iso5".toByteArray()), fragment(0, true)))) }
+    }
+
+    private fun file(side: CameraSide, name: String, path: String, low: String? = null, kind: FileKind = FileKind.VIDEO) =
+        ClipFile(side, name, path, 1, Instant.EPOCH, kind, growing = false, thumb = true, lowResPath = low)
+
+    @Test
+    fun theViewerPlaysTheFrontLowResCopyAndTheRearFile() {
+        val c = Clip(
+            "NO20261218-090000-000001", ClipCategory.NORMAL, "NO", LocalDateTime.of(2026, 12, 18, 9, 0), 1, 60.0, false, null, false,
+            listOf(
+                file(CameraSide.FRONT, "NO20261218-090000-000001F.mp4", "Normal/Front/NO20261218-090000-000001F.mp4", "Normal/.s_Front/NO20261218-090000-000001F.mp4"),
+                file(CameraSide.REAR, "NO20261218-090000-000001B.mp4", "Normal/Back/NO20261218-090000-000001B.mp4"),
+            ),
+        )
+        assertEquals(listOf(CameraSide.FRONT, CameraSide.REAR), ClipPlayback.sides(c))
+        val front = ClipPlayback.source(c, CameraSide.FRONT)!!
+        assertEquals("Normal/.s_Front/NO20261218-090000-000001F.mp4", front.path)
+        assertTrue(front.lowRes)
+        assertEquals("NO20261218-090000-000001F-low.mp4", front.cacheName)
+        val full = ClipPlayback.source(c, CameraSide.FRONT, fullQuality = true)!!
+        assertEquals("Normal/Front/NO20261218-090000-000001F.mp4", full.path)
+        assertEquals("NO20261218-090000-000001F.mp4", full.cacheName)
+        val rear = ClipPlayback.source(c, CameraSide.REAR)!!
+        assertEquals("Normal/Back/NO20261218-090000-000001B.mp4", rear.path)
+        assertFalse(rear.lowRes)
+        // A photo has nothing to play; a front-only clip has no rear.
+        val photo = c.copy(files = listOf(file(CameraSide.FRONT, "PH.jpg", "Photo/Front/PH.jpg", kind = FileKind.PHOTO)))
+        assertNull(ClipPlayback.source(photo, CameraSide.FRONT))
+        assertEquals(emptyList(), ClipPlayback.sides(photo))
+        assertNull(ClipPlayback.source(c.copy(files = c.files.take(1)), CameraSide.REAR))
+    }
+
+    @Test
+    fun aPerformanceResultOpensItsClipAtTheRun() {
+        assertEquals(0.0, ClipPlayback.startS(null, 60.0))
+        assertEquals(31.5, ClipPlayback.startS(31.5, 60.0))
+        assertEquals(31.5, ClipPlayback.startS(31.5, null))
+        assertEquals(0.0, ClipPlayback.startS(75.0, 60.0))
+        assertEquals(0.0, ClipPlayback.startS(-1.0, 60.0))
+        assertEquals(0.0, ClipPlayback.startS(Double.NaN, 60.0))
+    }
+}
