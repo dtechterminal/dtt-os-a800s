@@ -86,6 +86,11 @@ pub struct Voice {
     pub speaker: String,
     pub label: String,
     pub pace: f64,
+    /// Speed-camera set only: the order of the early warning's parts when this language needs
+    /// another than `type, distance, limit` (Hindi puts the distance first). Written into the
+    /// pack's header (`dtt_core::voicepack::Header::order`).
+    #[serde(default)]
+    pub order: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,6 +153,18 @@ impl Catalog {
                 return Err(format!(
                     "engine.voices.{lang}.label must be 1-64 characters"
                 ));
+            }
+            if let Some(o) = &v.order {
+                let mut got: Vec<&str> = o.iter().map(String::as_str).collect();
+                got.sort_unstable();
+                let mut want = dtt_core::voicepack::ORDER_PARTS;
+                want.sort_unstable();
+                if set != Set::Speedcam || got != want {
+                    return Err(format!(
+                        "engine.voices.{lang}.order: speed-camera set only, and {} in any order",
+                        dtt_core::voicepack::ORDER_PARTS.join(", ")
+                    ));
+                }
             }
         }
         let mut seen = BTreeSet::new();
@@ -264,6 +281,57 @@ mod tests {
         // The two sets do not mix.
         assert!(Catalog::parse_set(SPEEDCAM, Set::Main).is_err());
         assert!(Catalog::parse_set(REAL, Set::Speedcam).is_err());
+    }
+
+    /// Hindi says the distance first ("साढ़े चार सौ मीटर आगे स्पीड कैमरा।"), English keeps the
+    /// default order, and its lines are written for that order.
+    #[test]
+    fn speedcam_hindi_says_the_distance_first() {
+        let c = Catalog::parse_set(SPEEDCAM, Set::Speedcam).unwrap();
+        assert_eq!(c.engine.voices["en"].order, None);
+        assert_eq!(
+            c.engine.voices["hi"].order.as_deref(),
+            Some(&["distance".to_string(), "type".into(), "limit".into()][..])
+        );
+        let hi = |id: &str| c.clips.iter().find(|x| x.id == id).unwrap().hi.clone();
+        // Distance clips end in "आगे" (ahead) and the type follows it, so no "आगे" twice.
+        for d in dtt_core::speedcams::EARLY_DISTANCES_M {
+            assert!(hi(&format!("sc_in_{d}")).ends_with("मीटर आगे"), "{d}");
+        }
+        assert_eq!(hi("sc_in_450"), "साढ़े चार सौ मीटर आगे");
+        assert_eq!(hi("sc_in_250"), "ढाई सौ मीटर आगे");
+        for id in c
+            .clips
+            .iter()
+            .map(|x| &x.id)
+            .filter(|i| i.starts_with("sc_ahead_"))
+        {
+            assert!(!hi(id).contains("आगे"), "{id}");
+        }
+        let joined = ["sc_in_450", "sc_ahead_speed", "sc_limit_60"]
+            .map(hi)
+            .join(" ");
+        assert_eq!(joined, "साढ़े चार सौ मीटर आगे स्पीड कैमरा। स्पीड लिमिट साठ।");
+    }
+
+    #[test]
+    fn a_bad_order_is_refused() {
+        let bad = SPEEDCAM.replace(
+            r#"order = ["distance", "type", "limit"]"#,
+            r#"order = ["distance", "type"]"#,
+        );
+        assert_ne!(bad, SPEEDCAM);
+        assert!(
+            Catalog::parse_set(&bad, Set::Speedcam)
+                .unwrap_err()
+                .contains("order")
+        );
+        let main = REAL.replace(
+            "label = \"English · Kokoro Heart\"",
+            "label = \"English · Kokoro Heart\"\norder = [\"distance\", \"type\", \"limit\"]",
+        );
+        assert_ne!(main, REAL);
+        assert!(Catalog::parse(&main).unwrap_err().contains("order"));
     }
 
     #[test]

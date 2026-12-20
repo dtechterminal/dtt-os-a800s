@@ -16,6 +16,7 @@ class SpeedcamStore(private val dir: File) {
     val attributionFile = File(dir, "netbus-attribution.json")
     private val stateFile = File(dir, "state.json")
     private val sentFile = File(dir, "sent.json")
+    private val voiceFile = File(dir, "voice.json")
 
     fun layerFile(layer: String) = File(dir, "netbus-$layer.json.gz").also { dir.mkdirs() }
     fun partFile(layer: String) = File(dir, "netbus-$layer.json.gz.part").also { dir.mkdirs() }
@@ -25,6 +26,9 @@ class SpeedcamStore(private val dir: File) {
 
     fun readSent(): SentRecord? = read(sentFile, SentRecord.serializer())
     fun writeSent(r: SentRecord) = write(sentFile) { it.write(json.encodeToString(SentRecord.serializer(), r).toByteArray()) }
+
+    fun readVoiceChoice(): VoiceChoiceRecord? = read(voiceFile, VoiceChoiceRecord.serializer())
+    fun writeVoiceChoice(r: VoiceChoiceRecord) = write(voiceFile) { it.write(json.encodeToString(VoiceChoiceRecord.serializer(), r).toByteArray()) }
 
     fun hasDocument() = documentFile.isFile && documentFile.length() > 0
     fun documentSize() = documentFile.length()
@@ -56,6 +60,10 @@ class SpeedcamStore(private val dir: File) {
         }
     }
 }
+
+/** The alert voice's language the owner picked (Settings › Speed cameras › Alert voice). */
+@kotlinx.serialization.Serializable
+data class VoiceChoiceRecord(val language: String = SpeedcamVoices.DEFAULT)
 
 /** The list and alert voice this phone last sent to its camera, and when. */
 @kotlinx.serialization.Serializable

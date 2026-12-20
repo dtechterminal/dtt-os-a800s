@@ -3,12 +3,14 @@ package dtt.a800s.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dtt.a800s.camera.SpeedcamSource
+import dtt.a800s.camera.logic.VoicePackRef
 import dtt.a800s.speedcam.CameraSpeedcams
 import dtt.a800s.speedcam.NetbusRefresher
 import dtt.a800s.speedcam.NetbusState
 import dtt.a800s.speedcam.RefreshOutcome
 import dtt.a800s.speedcam.SpeedcamPush
 import dtt.a800s.speedcam.SpeedcamVersion
+import dtt.a800s.speedcam.SpeedcamVoices
 import dtt.a800s.speedcam.Trigger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,7 +42,19 @@ data class SpeedcamsUi(
     /** Send netbus's `other` cameras (OSM traffic surveillance) too; a phone setting, off by default. */
     val includeOther: Boolean = false,
     val otherSub: String = "",
+    /** The alert voice row; null when the app carries no voice (the camera chimes). */
+    val voice: AlertVoiceUi? = null,
 )
+
+/** Settings › Speed cameras › Alert voice: the owner's pick and what the camera has. */
+data class AlertVoiceUi(
+    /** "हिन्दी · Kokoro Alpha\nOn the camera: English · Kokoro Heart". */
+    val sub: String,
+    val options: List<AlertVoiceOption>,
+)
+
+/** One choice: [label] is the pack's own ("हिन्दी · Kokoro Alpha"), [sub] the same in English ("Hindi · Kokoro Alpha"). */
+data class AlertVoiceOption(val language: String, val label: String, val sub: String, val selected: Boolean)
 
 /** Pure text for [SpeedcamsUi], so it is tested without Android. */
 object SpeedcamText {
@@ -50,7 +64,10 @@ object SpeedcamText {
         SpeedcamSource("netbus.in government-verified layer", "Public Government / Verified Open Data", "Official State Traffic Police, Highway Authorities (RTI / Public Portals) & NetBus Verified"),
     )
 
-    fun ui(s: NetbusState, checking: Boolean, cam: CameraSpeedcams, nowMs: Long, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): SpeedcamsUi {
+    fun ui(
+        s: NetbusState, checking: Boolean, cam: CameraSpeedcams, nowMs: Long, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
+        carried: List<VoicePackRef> = emptyList(), voiceLanguage: String = SpeedcamVoices.DEFAULT,
+    ): SpeedcamsUi {
         val n = NumberFormat.getIntegerInstance(locale)
         val have = s.version != null
         val parts = buildList {
@@ -91,7 +108,26 @@ object SpeedcamText {
             otherSub = "OpenStreetMap traffic-surveillance cameras" +
                 (if (have && s.otherCount > 0) " (${n.format(s.otherCount)})" else "") +
                 if (s.includeOther) ". Sent to the camera; many don't enforce speed" else ". Not sent to the camera; many don't enforce speed",
+            voice = voice(cam, carried, voiceLanguage),
         )
+    }
+
+    /** The alert voice row: the chosen voice, then what the camera has. */
+    fun voice(cam: CameraSpeedcams, carried: List<VoicePackRef>, language: String): AlertVoiceUi? {
+        val chosen = SpeedcamVoices.pick(carried, language) ?: return null
+        val active = cam.voice?.active
+        val onCamera = when {
+            !cam.connected -> "The camera's voice shows when it is connected"
+            !cam.supported -> "This camera's software has no speed-camera alerts yet"
+            cam.voiceSending -> "Sending to the camera…"
+            cam.voice == null -> "Reading the camera…"
+            active == null -> "On the camera: none yet (it chimes)"
+            else -> "On the camera: ${active.label}"
+        }
+        val options = SpeedcamVoices.ordered(carried).map {
+            AlertVoiceOption(it.language, it.label, SpeedcamVoices.englishLabel(it), selected = it.id == chosen.id)
+        }
+        return AlertVoiceUi("${chosen.label}\n$onCamera", options)
     }
 
     /** "today 01:15", "yesterday 22:10", "15 Dec 09:00". */
@@ -120,10 +156,24 @@ class SpeedcamsViewModel(
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     private val tick = MutableStateFlow(0)
+    private val carried = MutableStateFlow<List<VoicePackRef>>(emptyList())
 
-    val ui: StateFlow<SpeedcamsUi> = combine(refresher.state, refresher.checking, push.camera, tick) { s, c, cam, _ ->
-        SpeedcamText.ui(s, c, cam, clock())
+    val ui: StateFlow<SpeedcamsUi> = combine(
+        combine(refresher.state, refresher.checking, push.camera, tick) { s, c, cam, _ -> Triple(s, c, cam) },
+        carried,
+        push.voiceLanguage,
+    ) { (s, c, cam), packs, language ->
+        SpeedcamText.ui(s, c, cam, clock(), carried = packs, voiceLanguage = language)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SpeedcamText.ui(refresher.state.value, false, push.camera.value, clock()))
+
+    init {
+        viewModelScope.launch { carried.value = push.carriedVoices() }
+    }
+
+    /** Alert voice: the carried pack in [language] goes to the camera now, or on the next connect. */
+    fun chooseVoice(language: String) {
+        viewModelScope.launch { push.chooseVoice(language) }
+    }
 
     /** Send `other` cameras or not: the list is rebuilt on the phone (no download) and reaches the camera as any new list. */
     fun setIncludeOther(on: Boolean) {

@@ -15,17 +15,20 @@ interface VoiceSource {
 }
 
 /**
- * The voice packs this app carries (UI-13): `assets/voice/<lang>.dttvoice`, made by
- * `voicegen pack`. Built-in English is on the camera, so it is not among them.
+ * The voice packs this app carries in one assets folder, made by `voicegen pack`:
+ * - [VOICE] (UI-13): `assets/voice/<lang>.dttvoice`. Built-in English is on the camera, so it is
+ *   not among them.
+ * - [SPEEDCAM] (API §18.2): `assets/speedcam/speedcam-<lang>.dttvoice`, the speed-camera alert
+ *   voices, English among them (none is in the firmware).
  */
-class CarriedVoices(private val assets: AssetManager) : VoiceSource {
+class CarriedVoices(private val assets: AssetManager, private val dir: String = VOICE) : VoiceSource {
     private val mutex = Mutex()
     private var cache: List<Pair<VoicePackRef, String>>? = null
 
     private suspend fun index(): List<Pair<VoicePackRef, String>> = mutex.withLock {
         cache ?: withContext(Dispatchers.IO) {
-            assets.list(DIR).orEmpty().filter { it.endsWith(".dttvoice") }.sorted().mapNotNull { name ->
-                val path = "$DIR/$name"
+            assets.list(dir).orEmpty().filter { it.endsWith(".dttvoice") }.sorted().mapNotNull { name ->
+                val path = "$dir/$name"
                 VoicePacks.read(assets.open(path).use { it.readBytes() })?.let { it to path }
             }
         }.also { cache = it }
@@ -38,7 +41,8 @@ class CarriedVoices(private val assets: AssetManager) : VoiceSource {
         return withContext(Dispatchers.IO) { assets.open(path).use { it.readBytes() } }
     }
 
-    private companion object {
-        const val DIR = "voice"
+    companion object {
+        const val VOICE = "voice"
+        const val SPEEDCAM = "speedcam"
     }
 }

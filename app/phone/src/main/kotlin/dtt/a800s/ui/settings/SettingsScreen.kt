@@ -253,6 +253,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
                         }
                     },
                     onCheckNow = speedcams::checkNow, onSources = nav.licences, onIncludeOther = speedcams::setIncludeOther,
+                    onVoice = speedcams::chooseVoice,
                 )
             }
         }
@@ -618,9 +619,11 @@ private fun SpeedcamSection(
     onCheckNow: () -> Unit,
     onSources: () -> Unit,
     onIncludeOther: (Boolean) -> Unit,
+    onVoice: (String) -> Unit,
 ) {
     val s = MaterialTheme.colorScheme
-    val count = specs.size + 4
+    val count = specs.size + 4 + if (ui.voice != null) 1 else 0
+    var choosingVoice by remember { mutableStateOf(false) }
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
         BoardSection("Speed cameras", Modifier.padding(bottom = 12.dp))
         BoardGroup {
@@ -635,6 +638,15 @@ private fun SpeedcamSection(
                 trailing = { BoardSwitch(ui.includeOther, null) },
             )
             i++
+            // A phone choice (which carried pack the phone sends), so no S9 check, as above.
+            ui.voice?.let { v ->
+                BoardRow(
+                    "Alert voice", groupShape(i, count), subtitle = v.sub,
+                    leading = { BlobIcon(DttIcons.Speaker, SHAPES[i % SHAPES.size], BlobTone.Primary) },
+                    onClick = { choosingVoice = true }, onClickLabel = "Choose the alert voice", trailing = { Chevron() },
+                )
+                i++
+            }
             BoardRow(
                 ui.listTitle, groupShape(i, count), subtitle = ui.listSub,
                 leading = { BlobIcon(BoardIcons.Download, SHAPES[i % SHAPES.size], BlobTone.Primary) },
@@ -662,5 +674,31 @@ private fun SpeedcamSection(
                 modifier = Modifier.padding(start = 4.dp, top = 6.dp),
             )
         }
+    }
+    val voice = ui.voice
+    if (choosingVoice && voice != null) {
+        AlertDialog(
+            onDismissRequest = { choosingVoice = false },
+            title = { Text("Alert voice") },
+            text = {
+                Column {
+                    voice.options.forEach { o ->
+                        Row(
+                            Modifier.heightIn(min = 56.dp).selectable(selected = o.selected, role = Role.RadioButton) {
+                                haptics.perform(HapticEvent.Press); onVoice(o.language); choosingVoice = false
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = o.selected, onClick = null)
+                            Column(Modifier.padding(start = 12.dp)) {
+                                Text(o.label)
+                                if (o.sub != o.label) Text(o.sub, style = MaterialTheme.typography.bodySmall, color = s.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosingVoice = false }) { Text("Cancel") } },
+        )
     }
 }

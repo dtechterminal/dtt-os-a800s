@@ -207,6 +207,9 @@ written in this mode.
 
 From the speed-camera voice pack the phone pushes (`DTTVOX01`, 45 clips, about 550 KB in
 English; voice/README.md); the sequence is decoded from IMA ADPCM and joined with 90 ms gaps.
+The early warning's parts are joined in the pack's `order` (`speech::clips_in`): English
+"Speed camera ahead" "in 450 metres." "Speed limit 60."; Hindi, distance first, "साढ़े चार सौ
+मीटर आगे" "स्पीड कैमरा।" "स्पीड लिमिट साठ।".
 Without a pack, a chime: two tones for the early warning and 200/100 m, three short beeps for
 10 m.
 
@@ -251,7 +254,9 @@ Most of the RSS is pages of the shared `dtt` binary (the slot's ramfs), not spee
 
 Decided conservatively until the owner says otherwise:
 
-- **Language**: English only (`speedcam-en`, Kokoro af_heart). No Hindi pack.
+- **Language**: English (`speedcam-en`, Kokoro af_heart) unless the owner picks Hindi
+  (`speedcam-hi`, Kokoro, 20 Dec 2026) in *Settings › Speed cameras › Alert voice*; the app
+  pushes the picked pack.
 - **Volume** (decided by the owner, 20 Dec 2026): the user's speaker volume rules. Alerts are
   never louder than it, and with it OFF (the stock default on a camera set up by the stock UI)
   the badge shows and nothing is played, unless the user turns on

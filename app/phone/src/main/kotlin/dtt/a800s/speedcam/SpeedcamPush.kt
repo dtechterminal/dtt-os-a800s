@@ -1,6 +1,5 @@
 package dtt.a800s.speedcam
 
-import android.content.res.AssetManager
 import android.util.Log
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
@@ -8,9 +7,10 @@ import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.SpeedcamStatus
 import dtt.a800s.camera.SpeedcamVoiceStatus
-import dtt.a800s.camera.logic.VoicePacks
+import dtt.a800s.camera.logic.VoicePackRef
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.voice.VoiceSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,22 +30,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** The speed-camera alert voice the app carries; tests pass bytes. */
-fun interface SpeedcamVoiceSource {
-    suspend fun pack(): ByteArray?
-}
-
-/** `assets/speedcam/speedcam-en.dttvoice`, if the build carries it (outside `assets/voice/`, which holds the camera's language voices). */
-class AssetSpeedcamVoice(private val assets: AssetManager) : SpeedcamVoiceSource {
-    override suspend fun pack(): ByteArray? = withContext(Dispatchers.IO) {
-        runCatching { assets.open(PATH).use { it.readBytes() } }.getOrNull()
-    }
-
-    companion object {
-        const val PATH = "speedcam/speedcam-en.dttvoice"
-    }
-}
-
 /** What the camera holds, for the settings section. */
 data class CameraSpeedcams(
     val connected: Boolean = false,
@@ -56,6 +40,8 @@ data class CameraSpeedcams(
     val status: SpeedcamStatus? = null,
     val voice: SpeedcamVoiceStatus? = null,
     val sending: Boolean = false,
+    /** The alert voice is being sent. */
+    val voiceSending: Boolean = false,
     val error: String? = null,
     /** When this phone sent the camera the version it holds, if it did. */
     val sentAtMs: Long? = null,
@@ -65,7 +51,9 @@ data class CameraSpeedcams(
  * Keeps the camera's speed-camera list equal to the phone's: on every connect, and whenever a
  * new list arrives while connected, it reads `GET /speedcams` and sends the phone's document only
  * when the versions differ; then the alert voice when the camera has none or another one, also
- * before the phone has a list. On connect it also asks [LocalSpeedcams.refreshIfDue] for a list
+ * before the phone has a list. The alert voice is the carried pack (`assets/speedcam/`, a
+ * [dtt.a800s.voice.CarriedVoices]) in the language the owner picked ([chooseVoice]; English until
+ * then). On connect it also asks [LocalSpeedcams.refreshIfDue] for a list
  * the phone lacks or holds too long. A passing problem (busy, pairing, link hiccup) is tried
  * again after 30 s, 2 min and 10 min.
  */
@@ -73,7 +61,7 @@ class SpeedcamPush(
     private val repo: CameraRepository,
     private val session: CameraSession,
     private val local: LocalSpeedcams,
-    private val voice: SpeedcamVoiceSource,
+    private val voices: VoiceSource,
     private val store: SpeedcamStore?,
     private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -83,6 +71,21 @@ class SpeedcamPush(
     private val nudge = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val _camera = MutableStateFlow(CameraSpeedcams())
     val camera: StateFlow<CameraSpeedcams> = _camera.asStateFlow()
+    private val _voiceLanguage = MutableStateFlow(store?.readVoiceChoice()?.language ?: SpeedcamVoices.DEFAULT)
+
+    /** The alert voice's language the owner picked (`en`, `hi`), kept in [SpeedcamStore]. */
+    val voiceLanguage: StateFlow<String> = _voiceLanguage.asStateFlow()
+
+    /** The alert voices this app carries. */
+    suspend fun carriedVoices(): List<VoicePackRef> = voices.packs()
+
+    /** Speak alerts in [language] from now on: kept on the phone, and sent at once when the camera is connected. */
+    suspend fun chooseVoice(language: String) {
+        if (_voiceLanguage.value == language) return
+        _voiceLanguage.value = language
+        withContext(Dispatchers.IO) { store?.writeVoiceChoice(VoiceChoiceRecord(language)) }
+        poke()
+    }
 
     enum class Result { NO_LOCAL_LIST, UP_TO_DATE, SENT }
 
@@ -160,16 +163,21 @@ class SpeedcamPush(
             _camera.update { it.copy(error = message(e)) }
             throw e
         } finally {
-            _camera.update { it.copy(sending = false) }
+            _camera.update { it.copy(sending = false, voiceSending = false) }
         }
     }
 
-    /** The alert voice after the list: sent when the camera has none or a different pack. */
+    /** The alert voice after the list: the chosen pack, sent when the camera has none or a different one. */
     private suspend fun syncVoice() {
-        val pack = voice.pack() ?: return
-        val id = VoicePacks.sha256(pack)
+        val want = SpeedcamVoices.pick(voices.packs(), _voiceLanguage.value) ?: return
         var v = repo.speedcamVoice()
-        if (v.active?.id != id) v = repo.installSpeedcamVoice(pack)
+        _camera.update { it.copy(voice = v) }
+        if (v.active?.id != want.id) {
+            val pack = voices.bytes(want.id) ?: return
+            _camera.update { it.copy(voiceSending = true) }
+            v = repo.installSpeedcamVoice(pack)
+            Log.i(TAG, "alert voice ${want.label} sent")
+        }
         _camera.update { it.copy(voice = v) }
     }
 
@@ -191,7 +199,12 @@ class SpeedcamPush(
         fun message(e: CameraApiException): String = when (e.code) {
             ErrorCodes.BAD_SPEEDCAMS -> "The camera refused the list (${e.details["reason"] ?: "invalid"})"
             ErrorCodes.TOO_LARGE -> "The list is too large for the camera"
-            ErrorCodes.BAD_VOICE_PACK -> "The camera refused the alert voice (${e.details["reason"] ?: "invalid"})"
+            // Firmware from before a pack could set its word order (the Hindi pack does) refuses the field.
+            ErrorCodes.BAD_VOICE_PACK -> if (e.details["reason"].orEmpty().contains("unknown field")) {
+                "The camera's software is too old for this alert voice; update the camera"
+            } else {
+                "The camera refused the alert voice (${e.details["reason"] ?: "invalid"})"
+            }
             ErrorCodes.NOT_CONNECTED -> "Lost the camera while sending"
             ErrorCodes.BUSY, ErrorCodes.PAIRING_MODE -> "The camera is busy; trying again shortly"
             else -> "Couldn't send to the camera (${e.code})"

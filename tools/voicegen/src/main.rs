@@ -392,9 +392,20 @@ fn pack(root: &Path, set: Set, langs: &[String]) -> Result<(), String> {
         let sources: std::collections::BTreeSet<&str> =
             entries.values().map(|e| e.source.as_str()).collect();
         let source = sources.into_iter().collect::<Vec<_>>().join("+");
-        let label = &cat.engine.voices[lang.as_str()].label;
-        let bytes = dtt_core::voicepack::build_with(lang, label, &source, &clips, set.required())
-            .map_err(|e| format!("{lang}: {e}"))?;
+        let voice = &cat.engine.voices[lang.as_str()];
+        let order: Option<Vec<&str>> = voice
+            .order
+            .as_ref()
+            .map(|o| o.iter().map(String::as_str).collect());
+        let bytes = dtt_core::voicepack::build_ordered(
+            lang,
+            &voice.label,
+            &source,
+            order.as_deref(),
+            &clips,
+            set.required(),
+        )
+        .map_err(|e| format!("{lang}: {e}"))?;
         let out = pack_path(root, set, &cat, lang);
         std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
         std::fs::write(&out, &bytes).map_err(|e| e.to_string())?;
@@ -462,7 +473,15 @@ mod tests {
 
     /// Synthetic 24 kHz "speech" for every clip in `langs`, laid out the way `--import` reads it.
     fn write_import(src: &Path, langs: &[&str]) {
-        let cat = Catalog::parse(include_str!("../../../voice/catalog.toml")).unwrap();
+        write_import_set(src, langs, Set::Main);
+    }
+
+    fn write_import_set(src: &Path, langs: &[&str], set: Set) {
+        let text = match set {
+            Set::Main => include_str!("../../../voice/catalog.toml"),
+            Set::Speedcam => include_str!("../../../voice/speedcam/catalog.toml"),
+        };
+        let cat = Catalog::parse_set(text, set).unwrap();
         for &lang in langs {
             std::fs::create_dir_all(src.join(lang)).unwrap();
             for (i, c) in cat.clips.iter().enumerate() {
@@ -595,6 +614,44 @@ mod tests {
                 .join("app/phone/src/full/assets/voice/hi.dttvoice")
                 .exists()
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The speed-camera set in both languages: the Hindi pack's header says the distance comes
+    /// first, the English one has no `order` (so it is what older firmware takes).
+    #[test]
+    fn speedcam_packs_carry_their_order() {
+        let root = tmp_root("speedcam");
+        std::fs::create_dir_all(root.join("voice/speedcam")).unwrap();
+        std::fs::write(
+            root.join("voice/speedcam/catalog.toml"),
+            include_str!("../../../voice/speedcam/catalog.toml"),
+        )
+        .unwrap();
+        let src = root.join("import");
+        write_import_set(&src, &LANGS, Set::Speedcam);
+        let mut o = parse_opts(&[
+            "--set".into(),
+            "speedcam".into(),
+            "--import".into(),
+            src.display().to_string(),
+            "--label".into(),
+            "test".into(),
+        ])
+        .unwrap();
+        o.langs = all_langs();
+        render(&root, &o).unwrap();
+        pack(&root, Set::Speedcam, &all_langs()).unwrap();
+        let read = |lang: &str| {
+            let b =
+                std::fs::read(root.join(format!("voice/packs/speedcam-{lang}.dttvoice"))).unwrap();
+            dtt_core::voicepack::parse_with(&b, dtt_core::speedcams::VOICE_CLIPS).unwrap()
+        };
+        let (en, hi) = (read("en"), read("hi"));
+        assert_eq!(en.header.order, None);
+        assert_eq!(en.header.order(), ["type", "distance", "limit"]);
+        assert_eq!(hi.header.order(), ["distance", "type", "limit"]);
+        assert!(hi.header.label.starts_with("हिन्दी · "));
         let _ = std::fs::remove_dir_all(&root);
     }
 

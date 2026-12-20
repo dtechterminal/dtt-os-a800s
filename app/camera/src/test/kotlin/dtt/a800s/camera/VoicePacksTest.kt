@@ -68,4 +68,15 @@ class VoicePacksTest {
         // Picked pack gone from this app version: leave the camera alone.
         assertEquals(VoiceAction.None, VoiceChoice.decide("en", false, "gone", status(activeHi()), carried))
     }
+
+    /** A speed-camera pack that sets its word order (the Hindi one) reads the same. */
+    @Test
+    fun aHeaderWithAnOrderReads() {
+        val header = """{"v":1,"language":"hi","label":"हिन्दी · Kokoro Alpha","source":"import:kokoro-82m:hf_alpha:speed1","order":["distance","type","limit"],"clips":[]}""".toByteArray(Charsets.UTF_8)
+        val n = header.size
+        val file = "DTTVOX01".toByteArray(Charsets.US_ASCII) + byteArrayOf(n.toByte(), (n shr 8).toByte(), (n shr 16).toByte(), (n shr 24).toByte()) + header
+        val ref = VoicePacks.read(file)!!
+        assertEquals("hi", ref.language)
+        assertEquals("हिन्दी · Kokoro Alpha", ref.label)
+    }
 }
