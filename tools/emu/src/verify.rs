@@ -1168,6 +1168,15 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         })
         .collect::<Vec<_>>()
         .join(",");
+    // After an A/B SD install, the table exactly as updater/README.md gives it to `arm` (the
+    // one the SD script put in dtt_args): any other spelling would be a change to write.
+    let mtd_arm = if ab {
+        fwpack::bootenv::MTDPARTS
+            .trim_start_matches("nand0:")
+            .to_string()
+    } else {
+        mtd_arm
+    };
     let arm = format!(
         "dtt-updater arm --slot-a-len {:#x} --slot-a-sha256 {} --mtdparts 'nand0:{mtd_arm}' 2>&1",
         slot.len(),
@@ -1175,12 +1184,14 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     );
     let (code, out) = sh(q, &arm);
     let armed = if ab {
-        // Armed by the SD install already: arm checks it and has nothing to write.
+        // Armed by the SD install already: arm checks it and has nothing to write. The camera
+        // is armed whatever arm answers.
         r.check(
             code == 0 && out.contains("\"changed\":[]"),
             "arm after the SD install: slot A matches, every variable already set (no write)",
             &format!("{arm}\n{out}"),
-        )
+        );
+        true
     } else {
         r.check(code == 0, "arm succeeds", &format!("{arm}\n{out}"))
     };
