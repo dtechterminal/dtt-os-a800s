@@ -18,6 +18,10 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 | OpenStreetMap maps on Trips, Trip and Viewer (MapLibre, see "Maps") | Run on a Galaxy S23 Ultra against the fake (vector, plain); the raster fallback is unit-tested only |
 | UI-10 picture lifecycle (stills 2–5 s, live after tap or 8 s, nothing when the sheet is up, another screen is on top or the app is in the background) | Unit-tested on the fake |
 | Connection layer: CDM, `WifiNetworkSpecifier`, foreground service, QS tile, Glance widget | Written; needs a phone |
+| Join failure reasons (A53, Android 14+): `LocalOnlyConnectionFailureListener` per join; Home, the other screens, the notification and the widget say why (wrong Wi-Fi password → "Pair again", camera not found, dialog cancelled, …); a passphrase refused twice or a cancelled dialog stops the retries until the user (or a new pairing) starts again | Mapping, retry policy and the loop unit-tested on the simulated link (`JoinFailureTest`); the listener has not run on a phone |
+| STA+STA display (Android 12+): System › This phone says whether the phone keeps its own Wi-Fi on the camera's (`isStaConcurrencyForLocalOnlyConnectionsSupported`); pairing and the notification say when it drops. No networking change | Words unit-tested; not read on a phone yet |
+| "Choose your car's Bluetooth" (UI-6, Android 13+): a CDM association of its own for the car (`BluetoothDeviceFilter`), presence observed (`ObservingDevicePresenceRequest` + `onDevicePresenceEvent` on 16+, by address + `onDeviceAppeared` on 13–15) in `CarPresenceService`; that car's connection starts the link. Without a choice (or on 10–12) the Bluetooth broadcast stays the trigger | Trigger rules, the association split and the Settings flow unit-tested (`CarPresenceTest`); not run with a car |
+| Link notification as a Live Update: `Notification.ProgressStyle` and a status-bar chip ("REC", "No rec", "Connecting") on Android 16+, `setRequestPromotedOngoing` on 16 QPR1+ (36.1), semantic styles (safe, caution, danger, info) on 17+; NotificationCompat below 16 as before. `LinkProgress` lets later work (a transfer) add bar segments | Content and tone mapping unit-tested (`LinkNotificationTest`); not seen on an Android 16/17 phone |
 | Car Bluetooth and Android Auto triggers (UI-6): CDM association kept from pairing (Settings asks again when missing), "Tap to connect" notification when Android refuses the background start | Android Auto trigger run in a car (S23 Ultra, Android 16): Android refused the start, most likely for want of an association (the simulated build makes none); the fallback and the exempted start not yet run on a phone. Decision and view models unit-tested |
 | Android Auto: "A800S live" (Car App Library 1.8.0, POI, Car API 7+, package `dtt.a800s.live`) and "A800S rear" (Media3 1.11.1 media app) | Live video in full screen or beside Google Maps, parked and driving; media card with live artwork, browse tabs and actions. Run in the DHU on a Galaxy S23 Ultra against the fake (see "Android Auto") |
 | `CoreCameraRepository` | Every call the screens use is on dtt-core: hello, pairing, unpair, events (resume) and history, status, stills, live (fMP4), files, summary, thumbnails, downloads with progress and ETag resume, delete, GPS logs (Trips), moments, Not an event, Incident pack (verified, built on the phone), settings, actions, time, update upload and install. Host-tested against camweb in mock mode; not yet run on a phone |
@@ -75,6 +79,7 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 |---|---|---|
 | camera | 60 | Contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
 | phone | 58 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (QR: approve, deny, timeout, other QR codes ignored, QR for a camera that isn't there, stale QR code; typed code and passphrase, wrong passphrase uses no attempt, short input, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PairedPhonesTest` (list, remove, own phone not removable here, *Forget all* stores the new passphrase), `SecurityTest` (ZXing decodes the pairing code from a padded Y plane and light-on-dark, gate grace window and no lock, S14 artwork rule), `MotionHapticsTest`, `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
+| phone, connection | 26 | `JoinFailureTest` (A53: every `STATUS_LOCAL_ONLY_CONNECTION_FAILURE_*`, retry policy, wrong password stops after two and asks to pair again, cancelled dialog waits for the user or a new drive, not-found keeps retrying with the reason, no reason = as before), `CarPresenceTest` (which Bluetooth event starts the link with and without a chosen car, presence events, car vs user triggers, the camera link never sees or removes the car's association, choose/remove/removed-in-settings in Settings), `LinkNotificationTest` (Lock clip, status/tone/chip/bar for every connection state and camera trouble, promotion only while the link is up or coming up, progress segments, semantic styles, the Wi-Fi sharing words) |
 | phone, car/ | 48 | Android Auto: the real Car App Library templates built on the JVM (the live view's pane and its full-screen form: no card, action-strip buttons, PAN for taps, click wiring through `OnClickDelegate`, nothing parked-only), `RearLayout` (video boxes measured in the DHU at 1280×720 and 800×480), `FullScreenToggle` (tap exits only while the buttons show), `LiveWire` (bridge records round trip, EOF, garbage), `RearViewPolicy`, `RearViewFeed` against the fake, `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager`, the car's status words |
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
@@ -195,7 +200,40 @@ app/
   - `WifiNetworkSpecifier` with SSID, pinned BSSID and passphrase (WPA3 for `wpa3-sae`, else
     WPA2; the hotspot never runs open), no `NET_CAPABILITY_INTERNET`, so mobile data keeps the
     default route;
-  - `Network.getNetworkHandle()` passed to the repository.
+  - `Network.getNetworkHandle()` passed to the repository;
+  - Android 14+: a `LocalOnlyConnectionFailureListener` added for each join and removed after it;
+    a failure ends the join at once with a `JoinFailure` (A53). `JoinRetry`: a passphrase refused
+    twice in a row stops the loop until "Pair again" (or the user's own Connect); a cancelled
+    system dialog (16+) stops it until the user or a car trigger starts it; every other reason
+    backs off as before. Screens, the notification and the widget say the reason
+    (`JoinFailureWords`);
+  - `keepsOtherWifi` (`isStaConcurrencyForLocalOnlyConnectionsSupported`, 12+; false before): display only;
+  - the car's Bluetooth association is never in its `associations()` and never removed by
+    `forget` or `disassociate` (`CarAssociations`), so A31's "one camera association" tidy-up and
+    unpairing leave it alone.
+
+  Car triggers (UI-6): with no car chosen, `CarBluetoothReceiver` (`ACL_CONNECTED`, car audio or
+  hands-free class) and `AndroidAutoTrigger`. Settings › "Choose your car's Bluetooth" (Android
+  13+, `CarPresence`): Android's chooser for any Bluetooth device, a separate CDM association,
+  then `startObservingDevicePresence` (an `ObservingDevicePresenceRequest` by association id on
+  16+, the address on 13–15). Android binds `CarPresenceService` (`CompanionDeviceService`,
+  `BIND_COMPANION_DEVICE_SERVICE`, enabled from API 33 by `@bool/car_presence`) while the car is
+  connected; "connected" starts the link like the other triggers, "disconnected" clears a stale
+  "Tap to connect". The broadcast receiver then reacts only to that car's address. Removing the
+  car stops observing it and removes its association only. Car triggers don't restart a loop
+  stopped for a wrong passphrase; the tile, the widget and notification taps do.
+
+  The link notification (`Notifications.link`, content from `LinkStatus`): Android 16+ builds a
+  platform `Notification` with `ProgressStyle` (one segment in the link's tone, full while
+  connected, indeterminate while connecting; or one segment per `LinkProgress` item) and
+  `setShortCriticalText`; from 36.1 it asks for promotion (`setRequestPromotedOngoing`) while the
+  link is up or being brought up, not while the app waits for the user. It meets the Live Update
+  rules (ongoing, title, no custom views, not a group summary, not colorized, channel LOW,
+  `POST_PROMOTED_NOTIFICATIONS` declared). From 37.0 the status words and the bar carry
+  `Notification.createSemanticStyleAnnotation` / `Segment.setSemanticStyle`; on 36.x the bar has
+  plain colours. Swiping it away stops promotion until the next start (`LinkDismissReceiver`).
+  System › This phone shows whether Live Updates are allowed (`canPostPromotedNotifications`) and
+  opens Android's setting.
 - **Pairing (UI-12).** Scan the QR code (`ui/pair/QrScanner`: CameraX preview and analysis,
   ZXing `MultiFormatReader` for QR only, also inverted; the camera permission is asked on that
   screen only; other QR codes keep the scanner running) → parse it (`PairingQr`) → CDM for exactly
@@ -613,7 +651,8 @@ and association (the exact SSID + BSSID filter for a QR code, also with the stoc
 the `WifiNetworkSpecifier` join (including STA+STA on 31+, the pinned BSSID, WPA2 and WPA3
 passphrases), the biometric and screen-lock prompt, `android_setsocknetwork` socket binding, foreground
 service start rules and `REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND`, the car
-Bluetooth and Android Auto triggers, the QS tile and widget pin prompts, Android Auto in a car
+Bluetooth and Android Auto triggers, the chosen car's CDM presence events, the join failure
+listener (14+), STA+STA reporting, the Live Update (16 QPR1+) and its semantic colours (17), the QS tile and widget pin prompts, Android Auto in a car
 (the DHU has run, see "Android Auto"), MediaCodec live playback and its latency, and everything against a real camera:
 signing with camera time, events resume, downloads and stills. `x86_64` libraries are included, so the core path can start in an emulator,
 but the emulator has no camera Wi-Fi.
@@ -901,7 +940,17 @@ Justified lint suppressions:
   and a refused start posts "Tap to connect to …". The simulated build has no real association,
   so there it always falls back to the notification. Car Bluetooth has not run in a car.
   "Connect when driving starts" is disabled, because it would need Play services activity
-  recognition.
+  recognition. The chosen car (CDM presence) has not run in a car either: whether Android 13–15
+  calls `onDeviceAppeared` for a classic Bluetooth car kit's connection, and whether its chooser
+  lists the car (it should list bonded devices), are unverified; the address-only broadcast stays
+  as a backup. A car's association also counts as the CDM exemption for background starts
+  (any association does), which is not verified either.
+- **Join failure reasons** need Android 14+ (USER_REJECT 16+); older phones keep the 30 s
+  timeout and say "isn't in range". Whether a refused passphrase is reported as AUTHENTICATION by
+  every phone's Wi-Fi stack (rather than ASSOCIATION or a timeout) is unverified.
+- **Live Update** promotion needs Android 16 QPR1 (36.1) and the user's per-app setting; phone
+  makers may add their own criteria. Semantic colours need Android 17. Neither has been seen on a
+  phone; the 36.0 path (ProgressStyle and chip, no promotion request) neither.
 - **Android Auto.** Run in the DHU against the fake only, not in a car or with a real camera.
   - **Codecs.** H.264/H.265 through MediaCodec on the car surface is untested.
   - **Full screen.** The host keeps an empty 50 px circle in the top left corner and hides the
