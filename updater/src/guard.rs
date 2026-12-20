@@ -175,9 +175,17 @@ pub fn env_var_allowed(name: &str) -> bool {
 
 /// U-Boot commands our boot script may contain. No write, erase, `sf`, `mw`,
 /// `ubi`, `mtdparts`, `env default` or `reset`: reading and booting only, plus
-/// `saveenv` for the trial counter.
-pub const ALLOWED_UBOOT_COMMANDS: &[&str] =
-    &["run", "setenv", "saveenv", "nand read.e", "bootm", "echo"];
+/// `saveenv` for the trial counter and `bootlogo 0 0 0 0` (draws the power-on
+/// picture from MISC, as the stock `bootcmd` does; it reads only).
+pub const ALLOWED_UBOOT_COMMANDS: &[&str] = &[
+    "run",
+    "setenv",
+    "saveenv",
+    "nand read.e",
+    "bootm",
+    "echo",
+    "bootlogo 0 0 0 0",
+];
 
 /// Checks one environment value that U-Boot will execute.
 pub fn check_uboot_script(script: &str) -> Result<()> {

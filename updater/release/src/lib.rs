@@ -1,19 +1,22 @@
 //! Host-side release tooling (updater/README.md "Release and signing").
 //!
-//! The release key never sits in CI (PLAN §11 S13). The flow is split so the
-//! only step that needs the key is small and runs offline:
-//! 1. `prepare` (CI or any machine, no key): compress payloads, make deltas, write
-//!    `manifest.json` and `payloads/`.
-//! 2. `sign` (offline, owner): signs the 87-byte message for `manifest.json` with a
-//!    key file or an SSH agent that holds the key on hardware, checks the signature
+//! The release workflow signs in CI with the key from a GitHub secret (DECISIONS
+//! D22; the offline path below still works). The flow is split so the only step
+//! that needs the key is small and can run anywhere, offline included:
+//! 1. `prepare` (no key): compress payloads, make deltas, write `manifest.json`
+//!    and `payloads/`.
+//! 2. `sign`: signs the 87-byte message for `manifest.json` with a key file (or
+//!    stdin) or an SSH agent that holds the key on hardware, checks the signature
 //!    against the release public key, writes `manifest.sig` (64 bytes).
 //! 3. `pack` (anywhere): manifest + signature + payloads → the package file.
 //! 4. `verify` (anywhere): what the camera checks, with the public key.
+//! 5. `release-index`: `release.json` for the GitHub release ([`index`]).
 //!
 //! `sdset-prepare` / `sdset-sign` / `sdset-verify` do the same for the dash-cam SD
 //! sets the owner site serves ([`sdset`]).
 
 pub mod agent;
+pub mod index;
 pub mod sdset;
 
 use std::path::Path;

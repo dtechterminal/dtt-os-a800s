@@ -4,10 +4,13 @@
 #   os/build.sh                 # cargo-build our binaries, then Buildroot
 #   DTT_SKIP_CARGO=1 os/build.sh
 #   DTT_DEBUG_SDLOG=1 os/build.sh   # debug image: boot log on the SD card (README)
+#   DTT_RELEASE_BUILD=1 DTT_RELEASE_VERSION=1.2.0 DTT_RELEASE_COUNTER=10200 os/build.sh
+#                                   # release image: refuses every lab/debug switch (README)
 #
 # Output: os/out/ (images, sizes.txt, licence manifest). Buildroot's own output
 # and download cache live in the Docker volume dtt-os-br (case-sensitive, fast;
-# DTT_BR_VOLUME names another).
+# DTT_BR_VOLUME names another; DTT_BR_DIR=/abs/dir uses a host directory instead,
+# Linux hosts only, so CI can cache its dl/).
 set -eu
 cd "$(dirname "$0")"
 OS_DIR=$(pwd)
@@ -21,6 +24,27 @@ IMAGE=dtt-os-buildroot:${BR_VERSION}
 # DTT_BR_VOLUME: another Buildroot volume, e.g. a fresh one for a lab build (a lab build in a
 # volume that last built a normal image stops at "dropbear is not built").
 VOLUME=${DTT_BR_VOLUME:-dtt-os-br}
+
+# Release image (the release workflow, RELEASING.md): no lab or debug switch, every binary,
+# our own cargo build, and a real release identity. post-build.sh already removes and refuses
+# dropbear, SSH keys and the lab files in every non-lab build; this refuses the switches early.
+if [ "${DTT_RELEASE_BUILD:-0}" = 1 ]; then
+	for v in DTT_DEBUG_SDLOG DTT_DEBUG_LAB_DIR DTT_LAB_RECORDER DTT_LAB_MI_TRACE DTT_LAB_GPS_MUX DTT_SKIP_CARGO DTT_RELEASE_PUBKEYS; do
+		eval "val=\${$v:-}"
+		if [ -n "$val" ] && [ "$val" != 0 ]; then
+			echo "DTT_RELEASE_BUILD: $v is set; a release image has no lab, debug or test switch" >&2
+			exit 2
+		fi
+	done
+	[ "${DTT_REQUIRE_ALL:-y}" = y ] || { echo "DTT_RELEASE_BUILD needs every binary (DTT_REQUIRE_ALL=y)" >&2; exit 2; }
+	case "${DTT_RELEASE_VERSION:-}" in
+		[0-9]*.[0-9]*.[0-9]*) ;;
+		*) echo "DTT_RELEASE_BUILD needs DTT_RELEASE_VERSION=X.Y.Z" >&2; exit 2 ;;
+	esac
+	case "${DTT_RELEASE_COUNTER:-0}" in
+		0 | *[!0-9]*) echo "DTT_RELEASE_BUILD needs DTT_RELEASE_COUNTER >= 1" >&2; exit 2 ;;
+	esac
+fi
 
 BINS="$OS_DIR/out/bins"
 mkdir -p "$BINS" "$OS_DIR/out"
@@ -76,9 +100,16 @@ if [ "$DTT_LAB_MI_TRACE" = 1 ] && [ "$DTT_LAB_RECORDER" = 1 ]; then
 fi
 
 docker build -q -t "$IMAGE" docker >/dev/null
-docker volume create "$VOLUME" >/dev/null
-# The volume is created root-owned; hand it to the build user once.
-docker run --rm -u 0 -v "$VOLUME:/build" "$IMAGE" chown 1000:1000 /build
+if [ -n "${DTT_BR_DIR:-}" ]; then
+	case "$DTT_BR_DIR" in /*) ;; *) echo "DTT_BR_DIR must be an absolute path" >&2; exit 2 ;; esac
+	mkdir -p "$DTT_BR_DIR"
+	VOLUME=$DTT_BR_DIR
+else
+	docker volume create "$VOLUME" >/dev/null
+fi
+# The volume is created root-owned; hand it to the build user once. A host directory may hold
+# files restored by the host (CI's cached dl/): hand over all of it.
+docker run --rm -u 0 -v "$VOLUME:/build" "$IMAGE" chown ${DTT_BR_DIR:+-R} 1000:1000 /build
 
 docker run --rm \
 	-v "$VOLUME:/build" \

@@ -409,7 +409,7 @@ impl ServiceControl for FakeServices {
 // U-Boot simple command parser, enough of it to run our boot script the way
 // the stock U-Boot (no hush) would: `;` lists where a failed command does not
 // stop the list, `${var}` expansion at execution time, `run`, `setenv`,
-// `saveenv`, `nand read.e`, `bootm`, `echo`.
+// `saveenv`, `nand read.e`, `bootm`, `echo`, `bootlogo` (draws only).
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Booted {
@@ -497,7 +497,7 @@ impl<'a> UBoot<'a> {
                     self.env.write_vars(&self.vars).unwrap();
                     self.saves += 1;
                 }
-                "echo" => {}
+                "echo" | "bootlogo" => {}
                 "nand" => {
                     assert_eq!(argv[1], "read.e", "only reads in a boot script: {cmd}");
                     let (addr, src, len) = (argv[2], argv[3], argv[4]);

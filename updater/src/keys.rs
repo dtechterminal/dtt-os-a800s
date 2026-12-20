@@ -1,6 +1,8 @@
 //! Release keys and the signed message (CONTRACTS "Signing keys").
 //!
-//! The release key is Ed25519, held offline by the owner (PLAN §11 S13). The
+//! The release key is Ed25519. Its public half is committed in
+//! `keys/release-pubkeys.txt` and built in (`build.rs`); the release workflow signs
+//! with the secret half (DECISIONS D22, README "Release and signing"). The
 //! signature is a plain (PureEdDSA) Ed25519 signature over a short message that
 //! binds the exact manifest bytes:
 //!
@@ -37,7 +39,8 @@ pub fn key_id(public_key: &[u8; 32]) -> String {
 }
 
 /// Trusted release public keys. Normally only the one built into the binary
-/// (`DTT_RELEASE_PUBKEYS` at build time); more than one only during a key rotation.
+/// (`keys/release-pubkeys.txt`, or `DTT_RELEASE_PUBKEYS` at build time for test
+/// keys); more than one only during a key rotation.
 #[derive(Clone, Debug, Default)]
 pub struct Keyring {
     keys: Vec<(String, VerifyingKey)>,
@@ -74,13 +77,12 @@ impl Keyring {
         Ok(Keyring { keys })
     }
 
-    /// The keys built into this binary. Empty when built without
-    /// `DTT_RELEASE_PUBKEYS`: such a build refuses every package (fail closed).
+    /// The keys built into this binary (`build.rs`: `keys/release-pubkeys.txt`
+    /// unless `DTT_RELEASE_PUBKEYS` replaced it). A key that is not a valid point
+    /// leaves the keyring empty, and an empty keyring refuses every package (fail
+    /// closed).
     pub fn built_in() -> Keyring {
-        match option_env!("DTT_RELEASE_PUBKEYS") {
-            Some(list) => Keyring::from_hex_list(list).unwrap_or_default(),
-            None => Keyring::default(),
-        }
+        Keyring::from_hex_list(env!("DTT_BUILTIN_RELEASE_PUBKEYS")).unwrap_or_default()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -108,5 +110,29 @@ impl Keyring {
             Code::BadSignature,
             "signature does not verify with any release key",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The committed release key (key_id b5b793aaa3814bcc, DECISIONS D22) parses as a
+    /// strict Ed25519 key, and a build without `DTT_RELEASE_PUBKEYS` trusts exactly it.
+    #[test]
+    fn committed_release_key_is_built_in() {
+        let text = include_str!("../keys/release-pubkeys.txt");
+        let list: String = text
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let committed = Keyring::from_hex_list(&list).unwrap();
+        assert_eq!(committed.key_ids(), vec!["b5b793aaa3814bcc".to_string()]);
+        if option_env!("DTT_RELEASE_PUBKEYS").is_none() {
+            assert_eq!(Keyring::built_in().key_ids(), committed.key_ids());
+        } else {
+            assert!(!Keyring::built_in().is_empty());
+        }
     }
 }

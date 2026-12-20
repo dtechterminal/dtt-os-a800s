@@ -1,0 +1,11 @@
+# DTT OS release public keys (Ed25519, 64 hex each; updater/README.md "Release and signing").
+#
+# Built into dtt-updater (updater/build.rs) as the keyring every camera trusts, and the
+# key the release workflow signs with must be listed here (tools/release/package-camera.sh).
+# More than one key only during a rotation (RELEASING.md "Rotating the camera release key").
+# DTT_RELEASE_PUBKEYS at build time replaces this list (test and lab keys only, never a
+# release: the release workflow refuses it).
+#
+# key_id b5b793aaa3814bcc, made 20 Dec 2026; the secret seed is the GitHub Actions secret
+# DTT_RELEASE_KEY (docs/DECISIONS.md D22).
+fafa0bd231863e0159c73edd8cbab3a42dfff0a7ee897cac5c669cc0808f9dca
