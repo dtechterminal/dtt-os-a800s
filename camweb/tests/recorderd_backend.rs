@@ -50,6 +50,8 @@ struct FakeRecorderd {
     requests: Arc<Mutex<Vec<Value>>>,
     /// What the `clock` op says: GPS clock sets in this run.
     gps_sets: Arc<AtomicU64>,
+    /// The `cameras.rear` section the `status` op reports (none at first).
+    rear: Arc<Mutex<Option<Value>>>,
     _dir: TempDir,
 }
 
@@ -61,6 +63,8 @@ fn fake_recorderd() -> FakeRecorderd {
     let reqs = requests.clone();
     let gps_sets = Arc::new(AtomicU64::new(0));
     let sets = gps_sets.clone();
+    let rear: Arc<Mutex<Option<Value>>> = Arc::default();
+    let rear_section = rear.clone();
     std::thread::spawn(move || {
         let values = Arc::new(Mutex::new(
             json!({"clip_length_s": 60, "audio": true, "burnin_logo": true,
@@ -71,6 +75,7 @@ fn fake_recorderd() -> FakeRecorderd {
             let reqs = reqs.clone();
             let values = values.clone();
             let sets = sets.clone();
+            let rear_section = rear_section.clone();
             std::thread::spawn(move || {
                 while let Some((kind, p)) = read_frame(&mut c) {
                     assert_eq!(kind, 0x10);
@@ -111,8 +116,12 @@ fn fake_recorderd() -> FakeRecorderd {
                                           "camera_utc": "2026-12-20T14:07:19Z",
                                           "gps_sets": sets.load(Ordering::SeqCst)}),
                         "status" => {
+                            let mut cameras = json!({"front": {"state": "ok", "resolution": "3840x2160", "fps": 30.0}});
+                            if let Some(r) = rear_section.lock().unwrap().clone() {
+                                cameras["rear"] = r;
+                            }
                             json!({"ok": true, "status": {"recording": {"state": "recording", "mode": "normal"},
-                                           "cameras": {"front": {"state": "ok", "resolution": "3840x2160", "fps": 30.0}},
+                                           "cameras": cameras,
                                            "power": {"source": "should be ignored"}}})
                         }
                         "still" => {
@@ -136,6 +145,7 @@ fn fake_recorderd() -> FakeRecorderd {
         socket,
         requests,
         gps_sets,
+        rear,
         _dir: dir,
     }
 }
@@ -617,4 +627,40 @@ fn factory_reset_resets_recorderds_settings() {
         ts.state.v1.lock().clients.is_empty(),
         "camweb's data went too"
     );
+}
+
+/// CAMERA-ISSUES R19: recorderd reports an unplugged rear camera as `absent`; camweb's
+/// `cameras` section says so (the app's "Rear not connected"), live view of the rear is refused
+/// with 503 `camera_unavailable`, and a camera plugged in again is `ok` at the next sample.
+#[test]
+fn an_unplugged_rear_camera_shows_in_the_cameras_section() {
+    let f = fake_recorderd();
+    *f.rear.lock().unwrap() = Some(json!({"state": "ok", "resolution": "1920x1080", "fps": 25.0}));
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    let rear = || {
+        ts.signed(&s, "GET", "/api/v1/status", None, &[]).json()["cameras"]["rear"]["state"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned()
+    };
+    let wait_for = |want: &str| {
+        let t0 = std::time::Instant::now();
+        while rear() != want {
+            assert!(t0.elapsed().as_secs() < 10, "rear never {want}: {}", rear());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    wait_for("ok");
+    *f.rear.lock().unwrap() = Some(json!({"state": "absent"}));
+    wait_for("absent");
+    let r = ts.signed(&s, "GET", "/api/v1/live/rear", None, &[]);
+    assert_eq!(r.status, 503, "{}", r.text());
+    assert_eq!(r.json()["error"]["code"], "camera_unavailable");
+    *f.rear.lock().unwrap() = Some(json!({"state": "ok"}));
+    wait_for("ok");
 }

@@ -903,18 +903,31 @@ fn start_rear_inner(a: &Api, cfg: &RearConfig) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads the analog decoder's source attributes after the rear VIF set-up, as cardv's
-/// `vifInit` does (`MI_SNR_GetAnadecSrcAttr(pad 1, plane 0, ..)`, its first word checked), and
-/// logs them: CAMERA-ISSUES R7 lead. The structure is not known; cardv's is at most 56 bytes, the
-/// buffer is far larger. Never fatal.
-fn log_anadec(a: &Api) {
+/// The analog decoder's source attributes (`MI_SNR_GetAnadecSrcAttr(pad 1, plane 0, ..)`):
+/// the return code and the first 16 words. Word 0 is the status cardv's `vifDetectTask` polls:
+/// 0 not ready (the decoder did not answer), 1 no signal, 2 connected; the tp9950 driver fills
+/// it from TP9950 register 0x01 (video loss bit 7, lock bits 6 and 5) and writes nothing else
+/// (crate::presence, CAMERA-ISSUES R19). One I2C read in the driver, up to three 40 ms apart
+/// while the decoder is not locked. A getter: safe beside a running pipeline, also from another
+/// process (`rear-probe`).
+pub fn anadec(a: &Api) -> (i32, [u32; 16]) {
     let mut buf = [0u8; 256];
-    // SAFETY: getter into a zeroed buffer larger than the library's structure.
+    // SAFETY: getter into a zeroed buffer larger than the library's structure (cardv passes
+    // 56 bytes).
     let r = unsafe { (a.MI_SNR_GetAnadecSrcAttr)(1, 0, buf.as_mut_ptr().cast()) };
-    let words: Vec<String> = buf[..64]
-        .chunks(4)
-        .map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w[2], w[3]])))
-        .collect();
+    let mut words = [0u32; 16];
+    for (w, b) in words.iter_mut().zip(buf.chunks(4)) {
+        *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    }
+    (r, words)
+}
+
+/// Logs [`anadec`] right after the rear VIF set-up, as cardv's `vifInit` reads it once. Right
+/// after the bring-up the decoder has not locked yet: 1 there says nothing about the camera
+/// (every car boot with the rear connected logged 1). Never fatal.
+fn log_anadec(a: &Api) {
+    let (r, w) = anadec(a);
+    let words: Vec<String> = w.iter().map(|x| format!("{x:08x}")).collect();
     eprintln!(
         "recorderd: rear MI_SNR_GetAnadecSrcAttr = {r:#x}: {}",
         words.join(" ")

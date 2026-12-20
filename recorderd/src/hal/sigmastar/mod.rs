@@ -38,6 +38,7 @@ pub mod jpeg;
 pub mod osd;
 pub mod pipeline;
 pub mod probe;
+pub mod rearprobe;
 pub mod rgn;
 pub mod sound;
 pub mod types;
@@ -88,6 +89,9 @@ pub struct Backend {
     cfg: Mutex<BackendConfig>,
     /// Error of the last rear bring-up (a rear fault, D18: reported, retried, never a stop).
     pub rear_error: Mutex<Option<String>>,
+    /// Held while the rear is torn down and brought up again, and by each presence read
+    /// ([`AnadecSignal`]), so the decoder is never asked mid-restart.
+    rear_lock: Mutex<()>,
     /// Result of the front IQ load: `Ok(attempts)` or the error (the front records with the
     /// driver's default tuning if it fails).
     pub iq: Mutex<Option<Result<u32, String>>>,
@@ -206,6 +210,7 @@ impl Backend {
             api: a,
             cfg: Mutex::new(cfg),
             rear_error: Mutex::new(rear_error),
+            rear_lock: Mutex::new(()),
             iq: Mutex::new(None),
             pristine: Mutex::new(None),
             tuning: Mutex::new(None),
@@ -331,6 +336,11 @@ impl Backend {
         VencControl(self.clone())
     }
 
+    /// The rear decoder's status for [`crate::presence::spawn_poller`].
+    pub fn rear_signal(self: &Arc<Self>) -> AnadecSignal {
+        AnadecSignal(self.clone())
+    }
+
     /// Stops everything (process exit, `prepare_shutdown`): front and rear together.
     pub fn stop(&self) {
         // The screen first: its preview reads the front's VPE port 1.
@@ -437,6 +447,21 @@ fn plan_tune(cfg: &mut BackendConfig, prev: Option<&CameraTuning>, t: &CameraTun
 /// The rear main stream's output, for the burn-in.
 fn rear_target(r: &RearConfig) -> rgn::Target {
     rgn::rear_target(pipeline::REAR_DIVP, r.width, r.height, r.mirror)
+}
+
+/// The rear decoder's status word, read for [`crate::presence`] (cardv's `vifDetectTask` call).
+pub struct AnadecSignal(Arc<Backend>);
+
+impl crate::presence::RearSignal for AnadecSignal {
+    fn status(&mut self) -> Option<u32> {
+        let b = &self.0;
+        let _held = b.rear_lock.lock().expect("rear lock");
+        if b.rear_error.lock().expect("rear").is_some() {
+            return None;
+        }
+        let (r, w) = pipeline::anadec(b.api);
+        (r == 0).then_some(w[0])
+    }
 }
 
 /// Rate control and channel restart.
@@ -590,6 +615,7 @@ impl EncoderControl for VencControl {
                 r
             }
             Camera::Rear => {
+                let _held = b.rear_lock.lock().expect("rear lock");
                 pipeline::stop_rear(b.api);
                 let r = pipeline::start_rear(b.api, &cfg.rear);
                 *b.rear_error.lock().expect("rear") = r.as_ref().err().map(|e| e.to_string());
