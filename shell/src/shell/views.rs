@@ -961,7 +961,8 @@ impl Shell {
                 }
             }
             Menu::OnVideo => {
-                // No TIME column: cardv has no switch for the date and time on the video.
+                // No TIME column: cardv has no switch for the date and time on the video (recorderd
+                // has one, `burnin_datetime`, set from the app).
                 let logo = match self.logo_on() {
                     Some(on) => Some((
                         Column {
@@ -991,9 +992,28 @@ impl Shell {
                     )),
                     None => col("SPEED", &["Not available".into()], Act::None),
                 };
+                // recorderd only: the performance card (`burnin_performance`), at once.
+                let timing = self.cam_settings["burnin_performance"]
+                    .as_bool()
+                    .filter(|_| self.recorderd_settings())
+                    .map(|on| {
+                        (
+                            Column {
+                                word: "TIMING".into(),
+                                body: Body::Lines(vec![
+                                    "Performance runs".into(),
+                                    "and laps".into(),
+                                ]),
+                                tone: Tone::Active,
+                                chosen: on.then(|| "ON".to_string()),
+                                status: (!on).then(|| "OFF".to_string()),
+                            },
+                            Act::ToggleCam("burnin_performance"),
+                        )
+                    });
                 MenuView {
                     crumb: "CAMERA › MORE › ON THE VIDEO",
-                    cols: [logo, speed, None, back("BACK", Act::Back)],
+                    cols: [logo, speed, timing, back("BACK", Act::Back)],
                 }
             }
             Menu::Parking if p.is_null() => MenuView {

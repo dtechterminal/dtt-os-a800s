@@ -7,8 +7,11 @@
 //! returns [`Effect`]s for the controller to carry out) and the layouts. [`style`] is the one
 //! place for fonts and colours: the Two dots styles and palette.
 //!
-//! Redraw policy (PLAN §7 rule 2): live samples arrive at up to 10 Hz but are only copied to
-//! the screen once a second ([`Model::second`]); state changes and results show at once.
+//! Redraw policy (PLAN §7 rule 2, with the owner's real-time speed, 20 Dec 2026): on the Live,
+//! Test and Laps views the speed, the running test (timer, distance) and the lap (clock,
+//! delta) follow every live sample, at the GNSS rate (10 Hz), and only their widgets are
+//! redrawn ([`Model::on_sample`]); maximum, average and the GPS rate stay once a second
+//! ([`Model::second`]). State changes and results show at once.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -213,9 +216,10 @@ pub struct ResultInfo {
 pub struct Model {
     /// The section, while perfd's feed is up.
     pub section: Option<Section>,
-    /// The newest sample (not drawn directly).
+    /// The newest sample.
     pub sample: Option<Sample>,
-    /// The sample on screen, taken once a second.
+    /// The sample on screen: its fast fields ([`Model::on_sample`]) follow every sample, the
+    /// rest is taken once a second.
     pub shown: Option<Sample>,
     /// The newest result this session.
     pub result: Option<ResultInfo>,
@@ -242,11 +246,29 @@ impl Model {
         self.shown = None;
     }
 
-    /// A `sample` line.
-    pub fn on_sample(&mut self, v: &Value) {
-        if let Ok(s) = serde_json::from_value(v.clone()) {
-            self.sample = Some(s);
-        }
+    /// A `sample` line. The fast fields (validity, speed, the running test and the lap) go on
+    /// screen at once; true when they changed (the controller then redraws a fast view).
+    pub fn on_sample(&mut self, v: &Value) -> bool {
+        let Ok(s) = serde_json::from_value::<Sample>(v.clone()) else {
+            return false;
+        };
+        let changed = match &mut self.shown {
+            Some(sh) => {
+                let fast = |x: &Sample| (x.valid, x.speed_mps, x.run.clone(), x.lap.clone());
+                let before = fast(sh);
+                sh.valid = s.valid;
+                sh.speed_mps = s.speed_mps;
+                sh.run = s.run.clone();
+                sh.lap = s.lap.clone();
+                before != fast(sh)
+            }
+            None => {
+                self.shown = Some(s.clone());
+                true
+            }
+        };
+        self.sample = Some(s);
+        changed
     }
 
     /// An event; true when it is a Performance result.
@@ -464,9 +486,9 @@ pub fn time_text(s: f64) -> String {
     }
 }
 
-/// A result on the result screen: tenths (owner default, 19 Dec 2026: sub-second digits on
-/// the result screen only; live screens stay at whole seconds, D11). The API and exports keep
-/// the full value.
+/// A result on the result screen: tenths (owner default, 19 Dec 2026). The running timer and
+/// the lap clock show tenths too since they follow every live sample (owner, 20 Dec 2026:
+/// real-time speed); the API and exports keep the full value.
 pub fn result_text(s: f64) -> String {
     if s >= 60.0 {
         let m = (s / 60.0).floor();
@@ -476,10 +498,20 @@ pub fn result_text(s: f64) -> String {
     }
 }
 
-/// Lap clock while timing (whole seconds: the screen redraws once a second).
+/// Lap clock while timing, in tenths (it follows every live sample).
 fn lap_clock(s: f64) -> String {
-    let s = s.max(0.0) as i64;
-    format!("{}:{:02}", s / 60, s % 60)
+    let ds = (s.max(0.0) * 10.0).floor() as i64;
+    format!("{}:{:02}.{}", ds / 600, ds / 10 % 60, ds % 10)
+}
+
+/// A running test's timer, in tenths like the result (it follows every live sample).
+fn run_clock(s: f64) -> String {
+    let ds = (s.max(0.0) * 10.0).floor() as i64;
+    if ds >= 600 {
+        format!("{}:{:02}.{}", ds / 600, ds / 10 % 60, ds % 10)
+    } else {
+        format!("{}.{}", ds / 10, ds % 10)
+    }
 }
 
 /// The four state lights: GPS quality, waiting, armed, timing (API.md §17.4 colours).
@@ -865,7 +897,7 @@ pub fn widgets(
                         250,
                         &format!(
                             "TIMING · {} s · {} m",
-                            run.elapsed_s.floor() as i64,
+                            run_clock(run.elapsed_s),
                             run.distance_m.round() as i64
                         ),
                         style::BLUE,
@@ -1158,11 +1190,31 @@ mod tests {
     }
 
     #[test]
-    fn samples_show_once_a_second_and_results_at_once() {
+    fn speed_follows_every_sample_and_the_rest_once_a_second() {
         let mut m = model("running");
-        m.on_sample(&json!({"valid": true, "speed_mps": 12.0, "rate_hz": 10.0}));
-        assert!(m.shown.is_none());
+        assert!(m.on_sample(&json!({"valid": true, "speed_mps": 12.0, "rate_hz": 10.0})));
+        assert_eq!(
+            m.shown.as_ref().unwrap().speed_mps,
+            12.0,
+            "the first sample shows"
+        );
+        assert!(!m.second());
+        // The next sample: speed and timer at once, maximum and GPS rate at the second.
+        assert!(
+            m.on_sample(&json!({"valid": true, "speed_mps": 12.6, "rate_hz": 9.5,
+            "max_speed_mps": 30.0, "run": {"elapsed_s": 3.42, "distance_m": 20.0}}))
+        );
+        let sh = m.shown.clone().unwrap();
+        assert_eq!(sh.speed_mps, 12.6);
+        assert_eq!(sh.run.unwrap().elapsed_s, 3.42);
+        assert_eq!((sh.max_speed_mps, sh.rate_hz), (0.0, 10.0));
+        assert!(
+            !m.on_sample(&json!({"valid": true, "speed_mps": 12.6, "rate_hz": 9.0,
+            "max_speed_mps": 31.0, "run": {"elapsed_s": 3.42, "distance_m": 20.0}})),
+            "nothing fast changed"
+        );
         assert!(m.second());
+        assert_eq!(m.shown.as_ref().unwrap().max_speed_mps, 31.0);
         assert!(!m.second());
         assert!(m.on_event(&json!({"kind": "performance_result", "result_id": "20261219-101500-a", "result_kind": "accel", "time_s": 6.17, "quality": "good"})));
         assert_eq!(m.result.as_ref().unwrap().time_s, Some(6.17));
@@ -1176,7 +1228,9 @@ mod tests {
         assert_eq!(time_text(91.42), "1:31.42");
         assert_eq!(result_text(6.17), "6.2");
         assert_eq!(result_text(91.42), "1:31.4");
-        assert_eq!(lap_clock(75.9), "1:15");
+        assert_eq!(lap_clock(75.96), "1:15.9");
+        assert_eq!(run_clock(3.46), "3.4");
+        assert_eq!(run_clock(64.0), "1:04.0");
         assert_eq!(id_date("20261219-101500-a"), "19 Dec 10:15");
         assert_eq!(
             model("idle").section.unwrap().test.unwrap().label(),

@@ -700,7 +700,7 @@ fn switch_boot_without_a_display_is_opaque_and_says_recording() {
 fn menus_use_recorderds_ids_in_a_switch_boot() {
     let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
     s.fakes.borrow_mut().cam = json!({"clip_length_s": 60, "front_mode": "2160p30", "audio": false,
-        "burnin_speed": true, "burnin_gps": false, "burnin_logo": true});
+        "burnin_speed": true, "burnin_gps": false, "burnin_logo": true, "burnin_performance": true});
     recording(&mut s, "ok", 0.0);
     for k in [Key::K4, Key::K1, Key::K3] {
         press(&mut s, k);
@@ -723,6 +723,20 @@ fn menus_use_recorderds_ids_in_a_switch_boot() {
     }
     press(&mut s, Key::K1); // logo off
     assert_eq!(s.fakes.borrow().cam["burnin_logo"], false);
+    // Timing: the performance card on the video, on by default.
+    let timing = &s.shell.menu(Menu::OnVideo).cols[2]
+        .clone()
+        .expect("timing")
+        .0;
+    assert_eq!(timing.chosen.as_deref(), Some("ON"));
+    press(&mut s, Key::K3);
+    assert!(sent(&s, "Camweb setting burnin_performance OFF"));
+    assert_eq!(s.fakes.borrow().cam["burnin_performance"], false);
+    let timing = &s.shell.menu(Menu::OnVideo).cols[2]
+        .clone()
+        .expect("timing")
+        .0;
+    assert_eq!(timing.status.as_deref(), Some("OFF"));
     assert!(!sent(&s, "Camweb watermark off"), "not cardv's watermark");
     assert!(
         !has(&s, "AT NEXT START"),

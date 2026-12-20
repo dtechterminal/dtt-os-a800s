@@ -105,7 +105,8 @@ pub enum Menu {
     Front,
     /// Clip · Video · Parking · Back.
     CameraMore,
-    /// On the video: Logo · Speed · Back (what cardv burns into the clips).
+    /// On the video: Logo · Speed · Timing (recorderd only) · Back (what the recorder burns
+    /// into the clips).
     OnVideo,
     /// Guard · Start · More · Back (powerd settings).
     Parking,
@@ -241,6 +242,8 @@ enum Act {
     Performance,
     /// Off → Speed → Speed + place → Place (camweb `SpeedStamp`, `GpsStamp`).
     CycleStamp,
+    /// A recorderd on/off setting (camweb `setting <id> ON|OFF`), applied at once.
+    ToggleCam(&'static str),
 }
 
 /// The speed and place stamps cardv burns into the clips, in the order the key cycles them:
@@ -825,10 +828,25 @@ impl Shell {
         self.render();
     }
 
-    /// A live Performance sample from perfd's feed (drawn at the next second, not now).
+    /// A live Performance sample from perfd's feed. On the Live, Test and Laps views the speed
+    /// and the running timer or lap clock are redrawn at once (only their widgets: the
+    /// compositor sends just the changed rectangles); everywhere else samples wait for the
+    /// second, as speed does on every other screen (PLAN §7 rule 2).
     pub fn on_perf_sample(&mut self, sample: &Value, now: Now) {
         self.now = now;
-        self.perf.on_sample(sample);
+        if self.perf.on_sample(sample) && self.perf_realtime() {
+            self.render();
+        }
+    }
+
+    /// Whether the top screen shows Performance values in real time.
+    fn perf_realtime(&self) -> bool {
+        use crate::perf::View;
+        self.screen_on
+            && matches!(
+                self.screen(),
+                Screen::Performance(View::Live | View::Test | View::Laps)
+            )
     }
 
     /// A feed went away: forget its section, so no stale value stays on screen.
@@ -1621,6 +1639,11 @@ impl Shell {
                 Some(on) => self.set_watermark(!on),
                 None => {}
             },
+            Act::ToggleCam(id) => {
+                if let Some(on) = self.cam_settings[id].as_bool() {
+                    self.cam_set(id, if on { "OFF" } else { "ON" });
+                }
+            }
             Act::Performance => {
                 self.push(Screen::Performance(crate::perf::View::Live));
                 self.perf_hold();
