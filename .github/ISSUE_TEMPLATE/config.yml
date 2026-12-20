@@ -1,0 +1,3 @@
+# The three forms the app's Report a problem opens (docs/DIAGNOSTICS.md). Blank issues stay
+# possible for anything else (ideas, questions).
+blank_issues_enabled: true
