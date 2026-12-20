@@ -117,6 +117,12 @@ pub mod follow {
     pub const GRACE_S: u64 = 20;
     /// At most one scan for the home network per this many seconds.
     pub const SCAN_EVERY_S: u64 = 60;
+    /// netd scans other channels itself (`iw dev wlan1 scan`) only once no station has been on
+    /// the hotspot for this long (and `iw dev wlan0 station dump` can be read). Each channel
+    /// visited takes the radio off the hotspot's channel for a moment, which stalls a phone's
+    /// live video (CAMERA-ISSUES A57). Otherwise netd reads only the kernel's scan cache, which
+    /// wpa_supplicant fills from the hotspot's frequency alone (`scan_freq`).
+    pub const QUIET_S: u64 = 60;
     /// At most one hotspot move per this many seconds.
     pub const MOVE_EVERY_S: u64 = 300;
     /// With a phone on the hotspot (or when that is unknown), the station must have been
@@ -160,6 +166,15 @@ struct Follow {
     note: Option<String>,
     /// Whether the last scan found the home network (logged on change).
     seen: Option<bool>,
+    /// When a station (or an unreadable station list) was last seen on the hotspot, or netd's
+    /// first look if none has been seen since.
+    busy_at: Option<u64>,
+    /// Why netd may or may not scan other channels (logged on change), see
+    /// [`follow::QUIET_S`].
+    scan_mode: Option<&'static str>,
+    /// The hotspot's operating frequency when it differs from its planned channel (logged on
+    /// change).
+    moved_to: Option<u32>,
 }
 
 struct Inner {
@@ -187,7 +202,7 @@ struct Inner {
     /// Unix time of the next attempt after every plan failed.
     retry_at: Option<u64>,
     supplicant: Option<u32>,
-    /// The `freq_list` wpa_supplicant was started with.
+    /// The `freq_list` and `scan_freq` wpa_supplicant was started with.
     supplicant_freq: Option<u32>,
     udhcpc: Option<u32>,
     follow: Follow,
@@ -807,20 +822,52 @@ impl Netd {
     // ------------------------------------------------------------------ follow
 
     /// The hotspot's frequency while it runs and shares the radio with home Wi-Fi: the only
-    /// frequency the station can join on.
+    /// frequency the station can join and scan on. Read from the interface
+    /// ([`Netd::ap_freq`]), the planned channel only when that gives none.
     fn hotspot_freq(&self, g: &Inner) -> Option<u32> {
         if !self.concurrent(g) || g.hotspot != HotspotState::Up {
             return None;
         }
-        g.plans
+        let planned = g
+            .plans
             .get(g.plan_idx)
-            .map(|p| hostapd::freq_mhz(p.band, p.channel))
+            .map(|p| hostapd::freq_mhz(p.band, p.channel))?;
+        Some(self.ap_freq().unwrap_or(planned))
     }
 
-    /// A new or no home network: start over, but keep the move limit.
+    /// Where the hotspot really runs (`iw dev wlan0 info`). hostapd.conf's `channel=` is not
+    /// enough: with `[HT40+]` on 36, hostapd 2.7 makes 40 the primary when it sees beacons on 40
+    /// and none on 36 ("Switch own primary and secondary channel"), as with a home network on
+    /// 40 (CAMERA-ISSUES A57).
+    fn ap_freq(&self) -> Option<u32> {
+        self.iw(&["dev", self.cfg.hotspot_iface.as_str(), "info"])
+            .and_then(|t| scan::parse_info_freq(&t))
+            .filter(|f| hostapd::channel_of(*f).is_some())
+    }
+
+    /// After netd restarted hostapd: a running wpa_supplicant gets the new frequency at once.
+    fn sync_home_freq(&self, g: &mut Inner) {
+        if g.supplicant.is_none() {
+            return;
+        }
+        let f = self.hotspot_freq(g);
+        if f.is_some() && f != g.supplicant_freq {
+            let why = format!(
+                "the hotspot is now at {} MHz, wpa_supplicant was set to {}",
+                f.unwrap_or_default(),
+                g.supplicant_freq
+                    .map_or_else(|| "every frequency".into(), |o| format!("{o} MHz"))
+            );
+            self.restart_home(g, &why);
+        }
+    }
+
+    /// A new or no home network: start over, but keep the move limit and the phone times.
     fn reset_follow(g: &mut Inner) {
         g.follow = Follow {
             last_move: g.follow.last_move,
+            busy_at: g.follow.busy_at,
+            moved_to: g.follow.moved_to,
             ..Follow::default()
         };
     }
@@ -843,6 +890,9 @@ impl Netd {
     }
 
     fn here(g: &Inner) -> String {
+        if let Some((band, ch)) = g.follow.moved_to.and_then(hostapd::channel_of) {
+            return format!("{} channel {ch}", band.api());
+        }
         g.plans.get(g.plan_idx).map_or_else(
             || "its channel".into(),
             |p| format!("{} channel {}", p.band.api(), p.channel),
@@ -881,7 +931,7 @@ impl Netd {
         g.follow.blocked = b;
     }
 
-    /// A new wpa_supplicant: `freq_list` for the hotspot's current channel, and no stale BSS,
+    /// A new wpa_supplicant: `freq_list` and `scan_freq` for the hotspot's current frequency, and no stale BSS,
     /// ignore list or temporary disable from failed attempts (netd has no wpa_cli).
     fn restart_home(&self, g: &mut Inner, why: &str) {
         g.log
@@ -890,17 +940,17 @@ impl Netd {
         self.start_home(g);
     }
 
-    /// BSSes of the home network: the kernel's scan cache first (wpa_supplicant scans all
-    /// channels anyway), a scan of our own when it has none.
-    fn scan_home(&self, ifc: &str, ssid: &str) -> Vec<Bss> {
-        let cached = self
-            .iw(&["dev", ifc, "scan", "dump"])
-            .map(|t| scan::parse_scan(&t, ssid))
-            .unwrap_or_default();
-        if !cached.is_empty() {
-            return cached;
+    /// BSSes of the home network. `full`: a scan of every channel of our own (the kernel's
+    /// cache if that fails, for example busy with a scan of wpa_supplicant's). Otherwise only
+    /// the cache, which costs no air time: wpa_supplicant fills it from the hotspot's frequency.
+    fn scan_home(&self, ifc: &str, ssid: &str, full: bool) -> Vec<Bss> {
+        if full && let Some(t) = self.iw(&["dev", ifc, "scan"]) {
+            let found = scan::parse_scan(&t, ssid);
+            if !found.is_empty() {
+                return found;
+            }
         }
-        self.iw(&["dev", ifc, "scan"])
+        self.iw(&["dev", ifc, "scan", "dump"])
             .map(|t| scan::parse_scan(&t, ssid))
             .unwrap_or_default()
     }
@@ -926,7 +976,7 @@ impl Netd {
             return;
         }
         g.follow.next_link = now + LINK_EVERY_S;
-        let Some(cur) = g.plans.get(g.plan_idx).copied() else {
+        let Some(planned) = g.plans.get(g.plan_idx).copied() else {
             return;
         };
         // The followed channel was left (hostapd died there 3 times): don't go back soon.
@@ -939,6 +989,21 @@ impl Netd {
                 .is_some_and(|(b, c, _)| (b, c) == (t.band, t.channel))
         {
             g.follow.failed = Some((t.band, t.channel, now + FAILED_BACKOFF_S));
+        }
+        // Where the hotspot really runs, which hostapd may have changed (HT40 primary switch).
+        let planned_freq = hostapd::freq_mhz(planned.band, planned.channel);
+        let cur_freq = self.ap_freq().unwrap_or(planned_freq);
+        let cur = hostapd::channel_of(cur_freq).unwrap_or((planned.band, planned.channel));
+        let moved_to = (cur_freq != planned_freq).then_some(cur_freq);
+        if g.follow.moved_to != moved_to {
+            g.follow.moved_to = moved_to;
+            if moved_to.is_some() {
+                let msg = format!(
+                    "hotspot: runs on channel {} ({cur_freq} MHz), not the configured {} ({planned_freq} MHz); following that",
+                    cur.1, planned.channel
+                );
+                g.log.push(msg);
+            }
         }
         let ifc = self.cfg.home_iface.clone();
         let link = self
@@ -959,18 +1024,59 @@ impl Netd {
             return;
         }
         let since = *g.follow.down_since.get_or_insert(now);
-        let cur_freq = hostapd::freq_mhz(cur.band, cur.channel);
-        // The hotspot fell back by itself: wpa_supplicant still looks at the old frequency.
+        // The hotspot changed frequency without netd restarting wpa_supplicant (a fallback, or
+        // hostapd's HT40 primary switch): wpa_supplicant still looks at the old one.
         if g.supplicant_freq.is_some_and(|f| f != cur_freq) {
-            self.restart_home(g, &format!("the hotspot is now at {cur_freq} MHz"));
+            let why = format!(
+                "the hotspot is now at {cur_freq} MHz, wpa_supplicant was set to {} MHz",
+                g.supplicant_freq.unwrap_or_default()
+            );
+            self.restart_home(g, &why);
             return;
+        }
+        // Phones on the hotspot: no scans of other channels while one is there or was there in
+        // the last QUIET_S seconds (or when that cannot be read).
+        let hs = self.cfg.hotspot_iface.clone();
+        let phones = self
+            .iw(&["dev", &hs, "station", "dump"])
+            .map(|t| scan::count_stations(&t));
+        if phones != Some(0) {
+            g.follow.busy_at = Some(now);
+        }
+        let busy_at = *g.follow.busy_at.get_or_insert(now);
+        let quiet = phones == Some(0) && now >= busy_at + QUIET_S;
+        let mode = match phones {
+            _ if quiet => "quiet",
+            Some(0) => "settling",
+            Some(_) => "phone",
+            None => "unknown",
+        };
+        if g.follow.scan_mode != Some(mode) {
+            g.follow.scan_mode = Some(mode);
+            if quiet {
+                // The phone has gone: look for the home network now, not up to a minute later.
+                g.follow.next_scan = now;
+            }
+            let why = match mode {
+                "quiet" => String::new(),
+                "phone" => "a phone is connected to it".into(),
+                "unknown" => "its station list cannot be read".into(),
+                _ => format!("until it has had no phone for {QUIET_S} s"),
+            };
+            g.log.push(if quiet {
+                format!(
+                    "home: no phone on the hotspot for {QUIET_S} s; netd may scan every channel for {ssid:?}"
+                )
+            } else {
+                format!("home: scans stay on the hotspot's {cur_freq} MHz ({why})")
+            });
         }
         if now < since + GRACE_S || now < g.follow.next_scan {
             return;
         }
         g.follow.next_scan = now + SCAN_EVERY_S;
         let seen: Vec<(Band, u8, f32)> = self
-            .scan_home(&ifc, &ssid)
+            .scan_home(&ifc, &ssid, quiet)
             .iter()
             .filter_map(|b| hostapd::channel_of(b.freq).map(|(band, ch)| (band, ch, b.signal)))
             .collect();
@@ -988,17 +1094,18 @@ impl Netd {
         g.follow.seen = Some(true);
         // A BSS on the hotspot's channel about as strong as the best: stay, the station can
         // join it. If it does not, wpa_supplicant may hold a stale BSS or a temporary disable.
-        if seen.iter().any(|&(band, ch, sig)| {
-            (band, ch) == (cur.band, cur.channel) && sig >= best.2 - STAY_MARGIN_DB
-        }) {
-            g.follow.home = Some((cur.band, cur.channel));
+        if seen
+            .iter()
+            .any(|&(band, ch, sig)| (band, ch) == cur && sig >= best.2 - STAY_MARGIN_DB)
+        {
+            g.follow.home = Some(cur);
             Self::set_blocked(g, None);
             if now >= since + STUCK_S && g.follow.last_kick.is_none_or(|t| now >= t + KICK_EVERY_S)
             {
                 g.follow.last_kick = Some(now);
                 let why = format!(
                     "{ssid:?} is on the hotspot's channel {} but the station has not joined for {} s",
-                    cur.channel,
+                    cur.1,
                     now - since
                 );
                 self.restart_home(g, &why);
@@ -1047,10 +1154,6 @@ impl Netd {
             );
             return;
         }
-        let hs = self.cfg.hotspot_iface.clone();
-        let phones = self
-            .iw(&["dev", &hs, "station", "dump"])
-            .map(|t| scan::count_stations(&t));
         if phones != Some(0) && now < since + PHONE_WAIT_S {
             let who = if phones.is_some() {
                 "a phone is on the hotspot"
@@ -1112,6 +1215,7 @@ impl Netd {
             if g.st.mode == Mode::Hotspot || self.concurrent(&g) {
                 let from = g.plan_idx;
                 self.bring_up_hotspot(&mut g, from);
+                self.sync_home_freq(&mut g);
             }
             self.emit_hotspot(&g, "applied");
         }
@@ -1130,6 +1234,7 @@ impl Netd {
             if !advance && g.hotspot == HotspotState::Up && g.plan_idx == from {
                 g.failures = failures;
             }
+            self.sync_home_freq(&mut g);
         }
         // Nothing worked: try every plan again once a minute.
         if g.hotspot == HotspotState::Down
@@ -1138,6 +1243,7 @@ impl Netd {
             && g.retry_at.is_some_and(|t| now >= t)
         {
             self.bring_up_hotspot(&mut g, 0);
+            self.sync_home_freq(&mut g);
         }
         self.follow_home(&mut g, now);
         if g.supplicant.is_some() {
