@@ -6,6 +6,7 @@
 //! under Device › Screen (or in the app) and every key saves the moment; stopped for 3 s, the trip,
 //! card, heat and key words; parked, the parked screen. Signals take the whole screen.
 
+mod remote;
 mod views;
 
 use std::io;
@@ -1887,7 +1888,11 @@ impl Shell {
             (Screen::Aim { rear: true }, _) => VideoLayout::Rear,
             (Screen::Aim { rear: false }, _) => VideoLayout::Front,
             (Screen::Home, Mode::Moving) if live => {
-                if self.rear_ok() {
+                if self.rear_ok() && self.moving_keys_shown() {
+                    // The key row is where the low corner would be: the rear picture goes up,
+                    // as on the Stopped screen.
+                    VideoLayout::FrontRearHigh
+                } else if self.rear_ok() {
                     VideoLayout::FrontRear
                 } else {
                     VideoLayout::Front

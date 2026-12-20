@@ -81,6 +81,7 @@ pub fn entries() -> Vec<Entry> {
             cams: [R, R],
             night: false,
             note: None,
+            keys: None,
         }),
         black,
     );
@@ -91,6 +92,7 @@ pub fn entries() -> Vec<Entry> {
             cams: [Cam::Lowered, Cam::Lowered],
             night: true,
             note: Some(("REAR LOWERED TO 720p · HOT 79°".into(), dots::HEAT)),
+            keys: None,
         }),
         black,
     );
@@ -102,6 +104,7 @@ pub fn entries() -> Vec<Entry> {
             speed: Some("47".into()),
             unit: "KM/H".into(),
             note: None,
+            keys: None,
         }),
         black,
     );
@@ -112,6 +115,7 @@ pub fn entries() -> Vec<Entry> {
             cams: [R, R],
             speed: Some(("47".into(), "KM/H".into())),
             rear: true,
+            keys: None,
         }),
         clear,
     );

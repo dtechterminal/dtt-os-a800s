@@ -375,6 +375,42 @@ impl DrivingView {
     }
 }
 
+/// Whether the driving views show the four key labels (owner, 20 Dec 2026: "the menu buttons
+/// should usually hide when the car is moving; give this option in the app"). Set from the app
+/// (camweb's `driving_keys`, through the shell socket); the camera's menus do not offer it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DrivingKeys {
+    /// No key labels while moving (default: what the camera did before).
+    #[default]
+    Hidden,
+    /// The key row of the Stopped screen, with what each key does while moving (every key
+    /// saves the moment).
+    Shown,
+}
+
+impl DrivingKeys {
+    /// Its value in `/data/shell.json` and on the shell socket.
+    pub fn name(self) -> &'static str {
+        match self {
+            DrivingKeys::Hidden => "hidden",
+            DrivingKeys::Shown => "shown",
+        }
+    }
+}
+
+impl DrivingView {
+    /// Its value in `/data/shell.json` and on the shell socket.
+    pub fn name(self) -> &'static str {
+        match self {
+            DrivingView::Live => "live",
+            DrivingView::Speed => "speed",
+            DrivingView::Clock => "clock",
+            DrivingView::Off => "off",
+        }
+    }
+}
+
 /// Speed unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -391,6 +427,8 @@ pub enum SpeedUnit {
 pub struct Settings {
     /// While moving (Two dots; UI-4).
     pub driving_view: DrivingView,
+    /// Key labels while moving (hidden by default).
+    pub driving_keys: DrivingKeys,
     /// Screen off after this many seconds without a key press while driving (0 = never).
     pub screen_off_s: u32,
     /// Speed unit.
@@ -411,6 +449,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             driving_view: DrivingView::Live,
+            driving_keys: DrivingKeys::Hidden,
             screen_off_s: 0,
             speed_unit: SpeedUnit::Kmh,
             forget_all_hold: false,
@@ -582,5 +621,30 @@ mod tests {
         let clock: Settings = serde_json::from_str(r#"{"driving_view":"clock"}"#).unwrap();
         assert_eq!(clock.driving_view, DrivingView::Clock);
         assert!(!partial.forget_all_hold);
+    }
+
+    #[test]
+    fn driving_keys_default_load_and_save() {
+        // Hidden by default, and in files from before the setting.
+        assert_eq!(Settings::default().driving_keys, DrivingKeys::Hidden);
+        let old: Settings = serde_json::from_str(r#"{"driving_view":"clock"}"#).unwrap();
+        assert_eq!(old.driving_keys, DrivingKeys::Hidden);
+        let dir = std::env::temp_dir().join(format!("shell-model-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("shell.json");
+        let s = Settings {
+            driving_keys: DrivingKeys::Shown,
+            ..Settings::default()
+        };
+        s.save(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains(r#""driving_keys": "shown""#), "{text}");
+        assert_eq!(Settings::load(&p), s);
+        // An unknown value makes the file unreadable as a whole: defaults, as for any damage.
+        std::fs::write(&p, r#"{"driving_keys":"sometimes"}"#).unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+        assert_eq!(DrivingKeys::Shown.name(), "shown");
+        assert_eq!(DrivingView::Off.name(), "off");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
