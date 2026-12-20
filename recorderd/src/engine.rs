@@ -1877,6 +1877,16 @@ impl Engine {
         }
     }
 
+    /// The screen's video layer for `status` (not an API.md section): the layout the shell
+    /// asked for and, when recorderd drives the display, the path's state and its last stall
+    /// (CAMERA-ISSUES R18).
+    pub fn display_status(&self) -> Value {
+        json!({
+            "layout": self.video_layout,
+            "out": self.video_out.as_ref().and_then(|o| o.health()),
+        })
+    }
+
     /// The sections recorderd owns: `recording`, `cameras`, `sd`, `gps`, `power` (acc and
     /// parking only; battery and source come from powerd).
     pub fn status(&mut self) -> Status {
@@ -2002,7 +2012,7 @@ impl Engine {
         match c {
             Command::Status => {
                 let st = self.status();
-                ok(json!({"status": st}))
+                ok(json!({"status": st, "display": self.display_status()}))
             }
             Command::Mark {
                 at,

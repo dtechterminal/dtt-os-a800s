@@ -17,6 +17,7 @@ use dtt_core::media::Camera;
 
 #[cfg(unix)]
 pub mod devices;
+pub mod panel;
 pub mod sim;
 
 #[cfg(feature = "sigmastar")]
@@ -451,6 +452,10 @@ pub enum VideoLayout {
 pub trait VideoOut: Send {
     /// Shows `layout`.
     fn show(&mut self, layout: VideoLayout) -> io::Result<()>;
+    /// The video path's state for `status` (preview, stalls); `None` if not known.
+    fn health(&self) -> Option<panel::DisplayHealth> {
+        None
+    }
 }
 
 /// The speaker (SigmaStar MI_AO and the amplifier; tests use a recorder of the calls).

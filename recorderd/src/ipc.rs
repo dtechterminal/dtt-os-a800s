@@ -325,7 +325,7 @@ fn serve_lines(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
                 if r.get("error").is_some() {
                     line_reply(&r)
                 } else {
-                    json!({"ok": true, "data": owned_sections(&r["status"])})
+                    json!({"ok": true, "data": owned_sections(&r["status"]), "display": r["display"]})
                 }
             }
             ("subscribe", "") => return subscribe_lines(conn, ctx),

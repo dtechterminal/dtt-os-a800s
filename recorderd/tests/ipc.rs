@@ -329,6 +329,21 @@ fn line_mode_for_shell() {
     assert_eq!(call("mic off")["ok"], true);
     assert_eq!(call("video front+rear")["ok"], true);
     assert_eq!(call("video off")["ok"], true);
+    // The video layer's state is in `status` beside the sections (CAMERA-ISSUES R18).
+    let st = call("status");
+    assert_eq!(st["display"]["layout"], "off", "{st}");
+    assert!(st["display"]["out"].is_null(), "{st}");
+    *video.health.lock().unwrap() = Some(recorderd::hal::panel::DisplayHealth {
+        running: true,
+        preview: "running",
+        preview_error: None,
+        stall: None,
+        stalls: 2,
+        restart_reports: 0,
+    });
+    let st = call("status");
+    assert_eq!(st["display"]["out"]["stalls"], 2, "{st}");
+    assert_eq!(st["display"]["out"]["preview"], "running", "{st}");
     let r = call("video sideways");
     assert_eq!(
         (r["ok"].clone(), r["error"].clone()),
