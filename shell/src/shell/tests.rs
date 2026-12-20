@@ -694,6 +694,42 @@ fn switch_boot_without_a_display_is_opaque_and_says_recording() {
     assert!(!has(&s, "TEST RUNNING"));
 }
 
+/// A switch boot whose display stalls while it shows the picture (car test boot 139,
+/// CAMERA-ISSUES R18): recorderd then refuses a picture; at the next supervisor poll the shell
+/// notices, goes opaque and asks for `off`, and the menu still opens and closes.
+#[test]
+fn switch_boot_display_stall_goes_opaque_and_the_menu_works() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    let services =
+        json!([{"name": "recorderd", "state": "running"}, {"name": "ui", "state": "running"}]);
+    supervisor(&mut s, services.clone(), Some(60));
+    assert_eq!(s.shell.mode(), Mode::Stopped);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRearHigh);
+    assert_eq!(
+        s.shell.build().1,
+        Rgba::CLEAR,
+        "see-through over the picture"
+    );
+    // The display stalls: recorderd answers `video …` with an error from now on.
+    s.fakes.borrow_mut().no_display = true;
+    supervisor(&mut s, services.clone(), Some(63));
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    assert_eq!(s.shell.build().1, dots::GROUND, "opaque");
+    assert!(has(&s, "RECORDING · NO LIVE PICTURE"), "{:?}", texts(&s));
+    // The menu opens and closes as ever.
+    press(&mut s, Key::K4);
+    assert_eq!(*s.shell.screen(), Screen::Menu(Menu::Root));
+    press(&mut s, Key::K4);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    // Polls go on without asking again for a picture.
+    let n = s.fakes.borrow().commands.len();
+    supervisor(&mut s, services, Some(66));
+    let fresh = s.fakes.borrow().commands[n..].to_vec();
+    assert!(!fresh.iter().any(|c| c.contains("video")), "{fresh:?}");
+}
+
 /// A recorder switch boot: camweb answers with recorderd's settings, so the menus read and set
 /// recorderd's ids (clip length in seconds, the burn-in switches), applied at once (no "at next
 /// start"), never cardv's.

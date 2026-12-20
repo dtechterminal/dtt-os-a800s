@@ -186,7 +186,7 @@ impl Backend {
         };
         // The screen after the pipelines: the preview reads VPE port 1.
         let display = if cfg.display {
-            match display::Display::start(a) {
+            match display::start(a) {
                 Ok(d) => Some(Arc::new(Mutex::new(d))),
                 Err(e) => {
                     eprintln!("recorderd: display unavailable: {e}");
@@ -316,7 +316,7 @@ impl Backend {
     pub fn video_out(&self) -> Option<Box<dyn crate::hal::VideoOut>> {
         self.display
             .clone()
-            .map(|d| Box::new(display::DisplayOut(d)) as Box<dyn crate::hal::VideoOut>)
+            .map(|d| Box::new(crate::hal::panel::PanelOut(d)) as Box<dyn crate::hal::VideoOut>)
     }
 
     /// The engine's encoder control.

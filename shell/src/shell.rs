@@ -826,7 +826,38 @@ impl Shell {
             ));
         }
         self.recorder = info;
+        self.recheck_picture();
         self.render();
+    }
+
+    /// A switch boot showing a picture asks recorderd for it again at each supervisor poll
+    /// (quietly; recorderd makes no MI call for it). recorderd refuses a picture while its
+    /// display reports a stall or has lost the preview (CAMERA-ISSUES R18); the views then go
+    /// opaque, so the shell stays readable over a frozen picture and the menus keep working.
+    fn recheck_picture(&mut self) {
+        let Some(v) = self.video else { return };
+        if !self.recorder.switch_boot
+            || self.picture_failed
+            || !self.video_ok
+            || !self.screen_on
+            || v == VideoLayout::Off
+        {
+            return;
+        }
+        // Only recorderd's own refusal counts: a slow or lost reply (socket timeout) is tried
+        // again at the next poll rather than taking the picture away for the rest of the boot.
+        if let Ok(r) = self.ctl.send(Service::Recorderd, v.cmd())
+            && r["ok"] != true
+        {
+            self.note(format!(
+                "live picture: recorderd answered {} ({}) to {:?}; opaque views",
+                r["error"].as_str().unwrap_or("refused"),
+                r["message"].as_str().unwrap_or(""),
+                v.cmd()
+            ));
+            self.picture_failed = true;
+            // `render` asks for `off` now that the views are opaque.
+        }
     }
 
     /// A live Performance sample from perfd's feed. On the Live, Test and Laps views the speed
