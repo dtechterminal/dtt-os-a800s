@@ -784,7 +784,7 @@ The updater design (PLAN §5: Ed25519-signed manifest, anti-rollback counter, zs
                  "compression": "zstd", "delta": {"from_sha256": "…", "algo": "zstd-patch"}}]}
 ```
 
-The manifest is signed with Ed25519 over its exact bytes by the owner's offline release key. The public key is built into the updater. It is not the device key, and never anything of 70mai's (D9). The container (how manifest, signature and payloads are laid out) belongs to the updater.
+The manifest is signed with Ed25519 by the release key (over a fixed message that binds its exact bytes; updater/README.md "Package format"). The release workflow signs in CI (DECISIONS D22). The public key is built into the updater (`updater/keys/release-pubkeys.txt`). Releases are published on GitHub with a `release.json` index that names the package, its SHA-256 (the upload id) and its counter; the app downloads the package from there and uploads it here (RELEASING.md "How the app finds releases"). It is not the device key, and never anything of 70mai's (D9). The container (how manifest, signature and payloads are laid out) belongs to the updater.
 
 The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bootloader) is not part of v1. SD-card recovery stays a manual, last-resort path (PLAN §8).
 

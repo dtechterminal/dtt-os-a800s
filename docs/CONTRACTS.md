@@ -80,7 +80,7 @@ Names every component and the app agree on. Change them here first. The API that
 |---|---|---|
 | Device key | Ed25519, generated on the camera at first boot, never exported; signs Incident manifests. Public key delivered in the pairing bundle | recorderd, camweb, core |
 | Key ids (device and release) | First 8 bytes of SHA-256(public key), as 16 lowercase hex characters | recorderd, updater, core |
-| Release key | Ed25519, held offline by the owner; signs `dtt-update-manifest-v1`. Public key built into the updater | updater |
+| Release key | Ed25519; signs `dtt-update-manifest-v1` (and SD sets). Seed in the GitHub secret `DTT_RELEASE_KEY`, used by the release workflow (DECISIONS D22); public key committed in `updater/keys/release-pubkeys.txt` and built into the updater | updater |
 | Format names | `dtt-incident-manifest-v1`, `dtt-incident-pack-v1`, `dtt-update-manifest-v1` | recorderd, updater, core, app |
 | Update signature | Ed25519 (`verify_strict`) over `"dtt-update-manifest-v1\0" ‖ SHA-512(manifest bytes)` (87 bytes); container `DTTUPD01` (updater/README.md "Package format") | updater |
 

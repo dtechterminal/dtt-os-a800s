@@ -11,7 +11,9 @@ Docker is required; nothing else is needed on the host. Tested on macOS arm64 (D
 ```sh
 os/build.sh                      # cargo-builds our ARMv7 binaries, then Buildroot in Docker
 DTT_SKIP_CARGO=1 os/build.sh     # reuse os/out/bins
-DTT_RELEASE_VERSION=1.2.0 DTT_RELEASE_COUNTER=42 os/build.sh   # release identity (/etc/dtt/release.json)
+DTT_RELEASE_VERSION=1.2.0 DTT_RELEASE_COUNTER=10200 os/build.sh   # release identity (/etc/dtt/release.json)
+DTT_RELEASE_BUILD=1 DTT_RELEASE_VERSION=1.2.0 DTT_RELEASE_COUNTER=10200 os/build.sh   # release image (below)
+DTT_BR_DIR=/abs/dir os/build.sh  # Buildroot tree in a host directory instead of a volume (Linux; CI)
 DTT_REQUIRE_ALL=n os/build.sh    # allow a missing binary (layout tests only; never a release)
 DTT_DEBUG_SDLOG=1 os/build.sh    # debug image: boot log on the SD card (below; never a release)
 ```
@@ -32,6 +34,19 @@ Output in `os/out/` (git-ignored):
 - `legal-manifest.csv` and `legal-host-manifest.csv`
 
 The build fails if the image is over the slot maximum. It also fails if `post-build.sh` finds anything that must be gone (below).
+
+### Release image
+
+Only the release workflow (RELEASING.md) builds the images that are published, with `DTT_RELEASE_BUILD=1`. Lab and debug images are never released:
+
+| | Lab / debug image | Release image |
+|---|---|---|
+| Switches | `DTT_DEBUG_SDLOG=1`, `DTT_DEBUG_LAB_DIR`, `DTT_LAB_*` | none: `build.sh` refuses each of them, `DTT_SKIP_CARGO`, `DTT_REQUIRE_ALL=n` and `DTT_RELEASE_PUBKEYS` (a test key) |
+| SSH | dropbear, key login, the lab key | none: `post-build.sh` removes dropbear, its keys and the lab files from every non-lab build and fails if any SSH server, host key or SSH configuration is left |
+| Identity | `0.0.0-dev`, counter 0 | `DTT_RELEASE_VERSION` X.Y.Z and `DTT_RELEASE_COUNTER` ≥ 1 (required), from the tag |
+| Release key | committed key, or a test key via `DTT_RELEASE_PUBKEYS` | the committed key (`updater/keys/release-pubkeys.txt`) |
+
+Before signing, `tools/release/check-slot.py slot.img VERSION COUNTER` unpacks the image and checks it again: no dropbear, SSH key or configuration, lab or SD-log file, no lab or SD-log line in `inittab` or `services.toml`, the exact `/etc/dtt/release.json`, zero padding only, and the stock `bootcmd` read limit. In CI the Buildroot tree is a host directory (`DTT_BR_DIR`), so its `dl/` downloads can be cached; nothing compiled is reused between releases. A first build on a GitHub runner (4 vCPU) is expected to take about an hour.
 
 ## What is in the image
 
@@ -249,7 +264,7 @@ Non-copyleft:
 | iw | ISC |
 | our binaries | no licence file yet |
 
-Releases must ship or offer the corresponding source of the GPL and LGPL packages. `make legal-info` collects it under `output/legal-info/sources/` in the build volume. The vendor files (stock kernel, glibc, vendor libraries) are not in our image; they stay on the owner's camera.
+Releases must ship or offer the corresponding source of the GPL and LGPL packages. `make legal-info` collects it under `output/legal-info/sources/` in the build volume. The release workflow publishes `legal-manifest.csv` with each release (`dtt-os-X.Y.Z-legal-manifest.csv`) but not the sources yet: open before the repository is public (attach the GPL/LGPL source archives, or a written offer). The vendor files (stock kernel, glibc, vendor libraries) are not in our image; they stay on the owner's camera.
 
 ## Files
 

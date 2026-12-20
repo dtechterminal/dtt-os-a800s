@@ -190,8 +190,9 @@ The wasm build (`web/`) and the command line also gave the same
 **The browser build (`web/`, crate dtt-fwpack-web).** `web/build.sh OUT` builds
 `fwpack.wasm` (release, about 560 KB, no imports but `env.dtt_progress`),
 `fwpack.json` (its SHA-256) and `release-keys.json` (the keys the site pins:
-`DTT_RELEASE_PUBKEYS`, as for the updater; none gives `[]` and the site says
-"Not available yet"); that folder is what `webflash/tools/build-site.sh
+`DTT_RELEASE_PUBKEYS`; none gives `[]` and the site says "Not available yet".
+The release key the updater trusts is in `updater/keys/release-pubkeys.txt`:
+`DTT_RELEASE_PUBKEYS=$(sed 's/#.*//' updater/keys/release-pubkeys.txt | xargs)`); that folder is what `webflash/tools/build-site.sh
 --dashcam DIR` takes. The module has a plain C ABI (`web/src/lib.rs`) and does
 no I/O. Its install call checks the set's signature against the pinned keys,
 every set file against the signed manifest, the stock file against the

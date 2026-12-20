@@ -1,0 +1,156 @@
+# Releasing DTT OS
+
+One GitHub release carries the camera update and both Android packages (DECISIONS D16). It is
+built, signed and published by `.github/workflows/release.yml` when a version tag is pushed;
+signing happens in CI with keys from the repository secrets (D22).
+
+## Cutting a release
+
+1. Everything for the release is merged into `api-core` and CI there is green.
+2. Pick the version: `X.Y.Z`, each part 0..99, greater than the last release (the workflow
+   refuses anything else). 0.0.N is reserved for dry runs; real releases start at 0.1.0.
+3. Tag the `api-core` commit with an **annotated** tag. Its message is the release notes. An
+   optional line `min-counter: N` sets the camera's anti-rollback floor (default: the release's
+   own counter).
+
+   ```sh
+   git switch api-core && git pull
+   git tag -a v1.2.0 -m "DTT OS 1.2.0
+
+   - What changed, for the owner."
+   git push origin v1.2.0
+   ```
+
+4. The workflow (about 75 minutes, most of it Buildroot) builds, signs, checks and publishes
+   the release with these assets:
+
+   | Asset | What |
+   |---|---|
+   | `dtt-os-1.2.0.dttpkg` | camera update package (slot image, signed, `dtt-update-manifest-v1`) |
+   | `dtt-a800s-full-1.2.0.apk`, `dtt-a800s-live-1.2.0.apk` | `dtt.a800s` and `dtt.a800s.live`, signed with dtt-release and the rotation lineage |
+   | `release.json` | the index the app reads ("How the app finds releases") |
+   | `dtt-os-1.2.0-slot.img` | the slot image inside the package (for `arm`, SD sets, inspection) |
+   | `dtt-os-1.2.0-sizes.txt`, `dtt-os-1.2.0-legal-manifest.csv` | image sizes; the Buildroot licence manifest |
+   | `SHA256SUMS` | all of the above |
+
+A failed run publishes nothing. Fix the cause, delete the tag (`git push origin :v1.2.0`,
+`git tag -d v1.2.0`), and tag again; nothing was released, so the version can be reused.
+
+### Dry run
+
+Actions → release → Run workflow, on any branch, version `0.0.N`. It runs every job with the
+real keys (so it also checks the secrets) and uploads everything as the artifact
+`release-dry-run` instead of publishing. Its counter (N) is below every real release, so a
+dry-run package can be installed on a lab camera and never blocks a real release.
+
+```sh
+gh workflow run release.yml --ref api-core -f version=0.0.1
+gh run watch "$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+gh run download <run-id> -n release-dry-run -D /tmp/dtt-dry-run
+```
+
+## Versions and the counter
+
+`tools/release/version.sh` turns the tag into the identity every part uses:
+
+| | Value for v1.2.0 |
+|---|---|
+| version (camera `release.json`, manifest, APK versionName) | `1.2.0` |
+| camera counter (anti-rollback, updater/README.md) | `10200` = X·10000 + Y·100 + Z |
+| APK versionCode | `10200` (same number) |
+| `min_counter` | `10200`, or the tag's `min-counter: N` |
+
+The counter grows with the version and needs no state in the repository. The workflow refuses a
+tag whose counter is not above every published release. A camera accepts a package only when
+its counter is above the installed one, and after confirming a slot raises its floor to
+`min_counter`, so it never goes back below it.
+
+## How the app finds releases
+
+The app asks GitHub for the latest release of `dtechterminal/dtt-os-a800s`
+(`GET https://api.github.com/repos/dtechterminal/dtt-os-a800s/releases/latest`), downloads its
+`release.json` asset and reads it:
+
+```json
+{"format":1,"tag":"v1.2.0","version":"1.2.0","published_at":"2026-12-20T12:00:00Z",
+ "app":[{"flavor":"full","package":"dtt.a800s","version_code":10200,"version_name":"1.2.0","asset":"dtt-a800s-full-1.2.0.apk","sha256":"<64 hex>","size":123,"cert_sha256":"<64 hex>"},
+        {"flavor":"live","package":"dtt.a800s.live","version_code":10200,"version_name":"1.2.0","asset":"dtt-a800s-live-1.2.0.apk","sha256":"<64 hex>","size":123,"cert_sha256":"<64 hex>"}],
+ "camera":{"version":"1.2.0","counter":10200,"min_counter":10200,"asset":"dtt-os-1.2.0.dttpkg","sha256":"<64 hex>","size":123,"release_key_id":"b5b793aaa3814bcc","scope":"reboot"}}
+```
+
+- One line, fields in this order, `format` 1 (a reader refuses other formats). `published_at` is
+  the time the workflow wrote the file, seconds before GitHub's own `published_at`.
+- `app`: always `full` then `live`, same versionCode and signer. `cert_sha256` is the SHA-256 of
+  the dtt-release signing certificate, so the app can check it against its own signer before
+  offering an update (Android refuses a mismatched update anyway).
+- `camera`: copied from the package's signed manifest after the camera's own checks
+  (`dtt-release release-index`); `sha256` is the package's, which is the upload id in
+  `PUT /api/v1/update/package/{sha256}` (API.md §11). `scope` is `reboot` for slot packages.
+  The app offers the update when `counter` is above the camera's `current.counter`.
+- Each asset's download URL is in the GitHub release's `assets[]` by name; the app checks
+  `size` and `sha256` before using a file.
+
+**While the repository is private** (until the owner's car test) the unauthenticated API
+returns 404 for it, so the app finds no release; install APKs by hand meanwhile. Nothing changes
+when the repository becomes public: the same URL then answers, and the workflow also starts
+attesting build provenance (it skips attestations on a private repository, which this plan
+does not support for them).
+
+`tools/release/check-release-json.py release.json DIR` checks a file and its assets against this
+format; the workflow runs it before publishing.
+
+## Signing
+
+### Camera packages
+
+Ed25519 key, public half in `updater/keys/release-pubkeys.txt` (key_id `b5b793aaa3814bcc`),
+built into every updater. The seed is the secret `DTT_RELEASE_KEY`, exactly the file
+`dtt-release keygen` writes (64 hex and a newline). The owner keeps the offline backup in
+`~/a800s-dtt-build/release-keys/`; it is never in the repository. `tools/release/package-camera.sh`
+signs, refuses a key that is not in the committed list, and verifies the package. See
+updater/README.md "Release and signing", including signing offline instead.
+
+### Android signing
+
+The owner's installed apps are signed with the Android debug certificate
+(`df79e1a7…831931`). Release APKs are signed with the dtt-release key (PKCS12, EC P-256, secret
+`ANDROID_RELEASE_KEYSTORE_B64`, password `ANDROID_RELEASE_KEYSTORE_PASS`) and carry the
+apksigner rotation lineage debug → dtt-release (`ANDROID_SIGNING_LINEAGE_B64`), so Android
+accepts them as updates of the debug-signed installs. `tools/release/sign-apk.sh` signs with
+APK Signature Scheme v3 only (minSdk 29, so v3 covers every supported device and the old key is
+not needed), `--rotation-min-sdk-version 28`, then checks that v3 verifies, that the lineage in
+the APK runs from the debug certificate to the signer, and the package name and versions.
+`tools/release/android-signing.conf` holds both certificate digests; pin
+`RELEASE_CERT_SHA256` there after the first dry run (the `cert_sha256=` in its log or
+`release.json`), and every later signer must match it.
+
+## Rotating keys
+
+**Camera release key** (planned, or after a leak):
+
+1. `dtt-release keygen --out new.key` offline; keep a backup next to the old one.
+2. Add the new public key to `updater/keys/release-pubkeys.txt` (both keys listed) and release
+   normally, still signed with the old key (`DTT_RELEASE_KEY` unchanged). Cameras that install it
+   trust both keys.
+3. Replace the secret: `gh secret set DTT_RELEASE_KEY < new.key`. Remove the old public key from
+   the file and release again, now signed with the new key. Cameras that skipped step 2 must
+   install that release first (the app can only push packages a camera trusts).
+4. After a leak, raise the floor in step 3 (`min-counter:` equal to its counter) so nothing
+   signed with the old key before can come back.
+
+**Android key.** Make a new PKCS12 key, extend the lineage (`apksigner rotate --in lineage
+--out lineage2 --old-signer --ks old.p12 --new-signer --ks new.p12`), replace the three
+Android secrets, update `RELEASE_CERT_SHA256`, and release. The lineage must keep the debug
+certificate as its first entry while any debug-signed install is still in use.
+
+## Testing the pipeline
+
+```sh
+tools/release/test.sh            # version scheme, slot checks, package-camera.sh, release.json
+APK=app/phone/build/outputs/apk/live/release/phone-live-release-unsigned.apk \
+  BUILD_TOOLS=$ANDROID_HOME/build-tools/37.0.0 tools/release/test.sh   # + sign-apk.sh
+cargo test -p dtt-release        # CLI round trip and the release.json shape
+```
+
+All of them use throwaway keys made in a temp directory. CI runs `tools/release/test.sh` in the
+rust workflow and at the start of every release.

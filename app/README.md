@@ -46,8 +46,26 @@ cd app
 (`dtt.a800s`) and `phone/build/outputs/apk/live/debug/phone-live-debug.apk` (`dtt.a800s.live`,
 see "Android Auto"). `testDebugUnitTest` in `:phone` is an alias for `testFullDebugUnitTest`
 (the live flavour is the same code, so its unit tests are off), and `lint` also lints the live
-flavour. There is no CI workflow in the repository yet; a release job should build and attach
-both APKs.
+flavour. CI (`.github/workflows/android.yml`) runs exactly that on every push to main and pull
+request; releases are built by `.github/workflows/release.yml` ("Release builds" below).
+
+### Release builds
+
+```sh
+./gradlew :phone:assembleFullRelease :phone:assembleLiveRelease \
+    -Pdtt.camera=core -Pdtt.versionCode=10200 -Pdtt.versionName=1.2.0
+```
+
+Release APKs always use the real camera path (`-Pdtt.camera=core`), R8 and resource shrinking.
+`dtt.versionCode` and `dtt.versionName` come from the release tag (`vX.Y.Z` → versionCode
+X·10000 + Y·100 + Z; without them a build is 1 / 0.1.0). Gradle leaves them unsigned
+(`phone-<flavour>-release-unsigned.apk`); the release workflow signs both with
+`tools/release/sign-apk.sh`: the dtt-release key (GitHub secret) with APK Signature Scheme v3
+and the rotation lineage from the Android debug certificate, so a release installs over the
+debug-signed `dtt.a800s` and `dtt.a800s.live` already on a phone, keeping their data. Both
+flavours get the same signer (the live app's bridge needs it). The release assets are
+`dtt-a800s-full-X.Y.Z.apk` and `dtt-a800s-live-X.Y.Z.apk`. RELEASING.md has the whole flow,
+including the `release.json` the Update screen reads.
 
 The build needs `../core/android/` (git-ignored): the UniFFI Kotlin bindings and
 `libdtt_core.so` for arm64-v8a, armeabi-v7a and x86_64. Nothing from there is copied into
@@ -732,15 +750,16 @@ with a full-screen Activity, built with and without `distractionOptimized`:
 ### Distribution and set-up
 
 **D16: GitHub only, never Play.** Each GitHub release carries both APKs, `dtt.a800s` and
-`dtt.a800s.live`, signed with the same key; install both from the same release (a mismatched pair
+`dtt.a800s.live`, signed with the same key (dtt-release, D22), and `release.json`, which names them
+and the camera package (RELEASING.md "How the app finds releases"); install both from the same release (a mismatched pair
 can't talk, and the car screen says so). In a real car, Android Auto shows sideloaded apps only
 when Android records them as installed from Play (or with Android Auto's developer setting
 **Unknown sources**). Each user re-records the installer once per APK, for example with
 UnknownAuto, or from a computer:
 
 ```sh
-adb install -r -i com.android.vending phone-full-release.apk
-adb install -r -i com.android.vending phone-live-release.apk
+adb install -r -i com.android.vending dtt-a800s-full-1.2.0.apk
+adb install -r -i com.android.vending dtt-a800s-live-1.2.0.apk
 ```
 
 **Connection.** The live app's session and the media service are connect triggers (PLAN §6,

@@ -24,8 +24,10 @@ android {
         minSdk = libs.versions.minSdk.get().toInt() // WifiNetworkSpecifier is API 29
         // Must stay >= 31: AOSP only grants a local-only secondary STA (STA+STA) to apps targeting S+.
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
+        // Release builds take both from the tag: -Pdtt.versionCode=10200 -Pdtt.versionName=1.2.0
+        // (tools/release/version.sh, RELEASING.md). Local and CI debug builds keep 1 / 0.1.0.
+        versionCode = providers.gradleProperty("dtt.versionCode").map(String::toInt).getOrElse(1)
+        versionName = providers.gradleProperty("dtt.versionName").getOrElse("0.1.0")
         buildConfigField("String", "CAMERA_BACKEND", "\"$cameraBackend\"")
         buildConfigField("String", "MAPLIBRE_VERSION", "\"${libs.versions.maplibre.get()}\"")
         // Only the ABIs dtt-core is built for (core/README.md); JNA ships more, which would load

@@ -53,6 +53,8 @@ jobs:
       - run: cargo test --locked --workspace
       # The boot-chain refusal tests by name, so a rename cannot drop them silently.
       - run: cargo test --locked -p dtt-updater --test boot_chain
+      # The release scripts with throwaway keys (RELEASING.md "Testing the pipeline").
+      - run: sh tools/release/test.sh
 
   deny:
     runs-on: ubuntu-24.04
