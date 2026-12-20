@@ -38,10 +38,23 @@ A failed run publishes nothing. Fix the cause, delete the tag (`git push origin 
 
 ### Dry run
 
-Actions → release → Run workflow, on any branch, version `0.0.N`. It runs every job with the
+Actions → release → Run workflow, on `api-core` only (the workflow refuses any other ref, since
+a dry run signs with the real keys), version `0.0.N`. It runs every job with the
 real keys (so it also checks the secrets) and uploads everything as the artifact
-`release-dry-run` instead of publishing. Its counter (N) is below every real release, so a
-dry-run package can be installed on a lab camera and never blocks a real release.
+`release-dry-run` instead of publishing (kept 14 days; the signed intermediates 7). Its counter
+(N) is below every real release, so a dry-run package can be installed on a lab camera and never
+blocks a real release. Once the repository is public, workflow artifacts can be downloaded by
+anyone signed in to GitHub, so a dry-run package is installable on any camera still below
+counter N (a freshly armed lab camera has counter 0).
+
+### The `release` environment
+
+The two signing jobs (`camera`, `android`) run in the GitHub environment `release`. In the
+repository settings, give it: deployment branches and tags limited to `api-core` and tags `v*`,
+the owner as required reviewer, and the four signing secrets (`DTT_RELEASE_KEY`,
+`ANDROID_RELEASE_KEYSTORE_B64`, `ANDROID_RELEASE_KEYSTORE_PASS`, `ANDROID_SIGNING_LINEAGE_B64`)
+as environment secrets instead of repository secrets. Until that is done the jobs still read the
+repository secrets.
 
 ```sh
 gh workflow run release.yml --ref api-core -f version=0.0.1

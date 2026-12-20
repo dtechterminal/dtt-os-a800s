@@ -6,7 +6,11 @@
 # release.json and publishes the GitHub release the app reads.
 # workflow_dispatch is a dry run: the same jobs with version 0.0.N (a counter no real release
 # uses), everything signed and checked, uploaded as the workflow artifact `release-dry-run`;
-# no tag, no release.
+# no tag, no release. Dry runs sign with the real keys, so they run only from RELEASE_BRANCH.
+#
+# The signing jobs (camera, android) use the `release` environment: protect it in the
+# repository settings (deployment branches and tags: api-core and v*, required reviewer: the
+# owner) and keep the four signing secrets as environment secrets there (RELEASING.md).
 #
 # Secrets (never printed; each goes only to the step that needs it, on stdin or env):
 #   DTT_RELEASE_KEY                  camera release key seed (dtt-release keygen output)
@@ -91,6 +95,9 @@ jobs:
             # Optional "min-counter: N" line in the tag message; default: the counter itself.
             MIN=$(sed -n 's/^min-counter: *\([0-9][0-9]*\) *$/\1/p' tag-message.txt | tail -n1)
           else
+            # Dry runs sign with the real keys: only from the release branch, never another ref.
+            [ "$GITHUB_REF" = "refs/heads/$RELEASE_BRANCH" ] ||
+              { echo "::error::dry runs run only on $RELEASE_BRANCH (this run: $GITHUB_REF)"; exit 1; }
             sh tools/release/version.sh --dry-run "$INPUT_VERSION" > id.txt
             DRY=true
             MIN=
@@ -120,6 +127,7 @@ jobs:
     needs: meta
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    environment: release
     permissions:
       contents: read
       id-token: write      # Sigstore certificate for the attestation (public repository only)
@@ -200,11 +208,13 @@ jobs:
           name: camera
           path: dist/
           if-no-files-found: error
+          retention-days: 7
 
   android:
     needs: meta
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    environment: release
     permissions:
       contents: read
       id-token: write
@@ -275,6 +285,7 @@ jobs:
           name: android
           path: dist/
           if-no-files-found: error
+          retention-days: 7
 
   release:
     needs: [meta, camera, android]
@@ -340,6 +351,7 @@ jobs:
             dist/
             notes.md
           if-no-files-found: error
+          retention-days: 14
       - name: Publish the release
         if: ${{ needs.meta.outputs.dry_run == 'false' }}
         env:
