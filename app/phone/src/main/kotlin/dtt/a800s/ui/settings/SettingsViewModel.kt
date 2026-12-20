@@ -16,10 +16,13 @@ import dtt.a800s.connection.AssociationTarget
 import dtt.a800s.connection.CameraLink
 import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
+import dtt.a800s.connection.CarPresence
+import dtt.a800s.connection.NoCarPresence
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
 import dtt.a800s.connection.LinkException
+import dtt.a800s.data.CarDevice
 import dtt.a800s.data.PairedCamera
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
@@ -51,6 +54,12 @@ data class SettingsUi(
     val carStartMissing: Boolean = false,
     /** The CDM chooser for [carStartMissing] is up. */
     val carStartAsking: Boolean = false,
+    /** "Choose your car's Bluetooth" is offered (Android 13+ with Companion Device Manager). */
+    val carChoiceSupported: Boolean = false,
+    /** The car chosen for the car trigger, or null: any car kit's Bluetooth counts (UI-6). */
+    val car: CarDevice? = null,
+    /** Android's chooser for the car is up. */
+    val carChoosing: Boolean = false,
     /** The camera link is up (the board's Connected badge). */
     val connected: Boolean = false,
     /** Not connected (A35): why, and the button that helps; null while connected or first connecting. */
@@ -67,8 +76,9 @@ class SettingsViewModel(
     val prefs: Prefs,
     private val store: PairingStore,
     private val link: CameraLink,
+    private val carPresence: CarPresence = NoCarPresence(prefs),
 ) : ViewModel() {
-    private val _ui = MutableStateFlow(SettingsUi())
+    private val _ui = MutableStateFlow(SettingsUi(carChoiceSupported = carPresence.supported))
     val ui: StateFlow<SettingsUi> = _ui.asStateFlow()
 
     /** The CDM chooser bridge for "Let the car start the connection"; survives rotation here. */
@@ -82,6 +92,7 @@ class SettingsViewModel(
             }
         }
         viewModelScope.launch { session.features.collect { f -> _ui.update { it.copy(features = f) } } }
+        viewModelScope.launch { carPresence.car.collect { c -> _ui.update { it.copy(car = c) } } }
         viewModelScope.launch {
             session.paired.collect { p -> _ui.update { it.copy(cameraName = p?.name, carStartMissing = carStartMissing(p)) } }
         }
@@ -173,7 +184,44 @@ class SettingsViewModel(
     private fun carStartMissing(p: PairedCamera?): Boolean = p != null && !link.hasAssociation(p.bssid)
 
     /** The user can remove the association in Android's settings, so Settings checks again on resume. */
-    fun refreshCarStart() = _ui.update { it.copy(carStartMissing = carStartMissing(session.paired.value)) }
+    fun refreshCarStart() {
+        _ui.update { it.copy(carStartMissing = carStartMissing(session.paired.value)) }
+        carPresence.refresh()
+    }
+
+    /**
+     * "Choose your car's Bluetooth" (UI-6): Android's chooser lists the phone's Bluetooth devices;
+     * the one picked gets an association of its own, and from then on only that car starts the
+     * connection. The camera's association is not touched.
+     */
+    fun chooseCar() {
+        if (_ui.value.carChoosing || !carPresence.supported) return
+        _ui.update { it.copy(carChoosing = true, message = null) }
+        viewModelScope.launch {
+            val message = try {
+                val c = carPresence.choose(associationUi)
+                "Done. The connection starts when ${c.name} connects."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LinkException) {
+                when (e.reason) {
+                    LinkException.Reason.CANCELLED -> "No car chosen."
+                    LinkException.Reason.NOT_FOUND -> "No Bluetooth device found. Turn Bluetooth and the car on, then try again."
+                    else -> e.message ?: e.reason.name
+                }
+            } catch (e: Exception) {
+                "Android couldn't ask (${e.message ?: e.javaClass.simpleName})."
+            }
+            _ui.update { it.copy(carChoosing = false, message = message) }
+        }
+    }
+
+    /** Forgets the chosen car (its association only); any car kit's Bluetooth counts again. */
+    fun removeCar() {
+        val c = _ui.value.car ?: return
+        carPresence.remove()
+        _ui.update { it.copy(message = "${c.name} removed. Any car's Bluetooth starts the connection again.") }
+    }
 
     /**
      * UI-6, for phones paired before pairing kept the association, or whose association was

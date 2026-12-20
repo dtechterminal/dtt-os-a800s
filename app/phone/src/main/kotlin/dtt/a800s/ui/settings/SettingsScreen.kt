@@ -110,6 +110,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
     var choosing by remember { mutableStateOf<SettingSpec?>(null) }
     var confirm by remember { mutableStateOf<CameraAction?>(null) }
     var unpair by remember { mutableStateOf(false) }
+    var removingCar by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var picture by remember { mutableStateOf(MediaPicture.current(context)) }
     var choosingPicture by remember { mutableStateOf(false) }
@@ -137,6 +138,17 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
     // The phone's own connection rows; the board puts them at the top of "Connections".
     val phoneConnections: List<Item> = buildList {
         add(Item.Toggle(BoardIcons.Car, "Connect when the car connects", "Car Bluetooth or Android Auto", car, onChange = connectWithCar))
+        // UI-6, Android 13+: one chosen car (its own CDM association) instead of any car kit.
+        if (car && ui.carChoiceSupported) {
+            val chosen = ui.car
+            add(
+                if (chosen == null) Item.Nav(
+                    BoardIcons.Car, "Choose your car's Bluetooth",
+                    if (ui.carChoosing) "Waiting for Android…" else "Only that car starts the connection. Android asks you once.",
+                ) { vm.chooseCar() }
+                else Item.Nav(BoardIcons.Car, "Car: ${chosen.name}", "Starts the connection when it connects. Tap to remove.") { removingCar = true },
+            )
+        }
         if (car && ui.carStartMissing) {
             // Without a CDM association Android blocks the car triggers' background start.
             add(
@@ -322,6 +334,15 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
                 }) { Text(if (a == CameraAction.FORMAT_SD) "Format" else "Reset") }
             },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+        )
+    }
+    if (removingCar) {
+        AlertDialog(
+            onDismissRequest = { removingCar = false },
+            title = { Text("Remove ${ui.car?.name ?: "the car"}?") },
+            text = { Text("Any car's Bluetooth starts the connection again. The camera stays paired.") },
+            confirmButton = { TextButton(onClick = { removingCar = false; vm.removeCar() }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { removingCar = false }) { Text("Cancel") } },
         )
     }
     if (unpair) {

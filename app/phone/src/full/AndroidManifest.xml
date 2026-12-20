@@ -28,6 +28,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- With a CDM association, lets car Bluetooth and Android Auto start the service from the background. -->
     <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <!-- "Choose your car's Bluetooth" (UI-6, Android 13+): Android tells CarPresenceService when
+         the chosen car connects. A normal permission. -->
+    <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" />
+    <!-- The link notification as a Live Update (Android 16 QPR1+, Notifications.link). Not a
+         runtime permission; the user can still turn Live Updates off for the app. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <!-- Car Bluetooth trigger: the device class of the car kit (runtime "Nearby devices" on 12+). -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -66,6 +72,25 @@
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
         </service>
+
+        <!-- The chosen car's presence (UI-6): bound by Android while that car is connected. Enabled
+             on Android 13+ only (res/values-v33/bools.xml); BIND_COMPANION_DEVICE_SERVICE keeps
+             other apps out. -->
+        <service
+            android:name=".connection.CarPresenceService"
+            android:enabled="@bool/car_presence"
+            android:exported="true"
+            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE"
+            tools:targetApi="33">
+            <intent-filter>
+                <action android:name="android.companion.CompanionDeviceService" />
+            </intent-filter>
+        </service>
+
+        <!-- The link notification swiped away: not promoted to a Live Update again (Notifications). -->
+        <receiver
+            android:name=".connection.LinkDismissReceiver"
+            android:exported="false" />
 
         <!-- System broadcast; the receiver checks the action, the setting and the device class. -->
         <receiver

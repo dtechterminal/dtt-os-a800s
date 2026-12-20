@@ -25,7 +25,17 @@ interface Prefs {
     fun setMapTiles(on: Boolean)
     fun setLastSeen(ms: Long, summary: String?)
     fun setVoice(followApp: Boolean, choice: String?)
+
+    /**
+     * The car's Bluetooth the owner chose for the car trigger (a CDM association of its own,
+     * separate from the camera's), or null: then any car kit's Bluetooth counts (UI-6).
+     */
+    val carDevice: StateFlow<CarDevice?>
+    fun setCarDevice(car: CarDevice?)
 }
+
+/** A chosen car: its CDM association id, Bluetooth address and the name Android showed. */
+data class CarDevice(val associationId: Int, val address: String, val name: String)
 
 class InMemoryPrefs : Prefs {
     override val darkTheme = MutableStateFlow(true)
@@ -40,6 +50,8 @@ class InMemoryPrefs : Prefs {
     override fun setConnectWithCar(on: Boolean) { connectWithCar.value = on }
     override fun setMapTiles(on: Boolean) { mapTiles.value = on }
     override fun setLastSeen(ms: Long, summary: String?) { lastSeenMs.value = ms; lastSummary.value = summary }
+    override val carDevice = MutableStateFlow<CarDevice?>(null)
+    override fun setCarDevice(car: CarDevice?) { carDevice.value = car }
 }
 
 class AppPrefs(context: Context) : Prefs {
@@ -51,6 +63,7 @@ class AppPrefs(context: Context) : Prefs {
     private val _summary = MutableStateFlow(sp.getString(SUMMARY, null))
     private val _voiceFollow = MutableStateFlow(sp.getBoolean(VOICE_FOLLOW, true))
     private val _voiceChoice = MutableStateFlow(sp.getString(VOICE_CHOICE, null))
+    private val _carDevice = MutableStateFlow(readCar())
     override val darkTheme: StateFlow<Boolean> = _dark.asStateFlow()
     override val connectWithCar: StateFlow<Boolean> = _car.asStateFlow()
     override val mapTiles: StateFlow<Boolean> = _tiles.asStateFlow()
@@ -58,6 +71,7 @@ class AppPrefs(context: Context) : Prefs {
     override val lastSummary: StateFlow<String?> = _summary.asStateFlow()
     override val voiceFollowsApp: StateFlow<Boolean> = _voiceFollow.asStateFlow()
     override val voiceChoice: StateFlow<String?> = _voiceChoice.asStateFlow()
+    override val carDevice: StateFlow<CarDevice?> = _carDevice.asStateFlow()
 
     override fun setDarkTheme(dark: Boolean) { sp.edit { putBoolean(DARK, dark) }; _dark.value = dark }
     override fun setConnectWithCar(on: Boolean) { sp.edit { putBoolean(CAR, on) }; _car.value = on }
@@ -75,7 +89,24 @@ class AppPrefs(context: Context) : Prefs {
         _voiceChoice.value = c
     }
 
+    private fun readCar(): CarDevice? {
+        val id = sp.getInt(CAR_ID, -1)
+        val address = sp.getString(CAR_ADDRESS, null)
+        return if (id >= 0 && address != null) CarDevice(id, address, sp.getString(CAR_NAME, null).orEmpty()) else null
+    }
+
+    override fun setCarDevice(car: CarDevice?) {
+        sp.edit {
+            if (car == null) remove(CAR_ID).remove(CAR_ADDRESS).remove(CAR_NAME)
+            else putInt(CAR_ID, car.associationId).putString(CAR_ADDRESS, car.address).putString(CAR_NAME, car.name)
+        }
+        _carDevice.value = car
+    }
+
     private companion object {
+        const val CAR_ID = "car_association_id"
+        const val CAR_ADDRESS = "car_address"
+        const val CAR_NAME = "car_name"
         const val VOICE_FOLLOW = "voice_follows_app"
         const val VOICE_CHOICE = "voice_choice"
         const val DARK = "dark_theme"

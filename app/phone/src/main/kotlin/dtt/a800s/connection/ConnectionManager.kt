@@ -36,18 +36,30 @@ sealed interface ConnectionState {
     data object NotPaired : ConnectionState
     /**
      * Not linked. [wifiOff]: the phone's Wi-Fi is off, so the app waits for it instead of trying
-     * (A34); [hotspotOn]: the phone hosts a hotspot meanwhile.
+     * (A34); [hotspotOn]: the phone hosts a hotspot meanwhile. [joinFailure]: why Android could
+     * not join the camera's hotspot (Android 14+, A53); [retrying] false: the loop stopped on
+     * that reason ([JoinRetry]) and waits for the user or a new pairing.
      */
     data class Disconnected(
         val lastSeen: Instant?,
         val problem: String? = null,
         val wifiOff: Boolean = false,
         val hotspotOn: Boolean = false,
+        val joinFailure: JoinFailure? = null,
+        val retrying: Boolean = true,
     ) : ConnectionState {
         /** The camera no longer knows this phone's key: only pairing again helps. */
         val needsPairing: Boolean get() = isPairingProblem(problem)
+
+        /** The camera's hotspot refused the stored passphrase twice in a row: pair again (A53). */
+        val wrongPassword: Boolean get() = joinFailure == JoinFailure.AUTHENTICATION && !retrying
+
+        /** Only pairing again helps: removed from the camera, or a refused passphrase. */
+        val pairAgain: Boolean get() = needsPairing || wrongPassword
     }
-    data class Connecting(val attempt: Int) : ConnectionState
+
+    /** [lastFailure]: why the attempt before failed (Android 14+), so screens keep saying it. */
+    data class Connecting(val attempt: Int, val lastFailure: JoinFailure? = null) : ConnectionState
     data class Connected(val networkHandle: Long, val since: Instant) : ConnectionState
 }
 
@@ -155,11 +167,19 @@ class ConnectionManager(
     private var job: Job? = null
     private var releaseJob: Job? = null
 
+    /**
+     * Set when the loop stopped on a join failure ([JoinRetry]): wanting the link again (a screen,
+     * the service) does not restart it; [reconnect], [resume] or a new pairing do.
+     */
+    @Volatile private var stoppedFor: JoinFailure? = null
+
     private fun initialState(): ConnectionState =
         if (_paired.value == null) ConnectionState.NotPaired
         else ConnectionState.Disconnected(prefs.lastSeenMs.value?.let(Instant::ofEpochMilli))
 
     override fun reloadPairing() {
+        // A new pairing brings the current passphrase: try again.
+        stoppedFor = null
         _paired.value = store.load()
         if (_paired.value == null) {
             stop()
@@ -192,7 +212,19 @@ class ConnectionManager(
     @Synchronized
     override fun reconnect() {
         if (_connection.value is ConnectionState.Connected) return
+        stoppedFor = null
         stop()
+        start()
+    }
+
+    /**
+     * A start from a trigger ([CameraConnectionService]): [byUser] for the tile, the widget, a
+     * notification tap or the System screen; false for the car triggers. Ends a stop after a join
+     * failure when [JoinRetry.resumes] says so.
+     */
+    @Synchronized
+    fun resume(byUser: Boolean) {
+        stoppedFor?.let { if (JoinRetry.resumes(it, byUser)) stoppedFor = null }
         start()
     }
 
@@ -213,11 +245,13 @@ class ConnectionManager(
             _connection.value = ConnectionState.NotPaired
             return
         }
+        if (stoppedFor != null) return
         job = scope.launch { runLoop() }
     }
 
     private suspend fun runLoop() {
         var attempt = 0
+        var lastFailure: JoinFailure? = null
         try {
             while (true) {
                 val p = _paired.value ?: return
@@ -227,10 +261,12 @@ class ConnectionManager(
                         _connection.value = ConnectionState.Disconnected(lastSeen(), wifiOff = true, hotspotOn = r.hotspotOn)
                     }
                     attempt = 0
+                    lastFailure = null
                     continue
                 }
                 attempt++
-                _connection.value = ConnectionState.Connecting(attempt)
+                _connection.value = ConnectionState.Connecting(attempt, lastFailure)
+                var failure: JoinFailure? = null
                 val problem = try {
                     session(p)
                     attempt = 0
@@ -238,9 +274,19 @@ class ConnectionManager(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    failure = (e as? LinkException)?.failure
                     e.message ?: e.javaClass.simpleName
                 }
-                _connection.value = ConnectionState.Disconnected(lastSeen(), problem)
+                // Android 14+ says why a join failed (A53): a refused passphrase (twice) or a
+                // cancelled system dialog stop the retries; the rest back off as before.
+                val next = JoinRetry.next(failure, lastFailure)
+                lastFailure = failure
+                if (next != JoinRetry.Next.RETRY) {
+                    stoppedFor = failure
+                    _connection.value = ConnectionState.Disconnected(lastSeen(), problem, joinFailure = failure, retrying = false)
+                    return
+                }
+                _connection.value = ConnectionState.Disconnected(lastSeen(), problem, joinFailure = failure)
                 // Removed on the camera (its screen, another phone, Forget all): every retry would
                 // join the camera's Wi-Fi only to be refused. Wait for Pair again or Connect.
                 if (isPairingProblem(problem)) return
@@ -249,7 +295,7 @@ class ConnectionManager(
             }
         } finally {
             val c = _connection.value
-            if (c !is ConnectionState.NotPaired && !(c is ConnectionState.Disconnected && c.needsPairing)) {
+            if (c !is ConnectionState.NotPaired && !(c is ConnectionState.Disconnected && (c.needsPairing || !c.retrying))) {
                 _connection.value = ConnectionState.Disconnected(lastSeen())
             }
         }

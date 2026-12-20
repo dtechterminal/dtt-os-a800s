@@ -196,7 +196,7 @@ fun AppNav(c: AppContainer) {
                 }
                 entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
                 entry<Routes.Settings> {
-                    val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link) }
+                    val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence) }
                     val cams = viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) }
                     SettingsScreen(
                         vm, cams,
@@ -214,7 +214,7 @@ fun AppNav(c: AppContainer) {
                     PairedPhonesScreen(viewModel { PairedPhonesViewModel(c.repository, session, c.pairingStore) }, ::back)
                 }
                 entry<Routes.System> {
-                    SystemScreen(c.fakeCamera, c.link as? SimulatedCameraLink, ::back)
+                    SystemScreen(c.fakeCamera, c.link as? SimulatedCameraLink, c.link.keepsOtherWifi, ::back)
                 }
                 entry<Routes.Update> {
                     UpdateScreen(viewModel { UpdateViewModel(c.repository, c.updates, session) }, ::back)

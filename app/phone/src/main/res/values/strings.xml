@@ -12,6 +12,9 @@
     <string name="connecting_to">Connecting to %1$s…</string>
     <string name="not_connected_to">%1$s · not connected</string>
     <string name="link_explainer">Connected over the app-only link. Phone internet unchanged.</string>
+    <!-- Phones without STA+STA for local-only links (WifiManager.isStaConcurrencyForLocalOnlyConnectionsSupported). -->
+    <string name="link_explainer_no_sta">Connected over the app-only link. The phone\'s other Wi-Fi is off meanwhile.</string>
+    <string name="pair_again">Pair again</string>
     <string name="lock_clip">Lock clip</string>
     <string name="disconnect">Disconnect</string>
     <string name="tap_to_connect">Tap to connect</string>
