@@ -117,6 +117,7 @@ pub fn start(v1: &Arc<V1>) {
                     accel: false,
                     sidecars: true,
                     clock_offset_s: 0,
+                    zone_file: Some(v1.zone_file()),
                     receiver: None,
                     clock: (speed != 1.0).then_some(sim.gps_ms),
                     settings: Some(cfg.socket.with_file_name("perfd.json")),

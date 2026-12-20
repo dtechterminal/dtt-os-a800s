@@ -332,11 +332,12 @@ class CoreCamwebTest {
     fun phoneTimeWithAFractionIsAccepted(): Unit = runBlocking {
         // Instant.now() carries nanoseconds; the API takes whole seconds (API.md §1).
         val now = java.time.Instant.now().plusNanos(123_456_789)
-        val t = repo.setTime(now, 19_800)
+        val t = repo.setTime(now, 19_800, "in")
         assertNotNull(t)
         val dev = repo.events().first().state.device
         assertNotNull(dev)
         assertEquals(19_800, dev.utcOffsetS)
+        assertEquals("IN", dev.country)
         assertTrue(dev.timeValid)
     }
 

@@ -46,8 +46,9 @@ camweb = ["reboot", "restart:cardv", "start:updater", "start:perfd"]
 file = "/data/recorder"           # `recorder=recorderd` selects `config`
 config = "/etc/dtt/services-recorderd.toml"
 attempts = "/data/recorder.attempts"
-max_attempts = 2                  # boots in a row without recorderd settling, then cardv
+max_attempts = 2                  # boots in a row without recorderd recording, then cardv
 service = "recorderd"             # its stable_s of running clears `attempts`
+ready = "/tmp/recorderd_rec"      # optional: this file seen while it runs clears `attempts` too
 
 [[service]]
 name = "camweb"
@@ -110,7 +111,8 @@ Which recorder runs is chosen once, when the supervisor starts (docs/RECORDERD-V
 | `recorder=recorderd` | absent or below `max_attempts` | recorderd; the count goes up by one before any service starts (written through a synced temporary file) |
 | `recorder=recorderd` | `max_attempts` or more, or not a number | cardv, with a console line saying why |
 
-- **Settling.** Once the `service` has run for its `stable_s` (120 s in the generated file) the supervisor removes the attempts file. So a recorderd that crashes (and reboots, `reboot_on_exit`), hangs the board or loses power before it settles is tried twice, then cardv records until someone removes `/data/recorder.attempts`. A recorderd that settles and fails later is tried again at the next boot.
+- **Recording clears the count.** The supervisor removes the attempts file (and syncs the directory) as soon as the `service` is running and its `ready` file exists (`/tmp/recorderd_rec`, written by `recorderd run --ready-file` when its first clip opens, about 13 s after boot; tmpfs, so it is new every boot), or once the service has run for its `stable_s` (120 s in the generated file), whichever is first. So a power cut after recording started (engine start, unplugging: two such boots sent the car's camera to cardv on 20 Dec) is not a failure.
+- **What counts.** A boot counts when recorderd crashes, hangs the board or loses power before it records; and when it exits on its own after recording but before its `stable_s` (a crash; `reboot_on_exit` reboots the camera): the supervisor writes this boot's count back before it asks init to reboot, so a crash loop after recording starts also ends on cardv after two boots. An exit during a shutdown (powerd's ignition-off or power-loss shutdown, `ctl shutdown`) does not count. A recorderd that settles and fails later is tried again at the next boot. After `max_attempts` boots in a row that count, cardv records until someone removes `/data/recorder.attempts`.
 - **Anything unexpected means cardv:** the second file missing or invalid, its `service` missing, or the count not writable (without the count a crash loop would never end). A camera whose /data is not mounted has no switch file, so it records with cardv.
 - `ctl` needs only the socket, which both files name, so `inittab`'s `ctl shutdown` works with either.
 - The switch file also carries recorderd's `sd=` (where it records; `dtt-recorderd`). Nothing writes the file yet: the lab sets it over SSH; camweb will (G5).
@@ -192,7 +194,7 @@ Recording paused" card (shell/README.md "Test running and switch boots").
 | `ui` (`dtt-ui`, the DTT OS shell) | **root** | all | — | Draws on `/dev/fb0` and sends `disp start` to cardv's FIFO. The stock UI (zkgui) is not in the vendor image any more |
 | `wifi-driver` (oneshot, delayed tier) | **root** | all | — | `insmod` of the vendor Wi-Fi module, once cardv records |
 | `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | dtt-ctl | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these |
-| `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl | `PUT /api/v1/time` sets the clock. Port 8080 needs nothing |
+| `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl | `PUT /api/v1/time` sets the clock (UTC) and the RTC (`/dev/rtc0`, group camweb by mdev.conf). Port 8080 needs nothing. recorderd (root) sets the clock from GPS (CONTRACTS "Camera clock") |
 | `perfd` (on demand) | **root** | all | — | Reads the MC3413 on `/dev/i2c-2` (read only, root-only node), connects to the GPS mux `/tmp/gps.sock` (`root:gps` 0660), writes results to `/mnt/mmc/DTT/Performance` (cardv's vfat mount, root-only writes). Not critical: a failure never resets the board. Not running unless camweb started it |
 | `updater` (on demand) | updater (1003) | none | dtt-ctl, mtdw, media, dtt-update | Writes only the slot partitions and ENV (`/dev/mtdN` group `mtdw`, set by `dtt-updater mtd-perms`). Not running unless camweb started it or a trial boot waits for confirmation |
 | `rearfix` (oneshot, once per boot) | sdfix (1004) | `CAP_DAC_OVERRIDE`, `CAP_FOWNER` | media | `camweb rearfix --once`: hides the stock rear clip's disabled track on the card (CAMERA-ISSUES R3), one pass 120 s after recording starts, then exits. The stock recorder mounts the card root-only, so writing those files needs DAC override, and putting their modified time back needs FOWNER. No network. Gone with `recorderd` |

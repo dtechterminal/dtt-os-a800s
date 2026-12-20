@@ -30,8 +30,8 @@ On a host: `cargo run -p stockbridge -- --root <fake tree>`; `cargo test -p stoc
 ## Sources
 
 Each section and command, with the camera evidence, is in shell/README.md "Phase 1 data path".
-In short: `/tmp/rec_status` and its mtime (`since` moves with the clock when camweb sets it to the
-phone's local time), the nvconf store `/tmp/cgi_config.bin` (the live copy;
+In short: `/tmp/rec_status` and its mtime (`since` moves with the clock when a phone sets a clock
+that was off; the clock holds UTC), the nvconf store `/tmp/cgi_config.bin` (the live copy;
 `/config/cgi_config.bin` is the persisted one and is read only when the live one is missing),
 `/proc/mounts` and statvfs of `/mnt/mmc`, the newest `/mnt/mmc/GPSData*.txt`, the IP6303
 `SDINSERT` flag, and netd `status`. Values a source does not give

@@ -1,0 +1,138 @@
+//! The camera clock convention (docs/CONTRACTS.md "Camera clock"), shared by camweb, recorderd
+//! and the tests of the shell and the cardv start script:
+//!
+//! - The system clock holds **UTC** in every boot type, from boot (the RTC, which holds UTC) to
+//!   shutdown. Whoever sets it (camweb for `PUT /api/v1/time`, recorderd from a GPS fix) sets
+//!   UTC and writes the RTC too, so the next boot starts right without a phone.
+//! - The time-zone offset is kept in one file, [`ZONE_FILE`] (written by camweb, synced, so it
+//!   survives a reboot or power cut). Everything that shows or names local time adds it: the
+//!   shell's clock and dates, recorderd's clip names and burn-in, and cardv, which gets it as
+//!   `TZ` when it starts (`/usr/sbin/dtt-watermark`, [`posix_tz`]) and names and stamps with
+//!   `localtime()`.
+//! - GPS corrects the clock when it is off by more than [`GPS_STEP_S`] ([`gps_step`]).
+
+use std::io;
+use std::path::Path;
+
+/// The zone file: the offset in seconds east of UTC as one decimal integer and a newline
+/// (`19800` for India). camweb's data directory, which root (recorderd, the shell, the cardv
+/// start script) can read.
+pub const ZONE_FILE: &str = "/data/camweb/utc_offset_s";
+
+/// The widest offset in use (±14 h).
+pub const MAX_OFFSET_S: i64 = 14 * 3600;
+
+/// Before 2024-01-01 the clock was never set (API.md §2.2).
+pub const VALID_AFTER_S: i64 = 1_704_067_200;
+
+/// How far the clock may be from GPS time before a fix corrects it (s). The same margin as
+/// `PUT /time`'s rule for a GPS-disciplined clock (API.md §10.3): NMEA sentences arrive up to
+/// about a second after their fix.
+pub const GPS_STEP_S: i64 = 2;
+
+/// The offset from the zone file's text: a whole number of seconds within ±14 h.
+pub fn parse_offset(text: &str) -> Option<i64> {
+    text.trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|o| o.abs() <= MAX_OFFSET_S)
+}
+
+/// The zone file's offset; `None` when it is missing or not valid.
+pub fn read_offset(path: &Path) -> Option<i64> {
+    parse_offset(&std::fs::read_to_string(path).ok()?)
+}
+
+/// Writes the zone file through a temporary file, synced before and after the rename, so a
+/// power cut leaves the old offset or the new one.
+pub fn write_offset(path: &Path, offset_s: i64) -> io::Result<()> {
+    use std::io::Write as _;
+    if offset_s.abs() > MAX_OFFSET_S {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "offset beyond ±14 h",
+        ));
+    }
+    if read_offset(path) == Some(offset_s) {
+        return Ok(());
+    }
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(format!("{offset_s}\n").as_bytes())?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    if let Some(d) = path.parent() {
+        std::fs::File::open(d)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// The POSIX `TZ` value for an offset east of UTC (`DTT-5:30` for +5:30: POSIX counts west):
+/// what `/usr/sbin/dtt-watermark` exports for cardv, whose `localtime()` then gives local time.
+pub fn posix_tz(offset_s: i64) -> String {
+    let (sign, a) = if offset_s < 0 {
+        ("+", -offset_s)
+    } else {
+        ("-", offset_s)
+    };
+    if a == 0 {
+        return "DTT0".into();
+    }
+    format!("DTT{sign}{}:{:02}", a / 3600, a % 3600 / 60)
+}
+
+/// Whether a GPS fix should step the clock: the clock was never set, or it is more than
+/// [`GPS_STEP_S`] from GPS time. `clock_s` is the system clock when the fix's sentence arrived,
+/// `gps_s` the fix's UTC time. A GPS time before 2024 (a receiver without a valid almanac or
+/// a week rollover) never steps it.
+pub fn gps_step(clock_s: i64, gps_s: i64) -> bool {
+    gps_s >= VALID_AFTER_S && (clock_s < VALID_AFTER_S || (gps_s - clock_s).abs() > GPS_STEP_S)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_and_tz() {
+        assert_eq!(parse_offset("19800\n"), Some(19_800));
+        assert_eq!(parse_offset(" -12600 "), Some(-12_600));
+        assert_eq!(parse_offset("50400"), Some(50_400));
+        assert_eq!(parse_offset("50401"), None);
+        assert_eq!(parse_offset("5:30"), None);
+        assert_eq!(parse_offset(""), None);
+        assert_eq!(posix_tz(19_800), "DTT-5:30");
+        assert_eq!(posix_tz(0), "DTT0");
+        assert_eq!(posix_tz(-12_600), "DTT+3:30");
+        assert_eq!(posix_tz(-36_000), "DTT+10:00");
+        assert_eq!(posix_tz(20_700), "DTT-5:45");
+        assert_eq!(posix_tz(50_400), "DTT-14:00");
+    }
+
+    #[test]
+    fn zone_file_round_trip() {
+        let dir = std::env::temp_dir().join(format!("dtt-zone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("utc_offset_s");
+        assert_eq!(read_offset(&p), None);
+        write_offset(&p, 19_800).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "19800\n");
+        assert_eq!(read_offset(&p), Some(19_800));
+        write_offset(&p, -3600).unwrap();
+        assert_eq!(read_offset(&p), Some(-3600));
+        assert!(write_offset(&p, 60_000).is_err());
+        assert_eq!(read_offset(&p), Some(-3600));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn gps_steps_only_a_wrong_clock() {
+        let t = 1_797_775_639; // 2026-12-20 14:07:19 UTC
+        assert!(gps_step(1_000, t), "never set (RTC lost)");
+        assert!(gps_step(t + 19_800, t), "the clock held local time");
+        assert!(gps_step(t - 3, t));
+        assert!(!gps_step(t - 2, t), "within the margin");
+        assert!(!gps_step(t + 1, t));
+        assert!(!gps_step(t, 1_000), "a GPS time before 2024 never steps");
+    }
+}

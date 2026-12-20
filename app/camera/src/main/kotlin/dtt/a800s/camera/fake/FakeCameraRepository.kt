@@ -966,11 +966,12 @@ class FakeCameraRepository(
         }
     }
 
-    override suspend fun setTime(utc: Instant, utcOffsetS: Int): TimeResult {
+    override suspend fun setTime(utc: Instant, utcOffsetS: Int, country: String?): TimeResult {
         call(needsAuth = true)
         if (utc.atZone(ZoneId.of("UTC")).year !in 2024..2099) throw CameraApiException(ErrorCodes.INVALID_VALUE, "Out of range.", 400)
         epoch = hex(8)
-        setSection { it.copy(device = it.device!!.copy(time = utc, timeValid = true, timeSource = TimeSource.PHONE, utcOffsetS = utcOffsetS, epoch = epoch)) }
+        setSection { it.copy(device = it.device!!.copy(time = utc, timeValid = true, timeSource = TimeSource.PHONE, utcOffsetS = utcOffsetS, epoch = epoch,
+            country = country?.uppercase() ?: it.device.country)) }
         emitEvent(CameraEvent.EpochChanged(clock(), epoch = epoch, reason = "clock_set"))
         return TimeResult(utc, epoch)
     }
@@ -1136,7 +1137,7 @@ class FakeCameraRepository(
         val total = 128_000_000_000L
         return CameraState(
             device = DeviceInfo(cameraId, "A800S", "0.2.4", "1.1", 8040, now - Duration.ofSeconds(3), timeValid = false,
-                timeSource = TimeSource.UNSET, utcOffsetS = zone.rules.getOffset(now).totalSeconds, epoch = epoch),
+                timeSource = TimeSource.UNSET, utcOffsetS = zone.rules.getOffset(now).totalSeconds, epoch = epoch, country = ""),
             recording = Recording(RecordingState.RECORDING, RecordingMode.NORMAL, audio = true, since = now - Duration.ofMinutes(42), eventActive = false),
             cameras = mapOf(
                 CameraSide.FRONT to Feed(FeedState.OK, "3840x2160", 30, "h265"),

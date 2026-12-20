@@ -187,8 +187,10 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   activity, temperatures: SoC from `/sys/class/mstar/msys/TEMP_R`, battery from the ip6303 `NTC`;
   recording from `/tmp/rec_status`, `"1\0"` when recording) and every 10 s (cameras, mode, audio, Wi-Fi), pushed as changed
   sections on the events stream.
-* **Time:** `PUT /api/v1/time` takes UTC plus offset and sets the system clock to local wall time
-  (the camera keeps local time). The epoch rotates on every set, and when the wall-minus-monotonic
+* **Time:** `PUT /api/v1/time` takes UTC plus offset, sets the system clock and the RTC to UTC
+  and writes the zone file `utc_offset_s` in the data directory (CONTRACTS "Camera clock"). In
+  recorderd boots camweb asks recorderd (`clock`) at start and after each clock jump whether GPS
+  set the clock, and then reports `time_source: gps`. The epoch rotates on every set, and when the wall-minus-monotonic
   clock moves by more than 2 s (`clock_jump`).
 
 ## Development
@@ -397,5 +399,7 @@ With `-recorderd /tmp/recorderd.sock` (the recorder switch's services file, os/R
 
 `hello.features` adds `still`, `thumbs`, `moments`, `not_event` and `incident`. recorderd's errors pass through with their code, details and `Retry-After`; recorderd not answering is 503 `recorder_unavailable`.
 
-**Carry-over.** At the first start with recorderd, camweb copies the owner's cardv settings (the persisted nvconf store, `/config/cgi_config.bin`) into recorderd's, once (`/data/camweb/recorderd-migrated`; retried every 10 s for 10 min while recorderd starts): clip length, microphone, G-sensor and parking sensitivity, front resolution (from the next start), anti-flicker, speed and GPS stamps, speed unit, date format, and the DTT logo from camweb's watermark setting. Only values recorderd's schema allows are sent.
+**Carry-over.** At the first start with recorderd, camweb copies the owner's cardv settings (the persisted nvconf store, `/config/cgi_config.bin`) into recorderd's, once (`/data/camweb/recorderd-migrated`; retried every 10 s for 10 min while recorderd starts): clip length, microphone, G-sensor and parking sensitivity, front resolution (from the next start), anti-flicker (`50HZ` only: `60HZ` is the stock factory value, set whether or not anyone chose it), speed and GPS stamps, speed unit, date format, and the DTT logo from camweb's watermark setting. Only values recorderd's schema allows are sent.
+
+**Anti-flicker by country** (`src/v1/mains.rs`, API.md §10.3). The phone sends its country with `PUT /time`; camweb keeps it in its prefs and sets the recorder's anti-flicker to that country's mains (recorderd's `anti_flicker`, or cardv's `Flicker` through nvconf and `MenuSet`), now and at each start of either recorder, until a client changes the anti-flicker in the settings (`flicker_by_user` in the prefs).
 

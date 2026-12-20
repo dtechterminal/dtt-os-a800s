@@ -185,8 +185,11 @@ interface CameraRepository {
 
     suspend fun action(action: CameraAction)
 
-    /** `PUT /api/v1/time` (rotates the epoch). */
-    suspend fun setTime(utc: Instant, utcOffsetS: Int): TimeResult
+    /**
+     * `PUT /api/v1/time` (rotates the epoch). [country] (ISO 3166-1 alpha-2) sets the camera's
+     * anti-flicker to that country's mains unless someone chose a value (API §10.3).
+     */
+    suspend fun setTime(utc: Instant, utcOffsetS: Int, country: String? = null): TimeResult
 
     // ---- §17 Performance (feature `performance`) ----
 

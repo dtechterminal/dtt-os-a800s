@@ -166,6 +166,25 @@ fn feeds_and_commands() {
     assert_eq!(d["gps"]["fix"], "2d");
     assert!((d["gps"]["speed_mps"].as_f64().unwrap() - 13.89).abs() < 1e-9);
 
+    // cardv writes rear clips while the store still says DISCONNECT (the car test, 20 Dec):
+    // the rear dot follows the clips.
+    for (dir, name) in [
+        ("Normal/Front", "NO20261220-195700-000123F.mp4"),
+        ("Normal/Back", "NO20261220-195700-000123B.mp4"),
+    ] {
+        let d = root.join("mnt/mmc").join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(name), b"").unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let m = rec.line();
+        if m["type"] == "state" && m["data"]["cameras"]["rear"]["state"] == "ok" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "rear never ok: {m}");
+    }
+
     // Commands on a second connection; the FIFO gets cardv's commands.
     let mut c = Conn::open(&sock("recorderd"));
     assert_eq!(c.cmd("photo")["ok"], true);

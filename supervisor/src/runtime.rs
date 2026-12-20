@@ -251,11 +251,29 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
         let now = now_ms(start);
         reap(&mut sup, now);
         if sup.take_reboot() {
+            // The recorder switch counts a recorderd that exited before it settled: written
+            // before init is asked to reboot.
+            let mut later = u64::MAX;
+            if let Some(w) = &mut watch
+                && w.check(
+                    sup.running_for(&w.service, now),
+                    sup.shutting_down,
+                    now,
+                    &mut later,
+                )
+            {
+                watch = None;
+            }
             sys.reboot();
         }
         let mut next = sup.tick(now, &mut sp, &mut wd);
-        if let Some(w) = &watch
-            && w.check(sup.running_for(&w.service, now), now, &mut next)
+        if let Some(w) = &mut watch
+            && w.check(
+                sup.running_for(&w.service, now),
+                sup.shutting_down,
+                now,
+                &mut next,
+            )
         {
             watch = None;
         }

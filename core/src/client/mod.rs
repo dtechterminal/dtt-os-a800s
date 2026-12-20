@@ -1046,9 +1046,25 @@ impl ApiClient {
         utc_offset_s: i64,
         source: &str,
     ) -> Result<TimeSet, ClientError> {
-        let bytes = to_json(&serde_json::json!({
+        self.set_time_in(utc, utc_offset_s, source, None)
+    }
+
+    /// `PUT /api/v1/time` with the phone's country (ISO 3166-1 alpha-2): the camera's
+    /// anti-flicker follows its mains unless someone chose a value.
+    pub fn set_time_in(
+        &self,
+        utc: &str,
+        utc_offset_s: i64,
+        source: &str,
+        country: Option<&str>,
+    ) -> Result<TimeSet, ClientError> {
+        let mut body = serde_json::json!({
             "utc": utc, "utc_offset_s": utc_offset_s, "source": source
-        }));
+        });
+        if let Some(c) = country {
+            body["country"] = c.into();
+        }
+        let bytes = to_json(&body);
         let mut r = Req::new("PUT", api_path(&["time"]));
         r.body = &bytes;
         r.json = true;

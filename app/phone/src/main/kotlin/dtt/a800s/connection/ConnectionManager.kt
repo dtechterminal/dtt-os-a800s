@@ -134,6 +134,8 @@ class ConnectionManager(
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
     /** Grace before dropping the link once nobody wants it (screen rotation, quick app switches). */
     private val releaseGraceMs: Long = 10_000,
+    /** Where the phone is (ISO 3166-1 alpha-2), sent with the time for the camera's anti-flicker. */
+    private val country: () -> String? = { null },
 ) : CameraSession {
 
     private val _paired = MutableStateFlow(store.load())
@@ -369,8 +371,9 @@ class ConnectionManager(
     private suspend fun maybeSetTime(s: CameraState) {
         val now = clock()
         val offset = zone().rules.getOffset(now).totalSeconds
-        if (Feature.TIME in _features.value && TimeSyncPolicy.shouldSet(s.device, s.gps, now, offset)) {
-            runCatching { repo.setTime(now, offset) }
+        val cc = runCatching { country() }.getOrNull()
+        if (Feature.TIME in _features.value && TimeSyncPolicy.shouldSet(s.device, s.gps, now, offset, cc)) {
+            runCatching { repo.setTime(now, offset, cc) }
                 .onFailure { android.util.Log.w("DttConnection", "Setting the camera's time failed: ${it.message}") }
         }
     }

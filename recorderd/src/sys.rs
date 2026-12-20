@@ -187,3 +187,74 @@ pub fn install_stop_signals() {
         }
     }
 }
+
+/// The RTC the kernel reads at boot (`hctosys`, `rtc0` on the A800S: `ms_rtcpwc`).
+pub const RTC: &str = "/dev/rtc0";
+
+/// Sets the system clock to `utc_us` (UTC, docs/CONTRACTS.md "Camera clock"; needs
+/// CAP_SYS_TIME) and writes the RTC, so the next boot starts from it. The RTC write is best
+/// effort: its error is returned beside the clock's success.
+pub fn set_system_utc(utc_us: i64, rtc: &Path) -> io::Result<Option<io::Error>> {
+    let ts = libc::timespec {
+        tv_sec: utc_us.div_euclid(1_000_000) as _,
+        tv_nsec: (utc_us.rem_euclid(1_000_000) * 1000) as _,
+    };
+    // SAFETY: clock_settime with a valid timespec.
+    if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(write_rtc(utc_us.div_euclid(1_000_000), rtc).err())
+}
+
+/// Writes UTC `unix_s` to the RTC (`RTC_SET_TIME`; whole seconds, as the RTC keeps them).
+pub fn write_rtc(unix_s: i64, rtc: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        // _IOW('p', 0x0a, struct rtc_time): nine ints.
+        const RTC_SET_TIME: u32 = 0x4024_700a;
+        let f = OpenOptions::new().write(true).open(rtc)?;
+        let tm = rtc_fields(unix_s);
+        // SAFETY: RTC_SET_TIME reads a struct rtc_time (nine ints) from the pointer.
+        if unsafe { libc::ioctl(f.as_raw_fd(), RTC_SET_TIME as _, tm.as_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (unix_s, rtc);
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+/// `struct rtc_time` for UTC `unix_s`: sec, min, hour, mday, mon (0-11), year - 1900, wday,
+/// yday, isdst.
+pub fn rtc_fields(unix_s: i64) -> [libc::c_int; 9] {
+    let days = unix_s.div_euclid(86_400);
+    let secs = unix_s.rem_euclid(86_400);
+    // Civil date from days (H. Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    const CUM: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let yday = CUM[(m - 1) as usize] + d - 1 + i64::from(leap && m > 2);
+    [
+        (secs % 60) as _,
+        (secs / 60 % 60) as _,
+        (secs / 3600) as _,
+        d as _,
+        (m - 1) as _,
+        (y - 1900) as _,
+        (days + 4).rem_euclid(7) as _,
+        yday as _,
+        0,
+    ]
+}

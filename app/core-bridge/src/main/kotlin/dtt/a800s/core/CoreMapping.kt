@@ -262,7 +262,7 @@ object CoreMapping {
                 cameraId = d.cameraId.orEmpty(), model = d.model ?: "A800S", osVersion = d.osVersion.orEmpty(),
                 apiRevision = d.apiRevision.orEmpty(), uptimeS = d.uptimeS?.toLong() ?: 0, time = instant(d.time) ?: Instant.EPOCH,
                 timeValid = d.timeValid ?: false, timeSource = enumOf(d.timeSource, TimeSource.UNKNOWN), utcOffsetS = d.utcOffsetS?.toInt() ?: 0,
-                epoch = d.epoch.orEmpty(),
+                epoch = d.epoch.orEmpty(), country = d.country,
             )
         },
         recording = s.recording?.let { r ->

@@ -513,6 +513,18 @@ pub fn back(word: &str) -> Option<Column> {
     })
 }
 
+/// The font a column's value is drawn in, and the text: Value72 when it fits `max_w` (and has
+/// every glyph), else Lead40, else Line23 shortened with an ellipsis.
+pub fn value_fit(v: &str, max_w: i32) -> (Font, String) {
+    for f in [Font::Value72, Font::Lead40] {
+        let d = f.data();
+        if v.chars().all(|c| d.glyph(c).is_some()) && width(f, v) <= max_w {
+            return (f, v.to_string());
+        }
+    }
+    (Font::Line23, fit(Font::Line23, v, max_w))
+}
+
 /// A menu: four full-height columns under the band (`Dots-Menu`, `Dots-Setting`).
 pub fn columns(out: &mut Vec<Widget>, b: &Band, cols: &[Option<Column>; 4]) {
     band(out, b);
@@ -544,12 +556,15 @@ pub fn columns(out: &mut Vec<Widget>, b: &Band, cols: &[Option<Column>; 4]) {
         match &col.body {
             Body::None => {}
             Body::Value(v) => {
+                // Value72 holds `2160p`; anything longer steps down so it never crosses into
+                // the next column (car test, 20 Dec 2026), shortened as a last resort.
+                let (font, v) = value_fit(v, COL_W - 48);
                 run(
                     out,
-                    Font::Value72,
+                    font,
                     x,
                     body_top,
-                    v,
+                    &v,
                     if chosen { GROUND } else { WORDS },
                 );
             }
@@ -1405,6 +1420,29 @@ pub fn aim(v: &Aim) -> Vec<Widget> {
         "KEEP THE HORIZON BETWEEN THE LINES",
         WORDS,
     );
+    keys(&mut out, &v.keys, KeysGround::Video);
+    out
+}
+
+/// The rear viewer (no board: the Live view's band and the Stopped screen's key row on a
+/// see-through ground, everything else the rear picture).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RearView {
+    /// Clock.
+    pub clock: Option<(String, String)>,
+    /// Dots.
+    pub cams: Cams,
+    /// Keys: Front (any key goes back).
+    pub keys: Keys,
+}
+
+/// The rear viewer.
+pub fn rear_view(v: &RearView) -> Vec<Widget> {
+    let mut out = Vec::new();
+    let mut b = Band::new(&v.clock, v.cams, BandGround::See);
+    b.title = Some(("REAR".into(), WORDS));
+    band(&mut out, &b);
+    rect(&mut out, Rect::new(0, KEYS_Y, W, H - KEYS_Y), SEE);
     keys(&mut out, &v.keys, KeysGround::Video);
     out
 }

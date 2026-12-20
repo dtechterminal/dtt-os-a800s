@@ -135,7 +135,13 @@ impl Device for RealDevice {
     }
 
     fn set_clock(&self, unix: i64, _display: &str) -> DevResult<()> {
-        set_clock(unix).map_err(|e| go_errno(&e))
+        set_clock(unix).map_err(|e| go_errno(&e))?;
+        // Best effort: the clock is set; the RTC keeps it for the next boot.
+        let rtc = std::path::Path::new("/dev/rtc0");
+        if let Err(e) = crate::sys::write_rtc(unix, rtc) {
+            crate::logx::log(&format!("RTC {}: {e}", rtc.display()));
+        }
+        Ok(())
     }
 
     fn reboot(&self) -> DevResult<()> {

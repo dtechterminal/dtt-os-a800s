@@ -14,6 +14,7 @@ import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionManager
 import dtt.a800s.connection.SimulatedCameraLink
+import dtt.a800s.connection.phoneCountry
 import dtt.a800s.core.CoreCameraRepository
 import dtt.a800s.data.AppPrefs
 import dtt.a800s.data.AssetFrameSource
@@ -85,7 +86,7 @@ class AppContainer(context: Context) {
     /** Extra progress on the link notification (a file transfer, later): [LinkProgress]. */
     val linkProgress = LinkProgress()
 
-    val connectionManager = ConnectionManager(repository, link, pairingStore, prefs, scope)
+    val connectionManager = ConnectionManager(repository, link, pairingStore, prefs, scope, country = { phoneCountry(app) })
     val connection: CameraSession get() = connectionManager
 
     /** UI-13: the camera's voice, kept in the app's language unless the owner picked one. */
