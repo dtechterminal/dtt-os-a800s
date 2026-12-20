@@ -60,21 +60,28 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/loop_storage.rs` | Oldest-first deletion keeps the 64 MB floor and never touches Event clips; a card with only protected clips left stops recording with `loop_ok: false` and a `low_space` event; a slow card shows in `write_latency_ms`, `sd.state: slow` and a `slow_writes` event. |
 | `tests/ipc.rs` | The reference client for camweb (framed mode: hello, status, subscribe, live view assembled into an fMP4 that ffprobe plays, stills with ETags, settings, mark, delete of an open file, heat) and for shell (line mode). |
 | `tests/powerd.rs` | Against a stand-in powerd: heat steps and parking from powerd's `subscribe`, and `prepare_shutdown` answered with `ready` within the deadline, after every file is closed and playable. |
+| `tests/slow_card.rs` | CAMERA-ISSUES R20 regression: marks, a gsensor protect and a card that takes 400 ms per write in two windows, with the card writer thread and a small writer budget. No engine input waits for a slow write (slowest under 250 ms against 400 ms writes; well under 100 ms on an idle host); drops are whole GOPs, low-resolution first, counted per stream and reported; every file passes a test-side reference-chain check (a frame follows the previous one or starts a later GOP) and decodes without one ffprobe error; the protected sets' manifests verify and the clean-stop mark is written after the writer drained. |
+| `tests/feed_gop.rs` | R20: an engine that stalls 250 ms of every 300 ms makes the feed threads drop at the queue; what reaches the engine is whole-GOP prefixes per stream, the low-resolution stream drops first, and the per-stream counters match. |
+| `tests/feed_rear_absent.rs` | R20 with R19: a rear camera that is not recorded still reaches the engine (the picture guard counts its bytes), but uses none of the queue budget, makes no other stream drop, and what the queue cannot take of it is not counted as a drop. |
 | `tests/encryption.rs` | S7 prototype: round trip, cut files open to a playable prefix, tampering, reordering and record transplant are detected. |
 
 ## Architecture
 
-One engine thread owns all state and all clip writes; everything else talks to it through one
-bounded queue (`runner::queue`, 4096 inputs and at most 16 MB of media, about 5 s of every
-stream at 4K30). On the camera the video and audio feeders start right after the bring-up,
+One engine thread owns all state; everything else talks to it through one bounded queue
+(`runner::queue`, 4096 inputs and at most 16 MB of media, about 5 s of every stream at 4K30).
+On the camera the card I/O itself (clip writes and syncs, Incident journal lines, protect
+renames, thumbnails, the GPS log, loop deletions, the `protected_bytes` scan) runs on the
+`card-writer` thread, in the order the engine queued it (`writer.rs`, CAMERA-ISSUES R20), so a
+slow card never holds up the engine, live view or commands. On the camera the video and audio feeders start right after the bring-up,
 before the engine opens, so the encoders are drained from their first frame and the start-up
 costs no frames (CAMERA-ISSUES R12).
 
 | Thread | Work |
 |---|---|
-| source feeders (one per stream, audio, GPS, G-sensor, PMU) | block on the HAL, push inputs; video and audio are dropped (counted) if the queue is full or holds 16 MB of media, never blocked |
-| engine (`engine.rs`) | muxing, clip sets, rotation, loop, events, protection, live-hash of protected fragments, GPS log, status; I/O priority realtime 4 (best effort 0 if refused) |
-| hasher (`incident.rs`) | catch-up hashing of fragments written before an impact, whole-file hashes, manifest signing; best-effort 7 I/O priority |
+| source feeders (one per stream, audio, GPS, G-sensor, PMU) | block on the HAL, push inputs; video and audio are dropped (counted per stream) if the queue is full or holds 16 MB of media (8 MB for low-resolution streams), whole GOPs at a time (`pipeline.rs`), never blocked |
+| engine (`engine.rs`) | muxing, clip sets, rotation, loop decisions, events, protection, live-hash of protected fragments, status; queues every card operation; drops whole GOPs from the files when the writer holds `writer_bytes` (12 MB; low-resolution streams 6 MB) |
+| card writer (`writer.rs`) | every write, fsync, rename and delete on the card, in order; hasher jobs are passed on after the writes queued before them; I/O priority realtime 4 (best effort 0 if refused). Simulations run it in the engine thread unless `SimSpec::writer_thread` |
+| hasher (`incident.rs`) | catch-up hashing of fragments written before an impact, whole-file hashes, manifest signing; best-effort 7 I/O priority, nice 10 |
 | socket (`ipc.rs`) | one thread per connection (max 16); live view from `live.rs` (GOP cache, at most 4 viewers per camera) |
 | powerd client (`powerd.rs`) | heat steps, parking and ACC from powerd; the shutdown handshake |
 | rear presence (`presence.rs`) | every 500 ms, the rear decoder's status word (`MI_SNR_GetAnadecSrcAttr`, one I2C read in the driver) into the queue |
@@ -82,8 +89,53 @@ costs no frames (CAMERA-ISSUES R12).
 Modules: `hal` (traits, `sim`, `sigmastar` stub) · `h265` (NAL, parameter sets, SPS) · `mp4`
 (write/parse fMP4) · `clip` (one file) · `recovery` · `storage` (names, sets, loop, latency) ·
 `incident` · `activity` · `gps` · `gsensor` · `settings` · `policy` (D18 rates) · `identity` ·
-`live` · `ipc` · `powerd` · `presence` (rear camera on the cable) · `runner` · `simulation` · `sys` (fsync, ioprio, statvfs) · `crypto`
-(S7, feature) · `timefmt`.
+`live` · `ipc` · `powerd` · `presence` (rear camera on the cable) · `runner` · `writer` (card I/O thread) · `pipeline` (GOP-aligned
+drops, stall telemetry) · `simulation` · `sys` (fsync, ioprio, nice, statvfs) · `crypto` (S7,
+feature) · `timefmt`.
+
+### Drops and stalls (CAMERA-ISSUES R20)
+
+- **GOP-aligned drops.** Wherever media is dropped (the engine queue, the writer budget), a
+  stream keeps each GOP as a prefix: after its first dropped access unit, the rest of the GOP
+  goes too, up to the next key frame that fits; a key frame that does not fit takes its whole
+  GOP. No file and no live viewer gets a frame whose reference was dropped. Low-resolution
+  streams have half the budget, so they go first. Audio frames stand alone; both tracks keep
+  their presentation times, so audio and video stay in sync across a gap (the frame before a
+  gap is shown for its length). Live view is published before the writer budget is applied:
+  a slow card no longer reaches the live picture.
+- **Telemetry.** `status` carries a `pipeline` object (not an API.md section; camweb's
+  diagnostics bundle keeps it in `recorderd.json`): `dropped` per stream (`queue_aus`,
+  `queue_gops`, `writer_aus`, `writer_gops`) and `dropped_aus`; `queue` and `writer` bytes,
+  high-water marks and budgets; the writer's op count, slow ops (≥ 150 ms) and slowest op
+  (`write rear-main` includes its fsync, `protect` the renames and directory syncs); the
+  engine's slow inputs (≥ 150 ms) and slowest input named by input and step
+  (`tick/status`, `mark/protect`, `video/close_writer`, …); `last_clips` per stream (frames
+  written against expected, gaps, longest gap); `impacts_in_perf_run`; and `last_report`.
+- **Report line**, at most every 10 s, on stderr (the log store keeps it), when anything was
+  dropped, an input took the engine 150 ms or more, or impacts went unprotected in a
+  performance run:
+  `recorderd: pipeline uptime 692-702 s: dropped 120 rear-main AUs (4 GOPs) at the queue, …;
+  3 engine inputs over 150 ms, slowest 2710 ms in tick/status; card writer: 5 ops over 150 ms,
+  slowest 1800 ms in write rear-main; high water: queue 16384 KiB, writer 12288 KiB`.
+- **Clip close.** A file that closed with frames missing logs
+  `recorderd: clip Normal/Back/NO…B.mp4: 1040 of 1450 frames written (410 missing, 44 gaps,
+  longest 2720 ms)` (expected = the span at the file's median frame interval, so a heat
+  step's lower frame rate is not counted as missing).
+- **Performance runs.** While perfd's feed (followed for the performance card) says a test is
+  armed or timing, or a lap session waits or times, a driving impact under 2.0 g (the `low`
+  sensitivity) is counted but not protected: launches and hard stops set the G-sensor off at
+  the higher sensitivities, and every protect costs card work. Marks always protect. Without
+  the card's feed (`burnin_performance` off) the threshold is unchanged.
+- **Rear camera absent (R19).** A rear that presence says is not recorded still reaches the
+  engine (the picture guard needs its bytes), but it is exempt from the queue budget, and it
+  is gated before the writer budget: it uses neither, makes no other stream drop, and what
+  the full queue cannot take of it is not counted as a drop. `close_rear` and the rear's
+  next clip after a reconnect go through the card writer like any other clip.
+- **Two I/O modes in tests.** Simulations do the card work in line by default
+  (deterministic, results at once); `RECORDERD_SIM_WRITER_THREAD=1` runs them all with the
+  writer thread as on the camera (and a budget that never drops at simulation speed). CI
+  runs the recorder suite in both modes. Tests that read state mid-run call
+  `Engine::writer_barrier` first.
 
 ### HAL
 
@@ -189,7 +241,7 @@ at the first clip ("first clip open at uptime X s"; README "Boot to recording" b
 - **Stops are logged.** A stop for a full card is a `stop` activity entry with `reason: sd_full`
   and the message; the first card error after a start (open, write, close, space) is a `fault`
   entry with `sd: error` (recording retries at the next set).
-- **Write latency**: each fragment write (write + any fsync) is timed; `sd.write_latency_ms` is
+- **Write latency**: each fragment write (write + any fsync, on the card writer) is timed; `sd.write_latency_ms` is
   the p95 of the last 64 writes; above 200 ms (camweb's `SD_LATENCY_LIMIT_MS`) the card is
   `slow`, a `slow_writes` event goes out once, and stills refresh every 5 s instead of 3.
 
