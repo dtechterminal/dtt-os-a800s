@@ -203,6 +203,12 @@ fn reference_client() {
     assert_eq!(r["ok"], true, "{r}");
     let r = c.request(&json!({"op": "settings_patch", "values": {"clip_length_s": 7}}));
     assert!(r["error"].is_object(), "{r}");
+    // Factory reset (camweb with recorderd): every setting back to its default.
+    let r = c.request(&json!({"op": "action", "name": "reset_settings", "by": "factory_reset"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = c.request(&json!({"op": "settings_get"}));
+    assert_eq!(r["values"]["gsensor_sensitivity"], "mid", "{r}");
+    assert_eq!(r["values"]["speaker_volume"], 70, "{r}");
 
     // Mark this moment; delete of a file being written is refused.
     let r = c.request(&json!({"op": "mark", "pre_s": 5, "post_s": 10, "by": "app"}));

@@ -434,3 +434,35 @@ fn speedcam_settings_stay_with_camweb() {
     let st = ts.state.v1.speedcams.settings();
     assert_eq!((st.volume, st.alerts), (40, false));
 }
+
+/// Factory reset with recorderd: recorderd's settings go back to their defaults (its
+/// `reset_settings` action), not cardv's store.
+#[test]
+fn factory_reset_resets_recorderds_settings() {
+    let f = fake_recorderd();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    let body = json!({"confirm": "factory_reset"}).to_string();
+    let r = ts.signed(
+        &s,
+        "POST",
+        "/api/v1/actions/factory_reset",
+        Some(body.as_bytes()),
+        &[],
+    );
+    assert_eq!(r.status, 200, "{}", r.text());
+    let reqs = f.requests.lock().unwrap();
+    let a = reqs
+        .iter()
+        .rfind(|q| q["op"] == "action")
+        .expect("an action");
+    assert_eq!(a["name"], "reset_settings");
+    assert!(
+        ts.state.v1.lock().clients.is_empty(),
+        "camweb's data went too"
+    );
+}

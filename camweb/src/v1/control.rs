@@ -546,9 +546,15 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
             return Ok(json_resp(StatusCode::ACCEPTED, &json!({"ok": true})));
         }
         "factory_reset" => {
-            // With recorderd, its settings stay (it has no reset op yet; G5 follow-up).
-            if recorder::of(s).is_none() {
-                fifo("FactoryReset 0")?;
+            // With recorderd its settings go back to their defaults (the cardv store is not
+            // the recorder's then); camweb's own data goes in both cases.
+            match recorder::of(s) {
+                Some(r) => {
+                    r.api(
+                        &json!({"op": "action", "name": "reset_settings", "by": "factory_reset"}),
+                    )?;
+                }
+                None => fifo("FactoryReset 0")?,
             }
             factory_reset(&s.v1);
         }

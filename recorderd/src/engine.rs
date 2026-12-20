@@ -2429,6 +2429,42 @@ impl Engine {
                 }
                 ok(json!({}))
             }
+            // Factory reset (camweb's `factory_reset` with recorderd as the recorder): every
+            // setting back to its default, applied as a patch would be.
+            "reset_settings" => {
+                let old = self.settings.values();
+                self.settings = Settings::default();
+                if let Err(e) = self
+                    .settings
+                    .save(&self.cfg.data_dir.join("recorderd.json"))
+                {
+                    return err("unavailable", &e.to_string());
+                }
+                self.shared
+                    .speaker_volume
+                    .store(self.settings.speaker_volume, Ordering::Relaxed);
+                self.detector.threshold_g = if self.parking {
+                    self.settings.parking_threshold()
+                } else {
+                    self.settings.driving_threshold()
+                };
+                let failed = self.apply_tuning();
+                self.apply_rates();
+                let new = self.settings.values();
+                let changed: Vec<&String> = new
+                    .as_object()
+                    .map(|n| {
+                        n.iter()
+                            .filter(|(k, v)| old.get(*k) != Some(v))
+                            .map(|(k, _)| k)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.activity("settings", by, json!({"reset": true, "changed": changed}));
+                let failed: serde_json::Map<String, Value> =
+                    failed.into_iter().map(|(k, v)| (k, json!(v))).collect();
+                ok(json!({"failed": failed}))
+            }
             _ => err("not_supported", "Unknown action."),
         }
     }
