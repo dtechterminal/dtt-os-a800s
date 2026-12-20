@@ -341,6 +341,9 @@ pub struct Persist {
     pub time_source: String,
     /// Next moment id.
     pub next_moment: u64,
+    /// The boot in which camweb set the system clock to local time with `utc_offset_s`; in
+    /// another boot it holds the RTC's UTC until camweb sets it again (A49, U10).
+    pub clock_local_boot: Option<String>,
 }
 
 /// Counters for status, tests and the simulation report.
@@ -489,6 +492,11 @@ impl Engine {
                 next_moment: 1,
                 ..Persist::default()
             });
+        // camweb set the system clock to local time earlier in this boot (a restart): UTC is it
+        // minus the offset. After a reboot it holds the RTC's UTC (A49, U10).
+        if persist.clock_local_boot.is_some() && persist.clock_local_boot == clock.boot_id() {
+            clock.set_local_offset_s(persist.utc_offset_s);
+        }
         let ident = crate::identity::load_or_create(&cfg.data_dir)?;
         let key = Arc::new(ident.device_key);
         let (mut log, verification) = ActivityLog::open(&cfg.data_dir.join("activity.jsonl"))?;
@@ -2077,6 +2085,9 @@ impl Engine {
                 }
                 let old = (self.persist.utc_offset_s, self.persist.time_source.clone());
                 self.persist.utc_offset_s = utc_offset_s;
+                // camweb has just set the system clock to local time with this offset.
+                self.clock.set_local_offset_s(utc_offset_s);
+                self.persist.clock_local_boot = self.clock.boot_id();
                 self.persist.time_source = source.clone();
                 self.save_persist();
                 self.activity(
