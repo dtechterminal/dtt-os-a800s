@@ -196,6 +196,9 @@ without a UART. docs/DIAGNOSTICS.md describes the whole report.
 - **Shutdown** (`ctl shutdown`/`reboot`, SIGTERM from init): after the last service stopped the
   writer stores the rest (64 KiB beyond the budget, at most 5 s), then the supervisor exits. A
   power cut loses at most the last 30 s (card) or 5 minutes (/data); a crash is stored sooner.
+- **Versions.** At start the writer puts `/run/dtt/log/versions.json`: the release and the
+  U-Boot variables `PackTime` and `dtt_*` read through `fw_env` (only those; the supervisor runs
+  as root, camweb does not), for the diagnostics bundle.
 - Without `[supervisor.log]` services write to the supervisor's stdout and stderr, as before.
 
 ## Control socket
