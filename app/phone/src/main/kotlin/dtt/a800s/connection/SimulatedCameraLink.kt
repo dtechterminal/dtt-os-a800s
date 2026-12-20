@@ -27,6 +27,15 @@ class SimulatedCameraLink(
     private val radioState = MutableStateFlow(WifiRadio(enabled = true))
     override val radio: StateFlow<WifiRadio> = radioState
 
+    /** STA+STA: the emulator and tests may flip it to see both notes. */
+    override var keepsOtherWifi: Boolean = true
+
+    /**
+     * Makes every join fail with this Android 14+ reason (tests, emulator); null joins as usual.
+     * A wrong passphrase without it fails as on Android 10–13: unavailable, no reason.
+     */
+    @Volatile var failJoinsWith: JoinFailure? = null
+
     /** The phone's Wi-Fi switched (tests, emulator): turning it off drops the link, as on a phone. */
     fun setRadio(r: WifiRadio) {
         radioState.value = r
@@ -64,6 +73,10 @@ class SimulatedCameraLink(
     override suspend fun join(spec: JoinSpec): JoinedLink {
         joins++
         delay(joinDelayMs)
+        failJoinsWith?.let { f ->
+            val reason = if (f == JoinFailure.USER_REJECT) LinkException.Reason.CANCELLED else LinkException.Reason.UNAVAILABLE
+            throw LinkException(reason, JoinFailureWords.message(f), f)
+        }
         if (spec.ssid != camera.ssid) throw LinkException(LinkException.Reason.UNAVAILABLE, "No such network.")
         // A wrong passphrase looks like an unavailable network to the app (onUnavailable).
         if (spec.passphrase != camera.passphrase) throw LinkException(LinkException.Reason.UNAVAILABLE, "The camera's Wi-Fi is not available.")

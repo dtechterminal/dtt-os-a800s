@@ -1,5 +1,6 @@
 package dtt.a800s.ui.common
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.os.Environment
@@ -27,6 +28,12 @@ class DeviceFiles(private val context: Context) {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
+    /**
+     * The share sheet for [files]. The read grant is explicit: the URIs go in [ClipData] as well
+     * as `EXTRA_STREAM`, with `FLAG_GRANT_READ_URI_PERMISSION`, so `createChooser` carries the
+     * grant to the chooser and the chosen app. Android has so far copied `EXTRA_STREAM` into
+     * ClipData itself for ACTION_SEND; this does not rely on that (Android 18 readiness).
+     */
     fun share(files: List<File>, mime: String): Intent {
         val uris = ArrayList(files.map { FileProvider.getUriForFile(context, "${context.packageName}.files", it) })
         val send = if (uris.size == 1) {
@@ -34,7 +41,10 @@ class DeviceFiles(private val context: Context) {
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
         }
-        send.type = mime
+        send.type = SavedFiles.shareMime(files.map { it.name }, mime)
+        if (uris.isNotEmpty()) {
+            send.clipData = ClipData.newRawUri(null, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+        }
         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         return Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
@@ -49,6 +59,22 @@ object SavedFiles {
         .filter { it.isFile && it.length() > 0 && mime(it.name) != null }
         .map { Saved(it, it.name, it.length(), it.lastModified()) }
         .sortedByDescending { it.modifiedMs }
+
+    /**
+     * One type for the share sheet: the files' own type when they agree (a photo is not
+     * `video/mp4`), the "video" or "image" wildcard for a mix within one kind, else any type.
+     * [fallback] for names without a known type.
+     */
+    fun shareMime(names: List<String>, fallback: String): String {
+        val types = names.map { mime(it) ?: fallback }.distinct()
+        return when {
+            types.isEmpty() -> fallback
+            types.size == 1 -> types[0]
+            types.all { it.startsWith("video/") } -> "video/*"
+            types.all { it.startsWith("image/") } -> "image/*"
+            else -> "*/*"
+        }
+    }
 
     fun mime(name: String): String? = when (name.substringAfterLast('.', "").lowercase()) {
         "mp4", "mov" -> "video/mp4"

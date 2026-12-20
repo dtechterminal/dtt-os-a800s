@@ -84,6 +84,9 @@ class PairingViewModel(
     /** The system chooser bridge; lives here so a pending chooser survives rotation. */
     val associationUi = PendingAssociationUi()
 
+    /** STA+STA: false where the phone's other Wi-Fi drops while on the camera's (one line on pairing). */
+    val keepsOtherWifi: Boolean get() = link.keepsOtherWifi
+
     private val _step = MutableStateFlow<PairStep>(PairStep.Intro())
     val step: StateFlow<PairStep> = _step.asStateFlow()
 

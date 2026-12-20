@@ -59,7 +59,9 @@ import dtt.a800s.ui.settings.PairedPhonesViewModel
 import dtt.a800s.ui.settings.SettingsNav
 import dtt.a800s.ui.settings.SettingsScreen
 import dtt.a800s.ui.settings.SettingsViewModel
+import dtt.a800s.ui.system.DiagnosticsSection
 import dtt.a800s.ui.system.SystemScreen
+import kotlinx.coroutines.flow.MutableStateFlow
 import dtt.a800s.ui.trips.TripScreen
 import dtt.a800s.ui.trips.TripViewModel
 import dtt.a800s.ui.trips.TripsScreen
@@ -93,11 +95,35 @@ object Routes {
     @Serializable data object Garage : NavKey
 }
 
+/**
+ * @param onTop the screen on top changed (the activity turns Handoff on for Live and the Viewer).
+ * @param handoff a screen handed off from another device (Android 17), consumed once opened.
+ */
 @Composable
-fun AppNav(c: AppContainer) {
+fun AppNav(
+    c: AppContainer,
+    onTop: (NavKey?) -> Unit = {},
+    handoff: MutableStateFlow<HandoffTarget?> = remember { MutableStateFlow(null) },
+) {
     val session = c.connection
     val connection by session.connection.collectAsStateWithLifecycle()
     val backStack = rememberNavBackStack(if (connection is ConnectionState.NotPaired) Routes.Pair else Routes.Home)
+    LaunchedEffect(backStack.lastOrNull()) { onTop(backStack.lastOrNull()) }
+    val handed by handoff.collectAsStateWithLifecycle()
+    LaunchedEffect(handed) {
+        val t = handed ?: return@LaunchedEffect
+        handoff.value = null
+        when (Handoff.screen(t, session.paired.value != null)) {
+            // Not paired: the pairing screen is already there (the effect below keeps it).
+            Handoff.Screen.PAIR -> Unit
+            Handoff.Screen.LIVE -> { backStack.clear(); backStack.add(Routes.Home); backStack.add(Routes.Live) }
+            Handoff.Screen.VIEWER -> {
+                backStack.clear()
+                backStack.add(Routes.Home)
+                backStack.add(Routes.Viewer((t as HandoffTarget.Clip).clipId))
+            }
+        }
+    }
 
     // Forgetting the camera returns to pairing from anywhere.
     LaunchedEffect(connection is ConnectionState.NotPaired) {
@@ -160,14 +186,14 @@ fun AppNav(c: AppContainer) {
                     )
                 }
                 entry<Routes.Live> {
-                    LiveScreen(viewModel { LiveViewModel(session, c.repository) }, ::back)
+                    LiveScreen(viewModel { LiveViewModel(session, c.repository, c.phoneHeat.readings()) }, ::back)
                 }
                 entry<Routes.Library> { k ->
-                    val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.clips) }
+                    val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.clips, transfers = c.transfers) }
                     LibraryScreen(vm, c.files, ::back) { go(Routes.Viewer(it)) }
                 }
                 entry<Routes.Viewer> { k ->
-                    ViewerScreen(viewModel { ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips) }, c.files, ::back) { go(Routes.Trip(it)) }
+                    ViewerScreen(viewModel { ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips, transfers = c.transfers) }, c.files, ::back) { go(Routes.Trip(it)) }
                 }
                 entry<Routes.Trips> {
                     TripsScreen(viewModel { TripsViewModel(c.trips, session) }, ::back) { go(Routes.Trip(it.start.epochSecond)) }
@@ -196,7 +222,7 @@ fun AppNav(c: AppContainer) {
                 }
                 entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
                 entry<Routes.Settings> {
-                    val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link) }
+                    val vm = viewModel { SettingsViewModel(c.repository, session, c.prefs, c.pairingStore, c.link, c.carPresence) }
                     val cams = viewModel { SpeedcamsViewModel(c.speedcams, c.speedcamPush) }
                     SettingsScreen(
                         vm, cams,
@@ -214,7 +240,7 @@ fun AppNav(c: AppContainer) {
                     PairedPhonesScreen(viewModel { PairedPhonesViewModel(c.repository, session, c.pairingStore) }, ::back)
                 }
                 entry<Routes.System> {
-                    SystemScreen(c.fakeCamera, c.link as? SimulatedCameraLink, ::back)
+                    SystemScreen(c.fakeCamera, c.link as? SimulatedCameraLink, c.link.keepsOtherWifi, ::back) { DiagnosticsSection(c.profiles, c.files) }
                 }
                 entry<Routes.Update> {
                     UpdateScreen(viewModel { UpdateViewModel(c.repository, c.updates, session) }, ::back)

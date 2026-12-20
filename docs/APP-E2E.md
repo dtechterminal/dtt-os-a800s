@@ -44,7 +44,7 @@ The script changes four things:
   `dtt.a800s.permission.LIVE_BRIDGE` is replaced by `dtt.a800s.e2e.permission.LIVE_BRIDGE`.
 - The launcher label becomes "DTT e2e" and the QS tile label "A800S e2e".
 - Everything else is per package already: app data and the Keystore pairing, CDM associations,
-  notification channels (`link`, `events`), the QS tile, the widget, and the FileProvider
+  notification channels (`link`, `events`, `downloads`), the QS tile, the widget, and the FileProvider
   (`${applicationId}.files`).
 
 Checked on 19 Dec (aapt2 dump, then `adb install`):
@@ -174,6 +174,18 @@ chooser cannot show over the keyguard (A19).
    duplicate or lost events in the app's list) and that time sync runs again after boot (the RTC
    gives UTC, U10).
 
+4. **Why a join failed (A53, Android 14+).** During step 2.2 (hostapd down), Home, Library's
+   note, the notification and the widget should say "Camera Wi-Fi not found" / "Camera not in
+   range, or off" instead of only "isn't in range" (logcat `DttLink: join failed: NOT_FOUND`), and
+   keep retrying. A wrong passphrase is not tested on the camera (changing it would cut off the
+   owner's phone): check it with the simulated `.e2e` build, System › Simulated camera ›
+   **Join: wrong password**: after two tries Home says "Wrong camera Wi-Fi password" with
+   **Pair again**, the notification says "… — pair again" without the status-bar chip, and no
+   further joins follow (logcat) until **Connect**. **Join: cancelled** stops after one try.
+5. **Other Wi-Fi (STA+STA).** System › This phone › "Phone's own Wi-Fi": record what it says on
+   the S23 (`dumpsys wifi | grep -i concurrency` for comparison). If it says "drops", pairing
+   shows the one-line note and the notification says "The phone's other Wi-Fi is off meanwhile".
+
 ### 3. Live and media
 
 1. **Home and Live, front.**
@@ -196,6 +208,35 @@ chooser cannot show over the keyguard (A19).
    - Compare with the camera's original: the streamed patch must change only the 4 bytes of
      the box type.
 
+6. **Download that survives leaving the app (Android 14+).** Viewer › Save on a front clip, then
+   press Home at once. PASS when:
+   - the `downloads` notification shows progress ("Front", a moving bar) and Cancel;
+   - `dumpsys activity services dtt.a800s.e2e` lists `ClipDownloadService` as a foreground
+     service of type `connectedDevice`;
+   - the link stays up past the UI's 10 s grace (`connected` in the `link` notification);
+   - "Saved 1 file to the phone" follows, and the file's md5 matches the camera's.
+
+   Then start another Save, leave the app and tap Cancel: the notification says "Save
+   cancelled", the service is gone from `dumpsys`, and a new Save of the same clip resumes from
+   the partial file (camweb's log shows a `Range` request).
+7. **Link drop mid-download.** During a background Save, kill hostapd on the camera (as in
+   2.2). The notification says "Waiting for the camera to come back"; after the reconnect the
+   file resumes (a `Range` request) and finishes with the camera's md5. Over 90 s away, it ends
+   "Save failed (not_connected)".
+8. **Save to gallery (A26).** Viewer › Gallery on a front clip, and Library › select a photo
+   (`PH`, if the card has one) › Save to gallery. PASS when:
+   - Google Photos / the Samsung Gallery show the clip under the album *DTT* (Movies/DTT) and
+     the photo under Pictures/DTT, dated at the clip's time, not at the download time;
+   - `adb shell content query --uri content://media/external_primary/video/media --projection _display_name:relative_path:is_pending:datetaken --where "relative_path LIKE 'Movies/DTT%'"`
+     shows `is_pending=0`;
+   - no storage permission was asked;
+   - the app's own folder has no second copy of that clip.
+
+   Then start a gallery save and Cancel it in the notification: the same query shows no row for
+   that clip (the pending row was deleted).
+9. **Share grants (Android 18 readiness).** Viewer › Share → pick Gmail or Drive. The file
+   attaches (a missing read grant shows as a "couldn't attach" error in the target app).
+
 ### 4. Data and settings
 
 1. **Trips and GPS logs.** Check the list, one trip's map and its numbers (speeds in km/h, A20),
@@ -211,7 +252,12 @@ chooser cannot show over the keyguard (A19).
    Record `pidof cardv` before and after each change; PASS needs the same pid (no restart, R4).
    The app must say the change applies at the next start (H2). Restore every value to what it
    was.
-5. **Performance API.** If perfd runs, `GET /api/v1/performance` and the events with
+5. **Background jobs.** Settings › System › Background jobs. Record both speed-camera lines.
+   With mobile data and Wi-Fi off for a few minutes, *Read again*: Android 16+ should say
+   "Waiting for internet · since …" (17: with the time waited in total). Compare with
+   `adb shell dumpsys jobscheduler dtt.a800s.e2e` (namespace `androidx.work.systemjobscheduler`,
+   its unsatisfied constraints). Data back on afterwards.
+6. **Performance API.** If perfd runs, `GET /api/v1/performance` and the events with
    `?performance=1` should give live samples. Record their rate and fields, and what the app's
    Performance screen shows if the final build has one.
 
@@ -226,6 +272,23 @@ tested (rule).
    (the system pin prompt), then take a screenshot.
 2. After a disconnect (camera hostapd down, or Disconnect in the app), check that the
    notification and widget show the disconnected state and no stale REC (A14).
+
+3. **Live Update (Android 16 QPR1+, the S23 on 17).** System › This phone › "Live Update in the
+   status bar" says On (else open Android's setting from there). While connected and recording,
+   the notification is promoted: at the top of the shade and on the lock screen, a status-bar
+   chip "REC", a green bar; `adb shell dumpsys notification --noredact | grep -A3 dtt.a800s.e2e`
+   shows `FLAG_PROMOTED_ONGOING` (0x40000). On Android 17 the word "Recording" is green; stop
+   recording (not on the owner's camera unless asked) or pull the card only if the coordinator
+   agrees — otherwise check the amber "Connecting" chip and bar during step 2.2. Swipe the
+   notification away: it comes back on the next change but no longer promoted, until the next
+   Connect.
+4. **Chosen car (UI-6, Android 13+), needs the car.** Settings › Connect when the car connects ›
+   **Choose your car's Bluetooth**: Android's chooser lists the car; pick it. `dumpsys
+   companiondevice` lists a second `.e2e` association (the car's MAC) next to the camera's, which
+   must be unchanged. Kill the app (`am kill`), connect the car's Bluetooth: logcat `DttCar:
+   presence CONNECTED for association N` and the link notification within seconds (or "Tap to
+   connect"). Disconnect: `DISCONNECTED`. Remove the car in Settings: only the car's association
+   goes; the camera's stays.
 
 ### 7. recorderd switch boot
 
@@ -262,6 +325,38 @@ switch back, while recorderd still owns the card.
 5. **Back on cardv.** Within 2 minutes: `rec_status` 1, a new clip in `Normal`, and no
    `Too many other files` or `unmount ok1` in the log. App: Home "Recording · connected" with no
    rear inset, Health "Rear not connected" (A52).
+
+### 8. Newer Android on the phone (no camera change)
+
+app/README.md "Newer Android". Record the phone's Android version and build (Settings › About:
+17.0, 17.1 or 17 QPR2). Steps marked *QPR2* need 17 QPR2; on an older build record what shows.
+None of these touches the camera's recording: note `rec_status` before and after the batch.
+
+1. **PiP.** Open Live, wait for video, swipe Home. PASS when a PiP window shows the live video at
+   16:9 without a black gap or a new decoder: logcat `DttLive` has no new `surface …` line from
+   a fresh player, only a size change. Tap the window: Switch camera shows, disabled while the
+   rear is absent (R1); Lock clip shows only if `hello.features` has `moments` (not on Phase 1).
+   *QPR2:* the primary button is highlighted and the overlay buttons show without a tap. Expand
+   back to Live; close the PiP window: the stream ends (camweb's viewer count drops).
+2. **Phone heat** (simulated, adb only on the test phone):
+   `adb shell cmd thermalservice override-status 3` → "Phone is hot · live view reduced" and
+   logcat `decode mode ALL → KEY_FRAMES`; `override-status 4` → "Phone is too hot · live view
+   paused", the stream stops; tap **Tap to resume** → reduced again; `override-status 0`, then
+   about 30 s → normal (`… → live view NORMAL`); `adb shell cmd thermalservice reset` at the end.
+3. **Covered** (Android 15+): with Live open, pull the notification shade fully down: logcat
+   `window covered` and `decode mode … → NONE`; push it up: video returns at the next key frame.
+4. **Diagnostics.** Settings › System: "Last live view" shows the session just ended (latency,
+   frames dropped by the app, "Not available: this view draws through a TextureView"), "Phone
+   heat", and "Why the app last stopped": after `adb shell am force-stop dtt.a800s.e2e` and a
+   reopen, the newest row reads "Stopped by you (Force stop)". *QPR2:* logcat `DttDiag` has
+   `live view memory budget … MB` while Live plays.
+5. **Profiles** (Android 17): logcat `profiling triggers registered` at the first start. A cold-start
+   profile depends on the system's rate limiter; to force one, follow developer.android.com
+   "Debug commands for local profiling" on the test phone only. When one arrives: "Profiles 1 kept",
+   **Share profiles** opens the share sheet with a `.gz` file (do not send it anywhere).
+6. **Handoff** (Android 17, needs a second Android 17 device on the same account with the `.e2e`
+   build): with Live (or a clip's Viewer) on top, the other device offers the app; it opens Live
+   (or the clip) if paired, else pairing. BLOCKED if there is no second device.
 
 ### End of the batch
 

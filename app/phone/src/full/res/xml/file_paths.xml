@@ -3,4 +3,6 @@
     <external-files-path name="downloads" path="Movies/DTT/" />
     <cache-path name="packs" path="packs/" />
     <cache-path name="perf" path="perf/" />
+    <!-- Android 17 profiling results (System › Diagnostics › Share profiles). -->
+    <files-path name="profiles" path="diagnostics/profiles/" />
 </paths>

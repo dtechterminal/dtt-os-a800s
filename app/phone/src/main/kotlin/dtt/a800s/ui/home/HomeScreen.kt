@@ -98,6 +98,7 @@ import dtt.a800s.camera.PowerSource
 import dtt.a800s.camera.RecordingState
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.connection.JoinFailureWords
 import dtt.a800s.connection.WifiOffWords
 import dtt.a800s.live.LivePlayer
 import dtt.a800s.ui.common.Badge
@@ -237,6 +238,7 @@ private fun connectionLine(ui: HomeUi): String = when (val c = ui.connection) {
     is ConnectionState.Disconnected -> when {
         c.needsPairing -> "Removed from the camera"
         c.wifiOff -> "Not connected · ${WifiOffWords.SHORT}"
+        c.joinFailure != null -> "Not connected · ${JoinFailureWords.title(c.joinFailure)}"
         else -> c.lastSeen?.let { "Not connected · last seen ${Format.time(it)}" } ?: "Not connected"
     }
     ConnectionState.NotPaired -> "Not paired"
@@ -258,6 +260,11 @@ private fun HeroVideo(controller: PictureController, modifier: Modifier) {
             surface.onChanged { w, h -> player.setSurface(this, w, h) }
             surface.onDestroyed {
                 controller.attachVideo(null)
+                if (player.latency() != null) {
+                    dtt.a800s.live.LiveDiagnostics.record(
+                        dtt.a800s.live.LiveDiagnostics.Session("phone Home", player.latency(), null, dtt.a800s.live.LiveDiagnostics.TEXTURE_VIEW, System.currentTimeMillis()),
+                    )
+                }
                 player.release()
             }
         }
@@ -444,6 +451,12 @@ private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit
                     NotConnected(WifiOffWords.detail(ui.connection.hotspotOn), WifiOffWords.ACTION) {
                         context.startActivity(Intent(Settings.Panel.ACTION_WIFI))
                     }
+                } else if (ui.connection.joinFailure != null) {
+                    // A53: Android's reason the join failed (Android 14+).
+                    val f = ui.connection.joinFailure
+                    val words = JoinFailureWords.detail(f, ui.connection.retrying)
+                    if (ui.connection.wrongPassword) NotConnected(words, "Pair again", nav.pair)
+                    else NotConnected(words, "Connect", vm::reconnect)
                 } else {
                     NotConnected("The camera isn't in range, or it is off.", "Connect", vm::reconnect)
                 }

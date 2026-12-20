@@ -28,6 +28,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- With a CDM association, lets car Bluetooth and Android Auto start the service from the background. -->
     <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <!-- "Choose your car's Bluetooth" (UI-6, Android 13+): Android tells CarPresenceService when
+         the chosen car connects. A normal permission. -->
+    <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" />
+    <!-- The link notification as a Live Update (Android 16 QPR1+, Notifications.link). Not a
+         runtime permission; the user can still turn Live Updates off for the app. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <!-- Car Bluetooth trigger: the device class of the car kit (runtime "Nearby devices" on 12+). -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -37,10 +43,15 @@
 
     <application>
 
+        <!-- Picture-in-picture for the Live screen (ui/live/Pip.kt): the activity handles the size
+             changes itself, so entering and leaving PiP (and rotating) keeps the video's surface
+             instead of recreating the activity. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true"
             android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -50,6 +61,15 @@
 
         <service
             android:name=".connection.CameraConnectionService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- Clip downloads that carry on after leaving the app (Android 14+): a connectedDevice
+             foreground service, started only from Save in the app. Not a user-initiated data
+             transfer job: JobScheduler's network constraint never matches the camera's
+             local-only Wi-Fi (app/README.md "Clip downloads"). -->
+        <service
+            android:name=".transfer.ClipDownloadService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
@@ -66,6 +86,25 @@
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
         </service>
+
+        <!-- The chosen car's presence (UI-6): bound by Android while that car is connected. Enabled
+             on Android 13+ only (res/values-v33/bools.xml); BIND_COMPANION_DEVICE_SERVICE keeps
+             other apps out. -->
+        <service
+            android:name=".connection.CarPresenceService"
+            android:enabled="@bool/car_presence"
+            android:exported="true"
+            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE"
+            tools:targetApi="33">
+            <intent-filter>
+                <action android:name="android.companion.CompanionDeviceService" />
+            </intent-filter>
+        </service>
+
+        <!-- The link notification swiped away: not promoted to a Live Update again (Notifications). -->
+        <receiver
+            android:name=".connection.LinkDismissReceiver"
+            android:exported="false" />
 
         <!-- System broadcast; the receiver checks the action, the setting and the device class. -->
         <receiver

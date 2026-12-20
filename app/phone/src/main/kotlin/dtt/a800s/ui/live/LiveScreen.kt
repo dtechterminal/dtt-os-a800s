@@ -57,6 +57,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -74,7 +76,12 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.RecordingState
+import dtt.a800s.diag.LiveMemoryGuard
+import dtt.a800s.live.LiveDiagnostics
 import dtt.a800s.live.LivePlayer
+import dtt.a800s.live.PhoneLiveMode
+import dtt.a800s.live.windowPresented
+import androidx.lifecycle.repeatOnLifecycle
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.DttIcons
@@ -89,6 +96,7 @@ import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.DttTheme
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -119,6 +127,7 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
         onStopOrDispose { vm.setForeground(false) }
     }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    LivePlatformEffects(vm, ui)
     val mainName = if (ui.main == CameraSide.FRONT) "Front" else "Rear"
     val pipName = if (ui.main == CameraSide.FRONT) "Rear" else "Front"
 
@@ -139,15 +148,21 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
     Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val landscape = maxWidth > maxHeight
+            val mainDescription = "$mainName camera, " + if (ui.streaming) "live" else "not streaming"
+            // One call site for the video in and out of picture-in-picture, so its surface and
+            // decoder survive the switch; PiP shows nothing else but a line when it isn't live.
+            MainPicture(vm, ui, mainDescription, landscape)
+            if (ui.inPip) {
+                PipLine(ui)
+                return@BoxWithConstraints
+            }
             ImmersiveWhile(landscape)
             val bars = if (landscape) WindowInsets.safeDrawing else WindowInsets.systemBars
             val density = LocalDensity.current
             val top = with(density) { bars.getTop(this).toDp() }
             val bottomInset = with(density) { bars.getBottom(this).toDp() }
             val toolbarBottom = maxOf(24.dp, bottomInset + 8.dp)
-            val mainDescription = "$mainName camera, " + if (ui.streaming) "live" else "not streaming"
 
-            MainPicture(vm, ui, mainDescription, landscape)
             // The board's shades: behind the top row and behind the readout and controls.
             Box(Modifier.fillMaxWidth().height(top + 162.dp).background(Brush.verticalGradient(listOf(fixed.pictureShade, Color.Transparent))))
             Box(
@@ -179,7 +194,11 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
             val offline = ui.offline
             if (offline != null) OfflinePictureNote(offline, Modifier.align(Alignment.Center).padding(24.dp))
             else if (ui.connecting) PicturePill("Connecting to the camera…", Modifier.align(Alignment.Center).padding(24.dp))
+            else if (ui.phoneHeat == PhoneLiveMode.PAUSED) PhoneHotPaused(Modifier.align(Alignment.Center).padding(24.dp)) { haptics.perform(HapticEvent.Press); vm.resumeAfterHeat() }
             else ui.note?.let { PicturePill(it, Modifier.align(Alignment.Center).padding(24.dp)) }
+            if (ui.phoneHeat == PhoneLiveMode.REDUCED && offline == null) {
+                PicturePill(PHONE_HOT_REDUCED, Modifier.align(Alignment.TopCenter).padding(top = top + 64.dp))
+            }
 
             Readout(ui, Modifier.align(Alignment.BottomStart).windowInsetsPadding(bars.only(WindowInsetsSides.Start)).padding(start = 20.dp, bottom = toolbarBottom + 98.dp))
 
@@ -207,6 +226,73 @@ private fun LiveContent(vm: LiveViewModel, onBack: () -> Unit) {
                     gate.check(if (on) "Turn the camera's mic on" else "Turn the camera's mic off") { vm.setMic(on) }
                 },
             )
+        }
+    }
+}
+
+private const val PHONE_HOT_REDUCED = "Phone is hot · live view reduced"
+
+/**
+ * What the platform tells the Live screen: picture-in-picture (Android 12+ auto-enter, actions by
+ * version, [PipHost]), the phone's heat comes through the view model, whether the window is
+ * covered (Android 15+, [windowPresented]) and the live view's memory budget (Android 17 QPR2,
+ * [LiveMemoryGuard]). Each is a no-op where the phone's Android lacks it.
+ */
+@Composable
+private fun LivePlatformEffects(vm: LiveViewModel, ui: LiveUi) {
+    val pip = LocalPipHost.current
+    val context = LocalContext.current
+    val activity = context.findActivity()
+    val inPip by (pip?.inPip ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) }).collectAsStateWithLifecycle()
+    LaunchedEffect(inPip) { vm.setPip(inPip) }
+    val video = ui.video
+    val canSwitch = !ui.rearAbsent || ui.main == CameraSide.REAR
+    LaunchedEffect(pip, video?.width, video?.height, ui.canLock, canSwitch) {
+        pip?.setLive(PipLive(video?.width ?: 16, video?.height ?: 9, ui.canLock, canSwitch), onLock = vm::lockClip, onSwitch = vm::swap)
+    }
+    DisposableEffect(pip) { onDispose { pip?.setLive(null) } }
+
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(activity, lifecycle) {
+        if (activity == null) return@LaunchedEffect
+        try {
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                windowPresented(activity).collect(vm::setPresented)
+            }
+        } finally {
+            vm.setPresented(true)
+        }
+    }
+
+    val guard = remember(context) { LiveMemoryGuard(context.applicationContext, vm::trimMemory) }
+    DisposableEffect(guard, video?.width, video?.height) {
+        if (video != null) guard.start(video.width, video.height)
+        onDispose { guard.stop() }
+    }
+}
+
+/** Picture-in-picture: a line over the video when it isn't plainly live. */
+@Composable
+private fun BoxScope.PipLine(ui: LiveUi) {
+    val line = when {
+        ui.offline != null || ui.connecting -> "Not connected"
+        ui.phoneHeat == PhoneLiveMode.PAUSED -> "Phone is too hot"
+        ui.phoneHeat == PhoneLiveMode.REDUCED -> "Phone is hot"
+        else -> ui.note
+    }
+    line?.let { PicturePill(it, Modifier.align(Alignment.BottomCenter).padding(6.dp)) }
+}
+
+/** Live view paused for the phone's heat: the reason and a tap to resume (reduced). */
+@Composable
+private fun PhoneHotPaused(modifier: Modifier, onResume: () -> Unit) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PicturePill("Phone is too hot · live view paused. The camera keeps recording.")
+        Box(
+            Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer)
+                .clickable(role = Role.Button, onClick = onResume).padding(horizontal = 18.dp, vertical = 10.dp),
+        ) {
+            Txt("Tap to resume", style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.onSecondaryContainer)
         }
     }
 }
@@ -319,9 +405,14 @@ private fun BarButton(icon: ImageVector, description: String, onClick: () -> Uni
 private fun BoxScope.MainPicture(vm: LiveViewModel, ui: LiveUi, description: String, landscape: Boolean) {
     val video = ui.video
     val ratio = if (video != null && video.width > 0 && video.height > 0) video.width.toFloat() / video.height else 16f / 9f
+    val pip = LocalPipHost.current
     LiveSurface(
         vm,
         Modifier.align(Alignment.Center).aspectRatio(ratio, matchHeightConstraintsFirst = landscape)
+            .onGloballyPositioned { c ->
+                val b = c.boundsInWindow()
+                pip?.setSourceRect(android.graphics.Rect(b.left.roundToInt(), b.top.roundToInt(), b.right.roundToInt(), b.bottom.roundToInt()))
+            }
             .semantics { contentDescription = description },
     )
 }
@@ -346,6 +437,8 @@ private fun LiveSurface(vm: LiveViewModel, modifier: Modifier) {
             surface.onChanged { w, h -> player.setSurface(this, w, h) }
             surface.onDestroyed {
                 vm.attachVideo(null)
+                // SurfaceView's jank listener (Android 17 QPR2) can't see an embedded surface.
+                LiveDiagnostics.record(LiveDiagnostics.Session("phone Live", player.latency(), null, LiveDiagnostics.TEXTURE_VIEW, System.currentTimeMillis()))
                 player.release()
             }
         }

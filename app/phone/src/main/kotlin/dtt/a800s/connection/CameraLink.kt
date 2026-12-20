@@ -15,6 +15,14 @@ interface CameraLink {
     val radio: StateFlow<WifiRadio>
 
     /**
+     * True when the phone keeps its own Wi-Fi while it is on the camera's hotspot (STA+STA for
+     * local-only connections, `WifiManager.isStaConcurrencyForLocalOnlyConnectionsSupported`,
+     * Android 12+). False on phones without it and on Android 10–11, where joining the camera
+     * takes the phone off its other Wi-Fi and its internet moves to mobile data. Display only.
+     */
+    val keepsOtherWifi: Boolean
+
+    /**
      * CDM association (API §3.2 step 3): exactly the SSID and BSSID from the QR code, or any DTT
      * camera for the typed fallback. For an exact target, an association this app already holds
      * for that camera is returned with [Association.reused] set, without asking again
@@ -34,7 +42,8 @@ interface CameraLink {
     /**
      * Requests the camera's hotspot as an app-only network: SSID + pinned BSSID + passphrase (the
      * hotspot never runs open, UI-12). Suspends until `onAvailable`. The returned link's [JoinedLink.networkHandle] is handed
-     * to the repository for socket binding. Throws [LinkException] on `onUnavailable` or timeout.
+     * to the repository for socket binding. Throws [LinkException] on `onUnavailable` or timeout;
+     * on Android 14+ as soon as Android reports why the join failed, with [LinkException.failure].
      */
     suspend fun join(spec: JoinSpec): JoinedLink
 
@@ -81,7 +90,12 @@ interface JoinedLink {
     val lost: StateFlow<Boolean>
 }
 
-class LinkException(val reason: Reason, message: String) : Exception(message) {
+class LinkException(
+    val reason: Reason,
+    message: String,
+    /** Android's reason for a failed join (Android 14+), else null. */
+    val failure: JoinFailure? = null,
+) : Exception(message) {
     enum class Reason { CANCELLED, NOT_FOUND, UNAVAILABLE, TIMEOUT, NOT_SUPPORTED, BAD_DEVICE }
 }
 

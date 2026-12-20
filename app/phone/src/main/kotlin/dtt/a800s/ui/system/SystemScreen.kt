@@ -2,7 +2,11 @@ package dtt.a800s.ui.system
 
 import android.Manifest
 import android.app.StatusBarManager
+import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.provider.Settings
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -44,13 +48,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.R
 import dtt.a800s.camera.FeedState
 import dtt.a800s.camera.fake.FakeCameraRepository
 import dtt.a800s.connection.CameraConnectionService
 import dtt.a800s.connection.ConnectTileService
+import dtt.a800s.connection.JoinFailure
 import dtt.a800s.connection.SimulatedCameraLink
+import dtt.a800s.connection.WifiSharingWords
 import dtt.a800s.ui.common.CardGroup
 import dtt.a800s.ui.common.DttIcons
 import dtt.a800s.ui.common.InfoRow
@@ -58,11 +65,17 @@ import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.widget.CameraWidgetReceiver
 import java.util.concurrent.Executor
 
-/** System board: notification, Quick Settings tile, widget, Android Auto; plus the simulated camera's controls. */
+/** System board: notification, Quick Settings tile, widget, Android Auto, diagnostics, background jobs; plus the simulated camera's controls. */
 @Composable
-fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink?, onBack: () -> Unit) {
+fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink?, keepsOtherWifi: Boolean, onBack: () -> Unit, diagnostics: @Composable () -> Unit = {}) {
     val context = LocalContext.current
     var note by remember { mutableStateOf<String?>(null) }
+    // Re-read on return from Android's Live Update setting.
+    var liveUpdates by remember { mutableStateOf(promotionAllowed(context)) }
+    LifecycleResumeEffect(Unit) {
+        liveUpdates = promotionAllowed(context)
+        onPauseOrDispose {}
+    }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         note = if (granted) "Notifications on" else "Notifications stay off; the link notification is still shown in the drawer list"
     }
@@ -83,6 +96,22 @@ fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink
                     context.startService(CameraConnectionService.intent(context, CameraConnectionService.ACTION_DISCONNECT))
                 }
             }
+            BoardSection("This phone")
+            BoardGroup {
+                BoardRow(
+                    WifiSharingWords.TITLE, groupShape(0, if (liveUpdates != null) 2 else 1), subtitle = WifiSharingWords.detail(keepsOtherWifi),
+                    leading = { BlobIcon(BoardIcons.Wifi, BlobShapes.Sunny, BlobTone.Secondary) },
+                )
+                val allowed = liveUpdates
+                if (allowed != null) {
+                    // Android 16 QPR1+: the link notification asks to be a Live Update (status-bar chip).
+                    ActionRow(
+                        BoardIcons.Link, BlobShapes.Pent, "Live Update in the status bar",
+                        if (allowed) "On: the link shows as a chip, e.g. REC" else "Off for DTT in Android's settings",
+                        "Settings", 1, 2,
+                    ) { note = openPromotionSettings(context) }
+                }
+            }
             BoardSection("Shortcuts")
             BoardGroup {
                 ActionRow(BoardIcons.Tiles, BlobShapes.Pent, "Quick Settings tile", "Connect or disconnect from the shade", "Add", 0, 3) { note = addTile(context) }
@@ -92,7 +121,9 @@ fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink
                     leading = { BlobIcon(BoardIcons.Car, BlobShapes.Burst, BlobTone.Secondary) },
                 )
             }
+            BackgroundJobsSection()
         }
+        diagnostics()
         if (fake != null) SimulatedControls(fake, simulatedLink)
     }
 }
@@ -104,6 +135,29 @@ private fun ActionRow(icon: ImageVector, shape: Shape, title: String, sub: Strin
         leading = { BlobIcon(icon, shape, BlobTone.Secondary) },
         trailing = { Txt(action, style = Dt.style(14f, 600), color = MaterialTheme.colorScheme.primary) },
     )
+}
+
+/** Android 16 QPR1+ (36.1): whether DTT may post Live Updates; null before (no promotion there). */
+private fun promotionAllowed(context: Context): Boolean? =
+    if (Build.VERSION.SDK_INT >= 36 && Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
+        context.getSystemService(NotificationManager::class.java).canPostPromotedNotifications()
+    } else {
+        null
+    }
+
+/** Android's per-app Live Update switch (developer.android.com, "Live Updates": not every phone has it). */
+private fun openPromotionSettings(context: Context): String {
+    if (Build.VERSION.SDK_INT < 36) return "Needs Android 16"
+    return try {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        "Turn Live Updates on or off for DTT"
+    } catch (_: ActivityNotFoundException) {
+        "This phone has no Live Update setting"
+    }
 }
 
 private fun addTile(context: Context): String {
@@ -154,6 +208,14 @@ private fun SimulatedControls(fake: FakeCameraRepository, link: SimulatedCameraL
             OutlinedButton(onClick = { fake.setRearCamera(FeedState.ABSENT) }) { Text("Unplug rear") }
             OutlinedButton(onClick = { fake.setRearCamera(FeedState.OK) }) { Text("Plug rear") }
             if (link != null) OutlinedButton(onClick = link::dropAll) { Text("Out of range") }
+            // A53: Android 14+'s join failure reasons, as the real link reports them.
+            if (link != null) {
+                var failing by remember { mutableStateOf(link.failJoinsWith) }
+                for ((label, f) in listOf("Join: wrong password" to JoinFailure.AUTHENTICATION, "Join: not found" to JoinFailure.NOT_FOUND, "Join: cancelled" to JoinFailure.USER_REJECT)) {
+                    OutlinedButton(onClick = { link.failJoinsWith = f; failing = f; link.dropAll() }, enabled = failing != f) { Text(label) }
+                }
+                if (failing != null) FilledTonalButton(onClick = { link.failJoinsWith = null; failing = null }) { Text("Join: OK") }
+            }
         }
     }
 }

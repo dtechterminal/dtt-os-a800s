@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CarPresenceService (CompanionDeviceService presence by AssociationInfo) is Android 13+. -->
+    <bool name="car_presence">false</bool>
+</resources>

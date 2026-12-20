@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dtt.a800s.R
+import dtt.a800s.connection.WifiSharingWords
 import dtt.a800s.camera.fake.FakeCameraRepository
 import dtt.a800s.camera.logic.PairingRules
 import dtt.a800s.ui.common.BigButton
@@ -123,7 +124,7 @@ fun PairScreen(vm: PairingViewModel, ui: PendingAssociationUi, fake: FakeCameraR
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         when (val s = step) {
-            is PairStep.Intro -> Intro(s, fake, lanDenied, onScan = { lan(vm::scan) }, onCode = { lan(vm::enterCodeInstead) })
+            is PairStep.Intro -> Intro(s, fake, lanDenied, vm.keepsOtherWifi, onScan = { lan(vm::scan) }, onCode = { lan(vm::enterCodeInstead) })
             is PairStep.Scan -> Scan(s, fake, onText = { if (vm.onScanned(it)) haptics.perform(HapticEvent.Success) }, onCode = vm::enterCodeInstead, onCancel = vm::cancel)
             is PairStep.Finding -> Waiting(
                 "Looking for your camera",
@@ -132,7 +133,7 @@ fun PairScreen(vm: PairingViewModel, ui: PendingAssociationUi, fake: FakeCameraR
             is PairStep.Joining -> Waiting("Connecting to ${s.ssid}", "This takes a few seconds.")
             is PairStep.EnterCode -> EnterCode(s, fake, vm::submitCode, vm::cancel, onKey = { haptics.perform(HapticEvent.Key) })
             is PairStep.Approval -> Approval(s, fake, vm::cancel)
-            is PairStep.Done -> Done(s, onDone)
+            is PairStep.Done -> Done(s, vm.keepsOtherWifi, onDone)
             is PairStep.Failed -> Page(top = 24.dp, bottom = { BigButton("Try again", vm::retry) }) {
                 Hero(spinning = false)
                 CenterTitle(s.title)
@@ -224,7 +225,7 @@ private fun TextLink(text: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boolean, onScan: () -> Unit, onCode: () -> Unit) {
+private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boolean, keepsOtherWifi: Boolean, onScan: () -> Unit, onCode: () -> Unit) {
     Page(
         top = 24.dp,
         bottom = {
@@ -245,11 +246,13 @@ private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boo
                 leading = { BlobIcon(BoardIcons.Shield, BlobShapes.Clover, BlobTone.Secondary) },
             )
             BoardRow(
-                "After that, no prompts", groupShape(2, 3), subtitle = "Connects when you start driving. Your phone keeps its internet.",
+                "After that, no prompts", groupShape(2, 3),
+                subtitle = "Connects when you start driving." + if (keepsOtherWifi) " Your phone keeps its internet." else "",
                 leading = { BlobIcon(BoardIcons.Car, BlobShapes.Pent, BlobTone.Tertiary) },
             )
         }
         s.note?.let { Note(it, error = true) }
+        WifiSharingWords.note(keepsOtherWifi)?.let { Note(it) }
         if (lanDenied) Note("To talk to the camera over its Wi-Fi, allow DTT to find and connect to nearby devices.", error = true)
         if (fake != null) {
             val d by fake.display.collectAsStateWithLifecycle()
@@ -459,7 +462,7 @@ private fun Approval(s: PairStep.Approval, fake: FakeCameraRepository?, onCancel
 }
 
 @Composable
-private fun Done(s: PairStep.Done, onDone: () -> Unit) {
+private fun Done(s: PairStep.Done, keepsOtherWifi: Boolean, onDone: () -> Unit) {
     val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onDone() }
     val asksNotifications = Build.VERSION.SDK_INT >= 33
     Page(
@@ -481,7 +484,7 @@ private fun Done(s: PairStep.Done, onDone: () -> Unit) {
                 leading = { BlobIcon(BoardIcons.Car, BlobShapes.Cookie, BlobTone.Primary) },
             )
             BoardRow(
-                "Your phone keeps its internet", groupShape(1, 3), subtitle = "The camera never appears as your Wi-Fi in Settings",
+                "Your phone keeps its internet", groupShape(1, 3), subtitle = WifiSharingWords.pairingRow(keepsOtherWifi),
                 leading = { BlobIcon(BoardIcons.Wifi, BlobShapes.Clover, BlobTone.Secondary) },
             )
             BoardRow(

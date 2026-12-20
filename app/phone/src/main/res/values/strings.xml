@@ -12,6 +12,9 @@
     <string name="connecting_to">Connecting to %1$s…</string>
     <string name="not_connected_to">%1$s · not connected</string>
     <string name="link_explainer">Connected over the app-only link. Phone internet unchanged.</string>
+    <!-- Phones without STA+STA for local-only links (WifiManager.isStaConcurrencyForLocalOnlyConnectionsSupported). -->
+    <string name="link_explainer_no_sta">Connected over the app-only link. The phone\'s other Wi-Fi is off meanwhile.</string>
+    <string name="pair_again">Pair again</string>
     <string name="lock_clip">Lock clip</string>
     <string name="disconnect">Disconnect</string>
     <string name="tap_to_connect">Tap to connect</string>
@@ -19,4 +22,11 @@
     <string name="tap_to_connect_why">Android didn\'t let the app connect on its own when the car connected.</string>
     <string name="tap_to_pair">Tap to pair</string>
     <string name="tile_label">A800S</string>
+    <!-- Picture-in-picture live view (the Live screen). -->
+    <string name="pip_title">A800S live</string>
+    <string name="pip_lock_clip">Lock clip</string>
+    <string name="pip_switch_camera">Switch camera</string>
+    <string name="channel_downloads">Clip downloads</string>
+    <string name="channel_downloads_desc">Progress while clips are saved from the camera, and the result.</string>
+    <string name="download_cancel">Cancel</string>
 </resources>

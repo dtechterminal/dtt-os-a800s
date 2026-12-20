@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -22,7 +23,9 @@ import androidx.car.app.CarContext
 import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
 import androidx.core.content.edit
+import dtt.a800s.live.LiveDiagnostics
 import dtt.a800s.live.LivePlayer
+import dtt.a800s.live.SurfaceJank
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,6 +74,7 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
     private var display: VirtualDisplay? = null
     private var presentation: Presentation? = null
     private var video: SurfaceView? = null
+    private var jank: Any? = null // SurfaceJank on Android 17 QPR2; Any so older phones never load the class
     private var cover: FrameLayout? = null
     private var mask: CornerMask? = null
     private var panelColor = HOST_SURFACE_DARK
@@ -122,7 +126,10 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
         val root = FrameLayout(carContext).apply { setBackgroundColor(panelColor) }
         val sv = SurfaceView(carContext)
         sv.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) = Unit
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                // Android 17 QPR2: the compositor's jank data for this SurfaceView, per session.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) jank = SurfaceJank.start(sv)
+            }
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                 if (released || video !== sv) return
@@ -137,6 +144,7 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
+                endJankSession()
                 videoSurface = null
                 pattern?.stop()
                 if (!released) player.setSurface(null, 0, 0)
@@ -258,7 +266,17 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
         Log.d(TAG, "video ${videoW}x$videoH in $area${if (fullScreen) " full screen" else ""} → $box")
     }
 
+    private fun endJankSession() {
+        val j = jank
+        jank = null
+        val summary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN && j is SurfaceJank) j.stop() else null
+        LiveDiagnostics.record(
+            LiveDiagnostics.Session("car", player.latency(), summary, if (summary == null) LiveDiagnostics.NEEDS_37_2 else null, System.currentTimeMillis()),
+        )
+    }
+
     private fun tearDown() {
+        if (jank != null) endJankSession()
         _available.value = false
         if (video != null && !released) player.setSurface(null, 0, 0)
         presentation?.dismiss()

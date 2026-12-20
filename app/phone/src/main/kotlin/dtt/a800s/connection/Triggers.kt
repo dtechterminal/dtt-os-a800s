@@ -3,7 +3,6 @@ package dtt.a800s.connection
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationManager
-import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -18,6 +17,11 @@ import dtt.a800s.DttApp
 
 /**
  * Car Bluetooth trigger (UI-6, on by default). Not yet run in a car.
+ *
+ * With no car chosen in Settings this is the car trigger: any car kit, by its Bluetooth class.
+ * With a car chosen ([CarPresence], Android 13+) Android's presence event for that car starts the
+ * link ([CarPresenceService]), and this receiver reacts only to that car's address, as a backup
+ * ([CarTriggerRules.startsOnAcl]).
  *
  * `ACTION_ACL_CONNECTED` is exempt from the implicit-broadcast limits, so a manifest receiver gets
  * it. On Android 12+ reading the device class needs `BLUETOOTH_CONNECT` (Nearby devices), which
@@ -45,17 +49,13 @@ class CarBluetoothReceiver : BroadcastReceiver() {
         } else {
             @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
         }
-        val cls = try {
-            device?.bluetoothClass?.deviceClass
+        val chosen = container.prefs.carDevice.value
+        val (address, cls) = try {
+            device?.address to (if (chosen == null) device?.bluetoothClass?.deviceClass else null)
         } catch (_: SecurityException) {
-            null
+            null to null
         }
-        if (isCar(cls)) startFromCarTrigger(context, "car_bluetooth")
-    }
-
-    companion object {
-        fun isCar(deviceClass: Int?): Boolean =
-            deviceClass == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO || deviceClass == BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE
+        if (CarTriggerRules.startsOnAcl(enabled = true, paired = true, chosen, address, cls)) startFromCarTrigger(context, "car_bluetooth")
     }
 }
 

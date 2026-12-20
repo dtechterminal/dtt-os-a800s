@@ -1,11 +1,16 @@
 package dtt.a800s
 
 import android.content.Context
+import android.os.Build
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.UpdateSource
 import dtt.a800s.camera.fake.FakeCameraRepository
 import dtt.a800s.camera.fake.FakeUpdateSource
 import dtt.a800s.connection.AndroidCameraLink
+import dtt.a800s.connection.AndroidCarPresence
+import dtt.a800s.connection.CarPresence
+import dtt.a800s.connection.LinkProgress
+import dtt.a800s.connection.NoCarPresence
 import dtt.a800s.connection.CameraLink
 import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
@@ -17,6 +22,13 @@ import dtt.a800s.data.AssetFrameSource
 import dtt.a800s.data.KeystorePairingStore
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.diag.ProfileStore
+import dtt.a800s.live.PhoneHeatMonitor
+import dtt.a800s.transfer.ClipDownloadService
+import dtt.a800s.transfer.ClipTransferRunner
+import dtt.a800s.transfer.ClipTransfers
+import dtt.a800s.transfer.MediaStoreGallery
+import dtt.a800s.transfer.linkReady
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.library.ClipListCache
 import dtt.a800s.ui.map.InternetMonitor
@@ -57,8 +69,17 @@ class AppContainer(context: Context) {
 
     val repository: CameraRepository = fakeCamera ?: CoreCameraRepository(scratchDir = app.cacheDir)
 
+    /**
+     * "Choose your car's Bluetooth" (UI-6): the real Companion Device Manager in both builds, as it
+     * doesn't depend on the camera (the simulated build can be run in a car). Android 10–12: none.
+     */
+    val carPresence: CarPresence = AndroidCarPresence(app, prefs).let { if (it.supported) it else NoCarPresence(prefs) }
+
     val link: CameraLink = fakeCamera?.let { SimulatedCameraLink(it, associated = listOfNotNull(pairingStore.load()?.bssid)) }
-        ?: AndroidCameraLink(app)
+        ?: AndroidCameraLink(app) { prefs.carDevice.value }
+
+    /** Extra progress on the link notification (a file transfer, later): [LinkProgress]. */
+    val linkProgress = LinkProgress()
 
     val updates: UpdateSource = if (simulated) FakeUpdateSource() else UpdateSource { null }
 
@@ -78,11 +99,28 @@ class AppContainer(context: Context) {
 
     val files = DeviceFiles(app)
 
+    /**
+     * Clip downloads (Save, Save to gallery, Share). On Android 14+ a Save runs in
+     * [ClipDownloadService] and survives leaving the app; see [dtt.a800s.transfer.TransferPolicy].
+     */
+    private val gallery = MediaStoreGallery(app)
+    val transfers = ClipTransfers(
+        ClipTransferRunner(repository, { files.downloads }, gallery, gallery.folder, linkReady = { connectionManager.linkReady() }),
+        sdkInt = Build.VERSION.SDK_INT,
+        startService = { ClipDownloadService.start(app) },
+    )
+
     /** The last clip listing, for Library while the camera is out of reach (A35). */
     val clips = ClipListCache()
 
     /** Performance: the garage and settings kept on the phone. */
     val perf: PerfStore = AndroidPerfStore.open(app)
+
+    /** The phone's own heat, for the live view (never the camera's). */
+    val phoneHeat = PhoneHeatMonitor(app)
+
+    /** Android 17 profiling results, private and capped (System › Diagnostics exports them). */
+    val profiles: ProfileStore = ProfileStore.open(app)
 
     /** The phone's default network (maps only; the camera link is never the default network). */
     val internet = InternetMonitor(app)
