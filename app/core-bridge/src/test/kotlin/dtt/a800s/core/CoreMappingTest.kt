@@ -70,6 +70,22 @@ class CoreMappingTest {
     ) = Status(device, recording, cameras, sd, gps, null, null, null, null, null, performance)
 
     @Test
+    fun helloKeepsWhatTheRealCameraOffers() {
+        // A46: hello.features of the run-3 image (cardv boot, then the recorderd switch boot).
+        for (wire in listOf(
+            "events,live,files,gps,settings,actions,time,clients,performance,speedcams",
+            "events,still,live,files,gps,thumbs,moments,not_event,incident,settings,actions,time,clients,performance,speedcams",
+        )) {
+            val offered = wire.split(',')
+            val h = CoreMapping.hello(
+                Hello(1u, "1.1", "dtt-os-a800s", "A800S", "7f2c1c0e5b7d2468", "DTT-A800S-7F2C", "e1", "2026-12-20T08:10:00+05:30", true, true, null, offered),
+            )
+            assertEquals(Feature.parse(offered), h.features, wire)
+            assertTrue(Feature.SPEEDCAMS in h.features, "Settings › Speed cameras and SpeedcamPush need it")
+        }
+    }
+
+    @Test
     fun helloKeepsOnlyImplementedFeatures() {
         val h = CoreMapping.hello(
             Hello(

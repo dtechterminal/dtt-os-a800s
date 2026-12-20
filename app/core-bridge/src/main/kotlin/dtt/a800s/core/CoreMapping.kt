@@ -109,13 +109,14 @@ import uniffi.dtt_core.VoiceStatus as CoreVoiceStatus
 object CoreMapping {
 
     /**
-     * What this repository implements with the dtt-core client. Hello is filtered to it. `network`
-     * and `clients` (beyond unpairing this phone) have no screen in the app, so they stay hidden.
+     * What this repository implements with the dtt-core client. Hello is filtered to it, so a
+     * feature missing here hides its screens and sync on the real build even when the camera
+     * offers it (A46: `speedcams` was missing, so no list or alert voice ever reached the camera).
      */
     val IMPLEMENTED: Set<Feature> = setOf(
         Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS,
         Feature.NOT_EVENT, Feature.INCIDENT, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE,
-        Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE,
+        Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE, Feature.SPEEDCAMS,
     )
 
     /** Events-socket close codes (API §5.1). */
