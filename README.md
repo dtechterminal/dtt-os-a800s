@@ -2,6 +2,8 @@
 
 Our own firmware and companion app for the 70mai A800S dash cam (A800S-1 with the rear camera): everything above the bootloader is ours, with no 70mai account, no cloud and no telemetry. The plan is [docs/PLAN.md](docs/PLAN.md), the decision register is [docs/DECISIONS.md](docs/DECISIONS.md), and shared identifiers are in [docs/CONTRACTS.md](docs/CONTRACTS.md).
 
+DTT OS is an independent project. It is not made, endorsed or supported by 70mai or SigmaStar. "70mai" and "A800S" are their owners' trademarks and are used here only to say which camera DTT OS runs on. This repository holds no 70mai firmware images, binaries, logos or artwork; the first install is built from the camera owner's own 70mai firmware file.
+
 | Dir | Plan section | What | Status |
 |---|---|---|---|
 | `camweb/` | §5 | Local API and web UI, served by the camera (Rust, static ARMv7 musl binary, D3). Talks to the stock recorder today; to `recorderd` from Phase 2. | Ported from Go at parity (199 endpoint checks and live fMP4 byte-identical, also on emulated ARMv7); v1 API on `dtt-core` (pairing, signed requests, events socket; Phase 2 features reported absent); 40 tests. Not yet run on real hardware. |
