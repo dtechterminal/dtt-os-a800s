@@ -8,7 +8,7 @@
 //! number. With `tries = 3` and a trial of slot B:
 //!
 //! ```text
-//! bootcmd   = run dtt_t_${dtt_try}; run dtt_boot_${dtt_slot}; run dtt_boot_a; run dtt_boot_b
+//! bootcmd   = bootlogo 0 0 0 0; run dtt_t_${dtt_try}; run dtt_boot_${dtt_slot}; run dtt_boot_a; run dtt_boot_b
 //! dtt_try   = b3                                   (set by the updater to arm the trial)
 //! dtt_t_b3  = setenv dtt_try b2; saveenv; run dtt_boot_b
 //! dtt_t_b2  = setenv dtt_try b1; saveenv; run dtt_boot_b
@@ -68,8 +68,10 @@ pub fn running_slot(cmdline: &str) -> Option<Slot> {
         .and_then(Slot::parse)
 }
 
-pub const BOOTCMD: &str =
-    "run dtt_t_${dtt_try}; run dtt_boot_${dtt_slot}; run dtt_boot_a; run dtt_boot_b";
+/// `bootlogo 0 0 0 0` first, as in the stock `bootcmd` the camera has now: U-Boot draws
+/// the power-on picture from MISC (DECISIONS D19, CAMERA-ISSUES U14). It only reads
+/// MISC; if it fails, the `;` list goes on.
+pub const BOOTCMD: &str = "bootlogo 0 0 0 0; run dtt_t_${dtt_try}; run dtt_boot_${dtt_slot}; run dtt_boot_a; run dtt_boot_b";
 
 /// The boot script variables (everything U-Boot executes).
 pub fn boot_script(layout: &Layout) -> Vec<(String, String)> {

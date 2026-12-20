@@ -9,6 +9,10 @@
 //! dtt-release sign    --dir DIR --public-key HEX (--key-file FILE|- | --ssh-agent [SOCKET])
 //! dtt-release pack    --dir DIR --out FILE
 //! dtt-release verify  --package FILE --public-key HEX
+//! dtt-release release-index --tag vX.Y.Z --published-at RFC3339 --public-key HEX
+//!                     --camera FILE.dttpkg
+//!                     --app flavor=F,package=P,version_code=N,version_name=V,cert_sha256=HEX,file=APK
+//!                     (twice: full and live) [--out release.json]
 //! dtt-release sdset-prepare --out DIR --set ID --version V --counter N --public-key HEX
 //!                     --slot IMG --misc NAME=FILE... [--app LABEL=FILE]...
 //! dtt-release sdset-sign   --dir DIR --public-key HEX (--key-file FILE|- | --ssh-agent [SOCKET])
@@ -33,12 +37,13 @@ fn main() {
         Some("sign") => cmd_sign(&args[1..]),
         Some("pack") => cmd_pack(&args[1..]),
         Some("verify") => cmd_verify(&args[1..]),
+        Some("release-index") => cmd_release_index(&args[1..]),
         Some("sdset-prepare") => sdset_prepare(&args[1..]),
         Some("sdset-sign") => sdset_sign(&args[1..]),
         Some("sdset-verify") => sdset_verify(&args[1..]),
         _ => {
             eprintln!(
-                "usage: dtt-release keygen|pubkey|prepare|sign|pack|verify|sdset-prepare|sdset-sign|sdset-verify ... (see updater/README.md)"
+                "usage: dtt-release keygen|pubkey|prepare|sign|pack|verify|release-index|sdset-prepare|sdset-sign|sdset-verify ... (see updater/README.md)"
             );
             std::process::exit(2);
         }
@@ -300,6 +305,79 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
             ))
             .collect::<Vec<_>>()
     );
+    Ok(())
+}
+
+fn file_name(p: &str) -> Result<&str, String> {
+    Path::new(p)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("{p}: no file name"))
+}
+
+fn cmd_release_index(args: &[String]) -> Result<(), String> {
+    let tag = need(args, "--tag")?;
+    let published_at = need(args, "--published-at")?;
+    let pk = public_key(args)?;
+    let camera = need(args, "--camera")?;
+    let camera_bytes = read(&camera)?;
+    struct App {
+        fields: std::collections::BTreeMap<String, String>,
+        bytes: Vec<u8>,
+    }
+    let mut apps = Vec::new();
+    for spec in opts(args, "--app") {
+        let mut fields = std::collections::BTreeMap::new();
+        for kv in spec.split(',') {
+            let (k, v) = kv
+                .split_once('=')
+                .ok_or_else(|| format!("--app: {kv:?} is not key=value"))?;
+            if !matches!(
+                k,
+                "flavor" | "package" | "version_code" | "version_name" | "cert_sha256" | "file"
+            ) {
+                return Err(format!("--app: unknown key {k:?}"));
+            }
+            fields.insert(k.to_string(), v.to_string());
+        }
+        let file = fields.get("file").ok_or("--app needs file=")?.clone();
+        apps.push(App {
+            bytes: read(&file)?,
+            fields,
+        });
+    }
+    let mut inputs = Vec::new();
+    for a in &apps {
+        let f = |k: &str| -> Result<&str, String> {
+            a.fields
+                .get(k)
+                .map(String::as_str)
+                .ok_or_else(|| format!("--app needs {k}="))
+        };
+        inputs.push(dtt_release::index::AppInput {
+            flavor: f("flavor")?,
+            package: f("package")?,
+            version_code: f("version_code")?
+                .parse()
+                .map_err(|_| "--app version_code=N")?,
+            version_name: f("version_name")?,
+            asset: file_name(f("file")?)?,
+            bytes: &a.bytes,
+            cert_sha256: f("cert_sha256")?,
+        });
+    }
+    let json = dtt_release::index::release_index(&dtt_release::index::IndexInput {
+        tag: &tag,
+        published_at: &published_at,
+        camera_asset: file_name(&camera)?,
+        camera_bytes: &camera_bytes,
+        public_key: &pk,
+        apps: inputs,
+    })?;
+    match opt(args, "--out") {
+        Some(out) => std::fs::write(&out, json).map_err(|e| format!("{out}: {e}"))?,
+        None => print!("{json}"),
+    }
     Ok(())
 }
 

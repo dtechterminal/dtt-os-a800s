@@ -686,6 +686,7 @@ dependencies = [
  "dtt-updater",
  "ed25519-dalek",
  "getrandom",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "zeroize",

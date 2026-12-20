@@ -229,6 +229,8 @@ fn boot_scripts_may_only_read_and_boot() {
         "setenv mtdparts x",
         "setenv bootargs x; saveenv",
         "run x; nand read.e 0x21000000 IPL0 0x100",
+        "bootlogo",
+        "bootlogo 1 0 0 0",
     ] {
         let e = guard::check_uboot_script(bad).unwrap_err();
         assert_eq!(e.code, Code::Refused, "{bad}");
