@@ -186,7 +186,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
         if (Feature.CLIENTS in ui.features) add(Item.Nav(BoardIcons.Shield, "Paired phones", "Who the camera accepts; remove a lost phone", nav.phones))
         if (Feature.ACTIONS in ui.features) {
             add(Item.Nav(BoardIcons.Videocam, "Restart camera", null) { vm.action(CameraAction.REBOOT) })
-            add(Item.Nav(BoardIcons.Storage, "Format card", "Erases every clip, also locked ones") { confirm = CameraAction.FORMAT_SD })
+            add(Item.Nav(BoardIcons.Storage, "Format card", "Erases everything on the card, also locked clips, and names it DTTOS") { confirm = CameraAction.FORMAT_SD })
             add(Item.Nav(BoardIcons.Delete, "Reset camera", "Back to factory settings; every phone must pair again") { confirm = CameraAction.FACTORY_RESET })
         }
         add(Item.Nav(BoardIcons.Link, "Unpair ${ui.cameraName ?: "camera"}", "The camera forgets this phone, and this phone forgets the camera") { unpair = true })
@@ -328,7 +328,7 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
         AlertDialog(
             onDismissRequest = { confirm = null },
             title = { Text(if (a == CameraAction.FORMAT_SD) "Format the card?" else "Reset the camera?") },
-            text = { Text(if (a == CameraAction.FORMAT_SD) "Every clip on the card is erased, including locked ones." else "Settings and pairings are erased. Clips stay on the card.") },
+            text = { Text(if (a == CameraAction.FORMAT_SD) "Everything on the card is erased: every clip, also locked ones, and any other files. The camera sets the card up again as DTTOS and goes on recording." else "Settings and pairings are erased. Clips stay on the card.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirm = null

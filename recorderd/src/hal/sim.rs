@@ -726,6 +726,14 @@ pub struct SimStorage {
     pub present: Arc<AtomicBool>,
     /// A test quota, as `--sd-quota-mb` gives the real card.
     pub quota: Arc<crate::storage::Quota>,
+    /// Whether `format_sd` formats the whole card (the camera's `/mnt/mmc`); off: a folder
+    /// on a card, as in a lab run.
+    pub whole_card: Arc<AtomicBool>,
+    /// What the next format does: `None` succeeds, `Some(msg)` fails with `msg`, the card
+    /// left as it was.
+    pub format_error: Arc<Mutex<Option<String>>>,
+    /// The volume labels of the formats so far.
+    pub formats: Arc<Mutex<Vec<String>>>,
 }
 
 impl SimStorage {
@@ -737,6 +745,9 @@ impl SimStorage {
             latency_ms: Arc::new(AtomicU64::new(0)),
             present: Arc::new(AtomicBool::new(true)),
             quota: Arc::default(),
+            whole_card: Arc::default(),
+            format_error: Arc::default(),
+            formats: Arc::default(),
         }
     }
 
@@ -771,6 +782,33 @@ impl Storage for SimStorage {
 
     fn mounted(&self) -> bool {
         self.present.load(Ordering::Relaxed)
+    }
+
+    fn whole_card(&self) -> bool {
+        self.whole_card.load(Ordering::Relaxed)
+    }
+
+    /// As on the camera: the card goes away for a moment, comes back empty.
+    fn format(&self, label: &str) -> io::Result<()> {
+        self.present.store(false, Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let failed = self.format_error.lock().unwrap().take();
+        if failed.is_none() {
+            for e in std::fs::read_dir(&self.root)?.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    std::fs::remove_dir_all(&p)?;
+                } else {
+                    std::fs::remove_file(&p)?;
+                }
+            }
+            self.formats.lock().unwrap().push(label.to_owned());
+        }
+        self.present.store(true, Ordering::Relaxed);
+        match failed {
+            Some(msg) => Err(io::Error::other(msg)),
+            None => Ok(()),
+        }
     }
 
     fn after_write(&self, _bytes: usize) {

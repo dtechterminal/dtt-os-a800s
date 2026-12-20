@@ -393,6 +393,105 @@ pub fn cpu_since(then: &[TaskCpu], now: &[TaskCpu]) -> Vec<(String, u32, f64)> {
     v
 }
 
+/// The mount flags recorderd puts back after formatting the card ([`mount`]): the ones
+/// `/proc/mounts` lists among a mount's options.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MountFlags {
+    pub read_only: bool,
+    pub nosuid: bool,
+    pub nodev: bool,
+    pub noexec: bool,
+    pub sync: bool,
+    pub dirsync: bool,
+    pub noatime: bool,
+    pub nodiratime: bool,
+    pub relatime: bool,
+}
+
+/// Flushes every file system's dirty data to its device (`sync(2)`).
+pub fn sync_all() {
+    #[cfg(unix)]
+    // SAFETY: sync takes no arguments and cannot fail.
+    unsafe {
+        libc::sync()
+    }
+}
+
+/// Unmounts `dir` (`umount2(dir, 0)`: never lazily, so a file still open on it is `EBUSY` and
+/// the device is left alone). Linux only; elsewhere `Unsupported`.
+pub fn umount(dir: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let c = cstr(dir.as_os_str().as_encoded_bytes())?;
+        // SAFETY: a valid NUL-terminated path and flags 0.
+        if unsafe { libc::umount2(c.as_ptr(), 0) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "umount: Linux only",
+        ))
+    }
+}
+
+/// Mounts `dev` at `dir` as `fstype` with `flags` and the file system's own options `data`
+/// (`mount(2)`). Linux only; elsewhere `Unsupported`.
+pub fn mount(dev: &str, dir: &Path, fstype: &str, flags: MountFlags, data: &str) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut f: libc::c_ulong = 0;
+        for (on, bit) in [
+            (flags.read_only, libc::MS_RDONLY),
+            (flags.nosuid, libc::MS_NOSUID),
+            (flags.nodev, libc::MS_NODEV),
+            (flags.noexec, libc::MS_NOEXEC),
+            (flags.sync, libc::MS_SYNCHRONOUS),
+            (flags.dirsync, libc::MS_DIRSYNC),
+            (flags.noatime, libc::MS_NOATIME),
+            (flags.nodiratime, libc::MS_NODIRATIME),
+            (flags.relatime, libc::MS_RELATIME),
+        ] {
+            if on {
+                f |= bit;
+            }
+        }
+        let (d, t, ty, o) = (
+            cstr(dev.as_bytes())?,
+            cstr(dir.as_os_str().as_encoded_bytes())?,
+            cstr(fstype.as_bytes())?,
+            cstr(data.as_bytes())?,
+        );
+        // SAFETY: valid NUL-terminated strings that outlive the call; `data` is a string, as
+        // every file system recorderd mounts expects.
+        let r = unsafe { libc::mount(d.as_ptr(), t.as_ptr(), ty.as_ptr(), f, o.as_ptr().cast()) };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (dev, dir, fstype, flags, data);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "mount: Linux only",
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn cstr(b: &[u8]) -> io::Result<std::ffi::CString> {
+    std::ffi::CString::new(b)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in a path"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
