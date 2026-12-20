@@ -13,9 +13,15 @@
 # --card-bin PATH: run that recorderd from the card instead of the image's, copied to RAM first
 # so the card can go away under it (dtt-lab-recorderd).
 #
+# Boot to recording (recorderd/README.md "Boot to recording"): each step logs the uptime it
+# ended at ("recorderd: [4.31 s] ..."), so a boot log gives the per-stage budget. Nothing that
+# can wait is on the path: /misc is unmounted and the binary's checksum logged in the
+# background, and the card is looked for every 0.1 s, not every second.
+#
 # No card after 20 s: recorderd starts anyway and reports it (the screen and the app say so).
 # A card inserted later is mounted by mdev's hook (dtt-card-hotplug, only in this boot: the
 # /run/dtt/recorderd-boot marker), and recorderd picks it up (G8).
+up() { cut -d' ' -f1 /proc/uptime; }
 MARKER=/run/dtt/vendor-bringup.done
 BRINGUP=/customer/.vendor/bringup.sh
 CARD=/dev/mmcblk0p1
@@ -31,11 +37,13 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+echo "recorderd: [$(up) s] started"
 if [ ! -e "$MARKER" ]; then
 	echo "recorderd: vendor bring-up $BRINGUP"
 	/bin/sh "$BRINGUP" || { echo "recorderd: bring-up failed"; exit 1; }
 	mkdir -p /run/dtt
 	: > "$MARKER"
+	echo "recorderd: [$(up) s] vendor bring-up done"
 fi
 # The battery chip's temperature for camweb (group cardv-ctl, read only), as cardv-wrapper's
 # --share-ro gives it in cardv boots (CAMERA-ISSUES A51): camweb reports battery_c from it.
@@ -53,20 +61,24 @@ fi
 # (config.ini). Nothing in a recorderd boot opens it (sw2, 33 min: no open file, map or cwd), so
 # it goes, and lfs (about 1.2 MB) exits with it. U-Boot reads MISC directly; updates write it
 # through the updater, not this mount.
+# In the background: nothing waits for it.
 if grep -q ' /misc fuse' /proc/mounts; then
-	umount /misc 2>/dev/null && echo "recorderd: /misc unmounted (only cardv reads it)" ||
-		echo "recorderd: /misc stays mounted"
+	(umount /misc 2>/dev/null && echo "recorderd: /misc unmounted (only cardv reads it)" ||
+		echo "recorderd: /misc stays mounted") &
 fi
 mkdir -p /run/dtt
 : > /run/dtt/recorderd-boot
 mkdir -p /mnt/mmc
+# The SD driver comes with the bring-up and the card shows up a little later: look every
+# 0.1 s (a 1 s sleep here cost up to a second of recording at every boot), for 20 s.
 i=0
 while ! mountpoint -q /mnt/mmc; do
-	mount -t vfat -o rw,noatime,nosuid,nodev "$CARD" /mnt/mmc 2>/dev/null && break
-	[ $i -ge 20 ] && { echo "recorderd: cannot mount $CARD at /mnt/mmc; starting without a card"; break; }
-	sleep 1
+	[ -b "$CARD" ] && mount -t vfat -o rw,noatime,nosuid,nodev "$CARD" /mnt/mmc 2>/dev/null && break
+	[ $i -ge 200 ] && { echo "recorderd: cannot mount $CARD at /mnt/mmc; starting without a card"; break; }
+	usleep 100000
 	i=$((i + 1))
 done
+mountpoint -q /mnt/mmc && echo "recorderd: [$(up) s] card mounted after $i polls"
 
 if [ -n "$CARD_BIN" ]; then
 	[ -f "$CARD_BIN" ] || { echo "recorderd: no $CARD_BIN on the card"; exit 1; }
@@ -75,7 +87,8 @@ if [ -n "$CARD_BIN" ]; then
 		{ echo "recorderd: cannot copy $CARD_BIN"; exit 1; }
 	BIN=/run/dtt/recorderd
 fi
-echo "recorderd: $(md5sum "$BIN" | cut -d' ' -f1) ${CARD_BIN:-$BIN}"
+# Which binary runs, for the log; in the background, off the path to the first frame.
+(echo "recorderd: $(md5sum "$BIN" | cut -d' ' -f1) ${CARD_BIN:-$BIN}") &
 
 if [ -z "$SD" ] && [ -f "$SWITCH" ]; then
 	SD=$(sed -n 's/^[ \t]*sd[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
@@ -97,7 +110,7 @@ fi
 if mountpoint -q /mnt/mmc; then
 	mkdir -p "$SD" || echo "recorderd: cannot create $SD"
 fi
-echo "recorderd: recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
+echo "recorderd: [$(up) s] recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
 # --powerd: heat steps, parking/ACC and the shutdown handshake from powerd
 # (docs/RECORDERD-VALIDATION.md G4).
 # --socket-group: camweb (group dtt-ctl, not root) calls the socket. --display: no cardv drives

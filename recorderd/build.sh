@@ -29,5 +29,8 @@ else
 		cargo zigbuild -p recorderd --release --locked --features sigmastar \
 		--target "$TARGET.2.30" "$@"
 	BIN="$OUT/$TARGET/release/recorderd"
+	# The binary must need only libc, libm, libpthread and libdl: the MI libraries are
+	# dlopened by the subcommands that drive the cameras, never by the clients.
+	RECORDERD_CAMERA_BIN="$BIN" cargo test -p recorderd --locked --test camera_binary -q
 fi
 echo "Built $BIN ($(wc -c < "$BIN" | tr -d ' ') bytes)"

@@ -788,6 +788,8 @@ pub struct SimEncoderControl {
     pub rates: Arc<Mutex<Vec<(StreamId, u32, u32)>>>,
     /// `restart` calls.
     pub restarts: Arc<Mutex<Vec<StreamId>>>,
+    /// `tune` calls.
+    pub tunes: Arc<Mutex<Vec<super::CameraTuning>>>,
 }
 
 impl EncoderControl for SimEncoderControl {
@@ -802,6 +804,11 @@ impl EncoderControl for SimEncoderControl {
     fn restart(&mut self, stream: StreamId) -> io::Result<()> {
         self.restarts.lock().expect("restarts").push(stream);
         Ok(())
+    }
+
+    fn tune(&mut self, t: &super::CameraTuning) -> Vec<(String, String)> {
+        self.tunes.lock().expect("tunes").push(*t);
+        Vec::new()
     }
 }
 

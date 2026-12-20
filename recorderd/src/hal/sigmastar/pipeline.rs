@@ -949,19 +949,6 @@ pub fn set_front_orientation(a: &Api, mirror: bool, flip: bool) -> io::Result<()
     })
 }
 
-/// Front 3D noise-reduction level (0 = off, cardv 1, up to 7), live through
-/// `MI_VPE_SetChannelParam`.
-pub fn set_nr3d(a: &Api, level: i32) -> io::Result<()> {
-    let param = VpeParam {
-        nr3d_level: level.clamp(0, 7),
-        ..VpeParam::default()
-    };
-    // SAFETY: valid structure, plain call.
-    check("MI_VPE_SetChannelParam", unsafe {
-        (a.MI_VPE_SetChannelParam)(0, &param)
-    })
-}
-
 /// Rear mirror, live (DIVP channel attribute).
 pub fn set_rear_mirror(a: &Api, mirror: bool) -> io::Result<()> {
     // SAFETY: zeroed POD filled by the getter.

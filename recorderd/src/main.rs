@@ -96,6 +96,13 @@ fn main() -> ExitCode {
     if cmd == "run" || cmd == "sim" {
         limit_malloc_arenas();
     }
+    // Only these subcommands may load the camera's MI libraries: their load-time constructors
+    // reach into the running media stack (README "Client subcommands"). Every other
+    // subcommand (`call`, `verify-log`, `recover`, usage) fails rather than load them.
+    #[cfg(feature = "sigmastar")]
+    if matches!(cmd.as_str(), "run" | "mi-probe" | "hw-test" | "ab-test") {
+        recorderd::hal::sigmastar::dl::allow_mi_libraries();
+    }
     let res = match cmd.as_str() {
         #[cfg(feature = "sigmastar")]
         "run" => camera::run(&a),
@@ -388,7 +395,7 @@ mod camera {
     use recorderd::hal::devices;
     use recorderd::hal::sigmastar::{AiSource, Backend, BackendConfig, audio};
     use recorderd::hal::sim::SystemClock;
-    use recorderd::hal::{AudioSource, Clock, GpsPort, MotionSensor, Storage};
+    use recorderd::hal::{AudioSource, Clock, GpsPort, MotionSensor};
     use recorderd::ipc::{Ctx, Server, StillCache};
     use recorderd::runner::{Sources, queue, run_threads, start_media_feeds};
     use recorderd::storage::CardStorage;
@@ -396,6 +403,10 @@ mod camera {
     use super::Args;
 
     pub fn run(a: &Args) -> std::io::Result<()> {
+        eprintln!(
+            "recorderd: started at uptime {} s",
+            recorderd::sys::uptime()
+        );
         let sd = PathBuf::from(a.value("--sd").unwrap_or_else(|| "/mnt/mmc".into()));
         let data = PathBuf::from(a.value("--data").unwrap_or_else(|| "/data".into()));
         let seconds: Option<u64> = a.value("--seconds").and_then(|s| s.parse().ok());
@@ -415,7 +426,13 @@ mod camera {
         };
         bcfg.front.mirror = settings.front_mirror;
         bcfg.front.flip = settings.front_flip;
+        // The temporal noise filter is set only here, at bring-up: changing it on the running
+        // VPE channel re-initialised the ISP and stalled the front (README "Picture quality").
+        bcfg.front.nr3d =
+            recorderd::hal::sigmastar::nr3d_level(settings.picture().denoise_temporal);
         bcfg.rear.mirror = settings.rear_mirror;
+        // Encoders start at the owner's rates, so opening the engine re-sends none.
+        recorderd::hal::sigmastar::start_tuned(&mut bcfg, &settings.tuning());
         if let Some(l) = a.value("--lib") {
             bcfg.lib_dir = l.into();
         }
@@ -433,24 +450,9 @@ mod camera {
         // drives the screen (dtt-recorderd passes it). Bench runs leave the display alone.
         bcfg.display = a.0.iter().any(|x| x == "--display");
         recorderd::sys::install_stop_signals();
-        // Card recovery before the bring-up: no encoder runs yet, so its time costs no
-        // frames (CAMERA-ISSUES R12). It scans only the clips that can have been open at a
-        // cut (none after a clean stop).
-        let t_rec = Instant::now();
-        let recovered = if CardStorage::new(&sd).mounted() {
-            let r = recorderd::recovery::recover_at_start(&sd, &data)?;
-            eprintln!(
-                "recorderd: card recovery: {} clips checked, {} skipped (closed before a clean stop or older), {} not recorderd's (left alone), {} ms",
-                r.scanned,
-                r.skipped,
-                r.foreign,
-                t_rec.elapsed().as_millis()
-            );
-            Some(r)
-        } else {
-            None
-        };
-        let recovery_ms = t_rec.elapsed().as_millis();
+        // Card recovery is not on the path to the first frame: the engine takes a snapshot of
+        // the card (directory listings only) and repairs the clips a cut can have left open on
+        // a thread while recording (README "Card recovery"; it cost 1.4–6.8 s here before).
         // The system clock holds UTC; a GPS step writes the RTC too (CONTRACTS "Camera clock").
         let clock: Arc<SystemClock> = Arc::new(SystemClock::with_rtc(PathBuf::from(
             a.value("--rtc")
@@ -498,7 +500,7 @@ mod camera {
             writer: default_writer(fps),
             streams,
             audio: audio_cfg,
-            recovered,
+            background_recovery: true,
         };
         let mic_ms = t_mic.elapsed().as_millis();
         let t_open = Instant::now();
@@ -662,7 +664,8 @@ mod camera {
             });
         }
         eprintln!(
-            "recorderd: recording (card recovery {recovery_ms} ms, bring-up {bringup_ms} ms, microphone {mic_ms} ms, engine {open_ms} ms, devices and socket {} ms; media queued from the bring-up on)",
+            "recorderd: recording at uptime {} s (bring-up {bringup_ms} ms, microphone {mic_ms} ms, engine {open_ms} ms, devices and socket {} ms; media queued from the bring-up on)",
+            recorderd::sys::uptime(),
             t_rest.elapsed().as_millis()
         );
         let before = recorderd::sys::usage();

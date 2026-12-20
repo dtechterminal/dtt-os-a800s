@@ -10,6 +10,13 @@
 //! Every library is opened `RTLD_LAZY | RTLD_GLOBAL`, in dependency order, before any MI call:
 //! `libmi_isp.so` and `libcus3a.so` call each other, and `libmi_vpe.so` calls
 //! `MI_ISP_EnableUserspace3A` through the global scope when a channel is created.
+//!
+//! Loading them is a process-wide decision ([`allow_mi_libraries`]): only the subcommands that
+//! drive the media hardware (`run`, `mi-probe`, `hw-test`, `ab-test`) make it. The libraries'
+//! load-time constructors reach into the shared media stack, so a client subcommand (`call`,
+//! `verify-log`, `recover`, the usage text) run next to a recording recorderd must never load
+//! them; [`Libs::open`] refuses unless allowed. The binary itself names no vendor library
+//! (its `DT_NEEDED` is the C library only; `tests/camera_binary.rs` checks the camera build).
 
 use std::ffi::{CStr, CString, c_void};
 use std::io;
@@ -38,6 +45,19 @@ pub const LIBS: &[&str] = &[
     "libmi_ao.so",
     "libmi_rgn.so",
 ];
+
+static MI_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets this process load the MI libraries. Called once, by `main`, for the subcommands that
+/// drive the media hardware; nothing else calls it.
+pub fn allow_mi_libraries() {
+    MI_ALLOWED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether [`allow_mi_libraries`] was called.
+pub fn mi_libraries_allowed() -> bool {
+    MI_ALLOWED.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// One opened library. Never closed: the MI libraries keep threads and device descriptors
 /// for the life of the process.
@@ -109,6 +129,12 @@ impl Libs {
     /// `LD_LIBRARY_PATH=/customer/.vendor/lib`, as cardv is: libmi_ai.so opens its voice
     /// library (`libAPC_LINUX.so`, no SONAME) by bare name, which only the search path finds.
     pub fn open(dir: &Path) -> io::Result<Self> {
+        if !mi_libraries_allowed() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "this subcommand does not load the MI libraries (only run, mi-probe, hw-test and ab-test do)",
+            ));
+        }
         // SAFETY: a C string literal; libm's constructors are the C library's own.
         let m = unsafe { libc::dlopen(c"libm.so.6".as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
         if m.is_null() {
@@ -157,4 +183,24 @@ impl Libs {
 /// The lab MI tracer is preloaded.
 fn traced() -> bool {
     std::env::var("LD_PRELOAD").is_ok_and(|v| v.contains("mitrace"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without [`allow_mi_libraries`] nothing is opened, whatever the directory holds (the
+    /// test process never allows it).
+    #[test]
+    fn libraries_are_refused_unless_allowed() {
+        assert!(!mi_libraries_allowed());
+        let e = Libs::open(Path::new(DEFAULT_LIB_DIR))
+            .err()
+            .expect("refused");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        let e = super::super::api::api(Path::new(DEFAULT_LIB_DIR))
+            .err()
+            .expect("refused");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
 }

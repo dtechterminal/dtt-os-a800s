@@ -60,6 +60,9 @@ pub struct SimSpec {
     pub gps_fix_after_s: u64,
     /// Rear signal-loss intervals `[from, to)` (D18 fault tests).
     pub rear_gaps: Vec<(u64, u64)>,
+    /// Card recovery on a thread while recording, as `run` does on the camera
+    /// ([`crate::engine::Config::background_recovery`]); off: before the engine opens.
+    pub background_recovery: bool,
 }
 
 impl SimSpec {
@@ -87,6 +90,7 @@ impl SimSpec {
             sd_quota: None,
             gps_fix_after_s: 3,
             rear_gaps: Vec::new(),
+            background_recovery: false,
         }
     }
 }
@@ -178,7 +182,7 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
         writer: default_writer(fps),
         streams,
         audio: audio.as_ref().map(|a| a.config()),
-        recovered: None,
+        background_recovery: spec.background_recovery,
     };
     let engine = Engine::open(
         cfg,

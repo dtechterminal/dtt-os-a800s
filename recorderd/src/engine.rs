@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -232,10 +232,27 @@ pub struct Config {
     pub streams: Vec<StreamInfo>,
     /// Audio format, if a microphone source exists.
     pub audio: Option<AudioConfig>,
-    /// The start-up card recovery, when the caller ran it before the bring-up (so its time
-    /// costs no frames); `None` runs it in [`Engine::open`].
-    pub recovered: Option<crate::recovery::Report>,
+    /// Card recovery off the critical path (`run` on the camera): only a snapshot of the card
+    /// and the quick steps run before recording; the clip repairs and Incident completions
+    /// run on a thread while recording ([`crate::recovery::repair`], README "Card recovery").
+    /// Off: the whole pass runs in [`Engine::open`] and at a card insertion.
+    pub background_recovery: bool,
 }
+
+/// The background part of a card recovery that has not reported yet.
+struct PendingRecovery {
+    /// The card as it was before this run wrote anything.
+    snapshot: Arc<crate::recovery::Snapshot>,
+    /// The clean-stop mark the pass goes by.
+    mark: Option<crate::recovery::CleanMark>,
+    /// What the quick steps did (temp files, moves), logged with the result.
+    prepared: crate::recovery::Report,
+    /// The thread's result: the repairs and the Incident manifests completed, and how long
+    /// (`None` once the thread failed: the clean stop repairs instead).
+    done: Option<RecoveryResult>,
+}
+
+type RecoveryResult = mpsc::Receiver<io::Result<(crate::recovery::Report, Vec<String>, u128)>>;
 
 /// Default writer settings: 1 s fragments, `hvc1`, default fsync policy.
 pub fn default_writer(fps: f64) -> WriterConfig {
@@ -444,6 +461,8 @@ pub struct Engine {
     /// How often this run set the clock from GPS (recorderd runs once per boot).
     gps_sets: u64,
     video_layout: Option<VideoLayout>,
+    /// The background card recovery still running ([`Config::background_recovery`]).
+    recovery: Option<PendingRecovery>,
     /// Counters.
     pub counters: Counters,
 }
@@ -583,6 +602,7 @@ impl Engine {
             gps_step_seen: None,
             gps_sets: 0,
             video_layout: None,
+            recovery: None,
             counters: Counters::default(),
             cfg,
         };
@@ -663,31 +683,156 @@ impl Engine {
         if !self.sd_present {
             return Ok(());
         }
-        let report = match self.cfg.recovered.take() {
-            Some(r) => r,
-            None => crate::recovery::recover_at_start(&root, &self.cfg.data_dir)?,
-        };
-        let completed = crate::incident::complete_pending(&root, &self.key, self.clock.as_ref())?;
-        let at = self.now_str();
-        let valid = self.clock.valid();
-        if !report.truncated.is_empty()
-            || !report.deleted.is_empty()
-            || !report.moved.is_empty()
-            || !completed.is_empty()
-        {
-            self.log.append(
-                &at,
-                valid,
-                None,
-                "recover",
-                "recorderd",
-                json!({"truncated": report.truncated, "deleted": report.deleted, "moved": report.moved,
-                       "manifests_completed": completed, "temp_removed": report.temp_removed}),
-            )?;
+        if self.cfg.background_recovery {
+            return self.mount_background(&root);
         }
-        let sets = crate::storage::scan(&root);
+        let report = crate::recovery::recover_at_start(&root, &self.cfg.data_dir)?;
+        let completed = crate::incident::complete_pending(&root, &self.key, self.clock.as_ref())?;
+        self.log_recovery(&report, &completed)?;
+        let sets = crate::storage::scan_names(&root);
         self.next_index = crate::storage::next_index(&sets);
         Ok(())
+    }
+
+    /// [`Engine::mount`] with [`Config::background_recovery`]: the snapshot and the quick
+    /// steps now (directory listings and renames, no file read), the rest on a thread. The
+    /// snapshot is taken before this run opens a clip, so the thread only ever sees files that
+    /// existed before (README "Card recovery").
+    fn mount_background(&mut self, root: &Path) -> io::Result<()> {
+        let t0 = std::time::Instant::now();
+        let mark = crate::recovery::read_clean_mark(&self.cfg.data_dir);
+        let mut prepared = crate::recovery::Report::default();
+        let snap =
+            crate::recovery::prepare(root, crate::recovery::Snapshot::take(root), &mut prepared)?;
+        self.next_index = crate::storage::next_index(&snap.sets);
+        let snap = Arc::new(snap);
+        let (tx, rx) = mpsc::channel();
+        let (root2, snap2, mark2) = (root.to_owned(), snap.clone(), mark.clone());
+        let (key, clock) = (self.key.clone(), self.clock.clone());
+        let spawned = std::thread::Builder::new()
+            .name("card-recovery".into())
+            .spawn(move || {
+                let t = std::time::Instant::now();
+                let mut r = crate::recovery::Report::default();
+                let res = crate::recovery::repair(
+                    &root2,
+                    &snap2,
+                    &crate::recovery::Scope::OpenAtCut(mark2),
+                    &mut r,
+                )
+                .and_then(|()| {
+                    // After the repairs: a journal's clip is hashed as it now is.
+                    crate::incident::complete_pending_in(
+                        &root2,
+                        &key,
+                        clock.as_ref(),
+                        Some(&snap2.journals()),
+                    )
+                })
+                .map(|completed| (r, completed, t.elapsed().as_millis()));
+                let _ = tx.send(res);
+            });
+        if let Err(e) = spawned {
+            // No thread: the whole pass now, as without background recovery.
+            eprintln!("recorderd: card recovery thread: {e}; recovering before recording");
+            let mut r = prepared;
+            crate::recovery::repair(
+                root,
+                &snap,
+                &crate::recovery::Scope::OpenAtCut(mark),
+                &mut r,
+            )?;
+            let completed = crate::incident::complete_pending_in(
+                root,
+                &self.key,
+                self.clock.as_ref(),
+                Some(&snap.journals()),
+            )?;
+            return self.log_recovery(&r, &completed);
+        }
+        eprintln!(
+            "recorderd: card snapshot: {} clip sets, {} temp files removed, {} files moved, {} ms; repairs continue while recording",
+            snap.sets.len(),
+            prepared.temp_removed,
+            prepared.moved.len(),
+            t0.elapsed().as_millis()
+        );
+        self.recovery = Some(PendingRecovery {
+            snapshot: snap,
+            mark,
+            prepared,
+            done: Some(rx),
+        });
+        Ok(())
+    }
+
+    /// The `recover` activity entry, when the pass changed anything.
+    fn log_recovery(
+        &mut self,
+        report: &crate::recovery::Report,
+        completed: &[String],
+    ) -> io::Result<()> {
+        if report.truncated.is_empty()
+            && report.deleted.is_empty()
+            && report.moved.is_empty()
+            && completed.is_empty()
+        {
+            return Ok(());
+        }
+        let at = self.now_str();
+        let valid = self.clock.valid();
+        self.log.append(
+            &at,
+            valid,
+            None,
+            "recover",
+            "recorderd",
+            json!({"truncated": report.truncated, "deleted": report.deleted, "moved": report.moved,
+                   "manifests_completed": completed, "temp_removed": report.temp_removed}),
+        )?;
+        Ok(())
+    }
+
+    /// Takes the background recovery's result if it has come (once a second, and before a
+    /// clean-stop mark).
+    fn poll_recovery(&mut self) {
+        let Some(done) = self.recovery.as_ref().and_then(|p| p.done.as_ref()) else {
+            return;
+        };
+        let res = match done.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other(
+                "the recovery thread ended without a result",
+            )),
+        };
+        let p = self.recovery.take().expect("pending recovery");
+        match res {
+            Ok((r, completed, ms)) => {
+                eprintln!(
+                    "recorderd: card recovery (while recording): {} clips checked, {} skipped (closed before a clean stop or older), {} not recorderd's (left alone), {} cut back, {} deleted, {} manifests completed, {ms} ms",
+                    r.scanned,
+                    r.skipped,
+                    r.foreign,
+                    r.truncated.len(),
+                    r.deleted.len(),
+                    completed.len()
+                );
+                let all = crate::recovery::Report {
+                    moved: p.prepared.moved,
+                    temp_removed: p.prepared.temp_removed,
+                    ..r
+                };
+                if let Err(e) = self.log_recovery(&all, &completed) {
+                    eprintln!("recorderd: activity log: {e}");
+                }
+            }
+            Err(e) => {
+                eprintln!("recorderd: card recovery: {e}");
+                // Kept for the clean stop, which repairs the snapshot itself.
+                self.recovery = Some(PendingRecovery { done: None, ..p });
+            }
+        }
     }
 
     fn now_str(&self) -> String {
@@ -1206,9 +1351,15 @@ impl Engine {
         w.set = Some(set_index);
         if stream.kind == StreamKind::Main
             && let Some(p) = self.ready_file.take()
-            && let Err(e) = std::fs::write(&p, b"")
         {
-            eprintln!("recorderd: ready file {}: {e}", p.display());
+            // The boot-to-recording mark (README "Boot to recording").
+            eprintln!(
+                "recorderd: first clip open at uptime {} s ({rel})",
+                crate::sys::uptime()
+            );
+            if let Err(e) = std::fs::write(&p, b"") {
+                eprintln!("recorderd: ready file {}: {e}", p.display());
+            }
         }
         Ok(())
     }
@@ -1777,11 +1928,41 @@ impl Engine {
     }
 
     /// Every clip is closed and synced: the next start need not scan any of them
-    /// ([`crate::recovery::CleanMark`]).
-    fn mark_clean(&self) {
-        if self.sd_present
-            && let Err(e) = crate::recovery::write_clean_mark(&self.cfg.data_dir, &self.cfg.sd_root)
-        {
+    /// ([`crate::recovery::CleanMark`]). If the background recovery has not finished, the
+    /// snapshot's clips are repaired here first: the new mark would otherwise name this run's
+    /// sets and hide a clip the last cut left open.
+    fn mark_clean(&mut self) {
+        if !self.sd_present {
+            return;
+        }
+        self.poll_recovery();
+        if let Some(p) = self.recovery.take() {
+            let mut r = crate::recovery::Report::default();
+            if let Err(e) = crate::recovery::repair(
+                &self.cfg.sd_root,
+                &p.snapshot,
+                &crate::recovery::Scope::OpenAtCut(p.mark),
+                &mut r,
+            ) {
+                // No mark: the next start checks again.
+                eprintln!("recorderd: card recovery at stop: {e}; no clean-stop mark");
+                let _ = std::fs::remove_file(self.cfg.data_dir.join(crate::recovery::CLEAN_MARK));
+                return;
+            }
+            eprintln!(
+                "recorderd: card recovery finished at stop: {} clips checked, {} cut back, {} deleted",
+                r.scanned,
+                r.truncated.len(),
+                r.deleted.len()
+            );
+            let all = crate::recovery::Report {
+                moved: p.prepared.moved,
+                temp_removed: p.prepared.temp_removed,
+                ..r
+            };
+            let _ = self.log_recovery(&all, &[]);
+        }
+        if let Err(e) = crate::recovery::write_clean_mark(&self.cfg.data_dir, &self.cfg.sd_root) {
             eprintln!("recorderd: clean-stop mark: {e}");
         }
     }
@@ -1866,6 +2047,7 @@ impl Engine {
     // ---- tick and status ----------------------------------------------------------------
 
     fn on_tick(&mut self) {
+        self.poll_recovery();
         self.check_streams();
         if self.recording {
             let has_fix = self.gps.has_fix();
@@ -2000,7 +2182,7 @@ impl Engine {
             "ok"
         };
         let protected = if self.sd_present {
-            crate::storage::protected_bytes(&crate::storage::scan(&self.cfg.sd_root))
+            crate::storage::protected_bytes_on(&self.cfg.sd_root)
         } else {
             0
         };
@@ -2144,6 +2326,13 @@ impl Engine {
                     let mut failed = Vec::new();
                     if changed.keys().any(|k| crate::settings::is_camera_tuning(k)) {
                         failed = self.apply_tuning();
+                    }
+                    // The heat policy's rates again only when a ceiling moved: a picture
+                    // setting never touches an encoder (no new parameter sets, no new clip).
+                    if changed
+                        .keys()
+                        .any(|k| matches!(k.as_str(), "front_bitrate_mbps" | "rear_bitrate_mbps"))
+                    {
                         self.apply_rates();
                     }
                     if !changed.is_empty() {

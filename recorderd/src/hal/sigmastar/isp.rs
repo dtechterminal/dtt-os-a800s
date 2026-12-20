@@ -12,8 +12,9 @@
 //! the IQ file unchanged; 0 is ×0 and 100 is ×2.
 //!
 //! Which bytes are strengths was read from the camera's tables (they fall as gain rises):
-//! saturation byte 0 of each 24-byte set; sharpness bytes 0 and 1 of each 74-byte set. Both
-//! are marked provisional until the A/B harness confirms them (README, "Picture tuning").
+//! saturation byte 0 of each 24-byte set; sharpness bytes 0 and 1 of each 74-byte set. The
+//! sharpness bytes are confirmed on the camera; saturation stays provisional until the A/B
+//! harness confirms it (README, "Picture tuning").
 //! Brightness and contrast are single values (0–100, 50 neutral) and use manual mode.
 
 use std::ffi::c_void;

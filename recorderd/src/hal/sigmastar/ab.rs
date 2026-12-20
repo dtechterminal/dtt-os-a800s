@@ -2,7 +2,8 @@
 //!
 //! Brings the cameras up once, waits for the IQ load, then for each variant applies its
 //! settings live (the same path the phone app uses: [`Settings::patch`] then
-//! [`EncoderControl::tune`]), lets the ISP and rate control settle, and records the front main
+//! [`EncoderControl::tune`]; a variant with another `denoise_temporal` level restarts the front
+//! pipeline, the only way that level changes), lets the ISP and rate control settle, and records the front main
 //! stream to `<out>/<n>-<variant>.h265`. The bench scene must not change during a run.
 //! `recorderd ab-crops` (on the Mac) turns the clips into side-by-side 100 % crops.
 //!
@@ -116,10 +117,20 @@ pub fn run(
         )?;
     }
     let mut report = Vec::new();
+    // The 3DNR level only changes with a restart of the front pipeline (it is never set live,
+    // `plan_tune`): a variant with another level restarts it, as a fault restart would.
+    let mut nr3d = backend.config().front.nr3d;
     for (i, v) in variants.iter().enumerate() {
         let mut s = Settings::default();
         let _ = s.patch(&v.patch);
         let failed = control.tune(&s.tuning());
+        let want = backend.config().front.nr3d;
+        if want != nr3d {
+            control.restart(crate::hal::StreamId::FRONT_MAIN)?;
+            nr3d = want;
+            // The IQ load after a restart takes about a second (`load_iq_when_ready`).
+            std::thread::sleep(Duration::from_secs(2));
+        }
         std::thread::sleep(Duration::from_secs(settle_s));
         let file = out.join(format!("{i}-{}.h265", v.name));
         // A key frame starts each file, so every clip decodes on its own.

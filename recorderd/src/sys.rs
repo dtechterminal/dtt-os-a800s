@@ -168,6 +168,15 @@ pub fn usage() -> Usage {
     }
 }
 
+/// System uptime as `/proc/uptime` gives it (`"5.72"` seconds since the kernel started), for
+/// the boot-time stamps in the log (README "Boot to recording"); `"?"` where there is none.
+pub fn uptime() -> String {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().map(str::to_owned))
+        .unwrap_or_else(|| "?".into())
+}
+
 /// Set by SIGTERM or SIGINT once [`install_stop_signals`] ran.
 pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
