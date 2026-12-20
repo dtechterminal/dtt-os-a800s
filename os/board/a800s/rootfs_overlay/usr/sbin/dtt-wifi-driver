@@ -12,27 +12,30 @@ while [ ! -e "$MARKER" ]; do
 	i=$((i + 1))
 done
 
-# Receive aggregation off (CAMERA-ISSUES A58). With it on, the SSV6006C takes A-MPDUs from a
-# phone but the phone hears no BlockAck: it sends every frame again and again at its lowest
-# rate, and phone -> camera traffic crawls (owner's camera, 21 Dec: 18 KB/s, 0.6 s pings, ten
-# repeats dropped per frame kept; with it off 313 KB/s, 8 ms, the phone at 150 Mbps). It also
-# slows the phone's TCP ACKs for live video. Transmit aggregation (the video) stays on.
+# A receive aggregation window of one frame (CAMERA-ISSUES A58). The SSV6006C takes a phone's
+# A-MPDUs but the phone hears no BlockAck: it sends every frame again and again at its lowest
+# rate, and phone -> camera traffic crawls (owner's camera, 21 Dec: 17 KB/s, 4 s pings under
+# load, ten repeats dropped per frame kept). Its one hardware BlockAck register set cannot
+# follow a phone's two sessions (TIDs 0 and 2). With max_rx_aggr_size = 1 the phone sends plain
+# frames that get normal ACKs, and the camera still aggregates what it sends (live video):
+# 3.5 MB/s up, 6.8 MB/s down, 5 ms pings under load. hw_cap_ampdu_rx = off also fixes the
+# phone's frames but turns transmit aggregation off with it (4.2-5.0 MB/s down).
 # wifi-driver.sh loads the driver with the vendor config on read-only /customer, so a copy
-# with the one line added is bound over it. It stays bound: the driver may read it on probe.
-# ssv_cfg VENDOR_CFG OUT: the vendor config with hw_cap_ampdu_rx = off.
+# with the one line added is bound over it. It stays bound: the driver reads it at load.
+# ssv_cfg VENDOR_CFG OUT: the vendor config with max_rx_aggr_size = 1.
 # BEGIN ssv_cfg
 ssv_cfg() {
-	{ grep -v '^[[:space:]]*hw_cap_ampdu_rx[[:space:]=]' "$1" || true; } > "$2" &&
-		echo "hw_cap_ampdu_rx = off" >> "$2"
+	{ grep -v '^[[:space:]]*max_rx_aggr_size[[:space:]=]' "$1" || true; } > "$2" &&
+		echo "max_rx_aggr_size = 1" >> "$2"
 }
 # END ssv_cfg
 VENDOR_CFG=/customer/wifi/lib/ssv6x5x-wifi.cfg
 CFG=/run/dtt/ssv6x5x-wifi.cfg
 if [ -f "$VENDOR_CFG" ] && ! grep -qs " $VENDOR_CFG " /proc/mounts; then
 	if ssv_cfg "$VENDOR_CFG" "$CFG" && mount -o bind "$CFG" "$VENDOR_CFG"; then
-		echo "wifi-driver: hw_cap_ampdu_rx = off"
+		echo "wifi-driver: max_rx_aggr_size = 1"
 	else
-		echo "wifi-driver: could not turn receive aggregation off; vendor config"
+		echo "wifi-driver: could not set the receive aggregation window; vendor config"
 	fi
 fi
 /bin/sh /customer/.vendor/wifi-driver.sh || exit 1

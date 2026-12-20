@@ -1,5 +1,5 @@
-//! `dtt-wifi-driver`'s `ssv_cfg`, run in `sh`: the vendor ssv6x5x config with receive
-//! aggregation off (CAMERA-ISSUES A58).
+//! `dtt-wifi-driver`'s `ssv_cfg`, run in `sh`: the vendor ssv6x5x config with a receive
+//! aggregation window of one frame (CAMERA-ISSUES A58).
 
 use std::process::Command;
 
@@ -41,25 +41,24 @@ fn run(vendor: &str) -> String {
 }
 
 #[test]
-fn the_vendor_config_gets_receive_aggregation_off() {
+fn the_vendor_config_gets_a_one_frame_receive_window() {
     // The camera's file (21 Dec 2026): a comment banner and two settings.
     let vendor = "####\n# ssv6x5x\n####\nvolt_regulator = 1\nuse_wpa2_only = 1\n";
-    assert_eq!(run(vendor), format!("{vendor}hw_cap_ampdu_rx = off\n"));
+    assert_eq!(run(vendor), format!("{vendor}max_rx_aggr_size = 1\n"));
 }
 
 #[test]
-fn a_vendor_ampdu_rx_line_is_replaced_and_others_kept() {
-    let vendor =
-        "hw_cap_ampdu_rx = on\n  hw_cap_ampdu_rx=on\nhw_cap_ampdu_tx = on\nhw_cap_ampdu_rx_x = 1\n";
+fn a_vendor_window_line_is_replaced_and_others_kept() {
+    let vendor = "max_rx_aggr_size = 64\n  max_rx_aggr_size=32\nhw_cap_ampdu_rx = on\nmax_rx_aggr_size_x = 1\n";
     assert_eq!(
         run(vendor),
-        "hw_cap_ampdu_tx = on\nhw_cap_ampdu_rx_x = 1\nhw_cap_ampdu_rx = off\n"
+        "hw_cap_ampdu_rx = on\nmax_rx_aggr_size_x = 1\nmax_rx_aggr_size = 1\n"
     );
 }
 
 #[test]
 fn an_empty_vendor_config_still_gets_the_line() {
-    assert_eq!(run(""), "hw_cap_ampdu_rx = off\n");
+    assert_eq!(run(""), "max_rx_aggr_size = 1\n");
 }
 
 /// The config is bound over the vendor path before wifi-driver.sh loads the driver.
