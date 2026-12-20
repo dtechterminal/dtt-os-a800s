@@ -1,6 +1,7 @@
 package dtt.a800s.camera
 
 import dtt.a800s.camera.logic.PairingRules
+import dtt.a800s.camera.logic.PhoneCountry
 import dtt.a800s.camera.logic.TimeSyncPolicy
 import org.testng.annotations.Test
 import java.time.Duration
@@ -98,5 +99,20 @@ class PairingRulesTest {
         // Right clock, wrong zone (a camera never set by a phone names clips in UTC).
         assertTrue(TimeSyncPolicy.shouldSet(dev, Gps(GpsFix.FIX_3D, 9), now, phoneOffsetS = 19800))
         assertFalse(TimeSyncPolicy.shouldSet(dev, null, now, phoneOffsetS = 0))
+        // The country: only a camera that takes one (`country` present) and holds another.
+        assertFalse(TimeSyncPolicy.shouldSet(dev, null, now, 0, phoneCountry = "IN"))
+        assertTrue(TimeSyncPolicy.shouldSet(dev.copy(country = ""), null, now, 0, phoneCountry = "IN"))
+        assertTrue(TimeSyncPolicy.shouldSet(dev.copy(country = "US"), null, now, 0, phoneCountry = "IN"))
+        assertFalse(TimeSyncPolicy.shouldSet(dev.copy(country = "IN"), null, now, 0, phoneCountry = "in"))
+        assertFalse(TimeSyncPolicy.shouldSet(dev.copy(country = ""), null, now, 0, phoneCountry = null))
+    }
+
+    @Test
+    fun phoneCountry() {
+        assertEquals("IN", PhoneCountry.pick("in", "us", "GB"))
+        assertEquals("US", PhoneCountry.pick("", " us ", "GB"))
+        assertEquals("GB", PhoneCountry.pick(null, "", "GB"))
+        assertEquals(null, PhoneCountry.pick(null, "", ""))
+        assertEquals(null, PhoneCountry.pick("419"))
     }
 }

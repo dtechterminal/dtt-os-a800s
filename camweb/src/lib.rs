@@ -213,6 +213,9 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
             r.socket.display()
         ));
         v1::recorder::start_migration(&state);
+    } else {
+        // cardv's anti-flicker follows the phone's country (a country given in a recorderd boot).
+        v1::mains::apply(&state);
     }
     Ok(state)
 }

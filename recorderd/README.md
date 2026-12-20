@@ -464,7 +464,7 @@ the user's ceiling; the rear never drops below 2 Mbit/s and has no off switch (D
 | Picture | `picture_preset` (stock/sharper/night/custom) | live | sets the values below; changing one of them makes it `custom` |
 | Picture | `sharpness`, `saturation`, `contrast`, `brightness` (0–100, 50 = the IQ file's own value) | live | scales the ISP IQ tables read after the IQ load (`isp.rs`) |
 | Picture | `denoise_temporal` | live | VPE 3DNR level (50 = cardv's level 1) |
-| Picture | `ev_comp` (±6 thirds), `anti_flicker`, `ae_max_shutter_us`, `ae_max_gain` | live | AE: EV compensation, flicker, exposure limit |
+| Picture | `ev_comp` (±6 thirds), `anti_flicker` (`off`/`50`/`60`, default `50`; camweb sets it from the phone's country, API.md §10.3), `ae_max_shutter_us`, `ae_max_gain` | live | AE: EV compensation, flicker, exposure limit |
 | Burn-in | `burnin_logo`, `burnin_datetime`, `burnin_speed`, `burnin_gps`, `burnin_background`, `burnin_date_format`, `burnin_time_format`, `burnin_speed_unit` | live | redrawn at the next second |
 | Burn-in | `burnin_performance` (default on) | live | the performance card (below) shows or goes within a second |
 | Recording | `clip_length_s`, `audio` | live (next clip) | |

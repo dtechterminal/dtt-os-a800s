@@ -104,6 +104,7 @@ class ConnectionManagerTest {
         assertTrue(d.timeValid, "the phone set the unset camera clock (API §10.3)")
         assertEquals(TimeSource.PHONE, d.timeSource)
         assertEquals(19_800, d.utcOffsetS)
+        assertEquals("IN", d.country, "the phone's country goes with the time (the camera's anti-flicker)")
     }
 
     @Test

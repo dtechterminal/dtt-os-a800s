@@ -80,16 +80,38 @@ object PairingRules {
  * Also when the camera's UTC offset is not the phone's (a new camera, travel, daylight saving): the
  * camera's clock holds UTC, and its screen, clip names and video stamp add the offset it was last
  * given (CONTRACTS "Camera clock"), so a wrong offset shows and names a wrong local time.
+ * And when the camera takes a country (`device.country` present) that is not the phone's: the time
+ * carries it, and the camera's anti-flicker follows that country's mains (car test, 20 Dec 2026:
+ * 60 Hz in India).
  */
 object TimeSyncPolicy {
     val MAX_SKEW: Duration = Duration.ofSeconds(2)
 
-    fun shouldSet(device: DeviceInfo?, gps: Gps?, phoneNow: Instant, phoneOffsetS: Int? = null): Boolean {
+    fun shouldSet(
+        device: DeviceInfo?,
+        gps: Gps?,
+        phoneNow: Instant,
+        phoneOffsetS: Int? = null,
+        phoneCountry: String? = null,
+    ): Boolean {
         if (device == null) return false
         if (!device.timeValid) return true
         if (phoneOffsetS != null && device.utcOffsetS != phoneOffsetS) return true
+        if (phoneCountry != null && device.country != null && !device.country.equals(phoneCountry, ignoreCase = true)) return true
         val skew = Duration.between(device.time, phoneNow).abs()
         val hasFix = gps != null && (gps.fix == GpsFix.FIX_2D || gps.fix == GpsFix.FIX_3D)
         return skew > MAX_SKEW && !hasFix
     }
+}
+
+/** The phone's country for the camera's anti-flicker (API §10.3): the first usable candidate. */
+object PhoneCountry {
+    /**
+     * [candidates] in order of trust: the mobile network's country (where the phone is), the SIM's,
+     * the locale's. Upper-cased ISO 3166-1 alpha-2, or null when none is two letters.
+     */
+    fun pick(vararg candidates: String?): String? = candidates
+        .map { it?.trim().orEmpty() }
+        .firstOrNull { c -> c.length == 2 && c.all { it in 'a'..'z' || it in 'A'..'Z' } }
+        ?.uppercase(java.util.Locale.ROOT)
 }

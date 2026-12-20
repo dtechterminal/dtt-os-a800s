@@ -400,7 +400,7 @@ The same object is returned by `GET /api/v1/status`, which is meant for a one-of
 
 | Section | Fields |
 |---|---|
-| `device` | `camera_id`, `model`, `os_version`, `api_revision`, `uptime_s`, `time`, `time_valid`, `time_source` (`unset`/`phone`/`gps`/`ntp`), `utc_offset_s`, `epoch` |
+| `device` | `camera_id`, `model`, `os_version`, `api_revision`, `uptime_s`, `time`, `time_valid`, `time_source` (`unset`/`phone`/`gps`/`ntp`), `utc_offset_s`, `country` (§10.3; `""` until a phone gives one), `epoch` |
 | `recording` | `state` (`recording`/`stopped`/`starting`/`error`/`unknown`), `mode` (`normal`/`parking`/`lapse`), `audio`, `since`, `event_active` (an event or marked clip is being written) |
 | `cameras` | `front`, `rear`: `state` (`ok`/`absent`/`no_signal`/`error`), `resolution`, `fps`, `codec` |
 | `sd` | `state` (`ok`/`missing`/`error`/`full`/`formatting`/`slow`/`needs_format`), `total_bytes`, `free_bytes`, `protected_bytes`, `write_latency_ms` (recent p95), `loop_ok` (the loop can still free space). recorderd's `slow`: over the last 10 s, writing took more than half the time, or writes that do not sync have a p95 above 200 ms (a write that syncs waits for seconds of video and is not slow by itself) |
@@ -717,14 +717,16 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 
 ### 10.3 Time
 
-`PUT /api/v1/time {"utc": "2026-12-18T09:00:00Z", "utc_offset_s": 3600, "source": "phone"}` → 200 `{"time": "…", "epoch": "<new>"}`
+`PUT /api/v1/time {"utc": "2026-12-18T09:00:00Z", "utc_offset_s": 3600, "source": "phone", "country": "DE"}` → 200 `{"time": "…", "epoch": "<new>"}`
 
 - Valid range: 2024–2099. Phase 1 with stock `cardv` keeps the stock limit of 2020–2037 (of local time).
 - The camera sets the system clock and the RTC to `utc` and keeps `utc_offset_s` as its zone (CONTRACTS "Camera clock"). The screen and recorderd's clip names follow the zone at once; stock `cardv` takes a new zone at its next start.
 - Setting the time rotates the epoch (§4.3). The response headers already carry the new epoch.
 - GPS: with recorderd, a fix sets a clock that was never set and steps one that is more than 2 s off (after two fixes that agree); `time_source` becomes `gps` for the boot and the epoch rotates (`clock_jump`). In cardv boots only the phone sets it.
 - If the clock is GPS-disciplined (`time_source: gps`) and the requested time differs by less than 2 s, the camera answers 200 without changing anything.
-- App policy: set the time on connect when `time_valid` is false, or when the offset is more than 2 s and there is no GPS fix.
+- App policy: set the time on connect when `time_valid` is false, or when the offset is more than 2 s and there is no GPS fix, or when the zone is not the phone's, or when the camera reports a `country` (the field is present) that is not the phone's.
+- `country` (optional): where the phone is, ISO 3166-1 alpha-2 (the app takes the mobile network's, else the SIM's, else the locale's); anything other than two letters is `invalid_value`. The camera keeps it (`device.country`, kept by a factory reset) and sets the anti-flicker to that country's mains: 60 Hz in the 60 Hz countries (`dtt_core::mains`: US, CA, MX, Central America, BR, CO, VE, EC, PE, KR, TW, PH, SA and a few more), 50 Hz elsewhere, unchanged in Japan (both). recorderd boots set `anti_flicker` (`50`/`60`), cardv boots `Flicker` (`50HZ`/`60HZ`); a boot of the other recorder catches up when it starts. Once a client changes the anti-flicker through `PATCH /settings` to another value, the country no longer sets it (until a factory reset).
+- recorderd's own default is 50 Hz. The stock `Flicker` (factory value `60HZ`, set whether or not anyone chose it) is no longer carried over to recorderd; only `50HZ` is.
 
 ### 10.4 Network
 

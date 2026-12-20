@@ -333,7 +333,22 @@ fn patch_recorderd(
             "" => "camweb".to_owned(),
             k => format!("camweb:{k}"),
         };
+        // A changed anti-flicker is someone's choice: the phone's country stops setting it.
+        let flicker = values
+            .get(super::mains::RECORDERD_ID)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let old_flicker = flicker.as_ref().and_then(|_| {
+            recorder::settings_get(r).ok().and_then(|(_, v)| {
+                v.get(super::mains::RECORDERD_ID)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+        });
         let v = recorder::settings_patch(r, values, &who)?;
+        if let Some(f) = &flicker {
+            super::mains::chosen(s, old_flicker.as_deref(), f);
+        }
         if let Some(a) = v.get("applied").and_then(Value::as_object) {
             applied.extend(a.clone());
         }
@@ -437,6 +452,10 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
         }
     }
     for (id, val) in plan {
+        if id == super::mains::CARDV_ID {
+            let old = s.dev.nv_get(0, "Camera.Menu.Flicker").ok();
+            super::mains::chosen(s, old.as_deref().map(str::trim), &val);
+        }
         if id == WEB_ON_HOME_WIFI {
             s.v1.lock().prefs.web_on_home_wifi = val == "ON";
             s.v1.save_prefs();
@@ -603,8 +622,10 @@ pub fn factory_reset(v1: &V1) {
             hotspot_passphrase: v1.cfg.mock.then(new_passphrase),
             os_version: keep_os.0,
             update_counter: keep_os.1,
-            // The zone stays, as the clock does (the zone file is not a key or a setting).
+            // The zone stays, as the clock does (the zone file is not a key or a setting); so
+            // does the country (the settings, a chosen anti-flicker with them, are erased).
             utc_offset_s: g.prefs.utc_offset_s,
+            country: g.prefs.country.clone(),
             ..Prefs::default()
         };
         v1.rotate_epoch(&mut g, "clock_set");
@@ -624,6 +645,9 @@ struct TimeReq {
     utc_offset_s: i64,
     #[serde(default = "phone")]
     source: String,
+    /// The phone's country (ISO 3166-1 alpha-2): the anti-flicker follows its mains.
+    #[serde(default)]
+    country: Option<String>,
 }
 
 fn phone() -> String {
@@ -646,6 +670,26 @@ pub fn set_time(s: &AppState, req: &Req) -> HResult {
     // within the stock 2020-2037 limit.
     if !(2020..=2037).contains(&civil_from_unix(utc + b.utc_offset_s).year) {
         return Err(invalid_value("the camera supports 2020-2037"));
+    }
+    let country = match b.country.as_deref() {
+        None => None,
+        Some(c) => Some(
+            dtt_core::mains::country_code(c)
+                .ok_or_else(|| invalid_value("country is an ISO 3166-1 two-letter code"))?,
+        ),
+    };
+    if let Some(cc) = country {
+        let changed = {
+            let mut g = v1.lock();
+            let changed = g.prefs.country.as_deref() != Some(cc.as_str());
+            g.prefs.country = Some(cc);
+            changed
+        };
+        if changed {
+            v1.save_prefs();
+        }
+        // Each time, not only on a change: the recorder may have been switched meanwhile.
+        super::mains::apply(s);
     }
     let c = civil_from_unix(utc);
     let snap = {

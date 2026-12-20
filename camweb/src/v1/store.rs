@@ -240,6 +240,14 @@ pub struct Prefs {
     /// Kernel boot id when the time was set: the clock stays valid until the next boot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_boot_id: Option<String>,
+    /// The country the phone last gave with the time (ISO 3166-1 alpha-2): the anti-flicker
+    /// follows its mains ([`super::mains`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// Someone chose the anti-flicker (a settings change from a client): the country no longer
+    /// sets it.
+    #[serde(default)]
+    pub flicker_by_user: bool,
     /// Browser sessions also on home Wi-Fi (API.md §4.6, Q2).
     #[serde(default)]
     pub web_on_home_wifi: bool,

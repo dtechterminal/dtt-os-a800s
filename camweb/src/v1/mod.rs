@@ -16,6 +16,7 @@ pub mod control;
 pub mod events;
 pub mod files;
 pub mod http;
+pub mod mains;
 pub mod mockrec;
 pub mod pairing;
 pub mod performance;
@@ -637,6 +638,8 @@ impl V1 {
                 .unwrap_or_else(|| "unset".into()),
             ),
             utc_offset_s: Some(g.prefs.utc_offset_s),
+            // `""` until a phone gives one: the app tells it from an older camera (no field).
+            country: Some(g.prefs.country.clone().unwrap_or_default()),
             epoch: Some(g.verifier.epoch().to_owned()),
         }
     }

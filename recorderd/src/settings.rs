@@ -150,7 +150,9 @@ impl Default for Settings {
             brightness: 50,
             denoise_temporal: 50,
             ev_comp: 0,
-            anti_flicker: "off".into(),
+            // Most of the world's mains (India included); the phone's country sets 60 where
+            // that is the mains (camweb, API.md §10.3).
+            anti_flicker: "50".into(),
             ae_max_shutter_us: 0,
             ae_max_gain: 0,
             burnin_logo: true,
