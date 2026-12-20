@@ -65,9 +65,9 @@ import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.widget.CameraWidgetReceiver
 import java.util.concurrent.Executor
 
-/** System board: notification, Quick Settings tile, widget, Android Auto; plus the simulated camera's controls. */
+/** System board: notification, Quick Settings tile, widget, Android Auto, diagnostics; plus the simulated camera's controls. */
 @Composable
-fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink?, keepsOtherWifi: Boolean, onBack: () -> Unit) {
+fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink?, keepsOtherWifi: Boolean, onBack: () -> Unit, diagnostics: @Composable () -> Unit = {}) {
     val context = LocalContext.current
     var note by remember { mutableStateOf<String?>(null) }
     // Re-read on return from Android's Live Update setting.
@@ -122,6 +122,7 @@ fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink
                 )
             }
         }
+        diagnostics()
         if (fake != null) SimulatedControls(fake, simulatedLink)
     }
 }

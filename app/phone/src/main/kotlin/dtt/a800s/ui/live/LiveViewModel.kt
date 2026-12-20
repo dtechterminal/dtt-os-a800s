@@ -29,12 +29,21 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import android.util.Log
+import dtt.a800s.camera.Feature
+import dtt.a800s.live.DecodeMode
+import dtt.a800s.live.PhoneHeatReading
+import dtt.a800s.live.PhoneLiveMode
+import dtt.a800s.live.ThermalPolicy
 
 /** The stream's codec (`avc1.…`, `hvc1.…`, or `jpeg` from the simulated camera) and picture size, from its Meta. */
 data class LiveVideo(val codec: String, val width: Int, val height: Int)
@@ -62,6 +71,14 @@ data class LiveUi(
     val offline: OfflineNote? = null,
     /** The first connection attempt: "Connecting to the camera…" over the black picture. */
     val connecting: Boolean = false,
+    /** The phone's own heat: reduced (key frames only) or paused (tap to resume). Recording is never touched. */
+    val phoneHeat: PhoneLiveMode = PhoneLiveMode.NORMAL,
+    /** In picture-in-picture: only the video shows, and only the main camera is fetched. */
+    val inPip: Boolean = false,
+    /** The camera has `moments`, so Lock clip works (A44). */
+    val canLock: Boolean = false,
+    /** The window is covered (Android 15+): decoding is paused, the stream keeps running. */
+    val covered: Boolean = false,
 )
 
 /**
@@ -69,9 +86,12 @@ data class LiveUi(
  * Every frame (fMP4 from a camera, JPEG from the simulated one) goes to the [LiveFrameSink] the
  * screen attaches: a [dtt.a800s.live.LivePlayer] on its Surface.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class LiveViewModel(
     private val session: CameraSession,
     private val repo: CameraRepository,
+    /** The phone's thermal readings ([dtt.a800s.live.PhoneHeatMonitor]); collected only while the screen is in the foreground. */
+    private val phoneHeat: Flow<PhoneHeatReading> = emptyFlow(),
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(LiveUi())
@@ -82,11 +102,16 @@ class LiveViewModel(
     private val foreground = MutableStateFlow(false)
     private val side = MutableStateFlow(CameraSide.FRONT)
     private val retry = MutableStateFlow(0)
+    private val pip = MutableStateFlow(false)
+    private val covered = MutableStateFlow(false)
+    private val thermal = ThermalPolicy()
+    private val heatMode = MutableStateFlow(PhoneLiveMode.NORMAL)
+    private var decodeMode = DecodeMode.ALL
 
     // Main thread only: the screen's player, and what a player attached mid-stream (rotation
     // recreates the surface) needs first: Meta, Init (video starts at the next key frame), or
     // Meta and the last JPEG.
-    private var sink: LiveFrameSink? = null
+    @Volatile private var sink: LiveFrameSink? = null
     private val replay = mutableListOf<LiveFrame>()
 
     init {
@@ -104,6 +129,28 @@ class LiveViewModel(
             session.state.map { it?.cameras?.get(CameraSide.REAR)?.state == dtt.a800s.camera.FeedState.ABSENT }.distinctUntilChanged()
                 .collect { absent -> _ui.update { it.copy(rearAbsent = absent) } }
         }
+        viewModelScope.launch {
+            session.features.map { Feature.MOMENTS in it }.distinctUntilChanged().collect { m -> _ui.update { it.copy(canLock = m) } }
+        }
+        viewModelScope.launch {
+            foreground.flatMapLatest { if (it) phoneHeat else emptyFlow() }.collect { r ->
+                val before = thermal.mode
+                val mode = thermal.onReading(r)
+                if (mode != before) Log.i(TAG, "phone heat: status ${r.status}, headroom ${r.headroom} → live view $mode")
+                heatMode.value = mode
+            }
+        }
+        viewModelScope.launch {
+            combine(heatMode, covered, pip) { h, c, p -> Triple(h, c && !p, p) }.distinctUntilChanged().collect { (h, c, p) ->
+                _ui.update { it.copy(phoneHeat = h, covered = c, inPip = p) }
+                decodeMode = when {
+                    c -> DecodeMode.NONE
+                    h == PhoneLiveMode.REDUCED -> DecodeMode.KEY_FRAMES
+                    else -> DecodeMode.ALL
+                }
+                sink?.setDecodeMode(decodeMode)
+            }
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -113,8 +160,10 @@ class LiveViewModel(
             session.connection.collect { c -> _ui.update { it.copy(offline = Offline.note(c), connecting = Offline.connecting(c)) } }
         }
         val heat = session.state.map { PictureRules.liveBlockedByHeat(it?.thermal) }.distinctUntilChanged()
+        val paused = heatMode.map { it == PhoneLiveMode.PAUSED }.distinctUntilChanged()
+        val wanted = combine(foreground, paused) { f, p -> f to p }
         viewModelScope.launch {
-            combine(foreground, side, connected, heat, retry) { f, s, c, h, r -> Run(f, s, c, h, r) }
+            combine(wanted, side, connected, heat, retry) { (f, p), s, c, h, r -> Run(f, s, c, h, r, p) }
                 .distinctUntilChanged()
                 .collectLatest { run(it) }
         }
@@ -122,7 +171,7 @@ class LiveViewModel(
 
     private data class Readout(val recording: dtt.a800s.camera.RecordingState?, val speedKmh: Int?, val lat: Double?, val lon: Double?)
 
-    private data class Run(val foreground: Boolean, val side: CameraSide, val connected: Boolean, val heat: Boolean, val attempt: Int)
+    private data class Run(val foreground: Boolean, val side: CameraSide, val connected: Boolean, val heat: Boolean, val attempt: Int, val phonePaused: Boolean)
 
     private suspend fun run(r: Run) {
         _ui.update { it.copy(main = r.side, streaming = false) }
@@ -131,7 +180,13 @@ class LiveViewModel(
             _ui.update { it.copy(note = "Live view is off while the camera is hot") }
             awaitCancellation()
         }
-        freezePip(other(r.side))
+        if (r.phonePaused) {
+            // The stream stops (the viewer slot is freed); the camera keeps recording.
+            _ui.update { it.copy(note = PHONE_PAUSED_NOTE) }
+            awaitCancellation()
+        }
+        // Picture-in-picture shows one camera only: no still of the other one.
+        if (!pip.value) freezePip(other(r.side))
         var end: LiveFrame.End? = null
         var format = "jpeg"
         try {
@@ -202,12 +257,37 @@ class LiveViewModel(
     /** The screen's player came (or went). One attached mid-stream gets the stream's Meta and Init (or last JPEG) at once. */
     fun attachVideo(s: LiveFrameSink?) {
         sink = s
-        if (s != null) replay.forEach(s::onFrame)
+        if (s != null) {
+            s.setDecodeMode(decodeMode)
+            replay.forEach(s::onFrame)
+        }
+    }
+
+    /** Memory is tight (Android 17 QPR2 over-budget callback, any thread): the player drops its queues. */
+    fun trimMemory() {
+        sink?.trimMemory()
+    }
+
+    /** The activity entered or left picture-in-picture. */
+    fun setPip(on: Boolean) { pip.value = on }
+
+    /** The window is covered (false) or presented (true) again (Android 15+ trusted presentation). */
+    fun setPresented(presented: Boolean) { covered.value = !presented }
+
+    /** The owner tapped "resume" while live view was paused for the phone's heat: back, reduced. */
+    fun resumeAfterHeat() {
+        heatMode.value = thermal.resume()
+        _ui.update { if (it.note == PHONE_PAUSED_NOTE) it.copy(note = null) else it }
     }
 
     /** The player could not show the stream (no decoder for the codec, decoder failure). */
     fun videoFailed(message: String) {
         _ui.update { it.copy(note = message) }
+    }
+
+    private companion object {
+        const val TAG = "DttLive"
+        const val PHONE_PAUSED_NOTE = "Phone is too hot · live view paused"
     }
 
     private fun other(s: CameraSide) = if (s == CameraSide.FRONT) CameraSide.REAR else CameraSide.FRONT

@@ -28,6 +28,24 @@ interface LiveFrameSink {
 
     /** The stream ended or was abandoned: let go of the decoder, keep the last picture. */
     fun stop()
+
+    /** How much of the stream to decode (phone heat, a covered screen); the stream itself keeps running. */
+    fun setDecodeMode(mode: DecodeMode) {}
+
+    /** Memory is tight: drop queued input (any thread). */
+    fun trimMemory() {}
+}
+
+/** How much of a live stream a player decodes. */
+enum class DecodeMode {
+    /** Every frame. */
+    ALL,
+
+    /** Key frames only (phone hot): a still that changes about once per GOP, for a fraction of the decoder work. */
+    KEY_FRAMES,
+
+    /** Nothing (the picture is covered): the last frame stays; decoding resumes at the next key frame. */
+    NONE,
 }
 
 /**
@@ -101,6 +119,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
     private var failed = false
     private var jpeg: Pair<ByteArray, Long>? = null
     private var jpegDrawPosted = false
+    private var decodeMode = DecodeMode.ALL
     /** presentation time (µs) → when its fragment arrived (System.nanoTime), until rendered. */
     private val arrivals = LinkedHashMap<Long, Long>()
 
@@ -119,6 +138,31 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
 
     override fun stop() {
         handler.post { endStream() }
+    }
+
+    override fun setDecodeMode(mode: DecodeMode) {
+        handler.post {
+            if (mode == decodeMode) return@post
+            Log.i(TAG, "decode mode $decodeMode → $mode")
+            // Leaving key-frames-only or none: the next P frame's references were never decoded.
+            if (decodeMode != DecodeMode.ALL || mode == DecodeMode.NONE) waitingForKey = true
+            if (mode == DecodeMode.NONE) pending.clear()
+            decodeMode = mode
+        }
+    }
+
+    /**
+     * Memory is tight (`MemoryBudgetManager` over budget, Android 17 QPR2): drops the input
+     * backlog and the arrival times; decoding goes on from the next key frame.
+     */
+    override fun trimMemory() {
+        handler.post {
+            if (pending.isNotEmpty()) countDropped(pending.size)
+            pending.clear()
+            arrivals.clear()
+            jpeg = null
+            if (codec != null) waitingForKey = true
+        }
     }
 
     /**
@@ -188,6 +232,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
                 configure()
             }
             is LiveFrame.Media -> if (format == JPEG) {
+                if (decodeMode == DecodeMode.NONE) return
                 jpeg = f.bytes to arrivedNs
                 if (!jpegDrawPosted) {
                     jpegDrawPosted = true
@@ -250,6 +295,11 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
         if (codec == null) {
             waitingForKey = true
             return
+        }
+        when (decodeMode) {
+            DecodeMode.NONE -> { waitingForKey = true; return }
+            DecodeMode.KEY_FRAMES -> if (!key) return
+            DecodeMode.ALL -> Unit
         }
         if (waitingForKey && !key) return
         val got = try {
