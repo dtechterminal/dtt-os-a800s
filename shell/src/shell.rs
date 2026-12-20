@@ -1601,18 +1601,26 @@ impl Shell {
             Act::Info(i) => self.push(Screen::Info(i)),
             Act::Setting(id, v) => self.cam_set(id, v),
             Act::CycleSetting(id, values) => {
-                let cur = self.cam_settings[id].as_str().unwrap_or("");
+                // Options as text: cardv's strings, recorderd's numbers (clip_length_s).
+                let cur = match &self.cam_settings[id] {
+                    Value::String(s) => s.clone(),
+                    Value::Null => String::new(),
+                    v => v.to_string(),
+                };
                 let i = values
                     .iter()
-                    .position(|v| *v == cur)
+                    .position(|v| **v == cur)
                     .map_or(0, |i| (i + 1) % values.len());
                 self.cam_set(id, values[i]);
             }
-            Act::Watermark => {
-                if let Some(on) = self.watermark {
-                    self.set_watermark(!on);
+            Act::Watermark => match self.logo_on() {
+                // recorderd draws the burn-in itself and applies it at once.
+                Some(on) if self.recorderd_settings() => {
+                    self.cam_set("burnin_logo", if on { "OFF" } else { "ON" });
                 }
-            }
+                Some(on) => self.set_watermark(!on),
+                None => {}
+            },
             Act::Performance => {
                 self.push(Screen::Performance(crate::perf::View::Live));
                 self.perf_hold();
@@ -1621,13 +1629,15 @@ impl Shell {
                 if let Some(i) = self.stamp() {
                     let (speed, place) = STAMPS[(i + 1) % STAMPS.len()].1;
                     let word = |on: bool| if on { "ON" } else { "OFF" };
+                    let (speed_id, place_id) = self.stamp_ids();
                     match self.call(
                         Service::Camweb,
-                        &format!("setting SpeedStamp {}", word(speed)),
+                        &format!("setting {speed_id} {}", word(speed)),
                     ) {
                         Ok(_) => {
-                            self.video_changed = true;
-                            self.cam_set("GpsStamp", word(place));
+                            // cardv takes the stamps at its next start; recorderd at once.
+                            self.video_changed |= !self.recorderd_settings();
+                            self.cam_set(place_id, word(place));
                         }
                         Err(e) => self.not_changed(&e),
                     }
@@ -1738,14 +1748,26 @@ impl Shell {
         }
     }
 
-    /// Which of [`STAMPS`] is in force, from camweb's `SpeedStamp` and `GpsStamp`.
+    /// The speed and place burn-in ids: recorderd's in a recorder switch boot, else cardv's.
+    fn stamp_ids(&self) -> (&'static str, &'static str) {
+        if self.recorderd_settings() {
+            ("burnin_speed", "burnin_gps")
+        } else {
+            ("SpeedStamp", "GpsStamp")
+        }
+    }
+
+    /// Which of [`STAMPS`] is in force, from camweb's `SpeedStamp` and `GpsStamp` (recorderd:
+    /// `burnin_speed` and `burnin_gps`).
     fn stamp(&self) -> Option<usize> {
-        let on = |id: &str| match self.cam_settings[id].as_str() {
-            Some("ON") => Some(true),
-            Some("OFF") => Some(false),
+        let on = |id: &str| match &self.cam_settings[id] {
+            Value::Bool(b) => Some(*b),
+            Value::String(s) if s == "ON" => Some(true),
+            Value::String(s) if s == "OFF" => Some(false),
             _ => None,
         };
-        let now = (on("SpeedStamp")?, on("GpsStamp")?);
+        let (speed_id, place_id) = self.stamp_ids();
+        let now = (on(speed_id)?, on(place_id)?);
         STAMPS.iter().position(|(_, v)| *v == now)
     }
 

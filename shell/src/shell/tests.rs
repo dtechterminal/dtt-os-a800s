@@ -692,3 +692,49 @@ fn switch_boot_without_a_display_is_opaque_and_says_recording() {
     assert!(has(&s, "RECORDING · NO LIVE PICTURE"), "{:?}", texts(&s));
     assert!(!has(&s, "TEST RUNNING"));
 }
+
+/// A recorder switch boot: camweb answers with recorderd's settings, so the menus read and set
+/// recorderd's ids (clip length in seconds, the burn-in switches), applied at once (no "at next
+/// start"), never cardv's.
+#[test]
+fn menus_use_recorderds_ids_in_a_switch_boot() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    s.fakes.borrow_mut().cam = json!({"clip_length_s": 60, "front_mode": "2160p30", "audio": false,
+        "burnin_speed": true, "burnin_gps": false, "burnin_logo": true});
+    recording(&mut s, "ok", 0.0);
+    for k in [Key::K4, Key::K1, Key::K3] {
+        press(&mut s, k);
+    }
+    assert!(*s.shell.screen() == Screen::Menu(Menu::CameraMore));
+    press(&mut s, Key::K1); // clip 1 → 2 min
+    assert!(sent(&s, "Camweb setting clip_length_s 120"));
+    assert_eq!(s.fakes.borrow().cam["clip_length_s"], 120);
+    press(&mut s, Key::K2);
+    assert!(*s.shell.screen() == Screen::Menu(Menu::OnVideo));
+    let logo = &s.shell.menu(Menu::OnVideo).cols[0].clone().expect("logo").0;
+    assert_eq!(logo.chosen.as_deref(), Some("ON"));
+    press(&mut s, Key::K2); // Speed → Speed + place
+    {
+        let f = s.fakes.borrow();
+        assert_eq!(
+            (&f.cam["burnin_speed"], &f.cam["burnin_gps"]),
+            (&json!(true), &json!(true))
+        );
+    }
+    press(&mut s, Key::K1); // logo off
+    assert_eq!(s.fakes.borrow().cam["burnin_logo"], false);
+    assert!(!sent(&s, "Camweb watermark off"), "not cardv's watermark");
+    assert!(
+        !has(&s, "AT NEXT START"),
+        "recorderd applies the burn-in at once"
+    );
+    let cardv_ids = ["VideoClipTime", "SpeedStamp", "GpsStamp"];
+    assert!(
+        !s.fakes
+            .borrow()
+            .commands
+            .iter()
+            .any(|c| cardv_ids.iter().any(|id| c.contains(id))),
+        "no cardv ids"
+    );
+}

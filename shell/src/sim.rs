@@ -322,7 +322,7 @@ impl Fakes {
             }
             (Service::Camweb, "settings") => json!({"ok": true, "values": self.cam}),
             (Service::Camweb, "setting") => {
-                const OPTIONS: [(&str, &[&str]); 5] = [
+                const OPTIONS: [(&str, &[&str]); 9] = [
                     (
                         "VideoRes",
                         &["3840x2160P30", "2848x1600P30", "1920x1080P30"],
@@ -332,6 +332,11 @@ impl Fakes {
                     ("VideoClipTime", &["1MIN", "2MIN", "3MIN"]),
                     ("SpeedStamp", &["ON", "OFF"]),
                     ("GpsStamp", &["ON", "OFF"]),
+                    // recorderd's (a recorder switch boot), typed as camweb types them.
+                    ("clip_length_s", &["60", "120", "180"]),
+                    ("burnin_speed", &["ON", "OFF"]),
+                    ("burnin_gps", &["ON", "OFF"]),
+                    ("burnin_logo", &["ON", "OFF"]),
                 ];
                 let v = it.next().unwrap_or("");
                 let Some(id) =
@@ -339,7 +344,11 @@ impl Fakes {
                 else {
                     return json!({"ok": false, "error": "invalid_value"});
                 };
-                self.cam[id] = json!(v);
+                self.cam[id] = match (id, v) {
+                    ("clip_length_s", n) => json!(n.parse::<u64>().unwrap_or(60)),
+                    (i, "ON" | "OFF") if i.starts_with("burnin_") => json!(v == "ON"),
+                    _ => json!(v),
+                };
                 json!({"ok": true})
             }
             (Service::Recorderd, "video") if self.no_display && arg != Some("off") => {
