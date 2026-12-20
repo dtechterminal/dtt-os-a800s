@@ -7,7 +7,8 @@
 # camera when recorderd exits: it starts once per boot, CAMERA-ISSUES R5).
 #
 # --sd DIR: where to record; else `sd=` in /data/recorder (the recorder switch file); else the
-# card root. Only /mnt/mmc or a directory under it. Lab rule (CAMERA-ISSUES R12): on a card
+# card root. Only /mnt/mmc or a directory under it; `sd_quota_mb=` in the switch file caps a
+# directory under it (below). Lab rule (CAMERA-ISSUES R12): on a card
 # that holds the owner's footage, set sd=/mnt/mmc/dtt-test/<run> until the owner says otherwise.
 # --card-bin PATH: run that recorderd from the card instead of the image's, copied to RAM first
 # so the card can go away under it (dtt-lab-recorderd).
@@ -72,10 +73,19 @@ case "${SD:-/mnt/mmc}" in
 /mnt/mmc | /mnt/mmc/*) SD=${SD:-/mnt/mmc} ;;
 *) echo "recorderd: sd=$SD is not on the card; recording into /mnt/mmc"; SD=/mnt/mmc ;;
 esac
+# sd_quota_mb=N in the switch file: recorderd's folder counts as full at N MB (--sd-quota-mb;
+# the loop deletes its own oldest sets to stay under it). Lab runs on the owner's card keep
+# their foreign files bounded (docs/APP-E2E.md part C). Only below the card root: there the
+# loop would delete the owner's Normal clips to meet it.
+QUOTA=
+if [ -f "$SWITCH" ] && [ "$SD" != /mnt/mmc ]; then
+	QUOTA=$(sed -n 's/^[ \t]*sd_quota_mb[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+	case $QUOTA in '' | 0* | *[!0-9]*) QUOTA= ;; esac
+fi
 if mountpoint -q /mnt/mmc; then
 	mkdir -p "$SD" || echo "recorderd: cannot create $SD"
 fi
-echo "recorderd: recording into $SD"
+echo "recorderd: recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
 # --powerd: heat steps, parking/ACC and the shutdown handshake from powerd
 # (docs/RECORDERD-VALIDATION.md G4).
 # --socket-group: camweb (group dtt-ctl, not root) calls the socket. --display: no cardv drives
@@ -85,4 +95,4 @@ echo "recorderd: recording into $SD"
 # "recorderd audio socket").
 exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl \
 	--powerd /tmp/powerd.sock --display --ready-file /tmp/recorderd_rec \
-	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio
+	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio ${QUOTA:+--sd-quota-mb "$QUOTA"}
