@@ -525,9 +525,12 @@ class CoreCameraRepository(
      * for the camera to verify the release signature. Ends with `done`, or throws the camera's code.
      */
     override fun uploadUpdate(pkg: UpdatePackage): Flow<TransferProgress> = channelFlow {
-        val staged = File(scratchDir, "update-${pkg.sha256.filter { it.isLetterOrDigit() }.take(64)}.bin")
+        // A package already on the phone's storage (the app's update download) is uploaded from
+        // there; anything else is staged in the scratch dir first.
+        val own = pkg.file?.takeIf { it.isFile && it.length() == pkg.sizeBytes }
+        val staged = own ?: File(scratchDir, "update-${pkg.sha256.filter { it.isLetterOrDigit() }.take(64)}.bin")
         withContext(io) {
-            if (!(staged.isFile && staged.length() == pkg.sizeBytes)) {
+            if (own == null && !(staged.isFile && staged.length() == pkg.sizeBytes)) {
                 try {
                     pkg.bytes().use { input -> staged.outputStream().use { input.copyTo(it) } }
                 } catch (e: java.io.IOException) {
@@ -556,7 +559,7 @@ class CoreCameraRepository(
             if (System.nanoTime() > deadline) throw CameraApiException("timeout", "The camera did not finish checking the package")
             delay(1_000)
         }
-        withContext(io) { staged.delete() }
+        if (own == null) withContext(io) { staged.delete() }
         send(TransferProgress(out.receivedBytes.toLong(), out.sizeBytes.toLong(), done = true))
     }.buffer(Channel.CONFLATED)
 

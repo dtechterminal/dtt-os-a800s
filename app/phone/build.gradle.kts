@@ -28,6 +28,9 @@ android {
         versionName = "0.1.0"
         buildConfigField("String", "CAMERA_BACKEND", "\"$cameraBackend\"")
         buildConfigField("String", "MAPLIBRE_VERSION", "\"${libs.versions.maplibre.get()}\"")
+        // Where the app finds its own and the camera's updates: the GitHub Releases of this
+        // repository (app/README.md "Updates"). The one place the slug lives.
+        buildConfigField("String", "UPDATE_REPO", "\"dtechterminal/dtt-os-a800s\"")
         // Only the ABIs dtt-core is built for (core/README.md); JNA ships more, which would load
         // JNA but not libdtt_core.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }

@@ -358,6 +358,43 @@ None of these touches the camera's recording: note `rec_status` before and after
    build): with Live (or a clip's Viewer) on top, the other device offers the app; it opens Live
    (or the clip) if paired, else pairing. BLOCKED if there is no second device.
 
+### 9. Updates from GitHub Releases (needs a public release)
+
+app/README.md "Updates". **BLOCKED until `dtechterminal/dtt-os-a800s` is public and has a
+release with `release.json`** (the CI job publishes it). Until then GitHub answers 404 and the
+only check is step 1. Installing on the camera writes its flash: that step needs the owner's
+go for this run (Rules: no flashing otherwise).
+
+1. **No release yet** (works today). Settings › Software update › **Check now**: "Checked
+   <time> · No releases yet", no error, no notification; logcat `DttUpdates` quiet. A second tap
+   within a minute says "Not checked: checked less than a minute ago". PASS when nothing else
+   happens and the camera section shows "On the camera: DTT OS … · counter …" once connected.
+2. **Check and download** *(needs a public release)*. With the phone on Wi-Fi: Check now →
+   "Latest release vX". The camera package downloads (MB figure, then "On the phone · goes to the
+   camera when connected"). On mobile data only: "Waiting for Wi-Fi"; turn on **Download updates
+   on mobile data** → it downloads (with Data Saver on it keeps waiting).
+3. **Upload** *(needs a public release)*. Connected to the camera, not recording an event, no
+   clip download running: "Sending to camera" with the bar, and the link notification shows a
+   second bar segment "Camera update". Start Save on a clip meanwhile: the upload pauses and
+   resumes after the save; walk out of range mid-upload: it resumes from the camera's offset on
+   reconnect (camweb log: `PUT …?offset=N` with N > 0). End state: "Ready to install", the Home
+   card "Camera update ready … Install now", and the notification "Camera update ready: DTT OS
+   x" with **Install now**, all saying the camera restarts (about a minute without recording).
+   Nothing installs without a tap: wait 2 minutes, `GET /api/v1/update` stays `verified`.
+4. **Install** *(needs a public release and the owner's go)*. Tap **Install now** (once from the
+   app, once from the notification on a later release). "Installing" → "Restarting the camera"
+   → "Camera updated", notification "Camera updated". Record the camera's `current.counter`
+   before and after. A refused package shows the camera's code ("Camera update failed (…)"), a
+   fallback "Camera update rolled back". Without the go: stop at step 3 and remove the staged
+   package (`DELETE /api/v1/update/package/<sha256>`, or delete `/mnt/mmc/.dtt-update/<sha256>`)
+   so the card holds no extra file.
+5. **App self-update** *(needs a public release)*. The `.e2e` build never updates itself
+   (`release.json` names `dtt.a800s`, not `dtt.a800s.e2e`): the "This phone" row says "Up to
+   date". The owner's own install (`dtt.a800s`, debug-signed) must not be touched in this run;
+   its first self-update (debug → release certificate rotation, "Install unknown apps", Android's
+   confirmation the first time, then "App updated to x") is the owner's to try, with the steps in
+   app/README.md "Updates".
+
 ### End of the batch
 
 1. The owner app's `lastUpdateTime`, `pairing.bin` and association count must match the

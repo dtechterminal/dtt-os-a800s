@@ -104,6 +104,7 @@ fun AppNav(
     c: AppContainer,
     onTop: (NavKey?) -> Unit = {},
     handoff: MutableStateFlow<HandoffTarget?> = remember { MutableStateFlow(null) },
+    openUpdate: MutableStateFlow<Boolean> = remember { MutableStateFlow(false) },
 ) {
     val session = c.connection
     val connection by session.connection.collectAsStateWithLifecycle()
@@ -123,6 +124,14 @@ fun AppNav(
                 backStack.add(Routes.Viewer((t as HandoffTarget.Clip).clipId))
             }
         }
+    }
+
+    // An update notification: Settings › Software update on top of what is there.
+    val updateAsked by openUpdate.collectAsStateWithLifecycle()
+    LaunchedEffect(updateAsked) {
+        if (!updateAsked) return@LaunchedEffect
+        openUpdate.value = false
+        if (backStack.lastOrNull() != Routes.Update) backStack.add(Routes.Update)
     }
 
     // Forgetting the camera returns to pairing from anywhere.
@@ -243,7 +252,7 @@ fun AppNav(
                     SystemScreen(c.fakeCamera, c.link as? SimulatedCameraLink, c.link.keepsOtherWifi, ::back) { DiagnosticsSection(c.profiles, c.files) }
                 }
                 entry<Routes.Update> {
-                    UpdateScreen(viewModel { UpdateViewModel(c.repository, c.updates, session) }, ::back)
+                    UpdateScreen(viewModel { UpdateViewModel(c.updates, session, c.appSide.targets()) }, ::back)
                 }
                 entry<Routes.Pair> {
                     val vm = viewModel { PairingViewModel(c.repository, c.link, c.pairingStore, session, clientName()) }

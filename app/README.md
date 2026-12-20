@@ -28,6 +28,7 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 | Draft 3 look: Google Sans Flex, the boards' colours mapped onto dynamic colour, blob icons, grouped rows, Home, pairing, Live, Library, Viewer, Trips, Health, Update, Settings, System, the notification and the widget (see "Draft 3 look") | Each screen compared with its board render on a Galaxy S23 Ultra (simulated build, dark and light) |
 | Performance (API §17): dashboard (speed, §17.4 state pill, GPS chip, friction circle, HUD mirror), tests (catalogue and a custom builder with the camera's rules), arm and cancel, history with trend graphs, result (graphs, splits, timeslip, level-road estimate, power from the garage car, clips, share card, CSV/VBO, delete), laps (line, session, delta, reference, saved lines), garage. Home tile when `hello.features` has `performance` | View models and maths unit-tested on `FakePerformance`; core bridge mapping unit-tested. Run on a Galaxy S23 Ultra against the fake (side-by-side `.perfdev` build). Not yet against perfd on a camera |
 | Clip downloads and the gallery (see "Clip downloads and the gallery"): Save keeps going after leaving the app on Android 14+ (foreground service with progress and Cancel, resume after a dropped link), *Save to gallery* (MediaStore, Movies/DTT and Pictures/DTT, A26), explicit read grants on every share, System › Background jobs (why the speed-camera check waits) | Unit-tested on the fake; not run on a phone |
+| Updates (see "Updates"): the app and the camera from the GitHub Releases of `dtechterminal/dtt-os-a800s` (`release.json`, format 1): daily check, resumable downloads (unmetered by default), APK SHA-256 and signing-certificate check, PackageInstaller; the camera package uploaded when connected (not during an event clip or a clip download, resumed), then "Install now" in the app and a notification, followed to done, rolled back or failed | Unit-tested against a scripted GitHub, fakes for PackageManager/PackageInstaller and the simulated camera; the simulated build runs the camera flow against a simulated release. The repository is private, so the real check gets 404 ("No releases yet"); nothing has run against a real release, PackageInstaller or a camera |
 | Live video (`live/LivePlayer`: fMP4 → MediaCodec on any `Surface`) | Demuxer tested on the JVM and against camweb (ffmpeg decodes its output); the MediaCodec part has not run on a device |
 | Newer Android (see "Newer Android: PiP, heat, diagnostics, Handoff"): picture-in-picture Live, phone-heat policy, pause when covered, compositor frame drops (car view), exit reasons, memory budget, profiling triggers with export, Handoff | Policies unit-tested; built against compileSdk 37.2. None of it has run on a phone yet |
 
@@ -85,6 +86,7 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 | phone, car/ | 48 | Android Auto: the real Car App Library templates built on the JVM (the live view's pane and its full-screen form: no card, action-strip buttons, PAN for taps, click wiring through `OnClickDelegate`, nothing parked-only), `RearLayout` (video boxes measured in the DHU at 1280×720 and 800×480), `FullScreenToggle` (tap exits only while the buttons show), `LiveWire` (bridge records round trip, EOF, garbage), `RearViewPolicy`, `RearViewFeed` against the fake, `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager`, the car's status words |
 | phone, platform | 21 | `PhoneHeatTest` (thresholds, hysteresis, tap to resume, and the view model: reduce keeps the stream, pause stops it, resume restarts it, recording untouched, covered → nothing decoded, PiP ignores cover), `PlatformPolicyTest` (PiP actions by version and limits, aspect clamp, exit reasons incl. Memory Limiter on 37.0/37.1/37.2, profile cap and the gzip store, jank tally, occlusion by version, memory budget, Handoff routes, extras and pairing fallback) |
 | phone, transfer/ and diagnostics/ | 24 | `TransfersTest`: MediaStore values (column names, Movies/Pictures, DATE_TAKEN, IS_PENDING 1 then 0), the pending row deleted after a failed write, a failed publish and a cancel, the path by Android version (29–33 in the app, 34+ the service, Share always in the app), a refused service start, saving to the phone and to the gallery against the fake (clip time, no second copy), a dropped link resumed from the partial file, final answers not retried, the Viewer on API 33 and 34, notification words, share types, and a source check that every ACTION_SEND sets ClipData and the read grant. `JobDiagnosticsTest`: words for every pending reason, ranking, "since" from the history, what each Android version can tell, the System line |
+| phone, update/ | 37 | `ReleaseRulesTest`: `release.json` parsing (asset URLs from the GitHub release, unknown fields ignored, unknown `format` ignores the release, a missing asset or malformed field drops only its entry, sizes must match the GitHub asset), version comparison, which APK entry is this app's (flavour, package, version code), the certificate check (history contains the installed cert, current cert equals `cert_sha256`, wrong rotation, several signers, wrong package or version refused), counter/min_counter, upload pauses, data use, check cadence and GitHub's rate-limit headers. `FetchTest`: 404 quietly as "No releases yet", ETag → 304 without refetching `release.json`, rate limit held for Check now, unknown format, resumable downloads (Range + If-Range, a 200 starts over, a changed file is not spliced, wrong hash or size thrown away). `UpdatesFlowTest`: against the simulated camera, download → upload (link notification segment) → "Install now" only on the tap → installing → restarting → done; an upload resumed from the camera's offset after the link dropped; no upload during an event clip or a clip download; rolled back, failed with the code, refused (`rollback`), a camera below `min_counter`, 404, waiting for Wi-Fi and Data Saver; the app: verified and installed when the app is not in use, wrong certificate refused and deleted, "Install unknown apps" first, not while in use, Android's confirmation, an older APK ignored; the install state machine |
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
@@ -139,7 +141,8 @@ app/
                 ui/ (screens + view models, Nav3), widget/ (Glance), car/ (Car App Library),
                 ui/map/ (MapLibre wrapper, base-map choice), diag/ (exit reasons, memory
                 budget, profiling results), transfer/ (clip downloads, the download
-                service, MediaStore), diagnostics/ (JobScheduler pending reasons)
+                service, MediaStore), diagnostics/ (JobScheduler pending reasons),
+                update/ (app and camera updates from GitHub Releases)
 ```
 
 - **Repository.** `CameraRepository` mirrors API v1: hello, pairing steps (`pairStart` with a
@@ -177,8 +180,10 @@ app/
     `README.txt`, `<name>.manifest.json`, `<name>.manifest.sig`). Otherwise nothing is written.
   - Trips: `gpsLogs` + `gpsLog` (core downloads and parses each log on the phone) through
     `CameraRepository.gpsTrack`, then `Trips` as before.
-  - Updates: the package is staged in the cache dir, uploaded with `uploadUpdateFile` (4 MiB
-    chunks, resumes), then the flow waits for the camera to report `verified` (or its failure code).
+  - Updates: a package the app downloaded (`UpdatePackage.file`) is uploaded from where it is;
+    any other is staged in the cache dir first. `uploadUpdateFile` sends 4 MiB chunks from the
+    camera's `received_bytes` (resume), then the flow waits for the camera to report `verified`
+    (or its failure code). See "Updates".
   - Unpair: `unpair()` (`DELETE /clients/{own kid}`). Settings deletes the stored pairing only
     when it succeeds; otherwise it says why and offers "Forget on this phone only" as a separate
     button.
@@ -545,6 +550,93 @@ constraint, and JobScheduler cannot match that constraint to the camera's Wi-Fi:
 
 Not checked on a phone: this follows from the AOSP source and the platform docs, not from a
 scheduled job.
+
+## Updates
+
+`phone/src/main/kotlin/dtt/a800s/update/`. The app updates itself and the camera's DTT OS from the
+GitHub Releases of `dtechterminal/dtt-os-a800s` (the one place the slug lives:
+`BuildConfig.UPDATE_REPO`, phone/build.gradle.kts). Settings › **Software update** shows the
+camera's update, this app's version (and "A800S live" when installed), the last check, **Check
+now** and **Download updates on mobile data**.
+
+**Release index.** `GET https://api.github.com/repos/<slug>/releases/latest` (`Accept:
+application/vnd.github+json`, no token, a generic User-Agent), with `If-None-Match` from the last
+200. The release must carry an asset `release.json`, built by the release CI:
+
+```json
+{"format":1,"tag":"v1.2.0","version":"1.2.0","published_at":"2026-12-20T12:00:00Z",
+ "app":[{"flavor":"full","package":"dtt.a800s","version_code":10200,"version_name":"1.2.0",
+         "asset":"dtt-a800s-full-1.2.0.apk","sha256":"<64 hex>","size":123,"cert_sha256":"<64 hex>"},
+        {"flavor":"live","package":"dtt.a800s.live", …}],
+ "camera":{"version":"1.2.0","counter":42,"min_counter":40,"asset":"dtt-os-1.2.0.dttpkg",
+           "sha256":"<64 hex>","size":123,"release_key_id":"b5b793aaa3814bcc","scope":"reboot"}}
+```
+
+Assets are downloaded by their `browser_download_url`. Unknown fields are ignored; an unknown
+`format` ignores the release; an entry with a missing or malformed field, or whose asset is not
+attached (or has another size), is dropped and the rest still counts (`ReleaseIndexParser`).
+
+| | |
+|---|---|
+| **404** | "No releases yet", quietly: not an error, no notification, no backoff (the repository is private until the owner's car test) |
+| **304** | the stored index stands; `release.json` is not fetched again |
+| **403 / 429** | GitHub's limit (60 requests an hour per address unauthenticated): `retry-after`, else `x-ratelimit-reset` when `x-ratelimit-remaining` is 0, else at least an hour; no request before then, Check now included |
+| **When** | WorkManager daily (`dtt-updates`: network connected, battery not low); once after the app starts when the last check is 6 h old (`dtt-updates-start`); Check now (at most once a minute). Errors are retried with WorkManager's backoff from 1 h |
+
+**Data use.** The check itself is a few kB on any network. Downloads (APK, camera package) go to
+app-private storage (`files/updates/`, `.part` + `.etag`, resumed with `Range` + `If-Range`) only
+on an unmetered network, or also on mobile data with the setting on; with Data Saver on for the
+app, never on a metered network. A download that waits schedules `dtt-updates-download` with the
+matching network constraint. Only a file of the listed size and SHA-256 is kept.
+
+**This app** (`AppUpdateRules`, `CertCheck`, `AndroidAppSide`). The entry for the running
+flavour and package (and `<package>.live`, "A800S live", when installed: it has no network of
+its own) is used when its `version_code` is above the installed one, so a test build with another
+package id never updates itself. Before installing:
+`getPackageArchiveInfo(apk, GET_SIGNING_CERTIFICATES)` must give the expected package and version
+code, one signer, a `signingCertificateHistory` that contains the installed app's current
+certificate (the installed app is debug-signed; release APKs carry a v3 rotation from it), and a
+current certificate equal to `cert_sha256`. Anything else is refused, deleted and reported.
+
+| Android | Install |
+|---|---|
+| 10–11 (API 29–30) | PackageInstaller session; Android always asks the user (`STATUS_PENDING_USER_ACTION`): opened at once when the app is on screen, else a notification "Update … Tap to finish installing" |
+| 12+ (API 31+) | the same session with `setRequireUserAction(USER_ACTION_NOT_REQUIRED)`: no question once this app is the package's installer of record (it is after its first install); the first time (installed by adb or a file manager) Android still asks. 13+ also marks the source as a downloaded file |
+| all | "Install unknown apps" must be on for the app (`REQUEST_INSTALL_PACKAGES`, full flavour only): otherwise "Allow" on the Update screen and a notification open `ACTION_MANAGE_UNKNOWN_APP_SOURCES` |
+
+A downloaded update installs in the background only while the app is not on screen and the
+camera link is down (an update ends the process and the link with it); otherwise it waits for
+**Install** or the next quiet run. `MY_PACKAGE_REPLACED` posts "App updated to x" in the new
+version; the live package's session result posts "A800S live updated to x". A cancelled
+confirmation leaves the update ready.
+
+**The camera** (`Updates`, `CameraUpdateRules`, `CameraInstallMachine`). The app remembers the
+camera's `current.version`/`counter` (API §11) from each connection. A package is fetched when
+the release's `counter` is above the camera's and the camera is at least at `min_counter`; below
+the floor the screen says to update the camera another way (the SD-card set), and nothing is
+fetched. While connected and the camera has `update`, the package is uploaded with the existing
+resumable core call (`uploadUpdate`, from the camera's `received_bytes`), shown as a "Camera
+update" segment on the link notification (`LinkProgress`); never while the camera writes an
+event clip (`recording.event_active`) or while clips are being saved, and a pause stops it until
+those end. A link that drops resumes on the next connection; heat, a missing card or no space are
+retried later; the camera's refusal (`bad_signature`, `rollback`, `wrong_product`, …) ends it.
+After `verified`: "Install now" on the Update screen, the Home card and a notification, each
+saying the camera restarts (about a minute without recording; a `service` package only restarts
+services). **Nothing installs without the user's tap.** The notification's button starts the link
+if needed and installs once connected. The app then follows `installing` → `restarting` (the link
+drops) → back: the new counter is "Camera updated", `code: rolled_back` is "rolled back" (also when
+seen within 15 minutes of "updated", as the trial is confirmed after 60 s of health), a `failed`
+state or the old counter without a fallback is "failed" with the code. `busy` (event clip) asks to
+try again in a minute; a camera that lost the staged package gets it again.
+
+**Simulated build.** `FakeReleases` stands in for GitHub: release `v0.3.0` with a camera package
+(DTT OS 0.3.0, counter 3, from 1; 6.2 MB of filler) for the simulated camera (0.2.4, counter 2) and
+an APK entry that is never newer. The simulated camera resumes uploads, refuses a counter that is
+not above its own, and can fail or roll back an install (`FakeCameraRepository.nextInstallOutcome`).
+
+Permissions: `REQUEST_INSTALL_PACKAGES` (full flavour), `<queries>` for `<package>.live`. No new
+runtime permission. Not verifiable here: everything against a real release (the repository is
+private), PackageInstaller on a phone, and a real camera install. See docs/APP-E2E.md step 9.
 
 ## Android Auto
 
@@ -1096,7 +1188,15 @@ Justified lint suppressions:
   (`LiveScreen` does; the car view sizes its SurfaceView with `Letterbox.fit`). H.265
   needs a hardware decoder on the phone; without one the screen says so.
 - **Not wired, no screen:** `network` (home Wi-Fi), `setHomeWifi`, `forgetHomeWifi`, `moments` (list), `cancelUpdate`,
-  `updateUploadProgress`, `gpsPoints` (Trips use the full logs). Their feature flags are hidden.
+  `updateUploadProgress` (core's upload resumes by itself), `gpsPoints` (Trips use the full logs). Their feature flags are hidden.
+- **Updates** have run only in unit tests and the simulated build. The real check gets 404 until
+  the repository is public. The phone trusts `release.json` as fetched over TLS from GitHub; it is
+  not signed itself. The APK is pinned by SHA-256 and certificate, and the camera package by
+  SHA-256 on the phone and by the Ed25519 release signature on the camera. API §11 does not say
+  when a trial boot is confirmed, so "Camera updated" can turn into "rolled back" for 15 minutes.
+  A WorkManager download stops after 10 minutes and resumes on the next run. The "A800S live"
+  package is updated only through the full app, and silently only once the full app has
+  installed it before.
 - **Downloads** do not report `throttled` on the core path (core's progress has no such field;
   the camera's `activity.downloads_throttled` is in the state instead). Below Android 14 a save
   still stops when the screen goes away. The download service, MediaStore and the job

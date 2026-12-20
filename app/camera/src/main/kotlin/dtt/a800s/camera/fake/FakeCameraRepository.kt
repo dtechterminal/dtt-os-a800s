@@ -148,6 +148,12 @@ class FakeCameraRepository(
         val otherClients: List<Pair<String, String>> = emptyList(),
         /** The speed-camera list the camera starts with (null: none); by default an older one, so the app sends its own. */
         val speedcams: SpeedcamStatus? = FakeSpeedcams.OLDER,
+        /** Update upload (API §11): bytes per simulated chunk and the pause after each. */
+        val updateChunkBytes: Long = 512L * 1024,
+        val updateChunkDelayMs: Long = 150,
+        /** Update install: how long `installing` and `restarting` last. */
+        val updateInstallMs: Long = 1_500,
+        val updateRestartMs: Long = 2_000,
     )
 
     val data = FakeData(clock(), zone)
@@ -220,6 +226,11 @@ class FakeCameraRepository(
     private val settingsValues = data.initialValues.toMutableMap()
     private var momentId = 6L
     private var updateStatus = UpdateStatus(UpdateState.IDLE, "0.2.4", 2)
+    /** API §11 resume: bytes the camera holds per package (`GET /update/package/{sha256}`). */
+    private val updateReceived = HashMap<String, Long>()
+    private var stagedCounter = 0
+    /** The next install's outcome: null installs, `rolled_back` falls back after the restart, any other code fails. */
+    @Volatile var nextInstallOutcome: String? = null
     private var liveViewers = 0
     private var stillCounter = 0L
 
@@ -311,6 +322,18 @@ class FakeCameraRepository(
         val names = listOf("normal", "warm", "hot", "critical")
         setSection { it.copy(thermal = it.thermal!!.copy(step = step, stepName = names[step.coerceIn(0, 3)], actions = actions, socC = 52.0 + step * 12)) }
         if (step != prev) emitEvent(CameraEvent.Heat(clock(), ++historyId, step, prev, actions))
+    }
+
+    /** An event clip being written (`recording.event_active`): the camera refuses to install (API §11 `busy`). */
+    fun setEventActive(on: Boolean) = setSection { st -> st.copy(recording = st.recording?.copy(eventActive = on)) }
+
+    /** The bytes of [sha256] the camera holds (the resume point of an interrupted upload). */
+    fun updateReceivedBytes(sha256: String): Long = synchronized(lock) { updateReceived[sha256.lowercase()] ?: 0 }
+
+    /** Sets the installed version and counter (tests; a camera updated another way). */
+    fun setInstalled(version: String, counter: Int) {
+        setUpdate(UpdateStatus(UpdateState.IDLE, version, counter))
+        setSection { it.copy(device = it.device?.copy(osVersion = version)) }
     }
 
     fun setRearCamera(state: FeedState) = setSection { it.copy(cameras = it.cameras + (CameraSide.REAR to it.cameras.getValue(CameraSide.REAR).copy(state = state))) }
@@ -957,43 +980,80 @@ class FakeCameraRepository(
         return updateStatus
     }
 
+    /**
+     * Resumes from what the camera already holds for this package (API §11 `GET /update/package`),
+     * like core's `uploadUpdateFile`. A cancelled collection leaves the received bytes in place.
+     * On completion the camera checks the signature and the counter (`rollback` when not above
+     * the installed one).
+     */
     override fun uploadUpdate(pkg: UpdatePackage): Flow<TransferProgress> = flow {
         call(needsAuth = true)
         if ((_state.value.thermal?.step ?: 0) >= 2) throw CameraApiException(ErrorCodes.HEAT, "Too hot to update.", 503)
-        setUpdate(UpdateStatus(UpdateState.RECEIVING, updateStatus.currentVersion, updateStatus.currentCounter, pkg.version, pkg.sha256, 0))
-        var sent = 0L
-        val chunk = 512L * 1024
+        val sha = pkg.sha256.lowercase()
+        if (updateStatus.state == UpdateState.VERIFIED && updateStatus.stagedSha256 == sha) {
+            emit(TransferProgress(pkg.sizeBytes, pkg.sizeBytes, done = true))
+            return@flow
+        }
+        var sent = synchronized(lock) { updateReceived[sha]?.coerceAtMost(pkg.sizeBytes) ?: 0 }
+        stagedCounter = pkg.counter
+        setUpdate(UpdateStatus(UpdateState.RECEIVING, updateStatus.currentVersion, updateStatus.currentCounter, pkg.version, sha, (sent * 100 / pkg.sizeBytes.coerceAtLeast(1)).toInt()))
+        emit(TransferProgress(sent, pkg.sizeBytes))
         while (sent < pkg.sizeBytes) {
-            sent = minOf(pkg.sizeBytes, sent + chunk)
-            val pct = (sent * 100 / pkg.sizeBytes).toInt()
-            setUpdate(updateStatus.copy(progressPct = pct))
+            delay(config.updateChunkDelayMs)
+            if (binding == null) throw CameraApiException(ErrorCodes.NOT_CONNECTED, "No link to the camera.", 0)
+            sent = minOf(pkg.sizeBytes, sent + config.updateChunkBytes)
+            synchronized(lock) { updateReceived[sha] = sent }
+            setUpdate(updateStatus.copy(progressPct = (sent * 100 / pkg.sizeBytes).toInt()))
             emit(TransferProgress(sent, pkg.sizeBytes))
-            delay(150)
         }
         setUpdate(updateStatus.copy(state = UpdateState.VERIFYING, progressPct = null))
         delay(600)
-        if (!pkg.signatureValid) {
-            setUpdate(updateStatus.copy(state = UpdateState.FAILED, code = "bad_signature"))
-            throw CameraApiException("bad_signature", "Release signature does not verify.", 0)
+        synchronized(lock) { updateReceived.remove(sha) }
+        val failure = when {
+            !pkg.signatureValid -> "bad_signature"
+            pkg.counter <= updateStatus.currentCounter -> "rollback"
+            else -> null
+        }
+        if (failure != null) {
+            setUpdate(updateStatus.copy(state = UpdateState.FAILED, code = failure))
+            emitEvent(CameraEvent.Update(clock(), null, UpdateState.FAILED, pkg.version, failure))
+            throw CameraApiException(failure, "The camera refused the package.", 0)
         }
         setUpdate(updateStatus.copy(state = UpdateState.VERIFIED))
+        emitEvent(CameraEvent.Update(clock(), null, UpdateState.VERIFIED, pkg.version, null))
         emit(TransferProgress(sent, pkg.sizeBytes, done = true))
     }
 
     override suspend fun installUpdate(sha256: String) {
         call(needsAuth = true)
-        if (updateStatus.state != UpdateState.VERIFIED || updateStatus.stagedSha256 != sha256) {
+        if (updateStatus.state != UpdateState.VERIFIED || !updateStatus.stagedSha256.equals(sha256, ignoreCase = true)) {
             throw CameraApiException(ErrorCodes.INVALID_VALUE, "Nothing verified to install.", 409)
         }
         if (_state.value.recording?.eventActive == true) throw CameraApiException(ErrorCodes.BUSY, "An event clip is being written.", 409)
         val target = updateStatus.stagedVersion ?: return
-        setUpdate(updateStatus.copy(state = UpdateState.INSTALLING))
+        val counter = stagedCounter
+        val outcome = nextInstallOutcome.also { nextInstallOutcome = null }
+        setUpdate(updateStatus.copy(state = UpdateState.INSTALLING, progressPct = 0))
+        emitEvent(CameraEvent.Update(clock(), null, UpdateState.INSTALLING, target, null))
         scope.launch {
-            delay(1_500)
-            setUpdate(updateStatus.copy(state = UpdateState.RESTARTING))
-            delay(2_000)
-            setUpdate(UpdateStatus(UpdateState.IDLE, target, updateStatus.currentCounter + 1))
+            delay(config.updateInstallMs)
+            if (outcome != null && outcome != "rolled_back") {
+                setUpdate(updateStatus.copy(state = UpdateState.FAILED, code = outcome, progressPct = null))
+                emitEvent(CameraEvent.Update(clock(), null, UpdateState.FAILED, target, outcome))
+                return@launch
+            }
+            setUpdate(updateStatus.copy(state = UpdateState.RESTARTING, progressPct = null))
+            emitEvent(CameraEvent.Update(clock(), null, UpdateState.RESTARTING, target, null))
+            delay(config.updateRestartMs)
+            if (outcome == "rolled_back") {
+                // The trial boot fell back to the old slot (updater README "Fallback").
+                setUpdate(UpdateStatus(UpdateState.IDLE, updateStatus.currentVersion, updateStatus.currentCounter, code = "rolled_back"))
+                emitEvent(CameraEvent.Update(clock(), null, UpdateState.IDLE, updateStatus.currentVersion, "rolled_back"))
+                return@launch
+            }
+            setUpdate(UpdateStatus(UpdateState.IDLE, target, counter.coerceAtLeast(updateStatus.currentCounter + 1)))
             setSection { it.copy(device = it.device!!.copy(osVersion = target)) }
+            emitEvent(CameraEvent.Update(clock(), null, UpdateState.IDLE, target, null))
         }
     }
 

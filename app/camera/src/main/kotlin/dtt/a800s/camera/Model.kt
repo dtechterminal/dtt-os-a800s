@@ -592,7 +592,11 @@ data class UpdateStatus(
     val code: String? = null,
 )
 
-/** A DTT update package on the phone, already checked against the release key by core. */
+/**
+ * A DTT update package on the phone. The phone checks its size and SHA-256 against the release
+ * index ([signatureValid] then means "matches what the release names"); the camera checks the
+ * Ed25519 release signature and the counter when the upload completes (API §11).
+ */
 data class UpdatePackage(
     val version: String,
     val sha256: String,
@@ -601,5 +605,9 @@ data class UpdatePackage(
     val releaseKeyId: String,
     val signatureValid: Boolean,
     val restart: String,
+    /** The lowest camera counter this package installs over (release index `min_counter`). */
+    val minCounter: Int? = null,
+    /** The package already on the phone's storage: uploaded from here without another copy. */
+    val file: java.io.File? = null,
     val bytes: () -> java.io.InputStream,
 )

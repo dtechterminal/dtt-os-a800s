@@ -40,6 +40,17 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- Pairing QR scanner (UI-12). Asked for on the scan screen only; frames stay on the phone. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Updates (app/README.md "Updates"): this app installs its own new version, and the
+         "A800S live" package's, from the project's GitHub Releases, after checking the APK's
+         SHA-256 and signing certificate. The user turns on "Install unknown apps" once. Only
+         this flavour: the live package has no network and updates through this app. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- The "A800S live" package next to this one: its installed version and signing
+         certificate, for its update. -->
+    <queries>
+        <package android:name="${applicationId}.live" />
+    </queries>
 
     <application>
 
@@ -100,6 +111,23 @@
                 <action android:name="android.companion.CompanionDeviceService" />
             </intent-filter>
         </service>
+
+        <!-- Updates: PackageInstaller's answer for our own sessions, and "Install now" on the
+             camera update notification. Both only through this app's PendingIntents. -->
+        <receiver
+            android:name=".update.AppInstallReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".update.UpdateActionReceiver"
+            android:exported="false" />
+        <!-- Sent by the system to the new version after this app was updated: "App updated to x". -->
+        <receiver
+            android:name=".update.AppReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- The link notification swiped away: not promoted to a Live Update again (Notifications). -->
         <receiver
