@@ -342,10 +342,13 @@ language voices); without it the app sends no voice and the camera chimes. Passi
 10 min; a refused list is shown, not retried.
 
 **Settings.** Settings › Speed cameras shows the camera's `speedcam_*` settings from its schema
-(alerts, volume as a stepped slider, which cameras), the phone's *Other cameras* switch, the
+(alerts, volume as a stepped slider, *Speak alerts with the speaker off*, which cameras), the phone's *Other cameras* switch, the
 netbus list (count, date, last check, *Check now*), what the camera holds, and the credits. Changing those settings goes through S9's
 check like every camera setting; `SettingGate.HARMLESS_GATED` in `ui/common/UserGate.kt` is the
-one switch if the owner decides harmless settings should not ask.
+one switch if the owner decides harmless settings should not ask. *Speak alerts with the speaker
+off* (`speedcam_speak_when_speaker_off`, default Off, owner 20 Dec 2026): with the camera's
+speaker off, alerts are still spoken at its Low level (or the alert volume if lower); the app
+draws it from the schema like the others (speedcam/README.md "Volume").
 
 ## Android Auto
 
