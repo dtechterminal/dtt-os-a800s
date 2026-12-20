@@ -14,7 +14,7 @@ renders in the simulator (screenshots below).
 ## Build and test
 
 ```sh
-cargo test -p shell                       # 70 tests
+cargo test -p shell                       # 76 tests
 cargo test -p stockbridge                 # Phase 1 feeds, one end to end over the sockets
 cargo clippy -p shell --all-targets -- -D warnings
 sh shell/build.sh                         # camera binary: shell/dist/shell (ARMv7, static, ~1.6 MB)
@@ -72,11 +72,11 @@ and a way back, values in large type, the setting in force white with `IN USE`.
 | Menu | Camera (front, rear, clip, mic) · Phone (pair, Wi-Fi, phones on the hotspot) · Device (card, heat, GPS) · Close |
 | Camera | Front (resolution → 1080p / 1600p / 2160p, camweb `setting VideoRes …`) · Rear (its resolution; nothing to choose, never off: D18) · More · Back |
 | Camera › More | Clip (1 / 2 / 3 min, camweb `setting VideoClipTime …`) · Video (On the video) · Parking · Back |
-| Camera › More › On the video | Logo (the DTT OS mark on the clips, camweb `watermark on/off`) · Speed (Off → Speed → Speed + place → Place: camweb `setting SpeedStamp …` and `setting GpsStamp …`) · – · Back. cardv reads the logo only when it starts, and nothing restarts it within a boot (R4); the stamps go to cardv as `MenuSet` like any camweb setting, but whether cardv redraws them before its next start is not verified, so after either change the band says AT NEXT START. No Time column: cardv has no switch for the date on the video |
+| Camera › More › On the video | Logo (the DTT OS mark on the clips, camweb `watermark on/off`) · Speed (Off → Speed → Speed + place → Place: camweb `setting SpeedStamp …` and `setting GpsStamp …`) · Timing (recorder switch boots only: recorderd's performance card on the front video, `setting burnin_performance ON\|OFF`, applied at once; `–` in cardv boots) · Back. cardv reads the logo only when it starts, and nothing restarts it within a boot (R4); the stamps go to cardv as `MenuSet` like any camweb setting, but whether cardv redraws them before its next start is not verified, so after either change the band says AT NEXT START. No Time column: cardv has no switch for the date on the video |
 | Parking | Guard · Start (delay) · More (Limit, Wire) · Back (powerd settings) |
 | Phone | Pair · Wi-Fi (name, hotspot, password on request, sign in a browser) · More (Phones, Web sign-in, Hold) · Back |
 | Device | Card (facts) · Screen (View, Sleep, Unit) · More (Power and heat · Timing · More: Aim, About) · Back |
-| Device › More › Timing | Performance mode (API.md §17): `src/perf.rs`, its own module in the Two dots fonts and palette (`perf::style`). Live speed with max, average and GPS rate; test picker (three presets in the display unit first, one per key); the test screen (STOP / SLOW DOWN / SPEED UP / NO GPS / CALIBRATE in amber, READY in green, live speed in blue while timing, the result in tenths with its quality); lap timing (line, lap clock, delta to the reference, last and best); history (perfd `results`). Four state lights in the top bar: GPS quality, waiting, armed, timing (white after a result); errors and confirmations show in the top bar for 3 s. Keys: Live: Test · Laps · History (hold: reset max and average) · Back. Test: Arm/Cancel · Tests · – · Back (Back disarms). Laps: Set line · Start/Stop · – · Back |
+| Device › More › Timing | Performance mode (API.md §17): `src/perf.rs`, its own module in the Two dots fonts and palette (`perf::style`). Live speed with max, average and GPS rate (the speed, the running timer and the lap clock follow every live sample, below); test picker (three presets in the display unit first, one per key); the test screen (STOP / SLOW DOWN / SPEED UP / NO GPS / CALIBRATE in amber, READY in green, live speed in blue while timing with the timer in tenths, the result in tenths with its quality); lap timing (line, lap clock in tenths, delta to the reference, last and best); history (perfd `results`). Four state lights in the top bar: GPS quality, waiting, armed, timing (white after a result); errors and confirmations show in the top bar for 3 s. Keys: Live: Test · Laps · History (hold: reset max and average) · Back. Test: Arm/Cancel · Tests · – · Back (Back disarms). Laps: Set line · Start/Stop · – · Back |
 
 **Speed camera ahead** (speedcamd's `speedcam` feed, speedcam/README.md): while it reports a
 camera within 1 km, every driving view carries a badge, the camera icon and the distance (`350 M`,
@@ -136,7 +136,14 @@ not answer.
 2. **Redraw only on change; clock and speed once a second; static dots.** Screens are lists of
    widgets; the compositor redraws only widgets that changed (multiset diff, damage rectangles
    merged) and sends only those rectangles to the frame buffer. Speed and the recording time are
-   sampled once a second, however often GPS updates arrive.
+   sampled once a second, however often GPS updates arrive. One exception (owner, 20 Dec 2026:
+   real-time speed on the Performance screen): on Device › More › Timing's Live, Test and Laps
+   views the speed, the running test (timer, distance) and the lap (clock, delta) follow every
+   perfd live sample (`perf::Model::on_sample`), at the GNSS rate, and only their widgets are
+   redrawn; maximum, average and the GPS rate stay once a second. Simulator
+   (`performance_speed_follows_every_sample`): 10 samples a second give 10 frames a second of
+   about 20 000 pixels each (Live; 48 000 on Test, whose timer line is a full-width row), 4–5 %
+   and 10 % of the screen; the same samples on the home screen give no frame.
 3. **No gradients or blur; no full-screen transparency over video.** The drawing code has no
    gradient or blur. Over video only the top band and the key row are see-through (one black at
    10/15); the hazard tape is flat stripes.
@@ -170,7 +177,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
 | recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
 | netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
-| perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live` (reconnects quietly every 2 s while perfd is stopped: it runs on demand); `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes (the hold is what keeps an on-demand perfd running; it exits 120 s after the last one); when the hold finds no perfd, the supervisor's `{"op":"start","name":"perfd"}` (at most every 10 s) and the hold again every second until it answers; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (stored at once, drawn once a second), `performance_result` events (CONTRACTS "perfd socket") |
+| perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live` (reconnects quietly every 2 s while perfd is stopped: it runs on demand); `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes (the hold is what keeps an on-demand perfd running; it exits 120 s after the last one); when the hold finds no perfd, the supervisor's `{"op":"start","name":"perfd"}` (at most every 10 s) and the hold again every second until it answers; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (speed, timer and lap drawn at once on the Live, Test and Laps views; the rest once a second), `performance_result` events (CONTRACTS "perfd socket") |
 | speedcamd | `/tmp/speedcam.sock` (`--speedcam`) | `subscribe` | `speedcam` section {`enabled`, `cameras`, `voice`, `gps`, `alert` {`distance_m`, `type`, `limit_kmh`} or null} (CONTRACTS "Speed cameras") |
 | Settings | `/data/shell.json` | read/write (atomic) | below |
 | Shell socket | `/tmp/shell.sock` (`--socket`; the image: `/run/dtt/shell.sock`, mode 0660, group `dtt-ctl`) | serves | `settings` → `{"ok":true,"values":{"driving_view","driving_keys"}}`, `setting <id> <value>` → `{"ok":true}` or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal"}`, saved and on the screen at once (`src/shell/remote.rs`). camweb forwards the app's *Camera screen* settings here, so this file keeps one writer. Polled with the keys and feeds; a client has 200 ms to send its line |

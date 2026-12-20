@@ -322,7 +322,7 @@ impl Fakes {
             }
             (Service::Camweb, "settings") => json!({"ok": true, "values": self.cam}),
             (Service::Camweb, "setting") => {
-                const OPTIONS: [(&str, &[&str]); 9] = [
+                const OPTIONS: [(&str, &[&str]); 10] = [
                     (
                         "VideoRes",
                         &["3840x2160P30", "2848x1600P30", "1920x1080P30"],
@@ -337,6 +337,7 @@ impl Fakes {
                     ("burnin_speed", &["ON", "OFF"]),
                     ("burnin_gps", &["ON", "OFF"]),
                     ("burnin_logo", &["ON", "OFF"]),
+                    ("burnin_performance", &["ON", "OFF"]),
                 ];
                 let v = it.next().unwrap_or("");
                 let Some(id) =
@@ -1051,6 +1052,88 @@ mod tests {
             "{:?}",
             &c[n..]
         );
+    }
+
+    /// Real-time speed on the Performance screens (owner, 20 Dec 2026): every live sample
+    /// redraws the speed and the running timer at once, and only their rectangles; samples
+    /// arriving while another screen shows wait for the second (PLAN §7 rule 2).
+    #[test]
+    fn performance_speed_follows_every_sample() {
+        let mut s = sim();
+        for k in [Key::K4, Key::K3, Key::K3, Key::K2] {
+            press(&mut s, k);
+            let t = s.t + 400;
+            s.advance(t);
+        }
+        assert_eq!(
+            *s.shell.screen(),
+            Screen::Performance(crate::perf::View::Live)
+        );
+        let now = s.now();
+        s.shell.on_status(
+            &json!({"performance": {"state": "running", "test": {"kind": "accel",
+                "preset": "0_100_kmh", "start_speed_mps": 0.0, "end_speed_mps": 27.7778,
+                "unit": "kmh"}, "gps": {"rate_hz": 10.0, "fix": "3d", "quality": "good"},
+                "lap": {"state": "off"}}}),
+            now,
+        );
+        let t = s.t + 1000;
+        s.advance(t);
+        // 2 s of samples at 10 Hz, 1 km/h faster each (and a moving average).
+        let feed = |s: &mut Sim, n: u32, run: bool| {
+            let (f0, p0) = (s.shell.stats().frames, s.shell.stats().pixels);
+            for i in 0..n {
+                let t = s.t + 100;
+                s.advance(t);
+                let mut v = json!({"valid": true, "speed_mps": f64::from(40 + i) / 3.6,
+                    "rate_hz": 10.0, "max_speed_mps": f64::from(40 + i) / 3.6,
+                    "avg_speed_mps": f64::from(20 + i) / 3.6});
+                if run {
+                    v["run"] = json!({"elapsed_s": 1.0 + f64::from(i) * 0.1,
+                        "distance_m": f64::from(i)});
+                }
+                let now = s.now();
+                s.shell.on_perf_sample(&v, now);
+            }
+            let st = s.shell.stats();
+            (st.frames - f0, (st.pixels - p0) / (st.frames - f0).max(1))
+        };
+        let (frames, px) = feed(&mut s, 20, false);
+        // One frame per sample, plus the two seconds' maximum and average.
+        assert!((20..=22).contains(&frames), "{frames} frames");
+        assert!(px < (896 * 512 / 10) as u64, "{px} pixels a frame");
+        eprintln!("Live: {frames} frames in 2 s, {px} pixels a frame");
+        // The test screen: speed and timer, still one frame a sample.
+        press(&mut s, Key::K1);
+        press(&mut s, Key::K1);
+        let t = s.t + 500;
+        s.advance(t);
+        assert_eq!(
+            *s.shell.screen(),
+            Screen::Performance(crate::perf::View::Test)
+        );
+        let (frames, px) = feed(&mut s, 20, true);
+        assert!((20..=22).contains(&frames), "{frames} frames");
+        assert!(px < (896 * 512 / 6) as u64, "{px} pixels a frame");
+        eprintln!("Test: {frames} frames in 2 s, {px} pixels a frame");
+        let run = s.shell.perf.shown.as_ref().and_then(|x| x.run.clone());
+        assert!(
+            run.is_some_and(|r| (r.elapsed_s - 2.9).abs() < 1e-9 && r.distance_m == 19.0),
+            "the timer is the newest sample's"
+        );
+        // Back on the home screen samples still arrive (perfd held by the app) but wait for
+        // the second.
+        while matches!(s.shell.screen(), Screen::Performance(_)) {
+            press(&mut s, Key::K4);
+        }
+        while *s.shell.screen() != Screen::Home {
+            press(&mut s, Key::K4);
+        }
+        let t = s.t + 2000;
+        s.advance(t);
+        let (frames, _) = feed(&mut s, 30, false);
+        assert!(frames <= 4, "{frames} frames in 3 s");
+        eprintln!("Home: {frames} frames in 3 s of samples");
     }
 
     #[test]

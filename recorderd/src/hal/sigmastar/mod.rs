@@ -56,6 +56,8 @@ pub struct BackendConfig {
     pub rear: RearConfig,
     /// Burn-in through MI_RGN (`hw-test --no-osd` turns it off for fault isolation).
     pub osd: bool,
+    /// perfd's socket for the performance card (`None`: no card, perfd never contacted).
+    pub perfd_socket: Option<std::path::PathBuf>,
     /// Start the microphone, before the video pipelines ([`Backend::mic`]).
     pub mic: bool,
     /// Drive the panel's video layer ([`display`], G2): `run` in a recorder switch boot,
@@ -70,6 +72,7 @@ impl Default for BackendConfig {
             front: FrontConfig::default(),
             rear: RearConfig::default(),
             osd: true,
+            perfd_socket: Some("/tmp/perfd.sock".into()),
             mic: true,
             display: false,
         }
@@ -174,6 +177,7 @@ impl Backend {
                 a,
                 rgn::front_target(cfg.front.width, cfg.front.height),
                 rear_error.is_none().then(|| rear_target(&cfg.rear)),
+                cfg.perfd_socket.clone(),
             )
             .map_err(|e| eprintln!("recorderd: burn-in unavailable: {e}"))
             .ok()

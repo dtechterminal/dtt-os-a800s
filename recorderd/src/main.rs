@@ -5,7 +5,8 @@
 //!               [--audio-socket /tmp/recorderd-audio.sock [--audio-socket-group G]]
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
-//!               [--gsensor /dev/i2c-2|none] [--no-osd] [--display] [--ready-file PATH]
+//!               [--gsensor /dev/i2c-2|none] [--no-osd] [--perfd-socket PATH|none]
+//!               [--display] [--ready-file PATH]
 //!               [--lab-restart-front S]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!                                                               (feature `sigmastar`)
@@ -423,6 +424,10 @@ mod camera {
         if a.0.iter().any(|x| x == "--no-osd") {
             bcfg.osd = false;
             eprintln!("recorderd: --no-osd: no burn-in, MI_RGN unused");
+        }
+        // The performance card follows perfd's live feed there (`none`: no card).
+        if let Some(p) = a.value("--perfd-socket") {
+            bcfg.perfd_socket = (p != "none").then(|| p.into());
         }
         // --display: the panel's video layer (G2), for a recorder switch boot where no cardv
         // drives the screen (dtt-recorderd passes it). Bench runs leave the display alone.

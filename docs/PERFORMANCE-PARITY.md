@@ -71,7 +71,7 @@ Where it lives:
 | 33 | Reference lap (race a saved lap) | Confirmed (predictive timing in the lap app) | Have (cam); Built now (app: tap a lap in a result) | API §17.5 | — |
 | 34 | Saved tracks / lines | Inferred | Built now (app: lines kept on the phone, put back on the camera) | app `SavedLine` | — |
 | 35 | Sector times | Confirmed (lap app) | Plan | — | Needs extra lines in perfd (§17.5 has one line) |
-| 36 | Video with data overlay | Confirmed (video capture, transcribe, overlay in the lap app) | Plan (app README *Overlays*) | cam clip telemetry §8.7 already exists | Media3 Transformer burn-in on the phone; our camera already records video |
+| 36 | Video with data overlay | Confirmed (video capture, transcribe, overlay in the lap app) | **Built now (cam, recorderd boots)**: the performance card burned into the front clips (`burnin_performance`); Plan (app README *Overlays*) for a phone-side overlay | recorderd `perfcard`, osd `PerfPainter`; API §10.1, §17.2 | Speed, test, state, timer in hundredths, result and quality, distance splits, laps (clock, delta, last, best); 10 s after a result. cardv boots: none |
 | 37 | Result → video clip link | Inferred | Have (cam `clips` ranges); Built now (app opens the clip in the Viewer) | API §17.6 | Opens the clip; seeking to `clip_from_s` is a Viewer follow-up |
 | 38 | 3D replay / map replay of a run | Confirmed (lap app) | Plan | — | Trace has lat/lon; a map view like Trips is straightforward |
 | 39 | Leaderboards (global, friends, per car) | Confirmed | **Owner** | — | See proposal below. No backend built |
