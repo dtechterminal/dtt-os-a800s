@@ -654,6 +654,12 @@ impl EncoderControl for VencControl {
             o.post(f);
         }
     }
+
+    fn overlay_speed(&mut self, speed_mps: Option<f64>) {
+        if let Some(o) = &self.0.osd {
+            o.post_speed(speed_mps);
+        }
+    }
 }
 
 #[cfg(test)]

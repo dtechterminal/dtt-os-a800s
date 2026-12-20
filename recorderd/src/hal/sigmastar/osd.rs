@@ -79,7 +79,7 @@ pub struct Bitmap {
 }
 
 /// Output size of the stream the overlay goes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scale {
     /// 1080p (rear, and the design's own size).
     Fhd,
@@ -167,21 +167,14 @@ impl Canvas {
     }
 
     fn over(&mut self, x: i32, y: i32, rgb: [u8; 3], a: u8) {
-        if a == 0 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
             return;
         }
-        let d = &mut self.px[(y as u32 * self.w + x as u32) as usize];
-        let sa = u32::from(a);
-        let da = u32::from(d[3]);
-        let oa = sa + da * (255 - sa) / 255;
-        if oa == 0 {
-            return;
-        }
-        for i in 0..3 {
-            let c = (u32::from(rgb[i]) * sa + u32::from(d[i]) * da * (255 - sa) / 255) / oa;
-            d[i] = c as u8;
-        }
-        d[3] = oa as u8;
+        over_px(
+            &mut self.px[(y as u32 * self.w + x as u32) as usize],
+            rgb,
+            a,
+        );
     }
 
     /// A rounded rectangle of black at alpha `a`, anti-aliased corners.
@@ -200,19 +193,67 @@ impl Canvas {
     }
 
     fn into_argb4444(self) -> Bitmap {
-        let px = self
-            .px
-            .iter()
-            .map(|p| {
-                let q = |v: u8| (u16::from(v) * 15 + 127) / 255;
-                (q(p[3]) << 12) | (q(p[0]) << 8) | (q(p[1]) << 4) | q(p[2])
-            })
-            .collect();
         Bitmap {
             w: self.w,
             h: self.h,
-            px,
+            px: self.px.iter().map(|p| argb4444(*p)).collect(),
         }
+    }
+}
+
+/// `rgb` at alpha `a` composited over the straight-alpha pixel `d`.
+fn over_px(d: &mut [u8; 4], rgb: [u8; 3], a: u8) {
+    if a == 0 {
+        return;
+    }
+    let sa = u32::from(a);
+    let da = u32::from(d[3]);
+    let oa = sa + da * (255 - sa) / 255;
+    if oa == 0 {
+        return;
+    }
+    for i in 0..3 {
+        let c = (u32::from(rgb[i]) * sa + u32::from(d[i]) * da * (255 - sa) / 255) / oa;
+        d[i] = c as u8;
+    }
+    d[3] = oa as u8;
+}
+
+/// A straight-alpha RGBA pixel in ARGB4444.
+fn argb4444(p: [u8; 4]) -> u16 {
+    let q = |v: u8| (u16::from(v) * 15 + 127) / 255;
+    (q(p[3]) << 12) | (q(p[0]) << 8) | (q(p[1]) << 4) | q(p[2])
+}
+
+/// A text pixel of coverage `a` in `rgb` over a flat card of black at alpha `bg`, as
+/// [`flat_argb4444`] draws it.
+fn flat_px(a: u8, rgb: [u8; 3], bg: u8) -> u16 {
+    let q = |v: u32| ((v * 15 + 127) / 255) as u16;
+    let da = u32::from(bg);
+    if a == 0 {
+        return q(da) << 12;
+    }
+    let sa = u32::from(a);
+    let oa = sa + da * (255 - sa) / 255;
+    let ch = |v: u8| q(u32::from(v) * sa / oa);
+    (q(oa) << 12) | (ch(rgb[0]) << 8) | (ch(rgb[1]) << 4) | ch(rgb[2])
+}
+
+/// A text pixel of the outline style: coverage `a` in `rgb` over its outline `o` (the
+/// coverage dilated), as [`finish`] draws it.
+fn outline_px(a: u8, o: u8, rgb: [u8; 3]) -> u16 {
+    let mut d = [0u8; 4];
+    over_px(&mut d, [0, 0, 0], (u32::from(o) * 200 / 255) as u8);
+    over_px(&mut d, rgb, a);
+    argb4444(d)
+}
+
+/// The card alpha of a style's flat part (`None`: no card).
+fn card_alpha(bg: Background) -> Option<u8> {
+    match bg {
+        Background::Solid => Some(255),
+        Background::Translucent => Some(170),
+        Background::None => None,
     }
 }
 
@@ -352,22 +393,11 @@ fn finish(layer: Layer, bg: Background, radius: u32, outline: i32) -> Bitmap {
 /// [`Canvas::into_argb4444`] (so the pixels are the ones a whole card has there), without the
 /// RGBA canvas: the fast cells are redrawn at the sample rate.
 fn flat_argb4444(layer: &Layer, bg: u8) -> Bitmap {
-    let q = |v: u32| ((v * 15 + 127) / 255) as u16;
-    let da = u32::from(bg);
-    let empty = q(da) << 12;
     let px = layer
         .a
         .iter()
         .zip(&layer.rgb)
-        .map(|(a, rgb)| {
-            if *a == 0 {
-                return empty;
-            }
-            let sa = u32::from(*a);
-            let oa = sa + da * (255 - sa) / 255;
-            let ch = |v: u8| q(u32::from(v) * sa / oa);
-            (q(oa) << 12) | (ch(rgb[0]) << 8) | (ch(rgb[1]) << 4) | ch(rgb[2])
-        })
+        .map(|(a, rgb)| flat_px(*a, *rgb, bg))
         .collect();
     Bitmap {
         w: layer.w,
@@ -477,16 +507,24 @@ fn stamp_text(f: &OverlayFrame) -> Option<StampText> {
 }
 
 /// The stamp's column lines: (text, face, colour).
-fn stamp_lines(t: &StampText, scale: Scale) -> Vec<(&str, &'static Face, [u8; 3])> {
+fn stamp_lines(t: &StampText) -> Vec<(&str, FaceSel, [u8; 3])> {
     let mut lines = Vec::new();
     if let Some((time, date)) = &t.td {
-        lines.push((time.as_str(), scale.time(), WHITE));
-        lines.push((date.as_str(), scale.small(), GREY));
+        lines.push((time.as_str(), FaceSel::Time, WHITE));
+        lines.push((date.as_str(), FaceSel::Small, GREY));
     }
     if let Some(p) = &t.pos {
-        lines.push((p.as_str(), scale.small(), GREY));
+        lines.push((p.as_str(), FaceSel::Small, GREY));
     }
     lines
+}
+
+/// The width of the speed's numerals: room for three digits, or more for a longer text.
+fn num_width(t: &StampText, scale: Scale) -> i32 {
+    let sf = scale.speed();
+    t.speed.as_ref().map_or(0, |(n, _)| {
+        text_width(sf, "888").max(text_width(sf, n)) as i32
+    })
 }
 
 /// Where everything of a stamp goes.
@@ -495,6 +533,8 @@ struct StampGeom {
     w: u32,
     h: u32,
     k: i32,
+    /// Width of the speed's numerals ([`num_width`]).
+    num_w: i32,
     /// The speed's cell (the number right-aligned in room for `888`, so the stamp keeps its
     /// width at any speed) and the x of its unit.
     speed: Option<(Cell, i32)>,
@@ -509,19 +549,17 @@ fn stamp_geom(t: &StampText, scale: Scale) -> StampGeom {
     let k = scale.k() as i32;
     let (sf, mf) = (scale.speed(), scale.small());
     let (pad_x, pad_y, gap) = (32 * k, 22 * k, 12 * k);
-    let lines = stamp_lines(t, scale);
+    let lines = stamp_lines(t);
     let line_h = |f: &Face| f.ascent - f.descent;
-    let col_h: i32 = lines.iter().map(|(_, f, _)| line_h(f)).sum();
+    let col_h: i32 = lines.iter().map(|(_, f, _)| line_h(f.of(scale))).sum();
     let col_w = lines
         .iter()
-        .map(|(s, f, _)| text_width(f, s) as i32)
+        .map(|(s, f, _)| text_width(f.of(scale), s) as i32)
         .max()
         .unwrap_or(0);
     let speed_cap = sf.ascent * 72 / 100;
     // Room for three digits (299 km/h, 186 mph); a longer text widens it.
-    let num_w = t.speed.as_ref().map_or(0, |(n, _)| {
-        text_width(sf, "888").max(text_width(sf, n)) as i32
-    });
+    let num_w = num_width(t, scale);
     let speed_w = t
         .speed
         .as_ref()
@@ -562,6 +600,7 @@ fn stamp_geom(t: &StampText, scale: Scale) -> StampGeom {
         w,
         h,
         k,
+        num_w,
         speed,
         divider,
         col_x: x,
@@ -569,46 +608,74 @@ fn stamp_geom(t: &StampText, scale: Scale) -> StampGeom {
     }
 }
 
-/// The whole stamp.
-fn stamp_full(t: &StampText, g: &StampGeom, scale: Scale) -> Bitmap {
-    let k = g.k;
-    let mut layer = Layer::new(g.w, g.h);
+/// The stamp's items: the speed and its unit, the divider, the lines.
+fn stamp_scene(t: &StampText, g: &StampGeom, scale: Scale) -> Scene {
+    let mut items = Vec::new();
     if let (Some((n, u)), Some((cell, unit_x))) = (&t.speed, g.speed) {
-        draw_right(&mut layer, scale.speed(), n, cell.right, cell.base, WHITE);
-        draw(&mut layer, scale.small(), u, unit_x, cell.base, GREY);
+        items.push(Item::Text {
+            text: n.clone(),
+            face: FaceSel::Speed,
+            x: cell.right - text_width(scale.speed(), n) as i32,
+            base: cell.base,
+            rgb: WHITE,
+        });
+        items.push(Item::Text {
+            text: (*u).to_owned(),
+            face: FaceSel::Small,
+            x: unit_x,
+            base: cell.base,
+            rgb: GREY,
+        });
     }
     if let Some(x) = g.divider {
         let (top, bot) = (g.h as i32 * 25 / 100, g.h as i32 * 75 / 100);
-        for yy in top..bot {
-            for dx in 0..2 * k {
-                layer.put(x + dx, yy, GREY, 90);
-            }
-        }
+        items.push(Item::Bar {
+            x,
+            y: top,
+            w: 2 * g.k,
+            h: bot - top,
+            rgb: GREY,
+            a: 90,
+        });
     }
     let mut y = g.col_y;
-    for (s, f, rgb) in stamp_lines(t, scale) {
-        draw(&mut layer, f, s, g.col_x, y + f.ascent, rgb);
+    for (s, face, rgb) in stamp_lines(t) {
+        let f = face.of(scale);
+        items.push(Item::Text {
+            text: s.to_owned(),
+            face,
+            x: g.col_x,
+            base: y + f.ascent,
+            rgb,
+        });
         y += f.ascent - f.descent;
     }
-    finish(layer, t.bg, 16 * scale.k(), k + 1)
+    Scene::new(g.w, g.h, scale, t.bg, items)
 }
 
 /// The stamp card for `f`, or `None` when no stamp element is on.
 pub fn stamp(f: &OverlayFrame, scale: Scale) -> Option<Bitmap> {
     let t = stamp_text(f)?;
     let g = stamp_geom(&t, scale);
-    Some(stamp_full(&t, &g, scale))
+    Some(stamp_scene(&t, &g, scale).full())
 }
 
-/// The stamp's bitmap, kept between frames: a new speed redraws only its cell (or the
-/// characters in it that changed), anything else the whole stamp. The speed changes with every
-/// GPS fix, the rest once a second.
+/// The stamp's bitmap, kept between frames. The speed changes with every GPS fix, the time
+/// once a second, the position with the car: each redraws only the characters that changed
+/// ([`retext`]). The whole stamp is drawn only when its layout changes (settings, the date,
+/// a line of another length).
+/// What the stamp's lines are made from: settings, local time, position, scale.
+type StampKey = (BurnIn, Option<i64>, Option<(f64, f64)>, Scale);
+
 #[derive(Debug, Default)]
 pub struct StampPainter {
+    /// What the lines were made from: they are formatted again only when it changes.
+    key: Option<StampKey>,
     text: Option<StampText>,
-    scale: Option<Scale>,
     geom: Option<StampGeom>,
+    scene: Option<Scene>,
     bm: Option<Bitmap>,
+    glyphs: Glyphs,
     /// What the last [`StampPainter::paint`] changed.
     dirty: Vec<Rect>,
 }
@@ -617,53 +684,81 @@ impl StampPainter {
     /// Brings the bitmap ([`StampPainter::bitmap`]) up to `f` and says what was drawn; `None`
     /// (and nothing kept) when no stamp element is on.
     pub fn paint(&mut self, f: &OverlayFrame, scale: Scale) -> Option<Painted> {
-        let Some(t) = stamp_text(f) else {
-            self.reset();
-            return None;
-        };
         self.dirty.clear();
-        // Everything but the speed's number.
-        let slow = |t: &StampText| StampText {
-            speed: t.speed.as_ref().map(|(_, u)| (String::new(), *u)),
-            ..t.clone()
+        let key = (f.burnin, f.local_s, f.position, scale);
+        let same_lines = self.key == Some(key);
+        let t = match &self.text {
+            Some(old) if same_lines => StampText {
+                speed: f.burnin.speed.then(|| speed(f.speed_mps, f.burnin.mph)),
+                ..old.clone()
+            },
+            _ => match stamp_text(f) {
+                Some(t) => t,
+                None => {
+                    self.reset();
+                    return None;
+                }
+            },
         };
-        let g = stamp_geom(&t, scale);
-        let painted = match (&self.text, &self.geom, &mut self.bm) {
-            (Some(old), Some(og), Some(bm))
-                if self.scale == Some(scale) && *og == g && slow(old) == slow(&t) =>
-            {
-                match (&old.speed, &t.speed, g.speed) {
-                    (Some((was, _)), Some((now, _)), Some((cell, _))) if was != now => {
-                        let face = scale.speed();
-                        let part = changed_part(cell, face, was, now, t.bg);
-                        let mut layer = Layer::new(part.w as u32, part.h as u32);
-                        draw_right(
-                            &mut layer,
-                            face,
-                            now,
-                            cell.right - part.x,
-                            cell.base - part.y,
-                            WHITE,
-                        );
-                        let px = finish(layer, t.bg, 0, g.k + 1);
-                        blit(bm, &px, part.x, part.y);
-                        self.dirty
-                            .extend(Rect::clipped(part.x, part.y, part.w, part.h, bm.w, bm.h));
-                        Painted::Cells(1)
+        // The layout changes only with the lines or a speed wider than three digits.
+        let keep = same_lines
+            && self
+                .geom
+                .as_ref()
+                .is_some_and(|g| g.num_w == num_width(&t, scale));
+        let g = match &self.geom {
+            Some(g) if keep => g.clone(),
+            _ => stamp_geom(&t, scale),
+        };
+        let Self {
+            text,
+            geom,
+            scene,
+            bm,
+            glyphs,
+            dirty,
+            ..
+        } = self;
+        let painted = match (scene.as_mut(), bm.as_mut(), text.as_ref()) {
+            (Some(sc), Some(bm), Some(old)) if geom.as_ref() == Some(&g) && sc.bg == t.bg => {
+                let mut n = 0;
+                if let (Some((was, _)), Some((now, _)), Some((cell, _))) =
+                    (&old.speed, &t.speed, g.speed)
+                    && was != now
+                {
+                    retext(sc, 0, now, Some(cell.right), WHITE, glyphs, bm, dirty);
+                    n += 1;
+                }
+                let first =
+                    if t.speed.is_some() { 2 } else { 0 } + usize::from(g.divider.is_some());
+                for (j, ((was, _, _), (now, _, rgb))) in stamp_lines(old)
+                    .into_iter()
+                    .zip(stamp_lines(&t))
+                    .enumerate()
+                {
+                    if was != now {
+                        retext(sc, first + j, now, None, rgb, glyphs, bm, dirty);
+                        n += 1;
                     }
-                    _ => Painted::Nothing,
+                }
+                if n == 0 {
+                    Painted::Nothing
+                } else {
+                    Painted::Cells(n)
                 }
             }
             _ => {
-                let bm = stamp_full(&t, &g, scale);
-                self.dirty.push(Rect::all(bm.w, bm.h));
-                self.bm = Some(bm);
-                self.geom = Some(g);
-                self.scale = Some(scale);
+                let sc = stamp_scene(&t, &g, scale);
+                let full = sc.full();
+                dirty.push(Rect::all(full.w, full.h));
+                *bm = Some(full);
+                *scene = Some(sc);
                 Painted::Full
             }
         };
+        self.key = Some(key);
         self.text = Some(t);
+        self.geom = Some(g);
         Some(painted)
     }
 
@@ -705,6 +800,544 @@ pub fn logo(b: &BurnIn, scale: Scale) -> Option<Bitmap> {
     let end = draw(&mut layer, bold, "DTT", x, base, WHITE);
     draw(&mut layer, reg, "OS", end + 6 * k, base, BLUE);
     Some(finish(layer, b.background, 14 * scale.k(), k + 1))
+}
+
+// ------------------------------------------------------------------ scenes
+
+/// Which face of a [`Scale`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum FaceSel {
+    Speed,
+    Time,
+    Small,
+}
+
+impl FaceSel {
+    fn of(self, scale: Scale) -> &'static Face {
+        match self {
+            Self::Speed => scale.speed(),
+            Self::Time => scale.time(),
+            Self::Small => scale.small(),
+        }
+    }
+}
+
+/// One thing a card draws, in drawing order: where two cover a pixel, the one covering more
+/// wins (the first on a tie), as [`Layer::put`] has it.
+#[derive(Debug, Clone, PartialEq)]
+enum Item {
+    /// Text with its first character's pen at `x` and its baseline at `base`.
+    Text {
+        text: String,
+        face: FaceSel,
+        x: i32,
+        base: i32,
+        rgb: [u8; 3],
+    },
+    /// A filled rectangle at coverage `a` (the stamp's divider).
+    Bar {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        rgb: [u8; 3],
+        a: u8,
+    },
+}
+
+/// What a card draws: placed items over its background. The whole card is drawn from it,
+/// and any part of the card's flat inside can be drawn again from it alone ([`compose`]).
+#[derive(Debug, Clone, PartialEq)]
+struct Scene {
+    w: u32,
+    h: u32,
+    scale: Scale,
+    bg: Background,
+    radius: u32,
+    outline: i32,
+    items: Vec<Item>,
+    /// Where each item's ink lies ([`item_ext`]).
+    ext: Vec<Ext>,
+}
+
+impl Scene {
+    fn new(w: u32, h: u32, scale: Scale, bg: Background, items: Vec<Item>) -> Self {
+        let k = scale.k();
+        let mut s = Self {
+            w,
+            h,
+            scale,
+            bg,
+            radius: 16 * k,
+            outline: k as i32 + 1,
+            items,
+            ext: Vec::new(),
+        };
+        let r = s.r();
+        s.ext = s.items.iter().map(|it| item_ext(it, scale, r)).collect();
+        s
+    }
+
+    /// The whole card.
+    fn full(&self) -> Bitmap {
+        let mut layer = Layer::new(self.w, self.h);
+        for it in &self.items {
+            match it {
+                Item::Text {
+                    text,
+                    face,
+                    x,
+                    base,
+                    rgb,
+                } => {
+                    draw(&mut layer, face.of(self.scale), text, *x, *base, *rgb);
+                }
+                Item::Bar { x, y, w, h, rgb, a } => {
+                    for yy in *y..y + h {
+                        for xx in *x..x + w {
+                            layer.put(xx, yy, *rgb, *a);
+                        }
+                    }
+                }
+            }
+        }
+        finish(layer, self.bg, self.radius, self.outline)
+    }
+
+    /// How far the style's outline reaches past the ink (0 with a card).
+    fn r(&self) -> i32 {
+        if self.bg == Background::None {
+            self.outline
+        } else {
+            0
+        }
+    }
+}
+
+/// A character's coverage and, for the outline style, its outline (`r` pixels around the
+/// ink), placed relative to its pen and baseline.
+#[derive(Debug, Default)]
+struct Maps {
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    a: Vec<u8>,
+    o: Vec<u8>,
+}
+
+/// Where the ink of `ch` drawn at `pen` lies, `r` pixels around it, as (x0, y0 from the
+/// baseline, x1, y1); `None` for a character without ink.
+fn ink_box(face: &Face, ch: char, pen: i32, r: i32) -> Option<(i32, i32, i32, i32)> {
+    let g = glyph(face, ch).filter(|g| g.w > 0)?;
+    let adv = advance(face, ch) as i32;
+    let extra = if ch.is_ascii_digit() {
+        (adv - g.advance as i32) / 2
+    } else {
+        0
+    };
+    let x = pen + extra + g.left;
+    Some((x - r, g.top - r, x + g.w as i32 + r, g.top + g.h as i32 + r))
+}
+
+fn glyph_maps(face: &Face, ch: char, r: i32) -> Maps {
+    let (Some(g), Some((x0, y0, _, _))) = (glyph(face, ch), ink_box(face, ch, 0, r)) else {
+        return Maps::default();
+    };
+    let (w, h) = (g.w as i32 + 2 * r, g.h as i32 + 2 * r);
+    let mut layer = Layer::new(w as u32, h as u32);
+    let data = &BLOB[g.off..g.off + (g.w * g.h) as usize];
+    layer.coverage(r, r, g.w, g.h, data, WHITE);
+    let o = if r > 0 { layer.dilated(r) } else { Vec::new() };
+    Maps {
+        x0,
+        y0,
+        w,
+        h,
+        a: layer.a,
+        o,
+    }
+}
+
+/// Where an item's ink lies with the outline, card coordinates (x0, y0, x1, y1; empty when
+/// x0 ≥ x1).
+type Ext = (i32, i32, i32, i32);
+
+fn item_ext(it: &Item, scale: Scale, r: i32) -> Ext {
+    match it {
+        Item::Text {
+            text,
+            face,
+            x,
+            base,
+            ..
+        } => {
+            let f = face.of(scale);
+            let mut e = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+            let mut pen = *x;
+            for ch in text.chars() {
+                if let Some((x0, y0, x1, y1)) = ink_box(f, ch, pen, r) {
+                    e = (
+                        e.0.min(x0),
+                        e.1.min(base + y0),
+                        e.2.max(x1),
+                        e.3.max(base + y1),
+                    );
+                }
+                pen += advance(f, ch) as i32;
+            }
+            e
+        }
+        Item::Bar { x, y, w, h, .. } => (x - r, y - r, x + w + r, y + h + r),
+    }
+}
+
+fn meets(e: Ext, rc: Rect) -> bool {
+    e.0 < (rc.x + rc.w) as i32
+        && e.2 > rc.x as i32
+        && e.1 < (rc.y + rc.h) as i32
+        && e.3 > rc.y as i32
+}
+
+/// Sprite key: scale, face, character, colour, style, and the rectangle relative to the
+/// character's pen and baseline.
+type SpriteKey = (
+    Scale,
+    FaceSel,
+    char,
+    [u8; 3],
+    Background,
+    i32,
+    i32,
+    u32,
+    u32,
+);
+
+/// What redrawing parts of cards needs again and again: every character's maps (made once,
+/// so no glyph is ever outlined twice), per colour and card coverage to pixel, and the
+/// finished pixels of characters that stand alone (a new digit is then a copy).
+#[derive(Debug, Default)]
+pub struct Glyphs {
+    maps: std::collections::HashMap<(Scale, FaceSel, char, i32), Maps>,
+    flat: std::collections::HashMap<([u8; 3], u8), [u16; 256]>,
+    sprites: std::collections::HashMap<SpriteKey, Vec<u16>>,
+}
+
+impl Glyphs {
+    /// Sprites kept at most (about 20 KB each at 4K): far more than the digits of every face
+    /// and colour in use.
+    const SPRITES: usize = 400;
+
+    fn maps(&mut self, scale: Scale, face: FaceSel, ch: char, r: i32) -> &Maps {
+        self.maps
+            .entry((scale, face, ch, r))
+            .or_insert_with(|| glyph_maps(face.of(scale), ch, r))
+    }
+
+    fn flat(&mut self, rgb: [u8; 3], bg: u8) -> &[u16; 256] {
+        self.flat.entry((rgb, bg)).or_insert_with(|| {
+            let mut t = [0u16; 256];
+            for (a, v) in t.iter_mut().enumerate() {
+                *v = flat_px(a as u8, rgb, bg);
+            }
+            t
+        })
+    }
+}
+
+/// Draws rectangle `rc` of `s` into `bm` again, exactly as [`Scene::full`] has it there. Only
+/// for the card's flat inside (clear of its rounded corners), where every pixel depends only
+/// on the items covering it.
+fn compose(s: &Scene, rc: Rect, g: &mut Glyphs, bm: &mut Bitmap) {
+    let r = s.r();
+    let (w, h) = (rc.w as usize, rc.h as usize);
+    let (rx, ry) = (rc.x as i32, rc.y as i32);
+    let (rx1, ry1) = (rx + w as i32, ry + h as i32);
+    let mut a = vec![0u8; w * h];
+    let mut o = vec![0u8; if r > 0 { w * h } else { 0 }];
+    // Colour per pixel, as an index into `cols`.
+    let mut c = vec![0u8; w * h];
+    let mut cols: Vec<[u8; 3]> = Vec::new();
+    for (it, e) in s.items.iter().zip(&s.ext) {
+        if !meets(*e, rc) {
+            continue;
+        }
+        let rgb = match it {
+            Item::Text { rgb, .. } | Item::Bar { rgb, .. } => *rgb,
+        };
+        let ci = match cols.iter().position(|x| *x == rgb) {
+            Some(i) => i as u8,
+            None => {
+                cols.push(rgb);
+                (cols.len() - 1) as u8
+            }
+        };
+        match it {
+            Item::Text {
+                text,
+                face,
+                x,
+                base,
+                ..
+            } => {
+                let f = face.of(s.scale);
+                let mut pen = *x;
+                for ch in text.chars() {
+                    let adv = advance(f, ch) as i32;
+                    let m = g.maps(s.scale, *face, ch, r);
+                    let (mx, my) = (pen + m.x0, base + m.y0);
+                    pen += adv;
+                    let (x0, x1) = (mx.max(rx), (mx + m.w).min(rx1));
+                    let (y0, y1) = (my.max(ry), (my + m.h).min(ry1));
+                    if x0 >= x1 || y0 >= y1 {
+                        continue;
+                    }
+                    let n = (x1 - x0) as usize;
+                    for y in y0..y1 {
+                        let src = ((y - my) * m.w + (x0 - mx)) as usize;
+                        let dst = (y - ry) as usize * w + (x0 - rx) as usize;
+                        let ms = &m.a[src..src + n];
+                        let (ad, cd) = (&mut a[dst..dst + n], &mut c[dst..dst + n]);
+                        for ((av, cv), mv) in ad.iter_mut().zip(cd.iter_mut()).zip(ms) {
+                            if *mv > *av {
+                                *av = *mv;
+                                *cv = ci;
+                            }
+                        }
+                        if r > 0 {
+                            let (os, od) = (&m.o[src..src + n], &mut o[dst..dst + n]);
+                            for (ov, mv) in od.iter_mut().zip(os) {
+                                *ov = (*ov).max(*mv);
+                            }
+                        }
+                    }
+                }
+            }
+            Item::Bar {
+                x,
+                y,
+                w: bw,
+                h: bh,
+                a: ba,
+                ..
+            } => {
+                for yy in (y - r).max(ry)..(y + bh + r).min(ry1) {
+                    for xx in (x - r).max(rx)..(x + bw + r).min(rx1) {
+                        let di = (yy - ry) as usize * w + (xx - rx) as usize;
+                        let dx = (x - xx).max(xx - (x + bw - 1)).max(0);
+                        let dy = (y - yy).max(yy - (y + bh - 1)).max(0);
+                        if dx == 0 && dy == 0 && *ba > a[di] {
+                            a[di] = *ba;
+                            c[di] = ci;
+                        }
+                        if r > 0 && dx * dx + dy * dy <= r * r + r {
+                            o[di] = o[di].max(*ba);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let bw = bm.w as usize;
+    match card_alpha(s.bg) {
+        Some(bg) => {
+            let luts: Vec<[u16; 256]> = cols.iter().map(|rgb| *g.flat(*rgb, bg)).collect();
+            let empty = flat_px(0, WHITE, bg);
+            for yy in 0..h {
+                let row = (ry as usize + yy) * bw + rx as usize;
+                let out = &mut bm.px[row..row + w];
+                let (ar, cr) = (&a[yy * w..(yy + 1) * w], &c[yy * w..(yy + 1) * w]);
+                for ((p, av), cv) in out.iter_mut().zip(ar).zip(cr) {
+                    *p = match luts.get(usize::from(*cv)) {
+                        Some(t) => t[usize::from(*av)],
+                        None => empty,
+                    };
+                }
+            }
+        }
+        None => {
+            for yy in 0..h {
+                let row = (ry as usize + yy) * bw + rx as usize;
+                for xx in 0..w {
+                    let i = yy * w + xx;
+                    let rgb = cols.get(usize::from(c[i])).copied().unwrap_or(WHITE);
+                    bm.px[row + xx] = if a[i] == 0 && o[i] == 0 {
+                        0
+                    } else {
+                        outline_px(a[i], o[i], rgb)
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// Whether nothing of `s` but character `k` of item `i` reaches into `rc` (its pixels then
+/// depend on that character alone).
+fn alone(s: &Scene, i: usize, k: usize, rc: Rect) -> bool {
+    let r = s.r();
+    for (j, (it, e)) in s.items.iter().zip(&s.ext).enumerate() {
+        if !meets(*e, rc) {
+            continue;
+        }
+        if j != i {
+            return false;
+        }
+        let Item::Text {
+            text,
+            face,
+            x,
+            base,
+            ..
+        } = it
+        else {
+            return false;
+        };
+        let f = face.of(s.scale);
+        let mut pen = *x;
+        for (n, ch) in text.chars().enumerate() {
+            if n != k
+                && let Some((x0, y0, x1, y1)) = ink_box(f, ch, pen, r)
+                && meets((x0, base + y0, x1, base + y1), rc)
+            {
+                return false;
+            }
+            pen += advance(f, ch) as i32;
+        }
+    }
+    true
+}
+
+/// Changes text item `i` of `s` to `text` in `rgb` (right-aligned at `right`, else at its x)
+/// and draws again into `bm` only what that changes, adding the rectangles to `dirty`: the
+/// characters that differ when the two line up (tabular digits: usually the last one or two
+/// at 10 Hz), else the span of both texts. A character that stands alone in its rectangle
+/// (a digit) is copied from [`Glyphs`] after its first drawing.
+#[allow(clippy::too_many_arguments)]
+fn retext(
+    s: &mut Scene,
+    i: usize,
+    text: &str,
+    right: Option<i32>,
+    rgb: [u8; 3],
+    g: &mut Glyphs,
+    bm: &mut Bitmap,
+    dirty: &mut Vec<Rect>,
+) {
+    let (scale, r, bg) = (s.scale, s.r(), s.bg);
+    let Item::Text {
+        text: old,
+        face,
+        x,
+        base,
+        rgb: was,
+    } = &mut s.items[i]
+    else {
+        return;
+    };
+    let (fs, f) = (*face, face.of(scale));
+    let nx = right.map_or(*x, |rt| rt - text_width(f, text) as i32);
+    if old == text && *x == nx && *was == rgb {
+        return;
+    }
+    let base = *base;
+    // Columns (with the advance) and rows (from the baseline) of a character's ink.
+    let ink = |ch: char, pen: i32| -> (i32, i32, i32, i32) {
+        let adv = advance(f, ch) as i32;
+        match ink_box(f, ch, pen, 0) {
+            Some((x0, y0, x1, y1)) => (x0.min(pen), y0, x1.max(pen + adv), y1),
+            None => (pen, 0, pen + adv, 0),
+        }
+    };
+    let lined_up = old.chars().count() == text.chars().count()
+        && *x == nx
+        && *was == rgb
+        && old
+            .chars()
+            .zip(text.chars())
+            .all(|(a, b)| advance(f, a) == advance(f, b));
+    // (character index, its pen, columns and rows to draw); index None: a span of the item.
+    let mut parts: Vec<(Option<usize>, i32, Ext)> = Vec::new();
+    if lined_up {
+        // Rows of every digit, so a digit's rectangle is the same whatever it replaces.
+        let (dt, db) = digit_extent(f);
+        let mut pen = *x;
+        for (k, (a, b)) in old.chars().zip(text.chars()).enumerate() {
+            if a != b {
+                let (l0, t0, r0, b0) = ink(a, pen);
+                let (l1, t1, r1, b1) = ink(b, pen);
+                let bx = (
+                    l0.min(l1),
+                    t0.min(t1).min(dt),
+                    r0.max(r1),
+                    b0.max(b1).max(db),
+                );
+                parts.push((Some(k), pen, bx));
+            }
+            pen += advance(f, a) as i32;
+        }
+    } else {
+        let mut span = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for (t, x0) in [(old.as_str(), *x), (text, nx)] {
+            let mut pen = x0;
+            for ch in t.chars() {
+                let (l, t, rt, b) = ink(ch, pen);
+                span = (span.0.min(l), span.1.min(t), span.2.max(rt), span.3.max(b));
+                pen += advance(f, ch) as i32;
+            }
+        }
+        if span.0 < span.2 {
+            parts.push((None, nx, span));
+        }
+    }
+    *old = text.to_owned();
+    *x = nx;
+    *was = rgb;
+    s.ext[i] = item_ext(&s.items[i], scale, r);
+    let chars: Vec<char> = text.chars().collect();
+    for (k, pen, (l, t, rt, b)) in parts {
+        let (x0, y0, w, h) = (l - r, base + t - r, rt - l + 2 * r, b - t + 2 * r);
+        let Some(rc) = Rect::clipped(x0, y0, w, h, bm.w, bm.h) else {
+            continue;
+        };
+        let whole = (rc.w as i32, rc.h as i32) == (w, h);
+        match k.filter(|k| whole && alone(s, i, *k, rc)) {
+            Some(k) => {
+                let key = (
+                    scale,
+                    fs,
+                    chars[k],
+                    rgb,
+                    bg,
+                    x0 - pen,
+                    y0 - base,
+                    rc.w,
+                    rc.h,
+                );
+                let bw = bm.w as usize;
+                let rows = (rc.y..rc.y + rc.h).map(|y| y as usize * bw + rc.x as usize);
+                match g.sprites.get(&key) {
+                    Some(px) => {
+                        for (row, src) in rows.zip(px.chunks_exact(rc.w as usize)) {
+                            bm.px[row..row + src.len()].copy_from_slice(src);
+                        }
+                    }
+                    None => {
+                        compose(s, rc, g, bm);
+                        if g.sprites.len() >= Glyphs::SPRITES {
+                            g.sprites.clear();
+                        }
+                        let px = rows
+                            .flat_map(|row| bm.px[row..row + rc.w as usize].iter().copied())
+                            .collect();
+                        g.sprites.insert(key, px);
+                    }
+                }
+            }
+            None => compose(s, rc, g, bm),
+        }
+        dirty.push(rc);
+    }
 }
 
 // ------------------------------------------------------------------ performance card
@@ -830,10 +1463,72 @@ fn perf_geom(c: &Card, scale: Scale) -> PerfGeom {
     }
 }
 
-/// Draws `s` right-aligned at `right`.
-fn draw_right(layer: &mut Layer, face: &Face, s: &str, right: i32, base: i32, rgb: [u8; 3]) {
-    let x = right - text_width(face, s) as i32;
-    draw(layer, face, s, x, base, rgb);
+/// The card's items. The speed, the timer and (on a lap card) the delta come last, in that
+/// order (the ones redrawn at the sample rate).
+fn perf_scene(c: &Card, g: &PerfGeom, bg: Background, scale: Scale) -> Scene {
+    let text = |text: &str, face: FaceSel, x: i32, base: i32, rgb: [u8; 3]| Item::Text {
+        text: text.to_owned(),
+        face,
+        x,
+        base,
+        rgb,
+    };
+    let at = |s: &str, face: FaceSel, right: i32| right - text_width(face.of(scale), s) as i32;
+    let right = g.w as i32 - g.pad_x;
+    let mut items = vec![
+        text(&c.title, FaceSel::Small, g.pad_x, g.head_base, GREY),
+        text(
+            &c.state,
+            FaceSel::Small,
+            at(&c.state, FaceSel::Small, right),
+            g.head_base,
+            tone(c.state_tone),
+        ),
+        text(c.unit, FaceSel::Small, g.unit_x, g.main_base, GREY),
+        text(
+            c.timer_unit,
+            FaceSel::Small,
+            g.timer_unit_x,
+            g.main_base,
+            GREY,
+        ),
+    ];
+    // Row values line up under the timer.
+    let vr = g.timer.right.max(g.pad_x + g.rows_w);
+    for ((l, v), base) in c.rows.iter().zip(&g.row_base) {
+        items.push(text(l, FaceSel::Small, g.pad_x, *base, GREY));
+        items.push(text(
+            v,
+            FaceSel::Small,
+            at(v, FaceSel::Small, vr),
+            *base,
+            WHITE,
+        ));
+    }
+    items.push(text(
+        &c.speed,
+        FaceSel::Speed,
+        at(&c.speed, FaceSel::Speed, g.speed.right),
+        g.speed.base,
+        WHITE,
+    ));
+    items.push(text(
+        &c.timer,
+        FaceSel::Speed,
+        at(&c.timer, FaceSel::Speed, g.timer.right),
+        g.timer.base,
+        tone(c.timer_tone),
+    ));
+    if let (Some(cell), Some((d, t))) = (g.delta, &c.delta) {
+        items.push(text(
+            d,
+            FaceSel::Time,
+            at(d, FaceSel::Time, cell.right),
+            cell.base,
+            tone(*t),
+        ));
+    }
+    Scene::new(g.w, g.h, scale, bg, items)
 }
 
 /// The fast cells' texts: speed, timer, delta (with its colour).
@@ -850,186 +1545,6 @@ fn slow_key(c: &Card, bg: Background, scale: Scale) -> (Card, Background, Scale,
     k.timer.clear();
     k.delta = k.delta.map(|_| (String::new(), Tone::Grey));
     (k, bg, scale, timer_template(c))
-}
-
-/// Which fast cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fastcell {
-    Speed,
-    Timer,
-    Delta,
-}
-
-fn draw_fast(layer: &mut Layer, c: &Card, g: &PerfGeom, scale: Scale, which: Fastcell) {
-    match which {
-        Fastcell::Speed => draw_right(
-            layer,
-            scale.speed(),
-            &c.speed,
-            g.speed.right,
-            g.speed.base,
-            WHITE,
-        ),
-        Fastcell::Timer => draw_right(
-            layer,
-            scale.speed(),
-            &c.timer,
-            g.timer.right,
-            g.timer.base,
-            tone(c.timer_tone),
-        ),
-        Fastcell::Delta => {
-            if let (Some(cell), Some((d, t))) = (g.delta, &c.delta) {
-                draw_right(layer, scale.time(), d, cell.right, cell.base, tone(*t));
-            }
-        }
-    }
-}
-
-/// The whole card.
-fn perf_full(c: &Card, g: &PerfGeom, bg: Background, scale: Scale) -> Bitmap {
-    let mf = scale.small();
-    let mut layer = Layer::new(g.w, g.h);
-    let right = g.w as i32 - g.pad_x;
-    draw(&mut layer, mf, &c.title, g.pad_x, g.head_base, GREY);
-    draw_right(
-        &mut layer,
-        mf,
-        &c.state,
-        right,
-        g.head_base,
-        tone(c.state_tone),
-    );
-    draw(&mut layer, mf, c.unit, g.unit_x, g.main_base, GREY);
-    draw(
-        &mut layer,
-        mf,
-        c.timer_unit,
-        g.timer_unit_x,
-        g.main_base,
-        GREY,
-    );
-    // Row values line up under the timer.
-    let vr = g.timer.right.max(g.pad_x + g.rows_w);
-    for ((l, v), base) in c.rows.iter().zip(&g.row_base) {
-        draw(&mut layer, mf, l, g.pad_x, *base, GREY);
-        draw_right(&mut layer, mf, v, vr, *base, WHITE);
-    }
-    for f in [Fastcell::Speed, Fastcell::Timer, Fastcell::Delta] {
-        draw_fast(&mut layer, c, g, scale, f);
-    }
-    finish(layer, bg, 16 * scale.k(), g.k + 1)
-}
-
-/// The columns `new` drawn right-aligned at `right` changes over `old`: from the left of the
-/// first changed character's ink or advance to the right of the last one's (old or new
-/// glyph), card coordinates. `None` when the two do not line up character for character
-/// (another length or advance), so the whole cell is redrawn.
-fn changed_span(face: &Face, old: &str, new: &str, right: i32) -> Option<(i32, i32)> {
-    if old.chars().count() != new.chars().count() {
-        return None;
-    }
-    let mut pen = right - text_width(face, new) as i32;
-    if pen != right - text_width(face, old) as i32 {
-        return None;
-    }
-    let ink = |ch: char, pen: i32, adv: i32| {
-        let (mut a, mut b) = (pen, pen + adv);
-        if let Some(g) = glyph(face, ch).filter(|g| g.w > 0) {
-            let extra = if ch.is_ascii_digit() {
-                (adv - g.advance as i32) / 2
-            } else {
-                0
-            };
-            a = a.min(pen + extra + g.left);
-            b = b.max(pen + extra + g.left + g.w as i32);
-        }
-        (a, b)
-    };
-    let mut span: Option<(i32, i32)> = None;
-    for (o, n) in old.chars().zip(new.chars()) {
-        let adv = advance(face, n) as i32;
-        if adv != advance(face, o) as i32 {
-            return None;
-        }
-        if o != n {
-            let (a0, b0) = ink(o, pen, adv);
-            let (a1, b1) = ink(n, pen, adv);
-            let (a, b) = (a0.min(a1), b0.max(b1));
-            span = Some(span.map_or((a, b), |(x, y)| (x.min(a), y.max(b))));
-        }
-        pen += adv;
-    }
-    span
-}
-
-/// The part of `cell` to redraw when its right-aligned text goes from `was` to `now`: only the
-/// characters that changed when the two line up ([`changed_span`]; tabular digits, so usually
-/// the last one or two at 10 Hz), else the whole cell. Always the whole cell with the outline
-/// style, whose outline reaches past a character.
-fn changed_part(cell: Cell, face: &Face, was: &str, now: &str, bg: Background) -> Cell {
-    if bg == Background::None {
-        return cell;
-    }
-    match changed_span(face, was, now, cell.right) {
-        Some((a, b)) => {
-            let x0 = (a - 1).max(cell.x);
-            let x1 = (b + 1).min(cell.x + cell.w);
-            if x1 <= x0 {
-                return cell;
-            }
-            Cell {
-                x: x0,
-                w: x1 - x0,
-                ..cell
-            }
-        }
-        None => cell,
-    }
-}
-
-/// One fast cell on its own, as the full card has it there.
-fn perf_cell(
-    c: &Card,
-    g: &PerfGeom,
-    cell: Cell,
-    which: Fastcell,
-    bg: Background,
-    scale: Scale,
-) -> Bitmap {
-    let mut layer = Layer::new(cell.w as u32, cell.h as u32);
-    // Shift the card's coordinates into the cell (or the part of it being redrawn).
-    let mut gc = g.clone();
-    let sh = |c: &mut Cell| {
-        c.right -= cell.x;
-        c.base -= cell.y;
-    };
-    sh(&mut gc.speed);
-    sh(&mut gc.timer);
-    if let Some(d) = gc.delta.as_mut() {
-        sh(d);
-    }
-    draw_fast(&mut layer, c, &gc, scale, which);
-    finish(layer, bg, 0, g.k + 1)
-}
-
-/// Copies `src` into `dst` at (`x`, `y`).
-fn blit(dst: &mut Bitmap, src: &Bitmap, x: i32, y: i32) {
-    for row in 0..src.h as i32 {
-        let dy = y + row;
-        if dy < 0 || dy >= dst.h as i32 {
-            continue;
-        }
-        let x0 = x.max(0);
-        let x1 = (x + src.w as i32).min(dst.w as i32);
-        if x1 <= x0 {
-            continue;
-        }
-        let s = (row as u32 * src.w + (x0 - x) as u32) as usize;
-        let d = (dy as u32 * dst.w + x0 as u32) as usize;
-        let n = (x1 - x0) as usize;
-        dst.px[d..d + n].copy_from_slice(&src.px[s..s + n]);
-    }
 }
 
 /// What one [`PerfPainter::paint`] did.
@@ -1082,7 +1597,9 @@ pub struct PerfPainter {
     slow: Option<(Card, Background, Scale, &'static str)>,
     fast: Option<Fast>,
     geom: Option<PerfGeom>,
+    scene: Option<Scene>,
     bm: Option<Bitmap>,
+    glyphs: Glyphs,
     /// What the last [`PerfPainter::paint`] changed.
     dirty: Vec<Rect>,
 }
@@ -1092,75 +1609,66 @@ impl PerfPainter {
     pub fn paint(&mut self, c: &Card, bg: Background, scale: Scale) -> (&Bitmap, Painted) {
         let slow = slow_key(c, bg, scale);
         let f = fast(c);
-        let dirty = &mut self.dirty;
+        let Self {
+            slow: was,
+            fast: old,
+            geom,
+            scene,
+            bm,
+            glyphs,
+            dirty,
+        } = self;
         dirty.clear();
-        let painted = match (&self.geom, &mut self.bm) {
-            (Some(g), Some(bm)) if self.slow.as_ref() == Some(&slow) => {
-                if self.fast.as_ref() == Some(&f) {
+        let painted = match (geom.as_ref(), scene.as_mut(), bm.as_mut()) {
+            (Some(g), Some(sc), Some(bm)) if was.as_ref() == Some(&slow) => {
+                // The fast items are the last two or three ([`perf_scene`]).
+                let first = 4 + 2 * c.rows.len();
+                let o = old.as_ref();
+                let mut n = 0;
+                if o.is_none_or(|o| o.0 != f.0) {
+                    let right = Some(g.speed.right);
+                    retext(sc, first, &c.speed, right, WHITE, glyphs, bm, dirty);
+                    n += 1;
+                }
+                if o.is_none_or(|o| o.1 != f.1) {
+                    let (right, rgb) = (Some(g.timer.right), tone(c.timer_tone));
+                    retext(sc, first + 1, &c.timer, right, rgb, glyphs, bm, dirty);
+                    n += 1;
+                }
+                if o.is_none_or(|o| o.2 != f.2)
+                    && let (Some(cell), Some((d, t))) = (g.delta, &c.delta)
+                {
+                    retext(
+                        sc,
+                        first + 2,
+                        d,
+                        Some(cell.right),
+                        tone(*t),
+                        glyphs,
+                        bm,
+                        dirty,
+                    );
+                    n += 1;
+                }
+                if n == 0 {
                     Painted::Nothing
                 } else {
-                    let old = self.fast.as_ref();
-                    // Only the characters that changed ([`changed_part`]).
-                    let part_of = |cell: Cell, which: Fastcell| -> Cell {
-                        let Some(o) = old else {
-                            return cell;
-                        };
-                        let (face, was, now) = match which {
-                            Fastcell::Speed => (scale.speed(), o.0.as_str(), f.0.as_str()),
-                            Fastcell::Timer => (scale.speed(), o.1.as_str(), f.1.as_str()),
-                            Fastcell::Delta => match (&o.2, &f.2) {
-                                (Some((a, ta)), Some((b, tb))) if ta == tb => {
-                                    (scale.time(), a.as_str(), b.as_str())
-                                }
-                                _ => return cell,
-                            },
-                        };
-                        changed_part(cell, face, was, now, bg)
-                    };
-                    let mut n = 0;
-                    let cells = [
-                        (
-                            Fastcell::Speed,
-                            Some(g.speed),
-                            old.is_none_or(|o| o.0 != f.0),
-                        ),
-                        (
-                            Fastcell::Timer,
-                            Some(g.timer),
-                            old.is_none_or(|o| o.1 != f.1),
-                        ),
-                        (Fastcell::Delta, g.delta, old.is_none_or(|o| o.2 != f.2)),
-                    ];
-                    for (which, cell, changed) in cells {
-                        if let (Some(cell), true) = (cell, changed) {
-                            let cell = part_of(cell, which);
-                            let part = perf_cell(c, g, cell, which, bg, scale);
-                            blit(bm, &part, cell.x, cell.y);
-                            dirty.extend(Rect::clipped(
-                                cell.x,
-                                cell.y,
-                                part.w as i32,
-                                part.h as i32,
-                                bm.w,
-                                bm.h,
-                            ));
-                            n += 1;
-                        }
-                    }
                     Painted::Cells(n)
                 }
             }
             _ => {
                 let g = perf_geom(c, scale);
-                let bm = perf_full(c, &g, bg, scale);
-                dirty.push(Rect::all(bm.w, bm.h));
-                self.bm = Some(bm);
-                self.geom = Some(g);
-                self.slow = Some(slow);
+                let sc = perf_scene(c, &g, bg, scale);
+                let full = sc.full();
+                dirty.push(Rect::all(full.w, full.h));
+                *bm = Some(full);
+                *scene = Some(sc);
+                *geom = Some(g);
+                *was = Some(slow);
                 Painted::Full
             }
         };
-        self.fast = Some(f);
+        *old = Some(f);
         (self.bm.as_ref().expect("bitmap"), painted)
     }
 
@@ -1276,7 +1784,7 @@ mod tests {
                         unreachable!()
                     };
                     let dirty = p.dirty().to_vec();
-                    assert_eq!(dirty.len(), usize::from(n));
+                    assert!(dirty.len() >= usize::from(n), "{dirty:?}");
                     for (i, (x, y)) in before.px.iter().zip(&inc.px).enumerate() {
                         if x != y {
                             let (px, py) = (i as u32 % inc.w, i as u32 / inc.w);
@@ -1298,34 +1806,37 @@ mod tests {
         }
     }
 
-    /// A 10 Hz step redraws the changed digits, not the whole cell; the outline style, a new
-    /// length or a new delta tone redraw the cell.
+    /// A 10 Hz step redraws the changed digits, not the whole cell, in every style; a new
+    /// length or a delta changing colour redraws the span of both texts.
     #[test]
     fn perf_redraws_only_changed_characters() {
-        let bg = Background::Translucent;
-        let mut p = PerfPainter::default();
-        p.paint(&card("72", "4.37"), bg, Scale::Uhd);
-        let timer = p.geom.as_ref().expect("geom").timer;
-        p.paint(&card("72", "4.38"), bg, Scale::Uhd);
-        let d = p.dirty().to_vec();
-        assert_eq!(d.len(), 1);
-        assert!((d[0].w as i32) < timer.w / 3, "{d:?} of {timer:?}");
-        assert!(d[0].x as i32 >= timer.x && (d[0].x + d[0].w) as i32 <= timer.x + timer.w);
-        // A new length: the whole cell.
-        p.paint(&card("72", "10.38"), bg, Scale::Uhd);
-        assert_eq!(p.dirty()[0].w as i32, timer.w);
-        // The outline style: whole cells.
-        let mut q = PerfPainter::default();
-        q.paint(&card("72", "4.37"), Background::None, Scale::Uhd);
-        q.paint(&card("72", "4.38"), Background::None, Scale::Uhd);
-        let tq = q.geom.as_ref().expect("geom").timer;
-        assert_eq!(q.dirty()[0].w as i32, tq.w);
-        // A delta that changes tone: the whole delta cell.
+        for bg in [Background::Translucent, Background::None] {
+            let mut p = PerfPainter::default();
+            p.paint(&card("72", "4.37"), bg, Scale::Uhd);
+            let timer = p.geom.as_ref().expect("geom").timer;
+            p.paint(&card("72", "4.38"), bg, Scale::Uhd);
+            let d = p.dirty().to_vec();
+            assert_eq!(d.len(), 1);
+            assert!((d[0].w as i32) < timer.w / 3, "{d:?} of {timer:?}");
+            assert!(d[0].x as i32 >= timer.x && (d[0].x + d[0].w) as i32 <= timer.x + timer.w);
+            // A new length: both texts' span, within the cell.
+            p.paint(&card("72", "10.38"), bg, Scale::Uhd);
+            let d = p.dirty()[0];
+            assert!(
+                d.w as i32 > timer.w / 2 && d.w as i32 <= timer.w,
+                "{d:?} of {timer:?}"
+            );
+        }
+        // A delta that changes tone: the delta's span.
         let mut l = PerfPainter::default();
-        l.paint(&laps(-0.42), bg, Scale::Uhd);
+        l.paint(&laps(-0.42), Background::Translucent, Scale::Uhd);
         let dc = l.geom.as_ref().expect("geom").delta.expect("delta cell");
-        l.paint(&laps(0.42), bg, Scale::Uhd);
-        assert_eq!(l.dirty()[0].w as i32, dc.w);
+        l.paint(&laps(0.42), Background::Translucent, Scale::Uhd);
+        let d = l.dirty()[0];
+        assert!(
+            d.w as i32 > dc.w / 2 && d.w as i32 <= dc.w,
+            "{d:?} of {dc:?}"
+        );
     }
 
     #[test]
@@ -1441,31 +1952,38 @@ mod tests {
                         assert_eq!((inc.w, inc.h), (full.w, full.h), "{label}");
                         let diff = inc.px.iter().zip(&full.px).filter(|(x, y)| x != y).count();
                         assert_eq!(diff, 0, "{label}");
-                        // One dirty rectangle, inside the speed's cell, holding every change.
+                        // Dirty rectangles inside the speed's cell, holding every change.
                         let cell = stamp_geom(&stamp_text(&fb).expect("text"), scale)
                             .speed
                             .expect("speed cell")
                             .0;
                         let dirty = p.dirty().to_vec();
-                        assert_eq!(dirty.len(), 1, "{label}");
-                        let d = dirty[0];
-                        assert!(
-                            d.x as i32 >= cell.x
-                                && d.y as i32 >= cell.y
-                                && (d.x + d.w) as i32 <= cell.x + cell.w
-                                && (d.y + d.h) as i32 <= cell.y + cell.h,
-                            "{label}: {d:?} outside {cell:?}"
-                        );
+                        assert!((1..=3).contains(&dirty.len()), "{label}: {dirty:?}");
+                        for d in &dirty {
+                            assert!(
+                                d.x as i32 >= cell.x
+                                    && d.y as i32 >= cell.y
+                                    && (d.x + d.w) as i32 <= cell.x + cell.w
+                                    && (d.y + d.h) as i32 <= cell.y + cell.h,
+                                "{label}: {d:?} outside {cell:?}"
+                            );
+                        }
+                        let inside = |px: u32, py: u32| {
+                            dirty
+                                .iter()
+                                .any(|d| px >= d.x && px < d.x + d.w && py >= d.y && py < d.y + d.h)
+                        };
                         for (i, (x, y)) in before.px.iter().zip(&inc.px).enumerate() {
                             if x != y {
                                 let (px, py) = (i as u32 % inc.w, i as u32 / inc.w);
                                 assert!(
-                                    px >= d.x && px < d.x + d.w && py >= d.y && py < d.y + d.h,
-                                    "{label}: pixel {px},{py} changed outside {d:?}"
+                                    inside(px, py),
+                                    "{label}: pixel {px},{py} changed outside {dirty:?}"
                                 );
                             }
                         }
-                        assert!(d.w * d.h < inc.w * inc.h / 4, "{label}: {d:?}");
+                        let area: u32 = dirty.iter().map(|d| d.w * d.h).sum();
+                        assert!(area < inc.w * inc.h / 4, "{label}: {dirty:?}");
                         assert_eq!(p.paint(&fb, scale), Some(Painted::Nothing));
                         assert!(p.dirty().is_empty());
                     }
@@ -1507,9 +2025,9 @@ mod tests {
                 let (sf, mf) = (scale.speed(), scale.small());
                 let k = scale.k() as i32;
                 let t = stamp_text(&at(Some(200.0 / 3.6))).expect("text");
-                let col_w = stamp_lines(&t, scale)
+                let col_w = stamp_lines(&t)
                     .iter()
-                    .map(|(s, f, _)| text_width(f, s) as i32)
+                    .map(|(s, f, _)| text_width(f.of(scale), s) as i32)
                     .max()
                     .unwrap_or(0);
                 let unit = if mph { "mph" } else { "km/h" };
@@ -1525,27 +2043,112 @@ mod tests {
         }
     }
 
-    /// A new second, date or position draws the stamp whole; the same frame draws nothing.
+    /// A new second, date or position redraws only its line, pixel-identical to a whole
+    /// draw; a new style or size draws the stamp whole; the same frame draws nothing.
     #[test]
-    fn stamp_redraws_whole_for_its_other_lines() {
+    fn stamp_redraws_only_the_line_that_changed() {
+        for bg in [Background::Translucent, Background::Solid, Background::None] {
+            for scale in [Scale::Fhd, Scale::Uhd] {
+                let mut p = StampPainter::default();
+                let mut f = frame(Some(10.0));
+                f.burnin.background = bg;
+                assert_eq!(p.paint(&f, scale), Some(Painted::Full));
+                assert_eq!(p.paint(&f, scale), Some(Painted::Nothing));
+                for step in 0..6 {
+                    let before = p.bitmap().expect("bitmap").clone();
+                    match step {
+                        // 21:24:36 → :37, then a minute and an hour later.
+                        0 => f.local_s = f.local_s.map(|t| t + 1),
+                        1 => f.local_s = f.local_s.map(|t| t + 23),
+                        2 => f.local_s = f.local_s.map(|t| t + 3600),
+                        // The car moved.
+                        3 => f.position = Some((12.97195, 77.59371)),
+                        4 => f.position = Some((12.98805, 77.60001)),
+                        // Speed and second at once (a tick).
+                        _ => {
+                            f.local_s = f.local_s.map(|t| t + 1);
+                            f.speed_mps = Some(11.0);
+                        }
+                    }
+                    let what = p.paint(&f, scale);
+                    let label = format!("{bg:?} {scale:?} step {step}");
+                    assert_eq!(
+                        what,
+                        Some(Painted::Cells(if step == 5 { 2 } else { 1 })),
+                        "{label}"
+                    );
+                    let inc = p.bitmap().expect("bitmap");
+                    let full = stamp(&f, scale).expect("stamp");
+                    assert!(inc.px == full.px, "{label}");
+                    let area: u32 = p.dirty().iter().map(|r| r.w * r.h).sum();
+                    assert!(area < inc.w * inc.h / 5, "{label}: {area}");
+                    for (i, (x, y)) in before.px.iter().zip(&inc.px).enumerate() {
+                        if x != y {
+                            let (px, py) = (i as u32 % inc.w, i as u32 / inc.w);
+                            assert!(
+                                p.dirty().iter().any(|d| px >= d.x
+                                    && px < d.x + d.w
+                                    && py >= d.y
+                                    && py < d.y + d.h),
+                                "{label}: pixel {px},{py} outside {:?}",
+                                p.dirty()
+                            );
+                        }
+                    }
+                }
+                let mut g = f;
+                g.burnin.background = match bg {
+                    Background::Solid => Background::Translucent,
+                    _ => Background::Solid,
+                };
+                assert_eq!(p.paint(&g, scale), Some(Painted::Full));
+            }
+        }
         let mut p = StampPainter::default();
-        let f = frame(Some(10.0));
-        assert_eq!(p.paint(&f, Scale::Uhd), Some(Painted::Full));
-        assert_eq!(p.paint(&f, Scale::Uhd), Some(Painted::Nothing));
-        let mut g = f;
-        g.local_s = Some(1_797_197_077);
-        assert_eq!(p.paint(&g, Scale::Uhd), Some(Painted::Full));
-        g.position = Some((12.97195, 77.59369));
-        assert_eq!(p.paint(&g, Scale::Uhd), Some(Painted::Full));
-        g.burnin.background = Background::Solid;
-        assert_eq!(p.paint(&g, Scale::Uhd), Some(Painted::Full));
-        assert_eq!(p.paint(&g, Scale::Fhd), Some(Painted::Full));
+        let mut f = frame(Some(10.0));
+        p.paint(&f, Scale::Uhd);
+        assert_eq!(p.paint(&f, Scale::Fhd), Some(Painted::Full));
         // Nothing on: no stamp, nothing kept.
-        g.burnin.speed = false;
-        g.burnin.datetime = false;
-        g.burnin.gps = false;
-        assert_eq!(p.paint(&g, Scale::Fhd), None);
+        f.burnin.speed = false;
+        f.burnin.datetime = false;
+        f.burnin.gps = false;
+        assert_eq!(p.paint(&f, Scale::Fhd), None);
         assert!(p.bitmap().is_none());
+    }
+
+    /// Copied digits ([`Glyphs`] sprites) give exactly what a whole draw gives, over a sweep
+    /// that reuses every digit, in every style, on the stamp and on the card.
+    #[test]
+    fn copied_digits_match_a_full_draw() {
+        for bg in [Background::Translucent, Background::Solid, Background::None] {
+            for scale in [Scale::Fhd, Scale::Uhd] {
+                let mut p = StampPainter::default();
+                let mut q = PerfPainter::default();
+                let mut f = OverlayFrame {
+                    burnin: BurnIn {
+                        background: bg,
+                        ..burnin()
+                    },
+                    ..frame(None)
+                };
+                // 4K: 0, 17, 34 … 187 still repeats every tens digit and the ones 0 and 7.
+                let step = if scale == Scale::Uhd { 17 } else { 3 };
+                for kmh in (0..200).step_by(step) {
+                    f.speed_mps = Some(f64::from(kmh) / 3.6);
+                    f.local_s = f.local_s.map(|t| t + 1);
+                    p.paint(&f, scale);
+                    let full = stamp(&f, scale).expect("stamp");
+                    assert!(
+                        p.bitmap().expect("bitmap").px == full.px,
+                        "{bg:?} {scale:?} {kmh}"
+                    );
+                    let c = card(&kmh.to_string(), &format!("{}.{:02}", kmh / 10, kmh % 100));
+                    let inc = q.paint(&c, bg, scale).0.px.clone();
+                    let full = PerfPainter::default().paint(&c, bg, scale).0.px.clone();
+                    assert!(inc == full, "card {bg:?} {scale:?} {kmh}");
+                }
+            }
+        }
     }
 
     /// The stamp and the performance card show the same number for the same GPS speed.

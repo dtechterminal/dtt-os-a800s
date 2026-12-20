@@ -254,7 +254,7 @@ pub trait EncoderControl: Send {
 }
 
 /// Background of the burned-in elements.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Background {
     /// Black at about 10/15 alpha (Dots).
