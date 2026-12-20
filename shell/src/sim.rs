@@ -967,7 +967,15 @@ mod tests {
         s.run(&steps, |sim, name| {
             snaps.push((name.to_string(), sim.shell.screen().clone()))
         });
-        assert_eq!(snaps.len(), 13);
+        assert_eq!(snaps.len(), 15);
+        // The run while driving: a minute after its result the driving view (Off) takes over.
+        assert_eq!(snaps[13].1, Screen::Performance(crate::perf::View::Test));
+        assert_eq!(snaps[14].1, Screen::Performance(crate::perf::View::Test));
+        assert!(s.panel.borrow().on);
+        let t = s.t + 3_000;
+        s.advance(t);
+        assert_eq!(*s.shell.screen(), Screen::Home);
+        assert!(!s.panel.borrow().on);
         let cmds = s.fakes.borrow().commands.clone();
         let perfd: Vec<&str> = cmds
             .iter()
@@ -981,8 +989,8 @@ mod tests {
         assert!(perfd.contains(&"line set") && perfd.contains(&"lap start"));
         assert!(perfd.contains(&"results 8"));
         assert_eq!(perfd[0], "hold shell 30", "opening Performance holds 10 Hz");
-        // The result came from the event and stayed until Back.
-        assert_eq!(s.shell.perf.result.as_ref().unwrap().time_s, Some(6.17));
+        // The newest result came from its event.
+        assert_eq!(s.shell.perf.result.as_ref().unwrap().time_s, Some(5.94));
         // Leaving Performance releases the hold.
         while matches!(s.shell.screen(), Screen::Performance(_)) {
             press(&mut s, Key::K4);
@@ -1142,6 +1150,201 @@ mod tests {
         let (frames, _) = feed(&mut s, 30, false);
         assert!(frames <= 4, "{frames} frames in 3 s");
         eprintln!("Home: {frames} frames in 3 s of samples");
+    }
+
+    /// Recording, standing still, with `st`; then Menu → Device → More → Timing (and `then`).
+    fn timing(st: Settings, then: &[Key]) -> Sim {
+        let mut s = Sim::new(PixelFormat::Argb4444, st);
+        let now = s.now();
+        s.shell.on_status(
+            &json!({"recording": {"state": "recording", "audio": true, "since": "2026-12-18T08:58:37Z"},
+                    "cameras": {"front": {"state": "ok", "resolution": "2160p"}, "rear": {"state": "ok", "resolution": "1080p"}},
+                    "sd": {"state": "ok", "total_bytes": 128_000_000_000u64, "free_bytes": 48_000_000_000u64},
+                    "gps": {"fix": "3d", "speed_mps": 0.0}}),
+            now,
+        );
+        s.advance(s.t + 1000);
+        for k in [Key::K4, Key::K3, Key::K3, Key::K2].iter().chain(then) {
+            press(&mut s, *k);
+            let t = s.t + 400;
+            s.advance(t);
+        }
+        s
+    }
+
+    /// perfd's state (`waiting`, `armed`, `running`, `done`, `idle`) for the 0–100 test, and
+    /// the lap session's.
+    fn perf_state(s: &mut Sim, state: &str, lap: &str) {
+        let now = s.now();
+        s.shell.on_status(
+            &json!({"performance": {"state": state, "test": {"kind": "accel",
+                "preset": "0_100_kmh", "start_speed_mps": 0.0, "end_speed_mps": 27.7778,
+                "unit": "kmh"}, "gps": {"rate_hz": 10.0, "fix": "3d", "quality": "good"},
+                "lap": {"state": lap}}}),
+            now,
+        );
+    }
+
+    fn speed(s: &mut Sim, mps: f64) {
+        let now = s.now();
+        s.shell
+            .on_status(&json!({"gps": {"fix": "3d", "speed_mps": mps}}), now);
+    }
+
+    fn result(s: &mut Sim) {
+        let now = s.now();
+        s.shell.on_event(
+            &json!({"kind": "performance_result", "result_id": "20261220-101500-a",
+                    "result_kind": "accel", "time_s": 6.17, "quality": "good"}),
+            now,
+        );
+    }
+
+    fn released(s: &Sim) -> bool {
+        sent(s, "Perfd release shell")
+    }
+
+    /// The owner's drive of 20 Dec 2026: a 0–100 run starts by moving, and the car moving
+    /// closed the Performance screens like any menu; the driving view's screen-off timer (or
+    /// the Off view) then blanked the panel, and perfd's hold was released. Now the test
+    /// screen stays armed, while timing and with its result, whatever the driving view and the
+    /// timer say; 60 s after the result, still moving, the driving rules take over.
+    #[test]
+    fn a_performance_run_keeps_the_screen_through_the_driving_rules() {
+        use crate::model::DrivingView;
+        use crate::perf::View;
+        let st = Settings {
+            screen_off_s: 30,
+            driving_view: DrivingView::Off,
+            ..Settings::default()
+        };
+        // … Timing → 0–100 km/h.
+        let mut s = timing(st, &[Key::K1, Key::K1]);
+        assert_eq!(*s.shell.screen(), Screen::Performance(View::Test));
+        perf_state(&mut s, "waiting", "off");
+        let t = s.t + 2_000;
+        s.advance(t);
+        perf_state(&mut s, "armed", "off");
+        // Armed longer than the screen-off time: a menu screen, the panel stays on.
+        let t = s.t + 45_000;
+        s.advance(t);
+        assert!(s.panel.borrow().on);
+        // The run: moving at once.
+        perf_state(&mut s, "running", "off");
+        speed(&mut s, 12.0);
+        let t = s.t + 3_000;
+        s.advance(t);
+        assert_eq!(s.shell.mode(), Mode::Moving);
+        assert_eq!(*s.shell.screen(), Screen::Performance(View::Test));
+        assert!(
+            s.panel.borrow().on,
+            "moving with the Off view, the test shows"
+        );
+        assert!(!released(&s), "the 10 Hz hold stays");
+        // The result; the test waits for the car to stop. Still moving, the result stays.
+        result(&mut s);
+        perf_state(&mut s, "done", "off");
+        speed(&mut s, 29.0);
+        let t = s.t + 59_000;
+        s.advance(t);
+        assert_eq!(*s.shell.screen(), Screen::Performance(View::Test));
+        assert!(s.panel.borrow().on);
+        assert!(!sent(&s, "Perfd cancel"));
+        // A minute after the result, still moving: the driving view (Off) and its rules; the
+        // test is disarmed as Back would, and the hold released.
+        let t = s.t + 2_000;
+        s.advance(t);
+        assert_eq!(*s.shell.screen(), Screen::Home);
+        assert!(!s.panel.borrow().on, "the Off view");
+        assert!(sent(&s, "Perfd cancel"));
+        assert!(released(&s));
+        assert!(
+            s.shell
+                .log
+                .iter()
+                .any(|l| l.ends_with("Performance idle while moving: the driving view"))
+        );
+    }
+
+    /// The Live driving view: after the kept result, the screen-off timer counts from the
+    /// result, so it ends normal standby; stopping after a result keeps the test screen (perfd
+    /// arms again) and the timer never runs on it.
+    #[test]
+    fn performance_standby_resumes_after_the_result_and_stopping_keeps_the_test() {
+        use crate::perf::View;
+        let st = Settings {
+            screen_off_s: 30,
+            ..Settings::default()
+        };
+        let mut s = timing(st.clone(), &[Key::K1, Key::K1]);
+        perf_state(&mut s, "armed", "off");
+        perf_state(&mut s, "running", "off");
+        speed(&mut s, 12.0);
+        let t = s.t + 3_000;
+        s.advance(t);
+        result(&mut s);
+        perf_state(&mut s, "done", "off");
+        let t = s.t + 61_000;
+        s.advance(t);
+        // Live view on the home screen, but idle since the result for longer than 30 s.
+        assert_eq!(*s.shell.screen(), Screen::Home);
+        assert!(
+            !s.panel.borrow().on,
+            "standby as usual once Performance is left"
+        );
+        // Stopping instead: the test arms again and stays, panel on.
+        let mut s = timing(st, &[Key::K1, Key::K1]);
+        perf_state(&mut s, "running", "off");
+        speed(&mut s, 12.0);
+        let t = s.t + 3_000;
+        s.advance(t);
+        result(&mut s);
+        perf_state(&mut s, "done", "off");
+        speed(&mut s, 0.0);
+        let t = s.t + 5_000;
+        s.advance(t);
+        assert_eq!(s.shell.mode(), Mode::Stopped);
+        perf_state(&mut s, "armed", "off");
+        let t = s.t + 120_000;
+        s.advance(t);
+        assert_eq!(*s.shell.screen(), Screen::Performance(View::Test));
+        assert!(s.panel.borrow().on);
+        assert!(!sent(&s, "Perfd cancel"));
+    }
+
+    /// A lap session keeps its screen as long as it is open, whatever the timer; Performance
+    /// with nothing running still closes when the car moves, as every menu does.
+    #[test]
+    fn a_lap_session_keeps_the_screen_and_idle_performance_closes_when_moving() {
+        use crate::perf::View;
+        let st = Settings {
+            screen_off_s: 30,
+            ..Settings::default()
+        };
+        let mut s = timing(st.clone(), &[Key::K2]);
+        assert_eq!(*s.shell.screen(), Screen::Performance(View::Laps));
+        perf_state(&mut s, "idle", "timing");
+        speed(&mut s, 30.0);
+        let t = s.t + 600_000;
+        s.advance(t);
+        assert_eq!(s.shell.mode(), Mode::Moving);
+        assert_eq!(*s.shell.screen(), Screen::Performance(View::Laps));
+        assert!(s.panel.borrow().on);
+        assert!(!released(&s));
+        // Session stopped: the driving rules again.
+        perf_state(&mut s, "idle", "off");
+        let t = s.t + 2_000;
+        s.advance(t);
+        assert_eq!(*s.shell.screen(), Screen::Home);
+        assert!(released(&s));
+        // Nothing running: moving closes Performance at once, as before.
+        let mut s = timing(st, &[]);
+        assert_eq!(*s.shell.screen(), Screen::Performance(View::Live));
+        perf_state(&mut s, "idle", "off");
+        speed(&mut s, 12.0);
+        let t = s.t + 2_000;
+        s.advance(t);
+        assert_eq!(*s.shell.screen(), Screen::Home);
     }
 
     #[test]

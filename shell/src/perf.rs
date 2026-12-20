@@ -300,6 +300,32 @@ impl Model {
             .and_then(|s| s.state.as_deref())
             .unwrap_or("unavailable")
     }
+
+    /// A test is armed, waiting to start or timing, or a lap session is open: the Performance
+    /// screens stay through the driving rules (the car moving, the screen-off timer). A test
+    /// that has its result (`done`, waiting for the car to stop) is not counted here: the
+    /// controller keeps a result for a while of its own (`PERF_RESULT_KEEP_MS`).
+    pub fn active(&self) -> bool {
+        let test = matches!(self.state(), "waiting" | "armed" | "running");
+        let laps = self
+            .section
+            .as_ref()
+            .and_then(|s| s.lap.as_ref())
+            .and_then(|l| l.state.as_deref())
+            .is_some_and(|s| s != "off");
+        test || laps
+    }
+
+    /// The test has its result and waits for the car to stop before it arms again.
+    pub fn done(&self) -> bool {
+        self.state() == "done"
+    }
+
+    /// A test is set up in perfd (armed, waiting, timing or done): leaving the Test view
+    /// cancels it.
+    pub fn test_armed(&self) -> bool {
+        armed(self.state())
+    }
 }
 
 /// The Performance screens.

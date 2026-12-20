@@ -360,6 +360,9 @@ const START_PERFD: &str = r#"{"op":"start","name":"perfd"}"#;
 const PERF_START_RETRY_MS: u64 = 10_000;
 /// A failed Performance `hold` is tried again after this long (perfd starting).
 const PERF_HOLD_RETRY_MS: u64 = 1_000;
+/// A Performance result keeps its screen through the driving rules this long (time to slow
+/// down and read it); then, still moving, the driving view and its screen-off timer take over.
+const PERF_RESULT_KEEP_MS: u64 = 60_000;
 /// The boot screen stays at least this long, so it never just flashes by.
 const BOOT_MIN_MS: u64 = 2_500;
 /// "Ready" stays this long before the start check.
@@ -453,6 +456,11 @@ pub struct Shell {
     perf_start_at: Option<u64>,
     /// A Performance note in the top bar (error or confirmation) and until when (monotonic ms).
     perf_note: Option<(&'static str, u64)>,
+    /// When the newest Performance result came (monotonic ms; [`PERF_RESULT_KEEP_MS`]).
+    perf_result_at: Option<u64>,
+    /// The car started moving while Performance was busy and its screens stayed
+    /// ([`Shell::perf_busy`]); they close once it is not, if the car still moves.
+    perf_kept: bool,
     passphrase: Option<String>,
     pair_code: Option<String>,
     pair_ssid: Option<String>,
@@ -532,6 +540,8 @@ impl Shell {
             perf_hold_retry: None,
             perf_start_at: None,
             perf_note: None,
+            perf_result_at: None,
+            perf_kept: false,
             passphrase: None,
             pair_code: None,
             pair_ssid: None,
@@ -790,8 +800,13 @@ impl Shell {
             .and_then(|p| p.shutdown_in_s)
             .is_some();
         let was_parked = self.mode() == Mode::Parked;
+        let was_done = self.perf.done();
         self.status.merge(data);
         self.perf.merge(data);
+        if self.perf.done() && !was_done && !self.perf_result_fresh() {
+            // The result as perfd's state says it (its event may have been missed).
+            self.perf_result_at = Some(now.mono_ms);
+        }
         if !before_shutdown && self.overlay() == Some(Overlay::Shutdown) {
             self.wake();
         }
@@ -936,8 +951,11 @@ impl Shell {
     /// An event from a local service (API §5.3 `data`).
     pub fn on_event(&mut self, ev: &Value, now: Now) {
         self.now = now;
-        if self.perf.on_event(ev) && matches!(self.screen(), Screen::Performance(_)) {
-            self.wake();
+        if self.perf.on_event(ev) {
+            self.perf_result_at = Some(now.mono_ms);
+            if matches!(self.screen(), Screen::Performance(_)) {
+                self.wake();
+            }
         }
         let echo = self
             .last_mark_ms
@@ -1148,9 +1166,17 @@ impl Shell {
                 self.moving = true;
                 self.start_until = None;
                 self.note("moving".into());
-                // Detail goes away while moving; windows camweb opened stay.
-                self.stack
-                    .retain(|s| matches!(s, Screen::Home | Screen::Pairing { .. } | Screen::Login));
+                // Detail goes away while moving; windows camweb opened stay, and so does
+                // Performance while a test or lap session runs (a 0–100 run starts by moving).
+                let perf = self.perf_busy();
+                self.stack.retain(|s| {
+                    matches!(s, Screen::Home | Screen::Pairing { .. } | Screen::Login)
+                        || (perf && matches!(s, Screen::Performance(_)))
+                });
+                if perf && self.perf_shown() {
+                    self.perf_kept = true;
+                    self.note("moving: Performance stays (test or lap session)".into());
+                }
             }
         } else if self.moving {
             let since = *self.slow_since.get_or_insert(self.now.mono_ms);
@@ -1161,8 +1187,56 @@ impl Shell {
                 self.wake();
             }
         }
+        self.perf_release_if_idle();
         self.perf.second();
         self.perf_hold();
+    }
+
+    /// A Performance screen is open (on top, or under a message).
+    fn perf_shown(&self) -> bool {
+        self.stack
+            .iter()
+            .any(|s| matches!(s, Screen::Performance(_)))
+    }
+
+    /// The newest Performance result is younger than [`PERF_RESULT_KEEP_MS`].
+    fn perf_result_fresh(&self) -> bool {
+        self.perf_result_at
+            .is_some_and(|t| self.now.mono_ms.saturating_sub(t) < PERF_RESULT_KEEP_MS)
+    }
+
+    /// Performance is busy: a test armed, waiting or timing, a lap session open, or a fresh
+    /// result. Its screens then stay through the driving rules: the car moving does not close
+    /// them, so neither the driving view's screen-off timer nor the Off view takes the panel
+    /// (a Performance screen keeps the panel on, [`Shell::wanted_on`]).
+    fn perf_busy(&self) -> bool {
+        self.perf.active() || self.perf_result_fresh()
+    }
+
+    /// Performance screens kept through a moving start close once Performance is not busy and
+    /// the car still moves, as they would have when it started moving: the driving view and its
+    /// screen-off timer take over. A test still set up is cancelled, as Back would.
+    fn perf_release_if_idle(&mut self) {
+        if !self.perf_kept {
+            return;
+        }
+        if !self.moving || !self.perf_shown() {
+            // Stopped (the driving rules no longer close screens) or the owner left.
+            self.perf_kept = false;
+            return;
+        }
+        if self.perf_busy() {
+            return;
+        }
+        self.perf_kept = false;
+        self.note("Performance idle while moving: the driving view".into());
+        let test = self
+            .stack
+            .contains(&Screen::Performance(crate::perf::View::Test));
+        if test && self.perf.test_armed() {
+            let _ = self.call(Service::Perfd, "cancel");
+        }
+        self.stack.retain(|s| !matches!(s, Screen::Performance(_)));
     }
 
     /// While a Performance screen shows, perfd keeps the GPS at 10 Hz (`hold`, renewed every

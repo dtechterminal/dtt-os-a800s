@@ -58,3 +58,20 @@ at 19500 status {"performance":{"state":"waiting","waiting_for":"gps","test":{"k
 at 19600 key k1
 at 20000 key k2
 at 20600 snap 12-waiting-gps
+
+# A run while driving (owner, 20 Dec 2026): moving used to close Performance like any menu, and
+# the Off driving view or the screen-off timer blanked the panel. The armed, timing and finished
+# test stays now; a minute after the result, still moving, the driving view takes over
+# (sim.rs `a_performance_run_keeps_the_screen_through_the_driving_rules`).
+at 21000 shell-ctl setting driving_view off
+at 21100 key k2
+at 21600 key k1
+at 21800 status {"performance":{"state":"armed","test":{"kind":"accel","preset":"0_100_kmh","start_speed_mps":0.0,"end_speed_mps":27.7778,"unit":"kmh"},"gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"lap":{"state":"off"}}}
+at 21900 sample {"valid":true,"speed_mps":0.0,"satellites":14,"rate_hz":10.0,"max_speed_mps":33.1,"avg_speed_mps":15.2}
+at 23000 status {"performance":{"state":"running","test":{"kind":"accel","preset":"0_100_kmh","start_speed_mps":0.0,"end_speed_mps":27.7778,"unit":"kmh"},"gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"lap":{"state":"off"}},"gps":{"fix":"3d","satellites":14,"speed_mps":12.0}}
+at 23100 sample {"valid":true,"speed_mps":12.0,"satellites":14,"rate_hz":10.0,"max_speed_mps":33.1,"avg_speed_mps":15.2,"run":{"elapsed_s":2.6,"distance_m":15.0}}
+at 25200 snap 13-running-moving
+at 27000 event {"kind":"performance_result","result_id":"20261218-090027-a","result_kind":"accel","time_s":5.94,"quality":"good"}
+at 27010 status {"performance":{"state":"done","waiting_for":"stop","test":{"kind":"accel","preset":"0_100_kmh","start_speed_mps":0.0,"end_speed_mps":27.7778,"unit":"kmh"},"gps":{"rate_hz":10.0,"fix":"3d","satellites":14,"quality":"good"},"lap":{"state":"off"}},"gps":{"fix":"3d","satellites":14,"speed_mps":29.0}}
+at 27100 sample {"valid":true,"speed_mps":29.0,"satellites":14,"rate_hz":10.0,"max_speed_mps":33.1,"avg_speed_mps":15.2}
+at 85000 snap 14-result-moving

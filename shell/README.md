@@ -186,7 +186,11 @@ not answer.
 7. **Screen off after a timeout.** *Device › Screen › Sleep* (never, 30 s, 1, 3, 10 min); off
    while moving in the Off view; off when parked (30 s after a key press); the power key toggles
    it. The first press on a dark screen only wakes it, except while moving, where it saves the
-   moment. Signals, pairing, approvals and shutdowns wake it.
+   moment. Signals, pairing, approvals and shutdowns wake it. Performance is exempt while it is
+   busy (a test waiting, armed or timing, a lap session open, or a result for 60 s): the car
+   moving does not close its screens (it closes every other menu), so neither the timer nor the
+   Off view blanks a run. Once it is not busy and the car still moves, its screens close (a test
+   still set up is cancelled, as Back does) and the driving view and its timer take over.
 
 ## Interfaces
 
@@ -324,8 +328,9 @@ bench · `src/png_out.rs` simulator PNGs and the U-Boot logo · `src/jpeg.rs` ba
 encoder for that logo (simulator only, T.81 Annex K tables) · `src/perf.rs` Performance screens
 (model, views, keys, layouts; `perf::style` is their only font and colour table) ·
 `sim/screens.script` every screen · `sim/performance.script` the Performance screens
-(`cargo run -p shell --bin shell-sim -- shell/sim/performance.script OUTDIR`; five in
-[`screens/`](screens/) as `perf-*.png`).
+(`cargo run -p shell --bin shell-sim -- shell/sim/performance.script OUTDIR`; seven in
+[`screens/`](screens/) as `perf-*.png`, `perf-13`/`perf-14` a run while driving with the Off
+view).
 
 Simulator script lines: `at <ms> key k1|k2|k3|k4|power [hold_ms]`, `at <ms> status <json>`,
 `at <ms> event <json>`, `at <ms> sample <json>` (a perfd live sample), `at <ms> phone-pair <name> <check>`, `at <ms> phone-fail`,
