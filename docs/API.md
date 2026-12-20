@@ -771,13 +771,18 @@ The updater design (PLAN §5: Ed25519-signed manifest, anti-rollback counter, zs
   - Response: `{"received_bytes": N}`.
 - **Resume:** `GET /api/v1/update/package/{sha256}` → `{"received_bytes", "size_bytes"}`.
 - **Cancel:** `DELETE /api/v1/update/package/{sha256}`.
-- **Completion.** When `received_bytes == size`, the camera checks the package's SHA-256, the release signature, the product and hardware, and the counter. It then moves to `verified`, or to `failed` with a code: `bad_hash`, `bad_signature`, `rollback`, `wrong_product` or `no_space`.
+- **Completion.** When `received_bytes == size`, the camera checks the package's SHA-256, the release signature, the product and hardware, and the counter. It then moves to `verified`, or to `failed` with a code: `bad_hash`, `bad_signature`, `rollback`, `wrong_product`, `no_space` or `not_armed`.
+- **Armed** (`armed` in the status): whether the camera can install slot packages. Every release package is a slot package (a new userland in the other A/B slot, updater/README.md). It needs the A/B boot script in the camera's U-Boot environment, which a one-time SD-card install of a current `FW_DR2800.bin` puts there (or `dtt-updater arm` on a lab image). While `armed` is `false`:
+  - an upload's first chunk (`offset=0`) gets 409 `not_armed`, before any byte is staged;
+  - `install` gets 409 `not_armed`;
+  - clients read `armed` before uploading and tell the user the camera needs that one-time setup over the card instead of sending the package. A camera that omits the field predates it; clients upload and handle a `not_armed` failure the same way.
 - **Install:** `POST /api/v1/update/install {"sha256": "…"}` → 202. Progress arrives as events.
-- **Status:** `GET /api/v1/update` → `{"state": "idle|receiving|verifying|verified|installing|restarting|failed", "current": {"version", "counter"}, "staged": {"version", "sha256"}, "progress_pct", "code"}`.
+- **Status:** `GET /api/v1/update` → `{"state": "idle|receiving|verifying|verified|installing|restarting|failed", "current": {"version", "counter"}, "armed": true|false, "staged": {"version", "sha256"}, "progress_pct", "code"}`.
 - **Refusals:**
   - 503 `heat` at step 2 or higher.
   - 503 `sd_missing` when the staging location is unavailable.
   - `install` gets 409 `busy` while an event clip is being written.
+  - 409 `not_armed` (upload at `offset=0`, and `install`) while `armed` is `false`.
   - Uploads are written at low I/O priority, like downloads (§8.4).
 - **Manifest shape**, for the updater to refine:
 

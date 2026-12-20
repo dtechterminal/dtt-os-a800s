@@ -1098,3 +1098,59 @@ fn settings_actions_network_update_and_factory_reset() {
     let e = c.status().expect_err("key gone");
     assert_eq!(api_err(&e), (401, "unknown_key"));
 }
+
+/// API.md §11 `armed`: a camera without the A/B boot script says so before any upload,
+/// refuses the first chunk with 409 `not_armed` (nothing is staged) and refuses install.
+#[test]
+fn update_reports_armed_and_refuses_uploads_when_not_armed() {
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let c = &p.client;
+    let u = c.update_status().expect("status");
+    assert_eq!(u.armed, Some(true), "the mock is armed");
+    ts.state.v1.lock().update.armed = false;
+    let raw = c.call_json("GET", &["update"], &[], None).expect("update");
+    assert_eq!(raw["armed"], json!(false));
+    assert_eq!(c.update_status().expect("status").armed, Some(false));
+    let pkg: Vec<u8> = (0..50_000u32).map(|i| (i % 253) as u8).collect();
+    let sha = sha256_hex(&pkg);
+    let s = ts.signer(&p.kid, p.key);
+    let r = ts.signed(
+        &s,
+        "PUT",
+        &format!("/api/v1/update/package/{sha}?offset=0&size={}", pkg.len()),
+        Some(&pkg),
+        &[("Content-Type", "application/octet-stream")],
+    );
+    assert_eq!(err(&r), (409, "not_armed".into()), "{}", r.text());
+    assert!(r.text().contains("one-time setup"), "{}", r.text());
+    assert!(c.update_upload_progress(&sha).expect("progress").is_none());
+    assert_eq!(c.update_status().expect("status").state, "idle");
+    // Armed again (an SD install): the same upload goes through.
+    ts.state.v1.lock().update.armed = true;
+    let r = ts.signed(
+        &s,
+        "PUT",
+        &format!("/api/v1/update/package/{sha}?offset=0&size={}", pkg.len()),
+        Some(&pkg),
+        &[("Content-Type", "application/octet-stream")],
+    );
+    assert_eq!(r.status, 200, "{}", r.text());
+    let t0 = Instant::now();
+    while c.update_status().expect("status").state != "verified" {
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Not armed by the time of the install: refused, nothing changes.
+    ts.state.v1.lock().update.armed = false;
+    let e = c
+        .call_json(
+            "POST",
+            &["update", "install"],
+            &[],
+            Some(&json!({"sha256": sha})),
+        )
+        .expect_err("not armed");
+    assert_eq!(api_err(&e), (409, "not_armed"));
+    assert_eq!(c.update_status().expect("status").state, "verified");
+}

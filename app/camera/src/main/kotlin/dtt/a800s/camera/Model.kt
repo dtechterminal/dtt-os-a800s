@@ -595,6 +595,11 @@ data class UpdateStatus(
     val stagedSha256: String? = null,
     val progressPct: Int? = null,
     val code: String? = null,
+    /**
+     * The camera can install slot packages (API §11 `armed`); every release package is one.
+     * `false`: it needs a one-time setup over the SD card first. `null`: a camera older than the field.
+     */
+    val armed: Boolean? = null,
 )
 
 /**

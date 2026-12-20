@@ -330,6 +330,11 @@ class FakeCameraRepository(
     /** The bytes of [sha256] the camera holds (the resume point of an interrupted upload). */
     fun updateReceivedBytes(sha256: String): Long = synchronized(lock) { updateReceived[sha256.lowercase()] ?: 0 }
 
+    /** Whether slot packages can be installed (API §11 `armed`; false: needs the one-time SD setup). */
+    @Volatile var armed: Boolean = true
+    /** False: `GET /update` has no `armed` (a camera older than the field). */
+    @Volatile var reportsArmed: Boolean = true
+
     /** Sets the installed version and counter (tests; a camera updated another way). */
     fun setInstalled(version: String, counter: Int) {
         setUpdate(UpdateStatus(UpdateState.IDLE, version, counter))
@@ -978,7 +983,7 @@ class FakeCameraRepository(
 
     override suspend fun updateStatus(): UpdateStatus {
         call(needsAuth = true)
-        return updateStatus
+        return updateStatus.copy(armed = armed.takeIf { reportsArmed })
     }
 
     /**
@@ -991,6 +996,9 @@ class FakeCameraRepository(
         call(needsAuth = true)
         if ((_state.value.thermal?.step ?: 0) >= 2) throw CameraApiException(ErrorCodes.HEAT, "Too hot to update.", 503)
         val sha = pkg.sha256.lowercase()
+        if (!armed && synchronized(lock) { updateReceived[sha] ?: 0 } == 0L) {
+            throw CameraApiException(ErrorCodes.NOT_ARMED, "This camera needs a one-time setup over the SD card.", 409)
+        }
         if (updateStatus.state == UpdateState.VERIFIED && updateStatus.stagedSha256 == sha) {
             emit(TransferProgress(pkg.sizeBytes, pkg.sizeBytes, done = true))
             return@flow
@@ -1027,6 +1035,7 @@ class FakeCameraRepository(
 
     override suspend fun installUpdate(sha256: String) {
         call(needsAuth = true)
+        if (!armed) throw CameraApiException(ErrorCodes.NOT_ARMED, "This camera needs a one-time setup over the SD card.", 409)
         if (updateStatus.state != UpdateState.VERIFIED || !updateStatus.stagedSha256.equals(sha256, ignoreCase = true)) {
             throw CameraApiException(ErrorCodes.INVALID_VALUE, "Nothing verified to install.", 409)
         }

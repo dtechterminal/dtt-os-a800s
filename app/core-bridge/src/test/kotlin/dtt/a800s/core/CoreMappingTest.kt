@@ -250,8 +250,9 @@ class CoreMappingTest {
         assertFalse(CoreMapping.verification("p", Verification(true, false, false, emptyList(), false, "format")).ok, "a bad manifest fails the file")
         assertFalse(CoreMapping.verification("p", Verification(false, false, false, emptyList(), false, "signature")).ok)
         assertEquals(CameraAction.entries.size, CameraAction.entries.map(CoreMapping::action).toSet().size)
-        val u = CoreMapping.update(uniffi.dtt_core.UpdateStatus("verified", UpdateCurrent("0.2.4", 2u), UpdateStaged("0.3.0", "ab"), 100.0, null))
+        val u = CoreMapping.update(uniffi.dtt_core.UpdateStatus("verified", UpdateCurrent("0.2.4", 2u), UpdateStaged("0.3.0", "ab"), 100.0, null, false))
         assertEquals(UpdateState.VERIFIED, u.state)
+        assertEquals(false, u.armed, "a camera that is not armed says so")
         assertEquals("0.2.4" to 2, u.currentVersion to u.currentCounter)
         assertEquals("ab", u.stagedSha256)
     }

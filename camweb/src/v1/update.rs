@@ -6,6 +6,12 @@
 //! `mock-<first 8 hex>`), unless it starts with `dtt-mock-fail:<code>`, which fails with that
 //! code; `install` walks through `installing` and `restarting` back to `idle` with the new
 //! version.
+//!
+//! `armed` (`GET /api/v1/update`): whether this camera can install slot packages, i.e. our
+//! A/B boot script is in its U-Boot environment (`dtt-updater status` `armed`; an SD install of
+//! a current `FW_DR2800.bin` arms it, updater/README.md). Every release package is a slot
+//! package, so while it is false an upload is refused at its first chunk (409 `not_armed`)
+//! instead of after the whole package. The mock is armed; tests clear [`UpdateState::armed`].
 
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
@@ -43,6 +49,8 @@ pub struct UpdateState {
     pub code: Option<String>,
     /// A chunk is being written.
     pub writing: bool,
+    /// Slot packages can be installed (our boot script is in the environment).
+    pub armed: bool,
 }
 
 impl Default for UpdateState {
@@ -54,8 +62,18 @@ impl Default for UpdateState {
             progress_pct: None,
             code: None,
             writing: false,
+            armed: true,
         }
     }
+}
+
+/// 409 `not_armed`: the camera's boot environment has no A/B boot script yet.
+fn not_armed() -> ApiError {
+    ApiError::new(
+        409,
+        "not_armed",
+        "this camera needs a one-time setup over the SD card before it can take updates",
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +153,7 @@ pub fn status(s: &AppState, _: &Req) -> HResult {
         "state": g.update.state,
         "current": {"version": g.prefs.os_version.clone().unwrap_or_else(|| v1.os_version()),
                     "counter": g.prefs.update_counter},
+        "armed": g.update.armed,
     });
     if let Some((v, sha)) = &g.update.staged {
         o["staged"] = json!({"version": v, "sha256": sha});
@@ -233,6 +252,9 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
                 return Err(ApiError::new(409, "busy", "the updater is busy"));
             }
             let cur = g.update.upload.clone().filter(|u| u.sha256 == sha);
+            if offset == 0 && !g.update.armed {
+                return Err(not_armed());
+            }
             if offset == 0 {
                 let Some(total) = size else {
                     return Err(invalid_value("size is required with offset=0"));
@@ -400,7 +422,7 @@ fn verify(v1: &V1, path: &std::path::Path, sha: &str) {
             .to_owned()
     }) {
         let code = match code.as_str() {
-            "bad_signature" | "rollback" | "wrong_product" | "no_space" => code,
+            "bad_signature" | "rollback" | "wrong_product" | "no_space" | "not_armed" => code,
             _ => "bad_signature".into(),
         };
         set_state(v1, "failed", None, Some(&code), true);
@@ -427,6 +449,9 @@ pub fn install(s: &AppState, req: &Req) -> HResult {
             || g.update.staged.as_ref().is_none_or(|st| st.1 != b.sha256)
         {
             return Err(not_found("no verified package with this sha256"));
+        }
+        if !g.update.armed {
+            return Err(not_armed());
         }
         if g.mock.pending_moments() > 0 {
             return Err(ApiError::new(409, "busy", "an event clip is being written"));
