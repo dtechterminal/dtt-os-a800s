@@ -299,7 +299,6 @@ enum WindowKind {
 struct Window {
     from_us: u64,
     to_us: u64,
-    code: &'static str,
     reason: String,
     kind: WindowKind,
     clip_ids: BTreeSet<String>,
@@ -1057,9 +1056,9 @@ impl Engine {
             .windows
             .iter()
             .filter(|w| w.to_us >= pts)
-            .min_by_key(|w| if w.code == "EV" { 0 } else { 1 });
+            .min_by_key(|w| matches!(w.kind, WindowKind::Moment(_)));
         let (category, type_code, reason) = match (covering, self.parking) {
-            (Some(w), _) => (Category::Event, w.code.to_owned(), Some(w.reason.clone())),
+            (Some(w), _) => (Category::Event, "EV".to_owned(), Some(w.reason.clone())),
             (None, true) => (Category::Parking, "PA".to_owned(), None),
             (None, false) => (Category::Normal, "NO".to_owned(), None),
         };
@@ -1364,7 +1363,6 @@ impl Engine {
         self.add_window(Window {
             from_us: i.at_us.saturating_sub(pre),
             to_us: i.at_us + post,
-            code: "EV",
             reason: reason.into(),
             kind: WindowKind::Impact(i),
             clip_ids: BTreeSet::new(),
@@ -1379,7 +1377,7 @@ impl Engine {
             .map(|s| s.index)
             .collect();
         for idx in hits {
-            if let Some(id) = self.protect(idx, w.code, &w.reason) {
+            if let Some(id) = self.protect(idx, &w.reason) {
                 w.clip_ids.insert(id);
             }
         }
@@ -1431,9 +1429,12 @@ impl Engine {
         }
     }
 
-    /// Moves a set into `Event` with `code` and starts hashing its main files. Returns the
-    /// new clip id. A set already in `Event` keeps its code (API.md §9.1).
-    fn protect(&mut self, index: u32, code: &str, reason: &str) -> Option<String> {
+    /// Moves a set into `Event` as `EV` and starts hashing its main files. Returns the new clip
+    /// id. Marked moments are `EV` on the card too, as cardv's locked clips: stock cardv counts
+    /// only its own prefixes as recordings, so an `MK` file would be one of its "other files"
+    /// (CAMERA-ISSUES R16). `reason` (`gsensor`, `parking`, `marked`) goes into the manifest
+    /// and the activity log. A set already in `Event` keeps its reason (API.md §9.1).
+    fn protect(&mut self, index: u32, reason: &str) -> Option<String> {
         let set = self.sets.iter().find(|s| s.index == index)?.clone();
         if set.protected() {
             return Some(set.id());
@@ -1441,7 +1442,7 @@ impl Engine {
         let old_id = set.id();
         let mut new = set.clone();
         new.category = Category::Event;
-        new.type_code = code.to_owned();
+        new.type_code = "EV".to_owned();
         new.reason = Some(reason.to_owned());
         let new_base = new.base();
         let root = self.cfg.sd_root.clone();
@@ -1986,7 +1987,6 @@ impl Engine {
                 self.add_window(Window {
                     from_us: mono_at.saturating_sub(u64::from(pre_s) * 1_000_000),
                     to_us: mono_at + u64::from(post_s) * 1_000_000,
-                    code: "MK",
                     reason: "marked".into(),
                     kind: WindowKind::Moment(id),
                     clip_ids: BTreeSet::new(),

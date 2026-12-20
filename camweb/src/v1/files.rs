@@ -176,6 +176,23 @@ fn manifest_exists(sd: &Path, cat: Category, name: &str) -> bool {
     ClipName::parse(name).is_ok_and(|c| sd.join(c.manifest_paths(cat).0).exists())
 }
 
+/// The `reason` of a protected clip file (`gsensor`, `parking`, `manual`, `marked`) from its
+/// Incident manifest, or from the header line of the manifest journal (`.manifest.partial`)
+/// while the clip is still written. Marked moments are `EV` files on the card, as the stock
+/// recorder's own locked clips, so the reason is what tells them apart (API.md §9.1).
+fn saved_reason(sd: &Path, cat: Category, name: &str) -> Option<String> {
+    let manifest = sd.join(ClipName::parse(name).ok()?.manifest_paths(cat).0);
+    let text = std::fs::read_to_string(&manifest).ok().or_else(|| {
+        let journal = std::fs::read_to_string(manifest.with_extension("partial")).ok()?;
+        journal.lines().next().map(str::to_owned)
+    })?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v.get("reason")?
+        .as_str()
+        .filter(|r| matches!(*r, "gsensor" | "parking" | "manual" | "marked"))
+        .map(str::to_owned)
+}
+
 fn clip_json(v1: &V1, sd: &Path, c: &Clip, recording: bool) -> Value {
     let mut files = Vec::new();
     let mut hashed = false;
@@ -206,9 +223,16 @@ fn clip_json(v1: &V1, sd: &Path, c: &Clip, recording: bool) -> Value {
     }
     let tc = c.name.type_code.as_str();
     let reason = match tc {
-        "MK" => Some("marked"),
-        // Only recorderd knows why an EV clip was saved; the stock recorder does not say.
-        "EV" if v1.has("moments") => Some("gsensor"),
+        // Written by an earlier recorderd; marked moments are `EV` now (CAMERA-ISSUES R16).
+        "MK" => Some("marked".to_owned()),
+        // Why an EV clip was saved is in its manifest (or, while it is written, the journal),
+        // which only recorderd (and the mock) write; the stock recorder does not say.
+        "EV" if v1.has("moments") => Some(
+            c.files
+                .iter()
+                .find_map(|(_, n)| saved_reason(sd, c.category, n))
+                .unwrap_or_else(|| "gsensor".to_owned()),
+        ),
         _ => None,
     };
     let mut o = json!({
@@ -806,4 +830,50 @@ pub fn gps_points(s: &AppState, req: &Req) -> HResult {
 /// Folder of a camera's recordings in a category (helper for mock mode).
 pub fn camera_dir(sd: &Path, cat: Category, kind: FolderKind, cam: Camera) -> PathBuf {
     sd.join(cat.folder()).join(camera_folder(kind, cam))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Marked moments are `EV` files; the reason comes from the manifest, or from the journal
+    /// header while the clip is written (CAMERA-ISSUES R16).
+    #[test]
+    fn saved_reason_from_the_manifest_or_the_journal() {
+        let sd = std::env::temp_dir().join(format!("camweb-reason-{}", std::process::id()));
+        let h = sd.join("Event/.h_Front");
+        std::fs::create_dir_all(&h).unwrap();
+        let name = "EV20261220-090000-000007F.mp4";
+        // Nothing yet.
+        assert_eq!(saved_reason(&sd, Category::Event, name), None);
+        // Being written: the journal's header line (fragment lines follow).
+        std::fs::write(
+            h.join(format!("{name}.manifest.partial")),
+            "{\"v\":1,\"clip_id\":\"Event/EV20261220-090000-000007\",\"reason\":\"marked\"}\n\
+             {\"i\":0,\"sha256\":\"00\"}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            saved_reason(&sd, Category::Event, name).as_deref(),
+            Some("marked")
+        );
+        // Signed: the manifest wins.
+        std::fs::write(
+            h.join(format!("{name}.manifest.json")),
+            "{\n \"reason\": \"parking\"\n}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            saved_reason(&sd, Category::Event, name).as_deref(),
+            Some("parking")
+        );
+        // An unknown reason is not reported.
+        std::fs::write(
+            h.join(format!("{name}.manifest.json")),
+            "{\"reason\":\"x\"}",
+        )
+        .unwrap();
+        assert_eq!(saved_reason(&sd, Category::Event, name), None);
+        let _ = std::fs::remove_dir_all(&sd);
+    }
 }

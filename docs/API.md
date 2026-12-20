@@ -505,7 +505,7 @@ SD root `/mnt/mmc`. Folders are `Normal`, `Event`, `Parking`, `Lapse` and `Photo
 Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 - The shape is camweb's `fileNameRe`, except that the camera letter is restricted to `F` (front) or `B` (rear) and the date and time must be a real calendar instant.
 - Extensions: `mp4|MP4|jpg|JPG|ts|TS`.
-- Type codes: `NO` Normal, `EV` Event, `PA` Parking, `TL` Lapse, `PH` Photo, `MK` marked (new, §9.1). An unknown type is still valid, with category `null`, and the folder decides.
+- Type codes: `NO` Normal, `EV` Event, `PA` Parking, `TL` Lapse, `PH` Photo. Marked moments are `EV` clips with `reason` `marked` (§9.1); `MK` (marked) may still appear on cards written by an earlier recorderd. An unknown type is still valid, with category `null`, and the folder decides.
 - `clip_id` = `<Category>/<name without camera letter and extension>`, e.g. `Normal/NO20261217-101500-000101`. It groups the front and rear files of one clip.
 - `path` = `<Category>/<Front|Back|.s_Front|…>/<name>`, as in the Go camweb today.
 
@@ -623,7 +623,7 @@ Readers skip unknown objects and malformed lines (a power cut can cut the last o
 
 → 202 `{"moment_id": 7, "clip_ids_pending": true}`
 
-- The recorder protects every clip that overlaps `[at−pre_s, at+post_s]`. It moves them into `Event` with type code `MK` (Q5) and hashes them (§9.3).
+- The recorder protects every clip that overlaps `[at−pre_s, at+post_s]`. It moves them into `Event` with type code `EV`, as the stock recorder's locked clips, and hashes them (§9.3). The manifest and the files listing say `reason: "marked"` (Q5). A clip that is already an Event keeps its reason. Clip ids are final once moved: `moment_marked` and `GET /moments` name the `Event/EV…` ids.
 - When the post window has been written, the event `moment_marked` lists the final `clip_ids`.
 - A clip that is already an event stays `EV`.
 - `GET /api/v1/moments` lists them, newest first.
@@ -634,7 +634,7 @@ Readers skip unknown objects and malformed lines (a power cut can cut the last o
 
 - The clip moves back to `Normal`, its type code becomes `NO`, it loses protection (so the loop may overwrite it), and its hash manifests are deleted.
 - The event is recorded in history. There is no other effect in v1. In particular, nothing is sent anywhere.
-- Applies to `EV` and `MK` clips. Otherwise the entry fails with `invalid_value`.
+- Applies to `EV` clips (impacts and marked moments; also `MK` from an earlier recorderd). Otherwise the entry fails with `invalid_value`.
 
 ### 9.3 Incident pack: per-fragment hashes
 
@@ -912,7 +912,7 @@ Decided 18 Dec 2026 under the owner's blanket approval, taking each recommendati
 | Q2 Browser sign-in | Code-based session cookie (§4.6). Web UI on home Wi-Fi: off by default, setting `web_on_home_wifi`. |
 | Q3 Passphrase for browsers | Yes, a *Wi-Fi details* screen on the camera display, plus *Share* in the app. |
 | Q4 PAKE crate | `spake2` 0.4.0 now. Move to 0.5 when it ships, and measure the duplicate-dependency size on ARMv7 in Phase 1. |
-| Q5 Marked clips | New type code `MK` in the `Event` folder. |
+| Q5 Marked clips | `EV` in the `Event` folder with `reason` `marked` (manifest, files listing, activity log). Decided 20 Dec 2026, replacing the `MK` type code: stock cardv counts only its own prefixes as recordings and refuses a card with more than 500 MB of other files (CAMERA-ISSUES R16). |
 | Q6 Device key | Per-camera Ed25519 key, regenerated on factory reset. Old packs verify with the key stored in them. |
 | Q7 Rear live stream | Rear live uses the rear 1080p stream until Phase 2 measures whether the VENC has room for a low-resolution rear stream, then `recorderd` adds one if it does. Front live stays low-res only. |
 | Q9 Phase 1 clock | The system clock keeps local time in both boot types (stock `cardv` needs it, and a camera switches between them), and camweb and `recorderd` convert with the offset (A49). Moving it to UTC waits until `cardv` is gone (Phase 2). |

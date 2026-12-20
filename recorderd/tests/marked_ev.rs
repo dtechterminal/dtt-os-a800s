@@ -1,0 +1,124 @@
+//! CAMERA-ISSUES R16: a marked moment's clips go to `Event` as `EV`, as stock cardv's locked
+//! clips. cardv counts only its own prefixes (`NO`, `EV`, `PA`, `PH`, `LA`) as recordings, so
+//! `MK` files would count as "other files" and cardv would refuse the card. "marked" stays in
+//! the manifest, the activity log and the moments list; clip ids stay what `moment_marked`
+//! announced; the loop never deletes them.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::tempdir;
+use dtt_core::events::EventKind;
+use recorderd::engine::{Command, Engine, Push};
+use recorderd::runner::{Hook, SimOptions, queue, run_merged};
+use serde_json::Value;
+
+fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+#[test]
+fn a_marked_moment_is_an_ev_set_with_reason_marked() {
+    let dir = tempdir("marked-ev");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(130);
+    // An impact in set 1 (0–60 s); the mark at 70 s covers set 2 (60–120 s).
+    spec.impacts = vec![(30_000_000, 3.0)];
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let events = engine.bus.subscribe();
+    let hooks: Vec<Hook> = vec![(
+        70_000_000,
+        Box::new(|e: &mut Engine| {
+            let r = e.command(Command::Mark {
+                at: None,
+                pre_s: 5,
+                post_s: 10,
+                by: Some("owner".into()),
+            });
+            assert_eq!(r["ok"], true, "{r}");
+        }),
+    )];
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let moments = engine.command(Command::Moments);
+    engine.shutdown();
+
+    let marked = "Event/EV20261218-090100-000002";
+    // moment_marked names the EV set.
+    let mut announced = None;
+    for p in events.try_iter() {
+        if let Push::Event(EventKind::MomentMarked { clip_ids, .. }) = p {
+            announced = Some(clip_ids);
+        }
+    }
+    assert_eq!(announced.as_deref(), Some(&[marked.to_owned()][..]));
+    // The moments list says the same (stable ids), saved.
+    let items = moments["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "{moments}");
+    assert_eq!(items[0]["state"], "saved");
+    assert_eq!(items[0]["clip_ids"], serde_json::json!([marked]));
+
+    // On the card: EV files with cardv's name shape, no MK file anywhere.
+    let mut files = Vec::new();
+    walk(&sd, &mut files);
+    let rel = |p: &PathBuf| p.strip_prefix(&sd).unwrap().to_string_lossy().into_owned();
+    let all: Vec<String> = files.iter().map(rel).collect();
+    assert!(all.iter().all(|f| !f.contains("/MK")), "{all:?}");
+    for f in [
+        "Event/Front/EV20261218-090100-000002F.mp4",
+        "Event/Back/EV20261218-090100-000002B.mp4",
+        "Event/.s_Front/EV20261218-090100-000002F.mp4",
+    ] {
+        assert!(all.iter().any(|a| a == f), "{f} missing: {all:?}");
+    }
+
+    // The manifests carry the reason: marked for the mark, gsensor for the impact.
+    let reason = |m: &str| -> String {
+        let v: Value = serde_json::from_slice(&std::fs::read(sd.join(m)).unwrap()).unwrap();
+        v["reason"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        reason("Event/.h_Front/EV20261218-090100-000002F.mp4.manifest.json"),
+        "marked"
+    );
+    assert_eq!(
+        reason("Event/.h_Front/EV20261218-090000-000001F.mp4.manifest.json"),
+        "gsensor"
+    );
+
+    // The activity log has the mark and the protection with its reason.
+    let log = std::fs::read_to_string(data.join("activity.jsonl")).unwrap();
+    assert!(log.contains(r#""kind":"mark""#), "{log}");
+    assert!(
+        log.lines().any(|l| l.contains(r#""kind":"protect""#)
+            && l.contains(marked)
+            && l.contains(r#""reason":"marked""#)),
+        "{log}"
+    );
+
+    // The loop never deletes them: protected, not loopable.
+    let sets = recorderd::storage::scan(&sd);
+    let set = sets.iter().find(|s| s.id() == marked).expect("marked set");
+    assert!(!set.loopable());
+    assert!(recorderd::engine::is_protected_type("EV"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

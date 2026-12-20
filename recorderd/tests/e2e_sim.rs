@@ -51,7 +51,7 @@ fn record_impact_mark_not_event() {
             Box::new(|e: &mut Engine| {
                 // The marked set (60–120 s) is closed by now; the owner says it was nothing.
                 let r = e.command(Command::NotEvent {
-                    ids: vec!["Event/MK20261218-090100-000002".into()],
+                    ids: vec!["Event/EV20261218-090100-000002".into()],
                     by: Some("owner".into()),
                 });
                 assert_eq!(r["ok"], true, "{r}");
@@ -108,7 +108,7 @@ fn record_impact_mark_not_event() {
     assert!(
         mp4s(&sd.join("Event"))
             .iter()
-            .all(|p| !p.to_string_lossy().contains("MK"))
+            .all(|p| !p.to_string_lossy().contains("000002"))
     );
 
     // Every clip plays, with video and audio on the front.
@@ -146,7 +146,7 @@ fn record_impact_mark_not_event() {
     assert!(manifests.len() >= 2, "{manifests:?}");
     for m in &manifests {
         assert!(
-            !m.to_string_lossy().contains("MK") && !m.to_string_lossy().contains("/Normal/"),
+            !m.to_string_lossy().contains("000002") && !m.to_string_lossy().contains("/Normal/"),
             "no manifest left for a not-event clip: {}",
             m.display()
         );
