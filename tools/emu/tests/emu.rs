@@ -553,7 +553,7 @@ fn stock_mode_sd_install_disarms_to_70mais_bootcmd() {
     let slot = slot_image(0x3800, 6);
     sd_install(
         &f,
-        &image_with("20261220110000", &slot, &fwpack::bootenv::BootEnv::Stock),
+        &image_with("20261220110000", &slot, &fwpack::bootenv::STOCK),
     );
     let env = UBoot::power_on(&f).unwrap().env;
     assert_eq!(env["bootcmd"], STOCK_BOOTCMD);
@@ -570,6 +570,37 @@ fn stock_mode_sd_install_disarms_to_70mais_bootcmd() {
             confirmed: Slot::A,
             trial: None
         }
+    );
+}
+
+/// `pack --boot-env stock --mma-heap 0x10000000`: U-Boot runs the unquoted `setenv bootargs`,
+/// expands `$(mtdparts)` to the camera's, saves it, and the kernel boots with the new heap.
+#[test]
+fn stock_mode_sd_install_sets_the_media_heap() {
+    let stock = "ubi.mtd=UBI,2048 initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x17E9C000 loglevel=0 $(mtdparts)";
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    let slot = slot_image(0x3800, 6);
+    let a = fwpack::bootenv::heap_bootargs(stock, 0x1000_0000).unwrap();
+    let boot = fwpack::bootenv::BootEnv::Stock { bootargs: Some(a) };
+    sd_install(&f, &image_with("20261221110000", &slot, &boot));
+    let want = format!(
+        "ubi.mtd=UBI,2048 initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000 loglevel=0 {CAMERA}"
+    );
+    let mut u = UBoot::power_on(&f).unwrap();
+    assert_eq!(u.env["bootargs"], want);
+    assert_eq!(u.env["mtdparts"], CAMERA);
+    let bt = u.boot().unwrap().unwrap();
+    assert!(bt.bootargs.starts_with(&want), "{}", bt.bootargs);
+    // And the recovery image with `stock` puts 70mai's size back.
+    let back = fwpack::bootenv::BootEnv::Stock {
+        bootargs: Some(fwpack::bootenv::heap_bootargs(stock, fwpack::bootenv::STOCK_HEAP).unwrap()),
+    };
+    sd_install(&f, &image_with("20261221120000", &slot, &back));
+    let env = UBoot::power_on(&f).unwrap().env;
+    assert_eq!(
+        env["bootargs"],
+        want.replace("sz=0x10000000", "sz=0x17E9C000")
     );
 }
 
