@@ -305,7 +305,10 @@ allow personal and business use, not resale and not flooding; so every phone fet
 and the data goes only to its own camera.
 
 **Refresh** (`NetbusRefresher`, `NetbusWorker`). WorkManager once a day, any network, not on low
-battery. `attribution.json` is asked for with `If-None-Match`; a 304 ends the check (one small
+battery, plus a one-off check at every app start (any network) and one whenever the phone connects
+to a camera with `speedcams` (A46): both fetch only when the phone has no list or its last check is
+20 h old, and not while backing off, so a fresh install has a list within minutes instead of after
+the periodic job's first period (about 18 h). `attribution.json` is asked for with `If-None-Match`; a 304 ends the check (one small
 request a day). Only when it changed are the layer files asked for, also conditionally; new
 copies land in `.part` files and replace the phone's copies only when the whole list was built.
 A failure keeps the old list and backs off 1 h, 2 h, … up to a day (or the server's
@@ -331,7 +334,8 @@ zeros). On 20 Dec 2026: 1,244 cameras by default (2026-12-15-b70ead586583, 27 kB
 
 **Push** (`SpeedcamPush`). On every connect and whenever a new list arrives while connected: `GET
 /speedcams`, and `PUT` the gzipped document only when the versions differ; then the alert voice
-(`PUT /speedcams/voice`) when the camera has none or another one. The `speedcamVoiceAssets` task
+(`PUT /speedcams/voice`) when the camera has none or another one, also while the phone has no list
+yet. The `speedcamVoiceAssets` task
 copies `voice/packs/speedcam-*.dttvoice` (built on the camera side, not in this repo until that
 lands) into the full flavour's `assets/speedcam/` (not `assets/voice/`, which holds the camera's
 language voices); without it the app sends no voice and the camera chimes. Passing errors are retried after 30 s, 2 min and

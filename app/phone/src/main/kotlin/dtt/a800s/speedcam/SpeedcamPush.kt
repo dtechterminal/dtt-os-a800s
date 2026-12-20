@@ -64,8 +64,10 @@ data class CameraSpeedcams(
 /**
  * Keeps the camera's speed-camera list equal to the phone's: on every connect, and whenever a
  * new list arrives while connected, it reads `GET /speedcams` and sends the phone's document only
- * when the versions differ; then the alert voice when the camera has none or another one. A
- * passing problem (busy, pairing, link hiccup) is tried again after 30 s, 2 min and 10 min.
+ * when the versions differ; then the alert voice when the camera has none or another one, also
+ * before the phone has a list. On connect it also asks [LocalSpeedcams.refreshIfDue] for a list
+ * the phone lacks or holds too long. A passing problem (busy, pairing, link hiccup) is tried
+ * again after 30 s, 2 min and 10 min.
  */
 class SpeedcamPush(
     private val repo: CameraRepository,
@@ -85,6 +87,15 @@ class SpeedcamPush(
     enum class Result { NO_LOCAL_LIST, UP_TO_DATE, SENT }
 
     fun start() {
+        // A46: the first netbus fetch used to wait for WorkManager's first daily run (about 18 h
+        // after install). Each connect to a camera that takes a list fetches at once when the
+        // phone has none or it is older than a scheduled check would allow (NetbusPolicy).
+        scope.launch {
+            combine(
+                session.connection.map { it is ConnectionState.Connected }.distinctUntilChanged(),
+                session.features.map { Feature.SPEEDCAMS in it }.distinctUntilChanged(),
+            ) { connected, supported -> connected && supported }.distinctUntilChanged().collect { if (it) local.refreshIfDue() }
+        }
         scope.launch {
             combine(
                 session.connection.map { it is ConnectionState.Connected }.distinctUntilChanged(),
@@ -123,18 +134,23 @@ class SpeedcamPush(
         try {
             val onCamera = repo.speedcams()
             _camera.update { it.copy(read = true, status = onCamera, sentAtMs = sentAt(onCamera)) }
-            val mine = local.current.value ?: return@withLock Result.NO_LOCAL_LIST
-            val result = if (onCamera?.version == mine.version) {
-                Result.UP_TO_DATE
-            } else {
-                val doc = local.document() ?: return@withLock Result.NO_LOCAL_LIST
-                _camera.update { it.copy(sending = true) }
-                val now = repo.putSpeedcams(doc)
-                store?.writeSent(SentRecord(now.version, clock()))
-                _camera.update { it.copy(status = now, sentAtMs = sentAt(now)) }
-                Log.i(TAG, "sent ${now.count} speed cameras (${now.version})")
-                Result.SENT
+            val mine = local.current.value
+            val doc = if (mine == null || onCamera?.version == mine.version) null else local.document()
+            val result = when {
+                mine == null -> Result.NO_LOCAL_LIST
+                onCamera?.version == mine.version -> Result.UP_TO_DATE
+                doc == null -> Result.NO_LOCAL_LIST
+                else -> {
+                    _camera.update { it.copy(sending = true) }
+                    val now = repo.putSpeedcams(doc)
+                    store?.writeSent(SentRecord(now.version, clock()))
+                    _camera.update { it.copy(status = now, sentAtMs = sentAt(now)) }
+                    Log.i(TAG, "sent ${now.count} speed cameras (${now.version})")
+                    Result.SENT
+                }
             }
+            // A46: the voice does not wait for the list. A camera without a pack, or with another
+            // (older) one, gets the app's, so it speaks as soon as a list arrives.
             syncVoice()
             result
         } catch (e: CancellationException) {

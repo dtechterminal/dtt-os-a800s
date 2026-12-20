@@ -57,6 +57,22 @@ class NetbusRefresherTest {
     }
 
     @Test
+    fun refreshIfDueFetchesAMissingOrStaleListOnly() = runTest {
+        // A46: a connect fetches at once when the phone has no list, instead of waiting ~18 h.
+        val rig = Rig(this)
+        val r = rig.refresher()
+        r.refreshIfDue()
+        assertNotNull(r.current.value, "no list yet: fetched")
+        val fetched = rig.server.requests.size
+        rig.now += 2 * hour
+        r.refreshIfDue()
+        assertEquals(fetched, rig.server.requests.size, "a list checked 2 h ago is not asked for again")
+        rig.now += 20 * hour
+        r.refreshIfDue()
+        assertEquals(listOf("attribution.json"), rig.server.names().drop(fetched), "22 h later: one conditional check")
+    }
+
+    @Test
     fun nothingNewIsOneConditionalRequest() = runTest {
         val rig = Rig(this)
         val r = rig.refresher()
