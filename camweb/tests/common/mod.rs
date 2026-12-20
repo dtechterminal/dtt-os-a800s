@@ -155,6 +155,8 @@ pub struct Opts {
     pub perfd: Option<camweb::v1::performance::PerfdCfg>,
     /// The camera screen's settings (`None`: the mock's, in memory).
     pub screen: Option<camweb::v1::screen::Link>,
+    /// dtt-updater's socket and staging (`None`: the simulated updater).
+    pub updater: Option<camweb::v1::updater::UpdaterCfg>,
 }
 
 impl Default for Opts {
@@ -167,6 +169,7 @@ impl Default for Opts {
             recorderd: None,
             perfd: None,
             screen: None,
+            updater: None,
         }
     }
 }
@@ -198,6 +201,9 @@ pub fn test_server_opts(o: Opts) -> TestServer {
     }
     if let Some(l) = o.screen {
         cfg.screen = l;
+    }
+    if let Some(u) = o.updater {
+        cfg.enable_updater(u);
     }
     cfg.display_file = Some(dir.path().join("display.json"));
     // Absent until a test writes it, as on today's camera (see [`TestServer::voice_builtin`]).

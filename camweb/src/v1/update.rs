@@ -1,11 +1,29 @@
 //! Updates (API.md §11): resumable chunked upload, status, cancel and install.
 //!
-//! The package format and its verification belong to the updater, which does not exist yet,
-//! so the feature is absent on the camera (501). Mock mode simulates it so clients can be
-//! developed: a complete package whose SHA-256 matches becomes `verified` (version
-//! `mock-<first 8 hex>`), unless it starts with `dtt-mock-fail:<code>`, which fails with that
-//! code; `install` walks through `installing` and `restarting` back to `idle` with the new
-//! version.
+//! camweb owns upload, resume and the API states; the package format, its verification and
+//! the install belong to `dtt-updater` (updater/README.md), reached through its socket
+//! ([`super::updater`], camweb `-updater-socket`, on demand through the supervisor). Without
+//! it the feature is absent on the camera (501).
+//!
+//! - **Staging.** A package is streamed chunk by chunk to `<sd>/.dtt-update/<sha256>.pkg`, or,
+//!   when the card is missing or has too little room, to `/data/update/<sha256>.pkg`
+//!   (`-update-data-dir`; both are the updater's staging directories). The first chunk
+//!   checks the free space for the whole package (plus 1 MiB) and removes older staged
+//!   packages first; 507 `no_space` when neither place has room.
+//! - **Completion.** camweb checks the SHA-256 of the whole file, then asks the updater to
+//!   `verify` it: `verified` with the manifest's version, or `failed` with the updater's code
+//!   (the file is then removed).
+//! - **Install.** The updater's progress lines become `installing` with `progress_pct`; a slot
+//!   package ends in `restarting` (the updater reboots the camera into the trial slot), a
+//!   service package in `idle` with the new version.
+//! - **Status.** `armed` and `current` come from the updater's `status` (asked when
+//!   `GET /update` comes, at most every 5 s, and before an upload starts); `armed` is left out
+//!   while the updater has not answered.
+//!
+//! Mock mode (no updater configured) simulates it so clients can be developed: a complete
+//! package whose SHA-256 matches becomes `verified` (version `mock-<first 8 hex>`), unless it
+//! starts with `dtt-mock-fail:<code>`, which fails with that code; `install` walks through
+//! `installing` and `restarting` back to `idle` with the new version.
 //!
 //! `armed` (`GET /api/v1/update`): whether this camera can install slot packages, i.e. our
 //! A/B boot script is in its U-Boot environment (`dtt-updater status` `armed`; an SD install of
@@ -16,7 +34,7 @@
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dtt_core::encoding::{hex, is_lower_hex};
 use dtt_core::events::{EventKind, Status, UpdateSection};
@@ -27,6 +45,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
+use super::updater::{self, CallError, UpdaterCfg};
 use super::{V1, ctx_of};
 use crate::logx::log;
 use crate::router::{BoxFut, Params, Req};
@@ -34,8 +53,12 @@ use crate::state::AppState;
 
 /// Largest upload chunk.
 pub const MAX_CHUNK: u64 = 4 << 20;
-/// Largest package (mock).
+/// Largest package.
 pub const MAX_PACKAGE: u64 = 256 << 20;
+/// Room left free besides the package when staging it.
+const SPACE_MARGIN: u64 = 1 << 20;
+/// `GET /update` asks the updater's status at most this often.
+const STATUS_EVERY: Duration = Duration::from_secs(5);
 
 /// Updater state, as `GET /api/v1/update` reports it.
 #[derive(Debug, Clone)]
@@ -51,10 +74,23 @@ pub struct UpdateState {
     pub writing: bool,
     /// Slot packages can be installed (our boot script is in the environment).
     pub armed: bool,
+    /// `armed` is known (always in mock mode; with the updater once it has answered).
+    pub armed_known: bool,
+    /// `(version, counter)` the updater reports (`None`: the mock's, from the prefs).
+    pub current: Option<(String, u64)>,
+    /// When the updater's status was last asked (whether it answered or not).
+    pub asked: Option<Instant>,
 }
 
 impl Default for UpdateState {
     fn default() -> Self {
+        UpdateState::new(false)
+    }
+}
+
+impl UpdateState {
+    /// `real`: the updater answers for `armed` and `current` (mock mode: armed).
+    pub fn new(real: bool) -> Self {
         UpdateState {
             state: "idle".into(),
             upload: None,
@@ -62,7 +98,10 @@ impl Default for UpdateState {
             progress_pct: None,
             code: None,
             writing: false,
-            armed: true,
+            armed: !real,
+            armed_known: !real,
+            current: None,
+            asked: None,
         }
     }
 }
@@ -81,22 +120,107 @@ pub struct Upload {
     pub sha256: String,
     pub size: u64,
     pub received: u64,
+    /// The staged file (`<staging>/<sha256>.pkg`).
+    pub path: PathBuf,
 }
 
-fn staging_dir(v1: &V1) -> Result<PathBuf, ApiError> {
+fn updater_cfg(v1: &V1) -> Option<&UpdaterCfg> {
+    v1.cfg.updater.as_ref()
+}
+
+/// The staging directories in the order they are tried: `update_dir` if set, else the card's
+/// `.dtt-update` (when mounted), then the updater's `/data` staging.
+fn staging_dirs(v1: &V1) -> Vec<PathBuf> {
     if let Some(d) = &v1.cfg.update_dir {
-        return Ok(d.clone());
+        return vec![d.clone()];
     }
-    if !v1.dev.sd_mounted() {
+    let mut v = Vec::new();
+    if v1.dev.sd_mounted() {
+        v.push(v1.dev.sd_root().join(".dtt-update"));
+    }
+    if let Some(d) = updater_cfg(v1).and_then(|c| c.data_staging.clone()) {
+        v.push(d);
+    }
+    v
+}
+
+/// Free bytes where `dir` is (or would be created).
+fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+    let mut d = dir;
+    loop {
+        if d.exists() {
+            return crate::sys::sd_free_bytes(d).ok().map(|(free, _)| free);
+        }
+        d = d.parent()?;
+    }
+}
+
+/// Whether `name` is a staged package (`<64 hex>.pkg`).
+fn is_package_name(name: &str) -> bool {
+    name.strip_suffix(".pkg")
+        .is_some_and(|h| is_lower_hex(h, 64))
+}
+
+/// Removes staged packages other than `keep` from every staging directory (a package left
+/// by an install that rebooted, a cancelled or failed upload).
+fn clean_staged(v1: &V1, keep: Option<&std::path::Path>) {
+    for d in staging_dirs(v1) {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name();
+            if is_package_name(&name.to_string_lossy()) && Some(p.as_path()) != keep {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// Where a new package of `total` bytes is staged: the first staging directory with room.
+fn pick_staging(v1: &V1, sha: &str, total: u64) -> Result<PathBuf, ApiError> {
+    let dirs = staging_dirs(v1);
+    if dirs.is_empty() {
         return Err(
             ApiError::new(503, "sd_missing", "no SD card to stage the package").retry_after(10),
         );
     }
-    Ok(v1.dev.sd_root().join(".dtt-update"))
+    clean_staged(v1, None);
+    let need = total + SPACE_MARGIN;
+    for d in &dirs {
+        // An unknown free space (an odd file system) is tried; the write reports a full one.
+        if free_bytes(d).is_none_or(|f| f >= need) {
+            return Ok(d.join(format!("{sha}.pkg")));
+        }
+    }
+    Err(ApiError::new(
+        507,
+        "no_space",
+        "not enough free space on the SD card or in /data for the package",
+    )
+    .details(json!({"needed_bytes": need})))
 }
 
-fn part_path(v1: &V1, sha: &str) -> Result<PathBuf, ApiError> {
-    Ok(staging_dir(v1)?.join(format!("{sha}.pkg")))
+/// 503 `updater_unavailable`: the updater did not answer (or could not be started).
+fn unavailable(e: &CallError) -> ApiError {
+    log(&format!("update: {e}"));
+    ApiError::new(503, "updater_unavailable", "the updater does not answer").retry_after(10)
+}
+
+/// Asks the updater's status and records `armed` and `current`.
+fn refresh(v1: &V1, cfg: &UpdaterCfg) -> Result<(), CallError> {
+    v1.lock().update.asked = Some(Instant::now());
+    let st = updater::status(cfg)?;
+    let mut g = v1.lock();
+    if let Some(a) = st["armed"].as_bool() {
+        g.update.armed = a;
+        g.update.armed_known = true;
+    }
+    if let Some(v) = st["current"]["version"].as_str() {
+        g.update.current = Some((v.to_owned(), st["current"]["counter"].as_u64().unwrap_or(0)));
+    }
+    Ok(())
 }
 
 fn heat_refusal(v1: &V1) -> Result<(), ApiError> {
@@ -148,13 +272,47 @@ fn set_state(v1: &V1, state: &str, progress: Option<f64>, code: Option<&str>, ev
 pub fn status(s: &AppState, _: &Req) -> HResult {
     let v1 = &s.v1;
     v1.need("update")?;
+    if let Some(cfg) = updater_cfg(v1) {
+        let (busy, due, idle) = {
+            let g = v1.lock();
+            (
+                matches!(
+                    g.update.state.as_str(),
+                    "receiving" | "verifying" | "installing" | "restarting"
+                ) || g.update.writing,
+                g.update.asked.is_none_or(|t| t.elapsed() >= STATUS_EVERY),
+                g.update.upload.is_none() && matches!(g.update.state.as_str(), "idle" | "failed"),
+            )
+        };
+        // The updater serves one request at a time: not while it verifies or installs.
+        if !busy
+            && due
+            && let Err(e) = refresh(v1, cfg)
+        {
+            log(&format!("update: status: {e}"));
+        }
+        if idle {
+            clean_staged(v1, None);
+        }
+    }
     let g = v1.lock();
+    let (version, counter) = match &g.update.current {
+        Some((v, c)) => (v.clone(), *c),
+        None => (
+            g.prefs
+                .os_version
+                .clone()
+                .unwrap_or_else(|| v1.os_version()),
+            g.prefs.update_counter,
+        ),
+    };
     let mut o = json!({
         "state": g.update.state,
-        "current": {"version": g.prefs.os_version.clone().unwrap_or_else(|| v1.os_version()),
-                    "counter": g.prefs.update_counter},
-        "armed": g.update.armed,
+        "current": {"version": version, "counter": counter},
     });
+    if g.update.armed_known {
+        o["armed"] = json!(g.update.armed);
+    }
     if let Some((v, sha)) = &g.update.staged {
         o["staged"] = json!({"version": v, "sha256": sha});
     }
@@ -191,22 +349,34 @@ pub fn cancel(s: &AppState, req: &Req) -> HResult {
     let v1 = &s.v1;
     v1.need("update")?;
     let sha = sha_param(&req.params)?;
-    let found = {
+    let (found, path) = {
         let mut g = v1.lock();
+        if matches!(
+            g.update.state.as_str(),
+            "verifying" | "installing" | "restarting"
+        ) {
+            return Err(ApiError::new(409, "busy", "the updater is busy"));
+        }
         let up = g.update.upload.as_ref().is_some_and(|u| u.sha256 == sha);
         let staged = g.update.staged.as_ref().is_some_and(|st| st.1 == sha);
+        let path = g
+            .update
+            .upload
+            .as_ref()
+            .filter(|u| u.sha256 == sha)
+            .map(|u| u.path.clone());
         if up {
             g.update.upload = None;
         }
         if staged {
             g.update.staged = None;
         }
-        up || staged
+        (up || staged, path)
     };
     if !found {
         return Err(not_found("no upload of this package"));
     }
-    if let Ok(p) = part_path(v1, &sha) {
+    if let Some(p) = path {
         let _ = std::fs::remove_file(p);
     }
     set_state(v1, "idle", None, None, false);
@@ -239,8 +409,48 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
             "" => None,
             v => Some(v.parse().map_err(|_| invalid_value("bad size"))?),
         };
-        let path = part_path(v1, &sha)?;
-        let _writing = {
+        // A new upload: the updater's word on `armed`, and a place with room for it.
+        let mut fresh: Option<PathBuf> = None;
+        if offset == 0 {
+            {
+                let g = v1.lock();
+                if g.update.writing {
+                    return Err(ApiError::new(409, "busy", "another chunk is being written"));
+                }
+                if matches!(
+                    g.update.state.as_str(),
+                    "verifying" | "installing" | "restarting"
+                ) {
+                    return Err(ApiError::new(409, "busy", "the updater is busy"));
+                }
+            }
+            if let Some(cfg) = updater_cfg(v1).cloned() {
+                let st = s.clone();
+                let r = tokio::task::spawn_blocking(move || refresh(&st.v1, &cfg))
+                    .await
+                    .map_err(|_| super::http::internal("internal error"))?;
+                if let Err(e) = r {
+                    return Err(unavailable(&e));
+                }
+            }
+            if !v1.lock().update.armed {
+                return Err(not_armed());
+            }
+            let Some(total) = size else {
+                return Err(invalid_value("size is required with offset=0"));
+            };
+            if total == 0 || total > MAX_PACKAGE {
+                return Err(invalid_value("package size out of range"));
+            }
+            let st = s.clone();
+            let sha2 = sha.clone();
+            fresh = Some(
+                tokio::task::spawn_blocking(move || pick_staging(&st.v1, &sha2, total))
+                    .await
+                    .map_err(|_| super::http::internal("internal error"))??,
+            );
+        }
+        let (path, _writing) = {
             let mut g = v1.lock();
             if g.update.writing {
                 return Err(ApiError::new(409, "busy", "another chunk is being written"));
@@ -252,21 +462,15 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
                 return Err(ApiError::new(409, "busy", "the updater is busy"));
             }
             let cur = g.update.upload.clone().filter(|u| u.sha256 == sha);
-            if offset == 0 && !g.update.armed {
-                return Err(not_armed());
-            }
-            if offset == 0 {
-                let Some(total) = size else {
-                    return Err(invalid_value("size is required with offset=0"));
-                };
-                if total == 0 || total > MAX_PACKAGE {
-                    return Err(invalid_value("package size out of range"));
-                }
+            let path = if let Some(path) = fresh {
                 g.update.upload = Some(Upload {
                     sha256: sha.clone(),
-                    size: total,
+                    size: size.unwrap_or(0),
                     received: 0,
+                    path: path.clone(),
                 });
+                g.update.staged = None;
+                path
             } else {
                 let received = cur.as_ref().map_or(0, |u| u.received);
                 if cur.is_none() || offset != received {
@@ -277,9 +481,10 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
                     )
                     .details(json!({"received_bytes": received})));
                 }
-            }
+                cur.map(|u| u.path).unwrap_or_default()
+            };
             g.update.writing = true;
-            Writing(s.clone())
+            (path, Writing(s.clone()))
         };
         let total = v1.lock().update.upload.as_ref().map_or(0, |u| u.size);
         if offset == 0 {
@@ -379,7 +584,28 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
     })
 }
 
-/// Mock verification of a complete package.
+/// The end of a failed package: the file and the upload are dropped.
+fn fail(v1: &V1, path: &std::path::Path, code: &str) {
+    let _ = std::fs::remove_file(path);
+    {
+        let mut g = v1.lock();
+        g.update.upload = None;
+        g.update.staged = None;
+    }
+    set_state(v1, "failed", None, Some(code), true);
+}
+
+/// The API code for a failed updater call.
+fn call_code(e: &CallError) -> String {
+    match e {
+        CallError::Failed { code, .. } => code.clone(),
+        CallError::Unavailable(_) => "updater_unavailable".into(),
+        CallError::Broken(_) => "io".into(),
+    }
+}
+
+/// Verification of a complete package: its SHA-256 here, then the updater's `verify` (the
+/// mock's rules without an updater).
 fn verify(v1: &V1, path: &std::path::Path, sha: &str) {
     let res = (|| -> std::io::Result<(String, Vec<u8>)> {
         let mut f = std::fs::File::open(path)?;
@@ -399,7 +625,9 @@ fn verify(v1: &V1, path: &std::path::Path, sha: &str) {
         }
         Ok((hex(&h.finalize()), head))
     })();
-    std::thread::sleep(Duration::from_millis(300));
+    if updater_cfg(v1).is_none() {
+        std::thread::sleep(Duration::from_millis(300));
+    }
     let (got, head) = match res {
         Ok(x) => x,
         Err(e) => {
@@ -409,9 +637,21 @@ fn verify(v1: &V1, path: &std::path::Path, sha: &str) {
         }
     };
     if got != sha {
-        let _ = std::fs::remove_file(path);
-        v1.lock().update.upload = None;
-        set_state(v1, "failed", None, Some("bad_hash"), true);
+        fail(v1, path, "bad_hash");
+        return;
+    }
+    if let Some(cfg) = updater_cfg(v1) {
+        match updater::verify(cfg, path) {
+            Ok(r) => {
+                let version = r["version"].as_str().unwrap_or("").to_owned();
+                v1.lock().update.staged = Some((version, sha.to_owned()));
+                set_state(v1, "verified", None, None, true);
+            }
+            Err(e) => {
+                log(&format!("update: verify: {e}"));
+                fail(v1, path, &call_code(&e));
+            }
+        }
         return;
     }
     if let Some(code) = head.strip_prefix(b"dtt-mock-fail:").map(|r| {
@@ -443,7 +683,7 @@ pub fn install(s: &AppState, req: &Req) -> HResult {
     v1.need("update")?;
     heat_refusal(v1)?;
     let b: InstallReq = parse_body(&req.body)?;
-    {
+    let path = {
         let g = v1.lock();
         if g.update.state != "verified"
             || g.update.staged.as_ref().is_none_or(|st| st.1 != b.sha256)
@@ -456,8 +696,19 @@ pub fn install(s: &AppState, req: &Req) -> HResult {
         if g.mock.pending_moments() > 0 {
             return Err(ApiError::new(409, "busy", "an event clip is being written"));
         }
-    }
+        g.update
+            .upload
+            .as_ref()
+            .map(|u| u.path.clone())
+            .unwrap_or_default()
+    };
     let v1 = s.v1.clone();
+    if let Some(cfg) = updater_cfg(&v1).cloned() {
+        // The first progress state before the thread runs: a second install is refused.
+        set_state(&v1, "installing", Some(0.0), None, true);
+        std::thread::spawn(move || install_real(&v1, &cfg, &path));
+        return Ok(json_resp(StatusCode::ACCEPTED, &json!({"ok": true})));
+    }
     std::thread::spawn(move || {
         let v1 = &v1;
         for p in [0.0, 25.0, 50.0, 75.0, 100.0] {
@@ -466,7 +717,7 @@ pub fn install(s: &AppState, req: &Req) -> HResult {
         }
         set_state(v1, "restarting", None, None, true);
         std::thread::sleep(Duration::from_millis(500));
-        let (version, sha) = v1.lock().update.staged.take().unwrap_or_default();
+        let (version, _) = v1.lock().update.staged.take().unwrap_or_default();
         {
             let mut g = v1.lock();
             g.prefs.os_version = Some(version.clone());
@@ -482,11 +733,59 @@ pub fn install(s: &AppState, req: &Req) -> HResult {
             device: Some(dev),
             ..Status::default()
         });
-        if let Ok(p) = part_path(v1, &sha) {
-            let _ = std::fs::remove_file(p);
-        }
+        let _ = std::fs::remove_file(&path);
         log(&format!("mock update installed: {version}"));
         set_state(v1, "idle", None, None, true);
     });
     Ok(json_resp(StatusCode::ACCEPTED, &json!({"ok": true})))
+}
+
+/// The updater's install of the verified package at `path`, its progress as `installing`.
+fn install_real(v1: &V1, cfg: &UpdaterCfg, path: &std::path::Path) {
+    let mut restarting = false;
+    let r = updater::install(cfg, path, &mut |e| match e["state"].as_str() {
+        Some("restarting") => {
+            if !restarting {
+                restarting = true;
+                set_state(v1, "restarting", None, None, true);
+            }
+        }
+        Some("idle") => {}
+        _ => {
+            let pct = e["progress_pct"].as_f64().unwrap_or(0.0);
+            set_state(v1, "installing", Some(pct), None, false);
+        }
+    });
+    match r {
+        // A slot package: the updater reboots the camera into the trial slot now.
+        Ok(v) if v["state"] == "restarting" => {
+            log(&format!(
+                "update: installed into slot {}, the camera restarts",
+                v["trial_slot"].as_str().unwrap_or("?")
+            ));
+            if !restarting {
+                set_state(v1, "restarting", None, None, true);
+            }
+        }
+        Ok(v) => {
+            let _ = std::fs::remove_file(path);
+            {
+                let mut g = v1.lock();
+                g.update.staged = None;
+                g.update.upload = None;
+                g.update.asked = None;
+            }
+            log(&format!("update: installed, restarted {}", v["restarted"]));
+            if let Err(e) = refresh(v1, cfg) {
+                log(&format!("update: status: {e}"));
+            }
+            set_state(v1, "idle", None, None, true);
+        }
+        // The connection ends with the reboot (or a restart of camweb itself).
+        Err(CallError::Broken(_)) if restarting => {}
+        Err(e) => {
+            log(&format!("update: install: {e}"));
+            fail(v1, path, &call_code(&e));
+        }
+    }
 }

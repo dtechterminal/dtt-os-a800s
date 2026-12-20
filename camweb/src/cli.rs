@@ -56,6 +56,15 @@ pub struct Config {
     pub supervisor_socket: String,
     /// The speed-camera directory ("" = /data/speedcams, <data>/speedcams with -mock).
     pub speedcams_dir: String,
+    /// dtt-updater's socket ("" = no updater: the `update` feature is off on the camera,
+    /// simulated with -mock; a path turns it on, API.md §11).
+    pub updater_socket: String,
+    /// The updater runs on demand (services.toml): ask the supervisor (`supervisor_socket`)
+    /// to `start:updater` when its socket does not answer.
+    pub updater_on_demand: bool,
+    /// Staging on /data for update packages when the SD card is missing or full ("" =
+    /// /data/update, "none" = the card only). Used with -updater-socket.
+    pub update_data_dir: String,
     /// The shell's socket for the camera screen's settings ("" = /run/dtt/shell.sock on the
     /// camera, in memory with -mock; "none" = not offered).
     pub shell_socket: String,
@@ -91,13 +100,16 @@ impl Default for Config {
             perfd_on_demand: false,
             supervisor_socket: String::new(),
             speedcams_dir: String::new(),
+            updater_socket: String::new(),
+            updater_on_demand: false,
+            update_data_dir: String::new(),
             shell_socket: String::new(),
         }
     }
 }
 
 /// (name, type, usage, default shown in usage).
-const FLAGS: [(&str, &str, &str, &str); 28] = [
+const FLAGS: [(&str, &str, &str, &str); 31] = [
     (
         "ctl",
         "string",
@@ -237,7 +249,25 @@ const FLAGS: [(&str, &str, &str, &str); 28] = [
     (
         "supervisor-socket",
         "string",
-        "dtt-supervisor's control socket, for -perfd-on-demand (default /run/dtt/supervisor.sock)",
+        "dtt-supervisor's control socket, for -perfd-on-demand and -updater-on-demand (default /run/dtt/supervisor.sock)",
+        "",
+    ),
+    (
+        "update-data-dir",
+        "string",
+        "staging on /data for update packages when the SD card is missing or full, with -updater-socket (default /data/update; none = the card only)",
+        "",
+    ),
+    (
+        "updater-on-demand",
+        "",
+        "the updater runs on demand: ask the supervisor to start it when its socket does not answer (start:updater)",
+        "",
+    ),
+    (
+        "updater-socket",
+        "string",
+        "dtt-updater's socket: verifies and installs uploaded packages (the update feature; default: off on the camera, simulated with -mock)",
         "",
     ),
     (
@@ -372,6 +402,11 @@ pub fn parse(args: &[String]) -> Result<Config, CliError> {
             }
             "supervisor-socket" => c.supervisor_socket = value.clone(),
             "speedcams-dir" => c.speedcams_dir = value.clone(),
+            "updater-socket" => c.updater_socket = value.clone(),
+            "updater-on-demand" => {
+                c.updater_on_demand = parse_bool(&value).ok_or_else(|| invalid("parse error"))?
+            }
+            "update-data-dir" => c.update_data_dir = value.clone(),
             "shell-socket" => c.shell_socket = value.clone(),
             "mock-phase1" => {
                 c.mock_phase1 = parse_bool(&value).ok_or_else(|| invalid("parse error"))?

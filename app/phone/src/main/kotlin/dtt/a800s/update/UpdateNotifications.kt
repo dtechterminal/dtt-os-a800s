@@ -38,6 +38,7 @@ object UpdateWords {
         "wrong_product" -> "The package is for a different camera"
         "no_space" -> "The camera has no room for it"
         "busy" -> "The camera is still confirming an earlier update"
+        "updater_unavailable" -> "The camera's updater didn't answer"
         "unhealthy" -> "The new version didn't come up; the camera kept the old one"
         "not_installed" -> "The camera came back on its old version"
         else -> "The camera couldn't install it"

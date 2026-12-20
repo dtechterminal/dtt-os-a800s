@@ -558,7 +558,8 @@ class Updates(
         fun uploadWords(code: String): String = when (code) {
             ErrorCodes.HEAT -> "The camera is too hot to take the update. It goes when it has cooled."
             "sd_missing" -> "The camera has no SD card to stage the update on."
-            "no_space" -> "The camera's card has no room for the update."
+            "no_space" -> "The camera has no room for the update, on its card or inside."
+            "updater_unavailable" -> "The camera's updater isn't answering. The update goes later."
             ErrorCodes.BUSY -> "The camera is busy. The update goes later."
             ErrorCodes.NOT_ARMED -> SETUP_WORDS
             else -> "Sending to the camera stopped ($code). It carries on when connected."

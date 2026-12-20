@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use super::nvconf::valid_nv_token;
 use super::{DevResult, Device};
@@ -27,6 +27,8 @@ pub struct MockDevice {
     sd: PathBuf,
     /// Simulated clock offset from the host clock (set_clock, clock jumps).
     shift: AtomicI64,
+    /// The card is "in" (tests take it out: [`MockDevice::set_sd_mounted`]).
+    sd_in: AtomicBool,
     inner: Mutex<Inner>,
     rtsp: HashMap<String, String>,
     _servers: Vec<FakeRtspServer>,
@@ -67,6 +69,11 @@ const MOCK_DEFAULTS: &[(&str, &str)] = &[
 ];
 
 impl MockDevice {
+    /// Takes the simulated SD card out (`false`) or puts it back (tests).
+    pub fn set_sd_mounted(&self, mounted: bool) {
+        self.sd_in.store(mounted, Ordering::Relaxed);
+    }
+
     /// Builds the mock camera. `dir` "" means a cached temp directory.
     /// Must be called inside a tokio runtime (it starts the RTSP servers);
     /// populating the SD card runs ffmpeg and blocks.
@@ -106,6 +113,7 @@ impl MockDevice {
         Ok(MockDevice {
             sd,
             shift: AtomicI64::new(0),
+            sd_in: AtomicBool::new(true),
             inner: Mutex::new(Inner {
                 nv: [nv0, nv1],
                 fifo: Vec::new(),
@@ -230,7 +238,7 @@ impl Device for MockDevice {
     }
 
     fn sd_mounted(&self) -> bool {
-        true
+        self.sd_in.load(Ordering::Relaxed)
     }
 
     fn rtsp_url(&self, cam: &str) -> String {

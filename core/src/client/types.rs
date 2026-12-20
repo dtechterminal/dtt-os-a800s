@@ -637,7 +637,7 @@ pub struct UpdateStatus {
     #[serde(default)]
     pub progress_pct: Option<f64>,
     /// Failure code: `bad_hash`, `bad_signature`, `rollback`, `wrong_product`, `no_space`,
-    /// `not_armed`.
+    /// `not_armed`, another of the updater's codes, or `updater_unavailable` (API.md §11).
     #[serde(default)]
     pub code: Option<String>,
     /// Whether the camera can install slot packages (every release package is one): `false`

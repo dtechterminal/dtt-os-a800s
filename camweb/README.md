@@ -34,7 +34,7 @@ has no second implementation of any of it. The old unauthenticated routes (`/api
 | Mark, not an event | `moments`, `files/not-event` | no: `moments`, `not_event` absent, 501 | simulated |
 | Incident hashes | `manifest/{path}` | no: `incident` absent, 501 | signed manifests (all fragments `catch_up`) |
 | Network | `network`, `network/home`, `network/hotspot/rotate` | no: `network` absent, 501 (needs `netd`) | simulated |
-| Update | `update`, `update/package/{sha256}`, `update/install` | no: `update` absent, 501 (needs the updater) | simulated |
+| Update | `update`, `update/package/{sha256}`, `update/install` | with `-updater-socket` (services.toml): upload staged on the card or in `/data/update`, verify and install by `dtt-updater` (`src/v1/updater.rs`, started on demand with `-updater-on-demand`); without it absent, 501 | simulated |
 | Camera screen settings | settings `driving_view` and `driving_keys` (group `Camera screen`, API.md §10.1): validated here, forwarded to the shell's socket (`-shell-socket`, default `/run/dtt/shell.sock`; `none` turns them off), which owns `/data/shell.json` and shows a change at once. While the shell does not answer, `GET` leaves the group out and a `PATCH` naming it is refused (503 `camera_unavailable`) before anything is applied | yes, with cardv or recorderd as the recorder | in memory |
 | Speed cameras | `speedcams` (GET/PUT), `speedcams/voice` (GET/PUT), settings `speedcam_*` (API.md §18) | yes: stored in `/data/speedcams` for speedcamd (speedcam/README.md), with cardv or recorderd as the recorder | yes (`<data>/speedcams`) |
 | Performance, telemetry | `performance/*`, `telemetry/{clip_id}` (API.md §17, §8.7) | with `-perfd-socket /tmp/perfd.sock`: proxied to perfd (perf/README.md); off without it. The camera adds `-perfd-on-demand`: camweb asks the supervisor `start:perfd` (`-supervisor-socket`, default `/run/dtt/supervisor.sock`) when Performance is wanted (an events connection with `?performance=1`, a Performance request in the last minute, or an armed test or lap session) and perfd does not answer, and lets go of perfd otherwise, which then exits when idle. The section reads `inactive` while perfd is stopped that way, `unavailable` only when it did not start within 10 s. Only `performance` is offered then, not `telemetry` (perfd writes sidecars only when it runs while recording) | perfd and a simulated GPS run in-process (off with `-mock-phase1`) |
@@ -224,7 +224,7 @@ before v1, the difference is mostly dtt-core's cryptography) and `dist/autorun_c
 Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-mock`, `-mock-dir`,
 and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
 bundle's address and an allowed `Host`), `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security`,
-`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-perfd-on-demand` and `-supervisor-socket` (perfd started on demand), `-recorderd-live` (live view relays recorderd's API.md §7 frames from its socket instead of remuxing cardv's RTSP stream; for images where recorderd records, docs/RECORDERD-VALIDATION.md G1), `-recorderd` (recorderd is the recorder: see *recorderd as the recorder*), `-ctl-socket`, `-display-file`, `-ctl <command>`
+`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-perfd-on-demand` and `-supervisor-socket` (perfd started on demand), `-updater-socket`, `-updater-on-demand` and `-update-data-dir` (updates through dtt-updater, started on demand; the `/data` staging, default `/data/update`), `-recorderd-live` (live view relays recorderd's API.md §7 frames from its socket instead of remuxing cardv's RTSP stream; for images where recorderd records, docs/RECORDERD-VALIDATION.md G1), `-recorderd` (recorderd is the recorder: see *recorderd as the recorder*), `-ctl-socket`, `-display-file`, `-ctl <command>`
 (send one control command and exit), `-mock-phase1`, `-voice-builtin`, `-shell-socket` (the camera screen's settings, above) and `-speedcams-dir` (default `/data/speedcams` on the camera, `<data>/speedcams` in mock mode). `-password` is gone.
 
 `-features LIST` (real camera only) replaces `hello.features` with a comma-separated subset of
@@ -275,9 +275,10 @@ includes mock mode's in-process fake RTSP server and its test video. The Go-pari
 
 Where API.md left room, camweb does this:
 
-* `network` and `update` are in API.md's Phase 1 example `features`, but Phase 1 has no `netd` and
-  no updater, so the real camera reports them absent (501). Without `network`, *Forget all* cannot
-  rotate the passphrase (logged).
+* `network` is in API.md's Phase 1 example `features`, but Phase 1 has no `netd`, so the real
+  camera reports it absent (501). Without `network`, *Forget all* cannot rotate the passphrase
+  (logged). `update` is offered when camweb runs with `-updater-socket` (the camera's
+  services.toml does).
 * `hello.pairing.state` can also be `closing` (the 3 s after a confirm, 5 s after a denial or
   timeout); the pairing gate (503 `pairing_mode`, `Retry-After` the seconds left) applies while it
   is `open`, waiting for approval or `closing`. While waiting, `hello.pairing` adds `approval` and
@@ -306,7 +307,9 @@ Where API.md left room, camweb does this:
 * `events/history` takes `after` and returns `next_cursor` = the last `history_id` returned.
 * Mock Mark copies the overlapping clips to `Event` as `EV` with a `marked` manifest (the real `recorderd` moves them).
 * The mock updater accepts any package whose SHA-256 matches; a package starting with
-  `dtt-mock-fail:<code>` fails verification with that code, for client testing.
+  `dtt-mock-fail:<code>` fails verification with that code, for client testing. With
+  `-updater-socket` the updater's own codes pass through (`failed.code`), and `armed` is left
+  out of `GET /update` until the updater has answered once.
 * `/api/v1/debug/*` exists only in mock mode and only from loopback; the Phase 1 raw nvconf editor
   of the Go UI is gone.
 

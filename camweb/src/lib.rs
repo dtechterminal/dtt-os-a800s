@@ -130,6 +130,24 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
     if !cfg.recorderd.is_empty() && !cfg.mock {
         v.enable_recorderd(PathBuf::from(&cfg.recorderd));
     }
+    // The updater (API.md §11): on the camera only with its socket; -mock simulates one.
+    if !cfg.updater_socket.is_empty() && cfg.updater_socket != "none" {
+        let sup = cfg.updater_on_demand.then(|| {
+            PathBuf::from(match cfg.supervisor_socket.as_str() {
+                "" => v1::performance::SUPERVISOR_SOCKET,
+                p => p,
+            })
+        });
+        v.enable_updater(v1::updater::UpdaterCfg {
+            socket: PathBuf::from(&cfg.updater_socket),
+            supervisor: sup,
+            data_staging: match cfg.update_data_dir.as_str() {
+                "none" => None,
+                "" => Some(PathBuf::from(v1::updater::DATA_STAGING)),
+                p => Some(PathBuf::from(p)),
+            },
+        });
+    }
     v.hotspot = hotspot::HotspotFlags {
         ssid: cfg.hotspot_ssid.clone(),
         bssid: cfg.hotspot_bssid.clone(),
