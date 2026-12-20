@@ -322,9 +322,12 @@ Each component's own README states its status, how to build and test it, and the
 
 Bug reports, measurements from your own camera and pull requests are welcome.
 
-- **Something wrong?** Open an [issue](https://github.com/dtechterminal/dtt-os-a800s/issues/new/choose).
-  Issue templates (`.github/ISSUE_TEMPLATE/`) and a *Report a problem* screen in the app, which
-  collects the diagnostics described in `docs/DIAGNOSTICS.md`, are on their way.
+- **Something wrong?** In the app, open *Settings › System › Diagnostics › Report a problem*. It
+  collects the app's, Android Auto's and the camera's recent logs, removes GPS positions, Wi-Fi
+  names and passwords, pairing codes and device identifiers, shows you everything before you
+  share it, and opens a prefilled [issue](https://github.com/dtechterminal/dtt-os-a800s/issues/new/choose)
+  (camera, app or Android Auto form). Attach the saved zip to the issue. What is collected and
+  removed: [`docs/DIAGNOSTICS.md`](docs/DIAGNOSTICS.md).
 - **Before you attach anything:** clips, GPS logs and screenshots can show where you live and drive,
   number plates, and your camera's Wi-Fi name. Never post a pairing code or Wi-Fi passphrase.
 - **Code:** each component's README says how to build and test it; CI runs `cargo fmt`, `clippy`,
