@@ -65,6 +65,26 @@ class ConnectionManagerTest {
     }
 
     @Test
+    fun androidAutosLiveAppGetsTheSameGraceAsTheScreens() = runTest {
+        // The live app's pipes close for a moment when it or the full app restarts: the link
+        // stays, so the reopened pipe finds it up instead of joining the camera's Wi-Fi again.
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        rig.manager.want(Want.CAR)
+        advanceTimeBy(100)
+        val joins = rig.link.joins
+        rig.manager.release(Want.CAR)
+        advanceTimeBy(3_000)
+        rig.manager.want(Want.CAR)
+        advanceTimeBy(20_000)
+        assertIs<ConnectionState.Connected>(rig.manager.connection.value)
+        assertEquals(joins, rig.link.joins, "no new join")
+        rig.manager.release(Want.CAR)
+        advanceTimeBy(10_500)
+        assertIs<ConnectionState.Disconnected>(rig.manager.connection.value, "the car session really ended")
+    }
+
+    @Test
     fun anotherReasonKeepsTheLinkUp() = runTest {
         val rig = TestRig(this)
         rig.pairDirectly()

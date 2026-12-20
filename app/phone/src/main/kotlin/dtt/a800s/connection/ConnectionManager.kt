@@ -209,7 +209,7 @@ class ConnectionManager(
         if (wants.isNotEmpty()) return
         releaseJob?.cancel()
         releaseJob = scope.launch {
-            if (reason == Want.UI) delay(releaseGraceMs)
+            if (reason in GRACED) delay(releaseGraceMs)
             synchronized(this@ConnectionManager) { if (wants.isEmpty()) stop() }
         }
     }
@@ -389,6 +389,15 @@ class ConnectionManager(
     }
 
     companion object {
+        /**
+         * Releases that keep the link for [releaseGraceMs]: the app's screens (rotation, quick
+         * switches) and Android Auto's live app, whose pipes close for a moment whenever it
+         * restarts or the full app's process is replaced. Without the grace each of those
+         * dropped the camera's Wi-Fi and the next pipe had to join again (seconds of
+         * "Connecting to the camera…" in the car).
+         */
+        val GRACED = setOf(Want.UI, Want.CAR)
+
         /** API §5.1: 1, 2, 4, 8 s, capped at 15 s. */
         fun backoffMs(attempt: Int): Long = when {
             attempt <= 1 -> 1_000
