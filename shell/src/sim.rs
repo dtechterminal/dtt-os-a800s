@@ -85,6 +85,10 @@ pub struct Fakes {
     pub video: VideoLayout,
     /// recorderd has no display: picture requests (all but `video off`) fail.
     pub no_display: bool,
+    /// Layouts recorderd cannot show yet (`rear`, `front+rear`…): `video` answers
+    /// `unsupported` in recorderd's own error format, as recorderd does for the rear until it
+    /// is traced.
+    pub unsupported: Vec<&'static str>,
     /// Mic state.
     pub mic: bool,
     /// camweb's clip watermark (the DTT OS logo).
@@ -127,6 +131,7 @@ impl Default for Fakes {
             ],
             video: VideoLayout::Off,
             no_display: false,
+            unsupported: Vec::new(),
             mic: true,
             watermark: true,
             powerd: json!({"parking.enabled": true, "parking.delay_s": 300, "parking.max_h": 24,
@@ -354,6 +359,9 @@ impl Fakes {
             }
             (Service::Recorderd, "video") if self.no_display && arg != Some("off") => {
                 json!({"ok": false, "error": "unsupported"})
+            }
+            (Service::Recorderd, "video") if arg.is_some_and(|a| self.unsupported.contains(&a)) => {
+                json!({"error": {"code": "unsupported", "message": "display: not yet traced"}})
             }
             (Service::Recorderd, "video") => {
                 self.video = match arg {

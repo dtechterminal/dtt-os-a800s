@@ -727,6 +727,10 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
             progress_pct: g.update.progress_pct,
         });
     }
+    // GPS (recorderd) may have set the clock: at start and after a clock jump.
+    if v1.rec.is_some() && std::mem::take(&mut v1.lock().clock_check) {
+        v1.learn_gps_clock();
+    }
     // recorderd's own sections (recording, cameras, sd, gps) replace what camweb sampled.
     if let Some(r) = &v1.rec
         && let Some(rs) = super::recorder::status(r)

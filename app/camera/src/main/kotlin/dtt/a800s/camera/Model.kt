@@ -168,6 +168,11 @@ data class DeviceInfo(
     val timeSource: TimeSource,
     val utcOffsetS: Int,
     val epoch: String,
+    /**
+     * The country the phone last gave with the time (ISO 3166-1 alpha-2; the camera's anti-flicker
+     * follows its mains): `""` before any, `null` from a camera that does not take one.
+     */
+    val country: String? = null,
 )
 
 data class Recording(

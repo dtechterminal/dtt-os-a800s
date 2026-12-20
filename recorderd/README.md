@@ -315,7 +315,8 @@ live-stream framing of API.md §7, so camweb forwards live frames unchanged.
 | `settings_get` | – | `schema`, `values` (API.md §11 shapes; ids below) |
 | `settings_patch` | `values`, `by`? | `applied`; all-or-nothing, `unknown_setting`/`invalid_value` with per-id `details` |
 | `action` | `name` (`record_start`, `record_stop`, `photo`, `format_sd`, `reset_settings`: every setting to its default, for camweb's factory reset), `by`? | per action |
-| `time` | `utc_offset_s`, `source`, `by`? | after camweb sets the system clock to local time (API.md §10.3): zone for clip names, source. UTC is the clock minus the offset in that boot (A49) |
+| `time` | `utc_offset_s`, `source`, `by`? | after camweb sets the system clock (UTC) and the zone file (API.md §10.3): zone for clip names and the burn-in, source. The clock is never shifted (CONTRACTS "Camera clock") |
+| `clock` | | `camera_utc`, `camera_valid`, `camera_source`, `gps_utc`?, `camera_minus_gps_ms`?, `gps_sets` (clock sets from GPS in this run; camweb asks at start and after a clock jump) |
 | `activity_verify` | – | the verification report (head, entries, checkpoints) |
 | `heat` | `step` | `step`; normally from powerd, kept for tests and Phase 1 tooling |
 | `video` | `layout` | as in line mode |
@@ -538,7 +539,7 @@ rear never drops below 2 Mbit/s and has no off switch (D18).
 | Picture | `picture_preset` (stock/sharper/night/custom) | live | sets the values below; changing one of them makes it `custom`. No preset changes the 3DNR level |
 | Picture | `sharpness` (default 40), `saturation`, `contrast`, `brightness` (0–100, 50 = the IQ file's own value) | live | scales the ISP IQ tables read after the IQ load (`isp.rs`) |
 | Picture | `denoise_temporal` | restart | VPE 3DNR level (25–50 = cardv's level 1, 70 = 3), set when the front pipeline starts (recorderd's start, or a fault restart). Set live it stopped the front video (Picture quality) |
-| Picture | `ev_comp` (±6 thirds), `anti_flicker`, `ae_max_shutter_us`, `ae_max_gain` | live | AE: EV compensation, flicker, exposure limit |
+| Picture | `ev_comp` (±6 thirds), `anti_flicker` (`off`/`50`/`60`, default `50`; camweb sets it from the phone's country, API.md §10.3), `ae_max_shutter_us`, `ae_max_gain` | live | AE: EV compensation, flicker, exposure limit |
 | Burn-in | `burnin_logo`, `burnin_datetime`, `burnin_speed`, `burnin_gps`, `burnin_background`, `burnin_date_format`, `burnin_time_format`, `burnin_speed_unit` | live | redrawn at the next second |
 | Burn-in | `burnin_performance` (default on) | live | the performance card (below) shows or goes within a second |
 | Recording | `clip_length_s`, `audio` | live (next clip) | |

@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hyper::header::{self, HeaderName};
@@ -329,6 +330,16 @@ pub fn time(r: &Recorder, utc_offset_s: i64, source: &str, who: &str) {
     }
 }
 
+// ------------------------------------------------------------------- clock
+
+/// How often recorderd has set the clock from GPS in this run (`clock` op); `None` when it does
+/// not answer.
+pub fn gps_sets(r: &Recorder) -> Option<u64> {
+    r.call(&json!({"op": "clock"}))
+        .ok()
+        .and_then(|v| v.get("gps_sets").and_then(Value::as_u64))
+}
+
 // ------------------------------------------------------------------- status
 
 /// The status sections recorderd owns (`recording`, `cameras`, `sd`, `gps`), for the sampler.
@@ -402,9 +413,12 @@ pub fn migration_values(
     } {
         m.insert("front_mode".into(), json!(s));
     }
+    // `60HZ` is the stock factory value (cgi_config.bin), set whether or not anyone chose it:
+    // carried over, it put 60 Hz on a camera in India (car test, 20 Dec 2026). Only a change
+    // from it is a choice; otherwise recorderd's 50 Hz stands until the phone gives its country
+    // (super::mains).
     if let Some(s) = match get("Flicker") {
         Some("50HZ") => Some("50"),
-        Some("60HZ") => Some("60"),
         _ => None,
     } {
         m.insert("anti_flicker".into(), json!(s));
@@ -540,21 +554,24 @@ fn stock_settings() -> BTreeMap<String, String> {
 }
 
 /// Runs [`migrate_once`] in the background until it has written its marker (recorderd may
-/// still be starting): every 10 s for 10 min.
-pub fn start_migration(s: &AppState) {
+/// still be starting), then brings the anti-flicker to the phone's country
+/// ([`super::mains::apply`]): every 10 s for 10 min.
+pub fn start_migration(s: &Arc<AppState>) {
     let Some(r) = s.v1.rec.clone() else {
         return;
     };
     let data = s.v1.cfg.data_dir.clone();
-    if migrated(&data) {
-        return;
-    }
+    let s = s.clone();
     std::thread::spawn(move || {
-        let nv = stock_settings();
+        let nv = (!migrated(&data)).then(stock_settings);
         let watermark = super::watermark::is_on(&data);
         for _ in 0..60 {
-            migrate_once(&r, &data, &nv, Some(watermark));
-            if migrated(&data) {
+            if let Some(nv) = &nv
+                && !migrated(&data)
+            {
+                migrate_once(&r, &data, nv, Some(watermark));
+            }
+            if migrated(&data) && super::mains::apply(&s) {
                 return;
             }
             std::thread::sleep(Duration::from_secs(10));

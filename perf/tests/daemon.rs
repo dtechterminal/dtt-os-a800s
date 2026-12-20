@@ -41,6 +41,7 @@ impl Rig {
             accel: false,
             sidecars: true,
             clock_offset_s: 0,
+            zone_file: None,
             receiver: None,
             clock: Some(clock.clone()),
             settings: Some(dir.join("perfd.json")),

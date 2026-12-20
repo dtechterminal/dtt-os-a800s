@@ -134,7 +134,7 @@ The owner builds one read-only squashfs on their own computer from their own fir
 
 - what cardv needs of the stock `customer` partition, at the stock paths: kernel modules, `wifi/nvconf` and its settings stores, and the Wi-Fi driver. The stock UI, sounds, voice prompts, hotspot programs and debug tools are left out (tools/fwpack/README.md)
 - `/customer/.vendor/lib`: the stock rootfs `/lib` (glibc, vendor libraries)
-- `/customer/.vendor/bootconfig`: the stock `/bootconfig` (modules, ISP files, encoder firmware, `cardv`), without the ADAS data (not used). The seven "70mai" clip watermark bitmaps are links into `/run/dtt/watermark`, which `/usr/sbin/dtt-watermark` points at the DTT OS logo (`/usr/share/dtt/watermark/dtt`, the default) or at blank bitmaps (`off`) before each cardv start, from camweb's `watermark` setting (docs/API.md §10.1)
+- `/customer/.vendor/bootconfig`: the stock `/bootconfig` (modules, ISP files, encoder firmware, `cardv`), without the ADAS data (not used). The seven "70mai" clip watermark bitmaps are links into `/run/dtt/watermark`, which `/usr/sbin/dtt-watermark` points at the DTT OS logo (`/usr/share/dtt/watermark/dtt`, the default) or at blank bitmaps (`off`) before each cardv start, from camweb's `watermark` setting (docs/API.md §10.1); the same script exports the camera's zone as `TZ` for cardv (docs/CONTRACTS.md "Camera clock": the system clock holds UTC, and cardv names and stamps its clips with glibc `localtime()`, read once per cardv start)
 - `/customer/.vendor/bin/lfs`: the stock littlefs FUSE program; `bringup.sh` mounts MISC (`/dev/mtdblock10`) at `/misc` with it, as stock rcS does, because cardv reads `/misc/config.ini` and the factory test files there
 - `/customer/.vendor/bringup.sh`: the module loading and device setup from the stock `demo.sh`, without starting anything that listens on the network
 - `/customer/.vendor/wifi-driver.sh`: the driver loading from `checkModule()` in the stock `/customer/wifi/ApkAp.sh`
@@ -206,7 +206,7 @@ Reading it: power off, take the card out, read `dtt-log/boot-*.txt` on a compute
 
 ## Recorder switch
 
-Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv records unless `/data/recorder` says `recorder=recorderd`; dtt-supervisor then runs `/etc/dtt/services-recorderd.toml` instead of `services.toml` for that boot (supervisor/README.md "Recorder switch": the attempts count, the fall-back to cardv after 2 boots in a row in which recorderd did not settle, and why anything unexpected means cardv). No camera has the file today, so nothing changes until someone writes it.
+Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv records unless `/data/recorder` says `recorder=recorderd`; dtt-supervisor then runs `/etc/dtt/services-recorderd.toml` instead of `services.toml` for that boot (supervisor/README.md "Recorder switch": the attempts count, the fall-back to cardv after 2 boots in a row in which recorderd did not reach recording or crashed before it settled, and why anything unexpected means cardv). No camera has the file today, so nothing changes until someone writes it.
 
 `post-build.sh` makes `services-recorderd.toml` from the final `services.toml` (lab services included) with `board/a800s/recorder-services`, and checks the result:
 

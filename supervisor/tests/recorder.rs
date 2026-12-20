@@ -198,10 +198,11 @@ fn select_counts_attempts_falls_back_and_clears_once_settled() {
     assert_eq!(w.stable_ms, 120_000);
 
     // Not settled yet: the count stays, and the runtime wakes when it may be.
+    let mut w = w;
     let mut wake = u64::MAX;
-    assert!(!w.check(Some(100_000), 200_000, &mut wake));
+    assert!(!w.check(None, false, 100_000, &mut wake));
+    assert!(!w.check(Some(100_000), false, 200_000, &mut wake));
     assert_eq!(wake, 220_000);
-    assert!(!w.check(None, 200_000, &mut wake));
     assert_eq!(read(&attempts).as_deref(), Some("1\n"));
 
     // The next boot is attempt 2, then cardv until someone removes the count.
@@ -217,7 +218,105 @@ fn select_counts_attempts_falls_back_and_clears_once_settled() {
     std::fs::remove_file(&attempts).unwrap();
     let (_, w) = select(primary.clone());
     let mut wake = u64::MAX;
-    assert!(w.unwrap().check(Some(120_000), 130_000, &mut wake));
+    assert!(w.unwrap().check(Some(120_000), false, 130_000, &mut wake));
+    assert!(read(&attempts).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A switch whose recorderd writes a ready file in `dir`.
+fn switch_with_ready(tag: &str) -> (Config, PathBuf) {
+    let (mut primary, dir) = switch_files(tag, ONCE);
+    primary.supervisor.recorder.as_mut().unwrap().ready = Some(dir.join("recorderd_rec"));
+    std::fs::write(dir.join("recorder"), "recorder=recorderd\n").unwrap();
+    (primary, dir)
+}
+
+/// In the car (20 Dec): two boots cut by power 20-30 s in, with recorderd recording since about
+/// 13 s, used up both attempts and the camera fell back to cardv. Recording clears the count.
+#[test]
+fn power_cuts_after_recording_started_never_fall_back_to_cardv() {
+    let (primary, dir) = switch_with_ready("cuts");
+    let attempts = dir.join("recorder.attempts");
+    let ready = dir.join("recorderd_rec");
+    for boot in 0..5 {
+        let _ = std::fs::remove_file(&ready); // /tmp is new every boot
+        let (c, w) = select(primary.clone());
+        assert_eq!(names(&c), ["recorderd", "camweb"], "boot {boot}");
+        let mut w = w.unwrap();
+        assert_eq!(read(&attempts).as_deref(), Some("1\n"));
+        // Running, not recording yet: the count stays and the ready file is polled.
+        let mut wake = u64::MAX;
+        assert!(!w.check(Some(5_000), false, 5_000, &mut wake));
+        assert_eq!(wake, 6_000);
+        assert_eq!(read(&attempts).as_deref(), Some("1\n"));
+        // Recording at 13 s: the count goes.
+        std::fs::write(&ready, "").unwrap();
+        let mut wake = u64::MAX;
+        assert!(!w.check(Some(13_000), false, 13_000, &mut wake));
+        assert!(read(&attempts).is_none());
+        assert_eq!(wake, 120_000, "only the stable_s deadline is left");
+        // Power cut at 25 s: nothing more runs.
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn boots_that_never_record_still_fall_back_to_cardv() {
+    let (primary, dir) = switch_with_ready("hang");
+    let attempts = dir.join("recorder.attempts");
+    // Boot 1: recorderd hangs before recording, then the power is cut.
+    let (_, w) = select(primary.clone());
+    let mut w = w.unwrap();
+    let mut wake = u64::MAX;
+    assert!(!w.check(Some(30_000), false, 30_000, &mut wake));
+    assert_eq!(read(&attempts).as_deref(), Some("1\n"));
+    // Boot 2: recorderd crashes at start (its service reboots the camera).
+    let (_, w) = select(primary.clone());
+    let mut w = w.unwrap();
+    let mut wake = u64::MAX;
+    assert!(!w.check(Some(1_000), false, 1_000, &mut wake));
+    assert!(w.check(None, false, 2_000, &mut wake));
+    assert_eq!(read(&attempts).as_deref(), Some("2\n"));
+    // Boot 3: cardv.
+    let (c, w) = select(primary.clone());
+    assert_eq!(names(&c), ["cardv"]);
+    assert!(w.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_crash_loop_after_recording_starts_falls_back_to_cardv() {
+    let (primary, dir) = switch_with_ready("loop");
+    let attempts = dir.join("recorder.attempts");
+    let ready = dir.join("recorderd_rec");
+    for n in 1..=2 {
+        let _ = std::fs::remove_file(&ready);
+        let (_, w) = select(primary.clone());
+        let mut w = w.unwrap();
+        assert_eq!(w.attempt, n);
+        std::fs::write(&ready, "").unwrap();
+        let mut wake = u64::MAX;
+        assert!(!w.check(Some(13_000), false, 13_000, &mut wake));
+        assert!(read(&attempts).is_none());
+        // Crashes at 40 s: the count is written back before the reboot.
+        assert!(w.check(None, false, 40_000, &mut wake));
+        assert_eq!(read(&attempts), Some(format!("{n}\n")));
+    }
+    let (c, _) = select(primary.clone());
+    assert_eq!(names(&c), ["cardv"]);
+
+    // A clean shutdown (powerd, ACC off) after recording is no failure; nor is a crash after
+    // stable_s (the next boot tries again, as before).
+    std::fs::remove_file(&attempts).unwrap();
+    let (_, w) = select(primary.clone());
+    let mut w = w.unwrap();
+    let mut wake = u64::MAX;
+    assert!(!w.check(Some(13_000), false, 13_000, &mut wake));
+    assert!(w.check(None, true, 50_000, &mut wake));
+    assert!(read(&attempts).is_none());
+    let (_, w) = select(primary.clone());
+    let mut w = w.unwrap();
+    assert!(w.check(Some(120_000), false, 120_000, &mut wake));
     assert!(read(&attempts).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -254,6 +353,7 @@ fn image_switch_file_runs_recorderd_in_place_of_cardv() {
     assert_eq!(sw.config, Path::new("/etc/dtt/services-recorderd.toml"));
     assert_eq!(sw.service, "recorderd");
     assert_eq!(sw.max_attempts, 2);
+    assert_eq!(sw.ready.as_deref(), Some(Path::new("/tmp/recorderd_rec")));
 
     let out = std::process::Command::new("sh")
         .arg(format!("{os}/recorder-services"))

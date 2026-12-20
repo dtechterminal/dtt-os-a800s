@@ -44,7 +44,7 @@ class TestRig(
     val link = SimulatedCameraLink(fake, joinDelayMs = 0, reportedBssid = bssid ?: { fake.bssid }, associated = associated)
     val store = InMemoryPairingStore()
     val prefs = InMemoryPrefs()
-    val manager = ConnectionManager(fake, link, store, prefs, scope.backgroundScope, clock, { ZONE }, releaseGraceMs = 10_000)
+    val manager = ConnectionManager(fake, link, store, prefs, scope.backgroundScope, clock, { ZONE }, releaseGraceMs = 10_000, country = { "IN" })
 
     /** Pairs directly against the fake (no UI) and tells the manager. */
     suspend fun pairDirectly() {

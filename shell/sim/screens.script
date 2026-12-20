@@ -5,7 +5,7 @@
 
 # Start: the boot screen, then the start check until a key.
 at 0 boot
-at 100 status {"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:19:00Z"},"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"ok","resolution":"1080p"}},"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":48640000000,"write_latency_ms":38},"gps":{"fix":"3d","satellites":9,"speed_mps":0.0},"thermal":{"step":0,"step_name":"normal","soc_c":62.5,"battery_c":41.0,"actions":[]},"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true}},"wifi":{"mode":"hotspot","clients":1,"hotspot":{"ssid":"DTT-A800S-7F2C","state":"up"}}}
+at 100 status {"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:19:00Z"},"cameras":{"front":{"state":"ok","resolution":"3840x2160","fps":30.0},"rear":{"state":"ok","resolution":"1920x1080","fps":30.0}},"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":48640000000,"write_latency_ms":38},"gps":{"fix":"3d","satellites":9,"speed_mps":0.0},"thermal":{"step":0,"step_name":"normal","soc_c":62.5,"battery_c":41.0,"actions":[]},"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true}},"wifi":{"mode":"hotspot","clients":1,"hotspot":{"ssid":"DTT-A800S-7F2C","state":"up"}}}
 at 1500 snap 00-boot
 at 4500 snap 01-start-check
 at 5000 key k1
@@ -40,6 +40,11 @@ at 26000 key k1
 at 26300 snap 10-stopped-photo
 at 27000 event {"kind":"clip_saved","category":"Photo"}
 at 27300 snap 11-stopped-photo-saved
+# The rear viewer in one press: hold PHOTO; any key back to the front.
+at 27500 key k1 1000
+at 28700 snap 12-stopped-rear
+at 29000 key k2
+at 29500 snap 13-stopped-front-again
 
 # The menu and every column.
 at 30000 key k4
@@ -138,7 +143,7 @@ at 77500 key k4
 at 78000 key k4
 at 78500 status {"gps":{"fix":"3d","satellites":9,"speed_mps":13.1}}
 at 80000 snap 52-moving-clock
-at 80500 status {"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"absent"}}}
+at 80500 status {"cameras":{"front":{"state":"ok","resolution":"3840x2160","fps":30.0},"rear":{"state":"absent"}}}
 at 81000 snap 53-moving-clock-no-rear
 at 81100 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":1000,"type":"speed_fixed","limit_kmh":80}}}
 at 81300 snap 53a-moving-clock-speedcam
@@ -151,7 +156,7 @@ at 81420 shell-ctl setting driving_keys shown
 at 81440 snap 54-moving-clock-keys
 at 81450 shell-ctl setting driving_view speed
 at 81470 snap 55-moving-speed-keys
-at 81500 status {"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"ok","resolution":"1080p"}}}
+at 81500 status {"cameras":{"front":{"state":"ok","resolution":"3840x2160","fps":30.0},"rear":{"state":"ok","resolution":"1920x1080","fps":30.0}}}
 at 81550 shell-ctl setting driving_view live
 at 81600 snap 56-moving-live-keys
 at 81650 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":350,"type":"speed_fixed","limit_kmh":60}}}

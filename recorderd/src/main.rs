@@ -6,7 +6,7 @@
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
 //!               [--gsensor /dev/i2c-2|none] [--no-osd] [--perfd-socket PATH|none]
-//!               [--display] [--ready-file PATH]
+//!               [--display] [--ready-file PATH] [--zone-file PATH] [--rtc /dev/rtc0]
 //!               [--lab-restart-front S]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!                                                               (feature `sigmastar`)
@@ -395,7 +395,7 @@ mod camera {
     use recorderd::hal::devices;
     use recorderd::hal::sigmastar::{AiSource, Backend, BackendConfig, audio};
     use recorderd::hal::sim::SystemClock;
-    use recorderd::hal::{AudioSource, Clock, GpsPort, MotionSensor, Storage};
+    use recorderd::hal::{AudioSource, Clock, GpsPort, MotionSensor};
     use recorderd::ipc::{Ctx, Server, StillCache};
     use recorderd::runner::{Sources, queue, run_threads, start_media_feeds};
     use recorderd::storage::CardStorage;
@@ -453,7 +453,11 @@ mod camera {
         // Card recovery is not on the path to the first frame: the engine takes a snapshot of
         // the card (directory listings only) and repairs the clips a cut can have left open on
         // a thread while recording (README "Card recovery"; it cost 1.4–6.8 s here before).
-        let clock: Arc<SystemClock> = Arc::new(SystemClock::default());
+        // The system clock holds UTC; a GPS step writes the RTC too (CONTRACTS "Camera clock").
+        let clock: Arc<SystemClock> = Arc::new(SystemClock::with_rtc(PathBuf::from(
+            a.value("--rtc")
+                .unwrap_or_else(|| recorderd::sys::RTC.into()),
+        )));
         let t0 = Instant::now();
         let backend = Backend::start(bcfg, clock.as_ref())?;
         let bringup_ms = t0.elapsed().as_millis();
@@ -515,6 +519,11 @@ mod camera {
         if let Some(v) = backend.video_out() {
             engine.set_video_out(v);
         }
+        // The zone camweb keeps (clip names, burn-in); recorderd-state.json's copy otherwise.
+        engine.set_zone_file(PathBuf::from(
+            a.value("--zone-file")
+                .unwrap_or_else(|| dtt_core::clock::ZONE_FILE.into()),
+        ));
         // --ready-file: the supervisor's "recording" gate (os/board/a800s/recorder-services).
         if let Some(p) = a.value("--ready-file") {
             let _ = std::fs::remove_file(&p);

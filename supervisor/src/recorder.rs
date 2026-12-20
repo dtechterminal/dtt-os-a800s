@@ -4,11 +4,15 @@
 //! `max_attempts` boots in a row.
 //!
 //! Each boot that picks recorderd counts one attempt in the `attempts` file before any service
-//! starts; once recorderd has run for its `stable_s` the file is removed. So a recorderd that
-//! crashes (its service reboots the camera, `reboot_on_exit`), hangs the board or loses power
-//! before it settles is tried `max_attempts` times, then cardv records until someone removes
-//! the attempts file. Anything unexpected (switch unreadable, the other file missing or
-//! invalid, the count cannot be written) means cardv: the camera must record.
+//! starts. The file is removed as soon as recorderd reports recording (its `ready` file, the
+//! first clip open) or has run for its `stable_s`, whichever comes first, so a power cut after
+//! that (engine start, unplugging) is not a failure. If recorderd then exits on its own before
+//! its `stable_s` (a crash; its service reboots the camera, `reboot_on_exit`), the count is
+//! written back first, so a crash loop after recording starts still ends on cardv. A recorderd
+//! that crashes, hangs the board or loses power before it records is tried `max_attempts` times,
+//! then cardv records until someone removes the attempts file. Anything unexpected (switch
+//! unreadable, the other file missing or invalid, the count cannot be written) means cardv: the
+//! camera must record.
 
 use std::path::{Path, PathBuf};
 
@@ -32,6 +36,10 @@ pub struct Switch {
     /// The service in `config` whose `stable_s` of running clears `attempts`.
     #[serde(default = "default_service")]
     pub service: String,
+    /// The file the service creates once it records (`/tmp/recorderd_rec`, on tmpfs so it is
+    /// new every boot). Seen while the service runs, it clears `attempts` before `stable_s`.
+    #[serde(default)]
+    pub ready: Option<PathBuf>,
 }
 
 fn default_max_attempts() -> u32 {
@@ -76,14 +84,26 @@ pub fn choose(switch: Option<&str>, attempts: Option<&str>, max_attempts: u32) -
     }
 }
 
-/// While recorderd runs: clears the attempts file once the service has settled.
+/// While recorderd runs: clears the attempts file once the service records or has settled, and
+/// counts this boot again if it exits on its own before it settled.
 #[derive(Debug)]
 pub struct Watch {
     pub attempts: PathBuf,
     pub service: String,
     /// The service's `stable_s`, in ms.
     pub stable_ms: u64,
+    /// The service's "recording" file ([`Switch::ready`]).
+    pub ready: Option<PathBuf>,
+    /// This boot's attempt number, as written to `attempts` at start.
+    pub attempt: u32,
+    /// The service has been seen running.
+    seen: bool,
+    /// `attempts` was removed this boot.
+    cleared: bool,
 }
+
+/// How often the watch looks for the ready file while it waits for it (ms).
+const READY_POLL_MS: u64 = 1000;
 
 /// Picks the services file for this boot (see the module docs) and logs why. On recorderd,
 /// the attempt is counted before this returns.
@@ -137,11 +157,7 @@ pub fn select(primary: Config) -> (Config, Option<Watch>) {
         sw.config.display(),
         sw.max_attempts
     );
-    let watch = Watch {
-        attempts: sw.attempts,
-        service: sw.service,
-        stable_ms,
-    };
+    let watch = Watch::new(sw.attempts, sw.service, stable_ms, sw.ready, attempt);
     (alt, Some(watch))
 }
 
@@ -161,29 +177,94 @@ fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 impl Watch {
-    /// Call after every tick: removes the attempts file once the service has run `stable_ms`.
-    /// Returns true when the watch is over. `wake` is lowered to when it may be over.
-    pub fn check(&self, running_for: Option<u64>, now: u64, wake: &mut u64) -> bool {
+    pub fn new(
+        attempts: PathBuf,
+        service: String,
+        stable_ms: u64,
+        ready: Option<PathBuf>,
+        attempt: u32,
+    ) -> Watch {
+        Watch {
+            attempts,
+            service,
+            stable_ms,
+            ready,
+            attempt,
+            seen: false,
+            cleared: false,
+        }
+    }
+
+    /// Call after every tick with how long the service has been running (`None`: not running)
+    /// and whether the supervisor is shutting down. Removes the attempts file once the service
+    /// records (ready file) or has run `stable_ms`; writes this boot's count back if the service
+    /// exits before `stable_ms` other than by a shutdown. Returns true when the watch is over.
+    /// `wake` is lowered to when it next needs a look.
+    pub fn check(
+        &mut self,
+        running_for: Option<u64>,
+        shutting_down: bool,
+        now: u64,
+        wake: &mut u64,
+    ) -> bool {
         match running_for {
-            Some(ms) if ms >= self.stable_ms => {
-                match std::fs::remove_file(&self.attempts) {
-                    Ok(()) => eprintln!(
-                        "dtt-supervisor: recorder switch: {} settled, attempts cleared",
-                        self.service
-                    ),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => eprintln!(
-                        "dtt-supervisor: recorder switch: cannot remove {}: {e}",
-                        self.attempts.display()
-                    ),
-                }
-                true
-            }
             Some(ms) => {
+                self.seen = true;
+                if ms >= self.stable_ms {
+                    if !self.cleared {
+                        self.clear("settled");
+                    }
+                    return true;
+                }
+                if !self.cleared {
+                    if self.ready.as_deref().is_some_and(Path::exists) {
+                        self.clear("records");
+                    } else if self.ready.is_some() {
+                        *wake = (*wake).min(now + READY_POLL_MS);
+                    }
+                }
                 *wake = (*wake).min(now + (self.stable_ms - ms));
                 false
             }
-            None => false,
+            None if self.seen && !shutting_down => {
+                // Exited on its own before it settled (its service reboots the camera). The count
+                // this boot wrote is still there unless it recorded first: then write it back.
+                if self.cleared {
+                    match write_synced(&self.attempts, &format!("{}\n", self.attempt)) {
+                        Ok(()) => eprintln!(
+                            "dtt-supervisor: recorder switch: {} exited before it settled, attempt {} counts",
+                            self.service, self.attempt
+                        ),
+                        Err(e) => eprintln!(
+                            "dtt-supervisor: recorder switch: cannot write {}: {e}",
+                            self.attempts.display()
+                        ),
+                    }
+                }
+                true
+            }
+            None => shutting_down,
+        }
+    }
+
+    fn clear(&mut self, why: &str) {
+        self.cleared = true;
+        match std::fs::remove_file(&self.attempts) {
+            Ok(()) => eprintln!(
+                "dtt-supervisor: recorder switch: {} {why}, attempts cleared",
+                self.service
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => eprintln!(
+                "dtt-supervisor: recorder switch: cannot remove {}: {e}",
+                self.attempts.display()
+            ),
+        }
+        // The removal must survive a power cut right after it.
+        if let Some(d) = self.attempts.parent()
+            && let Ok(f) = std::fs::File::open(d)
+        {
+            let _ = f.sync_all();
         }
     }
 }

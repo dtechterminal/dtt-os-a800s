@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use camweb::v1::recorder::{
@@ -39,6 +40,7 @@ fn schema() -> Value {
         {"id": "gsensor_sensitivity", "type": "enum", "options": [{"value": "off"}, {"value": "low"}, {"value": "mid"}, {"value": "high"}], "apply": "live"},
         {"id": "event_pre_s", "type": "int", "min": 0, "max": 30, "apply": "live"},
         {"id": "speaker_volume", "type": "enum", "options": [{"value": 0}, {"value": 40}, {"value": 70}, {"value": 100}], "apply": "live"},
+        {"id": "anti_flicker", "type": "enum", "options": [{"value": "off"}, {"value": "50"}, {"value": "60"}], "apply": "live"},
     ])
 }
 
@@ -46,6 +48,8 @@ fn schema() -> Value {
 struct FakeRecorderd {
     socket: PathBuf,
     requests: Arc<Mutex<Vec<Value>>>,
+    /// What the `clock` op says: GPS clock sets in this run.
+    gps_sets: Arc<AtomicU64>,
     _dir: TempDir,
 }
 
@@ -55,15 +59,18 @@ fn fake_recorderd() -> FakeRecorderd {
     let listener = UnixListener::bind(&socket).unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let reqs = requests.clone();
+    let gps_sets = Arc::new(AtomicU64::new(0));
+    let sets = gps_sets.clone();
     std::thread::spawn(move || {
         let values = Arc::new(Mutex::new(
             json!({"clip_length_s": 60, "audio": true, "burnin_logo": true,
-                                                "gsensor_sensitivity": "mid", "event_pre_s": 30}),
+                   "gsensor_sensitivity": "mid", "event_pre_s": 30, "anti_flicker": "60"}),
         ));
         for conn in listener.incoming() {
             let Ok(mut c) = conn else { return };
             let reqs = reqs.clone();
             let values = values.clone();
+            let sets = sets.clone();
             std::thread::spawn(move || {
                 while let Some((kind, p)) = read_frame(&mut c) {
                     assert_eq!(kind, 0x10);
@@ -100,6 +107,9 @@ fn fake_recorderd() -> FakeRecorderd {
                             json!({"ok": false, "error": {"code": "file_in_use", "message": "open", "retry_after_s": 30}})
                         }
                         "time" => json!({"ok": true}),
+                        "clock" => json!({"ok": true, "camera_valid": true, "camera_source": "gps",
+                                          "camera_utc": "2026-12-20T14:07:19Z",
+                                          "gps_sets": sets.load(Ordering::SeqCst)}),
                         "status" => {
                             json!({"ok": true, "status": {"recording": {"state": "recording", "mode": "normal"},
                                            "cameras": {"front": {"state": "ok", "resolution": "3840x2160", "fps": 30.0}},
@@ -125,6 +135,7 @@ fn fake_recorderd() -> FakeRecorderd {
     FakeRecorderd {
         socket,
         requests,
+        gps_sets,
         _dir: dir,
     }
 }
@@ -251,6 +262,142 @@ fn api_routes_go_to_recorderd() {
     }
 }
 
+/// recorderd sets the clock from GPS (CONTRACTS "Camera clock"): camweb asks it at start and
+/// after a clock jump, and then reports the clock as valid, from GPS (API.md §10.3).
+#[test]
+fn a_gps_clock_set_by_recorderd_makes_the_time_valid() {
+    let f = fake_recorderd();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let hello = || common::get(ts.addr, "/api/v1/hello").json();
+    // At start: asked, no GPS set yet.
+    let t0 = std::time::Instant::now();
+    while !ops(&f).iter().any(|o| o == "clock") {
+        assert!(
+            t0.elapsed().as_secs() < 10,
+            "camweb never asked: {:?}",
+            ops(&f)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(hello()["time_valid"], false);
+    // recorderd steps the clock: camweb sees the jump, asks, and takes it.
+    f.gps_sets.store(1, Ordering::SeqCst);
+    ts.mock.shift_clock(-19_800);
+    let t0 = std::time::Instant::now();
+    while hello()["time_valid"] != true {
+        assert!(
+            t0.elapsed().as_secs() < 10,
+            "time never valid: {:?}",
+            ops(&f)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let v1 = &ts.state.v1;
+    assert_eq!(v1.lock().prefs.time_source.as_deref(), Some("gps"));
+    // The same count after another jump (the phone set it meanwhile) is not GPS again.
+    v1.lock().prefs.time_source = Some("phone".into());
+    ts.mock.shift_clock(600);
+    let n = ops(&f).iter().filter(|o| *o == "clock").count();
+    let t0 = std::time::Instant::now();
+    while ops(&f).iter().filter(|o| *o == "clock").count() == n {
+        assert!(t0.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(v1.lock().prefs.time_source.as_deref(), Some("phone"));
+}
+
+/// The car test of 20 Dec 2026: 60 Hz anti-flicker in India (the stock `60HZ` carried over).
+/// The stock value is no longer carried over, and the phone's country sets the mains until
+/// someone chooses a value.
+#[test]
+fn the_phones_country_sets_the_anti_flicker_until_someone_chooses() {
+    let mut nv = BTreeMap::new();
+    nv.insert("Camera.Menu.Flicker".to_owned(), "60HZ".to_owned());
+    assert!(migration_values(&nv, None).get("anti_flicker").is_none());
+
+    let f = fake_recorderd();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let p = ts.pair("phone");
+    // A fresh signer per call: each time set rotates the epoch.
+    let s = || ts.signer(&p.kid, p.key);
+    let flicker = || {
+        let r = ts.signed(&s(), "GET", "/api/v1/settings", None, &[]);
+        r.json()["values"]["anti_flicker"].clone()
+    };
+    let now = || {
+        dtt_core::time::format_rfc3339(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64,
+        )
+    };
+    assert_eq!(flicker(), "60");
+    p.client
+        .set_time_in(&now(), 19_800, "phone", Some("in"))
+        .expect("time");
+    assert_eq!(flicker(), "50");
+    let by: Vec<Value> = f
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|q| q["op"] == "settings_patch")
+        .map(|q| q["by"].clone())
+        .collect();
+    assert_eq!(by, vec![json!("camweb:country")]);
+    let st = p.client.status().expect("status");
+    assert_eq!(st.device.unwrap().country.as_deref(), Some("IN"));
+    // Travel to a 60 Hz country; a split one (Japan) leaves it.
+    p.client
+        .set_time_in(&now(), -18_000, "phone", Some("US"))
+        .expect("time");
+    assert_eq!(flicker(), "60");
+    p.client
+        .set_time_in(&now(), 32_400, "phone", Some("JP"))
+        .expect("time");
+    assert_eq!(flicker(), "60");
+    // Not a country code: refused, nothing changed.
+    let r = ts.signed(
+        &s(),
+        "PUT",
+        "/api/v1/time",
+        Some(
+            json!({"utc": now(), "utc_offset_s": 0, "country": "USA"})
+                .to_string()
+                .as_bytes(),
+        ),
+        &[],
+    );
+    assert_eq!(r.status, 400, "{}", r.text());
+    // The same value again is not a choice; another one is, and the country stops setting it.
+    let patch = |v: &str| {
+        let body = json!({"values": {"anti_flicker": v}}).to_string();
+        let r = ts.signed(
+            &s(),
+            "PATCH",
+            "/api/v1/settings",
+            Some(body.as_bytes()),
+            &[],
+        );
+        assert_eq!(r.status, 200, "{}", r.text());
+    };
+    patch("60");
+    assert!(!ts.state.v1.lock().prefs.flicker_by_user);
+    patch("off");
+    assert!(ts.state.v1.lock().prefs.flicker_by_user);
+    p.client
+        .set_time_in(&now(), 19_800, "phone", Some("IN"))
+        .expect("time");
+    assert_eq!(flicker(), "off");
+}
+
 #[test]
 fn recorderd_down_is_a_503() {
     let dir = TempDir::new();
@@ -297,7 +444,7 @@ fn cardv_settings_carry_over_once() {
     assert_eq!(
         Value::Object(kept),
         json!({"clip_length_s": 180, "audio": false, "gsensor_sensitivity": "high",
-               "speaker_volume": 40, "burnin_logo": false})
+               "speaker_volume": 40, "burnin_logo": false, "anti_flicker": "50"})
     );
 
     let f = fake_recorderd();

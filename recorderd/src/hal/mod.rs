@@ -465,11 +465,9 @@ pub trait SoundOut: Send {
     fn play(&mut self, pcm: &[i16], db: i32) -> io::Result<()>;
 }
 
-/// Wall clock. Once camweb has set it, the camera's system clock holds local wall time in both
-/// boot types: stock cardv names and stamps its clips from it as it is, and camweb, the shell
-/// and the stock UI read it that way (API.md §2.2, Q9; CAMERA-ISSUES A49). Until then it holds
-/// the RTC's UTC (U10). UTC is the system clock minus the offset camweb set it with, applied
-/// here once ([`Clock::set_local_offset_s`]).
+/// Wall clock. The system clock holds UTC in every boot type (docs/CONTRACTS.md "Camera
+/// clock"): the RTC's at boot, then whatever the phone (camweb) or GPS (recorderd) set. Local time
+/// is UTC plus the zone file's offset, added only where local time is shown or named.
 pub trait Clock: Send + Sync {
     /// Current monotonic time.
     fn mono_us(&self) -> u64;
@@ -477,13 +475,7 @@ pub trait Clock: Send + Sync {
     fn utc_us_at(&self, mono_us: u64) -> i64;
     /// Whether the wall clock has been set (phone, GPS or NTP).
     fn valid(&self) -> bool;
-    /// Steps the wall clock (GPS discipline). Returns false if not permitted.
+    /// Steps the wall clock so that monotonic `mono_us` is `utc_us` (GPS discipline), and the
+    /// RTC with it. Returns false if not permitted.
     fn set_utc_us(&self, mono_us: u64, utc_us: i64) -> bool;
-    /// The system clock runs this many seconds ahead of UTC (the time-zone offset camweb set it
-    /// with; 0 while it holds the RTC's UTC). Only a clock read from the system applies it.
-    fn set_local_offset_s(&self, _offset_s: i64) {}
-    /// This boot (`/proc/sys/kernel/random/boot_id`): the offset holds until the next boot.
-    fn boot_id(&self) -> Option<String> {
-        None
-    }
 }

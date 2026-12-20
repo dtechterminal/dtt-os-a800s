@@ -444,14 +444,17 @@ impl DttClient {
         Ok(serde_json::Value::Object(applied).to_string())
     }
 
-    /// `PUT /api/v1/time`.
+    /// `PUT /api/v1/time`, with the phone's country when known (the camera's anti-flicker).
     pub fn set_time(
         &self,
         utc: String,
         utc_offset_s: i64,
         source: String,
+        country: Option<String>,
     ) -> Result<client::TimeSet, DttError> {
-        Ok(self.inner.set_time(&utc, utc_offset_s, &source)?)
+        Ok(self
+            .inner
+            .set_time_in(&utc, utc_offset_s, &source, country.as_deref())?)
     }
 
     /// Opens the events socket with the live `performance` frames (API.md §17.2).

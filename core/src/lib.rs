@@ -10,6 +10,8 @@
 //!   code, the sealed bundle and the camera's pairing-window state machine with the button
 //!   approval.
 //! - [`pairing_qr`]: the pairing QR code payload (UI-12).
+//! - [`clock`]: the camera clock convention (UTC system clock, the zone file, GPS steps).
+//! - [`mains`]: the mains frequency by country (the camera's anti-flicker).
 //! - [`media`]: categories, camera folders, clip names, media paths and GPS-log lines.
 //! - [`events`]: event-socket messages, state sections, event kinds, the server's replay ring
 //!   and the client's resume cursor.
@@ -30,9 +32,11 @@
 #![deny(unsafe_code)]
 
 pub mod auth;
+pub mod clock;
 pub mod encoding;
 pub mod events;
 pub mod incident;
+pub mod mains;
 pub mod media;
 pub mod pairing;
 pub mod pairing_qr;
