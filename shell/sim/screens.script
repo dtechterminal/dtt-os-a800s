@@ -143,7 +143,22 @@ at 81000 snap 53-moving-clock-no-rear
 at 81100 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":1000,"type":"speed_fixed","limit_kmh":80}}}
 at 81300 snap 53a-moving-clock-speedcam
 at 81400 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":null}}
+
+# The app's "Buttons while driving: Shown" (camweb forwards it on the shell socket, as here): the
+# key row while moving, every key SAVE. Clock and Speed move up 24 pixels; Speed's note goes to
+# the band. Live: the rear picture above the keys, the speed-camera badge above them too.
+at 81420 shell-ctl setting driving_keys shown
+at 81440 snap 54-moving-clock-keys
+at 81450 shell-ctl setting driving_view speed
+at 81470 snap 55-moving-speed-keys
 at 81500 status {"cameras":{"front":{"state":"ok","resolution":"2160p"},"rear":{"state":"ok","resolution":"1080p"}}}
+at 81550 shell-ctl setting driving_view live
+at 81600 snap 56-moving-live-keys
+at 81650 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":350,"type":"speed_fixed","limit_kmh":60}}}
+at 81700 snap 56a-moving-live-keys-speedcam
+at 81750 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":null}}
+at 81800 shell-ctl setting driving_view clock
+at 81850 shell-ctl setting driving_keys hidden
 
 # Not recording: the hazard tape until a key.
 at 82000 status {"sd":{"state":"error","total_bytes":0,"free_bytes":0},"recording":{"state":"stopped","mode":"normal","audio":true}}

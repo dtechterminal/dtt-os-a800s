@@ -41,7 +41,10 @@ object FakeSettingIds {
     const val SSH = "RemoteLogin"
     const val HEAT_STEP_DOWN = "HeatStepDown"
     const val SCREEN_TIMEOUT = "ScreenTimeout"
-    const val MINIMAL_DRIVING = "MinimalDriving"
+    // The camera screen's own settings (camweb's group "Camera screen", forwarded to the shell, API §10.1).
+    const val DRIVING_VIEW = "driving_view"
+    /** "hidden" (default): no button labels on the camera's screen while moving; "shown": every button reads SAVE. */
+    const val DRIVING_KEYS = "driving_keys"
     const val SPEED_UNIT = "SpeedUnit"
     const val VOICE_MODE = "voice.mode"
     const val VOICE_VOLUME = "voice.volume"
@@ -309,9 +312,16 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         SettingSpec(FakeSettingIds.HOME_SYNC, "Connections", "Home Wi-Fi sync", "Events only → NAS (SMB)", SettingType.BOOL, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.SSH, "Connections", "Remote login (SSH)", "Per-camera key", SettingType.BOOL, apply = ApplyMode.RESTART),
         SettingSpec(FakeSettingIds.HEAT_STEP_DOWN, "Heat", "Step down when hot", "Screen → live view → bitrate and frame rate. The rear camera never turns off", SettingType.BOOL, apply = ApplyMode.LIVE),
-        SettingSpec(FakeSettingIds.SCREEN_TIMEOUT, "Display", "Camera screen timeout", "Any button wakes it", SettingType.ENUM,
+        // camweb's "Camera screen" group, as it sends it (v1/screen.rs); the timeout is the simulator's own.
+        SettingSpec(FakeSettingIds.DRIVING_VIEW, "Camera screen", "Screen while driving",
+            "What the camera's screen shows while the car moves: the road with the time and speed, a large speed, a large clock, or nothing. Any button still saves the moment.",
+            SettingType.ENUM, listOf(SettingOption("live", "Live"), SettingOption("speed", "Speed"), SettingOption("clock", "Clock"), SettingOption("off", "Off")),
+            apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.DRIVING_KEYS, "Camera screen", "Buttons while driving",
+            "Show the button labels on the camera's screen while the car moves. While moving, every button saves the moment.",
+            SettingType.ENUM, listOf(SettingOption("hidden", "Hidden"), SettingOption("shown", "Shown")), apply = ApplyMode.LIVE),
+        SettingSpec(FakeSettingIds.SCREEN_TIMEOUT, "Camera screen", "Camera screen timeout", "Any button wakes it", SettingType.ENUM,
             listOf(SettingOption("30", "30 s"), SettingOption("60", "1 min"), SettingOption("300", "5 min"), SettingOption("0", "Never")), apply = ApplyMode.LIVE),
-        SettingSpec(FakeSettingIds.MINIMAL_DRIVING, "Display", "Minimal driving mode", "Camera display shows only REC", SettingType.BOOL, apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.VOICE_MODE, "Voice", "Voice prompts", "Spoken by the camera's own speaker, never the phone or car", SettingType.ENUM,
             listOf(SettingOption("off", "Off"), SettingOption("important", "Important only"), SettingOption("all", "All")), apply = ApplyMode.LIVE),
         SettingSpec(FakeSettingIds.VOICE_VOLUME, "Voice", "Volume", null, SettingType.INT, min = 0, max = 10, apply = ApplyMode.LIVE),
@@ -342,7 +352,8 @@ class FakeData(val now: Instant, val zone: ZoneId) {
         FakeSettingIds.SSH to "false",
         FakeSettingIds.HEAT_STEP_DOWN to "true",
         FakeSettingIds.SCREEN_TIMEOUT to "60",
-        FakeSettingIds.MINIMAL_DRIVING to "false",
+        FakeSettingIds.DRIVING_VIEW to "live",
+        FakeSettingIds.DRIVING_KEYS to "hidden",
         FakeSettingIds.VOICE_MODE to "important",
         FakeSettingIds.VOICE_VOLUME to "7",
         FakeSettingIds.WATERMARK to "ON",

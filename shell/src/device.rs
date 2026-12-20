@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::os::fd::AsRawFd as _;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -628,6 +628,67 @@ impl Feed {
     }
 }
 
+// ------------------------------------------------------------------ shell socket
+
+/// The shell's own socket (CONTRACTS "shell socket", `src/shell/remote.rs`): camweb forwards
+/// the app's display settings here, so `/data/shell.json` keeps one writer and a change shows
+/// at once. Mode 0660 with the group `dtt-ctl` when it exists: camweb runs in that group, the
+/// shell as root.
+pub struct CtlServer {
+    listener: UnixListener,
+}
+
+/// The group that may use the shell socket (camweb's, services.toml).
+pub const SOCKET_GROUP: &str = "dtt-ctl";
+
+/// The gid of `name` in an `/etc/group` text.
+pub fn group_id(groups: &str, name: &str) -> Option<libc::gid_t> {
+    groups.lines().find_map(|l| {
+        let mut f = l.split(':');
+        (f.next()? == name).then_some(())?;
+        f.nth(1)?.trim().parse().ok()
+    })
+}
+
+impl CtlServer {
+    /// Binds `path` (a stale socket file is replaced).
+    pub fn bind(path: &Path) -> io::Result<CtlServer> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::remove_file(path);
+        let listener = UnixListener::bind(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
+        let groups = std::fs::read_to_string("/etc/group").unwrap_or_default();
+        if let Some(gid) = group_id(&groups, SOCKET_GROUP)
+            && let Ok(c) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        {
+            // SAFETY: chown(2) on the socket file just created; the owner stays.
+            unsafe { libc::chown(c.as_ptr(), libc::uid_t::MAX, gid) };
+        }
+        listener.set_nonblocking(true)?;
+        Ok(CtlServer { listener })
+    }
+
+    fn fd(&self) -> libc::c_int {
+        self.listener.as_raw_fd()
+    }
+
+    /// Answers every waiting connection: one line in (at most 256 bytes, 200 ms), one JSON
+    /// line out. The loop is single-threaded, so a silent client costs at most 200 ms.
+    pub fn serve(&self, shell: &mut Shell, now: Now) {
+        while let Ok((s, _)) = self.listener.accept() {
+            let _ = s.set_nonblocking(false);
+            let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = s.set_write_timeout(Some(Duration::from_millis(200)));
+            let mut line = String::new();
+            if BufReader::new(&s).take(256).read_line(&mut line).is_err() {
+                continue;
+            }
+            let reply = shell.on_ctl(line.trim(), now);
+            let _ = (&s).write_all(format!("{reply}\n").as_bytes());
+        }
+    }
+}
+
 // ------------------------------------------------------------------ loop
 
 /// Paths and options for [`run`].
@@ -655,6 +716,8 @@ pub struct Config {
     pub speedcam: PathBuf,
     /// Settings file.
     pub settings: PathBuf,
+    /// The shell's own socket (the app's display settings through camweb).
+    pub socket: PathBuf,
     /// Frame buffer format.
     pub format: PixelFormat,
 }
@@ -673,6 +736,7 @@ impl Default for Config {
             supervisor: "/run/dtt/supervisor.sock".into(),
             speedcam: "/tmp/speedcam.sock".into(),
             settings: "/data/shell.json".into(),
+            socket: "/tmp/shell.sock".into(),
             format: PixelFormat::Argb4444,
         }
     }
@@ -731,6 +795,10 @@ pub fn run(cfg: Config) -> io::Result<()> {
         .map(|p| Feed::new(p.clone()))
         .collect();
     feeds.push(Feed::live(cfg.perfd.clone()));
+    // Without its socket the screen still works; only the app cannot change its settings.
+    let ctl_server = CtlServer::bind(&cfg.socket)
+        .inspect_err(|e| eprintln!("shell: socket {}: {e}", cfg.socket.display()))
+        .ok();
     let mut df_stamp = None;
     let mut df_check = Instant::now();
     let mut sup_check = Instant::now();
@@ -777,6 +845,13 @@ pub fn run(cfg: Config) -> io::Result<()> {
                 });
             }
         }
+        if let Some(c) = &ctl_server {
+            fds.push(libc::pollfd {
+                fd: c.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
         let t = now(start);
         let wait = shell.next_deadline().saturating_sub(t.mono_ms).min(500) as libc::c_int;
         // SAFETY: `fds` is a live array of pollfd.
@@ -807,6 +882,9 @@ pub fn run(cfg: Config) -> io::Result<()> {
         }
         for f in feeds.iter_mut() {
             f.read(&mut shell, t);
+        }
+        if let Some(c) = &ctl_server {
+            c.serve(&mut shell, t);
         }
         if Instant::now() >= df_check {
             // camweb rewrites the file every second while a window is open.
@@ -907,6 +985,55 @@ mod tests {
         let v = request(&p, "clients").unwrap();
         assert_eq!(v["ok"], true);
         th.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_socket_round_trip() {
+        use crate::sim::{FakeCtl, Fakes, MemDisplay};
+        assert_eq!(
+            group_id("root:x:0:\ndtt-ctl:x:1007:camweb,updater\n", "dtt-ctl"),
+            Some(1007)
+        );
+        assert_eq!(group_id("dtt-ctl-old:x:5:\n", "dtt-ctl"), None);
+        let dir = std::env::temp_dir().join(format!("shell-sock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("shell.sock");
+        std::fs::write(&p, b"stale").unwrap();
+        let server = CtlServer::bind(&p).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o660);
+        }
+        let (d, _panel) = MemDisplay::new(PixelFormat::Argb4444);
+        let fakes = std::rc::Rc::new(std::cell::RefCell::new(Fakes::default()));
+        let mut shell = Shell::new(
+            Box::new(d),
+            Box::new(FakeCtl(fakes)),
+            Settings::default(),
+            None,
+        );
+        // Nobody waiting: returns at once.
+        server.serve(&mut shell, Now::default());
+        let q = p.clone();
+        let th = std::thread::spawn(move || {
+            let a = request(&q, "setting driving_keys shown").unwrap();
+            let b = request(&q, "settings").unwrap();
+            (a, b)
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while !th.is_finished() && Instant::now() < until {
+            server.serve(&mut shell, Now::default());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (a, b) = th.join().unwrap();
+        assert_eq!(a, serde_json::json!({"ok": true}));
+        assert_eq!(b["values"]["driving_keys"], "shown");
+        assert_eq!(
+            shell.settings.driving_keys,
+            crate::model::DrivingKeys::Shown
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

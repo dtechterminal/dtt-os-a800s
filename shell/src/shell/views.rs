@@ -505,44 +505,63 @@ impl Shell {
         }
     }
 
+    /// The key row while moving (`driving_keys` shown): every key saves the moment there
+    /// ([`Shell::home_gesture`]), so each says so.
+    fn moving_keys(&self) -> Option<Keys> {
+        self.moving_keys_shown()
+            .then(|| std::array::from_fn(|_| key("SAVE", Some("this moment"))))
+    }
+
     fn moving_view(&self) -> (Vec<Widget>, Rgba) {
-        let clock = || {
-            dots::clock_view(&dots::ClockView {
-                clock: self.clock_hm(),
-                cams: self.cams(),
-                night: self.night(),
-                note: self.cams_note().or_else(|| self.no_live_note()),
-            })
-        };
         let cam = self.speedcam_distance();
+        // Clock and Speed: a camera ahead takes the note's place and, when shown, the key row's
+        // (both views are full above it; the keys keep saving).
+        let keys = if cam.is_some() {
+            None
+        } else {
+            self.moving_keys()
+        };
         match self.settings.driving_view {
             DrivingView::Live if !self.live_off() => {
+                let keys = self.moving_keys();
+                let rear = match keys {
+                    Some(_) => VideoLayout::FrontRearHigh,
+                    None => VideoLayout::FrontRear,
+                };
+                let over_keys = keys.is_some();
                 let v = dots::LiveView {
                     clock: self.clock_hm(),
                     cams: self.cams(),
                     speed: self.speed_text(),
-                    rear: self.video == Some(VideoLayout::FrontRear) && self.inset_shown(),
+                    rear: self.video == Some(rear) && self.inset_shown(),
+                    keys,
                 };
                 let mut out = dots::live_view(&v);
-                // Bottom left, clear of the rear picture in the corner.
+                // Bottom left, clear of the rear picture in the corner; above the key row
+                // when it shows (the rear picture is then above it on the right).
                 if let Some(d) = cam {
-                    dots::speedcam_badge(&mut out, dots::MARGIN, dots::KEYS_Y, d);
+                    let y = if over_keys {
+                        dots::BADGE_OVER_KEYS_Y
+                    } else {
+                        dots::KEYS_Y
+                    };
+                    dots::speedcam_badge(&mut out, dots::MARGIN, y, d);
                 }
                 (out, Rgba::CLEAR)
             }
             // Heat took the live picture away: the clock instead.
             DrivingView::Live | DrivingView::Clock => {
-                let mut out = if cam.is_some() {
-                    // The badge takes the note's place while a camera is ahead.
-                    dots::clock_view(&dots::ClockView {
-                        clock: self.clock_hm(),
-                        cams: self.cams(),
-                        night: self.night(),
-                        note: None,
-                    })
-                } else {
-                    clock()
-                };
+                let mut out = dots::clock_view(&dots::ClockView {
+                    clock: self.clock_hm(),
+                    cams: self.cams(),
+                    night: self.night(),
+                    note: if cam.is_some() {
+                        None
+                    } else {
+                        self.cams_note().or_else(|| self.no_live_note())
+                    },
+                    keys,
+                });
                 if let Some(d) = cam {
                     centred_badge(&mut out, d);
                 }
@@ -563,6 +582,7 @@ impl Shell {
                     } else {
                         self.cams_note()
                     },
+                    keys,
                 };
                 let mut out = dots::speed_view(&v);
                 if let Some(d) = cam {

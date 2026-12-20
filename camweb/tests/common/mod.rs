@@ -153,6 +153,8 @@ pub struct Opts {
     pub recorderd: Option<PathBuf>,
     /// perfd as configured here instead (the camera's on-demand perfd, for one).
     pub perfd: Option<camweb::v1::performance::PerfdCfg>,
+    /// The camera screen's settings (`None`: the mock's, in memory).
+    pub screen: Option<camweb::v1::screen::Link>,
 }
 
 impl Default for Opts {
@@ -164,6 +166,7 @@ impl Default for Opts {
             performance: None,
             recorderd: None,
             perfd: None,
+            screen: None,
         }
     }
 }
@@ -192,6 +195,9 @@ pub fn test_server_opts(o: Opts) -> TestServer {
     }
     if let Some(p) = o.perfd {
         cfg.enable_performance(p);
+    }
+    if let Some(l) = o.screen {
+        cfg.screen = l;
     }
     cfg.display_file = Some(dir.path().join("display.json"));
     // Absent until a test writes it, as on today's camera (see [`TestServer::voice_builtin`]).
