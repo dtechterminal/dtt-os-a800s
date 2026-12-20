@@ -299,4 +299,59 @@ class FakeCameraRepositoryTest {
         val impact = got.filterIsInstance<CameraUpdate.Event>().map { it.event }.filterIsInstance<CameraEvent.GSensor>().single()
         assertEquals(1.2, impact.gPeak)
     }
+
+    private fun gzip(text: String): ByteArray =
+        ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(text.toByteArray()) } }.toByteArray()
+
+    private fun speedcamDoc(version: String, vararg cams: String) =
+        gzip("""{"format":"dtt-speedcams","v":1,"version":"$version","fetched_at":"2026-12-20T04:00:00Z","sources":[{"name":"netbus.in","licence":"ODbL 1.0","attribution":"© OpenStreetMap contributors","updated":"2026-12-19"}],"cameras":[${cams.joinToString(",")}]}""")
+
+    private fun cam(id: String, lat: Double = 12.97) =
+        """{"id":"$id","lat":$lat,"lon":77.59,"type":"speed_fixed","limit_kmh":60,"bearing_deg":182.0,"bidirectional":false,"layer":"govt","future_field":1}"""
+
+    @Test
+    fun speedcamsAnswerAsApiSection18() = runTest {
+        // The answers SpeedcamPush relies on, as camweb gives them (API §18, camweb/src/v1/speedcams.rs).
+        val cam = FakeCameraRepository(
+            TestFrames, backgroundScope, clock = { now.plusMillis(testScheduler.currentTime) }, zone = ZoneId.of("Asia/Kolkata"),
+            config = FakeCameraRepository.Config(latencyMs = 0, simulateDriving = false, speedcams = null),
+        ).also { it.bind(LinkBinding(networkHandle = 1)) }
+        cam.pair()
+        // §18.1 GET without a list: 404, which the repositories return as null.
+        assertEquals(null, cam.speedcams())
+        // PUT → the summary; unknown fields are ignored.
+        val s = cam.putSpeedcams(speedcamDoc("2026-12-20.1", cam("a"), cam("b", 13.0)))
+        assertEquals("2026-12-20.1", s.version)
+        assertEquals(2, s.count)
+        assertEquals(Instant.parse("2026-12-20T04:00:00Z"), s.fetchedAt)
+        assertEquals("ODbL 1.0", s.sources.single().licence)
+        assertEquals(s, cam.speedcams())
+        // The same version again: 200, nothing new stored.
+        cam.putSpeedcams(speedcamDoc("2026-12-20.1", cam("a"), cam("b", 13.0)))
+        assertEquals(1, cam.speedcamPushes)
+        // A refused list: 400 bad_speedcams with details.reason, and the old list stays.
+        val dup = assertFailsWith<CameraApiException> { cam.putSpeedcams(speedcamDoc("2026-12-20.2", cam("a"), cam("a", 13.0))) }
+        assertEquals(ErrorCodes.BAD_SPEEDCAMS, dup.code)
+        assertEquals(400, dup.httpStatus)
+        assertEquals("duplicate id a", dup.details["reason"])
+        val lat = assertFailsWith<CameraApiException> { cam.putSpeedcams(speedcamDoc("2026-12-20.3", cam("a", 91.0))) }
+        assertEquals("camera 0: lat out of range", lat.details["reason"])
+        val notGzip = assertFailsWith<CameraApiException> { cam.putSpeedcams("{}".toByteArray()) }
+        assertEquals(ErrorCodes.BAD_SPEEDCAMS, notGzip.code)
+        assertEquals("2026-12-20.1", cam.speedcams()!!.version)
+        // §18.2 voice: none yet, 1.5 MiB at most; a pack is taken once.
+        val none = cam.speedcamVoice()
+        assertEquals(null, none.active)
+        assertEquals(1_572_864L, none.maxBytes)
+        val header = """{"v":1,"language":"en","label":"English alerts","clips":[]}""".toByteArray()
+        val pack = "DTTVOX01".toByteArray() + byteArrayOf(header.size.toByte(), 0, 0, 0) + header
+        assertEquals(dtt.a800s.camera.logic.VoicePacks.sha256(pack), cam.installSpeedcamVoice(pack).active!!.id)
+        cam.installSpeedcamVoice(pack)
+        assertEquals(1, cam.speedcamVoiceInstalls)
+        val bad = assertFailsWith<CameraApiException> { cam.installSpeedcamVoice(ByteArray(16)) }
+        assertEquals(ErrorCodes.BAD_VOICE_PACK, bad.code)
+        // Without the feature: 501 not_supported, as camweb answers any absent feature.
+        cam.features = Feature.entries.toSet() - Feature.SPEEDCAMS
+        assertEquals(ErrorCodes.NOT_SUPPORTED, assertFailsWith<CameraApiException> { cam.speedcams() }.code)
+    }
 }
