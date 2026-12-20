@@ -3,7 +3,9 @@ package dtt.a800s
 import android.app.Application
 import android.content.res.Configuration
 import dtt.a800s.connection.AndroidAutoTrigger
+import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Notifications
+import dtt.a800s.diag.AppLog
 import dtt.a800s.diag.ExitReasons
 import dtt.a800s.diag.ProfilingTriggers
 import dtt.a800s.speedcam.NetbusWorker
@@ -13,6 +15,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class DttApp : Application() {
@@ -22,6 +25,7 @@ class DttApp : Application() {
     @OptIn(FlowPreview::class)
     override fun onCreate() {
         super.onCreate()
+        AppLog.init(this, "app ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${BuildConfig.CAMERA_BACKEND}")
         container = AppContainer(this)
         Notifications.createChannels(this)
         AndroidAutoTrigger(this).start()
@@ -42,6 +46,10 @@ class DttApp : Application() {
             ExitReasons.log(ExitReasons.read(this@DttApp))
             ProfilingTriggers.start(this@DttApp, container.profiles)
         }
+        // Report a problem: the link's ups and downs in the app's log (diag/AppLog.kt).
+        container.scope.launch {
+            container.connection.connection.map(::linkLine).distinctUntilChanged().collect { AppLog.i("DttLink", it) }
+        }
         // Keep the widget in step with the connection (Glance sessions end after ~45 s).
         container.scope.launch {
             combine(container.connection.connection, container.connection.state) { c, s ->
@@ -53,5 +61,20 @@ class DttApp : Application() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         container.voice.languageChanged()
+    }
+}
+
+/** One line per link state for the app's log; attempts and reasons, no addresses. */
+internal fun linkLine(s: ConnectionState): String = when (s) {
+    ConnectionState.NotPaired -> "not paired"
+    is ConnectionState.Connecting -> "connecting (attempt ${s.attempt}${s.lastFailure?.let { ", last failure $it" } ?: ""})"
+    is ConnectionState.Connected -> "connected"
+    is ConnectionState.Disconnected -> buildString {
+        append("disconnected")
+        s.problem?.let { append(": ").append(it) }
+        if (s.wifiOff) append(", Wi-Fi off")
+        if (s.hotspotOn) append(", hotspot on")
+        s.joinFailure?.let { append(", join failure ").append(it) }
+        if (!s.retrying) append(", not retrying")
     }
 }

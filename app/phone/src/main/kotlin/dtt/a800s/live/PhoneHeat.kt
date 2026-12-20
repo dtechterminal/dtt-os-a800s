@@ -4,7 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
-import android.util.Log
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -129,7 +129,7 @@ class PhoneHeatMonitor(private val context: Context) {
             return PhoneHeatReading(s, headroom, now)
         }
         val listener = PowerManager.OnThermalStatusChangedListener { s ->
-            Log.i(TAG, "phone thermal status $s")
+            AppLog.i(TAG, "phone thermal status $s")
             status.value = s
         }
         pm.addThermalStatusListener(Runnable::run, listener)

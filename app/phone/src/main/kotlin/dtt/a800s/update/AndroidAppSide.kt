@@ -14,10 +14,10 @@ import android.net.NetworkCapabilities
 import androidx.core.net.toUri
 import android.os.Build
 import android.provider.Settings
-import android.util.Log
 import androidx.core.content.IntentCompat
 import dtt.a800s.BuildConfig
 import dtt.a800s.DttApp
+import dtt.a800s.diag.AppLog
 import java.io.File
 import java.security.MessageDigest
 
@@ -93,7 +93,7 @@ class AndroidAppSide(private val context: Context) : AppSide {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             session.commit(PendingIntent.getBroadcast(context, id, intent, flags).intentSender)
         }
-        Log.i(TAG, "install session $id for ${release.packageName} ${release.versionName}")
+        AppLog.i(TAG, "install session $id for ${release.packageName} ${release.versionName}")
     }
 
     companion object {

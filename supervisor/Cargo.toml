@@ -19,6 +19,9 @@ name = "cardv-wrapper"
 path = "src/bin/cardv-wrapper.rs"
 
 [dependencies]
+# The log store's redaction (supervisor/README.md "Logs"); already in the camera's multi-call
+# binary through camweb.
+dtt-core = { path = "../core" }
 libc = "0.2.191"
 perf = { path = "../perf" }
 serde = { version = "1.0.230", features = ["derive"] }

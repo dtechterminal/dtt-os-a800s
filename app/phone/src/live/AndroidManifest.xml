@@ -45,6 +45,13 @@
         <meta-data
             android:name="androidx.car.app.minCarApiLevel"
             android:value="7" />
+        <!-- This package's log (diag/AppLog.kt), read by the phone app for Report a problem
+             (docs/DIAGNOSTICS.md). Read only; the signature permission keeps other apps out. -->
+        <provider
+            android:name=".diag.LogProvider"
+            android:authorities="dtt.a800s.live.logs"
+            android:exported="true"
+            android:permission="dtt.a800s.permission.LIVE_BRIDGE" />
         <!-- The OK button of a car screen alert (dismisses it). Only our PendingIntent reaches it. -->
         <receiver
             android:name=".car.CarAlertReceiver"

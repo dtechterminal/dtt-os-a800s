@@ -21,7 +21,10 @@ path = "src/main.rs"
 [dependencies]
 base64 = "0.23.1"
 # API v1 protocol logic (signing, pairing, events, media names, manifests): docs/API.md.
-dtt-core = { path = "../core" }
+dtt-core = { path = "../core", features = ["bundle"] }
+# MD5 of recorderd's binary in the diagnostics bundle (lab builds are told apart by it). The
+# RustCrypto crate of the sha2 family, already in the lockfile.
+md5 = { package = "md-5", version = "0.11.0" }
 perf = { path = "../perf" }
 # Gunzips the speed-camera list a phone pushes (PUT /api/v1/speedcams). Pure Rust backend
 # (miniz_oxide), no zlib.

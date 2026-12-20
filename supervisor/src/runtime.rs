@@ -7,12 +7,14 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::caps;
 use crate::config::{Config, ServiceSpec};
 use crate::core::{After, Exit, Spawner, Supervisor, System, Watchdog};
+use crate::journal::Journal;
 
 static PIPE_W: AtomicI32 = AtomicI32::new(-1);
 
@@ -28,6 +30,8 @@ extern "C" fn on_signal(sig: libc::c_int) {
 pub struct RealSpawner {
     passwd: String,
     group: String,
+    /// The log store: each service's stdout and stderr go to it (supervisor/README.md "Logs").
+    journal: Option<Arc<Journal>>,
 }
 
 impl RealSpawner {
@@ -35,7 +39,14 @@ impl RealSpawner {
         RealSpawner {
             passwd: std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
             group: std::fs::read_to_string("/etc/group").unwrap_or_default(),
+            journal: None,
         }
+    }
+
+    /// Services write to the log store instead of the supervisor's own stdout and stderr.
+    pub fn with_journal(mut self, journal: Option<Arc<Journal>>) -> RealSpawner {
+        self.journal = journal;
+        self
     }
 
     fn drop_for(&self, spec: &ServiceSpec) -> Result<caps::Drop, String> {
@@ -92,6 +103,9 @@ impl Spawner for RealSpawner {
         if let Some(d) = &spec.working_dir {
             cmd.current_dir(d);
         }
+        if let Some((out, err)) = self.journal.as_ref().and_then(|j| j.attach(&spec.name)) {
+            cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+        }
         // SAFETY: apply_in_child only makes async-signal-safe syscalls and does not allocate.
         unsafe { cmd.pre_exec(move || caps::apply_in_child(&drop)) };
         let child = cmd.spawn().map_err(|e| format!("{}: {e}", exec[0]))?;
@@ -147,7 +161,7 @@ fn now_ms(start: Instant) -> u64 {
     start.elapsed().as_millis() as u64
 }
 
-fn reap(sup: &mut Supervisor, now: u64) {
+fn reap(sup: &mut Supervisor, now: u64, journal: Option<&Journal>) {
     loop {
         let mut status = 0;
         // SAFETY: waitpid with WNOHANG on any child.
@@ -160,6 +174,12 @@ fn reap(sup: &mut Supervisor, now: u64) {
         } else {
             Exit::Signal(libc::WTERMSIG(status))
         };
+        if exit != Exit::Code(0)
+            && let Some(j) = journal
+        {
+            // A crash: its last lines should reach the store soon.
+            j.urgent();
+        }
         sup.on_exit(pid as u32, exit, now);
     }
 }
@@ -238,8 +258,20 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
             None
         }
     };
+    // The log store first: from here on the supervisor's own messages go to it too.
+    let journal = config
+        .supervisor
+        .log
+        .clone()
+        .and_then(|c| match Journal::start(c, true) {
+            Ok(j) => Some(j),
+            Err(e) => {
+                eprintln!("dtt-supervisor: log store: {e} (services write to the console)");
+                None
+            }
+        });
     let mut wd = DevWatchdog::open(config.supervisor.watchdog.as_deref());
-    let mut sp = RealSpawner::new();
+    let mut sp = RealSpawner::new().with_journal(journal.clone());
     let mut sys = InitSystem;
     let mut sup = Supervisor::new(config, slot, 0);
     let users = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
@@ -249,7 +281,7 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
 
     loop {
         let now = now_ms(start);
-        reap(&mut sup, now);
+        reap(&mut sup, now, journal.as_deref());
         if sup.take_reboot() {
             // The recorder switch counts a recorderd that exited before it settled: written
             // before init is asked to reboot.
@@ -282,6 +314,10 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
                 let _ = writeln!(s, "{}", serde_json::json!({"ok": true, "stopped": true}));
             }
             eprintln!("dtt-supervisor: all services stopped");
+            if let Some(j) = &journal {
+                // At most 5 s: a hung card must not hold up the reboot.
+                j.finish(Duration::from_secs(5));
+            }
             return 0;
         }
         let timeout = next.saturating_sub(now).min(60_000) as i32;

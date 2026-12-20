@@ -241,6 +241,15 @@ interface CameraRepository {
     /** `GET /api/v1/performance/results/{id}/export`: the file's text (CSV or VBO). */
     suspend fun exportPerformanceResult(id: String, format: PerfExport): String = notSupported("performance")
 
+    // ---- §19 Diagnostics ----
+
+    /**
+     * `GET /api/v1/diagnostics?boots=`: the camera's redacted diagnostics bundle, a ZIP
+     * (`dtt-diag-camera-v1`) with the current and [boots] previous boots' logs. Throws `busy`
+     * while another bundle is being made.
+     */
+    suspend fun diagnostics(boots: Int? = null): ByteArray = notSupported("diagnostics")
+
     // ---- §11 Updates ----
 
     suspend fun updateStatus(): UpdateStatus

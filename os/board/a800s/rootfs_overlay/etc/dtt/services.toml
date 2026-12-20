@@ -40,6 +40,49 @@ camweb = ["reboot", "restart:cardv", "start:updater", "start:perfd"]
 # Service-scope updates restart what they replaced; slot updates reboot.
 updater = ["restart:camweb", "restart:netd", "reboot"]
 
+# Logs (supervisor/README.md "Logs", docs/DIAGNOSTICS.md): every service's stdout and stderr
+# (one pty each), the supervisor's own messages and the kernel's warnings and errors, one line
+# each with the uptime and the source, redacted (passphrases and network names learned from the
+# files below, GPS positions, MACs beyond the OUI). The current boot in RAM (/run/dtt/log), the
+# last 8 boots on the SD card, or on /data when there is no card 2 minutes after start. The
+# writer never blocks a service (a dying card loses lines, never recording) and never keeps a
+# file open on the card (cardv must be able to unmount it). camweb (group dtt-ctl) serves them
+# in GET /api/v1/diagnostics. Budget: the card at most 1 MiB an hour in one append and one fsync
+# every 30 s; /data (NAND) at most 128 KiB an hour, every 5 minutes. A failed service is written
+# within 10 s (card) or 60 s (/data). Shutdown writes the rest.
+[supervisor.log]
+ram_dir = "/run/dtt/log"
+ram_kb = 512
+group = "dtt-ctl"
+console = "stderr"
+kmsg = true
+keep_boots = 8
+fallback_after_s = 120
+# Lab images only: the lab network's wifi.conf (absent from a release image, so skipped).
+secret_files = ["/data/netd/state.json", "/run/netd/hostapd.conf", "/run/netd/wpa_supplicant.conf",
+                "/etc/dtt/debug-lab/wifi.conf"]
+# PackTime and the dtt_* slot variables for the diagnostics bundle (read once at start).
+fw_env = "/etc/fw_env.config"
+
+# The SD card, while it is mounted: about 4 MB of the 500 MB of other files cardv tolerates.
+[[supervisor.log.store]]
+dir = "/mnt/mmc/.dtt-logs"
+mount = "/mnt/mmc"
+boot_kb = 512
+total_kb = 4096
+hour_kb = 1024
+flush_s = 30
+urgent_s = 10
+
+# /data (UBI): no card, or the card failed.
+[[supervisor.log.store]]
+dir = "/data/logs"
+boot_kb = 128
+total_kb = 512
+hour_kb = 128
+flush_s = 300
+urgent_s = 60
+
 # Recorder switch (supervisor/README.md "Recorder switch", docs/RECORDERD-VALIDATION.md G6):
 # this file runs cardv; `recorder=recorderd` in /data/recorder runs services-recorderd.toml
 # instead (the same services with recorderd in place of cardv, made at build time by

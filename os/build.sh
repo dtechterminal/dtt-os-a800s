@@ -55,7 +55,9 @@ if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
 	# every daemon as an applet (camweb, netd, shell with powerd and stockbridge, the supervisor,
 	# cardv-wrapper, the updater, perfd), so the slot carries one std and serde instead of seven
 	# (dtt/README.md, sizes in os/README.md). The image links the old paths to it.
-	(cd "$REPO" && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
+	# DTT_GIT_REV: camweb reports it in the diagnostics bundle (docs/DIAGNOSTICS.md).
+	(cd "$REPO" && DTT_GIT_REV="$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)" \
+		CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld \
 		cargo build --release --locked --target "$TARGET" -p dtt-multicall --bin dtt \
 		--features camera)
 	rm -f "$BINS"/dtt-supervisor "$BINS"/cardv-wrapper "$BINS"/dtt-updater "$BINS"/camweb "$BINS"/netd "$BINS"/shell

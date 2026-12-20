@@ -13,6 +13,7 @@
 
 pub mod auth;
 pub mod control;
+pub mod diagnostics;
 pub mod events;
 pub mod files;
 pub mod http;
@@ -84,6 +85,7 @@ pub const FEATURES_PHASE1: &[&str] = &[
     "time",
     "clients",
     "speedcams",
+    "diagnostics",
 ];
 /// Every v1 feature (mock mode simulates the ones Phase 1 lacks).
 pub const FEATURES_ALL: &[&str] = &[
@@ -106,6 +108,7 @@ pub const FEATURES_ALL: &[&str] = &[
     "performance",
     "telemetry",
     "speedcams",
+    "diagnostics",
 ];
 
 /// How v1 is set up for this process.
@@ -142,6 +145,8 @@ pub struct V1Config {
     /// The camera screen's settings ([`screen`]): the shell's socket on the camera, in memory
     /// in mock mode.
     pub screen: screen::Link,
+    /// Where `GET /api/v1/diagnostics` finds the logs and the rest ([`diagnostics`]).
+    pub diag: diagnostics::DiagCfg,
 }
 
 impl V1Config {
@@ -163,6 +168,11 @@ impl V1Config {
             perfd: None,
             recorderd: None,
             speedcams_dir: data_dir.join("speedcams"),
+            diag: if mock {
+                diagnostics::DiagCfg::under(&data_dir)
+            } else {
+                diagnostics::DiagCfg::camera()
+            },
             screen: if mock {
                 screen::Link::Memory
             } else {
@@ -966,6 +976,12 @@ pub fn routes(state: &AppState, r: &mut Router) {
     );
     // §5
     r.route(g.clone(), "/api/v1/status", Blocking(control::status));
+    // §19
+    r.route(
+        g.clone(),
+        "/api/v1/diagnostics",
+        Blocking(diagnostics::bundle),
+    );
     r.route(g.clone(), "/api/v1/events", Async(events::events));
     r.route(
         g.clone(),

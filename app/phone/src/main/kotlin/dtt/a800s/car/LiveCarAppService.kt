@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
-import android.util.Log
 import androidx.car.app.AppManager
 import androidx.car.app.CarAppService
 import androidx.car.app.CarContext
@@ -21,6 +20,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dtt.a800s.R
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -48,7 +48,7 @@ class LiveCarAppService : CarAppService() {
 
 class LiveCarSession : Session() {
     override fun onNewIntent(intent: Intent) {
-        Log.d(TAG, "new intent ${intent.action}")
+        AppLog.d(TAG, "new intent ${intent.action}")
     }
 
     override fun onCreateScreen(intent: Intent): Screen {
@@ -99,7 +99,7 @@ class CarRearViewScreen(
             object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
                     val fps = intent.getIntExtra("fps", 60).coerceIn(0, 120)
-                    Log.i(TAG, "test pattern $fps fps")
+                    AppLog.i(TAG, "test pattern $fps fps")
                     video.testPattern(fps)
                 }
             }.also {
@@ -125,7 +125,7 @@ class CarRearViewScreen(
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
                     delay(LATENCY_LOG_MS)
-                    video.player.latency()?.let { Log.i(TAG, "rear view latency p50 ${it.p50Ms} ms, p95 ${it.p95Ms} ms, max ${it.maxMs} ms, ${it.frames} frames, ${it.dropped} dropped") }
+                    video.player.latency()?.let { AppLog.i(TAG, "rear view latency p50 ${it.p50Ms} ms, p95 ${it.p95Ms} ms, max ${it.maxMs} ms, ${it.frames} frames, ${it.dropped} dropped") }
                 }
             }
         }

@@ -14,6 +14,7 @@ import dtt.a800s.camera.perf.PerfState
 import dtt.a800s.camera.perf.SpeedUnit
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -124,6 +125,7 @@ class PerformanceViewModel(
             try {
                 block()
             } catch (e: CameraApiException) {
+                AppLog.w("DttPerf", "action: ${e.message}")
                 _messages.tryEmit(PerfMath.errorText(e.code))
             } finally {
                 extras.update { it.copy(busy = false) }

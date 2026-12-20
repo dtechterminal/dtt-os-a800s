@@ -12,11 +12,11 @@ import android.companion.ObservingDevicePresenceRequest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
 import androidx.annotation.RequiresApi
 import dtt.a800s.DttApp
 import dtt.a800s.data.CarDevice
 import dtt.a800s.data.Prefs
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -63,7 +63,7 @@ class AndroidCarPresence(private val context: Context, private val prefs: Prefs)
         prefs.carDevice.value?.takeIf { it.associationId != chosen.associationId }?.let(::drop)
         prefs.setCarDevice(chosen)
         observe(chosen)
-        Log.i(TAG, "car chosen: association ${chosen.associationId}")
+        AppLog.i(TAG, "car chosen: association ${chosen.associationId}")
         return chosen
     }
 
@@ -80,7 +80,7 @@ class AndroidCarPresence(private val context: Context, private val prefs: Prefs)
         val ids = runCatching { c.myAssociations.map { it.id } }.getOrNull() ?: return
         if (chosen.associationId !in ids) {
             // Removed in Android's settings: the Bluetooth broadcast is the car trigger again.
-            Log.i(TAG, "car association ${chosen.associationId} is gone")
+            AppLog.i(TAG, "car association ${chosen.associationId} is gone")
             prefs.setCarDevice(null)
         } else {
             observe(chosen)
@@ -98,7 +98,7 @@ class AndroidCarPresence(private val context: Context, private val prefs: Prefs)
             } else if (Build.VERSION.SDK_INT >= 33) {
                 @Suppress("DEPRECATION") c.startObservingDevicePresence(chosen.address)
             }
-        }.onFailure { Log.w(TAG, "can't observe the car: ${it.message}") }
+        }.onFailure { AppLog.w(TAG, "can't observe the car: ${it.message}") }
     }
 
     /** Stops observing [chosen] and removes its association; never any other. */
@@ -114,7 +114,7 @@ class AndroidCarPresence(private val context: Context, private val prefs: Prefs)
             }
         }
         runCatching { c.disassociate(chosen.associationId) }
-        Log.i(TAG, "car association ${chosen.associationId} removed")
+        AppLog.i(TAG, "car association ${chosen.associationId} removed")
     }
 
     private companion object {
@@ -150,7 +150,7 @@ class CarPresenceService : CompanionDeviceService() {
     private fun onPresence(associationId: Int, presence: CarTriggerRules.Presence) {
         val container = (applicationContext as DttApp).container
         val chosen = container.prefs.carDevice.value
-        Log.i(TAG, "presence $presence for association $associationId")
+        AppLog.i(TAG, "presence $presence for association $associationId")
         if (CarTriggerRules.startsOnPresence(container.prefs.connectWithCar.value, container.connection.paired.value != null, chosen, associationId, presence)) {
             startFromCarTrigger(this, "car_presence")
         } else if (presence == CarTriggerRules.Presence.DISCONNECTED && chosen?.associationId == associationId) {

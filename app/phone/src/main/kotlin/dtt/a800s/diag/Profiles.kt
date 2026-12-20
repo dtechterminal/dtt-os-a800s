@@ -5,7 +5,6 @@ import android.os.Build
 import android.os.ProfilingManager
 import android.os.ProfilingResult
 import android.os.ProfilingTrigger
-import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,7 +73,7 @@ class ProfileStore(private val dir: File) {
             out.setLastModified(nowMs)
             true
         } catch (e: java.io.IOException) {
-            Log.w(TAG, "could not keep profile ${src.name}", e)
+            AppLog.w(TAG, "could not keep profile ${src.name}", e)
             out.delete()
             false
         }
@@ -92,7 +91,7 @@ class ProfileStore(private val dir: File) {
     private fun trim() {
         val all = list()
         val drop = ProfileCap.toDelete(all.map { ProfileCap.Entry(it.name, it.length(), it.lastModified()) }).map { it.name }.toSet()
-        all.filter { it.name in drop }.forEach { Log.i(TAG, "dropping profile ${it.name} (cap)"); it.delete() }
+        all.filter { it.name in drop }.forEach { AppLog.i(TAG, "dropping profile ${it.name} (cap)"); it.delete() }
         _files.value = list()
     }
 
@@ -130,9 +129,9 @@ object ProfilingTriggers {
             val path = r.resultFilePath
             if (r.errorCode == ProfilingResult.ERROR_NONE && path != null) {
                 val kept = store.add(File(path), r.triggerType)
-                Log.i(TAG, "profile from ${ProfileCap.triggerName(r.triggerType)}: ${kept?.name ?: "not kept"}")
+                AppLog.i(TAG, "profile from ${ProfileCap.triggerName(r.triggerType)}: ${kept?.name ?: "not kept"}")
             } else {
-                Log.i(TAG, "profiling ${ProfileCap.triggerName(r.triggerType)} gave no file: error ${r.errorCode} ${r.errorMessage ?: ""}")
+                AppLog.i(TAG, "profiling ${ProfileCap.triggerName(r.triggerType)} gave no file: error ${r.errorCode} ${r.errorMessage ?: ""}")
             }
         }
         try {
@@ -141,10 +140,10 @@ object ProfilingTriggers {
             if (!prefs.getBoolean(KEY, false)) {
                 pm.addProfilingTriggers(WANTED.map { (type, hours) -> ProfilingTrigger.Builder(type).setRateLimitingPeriodHours(hours).build() })
                 prefs.edit { putBoolean(KEY, true) }
-                Log.i(TAG, "profiling triggers registered: ${WANTED.joinToString { ProfileCap.triggerName(it.first) }}")
+                AppLog.i(TAG, "profiling triggers registered: ${WANTED.joinToString { ProfileCap.triggerName(it.first) }}")
             }
         } catch (e: RuntimeException) {
-            Log.w(TAG, "profiling triggers unavailable", e)
+            AppLog.w(TAG, "profiling triggers unavailable", e)
         }
     }
 

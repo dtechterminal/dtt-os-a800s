@@ -8,10 +8,10 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
-import android.util.Log
 import android.view.Surface
 import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.logic.Fmp4
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.transformWhile
 import java.nio.ByteBuffer
@@ -143,7 +143,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
     override fun setDecodeMode(mode: DecodeMode) {
         handler.post {
             if (mode == decodeMode) return@post
-            Log.i(TAG, "decode mode $decodeMode → $mode")
+            AppLog.i(TAG, "decode mode $decodeMode → $mode")
             // Leaving key-frames-only or none: the next P frame's references were never decoded.
             if (decodeMode != DecodeMode.ALL || mode == DecodeMode.NONE) waitingForKey = true
             if (mode == DecodeMode.NONE) pending.clear()
@@ -176,7 +176,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
             runAndWait { onSurface(null) }
         } else {
             handler.post {
-                Log.d(TAG, "surface ${width}x$height")
+                AppLog.d(TAG, "surface ${width}x$height")
                 onSurface(s)
             }
         }
@@ -259,7 +259,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
                 waitingForKey = true
                 return
             } catch (e: Exception) {
-                Log.w(TAG, "setOutputSurface failed, recreating the decoder", e)
+                AppLog.w(TAG, "setOutputSurface failed, recreating the decoder", e)
                 releaseCodec()
             }
         }
@@ -284,7 +284,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
             waitingForKey = true
         } catch (e: Exception) {
             // No decoder for the type (often H.265 on older devices), or the Surface went away.
-            Log.w(TAG, "decoder for ${t.mime} ${t.width}x${t.height} failed", e)
+            AppLog.w(TAG, "decoder for ${t.mime} ${t.width}x${t.height} failed", e)
             releaseCodec()
             fail(if (t.format == "h265") "This device can't play H.265 live video" else "This device can't play this live video")
         }
@@ -305,7 +305,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
         val got = try {
             Fmp4.samples(bytes, t)
         } catch (e: Fmp4.Fmp4Exception) {
-            Log.w(TAG, "bad fragment: ${e.message}")
+            AppLog.w(TAG, "bad fragment: ${e.message}")
             waitingForKey = true
             return
         }
@@ -333,7 +333,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
                 val buf = c.getInputBuffer(index) ?: continue
                 buf.clear()
                 if (s.data.size > buf.capacity()) {
-                    Log.w(TAG, "access unit of ${s.data.size} bytes does not fit ${buf.capacity()}")
+                    AppLog.w(TAG, "access unit of ${s.data.size} bytes does not fit ${buf.capacity()}")
                     c.queueInputBuffer(index, 0, 0, s.timeUs, 0)
                     waitingForKey = true
                     continue
@@ -343,7 +343,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
                 if (arrivals.size > 120) arrivals.remove(arrivals.keys.first())
                 c.queueInputBuffer(index, 0, s.data.size, s.timeUs, if (s.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             } catch (e: IllegalStateException) {
-                Log.w(TAG, "decoder input failed", e)
+                AppLog.w(TAG, "decoder input failed", e)
                 return
             }
         }
@@ -367,13 +367,13 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
             try {
                 c.releaseOutputBuffer(index, info.size > 0 && !late)
             } catch (e: IllegalStateException) {
-                Log.w(TAG, "decoder output failed", e)
+                AppLog.w(TAG, "decoder output failed", e)
             }
         }
 
         override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
             if (c !== codec) return
-            Log.w(TAG, "decoder error", e)
+            AppLog.w(TAG, "decoder error", e)
             if (e.isRecoverable || e.isTransient) {
                 waitingForKey = true
             } else {
@@ -411,7 +411,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
             record(System.nanoTime() - arrived)
         } catch (e: Exception) {
             // The Surface is gone or held by a decoder: skip this frame.
-            Log.w(TAG, "could not draw a frame: ${e.javaClass.simpleName}")
+            AppLog.w(TAG, "could not draw a frame: ${e.javaClass.simpleName}")
         } finally {
             bmp.recycle()
         }
@@ -449,7 +449,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
             (++sinceLog >= 150).also { if (it) sinceLog = 0 }
         }
         if (log) {
-            latency()?.let { Log.i(TAG, "live latency (arrival → rendered): p50 %.1f ms, p95 %.1f ms, max %.1f ms over %d frames, %d dropped".format(java.util.Locale.ROOT, it.p50Ms, it.p95Ms, it.maxMs, it.frames, it.dropped)) }
+            latency()?.let { AppLog.i(TAG, "live latency (arrival → rendered): p50 %.1f ms, p95 %.1f ms, max %.1f ms over %d frames, %d dropped".format(java.util.Locale.ROOT, it.p50Ms, it.p95Ms, it.maxMs, it.frames, it.dropped)) }
         }
     }
 

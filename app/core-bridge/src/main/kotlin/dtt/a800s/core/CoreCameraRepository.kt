@@ -290,6 +290,8 @@ class CoreCameraRepository(
 
     // ---- performance (API §17) ----
 
+    override suspend fun diagnostics(boots: Int?): ByteArray = call { it.diagnostics(boots?.toUInt()) }
+
     override suspend fun performance(): PerfState = call { CorePerfMapping.section(it.performance()) }
 
     override suspend fun performancePresets(): List<PerfPreset> = call { c -> c.performancePresets().map(CorePerfMapping::preset) }

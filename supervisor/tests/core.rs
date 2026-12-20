@@ -435,6 +435,27 @@ fn shipped_phase1_services_file_parses() {
             );
         }
     }
+    // The log store (supervisor/README.md "Logs"): the card first, only while mounted, then
+    // /data with a smaller write budget; camweb's group may read them.
+    let log = c.supervisor.log.as_ref().expect("[supervisor.log]");
+    assert_eq!(log.group.as_deref(), Some("dtt-ctl"));
+    assert_eq!(log.ram_dir.to_str(), Some("/run/dtt/log"));
+    let card = &log.stores[0];
+    assert_eq!(
+        card.mount.as_ref().and_then(|m| m.to_str()),
+        Some("/mnt/mmc")
+    );
+    assert!(card.dir.starts_with("/mnt/mmc/"));
+    let data = &log.stores[1];
+    assert!(data.dir.starts_with("/data/") && data.mount.is_none());
+    assert!(
+        data.hour_kb <= 128 && data.flush_s >= 300,
+        "NAND write budget"
+    );
+    assert!(
+        card.total_kb <= 8192,
+        "cardv refuses a card with too many other files"
+    );
 }
 
 /// The DTT_LAB_RECORDER=1 lab image (os/board/a800s/recorder-services --lab):
@@ -479,6 +500,8 @@ fn lab_recorder_services_file_parses() {
     assert!(!rec.reboot_on_exit);
     assert_eq!(rec.exec, ["/bin/sh", "/usr/sbin/dtt-lab-recorderd"]);
     assert!(c.supervisor.recorder.is_none());
+    // The log store stays in the recorderd file.
+    assert_eq!(c.supervisor.log.as_ref().map(|l| l.stores.len()), Some(2));
     // Restarting recorderd would be a second MI start in the boot (R5).
     assert!(
         c.supervisor

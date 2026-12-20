@@ -52,6 +52,98 @@ pub struct SupervisorConfig {
     /// killer never picks it; supervisor/README.md "OOM priorities"). Absent: unchanged.
     #[serde(default)]
     pub oom_score_adj: Option<i32>,
+    /// The persistent log (supervisor/README.md "Logs"; [`crate::journal`]): every service's
+    /// output, the supervisor's own and the kernel's warnings, kept for the last boots. Absent:
+    /// services write to the supervisor's stdout and stderr, as before.
+    #[serde(default)]
+    pub log: Option<LogConfig>,
+}
+
+/// `[supervisor.log]`: the log store (supervisor/README.md "Logs").
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogConfig {
+    /// The current boot in RAM (`current.log`, tmpfs) and the writer's state; camweb reads it.
+    pub ram_dir: PathBuf,
+    /// `current.log` keeps at most this much (the oldest half goes when it is full).
+    #[serde(default = "default_ram_kb")]
+    pub ram_kb: u64,
+    /// Group that may read the logs (directories 0750, files 0640); absent: root only.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Every line is also written here, never blocking (dropped when the device is busy):
+    /// what the services wrote to the console before. `stderr`: the supervisor's own stderr
+    /// as init (or a debug image's dtt-sdlog) gave it. Absent: no copy.
+    #[serde(default)]
+    pub console: Option<PathBuf>,
+    /// Kernel messages of level warning or worse, from `/dev/kmsg`.
+    #[serde(default)]
+    pub kmsg: bool,
+    /// Boots kept in each store (the current one included).
+    #[serde(default = "default_keep_boots")]
+    pub keep_boots: u32,
+    /// A store after the first is used only when the ones before it were not available for
+    /// this long after the supervisor started (the SD card is mounted by the recorder's
+    /// bring-up), or failed.
+    #[serde(default = "default_fallback_after")]
+    pub fallback_after_s: u64,
+    /// Files whose secrets (passphrases, network names) are learned and redacted from every
+    /// line before it is written anywhere (dtt_core::redact).
+    #[serde(default)]
+    pub secret_files: Vec<PathBuf>,
+    /// `fw_env.config`: at start the supervisor (root) reads the U-Boot `PackTime` and `dtt_*`
+    /// variables (only those) into `<ram_dir>/versions.json` for the diagnostics bundle.
+    #[serde(default)]
+    pub fw_env: Option<PathBuf>,
+    /// Per-service line budget: a burst of this many lines, refilled at `lines_per_s`.
+    #[serde(default = "default_burst")]
+    pub burst_lines: u32,
+    #[serde(default = "default_lines_per_s")]
+    pub lines_per_s: u32,
+    /// Persistent stores, most wanted first.
+    #[serde(default, rename = "store")]
+    pub stores: Vec<StoreConfig>,
+}
+
+/// `[[supervisor.log.store]]`: one place that keeps the last boots.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreConfig {
+    pub dir: PathBuf,
+    /// Use the store only while this is a mount point (the SD card).
+    #[serde(default)]
+    pub mount: Option<PathBuf>,
+    /// Kept per boot: the first part and the newest ones, `boot_kb / 4` each.
+    pub boot_kb: u64,
+    /// The whole store; the oldest boots go first.
+    pub total_kb: u64,
+    /// Write budget: at most this much per hour (a token bucket that starts full). What does
+    /// not fit waits in RAM, up to `boot_kb`, and the oldest goes beyond that.
+    pub hour_kb: u64,
+    /// Write every this many seconds (one append, one fsync, the file closed again).
+    pub flush_s: u64,
+    /// After a service failed, write within this many seconds instead.
+    #[serde(default = "default_urgent")]
+    pub urgent_s: u64,
+}
+
+fn default_ram_kb() -> u64 {
+    512
+}
+fn default_keep_boots() -> u32 {
+    8
+}
+fn default_fallback_after() -> u64 {
+    120
+}
+fn default_burst() -> u32 {
+    2000
+}
+fn default_lines_per_s() -> u32 {
+    20
+}
+fn default_urgent() -> u64 {
+    10
 }
 
 /// The kernel's range for `/proc/<pid>/oom_score_adj` (OOM_SCORE_ADJ_MIN..=MAX).
@@ -205,6 +297,24 @@ impl Config {
 
     fn check(&self) -> Result<(), String> {
         let names: Vec<&str> = self.services.iter().map(|s| s.name.as_str()).collect();
+        if let Some(l) = &self.supervisor.log {
+            if !l.ram_dir.is_absolute() || l.stores.iter().any(|s| !s.dir.is_absolute()) {
+                return Err("supervisor.log: directories must be absolute".into());
+            }
+            if l.keep_boots == 0 || l.ram_kb < 16 || l.lines_per_s == 0 {
+                return Err(
+                    "supervisor.log: keep_boots, ram_kb (>= 16) and lines_per_s must be set".into(),
+                );
+            }
+            for s in &l.stores {
+                if s.boot_kb < 16 || s.total_kb < s.boot_kb || s.hour_kb == 0 || s.flush_s == 0 {
+                    return Err(format!(
+                        "supervisor.log.store {}: needs boot_kb >= 16, total_kb >= boot_kb, hour_kb and flush_s",
+                        s.dir.display()
+                    ));
+                }
+            }
+        }
         if self
             .supervisor
             .oom_score_adj

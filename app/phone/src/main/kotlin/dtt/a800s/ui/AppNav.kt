@@ -60,6 +60,8 @@ import dtt.a800s.ui.settings.SettingsNav
 import dtt.a800s.ui.settings.SettingsScreen
 import dtt.a800s.ui.settings.SettingsViewModel
 import dtt.a800s.ui.system.DiagnosticsSection
+import dtt.a800s.ui.system.ReportScreen
+import dtt.a800s.ui.system.ReportViewModel
 import dtt.a800s.ui.system.SystemScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import dtt.a800s.ui.trips.TripScreen
@@ -82,6 +84,7 @@ object Routes {
     @Serializable data object Health : NavKey
     @Serializable data object Settings : NavKey
     @Serializable data object System : NavKey
+    @Serializable data object Report : NavKey
     @Serializable data object Update : NavKey
     @Serializable data object Pair : NavKey
     @Serializable data object PairedPhones : NavKey
@@ -249,7 +252,12 @@ fun AppNav(
                     PairedPhonesScreen(viewModel { PairedPhonesViewModel(c.repository, session, c.pairingStore) }, ::back)
                 }
                 entry<Routes.System> {
-                    SystemScreen(c.fakeCamera, c.link as? SimulatedCameraLink, c.link.keepsOtherWifi, ::back) { DiagnosticsSection(c.profiles, c.files) }
+                    SystemScreen(c.fakeCamera, c.link as? SimulatedCameraLink, c.link.keepsOtherWifi, ::back) {
+                        DiagnosticsSection(c.profiles, c.files) { go(Routes.Report) }
+                    }
+                }
+                entry<Routes.Report> {
+                    ReportScreen(viewModel { ReportViewModel(c.reports) }, ::back)
                 }
                 entry<Routes.Update> {
                     UpdateScreen(viewModel { UpdateViewModel(c.updates, session, c.appSide.targets()) }, ::back)

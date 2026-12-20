@@ -3,9 +3,9 @@ package dtt.a800s.car
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.ParcelFileDescriptor
-import android.util.Log
 import androidx.core.net.toUri
 import dtt.a800s.camera.CameraSide
+import dtt.a800s.diag.AppLog
 import dtt.a800s.live.LiveFrameSink
 import java.io.DataInputStream
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +73,7 @@ class RemoteLiveView(private val context: Context) {
         try {
             context.contentResolver.call("content://${LiveWire.AUTHORITY}".toUri(), LiveWire.MARK, null, null)?.getString(LiveWire.TEXT)
         } catch (e: Exception) {
-            Log.w(TAG, "mark: $e")
+            AppLog.w(TAG, "mark: $e")
             null
         } ?: UNREACHABLE
     }
@@ -88,10 +88,10 @@ class RemoteLiveView(private val context: Context) {
         val pfd = try {
             withContext(Dispatchers.IO) { context.contentResolver.openFileDescriptor("content://${LiveWire.AUTHORITY}/$path".toUri(), "r") }
         } catch (e: SecurityException) {
-            Log.w(TAG, "open $path: $e")
+            AppLog.w(TAG, "open $path: $e")
             return@coroutineScope MISMATCH
         } catch (e: Exception) {
-            Log.w(TAG, "open $path: $e")
+            AppLog.w(TAG, "open $path: $e")
             return@coroutineScope UNREACHABLE
         } ?: return@coroutineScope UNREACHABLE
         val closer = launch {
@@ -105,7 +105,7 @@ class RemoteLiveView(private val context: Context) {
             }
             UNREACHABLE
         } catch (e: java.io.IOException) {
-            Log.w(TAG, "read $path: $e")
+            AppLog.w(TAG, "read $path: $e")
             UNREACHABLE
         } finally {
             closer.cancel()

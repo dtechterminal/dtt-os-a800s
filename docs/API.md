@@ -38,6 +38,7 @@ Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication �
 | `moments`, `not_event`, `incident` | §9 | no | yes |
 | `settings`, `actions`, `time`, `network`, `clients` | §10 | yes | yes |
 | `update` | §11 | yes | yes |
+| `diagnostics` | §19 | yes | yes |
 
 ---
 
@@ -829,6 +830,7 @@ The Go camweb's `PUT /api/firmware` (staging a vendor `FW_DR2800.bin` for the bo
 | `POST`/`DELETE /api/v1/performance/lap/line`, `POST /api/v1/performance/lap/start`, `/lap/stop`, `PUT`/`DELETE /api/v1/performance/lap/reference` | auth | 17.5 |
 | `GET /api/v1/performance/results`, `GET`/`DELETE /api/v1/performance/results/{id}`, `GET /api/v1/performance/results/{id}/export` | auth | 17.6 |
 | `GET`/`PUT /api/v1/speedcams`, `GET`/`PUT /api/v1/speedcams/voice` | auth | 18 |
+| `GET /api/v1/diagnostics` | auth | 19 |
 | `GET /api/v1/debug/*` | auth, development builds only | 13 |
 | `POST /api/v1/debug/pairing/open`, `/pairing/approve`, `/pairing/deny`, `/web-login/open` | mock only, loopback only, no auth (stand-ins for the camera display) | camweb README |
 
@@ -1167,3 +1169,28 @@ With a list, alerts on and a GPS fix, above about 10 km/h, for the nearest camer
 - **Callouts**, once each per pass: "Camera in two hundred metres", "Camera in one hundred metres", "Ten metres" (Hindi: "दो सौ मीटर आगे कैमरा।", "सौ मीटर आगे कैमरा।", "दस मीटर।").
 
 The camera's speaker is the stock recorder's in Phase 1: the alerts go through its control FIFO (CONTRACTS "Speed cameras"). Nothing about the alerts is written to the activity log or the card.
+
+## 19. Diagnostics
+
+`GET /api/v1/diagnostics?boots=N` → 200 `application/zip`, `Content-Disposition: attachment; filename="dtt-camera-20261220-091530.zip"` (`dtt-camera-up<uptime>.zip` while the clock is not valid). Authenticated like every other call (HMAC or the browser session); feature `diagnostics` (additive, 20 Dec 2026). What the app's *Report a problem* attaches to a GitHub issue (docs/DIAGNOSTICS.md); nothing is ever uploaded by the camera.
+
+- `boots`: how many previous boots of the log store to add, newest first, `0`-`8`, default `3`. Anything else is 400 `invalid_value`. Logs stop at 3 MiB before compression; what is left out is named in `manifest.json` `notes`.
+- One bundle at a time: 503 `busy` with `retry_after_s` while another is being made. Making one reads and compresses a few MiB (about a second on the camera), on camweb's blocking pool.
+- The archive is a plain ZIP (deflate, `dtt_core::bundle`):
+
+| File | Content |
+|---|---|
+| `manifest.json` | `{"format": "dtt-diag-camera-v1", "created", "time_valid", "uptime_s", "api_revision", "model", "boots_asked", "redaction", "known_secrets", "notes", "files": [{"name", "bytes"}]}` |
+| `versions.json` | `release` (`/etc/dtt/release.json`), `camweb`, `git_rev`, `os_version`, `recorder_firmware`, `recorder` (`cardv`/`recorderd`), `recorderd_md5`, `boot` (the U-Boot `PackTime` and `dtt_*` variables, from the supervisor), `kernel`, `cmdline` |
+| `status.json` | the status document (§5.2) |
+| `system.json` | `uptime`, `loadavg`, `memory`, `temperatures` (SoC, battery NTC, thermal zones), `card` (mount, file system, total and free bytes; the card's `name`, `manfid`, `oemid`, `date`, `type`: never its serial or CID), `supervisor` (its `status` reply: each service's state, restarts and failures) |
+| `recorderd.json` | recorderd's `status` (recorderd boots only) |
+| `netd.json` | netd's `status`, passphrases and network names redacted |
+| `settings.json` | `{"values"}`: enumerated, boolean and numeric settings; any free-text value is `"[text]"` |
+| `events.json` | the last 100 history items (§5.4): heat, storage, faults |
+| `activity.jsonl` | the last 200 entries of `/data/activity.jsonl` (CONTRACTS "Activity log"), hashes kept, entries redacted (so their hashes no longer verify) |
+| `logs/current.log` | this boot from the supervisor's log store (supervisor/README.md "Logs") |
+| `logs/<card\|data>/boot-NNNNN.log` | previous boots, each the first part and the newest parts that were kept |
+
+- **Redaction** (docs/DIAGNOSTICS.md, `dtt_core::redact`): every file goes through the shared rules (GPS positions, MAC addresses beyond the OUI, e-mail addresses, phone numbers, IMEIs, values of secret, SSID and identity keys) and the secrets camweb knows: the hotspot passphrase and SSID, the home network's name, the paired clients' names and the camera id, each replaced by `[secret]` wherever it appears. The log store was already redacted when it was written. No key material is ever read.
+

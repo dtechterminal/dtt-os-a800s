@@ -208,6 +208,11 @@ fn watermark_schema() -> Value {
 
 /// `GET /api/v1/settings`.
 pub fn settings(s: &AppState, _: &Req) -> HResult {
+    ok(&settings_doc(s)?)
+}
+
+/// The settings document of `GET /api/v1/settings`: `{"schema", "values"}`.
+pub fn settings_doc(s: &AppState) -> Result<Value, ApiError> {
     s.v1.need("settings")?;
     if let Some(r) = recorder::of(s) {
         // recorderd's own settings (its burn-in replaces the clip watermark), plus camweb's.
@@ -220,7 +225,7 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
             if web { "ON" } else { "OFF" }.into(),
         );
         speedcam_settings(s, &mut schema, &mut values);
-        return ok(&json!({"schema": schema, "values": values}));
+        return Ok(json!({"schema": schema, "values": values}));
     }
     let dump = s
         .dev
@@ -246,7 +251,7 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
         on_off_str(watermark::is_on(&s.v1.cfg.data_dir)).into(),
     );
     speedcam_settings(s, &mut schema, &mut values);
-    ok(&json!({"schema": schema, "values": values}))
+    Ok(json!({"schema": schema, "values": values}))
 }
 
 /// The speed-camera settings (camweb's own, read by speedcamd, whichever recorder runs).

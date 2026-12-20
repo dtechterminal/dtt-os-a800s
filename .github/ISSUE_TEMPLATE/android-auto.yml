@@ -1,0 +1,56 @@
+# Filled in by the app's Settings › System › Report a problem (docs/DIAGNOSTICS.md), which opens
+# this form with ?template=android-auto.yml and the fields below by id. Keep the ids in step with
+# app/camera/src/main/kotlin/dtt/a800s/camera/logic/IssueReport.kt.
+name: Android Auto problem
+description: "A800S rear (media card) or A800S live (the live view on the car screen)."
+title: "[android-auto] "
+labels: ["bug", "android-auto"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** Anyone can read it. The app's *Report a problem* removes GPS positions, Wi-Fi names and passwords, MAC addresses, serial numbers, phone numbers and e-mail addresses, and shows you everything before you share it. Please check what you paste here too.
+
+        Attach the report zip the app saved (drag it into the box below). It has the full logs; this form only carries a short excerpt.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, what you saw instead. When it happened, roughly.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: If you can make it happen again.
+      placeholder: |
+        1. …
+        2. …
+    validations:
+      required: false
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: Filled in by the app (app, phone, Android, camera release and recorder).
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log excerpt
+      description: Filled in by the app (the warnings and errors, redacted). The full logs are in the zip.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I looked at the preview in the app, and I am fine with this being public.
+          required: true
+        - label: I attached the report zip (or there was none).
+          required: false

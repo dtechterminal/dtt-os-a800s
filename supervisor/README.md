@@ -153,6 +153,54 @@ Delay chosen without a camera measurement (no camera access for this change): in
 
 **On demand.** An `on_demand` service is `stopped` at boot (`ctl status` adds `"on_demand": true`) unless `boot_if_file` exists when the supervisor starts. `start` (or `restart`) from a permitted caller starts it at once (only `requires` holds it). A `boot_if_file` start goes through its `after` ordering and gate like a first start. With `restart = "on-failure"` an exit 0 leaves it `stopped` until it is asked for again. It may not be `critical`, may have a gate only with `boot_if_file`, and no other service may name it in `after` or `requires` (it might never start). Config errors say so.
 
+## Logs
+
+`[supervisor.log]` (src/journal.rs) keeps what the services print, so a problem can be read
+after the fact from the phone (`GET /api/v1/diagnostics`, docs/API.md §19) or from the card,
+without a UART. docs/DIAGNOSTICS.md describes the whole report.
+
+- **Sources.** Each service start gets its own pseudo-terminal for stdout and stderr (raw mode;
+  a pty and not a pipe, so cardv and other glibc programs stay line-buffered and lose nothing
+  when they crash; a pipe if no pty can be had). Children the service starts (hostapd under
+  netd) inherit it and are logged under the service's name. The supervisor's own stdout and
+  stderr go through a pipe (tag `supervisor`), and `/dev/kmsg` records of level warning or worse
+  (tag `kernel`, with the kernel's timestamp). Lines: `<uptime s> <source>: <text>`, at most
+  1,000 bytes, control characters and colour codes removed. Every 10 minutes a `log: wall clock`
+  line places the uptimes in time.
+- **Never blocking.** A reader thread only reads and appends to a 256 KiB buffer in memory
+  (the oldest lines go when it is full; counted). Each source has a budget of 2,000 lines in a
+  burst and 20 a second after that; beyond it lines are dropped and the count is logged. A writer
+  thread does all file work every 2 s, so a slow or dying card can only lose lines, never stall a
+  service's writes (and so never cardv or recorderd). The console copy (`console = "stderr"`, the
+  console in a release image and dtt-sdlog's pty in a debug one) is non-blocking too.
+- **Redaction before writing.** The writer runs every line through `dtt_core::redact` with the
+  secrets it learns once a minute from `secret_files` (netd's state, hostapd's and
+  wpa_supplicant's configurations, the lab's wifi.conf): passphrases and network names are
+  replaced wherever they appear, and GPS positions, MAC addresses beyond the OUI, e-mail
+  addresses and the rest of the rules (docs/DIAGNOSTICS.md) never reach a file.
+- **Where.** The current boot in RAM, `/run/dtt/log/current.log` (tmpfs, at most 512 KiB: the
+  older half goes when it is full) and `state.json` (the boot number and kernel sequence, so a
+  supervisor restarted by init in the same boot carries on). The last 8 boots in the first
+  available store: the card (`/mnt/mmc/.dtt-logs`, only while `/mnt/mmc` is mounted
+  read-write), else after `fallback_after_s` (120 s: the card is mounted by the recorder's
+  bring-up) or a write error, `/data/logs`. Files `boot-NNNNN-PP.log`, each part a quarter of
+  `boot_kb` and starting with a `# dtt-log boot … boot_id … release …` header; per boot the first
+  part and the newest three stay. A new boot removes the oldest boots beyond `keep_boots` or
+  beyond `total_kb`. Directories 0750 and files 0640, group `dtt-ctl` (camweb reads them).
+- **Write budget** (`hour_kb`, a token bucket that starts full; what does not fit waits in RAM up
+  to `boot_kb`). Card: 1 MiB an hour at most, one append + `fdatasync` every 30 s (120 a
+  hour), within 10 s of a failure. /data (UBI on NAND): 128 KiB an hour at most, every 5 minutes
+  (12 a hour), within 60 s of a failure. Files are opened, appended, synced and closed each time:
+  an open file would keep cardv from unmounting the card (format, `Card_Other_Files`). The card
+  store holds at most 4 MB, far below the ~500 MB of other files cardv tolerates.
+- **Shutdown** (`ctl shutdown`/`reboot`, SIGTERM from init): after the last service stopped the
+  writer stores the rest (64 KiB beyond the budget, at most 5 s), then the supervisor exits. A
+  power cut loses at most the last 30 s (card) or 5 minutes (/data); a crash is stored sooner.
+- **Versions.** At start the writer puts `/run/dtt/log/versions.json`: the release and the
+  U-Boot variables `PackTime` and `dtt_*` read through `fw_env` (only those; the supervisor runs
+  as root, camweb does not), for the diagnostics bundle.
+- Without `[supervisor.log]` services write to the supervisor's stdout and stderr, as before.
+
 ## Control socket
 
 `/run/dtt/supervisor.sock`, mode 0660, group `dtt-ctl`. One JSON request per line, one reply line.

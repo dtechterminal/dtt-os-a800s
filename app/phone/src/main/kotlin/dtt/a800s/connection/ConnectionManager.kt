@@ -374,7 +374,7 @@ class ConnectionManager(
         val cc = runCatching { country() }.getOrNull()
         if (Feature.TIME in _features.value && TimeSyncPolicy.shouldSet(s.device, s.gps, now, offset, cc)) {
             runCatching { repo.setTime(now, offset, cc) }
-                .onFailure { android.util.Log.w("DttConnection", "Setting the camera's time failed: ${it.message}") }
+                .onFailure { dtt.a800s.diag.AppLog.w("DttConnection", "Setting the camera's time failed: ${it.message}") }
         }
     }
 

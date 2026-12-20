@@ -744,7 +744,7 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
 
 /// SoC temperature: the kernel's thermal zone if there is one, else the SigmaStar driver's
 /// `TEMP_R` (`Temperature 83`, °C; the A800S kernel has no thermal class).
-fn soc_temp() -> Option<f64> {
+pub(crate) fn soc_temp() -> Option<f64> {
     if let Ok(s) = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp") {
         let v: f64 = s.trim().parse().ok()?;
         return Some(if v > 1000.0 { v / 1000.0 } else { v });
@@ -754,7 +754,7 @@ fn soc_temp() -> Option<f64> {
 
 /// Battery temperature from the ip6303 PMIC's NTC input (°C), when camweb may read it (the
 /// node is root-only on the Phase 1 image; see docs/CAMERA-ISSUES.md).
-fn battery_temp() -> Option<f64> {
+pub(crate) fn battery_temp() -> Option<f64> {
     parse_celsius(
         &std::fs::read_to_string(
             "/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC",

@@ -11,7 +11,6 @@ import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Build
-import android.util.Log
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -19,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import dtt.a800s.R
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -159,9 +159,9 @@ class PipHost(private val activity: ComponentActivity) : DefaultLifecycleObserve
         try {
             activity.setPictureInPictureParams(params(l))
         } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "PiP parameters refused", e)
+            AppLog.w(TAG, "PiP parameters refused", e)
         } catch (e: IllegalStateException) {
-            Log.w(TAG, "PiP parameters refused", e)
+            AppLog.w(TAG, "PiP parameters refused", e)
         }
     }
 

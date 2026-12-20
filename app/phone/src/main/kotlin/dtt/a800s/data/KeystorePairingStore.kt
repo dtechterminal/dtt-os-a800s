@@ -3,7 +3,7 @@ package dtt.a800s.data
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Log
+import dtt.a800s.diag.AppLog
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -44,7 +44,7 @@ class KeystorePairingStore(context: Context) : PairingStore {
             val c = Cipher.getInstance(TRANSFORM)
             c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, all.copyOfRange(0, 12)))
             PairedCamera.decode(c.doFinal(all, 12, all.size - 12))
-        }.onFailure { Log.w(TAG, "pairing unreadable; treating as unpaired (${it.javaClass.simpleName})") }.getOrNull()
+        }.onFailure { AppLog.w(TAG, "pairing unreadable; treating as unpaired (${it.javaClass.simpleName})") }.getOrNull()
         loaded = true
         return cached
     }

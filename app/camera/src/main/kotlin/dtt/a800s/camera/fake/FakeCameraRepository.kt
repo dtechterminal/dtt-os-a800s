@@ -648,6 +648,36 @@ class FakeCameraRepository(
         }
     }
 
+    // ---- §19 Diagnostics ----
+
+    /** A small SIMULATED bundle in the camera's format, with lines the redaction must catch. */
+    override suspend fun diagnostics(boots: Int?): ByteArray {
+        call(needsAuth = true)
+        requireFeature(Feature.DIAGNOSTICS)
+        if (boots != null && boots !in 0..8) throw CameraApiException(ErrorCodes.INVALID_VALUE, "boots is 0 to 8.", 400)
+        val files = linkedMapOf(
+            "manifest.json" to """{"format":"dtt-diag-camera-v1","simulated":true,"files":["versions.json","logs/current.log"]}""",
+            "versions.json" to """{"release":{"product":"dtt-os-a800s","version":"0.0.0-simulated","counter":0},""" +
+                """"git_rev":"simulated","recorder":"recorderd","recorder_firmware":"SIMULATED"}""",
+            "logs/current.log" to listOf(
+                "     1.204 kernel: <4>SIMULATED camera bundle",
+                "     5.310 recorderd: recording started, front 2560x1440, rear 1920x1080",
+                "     9.022 netd: client aa:bb:cc:dd:ee:ff joined",
+                "    12.400 recorderd: gps \$GPRMC,123519.00,A,4807.0380,N,01131.0000,E,22.4,84.4,230394,,,A*00",
+                "    30.002 recorderd: warning: card write slow (812 ms)",
+            ).joinToString("\n", postfix = "\n"),
+        )
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { z ->
+            for ((name, text) in files) {
+                z.putNextEntry(java.util.zip.ZipEntry(name))
+                z.write(text.toByteArray())
+                z.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
     // ---- §17 Performance ----
 
     private suspend fun perfCall() {

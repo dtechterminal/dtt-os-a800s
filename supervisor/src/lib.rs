@@ -9,6 +9,7 @@
 pub mod caps;
 pub mod config;
 pub mod core;
+pub mod journal;
 pub mod nvpersist;
 pub mod recorder;
 pub mod runtime;

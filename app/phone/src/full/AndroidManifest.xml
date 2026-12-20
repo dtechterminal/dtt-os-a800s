@@ -46,8 +46,12 @@
          this flavour: the live package has no network and updates through this app. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Report a problem (docs/DIAGNOSTICS.md) includes the "A800S live" package's log, which
+         its LogProvider lends only to holders of this signature permission. -->
+    <uses-permission android:name="dtt.a800s.permission.LIVE_BRIDGE" />
+
     <!-- The "A800S live" package next to this one: its installed version and signing
-         certificate, for its update. -->
+         certificate, for its update, and its log for Report a problem. -->
     <queries>
         <package android:name="${applicationId}.live" />
     </queries>
