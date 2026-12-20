@@ -225,6 +225,7 @@ dependencies = [
  "md-5",
  "perf",
  "qrcodegen",
+ "recorderd",
  "serde",
  "serde_json",
  "sha1",

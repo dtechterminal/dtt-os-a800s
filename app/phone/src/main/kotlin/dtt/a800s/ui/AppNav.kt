@@ -77,7 +77,8 @@ object Routes {
     @Serializable data object Home : NavKey
     @Serializable data object Live : NavKey
     @Serializable data class Library(val category: String? = null) : NavKey
-    @Serializable data class Viewer(val clipId: String) : NavKey
+    /** One clip; [atS]: open it playing from this point (a Performance result's run, seconds into the clip). */
+    @Serializable data class Viewer(val clipId: String, val atS: Double? = null) : NavKey
     @Serializable data object Trips : NavKey
     /** One trip, by its start in Unix seconds (trips are recomputed from the GPS logs). */
     @Serializable data class Trip(val startS: Long) : NavKey
@@ -205,7 +206,10 @@ fun AppNav(
                     LibraryScreen(vm, c.files, ::back) { go(Routes.Viewer(it)) }
                 }
                 entry<Routes.Viewer> { k ->
-                    ViewerScreen(viewModel { ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips, transfers = c.transfers) }, c.files, ::back) { go(Routes.Trip(it)) }
+                    val vm = viewModel {
+                        ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips, transfers = c.transfers, player = c.playCache, atS = k.atS)
+                    }
+                    ViewerScreen(vm, c.files, ::back) { go(Routes.Trip(it)) }
                 }
                 entry<Routes.Trips> {
                     TripsScreen(viewModel { TripsViewModel(c.trips, session) }, ::back) { go(Routes.Trip(it.start.epochSecond)) }
@@ -230,7 +234,7 @@ fun AppNav(
                 }
                 entry<Routes.PerfResult> { k ->
                     val vm = viewModel { PerfResultViewModel(k.id, c.repository, session, c.perf, c.files.perf) }
-                    PerfResultScreen(vm, c.files, ::back) { go(Routes.Viewer(it)) }
+                    PerfResultScreen(vm, c.files, ::back) { id, atS -> go(Routes.Viewer(id, atS)) }
                 }
                 entry<Routes.Garage> { GarageScreen(viewModel { GarageViewModel(c.perf) }, ::back) }
                 entry<Routes.Settings> {

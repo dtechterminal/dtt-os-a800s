@@ -18,6 +18,8 @@ class DeviceFiles(private val context: Context) {
     val packs: File get() = File(context.cacheDir, "packs").apply { mkdirs() }
     /** Performance result cards and CSV/VBO exports, before they go to the share sheet. */
     val perf: File get() = File(context.cacheDir, "perf").apply { mkdirs() }
+    /** The Viewer's copies of clips to play (ui/library/PlayCache.kt); the system may clear them. */
+    val playback: File get() = File(context.cacheDir, "play").apply { mkdirs() }
 
     fun sink(file: File): ByteSink = FileSink(file)
 

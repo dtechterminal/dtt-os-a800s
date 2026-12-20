@@ -157,6 +157,9 @@ pub struct Opts {
     pub screen: Option<camweb::v1::screen::Link>,
     /// dtt-updater's socket and staging (`None`: the simulated updater).
     pub updater: Option<camweb::v1::updater::UpdaterCfg>,
+    /// An SD card made elsewhere (recorderd's simulation, for one) instead of the mock's
+    /// ffmpeg-made one.
+    pub sd: Option<PathBuf>,
 }
 
 impl Default for Opts {
@@ -170,6 +173,7 @@ impl Default for Opts {
             perfd: None,
             screen: None,
             updater: None,
+            sd: None,
         }
     }
 }
@@ -180,7 +184,15 @@ pub fn test_server() -> TestServer {
 
 pub fn test_server_opts(o: Opts) -> TestServer {
     let dir = TempDir::new();
-    let sd = dir.path().join("sd").to_string_lossy().into_owned();
+    let external_card = o.sd.is_some();
+    let sd = match &o.sd {
+        Some(card) => {
+            // The mock fills a card only when it has no marker yet.
+            std::fs::write(card.join(".camweb-mock"), b"").expect("mock marker");
+            card.to_string_lossy().into_owned()
+        }
+        None => dir.path().join("sd").to_string_lossy().into_owned(),
+    };
     let mut cfg = V1Config::new(true, dir.path().join("data"));
     if o.phase1 {
         cfg.features = FEATURES_PHASE1.to_vec();
@@ -219,7 +231,11 @@ pub fn test_server_opts(o: Opts) -> TestServer {
             let live = LiveManager::new(md.clone(), false, o.max_viewers);
             let state =
                 Arc::new(AppState::new(md.clone(), Some(md.clone()), live, cfg).expect("state"));
-            camweb::v1::mockrec::init(&state.v1);
+            // A card made elsewhere is served as it is: the mock recorder's start-up would add
+            // its own thumbnails and re-sign the Event manifests with its key.
+            if !external_card {
+                camweb::v1::mockrec::init(&state.v1);
+            }
             camweb::v1::events::start(state.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await

@@ -12,7 +12,7 @@
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
-//!               [--impact SECONDS:G]... [--power-loss SECONDS]
+//!               [--impact SECONDS:G]... [--power-loss SECONDS] [--start-utc now|EPOCH_S]
 //! recorderd recover --sd DIR
 //! recorderd verify-log --data DIR
 //! recorderd call --socket PATH '{"op":"status"}' [--out FILE]
@@ -41,6 +41,7 @@ fn usage() -> ExitCode {
                      [--seconds N] [--speed X] [--socket PATH] [--powerd PATH]\n\
                      [--audio aac|pcm|none]\n\
                      [--capacity-mb N] [--impact SECONDS:G]... [--power-loss SECONDS]\n\
+                     [--start-utc now|EPOCH_S] (default 2026-12-18 09:00:00 UTC)\n\
          recover     run the boot-time recovery on a card: --sd DIR\n\
          verify-log  check the activity log: --data DIR\n\
          call        one framed socket request, response JSON to stdout, a binary body to\n\
@@ -350,6 +351,25 @@ fn sim(a: &Args) -> std::io::Result<()> {
         {
             spec.impacts.push(((t * 1e6) as u64, g));
         }
+    }
+    // The simulated clock's start: `now` makes clip names follow the host's clock, so a
+    // camweb and perfd on the same host (the app's host tests) see the clips being recorded.
+    match a.value("--start-utc").as_deref() {
+        None => {}
+        Some("now") => {
+            spec.start_utc_s = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(spec.start_utc_s, |d| d.as_secs() as i64);
+        }
+        Some(s) => match s.parse::<i64>() {
+            Ok(v) => spec.start_utc_s = v,
+            Err(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "--start-utc takes now or seconds since 1970",
+                ));
+            }
+        },
     }
     if let Some(t) = a.value("--power-loss").and_then(|s| s.parse::<f64>().ok()) {
         spec.pmu

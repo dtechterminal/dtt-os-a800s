@@ -51,3 +51,6 @@ zeroize = "1.9.2"
 dtt-core = { path = "../core", features = ["client"] }
 # Browser-style WebSocket client for the cookie-session tests (also used by dtt-core's client).
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# tests/recorderd_card.rs: a card recorded by recorderd's own engine on simulated hardware, so
+# the listing, thumbnails, downloads and Performance clips are tested on recorderd's real layout.
+recorderd = { path = "../recorderd" }

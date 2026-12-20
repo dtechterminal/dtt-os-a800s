@@ -59,7 +59,7 @@ import kotlinx.coroutines.withContext
  * garage car, laps, the clips that recorded it, and share, export and delete.
  */
 @Composable
-fun PerfResultScreen(vm: PerfResultViewModel, files: DeviceFiles, onBack: () -> Unit, onClip: (String) -> Unit) {
+fun PerfResultScreen(vm: PerfResultViewModel, files: DeviceFiles, onBack: () -> Unit, onClip: (clipId: String, atS: Double) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val gate = rememberUserGate()
@@ -86,10 +86,10 @@ fun PerfResultScreen(vm: PerfResultViewModel, files: DeviceFiles, onBack: () -> 
                     BoardGroup {
                         d.result.clips.forEachIndexed { i, c ->
                             BoardRow(
-                                "Clip ${c.clipId}", groupShape(i, d.result.clips.size),
-                                subtitle = "From ${PerfFormat.seconds(c.clipFromS)} to ${PerfFormat.seconds(c.clipToS)} into the clip",
+                                if (d.result.clips.size == 1) "Play the run" else "Play part ${i + 1} of ${d.result.clips.size}", groupShape(i, d.result.clips.size),
+                                subtitle = "${c.clipId} · from ${PerfFormat.seconds(c.clipFromS)} to ${PerfFormat.seconds(c.clipToS)} into the clip",
                                 leading = { BlobIcon(BoardIcons.Videocam, BlobShapes.Burst, BlobTone.Secondary) },
-                                onClick = { onClip(c.clipId) }, trailing = { Chevron() },
+                                onClick = { onClip(c.clipId, c.clipFromS) }, trailing = { Chevron() },
                             )
                         }
                     }
