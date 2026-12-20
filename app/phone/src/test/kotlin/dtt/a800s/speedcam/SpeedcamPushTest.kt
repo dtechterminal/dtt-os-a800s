@@ -48,10 +48,19 @@ class SpeedcamPushTest {
         }
 
         override suspend fun document(): ByteArray? = doc.also { reads++ }
+
+        /** What a netbus fetch does in this test (nothing by default), and how often one was asked for. */
+        var onRefresh: () -> Unit = {}
+        var refreshes = 0
+
+        override suspend fun refreshIfDue() {
+            refreshes++
+            onRefresh()
+        }
     }
 
-    private fun voicePack(): ByteArray {
-        val header = """{"v":1,"language":"en","label":"English alerts","source":"test","clips":[]}""".toByteArray()
+    private fun voicePack(label: String = "English alerts"): ByteArray {
+        val header = """{"v":1,"language":"en","label":"$label","source":"test","clips":[]}""".toByteArray()
         val n = header.size
         return "DTTVOX01".toByteArray() + byteArrayOf(n.toByte(), (n shr 8).toByte(), (n shr 16).toByte(), (n shr 24).toByte()) + header
     }
@@ -188,6 +197,51 @@ class SpeedcamPushTest {
         val (rig, push) = rig(local, voice = null)
         assertEquals(0, rig.fake.speedcamVoiceInstalls)
         assertNull(push.camera.value.voice)
+        rig.manager.release(Want.UI)
+    }
+
+    @Test
+    fun connectingWithoutAPhoneListFetchesOneAtOnceAndSendsIt() = runTest {
+        // A46: the first netbus fetch came about 18 h after install; now a connect asks for it.
+        val local = Local(sources)
+        local.onRefresh = { local.set(4) }
+        val (rig, push) = rig(local)
+        assertEquals(1, local.refreshes)
+        assertEquals(1, rig.fake.speedcamPushes, "the fetched list goes to the camera on the same connection")
+        assertEquals(4, push.camera.value.status!!.count)
+        rig.manager.release(Want.UI)
+    }
+
+    @Test
+    fun aCameraWithoutTheFeatureCausesNoFetch() = runTest {
+        val local = Local(sources)
+        rig(local, feature = false).first.manager.release(Want.UI)
+        assertEquals(0, local.refreshes)
+    }
+
+    @Test
+    fun theAlertVoiceGoesEvenBeforeThePhoneHasAList() = runTest {
+        // A46: with no list the push stopped before the voice, so the camera had neither.
+        val pack = voicePack()
+        val (rig, push) = rig(Local(sources), voice = pack, cameraList = null)
+        assertEquals(0, rig.fake.speedcamPushes)
+        assertEquals(1, rig.fake.speedcamVoiceInstalls)
+        assertEquals(VoicePacks.sha256(pack), push.camera.value.voice!!.active!!.id)
+        rig.manager.release(Want.UI)
+    }
+
+    @Test
+    fun anOlderAlertVoiceOnTheCameraIsReplaced() = runTest {
+        val pack = voicePack()
+        val local = Local(sources).apply { set(5) }
+        val (rig, push) = rig(local, voice = pack)
+        val older = voicePack("English alerts, an older build")
+        rig.fake.installSpeedcamVoice(older)
+        assertEquals(VoicePacks.sha256(older), rig.fake.speedcamVoice().active!!.id)
+        push.poke()
+        advanceTimeBy(200)
+        assertEquals(VoicePacks.sha256(pack), rig.fake.speedcamVoice().active!!.id, "the app's pack is back")
+        assertEquals(VoicePacks.sha256(pack), push.camera.value.voice!!.active!!.id)
         rig.manager.release(Want.UI)
     }
 }

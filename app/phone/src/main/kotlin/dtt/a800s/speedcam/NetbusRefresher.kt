@@ -131,6 +131,12 @@ interface LocalSpeedcams {
     val current: StateFlow<LocalList?>
     /** The gzipped `dtt-speedcams` document of [current], or null when there is none. */
     suspend fun document(): ByteArray?
+
+    /**
+     * Fetches the list now when a scheduled check would run (none yet, or the last one is older
+     * than [NetbusPolicy.SCHEDULED_MIN_MS], and not backing off); otherwise does nothing.
+     */
+    suspend fun refreshIfDue() {}
 }
 
 /**
@@ -154,6 +160,10 @@ class NetbusRefresher(
     override val current: StateFlow<LocalList?> = _current.asStateFlow()
 
     override suspend fun document(): ByteArray? = withContext(io) { store.document() }
+
+    override suspend fun refreshIfDue() {
+        refresh(Trigger.SCHEDULED)
+    }
 
     private fun localOf(s: NetbusState): LocalList? = s.version?.takeIf { store.hasDocument() }?.let { LocalList(it, s.count) }
 

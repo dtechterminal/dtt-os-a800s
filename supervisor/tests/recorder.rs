@@ -383,3 +383,48 @@ fn recorderd_wrapper_records_on_the_card_only() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// dtt-recorderd passes `sd_quota_mb=` from /data/recorder as `--sd-quota-mb`, only for a
+/// folder below the card root and only as a positive whole number.
+#[test]
+fn recorderd_wrapper_takes_a_folder_quota() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let start = script
+        .find("if [ -z \"$SD\" ] && [ -f \"$SWITCH\" ]")
+        .unwrap();
+    let end = script
+        .find("if mountpoint -q /mnt/mmc; then\n\tmkdir")
+        .unwrap();
+    let part = &script[start..end];
+    assert!(script.contains("${QUOTA:+--sd-quota-mb \"$QUOTA\"}"));
+    let dir = std::env::temp_dir().join(format!("recorderd-quota-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sw = dir.join("recorder");
+    let cases = [
+        (
+            "recorder=recorderd\nsd=/mnt/mmc/dtt-test/e2e\nsd_quota_mb=768\n",
+            "768",
+        ),
+        ("sd=/mnt/mmc/dtt-test/e2e\nsd_quota_mb = 1024 \n", "1024"),
+        ("sd=/mnt/mmc/dtt-test/e2e\n", ""),
+        ("sd_quota_mb=768\n", ""), // the card root: never
+        ("sd=/mnt/mmc/dtt-test/e2e\nsd_quota_mb=0\n", ""),
+        ("sd=/mnt/mmc/dtt-test/e2e\nsd_quota_mb=1G\n", ""),
+        ("sd=/mnt/mmc/dtt-test/e2e\nsd_quota_mb=-5\n", ""),
+    ];
+    for (text, want) in cases {
+        std::fs::write(&sw, text).unwrap();
+        let prog = format!("SD=''; SWITCH='{}'\n{part}echo \"=$QUOTA\"\n", sw.display());
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let got = stdout.lines().last().unwrap_or("").trim_start_matches('=');
+        assert_eq!(got, want, "{text:?}: {stdout}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

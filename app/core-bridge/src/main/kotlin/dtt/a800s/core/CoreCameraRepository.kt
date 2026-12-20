@@ -76,7 +76,6 @@ import uniffi.dtt_core.CursorStep
 import uniffi.dtt_core.DttClient
 import uniffi.dtt_core.DttEventSocket
 import uniffi.dtt_core.FilesQuery
-import uniffi.dtt_core.MessageType
 import uniffi.dtt_core.ResumeCursor
 import uniffi.dtt_core.Status
 import uniffi.dtt_core.TransferListener
@@ -261,27 +260,13 @@ class CoreCameraRepository(
                     val step = cursorOnMessage(cursor, m)
                     cursor = step.cursor
                     when (val s = step.step) {
-                        is CursorStep.Snapshot -> {
-                            status = m.status ?: Status(null, null, null, null, null, null, null, null, null, null, null)
-                            emit(CameraUpdate.State(CoreMapping.state(status), lost = s.lost))
-                        }
-                        CursorStep.Apply -> when (m.msgType) {
-                            MessageType.STATE -> m.status?.let {
-                                status = CoreMapping.merge(status, it)
-                                emit(CameraUpdate.State(CoreMapping.state(status)))
-                            }
-                            MessageType.EVENT -> m.event?.let { e ->
-                                val at = CoreMapping.instant(m.time) ?: clock()
-                                emit(CameraUpdate.Event(CoreMapping.event(e.kind, at, e.historyId?.toLong()), status?.let(CoreMapping::state) ?: CameraState()))
-                            }
-                            MessageType.PERFORMANCE -> m.performance?.let { p ->
-                                emit(CameraUpdate.Performance(CorePerfMapping.sample(p), status?.let(CoreMapping::state) ?: CameraState()))
-                            }
-                            else -> Unit
-                        }
                         is CursorStep.Heartbeat -> if (s.behind) reconnectNow = true
                         CursorStep.Gap -> reconnectNow = true
-                        is CursorStep.Resumed, CursorStep.Duplicate, CursorStep.Ignore -> Unit
+                        else -> {
+                            val (next, update) = CoreMapping.onMessage(s, m, status, clock)
+                            status = next
+                            update?.let { emit(it) }
+                        }
                     }
                 }
             } catch (e: CameraApiException) {

@@ -796,7 +796,10 @@ pub enum CursorStep {
         /// The server's `seq` is ahead of ours.
         behind: bool,
     },
-    /// Unknown message type: ignore it.
+    /// A live Performance sample (API.md §17.2, `type: performance`): show it. It takes no
+    /// sequence number, so the cursor does not move.
+    Sample,
+    /// Unknown message type, or a sample from another stream: ignore it.
     Ignore,
 }
 
@@ -851,6 +854,8 @@ impl ResumeCursor {
             MessageType::Heartbeat => CursorStep::Heartbeat {
                 behind: !same_stream || self.last_seq.is_none_or(|l| msg.seq > l),
             },
+            // Display only and never replayed: shown when it comes from the stream we follow.
+            MessageType::Performance if same_stream => CursorStep::Sample,
             MessageType::Performance | MessageType::Unknown => CursorStep::Ignore,
         }
     }
@@ -894,7 +899,15 @@ mod tests {
         assert_eq!(p.performance().unwrap().unwrap().speed_mps, 12.5);
         let mut c = ResumeCursor::default();
         c.on_message(&Message::parse(&s.snapshot("t", &Status::default(), false)).unwrap());
-        assert_eq!(c.on_message(&p), CursorStep::Ignore);
+        // A47: the sample is shown, and it does not move the cursor.
+        assert_eq!(c.on_message(&p), CursorStep::Sample);
+        assert_eq!(c.last_seq, Some(1));
+        // From another stream (a stale socket): ignored.
+        let other = Message {
+            stream: "0000000000000000".into(),
+            ..p.clone()
+        };
+        assert_eq!(c.on_message(&other), CursorStep::Ignore);
         assert_eq!(c.last_seq, Some(1));
         // Resume replays only numbered messages.
         let r = s.connect(Some(("9b4016925a383755", 0)), "t", Status::default);

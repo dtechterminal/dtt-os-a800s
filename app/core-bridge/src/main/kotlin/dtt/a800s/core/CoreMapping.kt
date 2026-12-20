@@ -9,6 +9,7 @@ import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.CameraState
+import dtt.a800s.camera.CameraUpdate
 import dtt.a800s.camera.ClientCredentials
 import dtt.a800s.camera.ClientInfo
 import dtt.a800s.camera.Clip
@@ -82,7 +83,9 @@ import uniffi.dtt_core.ClientInfo as CoreClientInfo
 import uniffi.dtt_core.ClipEntry as CoreClip
 import uniffi.dtt_core.Confirmation as CoreConfirmation
 import uniffi.dtt_core.DeleteResult as CoreDeleteResult
+import uniffi.dtt_core.CursorStep
 import uniffi.dtt_core.DttException
+import uniffi.dtt_core.EventMessage
 import uniffi.dtt_core.EventKind
 import uniffi.dtt_core.FilesPage as CoreFilesPage
 import uniffi.dtt_core.FolderSummary as CoreFolderSummary
@@ -93,6 +96,7 @@ import uniffi.dtt_core.HistoryEntry
 import uniffi.dtt_core.InternalException
 import uniffi.dtt_core.ItemError
 import uniffi.dtt_core.LiveMessage
+import uniffi.dtt_core.MessageType
 import uniffi.dtt_core.NotEventResult as CoreNotEventResult
 import uniffi.dtt_core.PairingOutcome as CorePairingOutcome
 import uniffi.dtt_core.Status as CoreStatus
@@ -109,13 +113,14 @@ import uniffi.dtt_core.VoiceStatus as CoreVoiceStatus
 object CoreMapping {
 
     /**
-     * What this repository implements with the dtt-core client. Hello is filtered to it. `network`
-     * and `clients` (beyond unpairing this phone) have no screen in the app, so they stay hidden.
+     * What this repository implements with the dtt-core client. Hello is filtered to it, so a
+     * feature missing here hides its screens and sync on the real build even when the camera
+     * offers it (A46: `speedcams` was missing, so no list or alert voice ever reached the camera).
      */
     val IMPLEMENTED: Set<Feature> = setOf(
         Feature.EVENTS, Feature.STILL, Feature.LIVE, Feature.FILES, Feature.GPS, Feature.THUMBS, Feature.MOMENTS,
         Feature.NOT_EVENT, Feature.INCIDENT, Feature.SETTINGS, Feature.ACTIONS, Feature.TIME, Feature.UPDATE,
-        Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE,
+        Feature.CLIENTS, Feature.NETWORK, Feature.PERFORMANCE, Feature.SPEEDCAMS,
     )
 
     /** Events-socket close codes (API §5.1). */
@@ -327,6 +332,30 @@ object CoreMapping {
         is EventKind.Update -> CameraEvent.Update(time, historyId, enumOf(kind.state, UpdateState.UNKNOWN), kind.version, kind.code)
         is EventKind.PerformanceResult -> CameraEvent.PerformanceResult(time, historyId, kind.resultId, kind.resultKind, kind.timeS, kind.quality)
         EventKind.Unknown -> CameraEvent.Unknown(time, historyId, "unknown")
+    }
+
+    /** The status before any section arrived. */
+    val EMPTY_STATUS = CoreStatus(null, null, null, null, null, null, null, null, null, null, null)
+
+    /**
+     * What one events-socket message does, given the [step] `cursorOnMessage` returned for it: the
+     * status after it and the update to emit (null: nothing). Heartbeats and gaps are the caller's
+     * (they reconnect); every other step lands here.
+     */
+    fun onMessage(step: CursorStep, m: EventMessage, status: CoreStatus?, now: () -> Instant): Pair<CoreStatus?, CameraUpdate?> = when (step) {
+        is CursorStep.Snapshot -> (m.status ?: EMPTY_STATUS).let { s -> s to CameraUpdate.State(state(s), lost = step.lost) }
+        CursorStep.Apply -> when (m.msgType) {
+            MessageType.STATE -> m.status?.let { merge(status, it) }?.let { s -> s to CameraUpdate.State(state(s)) } ?: (status to null)
+            MessageType.EVENT -> status to m.event?.let { e ->
+                CameraUpdate.Event(event(e.kind, instant(m.time) ?: now(), e.historyId?.toLong()), status?.let(::state) ?: CameraState())
+            }
+            else -> status to null
+        }
+        // A47: live samples (§17.2) carry no sequence number; the cursor says Sample, not Apply.
+        CursorStep.Sample -> status to m.performance?.let { p ->
+            CameraUpdate.Performance(CorePerfMapping.sample(p), status?.let(::state) ?: CameraState())
+        }
+        is CursorStep.Resumed, CursorStep.Duplicate, CursorStep.Ignore, is CursorStep.Heartbeat, CursorStep.Gap -> status to null
     }
 
     fun history(e: HistoryEntry): CameraEvent = event(e.event.kind, instant(e.time) ?: Instant.EPOCH, e.event.historyId?.toLong())

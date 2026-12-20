@@ -112,19 +112,20 @@ fun HealthScreen(session: CameraSession, onBack: () -> Unit) {
 @Composable
 private fun HeatNow(t: Thermal?) {
     val s = MaterialTheme.colorScheme
+    val head = HealthHeat.headline(t)
     val fixed = LocalFixedColors.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(BoardIcons.Heat, contentDescription = null, tint = s.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                Txt("Heat now", style = Dt.style(13f), color = s.onSurfaceVariant)
+                Txt(head.label, style = Dt.style(13f), color = s.onSurfaceVariant)
             }
             // CSS lets this line overflow into the gap rather than squeeze the number or the badge.
             Row(
                 Modifier.wrapContentWidth(Alignment.Start, unbounded = true),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Txt(t?.shownC?.let(Format::degrees) ?: "–", style = Dt.style(84f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true), maxLines = 1)
+                Txt(head.valueC?.let(Format::degrees) ?: "–", style = Dt.style(84f, 750, width = 122, lineHeight = 1f, tracking = -0.01f, tabular = true), maxLines = 1)
                 val step = t?.step
                 val name = (t?.stepName ?: "").replaceFirstChar(Char::uppercase)
                 val badge = Dt.style(13f, 700)
@@ -133,8 +134,7 @@ private fun HeatNow(t: Thermal?) {
                     step != null -> Badge(name.ifEmpty { "Hot" }, fixed.heatContainer, fixed.onHeatContainer, style = badge)
                 }
             }
-            val parts = listOfNotNull(t?.socC?.let { "chip ${Format.degrees(it)}" }, t?.batteryC?.let { "battery ${Format.degrees(it)}" })
-            if (parts.isNotEmpty()) Txt(parts.joinToString(" · "), style = BoardText.rowSub, color = s.onSurfaceVariant)
+            head.detail?.let { Txt(it, style = BoardText.rowSub, color = s.onSurfaceVariant) }
             t?.actions?.takeIf { it.isNotEmpty() }?.let { a ->
                 Txt(a.joinToString(" · ") { heatAction(it) }, style = BoardText.rowSub, color = s.onSurface)
             }
@@ -146,27 +146,31 @@ private fun HeatNow(t: Thermal?) {
 /**
  * The board's chart: 20–90 °C, the 85 °C shutdown line, chip solid and battery dotted, last hour.
  * The line is the battery's (powerd and stock shut down on the board NTC, `battery_c`); the chip
- * runs above it in normal use (88° on the bench), so the label names the battery (A39).
+ * runs above it in normal use (88° on the bench), so the label names the battery (A39), and the
+ * line is drawn only when there are battery readings to compare it with (A51).
  */
 @Composable
 private fun Chart(samples: List<TempSample>) {
     val s = MaterialTheme.colorScheme
     val red = LocalFixedColors.current.recording
     val last = samples.lastOrNull()
-    val chipNow = samples.lastOrNull { it.socC != null }?.socC
-    val batteryNow = samples.lastOrNull { it.batteryC != null }?.batteryC
+    // "now" is the latest report only: an older battery reading (another boot) is history, not now.
+    val chipNow = last?.socC
+    val batteryNow = last?.batteryC
+    val shutdownLine = HealthHeat.showsShutdownLine(samples)
     Column(Modifier.padding(horizontal = 2.dp)) {
         Txt("Temperature · last hour", style = Dt.style(14f, 600), modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
         Box(
             Modifier.fillMaxWidth().aspectRatio(380f / 190f).semantics {
                 contentDescription = if (last == null) "No temperature history yet" else
-                    "Temperatures over the last hour: chip now ${chipNow?.let(Format::degrees) ?: "unknown"}, battery now ${batteryNow?.let(Format::degrees) ?: "unknown"}; the camera shuts down when the battery reaches 85 degrees"
+                    "Temperatures over the last hour: chip now ${chipNow?.let(Format::degrees) ?: "unknown"}, battery now ${batteryNow?.let(Format::degrees) ?: "unknown"}" +
+                        if (shutdownLine) "; the camera shuts down when the battery reaches 85 degrees" else ""
             },
         ) {
             Canvas(Modifier.matchParentSize()) {
                 val k = size.width / 380f
                 fun y(c: Double) = ((14.0 + (85.0 - c) * 2.4).coerceIn(2.0, 170.0) * k).toFloat()
-                drawLine(red, Offset(0f, 14f * k), Offset(size.width, 14f * k), strokeWidth = 2.5f * k)
+                if (shutdownLine) drawLine(red, Offset(0f, 14f * k), Offset(size.width, 14f * k), strokeWidth = 2.5f * k)
                 drawLine(s.outlineVariant, Offset(0f, 170f * k), Offset(size.width, 170f * k), strokeWidth = 1.dp.toPx())
                 if (samples.size < 2) return@Canvas
                 val now = samples.last().at.toEpochMilli()
@@ -196,7 +200,7 @@ private fun Chart(samples: List<TempSample>) {
                 series({ it.batteryC }, s.tertiary, dotted = true)
                 series({ it.socC }, s.primary, dotted = false)
             }
-            Txt("battery shutdown at 85°", style = Dt.style(11f, 700), modifier = Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = (-4).dp))
+            if (shutdownLine) Txt("battery shutdown at 85°", style = Dt.style(11f, 700), modifier = Modifier.align(Alignment.TopEnd).padding(end = 6.dp).offset(y = (-4).dp))
             Txt("60 min ago", style = Dt.style(11f), color = s.onSurfaceVariant, modifier = Modifier.align(Alignment.BottomStart))
             Txt("now", style = Dt.style(11f), color = s.onSurfaceVariant, modifier = Modifier.align(Alignment.BottomEnd))
         }
@@ -321,6 +325,30 @@ private fun Rows(st: CameraState, uptimeS: Long?) {
 private fun heatAction(a: String) = when (a) {
     "screen_dim" -> "Screen dimmed"; "live_off" -> "Live view off"; "downloads_paused" -> "Downloads paused"
     "fps_reduced" -> "Lower frame rate"; "shutdown_pending" -> "Shutting down soon"; else -> a
+}
+
+/**
+ * Health's heat headline and shutdown line (A51). The 85 °C shutdown is judged on the battery
+ * (board NTC, `battery_c`); the chip runs near 90 °C in normal use. In recorderd switch boots the
+ * camera reports no battery reading, and the headline showed the chip's 90° as "Heat now" next to
+ * "battery shutdown at 85°". The headline now names the sensor it shows, and the line needs
+ * battery readings.
+ */
+object HealthHeat {
+    data class Headline(val label: String, val valueC: Double?, val detail: String?)
+
+    fun headline(t: Thermal?): Headline {
+        val battery = t?.batteryC
+        val chip = t?.socC
+        return when {
+            battery != null -> Headline("Battery now", battery, chip?.let { "chip ${Format.degrees(it)}" })
+            chip != null -> Headline("Chip now", chip, "No battery reading from the camera")
+            else -> Headline("Heat now", null, null)
+        }
+    }
+
+    /** The battery's shutdown line belongs on the chart only next to battery readings. */
+    fun showsShutdownLine(samples: List<TempSample>): Boolean = samples.any { it.batteryC != null }
 }
 
 /** Health's "Up": the camera's last `uptime_s` plus the time since it arrived. */
