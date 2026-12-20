@@ -42,7 +42,12 @@ import kotlinx.coroutines.flow.asStateFlow
  * Black bars fill the rest.
  *
  * A cover (black, with a still picture and a line of text) hides the video whenever it is not
- * live, so a frozen last frame never passes for the current view behind the car.
+ * live, so a frozen last frame never passes for the current view behind the car. During a short
+ * gap the stream is still live and its last picture stays, with the line of text over it
+ * ([RearViewPolicy.WAITING]) instead of the black cover.
+ *
+ * The overlay ([CarOverlay]: speed, clock, recording) sits at the video's top left whenever the
+ * video shows, for either camera.
  *
  * Main thread only (the host calls the callback on the main looper).
  */
@@ -81,6 +86,8 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
     private var density = 1f
     private var coverImage: ImageView? = null
     private var coverLabel: TextView? = null
+    private var overlayLabel: TextView? = null
+    private var overlayText: String? = null
     private var visibleArea: Rect? = null
     private var widestRight = 0
     private var geometryKey: String? = null
@@ -165,6 +172,16 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
             addView(label, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         }
         root.addView(cv, FrameLayout.LayoutParams(0, 0))
+        val ov = TextView(carContext).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            gravity = Gravity.TOP or Gravity.START
+            setShadowLayer(4f, 0f, 0f, Color.BLACK)
+            val pad = (RearLayout.GAP_DP * density).toInt()
+            setPadding(pad + (RearLayout.RADIUS_DP * density / 2).toInt(), pad, pad, pad)
+        }
+        root.addView(ov, FrameLayout.LayoutParams(0, 0))
+        overlayLabel = ov
         val m = CornerMask(carContext, panelColor, if (dark) HOST_BORDER_DARK else HOST_BORDER_LIGHT, RearLayout.RADIUS_DP * density, 2f)
         root.addView(m, FrameLayout.LayoutParams(0, 0))
         mask = m
@@ -203,7 +220,17 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
         onTap?.invoke()
     }
 
-    /** Live: show the video. Otherwise cover it with [still] (a JPEG, or nothing) and [text]. */
+    /** The overlay line ([CarOverlay.text]); shown over the video whenever the video shows. */
+    fun overlay(text: String?) {
+        if (text == overlayText) return
+        overlayText = text
+        applyCover()
+    }
+
+    /**
+     * Live: show the video, with [text] over it when the picture is held during a gap. Otherwise
+     * cover it with [still] (a JPEG, or nothing) and [text].
+     */
     fun show(live: Boolean, text: String?, still: ByteArray?) {
         this.live = live
         coverText = text
@@ -242,10 +269,19 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
 
     private fun applyCover() {
         val cv = cover ?: return
-        cv.visibility = if (live || patternFps > 0) View.GONE else View.VISIBLE
+        val video = live || patternFps > 0
+        // Live with words: a held picture during a gap; the words go over it, no black cover.
+        val held = live && patternFps == 0 && !coverText.isNullOrEmpty()
+        cv.visibility = if (video && !held) View.GONE else View.VISIBLE
+        cv.setBackgroundColor(if (held) Color.TRANSPARENT else Color.BLACK)
         coverLabel?.text = coverText ?: ""
-        val jpeg = coverStill
+        coverImage?.visibility = if (held) View.GONE else View.VISIBLE
+        val jpeg = if (held) null else coverStill
         coverImage?.setImageBitmap(jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size) })
+        overlayLabel?.let { ov ->
+            ov.text = overlayText.orEmpty()
+            ov.visibility = if (video && !overlayText.isNullOrEmpty()) View.VISIBLE else View.GONE
+        }
     }
 
     private fun layout() {
@@ -257,7 +293,7 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
             inset = (RearLayout.GAP_DP * density).toInt(),
         )
         mask?.visibility = if (fullScreen) View.GONE else View.VISIBLE
-        for (v in listOfNotNull(video, cover, mask)) {
+        for (v in listOfNotNull(video, cover, overlayLabel, mask)) {
             v.layoutParams = FrameLayout.LayoutParams(box.width, box.height).apply {
                 leftMargin = box.left
                 topMargin = box.top
@@ -288,6 +324,7 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
         mask = null
         coverImage = null
         coverLabel = null
+        overlayLabel = null
         container = null
     }
 

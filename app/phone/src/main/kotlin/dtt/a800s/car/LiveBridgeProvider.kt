@@ -56,7 +56,7 @@ class LiveBridgeProvider : ContentProvider() {
         hold(true)
         pipe.scope.launch {
             launch { while (true) { delay(LiveWire.PING_MS); pipe.send(LiveWire.Rec.Ping) } }
-            if (side != null) feed(side, pipe) else session(pipe)
+            if (side != null) feed(side, pipe) else session(pipe, LiveWire.versionOf(uri.query))
         }.invokeOnCompletion {
             pipe.close()
             hold(false)
@@ -91,10 +91,20 @@ class LiveBridgeProvider : ContentProvider() {
         feed.run(flowOf(true))
     }
 
-    /** The car session: alerts and toasts, as the in-process car app posted them before. */
-    private suspend fun session(pipe: Pipe): Unit = kotlinx.coroutines.coroutineScope {
+    /**
+     * The car session: alerts and toasts, as the in-process car app posted them before, and for
+     * readers of [LiveWire.VERSION] 2 the overlay's camera state ([CarOverlay]).
+     */
+    private suspend fun session(pipe: Pipe, version: Int): Unit = kotlinx.coroutines.coroutineScope {
         val session = container.connection
         if (session.paired.value != null) CameraConnectionService.start(context!!, "android_auto_session")
+        if (version >= 2) {
+            launch {
+                combine(session.connection, session.state) { c, s -> CarOverlay.of(c, s) }
+                    .distinctUntilChanged()
+                    .collect { pipe.send(it) }
+            }
+        }
         val disconnect = DisconnectAlerter(this, DISCONNECT_GRACE_MS, { pipe.send(LiveWire.Rec.Alert(it)) }, { pipe.send(LiveWire.Rec.Cancel(it)) })
         launch { session.connection.collect(disconnect::onConnection) }
         launch {

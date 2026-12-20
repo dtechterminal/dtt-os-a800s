@@ -22,6 +22,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import dtt.a800s.R
 import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -120,6 +121,17 @@ class CarRearViewScreen(
         }
         lifecycleScope.launch {
             remote.status.collect { s -> video.show(s.live, s.note, s.still) }
+        }
+        lifecycleScope.launch {
+            // The overlay: the full app's camera state, and the clock once a minute (on the minute).
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                remote.overlay.collectLatest { o ->
+                    while (true) {
+                        video.overlay(CarOverlay.text(o, java.time.LocalDateTime.now()))
+                        delay(60_000L - System.currentTimeMillis() % 60_000L)
+                    }
+                }
+            }
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {

@@ -13,9 +13,8 @@ import dtt.a800s.connection.ConnectionState
 import dtt.a800s.live.LiveFrameSink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,11 +24,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.timeout
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.time.Duration.Companion.milliseconds
+import java.util.concurrent.atomic.AtomicLong
 
 // UI-11: the Android Auto rear view. Live video on the car's map surface while driving, rear
 // camera by default. Plain Kotlin (no Android types) so the rules run as JVM unit tests.
@@ -165,6 +164,9 @@ object RearViewPolicy {
     }
 
     const val RECONNECTING = "Reconnecting…"
+
+    /** Over a held picture while the stream is quiet ([LiveGap]): the picture is not current. */
+    const val WAITING = "Waiting for the camera…"
     const val HOT = "Camera is hot · live view returns when it cools"
     const val PAIR_AGAIN = "Pair again on your phone"
 
@@ -180,6 +182,21 @@ object RearViewPolicy {
     /** Pseudo code for a stream that stopped sending frames without ending (stalled link). */
     const val STALLED = "stalled"
 
+    /**
+     * No frame for this long ends the stream and reconnects. The camera's recorder can stall
+     * for 1–2.7 s (drive of 20 Dec 2026, both cameras) and its Wi-Fi drops frames during
+     * off-channel scans; a stream rides through those on the last picture ([LiveGap]) instead
+     * of reconnecting. Above the camera's own 5 s "no frames" end (recorderd), so a camera that
+     * really stopped ends the stream itself, with its code.
+     */
+    const val STALL_MS = 6_000L
+
+    /** Quiet this long and the held picture gets the [WAITING] label. */
+    const val HOLD_MS = 1_500L
+
+    /** camweb's kind 4 code when its upstream (recorderd, RTSP) failed mid-stream. */
+    const val UNAVAILABLE = "unavailable"
+
     private val PAIRING = setOf(ErrorCodes.REVOKED, ErrorCodes.UNKNOWN_KEY, ErrorCodes.AUTH_REQUIRED, "session_expired")
 
     fun backoffMs(attempt: Int): Long = BACKOFF_MS[attempt.coerceIn(0, BACKOFF_MS.size - 1)]
@@ -192,7 +209,9 @@ object RearViewPolicy {
     fun next(code: String?, attempt: Int): Next = when (code) {
         ErrorCodes.SESSION_LIMIT, "recorder_restart", "stream_restart" ->
             Next.Retry(if (attempt == 0) PLANNED_RETRY_MS else backoffMs(attempt), RECONNECTING)
-        ErrorCodes.SLOW_CLIENT, ErrorCodes.NOT_CONNECTED, STALLED, null -> Next.Retry(backoffMs(attempt), RECONNECTING)
+        // `unavailable`: camweb lost recorderd's stream (no frames for 5 s, a recorder restart);
+        // back as soon as it is, like a stalled stream, not after the 5 s of a refusal.
+        ErrorCodes.SLOW_CLIENT, ErrorCodes.NOT_CONNECTED, STALLED, UNAVAILABLE, null -> Next.Retry(backoffMs(attempt), RECONNECTING)
         ErrorCodes.HEAT -> Next.WaitForCool(HOT)
         in PAIRING -> Next.Stop(PAIR_AGAIN)
         ErrorCodes.NOT_SUPPORTED -> Next.Stop("Live view isn't available on this camera yet")
@@ -202,12 +221,52 @@ object RearViewPolicy {
     }
 }
 
+/**
+ * A live stream's quiet spells, counted in watchdog ticks (so tests run on virtual time). The
+ * picture stays up through a gap: after [holdMs] without a frame it is marked as not current
+ * ([Event.HOLD]), the next frame clears that ([Event.RESUMED]), and only [stallMs] without a
+ * frame ends the stream ([Event.STALLED]). The decoder resyncs by itself on the next key frame
+ * ([dtt.a800s.live.LiveCatchUp]).
+ */
+class LiveGap(private val holdMs: Long = RearViewPolicy.HOLD_MS, private val stallMs: Long = RearViewPolicy.STALL_MS) {
+    enum class Event { NONE, HOLD, RESUMED, STALLED }
+
+    private var quietMs = 0L
+    private var holding = false
+
+    /** One tick of [elapsedMs]; [frames]: whether any frame arrived during it. */
+    fun tick(frames: Boolean, elapsedMs: Long): Event {
+        if (frames) {
+            quietMs = 0
+            if (holding) {
+                holding = false
+                return Event.RESUMED
+            }
+            return Event.NONE
+        }
+        quietMs += elapsedMs
+        if (quietMs >= stallMs) return Event.STALLED
+        if (!holding && quietMs >= holdMs) {
+            holding = true
+            return Event.HOLD
+        }
+        return Event.NONE
+    }
+
+    companion object {
+        const val TICK_MS = 250L
+    }
+}
+
 /** What the car screen shows about the rear view. */
 data class RearViewStatus(
     val side: CameraSide = CameraSide.REAR,
-    /** True while live frames are arriving: the video is current. Anything else covers the picture. */
+    /**
+     * True while the stream plays: the video shows. Anything else covers the picture. During a
+     * short gap ([LiveGap]) it stays true with [note] [RearViewPolicy.WAITING] over the held picture.
+     */
     val live: Boolean = false,
-    /** Why there is no live picture (or null while live). */
+    /** Why there is no live picture, or (while [live]) why the picture is held; null while current. */
     val note: String? = null,
     /** A still picture (API §6) to show while live is off, or null. */
     val still: ByteArray? = null,
@@ -223,13 +282,15 @@ data class RearViewStatus(
  * [RearViewPolicy] without user action. One live stream at a time (API §7); it ends the moment
  * the view is not visible, so the camera's viewer slot (2 in total) is freed at once.
  */
-@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 class RearViewFeed(
     private val session: CameraSession,
     private val repo: CameraRepository,
     private val sink: LiveFrameSink,
-    /** No live frame for this long counts as a dropped link (the picture would freeze). */
-    private val stallMs: Long = 3_000,
+    /** No live frame for this long ends the stream and reconnects ([LiveGap]). */
+    private val stallMs: Long = RearViewPolicy.STALL_MS,
+    /** No live frame for this long marks the held picture as not current. */
+    private val holdMs: Long = RearViewPolicy.HOLD_MS,
 ) {
     val side = MutableStateFlow(CameraSide.REAR)
     private val _status = MutableStateFlow(RearViewStatus())
@@ -289,32 +350,66 @@ class RearViewFeed(
         }
     }
 
-    /** One live stream. Returns the stop code (null: closed or link dropped) and whether a frame was shown. */
+    /**
+     * One live stream. Returns the stop code (null: closed or link dropped) and whether a frame
+     * was shown. A quiet stream keeps its last picture ([LiveGap]): marked after [holdMs],
+     * ended (code [RearViewPolicy.STALLED]) only after [stallMs].
+     */
     private suspend fun playOnce(s: CameraSide): Pair<String?, Boolean> {
         var code: String? = null
         var played = false
+        var stalled = false
+        val frames = AtomicLong(0)
         streamsStarted++
         try {
-            repo.live(s)
-                .timeout(stallMs.milliseconds)
-                .transformWhile { f -> if (f is LiveFrame.End) { code = f.code; false } else { emit(f); true } }
-                .collect { f ->
-                    sink.onFrame(f)
-                    if (f is LiveFrame.Media && !played) {
-                        played = true
-                        _status.update { it.copy(live = true, note = null, still = null) }
+            coroutineScope {
+                val stream = launch {
+                    try {
+                        repo.live(s)
+                            .transformWhile { f -> if (f is LiveFrame.End) { code = f.code; false } else { emit(f); true } }
+                            .collect { f ->
+                                frames.incrementAndGet()
+                                sink.onFrame(f)
+                                if (f is LiveFrame.Media && !played) {
+                                    played = true
+                                    _status.update { it.copy(live = true, note = null, still = null) }
+                                }
+                            }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: CameraApiException) {
+                        code = e.code
+                    } catch (_: Exception) {
+                        code = null // I/O: the link dropped
                     }
                 }
-        } catch (_: TimeoutCancellationException) {
-            code = RearViewPolicy.STALLED
+                val watchdog = launch {
+                    val gap = LiveGap(holdMs, stallMs)
+                    var seen = 0L
+                    while (true) {
+                        delay(LiveGap.TICK_MS)
+                        val n = frames.get()
+                        when (gap.tick(n != seen, LiveGap.TICK_MS)) {
+                            LiveGap.Event.HOLD -> if (played) _status.update { it.copy(note = RearViewPolicy.WAITING) }
+                            LiveGap.Event.RESUMED -> _status.update { if (it.note == RearViewPolicy.WAITING) it.copy(note = null) else it }
+                            LiveGap.Event.STALLED -> {
+                                stalled = true
+                                stream.cancel()
+                                return@launch
+                            }
+                            LiveGap.Event.NONE -> Unit
+                        }
+                        seen = n
+                    }
+                }
+                stream.join()
+                watchdog.cancel()
+            }
         } catch (e: CancellationException) {
             sink.stop()
             throw e
-        } catch (e: CameraApiException) {
-            code = e.code
-        } catch (_: Exception) {
-            code = null // I/O: the link dropped
         }
+        if (stalled) code = RearViewPolicy.STALLED
         sink.stop()
         _status.update { it.copy(live = false) }
         return code to played
@@ -358,6 +453,8 @@ class RearViewFeed(
         fun describe(s: RearViewStatus): String {
             val where = if (s.side == CameraSide.FRONT) "Front" else "Rear"
             return when {
+                // A held picture during a short gap keeps the card's words: the label is on the
+                // video, and a template refresh per gap would run into the host's refresh limit.
                 s.live -> "$where camera · live"
                 s.note != null && s.still != null -> "$where · ${s.note} · still pictures"
                 s.note != null -> "$where · ${s.note}"

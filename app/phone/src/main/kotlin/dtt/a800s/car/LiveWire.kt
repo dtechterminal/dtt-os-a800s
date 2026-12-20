@@ -26,6 +26,21 @@ object LiveWire {
     const val TEXT = "text"
     const val PING_MS = 2_000L
 
+    /**
+     * Wire version the reader asks for as `?v=` on the path. Version 2 adds [Rec.Overlay] on the
+     * session pipe. A full app sends a record only to readers that asked for its version (an
+     * older reader fails on an unknown record), and an older full app ignores the query, so
+     * mixed builds keep working without the new records.
+     */
+    const val VERSION = 2
+
+    /** The session pipe's path with this reader's [VERSION]. */
+    val SESSION_PATH = "$SESSION?v=$VERSION"
+
+    /** The wire version a reader asked for (1 when it didn't say). */
+    fun versionOf(query: String?): Int =
+        query.orEmpty().split('&').firstNotNullOfOrNull { kv -> kv.takeIf { it.startsWith("v=") }?.substring(2)?.toIntOrNull() } ?: 1
+
     /** Largest record accepted: a 4K key frame is well under this. */
     const val MAX_BYTES = 16 shl 20
 
@@ -47,6 +62,8 @@ object LiveWire {
         data class Cancel(val kind: CarAlert.Kind) : Rec
         data class Toast(val text: String) : Rec
         data object Ping : Rec
+        /** Version 2, session pipe: the car overlay's camera state ([CarOverlay]). */
+        data class Overlay(val speedKmh: Int?, val rec: String) : Rec
     }
 
     private const val META = 1
@@ -60,6 +77,7 @@ object LiveWire {
     private const val CANCEL = 9
     private const val TOAST = 10
     private const val PING = 11
+    private const val OVERLAY = 12
 
     fun write(out: DataOutputStream, r: Rec) {
         when (r) {
@@ -79,6 +97,7 @@ object LiveWire {
             is Rec.Cancel -> { out.writeByte(CANCEL); out.writeUTF(r.kind.name) }
             is Rec.Toast -> { out.writeByte(TOAST); out.writeUTF(r.text) }
             Rec.Ping -> out.writeByte(PING)
+            is Rec.Overlay -> { out.writeByte(OVERLAY); out.writeInt(r.speedKmh ?: -1); out.writeUTF(r.rec) }
         }
         out.flush()
     }
@@ -98,6 +117,7 @@ object LiveWire {
             CANCEL -> Rec.Cancel(CarAlert.Kind.valueOf(inp.readUTF()))
             TOAST -> Rec.Toast(inp.readUTF())
             PING -> Rec.Ping
+            OVERLAY -> Rec.Overlay(inp.readInt().takeIf { it >= 0 }, inp.readUTF())
             else -> throw java.io.IOException("unknown record $type")
         }
     }
@@ -115,4 +135,21 @@ object LiveWire {
     private fun text(inp: DataInputStream): String? = if (inp.readBoolean()) inp.readUTF() else null
 
     private fun ByteArray?.contentEqualsNullable(o: ByteArray?) = if (this == null) o == null else o != null && contentEquals(o)
+}
+
+/**
+ * How "A800S live" retries the full app's pipe ([RemoteLiveView]). A pipe that ends is most often
+ * the full app restarting (killed, crashed, updated): it is back within a second or two, so the
+ * first tries come quickly and only say "Reconnecting…"; the reason ("Open the A800S app…")
+ * shows once a few tries in a row have failed. [failures]: tries in a row that read nothing.
+ */
+object BridgeRetry {
+    /** 0.25 s, 1 s, then every 2 s. */
+    fun delayMs(failures: Int): Long = when {
+        failures <= 0 -> 250
+        failures == 1 -> 1_000
+        else -> 2_000
+    }
+
+    fun words(why: String, failures: Int): String = if (failures < 2) RearViewPolicy.RECONNECTING else why
 }

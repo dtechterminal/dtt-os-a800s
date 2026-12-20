@@ -33,6 +33,13 @@ class RemoteLiveView(private val context: Context) {
     private val _line = MutableStateFlow("")
     /** The camera's status line ([CarModel.rearLine]), as the full app words it. */
     val line: StateFlow<String> = _line.asStateFlow()
+    private val _overlay = MutableStateFlow<LiveWire.Rec.Overlay?>(null)
+    /**
+     * The car overlay's camera state ([CarOverlay]) from the session pipe; null while that pipe
+     * is down or the full app is older (no speed or recording state is shown then, never a stale one).
+     * Independent of the live stream: reconnects and camera switches leave it as it is.
+     */
+    val overlay: StateFlow<LiveWire.Rec.Overlay?> = _overlay.asStateFlow()
 
     fun switchSide() {
         side.value = if (side.value == CameraSide.FRONT) CameraSide.REAR else CameraSide.FRONT
@@ -43,8 +50,11 @@ class RemoteLiveView(private val context: Context) {
         combine(visible, side) { v, s -> v to s }.distinctUntilChanged().collectLatest { (v, s) ->
             _status.value = RearViewStatus(s)
             if (!v) awaitCancellation()
+            var failures = 0
             while (true) {
+                var got = false
                 val why = read(LiveWire.feedPath(s)) { r ->
+                    got = true
                     when (r) {
                         is LiveWire.Rec.Frame -> sink.onFrame(r.frame)
                         LiveWire.Rec.SinkStop -> sink.stop()
@@ -54,17 +64,31 @@ class RemoteLiveView(private val context: Context) {
                     }
                 }
                 sink.stop()
-                _status.value = RearViewStatus(s, live = false, note = why)
-                delay(RETRY_MS)
+                if (got) failures = 0
+                _status.value = RearViewStatus(s, live = false, note = BridgeRetry.words(why, failures))
+                delay(BridgeRetry.delayMs(failures))
+                failures++
             }
         }
     }
 
     /** Car alerts and toasts for as long as the car session lives; also holds the camera link. */
     suspend fun session(on: (LiveWire.Rec) -> Unit) {
+        var failures = 0
         while (true) {
-            read(LiveWire.SESSION) { r -> if (r !is LiveWire.Rec.Ping) withContext(Dispatchers.Main) { on(r) } }
-            delay(RETRY_MS)
+            var got = false
+            read(LiveWire.SESSION_PATH) { r ->
+                when (r) {
+                    LiveWire.Rec.Ping -> Unit
+                    is LiveWire.Rec.Overlay -> _overlay.value = r
+                    else -> withContext(Dispatchers.Main) { on(r) }
+                }
+                got = true
+            }
+            _overlay.value = null
+            if (got) failures = 0
+            delay(BridgeRetry.delayMs(failures))
+            failures++
         }
     }
 
@@ -82,18 +106,39 @@ class RemoteLiveView(private val context: Context) {
      * Reads [path] until it ends. Returns why it ended, as words for the car screen. Blocking
      * reads can't be cancelled, so a cancelled reader closes the pipe; the full app's
      * [LiveWire.Rec.Ping] wakes the read within [LiveWire.PING_MS] to notice.
+     *
+     * The pipe is opened through an **unstable** provider client, held while the pipe is read.
+     * `ContentResolver.openFileDescriptor` would hold a *stable* reference until the descriptor
+     * is closed, and Android kills every process holding a stable reference when the
+     * provider's process dies: a crash or kill of the full app took "A800S live" down with it,
+     * so Android Auto restarted the car app (the drive of 20 Dec 2026: two full-app crashes,
+     * each a car-app restart). With an unstable client the read just ends and is retried; the
+     * full app still runs at this app's priority while the client is held.
      */
     @SuppressLint("Recycle") // closed by the stream's use {} below, or by the closer on cancel
     private suspend fun read(path: String, on: suspend (LiveWire.Rec) -> Unit): String = coroutineScope {
-        val pfd = try {
-            withContext(Dispatchers.IO) { context.contentResolver.openFileDescriptor("content://${LiveWire.AUTHORITY}/$path".toUri(), "r") }
+        val uri = "content://${LiveWire.AUTHORITY}/$path".toUri()
+        val client = try {
+            context.contentResolver.acquireUnstableContentProviderClient(LiveWire.AUTHORITY)
         } catch (e: SecurityException) {
             AppLog.w(TAG, "open $path: $e")
             return@coroutineScope MISMATCH
-        } catch (e: Exception) {
-            AppLog.w(TAG, "open $path: $e")
-            return@coroutineScope UNREACHABLE
         } ?: return@coroutineScope UNREACHABLE
+        val pfd = try {
+            withContext(Dispatchers.IO) { client.openFile(uri, "r") }
+        } catch (e: SecurityException) {
+            AppLog.w(TAG, "open $path: $e")
+            client.close()
+            return@coroutineScope MISMATCH
+        } catch (e: Exception) {
+            // DeadObjectException (the full app died while opening), FileNotFoundException.
+            AppLog.w(TAG, "open $path: $e")
+            client.close()
+            return@coroutineScope UNREACHABLE
+        } ?: run {
+            client.close()
+            return@coroutineScope UNREACHABLE
+        }
         val closer = launch {
             try { awaitCancellation() } finally { runCatching { pfd.close() } }
         }
@@ -109,12 +154,12 @@ class RemoteLiveView(private val context: Context) {
             UNREACHABLE
         } finally {
             closer.cancel()
+            client.close()
         }
     }
 
     companion object {
         private const val TAG = "DttLiveRemote"
-        private const val RETRY_MS = 2_000L
         /** The full app isn't installed, was force-stopped, or is restarting. */
         const val UNREACHABLE = "Open the A800S app on your phone"
         /** Installed from different builds (another signing key). */
