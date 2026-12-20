@@ -70,9 +70,9 @@ and a way back, values in large type, the setting in force white with `IN USE`.
 camera within 1 km, every driving view carries a badge, the camera icon and the distance (`350 M`,
 `1 KM`) in black on hazard yellow, 96 pixels high: bottom left in Live view (clear of the rear
 picture), centred at the bottom in Clock and Speed, where it takes the note's place until the
-camera is passed. Not on a board; the smallest thing that reads at a glance. It does not turn
+camera is passed. Stopped near a camera (a red light before it, a jam) it stays: bottom left above the tape band in Stopped Live view, top right beside THIS TRIP on the trip board. Not on a board; the smallest thing that reads at a glance. It does not turn
 the panel on (View Off stays off: the voice speaks), and it goes with the alert, with alerts
-turned off, or when the feed closes. Screens `04a`, `51a`, `53a`.
+turned off, or when the feed closes. Screens `04a`, `09a`, `50a`, `51a`, `53a`.
 
 Pages share one layout (`Pair`): a large code, word or QR code, a line, quieter lines, keys.
 Pairing shows the code first, as the board does (QR on K1); the approval prompt is ALLOW? with
