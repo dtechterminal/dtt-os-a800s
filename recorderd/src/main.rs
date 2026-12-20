@@ -546,6 +546,26 @@ mod camera {
         if let Some(p) = a.value("--powerd") {
             recorderd::powerd::spawn(PathBuf::from(p), tx.clone(), dyn_clock.clone());
         }
+        // G8: a card mounted or unmounted while running (the mdev hook in a switch boot).
+        {
+            let (tx, clock, sd) = (tx.clone(), dyn_clock.clone(), sd.clone());
+            std::thread::Builder::new()
+                .name("card-watch".into())
+                .spawn(move || {
+                    use recorderd::hal::Storage as _;
+                    let card = CardStorage::new(&sd);
+                    recorderd::storage::watch_card(
+                        || card.mounted(),
+                        |e| {
+                            eprintln!("recorderd: card {e:?}");
+                            tx.send(recorderd::engine::Input::Pmu(clock.mono_us(), e))
+                                .is_ok()
+                        },
+                        &recorderd::sys::STOP,
+                        Duration::from_secs(1),
+                    );
+                })?;
+        }
         let socket = a
             .value("--socket")
             .unwrap_or_else(|| "/tmp/recorderd.sock".into());

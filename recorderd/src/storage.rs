@@ -386,6 +386,34 @@ impl Storage for CardStorage {
     }
 }
 
+/// The card's mount, watched once a second: a card mounted after the start (the mdev hook in a
+/// recorder switch boot, G8) becomes [`crate::hal::PmuEvent::SdInserted`], an unmount
+/// `SdRemoved`. `mounted` is asked, `send` told of each change; returns when `stop` is set or
+/// `send` fails (the engine has gone).
+pub fn watch_card(
+    mut mounted: impl FnMut() -> bool,
+    mut send: impl FnMut(crate::hal::PmuEvent) -> bool,
+    stop: &std::sync::atomic::AtomicBool,
+    every: std::time::Duration,
+) {
+    let mut was = mounted();
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        std::thread::sleep(every);
+        let now = mounted();
+        if now != was {
+            let e = if now {
+                crate::hal::PmuEvent::SdInserted
+            } else {
+                crate::hal::PmuEvent::SdRemoved
+            };
+            if !send(e) {
+                return;
+            }
+            was = now;
+        }
+    }
+}
+
 /// Whether `root` is a mount point other than `/`, or a directory inside one: the lab runs
 /// record into `/mnt/mmc/dtt-test/<run>` on the owner's card, never the card root.
 fn mounted_in(mounts: &str, root: &Path) -> bool {
@@ -435,6 +463,31 @@ mod tests {
             free_bytes: 10 << 20,
         };
         assert_eq!(quota_space(full, 1 << 30, 0).free_bytes, 10 << 20);
+    }
+
+    #[test]
+    fn a_card_mounted_or_unmounted_later_is_reported_once_each_way() {
+        use crate::hal::PmuEvent;
+        use std::sync::atomic::AtomicBool;
+        let states = std::cell::RefCell::new(vec![false, false, true, true, false].into_iter());
+        let stop = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        watch_card(
+            || match states.borrow_mut().next() {
+                Some(m) => m,
+                None => {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    false
+                }
+            },
+            |e| {
+                seen.push(e);
+                true
+            },
+            &stop,
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(seen, vec![PmuEvent::SdInserted, PmuEvent::SdRemoved]);
     }
 
     #[test]

@@ -13,7 +13,8 @@
 # so the card can go away under it (dtt-lab-recorderd).
 #
 # No card after 20 s: recorderd starts anyway and reports it (the screen and the app say so).
-# A card inserted later is not mounted (a gap, docs/RECORDERD-VALIDATION.md G8).
+# A card inserted later is mounted by mdev's hook (dtt-card-hotplug, only in this boot: the
+# /run/dtt/recorderd-boot marker), and recorderd picks it up (G8).
 MARKER=/run/dtt/vendor-bringup.done
 BRINGUP=/customer/.vendor/bringup.sh
 CARD=/dev/mmcblk0p1
@@ -43,6 +44,8 @@ if grep -q ' /misc fuse' /proc/mounts; then
 	umount /misc 2>/dev/null && echo "recorderd: /misc unmounted (only cardv reads it)" ||
 		echo "recorderd: /misc stays mounted"
 fi
+mkdir -p /run/dtt
+: > /run/dtt/recorderd-boot
 mkdir -p /mnt/mmc
 i=0
 while ! mountpoint -q /mnt/mmc; do
