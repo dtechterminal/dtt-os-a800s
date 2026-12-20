@@ -78,6 +78,16 @@ fn lines(v: &[Option<String>]) -> Vec<String> {
 }
 
 /// `2160p` from camweb's `VideoRes` value (`3840x2160P30`).
+/// A resolution as the screen shows it: `3840x2160` (recorderd's status) → `2160p`; `2160p`
+/// (stockbridge's) as it is. Value72 is sized for `2160p`: the long form ran across the next
+/// column (Menu › Camera, car test of 20 Dec 2026).
+fn short_res(r: &str) -> String {
+    match r.split_once('x') {
+        Some((_, h)) if h.parse::<u32>().is_ok() => format!("{h}p"),
+        _ => r.to_string(),
+    }
+}
+
 fn res_label(v: &str) -> Option<String> {
     let h = v.split('x').nth(1)?.split('P').next()?;
     h.parse::<u32>().ok().map(|h| format!("{h}p"))
@@ -190,7 +200,7 @@ impl Shell {
             .cameras
             .as_ref()
             .filter(|c| c.front.state == "ok")
-            .and_then(|c| c.front.resolution.clone())
+            .and_then(|c| c.front.resolution.as_deref().map(short_res))
             .or_else(|| self.cam_settings["VideoRes"].as_str().and_then(res_label))
     }
 
@@ -217,7 +227,10 @@ impl Shell {
 
     pub(super) fn rear_text(&self) -> String {
         match self.status.cameras.as_ref().map(|c| &c.rear) {
-            Some(c) if c.state == "ok" => c.resolution.clone().unwrap_or_else(|| "on".into()),
+            Some(c) if c.state == "ok" => c
+                .resolution
+                .as_deref()
+                .map_or_else(|| "on".into(), short_res),
             Some(c) if c.state == "absent" => "not connected".into(),
             Some(c) if c.state == "no_signal" => "no signal".into(),
             Some(c) if !c.state.is_empty() => human(&c.state).to_lowercase(),
@@ -456,7 +469,7 @@ impl Shell {
         };
         let rear = match self.status.cameras.as_ref().map(|c| &c.rear) {
             Some(c) if c.state == "ok" => match &c.resolution {
-                Some(r) => format!("{r} · {}", say(cams[1])),
+                Some(r) => format!("{} · {}", short_res(r), say(cams[1])),
                 None => say(cams[1]).to_string(),
             },
             _ => self.rear_text(),
@@ -861,9 +874,11 @@ impl Shell {
             }
             Menu::Camera => {
                 let rear = match st.cameras.as_ref().map(|c| &c.rear) {
-                    Some(c) if c.state == "ok" => {
-                        Body::Value(c.resolution.clone().unwrap_or_else(|| "on".into()))
-                    }
+                    Some(c) if c.state == "ok" => Body::Value(
+                        c.resolution
+                            .as_deref()
+                            .map_or_else(|| "on".into(), short_res),
+                    ),
                     _ => Body::Lines(vec![human(&self.rear_text())]),
                 };
                 MenuView {
@@ -1729,6 +1744,9 @@ mod tests {
         assert_eq!(date(1_797_465_600), "17 DEC"); // 2026-12-17
         assert_eq!(date(1_709_164_800), "29 FEB"); // 2024-02-29
         assert_eq!(res_label("3840x2160P30").as_deref(), Some("2160p"));
+        assert_eq!(short_res("3840x2160"), "2160p");
+        assert_eq!(short_res("1920x1080"), "1080p");
+        assert_eq!(short_res("2160p"), "2160p");
         assert_eq!(res_label("2848x1600P30").as_deref(), Some("1600p"));
         assert_eq!(spaced("482913"), "482 913");
         assert_eq!(trip_dur(41 * 60 + 5), "41 min");

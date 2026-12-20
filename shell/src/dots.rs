@@ -513,6 +513,18 @@ pub fn back(word: &str) -> Option<Column> {
     })
 }
 
+/// The font a column's value is drawn in, and the text: Value72 when it fits `max_w` (and has
+/// every glyph), else Lead40, else Line23 shortened with an ellipsis.
+pub fn value_fit(v: &str, max_w: i32) -> (Font, String) {
+    for f in [Font::Value72, Font::Lead40] {
+        let d = f.data();
+        if v.chars().all(|c| d.glyph(c).is_some()) && width(f, v) <= max_w {
+            return (f, v.to_string());
+        }
+    }
+    (Font::Line23, fit(Font::Line23, v, max_w))
+}
+
 /// A menu: four full-height columns under the band (`Dots-Menu`, `Dots-Setting`).
 pub fn columns(out: &mut Vec<Widget>, b: &Band, cols: &[Option<Column>; 4]) {
     band(out, b);
@@ -544,12 +556,15 @@ pub fn columns(out: &mut Vec<Widget>, b: &Band, cols: &[Option<Column>; 4]) {
         match &col.body {
             Body::None => {}
             Body::Value(v) => {
+                // Value72 holds `2160p`; anything longer steps down so it never crosses into
+                // the next column (car test, 20 Dec 2026), shortened as a last resort.
+                let (font, v) = value_fit(v, COL_W - 48);
                 run(
                     out,
-                    Font::Value72,
+                    font,
                     x,
                     body_top,
-                    v,
+                    &v,
                     if chosen { GROUND } else { WORDS },
                 );
             }

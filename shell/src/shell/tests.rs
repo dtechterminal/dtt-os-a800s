@@ -611,6 +611,63 @@ fn the_board_words_fit_their_columns() {
     }
 }
 
+/// Menu › Camera in the car (20 Dec 2026): recorderd's status says `3840x2160` and
+/// `1920x1080`, which ran across the next column in the value font. The screen shows `2160p`
+/// and `1080p`, and any value too long for its column steps down to a smaller font.
+#[test]
+fn menu_values_stay_in_their_columns() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    status(
+        &mut s,
+        json!({
+            "recording": {"state": "recording", "mode": "normal", "audio": true, "since": "2026-12-18T08:30:00Z"},
+            "cameras": {"front": {"state": "ok", "resolution": "3840x2160", "fps": 30.0},
+                        "rear": {"state": "ok", "resolution": "1920x1080", "fps": 30.0}},
+            "sd": {"state": "ok", "total_bytes": 128_000_000_000u64, "free_bytes": 48_640_000_000u64},
+            "gps": {"fix": "3d", "speed_mps": 0.0}
+        }),
+    );
+    s.advance(s.t + 1000);
+    s.shell.refresh_powerd_settings();
+    s.shell.refresh_cam_settings();
+    let cam = s.shell.menu(Menu::Camera);
+    let values: Vec<String> = cam
+        .cols
+        .iter()
+        .flatten()
+        .filter_map(|(c, _)| match &c.body {
+            dots::Body::Value(v) => Some(v.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(values, ["2160p", "1080p"]);
+    let max = dots::COL_W - 48;
+    for m in MENUS {
+        for (c, _) in s.shell.menu(m).cols.iter().flatten() {
+            if let dots::Body::Value(v) = &c.body {
+                let (f, t) = dots::value_fit(v, max);
+                assert!(dots::width(f, &t) <= max, "{m:?} {v}");
+            }
+        }
+    }
+    // Whatever comes: the long form steps down, never past the column.
+    for v in [
+        "2160p",
+        "3840x2160",
+        "1920x1080",
+        "not connected",
+        "a very long value indeed",
+    ] {
+        let (f, t) = dots::value_fit(v, max);
+        assert!(dots::width(f, &t) <= max, "{v}: {f:?} {t}");
+    }
+    assert_eq!(
+        dots::value_fit("2160p", max).0,
+        crate::assets::Font::Value72
+    );
+    assert_eq!(s.shell.rear_text(), "1080p");
+}
+
 fn supervisor(s: &mut Sim, services: Value, uptime_s: Option<u64>) {
     let now = Now {
         mono_ms: s.t,
