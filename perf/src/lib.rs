@@ -10,11 +10,13 @@
 //! - [`accel`]: MC3413 sample decoding, gravity calibration and forward-axis learning.
 //! - [`engine`]: everything above combined into the state that perfd serves.
 //! - [`store`] and [`export`]: results on the SD card, CSV and VBO export.
+//! - [`clips`]: the clips a saved result overlaps, resolved against the card when it is read.
 //!
 //! Camera side (Linux): [`muxd`] (the UART/pty mux run by cardv-wrapper), [`daemon`]
 //! (perfd), and [`sim`] (a synthetic drive behind a fake mux socket, for mock mode and tests).
 
 pub mod accel;
+pub mod clips;
 pub mod daemon;
 pub mod engine;
 pub mod export;

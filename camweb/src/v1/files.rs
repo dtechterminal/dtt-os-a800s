@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 
 use super::http::{ApiError, HResult, invalid_value, not_found, ok, parse_body};
 use super::{V1, ctx_of};
-use crate::files::{media_kind, mp4_duration, summarize_media};
+use crate::files::{media_kind, summarize_media};
 use crate::httputil::{Body, Query, Resp, attachment_disposition, set, set_static};
 use crate::router::{BoxFut, Params, Req};
 use crate::serve_content::{HttpRange, Source, serve_content};
@@ -193,7 +193,11 @@ fn saved_reason(sd: &Path, cat: Category, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn clip_json(v1: &V1, sd: &Path, c: &Clip, recording: bool) -> Value {
+/// Time a listing may spend reading clip lengths that are not cached yet; past it, the rest
+/// of the page goes out without `duration_s` (optional, §8.2) and a later listing fills them.
+pub const DURATION_BUDGET: Duration = Duration::from_secs(3);
+
+fn clip_json(v1: &V1, sd: &Path, c: &Clip, recording: bool, until: Instant) -> Value {
     let mut files = Vec::new();
     let mut hashed = false;
     let mut duration = None;
@@ -206,7 +210,12 @@ fn clip_json(v1: &V1, sd: &Path, c: &Clip, recording: bool) -> Value {
         let low = cn.path(c.category, FolderKind::LowRes);
         let kind = media_kind(n);
         if duration.is_none() && kind == "video" {
-            duration = mp4_duration(&sd.join(&path)).ok();
+            let full = sd.join(&path);
+            duration = match crate::files::cached_duration(&full) {
+                Some(d) => Some(d),
+                None if Instant::now() < until => crate::files::mp4_duration_cached(&full),
+                None => None,
+            };
         }
         hashed |= manifest_exists(sd, c.category, n);
         files.push(FileJson {
@@ -295,9 +304,10 @@ pub fn list(s: &AppState, req: &Req) -> HResult {
     let more = page.len() > limit;
     let page = &page[..page.len().min(limit)];
     let (recording, _) = v1.dev.recording();
+    let until = Instant::now() + DURATION_BUDGET;
     let items: Vec<Value> = page
         .iter()
-        .map(|c| clip_json(v1, sd, c, recording))
+        .map(|c| clip_json(v1, sd, c, recording, until))
         .collect();
     let next = if more {
         page.last().map(|c| encode_cursor(&c.key()))

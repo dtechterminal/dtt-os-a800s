@@ -1,9 +1,11 @@
 //! Recordings on the SD card: the folder summary, media kinds and the MP4 duration reader.
 //! Names and paths are parsed by `dtt_core::media` (see `v1::files`).
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::fs::FileExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::Serialize;
 
@@ -62,6 +64,58 @@ pub fn mp4_duration(name: &Path) -> Result<f64, String> {
         return fragmented_duration(&f, size, moov, end);
     }
     Ok(dur / f64::from(ts))
+}
+
+/// Lengths of closed recordings by path, keyed on size and modification time.
+type DurationCache = HashMap<PathBuf, (u64, i128, f64)>;
+static DURATIONS: Mutex<Option<DurationCache>> = Mutex::new(None);
+/// Entries kept at most (a 128 GB card holds about 2,000 clip sets).
+const MAX_CACHED: usize = 8192;
+/// A file modified this recently may still grow: its length is not kept.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn duration_key(path: &Path) -> Option<(u64, i128, bool)> {
+    let md = std::fs::metadata(path).ok()?;
+    let m = md.modified().ok()?;
+    let ns = m
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as i128);
+    let settled = m.elapsed().is_ok_and(|age| age >= SETTLED);
+    Some((md.len(), ns, settled))
+}
+
+/// The length of a recording when it is already known: `Some` from the cache (closed files
+/// only), `None` when it would have to be read.
+///
+/// A fragmented clip's length takes a read per fragment header (recorderd writes 0.5 s
+/// fragments: about 240 reads for a 60 s clip, each far apart on the card), so a listing of
+/// 200 recorderd clips would read the card some 48,000 times while it records. Closed files
+/// never change, so each is read once per camweb run.
+pub fn cached_duration(path: &Path) -> Option<f64> {
+    let (len, ns, _) = duration_key(path)?;
+    let g = DURATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()?
+        .get(path)
+        .filter(|(l, m, _)| *l == len && *m == ns)
+        .map(|(_, _, d)| *d)
+}
+
+/// [`mp4_duration`] through the cache of closed files ([`cached_duration`]).
+pub fn mp4_duration_cached(path: &Path) -> Option<f64> {
+    if let Some(d) = cached_duration(path) {
+        return Some(d);
+    }
+    let key = duration_key(path)?;
+    let d = mp4_duration(path).ok()?;
+    if key.2 {
+        let mut g = DURATIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let map = g.get_or_insert_with(HashMap::new);
+        if map.len() >= MAX_CACHED {
+            map.clear();
+        }
+        map.insert(path.to_path_buf(), (key.0, key.1, d));
+    }
+    Some(d)
 }
 
 /// Largest `moov` read into memory (recorderd's is about 1 KB).

@@ -620,6 +620,11 @@ pub fn result(s: &AppState, req: &Req) -> HResult {
     };
     let (mut d, t0, rows) = load(s, req)?;
     d.trace = perf::engine::trace(&rows, t0, max);
+    // The clips as they are on the card now (perf::clips: perfd on demand saves none, and the
+    // lock after a test renames the clip).
+    perf::clips::resolve(s.v1.dev.sd_root(), &mut d.summary, t0, &rows, &|p| {
+        crate::files::mp4_duration_cached(p)
+    });
     ok(&d)
 }
 

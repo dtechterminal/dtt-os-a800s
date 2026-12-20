@@ -531,7 +531,7 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 
 - `kind` is `video` or `photo`.
 - `growing` is true while the recorder may still append, which includes the 90 s protection window of today's camweb.
-- `duration_s` is optional: it is filled when it is cheap (the recorder's sidecar, or the `mvhd` box) and omitted otherwise.
+- `duration_s` is optional: it is filled when it is cheap (the recorder's sidecar, or the `mvhd` box) and omitted otherwise. A fragmented clip (recorderd's) has no length in `mvhd`: its length is read from its fragments, one read per 0.5 s fragment, and kept for closed files. One listing spends at most 3 s on lengths not kept yet; clips after that go out without `duration_s`, and a later listing has them.
 - `protected` is true for Event and marked clips; `reason` is `gsensor`, `parking`, `manual` or `marked`.
 - `hashed` is true when a manifest exists.
 
@@ -1089,6 +1089,7 @@ A crossing counts when a segment between two fixes no more than 2 s apart crosse
 - `quality`, `quality_notes`, `timing`, `rate_hz`, `max_gap_s`, `min_satellites`, `max_hdop`;
 - `laps`;
 - `clips`: `[{clip_id, clip_from_s, clip_to_s, result_from_s}]`, the clips the result overlaps (from 2 s before the start). A GPS instant `t` of the result lies `clip_from_s + (t − started_at − result_from_s)` seconds into that clip. The clip's telemetry (§8.7) has `test_start`/`test_end`/`lap` marks with the same `result_id`.
+  - `GET /api/v1/performance/results/{id}` gives the clips as they are on the card when it is read (`perf::clips`): an id the clip lock renamed (`Normal/NO…` → `Event/EV…`) is given under its new id, and a result saved without clips (perfd on demand writes no sidecars, so it saves none) gets them from the clip names and lengths, good to about half a second (`local_time` is whole seconds). The listing (`results`) gives `clips` as saved.
 
 **Fusion.** perfd fuses the 10 Hz GPS Doppler speed with the accelerometer's longitudinal axis. It uses a two-state Kalman filter (speed and accelerometer bias) that predicts at every accelerometer sample. GPS updates are applied at their own epoch by replaying a 3 s history, and are weighted by HDOP. The mounting is learned automatically: gravity while standing, then the forward axis from GPS acceleration. The fused speed comes at the accelerometer's output rate (32 Hz with the stock configuration; perfd does not change the chip's registers). Saved tests are re-timed on it (`timing: "fused"`), interpolating crossings between fused samples.
 
