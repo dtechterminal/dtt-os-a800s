@@ -948,8 +948,8 @@ Tested end to end with `-Pdtt.camera=core`; results, causes and fixes are rows A
   flavour declares it, Pair asks for it before scanning or typing a code, and Home offers **Allow**
   when it is missing.
 - **Time.** On connect the app sets the camera's clock when `time_valid` is false, the clock is off by
-  more than 2 s without a GPS fix, or the camera's UTC offset differs from the phone's (Phase 1 keeps
-  local time in the system clock and names clips by it). `utc` goes in whole seconds (API §1).
+  more than 2 s without a GPS fix, or the camera's UTC offset differs from the phone's (the camera's
+  clock holds UTC; its screen, clip names and stamp add the offset it keeps, CONTRACTS "Camera clock"). `utc` goes in whole seconds (API §1).
 - **Live.** A camera's fMP4 goes to `LivePlayer` on an embedded surface, on Home as on the Live
   screen. A camera without stills (Phase 1) shows "Tap for live view" and goes live after the 8 s
   dwell. Swap is off while the camera reports no rear camera.

@@ -448,6 +448,9 @@ pub struct Shell {
     pair_ssid: Option<String>,
     pair_cancelled: bool,
     clock: Option<String>,
+    /// The zone camweb keeps (seconds east of UTC; CONTRACTS "Camera clock"): the clock holds
+    /// UTC, and every time the screen shows is local, this much later.
+    utc_offset_s: i64,
     boot: Option<Boot>,
     /// Lines describing what happened (simulator trace).
     pub log: Vec<String>,
@@ -515,6 +518,7 @@ impl Shell {
             pair_ssid: None,
             pair_cancelled: false,
             clock: None,
+            utc_offset_s: 0,
             boot: None,
             log: Vec::new(),
         }
@@ -898,6 +902,21 @@ impl Shell {
     }
 
     /// camweb rewrote its display file.
+    /// The zone file's offset (`None`: no file yet, a camera never set by a phone: UTC). The
+    /// clock shows it at once.
+    pub fn set_utc_offset(&mut self, offset_s: Option<i64>) {
+        let off = offset_s.unwrap_or(0);
+        if off != self.utc_offset_s {
+            self.utc_offset_s = off;
+            self.clock = clock_text(self.local_s(self.now.unix_s));
+        }
+    }
+
+    /// Local wall time (Unix seconds shifted by the zone) of the UTC instant `utc_s`.
+    fn local_s(&self, utc_s: i64) -> i64 {
+        utc_s + self.utc_offset_s
+    }
+
     pub fn on_display_file(&mut self, df: DisplayFile, now: Now) {
         self.now = now;
         let was_active = self.df.pairing_active();
@@ -1047,7 +1066,7 @@ impl Shell {
             .as_ref()
             .filter(|g| g.fix == "2d" || g.fix == "3d")
             .and_then(|g| g.speed_mps);
-        self.clock = clock_text(self.now.unix_s);
+        self.clock = clock_text(self.local_s(self.now.unix_s));
         let fast = self.shown_speed.is_some_and(|v| v > MOVING_MPS);
         if fast {
             self.slow_since = None;
@@ -1998,11 +2017,11 @@ fn key_index(k: Key) -> Option<usize> {
     }
 }
 
-/// `HH:MM` of the camera clock, which holds local wall time (camweb sets it from the phone, as
-/// the stock UI shows it); `None` before 2024 (clock never set).
-fn clock_text(unix_s: i64) -> Option<String> {
-    (unix_s >= 1_704_067_200).then(|| {
-        let s = unix_s.rem_euclid(86_400);
+/// `HH:MM` of local wall time `local_s` (UTC plus the zone, [`Shell::set_utc_offset`]); `None`
+/// before 2024 (clock never set).
+fn clock_text(local_s: i64) -> Option<String> {
+    (local_s >= 1_704_067_200).then(|| {
+        let s = local_s.rem_euclid(86_400);
         format!("{:02}:{:02}", s / 3600, s / 60 % 60)
     })
 }

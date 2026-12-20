@@ -59,6 +59,45 @@ fn recording(s: &mut Sim, rear: &str, speed: f64) {
     s.advance(s.t + 1000);
 }
 
+/// The system clock holds UTC; the zone file makes every time on the screen local, at once
+/// (CONTRACTS "Camera clock"; the car test of 20 Dec showed 14:28 at 19:58 in India).
+#[test]
+fn the_screen_shows_local_time_from_the_zone_file() {
+    let st = crate::shell::Settings::default();
+    let mut s = Sim::new(PixelFormat::Argb4444, st);
+    s.shell.on_timer(Now {
+        mono_ms: 2000,
+        unix_s: 1_797_643_901,
+    });
+    assert_eq!(s.shell.clock.as_deref(), Some("01:31"));
+    s.shell.set_utc_offset(Some(19_800));
+    assert_eq!(s.shell.clock.as_deref(), Some("07:01"));
+    s.shell.on_timer(Now {
+        mono_ms: 3000,
+        unix_s: 1_797_643_901 + 60,
+    });
+    assert_eq!(
+        s.shell.clock.as_deref(),
+        Some("07:02"),
+        "ticks every minute"
+    );
+    assert_eq!(s.shell.local_s(1_797_643_901), 1_797_643_901 + 19_800);
+    s.shell.set_utc_offset(None);
+    assert_eq!(s.shell.clock.as_deref(), Some("01:32"), "no zone file: UTC");
+    assert_eq!(crate::device::parse_zone("19800\n"), Some(19_800));
+    assert_eq!(crate::device::parse_zone("-12600"), Some(-12_600));
+    assert_eq!(crate::device::parse_zone("60000"), None);
+    assert_eq!(crate::device::parse_zone("5:30"), None);
+    // Dates too: 23:00 UTC on 17 Dec is 18 Dec in India.
+    s.shell.set_utc_offset(Some(19_800));
+    s.shell.on_timer(Now {
+        mono_ms: 4000,
+        unix_s: 1_797_548_400,
+    });
+    assert_eq!(s.shell.clock.as_deref(), Some("04:30"));
+    assert_eq!(views::date(s.shell.local_s(1_797_548_400)), "18 DEC");
+}
+
 /// The sections stockbridge publishes on the camera in Phase 1 (stockbridge tests and the
 /// camera, 19 Dec 2026): what is not known is left out, never shown as a default.
 #[test]

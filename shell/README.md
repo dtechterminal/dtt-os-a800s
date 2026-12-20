@@ -172,6 +172,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 |---|---|---|---|
 | Frame buffer | `/dev/fb0` | write | 896×512, two pages by panning (`FBIOPAN_DISPLAY`), `FBIOBLANK` for screen off |
 | Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power). Power: a press turns the screen off or on; held 3 s it sends powerd `shutdown` (the camera switches off; the stock UI did that on a press) |
+| Zone file | `/data/camweb/utc_offset_s` (`zone_file`) | read (at start, then every 2 s) | Seconds east of UTC (CONTRACTS "Camera clock"). The system clock holds UTC; the clock in the corner of every screen, the date, night hours and trip times are UTC plus this, from boot and without a phone. No file: UTC |
 | camweb display file | `/tmp/camweb-display.json` | read (checked every 250 ms) | `pairing.state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `approval {state, client_name, check_code}`, `web_login`, `ssid`, `uptime_ms` |
 | camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`, `settings` and `setting <id> <value>` (front resolution, clip length), `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
 | powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
@@ -203,7 +204,7 @@ cardv's, which still governs in Phase 1).
 
 | Feed | Section | Phase 1 source (checked on the camera) |
 |---|---|---|
-| recorderd | `recording` | `/tmp/rec_status` (`0`, `1`, `2` = event lock; NUL after it), `since` = its mtime when recording starts (kept through locks; moved with the clock when a phone sets it, Phase 1 local time); `audio` from nvconf `Camera.Menu.ApkGetMic`; `mode` from `Camera.Menu.Timelapse` |
+| recorderd | `recording` | `/tmp/rec_status` (`0`, `1`, `2` = event lock; NUL after it), `since` = its mtime when recording starts (kept through locks; moved with the clock when a phone sets a clock that was off); `audio` from nvconf `Camera.Menu.ApkGetMic`; `mode` from `Camera.Menu.Timelapse` |
 | recorderd | `cameras` | front `ok` while cardv records, `Camera.Menu.VideoRes`/`EnCodingFormat`; rear from nvconf `RearCamStatus` (`DISCONNECT` → `absent`: the rear dot is a ring, "Rear not connected"). Never set by us (D18) |
 | recorderd | `sd` | `/mnt/mmc` in `/proc/mounts`, statvfs; not mounted: IP6303 `SDINSERT` tells `error` from `missing` |
 | recorderd | `gps` | last line of the newest `GPSData*.txt` (heading 1/100°, speed cm/s; flushed every ~4 s, so speed lags that much). `A` → `fix: 2d` (the log has no fix type or satellites) |

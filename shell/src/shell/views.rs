@@ -108,7 +108,7 @@ fn hm(unix_s: i64) -> String {
 }
 
 /// `17 DEC` of the camera's local date.
-fn date(unix_s: i64) -> String {
+pub(super) fn date(unix_s: i64) -> String {
     // Days to civil date (H. Hinnant's algorithm).
     let z = unix_s.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -293,7 +293,7 @@ impl Shell {
 
     fn night(&self) -> bool {
         self.clock.is_some() && {
-            let h = self.now.unix_s.rem_euclid(86_400) / 3600;
+            let h = self.local_s(self.now.unix_s).rem_euclid(86_400) / 3600;
             !(7..19).contains(&h)
         }
     }
@@ -351,8 +351,8 @@ impl Shell {
         };
         let saved: Vec<&(i64, Saved)> = self.saved.iter().filter(|(t, _)| *t >= start).collect();
         let last_label = saved.last().map(|(t, what)| match what {
-            Saved::Impact => format!("IMPACT {}", hm(*t)),
-            _ => format!("SAVED {}", hm(*t)),
+            Saved::Impact => format!("IMPACT {}", hm(self.local_s(*t))),
+            _ => format!("SAVED {}", hm(self.local_s(*t))),
         });
         dots::Trip {
             line: Some(format!(
@@ -360,7 +360,7 @@ impl Shell {
                 trip_dur(self.now.unix_s - start),
                 saved.len()
             )),
-            start: Some((hm(start), start)),
+            start: Some((hm(self.local_s(start)), start)),
             now: self.now.unix_s,
             saved: saved.iter().map(|(t, _)| *t).collect(),
             last_label,
@@ -497,7 +497,10 @@ impl Shell {
             clock: self.clock_hm(),
             cams,
             title: title.into(),
-            date: self.clock.as_ref().map(|_| date(self.now.unix_s)),
+            date: self
+                .clock
+                .as_ref()
+                .map(|_| date(self.local_s(self.now.unix_s))),
             front,
             rear,
             rows,

@@ -716,6 +716,8 @@ pub struct Config {
     pub speedcam: PathBuf,
     /// Settings file.
     pub settings: PathBuf,
+    /// The zone file camweb keeps (CONTRACTS "Camera clock"; read every 2 s).
+    pub zone_file: PathBuf,
     /// The shell's own socket (the app's display settings through camweb).
     pub socket: PathBuf,
     /// Frame buffer format.
@@ -736,6 +738,7 @@ impl Default for Config {
             supervisor: "/run/dtt/supervisor.sock".into(),
             speedcam: "/tmp/speedcam.sock".into(),
             settings: "/data/shell.json".into(),
+            zone_file: "/data/camweb/utc_offset_s".into(),
             socket: "/tmp/shell.sock".into(),
             format: PixelFormat::Argb4444,
         }
@@ -750,6 +753,23 @@ fn now(start: Instant) -> Now {
         mono_ms: start.elapsed().as_millis() as u64,
         unix_s,
     }
+}
+
+/// How often the zone file is read (a phone's change shows within this).
+const ZONE_POLL: Duration = Duration::from_secs(2);
+
+/// The zone file's offset (seconds east of UTC, within ±14 h), if there is a valid one.
+pub fn read_zone(path: &std::path::Path) -> Option<i64> {
+    parse_zone(&std::fs::read_to_string(path).ok()?)
+}
+
+/// The zone file's text as an offset (dtt-core's `clock::parse_offset`, which the shell does not
+/// link).
+pub fn parse_zone(text: &str) -> Option<i64> {
+    text.trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|o| o.abs() <= 14 * 3600)
 }
 
 /// How often the supervisor's `status` is read.
@@ -802,6 +822,8 @@ pub fn run(cfg: Config) -> io::Result<()> {
     let mut df_stamp = None;
     let mut df_check = Instant::now();
     let mut sup_check = Instant::now();
+    shell.set_utc_offset(read_zone(&cfg.zone_file));
+    let mut zone_check = Instant::now() + ZONE_POLL;
     shell.show_boot(now(start));
     shell.on_timer(now(start));
     let mut evbuf = vec![0u8; EVENT_SIZE * 32];
@@ -898,6 +920,10 @@ pub fn run(cfg: Config) -> io::Result<()> {
                     .unwrap_or_default();
                 shell.on_display_file(df, t);
             }
+        }
+        if Instant::now() >= zone_check {
+            zone_check = Instant::now() + ZONE_POLL;
+            shell.set_utc_offset(read_zone(&cfg.zone_file));
         }
         if Instant::now() >= sup_check {
             sup_check = Instant::now() + SUPERVISOR_POLL;

@@ -52,8 +52,6 @@ pub struct SimSpec {
     pub start_utc_s: i64,
     /// Clock valid at start (otherwise GPS sets it).
     pub clock_valid: bool,
-    /// The boot (a new one after a simulated reboot).
-    pub boot_id: String,
     /// Card size.
     pub capacity: u64,
     /// A test quota on the card (`--sd-quota-mb`).
@@ -85,7 +83,6 @@ impl SimSpec {
             pmu: Vec::new(),
             start_utc_s: 1_797_584_400, // 2026-12-18T09:00:00Z
             clock_valid: true,
-            boot_id: "sim-boot".into(),
             capacity: 8 << 30,
             sd_quota: None,
             gps_fix_after_s: 3,
@@ -167,8 +164,7 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
             jpeg.add(cam, size, &frames)?;
         }
     }
-    let clock =
-        Arc::new(SimClock::new(spec.start_utc_s, spec.clock_valid).with_boot_id(&spec.boot_id));
+    let clock = Arc::new(SimClock::new(spec.start_utc_s, spec.clock_valid));
     let mut storage = SimStorage::new(sd, spec.capacity);
     if let Some(q) = spec.sd_quota {
         storage = storage.with_quota(q);

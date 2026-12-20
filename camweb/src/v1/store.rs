@@ -230,7 +230,8 @@ pub fn clients_bytes(clients: &[ClientRec]) -> Vec<u8> {
 /// camweb's own settings and state that survive a restart.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct Prefs {
-    /// Time-zone offset of the camera clock (Phase 1: the system clock holds local time).
+    /// Time-zone offset (seconds east of UTC); the zone file `utc_offset_s` beside this file is
+    /// the copy everything else reads (CONTRACTS "Camera clock"). The system clock holds UTC.
     #[serde(default)]
     pub utc_offset_s: i64,
     /// `phone`/`gps`/`ntp` once the time was set.

@@ -285,6 +285,10 @@ pub struct Inner {
     pub mock: mockrec::MockState,
     /// `wall − monotonic` at the last epoch decision (clock-step watch).
     clock_base: Option<f64>,
+    /// Ask recorderd whether GPS set the clock (at start and after a clock jump).
+    pub clock_check: bool,
+    /// recorderd's count of GPS clock sets already taken as `time_source: gps`.
+    gps_sets_seen: u64,
     clients_gen: u64,
     prefs_gen: u64,
     last_seen_dirty: bool,
@@ -332,6 +336,10 @@ pub struct V1 {
 /// SD write latency above which downloads pause (API.md §8.4).
 pub const SD_LATENCY_LIMIT_MS: u64 = 200;
 
+/// The zone file's name in camweb's data directory (`/data/camweb/utc_offset_s`,
+/// [`dtt_core::clock::ZONE_FILE`]).
+pub const ZONE_FILE_NAME: &str = "utc_offset_s";
+
 fn read_boot_id() -> String {
     std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .map(|s| s.trim().to_owned())
@@ -348,6 +356,18 @@ impl V1 {
         let identity = store::load_identity(&store).map_err(|e| format!("identity: {e}"))?;
         let clients = store::load_clients(&store).map_err(|e| format!("clients: {e}"))?;
         let mut prefs = store::load_prefs(&store).map_err(|e| format!("prefs: {e}"))?;
+        // The zone file is the offset everything else reads (CONTRACTS "Camera clock"): it wins
+        // over camweb's copy; a camera updated from an image without it gets it from the prefs.
+        let zone_file = cfg.data_dir.join(ZONE_FILE_NAME);
+        match dtt_core::clock::read_offset(&zone_file) {
+            Some(off) => prefs.utc_offset_s = off,
+            None if prefs.utc_offset_s != 0 => {
+                if let Err(e) = dtt_core::clock::write_offset(&zone_file, prefs.utc_offset_s) {
+                    log(&format!("zone file {}: {e}", zone_file.display()));
+                }
+            }
+            None => {}
+        }
         if cfg.mock && prefs.hotspot_passphrase.is_none() {
             prefs.hotspot_passphrase = Some(control::new_passphrase());
         }
@@ -397,6 +417,8 @@ impl V1 {
                 update: update::UpdateState::default(),
                 mock: mockrec::MockState::default(),
                 clock_base: None,
+                clock_check: true,
+                gps_sets_seen: 0,
                 clients_gen: 0,
                 prefs_gen: 0,
                 last_seen_dirty: false,
@@ -467,10 +489,9 @@ impl V1 {
         self.sys_now_f64() - self.started.elapsed().as_secs_f64()
     }
 
-    /// Camera time (UTC Unix seconds). Phase 1 keeps local time in the system clock
-    /// (API.md §2.2, Q9), so the time-zone offset is subtracted.
-    pub fn camera_now_in(&self, g: &Inner) -> i64 {
-        self.sys_now_f64().floor() as i64 - g.prefs.utc_offset_s
+    /// Camera time (UTC Unix seconds): the system clock holds UTC (CONTRACTS "Camera clock").
+    pub fn camera_now_in(&self, _g: &Inner) -> i64 {
+        self.sys_now_f64().floor() as i64
     }
 
     pub fn camera_now(&self) -> i64 {
@@ -480,8 +501,55 @@ impl V1 {
 
     /// Converts a system-clock instant (a file mtime) to camera UTC time.
     pub fn sys_to_utc(&self, sys_secs: i64) -> i64 {
-        let off = self.lock().prefs.utc_offset_s;
-        sys_secs + self.dev.clock_shift_s() - off
+        sys_secs + self.dev.clock_shift_s()
+    }
+
+    /// The zone file (CONTRACTS "Camera clock"): camweb's data directory, `utc_offset_s`.
+    pub fn zone_file(&self) -> PathBuf {
+        self.cfg.data_dir.join(ZONE_FILE_NAME)
+    }
+
+    /// Sets the time-zone offset: camweb's prefs and the zone file the shell, recorderd and
+    /// cardv's start read (written at once and synced: a power cut keeps it). The caller holds
+    /// the lock and saves the prefs.
+    pub fn set_zone(&self, g: &mut Inner, offset_s: i64) {
+        g.prefs.utc_offset_s = offset_s;
+        if let Err(e) = dtt_core::clock::write_offset(&self.zone_file(), offset_s) {
+            log(&format!("zone file {}: {e}", self.zone_file().display()));
+        }
+    }
+
+    /// recorderd stepped the clock from GPS since camweb last asked (`clock` op, counted per
+    /// run): the clock is GPS-disciplined in this boot (API.md §10.3).
+    pub fn learn_gps_clock(&self) {
+        let Some(r) = &self.rec else { return };
+        let Some(sets) = recorder::gps_sets(r) else {
+            // Not reachable now: ask again at the next sample.
+            self.lock().clock_check = true;
+            return;
+        };
+        let snap = {
+            let mut g = self.lock();
+            if sets <= g.gps_sets_seen {
+                return;
+            }
+            g.gps_sets_seen = sets;
+            g.prefs.time_source = Some("gps".into());
+            g.prefs.time_boot_id = Some(self.boot_id.clone());
+            log("the clock was set from GPS");
+            let dev = self.device_section(&g);
+            let t = self.now_str(&g);
+            g.hub.set_sections(
+                Status {
+                    device: Some(dev),
+                    ..Status::default()
+                },
+                &t,
+                true,
+            );
+            self.prefs_snapshot(&mut g)
+        };
+        self.save(store::PREFS_FILE, snap);
     }
 
     pub fn now_str(&self, g: &Inner) -> String {
@@ -530,6 +598,8 @@ impl V1 {
             Some(base) if (now - base).abs() > 2.0 => {
                 log(&format!("clock stepped by {:.1} s: new epoch", now - base));
                 self.rotate_epoch(&mut g, "clock_jump");
+                // GPS (recorderd) may have set it: the sampler asks.
+                g.clock_check = true;
             }
             None => g.clock_base = Some(now),
             _ => {}

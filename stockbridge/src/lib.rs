@@ -201,8 +201,8 @@ pub fn preview_index(layout: &str) -> Option<Option<u8>> {
 }
 
 /// How far the wall clock was set between two samples of `wall - monotonic` (seconds), if it
-/// moved more than 2 s. In Phase 1 camweb sets the clock to the phone's local time when a phone
-/// connects (API.md §2.2), which moves it by the time-zone offset while cardv records.
+/// moved more than 2 s: a phone or GPS setting a clock that was off (API.md §2.2; the clock
+/// holds UTC, CONTRACTS "Camera clock").
 pub fn clock_jump(prev: Option<i64>, offset: i64) -> Option<i64> {
     prev.map(|p| offset - p).filter(|d| d.abs() > 2)
 }

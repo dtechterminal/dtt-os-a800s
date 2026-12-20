@@ -54,9 +54,12 @@ pub struct Opts {
     pub accel: bool,
     /// Write telemetry sidecars (off once the recorder writes them itself).
     pub sidecars: bool,
-    /// Added to the system clock to get camera local time (0 when the clock runs local time,
-    /// as in Phase 1).
+    /// Added to the system clock to get camera local time, besides the zone file's offset
+    /// (bench runs).
     pub clock_offset_s: i64,
+    /// The zone file camweb keeps (docs/CONTRACTS.md "Camera clock": the system clock holds
+    /// UTC; local time is it plus this offset). Read every 10 s; missing: UTC.
+    pub zone_file: Option<PathBuf>,
     /// GPS receiver name for sidecar headers.
     pub receiver: Option<String>,
     /// A clock to use instead of the system clock (camera local ms; the simulator's).
@@ -125,6 +128,7 @@ impl Default for Opts {
             accel: true,
             sidecars: true,
             clock_offset_s: 0,
+            zone_file: Some(dtt_core::clock::ZONE_FILE.into()),
             receiver: None,
             clock: None,
             settings: Some("/data/perfd.json".into()),
@@ -205,6 +209,8 @@ pub struct Daemon {
     next_tick: Instant,
     next_cleanup: Instant,
     started: Instant,
+    /// The zone file's offset and when it was read.
+    zone: std::cell::Cell<(Option<Instant>, i64)>,
     #[cfg(target_os = "linux")]
     chip: Option<Chip>,
     chip_errors: u32,
@@ -337,6 +343,7 @@ impl Daemon {
             next_tick: now,
             next_cleanup: now + Duration::from_secs(60),
             started: now,
+            zone: std::cell::Cell::new((None, 0)),
             #[cfg(target_os = "linux")]
             chip,
             chip_errors: 0,
@@ -354,10 +361,27 @@ impl Daemon {
 
     fn local_now_ms(&self) -> i64 {
         let base = match &self.opts.clock {
-            Some(c) => c.load(Ordering::Relaxed),
+            // The simulator's clock is camera local time already.
+            Some(c) => return c.load(Ordering::Relaxed) + self.opts.clock_offset_s * 1000,
             None => realtime_ms(),
         };
-        base + self.opts.clock_offset_s * 1000
+        base + (self.opts.clock_offset_s + self.zone_offset_s()) * 1000
+    }
+
+    /// The zone file's offset (seconds east of UTC), read at most every 10 s.
+    fn zone_offset_s(&self) -> i64 {
+        let (at, off) = self.zone.get();
+        if at.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return off;
+        }
+        let off = self
+            .opts
+            .zone_file
+            .as_deref()
+            .and_then(dtt_core::clock::read_offset)
+            .unwrap_or(0);
+        self.zone.set((Some(Instant::now()), off));
+        off
     }
 
     fn has_chip(&self) -> bool {

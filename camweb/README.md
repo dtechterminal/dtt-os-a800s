@@ -187,8 +187,10 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   activity, temperatures: SoC from `/sys/class/mstar/msys/TEMP_R`, battery from the ip6303 `NTC`;
   recording from `/tmp/rec_status`, `"1\0"` when recording) and every 10 s (cameras, mode, audio, Wi-Fi), pushed as changed
   sections on the events stream.
-* **Time:** `PUT /api/v1/time` takes UTC plus offset and sets the system clock to local wall time
-  (the camera keeps local time). The epoch rotates on every set, and when the wall-minus-monotonic
+* **Time:** `PUT /api/v1/time` takes UTC plus offset, sets the system clock and the RTC to UTC
+  and writes the zone file `utc_offset_s` in the data directory (CONTRACTS "Camera clock"). In
+  recorderd boots camweb asks recorderd (`clock`) at start and after each clock jump whether GPS
+  set the clock, and then reports `time_source: gps`. The epoch rotates on every set, and when the wall-minus-monotonic
   clock moves by more than 2 s (`clock_jump`).
 
 ## Development

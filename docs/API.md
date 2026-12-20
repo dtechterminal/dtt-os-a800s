@@ -56,8 +56,8 @@ Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication �
 
 - **Instants** are RFC 3339 UTC with a `Z` and whole seconds: `"2026-12-18T09:00:00Z"`. Field names end in `_at`, or are called `time`.
 - **Camera wall time** taken from clip names is local time without a zone: `local_time: "2026-12-17T10:15:00"`. Clip names use the camera's local time when recording (CONTRACTS).
-- The camera's clock can be wrong (no RTC backup is known, and the stock clock resets). `status.device.time_valid` is `false` until the time is set by the phone, GPS or NTP. Instants are still reported, and clients SHOULD mark them as unverified.
-- The system clock holds local wall time once camweb has set it (`PUT /time`), in cardv and recorderd boots alike: stock `cardv` and its UI name, stamp and show from it as it is. Before that in a boot it holds the RTC's UTC (CAMERA-ISSUES U10). camweb and `recorderd` convert with `utc_offset_s`, applied once (see §15, Q9; CAMERA-ISSUES A49).
+- The camera's clock can be wrong (the RTC can lose its time). `status.device.time_valid` is `false` until the time is set in this boot by the phone, GPS or NTP. Instants are still reported, and clients SHOULD mark them as unverified.
+- The system clock holds **UTC** in every boot type (CONTRACTS "Camera clock"): the RTC's at boot, then whatever the phone (`PUT /time`) or GPS set, and either also writes the RTC. The zone (`utc_offset_s`) is kept in a file on the camera and survives reboots; clip names, the video stamp, the camera's screen and Performance results add it, in cardv and recorderd boots alike. API instants are the clock as it is (see §15, Q9).
 
 ### 2.3 Errors
 
@@ -719,8 +719,10 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 
 `PUT /api/v1/time {"utc": "2026-12-18T09:00:00Z", "utc_offset_s": 3600, "source": "phone"}` → 200 `{"time": "…", "epoch": "<new>"}`
 
-- Valid range: 2024–2099. Phase 1 with stock `cardv` keeps the stock limit of 2020–2037.
+- Valid range: 2024–2099. Phase 1 with stock `cardv` keeps the stock limit of 2020–2037 (of local time).
+- The camera sets the system clock and the RTC to `utc` and keeps `utc_offset_s` as its zone (CONTRACTS "Camera clock"). The screen and recorderd's clip names follow the zone at once; stock `cardv` takes a new zone at its next start.
 - Setting the time rotates the epoch (§4.3). The response headers already carry the new epoch.
+- GPS: with recorderd, a fix sets a clock that was never set and steps one that is more than 2 s off (after two fixes that agree); `time_source` becomes `gps` for the boot and the epoch rotates (`clock_jump`). In cardv boots only the phone sets it.
 - If the clock is GPS-disciplined (`time_source: gps`) and the requested time differs by less than 2 s, the camera answers 200 without changing anything.
 - App policy: set the time on connect when `time_valid` is false, or when the offset is more than 2 s and there is no GPS fix.
 
@@ -917,7 +919,7 @@ Decided 18 Dec 2026 under the owner's blanket approval, taking each recommendati
 | Q5 Marked clips | `EV` in the `Event` folder with `reason` `marked` (manifest, files listing, activity log). Decided 20 Dec 2026, replacing the `MK` type code: stock cardv counts only its own prefixes as recordings and refuses a card with more than 500 MB of other files (CAMERA-ISSUES R16). |
 | Q6 Device key | Per-camera Ed25519 key, regenerated on factory reset. Old packs verify with the key stored in them. |
 | Q7 Rear live stream | Rear live uses the rear 1080p stream until Phase 2 measures whether the VENC has room for a low-resolution rear stream, then `recorderd` adds one if it does. Front live stays low-res only. |
-| Q9 Phase 1 clock | The system clock keeps local time in both boot types (stock `cardv` needs it, and a camera switches between them), and camweb and `recorderd` convert with the offset (A49). Moving it to UTC waits until `cardv` is gone (Phase 2). |
+| Q9 Camera clock | Decided 20 Dec 2026 (car test): the system clock holds UTC in both boot types and the zone lives in one file (CONTRACTS "Camera clock"). Stock `cardv` names and stamps with glibc `localtime()`, so it gets the zone as `TZ` when it starts. Before, the clock held local time once a phone had set it and UTC after every boot (U10, A49). |
 
 Still open, waiting for Phase 0 data from a real card:
 - **Q8 GPS log.** Units of `ts` (UTC or local) and `speed`, the meaning of columns 7–9, and whether coordinates are decimal degrees or NMEA (the camweb mock writes degrees; its test uses `ddmm`). Lab answer (owner's A800S, 19 Dec 2026, CAMERA-ISSUES A20): `ts` is UTC Unix seconds from the GPS; column 5 is the heading in 0.01° and column 6 the speed in cm/s (the Go camweb had them as `speed,heading`), checked against the burnt-in speed of seven clips. §8.6, dtt-core's parser (and so camweb's `/gps/{name}/points`, the app and recorderd's log writer) follow it: points carry `heading` in degrees and `speed` in km/h. Columns 7–9 still unknown.

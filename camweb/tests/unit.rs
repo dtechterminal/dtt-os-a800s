@@ -542,3 +542,52 @@ fn features_flag_for_the_stock_camera() {
         vec!["settings", "actions"]
     );
 }
+
+/// cardv's time zone (CONTRACTS "Camera clock"): `/usr/sbin/dtt-watermark` turns the zone file
+/// camweb writes into the POSIX `TZ` cardv's localtime() reads, as `dtt_core::clock::posix_tz`
+/// does; a missing or bad file is UTC.
+#[test]
+fn cardv_start_exports_the_zone_as_tz() {
+    let script = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../os/board/a800s/rootfs_overlay/usr/sbin/dtt-watermark"
+    ))
+    .unwrap();
+    let start = script.find("off=$(cat /data/camweb/utc_offset_s").unwrap();
+    let end = script.find("exec \"$@\"").unwrap();
+    let dir = std::env::temp_dir().join(format!("dtt-tz-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let zone = dir.join("utc_offset_s");
+    let part = script[start..end].replace("/data/camweb/utc_offset_s", &zone.to_string_lossy());
+    let tz = |text: Option<&str>| {
+        let _ = std::fs::remove_file(&zone);
+        if let Some(t) = text {
+            std::fs::write(&zone, t).unwrap();
+        }
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{part}echo \"$TZ\""))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    for off in [19_800, 0, -12_600, 20_700, -36_000, 50_400, -43_200, 3600] {
+        assert_eq!(
+            tz(Some(&format!("{off}\n"))),
+            dtt_core::clock::posix_tz(off),
+            "{off}"
+        );
+    }
+    for bad in [
+        None,
+        Some(""),
+        Some("5:30\n"),
+        Some("-\n"),
+        Some("1-2\n"),
+        Some("99999\n"),
+    ] {
+        assert_eq!(tz(bad), "DTT0", "{bad:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

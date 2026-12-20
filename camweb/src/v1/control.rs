@@ -603,6 +603,8 @@ pub fn factory_reset(v1: &V1) {
             hotspot_passphrase: v1.cfg.mock.then(new_passphrase),
             os_version: keep_os.0,
             update_counter: keep_os.1,
+            // The zone stays, as the clock does (the zone file is not a key or a setting).
+            utc_offset_s: g.prefs.utc_offset_s,
             ..Prefs::default()
         };
         v1.rotate_epoch(&mut g, "clock_set");
@@ -640,12 +642,12 @@ pub fn set_time(s: &AppState, req: &Req) -> HResult {
     if !matches!(b.source.as_str(), "phone" | "gps" | "ntp") {
         return Err(invalid_value("source is phone, gps or ntp"));
     }
-    // Phase 1: the system clock holds local time, within the stock 2020-2037 limit.
-    let local = utc + b.utc_offset_s;
-    let c = civil_from_unix(local);
-    if !(2020..=2037).contains(&c.year) {
+    // The system clock holds UTC (CONTRACTS "Camera clock"); local time (cardv's names) stays
+    // within the stock 2020-2037 limit.
+    if !(2020..=2037).contains(&civil_from_unix(utc + b.utc_offset_s).year) {
         return Err(invalid_value("the camera supports 2020-2037"));
     }
+    let c = civil_from_unix(utc);
     let snap = {
         let mut g = v1.lock();
         let disciplined = v1.time_valid(&g) && g.prefs.time_source.as_deref() == Some("gps");
@@ -654,9 +656,9 @@ pub fn set_time(s: &AppState, req: &Req) -> HResult {
             return ok(&json!({"time": v1.now_str(&g), "epoch": g.verifier.epoch()}));
         }
         v1.dev
-            .set_clock(local, &c.date_time())
+            .set_clock(utc, &c.date_time())
             .map_err(|e| super::http::internal(format!("set clock: {e}")))?;
-        g.prefs.utc_offset_s = b.utc_offset_s;
+        v1.set_zone(&mut g, b.utc_offset_s);
         g.prefs.time_source = Some(b.source.clone());
         g.prefs.time_boot_id = Some(v1.boot_id.clone());
         v1.rotate_epoch(&mut g, "clock_set");

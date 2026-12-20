@@ -428,6 +428,14 @@ fn epoch_changes_on_time_set_and_clock_steps() {
     let dev = st.device.expect("device");
     assert_eq!(dev.time_source.as_deref(), Some("phone"));
     assert_eq!(dev.utc_offset_s, Some(3600));
+    // The system clock holds UTC (the mock's shift is the set time minus the host clock), and
+    // the zone file the shell, recorderd and cardv read has the offset (CONTRACTS "Camera
+    // clock").
+    use camweb::device::Device as _;
+    assert!((ts.mock.clock_shift_s() + unix_now() - utc).abs() <= 2);
+    let zone = ts.state.v1.zone_file();
+    assert_eq!(std::fs::read_to_string(&zone).unwrap(), "3600\n");
+    assert_eq!(dtt_core::clock::read_offset(&zone), Some(3600));
     // Out of the stock 2020-2037 range.
     let e = p
         .client

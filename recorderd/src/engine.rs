@@ -129,9 +129,9 @@ pub enum Command {
         #[serde(default)]
         by: Option<String>,
     },
-    /// camweb set the clock (API.md §10.3) or the time zone.
+    /// camweb set the clock (API.md §10.3) or the time zone; the zone file has the offset too.
     Time {
-        /// Offset for clip names.
+        /// Offset for clip names and the burn-in.
         utc_offset_s: i64,
         /// `phone`/`ntp`/`gps`/`unset`.
         source: String,
@@ -141,6 +141,10 @@ pub enum Command {
     },
     /// Activity log head and verification.
     ActivityVerify,
+    /// The camera clock: `camera_utc`, `camera_valid`, `camera_source`, GPS time and the
+    /// difference when a fix is recent, and `gps_sets` (how often this run set or stepped the
+    /// clock from GPS; camweb asks at start and after a clock jump, API.md §10.3).
+    Clock,
     /// powerd's heat step (0–3): lowers bitrate and frame rate on both channels (D18).
     Heat {
         /// Step.
@@ -334,15 +338,13 @@ struct StreamWriter {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Persist {
-    /// Time-zone offset for clip names.
+    /// Time-zone offset for clip names and the burn-in (the zone file's, when there is one:
+    /// [`Engine::set_zone_file`]).
     pub utc_offset_s: i64,
     /// `unset`/`phone`/`gps`/`ntp`.
     pub time_source: String,
     /// Next moment id.
     pub next_moment: u64,
-    /// The boot in which camweb set the system clock to local time with `utc_offset_s`; in
-    /// another boot it holds the RTC's UTC until camweb sets it again (A49, U10).
-    pub clock_local_boot: Option<String>,
 }
 
 /// Counters for status, tests and the simulation report.
@@ -436,6 +438,11 @@ pub struct Engine {
     video_out: Option<Box<dyn VideoOut>>,
     /// Created when the first main clip opens ([`Engine::set_ready_file`]), then `None`.
     ready_file: Option<PathBuf>,
+    /// GPS minus clock (s) of the last fix that found the clock wrong: a second fix must agree
+    /// before a valid clock is stepped.
+    gps_step_seen: Option<i64>,
+    /// How often this run set the clock from GPS (recorderd runs once per boot).
+    gps_sets: u64,
     video_layout: Option<VideoLayout>,
     /// Counters.
     pub counters: Counters,
@@ -491,11 +498,6 @@ impl Engine {
                 next_moment: 1,
                 ..Persist::default()
             });
-        // camweb set the system clock to local time earlier in this boot (a restart): UTC is it
-        // minus the offset. After a reboot it holds the RTC's UTC (A49, U10).
-        if persist.clock_local_boot.is_some() && persist.clock_local_boot == clock.boot_id() {
-            clock.set_local_offset_s(persist.utc_offset_s);
-        }
         let ident = crate::identity::load_or_create(&cfg.data_dir)?;
         let key = Arc::new(ident.device_key);
         let (mut log, verification) = ActivityLog::open(&cfg.data_dir.join("activity.jsonl"))?;
@@ -578,6 +580,8 @@ impl Engine {
             slow_reported: false,
             video_out: None,
             ready_file: None,
+            gps_step_seen: None,
+            gps_sets: 0,
             video_layout: None,
             counters: Counters::default(),
             cfg,
@@ -621,6 +625,25 @@ impl Engine {
     /// recording does instead of on their 20 s timeout.
     pub fn set_ready_file(&mut self, path: PathBuf) {
         self.ready_file = Some(path);
+    }
+
+    /// The zone file camweb keeps (docs/CONTRACTS.md "Camera clock"): its offset names the clips
+    /// and stamps the burn-in from the start, also when it was changed in a cardv boot. Missing
+    /// or invalid: the offset recorderd kept.
+    pub fn set_zone_file(&mut self, path: PathBuf) {
+        let Some(off) = dtt_core::clock::read_offset(&path) else {
+            return;
+        };
+        if off != self.persist.utc_offset_s {
+            let old = self.persist.utc_offset_s;
+            self.persist.utc_offset_s = off;
+            self.save_persist();
+            self.activity(
+                "time",
+                "recorderd",
+                json!({"utc_offset_s": [old, off], "source": "zone_file"}),
+            );
+        }
     }
 
     /// Waits until the hasher has finished every queued job (tests, shutdown).
@@ -1606,6 +1629,39 @@ impl Engine {
 
     // ---- GPS and PMU ------------------------------------------------------------------
 
+    /// Clock discipline (docs/CONTRACTS.md "Camera clock"): a fix sets a clock that was never
+    /// set, and steps one more than [`dtt_core::clock::GPS_STEP_S`] off once a second fix agrees
+    /// (a single bad sentence never moves a set clock). `t` is when the fix's sentence arrived.
+    fn gps_discipline(&mut self, t: u64, utc: i64) {
+        let clock_s = self.clock.utc_us_at(t).div_euclid(1_000_000);
+        if !dtt_core::clock::gps_step(clock_s, utc) {
+            self.gps_step_seen = None;
+            return;
+        }
+        let d = utc - clock_s;
+        let set = !self.clock.valid();
+        if !set && !self.gps_step_seen.is_some_and(|p| (p - d).abs() <= 1) {
+            self.gps_step_seen = Some(d);
+            return;
+        }
+        self.gps_step_seen = None;
+        if !self.clock.set_utc_us(t, utc * 1_000_000) {
+            return;
+        }
+        self.gps_sets += 1;
+        self.persist.time_source = "gps".into();
+        self.save_persist();
+        let mut data = json!({"source": "gps", "utc": rfc3339_us(utc * 1_000_000)});
+        if !set {
+            data["step_s"] = json!(d);
+        }
+        self.activity("time", "recorderd", data);
+        self.bus.send(Push::Clock {
+            utc: rfc3339_us(utc * 1_000_000),
+            source: "gps".into(),
+        });
+    }
+
     fn on_gps(&mut self, t: u64, line: &str) {
         if !self.gps.apply(t, line) {
             return;
@@ -1613,20 +1669,7 @@ impl Engine {
         let (Some(utc), Some(lat), Some(lon)) = (self.gps.utc_s, self.gps.lat, self.gps.lon) else {
             return;
         };
-        // Clock discipline: only while the camera clock is not set (API.md §10.3).
-        if !self.clock.valid() && self.clock.set_utc_us(t, utc * 1_000_000) {
-            self.persist.time_source = "gps".into();
-            self.save_persist();
-            self.activity(
-                "time",
-                "recorderd",
-                json!({"source": "gps", "utc": rfc3339_us(utc * 1_000_000)}),
-            );
-            self.bus.send(Push::Clock {
-                utc: rfc3339_us(utc * 1_000_000),
-                source: "gps".into(),
-            });
-        }
+        self.gps_discipline(t, utc);
         if utc != self.last_gps_log_s {
             self.last_gps_log_s = utc;
             let clip = self
@@ -2137,9 +2180,6 @@ impl Engine {
                 }
                 let old = (self.persist.utc_offset_s, self.persist.time_source.clone());
                 self.persist.utc_offset_s = utc_offset_s;
-                // camweb has just set the system clock to local time with this offset.
-                self.clock.set_local_offset_s(utc_offset_s);
-                self.persist.clock_local_boot = self.clock.boot_id();
                 self.persist.time_source = source.clone();
                 self.save_persist();
                 self.activity(
@@ -2178,6 +2218,11 @@ impl Engine {
             Command::PrepareShutdown { reason } => {
                 self.whole_camera_stop(&reason);
                 ok(json!({"closed": true}))
+            }
+            Command::Clock => {
+                let mut v = serde_json::to_value(self.clock_info()).unwrap_or_default();
+                v["gps_sets"] = json!(self.gps_sets);
+                ok(v)
             }
             Command::ActivityVerify => {
                 let v = crate::activity::verify_file(self.log.path(), Some(&self.key.public_key()));

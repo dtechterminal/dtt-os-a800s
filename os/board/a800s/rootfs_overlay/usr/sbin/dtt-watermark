@@ -1,5 +1,6 @@
 #!/bin/sh
-# dtt-watermark CMD [ARG]...: chooses the clip watermark, then runs CMD (services.toml `cardv`).
+# dtt-watermark CMD [ARG]...: chooses the clip watermark and cardv's time zone, then runs CMD
+# (services.toml `cardv`).
 #
 # The stock recorder opens its watermark bitmaps as /bootconfig/bin/70mai*.bmp; the vendor
 # image links those names into /run/dtt/watermark (tools/fwpack). This points that at the DTT OS
@@ -7,8 +8,26 @@
 # `watermark` says (/data/camweb/watermark: `off`; anything else or no file: the logo).
 # cardv reads the bitmaps only when it starts, so a change takes effect at the next camera start
 # (camweb does not restart cardv: docs/CAMERA-ISSUES.md R4).
+#
+# Time zone (docs/CONTRACTS.md "Camera clock"): the system clock holds UTC, and cardv names its
+# clips (libDCF) and stamps the date (Apk_Get_OSD_Time_String) with glibc's localtime(), so TZ
+# gives it the zone camweb keeps in /data/camweb/utc_offset_s (seconds east of UTC; POSIX TZ
+# counts west: 19800 is DTT-5:30). glibc reads TZ once: a zone changed while cardv records
+# applies from the next camera start. No or a bad file: UTC.
 set=dtt
 [ "$(cat /data/camweb/watermark 2>/dev/null)" = off ] && set=off
 mkdir -p /run/dtt
 ln -sfn "/usr/share/dtt/watermark/$set" /run/dtt/watermark
+off=$(cat /data/camweb/utc_offset_s 2>/dev/null)
+case "$off" in
+'' | - | *[!0-9-]* | ?*-*) off=0 ;;
+esac
+if [ "$off" -lt -50400 ] || [ "$off" -gt 50400 ]; then off=0; fi
+if [ "$off" -lt 0 ]; then sign=+ a=$((-off)); else sign=- a=$off; fi
+if [ "$a" -eq 0 ]; then
+	TZ=DTT0
+else
+	TZ="DTT$sign$((a / 3600)):$(printf %02d $((a % 3600 / 60)))"
+fi
+export TZ
 exec "$@"

@@ -77,8 +77,9 @@ object PairingRules {
 
 /**
  * API §10.3 app policy: set the time on connect when `time_valid` is false, or off by > 2 s with no GPS fix.
- * Also when the camera's UTC offset is not the phone's: Phase 1 cameras keep local time in the system
- * clock and name clips by it, so a camera left at offset 0 names clips in UTC though its clock is right.
+ * Also when the camera's UTC offset is not the phone's (a new camera, travel, daylight saving): the
+ * camera's clock holds UTC, and its screen, clip names and video stamp add the offset it was last
+ * given (CONTRACTS "Camera clock"), so a wrong offset shows and names a wrong local time.
  */
 object TimeSyncPolicy {
     val MAX_SKEW: Duration = Duration.ofSeconds(2)
