@@ -65,8 +65,11 @@ fun isPairingProblem(problem: String?): Boolean {
         problem.contains("unpaired", ignoreCase = true)
 }
 
-/** Why the app wants the camera link. The link is held while any reason is active (API §5.1). */
-enum class Want { UI, SERVICE, CAR, MEDIA }
+/**
+ * Why the app wants the camera link. The link is held while any reason is active (API §5.1).
+ * DOWNLOAD: a clip download running in `ClipDownloadService` after the app left the screen.
+ */
+enum class Want { UI, SERVICE, CAR, MEDIA, DOWNLOAD }
 
 /** What screens and system surfaces read. [ConnectionManager] implements it. */
 interface CameraSession {

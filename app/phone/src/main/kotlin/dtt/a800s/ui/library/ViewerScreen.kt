@@ -63,6 +63,7 @@ import dtt.a800s.camera.logic.Trips
 import dtt.a800s.ui.common.Badge
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardText
+import dtt.a800s.transfer.Destination
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.OfflineCard
 import dtt.a800s.ui.common.Format
@@ -341,7 +342,7 @@ private fun ClipMap(c: Clip, p: TrackGeo.ClipPlace, onTrip: (Long) -> Unit, modi
     )
 }
 
-/** Save front + rear (split: front only / rear only), then Share and Unlock or Lock. */
+/** Save front + rear (split: front only / rear only), then Share, Gallery and Unlock or Lock. */
 @Composable
 private fun Actions(c: Clip, ui: ViewerUi, vm: ViewerViewModel) {
     val s = MaterialTheme.colorScheme
@@ -377,14 +378,20 @@ private fun Actions(c: Clip, ui: ViewerUi, vm: ViewerViewModel) {
                 ui.canLock -> "Lock" to vm::lock
                 else -> null
             }
-            val count = if (lockAction != null) 2 else 1
+            val count = if (lockAction != null) 3 else 2
             GroupButton(
                 "Share", BoardIcons.Share, { vm.save(null, thenShare = true) }, index = 0, count = count,
                 height = 48.dp, outer = 24.dp, inner = 6.dp, style = Dt.style(14f, 600), iconSize = 18.dp,
             )
+            // A26: into the phone's gallery (Movies/DTT, photos in Pictures/DTT), no storage permission.
+            GroupButton(
+                "Gallery", BoardIcons.Photo, { vm.save(null, destination = Destination.GALLERY) }, index = 1, count = count,
+                height = 48.dp, outer = 24.dp, inner = 6.dp, style = Dt.style(14f, 600), iconSize = 18.dp,
+                contentDescription = "Save to gallery",
+            )
             lockAction?.let { (text, act) ->
                 GroupButton(
-                    text, if (text == "Unlock") BoardIcons.Unlock else BoardIcons.Lock, act, index = 1, count = 2,
+                    text, if (text == "Unlock") BoardIcons.Unlock else BoardIcons.Lock, act, index = 2, count = 3,
                     height = 48.dp, outer = 24.dp, inner = 6.dp, style = Dt.style(14f, 600), iconSize = 18.dp,
                     contentDescription = if (text == "Unlock") "Not an event: unlock and move back to normal clips" else "Lock this clip",
                 )

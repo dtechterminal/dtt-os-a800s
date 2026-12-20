@@ -1,6 +1,7 @@
 package dtt.a800s
 
 import android.content.Context
+import android.os.Build
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.UpdateSource
 import dtt.a800s.camera.fake.FakeCameraRepository
@@ -17,6 +18,11 @@ import dtt.a800s.data.AssetFrameSource
 import dtt.a800s.data.KeystorePairingStore
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.transfer.ClipDownloadService
+import dtt.a800s.transfer.ClipTransferRunner
+import dtt.a800s.transfer.ClipTransfers
+import dtt.a800s.transfer.MediaStoreGallery
+import dtt.a800s.transfer.linkReady
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.library.ClipListCache
 import dtt.a800s.ui.map.InternetMonitor
@@ -78,6 +84,17 @@ class AppContainer(context: Context) {
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 
     val files = DeviceFiles(app)
+
+    /**
+     * Clip downloads (Save, Save to gallery, Share). On Android 14+ a Save runs in
+     * [ClipDownloadService] and survives leaving the app; see [dtt.a800s.transfer.TransferPolicy].
+     */
+    private val gallery = MediaStoreGallery(app)
+    val transfers = ClipTransfers(
+        ClipTransferRunner(repository, { files.downloads }, gallery, gallery.folder, linkReady = { connectionManager.linkReady() }),
+        sdkInt = Build.VERSION.SDK_INT,
+        startService = { ClipDownloadService.start(app) },
+    )
 
     /** The last clip listing, for Library while the camera is out of reach (A35). */
     val clips = ClipListCache()
