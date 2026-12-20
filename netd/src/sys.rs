@@ -138,8 +138,13 @@ pub trait Sys: Send + Sync {
 
     fn sleep(&self, d: Duration);
 
-    /// Wall-clock seconds (only used for timers inside one run, never persisted as truth).
+    /// Wall-clock seconds, for log lines only. It jumps when the time is set (the app's time
+    /// sync after boot, CAMERA-ISSUES A48), so no interval is ever measured on it.
     fn now_unix(&self) -> u64;
+
+    /// Seconds on a clock that never jumps (CLOCK_MONOTONIC, from netd's first call; timers
+    /// live in memory only). Every netd timer and wait uses this.
+    fn now_mono(&self) -> u64;
 }
 
 /// The real system.
@@ -305,6 +310,15 @@ impl Sys for RealSys {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
+    }
+
+    fn now_mono(&self) -> u64 {
+        // `Instant` is CLOCK_MONOTONIC on Linux: it never jumps when the time is set.
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_secs()
     }
 }
 

@@ -261,6 +261,32 @@ fn a_phone_on_the_hotspot_delays_the_move() {
     assert_eq!(c.logged("phones on the hotspot unknown"), 1);
 }
 
+/// CAMERA-ISSUES A48: the app sets the camera's time right after it connects (+5.5 h on the
+/// owner's camera). The phone wait and every other interval run on the clock that never
+/// jumps, so the hotspot stays put and the phone stays connected.
+#[test]
+fn setting_the_time_does_not_cut_the_phone_wait_short() {
+    use netd::sys::Sys as _;
+    let mut c = Cam::new();
+    *c.stations.lock().unwrap() =
+        "Station 4a:11:22:33:44:55 (on wlan0)\n\tsignal: -40 dBm\n".into();
+    c.home_on(5200);
+    c.run(follow::SCAN_EVERY_S + 5);
+    assert_eq!(c.logged("a phone is on the hotspot"), 1);
+    // The phone app's time sync: the wall clock jumps 5 h 30 min ahead (and then back).
+    let wall = c.sys.now_unix();
+    c.sys.set_wall(wall + 5 * 3600 + 1800);
+    c.run(follow::SCAN_EVERY_S + 5);
+    assert_eq!(c.channel().1, 36, "a wall-clock jump must not end the wait");
+    c.sys.set_wall(wall);
+    c.run(follow::SCAN_EVERY_S + 5);
+    assert_eq!(c.channel().1, 36);
+    assert_eq!(c.logged("following home network"), 0);
+    // The wait itself still ends on time.
+    c.run(follow::PHONE_WAIT_S);
+    assert_eq!(c.channel().1, 40);
+}
+
 #[test]
 fn a_channel_hostapd_fails_on_falls_back_and_is_not_retried_soon() {
     let mut c = Cam::new();
