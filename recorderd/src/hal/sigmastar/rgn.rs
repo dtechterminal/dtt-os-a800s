@@ -781,7 +781,6 @@ fn copy_placed(bm: &Bitmap, p: Place, r: Rect, dst: *mut u8, stride: usize, f: F
         return 0;
     }
     let row_bytes = f.row_bytes(x1 - r.x) as usize;
-    let mut out = vec![0u8; row_bytes];
     // The columns of the region the bitmap covers.
     let (a, b) = if p.mirror {
         (p.w - p.ox - bm.w, p.w - p.ox)
@@ -789,33 +788,80 @@ fn copy_placed(bm: &Bitmap, p: Place, r: Rect, dst: *mut u8, stride: usize, f: F
         (p.ox, p.ox + bm.w)
     };
     let (lo, hi) = (a.max(r.x), b.min(x1));
-    let mut row = vec![0u16; (x1 - r.x) as usize];
+    // A plain ARGB4444 row goes straight from the bitmap into the canvas: one copy, with
+    // transparent pixels before and after it. Otherwise the row is put together first
+    // (mirrored, or encoded) and copied once, so the canvas, which may be uncached, is
+    // written in whole runs either way.
+    let direct = f == Format::Argb4444 && !p.mirror;
+    // I8 rows too are written from the bitmap straight into the encoded row.
+    let direct8 = f == Format::I8 && !p.mirror;
+    let mut row = if direct || direct8 {
+        Vec::new()
+    } else {
+        vec![0u16; (x1 - r.x) as usize]
+    };
+    let mut out = if f == Format::Argb4444 {
+        Vec::new()
+    } else {
+        vec![0u8; row_bytes]
+    };
     for y in r.y..y1 {
-        row.fill(0);
-        if y >= p.oy && y < p.oy + bm.h && lo < hi {
-            let src = &bm.px[((y - p.oy) * bm.w) as usize..][..bm.w as usize];
-            let out = &mut row[(lo - r.x) as usize..(hi - r.x) as usize];
-            if p.mirror {
-                // Region column x shows bitmap column b − 1 − x.
-                let s = &src[(b - hi) as usize..(b - lo) as usize];
-                for (o, v) in out.iter_mut().zip(s.iter().rev()) {
-                    *o = *v;
-                }
-            } else {
-                out.copy_from_slice(&src[(lo - a) as usize..(hi - a) as usize]);
-            }
-        }
-        f.encode(&row, &mut out);
+        let src = (y >= p.oy && y < p.oy + bm.h && lo < hi)
+            .then(|| &bm.px[((y - p.oy) * bm.w) as usize..][..bm.w as usize]);
         // SAFETY: the canvas holds p.h rows of `stride` ≥ row_bytes(p.w) bytes
         // (RgnCanvas::fits), and r.x is on a byte boundary, so row y < p.h from byte
         // row_bytes(r.x) on has room for the x1 − r.x ≤ p.w − r.x pixels.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                out.as_ptr(),
-                dst.add(y as usize * stride + f.row_bytes(r.x) as usize),
-                row_bytes,
-            );
+        let d = unsafe { dst.add(y as usize * stride + f.row_bytes(r.x) as usize) };
+        if direct {
+            let (pre, mid) = match src {
+                Some(_) => (((lo - r.x) * 2) as usize, ((hi - lo) * 2) as usize),
+                None => (row_bytes, 0),
+            };
+            // SAFETY: pre + mid + the rest is row_bytes, inside the row (above); the source
+            // is columns lo..hi of the bitmap's row, which it covers.
+            unsafe {
+                std::ptr::write_bytes(d, 0, pre);
+                if let Some(s) = src {
+                    let s = &s[(lo - a) as usize..(hi - a) as usize];
+                    std::ptr::copy_nonoverlapping(s.as_ptr().cast::<u8>(), d.add(pre), mid);
+                }
+                std::ptr::write_bytes(d.add(pre + mid), 0, row_bytes - pre - mid);
+            }
+            continue;
         }
+        if direct8 {
+            // Entry 0 is transparent (palette::tests).
+            out.fill(0);
+            if let Some(s) = src {
+                let o = &mut out[(lo - r.x) as usize..(hi - r.x) as usize];
+                f.encode(&s[(lo - a) as usize..(hi - a) as usize], o);
+            }
+            // SAFETY: row_bytes inside the row (above).
+            unsafe { std::ptr::copy_nonoverlapping(out.as_ptr(), d, row_bytes) };
+            continue;
+        }
+        row.fill(0);
+        if let Some(src) = src {
+            let o = &mut row[(lo - r.x) as usize..(hi - r.x) as usize];
+            if p.mirror {
+                // Region column x shows bitmap column b − 1 − x.
+                let s = &src[(b - hi) as usize..(b - lo) as usize];
+                for (o, v) in o.iter_mut().zip(s.iter().rev()) {
+                    *o = *v;
+                }
+            } else {
+                o.copy_from_slice(&src[(lo - a) as usize..(hi - a) as usize]);
+            }
+        }
+        let bytes: &[u8] = if f == Format::Argb4444 {
+            // SAFETY: the u16 row seen as its bytes.
+            unsafe { std::slice::from_raw_parts(row.as_ptr().cast::<u8>(), row_bytes) }
+        } else {
+            f.encode(&row, &mut out);
+            &out
+        };
+        // SAFETY: row_bytes inside the row (above).
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), d, row_bytes) };
     }
     (row_bytes * (y1 - r.y) as usize) as u64
 }
@@ -860,22 +906,19 @@ fn pad(bm: &Bitmap, w: u32, h: u32, anchor: Anchor) -> Vec<u16> {
     out
 }
 
-/// What decides whether a frame needs a redraw: everything that ends up as pixels.
-fn draw_key(f: &OverlayFrame) -> (BurnIn, String, String, String) {
+/// What decides whether a frame needs a redraw: everything that ends up as pixels. The
+/// clock and the position by value (formatting them for every speed was a third of the
+/// stamp's cost); the speed as it reads, so a fix that reads the same draws nothing.
+type DrawKey = (BurnIn, Option<i64>, String, Option<(u64, u64)>);
+
+fn draw_key(f: &OverlayFrame) -> DrawKey {
     let b = &f.burnin;
-    let td = match (b.datetime, f.local_s) {
-        (true, Some(t)) => {
-            let (a, d) = osd::time_date(t, b);
-            a + &d
-        }
-        _ => String::new(),
-    };
-    let sp = b.speed_text(f.speed_mps);
-    let pos = match (b.gps, f.position) {
-        (true, Some((la, lo))) => osd::position(la, lo),
-        _ => String::new(),
-    };
-    (*b, td, sp, pos)
+    let time = f.local_s.filter(|_| b.datetime);
+    let pos = f
+        .position
+        .filter(|_| b.gps)
+        .map(|(la, lo)| (la.to_bits(), lo.to_bits()));
+    (*b, time, b.speed_text(f.speed_mps), pos)
 }
 
 /// What waits for the drawing thread: the newest stamp frame and the newest card.
@@ -1049,7 +1092,7 @@ fn cpu_line(used: &[(String, f64)]) -> String {
 struct Painter {
     regions: Arc<Mutex<Regions>>,
     error: Arc<Mutex<Option<String>>>,
-    last_key: Option<(BurnIn, String, String, String)>,
+    last_key: Option<DrawKey>,
     burnin: Option<BurnIn>,
     card: Option<Card>,
     perf_off_until: Option<Instant>,
@@ -2260,6 +2303,23 @@ mod tests {
         }
     }
 
+    /// The worst case for instruction counts under `qemu-arm -cpu cortex-a7` (README
+    /// "Burn-in"): `DTT_OSD_SECONDS` simulated seconds (the first 22 settle), the busy regions
+    /// in `DTT_OSD_FORMAT`. Two runs, 32 and 22 seconds, differ by 10 seconds of the steady
+    /// state: painting and copying, the stand-in driver costing next to nothing.
+    #[test]
+    #[ignore = "run under qemu-arm for instruction counts"]
+    fn overlay_budget_insns() {
+        let env = |k: &str| std::env::var(k).ok();
+        let secs = env("DTT_OSD_SECONDS")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(32);
+        let f = env("DTT_OSD_FORMAT")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_default();
+        play(osdload::Load::Worst, 1, f, secs, 22.min(secs));
+    }
+
     /// `px` (`w` wide) as rows of format `f`.
     fn encoded(f: Format, px: &[u16], w: u32) -> Vec<u8> {
         let row = f.row_bytes(w) as usize;
@@ -2363,6 +2423,11 @@ mod tests {
             r.stamps.iter().map(StampPainter::composed).sum::<u64>() + r.perf.composed()
         };
         let mut composed0 = 0;
+        // The load made beforehand, the same length whatever `seconds` (so two runs differ
+        // only by the burn-in's work, [`overlay_budget_insns`]).
+        let n_steps = seconds.max(32) * 10;
+        let frames: Vec<OverlayFrame> = (0..n_steps).map(|k| script.frame(k)).collect();
+        let lines: Vec<_> = (0..n_steps).map(|k| script.feed_line(k)).collect();
         for k in 0..seconds * 10 {
             if k == from * 10 {
                 r.work = Default::default();
@@ -2371,11 +2436,11 @@ mod tests {
             let t0 = Instant::now();
             // The engine: a whole frame once a second, else only a speed that reads anew.
             let f = if osdload::Script::whole(k) {
-                base = script.frame(k);
+                base = frames[k as usize];
                 base
             } else {
                 OverlayFrame {
-                    speed_mps: script.frame(k).speed_mps,
+                    speed_mps: frames[k as usize].speed_mps,
                     ..base
                 }
             };
@@ -2386,8 +2451,8 @@ mod tests {
                 key = Some(fk);
             }
             let now = k as f64 / 10.0;
-            if let Some(line) = script.feed_line(k) {
-                tracker.on_line(&line, now);
+            if let Some(line) = &lines[k as usize] {
+                tracker.on_line(line, now);
             }
             let card = tracker.card(now, f.burnin.mph);
             if card != shown {
@@ -2398,7 +2463,7 @@ mod tests {
                 cpu += t0.elapsed();
             }
         }
-        let n = (seconds - from) as u32;
+        let n = (seconds - from).max(1) as u32;
         for (s, w) in sum.iter_mut().zip(r.work) {
             *s = Work {
                 pairs: w.pairs / n,

@@ -75,22 +75,46 @@ impl Format {
     pub fn encode(self, px: &[u16], out: &mut [u8]) {
         match self {
             Self::Argb4444 => {
-                for (o, p) in out.as_chunks_mut::<2>().0.iter_mut().zip(px) {
-                    o.copy_from_slice(&p.to_ne_bytes());
-                }
+                // SAFETY: the u16 pixels seen as their bytes.
+                let b =
+                    unsafe { std::slice::from_raw_parts(px.as_ptr().cast::<u8>(), px.len() * 2) };
+                out[..b.len()].copy_from_slice(b);
             }
+            // Four pixels a step: the release profile optimises for size and does not unroll,
+            // and the loop is most of an indexed format's CPU. (A table of exactly 65536
+            // entries indexed by a u16 needs no bounds checks.)
             Self::I8 => {
                 let t = table(self);
-                for (o, p) in out.iter_mut().zip(px) {
+                let out = &mut out[..px.len()];
+                let (o4, o_rest) = out.as_chunks_mut::<4>();
+                let (p4, p_rest) = px.as_chunks::<4>();
+                for (o, p) in o4.iter_mut().zip(p4) {
+                    o[0] = t[usize::from(p[0])];
+                    o[1] = t[usize::from(p[1])];
+                    o[2] = t[usize::from(p[2])];
+                    o[3] = t[usize::from(p[3])];
+                }
+                for (o, p) in o_rest.iter_mut().zip(p_rest) {
                     *o = t[usize::from(*p)];
                 }
             }
             Self::I4 { hi_first } => {
                 let t = table(self);
-                for (o, pair) in out.iter_mut().zip(px.chunks(2)) {
-                    let a = t[usize::from(pair[0])];
-                    let b = pair.get(1).map_or(0, |p| t[usize::from(*p)]);
-                    *o = if hi_first { a << 4 | b } else { b << 4 | a };
+                let pack = |a: u8, b: u8| if hi_first { a << 4 | b } else { b << 4 | a };
+                let (quads, rest) = px.as_chunks::<4>();
+                let (head, out) = out.split_at_mut((quads.len() * 2).min(out.len()));
+                for (o, q) in head.as_chunks_mut::<2>().0.iter_mut().zip(quads) {
+                    let (a, b) = (t[usize::from(q[0])], t[usize::from(q[1])]);
+                    let (c, d) = (t[usize::from(q[2])], t[usize::from(q[3])]);
+                    o[0] = pack(a, b);
+                    o[1] = pack(c, d);
+                }
+                let (pairs, rest) = rest.as_chunks::<2>();
+                for (o, [a, b]) in out.iter_mut().zip(pairs) {
+                    *o = pack(t[usize::from(*a)], t[usize::from(*b)]);
+                }
+                if let ([a], Some(o)) = (rest, out.get_mut(pairs.len())) {
+                    *o = pack(t[usize::from(*a)], 0);
                 }
             }
         }
@@ -134,22 +158,25 @@ fn premul(p: u16) -> [i32; 4] {
     [a * 15 * 2, c(8), c(4), c(0)]
 }
 
+/// Palette index of every ARGB4444 value.
+type Table = [u8; 65536];
+
 /// The nearest entry of the first `n` for every ARGB4444 value.
-fn nearest(n: usize) -> Box<[u8]> {
+fn nearest(n: usize) -> Box<Table> {
     let pal: Vec<[i32; 4]> = seeds().iter().take(n).map(|p| premul(*p)).collect();
-    (0..=u16::MAX)
-        .map(|p| {
-            let q = premul(p);
-            let d = |e: &[i32; 4]| (0..4).map(|i| (q[i] - e[i]).pow(2)).sum::<i32>();
-            (0..pal.len()).min_by_key(|i| d(&pal[*i])).unwrap_or(0) as u8
-        })
-        .collect()
+    let mut t = Box::new([0u8; 65536]);
+    for (p, o) in t.iter_mut().enumerate() {
+        let q = premul(p as u16);
+        let d = |e: &[i32; 4]| (0..4).map(|i| (q[i] - e[i]).pow(2)).sum::<i32>();
+        *o = (0..pal.len()).min_by_key(|i| d(&pal[*i])).unwrap_or(0) as u8;
+    }
+    t
 }
 
 /// The index of every ARGB4444 value in `f`.
-fn table(f: Format) -> &'static [u8] {
-    static I8: OnceLock<Box<[u8]>> = OnceLock::new();
-    static I4: OnceLock<Box<[u8]>> = OnceLock::new();
+fn table(f: Format) -> &'static Table {
+    static I8: OnceLock<Box<Table>> = OnceLock::new();
+    static I4: OnceLock<Box<Table>> = OnceLock::new();
     match f {
         Format::I4 { .. } => I4.get_or_init(|| nearest(16)),
         _ => I8.get_or_init(|| nearest(256)),

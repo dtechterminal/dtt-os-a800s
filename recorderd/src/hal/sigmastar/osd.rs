@@ -357,7 +357,9 @@ impl Layer {
 }
 
 fn glyph(face: &Face, ch: char) -> Option<&'static Glyph> {
-    face.glyphs.iter().find(|g| g.ch == ch)
+    // build.rs writes each face's glyphs in character order.
+    let i = face.glyphs.binary_search_by_key(&ch, |g| g.ch).ok()?;
+    Some(&face.glyphs[i])
 }
 
 /// Advance of `ch`; digits use the widest digit (tabular).
@@ -721,13 +723,24 @@ impl StampPainter {
         self.dirty.clear();
         let key = (f.burnin, f.local_s, f.position, scale);
         let same_lines = self.key == Some(key);
-        let t = match &self.text {
-            Some(old) if same_lines => StampText {
-                speed: f.burnin.speed.then(|| speed(f.speed_mps, f.burnin.mph)),
-                ..old.clone()
-            },
-            _ => match stamp_text(f) {
-                Some(t) => t,
+        // With the same lines only the speed can change: it is swapped in place, the lines
+        // neither formatted nor compared again (the case of every fix between two seconds).
+        let (t, old) = match self.text.take() {
+            Some(mut t) if same_lines => {
+                let was = std::mem::replace(
+                    &mut t.speed,
+                    f.burnin.speed.then(|| speed(f.speed_mps, f.burnin.mph)),
+                );
+                let old = StampText {
+                    bg: t.bg,
+                    speed: was,
+                    td: None,
+                    pos: None,
+                };
+                (t, Some(old))
+            }
+            old => match stamp_text(f) {
+                Some(t) => (t, old),
                 None => {
                     self.reset();
                     return None;
@@ -745,7 +758,6 @@ impl StampPainter {
             _ => stamp_geom(&t, scale),
         };
         let Self {
-            text,
             geom,
             scene,
             bm,
@@ -753,7 +765,7 @@ impl StampPainter {
             dirty,
             ..
         } = self;
-        let painted = match (scene.as_mut(), bm.as_mut(), text.as_ref()) {
+        let painted = match (scene.as_mut(), bm.as_mut(), old.as_ref()) {
             (Some(sc), Some(bm), Some(old)) if geom.as_ref() == Some(&g) && sc.bg == t.bg => {
                 let mut n = 0;
                 if let (Some((was, _)), Some((now, _)), Some((cell, _))) =
@@ -765,11 +777,12 @@ impl StampPainter {
                 }
                 let first =
                     if t.speed.is_some() { 2 } else { 0 } + usize::from(g.divider.is_some());
-                for (j, ((was, _, _), (now, _, rgb))) in stamp_lines(old)
-                    .into_iter()
-                    .zip(stamp_lines(&t))
-                    .enumerate()
-                {
+                let lines = if same_lines {
+                    Vec::new()
+                } else {
+                    stamp_lines(old).into_iter().zip(stamp_lines(&t)).collect()
+                };
+                for (j, ((was, _, _), (now, _, rgb))) in lines.into_iter().enumerate() {
                     if was != now {
                         retext(sc, first + j, now, None, rgb, glyphs, bm, dirty);
                         n += 1;
@@ -1052,14 +1065,39 @@ type SpriteKey = (
     u32,
 );
 
+/// FNV-1a for the glyph tables: their keys are a few small numbers of our own, so SipHash's
+/// protection against chosen keys buys nothing, and every redrawn character looks one up.
+#[derive(Debug, Default, Clone, Copy)]
+struct Fnv(u64);
+
+impl std::hash::Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for b in bytes {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+}
+
+type Map<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<Fnv>>;
+
 /// What redrawing parts of cards needs again and again: every character's maps (made once,
 /// so no glyph is ever outlined twice), per colour and card coverage to pixel, and the
 /// finished pixels of characters that stand alone (a new digit is then a copy).
 #[derive(Debug, Default)]
 pub struct Glyphs {
-    maps: std::collections::HashMap<(Scale, FaceSel, char, i32), Maps>,
-    flat: std::collections::HashMap<([u8; 3], u8), [u16; 256]>,
-    sprites: std::collections::HashMap<SpriteKey, Vec<u16>>,
+    maps: Map<(Scale, FaceSel, char, i32), Maps>,
+    flat: Map<([u8; 3], u8), [u16; 256]>,
+    sprites: Map<SpriteKey, Vec<u16>>,
     /// Pixels composed so far (sprite copies not counted): the painting work, which the
     /// overlay budget test holds down.
     composed: u64,
@@ -1389,7 +1427,7 @@ fn retext(
 fn digit_extent(face: &Face) -> (i32, i32) {
     let mut top = 0;
     let mut bottom = 0;
-    for g in face.glyphs.iter().filter(|g| g.ch.is_ascii_digit()) {
+    for g in ('0'..='9').filter_map(|c| glyph(face, c)) {
         top = top.min(g.top);
         bottom = bottom.max(g.top + g.h as i32);
     }
