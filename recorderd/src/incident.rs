@@ -497,6 +497,18 @@ pub fn complete_pending(
     key: &DeviceKey,
     clock: &dyn Clock,
 ) -> io::Result<Vec<String>> {
+    complete_pending_in(sd_root, key, clock, None)
+}
+
+/// [`complete_pending`] limited to the journals named in `only` (paths relative to the card
+/// root), when given: the background start-up pass completes the journals a cut left, never one
+/// the running recorder's hasher is writing (README "Card recovery").
+pub fn complete_pending_in(
+    sd_root: &Path,
+    key: &DeviceKey,
+    clock: &dyn Clock,
+    only: Option<&std::collections::HashSet<String>>,
+) -> io::Result<Vec<String>> {
     let mut done = Vec::new();
     for cat in dtt_core::media::Category::ALL {
         for cam in [
@@ -516,6 +528,12 @@ pub fn complete_pending(
                 let p = e.path();
                 if p.extension().and_then(|x| x.to_str()) != Some("partial") {
                     continue;
+                }
+                if let Some(only) = only {
+                    let rel = p.strip_prefix(sd_root).unwrap_or(&p).to_string_lossy();
+                    if !only.contains(rel.as_ref()) {
+                        continue;
+                    }
                 }
                 let Ok((header, journal)) = read_journal(&p) else {
                     let _ = std::fs::remove_file(&p);

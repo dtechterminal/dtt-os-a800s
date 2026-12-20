@@ -117,8 +117,32 @@ fn clip_of(name: &str) -> Option<ClipName> {
     ClipName::parse(n).ok()
 }
 
-/// Lists every clip set on the card, oldest index first.
+/// Lists every clip set on the card, oldest index first, with sizes.
 pub fn scan(root: &Path) -> Vec<ClipSet> {
+    scan_inner(root, true)
+}
+
+/// [`scan`] without sizes (`bytes` 0): directory listings only, no `stat` per file. On the
+/// card's FAT every `stat` is a linear search of its folder, so a full [`scan`] of about 1,300
+/// clips costs on the order of a second cold; this is what the start-up path uses (the next
+/// clip index, the recovery snapshot).
+pub fn scan_names(root: &Path) -> Vec<ClipSet> {
+    scan_inner(root, false)
+}
+
+/// Bytes held by protected clips, as [`protected_bytes`] of a [`scan`], but sizing only the
+/// files of protected sets (the loop folders, nearly all of the card, are only listed).
+pub fn protected_bytes_on(root: &Path) -> u64 {
+    scan_names(root)
+        .iter()
+        .filter(|s| !s.loopable())
+        .flat_map(|s| s.files.iter())
+        .filter_map(|f| std::fs::metadata(root.join(f)).ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+fn scan_inner(root: &Path, sizes: bool) -> Vec<ClipSet> {
     let mut sets: BTreeMap<(String, String), ClipSet> = BTreeMap::new();
     for cat in Category::ALL {
         for dir in camera_dirs() {
@@ -128,7 +152,11 @@ pub fn scan(root: &Path) -> Vec<ClipSet> {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let Some(c) = clip_of(&name) else { continue };
-                let bytes = e.metadata().map(|m| m.len()).unwrap_or(0);
+                let bytes = if sizes {
+                    e.metadata().map(|m| m.len()).unwrap_or(0)
+                } else {
+                    0
+                };
                 let base = c.base();
                 let s = sets
                     .entry((cat.folder().to_owned(), base.clone()))

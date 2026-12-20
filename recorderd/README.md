@@ -128,9 +128,30 @@ wrapped). After a clean stop it checks none: `Engine::shutdown` and the whole-ca
 set is still that one is skipped. The mark goes by names because the camera clock may be unset;
 a new set (recorderd ran again, or another card) is checked. `recorderd recover` checks every
 clip. A full pass reads every byte of every clip; on the camera that cost 11–19 s before the
-first frame (R12). On the camera the start-up pass runs before the bring-up, so it costs no
-frames either way. The log gives its time ("card recovery: N clips checked, M skipped, …") and
-the "recording" line splits the start-up into its phases.
+first frame (R12).
+
+**Card recovery** off the path to the first frame (`Config::background_recovery`, `run` on the
+camera). Even the narrow start-up pass cost 1.4–6.8 s before recording in the car test of 20
+Dec 2026 (1,051–1,360 clips on the card): listing the card with a `stat` per file is a linear
+folder search per file on FAT, and the scan ran three times. Now:
+
+1. Before the first clip, a **snapshot**: directory listings only (`recovery::Snapshot`,
+   `storage::scan_names`), no `stat`, no file read. It gives the next clip index. The quick
+   steps run on it at once (`recovery::prepare`): the snapshot's leftover temp files, and
+   half-done Event moves (renames).
+2. Recording starts. A `card-recovery` thread repairs the snapshot's clips that can have been
+   open at the cut (`recovery::repair`, the same scope as above) and completes the Incident
+   journals the snapshot holds (`incident::complete_pending_in`). It never sees a clip or
+   journal of this run: they are not in the snapshot. A file the loop deletes meanwhile is
+   skipped; a repair is idempotent. The engine logs the result once a second at most
+   ("card recovery (while recording): N clips checked, … ms") and writes the `recover` entry.
+3. A clean stop (`shutdown`, power loss, powerd's shutdown) before the thread has reported runs
+   the repair itself before it writes the clean-stop mark, so the mark can never hide a clip
+   the cut left open. If that repair fails, the mark is removed and the next start checks again.
+
+Simulations and tests run the whole pass in `Engine::open` unless `SimSpec::background_recovery`
+is set (`tests/background_recovery.rs`). `run` logs the uptime at its start, at "recording" and
+at the first clip ("first clip open at uptime X s"; README "Boot to recording" below).
 
 **I/O priorities** (`sys::set_io_priority`, Linux `ioprio_set`): engine realtime class level 4
 (falls back to best effort 0), hasher best effort 7, other threads unchanged.
@@ -364,7 +385,19 @@ live camera (`mi-probe`, `/proc/mi_modules`, cardv's memory read through `/proc/
 **Libc and build.** The MI libraries are glibc 2.30 armhf, so the camera binary is a dynamic
 glibc build: `cargo zigbuild --target armv7-unknown-linux-gnueabihf.2.30`, `-C
 target-cpu=cortex-a7`, rpath `/customer/.vendor/lib` (`build.sh`). It needs only `libc`,
-`libpthread` and `libdl` itself. The musl build stays as the no-camera build check.
+`libm`, `libpthread` and `libdl` itself (`DT_NEEDED`; `tests/camera_binary.rs` checks every
+camera build, `build.sh` runs it). The musl build stays as the no-camera build check.
+
+**Client subcommands** (`call`, `verify-log`, `recover`, `ab-crops`, the usage text) never load
+the MI libraries: only `run`, `mi-probe`, `hw-test` and `ab-test` call
+`dl::allow_mi_libraries`, and `dl::Libs::open` / `api::api` refuse otherwise (unit test
+`libraries_are_refused_unless_allowed`). The car test of 20 Dec 2026 read the SD log's
+`CUS3A ver …` / `Load iq file /bootconfig/iqfile/iqfile0.bin` lines at each `recorderd call` as
+a client loading the libraries. It was not: those lines are in the service log of the recording
+recorderd (a client's output goes to the SSH session), and the binary's `DT_NEEDED` holds the C
+library only. They came from the settings the calls changed: every tuning call re-set the VPE
+channel parameters, which re-initialised the ISP with the default IQ file (Picture quality,
+below).
 
 **In the image.** `os/build.sh` builds it with `build.sh` and every image carries it as
 `/usr/bin/recorderd`; it runs only when the recorder switch selects it (`/data/recorder`,
@@ -437,6 +470,33 @@ as cardv's `vifDetectTask` does. Design: the rear may appear or vanish at any ti
 rear is a reported fault (D18: event, `cameras.rear.state`, retry every 5 s) while the front
 keeps recording, and its burn-in regions come back with it.
 
+### Boot to recording
+
+Owner requirement: the first frame on the card at least as soon as stock cardv (under 5 s from
+power-on). The car test of 20 Dec 2026 measured 8.2–13.6 s of uptime to recorderd's
+"recording" line (boots 135–141). Uptime starts at the kernel; the boot loaders before it are
+the same for stock and DTT OS and not in these numbers. The SD log copies once a second, so its
+stamps bound each step to about a second; the stamps below make the next boot exact.
+
+| Stage | Measured (uptime, s) | Now | Budget for 5 s |
+|---|---|---|---|
+| Kernel, rcS, supervisor start | 2.02–2.14 | unchanged | 2.0 |
+| `dtt-recorderd`: vendor bring-up (modules, panel probe, `/misc`), NTC, `/misc` unmount, card mount, checksum | 2.6–3.4 (recorderd started at 4.7–5.5) | `/misc` unmount and checksum in the background; the card looked for every 0.1 s instead of every second | 1.7 |
+| recorderd: card recovery | 1.37–6.78 | off the path: a names-only snapshot, the repairs on a thread (Card recovery) | 0.1 |
+| recorderd: MI bring-up (`Backend::start`) | 0.86–1.06 | unchanged | 1.0 |
+| recorderd: microphone, engine, devices and socket | 0.19–0.22 | unchanged; no 3DNR write after the engine opens (it re-initialised the ISP) | 0.2 |
+| First clip open | right after "recording" | stamped | – |
+
+Estimate with these changes: first clip at about 6–7 s of uptime; the remaining gap to 5 s is in
+the vendor bring-up stage, which the new stamps split (`recorderd: [4.31 s] vendor bring-up
+done`, `[..] card mounted after N polls`, `[..] recording into`, then recorderd's `started at
+uptime`, `recording at uptime`, `first clip open at uptime`). Next candidates, in order of
+expected gain: start recorderd's MI bring-up while the card is still being mounted (it needs the
+card only at the engine), load the SD driver first in `bringup.sh` (`tools/fwpack`) so the card
+is ready when the rest is, and keep the shell's boot screen (`ui`) from competing for the CPU
+during the bring-up. Wi-Fi, camweb, speedcamd and the updater already wait for the first clip
+(`/tmp/recorderd_rec`).
+
 ### GPS and G-sensor
 
 `recorderd run` takes over the GPS UART the way DECISIONS D20 plans for Phase 2: it runs the
@@ -460,18 +520,24 @@ built and host-tested (the socket client) but not yet run on the camera.
 Settings are served on the socket (`settings` / `settings_patch`; camweb proxies them). Each
 has `apply: live` or `restart` in the schema. A patch answers `{"applied": {id:
 live|restart|failed}, "failed": {id: reason}}`; a camera-tuning change is pushed to the encoder
-and ISP at once (`EncoderControl::tune`). Heat steps and parking still lower the bit rate below
-the user's ceiling; the rear never drops below 2 Mbit/s and has no off switch (D18).
+and ISP at once (`EncoderControl::tune`). The SigmaStar backend touches only the hardware whose
+value changed (`plan_tune`): a picture setting writes ISP tables only, never an encoder or the
+VPE channel, so it neither interrupts the video nor starts a new clip; an encoder's rate
+control is written only when that encoder's settings changed, and the heat policy's rates are
+re-applied only when a bit-rate ceiling moved (`tests/live_settings.rs`). An encoder change that
+makes the encoder emit new parameter sets still starts a new clip set (an `hvc1` file has one
+set of them). Heat steps and parking still lower the bit rate below the user's ceiling; the
+rear never drops below 2 Mbit/s and has no off switch (D18).
 
 | Group | Setting | Apply | How |
 |---|---|---|---|
 | Video | `front_mode` (2160p30 default, 1440p30) | restart | sensor mode at recorderd's next pipeline start (its own restart, never cardv's). 1080p60 is hidden while it records at 30 fps (CAMERA-ISSUES R11): not in the schema, refused, and a stored 1080p60 loads as 2160p30; bench runs use `run --lab-front-mode 1080p60` |
 | Video | `front_bitrate_mbps` (8–80, default 45), `front_rate_control` (vbr/cbr/avbr), `front_gop` (15/30/60), `front_qp_min`/`front_qp_max` | live | `MI_VENC_SetChnAttr` rate control. Bit rate in 4K30 terms and GOP in 30 fps frames, scaled to the running mode (1080p60: 45 → 20 Mbit/s, GOP 30 → 60 frames = 1 s) |
 | Video | `front_mirror`, `front_flip` | live | `MI_SNR_SetOrien` |
-| Video | `rear_bitrate_mbps` (2–16, default 8), `rear_rate_control`, `rear_gop` (25/50), `rear_mirror` | live (while the rear runs) | VENC 1, DIVP mirror |
-| Picture | `picture_preset` (stock/sharper/night/custom) | live | sets the values below; changing one of them makes it `custom` |
-| Picture | `sharpness`, `saturation`, `contrast`, `brightness` (0–100, 50 = the IQ file's own value) | live | scales the ISP IQ tables read after the IQ load (`isp.rs`) |
-| Picture | `denoise_temporal` | live | VPE 3DNR level (50 = cardv's level 1) |
+| Video | `rear_bitrate_mbps` (2–16, default 12), `rear_rate_control`, `rear_gop` (25/50), `rear_mirror` | live (while the rear runs) | VENC 1, DIVP mirror |
+| Picture | `picture_preset` (stock/sharper/night/custom) | live | sets the values below; changing one of them makes it `custom`. No preset changes the 3DNR level |
+| Picture | `sharpness` (default 40), `saturation`, `contrast`, `brightness` (0–100, 50 = the IQ file's own value) | live | scales the ISP IQ tables read after the IQ load (`isp.rs`) |
+| Picture | `denoise_temporal` | restart | VPE 3DNR level (25–50 = cardv's level 1, 70 = 3), set when the front pipeline starts (recorderd's start, or a fault restart). Set live it stopped the front video (Picture quality) |
 | Picture | `ev_comp` (±6 thirds), `anti_flicker`, `ae_max_shutter_us`, `ae_max_gain` | live | AE: EV compensation, flicker, exposure limit |
 | Burn-in | `burnin_logo`, `burnin_datetime`, `burnin_speed`, `burnin_gps`, `burnin_background`, `burnin_date_format`, `burnin_time_format`, `burnin_speed_unit` | live | redrawn at the next second |
 | Burn-in | `burnin_performance` (default on) | live | the performance card (below) shows or goes within a second |
@@ -481,7 +547,8 @@ the user's ceiling; the rear never drops below 2 Mbit/s and has no off switch (D
 Not exposed: spatial NR, WDR and gamma. Their IQ tables are readable (`ab-test` writes all of
 them to `isp-tables.json`) but which bytes are the strengths is not known yet; they get settings
 once an A/B run shows it. The byte positions used for sharpness (bytes 0–1 of each 74-byte set)
-and saturation (byte 0 of each 24-byte set) are provisional until an A/B run confirms them.
+are confirmed: the owner's night tuning (below) saw them change the picture. Saturation (byte 0
+of each 24-byte set) is still provisional.
 
 ### Picture quality
 
@@ -500,9 +567,42 @@ of grain), and at night in a shorter longest exposure (less motion blur, more no
 camera faces a mat a few centimetres away, which says nothing about sharpness: the A/B harness
 needs a distant, detailed scene.
 
+**Night tuning, measured (owner, in the car, 20 Dec 2026).** Front at night, 4K frames, lit
+detail (sign text, number plates) compared crop by crop:
+
+| Variable | Tried | Finding | Default now |
+|---|---|---|---|
+| Exposure | stock vs +1 EV, 1/60 s shutter cap, 64× gain cap | the camera's own exposure kept lit text and plates best; +1 EV and the caps lost to it | stock and night: no EV offset, no shutter or gain cap |
+| Sharpening | 35, 40, 50 (IQ file), 65 | 65 adds halos; 35–40 keeps text legible with less speckle | `stock` 40, `night` 35, custom default 40 |
+| Temporal NR | 30, 50, 70 | 70 smears text (a 35 % loss on the text measure); 30 and 50 measure the same | every preset 50 (3DNR level 1, as cardv) |
+| Rear bit rate | 12 Mbit/s live | kept | default 12 (was 8) |
+
+The owner's live settings then were ev_comp 0, ae_max_shutter_us 0, ae_max_gain 0,
+denoise_temporal 50, sharpness 40, contrast/brightness/saturation 50, front_qp_min 20,
+rear_bitrate_mbps 12, anti_flicker 50. The `night` preset is now the camera's exposure with the
+low end of the legible sharpening (35) and saturation 45 (less colour noise); it used to be
++⅓ EV, a 1/60 s cap, 16× gain and NR 70, each of which the measurements argue against. `sharper`
+(70) is unchanged but sits above the sharpening where halos appeared; treat it as a bench
+variant.
+
+**Why the noise filter is not live.** Changing `denoise_temporal` (or a preset with another
+level) stopped the front for 1.6–2.3 s each time (activity log: `fault lost front-main`, then
+`recovered`, after `picture_preset` → `stock` three times and `denoise_temporal` 50 → 70 once).
+The backend set the level with `MI_VPE_SetChannelParam` on the running VPE channel, and it did
+so on every tuning call, whatever changed. The service log shows the ISP starting over at those
+moments without a restart of ours (`CUS3A ver`, `MI_ISP_CUS3A_Enable`, `Load iq file
+.../iqfile0.bin`, `ae_init`), and the kernel log `vpe SclReal mode NO frame done more than 3
+seconds`; without the fault restart that reloads it, the front then ran on the default
+`iqfile0.bin` instead of `imx415_api.bin`. stock cardv sets the level once, at start (`-N 1`).
+So the level is now set only when the front pipeline starts, and a settings change never calls
+`MI_VPE_SetChannelParam`. (Confirmed: the call on every change, the stall after the level
+changes, the ISP log lines without a restart of ours. Not proven on the bench: that the same
+call with an unchanged level also re-initialises the ISP; it no longer happens either way.)
+
 **A/B harness.** `recorderd ab-test` (camera, cardv stopped) brings the front up once, writes
 the IQ tables to `isp-tables.json`, then records each variant for `--seconds` after `--settle`
-seconds as `<n>-<name>.h265` (presets, or `label:id=v,id=v` with setting ids). `recorderd
+seconds as `<n>-<name>.h265` (presets, or `label:id=v,id=v` with setting ids; a variant with
+another `denoise_temporal` level restarts the front pipeline first). `recorderd
 ab-crops --in DIR` (Mac, ffmpeg) extracts frame N of each clip and puts 640×360 crops at 100 %
 side by side: centre, left edge and top-right corner (`crops-*.png`, `crops.json`).
 

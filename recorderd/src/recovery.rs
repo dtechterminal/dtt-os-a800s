@@ -19,6 +19,13 @@
 //! 4. Incident journals are completed and signed ([`crate::incident::complete_pending`],
 //!    called by the engine with the device key).
 //!
+//! On the camera (`run`) the pass is split so that it costs no recording time: a [`Snapshot`]
+//! (directory listings only) and [`prepare`] (steps 2 and 3, renames only) run before the first
+//! clip opens; [`repair`] (step 1) and step 4 run on a thread while recording, limited to the
+//! files of the snapshot, so they never touch a clip or journal this run creates. A clean stop
+//! before that thread has finished repairs the snapshot's clips itself before it writes the
+//! [`CleanMark`], so a clip a cut left open is never hidden by the mark (README "Card recovery").
+//!
 //! Because clips are append-only fMP4, "finalising" needs nothing beyond the cut: there is no
 //! index to rebuild.
 
@@ -157,7 +164,7 @@ fn newest_own_by_index<'a>(root: &Path, sets: &'a [ClipSet]) -> BTreeMap<String,
 
 /// The mark for the card as it is now.
 pub fn clean_mark_now(root: &Path) -> CleanMark {
-    let sets = crate::storage::scan(root);
+    let sets = crate::storage::scan_names(root);
     CleanMark {
         newest: newest_own_by_index(root, &sets)
             .into_iter()
@@ -187,10 +194,134 @@ pub fn recover_at_start(root: &Path, data_dir: &Path) -> io::Result<Report> {
     recover_card_scoped(root, &Scope::OpenAtCut(read_clean_mark(data_dir)))
 }
 
-/// Relative paths of the clips a [`Scope::OpenAtCut`] pass scans.
-fn open_at_cut(root: &Path, mark: Option<&CleanMark>) -> HashSet<String> {
-    let sets = crate::storage::scan(root);
-    let by_index = newest_own_by_index(root, &sets);
+/// What is on the card before this run writes anything: the clip sets (names only, no sizes)
+/// and the leftover temp files. Every later step of a recovery pass works from it, so a pass
+/// that runs while recording never touches a file this run creates (README "Card recovery").
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    /// Clip sets, oldest index first ([`crate::storage::scan_names`]).
+    pub sets: Vec<ClipSet>,
+    /// Leftover temp files (`.*.tmp`) in the clip folders, relative to the card root.
+    pub temps: Vec<String>,
+}
+
+impl Snapshot {
+    /// Lists the card: directory listings only, no `stat` and no file opened.
+    pub fn take(root: &Path) -> Self {
+        let mut temps = Vec::new();
+        for cat in Category::ALL {
+            for dir in crate::storage::camera_dirs() {
+                let Ok(rd) = std::fs::read_dir(root.join(cat.folder()).join(&dir)) else {
+                    continue;
+                };
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') && name.ends_with(".tmp") {
+                        temps.push(format!("{}/{dir}/{name}", cat.folder()));
+                    }
+                }
+            }
+        }
+        Self {
+            sets: crate::storage::scan_names(root),
+            temps,
+        }
+    }
+
+    /// The Incident journals (`.partial`) in the snapshot, relative to the card root.
+    pub fn journals(&self) -> HashSet<String> {
+        self.sets
+            .iter()
+            .flat_map(|s| s.files.iter())
+            .filter(|f| f.ends_with(".partial"))
+            .cloned()
+            .collect()
+    }
+}
+
+/// The quick part of a pass, run before recording starts: removes the snapshot's temp files
+/// and completes half-done moves into `Event` (step 3; renames only). Returns the snapshot as
+/// it is afterwards (taken again if anything moved).
+pub fn prepare(root: &Path, snap: Snapshot, r: &mut Report) -> io::Result<Snapshot> {
+    let mut dirs = HashSet::new();
+    for t in &snap.temps {
+        let p = root.join(t);
+        if std::fs::remove_file(&p).is_ok() {
+            r.temp_removed += 1;
+            if let Some(d) = p.parent() {
+                dirs.insert(d.to_owned());
+            }
+        }
+    }
+    for d in dirs {
+        crate::sys::sync_dir(&d);
+    }
+    let moved = r.moved.len();
+    complete_moves(root, &snap.sets, r)?;
+    Ok(if r.moved.len() == moved {
+        Snapshot {
+            temps: Vec::new(),
+            ..snap
+        }
+    } else {
+        Snapshot {
+            temps: Vec::new(),
+            ..Snapshot::take(root)
+        }
+    })
+}
+
+/// The slow part of a pass (step 1): picks the snapshot's clips `scope` names and repairs
+/// them. Safe to run while recording, and more than once at the same time (a repair is
+/// idempotent; a file the loop deleted meanwhile is skipped).
+pub fn repair(root: &Path, snap: &Snapshot, scope: &Scope, r: &mut Report) -> io::Result<()> {
+    let check = match scope {
+        Scope::All => None,
+        Scope::OpenAtCut(mark) => Some(open_at_cut(root, &snap.sets, mark.as_ref())),
+    };
+    let mut touched = HashSet::new();
+    for rel in snap.sets.iter().flat_map(|s| s.files.iter()) {
+        let mut parts = rel.splitn(3, '/');
+        let (Some(_cat), Some(dir), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let media = dir.starts_with(".s_") || !dir.starts_with('.');
+        if !media || !name.to_ascii_lowercase().ends_with(".mp4") {
+            continue;
+        }
+        if check.as_ref().is_some_and(|c| !c.contains(rel)) {
+            r.skipped += 1;
+            continue;
+        }
+        let p = root.join(rel);
+        let outcome = match recover_file(&p) {
+            Ok(o) => o,
+            // Deleted by the loop (or by another pass) since the snapshot.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        r.scanned += 1;
+        match outcome {
+            FileOutcome::Clean => {}
+            FileOutcome::Foreign => r.foreign += 1,
+            FileOutcome::Truncated { from, to, .. } => r.truncated.push((rel.clone(), from, to)),
+            FileOutcome::Deleted => {
+                r.deleted.push(rel.clone());
+                if let Some(d) = p.parent() {
+                    touched.insert(d.to_owned());
+                }
+            }
+        }
+    }
+    for d in touched {
+        crate::sys::sync_dir(&d);
+    }
+    Ok(())
+}
+
+/// Relative paths of the clips a [`Scope::OpenAtCut`] pass scans, among `sets`.
+fn open_at_cut(root: &Path, sets: &[ClipSet], mark: Option<&CleanMark>) -> HashSet<String> {
+    let by_index = newest_own_by_index(root, sets);
     let mut out = HashSet::new();
     for cat in Category::ALL {
         let folder = cat.folder();
@@ -226,64 +357,18 @@ pub fn recover_card(root: &Path) -> io::Result<Report> {
     recover_card_scoped(root, &Scope::All)
 }
 
-/// Runs steps 1–3 on the card, scanning the clips `scope` names.
+/// Runs steps 1–3 on the card, scanning the clips `scope` names ([`prepare`], then [`repair`]).
 pub fn recover_card_scoped(root: &Path, scope: &Scope) -> io::Result<Report> {
-    let check = match scope {
-        Scope::All => None,
-        Scope::OpenAtCut(mark) => Some(open_at_cut(root, mark.as_ref())),
-    };
     let mut r = Report::default();
-    for cat in Category::ALL {
-        for dir in crate::storage::camera_dirs() {
-            let d = root.join(cat.folder()).join(&dir);
-            let Ok(rd) = std::fs::read_dir(&d) else {
-                continue;
-            };
-            let mut touched = false;
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let p = e.path();
-                if name.starts_with('.') && name.ends_with(".tmp") {
-                    if std::fs::remove_file(&p).is_ok() {
-                        r.temp_removed += 1;
-                        touched = true;
-                    }
-                    continue;
-                }
-                let media = dir.starts_with(".s_") || !dir.starts_with('.');
-                if !media || !name.to_ascii_lowercase().ends_with(".mp4") {
-                    continue;
-                }
-                let rel = format!("{}/{dir}/{name}", cat.folder());
-                if check.as_ref().is_some_and(|c| !c.contains(&rel)) {
-                    r.skipped += 1;
-                    continue;
-                }
-                r.scanned += 1;
-                match recover_file(&p)? {
-                    FileOutcome::Clean => {}
-                    FileOutcome::Foreign => r.foreign += 1,
-                    FileOutcome::Truncated { from, to, .. } => r.truncated.push((rel, from, to)),
-                    FileOutcome::Deleted => {
-                        r.deleted.push(rel);
-                        touched = true;
-                    }
-                }
-            }
-            if touched {
-                crate::sys::sync_dir(&d);
-            }
-        }
-    }
-    complete_moves(root, &mut r)?;
+    let snap = prepare(root, Snapshot::take(root), &mut r)?;
+    repair(root, &snap, scope, &mut r)?;
     Ok(r)
 }
 
 /// Step 3: a clip index present in `Event` and also in a loop folder is moved to `Event`
 /// with the type code already used there. Only recorderd's own sets: another recorder's
-/// files are never moved.
-fn complete_moves(root: &Path, r: &mut Report) -> io::Result<()> {
-    let sets = crate::storage::scan(root);
+/// files are never moved. A file already gone (moved by the recorder itself) is skipped.
+fn complete_moves(root: &Path, sets: &[ClipSet], r: &mut Report) -> io::Result<()> {
     let events: Vec<&ClipSet> = sets
         .iter()
         .filter(|s| s.category == Category::Event)
@@ -306,8 +391,11 @@ fn complete_moves(root: &Path, r: &mut Report) -> io::Result<()> {
             if let Some(parent) = root.join(&to).parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::rename(root.join(f), root.join(&to))?;
-            r.moved.push((f.clone(), to));
+            match std::fs::rename(root.join(f), root.join(&to)) {
+                Ok(()) => r.moved.push((f.clone(), to)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
         }
     }
     Ok(())
@@ -363,6 +451,56 @@ mod tests {
         assert_eq!((r.scanned, r.foreign), (1, 1));
         assert!(r.deleted.is_empty() && r.truncated.is_empty());
         assert_eq!(std::fs::read(&stock).unwrap(), stock_clip());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The background pass works from the snapshot: a clip set created after it (this run's,
+    /// being written) is never scanned, even when it is the newest on the card; the cut clip
+    /// of the snapshot is; a file the loop deleted meanwhile is skipped.
+    #[test]
+    fn repair_never_touches_files_after_the_snapshot() {
+        let root = tempdir("snapshot");
+        let dir = root.join("Normal/Front");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ftyp = crate::mp4::write::ftyp();
+        // Last run: set 1 (cut while being created: no init segment) and set 2.
+        let old = dir.join("NO20261218-090000-000001F.mp4");
+        let cut = dir.join("NO20261218-090100-000002F.mp4");
+        std::fs::write(&old, &ftyp[..8]).unwrap();
+        std::fs::write(&cut, &ftyp[..8]).unwrap();
+        let snap = Snapshot::take(&root);
+        assert_eq!(crate::storage::next_index(&snap.sets), 3);
+        // This run: set 3 opens (its first bytes on the card), and the loop deletes set 1.
+        let new = dir.join("NO20261218-090200-000003F.mp4");
+        std::fs::write(&new, &ftyp[..8]).unwrap();
+        std::fs::remove_file(&old).unwrap();
+        let mut r = Report::default();
+        repair(&root, &snap, &Scope::OpenAtCut(None), &mut r).unwrap();
+        assert_eq!(r.deleted, ["Normal/Front/NO20261218-090100-000002F.mp4"]);
+        assert!(new.exists(), "this run's clip untouched");
+        assert_eq!(std::fs::read(&new).unwrap(), &ftyp[..8]);
+        // `All` (the recover command) with the old snapshot: still only snapshot files.
+        let mut r = Report::default();
+        repair(&root, &snap, &Scope::All, &mut r).unwrap();
+        assert!(new.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The quick steps remove the snapshot's temp files only, never one made after it (an
+    /// atomic write of this run).
+    #[test]
+    fn prepare_removes_only_snapshot_temp_files() {
+        let root = tempdir("prepare");
+        let dir = root.join("Normal/.t_Front");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".old.jpg.tmp"), b"x").unwrap();
+        let snap = Snapshot::take(&root);
+        std::fs::write(dir.join(".new.jpg.tmp"), b"y").unwrap();
+        let mut r = Report::default();
+        prepare(&root, snap, &mut r).unwrap();
+        assert_eq!(r.temp_removed, 1);
+        assert!(!dir.join(".old.jpg.tmp").exists());
+        assert!(dir.join(".new.jpg.tmp").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
