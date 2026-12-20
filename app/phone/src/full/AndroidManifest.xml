@@ -19,6 +19,9 @@
          it holds this runtime permission (Nearby devices group); the camera is only reachable
          there. Asked before pairing and when connecting (ui/common/LocalNetwork.kt). -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- The Wi-Fi lock while live video plays (live/LiveWifiLock.kt; app/README.md "Wi-Fi lock
+         for live video"). A normal permission. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Triggers (UI-6) hold the link in a foreground service of type connectedDevice. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />

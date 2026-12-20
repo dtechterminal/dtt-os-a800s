@@ -30,6 +30,7 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 | Clip downloads and the gallery (see "Clip downloads and the gallery"): Save keeps going after leaving the app on Android 14+ (foreground service with progress and Cancel, resume after a dropped link), *Save to gallery* (MediaStore, Movies/DTT and Pictures/DTT, A26), explicit read grants on every share, System › Background jobs (why the speed-camera check waits) | Unit-tested on the fake; not run on a phone |
 | Updates (see "Updates"): the app and the camera from the GitHub Releases of `dtechterminal/dtt-os-a800s` (`release.json`, format 1): daily check, resumable downloads (unmetered by default), APK SHA-256 and signing-certificate check, PackageInstaller; the camera package uploaded when connected (not during an event clip or a clip download, resumed), then "Install now" in the app and a notification, followed to done, rolled back or failed | Unit-tested against a scripted GitHub, fakes for PackageManager/PackageInstaller and the simulated camera; the simulated build runs the camera flow against a simulated release. The repository is private, so the real check gets 404 ("No releases yet"); nothing has run against a real release, PackageInstaller or a camera |
 | Live video (`live/LivePlayer`: fMP4 → MediaCodec on any `Surface`) | Demuxer tested on the JVM and against camweb (ffmpeg decodes its output); the MediaCodec part has not run on a device |
+| Wi-Fi lock for live video (see "Wi-Fi lock for live video"): a low-latency lock (plus high perf on Android 10–13), held in the full app while any live stream plays (phone Live and PiP, Home picture, "A800S live" car view, media card art), counted, released in `finally` and when the link drops, logged as `DttWifiLock` | Counting and lifecycles unit-tested (`LiveWifiLockTest`). Not yet checked with `dumpsys wifi` on a phone. On Android 14+ Android applies it only with the screen on and the app in the foreground, so in Android Auto it is expected to do nothing |
 | Newer Android (see "Newer Android: PiP, heat, diagnostics, Handoff"): picture-in-picture Live, phone-heat policy, pause when covered, compositor frame drops (car view), exit reasons, memory budget, profiling triggers with export, Handoff | Policies unit-tested; built against compileSdk 37.2. None of it has run on a phone yet |
 
 ## Build
@@ -105,6 +106,7 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 | phone, platform | 21 | `PhoneHeatTest` (thresholds, hysteresis, tap to resume, and the view model: reduce keeps the stream, pause stops it, resume restarts it, recording untouched, covered → nothing decoded, PiP ignores cover), `PlatformPolicyTest` (PiP actions by version and limits, aspect clamp, exit reasons incl. Memory Limiter on 37.0/37.1/37.2, profile cap and the gzip store, jank tally, occlusion by version, memory budget, Handoff routes, extras and pairing fallback) |
 | phone, transfer/ and diagnostics/ | 24 | `TransfersTest`: MediaStore values (column names, Movies/Pictures, DATE_TAKEN, IS_PENDING 1 then 0), the pending row deleted after a failed write, a failed publish and a cancel, the path by Android version (29–33 in the app, 34+ the service, Share always in the app), a refused service start, saving to the phone and to the gallery against the fake (clip time, no second copy), a dropped link resumed from the partial file, final answers not retried, the Viewer on API 33 and 34, notification words, share types, and a source check that every ACTION_SEND sets ClipData and the read grant. `JobDiagnosticsTest`: words for every pending reason, ranking, "since" from the history, what each Android version can tell, the System line |
 | phone, update/ | 37 | `ReleaseRulesTest`: `release.json` parsing (asset URLs from the GitHub release, unknown fields ignored, unknown `format` ignores the release, a missing asset or malformed field drops only its entry, sizes must match the GitHub asset), version comparison, which APK entry is this app's (flavour, package, version code), the certificate check (history contains the installed cert, current cert equals `cert_sha256`, wrong rotation, several signers, wrong package or version refused), counter/min_counter, upload pauses, data use, check cadence and GitHub's rate-limit headers. `FetchTest`: 404 quietly as "No releases yet", ETag → 304 without refetching `release.json`, rate limit held for Check now, unknown format, resumable downloads (Range + If-Range, a 200 starts over, a changed file is not spliced, wrong hash or size thrown away). `UpdatesFlowTest`: against the simulated camera, download → upload (link notification segment) → "Install now" only on the tap → installing → restarting → done; an upload resumed from the camera's offset after the link dropped; no upload during an event clip or a clip download; rolled back, failed with the code, refused (`rollback`), a camera below `min_counter`, 404, waiting for Wi-Fi and Data Saver; the app: verified and installed when the app is not in use, wrong certificate refused and deleted, "Install unknown apps" first, not while in use, Android's confirmation, an older APK ignored; the install state machine |
+| phone, live/ Wi-Fi lock | 10 | `LiveWifiLockTest` (fake platform lock): one platform acquire for several holders, release at the last, a hold closes once, `releaseAll` and late closes, a refused lock logged, retried and never released; a stream holds it from its first frame to its end, early stop, failure and cancellation, none without a frame; the Live screen holds it while started and lets go on stop and when cleared; the car feed holds it through a `session_limit` reconnect and lets go when hidden or closed; the log lines |
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
@@ -398,6 +400,128 @@ what it did before. The pure rules are unit-tested; nothing here has run on a ph
   dtt-core's rules (`CoreRedaction`), shows every file, then opens the GitHub issue form
   prefilled (`IssueReport`) and saves or shares the zip (`ProblemReport`, `DiagReport`). The
   issue is public; the screen says so. Nothing is uploaded by the app.
+
+## Wi-Fi lock for live video
+
+The owner reported choppy Android Auto live video. On 21 Dec 2026 an S23 Ultra pinged the camera's
+AP 10 times a second. It lost 51–58 % of the pings while the camera was scanning; netd is fixing
+that on the camera side. With the camera's scans paused, about 95 % arrived, with occasional gaps.
+Until this change the app took no Wi-Fi lock anywhere. The phone's own Wi-Fi power save and
+background scans can also leave gaps.
+
+**What the app does** (`live/LiveWifiLock.kt`):
+
+- The full app (`dtt.a800s`, the process that owns the camera link and its sockets) holds one
+  `WIFI_MODE_FULL_LOW_LATENCY` lock named `dtt.a800s:live-low-latency`. On Android 10–13 it also
+  holds a `WIFI_MODE_FULL_HIGH_PERF` lock named `dtt.a800s:live-high-perf`. Both are
+  non-reference-counted platform locks.
+- `LiveWifiLock` counts holders itself. Each live stream in the process takes a hold on its first
+  frame and closes it in a `finally` when the stream ends: the camera ends it, the link fails, or
+  the collector is cancelled.
+  - The streams are wrapped with `CameraRepository.holdingWifiForLive`: the Live screen and its
+    PiP ("phone live"), the Home picture when it is live ("home picture"), the "A800S live" car
+    view through `LiveBridgeProvider` ("car live"), and the media card's live artwork ("media
+    card").
+  - Each stream already runs only while it is shown. The Live screen stops on `onStop` (it keeps
+    running in PiP) and when its view model is cleared. The car view stops when the car hides it
+    or the live app closes its pipe. Phone heat can pause the stream, which also drops the hold.
+  - The platform lock is taken at the first hold and released at the last.
+  - `DttApp` also calls `releaseAll` when the camera link leaves Connected. If the process dies,
+    Android drops its locks.
+- The live package (`dtt.a800s.live`) takes no lock. It has no Wi-Fi or sockets; it only draws
+  frames it gets over the pipe.
+- `android.permission.WAKE_LOCK` (normal) is declared in the full flavour. No other permission
+  was added.
+- The app's log (`DttWifiLock`) records each acquire and release: who, what was taken, the screen
+  state, this process's importance, and how long the lock was held. For example:
+  `acquired (low latency) for car live rear; screen off, app is a foreground service only (low
+  latency waits for the foreground)`, then `released after 754 s: car live rear stopped`.
+
+**What the docs and AOSP say** (read 21 Dec 2026):
+
+- **Low latency still works on Android 14–17, with conditions.** The
+  [WifiManager reference](https://developer.android.com/reference/android/net/wifi/WifiManager#WIFI_MODE_FULL_LOW_LATENCY)
+  says the lock "is only active when the device is connected to an access point", "only active
+  when the screen is on", and "only active when the acquiring app is running in the foreground".
+  It may also reduce throughput and the frequency of Wi-Fi scans.
+  - What it does
+    ([AOSP Wi-Fi low latency](https://source.android.com/docs/core/connect/wifi-low-latency)):
+    the framework turns Wi-Fi power save off and calls the chip HAL `setLatencyMode`.
+  - The same page has a test switch: `adb shell cmd wifi force-low-latency-mode enabled|disabled`.
+- **"Foreground" means the app's importance is `IMPORTANCE_FOREGROUND`.**
+  [`WifiLockManager`](https://android.googlesource.com/platform/packages/modules/Wifi/+/refs/heads/main/service/java/com/android/server/wifi/WifiLockManager.java)
+  (AOSP main) checks exactly that. A resumed or visible activity counts, including one in PiP.
+  - `IMPORTANCE_FOREGROUND_SERVICE` is not enough. The only exception is an app holding
+    `REQUEST_COMPANION_PROFILE_AUTOMOTIVE_PROJECTION`, which is Android Auto itself. Such an app
+    is also exempt from the screen-on rule. That permission is role-only, so our apps can't get
+    it.
+  - `CameraConnectionService` being a foreground service therefore doesn't make the lock work.
+    WifiLockManager judges the lock by the app's uid importance, not by which component took it.
+- **High perf is not a no-op, and on Android 14+ it is the same lock as low latency.** The
+  [reference](https://developer.android.com/reference/android/net/wifi/WifiManager#WIFI_MODE_FULL_HIGH_PERF)
+  marks it deprecated in API 34 and says it "is automatically replaced with
+  `WIFI_MODE_FULL_LOW_LATENCY` with all the restrictions documented on that lock".
+  - WifiLockManager does that when the DeviceConfig flag `high_perf_lock_deprecated` is set (it
+    is by default) and the phone runs Android 14 or later.
+  - On Android 10–13, high perf still keeps power save off with the screen off and in the
+    background. That is why the app takes it there.
+- **The car app does not count as foreground.** The
+  [CarAppService reference](https://developer.android.com/reference/androidx/car/app/CarAppService)
+  says: "When the app is running in the car display, the system will not consider it as being in
+  the foreground". In Android Auto the phone's screen is usually off as well.
+  - So on Android 14+ neither package's lock takes effect during a drive unless the phone's own
+    screen is on and showing our app. The log's `screen off, … foreground service only` line
+    shows when that is the case.
+  - The lock still helps the phone's Live screen and PiP, and Android Auto on Android 10–13.
+  - Which process states Android Auto's host gives a bound car app is not documented. Treat any
+    other answer as unverified until `dumpsys wifi` shows otherwise.
+- **The lock acts on the primary station only.** WifiLockManager applies its mode to
+  `getPrimaryClientModeManager()`. Its "connected" condition counts any station.
+  - Power save is per interface, so it is switched off only on the primary station.
+  - `WifiNative.setLowLatencyMode` has no interface argument; it is a chip-wide HAL call.
+  - The camera link is a `WifiNetworkSpecifier` request (`AndroidCameraLink`). How Android serves
+    it is decided in
+    [`ActiveModeWarden`](https://android.googlesource.com/platform/packages/modules/Wifi/+/refs/heads/main/service/java/com/android/server/wifi/ActiveModeWarden.java).
+  - On a phone with STA+STA for local-only connections (System › This phone says so), the camera
+    is on a secondary `ROLE_CLIENT_LOCAL_ONLY` station. There the lock's power-save change misses
+    the camera's interface; only the chip-wide latency mode reaches it.
+  - On a single-station phone the camera link is the primary station, and the lock applies in
+    full.
+- **What else reduces the phone's own scans.**
+  - When the specifier connection uses the primary station,
+    [`WifiNetworkFactory`](https://android.googlesource.com/platform/packages/modules/Wifi/+/refs/heads/main/service/java/com/android/server/wifi/WifiNetworkFactory.java)
+    calls `setSpecificNetworkRequestInProgress(true)`. That turns auto-join off, so
+    `WifiConnectivityManager` skips its connectivity scans.
+  - With a secondary station, the primary keeps auto-join and keeps scanning for saved networks.
+  - App scans are throttled to 4 per 2 minutes for a foreground app, and 1 per 30 minutes for all
+    background apps together
+    ([Wi-Fi scanning overview](https://developer.android.com/develop/connectivity/wifi/wifi-scan)).
+    That holds unless **Developer options › Networking › Wi-Fi scan throttling** has been turned
+    off. Leave it on.
+  - Low-latency mode may also scan less (see above).
+  - A normal app has no API to stop system scans: `allowAutojoinGlobal` and
+    `setScanThrottleEnabled` need privileged permissions.
+
+**Check on the S23** while live view plays (phone Live screen, then Android Auto):
+
+- Run `adb shell dumpsys wifi | grep -iE "WifiLock|low latency|high perf|Locks (acquired|held)"`.
+  - "Locks held:" should list `WifiLock{dtt.a800s:live-low-latency type=4 uid=…}` while live
+    plays, and nothing from us after it stops.
+  - "Locks acquired: … full low latency" should go up by one per playing session, not per
+    reconnect storm.
+- `dumpsys` lists the locks but not whether low latency is active. To see that, turn on
+  `adb shell cmd wifi set-verbose-logging enabled`, then run
+  `adb logcat -s WifiLockManager`.
+  - Look for `Current opMode: … New LockMode: 4` (4 is low latency, 0 is no lock in effect) and
+    `onActivatedStateChanged activated=true|false`.
+  - Phone Live screen, screen on: expect mode 4.
+  - Android Auto with the phone's screen off: on Android 14+, expect no change to 4.
+  - Samsung's Wi-Fi stack may differ from AOSP; that is what this check is for.
+- `adb shell cmd wifi status` and System › This phone show whether the camera is on a second
+  station. If it is, the power-save change does not reach the camera link.
+- For an A/B test, run the 10 Hz ping with
+  `adb shell cmd wifi force-low-latency-mode enabled`, then with `disabled`.
+- Read the drive's `DttWifiLock` lines in the app log (Report a problem).
 
 ## Maps
 

@@ -50,6 +50,12 @@ class DttApp : Application() {
         container.scope.launch {
             container.connection.connection.map(::linkLine).distinctUntilChanged().collect { AppLog.i("DttLink", it) }
         }
+        // A live stream's Wi-Fi lock never outlives the link (each stream also lets go in a finally).
+        container.scope.launch {
+            container.connection.connection.map { it is ConnectionState.Connected }.distinctUntilChanged().collect { up ->
+                if (!up) container.liveWifi.releaseAll("camera link down")
+            }
+        }
         // Keep the widget in step with the connection (Glance sessions end after ~45 s).
         container.scope.launch {
             combine(container.connection.connection, container.connection.state) { c, s ->

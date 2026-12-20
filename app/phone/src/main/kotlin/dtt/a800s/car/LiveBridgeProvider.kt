@@ -15,6 +15,7 @@ import dtt.a800s.connection.CameraConnectionService
 import dtt.a800s.connection.Want
 import dtt.a800s.diag.AppLog
 import dtt.a800s.live.LiveFrameSink
+import dtt.a800s.live.holdingWifiForLive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -77,7 +78,7 @@ class LiveBridgeProvider : ContentProvider() {
         openFeeds.update { it + 1 }
         coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { openFeeds.update { it - 1 } }
         val session = container.connection
-        val feed = RearViewFeed(session, container.repository, object : LiveFrameSink {
+        val feed = RearViewFeed(session, container.repository.holdingWifiForLive(container.liveWifi, "car live"), object : LiveFrameSink {
             override fun onFrame(frame: LiveFrame) = pipe.send(LiveWire.Rec.Frame(frame))
             override fun stop() = pipe.send(LiveWire.Rec.SinkStop)
         })
