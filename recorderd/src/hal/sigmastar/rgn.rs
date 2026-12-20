@@ -314,6 +314,33 @@ impl Drawn {
     }
 }
 
+/// What the burn-in asked of MI_RGN: the part of its cost that is not painting. Counted by
+/// [`Regions`], taken by the drawing thread for [`DrawStats`] and by the budget test.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Work {
+    /// `MI_RGN_GetCanvasInfo` / `MI_RGN_UpdateCanvas` pairs.
+    pub pairs: u32,
+    /// Bytes written into canvases.
+    pub canvas_bytes: u64,
+    /// `MI_RGN_SetBitMap` calls and the bytes they handed over.
+    pub bitmaps: u32,
+    pub bitmap_bytes: u64,
+}
+
+impl Work {
+    fn add(&mut self, o: Work) {
+        self.pairs += o.pairs;
+        self.canvas_bytes += o.canvas_bytes;
+        self.bitmaps += o.bitmaps;
+        self.bitmap_bytes += o.bitmap_bytes;
+    }
+
+    /// Every byte handed to MI_RGN.
+    pub fn bytes(&self) -> u64 {
+        self.canvas_bytes + self.bitmap_bytes
+    }
+}
+
 /// Region state shared by the drawing thread and the channel restarts.
 struct Regions {
     rgn: RgnApi,
@@ -332,6 +359,8 @@ struct Regions {
     perf_on: Option<BurnIn>,
     /// Time spent handing the card to MI_RGN in the last [`Regions::draw_perf`].
     upload: Duration,
+    /// MI_RGN work per slot since it was last taken ([`Regions::take_work`]).
+    work: [Work; 5],
 }
 
 fn cam_index(c: Camera) -> usize {
@@ -379,7 +408,17 @@ impl Regions {
             perf: PerfPainter::default(),
             perf_on: None,
             upload: Duration::ZERO,
+            work: Default::default(),
         }
+    }
+
+    /// The MI_RGN work of every slot since the last call.
+    fn take_work(&mut self) -> Work {
+        let mut w = Work::default();
+        for s in std::mem::take(&mut self.work) {
+            w.add(s);
+        }
+        w
     }
 
     fn hide(&mut self, i: usize) {
@@ -443,6 +482,8 @@ impl Regions {
         // A canvas written before no longer knows what it holds.
         self.canvas[i].log = CanvasLog::default();
         self.canvas[i].placed = None;
+        self.work[i].bitmaps += 1;
+        self.work[i].bitmap_bytes += u64::from(w * h * 2);
         // SAFETY: `px` holds w×h pixels and lives across the call; the driver copies it.
         check("MI_RGN_SetBitMap", unsafe {
             (self.rgn.MI_RGN_SetBitMap)(handle, &b)
@@ -666,10 +707,12 @@ impl Regions {
             }
             let rects = cs.log.needs(c.phy).unwrap_or_else(|| vec![Rect::all(w, h)]);
             for r in rects {
-                copy_placed(bm, place, r, c.virt as *mut u8, c.stride as usize);
+                self.work[i].canvas_bytes +=
+                    copy_placed(bm, place, r, c.virt as *mut u8, c.stride as usize);
             }
             cs.log.wrote(c.phy);
         }
+        self.work[i].pairs += 1;
         // SAFETY: plain call, pairing the GetCanvasInfo above.
         check("MI_RGN_UpdateCanvas", unsafe {
             (self.rgn.MI_RGN_UpdateCanvas)(handle)
@@ -692,12 +735,12 @@ impl Regions {
 
 /// Writes rectangle `r` of a region (region coordinates, clipped to it) into its canvas at
 /// `dst`, whose rows are `stride` bytes apart: the pixels of `bm` where it sits ([`Place`]),
-/// transparent elsewhere.
-fn copy_placed(bm: &Bitmap, p: Place, r: Rect, dst: *mut u8, stride: usize) {
+/// transparent elsewhere. Returns the bytes written.
+fn copy_placed(bm: &Bitmap, p: Place, r: Rect, dst: *mut u8, stride: usize) -> u64 {
     let x1 = (r.x + r.w).min(p.w);
     let y1 = (r.y + r.h).min(p.h);
     if x1 <= r.x || y1 <= r.y {
-        return;
+        return 0;
     }
     // The columns of the region the bitmap covers.
     let (a, b) = if p.mirror {
@@ -732,6 +775,7 @@ fn copy_placed(bm: &Bitmap, p: Place, r: Rect, dst: *mut u8, stride: usize) {
             );
         }
     }
+    u64::from((x1 - r.x) * (y1 - r.y) * 2)
 }
 
 /// Where a region sits on the channel before its mirror: the opposite corner when mirrored.
@@ -843,6 +887,7 @@ struct DrawStats {
     total: Duration,
     max: Duration,
     upload: Duration,
+    work: Work,
 }
 
 impl DrawStats {
@@ -858,11 +903,20 @@ impl DrawStats {
             total: Duration::ZERO,
             max: Duration::ZERO,
             upload: Duration::ZERO,
+            work: Work::default(),
         }
     }
 
-    /// One draw; the period starts at the first draw (not at a call that drew nothing).
-    fn add(&mut self, what: Painted, took: Duration, upload: Duration) -> Option<String> {
+    /// One draw that took `took`, `upload` and `work` of it in MI_RGN; the period starts at
+    /// the first draw (not at a call that drew nothing).
+    fn add(
+        &mut self,
+        what: Painted,
+        took: Duration,
+        upload: Duration,
+        work: Work,
+    ) -> Option<String> {
+        self.work.add(work);
         match what {
             Painted::Full => self.full += 1,
             Painted::Cells(_) => self.cells += 1,
@@ -878,7 +932,7 @@ impl DrawStats {
         let n = f64::from((self.full + self.cells).max(1));
         let line = format!(
             "recorderd: {}: {} draws in {:.0} s ({} whole, {} {}), \
-             mean {:.2} ms (MI_RGN {:.2} ms), max {:.2} ms",
+             mean {:.2} ms (MI_RGN {:.2} ms: {:.1} KB, {:.1} canvas updates), max {:.2} ms",
             self.what,
             self.full + self.cells,
             since.elapsed().as_secs_f64(),
@@ -887,11 +941,66 @@ impl DrawStats {
             self.part,
             self.total.as_secs_f64() * 1000.0 / n,
             self.upload.as_secs_f64() * 1000.0 / n,
+            self.work.bytes() as f64 / 1024.0 / n,
+            f64::from(self.work.pairs) / n,
             self.max.as_secs_f64() * 1000.0
         );
         *self = Self::new(self.what, self.part);
         Some(line)
     }
+}
+
+/// The burn-in threads' CPU, logged every [`CpuLog::EVERY`] while they work: user and system
+/// time of `osd` and `perf-feed` (their MI_RGN ioctls run in them) against the budget of 2 %
+/// of one core (README "Burn-in").
+struct CpuLog {
+    since: Instant,
+    then: Vec<crate::sys::TaskCpu>,
+}
+
+impl CpuLog {
+    const EVERY: Duration = Duration::from_secs(60);
+
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            then: crate::sys::threads(),
+        }
+    }
+
+    /// The line, once a period is over.
+    fn tick(&mut self) -> Option<String> {
+        let secs = self.since.elapsed().as_secs_f64();
+        if secs < Self::EVERY.as_secs_f64() {
+            return None;
+        }
+        let now = crate::sys::threads();
+        let used: Vec<(String, f64)> = crate::sys::cpu_since(&self.then, &now)
+            .into_iter()
+            .filter(|(n, _, _)| super::hwtest::OSD_THREADS.contains(&n.as_str()))
+            .map(|(n, _, ms)| (n, ms / secs))
+            .collect();
+        *self = Self {
+            since: Instant::now(),
+            then: now,
+        };
+        Some(cpu_line(&used))
+    }
+}
+
+/// `recorderd: burn-in CPU: osd 3.10 ms/s, perf-feed 0.40 ms/s: 0.35 % of one core (budget 2 %)`.
+fn cpu_line(used: &[(String, f64)]) -> String {
+    let total: f64 = used.iter().map(|(_, v)| v).sum();
+    let each: Vec<String> = used
+        .iter()
+        .map(|(n, v)| format!("{n} {v:.2} ms/s"))
+        .collect();
+    format!(
+        "recorderd: burn-in CPU: {}: {:.2} % of one core (budget {} %)",
+        each.join(", "),
+        total / 10.0,
+        super::hwtest::OSD_BUDGET_MS_PER_S / 10.0
+    )
 }
 
 /// The drawing thread's own state.
@@ -914,9 +1023,12 @@ impl Painter {
         let key = draw_key(f);
         if self.last_key.as_ref() != Some(&key) {
             let t0 = Instant::now();
-            let d = self.regions.lock().expect("regions").draw(f);
+            let (d, work) = {
+                let mut g = self.regions.lock().expect("regions");
+                (g.draw(f), g.take_work())
+            };
             let what = d.what.unwrap_or(Painted::Nothing);
-            if let Some(line) = self.stamp_stats.add(what, t0.elapsed(), d.upload) {
+            if let Some(line) = self.stamp_stats.add(what, t0.elapsed(), d.upload, work) {
                 eprintln!("{line}");
             }
             let errors = d.errors;
@@ -948,14 +1060,14 @@ impl Painter {
         }
         self.perf_off_until = None;
         let t0 = Instant::now();
-        let (r, upload) = {
+        let (r, upload, work) = {
             let mut g = self.regions.lock().expect("regions");
             let r = g.draw_perf(card, b);
-            (r, g.upload)
+            (r, g.upload, g.take_work())
         };
         match r {
             Ok(what) => {
-                if let Some(line) = self.stats.add(what, t0.elapsed(), upload) {
+                if let Some(line) = self.stats.add(what, t0.elapsed(), upload, work) {
                     eprintln!("{line}");
                 }
             }
@@ -1015,7 +1127,11 @@ impl Osd {
         std::thread::Builder::new()
             .name("osd".into())
             .spawn(move || {
+                let mut cpu = CpuLog::new();
                 loop {
+                    if let Some(line) = cpu.tick() {
+                        eprintln!("{line}");
+                    }
                     let (stamp, perf) = {
                         let mut m = m2.mail.lock().expect("osd mail");
                         while m.stamp.is_none() && m.perf.is_none() && !m.stop {
@@ -1140,6 +1256,7 @@ pub fn rear_target(divp_chn: u32, width: u16, height: u16, mirror: bool) -> Targ
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hal::sigmastar::osdload;
 
     #[test]
     fn targets_use_the_rgn_module_ids() {
@@ -1313,7 +1430,10 @@ mod tests {
         let stride = 16 * 2 + 8;
         let mut canvas = vec![0u8; stride * 4];
         let p = Place::new(&bm, (16, 4), Anchor::TopLeft, false);
-        copy_placed(&bm, p, r(2, 1, 3, 2), canvas.as_mut_ptr(), stride);
+        assert_eq!(
+            copy_placed(&bm, p, r(2, 1, 3, 2), canvas.as_mut_ptr(), stride),
+            12
+        );
         for y in 0..4usize {
             for x in 0..16usize {
                 let o = y * stride + x * 2;
@@ -1341,15 +1461,39 @@ mod tests {
     }
 
     #[test]
+    fn cpu_line_sums_the_burn_in_threads() {
+        let line = cpu_line(&[("osd".into(), 3.1), ("perf-feed".into(), 0.4)]);
+        assert_eq!(
+            line,
+            "recorderd: burn-in CPU: osd 3.10 ms/s, perf-feed 0.40 ms/s: 0.35 % of one core \
+             (budget 2 %)"
+        );
+    }
+
+    #[test]
     fn stats_period_starts_at_the_first_draw() {
         let mut s = DrawStats::new("performance card", "cells only");
         assert_eq!(
-            s.add(Painted::Nothing, Duration::ZERO, Duration::ZERO),
+            s.add(
+                Painted::Nothing,
+                Duration::ZERO,
+                Duration::ZERO,
+                Work::default()
+            ),
             None
         );
         assert!(s.since.is_none());
         assert_eq!(
-            s.add(Painted::Full, Duration::from_millis(5), Duration::ZERO),
+            s.add(
+                Painted::Full,
+                Duration::from_millis(5),
+                Duration::ZERO,
+                Work {
+                    pairs: 1,
+                    canvas_bytes: 3072,
+                    ..Work::default()
+                }
+            ),
             None
         );
         assert!(s.since.is_some());
@@ -1359,11 +1503,17 @@ mod tests {
                 Painted::Cells(1),
                 Duration::from_millis(3),
                 Duration::from_millis(1),
+                Work {
+                    pairs: 2,
+                    canvas_bytes: 1024,
+                    ..Work::default()
+                },
             )
             .expect("a line");
+        assert!(line.contains("2.0 KB, 1.5 canvas updates"), "{line}");
         assert!(line.contains("2 draws"), "{line}");
         assert!(line.contains("(1 whole, 1 cells only)"), "{line}");
-        assert!(line.contains("mean 4.00 ms (MI_RGN 0.50 ms)"), "{line}");
+        assert!(line.contains("mean 4.00 ms (MI_RGN 0.50 ms: "), "{line}");
     }
     /// A stand-in for MI_RGN on the host: regions with one or two canvas buffers (rows padded
     /// past the width, as a driver may), what `SetBitMap` and `UpdateCanvas` were called for.
@@ -1876,5 +2026,146 @@ mod tests {
         let mut want = pad(&bm, 5, 3, Anchor::BottomLeft);
         mirror_rows(&mut want, 5);
         assert_eq!(got, want);
+    }
+
+    /// What one simulated second of a [`osdload::Script`] asked of MI_RGN, per slot, and how
+    /// long painting and copying took on this machine.
+    struct Budget {
+        /// Mean per second over the measured seconds, per slot.
+        per_s: [Work; 5],
+        /// Wall time per simulated second (painting and copying; the fake driver is free).
+        cpu_per_s: Duration,
+        /// Pixels composed per second (the rest of the painting is sprite copies).
+        composed_per_s: u64,
+    }
+
+    impl Budget {
+        fn total(&self) -> Work {
+            let mut w = Work::default();
+            for s in self.per_s {
+                w.add(s);
+            }
+            w
+        }
+    }
+
+    /// Plays `load` through [`Regions`] as the drawing thread would ([`Painter`]: a frame
+    /// only when its text changed, the card only when it changed) for `seconds`, measuring
+    /// from second `from` on (the sweep has drawn every digit once by then).
+    fn play(load: osdload::Load, buffers: usize, seconds: u64, from: u64) -> Budget {
+        let script = osdload::Script { load };
+        let mut r = regions(buffers, false);
+        let mut tracker = crate::perfcard::Tracker::default();
+        let (mut key, mut shown) = (None, None);
+        let mut base = script.frame(0);
+        let mut sum = [Work::default(); 5];
+        let mut cpu = Duration::ZERO;
+        let composed = |r: &Regions| {
+            r.stamps.iter().map(StampPainter::composed).sum::<u64>() + r.perf.composed()
+        };
+        let mut composed0 = 0;
+        for k in 0..seconds * 10 {
+            if k == from * 10 {
+                r.work = Default::default();
+                composed0 = composed(&r);
+            }
+            let t0 = Instant::now();
+            // The engine: a whole frame once a second, else only a speed that reads anew.
+            let f = if osdload::Script::whole(k) {
+                base = script.frame(k);
+                base
+            } else {
+                OverlayFrame {
+                    speed_mps: script.frame(k).speed_mps,
+                    ..base
+                }
+            };
+            let fk = draw_key(&f);
+            if key.as_ref() != Some(&fk) {
+                let d = r.draw(&f);
+                assert!(d.errors.is_empty(), "{:?}", d.errors);
+                key = Some(fk);
+            }
+            let now = k as f64 / 10.0;
+            if let Some(line) = script.feed_line(k) {
+                tracker.on_line(&line, now);
+            }
+            let card = tracker.card(now, f.burnin.mph);
+            if card != shown {
+                r.draw_perf(card.as_ref(), f.burnin).expect("card");
+                shown = card;
+            }
+            if k >= from * 10 {
+                cpu += t0.elapsed();
+            }
+        }
+        let n = (seconds - from) as u32;
+        for (s, w) in sum.iter_mut().zip(r.work) {
+            *s = Work {
+                pairs: w.pairs / n,
+                canvas_bytes: w.canvas_bytes / u64::from(n),
+                bitmaps: w.bitmaps / n,
+                bitmap_bytes: w.bitmap_bytes / u64::from(n),
+            };
+        }
+        Budget {
+            per_s: sum,
+            cpu_per_s: cpu / n,
+            composed_per_s: (composed(&r) - composed0) / u64::from(n),
+        }
+    }
+
+    /// The overlay budget's host half: in the worst case (both cameras, the speed changing
+    /// with every fix at 10 Hz, a lap card changing with every sample) the burn-in hands
+    /// MI_RGN at most these many canvas updates and bytes a second, and never a whole bitmap
+    /// once it runs. The camera half (what those cost there) is `hw-test --osd-load`.
+    /// `cargo test -p recorderd --features sigmastar --release overlay_budget -- --nocapture`
+    /// prints the table.
+    #[test]
+    fn overlay_budget() {
+        for (load, buffers) in [
+            (osdload::Load::Worst, 1),
+            (osdload::Load::Worst, 2),
+            (osdload::Load::Idle, 1),
+        ] {
+            let b = play(load, buffers, 32, 22);
+            let t = b.total();
+            for (i, w) in b.per_s.iter().enumerate() {
+                eprintln!(
+                    "{load:?}, {buffers} buffer(s): {:16} {:3} updates/s {:7.1} KB/s",
+                    label(i),
+                    w.pairs,
+                    w.bytes() as f64 / 1024.0
+                );
+            }
+            eprintln!(
+                "{load:?}, {buffers} buffer(s): total {} updates/s, {:.1} KB/s, \
+                 {} px/s composed, painting and copying {:.2} ms/s here",
+                t.pairs,
+                t.bytes() as f64 / 1024.0,
+                b.composed_per_s,
+                b.cpu_per_s.as_secs_f64() * 1000.0
+            );
+            assert_eq!(t.bitmaps, 0, "{load:?}: no SetBitMap while it runs");
+            // The bounds sit a few percent above what the design does (README "Burn-in",
+            // the budget table); a change that passes more to MI_RGN or composes glyphs it
+            // could copy fails here.
+            let (pairs, kb, px) = match (load, buffers) {
+                // A canvas update per region per fix; the whole frame rides on a fix.
+                (osdload::Load::Worst, 1) => (30, 800, 10_000),
+                // A double-buffered canvas also catches up with the fix before.
+                (osdload::Load::Worst, _) => (30, 1600, 10_000),
+                (osdload::Load::Idle, _) => (2, 6, 1_000),
+            };
+            assert!(
+                t.pairs <= pairs,
+                "{load:?}/{buffers}: {} updates/s",
+                t.pairs
+            );
+            let got = t.bytes() as f64 / 1024.0;
+            assert!(got <= f64::from(kb), "{load:?}/{buffers}: {got:.1} KB/s");
+            let c = b.composed_per_s;
+            assert!(c <= px, "{load:?}/{buffers}: {c} px/s composed");
+        }
     }
 }

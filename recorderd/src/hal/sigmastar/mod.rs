@@ -36,6 +36,7 @@ pub mod hwtest;
 pub mod isp;
 pub mod jpeg;
 pub mod osd;
+pub mod osdload;
 pub mod pipeline;
 pub mod probe;
 pub mod rearprobe;

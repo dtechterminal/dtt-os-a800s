@@ -767,6 +767,11 @@ impl StampPainter {
         self.bm.as_ref()
     }
 
+    /// Pixels composed for partial redraws since the last reset ([`Glyphs`]).
+    pub fn composed(&self) -> u64 {
+        self.glyphs.composed
+    }
+
     /// The parts of the bitmap the last [`StampPainter::paint`] changed (the whole bitmap
     /// after a full draw, nothing when nothing changed).
     pub fn dirty(&self) -> &[Rect] {
@@ -1021,6 +1026,9 @@ pub struct Glyphs {
     maps: std::collections::HashMap<(Scale, FaceSel, char, i32), Maps>,
     flat: std::collections::HashMap<([u8; 3], u8), [u16; 256]>,
     sprites: std::collections::HashMap<SpriteKey, Vec<u16>>,
+    /// Pixels composed so far (sprite copies not counted): the painting work, which the
+    /// overlay budget test holds down.
+    composed: u64,
 }
 
 impl Glyphs {
@@ -1049,6 +1057,7 @@ impl Glyphs {
 /// for the card's flat inside (clear of its rounded corners), where every pixel depends only
 /// on the items covering it.
 fn compose(s: &Scene, rc: Rect, g: &mut Glyphs, bm: &mut Bitmap) {
+    g.composed += u64::from(rc.w * rc.h);
     let r = s.r();
     let (w, h) = (rc.w as usize, rc.h as usize);
     let (rx, ry) = (rc.x as i32, rc.y as i32);
@@ -1681,6 +1690,11 @@ impl PerfPainter {
     /// The bitmap last painted.
     pub fn bitmap(&self) -> Option<&Bitmap> {
         self.bm.as_ref()
+    }
+
+    /// Pixels composed for partial redraws since the last reset ([`Glyphs`]).
+    pub fn composed(&self) -> u64 {
+        self.glyphs.composed
     }
 
     /// Forgets everything (the next card is drawn whole).

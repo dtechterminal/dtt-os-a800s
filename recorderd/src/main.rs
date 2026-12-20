@@ -18,7 +18,8 @@
 //! recorderd call --socket PATH '{"op":"status"}' [--out FILE]
 //! recorderd mi-probe [--lib DIR] [--sys-init]      (feature `sigmastar`, read-only)
 //! recorderd hw-test [--seconds N] [--out DIR] [--lib DIR] [--no-iq] [--no-osd] [--no-jpeg]
-//!                   [--no-mic] [--rear-display N]                   (feature `sigmastar`)
+//!                   [--no-mic] [--rear-display N] [--osd-load worst|idle]
+//!                                                                   (feature `sigmastar`)
 //! recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S]
 //!                   [--seconds N] [--out DIR] [--lib DIR]           (feature `sigmastar`)
 //! recorderd ab-crops [--in DIR] [--frame N] [--width W] [--height H]   (on the Mac)
@@ -54,6 +55,7 @@ fn usage() -> ExitCode {
                      [--i2c BUS[:ADDR]|scan] [--vif] [--sys-init] [--lib DIR]\n\
          hw-test     (sigmastar builds) bench capture of every stream, cardv stopped:\n\
                      [--seconds N] [--out DIR] [--no-iq] [--rear-display N]\n\
+                     [--osd-load worst|idle]\n\
          ab-test     (sigmastar builds) picture A/B clips, cardv stopped:\n\
                      [--variants LIST] [--settle S] [--seconds N] [--out DIR]\n\
          ab-crops    side-by-side 100% crops of an ab-test run: [--in DIR] [--frame N]"
@@ -232,6 +234,13 @@ fn main() -> ExitCode {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(10);
             let out = a.value("--out").unwrap_or_else(|| "/tmp/hw-test".into());
+            let osd_load = match a.value("--osd-load").map(|v| v.parse()).transpose() {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("recorderd hw-test: {e}");
+                    return usage();
+                }
+            };
             recorderd::hal::sigmastar::hwtest::run(
                 cfg,
                 secs,
@@ -240,6 +249,7 @@ fn main() -> ExitCode {
                 a.value("--rear-display")
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0),
+                osd_load,
             )
             .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
         }
