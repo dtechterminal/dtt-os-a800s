@@ -79,6 +79,10 @@ while ! mountpoint -q /mnt/mmc; do
 	i=$((i + 1))
 done
 mountpoint -q /mnt/mmc && echo "recorderd: [$(up) s] card mounted after $i polls"
+# The first statfs of a FAT32 card counts its free clusters by reading the whole FAT (Linux
+# ignores FSInfo without `usefree`): seconds on a 128 GB card. Start it now, in the
+# background, so it overlaps recorderd's pipeline start instead of stalling its engine.
+mountpoint -q /mnt/mmc && (df /mnt/mmc >/dev/null 2>&1 && echo "recorderd: [$(up) s] card free space counted") &
 
 if [ -n "$CARD_BIN" ]; then
 	[ -f "$CARD_BIN" ] || { echo "recorderd: no $CARD_BIN on the card"; exit 1; }
