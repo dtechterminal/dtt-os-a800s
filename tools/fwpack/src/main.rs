@@ -1,8 +1,9 @@
 //! dtt-fwpack vendor STOCK_FW.bin OUTDIR [--voice PACK.dttvoice]
 //! dtt-fwpack misc --stock STOCK_FW.bin --file NAME=PATH… -o misc.img
-//! dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--misc misc.img] [--packtime YYYYMMDDhhmmss] -o FW_DR2800.bin
+//! dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--misc misc.img] [--packtime YYYYMMDDhhmmss] [--boot-env ab|stock] -o FW_DR2800.bin
 //! dtt-fwpack check FW_DR2800.bin
 
+use fwpack::bootenv::{self, BootEnv};
 use fwpack::{image, lfs, sdcard, vendor};
 use std::path::Path;
 use std::process::ExitCode;
@@ -15,12 +16,16 @@ const USAGE: &str = "usage:
   dtt-fwpack misc --stock STOCK_FW.bin --file NAME=PATH [--file NAME=PATH]… -o misc.img
       build a MISC littlefs image: the stock image's MISC files, each NAME replaced by PATH
       (NAME must be one of them, e.g. boot0_480x854.jpg, the power-on logo)
-  dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--misc misc.img] [--packtime N] -o OUT.bin
+  dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--misc misc.img] [--packtime N]
+                  [--boot-env ab|stock] -o OUT.bin
       build an SD update image: stock kernel -> KERNEL+RECOVERY, slot.img -> rootfs,
-      misc.img -> MISC (only with --misc), vendor -> customer
+      misc.img -> MISC (only with --misc), vendor -> customer; the environment then boots that
+      slot A: --boot-env ab (default) with the A/B boot script, armed; stock: 70mai's bootcmd,
+      not armed (recovery when the A/B script does not come up)
   dtt-fwpack check IMAGE.bin
       parse an image, verify its MYMD5 trailer and that it writes only KERNEL, RECOVERY, rootfs,
-      MISC (a littlefs image with config.ini and its boot logo), customer";
+      MISC (a littlefs image with config.ini and its boot logo), customer, and resets the
+      boot-slot environment (bootcmd, dtt_*) for the slot A it writes";
 
 fn read(p: &str) -> Result<Vec<u8>, String> {
     std::fs::read(p).map_err(|e| format!("{p}: {e}"))
@@ -204,6 +209,8 @@ fn cmd_check(path: &str) -> Result<(), String> {
         "script saves PackTime {} before saveenv: ok (the next power-on does not update again)",
         p.packtime
     );
+    let (env, len) = bootenv::check(&p.script)?;
+    print_boot_env(&env, len, "script sets");
     if let Ok(m) = image::payload(&img, &p, "misc.es") {
         image::check_misc(m)?;
         println!("MISC littlefs: ok, config.ini and its boot logo present");
@@ -212,6 +219,33 @@ fn cmd_check(path: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What the image leaves in the environment, as `fw_printenv` will show it.
+fn print_boot_env(env: &BootEnv, len: u64, what: &str) {
+    match env.mode() {
+        bootenv::Mode::Ab => println!(
+            "{what} the boot-slot environment: ok (A/B boot script, armed; slot A confirmed, {len:#x} bytes, no trial)"
+        ),
+        bootenv::Mode::Stock => println!(
+            "{what} the boot-slot environment: ok (70mai's bootcmd, not armed; slot A, {len:#x} bytes, no trial)"
+        ),
+    }
+    for (k, v) in bootenv::vars(env, len) {
+        if k.starts_with("dtt_t_") || k.starts_with("dtt_boot_") {
+            continue;
+        }
+        match v {
+            Some(v) => println!("  {k}={v}"),
+            None => println!("  {k} (deleted)"),
+        }
+    }
+    if env.mode() == bootenv::Mode::Ab {
+        println!(
+            "  dtt_boot_a, dtt_boot_b, dtt_t_, dtt_t_a1..3, dtt_t_b1..3 as `dtt-updater boot-script`"
+        );
+    }
+    println!("  kept: dtt_counter, dtt_floor, dtt_len_b, dtt_stock_bootcmd, bootargs, mtdparts");
 }
 
 fn cmd_pack(args: &[String]) -> Result<(), String> {
@@ -228,6 +262,17 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     let vend = read(&need("--vendor")?)?;
     let misc = get("--misc").map(|p| read(&p)).transpose()?;
     let packtime = get("--packtime").unwrap_or_else(packtime_now);
+    let mode = match get("--boot-env") {
+        None => bootenv::Mode::Ab,
+        Some(m) => bootenv::Mode::parse(&m)
+            .ok_or_else(|| format!("--boot-env ab|stock, got {m:?}\n{USAGE}"))?,
+    };
+    let boot = match mode {
+        bootenv::Mode::Ab => BootEnv::Ab {
+            dtt_args: bootenv::dtt_args(bootenv::stock_bootargs(&sp.script)?)?,
+        },
+        bootenv::Mode::Stock => BootEnv::Stock,
+    };
     let out = need("-o")?;
     let img = image::pack(&image::Inputs {
         kernel,
@@ -235,6 +280,7 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
         vendor: &vend,
         misc: misc.as_deref(),
         packtime: &packtime,
+        boot: &boot,
     })?;
     // Read our own output back the way U-Boot would before writing it.
     image::verify_packed(
@@ -245,6 +291,7 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
             vendor: &vend,
             misc: misc.as_deref(),
             packtime: &packtime,
+            boot: &boot,
         },
     )?;
     std::fs::write(&out, &img).map_err(|e| format!("{out}: {e}"))?;
@@ -272,6 +319,7 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
             println!("  never written: CIS, IPL*, UBOOT*, KEY_CUST, MISC, UBI, the partition table")
         }
     }
+    print_boot_env(&boot, slot.len() as u64, "  ");
     Ok(())
 }
 

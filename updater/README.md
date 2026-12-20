@@ -97,49 +97,85 @@ dtt_stock_bootcmd = <the stock bootcmd, kept for reference and manual recovery>
 - **Fallback.** `boot-check` at service start sees "running slot ≠ trial slot, no tries left", clears `pending` and reports `rolled_back` in `status`.
 - **Kernel.** Slot A boots the stock kernel in KERNEL, slot B the identical copy in RECOVERY (both 4 MiB; the uImage is 0x215217 bytes; the stock 0x240000 read stays). The kernel read length is not changed (D4).
 - **Never saved:** `bootargs` (built per boot). The env guard refuses any script that `saveenv`s after `setenv bootargs`.
-- **Environment writes.** There is a single environment copy (`fw_env.config`: `/dev/mtd5 0x0 0x20000 0x40000`, no redundant copy), so writes are kept to the minimum: `arm` once, one write per install, one per confirm. Each trial boot also writes once (U-Boot `saveenv`). Writes go through `fw_setenv -s` (one script, one write), after `FwEnvTool` checks that `fw_env.config` names the environment partition, and only that: sysfs name `ENV0`, 0x40000 bytes at 0x380000 (`guard::is_env_partition`). `fw_printenv` and `fw_setenv` keep their lock file in the updater's own `/run/dtt/updater` (`-l`), not in `/run`, which the updater cannot write.
+- **Environment writes.** There is a single environment copy (`fw_env.config`: `/dev/mtd5 0x0 0x20000 0x40000`, no redundant copy), so writes are kept to the minimum: `arm` once (none on a camera the SD install armed), one write per install, one per confirm, and the one `saveenv` an SD install already did for `PackTime`. Each trial boot also writes once (U-Boot `saveenv`). Writes go through `fw_setenv -s` (one script, one write), after `FwEnvTool` checks that `fw_env.config` names the environment partition, and only that: sysfs name `ENV0`, 0x40000 bytes at 0x380000 (`guard::is_env_partition`). `fw_printenv` and `fw_setenv` keep their lock file in the updater's own `/run/dtt/updater` (`-l`), not in `/run`, which the updater cannot write.
 - **Lost environment.** U-Boot's built-in default environment has **no** `bootcmd` (`bootdelay=0 baudrate=115200 mtdids=... mtdparts=...`). A CRC failure means no autoboot, but the compiled-in SD-card upgrade check (`FW_DR2800.bin` + `FORCEUPD.txt`) still runs, so SD recovery still works (PLAN §8). PHASE0: confirm.
-- **`arm`** (once per camera, by the maintainer, before the first slot update; "Arming a camera" below). It checks that slot A holds the image it was told (length and SHA-256), keeps the stock `bootcmd` in `dtt_stock_bootcmd`, and writes the variables above in one write. A slot package is refused with `not_armed` until then; nothing arms the camera on its own.
+- **Arming.** Our SD image (`FW_DR2800.bin`, tools/fwpack `--boot-env ab`, the default) writes the variables above in the `saveenv` its script already does ("SD install resets the boot slots" below), so a camera is armed by its first SD install of DTT OS. `dtt-updater arm` writes the same from Linux (a lab image, "Arming a camera" below): it checks that slot A holds the image it was told (length and SHA-256), keeps the stock `bootcmd` in `dtt_stock_bootcmd`, and writes only what differs in one write; on a camera the SD install armed it checks and writes nothing (`"changed":[]`). A slot package is refused with `not_armed` until the camera is armed; camweb reports `armed` in `GET /update` (API.md §11) so the app does not upload to such a camera.
 
-**Deferred: the exact-length rootfs read on SD install** (owner, 19 Dec 2026: not now; ENV is
-left alone). Until `arm` runs, the camera boots with the `bootcmd` 70mai's update script
-saved, which reads 0x780000 of `rootfs`, so the slot must stay under it (os/README.md "Sizes").
-The design, for when the slot needs more: our `FW_DR2800.bin` script (tools/fwpack `pack`)
-sets `bootcmd` the way 70mai's own script does (`setenv bootcmd '…; nand read.e 0x21000000
-rootfs <len>; …'`, the stock command with the slot's exact 2048-padded length in both reads)
-just before the `saveenv` it already does for `PackTime`: no extra write, ENV0 only, nothing
-of IPL, IPL_CUST, UBOOT, CIS or KEY_CUST. The stock `bootargs` already pass
-`initrd=0x21000000,0x900000`. The limit becomes the partition less two erase blocks for
-bad-block skipping, 0x8C0000 (+1.25 MiB), not 0x900000. The risk is the one every `saveenv`
-has: there is one environment copy, and power lost during the write leaves a bad CRC, so no
-autoboot (U-Boot's default environment has no `bootcmd`); the SD-card update check still
-runs, so an SD install recovers it. The same change from Linux (`arm`) would be one
-`fw_setenv -s`, then `fw_printenv` read back (CRC checked) and compared before any reboot,
-on DC power. D4 approves environment writes "from Linux", so the SD-script write needs the
-owner's approval; `tools/emu` must also check it against the stock U-Boot command parser.
+### SD install resets the boot slots
+
+An SD install rewrites slot A (rootfs). Its script (tools/fwpack `pack`, `src/bootenv.rs`) also sets every variable that chooses the boot slot, right before the `setenv PackTime` and the one `saveenv` it already does (owner, 20 Dec 2026): no extra write, ENV0 only, nothing of IPL, IPL_CUST, UBOOT, CIS, KEY_CUST or UBI. Whatever state the camera was in (stock `bootcmd`, armed, slot B confirmed, a trial pending), the next power-on boots the slot A just written, of exactly its length:
+
+| Mode | `bootcmd` | Other variables | Camera after |
+|---|---|---|---|
+| `--boot-env ab` (default) | the A/B `bootcmd` | `dtt_boot_a`, `dtt_boot_b`, `dtt_t_a1..3`, `dtt_t_b1..3`, `dtt_t_`, `dtt_args`, `dtt_len_a`, `dtt_slot=a`, `dtt_try` deleted: what `arm` writes, less `dtt_stock_bootcmd` | armed, slot A confirmed, no trial |
+| `--boot-env stock` (recovery) | 70mai's (`… nand read.e 0x21000000 rootfs 0x780000 …`) | `dtt_len_a`, `dtt_slot=a`, `dtt_try` deleted | not armed (stock boot path) |
+
+Both keep `dtt_counter` and `dtt_floor` (anti-rollback does not go back), `dtt_len_b`, `dtt_stock_bootcmd`, `bootargs` and `mtdparts`. `dtt_args` comes from the stock image's own `setenv bootargs` line: `initrd=` dropped, `$(mtdparts)` replaced by `mtdparts=` with `ROOTFS_B` (the `--mtdparts` of "Arming a camera"), `panic=5` added; the result equals what `arm` makes from the `bootargs` that line saved (`tools/emu/tests/emu.rs` checks the two against each other through the U-Boot model). The SD install erases all of `customer` in U-Boot's table, which includes slot B, so `dtt_len_b` points at erased flash until the next slot update; it is only read if slot A fails to load. With `stock`, the slot must stay under 0x780000 (os/README.md "Sizes"); `pack` refuses more in both modes.
+
+The updater notices an SD install by `PackTime`: only the SD script changes it, and `install` records it in `state.json` (`packtime`). At the next boot `boot_check` sees a different value and reports `SdInstall { armed }`: it drops the pending install (its slot was erased or never boots), the recorded version (the image's own `release.json` is the truth again), the last error and slot A's service overrides (`/pkg/a/bin`), keeps counter and floor, and records the new `PackTime`. A state with no `packtime` yet (from before this field, or a wiped `/data`) is only stamped. Open: an SD reinstall of the very same file (same `PackTime`, `FORCEUPD.txt`) is not noticed; the overrides in `/pkg/a/bin` run in the first boot after an SD install until the updater starts.
+
+#### Every environment variable
+
+| Variable | Written by | When | Read by |
+|---|---|---|---|
+| `bootcmd` | SD script (A/B `bootcmd` or 70mai's, by mode); `arm` (A/B); 70mai's own update script | every SD install; once at `arm`; stock firmware installs | U-Boot at every power-on |
+| `dtt_boot_a`, `dtt_boot_b`, `dtt_t_a1..3`, `dtt_t_b1..3`, `dtt_t_` | SD script (`ab`); `arm` | every SD install; once at `arm`; never changed otherwise | `bootcmd` |
+| `dtt_args` | SD script (`ab`, from the image's stock `bootargs` line); `arm` (from the env's `bootargs`, `--mtdparts`, `--extra`) | as above | `dtt_boot_a`/`_b` (become `bootargs` for that boot) |
+| `dtt_len_a` | SD script (both modes, the slot written, `0x…`); `arm` (`--slot-a-len`); `install` into A | every SD install; `arm`; with the trial of a slot-A install | `dtt_boot_a` (initrd length and NAND read) |
+| `dtt_len_b` | `install` into B | with the trial of a slot-B install; kept by the SD script and `arm` | `dtt_boot_b` |
+| `dtt_slot` | SD script (`a`); `arm` (`a`); `confirm` (the running slot) | SD install; `arm`; a trial confirmed (60 s healthy) | `bootcmd` (`run dtt_boot_${dtt_slot}`), `status` (`confirmed_slot`) |
+| `dtt_try` | `install` (`<slot>3`); U-Boot `dtt_t_<slot><n>` (`<n-1>`, deleted after 1, `saveenv` each); deleted by the SD script, `arm`, `confirm`, and `boot_check` (a failed trial that still had tries) | install; each trial boot; SD install; confirm | `bootcmd` (`run dtt_t_${dtt_try}`), `status` (`trial`) |
+| `dtt_counter`, `dtt_floor` | `confirm` (decimal) | a trial confirmed; kept by the SD script and `arm` | anti-rollback (`counters()`) |
+| `dtt_stock_bootcmd` | `arm` (the `bootcmd` it replaces, unless that was ours already) | once at `arm`; kept by the SD script | people (manual recovery) |
+| `PackTime` | SD script (the image's pack time; both modes) | every SD install | U-Boot's SD check (skips a card with the same value); `boot_check` (SD install seen); `install` (recorded in `state.json`) |
+| `bootargs` | 70mai's update script (`… $(mtdparts)`, saved); `dtt_boot_a`/`_b` at every boot (RAM only, never saved by us) | stock install; every boot | the kernel; `arm` (source of `dtt_args`) |
+| `mtdparts`, `mtdids`, `initrd_high`, `initrd_size`, `initrd_block` | U-Boot defaults, 70mai's update script; the SD script keeps the stock initrd `setenv`s | stock install; every SD install (initrd values as stock) | U-Boot, 70mai's `bootargs` line |
+| `filesize`, `fileaddr` | U-Boot (`fatload`) | during the SD install; the script's `saveenv` stores them (harmless) | nothing |
+
+And in `/data/updater/state.json`: `pending` (`install` sets it, `confirm`, a fallback in `boot_check` and an SD install clear it), `packtime` (`install`, `boot_check`), `counter`/`floor`/`version` (`confirm`, service installs; `version` cleared by an SD install).
 
 The U-Boot simulator in `tests/common/mod.rs` runs these variables exactly as the stock parser would (it panics on any other command). `tests/flow.rs` covers trial and confirm, a slot that hangs (3 tries then fallback), a slot that does not load (fallback in the same power cycle), and a data wipe.
 
-## Arming a camera (once, maintainer)
+## Arming a camera
 
-The camera boots with the `bootcmd` 70mai's SD update saved until `arm` installs ours. Release images have no shell over the network and the A800S has no usable serial console, so `arm` runs on a **lab image** (os/README.md "Debug image: lab access"), over its SSH, as root:
+**By SD card (every camera, the public way).** Install DTT OS from the SD card (`FW_DR2800.bin` from the owner site or tools/fwpack, default `--boot-env ab`). The script arms the camera in the same `saveenv` ("SD install resets the boot slots"); the first power-on already runs our boot script from slot A. Release images have no shell over the network and the A800S has no usable serial console, so this is how a public camera gets armed. A camera last installed with an older DTT OS image (which left 70mai's `bootcmd`) answers `not_armed` and the app says "This camera needs a one-time setup over the card"; one SD install with a current image fixes it.
 
-1. **Lab image in slot A.** Install a lab build by SD card as usual (`FW_DR2800.bin`, tools/fwpack). Keep its `os/out/slot.img`: `arm` needs its exact length and SHA-256 (`wc -c`, `sha256sum`). The vendor image in `customer` must be under 0x3500000 bytes (53 MiB; it is about 7 MB), since slot B takes the last 9 MiB of that partition.
-2. **Check before writing.** DC power, not battery. `dtt-updater status` says `"armed":false`, `"running_slot":"a"`. Record `fw_printenv bootcmd bootargs` and `cat /proc/cmdline /proc/mtd`. The `mtdparts=` on the command line must be the stock one: `nand0:768k@1280k(IPL0),384k(IPL_CUST0),384k(IPL_CUST1),384k(UBOOT0),384k(UBOOT1),256k(ENV0),4m(KERNEL),4m(RECOVERY),9m(rootfs),0xA0000(KEY_CUST),0x480000(MISC),0x3E00000(customer),-(UBI)` (seen on this camera; tools/emu/tests/emu.rs `CAMERA`). If it is not, stop.
-3. **Arm** (one environment write):
+**From Linux (`arm`, lab image, maintainer).** `arm` runs on a lab image (os/README.md "Debug image: lab access"), over its SSH, as root. On a camera an SD install armed it is a check: slot A must hold the image given (length, SHA-256) and every variable must have its value; it writes only what differs (normally nothing). On a camera that still has 70mai's `bootcmd` (installed with `--boot-env stock` or an older image) it is the first switch:
+
+1. **Lab image in slot A.** Keep its `os/out/slot.img`: `arm` needs its exact length and SHA-256 (`wc -c`, `sha256sum`). The vendor image in `customer` must be under 0x3500000 bytes (53 MiB; it is about 7 MB), since slot B takes the last 9 MiB of that partition.
+2. **Check before writing.** DC power, not battery. `dtt-updater status` says `"running_slot":"a"`. Record `fw_printenv bootcmd bootargs` and `cat /proc/cmdline /proc/mtd`. The `mtdparts=` in `bootargs` must be the stock one: `nand0:768k@1280k(IPL0),384k(IPL_CUST0),384k(IPL_CUST1),384k(UBOOT0),384k(UBOOT1),256k(ENV0),4m(KERNEL),4m(RECOVERY),9m(rootfs),0xA0000(KEY_CUST),0x480000(MISC),0x3E00000(customer),-(UBI)` (seen on this camera; tools/emu/tests/emu.rs `CAMERA`). If it is not, stop.
+3. **Arm** (one environment write, or none):
 
    ```sh
    dtt-updater arm --slot-a-len <bytes of that slot.img> --slot-a-sha256 <its sha256> \
      --mtdparts 'nand0:768k@1280k(IPL0),384k(IPL_CUST0),384k(IPL_CUST1),384k(UBOOT0),384k(UBOOT1),256k(ENV0),4m(KERNEL),4m(RECOVERY),9m(rootfs),0xA0000(KEY_CUST),0x480000(MISC),0x3500000(customer),0x900000(ROOTFS_B),-(UBI)'
    ```
 
-   The only change to `mtdparts` is `customer` split into `customer` (0x3500000) and `ROOTFS_B` (0x900000 at 0x4EE0000, `layout.toml` slot B). `--mtdparts` replaces the `mtdparts=` in the stock `bootargs`; U-Boot's own `mtdparts` variable is not touched. `fw_printenv bootcmd dtt_args dtt_len_a dtt_slot` must then show our values.
-4. **Reboot** (`dtt-supervisor ctl reboot`). The power-on picture still shows (`bootlogo`). Then `/proc/cmdline` has `dtt.slot=a` and `ROOTFS_B`, `/proc/mtd` lists `ROOTFS_B`, `dtt-updater status` says `"armed":true,"running_slot":"a","confirmed_slot":"a"`. Linux sees `ROOTFS_B` only after this reboot, so a slot update cannot run in the boot that armed.
-5. **First slot update.** From the app's Update screen (it uploads the release's `.dttpkg` through camweb, API.md §11), or over SSH: copy the package to `/mnt/mmc/.dtt-update/` and `dtt-updater install` it. It writes slot B, arms a trial (`dtt_try=b3`) and reboots; slot B is confirmed after every critical service has been up for 60 s. A lab image has counter 0, so any release counter is accepted.
+   It prints `{"ok":true,"armed":true,"changed":[…]}`, the names it wrote. The only change to `mtdparts` is `customer` split into `customer` (0x3500000) and `ROOTFS_B` (0x900000 at 0x4EE0000, `layout.toml` slot B). `--mtdparts` replaces the `mtdparts=` in the stock `bootargs`; U-Boot's own `mtdparts` variable is not touched. It refuses (`not_armed`) when not running slot A, and (`busy`) on an armed camera with slot B confirmed or a trial pending: an SD install resets those.
+4. **Reboot** (`dtt-supervisor ctl reboot`) if it changed `bootcmd`. The power-on picture still shows (`bootlogo`). Then `/proc/cmdline` has `dtt.slot=a` and `ROOTFS_B`, `/proc/mtd` lists `ROOTFS_B`, `dtt-updater status` says `"armed":true,"running_slot":"a","confirmed_slot":"a"`. Linux sees `ROOTFS_B` only after a boot with our `dtt_args`, so a slot update cannot run in the boot that armed.
 
-After that the camera runs the release in slot B, with no SSH. Slot A keeps the lab image as the fallback until the next slot update overwrites it. Updates from then on are packages only.
+**First slot update.** From the app's Update screen (it uploads the release's `.dttpkg` through camweb, API.md §11), or over SSH: copy the package to `/mnt/mmc/.dtt-update/` and `dtt-updater install` it. It writes slot B, arms a trial (`dtt_try=b3`) and reboots; slot B is confirmed after every critical service has been up for 60 s. A lab image has counter 0, so any release counter is accepted. After that the camera runs the release in slot B; slot A keeps the image the SD card wrote as the fallback until the next slot update overwrites it.
 
-**Do not SD-install a new slot image on an armed camera.** `dtt_boot_a` reads `dtt_len_a` bytes of `rootfs`, the length `arm` (or the last install into A) recorded, and the SD update does not change it. A longer image is cut short, the kernel finds a broken initramfs and reboots (`panic=5`), and with no trial pending there is no fallback; if `dtt_slot` is `b`, the SD image in A is simply never booted. SD recovery on an armed camera needs a `FW_DR2800.bin` whose script also resets `bootcmd` (open: the deferred SD-script `bootcmd` write below, which needs the owner's approval).
+**SD install on an armed camera** is safe and is the recovery path: it boots the slot A it writes, whatever the slots said before. If the A/B boot does not come up at all on some camera, SD-install an image packed with `--boot-env stock` (fresh `PackTime`): it restores 70mai's `bootcmd`, the path every camera booted before A/B.
+
+### On-camera check of the SD reset (maintainer, no UART)
+
+What to run once on the owner's camera before release. Every step can be undone by an SD install: if the camera shows no picture or no Wi-Fi after a step, put a **recovery card** in (a lab `FW_DR2800.bin` packed with `--boot-env stock` and a fresh `--packtime`, plus `FORCEUPD.txt` as usual) and power on; it boots 70mai's `bootcmd` from slot A. Use DC power. `fw_printenv` without arguments lists everything; `## Error: "dtt_try" not defined` means absent.
+
+0. **Images.** Pack two SD images from the same lab slot (`os/out/slot.img` of a lab build that trusts the release key, i.e. built without `DTT_RELEASE_PUBKEYS`): `ab.bin` (default) and `stock.bin` (`--boot-env stock`), each with its own `--packtime`. `dtt-fwpack check ab.bin` prints the boot env it sets; note `dtt_len_a` (`printf '%#x' $(wc -c < slot.img)`) and `dtt_args`. Before step 1 record `fw_printenv` in full (the current state; on the owner's camera: armed by `arm`, `dtt_stock_bootcmd` set).
+1. **SD install `ab.bin`** (card with `FW_DR2800.bin` = `ab.bin`, `FORCEUPD.txt`), power on, wait for the picture, remove the card's `FW_DR2800.bin` afterwards.
+2. **Check** over SSH:
+   - `fw_printenv bootcmd` = `bootlogo 0 0 0 0; run dtt_t_${dtt_try}; run dtt_boot_${dtt_slot}; run dtt_boot_a; run dtt_boot_b`
+   - `dtt_slot=a`; `dtt_try` absent; `dtt_len_a=<the slot length, 0x…>`; `dtt_args=<as check printed>`; `PackTime=<ab.bin's>`
+   - `dtt_counter`, `dtt_floor`, `dtt_len_b`, `dtt_stock_bootcmd`: as recorded in step 0 (absent stays absent)
+   - `/proc/cmdline`: `… initrd=0x21000000,<dtt_len_a> dtt.slot=a`, `mtdparts=…0x3500000(customer),0x900000(ROOTFS_B),-(UBI)`, `panic=5`; `/proc/mtd` lists `ROOTFS_B`
+   - `dtt-updater status`: `"armed":true,"running_slot":"a","confirmed_slot":"a","trial":null,"pending":null`; the updater's log line `boot check: SdInstall { armed: true }` (or `Normal` if `state.json` had no `packtime` yet)
+3. **Arm** (now a check): `dtt-updater arm --slot-a-len <bytes> --slot-a-sha256 <sha> --mtdparts '<ROOTFS_B table above>'` → `{"ok":true,"armed":true,"changed":[]}`. If it lists `dtt_args`, the env's `bootargs` differs from the stock image's line: record both before rebooting. `GET /update` (API.md §11) has `"armed":true`.
+4. **OTA package.** Option R (simplest): `~/a800s-dtt-build/release-dry-run/0.0.1/dist/dtt-os-0.0.1.dttpkg`, counter 1, signed with the release key; slot B then runs a release image (no SSH, check it through the app or camweb). Option L: a lab slot built with `DTT_RELEASE_VERSION=0.0.2 DTT_RELEASE_COUNTER=2` and `DTT_RELEASE_PUBKEYS=<release key>,<a local lab key>` in both lab images, packaged with `dtt-release prepare/sign/pack` and the lab key, so B has SSH. Copy it to `/mnt/mmc/.dtt-update/` and `dtt-updater verify` it: `"ok":true,"counter":1`.
+5. **Fallback test first** (step 7 of the request; done here because after a confirm the same package is refused as a rollback): `dtt-updater install /mnt/mmc/.dtt-update/dtt-os-0.0.1.dttpkg --no-reboot`, then `fw_printenv`: `dtt_try=b3`, `dtt_len_b=<package slot length, 0x…>`, `dtt_slot=a`; `dtt-supervisor ctl reboot`. Then cut DC power about 20 s after each power-on picture, before slot B can confirm (60 s healthy), three times: the boots use `b2`, `b1`, none. On the 4th power-on (leave it) U-Boot boots slot A: `dtt_try` absent, `dtt_slot=a`, `dtt-updater status` `"running_slot":"a","confirmed_slot":"a","code":"rolled_back","pending":null`, counter unchanged (0). (UBI takes power cuts; `tools/emu` step 7 checks one.) Matches `tools/emu/tests/emu.rs` `after_an_sd_reset_a_failed_trial_of_b_falls_back_to_a`.
+6. **Reboot into B for good:** install the same package again (with reboot) and leave it running. After about 2 minutes slot B is confirmed: the env then has `dtt_slot=b`, `dtt_try` absent, `dtt_counter=1`, `dtt_floor=1`. Check it with Option L over SSH (`fw_printenv`, `status` `"running_slot":"b","confirmed_slot":"b"`), with Option R through the app or `GET /update` (`current` 0.0.1, counter 1). Power-cycle once: it must come up on B again.
+7. **SD install `ab.bin` again** (repacked with a fresh `--packtime`: a card with the PackTime the env already has is skipped). It must come up on slot A, bootable: `dtt_slot=a`, `dtt_try` absent, `dtt_len_a` = the slot length, `bootcmd` the A/B one; `dtt_counter=1`, `dtt_floor=1` and `dtt_len_b` kept from step 6; `dtt-updater status` `"armed":true,"running_slot":"a","confirmed_slot":"a","pending":null`, `"current":{"counter":1}`; boot check `SdInstall { armed: true }`. Slot B is erased by the install; the next package needs a counter above 1.
+8. **Optional: recovery image.** SD install `stock.bin`: `bootcmd` = 70mai's (`… rootfs 0x780000 …`), `dtt_slot=a`, `dtt_try` absent; `status` `"armed":false`; `/proc/cmdline` from the stock `bootargs` (no `dtt.slot`, no `ROOTFS_B`). Then `ab.bin` (fresh `PackTime`) arms it again, or `arm` does.
 
 ## Anti-rollback
 
@@ -193,7 +229,7 @@ dtt-release release-index --tag v1.2.0 --published-at 2026-12-20T12:00:00Z --pub
 
 ### Alternative: signing offline
 
-The split flow still allows the key to stay off CI entirely, for example after a key compromise or if the owner goes back to S13. Remove `DTT_RELEASE_KEY` from the secrets (the camera job then stops before signing); build the image with its release identity (`DTT_RELEASE_BUILD=1 DTT_RELEASE_VERSION=… DTT_RELEASE_COUNTER=… os/build.sh`, checked with `tools/release/check-slot.py`); run `prepare` on any machine, copy `rel/manifest.json` to the offline machine, `sign` there (`--key-file` or `--ssh-agent` with a hardware token, "Key options"), copy `manifest.sig` back, then `pack`, `verify`, `release-index` and attach the files to the release by hand.
+The split flow still allows the key to stay off CI entirely, for example after a key compromise or if the owner goes back to S13. Remove `DTT_RELEASE_KEY` from the secrets (the sign-camera job then stops before signing); build the image with its release identity (`DTT_RELEASE_BUILD=1 DTT_RELEASE_VERSION=… DTT_RELEASE_COUNTER=… os/build.sh`, checked with `tools/release/check-slot.py`); run `prepare` on any machine, copy `rel/manifest.json` to the offline machine, `sign` there (`--key-file` or `--ssh-agent` with a hardware token, "Key options"), copy `manifest.sig` back, then `pack`, `verify`, `release-index` and attach the files to the release by hand, with the `sources.tar` the build wrote (`tools/release/check-sources.py`).
 
 ### Dash-cam SD sets for the owner site
 

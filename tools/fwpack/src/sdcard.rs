@@ -13,6 +13,7 @@
 //! Only stock images listed in [`KNOWN_STOCK`] are used; anything else is
 //! refused with a message that says why.
 
+use crate::bootenv::{self, BootEnv};
 use crate::image::{self, Inputs, Parsed};
 use crate::{lfs, vendor};
 use std::collections::BTreeMap;
@@ -109,15 +110,19 @@ pub fn identify_stock(img: &[u8]) -> Result<(StockInfo, Parsed), String> {
 }
 
 /// An image the site may write as DTT OS: U-Boot takes it (trailer), its script
-/// writes only [`image::ALLOWED_TARGETS`], never one of [`NEVER_WRITTEN`], and it
-/// saves its own PackTime last.
+/// writes only [`image::ALLOWED_TARGETS`], never one of [`NEVER_WRITTEN`], it
+/// resets the boot-slot environment for the slot A it writes ([`bootenv::check`]),
+/// and it saves its own PackTime last.
 pub fn check_ours(img: &[u8]) -> Result<Parsed, String> {
     let p = image::parse(img)?;
     image::check_trailer(img)?;
     image::check_script(&p.script)?;
     image::check_packtime(&p.script)?;
+    bootenv::check(&p.script)?;
     for line in p.script.lines().map(str::trim) {
-        if line.starts_with('#') || line.starts_with('%') {
+        // The boot-slot lines are compared byte for byte by bootenv::check; they only
+        // read flash at boot, and `dtt_args` names every partition in its mtdparts.
+        if line.starts_with('#') || line.starts_with('%') || bootenv::is_env_line(line) {
             continue;
         }
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -160,6 +165,9 @@ pub fn build_install(
     let p = image::open_stock(stock)?;
     let kernel = image::payload(stock, &p, "kernel.es")?;
     let (misc, _) = lfs::replace(image::payload(stock, &p, "misc.es")?, misc_files)?;
+    let boot = BootEnv::Ab {
+        dtt_args: bootenv::dtt_args(bootenv::stock_bootargs(&p.script)?)?,
+    };
     let v = vendor::build(stock, &p, None, progress)?;
     let inputs = Inputs {
         kernel,
@@ -167,6 +175,7 @@ pub fn build_install(
         vendor: &v.sqfs,
         misc: Some(&misc),
         packtime,
+        boot: &boot,
     };
     let img = image::pack(&inputs)?;
     image::verify_packed(&img, &inputs)?;

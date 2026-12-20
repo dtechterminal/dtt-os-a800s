@@ -105,6 +105,41 @@ pub(crate) fn env_diff(a: &EnvVars, b: &EnvVars) -> Vec<String> {
     d
 }
 
+/// What an SD install may change in the environment: PackTime and the stock initrd
+/// variables, and the boot-slot variables (fwpack `bootenv`), each set to exactly the value
+/// the image's script writes. bootargs and mtdparts are kept. Returns (ok, what the image
+/// leaves, the differences).
+pub(crate) fn sd_env_check(env0: &EnvVars, env1: &EnvVars, script: &str) -> (bool, String, String) {
+    let diff = env_diff(env0, env1);
+    let (env, len) = match fwpack::bootenv::check(script) {
+        Ok(x) => x,
+        Err(e) => return (false, "no boot-slot environment".into(), e),
+    };
+    let vars = fwpack::bootenv::vars(&env, len);
+    let stock = ["PackTime", "filesize", "initrd_size", "fileaddr"];
+    let key = |l: &str| -> String {
+        l[2..]
+            .split([':', '='])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let ok = diff.iter().all(|l| {
+        let k = key(l);
+        stock.contains(&k.as_str()) || vars.iter().any(|(n, _)| *n == k)
+    }) && vars.iter().all(|(k, v)| env1.get(k) == v.as_ref());
+    let what = match env.mode() {
+        fwpack::bootenv::Mode::Ab => {
+            format!("A/B boot script, slot A ({len:#x} bytes) confirmed, no trial")
+        }
+        fwpack::bootenv::Mode::Stock => {
+            format!("70mai's bootcmd (not armed), slot A ({len:#x} bytes), no trial")
+        }
+    };
+    (ok, what, diff.join("\n"))
+}
+
 /// Region hashes of the whole flash by U-Boot partition, plus the area before
 /// the first partition (CIS).
 pub(crate) fn region_hashes(
@@ -639,13 +674,17 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         &ub.writes.join("\n"),
     );
     let env1 = ub.env.clone();
-    let diff = env_diff(&env0, &env1);
-    let only_expected = diff.iter().all(|l| {
-        ["PackTime", "filesize", "initrd_size", "fileaddr"]
-            .iter()
-            .any(|k| l.starts_with(&format!("~ {k}:")) || l.starts_with(&format!("+ {k}=")))
-    });
-    r.check(only_expected, "environment: only PackTime, filesize and initrd_size change (bootcmd, bootargs, mtdparts kept)", &diff.join("\n"));
+    let (env_ok, env_what, diff) = sd_env_check(&env0, &env1, &parsed.script);
+    r.check(
+        env_ok,
+        &format!(
+            "environment: PackTime, the initrd variables and the boot-slot variables as the script sets them ({env_what}); bootargs, mtdparts kept"
+        ),
+        &diff,
+    );
+    // An A/B image arms the camera: the first boot already runs our boot script.
+    let ab = fwpack::bootenv::check(&parsed.script)
+        .is_ok_and(|(e, _)| e.mode() == fwpack::bootenv::Mode::Ab);
     drop(ub);
     // What ENV0 holds, not U-Boot's RAM copy: the next power-on reads this.
     let saved = UBoot::power_on(&f)?
@@ -703,7 +742,11 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         );
     }
 
-    r.section("3. First boot: U-Boot (stock bootcmd)");
+    r.section(if ab {
+        "3. First boot: U-Boot (our boot script, slot A)"
+    } else {
+        "3. First boot: U-Boot (stock bootcmd)"
+    });
     let Some(mut b1) = power_on(o, &flash, 1, false, Some(&card), &mut r)? else {
         return Ok(r);
     };
@@ -715,6 +758,15 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         ),
         &b1.booted.bootargs,
     );
+    if ab {
+        r.check(
+            b1.booted.initrd.len() == slot.len()
+                && b1.booted.bootargs.contains("dtt.slot=a")
+                && b1.booted.bootargs.contains("(ROOTFS_B)"),
+            "our boot script: exactly the slot's length, dtt.slot=a, our mtdparts",
+            &b1.booted.bootargs,
+        );
+    }
     let names = cpio_names(&slot);
     let debug_sdlog = names
         .as_ref()
@@ -778,11 +830,27 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         .filter_map(|l| l.split('"').nth(1))
         .collect();
     let uparts: Vec<&str> = built.parts.iter().map(|p| p.name.as_str()).collect();
-    r.check(
-        names == uparts,
-        "Linux partitions are U-Boot's mtdparts (stock bootargs, no ROOTFS_B before arm)",
-        &mtd,
-    );
+    if ab {
+        // U-Boot's table with customer split into customer and ROOTFS_B (dtt_args).
+        let mut want: Vec<&str> = Vec::new();
+        for n in &uparts {
+            want.push(n);
+            if *n == "customer" {
+                want.push("ROOTFS_B");
+            }
+        }
+        r.check(
+            names == want,
+            "Linux partitions: U-Boot's mtdparts with customer split for ROOTFS_B (armed by the SD install)",
+            &mtd,
+        );
+    } else {
+        r.check(
+            names == uparts,
+            "Linux partitions are U-Boot's mtdparts (stock bootargs, no ROOTFS_B before arm)",
+            &mtd,
+        );
+    }
     let (_, mounts) = sh(q, "cat /proc/mounts");
     for (point, fstype, what) in [
         (
@@ -1106,7 +1174,16 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         sha(&slot)
     );
     let (code, out) = sh(q, &arm);
-    let armed = r.check(code == 0, "arm succeeds", &format!("{arm}\n{out}"));
+    let armed = if ab {
+        // Armed by the SD install already: arm checks it and has nothing to write.
+        r.check(
+            code == 0 && out.contains("\"changed\":[]"),
+            "arm after the SD install: slot A matches, every variable already set (no write)",
+            &format!("{arm}\n{out}"),
+        )
+    } else {
+        r.check(code == 0, "arm succeeds", &format!("{arm}\n{out}"))
+    };
     let (_, perr) = sh(q, "dmesg | grep 'dtt-emu' | grep -v 'erase eb=' | tail -10");
     r.note("protection changes around arm", &perr);
     let (_, mark) = sh(

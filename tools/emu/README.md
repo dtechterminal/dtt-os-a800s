@@ -61,12 +61,17 @@ boot:
 
 1. Builds the flash file from the backup.
 2. Makes the SD card (`sd.img`) with the image on it, and runs the SD update.
-   Checks the writes and the environment change, that ENV0 on flash records
-   the image's PackTime, and that CIS, IPL, UBOOT, KEY_CUST, MISC and UBI are
-   byte-identical afterwards.
+   Checks the writes and the environment change (PackTime, the initrd
+   variables and exactly the boot-slot variables the image's mode sets,
+   tools/fwpack README "Boot slots"; `bootargs` and `mtdparts` kept), that
+   ENV0 on flash records the image's PackTime, and that CIS, IPL, UBOOT,
+   KEY_CUST, MISC and UBI are byte-identical afterwards.
 3. Power-on 1, U-Boot: with the card still in, the update check must say
    "current image is updated, return!" (every power-on checks this). Then the
-   stock `bootcmd`, `bootm`, and the initrd window.
+   boot: with an A/B image (`--boot-env ab`, the default) our `bootcmd` boots
+   slot A at once (`dtt.slot=a`, `initrd=` of the exact slot length,
+   `ROOTFS_B` in `mtdparts`); with `--boot-env stock`, 70mai's `bootcmd`.
+   Then `bootm` and the initrd window.
 4. Linux: partitions, mounts, device-node permissions, NAND protection,
    supervisor status, `dtt-updater status`. `/data` and `/pkg` must be bind
    mounts of the UBI volume `dtt` (`/data` noexec, `/pkg` not), and our
@@ -80,7 +85,8 @@ boot:
    fall back (cardv keeps the UART) and leave no link or moved node. If the vendor image
    has `/customer/.dtt/voice/en.dttvoice`, camweb's startup log must name it as
    the built-in pack (by sha256); if not, it must report none.
-5. `dtt-updater arm`.
+5. `dtt-updater arm`. After an A/B image it only checks: slot A matches and
+   every variable is set already, so it must answer `"changed":[]` (no write).
 6. A clean reboot, then power-on 2 (our boot script if armed). `/data` must
    persist. A debug image (`DTT_DEBUG_SDLOG=1`, os/README.md) must have left
    `/dtt-log/boot-1.txt` on the card. It must hold the rcS steps, cardv's own
@@ -129,7 +135,9 @@ plus a logger, the stock `customer.es`), `stock` first runs U-Boot's SD update
 from a card that then stays in. The update must run without `FORCEUPD.txt`,
 write only KERNEL, RECOVERY, rootfs and customer, and save its PackTime. Then
 both power-ons must say "current image is updated, return!", and Linux gets the
-card as `vdb` (`dtt.sdlog=vdb1,vdb`). If the rootfs carries
+card as `vdb` (`dtt.sdlog=vdb1,vdb`). Pack such images with `--boot-env stock`:
+the stock userland is what 70mai's `bootcmd` boots, and the report checks the
+environment against whichever mode the image has. If the rootfs carries
 `etc/init.d/dtt-stocklog`, its `dtt-log/stock-boot-<n>.txt` is read back after
 each boot (sections, fw_printenv PackTime, heartbeat schedule, no passphrases)
 and copied to `sdlog/`. Stock 2.2.31ww reboots the emulated board about 25 s

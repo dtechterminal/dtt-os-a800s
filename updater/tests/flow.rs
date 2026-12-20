@@ -9,6 +9,7 @@ use common::*;
 use dtt_updater::error::Code;
 use dtt_updater::install::{BootReport, Outcome};
 use dtt_updater::slots::{self, Slot};
+use dtt_updater::state::StateStore;
 
 const A_SRC: &str = "rootfs";
 const B_SRC: &str = "0x5460000";
@@ -509,4 +510,170 @@ fn bad_blocks_are_skipped_like_uboot_does() {
         "block 0 bad: data starts in block 1"
     );
     assert_eq!(&raw[3 * e..4 * e], &img_b[e..2 * e], "block 2 bad: skipped");
+}
+
+// ---------------------------------------------------------------------------
+// SD install over an armed camera (tools/fwpack `bootenv`, README "U-Boot environment")
+
+/// What the SD script leaves: slot A rewritten, PackTime changed, the boot slots reset to A
+/// (what `arm` writes for the new length; tools/emu checks that against the real script).
+fn sd_install(cam: &mut Cam, img_a: &[u8], packtime: &str) {
+    cam.put_slot_a(img_a);
+    let mut env = cam.env_vars();
+    for (k, v) in slots::arm_changes(
+        &cam.layout,
+        &env,
+        img_a.len() as u64,
+        None,
+        "panic=5 console=ttyS0,115200",
+    ) {
+        if k == "dtt_stock_bootcmd" {
+            continue;
+        }
+        match v {
+            Some(v) => env.insert(k, v),
+            None => env.remove(&k),
+        };
+    }
+    env.insert("PackTime".into(), packtime.into());
+    cam.env.write_vars(&env).unwrap();
+    cam.env.writes = 0;
+    cam.cmdline = "dtt.slot=a".into();
+}
+
+#[test]
+fn sd_install_drops_the_pending_install_and_slot_a_overrides() {
+    let key = test_key(1);
+    let img_a = image(1, 300_000);
+    let mut cam = armed_cam("sd-reset", &key, &img_a);
+    // A service override for slot A, then a slot install of B waiting for its trial.
+    let (m, p) = manifest_for(
+        &key,
+        "1.1.0",
+        11,
+        11,
+        &[service_part("camweb", image(5, 1000))],
+    );
+    inst(&mut cam, &key, &m, &p).unwrap();
+    let ovr = cam.layout.pkg.dir.join("a/bin/camweb");
+    assert!(ovr.exists());
+    let (m, p) = manifest_for(&key, "1.2.0", 12, 12, &[slot_part(image(2, 350_000))]);
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap(),
+        Outcome::RebootRequired(Slot::B)
+    );
+    let st = cam.state.load().unwrap();
+    assert!(st.pending.is_some() && cam.state.marker().exists());
+    assert_eq!(
+        st.packtime, "20260204112820",
+        "the install records the PackTime it belongs to"
+    );
+
+    // The owner SD-installs a new slot A before the trial ran.
+    let new_a = image(3, 280_000);
+    sd_install(&mut cam, &new_a, "20261220090000");
+    assert_eq!(
+        cam.updater().boot_check().unwrap(),
+        BootReport::SdInstall { armed: true }
+    );
+    let st = cam.state.load().unwrap();
+    assert_eq!(st.pending, None);
+    assert!(
+        !cam.state.marker().exists(),
+        "the updater no longer starts at every boot"
+    );
+    assert_eq!(
+        st.version, "",
+        "status reports the running image's release.json again"
+    );
+    assert!(
+        st.services.is_empty() && !ovr.exists(),
+        "slot A's overrides were for the old image"
+    );
+    assert_eq!(
+        (st.counter, st.floor),
+        (11, 11),
+        "anti-rollback does not go back"
+    );
+    assert_eq!(st.packtime, "20261220090000");
+    assert_eq!(
+        cam.env.writes, 0,
+        "nothing to write: the SD script reset the environment"
+    );
+    // Once seen, a normal boot; and slot packages install again (into B).
+    assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+    let (m, p) = manifest_for(&key, "1.3.0", 13, 13, &[slot_part(image(4, 300_000))]);
+    assert_eq!(
+        inst(&mut cam, &key, &m, &p).unwrap(),
+        Outcome::RebootRequired(Slot::B)
+    );
+    // U-Boot boots the trial of B, not the stale state.
+    let booted = UBoot::power_on(&mut cam.env, &|_| true).unwrap();
+    assert!(booted.bootargs.contains("dtt.slot=b"));
+}
+
+/// A state written before `packtime` existed is only stamped, never reset.
+#[test]
+fn first_boot_check_only_records_packtime() {
+    let key = test_key(1);
+    let img_a = image(1, 300_000);
+    let mut cam = armed_cam("sd-first", &key, &img_a);
+    let (m, p) = manifest_for(
+        &key,
+        "1.1.0",
+        11,
+        11,
+        &[service_part("camweb", image(5, 1000))],
+    );
+    inst(&mut cam, &key, &m, &p).unwrap();
+    let mut st = cam.state.load().unwrap();
+    st.packtime.clear();
+    cam.state.save(&st).unwrap();
+    assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+    let st = cam.state.load().unwrap();
+    assert_eq!((st.version.as_str(), st.services.len()), ("1.1.0", 1));
+    assert_eq!(st.packtime, "20260204112820");
+}
+
+/// An SD install arms the camera; `arm` then finds everything in place and writes nothing,
+/// or writes only what differs. It refuses to run off slot A or during a trial.
+#[test]
+fn arm_on_an_armed_camera_checks_and_writes_only_differences() {
+    let key = test_key(1);
+    let img_a = image(1, 300_000);
+    let mut cam = armed_cam("arm-again", &key, &img_a);
+    let new_a = image(3, 280_000);
+    sd_install(&mut cam, &new_a, "20261220090000");
+    let arm = |cam: &mut Cam, img: &[u8]| {
+        cam.updater().arm(
+            img.len() as u64,
+            &sha(img),
+            None,
+            "panic=5 console=ttyS0,115200",
+        )
+    };
+    assert_eq!(arm(&mut cam, &new_a).unwrap(), Vec::<String>::new());
+    assert_eq!(cam.env.writes, 0);
+    // The old image's hash: slot A does not hold it.
+    assert_eq!(arm(&mut cam, &img_a).unwrap_err().code, Code::BadHash);
+    // A dtt_args the SD script made from another bootargs: arm makes it the camera's.
+    let mut env = cam.env_vars();
+    let want = env["dtt_args"].clone();
+    env.insert("dtt_args".into(), "mtdparts=x panic=5".into());
+    cam.env.write_vars(&env).unwrap();
+    cam.env.writes = 0;
+    assert_eq!(arm(&mut cam, &new_a).unwrap(), vec!["dtt_args".to_string()]);
+    assert_eq!(
+        (cam.env.writes, cam.env_vars()["dtt_args"].clone()),
+        (1, want)
+    );
+    // A trial pending, or running slot B: refused, nothing written.
+    let mut env = cam.env_vars();
+    env.insert("dtt_try".into(), "b3".into());
+    cam.env.write_vars(&env).unwrap();
+    cam.env.writes = 0;
+    assert_eq!(arm(&mut cam, &new_a).unwrap_err().code, Code::Busy);
+    cam.cmdline = "dtt.slot=b".into();
+    assert_eq!(arm(&mut cam, &new_a).unwrap_err().code, Code::NotArmed);
+    assert_eq!(cam.env.writes, 0);
 }

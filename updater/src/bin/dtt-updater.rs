@@ -178,8 +178,8 @@ fn run(ctx: &mut Ctx, cmd: &str, rest: &[String]) -> Result<()> {
                 .ok_or_else(|| UpdateError::new(Code::Io, "--slot-a-sha256 HEX"))?;
             let mtdparts = flag(rest, "--mtdparts");
             let extra = flag(rest, "--extra").unwrap_or_else(|| "panic=5".into());
-            ctx.updater().arm(len, &sha, mtdparts.as_deref(), &extra)?;
-            println!("{}", json!({"ok": true, "armed": true}));
+            let changed = ctx.updater().arm(len, &sha, mtdparts.as_deref(), &extra)?;
+            println!("{}", json!({"ok": true, "armed": true, "changed": changed}));
             Ok(())
         }
         "serve" => {

@@ -362,7 +362,10 @@ pub fn stock_image(packtime: &str, sections: &[(&str, Vec<u8>, &str)]) -> Vec<u8
             cmds.replace("{len}", &format!("{:#X}", d.len()))
         );
     }
-    s += "# File Partition: set_config\nsetenv bootcmd ' bootlogo 0 0 0 0; bootm 0x22000000\nsaveenv\n";
+    // The shape of the stock `set_config`: bootargs ending in `$(mtdparts)` (synthetic
+    // values), then bootcmd with an opening quote only, then saveenv.
+    s += "# File Partition: set_config\nsetenv bootargs ubi.mtd=UBI,2048 rootfstype=ramfs initrd=0x21000000,0x900000 loglevel=0 $(mtdparts)\n";
+    s += "setenv bootcmd ' bootlogo 0 0 0 0; bootm 0x22000000\nsaveenv\n";
     s += crate::image::END_OF_SCRIPT;
     let mut img = vec![0xffu8; off];
     img[..s.len()].copy_from_slice(s.as_bytes());

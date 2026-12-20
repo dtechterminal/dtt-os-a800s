@@ -15,7 +15,8 @@ vendor image are 70mai/SigmaStar content (D9). Keep the output under
 dtt-fwpack vendor STOCK_FW_DR2800.bin OUTDIR [--voice en.dttvoice]
 dtt-fwpack misc --stock STOCK_FW_DR2800.bin --file NAME=PATH... -o misc.img
 dtt-fwpack pack --stock STOCK_FW_DR2800.bin --slot slot.img --vendor vendor.sqfs \
-               [--misc misc.img] [--packtime YYYYMMDDhhmmss] -o FW_DR2800.bin
+               [--misc misc.img] [--packtime YYYYMMDDhhmmss] [--boot-env ab|stock] \
+               -o FW_DR2800.bin
 dtt-fwpack check FW_DR2800.bin
 ```
 
@@ -91,10 +92,10 @@ is `voice/packs/en.dttvoice` (`voicegen pack`, voice/README.md).
 | `rootfs.es` | our `os/out/slot.img` (≤ 0x780000) | rootfs (slot A) |
 | `misc.es` (only with `--misc`) | littlefs image from `dtt-fwpack misc` (≤ 0x480000) | MISC |
 | `customer.es` | vendor squashfs (≤ 0x2738000, the largest load U-Boot survives) | customer |
-| `set_config` | — | `setenv PackTime <the image's>`, then `saveenv` (initrd_high/size/block as stock) |
+| `set_config` | — | the boot-slot variables (below), `setenv PackTime <the image's>`, then `saveenv` (initrd_high/size/block as stock) |
 
 Unlike a stock image, ours never writes CIS, IPL\*, UBOOT\*, KEY_CUST or UBI and
-does not set `bootargs`/`bootcmd`. It writes MISC only when given `--misc` (owner,
+never sets `bootargs` or `mtdparts`. It writes MISC only when given `--misc` (owner,
 19 Dec 2026: our power-on logo, as the 350d custom builds change MISC). Every stock
 update rewrites MISC as well, so stock firmware restores it. It does set `PackTime`, explicitly, right
 before the final `saveenv`. U-Boot skips the update only when the card's
@@ -125,10 +126,43 @@ reads every file of it identically, as it does the stock image.
 `check` parses an image and verifies the trailer MD5 and file size, that every
 payload lies inside the file, and that the script is made only of allowed lines.
 Those are `fatload` to 0x21000000, `nand erase.part` / `nand write.e` to
-KERNEL, RECOVERY, rootfs, MISC or customer, the three initrd `setenv`s, `setenv
-PackTime` to the header's own value, and `saveenv`. It also checks that the
-script ends with `setenv PackTime <header PackTime>` and `saveenv`.
-`phase0-host fwcheck` is an independent second check.
+KERNEL, RECOVERY, rootfs, MISC or customer, the three initrd `setenv`s, the
+boot-slot block, `setenv PackTime` to the header's own value, and `saveenv`. It
+also checks that the script ends with `setenv PackTime <header PackTime>` and
+`saveenv`, that no line is longer than 321 bytes (the longest line stock
+2.2.31ww's own script has), and that the boot-slot block is one contiguous run
+right before `setenv PackTime`, equal byte for byte to what `pack` writes for
+the one `nand write.e … rootfs LEN` in the script (either mode). It prints the
+mode and the values. `phase0-host fwcheck` is an independent second check.
+
+### Boot slots (`--boot-env`)
+
+The SD install rewrites slot A (rootfs), so the script also resets the U-Boot
+variables that choose the boot slot, in the same `saveenv` (`src/bootenv.rs`;
+updater/README.md "SD install resets the boot slots" has the table of every
+variable and who writes it). Whatever the camera's state (stock `bootcmd`, armed,
+slot B confirmed, a trial pending), the next power-on boots the slot A just
+written:
+
+- `--boot-env ab` (default): exactly what `dtt-updater arm` writes, for slot A
+  of the written length: `dtt_boot_a`, `dtt_boot_b`, `dtt_t_a1..3`,
+  `dtt_t_b1..3`, `dtt_t_` (`echo`), `dtt_args` (the stock image's `setenv
+  bootargs` line without `initrd=`, with `mtdparts=` and `ROOTFS_B` in place of
+  `$(mtdparts)`, `panic=5` added; two lines, each within 321 bytes),
+  `dtt_len_a` (the slot length, `0x…`), `dtt_slot=a`, `dtt_try` deleted and the
+  A/B `bootcmd`. The camera is armed: slot packages install from the app.
+- `--boot-env stock` (recovery): 70mai's own `bootcmd` (reads 0x780000 of
+  rootfs, the path every camera booted before A/B), `dtt_len_a`, `dtt_slot=a`,
+  `dtt_try` deleted. The camera is not armed. For a camera on which the A/B boot
+  does not come up.
+
+Both keep `dtt_counter`, `dtt_floor` (anti-rollback), `dtt_len_b` and
+`dtt_stock_bootcmd`. The SD install erases all of `customer` in U-Boot's table,
+which includes slot B, so slot B holds nothing until the next slot update.
+Values with `;` or `$` are written as 70mai's script writes its `bootcmd`: with
+an opening quote only, so U-Boot neither splits nor expands them.
+`tools/emu/tests/emu.rs` runs the script through the U-Boot model and checks the
+result against the updater's own `arm` (`slots::arm_changes`).
 
 ## Library, browser build and equivalence
 
