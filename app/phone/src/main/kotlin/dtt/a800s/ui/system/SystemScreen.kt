@@ -58,7 +58,7 @@ import dtt.a800s.ui.common.SubScreen
 import dtt.a800s.widget.CameraWidgetReceiver
 import java.util.concurrent.Executor
 
-/** System board: notification, Quick Settings tile, widget, Android Auto; plus the simulated camera's controls. */
+/** System board: notification, Quick Settings tile, widget, Android Auto, background jobs; plus the simulated camera's controls. */
 @Composable
 fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink?, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -92,6 +92,7 @@ fun SystemScreen(fake: FakeCameraRepository?, simulatedLink: SimulatedCameraLink
                     leading = { BlobIcon(BoardIcons.Car, BlobShapes.Burst, BlobTone.Secondary) },
                 )
             }
+            BackgroundJobsSection()
         }
         if (fake != null) SimulatedControls(fake, simulatedLink)
     }
