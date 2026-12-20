@@ -396,7 +396,7 @@ fn stock_hotspot(dev: &dyn Device) -> HotspotInfo {
 mod tests {
     use super::*;
 
-    const NETD_REPLY: &str = r#"{"v":1,"id":null,"ok":true,"hotspot":{"ssid":"DTT-A800S-7F2C","bssid":"02:3c:7a:91:7f:2c","passphrase":"abcde-fghjk-mnpqr-stuvw","security":"wpa2-psk","address":"192.168.1.1","port":8080,"generation":1,"state":"up","band":"5ghz","channel":36}}"#;
+    const NETD_REPLY: &str = r#"{"v":1,"id":null,"ok":true,"hotspot":{"ssid":"DTT-A800S-7F2C","bssid":"02:3C:7A:91:7F:2C","passphrase":"abcde-fghjk-mnpqr-stuvw","security":"wpa2-psk","address":"192.168.1.1","port":8080,"generation":1,"state":"up","band":"5ghz","channel":36}}"#;
 
     #[test]
     fn netd_reply_parses() {

@@ -116,7 +116,7 @@ fn phase1_sections_from_stockbridge() {
             "thermal": {"step": 0, "step_name": "normal", "battery_c": 46.0, "soc_c": 81.0, "actions": []},
             "power": {"source": "usb", "acc": false, "battery": {"mv": 4070, "charging": false, "pct": 81}},
             "wifi": {"mode": "home", "hotspot": {"ssid": "DTT-A800S-7F2C", "state": "down"},
-                     "home": {"configured": true, "connected": true, "ssid": "dtt-lab", "ip": "10.85.62.195"}}
+                     "home": {"configured": true, "connected": true, "ssid": "home-wifi", "ip": "192.168.1.50"}}
         }),
         T,
     );
@@ -157,8 +157,8 @@ fn phase1_sections_from_stockbridge() {
         show_password: false,
     });
     assert!(has(&s, "DTT-A800S-7F2C"));
-    assert!(has(&s, "On home Wi-Fi dtt-lab, connected"));
-    assert!(has(&s, "Address 10.85.62.195"));
+    assert!(has(&s, "On home Wi-Fi home-wifi, connected"));
+    assert!(has(&s, "Address 192.168.1.50"));
     assert!(has(&s, "Password hidden"));
 }
 

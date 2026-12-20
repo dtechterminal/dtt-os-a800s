@@ -557,11 +557,11 @@ mod tests {
 
     #[test]
     fn gps_columns() {
-        // Camera log, 13 Dec drive: heading 109.8°, 2618 cm/s = 94.2 km/h.
+        // Stock log line format (synthetic position): heading 109.8°, 2618 cm/s = 94.2 km/h.
         let l = parse_gps_line("1780722632,A,12.971600,77.594600,10980,2618,1.31,2.05,2.60,NO20260606-102649-070189B.mp4,0,0,0").unwrap();
         assert!((l.heading_deg - 109.8).abs() < 1e-9);
         assert!((l.speed_mps * 3.6 - 94.248).abs() < 1e-6);
-        let t = "1797643465,A,12.975500,77.606800,26482,0,1.00,2.08,1.98,NO.mp4,0,0,0\n1797643466,A,12.9";
+        let t = "1797643465,A,12.972100,77.595100,26482,0,1.00,2.08,1.98,NO.mp4,0,0,0\n1797643466,A,12.9";
         let g = last_gps_line(t).unwrap();
         assert_eq!(g.unix, 1_797_643_465);
         assert_eq!(gps_section(Some(&g), 1_797_643_467)["fix"], "2d");
@@ -573,12 +573,12 @@ mod tests {
 
     #[test]
     fn wifi_from_netd_status() {
-        // netd ctl status on the camera, 19 Dec 2026.
-        let st: Value = serde_json::from_str(r#"{"capabilities":{"concurrent_home":true},"home":{"configured":true,"connected":true,"ip":"10.85.62.195","mdns":true,"running":true,"ssid":"dtt-lab"},"hotspot":{"address":"192.168.1.1","bssid":"02:3c:7a:91:7f:2c","generation":1,"port":8080,"security":"wpa2-psk","ssid":"DTT-A800S-7F2C","state":"down"},"id":null,"mode":"home","ok":true,"v":1}"#).unwrap();
+        // netd ctl status shape from the camera, 19 Dec 2026 (synthetic values).
+        let st: Value = serde_json::from_str(r#"{"capabilities":{"concurrent_home":true},"home":{"configured":true,"connected":true,"ip":"192.168.1.50","mdns":true,"running":true,"ssid":"home-wifi"},"hotspot":{"address":"192.168.1.1","bssid":"02:3c:7a:91:7f:2c","generation":1,"port":8080,"security":"wpa2-psk","ssid":"DTT-A800S-7F2C","state":"down"},"id":null,"mode":"home","ok":true,"v":1}"#).unwrap();
         assert_eq!(
             wifi_section(&st, Some(2)),
             json!({"mode":"home","hotspot":{"ssid":"DTT-A800S-7F2C","state":"down"},
-                   "home":{"configured":true,"connected":true,"ssid":"dtt-lab","ip":"10.85.62.195"}})
+                   "home":{"configured":true,"connected":true,"ssid":"home-wifi","ip":"192.168.1.50"}})
         );
         assert_eq!(wifi_section(&json!({"ok":false}), None), json!({}));
     }

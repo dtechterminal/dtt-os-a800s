@@ -41,7 +41,7 @@ fn fake_camera() -> PathBuf {
     w(
         &root,
         "mnt/mmc/GPSData000008.txt",
-        &format!("$V02\n{t},A,12.975500,77.606800,26482,1389,1.00,2.08,1.98,NO.mp4,0,0,0\n"),
+        &format!("$V02\n{t},A,12.972100,77.595100,26482,1389,1.00,2.08,1.98,NO.mp4,0,0,0\n"),
     );
     w(&root, "mnt/mmc/Photo/Front/.keep", "");
     w(
@@ -93,7 +93,7 @@ fn fake_netd(path: PathBuf) {
             let reply = match req["cmd"].as_str() {
                 Some("status") => json!({"v":1,"ok":true,"mode":"home",
                     "hotspot":{"ssid":"DTT-A800S-7F2C","state":"down"},
-                    "home":{"configured":true,"connected":true,"ssid":"dtt-lab","ip":"10.85.62.195"}}),
+                    "home":{"configured":true,"connected":true,"ssid":"home-wifi","ip":"192.168.1.50"}}),
                 Some("hotspot") => json!({"v":1,"ok":true,
                     "hotspot":{"ssid":"DTT-A800S-7F2C","passphrase":"k7m2p-xq4rt-9hnwe-c3vja","state":"down"}}),
                 _ => json!({"v":1,"ok":false}),
@@ -232,7 +232,7 @@ fn feeds_and_commands() {
     let s = n.cmd("subscribe");
     assert_eq!(s["data"]["wifi"]["mode"], "home");
     assert_eq!(s["data"]["wifi"]["hotspot"]["ssid"], "DTT-A800S-7F2C");
-    assert_eq!(s["data"]["wifi"]["home"]["ip"], "10.85.62.195");
+    assert_eq!(s["data"]["wifi"]["home"]["ip"], "192.168.1.50");
     let wd = Conn::open(&sock("netd")).cmd("wifi-details");
     assert_eq!(wd["passphrase"], "k7m2p-xq4rt-9hnwe-c3vja");
 
