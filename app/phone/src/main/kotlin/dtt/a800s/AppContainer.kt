@@ -21,7 +21,9 @@ import dtt.a800s.data.AssetFrameSource
 import dtt.a800s.data.KeystorePairingStore
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.diag.AndroidReportSource
 import dtt.a800s.diag.ProfileStore
+import dtt.a800s.diag.ReportSource
 import dtt.a800s.live.PhoneHeatMonitor
 import dtt.a800s.transfer.ClipDownloadService
 import dtt.a800s.transfer.ClipTransferRunner
@@ -101,6 +103,9 @@ class AppContainer(context: Context) {
     val trips = TripsRepository(repository, connection, scope, fakeCamera?.data?.places ?: emptyList())
 
     val files = DeviceFiles(app)
+
+    /** Settings › System › Report a problem (docs/DIAGNOSTICS.md). */
+    val reports: ReportSource = AndroidReportSource(app, repository, connectionManager, prefs, files)
 
     /**
      * Clip downloads (Save, Save to gallery, Share). On Android 14+ a Save runs in

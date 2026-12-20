@@ -373,6 +373,14 @@ what it did before. The pure rules are unit-tested; nothing here has run on a ph
   `dtt.handoff.route` (`live` or `clip`) and `dtt.handoff.clip` (the clip id, checked against
   `<Category>/<name>`); no web fallback. It opens that screen only if that phone is paired with a
   camera, otherwise pairing. A crafted launch can only open a screen the app shows anyway.
+- **Report a problem** (docs/DIAGNOSTICS.md). Both packages log info, warnings, errors and crashes
+  to their own `files/logs/app-0.log` (`diag/AppLog.kt`, a bounded queue and a background
+  writer, rotated at 256 KiB). System › Diagnostics › **Report a problem** collects this log,
+  the live package's (its `LogProvider`, signature permission), this process's logcat, exit
+  reasons, versions and the camera's bundle (`GET /api/v1/diagnostics`), redacts it all with
+  dtt-core's rules (`CoreRedaction`), shows every file, then opens the GitHub issue form
+  prefilled (`IssueReport`) and saves or shares the zip (`ProblemReport`, `DiagReport`). The
+  issue is public; the screen says so. Nothing is uploaded by the app.
 
 ## Maps
 

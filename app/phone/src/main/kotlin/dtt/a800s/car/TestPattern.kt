@@ -5,8 +5,8 @@ import android.graphics.Paint
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
-import android.util.Log
 import android.view.Surface
+import dtt.a800s.diag.AppLog
 
 /**
  * A frame-rate test source for the car surface (debug builds only; see [CarRearViewScreen]).
@@ -44,7 +44,7 @@ class TestPattern(private val fps: Int) {
         frame = 0
         windowStart = startNs
         windowFrames = 0
-        Log.i(TAG, "test pattern $fps fps on ${w}x$h")
+        AppLog.i(TAG, "test pattern $fps fps on ${w}x$h")
         tick()
     }
 
@@ -68,7 +68,7 @@ class TestPattern(private val fps: Int) {
         val now = SystemClock.elapsedRealtimeNanos()
         if (now - windowStart >= 1_000_000_000L) {
             produced = windowFrames * 1e9f / (now - windowStart)
-            Log.i(TAG, "produced %.1f fps (frame %d)".format(produced, frame))
+            AppLog.i(TAG, "produced %.1f fps (frame %d)".format(produced, frame))
             windowStart = now
             windowFrames = 0
         }
@@ -83,7 +83,7 @@ class TestPattern(private val fps: Int) {
         val c = try {
             s.lockHardwareCanvas()
         } catch (e: Exception) {
-            Log.w(TAG, "lock failed: ${e.message}")
+            AppLog.w(TAG, "lock failed: ${e.message}")
             surface = null
             return
         }

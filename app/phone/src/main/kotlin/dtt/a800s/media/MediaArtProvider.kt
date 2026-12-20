@@ -8,7 +8,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.ParcelFileDescriptor
 import android.os.Process
-import android.util.Log
+import dtt.a800s.diag.AppLog
 import java.io.FileNotFoundException
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -32,7 +32,7 @@ class MediaArtProvider : ContentProvider() {
         if (mode != "r") throw SecurityException("read only")
         val caller = callingPackage
         if (!ArtAccess.allowed(caller, Binder.getCallingUid(), Process.myUid(), context?.packageName)) {
-            Log.w(TAG, "refused artwork to ${caller ?: "uid " + Binder.getCallingUid()}")
+            AppLog.w(TAG, "refused artwork to ${caller ?: "uid " + Binder.getCallingUid()}")
             throw SecurityException("not for ${caller ?: "an unidentified caller"}")
         }
         val bytes = ArtStore.get(uri) ?: throw FileNotFoundException(uri.toString())

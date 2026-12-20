@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
@@ -16,6 +15,7 @@ import androidx.lifecycle.lifecycleScope
 import dtt.a800s.DttApp
 import dtt.a800s.camera.CameraState
 import dtt.a800s.camera.Feature
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -118,7 +118,7 @@ class CameraConnectionService : LifecycleService() {
             true
         } catch (e: IllegalStateException) {
             if (Build.VERSION.SDK_INT >= 31 && e is ForegroundServiceStartNotAllowedException) {
-                Log.w(TAG, "background start refused for trigger $trigger")
+                AppLog.w(TAG, "background start refused for trigger $trigger")
                 false
             } else {
                 throw e

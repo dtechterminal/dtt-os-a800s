@@ -10,7 +10,6 @@ import android.hardware.display.VirtualDisplay
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.SurfaceHolder
@@ -23,6 +22,7 @@ import androidx.car.app.CarContext
 import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
 import androidx.core.content.edit
+import dtt.a800s.diag.AppLog
 import dtt.a800s.live.LiveDiagnostics
 import dtt.a800s.live.LivePlayer
 import dtt.a800s.live.SurfaceJank
@@ -115,7 +115,7 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
         // starts at its full width instead of growing once the host hides its buttons.
         geometryKey = "widest_${surfaceContainer.width}x${surfaceContainer.height}@${surfaceContainer.dpi}"
         widestRight = prefs.getInt(geometryKey, 0)
-        Log.i(TAG, "car surface ${surfaceContainer.width}x${surfaceContainer.height} @${surfaceContainer.dpi} dpi")
+        AppLog.i(TAG, "car surface ${surfaceContainer.width}x${surfaceContainer.height} @${surfaceContainer.dpi} dpi")
         val vd = carContext.getSystemService(DisplayManager::class.java).createVirtualDisplay(
             "dtt-rear-view", surfaceContainer.width, surfaceContainer.height, surfaceContainer.dpi, surface, 0,
         ) ?: return
@@ -183,7 +183,7 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
 
     override fun onVisibleAreaChanged(visibleArea: Rect) {
         if (visibleArea.isEmpty) return
-        Log.d(TAG, "visible area $visibleArea")
+        AppLog.d(TAG, "visible area $visibleArea")
         this.visibleArea = Rect(visibleArea)
         if (visibleArea.right > widestRight) {
             widestRight = visibleArea.right
@@ -193,13 +193,13 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
     }
 
     override fun onStableAreaChanged(stableArea: Rect) {
-        Log.d(TAG, "stable area $stableArea")
+        AppLog.d(TAG, "stable area $stableArea")
     }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) = tearDown()
 
     override fun onClick(x: Float, y: Float) {
-        Log.d(TAG, "surface tap $x,$y")
+        AppLog.d(TAG, "surface tap $x,$y")
         onTap?.invoke()
     }
 
@@ -263,7 +263,7 @@ class CarVideoSurface(private val carContext: CarContext) : SurfaceCallback {
                 topMargin = box.top
             }
         }
-        Log.d(TAG, "video ${videoW}x$videoH in $area${if (fullScreen) " full screen" else ""} → $box")
+        AppLog.d(TAG, "video ${videoW}x$videoH in $area${if (fullScreen) " full screen" else ""} → $box")
     }
 
     private fun endJankSession() {

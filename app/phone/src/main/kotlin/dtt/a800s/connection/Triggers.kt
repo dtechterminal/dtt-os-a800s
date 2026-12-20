@@ -9,11 +9,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
 import androidx.car.app.connection.CarConnection
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Observer
 import dtt.a800s.DttApp
+import dtt.a800s.diag.AppLog
 
 /**
  * Car Bluetooth trigger (UI-6, on by default). Not yet run in a car.
@@ -131,7 +131,7 @@ internal fun startFromCarTrigger(context: Context, trigger: String) {
             Notifications.ID_TAP_TO_CONNECT,
             Notifications.tapToConnect(context, session.paired.value?.name ?: "A800S"),
         )
-        TriggerFallback.Action.LOG_ONLY -> Log.w(TAG, "$trigger: background start refused and notifications are off")
+        TriggerFallback.Action.LOG_ONLY -> AppLog.w(TAG, "$trigger: background start refused and notifications are off")
         TriggerFallback.Action.NOTHING -> Unit
     }
 }

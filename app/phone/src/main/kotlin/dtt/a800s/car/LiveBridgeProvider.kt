@@ -7,13 +7,13 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
-import android.util.Log
 import dtt.a800s.DttApp
 import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.LiveFrame
 import dtt.a800s.connection.CameraConnectionService
 import dtt.a800s.connection.Want
+import dtt.a800s.diag.AppLog
 import dtt.a800s.live.LiveFrameSink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +61,7 @@ class LiveBridgeProvider : ContentProvider() {
             pipe.close()
             hold(false)
         }
-        Log.i(TAG, "open $path by ${callingPackage}")
+        AppLog.i(TAG, "open $path by ${callingPackage}")
         return read
     }
 

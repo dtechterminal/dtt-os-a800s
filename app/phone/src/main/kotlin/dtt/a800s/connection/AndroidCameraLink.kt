@@ -21,12 +21,12 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import dtt.a800s.camera.HotspotSecurity
 import dtt.a800s.camera.logic.PairingRules
 import dtt.a800s.data.CarDevice
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -80,7 +80,7 @@ class AndroidCameraLink(
         }
         ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
-                radioState.value = readRadio(intent).also { if (it != radioState.value) Log.i(TAG, "radio $it") }
+                radioState.value = readRadio(intent).also { if (it != radioState.value) AppLog.i(TAG, "radio $it") }
             }
         }, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
@@ -105,7 +105,7 @@ class AndroidCameraLink(
                 if (!PairingRules.isPinnableBssid(target.bssid)) throw LinkException(LinkException.Reason.BAD_DEVICE, "BSSID ${target.bssid} cannot be pinned.")
                 // CDM would add another association for the same camera (A31): reuse the one held.
                 CdmAssociations.reusable(associations(), target)?.let { held ->
-                    Log.i(TAG, "reusing association ${held.id}")
+                    AppLog.i(TAG, "reusing association ${held.id}")
                     return held.copy(ssid = held.ssid.ifEmpty { target.ssid }, reused = true)
                 }
                 val b = WifiDeviceFilter.Builder().setNamePattern(Pattern.compile(PairingRules.exactSsidPattern(target.ssid)))
@@ -196,7 +196,7 @@ class AndroidCameraLink(
         }
         val handle = network.networkHandle
         synchronized(active) { active[handle] = cb }
-        Log.i(TAG, "link up: net $network handle=$handle")
+        AppLog.i(TAG, "link up: net $network handle=$handle")
         return object : JoinedLink {
             override val networkHandle = handle
             override val lost: StateFlow<Boolean> = lost
@@ -211,12 +211,12 @@ class AndroidCameraLink(
             // only. WifiNetworkSpecifier has no getters, and the copy reported back may be a
             // redacted one, so a mismatch is logged rather than ignored.
             val f = JoinFailure.fromStatus(status)
-            Log.i(TAG, "join failed: $f ($status)" + if (failed == specifier) "" else " (reported for an unequal specifier)")
+            AppLog.i(TAG, "join failed: $f ($status)" + if (failed == specifier) "" else " (reported for an unequal specifier)")
             val reason = if (f == JoinFailure.USER_REJECT) LinkException.Reason.CANCELLED else LinkException.Reason.UNAVAILABLE
             available.completeExceptionally(LinkException(reason, JoinFailureWords.message(f), f))
         }
         return runCatching { w.addLocalOnlyConnectionFailureListener(context.mainExecutor, listener); listener }
-            .onFailure { Log.w(TAG, "no failure listener: ${it.message}") }
+            .onFailure { AppLog.w(TAG, "no failure listener: ${it.message}") }
             .getOrNull()
     }
 
@@ -276,7 +276,7 @@ class AndroidCameraLink(
                 @Suppress("DEPRECATION") c.disassociate(association.bssid)
             }
         }
-        Log.i(TAG, "removed association ${association.id}")
+        AppLog.i(TAG, "removed association ${association.id}")
     }
 
     private companion object {

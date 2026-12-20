@@ -76,7 +76,7 @@ class CarTemplates(private val icon: (CarIconId) -> CarIcon) {
             val strip = ActionStrip.Builder().addAction(Action.PAN).build()
             // With a pan listener the host brings the buttons back on a tap after hiding them.
             // The app never pans: the listener only logs.
-            t.setMapController(MapController.Builder().setMapActionStrip(strip).setPanModeListener { android.util.Log.d("DttLive", "pan mode $it") }.build())
+            t.setMapController(MapController.Builder().setMapActionStrip(strip).setPanModeListener { dtt.a800s.diag.AppLog.d("DttLive", "pan mode $it") }.build())
         }
         return t.build()
     }

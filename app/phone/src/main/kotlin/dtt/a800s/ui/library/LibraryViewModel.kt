@@ -12,6 +12,7 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.diag.AppLog
 import dtt.a800s.transfer.ClipTransfers
 import dtt.a800s.transfer.Destination
 import dtt.a800s.transfer.TransferItem
@@ -188,6 +189,7 @@ class LibraryViewModel(
                 _ui.update { it.copy(listedAt = null) }
                 regroup()
             } catch (e: CameraApiException) {
+                AppLog.w("DttLibrary", "clip list: ${e.message}")
                 // Lost the link meanwhile: the offline note says so; an error code would only add noise.
                 val connected = session.connection.value is ConnectionState.Connected
                 _ui.update { it.copy(loading = false, error = if (connected) "Couldn't load clips (${e.code})" else null) }
@@ -275,6 +277,7 @@ class LibraryViewModel(
                 }
                 regroup()
             } catch (e: CameraApiException) {
+                AppLog.w("DttLibrary", "delete: ${e.message}")
                 _ui.update { it.copy(error = "Delete failed (${e.code})") }
             }
         }

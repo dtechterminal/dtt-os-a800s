@@ -3,7 +3,6 @@ package dtt.a800s.diag
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
-import android.util.Log
 
 /** Why an earlier run of the app ended (`ApplicationExitInfo`, Android 11), as System › Diagnostics shows it. */
 data class ExitRecord(
@@ -65,7 +64,7 @@ object ExitReasons {
         val list = try {
             am.getHistoricalProcessExitReasons(context.packageName, 0, max)
         } catch (e: RuntimeException) {
-            Log.w(TAG, "exit reasons unavailable", e)
+            AppLog.w(TAG, "exit reasons unavailable", e)
             return emptyList()
         }
         return list.map {
@@ -79,7 +78,7 @@ object ExitReasons {
     fun log(records: List<ExitRecord>) {
         if (records.isEmpty()) return
         records.forEach {
-            Log.i(TAG, "earlier exit ${java.time.Instant.ofEpochMilli(it.atMs)}: ${it.label} (reason ${it.reason}${it.description?.let { d -> ", \"$d\"" } ?: ""}), pss ${it.pssKb} kB, rss ${it.rssKb} kB, ${it.processName}")
+            AppLog.i(TAG, "earlier exit ${java.time.Instant.ofEpochMilli(it.atMs)}: ${it.label} (reason ${it.reason}${it.description?.let { d -> ", \"$d\"" } ?: ""}), pss ${it.pssKb} kB, rss ${it.rssKb} kB, ${it.processName}")
         }
     }
 

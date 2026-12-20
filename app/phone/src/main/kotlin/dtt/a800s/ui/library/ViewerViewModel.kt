@@ -15,6 +15,7 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.diag.AppLog
 import dtt.a800s.transfer.ClipTransfers
 import dtt.a800s.transfer.Destination
 import dtt.a800s.transfer.TransferItem
@@ -109,6 +110,7 @@ class ViewerViewModel(
                 val r = found.files.firstOrNull { it.camera == CameraSide.REAR && it.thumb }?.let { repo.thumbnail(it.path) }
                 _ui.update { it.copy(front = f, rear = r) }
             } catch (e: CameraApiException) {
+                AppLog.w("DttLibrary", "viewer load: ${e.message}")
                 _ui.update { it.copy(message = "Couldn't load the clip (${e.code})") }
             }
         }
@@ -181,6 +183,7 @@ class ViewerViewModel(
                 if (pack.allVerified) _share.tryEmit(listOf(file) to "application/zip")
                 else _ui.update { it.copy(message = "Verification failed: the pack was not shared") }
             } catch (e: CameraApiException) {
+                AppLog.w("DttLibrary", "incident pack: ${e.message}")
                 _ui.update { it.copy(busy = null, message = "Incident pack failed (${e.code})") }
             }
         }
@@ -200,6 +203,7 @@ class ViewerViewModel(
                     _ui.update { it.copy(message = r.failed[c.id]?.message ?: "Couldn't unlock") }
                 }
             } catch (e: CameraApiException) {
+                AppLog.w("DttLibrary", "unlock: ${e.message}")
                 _ui.update { it.copy(message = "Couldn't unlock (${e.code})") }
             }
         }
@@ -213,6 +217,7 @@ class ViewerViewModel(
                 repo.markMoment(at = at)
                 _ui.update { it.copy(message = "Locking this clip, front and rear") }
             } catch (e: CameraApiException) {
+                AppLog.w("DttLibrary", "lock: ${e.message}")
                 _ui.update { it.copy(message = "Couldn't lock (${e.code})") }
             }
         }

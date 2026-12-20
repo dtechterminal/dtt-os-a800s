@@ -1,6 +1,5 @@
 package dtt.a800s.update
 
-import android.util.Log
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraRepository
@@ -12,6 +11,7 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.LinkProgress
 import dtt.a800s.connection.LinkTone
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -132,7 +132,7 @@ class Updates(
 
     private fun edit(f: (UpdateRecord) -> UpdateRecord): UpdateRecord = synchronized(_record) {
         val r = f(_record.value)
-        if (r != _record.value) { _record.value = r; runCatching { store.save(r) }.onFailure { Log.w(TAG, "state not saved", it) } }
+        if (r != _record.value) { _record.value = r; runCatching { store.save(r) }.onFailure { AppLog.w(TAG, "state not saved", it) } }
         r
     }
 
@@ -160,7 +160,7 @@ class Updates(
             failures = after.failures, index = after.index, ignoredReason = after.ignoredReason) }
         _progress.update { it.copy(note = note?.let { n -> if (skipped) "Not checked: $n" else "Left out of the release: $n" }) }
         if (!skipped) {
-            if (after.lastOutcome == UpdateRecord.Outcome.FAILED) Log.i(TAG, "check failed: ${checker.lastFailure}")
+            if (after.lastOutcome == UpdateRecord.Outcome.FAILED) AppLog.i(TAG, "check failed: ${checker.lastFailure}")
             reconcile()
         }
         val d = download(userInitiated)
@@ -275,7 +275,7 @@ class Updates(
         when (val c = CertCheck.check(appSide.inspect(file), appSide.installedCert(a.packageName), a)) {
             CertCheck.Result.Ok -> editApp(a.packageName) { it.copy(stage = AppJob.Stage.READY, detail = null) }
             is CertCheck.Result.Refused -> {
-                Log.w(TAG, "refused ${a.asset}: ${c.reason}")
+                AppLog.w(TAG, "refused ${a.asset}: ${c.reason}")
                 file.delete()
                 editApp(a.packageName) { it.copy(stage = AppJob.Stage.FAILED, detail = c.reason) }
                 notifier.appFailed(label(a), c.reason)
@@ -315,7 +315,7 @@ class Updates(
                 appSide.install(f, j.release)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Log.w(TAG, "install session failed", e)
+                AppLog.w(TAG, "install session failed", e)
                 editApp(j.release.packageName) { it.copy(stage = AppJob.Stage.READY, detail = "Couldn't start the install (${e.javaClass.simpleName})") }
             }
         }

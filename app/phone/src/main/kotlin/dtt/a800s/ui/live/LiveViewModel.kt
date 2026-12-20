@@ -12,6 +12,7 @@ import dtt.a800s.camera.Still
 import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.connection.CameraSession
+import dtt.a800s.diag.AppLog
 import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
@@ -38,7 +39,6 @@ import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-import android.util.Log
 import dtt.a800s.camera.Feature
 import dtt.a800s.live.DecodeMode
 import dtt.a800s.live.PhoneHeatReading
@@ -136,7 +136,7 @@ class LiveViewModel(
             foreground.flatMapLatest { if (it) phoneHeat else emptyFlow() }.collect { r ->
                 val before = thermal.mode
                 val mode = thermal.onReading(r)
-                if (mode != before) Log.i(TAG, "phone heat: status ${r.status}, headroom ${r.headroom} → live view $mode")
+                if (mode != before) AppLog.i(TAG, "phone heat: status ${r.status}, headroom ${r.headroom} → live view $mode")
                 heatMode.value = mode
             }
         }

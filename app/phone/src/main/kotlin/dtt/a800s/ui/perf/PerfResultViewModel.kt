@@ -13,6 +13,7 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -110,6 +111,7 @@ class PerfResultViewModel(
             val d = repo.performanceResult(id, MAX_POINTS)
             state.update { it.copy(detail = d, loading = false, error = null) }
         } catch (e: CameraApiException) {
+            AppLog.w("DttPerf", "result: ${e.message}")
             state.update { it.copy(loading = false, error = if (e.code == "not_found") "This result is no longer on the camera." else PerfMath.errorText(e.code)) }
         }
     }
@@ -140,6 +142,7 @@ class PerfResultViewModel(
             try {
                 block()
             } catch (e: CameraApiException) {
+                AppLog.w("DttPerf", "result action: ${e.message}")
                 _messages.tryEmit(PerfMath.errorText(e.code))
             } finally {
                 state.update { it.copy(busy = false) }

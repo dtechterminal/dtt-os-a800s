@@ -1,8 +1,8 @@
 package dtt.a800s.speedcam
 
-import android.util.Log
 import dtt.a800s.camera.SpeedcamLimits
 import dtt.a800s.camera.SpeedcamSource
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -230,7 +230,7 @@ class NetbusRefresher(
                 sources = built.sources.map { StoredSource(it.name, it.licence, it.attribution, it.updated) },
                 lastCheckMs = now,
             )
-            Log.i(TAG, "netbus: ${built.cameras.size} cameras ($version); ${built.others} other${if (st.includeOther) "" else " left out"}, ${built.suppressed} superseded, ${built.duplicates} duplicates, ${built.skipped} unreadable")
+            AppLog.i(TAG, "netbus: ${built.cameras.size} cameras ($version); ${built.others} other${if (st.includeOther) "" else " left out"}, ${built.suppressed} superseded, ${built.duplicates} duplicates, ${built.skipped} unreadable")
             return succeeded(next, now, if (changed) RefreshOutcome.Updated(version, built.cameras.size) else RefreshOutcome.Unchanged)
         } finally {
             parts.values.forEach { it.delete() }
@@ -299,7 +299,7 @@ class NetbusRefresher(
         val st = _state.value
         val failures = st.failures + 1
         val retryAt = now + NetbusPolicy.backoffMs(failures, retryAfterS)
-        Log.w(TAG, "netbus check failed ($failures in a row): $message")
+        AppLog.w(TAG, "netbus check failed ($failures in a row): $message")
         save(st.copy(lastCheckMs = now, failures = failures, nextAttemptMs = retryAt, lastError = message))
         return RefreshOutcome.Failed(message, retryAt)
     }

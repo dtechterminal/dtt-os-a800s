@@ -7,9 +7,9 @@ import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
-import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.navigation3.runtime.NavKey
+import dtt.a800s.diag.AppLog
 
 /** What another of the owner's Android 17 devices opens when the owner hands this screen off. */
 sealed interface HandoffTarget {
@@ -88,7 +88,7 @@ object Handoff {
                     activity.setHandoffEnabled(true, HandoffActivityParams.Builder().setAllowHandoffWithoutPackageInstalled(false).build())
                 }
             } catch (e: RuntimeException) {
-                Log.w("DttHandoff", "Handoff unavailable", e)
+                AppLog.w("DttHandoff", "Handoff unavailable", e)
             }
         }
     }

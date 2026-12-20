@@ -4,7 +4,6 @@ import android.app.LocaleManager
 import android.content.Context
 import android.content.res.Resources
 import android.os.Build
-import android.util.Log
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.VoiceStatus
@@ -13,6 +12,7 @@ import dtt.a800s.camera.logic.VoiceChoice
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.data.Prefs
+import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -99,7 +99,7 @@ class VoiceSync(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "voice not updated: ${e.message}")
+            AppLog.w(TAG, "voice not updated: ${e.message}")
             throw e
         } finally {
             _busy.value = false
