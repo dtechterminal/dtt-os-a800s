@@ -7,7 +7,7 @@ goes onto the camera.
 | Stage | How it is emulated | Faithful to | Not covered |
 |---|---|---|---|
 | Flash | One file, 128 MiB SPI-NAND geometry (128 KiB blocks, 2 KiB pages, 64 B OOB), the camera's bad blocks. Built from the Phase 0 backup. | the owner's bytes in every partition, bad-block skipping | ECC, bit flips, SPI-NAND on-die ECC |
-| U-Boot | Host model (`src/uboot.rs`): ENV0 with CRC, the SD update check and script on every power-on, `bootcmd` with the simple parser, `nand read.e/write.e/erase.part`, `fatload`, `bootm` (uImage magic + CRCs). U-Boot's own `setenv PackTime` is applied after the script and never saved, as the owner's camera behaved (an image that left PackTime to U-Boot updated again on every power-on, 19 Dec 2026). | the commands our image and our boot script use; update rules from U-Boot's strings (PHASE0.md §8) | the real U-Boot binary; DC-power check; boot logo; where the real U-Boot applies its `setenv PackTime` |
+| U-Boot | Host model (`src/uboot.rs`): ENV0 with CRC, the SD update check and script on every power-on, `bootcmd` with U-Boot 2015.01's simple parser and its limits (`fwpack::uboot`: a command of 512 bytes or more refused, a `;`-token cut at 511 once expanded; either fails the boot or the SD update, where the camera would boot a cut command line), `nand read.e/write.e/erase.part`, `fatload`, `env export -t -s` / `env import -t`, `bootm` (uImage magic + CRCs; fails on `bootargs` over the 496 bytes 70mai's `bootm` copies, passes the kernel `bootargs` + ` Acc=0 gsnr=0 upd=0`; `initrd=` read with `memparse`). U-Boot's own `setenv PackTime` is applied after the script and never saved, as the owner's camera behaved (an image that left PackTime to U-Boot updated again on every power-on, 19 Dec 2026). | the commands our image and our boot script use; update rules from U-Boot's strings (PHASE0.md §8) | the real U-Boot binary; DC-power check; boot logo; where the real U-Boot applies its `setenv PackTime` |
 | SD card | One raw image (`src/sd.rs`): MBR, one FAT32 partition from 1 MiB, written and read on the host with `fatfs`. It holds `FW_DR2800.bin` and stays in for every power-on. In the guest it is the second virtio disk (`vdb`, `vdb1`), named by `dtt.sdlog=vdb1,vdb` on the command line for the debug image's logger. | the card U-Boot reads, the card Linux mounts vfat | the SD host and its timing; on the camera the SD driver is a stock module loaded by `bringup.sh`, here the disk is there from the start |
 | Kernel | Linux 7.3.9 for QEMU `virt` (Cortex-A7, 2 cores, 160 MiB: about the 110 MiB the camera leaves its userland, since this kernel is larger than the stock one). The stock uImage is checked by `bootm` but cannot run in QEMU (SigmaStar SoC). | the bootargs U-Boot passes, incl. `mtdparts=` and `ubi.mtd=` | the stock 4.9 kernel and its drivers |
 | NAND in Linux | nandsim, patched (`kernel/patches/`): named `nand0`, no ECC (a data-only page program leaves the OOB as it was, as a real chip does), the flash file as backing store with every write durable at once. | partition names and numbers, MTD ioctls, mtdblock, UBI/UBIFS on the real UBI image | — |
@@ -61,12 +61,17 @@ boot:
 
 1. Builds the flash file from the backup.
 2. Makes the SD card (`sd.img`) with the image on it, and runs the SD update.
-   Checks the writes and the environment change, that ENV0 on flash records
-   the image's PackTime, and that CIS, IPL, UBOOT, KEY_CUST, MISC and UBI are
-   byte-identical afterwards.
+   Checks the writes and the environment change (PackTime, the initrd
+   variables and exactly the boot-slot variables the image's mode sets,
+   tools/fwpack README "Boot slots"; `bootargs` and `mtdparts` kept), that
+   ENV0 on flash records the image's PackTime, and that CIS, IPL, UBOOT,
+   KEY_CUST, MISC and UBI are byte-identical afterwards.
 3. Power-on 1, U-Boot: with the card still in, the update check must say
    "current image is updated, return!" (every power-on checks this). Then the
-   stock `bootcmd`, `bootm`, and the initrd window.
+   boot: with an A/B image (`--boot-env ab`, the default) our `bootcmd` boots
+   slot A at once (`dtt.slot=a`, `initrd=` of the exact slot length,
+   `ROOTFS_B` in `mtdparts`); with `--boot-env stock`, 70mai's `bootcmd`.
+   Then `bootm` and the initrd window.
 4. Linux: partitions, mounts, device-node permissions, NAND protection,
    supervisor status, `dtt-updater status`. `/data` and `/pkg` must be bind
    mounts of the UBI volume `dtt` (`/data` noexec, `/pkg` not), and our
@@ -80,7 +85,8 @@ boot:
    fall back (cardv keeps the UART) and leave no link or moved node. If the vendor image
    has `/customer/.dtt/voice/en.dttvoice`, camweb's startup log must name it as
    the built-in pack (by sha256); if not, it must report none.
-5. `dtt-updater arm`.
+5. `dtt-updater arm`. After an A/B image it only checks: slot A matches and
+   every variable is set already, so it must answer `"changed":[]` (no write).
 6. A clean reboot, then power-on 2 (our boot script if armed). `/data` must
    persist. A debug image (`DTT_DEBUG_SDLOG=1`, os/README.md) must have left
    `/dtt-log/boot-1.txt` on the card. It must hold the rcS steps, cardv's own
@@ -129,7 +135,9 @@ plus a logger, the stock `customer.es`), `stock` first runs U-Boot's SD update
 from a card that then stays in. The update must run without `FORCEUPD.txt`,
 write only KERNEL, RECOVERY, rootfs and customer, and save its PackTime. Then
 both power-ons must say "current image is updated, return!", and Linux gets the
-card as `vdb` (`dtt.sdlog=vdb1,vdb`). If the rootfs carries
+card as `vdb` (`dtt.sdlog=vdb1,vdb`). Pack such images with `--boot-env stock`:
+the stock userland is what 70mai's `bootcmd` boots, and the report checks the
+environment against whichever mode the image has. If the rootfs carries
 `etc/init.d/dtt-stocklog`, its `dtt-log/stock-boot-<n>.txt` is read back after
 each boot (sections, fw_printenv PackTime, heartbeat schedule, no passphrases)
 and copied to `sdlog/`. Stock 2.2.31ww reboots the emulated board about 25 s

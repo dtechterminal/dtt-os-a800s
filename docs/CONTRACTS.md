@@ -99,7 +99,7 @@ Names every component and the app agree on. Change them here first. The API that
 | Per-service data | `/data/camweb`, `/data/netd`, `/data/updater` (0700, owned by the service user) | camweb, netd, updater |
 | Service overrides | `/pkg/<a\|b>/bin/<name>` (UBI `dtt` volume, shared with `/data`), run instead of `/usr/bin/<name>` when present | updater, supervisor |
 | Running slot | `dtt.slot=a\|b` on the kernel command line | updater, supervisor |
-| U-Boot variables (ours) | `bootcmd`, `dtt_*` only (`dtt_slot`, `dtt_try`, `dtt_len_a/b`, `dtt_counter`, `dtt_floor`, `dtt_args`, `dtt_boot_a/b`, `dtt_t_*`, `dtt_stock_bootcmd`) | updater |
+| U-Boot variables (ours) | `bootcmd`, `dtt_*` only (`dtt_slot`, `dtt_try`, `dtt_len_a/b`, `dtt_counter`, `dtt_floor`, `dtt_args`, `dtt_a_bootargs`, `dtt_b_bootargs`, `dtt_boot_a/b`, `dtt_t_*`, `dtt_stock_bootcmd`); also `PackTime` (SD install marker). Every command U-Boot runs ≤ 480 bytes, every `dtt_<x>_bootargs` ≤ 496 (`fwpack::uboot`) | updater, tools/fwpack SD script (`src/bootenv.rs`, `dtt_env.es` block, same names and formats; updater/README.md "Every environment variable") |
 | Release identity | `/etc/dtt/release.json` `{"product","version","counter"}` in every image | os, updater |
 
 ## Local services (camera only)

@@ -1148,6 +1148,13 @@ fn shipped_boot_tiers() {
             .any(|w| w == ["-perfd-socket", "/tmp/perfd.sock"])
     );
     assert!(cw.exec.iter().any(|a| a == "-perfd-on-demand"));
+    // Updates (API.md §11) through the updater's socket, started on demand.
+    assert!(
+        cw.exec
+            .windows(2)
+            .any(|w| w == ["-updater-socket", "/run/dtt/updater.sock"])
+    );
+    assert!(cw.exec.iter().any(|a| a == "-updater-on-demand"));
     // The GPS mux is cardv-wrapper's, set up before cardv starts.
     let cv = svc("cardv");
     let dashes = cv.exec.iter().position(|a| a == "--").unwrap();

@@ -33,6 +33,11 @@ pub struct State {
     /// Installed service overrides, by component name.
     #[serde(default)]
     pub services: BTreeMap<String, ServiceRecord>,
+    /// The environment's `PackTime` when this state was last checked against it. Only an
+    /// SD install changes `PackTime` (tools/fwpack), so a different one means slot A was
+    /// rewritten and the boot-slot variables reset (`Updater::boot_check`).
+    #[serde(default)]
+    pub packtime: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

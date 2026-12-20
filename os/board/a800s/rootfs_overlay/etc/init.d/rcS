@@ -94,6 +94,10 @@ step mkdir -p /data/camweb /data/netd /data/updater
 step chown camweb:camweb /data/camweb && step chmod 0700 /data/camweb
 step chown netd:netd /data/netd && step chmod 0700 /data/netd
 step chown updater:updater /data/updater && step chmod 0700 /data/updater
+# Update packages camweb stages when the card is missing or full (API.md §11): camweb writes,
+# dtt-updater (group dtt-update) reads. setgid: new files take the directory's group.
+step mkdir -p /data/update
+step chown camweb:dtt-update /data/update && step chmod 2750 /data/update
 # Speed-camera list, voice pack and settings: camweb writes (0640 files), speedcamd (user
 # speedcam) only reads. setgid: new files take the directory's group.
 step mkdir -p /data/speedcams

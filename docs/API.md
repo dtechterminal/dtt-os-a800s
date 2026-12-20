@@ -772,13 +772,22 @@ The updater design (PLAN §5: Ed25519-signed manifest, anti-rollback counter, zs
   - Response: `{"received_bytes": N}`.
 - **Resume:** `GET /api/v1/update/package/{sha256}` → `{"received_bytes", "size_bytes"}`.
 - **Cancel:** `DELETE /api/v1/update/package/{sha256}`.
-- **Completion.** When `received_bytes == size`, the camera checks the package's SHA-256, the release signature, the product and hardware, and the counter. It then moves to `verified`, or to `failed` with a code: `bad_hash`, `bad_signature`, `rollback`, `wrong_product` or `no_space`.
-- **Install:** `POST /api/v1/update/install {"sha256": "…"}` → 202. Progress arrives as events.
-- **Status:** `GET /api/v1/update` → `{"state": "idle|receiving|verifying|verified|installing|restarting|failed", "current": {"version", "counter"}, "staged": {"version", "sha256"}, "progress_pct", "code"}`.
+- **Staging.** The camera writes the package to its SD card (`/mnt/mmc/.dtt-update/<sha256>.pkg`), or to `/data/update` when there is no card or the card has less free space than the package plus 1 MiB. The first chunk (`offset=0`) checks the space for the whole `size` and removes packages left from earlier uploads; neither place with room gets 507 `no_space` (`details.needed_bytes`).
+- **Completion.** When `received_bytes == size`, the camera checks the package's SHA-256, then the updater (`dtt-updater`, updater/README.md "Socket (for camweb)") checks the release signature, the product and hardware, the counter and, for a slot package, `armed`. It then moves to `verified` (`staged.version` is the manifest's), or to `failed` with a code: `bad_hash`, `bad_signature`, `rollback`, `wrong_product`, `no_space` or `not_armed`, or another of the updater's codes (`bad_manifest`, `delta_base`, `refused`, `busy`, `io`; updater/README.md "Failure codes"), or `updater_unavailable`. A failed package is removed; the client uploads it again.
+- **Armed** (`armed` in the status): whether the camera can install slot packages. Every release package is a slot package (a new userland in the other A/B slot, updater/README.md). It needs the A/B boot script in the camera's U-Boot environment, which a one-time SD-card install of a current `FW_DR2800.bin` puts there (or `dtt-updater arm` on a lab image). While `armed` is `false`:
+  - an upload's first chunk (`offset=0`) gets 409 `not_armed`, before any byte is staged;
+  - `install` gets 409 `not_armed`;
+  - clients read `armed` before uploading and tell the user the camera needs that one-time setup over the card instead of sending the package. A camera that omits the field predates it; clients upload and handle a `not_armed` failure the same way.
+- **Install:** `POST /api/v1/update/install {"sha256": "…"}` → 202. Progress arrives as events: `installing` with `progress_pct` (the updater's), then `restarting` for a slot package (the camera reboots into the new slot and confirms it after 60 s of healthy services; the next `GET /update` after the reboot has the new `current`), or `idle` with the new `current` for a service package. A failure is `failed` with the updater's code.
+- **Status:** `GET /api/v1/update` → `{"state": "idle|receiving|verifying|verified|installing|restarting|failed", "current": {"version", "counter"}, "armed": true|false, "staged": {"version", "sha256"}, "progress_pct", "code"}`. `current` and `armed` are the updater's (`dtt-updater status`, asked at most every 5 s, not while it verifies or installs); `armed` is left out while the updater has not answered.
 - **Refusals:**
   - 503 `heat` at step 2 or higher.
-  - 503 `sd_missing` when the staging location is unavailable.
+  - 503 `sd_missing` when the staging location is unavailable (no card and no `/data` staging).
+  - 507 `no_space` (upload at `offset=0`) when no staging location has room for the package.
+  - 503 `updater_unavailable` (upload at `offset=0`) when the updater does not answer and cannot be started (`Retry-After`).
+  - 409 `busy` for an upload or cancel while a package is verified or installed, or the camera restarts.
   - `install` gets 409 `busy` while an event clip is being written.
+  - 409 `not_armed` (upload at `offset=0`, and `install`) while `armed` is `false`.
   - Uploads are written at low I/O priority, like downloads (§8.4).
 - **Manifest shape**, for the updater to refine:
 

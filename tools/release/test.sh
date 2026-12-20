@@ -2,7 +2,8 @@
 # Local test of the release scripts with throwaway keys (RELEASING.md "Testing the pipeline").
 #
 #   tools/release/test.sh                   # version.sh, check-slot.py, package-camera.sh,
-#                                           # dtt-release release-index, release.json shape
+#                                           # dtt-release release-index, release.json shape,
+#                                           # legal-sources.py and check-sources.py
 #   APK=path/to/phone-live-release-unsigned.apk BUILD_TOOLS=$ANDROID_HOME/build-tools/37.0.0 \
 #       tools/release/test.sh               # also sign-apk.sh with a throwaway lineage
 #
@@ -106,6 +107,42 @@ CERT=$(printf 'c%.0s' $(seq 64))
 	--app "flavor=live,package=dtt.a800s.live,version_code=10200,version_name=1.2.0,cert_sha256=$CERT,file=$T/dist/dtt-a800s-live-1.2.0.apk" \
 	--out "$T/dist/release.json"
 python3 -I "$HERE/check-release-json.py" "$T/dist/release.json" "$T/dist" || die "release.json shape"; ok
+
+# --- corresponding source: legal-sources.py + check-sources.py, synthetic legal-info --------
+L=$T/legal-info
+mkdir -p "$L/sources/busybox-1.38.0" "$L/sources/libnl-3.12.0" "$L/sources/musl-1.2.6" "$L/licenses/busybox-1.38.0"
+cat > "$L/manifest.csv" <<'CSV'
+"PACKAGE","VERSION","LICENSE","LICENSE FILES","SOURCE ARCHIVE","SOURCE SITE","DEPENDENCIES WITH LICENSES"
+"busybox","1.38.0","GPL-2.0, bzip2-1.0.6","LICENSE","busybox-1.38.0.tar.bz2","https://www.busybox.net/downloads",""
+"musl","1.2.6","MIT","COPYRIGHT","musl-1.2.6.tar.gz","http://musl.libc.org/releases",""
+"libnl","3.12.0","LGPL-2.1+","COPYING","libnl-3.12.0.tar.gz","https://github.com/thom311/libnl/releases",""
+CSV
+head -c 5000 /dev/urandom > "$L/sources/busybox-1.38.0/busybox-1.38.0.tar.bz2"
+printf 'sha256 x busybox-1.38.0.tar.bz2\n' > "$L/sources/busybox-1.38.0/busybox.hash"
+head -c 3000 /dev/urandom > "$L/sources/libnl-3.12.0/libnl-3.12.0.tar.gz"
+printf -- '--- a\n+++ b\n' > "$L/sources/libnl-3.12.0/0001-fix.patch"
+head -c 100 /dev/urandom > "$L/sources/musl-1.2.6/musl-1.2.6.tar.gz"
+echo "GPL text" > "$L/licenses/busybox-1.38.0/LICENSE"
+printf 'BR2_HAVE_DOT_CONFIG=y\nBR2_arm=y\n' > "$L/buildroot.config"
+head -c 2000 /dev/urandom > "$T/buildroot-2026.11.tar.xz"
+echo "CONFIG_ASH=y" > "$T/busybox.config"
+src() { SOURCE_DATE_EPOCH=1797760800 python3 -I "$ROOT/os/board/a800s/legal-sources.py" "$L" "$T/buildroot-2026.11.tar.xz" "$ROOT/os" "$@"; }
+src "$T/sources.tar" 1.2.0 --extra busybox.config="$T/busybox.config" >/dev/null || die "legal-sources"; ok
+python3 -I "$HERE/check-sources.py" "$T/sources.tar" "$L/manifest.csv" 1.2.0 >/dev/null || die "check-sources refused a good tar"; ok
+tar -tf "$T/sources.tar" > "$T/sources.lst"
+grep -qx "sources/libnl-3.12.0/0001-fix.patch" "$T/sources.lst" || die "the patches are not in the tar"; ok
+if grep -q "^sources/musl" "$T/sources.lst"; then die "an MIT package's source is in the tar"; fi; ok
+if grep -q "^dtt-os/out/" "$T/sources.lst"; then die "os/out is in the tar"; fi; ok
+grep -qx "configs/busybox.config" "$T/sources.lst" || die "no busybox config"; ok
+src "$T/sources2.tar" 1.2.0 --extra busybox.config="$T/busybox.config" >/dev/null
+cmp -s "$T/sources.tar" "$T/sources2.tar" || die "sources.tar not reproducible"; ok
+if python3 -I "$HERE/check-sources.py" "$T/sources.tar" "$L/manifest.csv" 1.2.1 >/dev/null 2>&1; then die "check-sources: wrong version accepted"; fi; ok
+if python3 -I "$HERE/check-sources.py" "$T/missing.tar" "$L/manifest.csv" 1.2.0 >/dev/null 2>&1; then die "check-sources: no tar accepted"; fi; ok
+# The released image has a GPL package the tar lacks.
+{ cat "$L/manifest.csv"; echo '"mtd","2.3.1","GPL-2.0","COPYING","mtd-utils-2.3.1.tar.bz2","https://infraroot.at/pub/mtd",""'; } > "$T/more.csv"
+if python3 -I "$HERE/check-sources.py" "$T/sources.tar" "$T/more.csv" 1.2.0 >/dev/null 2>&1; then die "check-sources: missing package accepted"; fi; ok
+cp "$T/more.csv" "$L/manifest.csv"
+if src "$T/sources3.tar" 1.2.0 >/dev/null 2>&1; then die "legal-sources: GPL package without source accepted"; fi; ok
 
 # --- sign-apk.sh (optional: needs build-tools and an unsigned APK) --------------------------
 if [ -n "${APK:-}" ] && [ -n "${BUILD_TOOLS:-}" ]; then

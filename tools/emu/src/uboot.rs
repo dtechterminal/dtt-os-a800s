@@ -3,6 +3,16 @@
 //! parser (no hush): `;` lists where a failing command does not stop the list,
 //! `${var}` and `$(var)` expanded when each command runs, single quotes.
 //!
+//! The parser is U-Boot 2015.01's own, with its limits ([`fwpack::uboot`]): a command
+//! string (a script line, or the value `run` executes) of 512 bytes or more is refused
+//! ("Command too long"), and each `;`-token is cut to 511 bytes once expanded. A cut is a
+//! silent truncation on the camera (a kernel command line missing its end); here it is
+//! recorded in [`UBoot::limits`] and [`UBoot::boot`] and [`UBoot::sd_update`] fail on it.
+//! `bootm` fails when `bootargs` are longer than the 496 bytes 70mai's `bootm` copies into
+//! its 516-byte buffer, and passes the kernel `bootargs` with what it appends
+//! (` Acc=0 gsnr=0 upd=0`). `env export -t -s` and `env import -t` are modelled (the A/B
+//! boot script and the SD script use them); `env import -d` and other forms are refused.
+//!
 //! The SD-update rules are the ones U-Boot's strings and the stock images show
 //! (PHASE0.md §8, E1): `FW_DR2800.bin` (env `SdUpgradeImage`), the MD5 trailer
 //! unless `SKIPMD5.txt`, `PackTime` set to the image's. The PackTime rule is
@@ -22,6 +32,8 @@
 use std::collections::HashMap;
 
 use dtt_updater::env::{EnvVars, UbootEnvFile};
+
+use fwpack::uboot as limits;
 
 use crate::mtdparts::{self, Part};
 use crate::nand::{self, Nand};
@@ -118,6 +130,8 @@ pub struct UBoot<'a> {
     pub log: Vec<String>,
     /// Every flash write: `erase KERNEL`, `write KERNEL 0x215217`, `saveenv`.
     pub writes: Vec<String>,
+    /// Every U-Boot length limit hit: a command string refused, a token cut.
+    pub limits: Vec<String>,
 }
 
 fn hexnum(s: &str) -> Result<u64, String> {
@@ -152,6 +166,7 @@ impl<'a> UBoot<'a> {
             loads: HashMap::new(),
             log: Vec::new(),
             writes: Vec::new(),
+            limits: Vec::new(),
         })
     }
 
@@ -222,6 +237,7 @@ impl<'a> UBoot<'a> {
             }
             self.run_list(line, 0, Some((name.as_str(), img)), true)?;
         }
+        self.check_limits()?;
         // U-Boot's own `setenv PackTime %s`, after the script and not saved.
         self.env.insert("PackTime".into(), p.packtime.clone());
         Ok(Update::Done)
@@ -233,25 +249,17 @@ impl<'a> UBoot<'a> {
             self.log.push("no bootcmd: no autoboot".into());
             return Ok(None);
         };
-        self.run_list(&cmd, 0, None, false)
+        let b = self.run_list(&cmd, 0, None, false)?;
+        self.check_limits()?;
+        Ok(b)
     }
 
-    fn expand(&self, s: &str) -> String {
-        let mut out = String::new();
-        let mut quoted = false;
-        let mut it = s.chars().peekable();
-        while let Some(c) = it.next() {
-            match c {
-                '\'' => quoted = !quoted,
-                '$' if !quoted && matches!(it.peek(), Some('{') | Some('(')) => {
-                    let close = if it.next() == Some('{') { '}' } else { ')' };
-                    let name: String = it.by_ref().take_while(|c| *c != close).collect();
-                    out.push_str(self.env.get(&name).map(String::as_str).unwrap_or(""));
-                }
-                _ => out.push(c),
-            }
+    fn check_limits(&self) -> Result<(), String> {
+        if self.limits.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("U-Boot length limits: {}", self.limits.join("; ")))
         }
-        out
     }
 
     /// Runs a `;` list. `strict`: the first failure is an error (update script).
@@ -265,22 +273,18 @@ impl<'a> UBoot<'a> {
         if depth > 16 {
             return Err("run: recursion".into());
         }
-        let mut segs = Vec::new();
-        let (mut cur, mut quoted) = (String::new(), false);
-        for c in line.chars() {
-            if c == '\'' {
-                quoted = !quoted;
-            }
-            if c == ';' && !quoted {
-                segs.push(std::mem::take(&mut cur));
-            } else {
-                cur.push(c);
-            }
+        if line.len() >= limits::CBSIZE {
+            let e = format!("Command too long ({} bytes): {line}", line.len());
+            self.limits.push(e.clone());
+            return Err(e);
         }
-        segs.push(cur);
-        for seg in segs {
-            let cmd = self.expand(seg.trim());
-            let argv: Vec<&str> = cmd.split_whitespace().collect();
+        for seg in limits::tokens(line) {
+            let (cmd, cut) = limits::process_macros(&seg, &|k| self.env.get(k).cloned());
+            if cut {
+                self.limits
+                    .push(format!("token cut to {} bytes: {seg}", limits::CBSIZE - 1));
+            }
+            let argv = limits::parse_line(&cmd);
             if argv.is_empty() {
                 continue;
             }
@@ -319,6 +323,7 @@ impl<'a> UBoot<'a> {
                 Ok(None)
             }
             "saveenv" => self.saveenv().map(|_| None),
+            "env" => self.env_cmd(argv),
             "run" => {
                 for var in &argv[1..] {
                     let body = self
@@ -359,16 +364,33 @@ impl<'a> UBoot<'a> {
                 let size = u32::from_be_bytes([head[12], head[13], head[14], head[15]]) as usize;
                 let img = self.ram.read(addr, uimage::HEADER + size.min(0x1000000));
                 let header = uimage::check(&img).map_err(|e| format!("bootm: {e}"))?;
-                let bootargs = self.env.get("bootargs").cloned().unwrap_or_default();
+                let mut bootargs = self.env.get("bootargs").cloned().unwrap_or_default();
+                // 70mai's SetAccBootArgs/SetGsnrBootArgs: strcpy into 516 bytes, strcat.
+                if bootargs.len() > limits::VENDOR_BOOTARGS_MAX {
+                    let e = format!(
+                        "bootm: bootargs of {} bytes overrun 70mai's 516-byte buffer (at most {})",
+                        bootargs.len(),
+                        limits::VENDOR_BOOTARGS_MAX
+                    );
+                    self.limits.push(e.clone());
+                    return Err(e);
+                }
+                bootargs += limits::VENDOR_APPEND;
                 let mut initrd = Vec::new();
                 let mut initrd_source = String::new();
                 if let Some(v) = bootargs
                     .split_whitespace()
                     .find_map(|t| t.strip_prefix("initrd="))
                 {
-                    let (a, l) = v.split_once(',').ok_or("bootargs initrd= without length")?;
-                    let a = hexnum(a)?;
-                    initrd = self.ram.read(a, hexnum(l)? as usize);
+                    // The kernel's early_initrd: memparse(start) ',' memparse(size).
+                    let bad = || format!("bootargs initrd={v}: not ADDR,SIZE");
+                    let (a, rest) = limits::memparse(v).ok_or_else(bad)?;
+                    let l = rest.strip_prefix(',').ok_or_else(bad)?;
+                    let (l, tail) = limits::memparse(l).ok_or_else(bad)?;
+                    if !tail.is_empty() {
+                        return Err(bad());
+                    }
+                    initrd = self.ram.read(a, l as usize);
                     initrd_source = self.loads.get(&a).cloned().unwrap_or_default();
                 }
                 Ok(Some(Booted {
@@ -381,6 +403,27 @@ impl<'a> UBoot<'a> {
                 }))
             }
             other => Err(format!("Unknown command '{other}'")),
+        }
+    }
+
+    /// `env export -t -s SIZE ADDR VAR…` and `env import -t ADDR SIZE`, the forms our
+    /// scripts use; any other is refused.
+    fn env_cmd(&mut self, argv: &[&str]) -> Result<Option<Booted>, String> {
+        match argv {
+            ["env", "export", "-t", "-s", size, addr, vars @ ..] if !vars.is_empty() => {
+                let (size, addr) = (hexnum(size)? as usize, hexnum(addr)?);
+                let data = limits::export_text(&self.env, vars, size)?;
+                self.ram.write(addr, &data);
+                self.env
+                    .insert("filesize".into(), format!("{:x}", data.len()));
+                Ok(None)
+            }
+            ["env", "import", "-t", addr, size] => {
+                let data = self.ram.read(hexnum(addr)?, hexnum(size)? as usize);
+                limits::import_text(&mut self.env, &data)?;
+                Ok(None)
+            }
+            _ => Err(format!("{}: not modelled (refused)", argv.join(" "))),
         }
     }
 

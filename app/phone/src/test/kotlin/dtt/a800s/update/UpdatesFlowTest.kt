@@ -234,6 +234,53 @@ class UpdatesFlowTest {
     }
 
     @Test
+    fun aCameraThatIsNotArmedIsNotSentThePackageAndSaysWhy() = runTest {
+        val r = Rig(this)
+        r.cam.fake.armed = false
+        r.connect()
+        assertEquals(false, r.updates.progress.value.cameraStatus?.armed, "read from GET /update on connect")
+        r.updates.run(CheckPolicy.Trigger.MANUAL, userInitiated = true)
+        advanceTimeBy(3_000)
+        assertEquals(CameraJob.Stage.DOWNLOADED, r.job?.stage, "downloaded, kept, not sent")
+        assertEquals("not_armed", r.job?.code)
+        assertEquals(0, r.cam.fake.updateReceivedBytes(r.sha), "not a byte uploaded")
+        assertEquals(UpdateState.IDLE, r.cam.fake.updateStatus().state)
+        assertEquals(Updates.SETUP_WORDS, r.updates.progress.value.message)
+        val card = assertNotNull(UpdateCards.home(r.updates.record.value, r.updates.progress.value))
+        assertEquals(Updates.SETUP_TITLE, card.title)
+        assertNull(card.action)
+        assertTrue(card.detail.contains("SD card"))
+        assertEquals(Updates.SETUP_WORDS, UpdateCards.cameraLine(r.job!!, r.updates.record.value, r.updates.progress.value))
+        assertTrue(r.notifier.calls.none { it.startsWith("result") }, "not a failure: ${r.notifier.calls}")
+        assertTrue(File(r.dir, "camera-${r.sha.take(16)}.dttpkg").exists(), "the package waits on the phone")
+        // After the card setup the next connection sends it.
+        r.cam.manager.release(Want.UI)
+        advanceTimeBy(15_000) // past the link's release grace: disconnected
+        r.cam.fake.armed = true
+        r.cam.manager.want(Want.UI)
+        advanceTimeBy(5_000)
+        assertEquals(CameraJob.Stage.READY, r.job?.stage)
+        assertNull(r.job?.code)
+        r.cam.manager.release(Want.UI)
+    }
+
+    @Test
+    fun aCameraWithoutTheArmedFieldThatRefusesNotArmedKeepsThePackage() = runTest {
+        val r = Rig(this)
+        r.cam.fake.armed = false
+        r.cam.fake.reportsArmed = false
+        r.connect()
+        assertNull(r.updates.progress.value.cameraStatus?.armed)
+        r.updates.run(CheckPolicy.Trigger.MANUAL, userInitiated = true)
+        advanceTimeBy(3_000)
+        assertEquals(CameraJob.Stage.DOWNLOADED, r.job?.stage, "not FAILED: it can go after the setup")
+        assertEquals("not_armed", r.job?.code)
+        assertEquals(0, r.cam.fake.updateReceivedBytes(r.sha))
+        assertEquals(Updates.SETUP_TITLE, UpdateCards.home(r.updates.record.value, r.updates.progress.value)?.title)
+        r.cam.manager.release(Want.UI)
+    }
+
+    @Test
     fun noReleasesMeansNothingToDo() = runTest {
         val r = Rig(this)
         r.gh.latestStatus = 404

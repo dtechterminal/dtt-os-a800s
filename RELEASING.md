@@ -30,8 +30,14 @@ signing happens in CI with keys from the repository secrets (D22).
    | `dtt-a800s-full-1.2.0.apk`, `dtt-a800s-live-1.2.0.apk` | `dtt.a800s` and `dtt.a800s.live`, signed with dtt-release and the rotation lineage |
    | `release.json` | the index the app reads ("How the app finds releases") |
    | `dtt-os-1.2.0-slot.img` | the slot image inside the package (for `arm`, SD sets, inspection) |
+   | `dtt-os-1.2.0-sources.tar` | corresponding source of the GPL/LGPL packages in the slot image, licence texts, Buildroot and its configuration, our Buildroot tree, `SOURCES.md` (how to rebuild); about 250 MB. os/README.md "GPL and other copyleft in the image" |
    | `dtt-os-1.2.0-sizes.txt`, `dtt-os-1.2.0-legal-manifest.csv` | image sizes; the Buildroot licence manifest |
    | `SHA256SUMS` | all of the above |
+
+   No release goes out without the source: `tools/release/check-sources.py` checks the tar
+   against the image's `legal-manifest.csv` (every GPL/LGPL package's source archive,
+   `SOURCES.md` for this version, licences, Buildroot, our defconfig, under GitHub's 2 GiB
+   asset limit) in the camera job, the signing job and again before publishing.
 
 A failed run publishes nothing. Fix the cause, delete the tag (`git push origin :v1.2.0`,
 `git tag -d v1.2.0`), and tag again; nothing was released, so the version can be reused.
@@ -41,7 +47,8 @@ A failed run publishes nothing. Fix the cause, delete the tag (`git push origin 
 Actions → release → Run workflow, on `api-core` only (the workflow refuses any other ref, since
 a dry run signs with the real keys), version `0.0.N`. It runs every job with the
 real keys (so it also checks the secrets) and uploads everything as the artifact
-`release-dry-run` instead of publishing (kept 14 days; the signed intermediates 7). Its counter
+`release-dry-run` instead of publishing (kept 14 days; the signed intermediates 7), the
+sources tar included. Its counter
 (N) is below every real release, so a dry-run package can be installed on a lab camera and never
 blocks a real release. Once the repository is public, workflow artifacts can be downloaded by
 anyone signed in to GitHub, so a dry-run package is installable on any camera still below
@@ -49,7 +56,11 @@ counter N (a freshly armed lab camera has counter 0).
 
 ### The `release` environment
 
-The two signing jobs (`camera`, `android`) run in the GitHub environment `release`. In the
+The builds (`camera`: Buildroot in Docker; `android`: Gradle) run without any secret and hand
+their output on as workflow artifacts (`camera-build`, `android-build`). Only the two signing
+jobs (`sign-camera`, `sign-android`) run in the GitHub environment `release`; they build
+`dtt-release` or install build-tools, sign, check, attest and upload the signed sets (`camera`,
+`android`) that the `release` job publishes. In the
 repository settings, give it: deployment branches and tags limited to `api-core` and tags `v*`,
 the owner as required reviewer, and the four signing secrets (`DTT_RELEASE_KEY`,
 `ANDROID_RELEASE_KEYSTORE_B64`, `ANDROID_RELEASE_KEYSTORE_PASS`, `ANDROID_SIGNING_LINEAGE_B64`)
@@ -159,7 +170,8 @@ certificate as its first entry while any debug-signed install is still in use.
 ## Testing the pipeline
 
 ```sh
-tools/release/test.sh            # version scheme, slot checks, package-camera.sh, release.json
+tools/release/test.sh            # version scheme, slot checks, package-camera.sh, release.json,
+                                 # legal-sources.py and check-sources.py (synthetic legal-info)
 APK=app/phone/build/outputs/apk/live/release/phone-live-release-unsigned.apk \
   BUILD_TOOLS=$ANDROID_HOME/build-tools/37.0.0 tools/release/test.sh   # + sign-apk.sh
 cargo test -p dtt-release        # CLI round trip and the release.json shape

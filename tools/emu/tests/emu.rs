@@ -2,6 +2,8 @@
 //! not needed here (`dtt-emu verify` runs it).
 
 use dtt_updater::env::{EnvVars, UbootEnvFile, crc32};
+use dtt_updater::layout::Layout;
+use dtt_updater::slots::{self, BootStatus, Slot};
 use emu::nand::{self, Nand};
 use emu::uboot::{self, SdCard, UBoot, Update};
 use emu::{linux_cmdline, mtdparts};
@@ -149,20 +151,39 @@ fn broken_environment_means_no_autoboot() {
     assert!(u.boot().unwrap().is_none());
 }
 
-fn image(packtime: &str) -> Vec<u8> {
-    let kernel = uimage(&[1; 3000]);
+/// The stock script's `setenv bootargs` for [`camera_env`]: `$(mtdparts)` expands to
+/// the camera's `mtdparts`, giving the camera's `bootargs`.
+const STOCK_BOOTARGS: &str = "ubi.mtd=UBI,2048 initrd=0x21000000,0x900000 loglevel=0 $(mtdparts)";
+
+fn ab() -> fwpack::bootenv::BootEnv {
+    fwpack::bootenv::BootEnv::Ab {
+        dtt_args: fwpack::bootenv::dtt_args(STOCK_BOOTARGS).unwrap(),
+    }
+}
+
+fn slot_image(n: usize, fill: u8) -> Vec<u8> {
     let mut slot = vec![0x1f, 0x8b, 8, 0];
-    slot.resize(5000, 7);
+    slot.resize(n, fill);
+    slot
+}
+
+fn image_with(packtime: &str, slot: &[u8], boot: &fwpack::bootenv::BootEnv) -> Vec<u8> {
+    let kernel = uimage(&[1; 3000]);
     let mut vendor = b"hsqs".to_vec();
     vendor.resize(9000, 9);
     fwpack::image::pack(&fwpack::image::Inputs {
         kernel: &kernel,
-        slot: &slot,
+        slot,
         vendor: &vendor,
         misc: None,
         packtime,
+        boot,
     })
     .unwrap()
+}
+
+fn image(packtime: &str) -> Vec<u8> {
+    image_with(packtime, &slot_image(5000, 7), &ab())
 }
 
 #[test]
@@ -196,7 +217,9 @@ fn sd_update_writes_only_our_partitions_and_honours_packtime() {
     let u = UBoot::power_on(&f).unwrap();
     assert_eq!(u.env["PackTime"], "20261218000000");
     assert_eq!(u.env["initrd_size"], "1388");
-    assert_eq!(u.env["bootcmd"], STOCK_BOOTCMD);
+    // The boot-slot environment for that slot A (sd_install_* below).
+    assert_eq!(u.env["bootcmd"], dtt_updater::slots::BOOTCMD);
+    assert_eq!(u.env["dtt_len_a"], "0x1388");
     // Same image again: same PackTime, skipped.
     let mut u = UBoot::power_on(&f).unwrap();
     assert_eq!(
@@ -357,4 +380,335 @@ fn mounts_and_service_state_parse() {
     assert_eq!(service_state(st, "camweb"), Some("running"));
     assert_eq!(service_state(st, "cardv"), Some("stopped"));
     assert_eq!(service_state(st, "netd"), None);
+}
+
+// ---------------------------------------------------------------------------
+// The SD install resets the boot-slot environment (fwpack bootenv, updater/README.md
+// "U-Boot environment"): the same variables, names and formats as dtt-updater, run
+// through the U-Boot model.
+
+fn layout() -> Layout {
+    Layout::parse(include_str!(
+        "../../../os/board/a800s/rootfs_overlay/etc/dtt/layout.toml"
+    ))
+    .unwrap()
+}
+
+fn apply(env: &mut EnvVars, changes: &[(String, Option<String>)]) {
+    for (k, v) in changes {
+        match v {
+            Some(v) => env.insert(k.clone(), v.clone()),
+            None => env.remove(k),
+        };
+    }
+}
+
+fn save(f: &Nand, env: &EnvVars) {
+    f.erase_range(uboot::ENV_OFFSET, uboot::ENV_SECTOR).unwrap();
+    f.program(
+        uboot::ENV_OFFSET,
+        &UbootEnvFile::encode(env, uboot::ENV_SIZE).unwrap(),
+    )
+    .unwrap();
+}
+
+fn sd_install(f: &Nand, img: &[u8]) {
+    let mut u = UBoot::power_on(f).unwrap();
+    let r = u.sd_update(&SdCard {
+        files: vec![("FW_DR2800.bin", img)],
+    });
+    assert_eq!(r.unwrap(), Update::Done, "{:?}", u.log);
+}
+
+/// What `dtt-updater arm` writes on this camera for a slot A of `len` bytes, with the
+/// `--mtdparts` updater/README.md gives.
+fn arm_changes(len: u64) -> Vec<(String, Option<String>)> {
+    slots::arm_changes(
+        &layout(),
+        &camera_env(),
+        len,
+        Some(fwpack::bootenv::MTDPARTS),
+        fwpack::bootenv::EXTRA_ARGS,
+    )
+    .unwrap()
+}
+
+/// An armed camera that runs slot B (confirmed), with a trial of A pending and the
+/// anti-rollback counters recorded: the worst state for an SD install.
+fn armed_on_b(f: &Nand) -> EnvVars {
+    let mut env = camera_env();
+    apply(&mut env, &arm_changes(0x3000));
+    let b_args = format!("{} initrd=528M,16k dtt.slot=b", env["dtt_args"]);
+    apply(
+        &mut env,
+        &[
+            ("dtt_slot".into(), Some("b".into())),
+            ("dtt_len_b".into(), Some("0x4000".into())),
+            ("dtt_b_bootargs".into(), Some(b_args)),
+            ("dtt_try".into(), Some("a2".into())),
+            ("dtt_counter".into(), Some("10200".into())),
+            ("dtt_floor".into(), Some("10100".into())),
+        ],
+    );
+    save(f, &env);
+    env
+}
+
+fn assert_boots_slot_a(f: &Nand, slot: &[u8]) -> BootStatus {
+    let mut u = UBoot::power_on(f).unwrap();
+    let b = u
+        .boot()
+        .unwrap()
+        .unwrap_or_else(|| panic!("no boot: {:?}", u.log));
+    assert_eq!(
+        (b.kernel_source.as_str(), b.initrd_source.as_str()),
+        ("KERNEL", "rootfs"),
+        "{:?}",
+        u.log
+    );
+    assert!(b.initrd.starts_with(slot));
+    BootStatus::read(&u.env, &b.bootargs)
+}
+
+/// Every variable `arm` sets has exactly arm's value after an SD install.
+fn assert_env_is_armed_on(env: &EnvVars, len: u64) {
+    for (k, v) in arm_changes(len) {
+        if k == "dtt_stock_bootcmd" {
+            continue; // arm keeps the bootcmd it replaced; the SD script leaves it alone
+        }
+        assert_eq!(env.get(&k), v.as_ref(), "{k}");
+    }
+}
+
+#[test]
+fn sd_install_resets_an_armed_camera_to_slot_a() {
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    let before = armed_on_b(&f);
+    let slot = slot_image(0x5800, 3);
+    sd_install(&f, &image_with("20261220100000", &slot, &ab()));
+    let env = UBoot::power_on(&f).unwrap().env;
+    assert_env_is_armed_on(&env, 0x5800);
+    assert_eq!(env["dtt_len_a"], "0x5800");
+    assert_eq!(env["dtt_slot"], "a");
+    assert!(!env.contains_key("dtt_try"));
+    // Kept: the anti-rollback counters, slot B's length, the stock bootcmd arm saved,
+    // and U-Boot's own bootargs and mtdparts.
+    for k in [
+        "dtt_counter",
+        "dtt_floor",
+        "dtt_len_b",
+        "dtt_b_bootargs",
+        "dtt_stock_bootcmd",
+        "bootargs",
+        "mtdparts",
+    ] {
+        assert_eq!(env.get(k), before.get(k), "{k}");
+    }
+    let st = assert_boots_slot_a(&f, &slot);
+    assert_eq!(
+        st,
+        BootStatus {
+            armed: true,
+            running: Slot::A,
+            confirmed: Slot::A,
+            trial: None
+        }
+    );
+    // The kernel gets exactly the slot (no stale length) and our mtdparts.
+    let mut u = UBoot::power_on(&f).unwrap();
+    let b = u.boot().unwrap().unwrap();
+    assert_eq!(b.initrd.len(), 0x5800);
+    assert!(b.bootargs.contains("dtt.slot=a") && b.bootargs.contains("(ROOTFS_B)"));
+    assert!(
+        b.bootargs
+            .ends_with("initrd=528M,22k dtt.slot=a Acc=0 gsnr=0 upd=0"),
+        "{}",
+        b.bootargs
+    );
+    assert_eq!(slots::running_slot(&b.bootargs), Some(Slot::A));
+}
+
+/// The first install of a stock camera arms it: `arm` afterwards has nothing to change.
+#[test]
+fn sd_install_arms_a_stock_camera_as_arm_would() {
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    let slot = slot_image(0x2800, 5);
+    sd_install(&f, &image_with("20261220100000", &slot, &ab()));
+    let env = UBoot::power_on(&f).unwrap().env;
+    assert_env_is_armed_on(&env, 0x2800);
+    assert!(!env.contains_key("dtt_stock_bootcmd"));
+    let st = assert_boots_slot_a(&f, &slot);
+    assert!(st.armed && st.running == Slot::A && st.trial.is_none());
+}
+
+/// The recovery image (`pack --boot-env stock`) puts 70mai's bootcmd back on an armed
+/// camera: it boots slot A the way it did before it was ever armed, and is not armed.
+#[test]
+fn stock_mode_sd_install_disarms_to_70mais_bootcmd() {
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    armed_on_b(&f);
+    let slot = slot_image(0x3800, 6);
+    sd_install(
+        &f,
+        &image_with("20261220110000", &slot, &fwpack::bootenv::BootEnv::Stock),
+    );
+    let env = UBoot::power_on(&f).unwrap().env;
+    assert_eq!(env["bootcmd"], STOCK_BOOTCMD);
+    assert_eq!(fwpack::bootenv::STOCK_BOOTCMD, STOCK_BOOTCMD);
+    assert_eq!(env["dtt_slot"], "a");
+    assert_eq!(env["dtt_len_a"], "0x3800");
+    assert!(!env.contains_key("dtt_try"));
+    let st = assert_boots_slot_a(&f, &slot);
+    assert_eq!(
+        st,
+        BootStatus {
+            armed: false,
+            running: Slot::A,
+            confirmed: Slot::A,
+            trial: None
+        }
+    );
+}
+
+/// After an SD reset the A/B machinery works as before: a trial of B (what the updater
+/// writes) boots B three times, then U-Boot falls back to slot A.
+#[test]
+fn after_an_sd_reset_a_failed_trial_of_b_falls_back_to_a() {
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    armed_on_b(&f);
+    let a = slot_image(0x2000, 1);
+    sd_install(&f, &image_with("20261220120000", &a, &ab()));
+    // The updater installs slot B and arms the trial (install_slot, one env write).
+    let b = slot_image(0x1800, 2);
+    f.erase_range(0x4EE0000, 0x900000).unwrap();
+    f.write_skip_bad(0x4EE0000, 0x57E0000, &b).unwrap();
+    let mut env = UBoot::power_on(&f).unwrap().env;
+    let trial = slots::trial_changes(&layout(), &env, Slot::B, b.len() as u64).unwrap();
+    apply(&mut env, &trial);
+    save(&f, &env);
+    for left in ["b2", "b1", ""] {
+        let mut u = UBoot::power_on(&f).unwrap();
+        let bt = u.boot().unwrap().unwrap();
+        assert!(bt.bootargs.contains("dtt.slot=b"), "{}", bt.bootargs);
+        assert!(bt.initrd.starts_with(&b));
+        let saved = UBoot::power_on(&f).unwrap().env;
+        assert_eq!(saved.get("dtt_try").map(String::as_str).unwrap_or(""), left);
+        // Never confirmed (no `confirm_changes`): a hang or panic, then the next power-on.
+    }
+    let st = assert_boots_slot_a(&f, &a);
+    assert_eq!(
+        st,
+        BootStatus {
+            armed: true,
+            running: Slot::A,
+            confirmed: Slot::A,
+            trial: None
+        }
+    );
+}
+
+/// The SD install erases all of `customer` in U-Boot's table, slot B included, and boots
+/// slot A first (`dtt_slot=a`), so the stale `dtt_len_b` is only reached if A fails to load.
+#[test]
+fn sd_install_leaves_slot_b_erased_and_slot_a_first() {
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    f.write_skip_bad(0x4EE0000, 0x57E0000, &slot_image(0x4000, 4))
+        .unwrap();
+    armed_on_b(&f);
+    let a = slot_image(0x2000, 1);
+    sd_install(&f, &image_with("20261220130000", &a, &ab()));
+    assert_eq!(f.read(0x4EE0000, 16).unwrap(), [0xFF; 16]);
+    assert_boots_slot_a(&f, &a);
+}
+
+/// The camera's real lengths (a 489-byte `bootargs`, updater/tests/common
+/// `CAMERA_LENGTH_BOOTARGS`): the SD install and every boot path stay within U-Boot's
+/// 512-byte command buffer and 70mai's 516-byte `bootm` buffer.
+#[test]
+fn camera_length_arguments_fit_u_boot() {
+    const ARGS: &str = "ubi.mtd=UBI,2048 rootfstype=ramfs initrd=0x21000000,0x900000 LX_MEM=0x1ffe0000 \
+        vendor_00=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa vendor_01=bbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+        vendor_02=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc \
+        vendor_03=ddddddddddd cma=2M loglevel=3 loglevel=0 $(mtdparts)";
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    let mut env = camera_env();
+    let stock = ARGS.replace("$(mtdparts)", CAMERA);
+    env.insert("bootargs".into(), stock.clone());
+    save(&f, &env);
+    let boot = fwpack::bootenv::BootEnv::Ab {
+        dtt_args: fwpack::bootenv::dtt_args(ARGS).unwrap(),
+    };
+    let a = slot_image(0x4bd000, 1);
+    sd_install(&f, &image_with("20261221100000", &a, &boot));
+    let mut u = UBoot::power_on(&f).unwrap();
+    let b = u.boot().unwrap().unwrap();
+    assert!(u.limits.is_empty(), "{:?}", u.limits);
+    // The kernel gets dtt_a_bootargs (489 bytes) and what 70mai's bootm appends: 508,
+    // the length /proc/cmdline has on stock firmware.
+    assert_eq!(b.bootargs.len(), 508, "{}", b.bootargs);
+    assert_eq!(b.initrd.len(), 0x4bd000);
+    assert!(b.initrd.starts_with(&a));
+    // The trial of B through the updater's own variables, at the largest slot.
+    let mut env = UBoot::power_on(&f).unwrap().env;
+    let big = slot_image(0x8C0000, 2);
+    f.erase_range(0x4EE0000, 0x900000).unwrap();
+    f.write_skip_bad(0x4EE0000, 0x57E0000, &big).unwrap();
+    let trial = slots::trial_changes(&layout(), &env, Slot::B, big.len() as u64).unwrap();
+    apply(&mut env, &trial);
+    save(&f, &env);
+    let mut u = UBoot::power_on(&f).unwrap();
+    let bt = u.boot().unwrap().unwrap();
+    assert!(
+        bt.bootargs.contains("initrd=528M,8960k dtt.slot=b"),
+        "{}",
+        bt.bootargs
+    );
+    assert_eq!(bt.initrd.len(), 0x8C0000);
+}
+
+/// The model fails where the camera would: a token past 511 bytes once expanded (the old
+/// `setenv bootargs ${dtt_args} initrd=… dtt.slot=a`), a `run` of 512 bytes or more, and
+/// `bootargs` longer than 70mai's `bootm` copies.
+#[test]
+fn the_model_enforces_u_boot_s_limits() {
+    let d = tempfile::tempdir().unwrap();
+    let f = flash(d.path());
+    let k = uimage(&[0xAB; 5000]);
+    f.write_skip_bad(0x3C0000, 0x7C0000, &k).unwrap();
+    let long = "x".repeat(460);
+    let boot = "nand read.e 0x22000000 KERNEL 0x240000; bootm 0x22000000";
+    let cases = [
+        (
+            format!("setenv bootargs ${{dtt_args}} initrd=0x21000000,0x8c0000 dtt.slot=a; {boot}"),
+            None,
+        ),
+        (format!("echo {}", "y".repeat(520)), None),
+        (boot.to_string(), Some("z".repeat(497))),
+    ];
+    for (i, (case, bootargs)) in cases.iter().enumerate() {
+        let mut env = camera_env();
+        env.insert("dtt_args".into(), long.clone());
+        env.insert("dtt_x".into(), case.clone());
+        env.insert("bootcmd".into(), "run dtt_x".into());
+        if let Some(b) = bootargs {
+            env.insert("bootargs".into(), b.clone());
+        }
+        save(&f, &env);
+        let mut u = UBoot::power_on(&f).unwrap();
+        let e = u.boot().unwrap_err();
+        assert!(e.contains("U-Boot length limits"), "case {i}: {e}");
+    }
+    // 496 bytes boot.
+    let mut env = camera_env();
+    env.insert("bootargs".into(), "z".repeat(496));
+    env.insert("bootcmd".into(), boot.into());
+    save(&f, &env);
+    let mut u = UBoot::power_on(&f).unwrap();
+    assert!(u.boot().unwrap().is_some(), "{:?}", u.log);
 }

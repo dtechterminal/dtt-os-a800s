@@ -445,6 +445,7 @@ object CoreMapping {
         stagedSha256 = u.staged?.sha256,
         progressPct = u.progressPct?.toInt(),
         code = u.code,
+        armed = u.armed,
     )
 
     // ---- settings (API §10.1) ----

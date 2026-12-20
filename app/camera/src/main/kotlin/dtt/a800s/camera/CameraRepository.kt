@@ -294,6 +294,8 @@ object ErrorCodes {
     const val FILE_IN_USE = "file_in_use"
     const val INVALID_VALUE = "invalid_value"
     const val BUSY = "busy"
+    /** The camera cannot install slot packages until its one-time SD-card setup (API §11 `armed`). */
+    const val NOT_ARMED = "not_armed"
     const val NOT_CONNECTED = "not_connected"
     const val NOT_FOUND = "not_found"
     const val NO_THUMBNAIL = "no_thumbnail"

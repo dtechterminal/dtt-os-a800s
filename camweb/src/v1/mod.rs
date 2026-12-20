@@ -26,6 +26,7 @@ pub mod screen;
 pub mod speedcams;
 pub mod store;
 pub mod update;
+pub mod updater;
 pub mod voice;
 pub mod watermark;
 pub mod ws;
@@ -125,6 +126,8 @@ pub struct V1Config {
     pub display_file: Option<PathBuf>,
     /// Staging directory for update packages (`None`: on the SD card).
     pub update_dir: Option<PathBuf>,
+    /// `dtt-updater serve` (`None`: no updater; mock mode simulates one). See [`update`].
+    pub updater: Option<updater::UpdaterCfg>,
     /// The firmware's built-in voice pack (`/customer/.dtt/voice/en.dttvoice` on the camera;
     /// `None`: there is none, as in mock mode). See [`voice`].
     pub voice_builtin: Option<PathBuf>,
@@ -161,6 +164,7 @@ impl V1Config {
             hotspot_ip: IpAddr::V4(HOTSPOT_IP),
             display_file: None,
             update_dir: None,
+            updater: None,
             voice_builtin: None,
             hotspot: HotspotFlags::default(),
             hotspot_source: None,
@@ -193,6 +197,18 @@ impl V1Config {
         self.recorderd = Some(socket);
         let mut want = self.features.clone();
         want.extend(recorder::FEATURES);
+        self.features = FEATURES_ALL
+            .iter()
+            .copied()
+            .filter(|f| want.contains(f))
+            .collect();
+    }
+
+    /// Updates go to `dtt-updater serve` (adds the `update` feature; API.md §11).
+    pub fn enable_updater(&mut self, cfg: updater::UpdaterCfg) {
+        self.updater = Some(cfg);
+        let mut want = self.features.clone();
+        want.push("update");
         self.features = FEATURES_ALL
             .iter()
             .copied()
@@ -425,7 +441,7 @@ impl V1 {
                 clients,
                 prefs,
                 hub: events::Hub::new(history),
-                update: update::UpdateState::default(),
+                update: update::UpdateState::new(cfg.updater.is_some()),
                 mock: mockrec::MockState::default(),
                 clock_base: None,
                 clock_check: true,

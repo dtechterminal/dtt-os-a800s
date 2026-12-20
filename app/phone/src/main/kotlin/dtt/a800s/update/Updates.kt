@@ -432,6 +432,9 @@ class Updates(
         val c = job.release
         // Already staged and checked on the camera (a phone restart after the upload, or another phone).
         if (st.state == dtt.a800s.camera.UpdateState.VERIFIED && st.stagedSha256.equals(c.sha256, ignoreCase = true)) { ready(); return }
+        // No A/B boot script on the camera yet (API §11 `armed`): it would refuse the package, so
+        // nothing is sent. The package stays on the phone and goes after the card setup.
+        if (st.armed == false) { needsSetup(); return }
         if (job.stage == CameraJob.Stage.READY) {
             // The camera no longer holds it (restarted, or another package replaced it): send it again.
             editCamera { it.copy(stage = CameraJob.Stage.DOWNLOADED, notified = false) }
@@ -444,6 +447,7 @@ class Updates(
             bytes = { file.inputStream() }, minCounter = c.minCounter, file = file)
         uploadJob = scope.launch {
             editCamera { it.copy(stage = CameraJob.Stage.UPLOADING, code = null) }
+            _progress.update { if (it.message == SETUP_WORDS) it.copy(message = null) else it }
             try {
                 repo.uploadUpdate(pkg).collect { p ->
                     val f = p.bytes.toFloat() / (p.totalBytes ?: c.size).coerceAtLeast(1)
@@ -470,8 +474,15 @@ class Updates(
         if (!before.notified || before.stage != CameraJob.Stage.READY) notifier.cameraReady(before.release.version, before.release.scope)
     }
 
+    /** The camera answered `not_armed`: say what to do, keep the package for after the card setup. */
+    private fun needsSetup() {
+        editCamera { if (it.stage == CameraJob.Stage.READY || it.stage == CameraJob.Stage.UPLOADING) it.copy(stage = CameraJob.Stage.DOWNLOADED, code = ErrorCodes.NOT_ARMED) else it.copy(code = ErrorCodes.NOT_ARMED) }
+        _progress.update { it.copy(message = uploadWords(ErrorCodes.NOT_ARMED)) }
+    }
+
     private fun uploadFailed(e: CameraApiException) {
         when (e.code) {
+            ErrorCodes.NOT_ARMED -> needsSetup()
             // The camera refused the package: no point sending it again.
             "bad_hash", "bad_signature", "rollback", "wrong_product", "bad_manifest", "delta_base", "refused" -> {
                 editCamera { it.copy(stage = CameraJob.Stage.FAILED, code = e.code) }
@@ -516,6 +527,7 @@ class Updates(
         } catch (e: CameraApiException) {
             when (e.code) {
                 ErrorCodes.BUSY -> _progress.update { it.copy(message = "The camera is saving an event clip. Try again in a minute.") }
+                ErrorCodes.NOT_ARMED -> needsSetup()
                 ErrorCodes.INVALID_VALUE, ErrorCodes.NOT_FOUND -> {
                     // Nothing verified on the camera any more: send it again.
                     editCamera { it.copy(stage = CameraJob.Stage.DOWNLOADED, notified = false) }
@@ -539,12 +551,17 @@ class Updates(
         /** PackageInstaller.STATUS_FAILURE_ABORTED. */
         const val STATUS_ABORTED = 3
         val RESULT_STAGES = setOf(CameraJob.Stage.DONE, CameraJob.Stage.ROLLED_BACK, CameraJob.Stage.FAILED)
+        const val SETUP_TITLE = "This camera needs a one-time setup over the card"
+        const val SETUP_WORDS = "Before it can take updates from the app, install DTT OS on the camera once from the SD card " +
+            "(FW_DR2800.bin from os.dtechterminal.com/dashcam). The update waits on the phone and goes after that."
 
         fun uploadWords(code: String): String = when (code) {
             ErrorCodes.HEAT -> "The camera is too hot to take the update. It goes when it has cooled."
             "sd_missing" -> "The camera has no SD card to stage the update on."
-            "no_space" -> "The camera's card has no room for the update."
+            "no_space" -> "The camera has no room for the update, on its card or inside."
+            "updater_unavailable" -> "The camera's updater isn't answering. The update goes later."
             ErrorCodes.BUSY -> "The camera is busy. The update goes later."
+            ErrorCodes.NOT_ARMED -> SETUP_WORDS
             else -> "Sending to the camera stopped ($code). It carries on when connected."
         }
     }
