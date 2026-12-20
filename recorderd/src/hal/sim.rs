@@ -13,8 +13,8 @@ use dtt_core::media::Camera;
 
 use super::{
     AccessUnit, AudioCodec, AudioConfig, AudioFrame, AudioSource, Clock, EncoderControl, GpsPort,
-    JpegEncoder, JpegSize, MotionSample, MotionSensor, Pmu, PmuEvent, Space, Storage, StreamId,
-    StreamInfo, VideoLayout, VideoOut, VideoSource,
+    JpegEncoder, JpegSize, MotionSample, MotionSensor, OverlayFrame, Pmu, PmuEvent, Space, Storage,
+    StreamId, StreamInfo, VideoLayout, VideoOut, VideoSource,
 };
 use crate::h265;
 
@@ -792,6 +792,10 @@ pub struct SimEncoderControl {
     pub restarts: Arc<Mutex<Vec<StreamId>>>,
     /// `tune` calls.
     pub tunes: Arc<Mutex<Vec<super::CameraTuning>>>,
+    /// `overlay` frames.
+    pub overlays: Arc<Mutex<Vec<OverlayFrame>>>,
+    /// `overlay_speed` calls.
+    pub speeds: Arc<Mutex<Vec<Option<f64>>>>,
 }
 
 impl EncoderControl for SimEncoderControl {
@@ -811,6 +815,14 @@ impl EncoderControl for SimEncoderControl {
     fn tune(&mut self, t: &super::CameraTuning) -> Vec<(String, String)> {
         self.tunes.lock().expect("tunes").push(*t);
         Vec::new()
+    }
+
+    fn overlay(&mut self, f: &OverlayFrame) {
+        self.overlays.lock().expect("overlays").push(*f);
+    }
+
+    fn overlay_speed(&mut self, speed_mps: Option<f64>) {
+        self.speeds.lock().expect("speeds").push(speed_mps);
     }
 }
 

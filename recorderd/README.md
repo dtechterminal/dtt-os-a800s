@@ -37,10 +37,12 @@ MI device open):
 recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--socket-group G] \
     [--audio-socket /tmp/recorderd-audio.sock [--audio-socket-group G]] [--seconds N] \
     [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none] [--sd-quota-mb N] \
-    [--no-osd] [--perfd-socket /tmp/perfd.sock|none]
+    [--no-osd] [--perfd-socket /tmp/perfd.sock|none] [--osd-format argb4444|i8|i4|i4hi]
                                                           # quota: loop tests in a test folder
 recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic] \
     [--rear-display N]                                    # bench capture of every stream
+recorderd hw-test --osd-load worst|idle [--osd-format F] [--rgn-bench] [--seconds N]
+                                                          # the burn-in's CPU ("Overlay budget")
 recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S] [--seconds N]
 recorderd mi-probe [--sys-init]                           # read-only MI structure check
 recorderd rear-probe [--seconds N] [--i2c BUS[:ADDR]|scan] [--vif]
@@ -63,6 +65,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/slow_card.rs` | CAMERA-ISSUES R20 regression: marks, a gsensor protect and a card that takes 400 ms per write in two windows, with the card writer thread and a small writer budget. No engine input waits for a slow write (slowest under 250 ms against 400 ms writes; well under 100 ms on an idle host); drops are whole GOPs, low-resolution first, counted per stream and reported; every file passes a test-side reference-chain check (a frame follows the previous one or starts a later GOP) and decodes without one ffprobe error; the protected sets' manifests verify and the clean-stop mark is written after the writer drained. |
 | `tests/feed_gop.rs` | R20: an engine that stalls 250 ms of every 300 ms makes the feed threads drop at the queue; what reaches the engine is whole-GOP prefixes per stream, the low-resolution stream drops first, and the per-stream counters match. |
 | `tests/feed_rear_absent.rs` | R20 with R19: a rear camera that is not recorded still reaches the engine (the picture guard counts its bytes), but uses none of the queue budget, makes no other stream drop, and what the queue cannot take of it is not counted as a drop. |
+| `tests/stamp_speed.rs` | The stamp's speed follows every GPS fix: a fix whose speed reads differently on the stamp goes to the backend between the once-a-second frames, a fix that reads the same does not, nor any while not recording or with the speed off. |
 | `tests/encryption.rs` | S7 prototype: round trip, cut files open to a playable prefix, tampering, reordering and record transplant are detected. |
 
 ## Architecture
@@ -783,16 +786,28 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
 - **Font**: Google Sans Flex (OFL, the app's font) and the shell's Google Sans lockup,
   rasterised at build time (`build.rs`, ab_glyph + tiny-skia) into a 192 KB table; digits use
   a fixed advance so the stamp does not jitter. The camera never rasterises a font.
-- **Drawing**: ARGB4444 on the CPU, on an `osd` thread (the engine only posts a frame). It
-  redraws when the text changes (once a second). A region grows to the largest card seen and is
-  recreated only on growth or a settings change. Regions are removed before their channel stops
-  or restarts (CAMERA-ISSUES R5) and come back after; any RGN failure loses the burn-in only.
+- **Drawing**: ARGB4444 on the CPU, on an `osd` thread (the engine only posts a frame). The
+  engine posts a whole frame once a second and, between them, every GPS fix whose speed reads
+  differently on the stamp (`Engine::post_speed`), so the stamp's speed moves at the GNSS rate
+  like the performance card's, with no more delay. Both round the same way
+  (`perfcard::speed_text`, whole numbers) from the same RMC speed of the same receiver, so they
+  agree; the stamp does not take the card's figure (the card can show a test's own unit, and
+  perfd's hop would add a step). Each card is a scene of text items: a change repaints the
+  rectangles of the characters that differ, composed exactly from every item meeting them
+  (pixel-identical to a whole redraw, `stamp_redraws_only_the_line_that_changed`,
+  `copied_digits_match_a_full_draw`), and a character drawn once is copied after that. The
+  speed's cell is "888" wide and the unit sits at a fixed x, so the layout does not move from 0
+  to 299 km/h or in mph. Stamps and card reach MI_RGN through the region's canvas (below), the
+  rectangles placed and mirrored as the region needs; the logo is drawn only when its settings
+  or region change. A region grows to the largest card seen and is recreated only on growth or
+  a settings change. Regions are removed before their channel stops or restarts (CAMERA-ISSUES
+  R5) and come back after; any RGN failure loses the burn-in only.
 - **Targets** use MI_RGN's own module numbering (`types::rgn_mod`: VPE 0, DIVP 1, LDC 2), not
   the system ids used for binds. With the system ids every attach failed with 0xa0032003
   ("Get ch port List fail", CAMERA-ISSUES R10). Confirmed on the camera in run33: all four
   regions attach (front VPE and rear DIVP) and the front clip shows both cards.
-- **To measure on the camera**: that the attach works, the x/y alignment rules (x is kept a
-  multiple of 16, y even), and the CPU cost of a 4K redraw. A G-circle is not built.
+- **To measure on the camera**: the x/y alignment rules (x is kept a multiple of 16, y even),
+  the overlay budget (below) and the indexed formats' picture. A G-circle is not built.
 - **Performance card** (`burnin_performance`, on by default; `src/perfcard.rs`, `osd.rs`
   `PerfPainter`, `rgn.rs`): while a Performance test is armed, waiting or timing, for 10 s
   after its result (even if it is cancelled meanwhile), and while a lap session is open, a
@@ -840,8 +855,75 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
   share one mailbox to the `osd` thread, each slot keeping only its newest value, so neither
   waits for or drops the other. Every 30 s the thread logs the card's draws, their mean time
   and the part of it in MI_RGN, and the longest (`recorderd: performance card: …`); the period
-  starts at the first draw. An RGN error on the card hides it for 10 s (then it tries again)
-  and touches nothing else; recording never waits for the card.
+  starts at the first draw; the stamps log the same (`recorderd: stamp: …`), and both lines say
+  the KB and canvas updates a draw handed to MI_RGN. An RGN error on the card hides it for 10 s
+  (then it tries again) and touches nothing else; recording never waits for the card.
+- **Overlay budget**: every burn-in together (front stamp, logo and card, rear stamp and logo)
+  stays under **2 % of one core: 20 ms of CPU a second**, counting the `osd` and `perf-feed`
+  threads' user and system time (their MI_RGN ioctls run in them) and any work the ioctls hand
+  to kernel threads, in the worst case: both cameras, the speed changing with every fix at
+  10 Hz, a lap card whose clock, delta and speed change with every sample
+  (`hal/sigmastar/osdload.rs`). What each element hands MI_RGN a second there, single canvas
+  buffer (`overlay_budget` test, which bounds these figures in CI):
+
+  | Element | Canvas updates/s | ARGB4444 KB/s | I8 KB/s | I4 KB/s |
+  |---|---|---|---|---|
+  | Front stamp (4K, a digit ≈ 19 KB) | 10 | 245 | 123 | 62 |
+  | Rear stamp (1080p) | 10 | 61 | 30 | 15 |
+  | Performance card (4K: speed, lap clock, delta) | 10 | 467 | 233 | 118 |
+  | Logos, time and position | 0 (ride on a fix) | 0 | 0 | 0 |
+  | **Total** | **30** | **772** | **386** | **195** |
+
+  A double-buffered canvas doubles the bytes (each buffer catches up with the fix before). Idle
+  (parked, stamp only): 2 updates and 5 KB a second. Painting is mostly copying: 8.6 K pixels a
+  second are composed, the rest are characters copied. The CPU of painting and copying, counted
+  under `qemu-arm -cpu cortex-a7` (`tools/bench/osd-insns.sh`): **3.2 M instructions a
+  second** for ARGB4444 (stamps 0.7 M, card 1.0 M, the card's feed 0.2 M, copying and
+  bookkeeping 1.2 M), 5.0 M for I8 and 5.9 M for I4: a character copied from a sprite takes
+  the sprite's palette indices, made once per format, so only composed pixels and I4's
+  alignment pixels are looked up, and I4 packs four indices from one word. At 1.0 GHz and
+  1.0–1.5 cycles an instruction ARGB4444 is 3.2–4.8 ms a second, leaving 15 ms a second for
+  the 30 ioctl pairs and 772 KB; I4 spends about 3 ms more for a quarter of the bytes. Which
+  one fits depends on what MI_RGN
+  costs per update and per byte (its canvas may be uncached, and `UpdateCanvas` may flush the
+  whole region), which only the camera can say. Earlier evidence (20 Dec drive, older code
+  copying whole changed spans): the MI_RGN part of a card draw was 0.9–2.0 ms wall; if that
+  were all CPU, ARGB4444 would not fit and I4 would.
+
+  Faster code was weighed against fewer bytes. recorderd at opt-level 3 instead of the
+  workspace's "z" takes 18 % off ARGB4444 and 16 % off the indexed formats, but makes the
+  camera binary 557 KB larger (1.78 → 2.33 MB, +176 KB compressed with xz -9) in a 9 MiB
+  slot: not taken. No assembly (D3) and no NEON intrinsics either: what is left is libc's
+  memcpy (glibc's is already NEON on the camera), a lookup in a 64 K-entry table (NEON's
+  table lookup reaches 32 bytes) and the I4 packing, now about 1.5 instructions a pixel.
+  Cutting what is touched (dirty characters, sprites, single-copy rows) is what moved the
+  numbers: the worst case started at 7.4 M instructions a second.
+
+  `--osd-format i8|i4|i4hi` writes the stamps and the card into I8 or I4 regions through one
+  palette given to `MI_RGN_Init` (`hal/sigmastar/palette.rs`; I4 is what stock cardv draws
+  its stamps with, format 3 through the canvas). I4's 16 colours keep every solid colour exact
+  and give white and grey text one step of edge; coloured text gets hard edges. `i4hi` puts the
+  left pixel in the high nibble, in case the picture shows pixel pairs swapped. Not yet seen on
+  the camera: the default stays ARGB4444 until it is.
+
+  **On the camera** (lab boot, cardv never ran; about 2.5 minutes a run):
+
+  ```sh
+  for f in argb4444 i4; do /mnt/mmc/dtt-lab/recorderd hw-test --seconds 60 --osd-load worst --osd-format $f --rgn-bench --no-mic --no-jpeg; done 2>/dev/null | grep -E '"(region|cpu_us|load|ms_per_s|total_ms_per_s|pct_of_one_core|under_budget|burn_in_error)"'
+  ```
+
+  `osd_load` per format: `"under_budget": true` with `"pct_of_one_core"` below 2 proves the
+  budget for that format. `pct_of_one_core` is `total_ms_per_s` / 10: the `osd` and
+  `perf-feed` threads' CPU over 60 s of the worst case (from `/proc/self/task/<tid>/stat`,
+  `schedstat` where the kernel keeps it) plus what the kernel threads used beyond a quiet
+  minute without burn-in (`kernel_threads_extra`, which also catches unrelated noise, so it
+  errs high). `--osd-load idle` gives the parked case. `rgn_bench` gives MI_RGN's own cost
+  per format and region size: CPU µs per canvas update writing nothing, a 4K digit and the
+  whole region, and how many buffers the canvas has. `run` logs the threads' share once a
+  minute (`recorderd: burn-in CPU: osd … ms/s, perf-feed … ms/s: … % of one core`). A `perf`
+  binary, if the image ever has one, could cross-check with the A7's PMU (`perf stat -t <tid>`
+  on the `osd` thread); the figures above need nothing but `/proc`. To see I4's picture,
+  record with `run --osd-format i4`.
 - **`run --no-osd`** leaves MI_RGN out entirely (no `MI_RGN_Init`, no regions), whatever the
   burn-in settings: for bench runs in a boot where cardv ran and was stopped.
 - **Never after a killed cardv in the same boot** (CAMERA-ISSUES R8): the first bench run with

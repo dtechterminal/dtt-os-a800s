@@ -7,6 +7,7 @@
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
 //!               [--gsensor /dev/i2c-2|none] [--no-osd] [--perfd-socket PATH|none]
 //!               [--display [--display-rear]] [--ready-file PATH] [--zone-file PATH] [--rtc /dev/rtc0]
+//!               [--osd-format argb4444|i8|i4|i4hi]
 //!               [--lab-restart-front S]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!                                                               (feature `sigmastar`)
@@ -18,7 +19,8 @@
 //! recorderd call --socket PATH '{"op":"status"}' [--out FILE]
 //! recorderd mi-probe [--lib DIR] [--sys-init]      (feature `sigmastar`, read-only)
 //! recorderd hw-test [--seconds N] [--out DIR] [--lib DIR] [--no-iq] [--no-osd] [--no-jpeg]
-//!                   [--no-mic] [--rear-display N]                   (feature `sigmastar`)
+//!                   [--no-mic] [--rear-display N] [--osd-load worst|idle] [--osd-format F]
+//!                   [--rgn-bench]                                   (feature `sigmastar`)
 //! recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S]
 //!                   [--seconds N] [--out DIR] [--lib DIR]           (feature `sigmastar`)
 //! recorderd ab-crops [--in DIR] [--frame N] [--width W] [--height H]   (on the Mac)
@@ -54,6 +56,7 @@ fn usage() -> ExitCode {
                      [--i2c BUS[:ADDR]|scan] [--vif] [--sys-init] [--lib DIR]\n\
          hw-test     (sigmastar builds) bench capture of every stream, cardv stopped:\n\
                      [--seconds N] [--out DIR] [--no-iq] [--rear-display N]\n\
+                     [--osd-load worst|idle] [--osd-format argb4444|i8|i4|i4hi] [--rgn-bench]\n\
          ab-test     (sigmastar builds) picture A/B clips, cardv stopped:\n\
                      [--variants LIST] [--settle S] [--seconds N] [--out DIR]\n\
          ab-crops    side-by-side 100% crops of an ab-test run: [--in DIR] [--frame N]"
@@ -225,6 +228,13 @@ fn main() -> ExitCode {
             }
             // Fault isolation: leave out the burn-in, the JPEG channels, the microphone.
             cfg.osd = !flag("--no-osd");
+            match a.value("--osd-format").map(|v| v.parse()).transpose() {
+                Ok(f) => cfg.osd_format = f.unwrap_or_default(),
+                Err(e) => {
+                    eprintln!("recorderd hw-test: {e}");
+                    return usage();
+                }
+            }
             cfg.front.stills = !flag("--no-jpeg");
             cfg.rear.stills = !flag("--no-jpeg");
             let secs = a
@@ -232,6 +242,13 @@ fn main() -> ExitCode {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(10);
             let out = a.value("--out").unwrap_or_else(|| "/tmp/hw-test".into());
+            let osd_load = match a.value("--osd-load").map(|v| v.parse()).transpose() {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("recorderd hw-test: {e}");
+                    return usage();
+                }
+            };
             recorderd::hal::sigmastar::hwtest::run(
                 cfg,
                 secs,
@@ -240,6 +257,8 @@ fn main() -> ExitCode {
                 a.value("--rear-display")
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0),
+                osd_load,
+                flag("--rgn-bench"),
             )
             .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
         }
@@ -614,6 +633,13 @@ mod camera {
         // The performance card follows perfd's live feed there (`none`: no card).
         if let Some(p) = a.value("--perfd-socket") {
             bcfg.perfd_socket = (p != "none").then(|| p.into());
+        }
+        // --osd-format i8|i4|i4hi: the stamps and the card through a palette, fewer bytes to
+        // MI_RGN (README "Burn-in", the budget).
+        if let Some(f) = a.value("--osd-format") {
+            bcfg.osd_format = f
+                .parse()
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
         }
         // --display: the panel's video layer (G2), for a recorder switch boot where no cardv
         // drives the screen (dtt-recorderd passes it). Bench runs leave the display alone.

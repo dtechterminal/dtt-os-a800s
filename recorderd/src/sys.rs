@@ -285,3 +285,161 @@ pub fn rtc_fields(unix_s: i64) -> [libc::c_int; 9] {
         0,
     ]
 }
+
+/// CPU time of the calling thread, user and system (`CLOCK_THREAD_CPUTIME_ID`), nanoseconds.
+pub fn thread_cpu_ns() -> u64 {
+    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: valid out-pointer.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+/// CPU time of one task (a thread of this process, or a kernel thread), as `/proc` gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskCpu {
+    /// Thread (or process) id.
+    pub tid: u32,
+    /// `comm`: the thread's name (`osd`, `perf-feed`, a kernel thread's own).
+    pub name: String,
+    /// User plus system time, milliseconds (`stat` fields 14 and 15, kernel ticks: 10 ms on
+    /// the camera). System time includes the MI ioctls the thread makes.
+    pub cpu_ms: u64,
+    /// Time on a CPU, nanoseconds (`schedstat`'s first field), where the kernel keeps it:
+    /// finer than the ticks.
+    pub run_ns: Option<u64>,
+}
+
+/// (comm, ppid, utime + stime ticks) from a `/proc/<pid>/stat` line. The name sits in
+/// parentheses and may itself hold spaces and parentheses: it ends at the last `)`.
+pub fn parse_stat(s: &str) -> Option<(String, u32, u64)> {
+    let (open, close) = (s.find('(')?, s.rfind(')')?);
+    let name = s.get(open + 1..close)?.to_owned();
+    // After the name: state (field 3), ppid (4), … utime (14), stime (15).
+    let f: Vec<&str> = s.get(close + 1..)?.split_whitespace().collect();
+    let ppid = f.get(1)?.parse().ok()?;
+    let utime: u64 = f.get(11)?.parse().ok()?;
+    let stime: u64 = f.get(12)?.parse().ok()?;
+    Some((name, ppid, utime + stime))
+}
+
+fn task_cpu(dir: &Path, tid: u32, ms_per_tick: u64) -> Option<(TaskCpu, u32)> {
+    let (name, ppid, ticks) = parse_stat(&std::fs::read_to_string(dir.join("stat")).ok()?)?;
+    let run_ns = std::fs::read_to_string(dir.join("schedstat"))
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse().ok());
+    Some((
+        TaskCpu {
+            tid,
+            name,
+            cpu_ms: ticks * ms_per_tick,
+            run_ns,
+        },
+        ppid,
+    ))
+}
+
+fn ms_per_tick() -> u64 {
+    // SAFETY: plain call.
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if hz > 0 {
+        (1000 / hz as u64).max(1)
+    } else {
+        10
+    }
+}
+
+fn tasks(dir: &Path) -> impl Iterator<Item = (u32, std::path::PathBuf)> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.file_name().to_str()?.parse().ok()?, e.path())))
+}
+
+/// Every thread of this process (`/proc/self/task`); empty where there is no `/proc`.
+pub fn threads() -> Vec<TaskCpu> {
+    let t = ms_per_tick();
+    tasks(Path::new("/proc/self/task"))
+        .filter_map(|(tid, p)| Some(task_cpu(&p, tid, t)?.0))
+        .collect()
+}
+
+/// Every kernel thread (children of `kthreadd`, pid 2): where work an ioctl hands on runs.
+pub fn kernel_threads() -> Vec<TaskCpu> {
+    let t = ms_per_tick();
+    tasks(Path::new("/proc"))
+        .filter_map(|(pid, p)| task_cpu(&p, pid, t))
+        .filter(|(c, ppid)| *ppid == 2 || c.tid == 2)
+        .map(|(c, _)| c)
+        .collect()
+}
+
+/// CPU milliseconds each task of `now` used since `then` (matched by id; a task new since
+/// counts from zero), most first; the finer `schedstat` time where both have it.
+pub fn cpu_since(then: &[TaskCpu], now: &[TaskCpu]) -> Vec<(String, u32, f64)> {
+    let mut v: Vec<(String, u32, f64)> = now
+        .iter()
+        .map(|n| {
+            let t = then.iter().find(|t| t.tid == n.tid);
+            let ms = match (t.and_then(|t| t.run_ns), n.run_ns) {
+                (Some(a), Some(b)) => b.saturating_sub(a) as f64 / 1e6,
+                (None, Some(b)) if t.is_none() => b as f64 / 1e6,
+                _ => n.cpu_ms.saturating_sub(t.map_or(0, |t| t.cpu_ms)) as f64,
+            };
+            (n.name.clone(), n.tid, ms)
+        })
+        .collect();
+    v.sort_by(|a, b| b.2.total_cmp(&a.2));
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stat_names_may_hold_spaces_and_parentheses() {
+        let line = "812 (perf-feed) S 1 811 811 0 -1 4194368 120 0 0 0 37 12 0 0 20 0 9 0 \
+                    5021 41000000 900 4294967295";
+        assert_eq!(parse_stat(line), Some(("perf-feed".into(), 1, 49)));
+        let odd = "77 (a (b) c) R 2 0 0 0 -1 0 0 0 0 0 5 6 0 0";
+        assert_eq!(parse_stat(odd), Some(("a (b) c".into(), 2, 11)));
+        assert_eq!(parse_stat("77 (x) R 2"), None);
+    }
+
+    #[test]
+    fn cpu_since_prefers_schedstat_and_counts_new_tasks_from_zero() {
+        let t = |tid, name: &str, cpu_ms, run_ns| TaskCpu {
+            tid,
+            name: name.into(),
+            cpu_ms,
+            run_ns,
+        };
+        let then = [
+            t(1, "osd", 100, Some(5_000_000)),
+            t(2, "perf-feed", 40, None),
+        ];
+        let now = [
+            t(1, "osd", 120, Some(27_500_000)),
+            t(2, "perf-feed", 70, None),
+            t(3, "new", 10, None),
+        ];
+        assert_eq!(
+            cpu_since(&then, &now),
+            vec![
+                ("perf-feed".into(), 2, 30.0),
+                ("osd".into(), 1, 22.5),
+                ("new".into(), 3, 10.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn this_process_has_threads_where_there_is_proc() {
+        if Path::new("/proc/self/task").exists() {
+            assert!(!threads().is_empty());
+        } else {
+            assert!(threads().is_empty());
+        }
+    }
+}
