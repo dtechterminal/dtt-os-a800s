@@ -1,5 +1,5 @@
 //! Speed cameras (API.md §18, CONTRACTS "Speed cameras"): the list a paired phone pushes, the
-//! voice pack that speaks the alerts, and the three settings. `speedcamd` reads all three
+//! voice pack that speaks the alerts, and the four settings. `speedcamd` reads all three
 //! files; camweb is the only writer.
 //!
 //! - `PUT /api/v1/speedcams` (gzipped `dtt-speedcams` JSON, at most 2 MiB) is gunzipped and
@@ -10,7 +10,8 @@
 //! - `GET /api/v1/speedcams`: the stored file's summary, or 404 `not_found`.
 //! - `PUT /api/v1/speedcams/voice`, `GET /api/v1/speedcams/voice`: a `DTTVOX01` pack with the
 //!   speed-camera clips (`dtt_core::speedcams::VOICE_CLIPS`), stored as `<dir>/voice.dttvoice`.
-//! - Settings `speedcam_alerts`, `speedcam_volume`, `speedcam_types` through
+//! - Settings `speedcam_alerts`, `speedcam_volume`, `speedcam_types`,
+//!   `speedcam_speak_when_speaker_off` through
 //!   `GET`/`PATCH /api/v1/settings`, stored as `<dir>/settings.json`.
 //!
 //! Files are 0640, the directory 0750, so a non-root speedcamd in the directory's group can
@@ -24,8 +25,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use dtt_core::speedcams::{
-    self as sc, ListError, MAX_GZIP_BYTES, SETTING_ALERTS, SETTING_TYPES, SETTING_VOLUME, Settings,
-    Summary, Types, VOICE_CLIPS, VOLUME_STEPS,
+    self as sc, ListError, MAX_GZIP_BYTES, SETTING_ALERTS, SETTING_SPEAK_WHEN_OFF, SETTING_TYPES,
+    SETTING_VOLUME, Settings, Summary, Types, VOICE_CLIPS, VOLUME_STEPS,
 };
 use dtt_core::voicepack::{self, MAX_PACK_BYTES, PackError};
 use hyper::Request;
@@ -295,7 +296,7 @@ fn pack_error(e: PackError) -> ApiError {
 
 // ---------------------------------------------------------------- settings
 
-/// The three settings' schema entries (API.md §10.1), in the order they are shown.
+/// The four settings' schema entries (API.md §10.1), in the order they are shown.
 pub fn schema() -> Vec<Value> {
     let volume: Vec<Value> = VOLUME_STEPS
         .iter()
@@ -318,31 +319,45 @@ pub fn schema() -> Vec<Value> {
                "type": "enum", "options": [{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}],
                "apply": "live"}),
         json!({"id": SETTING_VOLUME, "group": GROUP, "label": "Alert volume",
-               "help": "Never louder than the camera's speaker volume. With the speaker off, alerts are on the screen only.",
+               "help": "Never louder than the camera's speaker volume. With the speaker off, alerts are on the screen only unless \"Speak alerts with the speaker off\" is on.",
                "type": "enum", "options": volume, "apply": "live"}),
+        json!({"id": SETTING_SPEAK_WHEN_OFF, "group": GROUP, "label": "Speak alerts with the speaker off",
+               "help": "When the camera's speaker is off, speed camera alerts are still spoken, quietly: at the Low speaker level, or the alert volume if that is lower. The speaker setting stays off.",
+               "type": "enum", "options": [{"value": "ON", "label": "On"}, {"value": "OFF", "label": "Off"}],
+               "apply": "live"}),
         json!({"id": SETTING_TYPES, "group": GROUP, "label": "Cameras to announce",
                "type": "enum", "options": types, "apply": "live"}),
     ]
 }
 
-/// The three settings' current values.
-pub fn values(s: &Settings) -> [(&'static str, String); 3] {
+/// The four settings' current values.
+pub fn values(s: &Settings) -> [(&'static str, String); 4] {
+    let on_off = |b: bool| if b { "ON" } else { "OFF" }.to_string();
     [
-        (SETTING_ALERTS, if s.alerts { "ON" } else { "OFF" }.into()),
+        (SETTING_ALERTS, on_off(s.alerts)),
         (SETTING_VOLUME, s.volume.to_string()),
+        (SETTING_SPEAK_WHEN_OFF, on_off(s.speak_when_speaker_off)),
         (SETTING_TYPES, s.types.name().into()),
     ]
 }
 
+/// The settings' ids.
+pub const IDS: [&str; 4] = [
+    SETTING_ALERTS,
+    SETTING_VOLUME,
+    SETTING_SPEAK_WHEN_OFF,
+    SETTING_TYPES,
+];
+
 /// Whether `id` is one of these settings.
 pub fn is_setting(id: &str) -> bool {
-    [SETTING_ALERTS, SETTING_VOLUME, SETTING_TYPES].contains(&id)
+    IDS.contains(&id)
 }
 
 /// Checks one value; `Err` is the message of an `invalid_value` error.
 pub fn validate(id: &str, val: &str) -> Result<(), &'static str> {
     let good = match id {
-        SETTING_ALERTS => val == "ON" || val == "OFF",
+        SETTING_ALERTS | SETTING_SPEAK_WHEN_OFF => val == "ON" || val == "OFF",
         SETTING_VOLUME => VOLUME_STEPS.iter().any(|v| v.to_string() == val),
         SETTING_TYPES => Types::parse(val).is_some(),
         _ => false,
@@ -362,6 +377,7 @@ pub fn apply(v1: &V1, changes: &[(&str, String)]) -> io::Result<()> {
             SETTING_ALERTS => s.alerts = val == "ON",
             SETTING_VOLUME => s.volume = val.parse().unwrap_or(s.volume),
             SETTING_TYPES => s.types = Types::parse(val).unwrap_or(s.types),
+            SETTING_SPEAK_WHEN_OFF => s.speak_when_speaker_off = val == "ON",
             _ => {}
         }
     }
@@ -571,7 +587,18 @@ mod tests {
         assert!(validate(SETTING_TYPES, "SPEED_ONLY").is_ok());
         assert!(validate(SETTING_ALERTS, "on").is_err());
         assert_eq!(values(&n)[1], (SETTING_VOLUME, "30".to_string()));
-        assert_eq!(schema().len(), 3);
+        assert_eq!(
+            values(&n)[2],
+            (SETTING_SPEAK_WHEN_OFF, "OFF".to_string()),
+            "off by default"
+        );
+        assert!(validate(SETTING_SPEAK_WHEN_OFF, "ON").is_ok());
+        assert!(validate(SETTING_SPEAK_WHEN_OFF, "on").is_err());
+        assert!(validate(SETTING_SPEAK_WHEN_OFF, "true").is_err());
+        assert_eq!(schema().len(), 4);
+        // Every id in the schema is one of ours, in the order of `IDS`.
+        let ids: Vec<_> = schema().iter().map(|e| e["id"].clone()).collect();
+        assert_eq!(ids, IDS.map(Value::from).to_vec());
     }
 
     #[test]

@@ -93,6 +93,25 @@ switch, docs/RECORDERD-VALIDATION.md G6). speedcamd never opens MI_AO itself. `-
 (default, `services.toml`) or `--audio recorderd` (`services-recorderd.toml`, set by
 os/board/a800s/recorder-services).
 
+### Volume
+
+The user's speaker volume (the stock *Speaker volume*, or recorderd's `speaker_volume`: 0/40/70/
+100, Off/Low/Medium/High) rules: an alert is never louder than it, and `speedcam_volume` can
+only make alerts quieter. With the speaker **off**, the alert is on the screen only, unless the
+user turned on `speedcam_speak_when_speaker_off` ("Speak alerts with the speaker off", default
+off; owner, 20 Dec 2026): then it is spoken at the quietest speaker step, 40 (the stock Low,
+−20 dB; `SPEAKER_OFF_VOLUME`), or `speedcam_volume` if lower. With the speaker on, the setting
+changes nothing. It is about speed-camera alerts only: speedcamd never changes the user's
+speaker setting, and no other sound is made louder (but see the cardv note below).
+
+| Speaker | `speedcam_speak_when_speaker_off` OFF | ON |
+|---|---|---|
+| Off | screen only | `min(speedcam_volume, 40)` |
+| Low/Medium/High | `min(speedcam_volume, speaker)` | the same |
+| Unknown (cardv store unreadable) | screen only | screen only |
+
+`player::cardv_level` and `player::recorderd_level` hold the decision, with their tests.
+
 ### cardv boots
 
 Findings, from cardv's code and the stock boot log (offline, no camera access):
@@ -120,16 +139,24 @@ reader: nothing is sent, nothing waits). The file is deleted 1.5 s after the sou
 end (tmpfs is size-limited). Before each alert it reads the stock *Speaker volume* from cardv's
 settings store (`Camera.Menu.ApkGetVol` in `/tmp/cgi_config.bin`: OFF, VOL4 −20 dB, VOL7 −10 dB,
 VOL10 0 dB). OFF, or a store it cannot read: nothing is played, the screen still shows the
-alert. Else the alert plays at the lower of `speedcam_volume` (`round((v − 100) / 3)` dB:
+alert (OFF with `speedcam_speak_when_speaker_off` on: the `AoVol` path below). Else the alert plays at the lower of `speedcam_volume` (`round((v − 100) / 3)` dB:
 70 → −10, the stock "Medium") and the stock level, the same rule as recorderd's: cardv plays
 at the stock level, so the samples are scaled down by the difference (`player::scaled`).
 `AoVol` is never sent in normal use.
 
-The one exception is the lab bench (`--volume-min`) with the stock speaker OFF (or unknown),
-where cardv would play nothing: `AoVol -33` goes alone, speedcamd waits until cardv has read it
-(the FIFO's unread count, `FIONREAD`, back to 0, and at least 200 ms; no read within 1 s: no
-sound), then sends the `audioplay`, and puts OFF back 1.5 s after the sound. With the speaker
-on, `--volume-min` is scaled like any alert.
+The exceptions are the stock speaker OFF with `speedcam_speak_when_speaker_off` on, and the
+lab bench (`--volume-min`) with it OFF (or unknown), where cardv would play nothing: `AoVol
+<level>` (−20 dB, or `speedcam_volume`'s if lower; the lab's −33) goes alone, speedcamd waits
+until cardv has read it (the FIFO's unread count, `FIONREAD`, back to 0, and at least 200 ms;
+no read within 1 s: no sound), then sends the `audioplay`, and puts the stock level back 1.5 s
+after the sound (read again then, so a speaker the user turned on meanwhile stays on; the level
+it had if the store cannot be read). An alert while cardv is still at that `AoVol` sends no
+second one. With the speaker on, both are scaled like any alert.
+
+`AoVol` is cardv's volume for every sound it plays, so for the few seconds of an alert spoken
+with the speaker off anything else cardv plays (a button click) is heard at that level too, and
+each `AoVol` makes cardv queue its own volume sound (CAMERA-ISSUES R15). Not yet checked on the
+camera for this setting: whether that volume sound is heard before the alert.
 
 Only ring names can be sent: the names cardv treats as commands (`Power_Off.wav` powers off,
 `Factory_reset_Please_restart_device.wav` resets and reboots, `AOOpen`/`AOClose`) are refused by
@@ -156,8 +183,10 @@ written in this mode.
   ```
   `volume` 1–100 on the `speedcam_volume` scale (100 full, 70 the stock Medium, 40 Low, 1 the
   lowest). The WAV is RIFF/WAVE, PCM s16le, mono, 16,000 Hz (`speech::wav`: 44-byte header),
-  at most 524,288 bytes (16 s). Optional `"force": true` (lab only, `--volume-min`): play even
-  when the speaker is off.
+  at most 524,288 bytes (16 s). Optional `"force": true`: play even when the speaker is off,
+  at `volume`. speedcamd sends it in the lab (`--volume-min`), and with
+  `speedcam_speak_when_speaker_off` on as a second request, only after a `speaker_off` reply,
+  at 40 or `speedcam_volume` if lower (`player::recorderd_level`).
 - **What recorderd does**: queues it behind whatever is playing (its own prompts or an earlier
   `play`), at most one waiting; plays it at the lower of `volume` and its own speaker volume
   setting (`speaker_volume`: 0, 40, 70 or 100; 0 refuses it unless `force`); never changes its
@@ -168,7 +197,7 @@ written in this mode.
   {"ok":false,"error":"speaker_off","message":"speaker volume is off"}
   ```
   `volume` is the level applied. Errors: `speaker_off` (speedcamd shows the badge only and
-  says `speaker off` on the feed), `busy` (one already waiting), `bad_clip` (not the format
+  says `speaker off` on the feed, or retries with `force` as above), `busy` (one already waiting), `bad_clip` (not the format
   above, or too long), `invalid_value` (bad JSON, unknown op, volume out of range),
   `unavailable` (audio out not open). speedcamd waits at most 2 s for the reply.
 - **Test**: `player::tests::recorderd_audio_socket` and
@@ -186,7 +215,8 @@ Without a pack, a chime: two tones for the early warning and 200/100 m, three sh
 All in docs/CONTRACTS.md "Speed cameras". speedcamd only reads `/data/speedcams/` (written by
 camweb, re-read when a file changes, checked every 5 s), writes only its ring under `/tmp` (cardv
 boots), and serves `/tmp/speedcam.sock` (0600) for shell: `status`, `subscribe`, section
-`speedcam` (`voice` reads `off` while the speaker or `speedcam_volume` is off).
+`speedcam` (`voice` reads `off` while `speedcam_volume` is 0 or the last alert was silent
+because the speaker is off).
 
 **Log.** One stderr line when a list, voice pack or setting is loaded, one per announcement
 (`say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (-20 dB)`, or `screen only
@@ -222,10 +252,12 @@ Most of the RSS is pages of the shared `dtt` binary (the slot's ramfs), not spee
 Decided conservatively until the owner says otherwise:
 
 - **Language**: English only (`speedcam-en`, Kokoro af_heart). No Hindi pack.
-- **Volume**: the user's speaker volume rules. Alerts are never louder than it, and with it OFF
-  (the stock default on a camera set up by the stock UI) the badge shows and nothing is played;
-  speedcamd never overrides OFF. `speedcam_volume` (default 70) can only make alerts quieter.
-  The lab flag `--volume-min` is the one exception, by hand, for a bench run.
+- **Volume** (decided by the owner, 20 Dec 2026): the user's speaker volume rules. Alerts are
+  never louder than it, and with it OFF (the stock default on a camera set up by the stock UI)
+  the badge shows and nothing is played, unless the user turns on
+  `speedcam_speak_when_speaker_off` (default off): then they are spoken at the Low level ("Volume"
+  above). `speedcam_volume` (default 70) can only make alerts quieter. The lab flag
+  `--volume-min` is the other exception, by hand, for a bench run.
 - **List size**: at most 50,000 cameras and 2 MiB gzipped (16 MiB unzipped) per list
   (`dtt_core::speedcams::MAX_CAMERAS`, `MAX_GZIP_BYTES`, `MAX_JSON_BYTES`): 1.0 MB in
   speedcamd, a few MB for a moment in camweb while it checks a list, at most about 4 MB on

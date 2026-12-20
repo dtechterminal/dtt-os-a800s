@@ -259,14 +259,10 @@ fn speedcam_settings(s: &AppState, schema: &mut Vec<Value>, values: &mut Map<Str
 
 /// The `&'static` id of a speed-camera setting.
 fn speedcam_id(id: &str) -> &'static str {
-    [
-        dtt_core::speedcams::SETTING_ALERTS,
-        dtt_core::speedcams::SETTING_VOLUME,
-        dtt_core::speedcams::SETTING_TYPES,
-    ]
-    .into_iter()
-    .find(|k| *k == id)
-    .expect("is_setting")
+    speedcams::IDS
+        .into_iter()
+        .find(|k| *k == id)
+        .expect("is_setting")
 }
 
 fn web_on_home_wifi_schema() -> Value {
