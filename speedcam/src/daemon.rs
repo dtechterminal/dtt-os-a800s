@@ -9,12 +9,13 @@
 //!   while there is no fix. Not started at all in a bench run (`--sim-track`).
 //! - **Main**: one `poll` over a wake socket (the GPS thread and the signal handler write to
 //!   it) and the screen feed's sockets, with a timeout for the next timed thing (file check
-//!   every 5 s, the stock volume to put back, a fix going stale, the next fix of a sim track).
-//!   Fixes go through the [`Engine`], speech through the [`Player`].
+//!   every 5 s, ring files to delete and (lab) the stock volume to put back, a fix going
+//!   stale, the next fix of a sim track). Fixes go through the [`Engine`], speech through the
+//!   [`Player`].
 //!
-//! It never touches recording: with cardv only `AoVol` and `audioplay` (of our own ring files)
-//! go to its FIFO; with recorderd only `play` to its audio socket. The recorder is never
-//! started or stopped.
+//! It never touches recording: with cardv only `audioplay` (of our own ring files; also `AoVol`
+//! in a lab bench with the speaker off) goes to its FIFO; with recorderd only `play` to its
+//! audio socket. The recorder is never started or stopped.
 
 use std::fs::File;
 use std::io::{self, BufRead as _, Read as _, Write as _};
@@ -425,7 +426,7 @@ impl State {
             Outcome::Played { volume } => {
                 self.announced += 1;
                 match self.player.output() {
-                    Output::Cardv { .. } => format!("played (AoVol {volume})"),
+                    Output::Cardv { .. } => format!("played ({volume} dB)"),
                     Output::Recorderd { .. } => format!("played (volume {volume})"),
                 }
             }
@@ -743,14 +744,11 @@ mod tests {
         h.join().unwrap().unwrap();
         drop(sim);
         let text = std::fs::read_to_string(&fifo).unwrap();
-        // No voice pack: chimes, at the default volume (70 → -10 dB) below the stock 0 dB,
-        // which is put back after each.
-        assert!(text.starts_with("AoVol -10\naudioplay 1 "), "{text}");
+        // No voice pack: chimes, at the default volume (70 → -10 dB) below the stock 0 dB, by
+        // scaling: cardv's AoVol is never sent.
         assert!(text.matches("audioplay").count() >= 3, "{text}");
-        assert!(text.ends_with("AoVol 0\n"), "{text}");
         assert!(
-            text.lines()
-                .all(|l| l.starts_with("AoVol ") || l.starts_with("audioplay 1 ")),
+            text.lines().all(|l| l.starts_with("audioplay 1 ")),
             "{text}"
         );
         assert!(seen_alert);

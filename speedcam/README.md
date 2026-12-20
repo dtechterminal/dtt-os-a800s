@@ -11,7 +11,7 @@ phone ──PUT /api/v1/speedcams (gzip JSON)──► camweb ──/data/speedc
 phone ──PUT /api/v1/speedcams/voice────────► camweb ──/data/speedcams/voice.dttvoice──►    │
 phone ──PATCH /api/v1/settings─────────────► camweb ──/data/speedcams/settings.json──►    │
 GPS chip ─► mux /tmp/gps.sock (subscribe) ──────────────────────────────────────────►    │
-                    cardv boot:  cardv ◄── /tmp/cardv_fifo: AoVol, audioplay ◄────────────┤
+                    cardv boot:  cardv ◄── /tmp/cardv_fifo: audioplay ◄────────────────────┤
                 recorderd boot:  recorderd ◄── /tmp/recorderd-audio.sock: play ◄───────────┤
                                  shell ◄── /tmp/speedcam.sock: `speedcam` section ◄────────┘
 ```
@@ -109,16 +109,31 @@ Findings, from cardv's code and the stock boot log (offline, no camera access):
 - **Format.** The stock prompts are 16 kHz mono 16-bit PCM WAV, and cardv starts playback at
   16 kHz.
 
+- **One command per read.** cardv acts on the first line of each read of its FIFO only. On the
+  camera (20 Dec, cardv boot, `--volume-min`), `AoVol -33` and `audioplay` written back to back
+  reached cardv in one read twice out of four: it set the volume and never played the sound
+  (docs/CAMERA-ISSUES.md R15). Each `AoVol` also makes cardv queue its own volume sound.
+
 So speedcamd writes its sentence as one 16 kHz mono PCM WAV into a ring of four files under
-`/tmp/dtt-speedcam` and sends `audioplay 1 <file>`, one non-blocking write (no reader: nothing is
-sent, nothing waits). Before each alert it reads the stock *Speaker volume* from cardv's settings
-store (`Camera.Menu.ApkGetVol` in `/tmp/cgi_config.bin`: OFF, VOL4 −20 dB, VOL7 −10 dB, VOL10
-0 dB). OFF, or a store it cannot read: nothing is played, the screen still shows the alert. Else
-the alert plays at the lower of `speedcam_volume` (`round((v − 100) / 3)` dB: 70 → −10, the
-stock "Medium") and the stock level. Only when that is lower is `AoVol` sent (it is global), and
-the stock level is put back 1.5 s after the sound. Only ring names can be sent: the names cardv
-treats as commands (`Power_Off.wav` powers off, `Factory_reset_Please_restart_device.wav` resets
-and reboots, `AOOpen`/`AOClose`) are refused by `player::safe_path`.
+`/tmp/dtt-speedcam` and sends `audioplay 1 <file>`: one line in one non-blocking `write()` (no
+reader: nothing is sent, nothing waits). The file is deleted 1.5 s after the sound's estimated
+end (tmpfs is size-limited). Before each alert it reads the stock *Speaker volume* from cardv's
+settings store (`Camera.Menu.ApkGetVol` in `/tmp/cgi_config.bin`: OFF, VOL4 −20 dB, VOL7 −10 dB,
+VOL10 0 dB). OFF, or a store it cannot read: nothing is played, the screen still shows the
+alert. Else the alert plays at the lower of `speedcam_volume` (`round((v − 100) / 3)` dB:
+70 → −10, the stock "Medium") and the stock level, the same rule as recorderd's: cardv plays
+at the stock level, so the samples are scaled down by the difference (`player::scaled`).
+`AoVol` is never sent in normal use.
+
+The one exception is the lab bench (`--volume-min`) with the stock speaker OFF (or unknown),
+where cardv would play nothing: `AoVol -33` goes alone, speedcamd waits until cardv has read it
+(the FIFO's unread count, `FIONREAD`, back to 0, and at least 200 ms; no read within 1 s: no
+sound), then sends the `audioplay`, and puts OFF back 1.5 s after the sound. With the speaker
+on, `--volume-min` is scaled like any alert.
+
+Only ring names can be sent: the names cardv treats as commands (`Power_Off.wav` powers off,
+`Factory_reset_Please_restart_device.wav` resets and reboots, `AOOpen`/`AOClose`) are refused by
+`player::safe_path`.
 
 ### recorderd boots
 
@@ -174,7 +189,7 @@ boots), and serves `/tmp/speedcam.sock` (0600) for shell: `status`, `subscribe`,
 `speedcam` (`voice` reads `off` while the speaker or `speedcam_volume` is off).
 
 **Log.** One stderr line when a list, voice pack or setting is loaded, one per announcement
-(`say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (AoVol -20)`, or `screen only
+(`say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (-20 dB)`, or `screen only
 (speaker off)`) and one per camera passed after an announcement (with its id), plus the first
 failure of each kind. Nothing goes to the activity log (`/data/activity.jsonl`): that is
 recorderd's signed evidence log, and an alert is not evidence of anything recorded. Nothing goes
@@ -245,10 +260,10 @@ Expected log (host run with the English pack; times ±0.5 s):
 ```
 speedcamd: bench run: 103 fixes over 51.0 s, 1 track camera(s) through cardv, lowest volume (lab)
 speedcamd: voice pack English · Kokoro Heart (1ec32ff5…)
-speedcamd: sim 26.5 s: say "speed_fixed ahead, in 350 m, limit 60" at 364 m, 100 km/h, 4.5 s of speech: played (AoVol -33)
-speedcamd: sim 32.5 s: say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (AoVol -33)
-speedcamd: sim 37.0 s: say "100 m" at 111 m, 65 km/h, 1.8 s of speech: played (AoVol -33)
-speedcamd: sim 42.5 s: say "10 m" at 18 m, 60 km/h, 0.8 s of speech: played (AoVol -33)
+speedcamd: sim 26.5 s: say "speed_fixed ahead, in 350 m, limit 60" at 364 m, 100 km/h, 4.5 s of speech: played (-33 dB)
+speedcamd: sim 32.5 s: say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (-33 dB)
+speedcamd: sim 37.0 s: say "100 m" at 111 m, 65 km/h, 1.8 s of speech: played (-33 dB)
+speedcamd: sim 42.5 s: say "10 m" at 18 m, 60 km/h, 0.8 s of speech: played (-33 dB)
 speedcamd: sim 44.5 s: passed camera #0 (closest 1 m)
 speedcamd: bench run done: 4 announcement(s) played
 ```
@@ -260,10 +275,11 @@ Without a voice pack the early warning is the chime at about 300 m (sim 28 s). W
 
 ## Open points
 
-- **On the camera** (none of this has run on one yet): that `audioplay` with a `/tmp` path plays
-  while recording, whether `VoiceSwitch` or anything else gates it, the start latency (assumed
-  0.4 s), that putting the stock volume back 1.5 s after does not cut the tail, that −33 dB
-  (`--volume-min`) is audible (else −30, `speedcam_volume` 10), that the clip and recording are
-  unaffected, and the volume levels in a car.
-- **recorderd boots**: the bench run with `--audio recorderd` (recorderd's socket, above):
-  each announcement plays once at the level the reply names, and the clips record on.
+- **On the camera, cardv** (20 Dec, chimes, speaker OFF, `--volume-min`): `audioplay` with a
+  `/tmp` path plays while recording, the clips record on, −33 dB is audible (+12 dB over a quiet
+  room's floor on a phone next to the camera), and the sound starts within 0.1 s of the logged
+  time. Two of four were lost to R15 (fixed since, not yet rerun). Still open: the rerun with
+  speech, the scaled levels with the speaker on, and the volume levels in a car.
+- **On the camera, recorderd boots** (20 Dec, chimes): the bench run with `--audio recorderd`
+  played all four at the replied level, within 0.13 s of the logged time; the clips recorded
+  on. Open: speech.
