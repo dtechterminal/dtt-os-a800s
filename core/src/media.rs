@@ -52,7 +52,8 @@ impl Category {
         Self::ALL.into_iter().find(|c| c.folder() == s)
     }
 
-    /// Category of a clip type code: `NO`, `EV`, `MK` (marked, stored in `Event`), `PA`, `TL`,
+    /// Category of a clip type code: `NO`, `EV`, `MK` (marked, from an earlier recorderd; marked
+    /// moments are `EV` now, CAMERA-ISSUES R16), `PA`, `TL`,
     /// `PH`. Unknown codes have none (the listing then uses the folder).
     pub fn from_type_code(code: &str) -> Option<Self> {
         Some(match code {

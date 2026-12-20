@@ -8,7 +8,7 @@
 //! [`LoopPolicy::need`] (a 64 MB floor plus room for the next clip set at the measured bit
 //! rate), the oldest deletable clip set goes, with all its companions. Deletable means a loop
 //! category (`Normal`, `Parking`, `Lapse`), no file of the set open, and not protected. Event
-//! (`EV`, `MK`) and Photo are never deleted by the loop; when only they are left, `loop_ok`
+//! (`EV`, and `MK` from an earlier version) and Photo are never deleted by the loop; when only they are left, `loop_ok`
 //! turns false and recording stops at the floor instead of overwriting evidence.
 //!
 //! Stock cardv writes the same names into the same folders. Its clips (anything that is not

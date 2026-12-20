@@ -473,7 +473,7 @@ impl Netd {
         }
         self.stop_hotspot(g);
         g.plan_idx = 0;
-        g.retry_at = Some(self.sys().now_unix() + 60);
+        g.retry_at = Some(self.sys().now_mono() + 60);
         g.log
             .push("hotspot: down (no plan worked); retrying in 60 s".into());
         self.emit_hotspot(g, "state");
@@ -497,7 +497,7 @@ impl Netd {
             v["channel"] = json!(p.channel);
         }
         if let Some(due) = g.pending {
-            v["applies_in_s"] = json!(due.saturating_sub(self.sys().now_unix()));
+            v["applies_in_s"] = json!(due.saturating_sub(self.sys().now_mono()));
         }
         v
     }
@@ -530,7 +530,7 @@ impl Netd {
                 )
             })?;
             g.st = st;
-            g.pending = Some(self.sys().now_unix() + apply_in_s);
+            g.pending = Some(self.sys().now_mono() + apply_in_s);
             let generation = g.st.generation;
             g.log.push(format!(
                 "hotspot: passphrase rotated ({reason}), generation {generation}, applied in {apply_in_s} s"
@@ -1104,7 +1104,7 @@ impl Netd {
     /// Once a second.
     pub fn tick(&self) {
         let mut g = self.lock();
-        let now = self.sys().now_unix();
+        let now = self.sys().now_mono();
         if let Some(due) = g.pending
             && now >= due
         {

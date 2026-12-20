@@ -52,6 +52,8 @@ pub struct SimSpec {
     pub start_utc_s: i64,
     /// Clock valid at start (otherwise GPS sets it).
     pub clock_valid: bool,
+    /// The boot (a new one after a simulated reboot).
+    pub boot_id: String,
     /// Card size.
     pub capacity: u64,
     /// GPS fix after this many seconds.
@@ -81,6 +83,7 @@ impl SimSpec {
             pmu: Vec::new(),
             start_utc_s: 1_797_584_400, // 2026-12-18T09:00:00Z
             clock_valid: true,
+            boot_id: "sim-boot".into(),
             capacity: 8 << 30,
             gps_fix_after_s: 3,
             rear_gaps: Vec::new(),
@@ -161,7 +164,8 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
             jpeg.add(cam, size, &frames)?;
         }
     }
-    let clock = Arc::new(SimClock::new(spec.start_utc_s, spec.clock_valid));
+    let clock =
+        Arc::new(SimClock::new(spec.start_utc_s, spec.clock_valid).with_boot_id(&spec.boot_id));
     let storage = Arc::new(SimStorage::new(sd, spec.capacity));
     let encoder = SimEncoderControl::default();
     let fps = f64::from(spec.front.fps);

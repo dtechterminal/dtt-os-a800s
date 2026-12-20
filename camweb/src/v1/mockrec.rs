@@ -7,10 +7,11 @@
 //!   per second while recording; the frame counter stops when recording stops.
 //! - **Mark:** after the post-window (compressed 10×, at least 1 s) the newest overlapping
 //!   `Normal` clips (or, on the static mock card, the newest ones) are copied to `Event` as
-//!   `MK` clips with their companions, hashed and signed with the device key; then
+//!   `EV` clips (as recorderd and the stock recorder name locked clips; the manifest's reason
+//!   says `marked`) with their companions, hashed and signed with the device key; then
 //!   `moment_marked`. The mock copies rather than moves so the mock card is not used up.
-//! - **Not an event:** `EV`/`MK` clips move back to `Normal` as `NO`; manifests are deleted.
-//!   An `MK` copy whose `NO` original still exists is simply removed.
+//! - **Not an event:** `EV` (and older `MK`) clips move back to `Normal` as `NO`; manifests
+//!   are deleted. An `Event` copy whose `NO` original still exists is simply removed.
 //! - **Manifests** for the seeded `EV` clip, re-signed if the device key changed.
 //! - **Thumbnails** in `.t_<Camera>` for every clip, from ffmpeg.
 //!
@@ -387,8 +388,8 @@ pub fn mark(s: &AppState, req: &Req) -> HResult {
     ))
 }
 
-/// Copies the newest `Normal` clip (all cameras) to `Event` as `MK`, with companions and
-/// manifests. Returns the clip ids.
+/// Copies the newest `Normal` clip (all cameras) to `Event` as `EV`, with companions and
+/// manifests that say `marked`. Returns the clip ids.
 fn mark_clips(v1: &V1) -> Vec<String> {
     let sd = v1.dev.sd_root().to_path_buf();
     let mut newest: Option<ClipName> = None;
@@ -418,7 +419,7 @@ fn mark_clips(v1: &V1) -> Vec<String> {
             continue;
         };
         let mut mk = c.clone();
-        mk.type_code = "MK".into();
+        mk.type_code = "EV".into();
         for kind in [FolderKind::Recording, FolderKind::LowRes] {
             let from = sd.join(c.path(Category::Normal, kind));
             let to = sd.join(mk.path(Category::Event, kind));
@@ -513,7 +514,7 @@ pub fn not_event(s: &AppState, req: &Req) -> HResult {
             let target = sd.join(no.path(Category::Normal, FolderKind::Recording));
             let comp = companions(&sd, Category::Event, &name);
             if target.exists() {
-                // An MK copy of a clip that is still in Normal.
+                // A marked copy of a clip that is still in Normal.
                 let _ =
                     std::fs::remove_file(sd.join(c.path(Category::Event, FolderKind::Recording)));
                 for p in comp {

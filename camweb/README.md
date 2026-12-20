@@ -297,10 +297,11 @@ Where API.md left room, camweb does this:
   (docs/CAMERA-ISSUES.md R4). The schema has no ADAS, LDWS, FCWS or SAG settings: the camera's
   ADAS is not used and its data are not in the image.
 * The files listing adds `total`. Clip ids use the folder's category. `reason` is only filled
-  where it is known: `marked` for `MK`, `gsensor` for `EV` only with `recorderd` (mock), so Phase 1
-  omits it for `EV`.
+  where it is known: with `recorderd` (and the mock), an `EV` clip's reason comes from its
+  manifest, or the manifest journal while it is written (`marked` for a marked moment, else
+  `gsensor`); `marked` for an older `MK` clip. Phase 1 omits it for `EV`.
 * `events/history` takes `after` and returns `next_cursor` = the last `history_id` returned.
-* Mock Mark copies the overlapping clips to `Event` as `MK` (the real `recorderd` moves them).
+* Mock Mark copies the overlapping clips to `Event` as `EV` with a `marked` manifest (the real `recorderd` moves them).
 * The mock updater accepts any package whose SHA-256 matches; a package starting with
   `dtt-mock-fail:<code>` fails verification with that code, for client testing.
 * `/api/v1/debug/*` exists only in mock mode and only from loopback; the Phase 1 raw nvconf editor

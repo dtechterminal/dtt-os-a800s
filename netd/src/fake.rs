@@ -20,6 +20,8 @@ struct State {
     next_pid: u32,
     rng: u64,
     now: u64,
+    /// The wall clock minus `now` (set by [`FakeSys::set_wall`]).
+    wall_offset: i64,
     slept_ms: u64,
     read_only: Vec<PathBuf>,
 }
@@ -119,6 +121,13 @@ impl FakeSys {
                 *alive = false;
             }
         }
+    }
+
+    /// Sets the wall clock (the time set by the app or camweb) without moving the clock netd
+    /// times its intervals on.
+    pub fn set_wall(&self, unix: u64) {
+        let mut s = self.lock();
+        s.wall_offset = unix as i64 - s.now as i64;
     }
 
     pub fn advance(&self, secs: u64) {
@@ -252,6 +261,11 @@ impl Sys for FakeSys {
     }
 
     fn now_unix(&self) -> u64 {
+        let s = self.lock();
+        s.now.saturating_add_signed(s.wall_offset)
+    }
+
+    fn now_mono(&self) -> u64 {
         self.lock().now
     }
 }

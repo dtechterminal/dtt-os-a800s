@@ -39,6 +39,9 @@ pub struct SimClock {
     now: AtomicU64,
     utc_minus_mono: AtomicI64,
     valid: AtomicBool,
+    /// The last offset the engine handed over (not applied: simulated time is UTC).
+    local_offset_s: AtomicI64,
+    boot_id: String,
 }
 
 impl SimClock {
@@ -48,7 +51,20 @@ impl SimClock {
             now: AtomicU64::new(0),
             utc_minus_mono: AtomicI64::new(start_utc_s * 1_000_000),
             valid: AtomicBool::new(valid),
+            local_offset_s: AtomicI64::new(0),
+            boot_id: "sim-boot".into(),
         }
+    }
+
+    /// The same clock in another boot.
+    pub fn with_boot_id(mut self, boot_id: &str) -> Self {
+        boot_id.clone_into(&mut self.boot_id);
+        self
+    }
+
+    /// The offset last set with [`Clock::set_local_offset_s`].
+    pub fn local_offset_s(&self) -> i64 {
+        self.local_offset_s.load(Ordering::Relaxed)
     }
 
     /// Advances monotonic time (never backwards).
@@ -76,17 +92,33 @@ impl Clock for SimClock {
         self.valid.store(true, Ordering::Relaxed);
         true
     }
+
+    fn set_local_offset_s(&self, offset_s: i64) {
+        self.local_offset_s.store(offset_s, Ordering::Relaxed);
+    }
+
+    fn boot_id(&self) -> Option<String> {
+        Some(self.boot_id.clone())
+    }
 }
 
-/// The system clocks (`CLOCK_MONOTONIC` and the UTC system clock); for the real camera.
+/// The system clocks (`CLOCK_MONOTONIC` and the system clock, which holds local wall time once
+/// camweb has set it: UTC is it minus the offset); for the real camera.
 pub struct SystemClock {
     start: std::time::Instant,
+    local_offset_s: AtomicI64,
+    boot_id: Option<String>,
 }
 
 impl Default for SystemClock {
     fn default() -> Self {
         Self {
             start: std::time::Instant::now(),
+            local_offset_s: AtomicI64::new(0),
+            boot_id: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
         }
     }
 }
@@ -97,10 +129,12 @@ impl Clock for SystemClock {
     }
 
     fn utc_us_at(&self, mono_us: u64) -> i64 {
-        let now_utc = std::time::SystemTime::now()
+        let now_local = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_micros() as i64);
-        now_utc - (self.mono_us() as i64 - mono_us as i64)
+        now_local
+            - self.local_offset_s.load(Ordering::Relaxed) * 1_000_000
+            - (self.mono_us() as i64 - mono_us as i64)
     }
 
     fn valid(&self) -> bool {
@@ -111,6 +145,14 @@ impl Clock for SystemClock {
     fn set_utc_us(&self, _mono_us: u64, _utc_us: i64) -> bool {
         // settimeofday needs CAP_SYS_TIME; wired up with the init system (not in this crate).
         false
+    }
+
+    fn set_local_offset_s(&self, offset_s: i64) {
+        self.local_offset_s.store(offset_s, Ordering::Relaxed);
+    }
+
+    fn boot_id(&self) -> Option<String> {
+        self.boot_id.clone()
     }
 }
 

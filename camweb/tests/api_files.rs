@@ -567,7 +567,8 @@ fn mock_recorderd_still_mark_not_event_manifest() {
     assert!(large.etag.expect("etag").ends_with("-large\""));
     c.call_json("POST", &["actions", "record_start"], &[], None)
         .expect("start");
-    // Mark this moment: 202, then moment_marked with the MK clips.
+    // Mark this moment: 202, then moment_marked with the marked clips: `EV` on the card (as the
+    // stock recorder's locked clips, CAMERA-ISSUES R16), reason `marked` from the manifest.
     let mut ws = c.open_events(None).expect("events");
     let mut cur = ResumeCursor::default();
     cur.on_message(&ws.next_message().expect("snapshot"));
@@ -588,7 +589,7 @@ fn mock_recorderd_still_mark_not_event_manifest() {
             break clip_ids;
         }
     };
-    assert_eq!(ids, ["Event/MK20261217-101700-000103"]);
+    assert_eq!(ids, ["Event/EV20261217-101700-000103"]);
     let moments = c
         .call_json("GET", &["moments"], &[], None)
         .expect("moments");
@@ -601,15 +602,27 @@ fn mock_recorderd_still_mark_not_event_manifest() {
             ..Default::default()
         })
         .expect("files");
+    assert!(
+        ev.items.iter().all(|i| i.type_code == "EV"),
+        "{:?}",
+        ev.items
+    );
     let mk = ev
         .items
         .iter()
-        .find(|i| i.type_code == "MK")
-        .expect("MK clip");
+        .find(|i| i.id == ids[0])
+        .expect("marked clip");
     assert_eq!(
         (mk.reason.as_deref(), mk.hashed, mk.protected),
         (Some("marked"), Some(true), Some(true))
     );
+    // The seeded impact clip keeps its own reason.
+    let impact = ev
+        .items
+        .iter()
+        .find(|i| i.id == "Event/EV20261217-101642-000201")
+        .expect("impact clip");
+    assert_eq!(impact.reason.as_deref(), Some("gsensor"));
     // The manifest verifies against the device key from the pairing bundle.
     let mk_path = &mk.files[0].path;
     let env = c
@@ -619,7 +632,7 @@ fn mock_recorderd_still_mark_not_event_manifest() {
                 "manifest",
                 "Event",
                 "Front",
-                "MK20261217-101700-000103F.mp4",
+                "EV20261217-101700-000103F.mp4",
             ],
             &[],
             None,
@@ -669,14 +682,14 @@ fn mock_recorderd_still_mark_not_event_manifest() {
         &[],
     );
     assert_eq!(err(&r), (404, "no_thumbnail".into()));
-    // Not an event: EV moves to Normal as NO; the MK copy goes away (its original exists).
+    // Not an event: EV moves to Normal as NO; the marked copy goes away (its original exists).
     let r = c
         .call_json(
             "POST",
             &["files", "not-event"],
             &[],
             Some(
-                &json!({"ids": ["Event/EV20261217-101642-000201", "Event/MK20261217-101700-000103",
+                &json!({"ids": ["Event/EV20261217-101642-000201", "Event/EV20261217-101700-000103",
                                  "Normal/NO20261217-101600-000102"]}),
             ),
         )
@@ -684,7 +697,7 @@ fn mock_recorderd_still_mark_not_event_manifest() {
     assert_eq!(
         r["moved"],
         json!({"Event/EV20261217-101642-000201": "Normal/NO20261217-101642-000201",
-               "Event/MK20261217-101700-000103": "Normal/NO20261217-101700-000103"})
+               "Event/EV20261217-101700-000103": "Normal/NO20261217-101700-000103"})
     );
     assert_eq!(
         r["failed"]["Normal/NO20261217-101600-000102"]["code"],
