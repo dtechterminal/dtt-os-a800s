@@ -4,7 +4,8 @@
 //! What it draws is the Two dots design ([`crate::dots`]); `views` turns the state into those
 //! screens. The car decides how much the screen shows (`Dots-Notes`): moving, the view chosen
 //! under Device › Screen (or in the app) and every key saves the moment; stopped for 3 s, the trip,
-//! card, heat and key words; parked, the parked screen. Signals take the whole screen.
+//! card, heat and key words; parked, the parked screen. Events (SAVED, HOT) are banners over
+//! the screen; states that stop the camera's work (not recording, shutdown) take the whole screen.
 
 mod remote;
 mod views;
@@ -285,7 +286,6 @@ enum Overlay {
     /// cardv stopped by `dtt-supervisor ctl stop` (a bench test): recording paused on purpose.
     Paused,
     Hold(u32),
-    Signal(Signal),
 }
 
 /// The recorder as the supervisor reports it (`dtt-supervisor` `status`).
@@ -377,9 +377,9 @@ const START_MS: u64 = 10_000;
 const MOVING_MPS: f64 = 2.0;
 /// Standing still this long is stopped.
 const STOP_MS: u64 = 3_000;
-/// The white SAVED field.
+/// The white SAVED banner.
 const SAVED_MS: u64 = 2_000;
-/// The amber HOT field.
+/// The amber HOT banner.
 const HEAT_MS: u64 = 4_000;
 /// A key's feedback line (`taking`, `saved`).
 const NOTE_MS: u64 = 3_000;
@@ -810,7 +810,7 @@ impl Shell {
         if !before_shutdown && self.overlay() == Some(Overlay::Shutdown) {
             self.wake();
         }
-        // A heat step up is the amber field for 4 s.
+        // A heat step up is the amber HOT banner for 4 s.
         let step = self.status.thermal.as_ref().map_or(0, |t| t.step);
         if step > self.heat_step && step >= 1 {
             self.note(format!("heat step {step}"));
@@ -1389,12 +1389,14 @@ impl Shell {
         {
             return Some(Overlay::Hold(s));
         }
-        if let Some((s, t)) = self.signal
-            && self.now.mono_ms < t
-        {
-            return Some(Overlay::Signal(s));
-        }
         None
+    }
+
+    /// The event shown as a banner over the screen (SAVED, HOT): not under a whole-screen
+    /// overlay, and only until its time is up. The screen under it keeps its keys and picture.
+    fn banner(&self) -> Option<Signal> {
+        let (s, t) = self.signal?;
+        (self.now.mono_ms < t && self.overlay().is_none()).then_some(s)
     }
 
     fn on_gesture(&mut self, g: Gesture) {
@@ -1442,16 +1444,14 @@ impl Shell {
                     return;
                 }
             }
-            Some(Overlay::Signal(_)) => {
-                // Any key goes back (`Dots-Saved`).
-                if let Gesture::Short(k) = g
-                    && k != Key::Power
-                {
-                    self.signal = None;
-                    return;
-                }
-            }
             Some(Overlay::Hold(_)) | None => {}
+        }
+        // A key clears an event banner and does what it does on the screen under it.
+        if self.banner().is_some()
+            && let Gesture::Short(k) = g
+            && k != Key::Power
+        {
+            self.signal = None;
         }
         if let Gesture::Short(Key::Power) = g {
             self.force_off = true;
@@ -1687,7 +1687,7 @@ impl Shell {
         self.rear_note = Some((why, self.now.mono_ms + NOTE_MS));
     }
 
-    /// Mark this moment: the white SAVED field when the recorder took it.
+    /// Mark this moment: the white SAVED banner when the recorder took it.
     fn save_moment(&mut self) {
         match self.call(Service::Recorderd, "mark") {
             Ok(_) => {
@@ -2111,7 +2111,7 @@ impl Shell {
     // ------------------------------------------------------------ output
 
     fn wanted_on(&self) -> bool {
-        if self.overlay().is_some() {
+        if self.overlay().is_some() || self.banner().is_some() {
             return true;
         }
         if self.force_off {

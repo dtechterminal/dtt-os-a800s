@@ -11,7 +11,7 @@ at 4500 snap 01-start-check
 at 5000 key k1
 at 5500 snap 02-stopped-live
 
-# Moving: Live view; any key saves the moment.
+# Moving: Live view; any key saves the moment (the SAVED banner over the picture).
 at 6000 status {"gps":{"fix":"3d","satellites":9,"speed_mps":13.1}}
 at 7500 snap 03-moving-live
 at 8000 key k2
@@ -21,7 +21,7 @@ at 10200 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fi
 at 10500 snap 04a-moving-live-speedcam
 at 10800 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":null}}
 
-# Heat steps: the amber field, then the clock while live view is off; amber dots when lowered.
+# Heat steps: the amber HOT banner over the screen, then the clock while live view is off; amber dots when lowered.
 at 11000 status {"thermal":{"step":2,"step_name":"hot","soc_c":95.0,"battery_c":79.0,"actions":["screen_dim","live_off","downloads_paused"]}}
 at 11300 snap 05-heat-step2
 at 15500 snap 06-moving-clock-live-off
