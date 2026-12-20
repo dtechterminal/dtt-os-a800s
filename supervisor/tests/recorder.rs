@@ -273,6 +273,19 @@ fn image_switch_file_runs_recorderd_in_place_of_cardv() {
     assert_eq!(rec.exec, ["/bin/sh", "/usr/sbin/dtt-recorderd"]);
     assert_eq!(rec.env, ["LD_LIBRARY_PATH=/customer/.vendor/lib"]);
     assert_eq!(rec.oom_score_adj, Some(-1000), "as cardv's");
+    // powerd acts on parking, ignition and power loss for recorderd (CONTRACTS, powerd README).
+    let pd = c.services.iter().find(|s| s.name == "powerd").unwrap();
+    assert!(
+        pd.exec
+            .iter()
+            .any(|a| a == "/etc/dtt/powerd-recorderd.json"),
+        "{:?}",
+        pd.exec
+    );
+    let cfg = std::fs::read_to_string(format!("{os}/rootfs_overlay/etc/dtt/powerd-recorderd.json"))
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&cfg).unwrap();
+    assert_eq!(v["power"]["stock_recorder"], false);
     // Same services, same order, with recorderd where cardv was and no rearfix (cardv's
     // rear-clip fault only).
     let want: Vec<&str> = names(&stock)

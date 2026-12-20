@@ -31,6 +31,9 @@
 #   is no cardv RTSP stream.
 # - speedcamd plays its alerts through recorderd's audio socket (`--audio recorderd`,
 #   speedcam/README.md "recorderd boots"): there is no cardv FIFO.
+# - powerd runs with /etc/dtt/powerd-recorderd.json (`stock_recorder` off): parking, ignition
+#   and power-loss shutdown, with recorderd closing its clips first (`prepare_shutdown`), and
+#   heat steps acted on by recorderd. The cardv file keeps Phase 1 (cardv cannot be told).
 # - The `[supervisor.recorder]` table goes: the switch is read from the cardv file only.
 # Comment lines directly above a dropped block go with it. POSIX awk only (the tests run it on
 # the build machine).
@@ -106,6 +109,8 @@ BEGIN {
 	gsub(/, "restart:cardv"/, "")
 	if (name == "camweb")
 		sub(/"\/usr\/bin\/camweb", /, "\"/usr/bin/camweb\", \"" camflag "\", \"/tmp/recorderd.sock\", ")
+	if (name == "powerd")
+		gsub(/"\/etc\/dtt\/powerd.json"/, "\"/etc/dtt/powerd-recorderd.json\"")
 	if (name == "speedcamd")
 		sub(/"\/usr\/bin\/speedcamd", "run"/, "\"/usr/bin/speedcamd\", \"run\", \"--audio\", \"recorderd\"")
 	blk = blk $0 "\n"

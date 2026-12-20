@@ -35,6 +35,14 @@ if [ ! -e "$MARKER" ]; then
 	mkdir -p /run/dtt
 	: > "$MARKER"
 fi
+# /misc (MISC through the stock lfs FUSE daemon, mounted by the bring-up) is read only by cardv
+# (config.ini). Nothing in a recorderd boot opens it (sw2, 33 min: no open file, map or cwd), so
+# it goes, and lfs (about 1.2 MB) exits with it. U-Boot reads MISC directly; updates write it
+# through the updater, not this mount.
+if grep -q ' /misc fuse' /proc/mounts; then
+	umount /misc 2>/dev/null && echo "recorderd: /misc unmounted (only cardv reads it)" ||
+		echo "recorderd: /misc stays mounted"
+fi
 mkdir -p /mnt/mmc
 i=0
 while ! mountpoint -q /mnt/mmc; do
