@@ -38,10 +38,17 @@ class LiveArt(private val repo: CameraRepository) {
      * over an unchanged frame on every tick (debug measurement of Android Auto's redraw rate). Returns the stop
      * code (`session_limit`, `heat`, …, [RearViewPolicy.STALLED], or null for a dropped link).
      */
-    suspend fun run(side: CameraSide, everyMs: () -> Long, repeat: () -> Boolean = { false }, stallMs: Long = 3_000, onFrame: suspend (Bitmap) -> Unit): String? {
+    suspend fun run(side: CameraSide, everyMs: () -> Long, repeat: () -> Boolean = { false }, stallMs: Long = RearViewPolicy.STALL_MS, onFrame: suspend (Bitmap) -> Unit): String? {
         val jpeg = AtomicReference<ByteArray?>(null)
         var lastArrival = System.nanoTime()
         var end: String? = null
+        // The reader is replaced (a new Meta: new parameter sets after a recorder restart) on the
+        // stream's thread while the ticker copies its newest image on another. Closing an
+        // ImageReader unmaps its images, so a copy running at that moment read freed memory:
+        // SIGSEGV in Bitmap.copyPixelsFromBuffer (LiveArt.toBitmap), which killed the full app
+        // twice on the drive of 20 Dec 2026 and with it the Android Auto live view. Every use and
+        // every close of the reader holds this lock.
+        val lock = Any()
         var reader: ImageReader? = null
         var player: LivePlayer? = null
         try {
@@ -52,8 +59,13 @@ class LiveArt(private val repo: CameraRepository) {
                             lastArrival = System.nanoTime()
                             when (f) {
                                 is LiveFrame.Meta -> if (f.format != "jpeg" && f.width > 0 && f.height > 0) {
-                                    reader?.close()
+                                    // The old decoder lets go of its Surface before the reader closes.
                                     player?.release()
+                                    player = null
+                                    synchronized(lock) {
+                                        reader?.close()
+                                        reader = null
+                                    }
                                     val r = ImageReader.newInstance(f.width, f.height, PixelFormat.RGBA_8888, 2)
                                     val p = LivePlayer(object : LivePlayer.Listener {
                                         override fun onVideoSize(width: Int, height: Int) = Unit
@@ -61,7 +73,7 @@ class LiveArt(private val repo: CameraRepository) {
                                     })
                                     p.setSurface(r.surface, f.width, f.height)
                                     p.onFrame(f)
-                                    reader = r
+                                    synchronized(lock) { reader = r }
                                     player = p
                                 }
                                 is LiveFrame.Init -> player?.onFrame(f)
@@ -82,9 +94,11 @@ class LiveArt(private val repo: CameraRepository) {
                         break
                     }
                     val bmp = withContext(Dispatchers.Default) {
-                        val r = reader
-                        if (r != null) {
-                            r.acquireLatestImage()?.use { img -> toBitmap(img) }
+                        val copied = synchronized(lock) {
+                            reader?.let { r -> Copied(r.acquireLatestImage()?.use { img -> toBitmap(img) }) }
+                        }
+                        if (copied != null) {
+                            copied.bitmap
                         } else {
                             val b = jpeg.get()
                             // An unchanged frame is not sent again (except to measure the host's rate).
@@ -105,14 +119,24 @@ class LiveArt(private val repo: CameraRepository) {
             // A dropped link ends the stream with an exception: retry with backoff (null code).
         } finally {
             player?.release()
-            reader?.close()
+            synchronized(lock) {
+                reader?.close()
+                reader = null
+            }
         }
         return end
     }
 
-    private fun toBitmap(img: android.media.Image): Bitmap {
+    /** A copy attempt on a reader: [bitmap] null when it had no new image or the copy failed. */
+    private class Copied(val bitmap: Bitmap?)
+
+    /** Null when the image's buffer is shorter than its stride says (skips the frame). */
+    private fun toBitmap(img: android.media.Image): Bitmap? {
         val plane = img.planes[0]
         val rowPx = plane.rowStride / plane.pixelStride
+        // copyPixelsFromBuffer needs rowStride × height bytes; a buffer whose last row is not
+        // padded is shorter by the padding.
+        if (plane.buffer.remaining() < plane.rowStride.toLong() * img.height) return null
         val full = createBitmap(rowPx, img.height)
         full.copyPixelsFromBuffer(plane.buffer)
         if (rowPx == img.width) return full
