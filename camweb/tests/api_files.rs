@@ -762,7 +762,8 @@ fn phase1_features_report_not_supported() {
             "actions",
             "time",
             "clients",
-            "speedcams"
+            "speedcams",
+            "diagnostics"
         ])
     );
     let p = ts.pair("phone");
