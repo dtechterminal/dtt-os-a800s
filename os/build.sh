@@ -5,7 +5,8 @@
 #   DTT_SKIP_CARGO=1 os/build.sh
 #   DTT_DEBUG_SDLOG=1 os/build.sh   # debug image: boot log on the SD card (README)
 #   DTT_RELEASE_BUILD=1 DTT_RELEASE_VERSION=1.2.0 DTT_RELEASE_COUNTER=10200 os/build.sh
-#                                   # release image: refuses every lab/debug switch (README)
+#                                   # release image: refuses every lab/debug switch (README),
+#                                   # writes os/out/sources.tar (DTT_LEGAL_SOURCES=1 elsewhere)
 #
 # Output: os/out/ (images, sizes.txt, licence manifest). Buildroot's own output
 # and download cache live in the Docker volume dtt-os-br (case-sensitive, fast;
@@ -45,6 +46,10 @@ if [ "${DTT_RELEASE_BUILD:-0}" = 1 ]; then
 		0 | *[!0-9]*) echo "DTT_RELEASE_BUILD needs DTT_RELEASE_COUNTER >= 1" >&2; exit 2 ;;
 	esac
 fi
+
+# Corresponding source (os/out/sources.tar, os/README.md "Licences"): always for a release
+# image, on request (DTT_LEGAL_SOURCES=1) otherwise; about 250 MB.
+DTT_LEGAL_SOURCES=${DTT_LEGAL_SOURCES:-${DTT_RELEASE_BUILD:-0}}
 
 BINS="$OS_DIR/out/bins"
 mkdir -p "$BINS" "$OS_DIR/out"
@@ -122,6 +127,8 @@ docker run --rm \
 	-e DTT_PREBUILT_DIR=/bins \
 	-e DTT_RELEASE_VERSION="${DTT_RELEASE_VERSION:-0.0.0-dev}" \
 	-e DTT_RELEASE_COUNTER="${DTT_RELEASE_COUNTER:-0}" \
+	-e DTT_LEGAL_SOURCES="$DTT_LEGAL_SOURCES" \
+	-e DTT_SOURCES_EPOCH="${SOURCE_DATE_EPOCH:-0}" \
 	-e DTT_REQUIRE_ALL="${DTT_REQUIRE_ALL:-y}" \
 	-e DTT_DEBUG_SDLOG="${DTT_DEBUG_SDLOG:-0}" \
 	-e DTT_DEBUG_LAB="$DTT_DEBUG_LAB" \

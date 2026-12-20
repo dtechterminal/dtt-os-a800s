@@ -24,6 +24,7 @@ DTT_DEBUG_SDLOG=1 os/build.sh    # debug image: boot log on the SD card (below; 
    1. `make dtt_a800s_defconfig`
    2. `make`
    3. `make legal-info`
+   4. with `DTT_LEGAL_SOURCES=1` (default in a release build): `board/a800s/legal-sources.py` packs the corresponding source into `/out/sources.tar` ("GPL and other copyleft in the image" below)
 4. Buildroot's tree, downloads and output live in the Docker volume `dtt-os-br` (about 5.5 GB). The first build took 19 minutes; a rebuild after changing our binaries takes about 1 minute. `DTT_BR_VOLUME=<name>` builds in another volume: lab builds use a fresh one, since a lab build in a volume that last built a normal image stops at "lab: dropbear is not built". Seeding the new volume with `dl/` and the Buildroot tree from `dtt-os-br` saves the downloads.
 
 Output in `os/out/` (git-ignored):
@@ -32,6 +33,7 @@ Output in `os/out/` (git-ignored):
 - `rootfs.cpio.gz`: Buildroot's archive, recompressed by `post-image.sh` with `pigz -11` (zopfli's deflate, still plain gzip for the kernel's unpacker; about 4% smaller than `gzip -9`: lab + GPS mux at 605d586, 8,015,872 → 7,677,952 B). The build stops if it does not unpack to the same archive
 - `sizes.txt`
 - `legal-manifest.csv` and `legal-host-manifest.csv`
+- `sources.tar` (release builds and `DTT_LEGAL_SOURCES=1` only): the corresponding source
 
 The build fails if the image is over the slot maximum. It also fails if `post-build.sh` finds anything that must be gone (below).
 
@@ -152,9 +154,9 @@ Not designed in detail until Phase 0 confirms the layout. It must write only:
 
 - `customer` (the vendor image)
 - `rootfs` (slot A)
-- ENV, through `dtt-updater arm`, which keeps the stock `bootcmd` in `dtt_stock_bootcmd`
+- ENV: the SD script's one `saveenv` sets the boot-slot variables (armed, slot A; tools/fwpack "Boot slots", updater/README.md "SD install resets the boot slots"), or `dtt-updater arm` from a lab image, which keeps the stock `bootcmd` in `dtt_stock_bootcmd`
 
-It never writes IPL, IPL_CUST, UBOOT, CIS or KEY_CUST, and never uses a vendor flashing tool that does. Recovery stays the stock SD-card path (`FW_DR2800.bin` + `FORCEUPD.txt`, PLAN §8). That path restores the stock firmware and environment, including the stock `bootcmd`.
+It never writes IPL, IPL_CUST, UBOOT, CIS or KEY_CUST, and never uses a vendor flashing tool that does. Recovery stays the SD-card path (`FW_DR2800.bin` + `FORCEUPD.txt`, PLAN §8): our image boots the slot A it writes whatever the slots said before (`--boot-env stock` restores 70mai's `bootcmd`), and a stock image restores the stock firmware and environment, including the stock `bootcmd`.
 
 ## Debug image: boot log on the SD card
 
@@ -266,7 +268,19 @@ Non-copyleft:
 | dropbear (lab images only, `DTT_DEBUG_LAB=1`; never in a release image) | MIT, BSD-2-Clause and others |
 | our binaries | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) |
 
-Releases must ship or offer the corresponding source of the GPL and LGPL packages. `make legal-info` collects it under `output/legal-info/sources/` in the build volume. The release workflow publishes `legal-manifest.csv` with each release (`dtt-os-X.Y.Z-legal-manifest.csv`) but not the sources yet: open before the repository is public (attach the GPL/LGPL source archives, or a written offer). The vendor files (stock kernel, glibc, vendor libraries) are not in our image; they stay on the owner's camera.
+Every release carries the corresponding source as `dtt-os-X.Y.Z-sources.tar` (about 250 MB, uncompressed tar of compressed archives). `board/a800s/legal-sources.py` writes it in the build container right after `make legal-info`, from `output/legal-info`:
+
+| In the tar | What |
+|---|---|
+| `SOURCES.md` | the package table (version, licence, archive, SHA-256, patches) and how to rebuild |
+| `sources/<package>-<version>/` | the upstream archive, Buildroot's patches and hash file of every target package whose licence is GPL or LGPL |
+| `licenses/` | the licence files of every target package |
+| `buildroot.config`, `manifest.csv`, `legal-info.sha256`, `README` | Buildroot's configuration and legal-info files |
+| `buildroot/buildroot-2026.11.tar.xz` | Buildroot itself (GPL-2.0): the skeleton and init scripts in the image come from it |
+| `dtt-os/` | this directory (the BR2_EXTERNAL tree) without `out/` |
+| `configs/busybox.config` | the busybox configuration the image was built with |
+
+The script fails if a GPL/LGPL package has no source or the tar is over GitHub's 2 GiB asset limit; the release workflow then checks the tar again with `tools/release/check-sources.py` against the released `legal-manifest.csv` and does not publish without it. Local builds make it with `DTT_LEGAL_SOURCES=1 os/build.sh`. The vendor files (stock kernel, glibc, vendor libraries) are not in our image; they stay on the owner's camera.
 
 ## Files
 
@@ -281,6 +295,7 @@ Releases must ship or offer the corresponding source of the GPL and LGPL package
 | `board/a800s/users.table` | service users and groups |
 | `board/a800s/permissions.txt` | drops busybox setuid |
 | `board/a800s/post-build.sh`, `post-image.sh` | the "must be gone" checks; slot.img and the size checks |
+| `board/a800s/legal-sources.py` | the release's corresponding-source tar (`sources.tar`) from `make legal-info` |
 | `docker/` | build container |
 
 ## Depends on Phase 0
