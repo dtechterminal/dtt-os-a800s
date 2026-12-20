@@ -14,6 +14,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import dtt.a800s.DttApp
+import dtt.a800s.camera.CameraState
+import dtt.a800s.camera.Feature
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -53,11 +55,14 @@ class CameraConnectionService : LifecycleService() {
             ACTION_MARK -> lifecycleScope.launch { runCatching { container.repository.markMoment() } }
         }
         val name = session.paired.value?.name ?: "A800S"
+        val trigger = intent?.getStringExtra(EXTRA_TRIGGER)
         // Started (by a trigger, the tile or a tap on it): "Tap to connect" has done its job.
         getSystemService(NotificationManager::class.java).cancel(Notifications.ID_TAP_TO_CONNECT)
+        // A new start may be promoted again even if the last Live Update was swiped away.
+        if (intent?.action == ACTION_CONNECT) Notifications.liveUpdateDismissed = false
         ServiceCompat.startForeground(
             this, Notifications.ID_LINK,
-            Notifications.link(this, session.connection.value, session.state.value, name, session.features.value),
+            notification(session.connection.value, session.state.value, name, session.features.value, container.linkProgress.segments.value),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
         )
         if (session.paired.value == null) {
@@ -65,18 +70,27 @@ class CameraConnectionService : LifecycleService() {
             return START_NOT_STICKY
         }
         session.want(Want.SERVICE)
+        // After a join failure the loop may have stopped (A53): the tile, the widget or a tap
+        // starts it again; a car trigger only after a cancelled dialog, not a refused passphrase.
+        if (intent?.action == ACTION_CONNECT) container.connectionManager.resume(byUser = trigger !in CAR_TRIGGERS)
         if (!observing) {
             observing = true
             val nm = getSystemService(NotificationManager::class.java)
             lifecycleScope.launch {
-                combine(session.connection, session.state, session.features) { c, s, f -> Triple(c, s, f) }.collect { (c, s, f) ->
-                    if (c is ConnectionState.NotPaired) stopSelf()
-                    nm.notify(Notifications.ID_LINK, Notifications.link(this@CameraConnectionService, c, s, session.paired.value?.name ?: "A800S", f))
-                }
+                combine(session.connection, session.state, session.features, container.linkProgress.segments) { c, s, f, p -> Quad(c, s, f, p) }
+                    .collect { (c, s, f, p) ->
+                        if (c is ConnectionState.NotPaired) stopSelf()
+                        nm.notify(Notifications.ID_LINK, notification(c, s, session.paired.value?.name ?: "A800S", f, p))
+                    }
             }
         }
         return START_NOT_STICKY
     }
+
+    private data class Quad(val c: ConnectionState, val s: CameraState?, val f: Set<Feature>, val p: List<LinkProgress.Segment>)
+
+    private fun notification(c: ConnectionState, s: CameraState?, name: String, f: Set<Feature>, p: List<LinkProgress.Segment>) =
+        Notifications.link(this, c, s, name, f, p, container.link.keepsOtherWifi)
 
     override fun onDestroy() {
         container.connection.release(Want.SERVICE)
@@ -88,6 +102,9 @@ class CameraConnectionService : LifecycleService() {
         const val ACTION_DISCONNECT = "dtt.a800s.action.DISCONNECT"
         const val ACTION_MARK = "dtt.a800s.action.MARK"
         const val EXTRA_TRIGGER = "trigger"
+
+        /** Triggers that are not the user's own tap (UI-6): the car's Bluetooth (broadcast or CDM presence) and Android Auto. */
+        val CAR_TRIGGERS = setOf("car_bluetooth", "car_presence", "android_auto")
         private const val TAG = "DttService"
 
         fun intent(context: Context, action: String, trigger: String? = null): Intent =

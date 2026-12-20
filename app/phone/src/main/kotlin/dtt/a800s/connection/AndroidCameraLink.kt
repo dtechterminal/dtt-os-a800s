@@ -26,6 +26,7 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import dtt.a800s.camera.HotspotSecurity
 import dtt.a800s.camera.logic.PairingRules
+import dtt.a800s.data.CarDevice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,9 +50,16 @@ import kotlin.coroutines.resumeWithException
  * - No `NET_CAPABILITY_INTERNET` (a specifier request must not ask for it), no `setBand()`.
  * - The request must come from a foreground app or foreground service ([CameraConnectionService]).
  * - STA+STA (phone keeps its own Wi-Fi) needs targetSdk ≥ 31 and phone support; otherwise the link
- *   takes the primary STA and the phone's internet moves to mobile data.
+ *   takes the primary STA and the phone's internet moves to mobile data ([keepsOtherWifi]).
+ * - Android 14+: a `LocalOnlyConnectionFailureListener` for the duration of each join says why
+ *   a join failed ([JoinFailure]); the join then fails at once instead of at the 30 s timeout.
+ * - [car]: the car's Bluetooth association ([CarPresence]) is this app's too, but never the
+ *   camera link's: [associations], [forget] and [disassociate] leave it alone.
  */
-class AndroidCameraLink(private val context: Context) : CameraLink {
+class AndroidCameraLink(
+    private val context: Context,
+    private val car: () -> CarDevice? = { null },
+) : CameraLink {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private val cdm: CompanionDeviceManager? = context.getSystemService(CompanionDeviceManager::class.java)
     private val main = Handler(Looper.getMainLooper())
@@ -60,6 +68,9 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
 
     private val radioState = MutableStateFlow(readRadio(null))
     override val radio: StateFlow<WifiRadio> = radioState
+
+    override val keepsOtherWifi: Boolean
+        get() = Build.VERSION.SDK_INT >= 31 && runCatching { wifi?.isStaConcurrencyForLocalOnlyConnectionsSupported == true }.getOrDefault(false)
 
     init {
         // Wi-Fi on/off is sticky; the hotspot's state is not (HotspotDetect), so it starts as a guess.
@@ -112,26 +123,7 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
 
     @RequiresApi(33)
     private suspend fun associate33(c: CompanionDeviceManager, request: AssociationRequest, ui: AssociationUi): Association {
-        val created = CompletableDeferred<AssociationInfo>()
-        val chooser = CompletableDeferred<IntentSender>()
-        c.associate(request, context.mainExecutor, object : CompanionDeviceManager.Callback() {
-            override fun onAssociationPending(intentSender: IntentSender) {
-                chooser.complete(intentSender)
-            }
-
-            override fun onAssociationCreated(associationInfo: AssociationInfo) {
-                created.complete(associationInfo)
-            }
-
-            override fun onFailure(error: CharSequence?) {
-                val e = LinkException(LinkException.Reason.NOT_FOUND, error?.toString() ?: "Association failed.")
-                chooser.completeExceptionally(e)
-                created.completeExceptionally(e)
-            }
-        })
-        val result = ui.launchSystemChooser(chooser.await())
-        if (result.resultCode != Activity.RESULT_OK) throw LinkException(LinkException.Reason.CANCELLED, "No camera chosen.")
-        val info = created.await()
+        val info = c.associateWithChooser(context, request, ui, "No camera chosen.")
         val mac = PairingRules.normalizeBssid(info.deviceMacAddress?.toString())
             ?: throw LinkException(LinkException.Reason.BAD_DEVICE, "The association has no BSSID.")
         val ssid = info.displayName?.toString().orEmpty()
@@ -170,10 +162,11 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
             // A WPA3 transition-mode AP also accepts WPA2 clients, so WPA2 covers both of these.
             HotspotSecurity.WPA2_PSK, HotspotSecurity.WPA3_SAE_TRANSITION -> b.setWpa2Passphrase(spec.passphrase)
         }
+        val specifier = b.build()
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .setNetworkSpecifier(b.build())
+            .setNetworkSpecifier(specifier)
             .build()
         val lost = MutableStateFlow(false)
         val available = CompletableDeferred<Network>()
@@ -190,12 +183,16 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
                 lost.value = true
             }
         }
-        cm.requestNetwork(request, cb, main, spec.timeoutMs)
+        // Android 14+: why a join failed, for this join only (the listener is removed below).
+        val failures = if (Build.VERSION.SDK_INT >= 34) addFailureListener(specifier, available) else null
         val network = try {
+            cm.requestNetwork(request, cb, main, spec.timeoutMs)
             available.await()
         } catch (e: Throwable) {
             runCatching { cm.unregisterNetworkCallback(cb) }
             throw e
+        } finally {
+            if (failures != null && Build.VERSION.SDK_INT >= 34) runCatching { wifi?.removeLocalOnlyConnectionFailureListener(failures) }
         }
         val handle = network.networkHandle
         synchronized(active) { active[handle] = cb }
@@ -206,6 +203,23 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
         }
     }
 
+    @RequiresApi(34)
+    private fun addFailureListener(specifier: WifiNetworkSpecifier, available: CompletableDeferred<Network>): WifiManager.LocalOnlyConnectionFailureListener? {
+        val w = wifi ?: return null
+        val listener = WifiManager.LocalOnlyConnectionFailureListener { failed, status ->
+            // Android reports only this app's requests, and the listener lives for this join
+            // only. WifiNetworkSpecifier has no getters, and the copy reported back may be a
+            // redacted one, so a mismatch is logged rather than ignored.
+            val f = JoinFailure.fromStatus(status)
+            Log.i(TAG, "join failed: $f ($status)" + if (failed == specifier) "" else " (reported for an unequal specifier)")
+            val reason = if (f == JoinFailure.USER_REJECT) LinkException.Reason.CANCELLED else LinkException.Reason.UNAVAILABLE
+            available.completeExceptionally(LinkException(reason, JoinFailureWords.message(f), f))
+        }
+        return runCatching { w.addLocalOnlyConnectionFailureListener(context.mainExecutor, listener); listener }
+            .onFailure { Log.w(TAG, "no failure listener: ${it.message}") }
+            .getOrNull()
+    }
+
     override fun release(link: JoinedLink) {
         val cb = synchronized(active) { active.remove(link.networkHandle) } ?: return
         runCatching { cm.unregisterNetworkCallback(cb) }
@@ -214,12 +228,17 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
     override fun forget(associationId: Int?) {
         val c = cdm ?: return
         // An association the user already removed in system settings throws; unpairing must not.
+        // Never the car's Bluetooth association (CarPresence): that is the owner's separate choice.
+        val carDevice = car()
         if (Build.VERSION.SDK_INT >= 33) {
-            if (associationId != null) runCatching { c.disassociate(associationId) }
-            else c.myAssociations.forEach { runCatching { c.disassociate(it.id) } }
+            if (associationId != null && associationId != carDevice?.associationId) runCatching { c.disassociate(associationId) }
+            else if (associationId == null) {
+                c.myAssociations.filter { it.id != carDevice?.associationId }.forEach { runCatching { c.disassociate(it.id) } }
+            }
         } else {
+            val carMac = PairingRules.normalizeBssid(carDevice?.address)
             @Suppress("DEPRECATION")
-            c.associations.forEach { runCatching { c.disassociate(it) } }
+            c.associations.filter { carMac == null || PairingRules.normalizeBssid(it) != carMac }.forEach { runCatching { c.disassociate(it) } }
         }
     }
 
@@ -228,6 +247,10 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
 
     override fun associations(): List<Association> {
         val c = cdm ?: return emptyList()
+        return CarAssociations.withoutCar(allAssociations(c), car())
+    }
+
+    private fun allAssociations(c: CompanionDeviceManager): List<Association> {
         return runCatching {
             if (Build.VERSION.SDK_INT >= 33) {
                 c.myAssociations.mapNotNull { info ->
@@ -243,6 +266,7 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
 
     override fun disassociate(association: Association) {
         val c = cdm ?: return
+        if (CarAssociations.withoutCar(listOf(association), car()).isEmpty()) return
         // One the user already removed in system settings throws; that is fine here.
         runCatching {
             val id = association.id
@@ -258,5 +282,39 @@ class AndroidCameraLink(private val context: Context) : CameraLink {
     private companion object {
         const val TAG = "DttLink"
     }
+}
+
+/**
+ * CDM association with Android's chooser (API 33+), shared by the camera ([AndroidCameraLink])
+ * and the car ([AndroidCarPresence]). Throws [LinkException]: CANCELLED when the user backs out,
+ * NOT_FOUND when CDM reports a failure (nothing found, timeout).
+ */
+@RequiresApi(33)
+internal suspend fun CompanionDeviceManager.associateWithChooser(
+    context: Context,
+    request: AssociationRequest,
+    ui: AssociationUi,
+    cancelled: String,
+): AssociationInfo {
+    val created = CompletableDeferred<AssociationInfo>()
+    val chooser = CompletableDeferred<IntentSender>()
+    associate(request, context.mainExecutor, object : CompanionDeviceManager.Callback() {
+        override fun onAssociationPending(intentSender: IntentSender) {
+            chooser.complete(intentSender)
+        }
+
+        override fun onAssociationCreated(associationInfo: AssociationInfo) {
+            created.complete(associationInfo)
+        }
+
+        override fun onFailure(error: CharSequence?) {
+            val e = LinkException(LinkException.Reason.NOT_FOUND, error?.toString() ?: "Association failed.")
+            chooser.completeExceptionally(e)
+            created.completeExceptionally(e)
+        }
+    })
+    val result = ui.launchSystemChooser(chooser.await())
+    if (result.resultCode != Activity.RESULT_OK) throw LinkException(LinkException.Reason.CANCELLED, cancelled)
+    return created.await()
 }
 

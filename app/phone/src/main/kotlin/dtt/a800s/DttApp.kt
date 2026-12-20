@@ -26,6 +26,8 @@ class DttApp : Application() {
         container.speedcamPush.start()
         NetbusWorker.schedule(this)
         container.scope.launch { container.tidyAssociations() }
+        // The chosen car (UI-6): forget it if its association was removed, else keep observing it.
+        container.scope.launch { container.carPresence.refresh() }
         // Keep the widget in step with the connection (Glance sessions end after ~45 s).
         container.scope.launch {
             combine(container.connection.connection, container.connection.state) { c, s ->

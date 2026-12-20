@@ -6,6 +6,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.text.SpannableString
+import android.text.Spanned
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import dtt.a800s.MainActivity
 import dtt.a800s.R
@@ -46,14 +51,42 @@ object Notifications {
     fun showsLockClip(connection: ConnectionState, features: Set<Feature>): Boolean =
         connection is ConnectionState.Connected && Feature.MOMENTS in features
 
-    fun link(context: Context, connection: ConnectionState, state: CameraState?, name: String, features: Set<Feature>): Notification {
+    /**
+     * Set when the user swipes the promoted notification away: Live Update guidance says not to
+     * promote it again, so it comes back (as a foreground service's notification does) as an
+     * ordinary one until the next start of [CameraConnectionService].
+     */
+    @Volatile var liveUpdateDismissed = false
+
+    /**
+     * The ongoing link notification. Android 16+ (API 36): `Notification.ProgressStyle` with the
+     * link's state as the bar and a status-bar chip ("REC", "Connecting"); from 16 QPR1 (36.1) it
+     * asks to be promoted to a Live Update ([LinkContent.promote]); from Android 17 (37.0) the
+     * status words and the bar carry semantic styles ([LinkTone]). Older phones: NotificationCompat
+     * as before. Live Update rules (developer.android.com, "Live Updates"): ongoing, a title, no
+     * custom views, not a group summary, not colorized, a channel above IMPORTANCE_MIN (ours is
+     * LOW), and `POST_PROMOTED_NOTIFICATIONS` in the manifest (full app).
+     */
+    fun link(
+        context: Context,
+        connection: ConnectionState,
+        state: CameraState?,
+        name: String,
+        features: Set<Feature>,
+        progress: List<LinkProgress.Segment> = emptyList(),
+        keepsOtherWifi: Boolean = true,
+    ): Notification {
+        val m = LinkStatus.content(connection, state, features, progress)
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        // The status words, so Android 17 can colour just them.
+        var statusWord: String? = null
         val title = when (connection) {
             is ConnectionState.Connected -> {
                 val rec = if (state?.recording?.state == RecordingState.RECORDING) context.getString(R.string.recording) else context.getString(R.string.not_recording)
+                statusWord = rec
                 val heat = state?.thermal?.shownC?.let { " · " + Format.degrees(it) } ?: ""
                 // The board's "A800S · Recording · 41°": the model, not the hotspot name, so it fits.
                 "${dtt.a800s.ui.home.homeTitle(name)} · $rec$heat"
@@ -61,20 +94,99 @@ object Notifications {
             is ConnectionState.Connecting -> context.getString(R.string.connecting_to, name)
             else -> context.getString(R.string.not_connected_to, name)
         }
+        val text = m.detail ?: context.getString(if (keepsOtherWifi) R.string.link_explainer else R.string.link_explainer_no_sta)
+        val actions = buildList {
+            if (m.lockClip) add(Triple(R.drawable.ic_lock, context.getString(R.string.lock_clip), CameraConnectionService.pending(context, CameraConnectionService.ACTION_MARK)))
+            // Pairing happens in the app: Home shows "Pair again" for this state.
+            if (m.pairAgain) add(Triple(R.drawable.ic_stat_camera, context.getString(R.string.pair_again), open))
+            add(Triple(R.drawable.ic_close, context.getString(R.string.disconnect), CameraConnectionService.pending(context, CameraConnectionService.ACTION_DISCONNECT)))
+        }
+        if (Build.VERSION.SDK_INT >= 36) return liveUpdate(context, m, title, statusWord, text, open, actions)
+
         val b = NotificationCompat.Builder(context, CHANNEL_LINK)
             .setSmallIcon(R.drawable.ic_stat_camera)
             .setContentTitle(title)
-            .setContentText(if (connection is ConnectionState.Disconnected && connection.wifiOff) WifiOffWords.TITLE else context.getString(R.string.link_explainer))
+            .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
-        if (showsLockClip(connection, features)) {
-            b.addAction(R.drawable.ic_lock, context.getString(R.string.lock_clip), CameraConnectionService.pending(context, CameraConnectionService.ACTION_MARK))
-        }
-        b.addAction(R.drawable.ic_close, context.getString(R.string.disconnect), CameraConnectionService.pending(context, CameraConnectionService.ACTION_DISCONNECT))
+        actions.forEach { (icon, label, intent) -> b.addAction(icon, label, intent) }
         return b.build()
+    }
+
+    @RequiresApi(36)
+    private fun liveUpdate(
+        context: Context,
+        m: LinkContent,
+        title: String,
+        statusWord: String?,
+        text: String,
+        open: PendingIntent,
+        actions: List<Triple<Int, String, PendingIntent>>,
+    ): Notification {
+        val semantic = Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.CINNAMON_BUN
+        val style = Notification.ProgressStyle()
+            .setProgressSegments(
+                m.bar.segments.map { (length, tone) ->
+                    Notification.ProgressStyle.Segment(length).also { seg ->
+                        if (semantic) seg.setSemanticStyle(semanticStyle(tone)) else seg.setColor(toneColor(tone))
+                    }
+                },
+            )
+            .setProgress(m.bar.progress)
+            .setProgressIndeterminate(m.bar.indeterminate)
+        val dismissed = PendingIntent.getBroadcast(
+            context, ID_LINK, Intent(context, LinkDismissReceiver::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val b = Notification.Builder(context, CHANNEL_LINK)
+            .setSmallIcon(R.drawable.ic_stat_camera)
+            .setContentTitle(if (semantic) toned(title, statusWord, m.tone) else title)
+            .setContentText(if (semantic && m.detail != null) toned(text, text, m.tone) else text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(open)
+            .setDeleteIntent(dismissed)
+            .setStyle(style)
+        m.chip?.let { b.setShortCriticalText(it) }
+        if (m.promote && !liveUpdateDismissed && Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
+            b.setRequestPromotedOngoing(true)
+        }
+        actions.forEach { (icon, label, intent) ->
+            b.addAction(Notification.Action.Builder(Icon.createWithResource(context, icon), label, intent).build())
+        }
+        return b.build()
+    }
+
+    /** [whole] with the part [part] (or all of it) annotated with [tone]'s semantic style (API 37). */
+    @RequiresApi(37)
+    private fun toned(whole: String, part: String?, tone: LinkTone): CharSequence {
+        val from = part?.let { whole.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+        val to = if (part != null && whole.indexOf(part) >= 0) from + part.length else whole.length
+        return SpannableString(whole).apply {
+            setSpan(Notification.createSemanticStyleAnnotation(semanticStyle(tone)), from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    /** `Notification.SEMANTIC_STYLE_*` (API 37; the constants are inlined). */
+    @RequiresApi(37)
+    fun semanticStyle(tone: LinkTone): Int = when (tone) {
+        LinkTone.SAFE -> Notification.SEMANTIC_STYLE_SAFE
+        LinkTone.CAUTION -> Notification.SEMANTIC_STYLE_CAUTION
+        LinkTone.DANGER -> Notification.SEMANTIC_STYLE_DANGER
+        LinkTone.INFO -> Notification.SEMANTIC_STYLE_INFO
+    }
+
+    /** Android 16's bar has colours only: the same green, amber, red and blue as UI-1's badges. */
+    fun toneColor(tone: LinkTone): Int = when (tone) {
+        LinkTone.SAFE -> 0xFF2E9E62.toInt()
+        LinkTone.CAUTION -> 0xFFF29D38.toInt()
+        LinkTone.DANGER -> 0xFFE5484D.toInt()
+        LinkTone.INFO -> 0xFF4E7CF6.toInt()
     }
 
     /**
@@ -99,4 +211,14 @@ object Notifications {
                 ),
             )
             .build()
+}
+
+/**
+ * The user swiped the link notification away (Android 16+ path, [Notifications.link]): it is not
+ * promoted again until the service is started anew. Declared in the full app's manifest, not exported.
+ */
+class LinkDismissReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        Notifications.liveUpdateDismissed = true
+    }
 }

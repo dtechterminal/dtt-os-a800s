@@ -23,14 +23,26 @@ object Offline {
      */
     fun note(c: ConnectionState): OfflineNote? = when (c) {
         is ConnectionState.Connected -> null
-        is ConnectionState.Connecting -> if (c.attempt <= 1) null else OfflineNote(NOT_CONNECTED, NOT_REACHED, OfflineNote.Action.RECONNECT)
+        is ConnectionState.Connecting -> when {
+            c.attempt <= 1 -> null
+            // Keep saying why the last join failed (A53) instead of flickering to the generic words.
+            c.lastFailure != null -> joinNote(c.lastFailure, retrying = true)
+            else -> OfflineNote(NOT_CONNECTED, NOT_REACHED, OfflineNote.Action.RECONNECT)
+        }
         ConnectionState.NotPaired -> OfflineNote("No camera paired", "Pair the camera to see its clips, trips and health.", OfflineNote.Action.PAIR)
         is ConnectionState.Disconnected -> when {
             c.needsPairing -> OfflineNote("This phone was removed from the camera", "Pair it again to use the camera.", OfflineNote.Action.PAIR_AGAIN)
             c.wifiOff -> OfflineNote(NOT_CONNECTED, WifiOffWords.detail(c.hotspotOn), OfflineNote.Action.WIFI_SETTINGS)
+            c.joinFailure != null -> joinNote(c.joinFailure, c.retrying)
             else -> OfflineNote(NOT_CONNECTED, NOT_REACHED, OfflineNote.Action.RECONNECT)
         }
     }
+
+    /** A failed join with Android's reason (A53): a refused passphrase once retries stop asks to pair again. */
+    private fun joinNote(f: JoinFailure, retrying: Boolean) = OfflineNote(
+        JoinFailureWords.title(f), JoinFailureWords.detail(f, retrying),
+        if (f == JoinFailure.AUTHENTICATION && !retrying) OfflineNote.Action.PAIR_AGAIN else OfflineNote.Action.RECONNECT,
+    )
 
     /** True during the first attempt: a screen without data shows its spinner. */
     fun connecting(c: ConnectionState) = c is ConnectionState.Connecting && c.attempt <= 1

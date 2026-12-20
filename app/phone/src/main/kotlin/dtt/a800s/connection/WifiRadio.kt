@@ -43,3 +43,24 @@ object WifiOffWords {
         if (hotspotOn) "$TITLE. Turn it on to reach the camera. The phone's hotspot is on too: many phones can't join another network while hosting one, so you may need to turn the hotspot off."
         else "$TITLE. Turn it on to reach the camera."
 }
+
+/**
+ * Whether the phone keeps its own Wi-Fi while on the camera's ([CameraLink.keepsOtherWifi], STA+STA
+ * for local-only links, Android 12+). Display only: the link is requested the same way either way.
+ */
+object WifiSharingWords {
+    const val TITLE = "Phone's own Wi-Fi"
+
+    fun detail(keeps: Boolean): String =
+        if (keeps) "Stays on while connected to the camera: this phone can use two Wi-Fi networks at once."
+        else "Drops while connected to the camera: this phone can use one Wi-Fi network at a time, so its internet moves to mobile data."
+
+    /** The one line for pairing and the System screen, only on phones where the other Wi-Fi drops. */
+    fun note(keeps: Boolean): String? =
+        if (keeps) null else "On this phone, its other Wi-Fi drops while it is connected to the camera."
+
+    /** Pairing's "Your phone keeps its internet" row. */
+    fun pairingRow(keeps: Boolean): String =
+        if (keeps) "The camera never appears as your Wi-Fi in Settings"
+        else "Over mobile data: this phone's other Wi-Fi drops while connected to the camera"
+}

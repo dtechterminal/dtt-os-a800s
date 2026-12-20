@@ -174,6 +174,18 @@ chooser cannot show over the keyguard (A19).
    duplicate or lost events in the app's list) and that time sync runs again after boot (the RTC
    gives UTC, U10).
 
+4. **Why a join failed (A53, Android 14+).** During step 2.2 (hostapd down), Home, Library's
+   note, the notification and the widget should say "Camera Wi-Fi not found" / "Camera not in
+   range, or off" instead of only "isn't in range" (logcat `DttLink: join failed: NOT_FOUND`), and
+   keep retrying. A wrong passphrase is not tested on the camera (changing it would cut off the
+   owner's phone): check it with the simulated `.e2e` build, System › Simulated camera ›
+   **Join: wrong password**: after two tries Home says "Wrong camera Wi-Fi password" with
+   **Pair again**, the notification says "… — pair again" without the status-bar chip, and no
+   further joins follow (logcat) until **Connect**. **Join: cancelled** stops after one try.
+5. **Other Wi-Fi (STA+STA).** System › This phone › "Phone's own Wi-Fi": record what it says on
+   the S23 (`dumpsys wifi | grep -i concurrency` for comparison). If it says "drops", pairing
+   shows the one-line note and the notification says "The phone's other Wi-Fi is off meanwhile".
+
 ### 3. Live and media
 
 1. **Home and Live, front.**
@@ -226,6 +238,23 @@ tested (rule).
    (the system pin prompt), then take a screenshot.
 2. After a disconnect (camera hostapd down, or Disconnect in the app), check that the
    notification and widget show the disconnected state and no stale REC (A14).
+
+3. **Live Update (Android 16 QPR1+, the S23 on 17).** System › This phone › "Live Update in the
+   status bar" says On (else open Android's setting from there). While connected and recording,
+   the notification is promoted: at the top of the shade and on the lock screen, a status-bar
+   chip "REC", a green bar; `adb shell dumpsys notification --noredact | grep -A3 dtt.a800s.e2e`
+   shows `FLAG_PROMOTED_ONGOING` (0x40000). On Android 17 the word "Recording" is green; stop
+   recording (not on the owner's camera unless asked) or pull the card only if the coordinator
+   agrees — otherwise check the amber "Connecting" chip and bar during step 2.2. Swipe the
+   notification away: it comes back on the next change but no longer promoted, until the next
+   Connect.
+4. **Chosen car (UI-6, Android 13+), needs the car.** Settings › Connect when the car connects ›
+   **Choose your car's Bluetooth**: Android's chooser lists the car; pick it. `dumpsys
+   companiondevice` lists a second `.e2e` association (the car's MAC) next to the camera's, which
+   must be unchanged. Kill the app (`am kill`), connect the car's Bluetooth: logcat `DttCar:
+   presence CONNECTED for association N` and the link notification within seconds (or "Tap to
+   connect"). Disconnect: `DISCONNECTED`. Remove the car in Settings: only the car's association
+   goes; the camera's stays.
 
 ### 7. recorderd switch boot
 
