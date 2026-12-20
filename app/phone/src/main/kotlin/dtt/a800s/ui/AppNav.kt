@@ -20,6 +20,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import dtt.a800s.AppContainer
+import dtt.a800s.live.holdingWifiForLive
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.SimulatedCameraLink
@@ -182,7 +183,7 @@ fun AppNav(
             predictivePopTransitionSpec = motion.predictivePop,
             entryProvider = entryProvider {
                 entry<Routes.Home> {
-                    val vm = viewModel { HomeViewModel(session, c.repository, c.updates, c.trips, SystemClock::elapsedRealtime) }
+                    val vm = viewModel { HomeViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "home picture"), c.updates, c.trips, SystemClock::elapsedRealtime) }
                     HomeScreen(
                         vm,
                         HomeNav(
@@ -199,7 +200,7 @@ fun AppNav(
                     )
                 }
                 entry<Routes.Live> {
-                    LiveScreen(viewModel { LiveViewModel(session, c.repository, c.phoneHeat.readings()) }, ::back)
+                    LiveScreen(viewModel { LiveViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "phone live"), c.phoneHeat.readings()) }, ::back)
                 }
                 entry<Routes.Library> { k ->
                     val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.clips, transfers = c.transfers) }

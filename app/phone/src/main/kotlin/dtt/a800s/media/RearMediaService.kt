@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import dtt.a800s.car.LiveBridgeProvider
+import dtt.a800s.live.holdingWifiForLive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
@@ -194,7 +195,7 @@ class RearMediaService : MediaLibraryService() {
      */
     private suspend fun playCamera(side: CameraSide) {
         val conn = container.connection
-        val live = LiveArt(container.repository)
+        val live = LiveArt(container.repository.holdingWifiForLive(container.liveWifi, "media card"))
         var attempt = 0
         while (true) {
             if (conn.connection.value !is ConnectionState.Connected) {

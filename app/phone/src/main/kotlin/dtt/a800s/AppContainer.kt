@@ -24,6 +24,8 @@ import dtt.a800s.data.Prefs
 import dtt.a800s.diag.AndroidReportSource
 import dtt.a800s.diag.ProfileStore
 import dtt.a800s.diag.ReportSource
+import dtt.a800s.live.AndroidWifiLocks
+import dtt.a800s.live.LiveWifiLock
 import dtt.a800s.live.PhoneHeatMonitor
 import dtt.a800s.transfer.ClipDownloadService
 import dtt.a800s.transfer.ClipTransferRunner
@@ -152,6 +154,12 @@ class AppContainer(context: Context) {
 
     /** Performance: the garage and settings kept on the phone. */
     val perf: PerfStore = AndroidPerfStore.open(app)
+
+    /**
+     * Wi-Fi lock while live video plays (app/README.md "Wi-Fi lock for live video"). Live
+     * consumers get [repository] through [dtt.a800s.live.holdingWifiForLive].
+     */
+    val liveWifi = LiveWifiLock(AndroidWifiLocks(app))
 
     /** The phone's own heat, for the live view (never the camera's). */
     val phoneHeat = PhoneHeatMonitor(app)
