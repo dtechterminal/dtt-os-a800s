@@ -15,6 +15,12 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.transfer.ClipTransfers
+import dtt.a800s.transfer.Destination
+import dtt.a800s.transfer.TransferItem
+import dtt.a800s.transfer.TransferPath
+import dtt.a800s.transfer.TransferStatus
+import dtt.a800s.transfer.TransferWords
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.trips.TripsRepository
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -23,6 +29,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -62,6 +69,8 @@ class ViewerViewModel(
     private val files: DeviceFiles?,
     private val trips: TripsRepository? = null,
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    /** Save, Save to gallery and Share; null: saving is not offered (tests). */
+    private val transfers: ClipTransfers? = null,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(ViewerUi(features = session.features.value))
     val ui: StateFlow<ViewerUi> = _ui.asStateFlow()
@@ -113,29 +122,50 @@ class ViewerViewModel(
         _ui.update { it.copy(place = TrackGeo.clipPlace(all, from, to)) }
     }
 
-    /** Save to the phone: both cameras, or one. */
-    fun save(side: CameraSide? = null, thenShare: Boolean = false) {
+    /**
+     * Save to the phone (the app's folder) or to the gallery ([destination]): both cameras, or
+     * one. On Android 14+ a save runs in the background service and carries on when the user
+     * leaves the app; Share stays in the app ([dtt.a800s.transfer.TransferPolicy]).
+     */
+    fun save(side: CameraSide? = null, thenShare: Boolean = false, destination: Destination = Destination.PHONE) {
         val c = _ui.value.clip ?: return
-        val dir = files ?: return
-        val chosen = c.files.filter { side == null || it.camera == side }
-        viewModelScope.launch {
-            val out = mutableListOf<File>()
-            try {
-                chosen.forEachIndexed { i, f ->
-                    _ui.update { it.copy(busy = "Saving ${if (f.camera == CameraSide.FRONT) "front" else "rear"}", progress = i.toFloat() / chosen.size) }
-                    val file = File(dir.downloads, f.name)
-                    repo.download(f.path, dir.sink(file), if (file.exists()) file.length() else 0).collect { p ->
-                        val frac = p.totalBytes?.takeIf { it > 0 }?.let { p.bytes.toFloat() / it } ?: 0f
-                        _ui.update { it.copy(progress = (i + frac) / chosen.size) }
-                    }
-                    out += file
-                }
-                _ui.update { it.copy(busy = null, progress = null, message = "Saved to the phone") }
-                if (thenShare) _share.tryEmit(out to "video/mp4")
-            } catch (e: CameraApiException) {
-                _ui.update { it.copy(busy = null, progress = null, message = "Save failed (${e.code})") }
+        val t = transfers ?: return
+        val request = t.newRequest(TransferItem.of(c, zone(), side), if (thenShare) Destination.PHONE else destination)
+        if (request.items.isEmpty()) return
+        if (t.path(thenShare) == TransferPath.BACKGROUND_SERVICE && t.startInBackground(request)) {
+            _ui.update { it.copy(busy = "Saving in the background", progress = 0f, message = TransferWords.IN_BACKGROUND) }
+            viewModelScope.launch {
+                t.status.takeWhile { s -> s == null || s.requestId < request.id || (s.requestId == request.id && s is TransferStatus.Running) }
+                    .collect { s -> if (s is TransferStatus.Running && s.requestId == request.id) show(s) }
+                finish(t.status.value?.takeIf { it.requestId == request.id }, thenShare = false)
             }
+            return
         }
+        viewModelScope.launch {
+            var last: TransferStatus? = null
+            try {
+                t.runner.run(request).collect { s ->
+                    last = s
+                    if (s is TransferStatus.Running) show(s)
+                }
+            } finally {
+                if (last !is TransferStatus.Done && last !is TransferStatus.Failed) _ui.update { it.copy(busy = null, progress = null) }
+            }
+            finish(last, thenShare)
+        }
+    }
+
+    private fun show(s: TransferStatus.Running) = _ui.update { it.copy(busy = TransferWords.busy(s), progress = s.fraction) }
+
+    private fun finish(s: TransferStatus?, thenShare: Boolean) {
+        val message = when (s) {
+            is TransferStatus.Done -> if (s.destination == Destination.GALLERY) "Saved to the gallery" else "Saved to the phone"
+            is TransferStatus.Failed -> TransferWords.failed(s.code)
+            is TransferStatus.Cancelled -> TransferWords.CANCELLED
+            else -> null
+        }
+        _ui.update { it.copy(busy = null, progress = null, message = message ?: it.message) }
+        if (thenShare && s is TransferStatus.Done) _share.tryEmit(s.saved.mapNotNull { it.file } to "video/mp4")
     }
 
     /** Incident pack (API §9.3): one ZIP with the clip, signed manifests and a verification result. */

@@ -48,6 +48,7 @@ import dtt.a800s.camera.ClipCategory
 import dtt.a800s.ui.common.BoardIcons
 import dtt.a800s.ui.common.BoardText
 import dtt.a800s.ui.common.ConnectingNote
+import dtt.a800s.transfer.Destination
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.JpegImage
@@ -63,7 +64,7 @@ import dtt.a800s.ui.theme.Txt
 
 /**
  * Library board: filter chips, clips grouped by drive in a three-column grid of thumbnails, Select /
- * Done, and the floating selection bar (save, share, delete behind the S9 check, clear). The board's
+ * Done, and the floating selection bar (save, save to gallery, share, delete behind the S9 check, clear). The board's
  * search button is left out: the app has no clip search.
  */
 @Composable
@@ -152,6 +153,7 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                     "${ui.selected.size} selected",
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
                     onSave = { vm.download(false) },
+                    onGallery = { vm.download(false, Destination.GALLERY) },
                     onShare = { vm.download(true) },
                     onDelete = { gate.check("Delete ${ui.selected.size} from the camera") { vm.delete() } },
                     onClear = vm::clearSelection,
@@ -283,7 +285,7 @@ private fun Tile(
 
 /** The board's floating selection bar: primaryContainer, fully round. */
 @Composable
-private fun SelectionBar(label: String, modifier: Modifier, onSave: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit, onClear: () -> Unit) {
+private fun SelectionBar(label: String, modifier: Modifier, onSave: () -> Unit, onGallery: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit, onClear: () -> Unit) {
     val s = MaterialTheme.colorScheme
     Row(
         modifier.clip(CircleShape).background(s.primaryContainer).padding(start = 20.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
@@ -291,6 +293,7 @@ private fun SelectionBar(label: String, modifier: Modifier, onSave: () -> Unit, 
     ) {
         Txt(label, style = Dt.style(14f, 600), color = s.onPrimaryContainer, maxLines = 1, modifier = Modifier.padding(end = 6.dp))
         BarIcon(BoardIcons.Download, "Save to phone", onSave)
+        BarIcon(BoardIcons.Photo, "Save to gallery", onGallery)
         BarIcon(BoardIcons.Share, "Share", onShare)
         BarIcon(BoardIcons.Delete, "Delete from camera", onDelete)
         BarIcon(BoardIcons.Close, "Clear selection", onClear)

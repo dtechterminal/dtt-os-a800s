@@ -30,8 +30,9 @@ class NetbusWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     }
 
     companion object {
-        private const val NAME = "netbus-speedcams"
-        private const val FIRST = "netbus-speedcams-first"
+        /** Unique work names; also read by the System screen's job diagnostics. */
+        const val NAME = "netbus-speedcams"
+        const val FIRST = "netbus-speedcams-first"
 
         /**
          * The daily check, and one check as soon as there is a network (A46: a periodic request's

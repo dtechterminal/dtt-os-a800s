@@ -12,6 +12,12 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Offline
 import dtt.a800s.connection.OfflineNote
+import dtt.a800s.transfer.ClipTransfers
+import dtt.a800s.transfer.Destination
+import dtt.a800s.transfer.TransferItem
+import dtt.a800s.transfer.TransferPath
+import dtt.a800s.transfer.TransferStatus
+import dtt.a800s.transfer.TransferWords
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.common.SavedFiles
@@ -24,6 +30,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -111,6 +118,8 @@ class LibraryViewModel(
     private val clock: () -> Instant = Instant::now,
     private val savedDir: () -> File? = { files?.downloads },
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Save, Save to gallery and Share; null: saving is not offered (tests). */
+    private val transfers: ClipTransfers? = null,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(LibraryUi(filter = LibraryFilter.of(initial)))
     val ui: StateFlow<LibraryUi> = _ui.asStateFlow()
@@ -201,31 +210,51 @@ class LibraryViewModel(
 
     suspend fun thumbnail(c: Clip): ByteArray? = c.files.firstOrNull { it.thumb }?.let { f -> runCatching { repo.thumbnail(f.path) }.getOrNull() }
 
-    /** Downloads the selected clips' files to the phone, then offers them to share when [thenShare]. */
-    fun download(thenShare: Boolean) {
-        val dir = files ?: return
+    /**
+     * Downloads the selected clips' files to the phone (or the gallery, [destination]), then
+     * offers them to share when [thenShare]. On Android 14+ a save runs in the background service
+     * and carries on when the user leaves the app ([dtt.a800s.transfer.TransferPolicy]).
+     */
+    fun download(thenShare: Boolean, destination: Destination = Destination.PHONE) {
+        val t = transfers ?: return
         val chosen = all.filter { it.id in _ui.value.selected }
-        viewModelScope.launch {
-            val done = mutableListOf<File>()
-            val total = chosen.sumOf { it.files.size }.coerceAtLeast(1)
-            var n = 0
-            try {
-                for (c in chosen) for (f in c.files) {
-                    _ui.update { it.copy(busy = "Saving ${f.name}", progress = n.toFloat() / total) }
-                    val out = File(dir.downloads, f.name)
-                    val resume = if (out.exists()) out.length() else 0L
-                    repo.download(f.path, dir.sink(out), resume).collect { p ->
-                        val frac = p.totalBytes?.let { t -> if (t > 0) p.bytes.toFloat() / t else 0f } ?: 0f
-                        _ui.update { it.copy(progress = (n + frac) / total, busy = if (p.throttled) "Paused while the camera records" else it.busy) }
-                    }
-                    done += out
-                    n++
-                }
-                _ui.update { it.copy(busy = null, progress = null, selected = emptySet(), selecting = false) }
-                if (thenShare) _share.tryEmit(done)
-            } catch (e: CameraApiException) {
-                _ui.update { it.copy(busy = null, progress = null, error = "Download failed (${e.code})") }
+        val request = t.newRequest(chosen.flatMap { TransferItem.of(it, zone()) }, if (thenShare) Destination.PHONE else destination)
+        if (request.items.isEmpty()) return
+        if (t.path(thenShare) == TransferPath.BACKGROUND_SERVICE && t.startInBackground(request)) {
+            _ui.update { it.copy(busy = TransferWords.IN_BACKGROUND, progress = 0f, selected = emptySet(), selecting = false) }
+            viewModelScope.launch {
+                t.status.takeWhile { s -> s == null || s.requestId < request.id || (s.requestId == request.id && s is TransferStatus.Running) }
+                    .collect { s -> if (s is TransferStatus.Running && s.requestId == request.id) show(s) }
+                finish(t.status.value?.takeIf { it.requestId == request.id }, thenShare = false)
             }
+            return
+        }
+        viewModelScope.launch {
+            var last: TransferStatus? = null
+            try {
+                t.runner.run(request).collect { s ->
+                    last = s
+                    if (s is TransferStatus.Running) show(s)
+                }
+            } finally {
+                if (last !is TransferStatus.Done && last !is TransferStatus.Failed) _ui.update { it.copy(busy = null, progress = null) }
+            }
+            finish(last, thenShare)
+        }
+    }
+
+    private fun show(s: TransferStatus.Running) = _ui.update {
+        it.copy(progress = s.fraction, busy = if (s.waitingForLink || s.throttled) TransferWords.busy(s) else "Saving ${s.name}")
+    }
+
+    private fun finish(s: TransferStatus?, thenShare: Boolean) {
+        when (s) {
+            is TransferStatus.Done -> {
+                _ui.update { it.copy(busy = null, progress = null, selected = emptySet(), selecting = false) }
+                if (thenShare) _share.tryEmit(s.saved.mapNotNull { it.file })
+            }
+            is TransferStatus.Failed -> _ui.update { it.copy(busy = null, progress = null, error = "Download failed (${s.code})") }
+            else -> _ui.update { it.copy(busy = null, progress = null) }
         }
     }
 

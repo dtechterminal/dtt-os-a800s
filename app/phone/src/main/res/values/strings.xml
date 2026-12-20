@@ -26,4 +26,7 @@
     <string name="pip_title">A800S live</string>
     <string name="pip_lock_clip">Lock clip</string>
     <string name="pip_switch_camera">Switch camera</string>
+    <string name="channel_downloads">Clip downloads</string>
+    <string name="channel_downloads_desc">Progress while clips are saved from the camera, and the result.</string>
+    <string name="download_cancel">Cancel</string>
 </resources>

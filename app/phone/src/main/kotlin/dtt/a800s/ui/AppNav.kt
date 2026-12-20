@@ -189,11 +189,11 @@ fun AppNav(
                     LiveScreen(viewModel { LiveViewModel(session, c.repository, c.phoneHeat.readings()) }, ::back)
                 }
                 entry<Routes.Library> { k ->
-                    val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.clips) }
+                    val vm = viewModel { LibraryViewModel(k.category?.let(ClipCategory::fromWire), c.repository, session, c.trips, c.files, c.clips, transfers = c.transfers) }
                     LibraryScreen(vm, c.files, ::back) { go(Routes.Viewer(it)) }
                 }
                 entry<Routes.Viewer> { k ->
-                    ViewerScreen(viewModel { ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips) }, c.files, ::back) { go(Routes.Trip(it)) }
+                    ViewerScreen(viewModel { ViewerViewModel(k.clipId, c.repository, session, c.files, c.trips, transfers = c.transfers) }, c.files, ::back) { go(Routes.Trip(it)) }
                 }
                 entry<Routes.Trips> {
                     TripsScreen(viewModel { TripsViewModel(c.trips, session) }, ::back) { go(Routes.Trip(it.start.epochSecond)) }

@@ -64,6 +64,15 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <!-- Clip downloads that carry on after leaving the app (Android 14+): a connectedDevice
+             foreground service, started only from Save in the app. Not a user-initiated data
+             transfer job: JobScheduler's network constraint never matches the camera's
+             local-only Wi-Fi (app/README.md "Clip downloads"). -->
+        <service
+            android:name=".transfer.ClipDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
         <service
             android:name=".connection.ConnectTileService"
             android:exported="true"
