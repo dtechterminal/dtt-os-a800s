@@ -553,17 +553,22 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
 
   **Drawing.** The card's speed, timer and delta change at the sample rate (10 Hz, or what
   perfd's lease gives); the painter keeps the card's ARGB4444 bitmap and redraws only those
-  cells (pixel-identical to a whole redraw: `perf_cells_match_a_full_draw`), the rest only when
-  the state changes. The card reaches MI_RGN the way stock cardv draws its own OSD:
+  cells, and within a cell only the columns of the characters that changed when the text
+  lines up with the old one (tabular digits; a new length, a delta changing colour or the
+  outline style redraw the cell), composited straight to ARGB4444 over the flat background.
+  The result is pixel-identical to a whole redraw (`perf_cells_match_a_full_draw`); the rest
+  of the card is drawn only when the state changes. The card reaches MI_RGN the way stock cardv draws its own OSD:
   `MI_RGN_GetCanvasInfo` maps the region's buffer, recorderd copies in only the rectangles that
   changed since that buffer (known by its physical address) was last written, and
   `MI_RGN_UpdateCanvas` follows every successful `GetCanvasInfo`, on a region recorderd made at
   exactly the card's size and only while it is attached. The struct layout is cardv's (checked
   at compile time for the camera); the answer must name the region's size, ARGB4444 and a
   stride of at least two bytes a pixel, or the card goes through `MI_RGN_SetBitMap` of the
-  whole bitmap for the rest of the run (logged once). The first image, with `SetBitMap` for
-  every change, cost about 20 ms a cells-only draw at 4K and 8 to 10 % of a core while the
-  numbers moved at 10 Hz. The stamp and the card
+  whole bitmap for the rest of the run (logged once). Measured at 4K on the camera (20 Dec,
+  simulated drive): with `SetBitMap` of whole cells, about 20 to 28 ms a draw and 8 to 10 % of
+  a core over the stamp's 14 % while the numbers moved at 10 Hz; through the canvas the MI_RGN
+  part fell to 2.3 ms a draw, the painting being the rest, which the character-only redraw and
+  the direct compositing cut about four times (host timing). The stamp and the card
   share one mailbox to the `osd` thread, each slot keeping only its newest value, so neither
   waits for or drops the other. Every 30 s the thread logs the card's draws, their mean time
   and the part of it in MI_RGN, and the longest (`recorderd: performance card: …`); the period

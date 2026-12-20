@@ -180,11 +180,6 @@ impl Canvas {
         d[3] = oa as u8;
     }
 
-    /// Black at alpha `a` everywhere (an inner cell of a card: no corners).
-    fn flat(&mut self, a: u8) {
-        self.px.fill([0, 0, 0, a]);
-    }
-
     /// A rounded rectangle of black at alpha `a`, anti-aliased corners.
     fn card(&mut self, a: u8, r: u32) {
         let (w, h, r) = (self.w as f32, self.h as f32, r as f32);
@@ -247,10 +242,13 @@ impl Layer {
     }
 
     fn coverage(&mut self, x0: i32, y0: i32, w: u32, h: u32, data: &[u8], rgb: [u8; 3]) {
-        for y in 0..h {
-            for x in 0..w {
-                let a = data[(y * w + x) as usize];
-                self.put(x0 + x as i32, y0 + y as i32, rgb, a);
+        // Only the part of the glyph inside the layer (cells are drawn clipped).
+        let (xa, xb) = ((-x0).max(0), (self.w as i32 - x0).min(w as i32));
+        let (ya, yb) = ((-y0).max(0), (self.h as i32 - y0).min(h as i32));
+        for y in ya..yb {
+            for x in xa..xb {
+                let a = data[(y as u32 * w + x as u32) as usize];
+                self.put(x0 + x, y0 + y, rgb, a);
             }
         }
     }
@@ -321,10 +319,13 @@ fn draw(layer: &mut Layer, face: &Face, s: &str, x: i32, y: i32, rgb: [u8; 3]) -
 /// Composites `layer` over a card in `style` and returns the bitmap. `radius` 0: a flat
 /// inner cell of a card (the same pixels the card has away from its corners).
 fn finish(layer: Layer, bg: Background, radius: u32, outline: i32) -> Bitmap {
+    match bg {
+        Background::Solid if radius == 0 => return flat_argb4444(&layer, 255),
+        Background::Translucent if radius == 0 => return flat_argb4444(&layer, 170),
+        _ => {}
+    }
     let mut c = Canvas::new(layer.w, layer.h);
     match bg {
-        Background::Solid if radius == 0 => c.flat(255),
-        Background::Translucent if radius == 0 => c.flat(170),
         Background::Solid => c.card(255, radius),
         Background::Translucent => c.card(170, radius),
         Background::None => {
@@ -340,6 +341,35 @@ fn finish(layer: Layer, bg: Background, radius: u32, outline: i32) -> Bitmap {
         c.over(x, y, *rgb, *a);
     }
     c.into_argb4444()
+}
+
+/// [`finish`] for a flat inner cell: the layer over black at alpha `bg`, straight to
+/// ARGB4444 with the same integer arithmetic as [`Canvas::over`] and
+/// [`Canvas::into_argb4444`] (so the pixels are the ones a whole card has there), without the
+/// RGBA canvas: the fast cells are redrawn at the sample rate.
+fn flat_argb4444(layer: &Layer, bg: u8) -> Bitmap {
+    let q = |v: u32| ((v * 15 + 127) / 255) as u16;
+    let da = u32::from(bg);
+    let empty = q(da) << 12;
+    let px = layer
+        .a
+        .iter()
+        .zip(&layer.rgb)
+        .map(|(a, rgb)| {
+            if *a == 0 {
+                return empty;
+            }
+            let sa = u32::from(*a);
+            let oa = sa + da * (255 - sa) / 255;
+            let ch = |v: u8| q(u32::from(v) * sa / oa);
+            (q(oa) << 12) | (ch(rgb[0]) << 8) | (ch(rgb[1]) << 4) | ch(rgb[2])
+        })
+        .collect();
+    Bitmap {
+        w: layer.w,
+        h: layer.h,
+        px,
+    }
 }
 
 const MONTHS: [&str; 12] = [
@@ -718,6 +748,48 @@ fn perf_full(c: &Card, g: &PerfGeom, bg: Background, scale: Scale) -> Bitmap {
     finish(layer, bg, 16 * scale.k(), g.k + 1)
 }
 
+/// The columns `new` drawn right-aligned at `right` changes over `old`: from the left of the
+/// first changed character's ink or advance to the right of the last one's (old or new
+/// glyph), card coordinates. `None` when the two do not line up character for character
+/// (another length or advance), so the whole cell is redrawn.
+fn changed_span(face: &Face, old: &str, new: &str, right: i32) -> Option<(i32, i32)> {
+    if old.chars().count() != new.chars().count() {
+        return None;
+    }
+    let mut pen = right - text_width(face, new) as i32;
+    if pen != right - text_width(face, old) as i32 {
+        return None;
+    }
+    let ink = |ch: char, pen: i32, adv: i32| {
+        let (mut a, mut b) = (pen, pen + adv);
+        if let Some(g) = glyph(face, ch).filter(|g| g.w > 0) {
+            let extra = if ch.is_ascii_digit() {
+                (adv - g.advance as i32) / 2
+            } else {
+                0
+            };
+            a = a.min(pen + extra + g.left);
+            b = b.max(pen + extra + g.left + g.w as i32);
+        }
+        (a, b)
+    };
+    let mut span: Option<(i32, i32)> = None;
+    for (o, n) in old.chars().zip(new.chars()) {
+        let adv = advance(face, n) as i32;
+        if adv != advance(face, o) as i32 {
+            return None;
+        }
+        if o != n {
+            let (a0, b0) = ink(o, pen, adv);
+            let (a1, b1) = ink(n, pen, adv);
+            let (a, b) = (a0.min(a1), b0.max(b1));
+            span = Some(span.map_or((a, b), |(x, y)| (x.min(a), y.max(b))));
+        }
+        pen += adv;
+    }
+    span
+}
+
 /// One fast cell on its own, as the full card has it there.
 fn perf_cell(
     c: &Card,
@@ -728,7 +800,7 @@ fn perf_cell(
     scale: Scale,
 ) -> Bitmap {
     let mut layer = Layer::new(cell.w as u32, cell.h as u32);
-    // Shift the card's coordinates into the cell.
+    // Shift the card's coordinates into the cell (or the part of it being redrawn).
     let mut gc = g.clone();
     let sh = |c: &mut Cell| {
         c.right -= cell.x;
@@ -830,6 +902,39 @@ impl PerfPainter {
                     Painted::Nothing
                 } else {
                     let old = self.fast.as_ref();
+                    // Only the characters that changed, when the text lines up with the old
+                    // one (tabular digits: usually the last one or two at 10 Hz). Not with
+                    // the outline style, whose outline reaches past a character.
+                    let part_of = |cell: Cell, which: Fastcell| -> Cell {
+                        let Some(o) = old.filter(|_| bg != Background::None) else {
+                            return cell;
+                        };
+                        let (face, was, now) = match which {
+                            Fastcell::Speed => (scale.speed(), o.0.as_str(), f.0.as_str()),
+                            Fastcell::Timer => (scale.speed(), o.1.as_str(), f.1.as_str()),
+                            Fastcell::Delta => match (&o.2, &f.2) {
+                                (Some((a, ta)), Some((b, tb))) if ta == tb => {
+                                    (scale.time(), a.as_str(), b.as_str())
+                                }
+                                _ => return cell,
+                            },
+                        };
+                        match changed_span(face, was, now, cell.right) {
+                            Some((a, b)) => {
+                                let x0 = (a - 1).max(cell.x);
+                                let x1 = (b + 1).min(cell.x + cell.w);
+                                if x1 <= x0 {
+                                    return cell;
+                                }
+                                Cell {
+                                    x: x0,
+                                    w: x1 - x0,
+                                    ..cell
+                                }
+                            }
+                            None => cell,
+                        }
+                    };
                     let mut n = 0;
                     let cells = [
                         (
@@ -846,6 +951,7 @@ impl PerfPainter {
                     ];
                     for (which, cell, changed) in cells {
                         if let (Some(cell), true) = (cell, changed) {
+                            let cell = part_of(cell, which);
                             let part = perf_cell(c, g, cell, which, bg, scale);
                             blit(bm, &part, cell.x, cell.y);
                             dirty.extend(Rect::clipped(
@@ -955,6 +1061,21 @@ mod tests {
                     (card("0", "0.00"), card("47", "3.42")),
                     (card("--", "9.99"), card("123", "88.88")),
                     (laps(-0.42), laps(0.07)),
+                    // One or a few characters (the usual 10 Hz step), the same-tone delta.
+                    (card("72", "4.37"), card("73", "4.38")),
+                    (card("119", "9.99"), card("120", "9.90")),
+                    (card("8", "1.11"), card("1", "1.17")),
+                    (laps(-0.42), laps(-0.47)),
+                    (
+                        Card {
+                            timer: "1:23.45".into(),
+                            ..laps(0.10)
+                        },
+                        Card {
+                            timer: "1:23.55".into(),
+                            ..laps(0.11)
+                        },
+                    ),
                 ] {
                     let mut p = PerfPainter::default();
                     let (before, what) = p.paint(&a, bg, scale);
@@ -993,6 +1114,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A 10 Hz step redraws the changed digits, not the whole cell; the outline style, a new
+    /// length or a new delta tone redraw the cell.
+    #[test]
+    fn perf_redraws_only_changed_characters() {
+        let bg = Background::Translucent;
+        let mut p = PerfPainter::default();
+        p.paint(&card("72", "4.37"), bg, Scale::Uhd);
+        let timer = p.geom.as_ref().expect("geom").timer;
+        p.paint(&card("72", "4.38"), bg, Scale::Uhd);
+        let d = p.dirty().to_vec();
+        assert_eq!(d.len(), 1);
+        assert!((d[0].w as i32) < timer.w / 3, "{d:?} of {timer:?}");
+        assert!(d[0].x as i32 >= timer.x && (d[0].x + d[0].w) as i32 <= timer.x + timer.w);
+        // A new length: the whole cell.
+        p.paint(&card("72", "10.38"), bg, Scale::Uhd);
+        assert_eq!(p.dirty()[0].w as i32, timer.w);
+        // The outline style: whole cells.
+        let mut q = PerfPainter::default();
+        q.paint(&card("72", "4.37"), Background::None, Scale::Uhd);
+        q.paint(&card("72", "4.38"), Background::None, Scale::Uhd);
+        let tq = q.geom.as_ref().expect("geom").timer;
+        assert_eq!(q.dirty()[0].w as i32, tq.w);
+        // A delta that changes tone: the whole delta cell.
+        let mut l = PerfPainter::default();
+        l.paint(&laps(-0.42), bg, Scale::Uhd);
+        let dc = l.geom.as_ref().expect("geom").delta.expect("delta cell");
+        l.paint(&laps(0.42), bg, Scale::Uhd);
+        assert_eq!(l.dirty()[0].w as i32, dc.w);
     }
 
     #[test]
