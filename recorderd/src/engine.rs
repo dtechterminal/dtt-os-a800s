@@ -486,6 +486,8 @@ pub struct Engine {
     detector: Detector,
     gps: GpsState,
     last_gps_log_s: i64,
+    /// The speed the burn-in was last given ([`Engine::post_speed`]).
+    stamp_speed: String,
     latency: LatencyMonitor,
     bytes_per_s: f64,
     last_rate: Option<(u64, u64)>,
@@ -680,6 +682,7 @@ impl Engine {
             moments: Vec::new(),
             gps: GpsState::default(),
             last_gps_log_s: 0,
+            stamp_speed: String::new(),
             latency: LatencyMonitor::default(),
             bytes_per_s: 0.0,
             last_rate: None,
@@ -2248,7 +2251,9 @@ impl Engine {
     }
 
     fn on_gps(&mut self, t: u64, line: &str) {
-        if !self.gps.apply(t, line) {
+        let rmc = self.gps.apply(t, line);
+        self.post_speed();
+        if !rmc {
             return;
         }
         let (Some(utc), Some(lat), Some(lon)) = (self.gps.utc_s, self.gps.lat, self.gps.lon) else {
@@ -2277,6 +2282,26 @@ impl Engine {
                     let _ = log.append(&line);
                 }
             });
+        }
+    }
+
+    /// Gives the burn-in the speed of every fix, not only at the tick (the performance card
+    /// moves at the GNSS rate, and the stamp's speed should keep up with it). Only when the
+    /// text the stamp shows changes: a steady speed posts nothing, and the backend redraws
+    /// just the speed's cell.
+    fn post_speed(&mut self) {
+        if !self.recording {
+            return;
+        }
+        let speed = self.gps.speed_mps.filter(|_| self.gps.has_fix());
+        let text = self.settings.burnin().speed_text(speed);
+        if text == self.stamp_speed {
+            return;
+        }
+        let shown = !text.is_empty();
+        self.stamp_speed = text;
+        if shown {
+            self.encoder.overlay_speed(speed);
         }
     }
 

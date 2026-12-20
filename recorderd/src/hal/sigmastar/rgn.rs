@@ -6,22 +6,31 @@
 //!
 //! Drawing happens on a thread of its own: [`Osd::post`] never blocks the engine, and a frame
 //! that arrives while the previous one is still drawing replaces it. The thread redraws only
-//! when the text changes (once a second with the clock). A region's canvas only grows while
-//! the burn-in settings stay the same (the date's width changes with the weekday), so a
-//! region is recreated on growth or on a settings change, not every second.
+//! when the text changes (once a second with the clock, and the speed with each GPS fix whose
+//! speed reads differently). A region's canvas only grows while the burn-in settings stay the
+//! same (the date's width changes with the weekday), so a region is recreated on growth or on
+//! a settings change, not every second.
 //!
 //! Regions must be gone before the channel they sit on is destroyed: [`Osd::suspend`] runs
 //! before a channel stops and [`Osd::resume`] after it runs again. Any RGN failure only
 //! loses the burn-in; recording goes on.
 //!
+//! The stamp's speed moves with every GPS fix: between the once-a-second frames the engine
+//! posts only a new speed ([`Osd::post_speed`]), which goes into the last frame. The stamp
+//! keeps its layout then, so the thread redraws only the speed's cell and copies just that
+//! into the region's canvas (`MI_RGN_GetCanvasInfo` / `MI_RGN_UpdateCanvas`, rectangles in
+//! the region's own coordinates: the stamp sits at its corner of a region that may be larger,
+//! and is written mirrored for a mirroring channel). The logo is drawn only when its settings
+//! or region change.
+//!
 //! The performance card ([`crate::perfcard`]) is a fifth region, on the front main stream
 //! only, at the top left. A `perf-feed` thread follows perfd's live feed while
 //! `burnin_performance` is on and posts each change of the card; the drawing thread redraws
 //! only the card's fast cells (speed, timer, delta) at the GNSS rate, copying just those into
-//! the region's canvas (`MI_RGN_GetCanvasInfo` / `MI_RGN_UpdateCanvas`). The stamp and the card
-//! share one mailbox, each slot keeping only its newest value, so neither ever waits for or
-//! drops the other. An RGN error on the card hides it for [`PERF_BACKOFF`] and touches
-//! nothing else.
+//! the region's canvas the same way. A region whose canvas does not check out is written with
+//! `MI_RGN_SetBitMap` instead, for the rest of the run. The stamp and the card share one
+//! mailbox, each slot keeping only its newest value, so neither ever waits for or drops the
+//! other. An RGN error on the card hides it for [`PERF_BACKOFF`] and touches nothing else.
 
 use std::ffi::c_void;
 use std::io;
@@ -31,7 +40,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::api::{Api, check};
-use super::osd::{self, Bitmap, Painted, PerfPainter, Rect, Scale};
+use super::osd::{self, Bitmap, Painted, PerfPainter, Rect, Scale, StampPainter};
 use super::types::{
     ChnPort, RgnAttr, RgnBitmap, RgnChnAttr, RgnColor, RgnPalette, RgnSize, rgn_mod, rgn_pixfmt,
 };
@@ -122,10 +131,11 @@ impl RgnCanvas {
     }
 }
 
-/// What each canvas buffer of the performance card still lacks. Every paint is a generation
-/// with the rectangles it changed; a buffer (known by its physical address: the mapping moves
-/// between calls) gets what changed since it was last written, or everything when that is no
-/// longer known. Right for one buffer per region (what cardv's trace shows) and for more.
+/// What each canvas buffer of a region still lacks. Every paint is a generation with the
+/// rectangles it changed (region coordinates); a buffer (known by its physical address: the
+/// mapping moves between calls) gets what changed since it was last written, or everything
+/// when that is no longer known. Right for one buffer per region (what cardv's trace shows)
+/// and for more.
 #[derive(Debug, Default)]
 struct CanvasLog {
     paints: u64,
@@ -171,6 +181,61 @@ impl CanvasLog {
     }
 }
 
+/// How a region is written: through its canvas or with `MI_RGN_SetBitMap`.
+#[derive(Debug, Default)]
+struct CanvasState {
+    /// `None` until the first answer from `MI_RGN_GetCanvasInfo` is checked, `Some(false)`
+    /// after one did not fit (then `MI_RGN_SetBitMap` of the whole card, for the rest of the
+    /// run).
+    ok: Option<bool>,
+    log: CanvasLog,
+    /// Size of the bitmap the canvas holds (a new size rewrites the padding around it).
+    placed: Option<(u32, u32)>,
+}
+
+/// Where a card's bitmap sits in its region: at the anchor's corner of the `w`×`h` canvas,
+/// transparent around it, and mirrored left to right for a mirroring channel. The same pixels
+/// [`pad`] and [`mirror_rows`] give `MI_RGN_SetBitMap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Place {
+    ox: u32,
+    oy: u32,
+    w: u32,
+    h: u32,
+    mirror: bool,
+}
+
+impl Place {
+    /// `bm` in a `w`×`h` region (at least the bitmap's size).
+    fn new(bm: &Bitmap, (w, h): (u32, u32), anchor: Anchor, mirror: bool) -> Self {
+        let ox = match anchor {
+            Anchor::BottomLeft | Anchor::TopLeft => 0,
+            Anchor::BottomRight | Anchor::TopRight => w - bm.w,
+        };
+        let oy = match anchor {
+            Anchor::TopLeft | Anchor::TopRight => 0,
+            Anchor::BottomLeft | Anchor::BottomRight => h - bm.h,
+        };
+        Self {
+            ox,
+            oy,
+            w,
+            h,
+            mirror,
+        }
+    }
+
+    /// Rectangle `r` of the bitmap in region coordinates.
+    fn to_region(self, r: Rect) -> Rect {
+        let x = r.x + self.ox;
+        Rect {
+            x: if self.mirror { self.w - (x + r.w) } else { x },
+            y: r.y + self.oy,
+            ..r
+        }
+    }
+}
+
 /// Where a card sits in the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Anchor {
@@ -192,6 +257,16 @@ struct Slot {
     made_for: Option<BurnIn>,
     /// Whether it was placed for a mirroring channel ([`Target::mirror`]).
     mirrored: bool,
+}
+
+impl Slot {
+    /// Whether the region exists for `burnin` on `t` as it is now.
+    fn shown_on(&self, t: Target, burnin: BurnIn) -> bool {
+        self.size.is_some()
+            && self.made_for == Some(burnin)
+            && self.dest == t.dest
+            && self.mirrored == t.mirror
+    }
 }
 
 /// A camera's output: what its regions attach to and the frame they sit in.
@@ -219,23 +294,42 @@ impl Target {
     }
 }
 
+/// What one [`Regions::draw`] did.
+#[derive(Debug, Default)]
+struct Drawn {
+    errors: Vec<String>,
+    /// The stamps: `Full` when either was drawn whole, else how many speed cells.
+    what: Option<Painted>,
+    /// Time spent handing the cards to MI_RGN.
+    upload: Duration,
+}
+
+impl Drawn {
+    fn add(&mut self, p: Painted) {
+        self.what = Some(match (self.what.unwrap_or(Painted::Nothing), p) {
+            (Painted::Full, _) | (_, Painted::Full) => Painted::Full,
+            (Painted::Cells(a), Painted::Cells(b)) => Painted::Cells(a + b),
+            (Painted::Nothing, x) | (x, Painted::Nothing) => x,
+        });
+    }
+}
+
 /// Region state shared by the drawing thread and the channel restarts.
 struct Regions {
     rgn: RgnApi,
     /// Front stamp, front logo, rear stamp, rear logo, front performance card.
     slots: [Slot; 5],
+    /// How each slot is written.
+    canvas: [CanvasState; 5],
     targets: [Option<Target>; 2],
     /// The last cards drawn, for re-showing after a resume.
     last: Option<OverlayFrame>,
+    /// The front and rear stamps' bitmaps.
+    stamps: [StampPainter; 2],
     /// The performance card's bitmap and the burn-in it was drawn for.
     perf: PerfPainter,
     /// Whether the card shows (re-shown after a front resume).
     perf_on: Option<BurnIn>,
-    /// The card's region is written through its canvas: `None` until the first answer from
-    /// `MI_RGN_GetCanvasInfo` is checked, `Some(false)` after one did not fit (then
-    /// `MI_RGN_SetBitMap` as for the other cards, for the rest of the run).
-    canvas_ok: Option<bool>,
-    canvas: CanvasLog,
     /// Time spent handing the card to MI_RGN in the last [`Regions::draw_perf`].
     upload: Duration,
 }
@@ -247,11 +341,51 @@ fn cam_index(c: Camera) -> usize {
     }
 }
 
+/// What slot `i` holds, for the log.
+fn label(i: usize) -> &'static str {
+    match i {
+        0 => "front stamp",
+        1 => "front logo",
+        2 => "rear stamp",
+        3 => "rear logo",
+        _ => "performance card",
+    }
+}
+
 impl Regions {
-    fn hide(&mut self, i: usize) {
-        if i == PERF {
-            self.canvas = CanvasLog::default();
+    /// No region yet: the front's cards go on `front`, the rear's on `rear`.
+    fn new(rgn: RgnApi, front: Target, rear: Option<Target>) -> Self {
+        let slot = |handle, dest, anchor| Slot {
+            handle,
+            dest,
+            anchor,
+            size: None,
+            made_for: None,
+            mirrored: false,
+        };
+        Regions {
+            rgn,
+            slots: [
+                slot(0, front.dest, Anchor::BottomLeft),
+                slot(1, front.dest, Anchor::BottomRight),
+                slot(2, ChnPort::default(), Anchor::BottomLeft),
+                slot(3, ChnPort::default(), Anchor::BottomRight),
+                slot(4, front.dest, Anchor::TopLeft),
+            ],
+            canvas: Default::default(),
+            targets: [Some(front), rear],
+            last: None,
+            stamps: Default::default(),
+            perf: PerfPainter::default(),
+            perf_on: None,
+            upload: Duration::ZERO,
         }
+    }
+
+    fn hide(&mut self, i: usize) {
+        let c = &mut self.canvas[i];
+        c.log = CanvasLog::default();
+        c.placed = None;
         let s = &mut self.slots[i];
         if s.size.take().is_some() {
             // SAFETY: plain calls on a region this module created and attached.
@@ -263,31 +397,39 @@ impl Regions {
         s.made_for = None;
     }
 
-    /// Shows `bm` in slot `i` of `target`, (re)creating the region when it must grow or the
-    /// settings changed.
-    fn show(&mut self, i: usize, target: Target, bm: &Bitmap, burnin: BurnIn) -> io::Result<()> {
+    /// The region size slot `i` needs for `bm`: the card's own for the performance card, else
+    /// the largest card seen while the settings stay (a stamp's date changes its width).
+    fn size_for(&self, i: usize, bm: &Bitmap, burnin: BurnIn) -> (u32, u32) {
         let s = &self.slots[i];
-        let fits = matches!(s.size, Some((w, h)) if bm.w <= w && bm.h <= h);
-        if !fits
-            || s.made_for != Some(burnin)
-            || s.dest != target.dest
-            || s.mirrored != target.mirror
-        {
-            let (w, h) = match s.size {
-                Some((w, h)) if s.made_for == Some(burnin) => (w.max(bm.w), h.max(bm.h)),
-                _ => (bm.w, bm.h),
-            };
+        match s.size {
+            Some((w, h)) if i != PERF && s.made_for == Some(burnin) => (w.max(bm.w), h.max(bm.h)),
+            _ => (bm.w, bm.h),
+        }
+    }
+
+    /// (Re)creates slot `i`'s region when it is not `size` for `burnin` on `t`.
+    fn ensure(&mut self, i: usize, t: Target, size: (u32, u32), burnin: BurnIn) -> io::Result<()> {
+        let s = &self.slots[i];
+        if s.size != Some(size) || !s.shown_on(t, burnin) {
             self.hide(i);
-            self.create(i, target, w, h)?;
+            self.create(i, t, size.0, size.1)?;
             self.slots[i].made_for = Some(burnin);
         }
-        let s = &self.slots[i];
-        let (w, h) = s.size.unwrap_or((bm.w, bm.h));
+        Ok(())
+    }
+
+    /// Shows `bm` in slot `i` of `target` with `MI_RGN_SetBitMap` of the whole region,
+    /// (re)creating the region when it must grow or the settings changed.
+    fn show(&mut self, i: usize, target: Target, bm: &Bitmap, burnin: BurnIn) -> io::Result<()> {
+        let size = self.size_for(i, bm, burnin);
+        self.ensure(i, target, size, burnin)?;
+        let (handle, anchor) = (self.slots[i].handle, self.slots[i].anchor);
+        let (w, h) = size;
         // The card as it is when it fills the region and is not mirrored (no copy).
         let px: std::borrow::Cow<[u16]> = if (bm.w, bm.h) == (w, h) && !target.mirror {
             std::borrow::Cow::Borrowed(&bm.px)
         } else {
-            let mut px = pad(bm, w, h, s.anchor);
+            let mut px = pad(bm, w, h, anchor);
             if target.mirror {
                 mirror_rows(&mut px, w);
             }
@@ -298,9 +440,12 @@ impl Regions {
             size: RgnSize { w, h },
             data: px.as_ptr().cast(),
         };
+        // A canvas written before no longer knows what it holds.
+        self.canvas[i].log = CanvasLog::default();
+        self.canvas[i].placed = None;
         // SAFETY: `px` holds w×h pixels and lives across the call; the driver copies it.
         check("MI_RGN_SetBitMap", unsafe {
-            (self.rgn.MI_RGN_SetBitMap)(s.handle, &b)
+            (self.rgn.MI_RGN_SetBitMap)(handle, &b)
         })
     }
 
@@ -346,35 +491,78 @@ impl Regions {
         Ok(())
     }
 
-    /// Draws `f` on every camera that has a target.
-    fn draw(&mut self, f: &OverlayFrame) -> Vec<String> {
-        let mut errors = Vec::new();
+    /// Draws `f` on every camera that has a target: each stamp as far as it changed, each
+    /// logo when its settings or region changed.
+    fn draw(&mut self, f: &OverlayFrame) -> Drawn {
+        let mut d = Drawn::default();
         for cam in [Camera::Front, Camera::Rear] {
             let c = cam_index(cam);
             let Some(t) = self.targets[c] else {
                 self.hide(c * 2);
                 self.hide(c * 2 + 1);
+                self.stamps[c].reset();
                 if cam == Camera::Front {
                     self.hide(PERF);
                 }
                 continue;
             };
-            let cards = [osd::stamp(f, t.scale()), osd::logo(&f.burnin, t.scale())];
-            for (k, card) in cards.iter().enumerate() {
-                let i = c * 2 + k;
-                match card {
-                    Some(bm) => {
-                        if let Err(e) = self.show(i, t, bm, f.burnin) {
-                            errors.push(format!("{cam:?}: {e}"));
-                            self.hide(i);
-                        }
-                    }
-                    None => self.hide(i),
+            match self.draw_stamp(c, t, f, &mut d.upload) {
+                Ok(p) => d.add(p),
+                Err(e) => {
+                    d.errors.push(format!("{cam:?}: {e}"));
+                    self.hide(c * 2);
+                    self.stamps[c].reset();
                 }
+            }
+            let i = c * 2 + 1;
+            if self.slots[i].shown_on(t, f.burnin) {
+                continue;
+            }
+            match osd::logo(&f.burnin, t.scale()) {
+                Some(bm) => {
+                    let t0 = Instant::now();
+                    let r = self.show(i, t, &bm, f.burnin);
+                    d.upload += t0.elapsed();
+                    if let Err(e) = r {
+                        d.errors.push(format!("{cam:?}: {e}"));
+                        self.hide(i);
+                    }
+                }
+                None => self.hide(i),
             }
         }
         self.last = Some(*f);
-        errors
+        d
+    }
+
+    /// Paints camera `c`'s stamp for `f` and shows what changed (adds the MI_RGN time to
+    /// `upload`).
+    fn draw_stamp(
+        &mut self,
+        c: usize,
+        t: Target,
+        f: &OverlayFrame,
+        upload: &mut Duration,
+    ) -> io::Result<Painted> {
+        let i = c * 2;
+        // The painter is taken out for the call, so its bitmap is shown without a copy.
+        let mut painter = std::mem::take(&mut self.stamps[c]);
+        let r = match painter.paint(f, t.scale()) {
+            None => {
+                self.hide(i);
+                Ok(Painted::Nothing)
+            }
+            Some(Painted::Nothing) if self.slots[i].shown_on(t, f.burnin) => Ok(Painted::Nothing),
+            Some(what) => {
+                let bm = painter.bitmap().expect("painted");
+                let t0 = Instant::now();
+                let r = self.show_canvas(i, t, bm, painter.dirty(), f.burnin);
+                *upload += t0.elapsed();
+                r.map(|()| what)
+            }
+        };
+        self.stamps[c] = painter;
+        r
     }
 
     /// Paints `card` and shows it on the front, or hides the card (`None`, or no front).
@@ -390,15 +578,13 @@ impl Regions {
         // The painter is taken out for the call, so its bitmap is shown without a copy.
         let mut painter = std::mem::take(&mut self.perf);
         let what = painter.paint(c, burnin.background, t.scale()).1;
-        if what != Painted::Nothing {
-            self.canvas.record(painter.dirty());
-        }
         let bm = painter.bitmap().expect("painted");
         let t0 = Instant::now();
         let r = if what == Painted::Nothing && self.perf_on == Some(burnin) {
             Ok(what)
         } else {
-            self.show_perf(t, bm, burnin).map(|()| what)
+            self.show_canvas(PERF, t, bm, painter.dirty(), burnin)
+                .map(|()| what)
         };
         self.upload = t0.elapsed();
         self.perf = painter;
@@ -408,41 +594,50 @@ impl Regions {
         r
     }
 
-    /// Shows the performance card: through the region's canvas, copying only what changed
-    /// (the region made exactly the card's size), or with `MI_RGN_SetBitMap` when the canvas
-    /// did not check out.
-    fn show_perf(&mut self, t: Target, bm: &Bitmap, burnin: BurnIn) -> io::Result<()> {
-        if self.canvas_ok == Some(false) || t.mirror {
-            return self.show(PERF, t, bm, burnin);
+    /// Shows `bm` in slot `i`: through the region's canvas, copying into each canvas buffer
+    /// only what changed (`dirty`: the painter's rectangles since its last paint), or with
+    /// `MI_RGN_SetBitMap` of the whole card when the slot's canvas did not check out.
+    fn show_canvas(
+        &mut self,
+        i: usize,
+        t: Target,
+        bm: &Bitmap,
+        dirty: &[Rect],
+        burnin: BurnIn,
+    ) -> io::Result<()> {
+        if self.canvas[i].ok == Some(false) {
+            return self.show(i, t, bm, burnin);
         }
-        let s = &self.slots[PERF];
-        if s.size != Some((bm.w, bm.h))
-            || s.made_for != Some(burnin)
-            || s.dest != t.dest
-            || s.mirrored
-        {
-            self.hide(PERF);
-            self.create(PERF, t, bm.w, bm.h)?;
-            self.slots[PERF].made_for = Some(burnin);
+        let size = self.size_for(i, bm, burnin);
+        self.ensure(i, t, size, burnin)?;
+        let place = Place::new(bm, size, self.slots[i].anchor, t.mirror);
+        let cs = &mut self.canvas[i];
+        if cs.placed != Some((bm.w, bm.h)) {
+            cs.log.record(&[Rect::all(size.0, size.1)]);
+            cs.placed = Some((bm.w, bm.h));
+        } else if !dirty.is_empty() {
+            let rects: Vec<Rect> = dirty.iter().map(|r| place.to_region(*r)).collect();
+            cs.log.record(&rects);
         }
-        if self.update_canvas(bm)? {
+        if self.update_canvas(i, bm, place)? {
             return Ok(());
         }
         eprintln!(
-            "recorderd: performance card: the region's canvas does not match it; \
-             MI_RGN_SetBitMap from now on"
+            "recorderd: {}: the region's canvas does not match it; MI_RGN_SetBitMap from now on",
+            label(i)
         );
-        self.canvas_ok = Some(false);
-        self.show(PERF, t, bm, burnin)
+        self.canvas[i].ok = Some(false);
+        self.show(i, t, bm, burnin)
     }
 
-    /// Brings the card's canvas up to `bm`; false (nothing written) when the canvas is not
-    /// what recorderd made. Every `MI_RGN_GetCanvasInfo` that succeeds is paired with one
-    /// `MI_RGN_UpdateCanvas`, and both are only called on the region while it is attached.
-    fn update_canvas(&mut self, bm: &Bitmap) -> io::Result<bool> {
-        let s = &self.slots[PERF];
+    /// Brings slot `i`'s canvas up to `bm` at `place`; false (nothing written) when the
+    /// canvas is not what recorderd made. Every `MI_RGN_GetCanvasInfo` that succeeds is paired
+    /// with one `MI_RGN_UpdateCanvas`, and both are only called on the region while it is
+    /// attached.
+    fn update_canvas(&mut self, i: usize, bm: &Bitmap, place: Place) -> io::Result<bool> {
+        let s = &self.slots[i];
         let Some((w, h)) = s.size else {
-            return Err(io::Error::other("performance card: no region"));
+            return Err(io::Error::other(format!("{}: no region", label(i))));
         };
         let handle = s.handle;
         let mut c = RgnCanvas::default();
@@ -450,32 +645,30 @@ impl Regions {
         let got = check("MI_RGN_GetCanvasInfo", unsafe {
             (self.rgn.MI_RGN_GetCanvasInfo)(handle, &mut c)
         });
+        let cs = &mut self.canvas[i];
         if let Err(e) = got {
-            return if self.canvas_ok.is_none() {
-                eprintln!("recorderd: performance card: {e}");
+            return if cs.ok.is_none() {
+                eprintln!("recorderd: {}: {e}", label(i));
                 Ok(false)
             } else {
                 Err(e)
             };
         }
-        let fits = c.fits(w, h) && (bm.w, bm.h) == (w, h);
+        let fits = c.fits(w, h) && (place.w, place.h) == (w, h);
         if fits {
-            if self.canvas_ok.is_none() {
+            if cs.ok.is_none() {
                 eprintln!(
-                    "recorderd: performance card: drawn through its region's canvas \
-                     ({w}x{h}, stride {})",
+                    "recorderd: {}: drawn through its region's canvas ({w}x{h}, stride {})",
+                    label(i),
                     c.stride
                 );
-                self.canvas_ok = Some(true);
+                cs.ok = Some(true);
             }
-            let rects = self
-                .canvas
-                .needs(c.phy)
-                .unwrap_or_else(|| vec![Rect::all(w, h)]);
+            let rects = cs.log.needs(c.phy).unwrap_or_else(|| vec![Rect::all(w, h)]);
             for r in rects {
-                copy_rect(bm, r, c.virt as *mut u8, c.stride as usize);
+                copy_placed(bm, place, r, c.virt as *mut u8, c.stride as usize);
             }
-            self.canvas.wrote(c.phy);
+            cs.log.wrote(c.phy);
         }
         // SAFETY: plain call, pairing the GetCanvasInfo above.
         check("MI_RGN_UpdateCanvas", unsafe {
@@ -488,7 +681,7 @@ impl Regions {
     fn reshow_perf(&mut self) {
         let painter = std::mem::take(&mut self.perf);
         if let (Some(b), Some(t), Some(bm)) = (self.perf_on, self.targets[0], painter.bitmap())
-            && self.show_perf(t, bm, b).is_err()
+            && self.show_canvas(PERF, t, bm, &[], b).is_err()
         {
             self.hide(PERF);
             self.perf_on = None;
@@ -497,24 +690,45 @@ impl Regions {
     }
 }
 
-/// Copies rectangle `r` of `bm` into a canvas at `dst` whose rows are `stride` bytes apart.
-/// The rectangle is clipped to the bitmap, which the caller checked is the canvas's size.
-fn copy_rect(bm: &Bitmap, r: Rect, dst: *mut u8, stride: usize) {
-    let x1 = (r.x + r.w).min(bm.w);
-    let y1 = (r.y + r.h).min(bm.h);
+/// Writes rectangle `r` of a region (region coordinates, clipped to it) into its canvas at
+/// `dst`, whose rows are `stride` bytes apart: the pixels of `bm` where it sits ([`Place`]),
+/// transparent elsewhere.
+fn copy_placed(bm: &Bitmap, p: Place, r: Rect, dst: *mut u8, stride: usize) {
+    let x1 = (r.x + r.w).min(p.w);
+    let y1 = (r.y + r.h).min(p.h);
     if x1 <= r.x || y1 <= r.y {
         return;
     }
-    let n = (x1 - r.x) as usize;
+    // The columns of the region the bitmap covers.
+    let (a, b) = if p.mirror {
+        (p.w - p.ox - bm.w, p.w - p.ox)
+    } else {
+        (p.ox, p.ox + bm.w)
+    };
+    let (lo, hi) = (a.max(r.x), b.min(x1));
+    let mut row = vec![0u16; (x1 - r.x) as usize];
     for y in r.y..y1 {
-        let src = &bm.px[(y * bm.w + r.x) as usize..][..n];
-        // SAFETY: the canvas holds bm.h rows of `stride` ≥ bm.w×2 bytes (RgnCanvas::fits), so
-        // row y from byte 2x on has room for n ≤ bm.w − x pixels; the source is n pixels.
+        row.fill(0);
+        if y >= p.oy && y < p.oy + bm.h && lo < hi {
+            let src = &bm.px[((y - p.oy) * bm.w) as usize..][..bm.w as usize];
+            let out = &mut row[(lo - r.x) as usize..(hi - r.x) as usize];
+            if p.mirror {
+                // Region column x shows bitmap column b − 1 − x.
+                let s = &src[(b - hi) as usize..(b - lo) as usize];
+                for (o, v) in out.iter_mut().zip(s.iter().rev()) {
+                    *o = *v;
+                }
+            } else {
+                out.copy_from_slice(&src[(lo - a) as usize..(hi - a) as usize]);
+            }
+        }
+        // SAFETY: the canvas holds p.h rows of `stride` ≥ p.w×2 bytes (RgnCanvas::fits), so
+        // row y < p.h from byte 2·r.x on has room for x1 − r.x ≤ p.w − r.x pixels.
         unsafe {
             std::ptr::copy_nonoverlapping(
-                src.as_ptr().cast::<u8>(),
+                row.as_ptr().cast::<u8>(),
                 dst.add(y as usize * stride + r.x as usize * 2),
-                n * 2,
+                row.len() * 2,
             );
         }
     }
@@ -570,11 +784,7 @@ fn draw_key(f: &OverlayFrame) -> (BurnIn, String, String, String) {
         }
         _ => String::new(),
     };
-    let sp = if b.speed {
-        osd::speed(f.speed_mps, b.mph).0
-    } else {
-        String::new()
-    };
+    let sp = b.speed_text(f.speed_mps);
     let pos = match (b.gps, f.position) {
         (true, Some((la, lo))) => osd::position(la, lo),
         _ => String::new(),
@@ -586,6 +796,8 @@ fn draw_key(f: &OverlayFrame) -> (BurnIn, String, String, String) {
 #[derive(Default)]
 struct Mail {
     stamp: Option<OverlayFrame>,
+    /// The newest frame posted whole; a new speed goes into it ([`Osd::post_speed`]).
+    base: Option<OverlayFrame>,
     /// `Some(None)`: hide the card.
     perf: Option<Option<Card>>,
     stop: bool,
@@ -597,6 +809,20 @@ struct Mailbox {
     cv: Condvar,
 }
 
+impl Mail {
+    fn post(&mut self, f: &OverlayFrame) {
+        self.stamp = Some(*f);
+        self.base = Some(*f);
+    }
+
+    fn post_speed(&mut self, speed_mps: Option<f64>) {
+        if let Some(b) = self.base.as_mut() {
+            b.speed_mps = speed_mps;
+            self.stamp = Some(*b);
+        }
+    }
+}
+
 impl Mailbox {
     fn put(&self, f: impl FnOnce(&mut Mail)) {
         f(&mut self.mail.lock().expect("osd mail"));
@@ -604,10 +830,13 @@ impl Mailbox {
     }
 }
 
-/// Drawing time of the performance card, logged every [`PerfStats::EVERY`]: all of it, and
-/// the part spent handing it to MI_RGN.
-#[derive(Debug, Default)]
-struct PerfStats {
+/// Drawing time of a card, logged every [`DrawStats::EVERY`]: all of it, and the part spent
+/// handing it to MI_RGN.
+#[derive(Debug)]
+struct DrawStats {
+    /// The card, and what its partial draws are called in the line.
+    what: &'static str,
+    part: &'static str,
     since: Option<Instant>,
     full: u32,
     cells: u32,
@@ -616,8 +845,21 @@ struct PerfStats {
     upload: Duration,
 }
 
-impl PerfStats {
+impl DrawStats {
     const EVERY: Duration = Duration::from_secs(30);
+
+    fn new(what: &'static str, part: &'static str) -> Self {
+        Self {
+            what,
+            part,
+            since: None,
+            full: 0,
+            cells: 0,
+            total: Duration::ZERO,
+            max: Duration::ZERO,
+            upload: Duration::ZERO,
+        }
+    }
 
     /// One draw; the period starts at the first draw (not at a call that drew nothing).
     fn add(&mut self, what: Painted, took: Duration, upload: Duration) -> Option<String> {
@@ -635,17 +877,19 @@ impl PerfStats {
         }
         let n = f64::from((self.full + self.cells).max(1));
         let line = format!(
-            "recorderd: performance card: {} draws in {:.0} s ({} whole, {} cells only), \
+            "recorderd: {}: {} draws in {:.0} s ({} whole, {} {}), \
              mean {:.2} ms (MI_RGN {:.2} ms), max {:.2} ms",
+            self.what,
             self.full + self.cells,
             since.elapsed().as_secs_f64(),
             self.full,
             self.cells,
+            self.part,
             self.total.as_secs_f64() * 1000.0 / n,
             self.upload.as_secs_f64() * 1000.0 / n,
             self.max.as_secs_f64() * 1000.0
         );
-        *self = Self::default();
+        *self = Self::new(self.what, self.part);
         Some(line)
     }
 }
@@ -658,7 +902,8 @@ struct Painter {
     burnin: Option<BurnIn>,
     card: Option<Card>,
     perf_off_until: Option<Instant>,
-    stats: PerfStats,
+    stats: DrawStats,
+    stamp_stats: DrawStats,
 }
 
 impl Painter {
@@ -668,7 +913,13 @@ impl Painter {
         self.burnin = Some(f.burnin);
         let key = draw_key(f);
         if self.last_key.as_ref() != Some(&key) {
-            let errors = self.regions.lock().expect("regions").draw(f);
+            let t0 = Instant::now();
+            let d = self.regions.lock().expect("regions").draw(f);
+            let what = d.what.unwrap_or(Painted::Nothing);
+            if let Some(line) = self.stamp_stats.add(what, t0.elapsed(), d.upload) {
+                eprintln!("{line}");
+            }
+            let errors = d.errors;
             let mut e = self.error.lock().expect("osd error");
             if errors.is_empty() {
                 *e = None;
@@ -747,31 +998,7 @@ impl Osd {
         let mut pal = RgnPalette([RgnColor::default(); 256]);
         // SAFETY: valid palette; plain call.
         check("MI_RGN_Init", unsafe { (rgn.MI_RGN_Init)(&mut pal) })?;
-        let slot = |handle, dest, anchor| Slot {
-            handle,
-            dest,
-            anchor,
-            size: None,
-            made_for: None,
-            mirrored: false,
-        };
-        let regions = Arc::new(Mutex::new(Regions {
-            rgn,
-            slots: [
-                slot(0, front.dest, Anchor::BottomLeft),
-                slot(1, front.dest, Anchor::BottomRight),
-                slot(2, ChnPort::default(), Anchor::BottomLeft),
-                slot(3, ChnPort::default(), Anchor::BottomRight),
-                slot(4, front.dest, Anchor::TopLeft),
-            ],
-            targets: [Some(front), rear],
-            last: None,
-            perf: PerfPainter::default(),
-            perf_on: None,
-            canvas_ok: None,
-            canvas: CanvasLog::default(),
-            upload: Duration::ZERO,
-        }));
+        let regions = Arc::new(Mutex::new(Regions::new(rgn, front, rear)));
         let error = Arc::new(Mutex::new(None));
         let mail = Arc::new(Mailbox::default());
         let mut p = Painter {
@@ -781,7 +1008,8 @@ impl Osd {
             burnin: None,
             card: None,
             perf_off_until: None,
-            stats: PerfStats::default(),
+            stats: DrawStats::new("performance card", "cells only"),
+            stamp_stats: DrawStats::new("stamp", "speed only"),
         };
         let m2 = mail.clone();
         std::thread::Builder::new()
@@ -830,7 +1058,13 @@ impl Osd {
             .enabled
             .store(f.burnin.performance, Ordering::Relaxed);
         self.flags.mph.store(f.burnin.mph, Ordering::Relaxed);
-        self.mail.put(|m| m.stamp = Some(*f));
+        self.mail.put(|m| m.post(f));
+    }
+
+    /// Hands the drawing thread a new speed for the stamp: the last frame posted with
+    /// `speed_mps` (nothing before the first frame). Never blocks.
+    pub fn post_speed(&self, speed_mps: Option<f64>) {
+        self.mail.put(|m| m.post_speed(speed_mps));
     }
 
     /// Removes `cam`'s regions before its channel stops.
@@ -1070,7 +1304,7 @@ mod tests {
 
     /// Copying a rectangle into a padded canvas touches only that rectangle.
     #[test]
-    fn copy_rect_writes_only_the_rectangle() {
+    fn copy_placed_writes_only_the_rectangle() {
         let bm = Bitmap {
             w: 16,
             h: 4,
@@ -1078,7 +1312,8 @@ mod tests {
         };
         let stride = 16 * 2 + 8;
         let mut canvas = vec![0u8; stride * 4];
-        copy_rect(&bm, r(2, 1, 3, 2), canvas.as_mut_ptr(), stride);
+        let p = Place::new(&bm, (16, 4), Anchor::TopLeft, false);
+        copy_placed(&bm, p, r(2, 1, 3, 2), canvas.as_mut_ptr(), stride);
         for y in 0..4usize {
             for x in 0..16usize {
                 let o = y * stride + x * 2;
@@ -1094,7 +1329,7 @@ mod tests {
         );
         // Clipped to the bitmap.
         let mut canvas = vec![0u8; stride * 4];
-        copy_rect(&bm, r(14, 3, 8, 8), canvas.as_mut_ptr(), stride);
+        copy_placed(&bm, p, r(14, 3, 8, 8), canvas.as_mut_ptr(), stride);
         let written: Vec<(usize, u16)> = canvas
             .chunks(2)
             .enumerate()
@@ -1107,7 +1342,7 @@ mod tests {
 
     #[test]
     fn stats_period_starts_at_the_first_draw() {
-        let mut s = PerfStats::default();
+        let mut s = DrawStats::new("performance card", "cells only");
         assert_eq!(
             s.add(Painted::Nothing, Duration::ZERO, Duration::ZERO),
             None
@@ -1118,7 +1353,7 @@ mod tests {
             None
         );
         assert!(s.since.is_some());
-        s.since = Some(Instant::now() - PerfStats::EVERY);
+        s.since = Some(Instant::now() - DrawStats::EVERY);
         let line = s
             .add(
                 Painted::Cells(1),
@@ -1129,5 +1364,517 @@ mod tests {
         assert!(line.contains("2 draws"), "{line}");
         assert!(line.contains("(1 whole, 1 cells only)"), "{line}");
         assert!(line.contains("mean 4.00 ms (MI_RGN 0.50 ms)"), "{line}");
+    }
+    /// A stand-in for MI_RGN on the host: regions with one or two canvas buffers (rows padded
+    /// past the width, as a driver may), what `SetBitMap` and `UpdateCanvas` were called for.
+    mod fake {
+        use super::*;
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        pub struct Region {
+            pub w: u32,
+            pub h: u32,
+            pub stride: usize,
+            /// u32 storage keeps the buffers 4-byte aligned, as `RgnCanvas::fits` wants.
+            pub bufs: Vec<Vec<u32>>,
+            pub next: usize,
+            pub set_bitmaps: u32,
+            pub updates: u32,
+            pub mapped: bool,
+        }
+
+        impl Region {
+            /// Buffer `b` as w×h pixels.
+            pub fn pixels(&self, b: usize) -> Vec<u16> {
+                let bytes: Vec<u8> = self.bufs[b].iter().flat_map(|v| v.to_ne_bytes()).collect();
+                (0..self.h as usize)
+                    .flat_map(|y| {
+                        let row = &bytes[y * self.stride..];
+                        (0..self.w as usize)
+                            .map(move |x| u16::from_ne_bytes([row[2 * x], row[2 * x + 1]]))
+                    })
+                    .collect()
+            }
+
+            /// Every pixel of every buffer set to [`POISON`]; returns what they held.
+            pub fn poison(&mut self) -> Vec<Vec<u32>> {
+                let word = u32::from(POISON) | (u32::from(POISON) << 16);
+                let was = self.bufs.clone();
+                for b in &mut self.bufs {
+                    b.fill(word);
+                }
+                was
+            }
+
+            /// Puts back what [`Region::poison`] took where nothing was written since.
+            pub fn unpoison(&mut self, was: &[Vec<u32>]) {
+                for (b, w) in self.bufs.iter_mut().zip(was) {
+                    for (v, old) in b.iter_mut().zip(w) {
+                        let (lo, hi) = (*v & 0xffff, *v >> 16);
+                        let (olo, ohi) = (*old & 0xffff, *old >> 16);
+                        let lo = if lo == u32::from(POISON) { olo } else { lo };
+                        let hi = if hi == u32::from(POISON) { ohi } else { hi };
+                        *v = lo | (hi << 16);
+                    }
+                }
+            }
+        }
+
+        /// A pixel no card ever has (no alpha, some colour).
+        pub const POISON: u16 = 0x0123;
+
+        #[derive(Default)]
+        pub struct Driver {
+            pub regions: HashMap<u32, Region>,
+            /// Canvas buffers per region (1 when 0).
+            pub buffers: usize,
+            /// Answer `GetCanvasInfo` with another pixel format (cardv's I4).
+            pub wrong_format: bool,
+        }
+
+        thread_local! {
+            pub static D: RefCell<Driver> = RefCell::new(Driver::default());
+        }
+
+        pub fn with<R>(f: impl FnOnce(&mut Driver) -> R) -> R {
+            D.with(|d| f(&mut d.borrow_mut()))
+        }
+
+        unsafe extern "C" fn init(_: *mut RgnPalette) -> i32 {
+            0
+        }
+        unsafe extern "C" fn deinit() -> i32 {
+            0
+        }
+        unsafe extern "C" fn create(handle: u32, a: *const RgnAttr) -> i32 {
+            // SAFETY: the caller passes a valid attribute.
+            let a = unsafe { *a };
+            with(|d| {
+                let stride = a.size.w as usize * 2 + 8;
+                let n = d.buffers.max(1);
+                let words = stride * a.size.h as usize / 4;
+                d.regions.insert(
+                    handle,
+                    Region {
+                        w: a.size.w,
+                        h: a.size.h,
+                        stride,
+                        bufs: vec![vec![0; words]; n],
+                        next: 0,
+                        set_bitmaps: 0,
+                        updates: 0,
+                        mapped: false,
+                    },
+                );
+            });
+            0
+        }
+        unsafe extern "C" fn destroy(handle: u32) -> i32 {
+            with(|d| d.regions.remove(&handle).map_or(1, |_| 0))
+        }
+        unsafe extern "C" fn attach(_: u32, _: *const ChnPort, _: *const RgnChnAttr) -> i32 {
+            0
+        }
+        unsafe extern "C" fn detach(_: u32, _: *const ChnPort) -> i32 {
+            0
+        }
+        unsafe extern "C" fn set_bitmap(handle: u32, b: *const RgnBitmap) -> i32 {
+            // SAFETY: the caller passes a bitmap of size.w × size.h pixels.
+            let b = unsafe { *b };
+            let px = unsafe {
+                std::slice::from_raw_parts(b.data.cast::<u16>(), (b.size.w * b.size.h) as usize)
+            };
+            with(|d| {
+                let r = d.regions.get_mut(&handle).expect("region");
+                assert_eq!((b.size.w, b.size.h), (r.w, r.h));
+                r.set_bitmaps += 1;
+                let stride = r.stride;
+                for buf in &mut r.bufs {
+                    let bytes = buf.as_mut_ptr().cast::<u8>();
+                    for (y, row) in px.chunks(r.w as usize).enumerate() {
+                        // SAFETY: row y of the buffer has room for w pixels.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                row.as_ptr().cast::<u8>(),
+                                bytes.add(y * stride),
+                                row.len() * 2,
+                            );
+                        }
+                    }
+                }
+            });
+            0
+        }
+        unsafe extern "C" fn get_canvas(handle: u32, c: *mut RgnCanvas) -> i32 {
+            with(|d| {
+                let wrong = d.wrong_format;
+                let Some(r) = d.regions.get_mut(&handle) else {
+                    return 1;
+                };
+                assert!(!r.mapped, "GetCanvasInfo twice without UpdateCanvas");
+                r.mapped = true;
+                let b = r.next;
+                // SAFETY: the caller passes room for the struct.
+                unsafe {
+                    *c = RgnCanvas {
+                        phy: 0x0c00_0000 + u64::from(handle) * 0x10_0000 + b as u64 * 0x8_0000,
+                        virt: r.bufs[b].as_mut_ptr() as usize,
+                        size: RgnSize { w: r.w, h: r.h },
+                        stride: r.stride as u32,
+                        pixfmt: if wrong { 3 } else { rgn_pixfmt::ARGB4444 },
+                        spare: [0; 8],
+                    };
+                }
+                0
+            })
+        }
+        unsafe extern "C" fn update_canvas(handle: u32) -> i32 {
+            with(|d| {
+                let r = d.regions.get_mut(&handle).expect("region");
+                assert!(r.mapped, "UpdateCanvas without GetCanvasInfo");
+                r.mapped = false;
+                r.updates += 1;
+                r.next = (r.next + 1) % r.bufs.len();
+                0
+            })
+        }
+
+        pub fn api() -> RgnApi {
+            RgnApi {
+                MI_RGN_Init: init,
+                MI_RGN_DeInit: deinit,
+                MI_RGN_Create: create,
+                MI_RGN_Destroy: destroy,
+                MI_RGN_AttachToChn: attach,
+                MI_RGN_DetachFromChn: detach,
+                MI_RGN_SetBitMap: set_bitmap,
+                MI_RGN_GetCanvasInfo: get_canvas,
+                MI_RGN_UpdateCanvas: update_canvas,
+            }
+        }
+    }
+
+    fn burnin() -> BurnIn {
+        BurnIn {
+            logo: true,
+            datetime: true,
+            speed: true,
+            gps: true,
+            background: crate::hal::Background::Translucent,
+            date: crate::hal::DateStyle::Text,
+            time_12h: false,
+            mph: false,
+            performance: true,
+        }
+    }
+
+    fn frame(kmh: Option<f64>) -> OverlayFrame {
+        OverlayFrame {
+            burnin: burnin(),
+            local_s: Some(1_797_197_076),
+            speed_mps: kmh.map(|v| v / 3.6),
+            position: Some((12.97194, 77.59369)),
+        }
+    }
+
+    /// Front 4K and the rear 1080p mirrored (the default `rear_mirror`), on the fake driver
+    /// with `buffers` canvas buffers per region.
+    fn regions(buffers: usize, wrong_format: bool) -> Regions {
+        fake::with(|d| {
+            *d = fake::Driver {
+                buffers,
+                wrong_format,
+                ..fake::Driver::default()
+            }
+        });
+        Regions::new(
+            fake::api(),
+            front_target(3840, 2160),
+            Some(rear_target(3, 1920, 1080, true)),
+        )
+    }
+
+    /// What `MI_RGN_SetBitMap` would show for camera `c`'s stamp of `f` in its region.
+    fn expected_stamp(r: &Regions, c: usize, f: &OverlayFrame) -> Vec<u16> {
+        let t = r.targets[c].expect("target");
+        let bm = osd::stamp(f, t.scale()).expect("stamp");
+        let s = &r.slots[c * 2];
+        let (w, h) = s.size.expect("region");
+        let mut px = pad(&bm, w, h, s.anchor);
+        if t.mirror {
+            mirror_rows(&mut px, w);
+        }
+        px
+    }
+
+    fn region<R>(handle: u32, f: impl FnOnce(&mut fake::Region) -> R) -> R {
+        fake::with(|d| f(d.regions.get_mut(&handle).expect("region")))
+    }
+
+    /// A new speed reaches the canvas as the speed's cell only, on the front and on the
+    /// mirrored rear; every buffer ends up as `MI_RGN_SetBitMap` of the whole stamp would
+    /// leave it. The logo is not drawn again.
+    #[test]
+    fn stamp_speed_redraws_only_its_cell_in_the_canvas() {
+        for buffers in [1, 2] {
+            let mut r = regions(buffers, false);
+            let f = frame(Some(72.0));
+            let d = r.draw(&f);
+            assert!(d.errors.is_empty(), "{:?}", d.errors);
+            assert_eq!(d.what, Some(Painted::Full));
+            let logo_maps = [region(1, |g| g.set_bitmaps), region(3, |g| g.set_bitmaps)];
+            assert_eq!(logo_maps, [1, 1]);
+            let mut speeds = vec![73.0, 74.0, 79.0, 80.0, 100.0, 99.0];
+            speeds.push(99.0);
+            let mut last = f;
+            for kmh in speeds {
+                let g = OverlayFrame {
+                    speed_mps: Some(kmh / 3.6),
+                    ..last
+                };
+                // Poison every canvas: whatever is written now is no longer the sentinel.
+                let saved = [region(0, |x| x.poison()), region(2, |x| x.poison())];
+                let d = r.draw(&g);
+                assert!(d.errors.is_empty(), "{:?}", d.errors);
+                let same = speed_same(&last, &g);
+                assert_eq!(
+                    d.what,
+                    Some(if same {
+                        Painted::Nothing
+                    } else {
+                        Painted::Cells(2)
+                    }),
+                    "{kmh}"
+                );
+                for c in [0, 1] {
+                    let t = r.targets[c].expect("target");
+                    let (w, h) = r.slots[c * 2].size.expect("region");
+                    let bm = r.stamps[c].bitmap().expect("bitmap");
+                    let place = Place::new(bm, (w, h), r.slots[c * 2].anchor, t.mirror);
+                    let dirty: Vec<Rect> = r.stamps[c]
+                        .dirty()
+                        .iter()
+                        .map(|d| place.to_region(*d))
+                        .collect();
+                    let px = region(c as u32 * 2, |x| x.pixels((x.next + buffers - 1) % buffers));
+                    let written: Vec<usize> =
+                        (0..px.len()).filter(|i| px[*i] != fake::POISON).collect();
+                    let inside = |i: usize| {
+                        let (x, y) = (i as u32 % w, i as u32 / w);
+                        dirty
+                            .iter()
+                            .any(|d| x >= d.x && x < d.x + d.w && y >= d.y && y < d.y + d.h)
+                    };
+                    if buffers == 1 || same {
+                        // Only the cell's rectangle was written, and it is small.
+                        assert!(written.iter().all(|i| inside(*i)), "{c} {kmh}");
+                        let area: u32 = dirty.iter().map(|d| d.w * d.h).sum();
+                        assert_eq!(written.len() as u32, area, "{c} {kmh}");
+                        assert!(area < w * h / 8, "{c} {kmh}: {area} of {}", w * h);
+                    }
+                }
+                region(0, |x| x.unpoison(&saved[0]));
+                region(2, |x| x.unpoison(&saved[1]));
+                last = g;
+            }
+            // Each buffer, when written, shows the newest stamp exactly as SetBitMap would.
+            for _ in 0..buffers + 1 {
+                let g = OverlayFrame {
+                    speed_mps: last.speed_mps.map(|v| v + 1.0),
+                    ..last
+                };
+                r.draw(&g);
+                last = g;
+                for c in [0, 1] {
+                    let want = expected_stamp(&r, c, &last);
+                    let got = region(c as u32 * 2, |x| x.pixels((x.next + buffers - 1) % buffers));
+                    assert!(got == want, "camera {c}, {buffers} buffers");
+                }
+            }
+            // No SetBitMap for the stamps, none again for the logos.
+            assert_eq!(region(0, |g| g.set_bitmaps), 0);
+            assert_eq!(region(2, |g| g.set_bitmaps), 0);
+            assert_eq!(
+                [region(1, |g| g.set_bitmaps), region(3, |g| g.set_bitmaps)],
+                logo_maps
+            );
+        }
+    }
+
+    fn speed_same(a: &OverlayFrame, b: &OverlayFrame) -> bool {
+        a.burnin.speed_text(a.speed_mps) == b.burnin.speed_text(b.speed_mps)
+    }
+
+    /// A stamp narrower than its region (the date got shorter) sits at the region's corner,
+    /// transparent beside it, and its speed still goes in as the cell only.
+    #[test]
+    fn a_smaller_stamp_sits_at_its_corner_of_the_canvas() {
+        let mut r = regions(1, false);
+        // Without the position the date sets the width: take the widest and narrowest day of a
+        // week.
+        let day = |n: i64| {
+            let mut f = OverlayFrame {
+                local_s: Some(1_797_197_076 + n * 86_400),
+                ..frame(Some(50.0))
+            };
+            f.burnin.gps = false;
+            f
+        };
+        let widths: Vec<u32> = (0..7)
+            .map(|n| osd::stamp(&day(n), Scale::Uhd).expect("stamp").w)
+            .collect();
+        let wide = (0..7).max_by_key(|n| widths[*n as usize]).expect("day");
+        let narrow = (0..7).min_by_key(|n| widths[*n as usize]).expect("day");
+        assert!(
+            widths[wide as usize] > widths[narrow as usize],
+            "{widths:?}"
+        );
+        r.draw(&day(wide));
+        let size = r.slots[0].size;
+        r.draw(&day(narrow));
+        assert_eq!(r.slots[0].size, size, "the region does not shrink");
+        let g = OverlayFrame {
+            speed_mps: Some(61.0 / 3.6),
+            ..day(narrow)
+        };
+        let saved = region(0, |x| x.poison());
+        let d = r.draw(&g);
+        assert_eq!(d.what, Some(Painted::Cells(2)));
+        let written = region(0, |x| {
+            x.pixels(0).iter().filter(|p| **p != fake::POISON).count()
+        });
+        let area: u32 = r.stamps[0].dirty().iter().map(|d| d.w * d.h).sum();
+        assert_eq!(written as u32, area);
+        region(0, |x| x.unpoison(&saved));
+        for c in [0, 1] {
+            assert!(region(c * 2, |x| x.pixels(0)) == expected_stamp(&r, c as usize, &g));
+        }
+    }
+
+    /// A canvas that does not check out sends the stamp through SetBitMap, also for a new
+    /// speed, and the picture is the same.
+    #[test]
+    fn stamp_falls_back_to_set_bitmap() {
+        let mut r = regions(1, true);
+        let f = frame(Some(30.0));
+        assert!(r.draw(&f).errors.is_empty());
+        assert_eq!(r.canvas[0].ok, Some(false));
+        let g = OverlayFrame {
+            speed_mps: Some(31.0 / 3.6),
+            ..f
+        };
+        let d = r.draw(&g);
+        assert!(d.errors.is_empty(), "{:?}", d.errors);
+        assert_eq!(d.what, Some(Painted::Cells(2)));
+        assert_eq!(region(0, |x| x.set_bitmaps), 2);
+        assert_eq!(
+            region(0, |x| x.updates),
+            1,
+            "only the first answer was tried"
+        );
+        for c in [0, 1] {
+            assert!(region(c * 2, |x| x.pixels(0)) == expected_stamp(&r, c as usize, &g));
+        }
+    }
+
+    /// The performance card still goes through its canvas, cells only.
+    #[test]
+    fn perf_card_through_the_canvas() {
+        let mut r = regions(2, false);
+        let card = |speed: &str| crate::perfcard::Card {
+            kind: crate::perfcard::CardKind::Test,
+            title: "0\u{2013}100 km/h".into(),
+            state: "TIMING".into(),
+            state_tone: crate::perfcard::Tone::Blue,
+            speed: speed.into(),
+            unit: "km/h",
+            timer: "1.00".into(),
+            timer_tone: crate::perfcard::Tone::Blue,
+            timer_unit: "s",
+            delta: None,
+            rows: Vec::new(),
+        };
+        let b = burnin();
+        assert_eq!(r.draw_perf(Some(&card("10")), b).ok(), Some(Painted::Full));
+        assert_eq!(
+            r.draw_perf(Some(&card("11")), b).ok(),
+            Some(Painted::Cells(1))
+        );
+        assert_eq!(
+            r.draw_perf(Some(&card("12")), b).ok(),
+            Some(Painted::Cells(1))
+        );
+        // The buffer written last shows the newest card, the other the one before.
+        let want = r.perf.bitmap().expect("card").px.clone();
+        let last = region(PERF as u32, |x| (x.next + 1) % 2);
+        assert!(region(PERF as u32, |x| x.pixels(last)) == want);
+        let mut p = PerfPainter::default();
+        p.paint(&card("10"), b.background, Scale::Uhd);
+        let before = p.paint(&card("11"), b.background, Scale::Uhd).0.px.clone();
+        assert!(region(PERF as u32, |x| x.pixels(1 - last)) == before);
+        assert_eq!(region(PERF as u32, |x| x.set_bitmaps), 0);
+    }
+
+    /// A new speed goes into the newest whole frame; before any frame there is nothing to
+    /// draw it in.
+    #[test]
+    fn a_new_speed_goes_into_the_last_frame() {
+        let mut m = Mail::default();
+        m.post_speed(Some(3.0));
+        assert!(m.stamp.is_none());
+        let f = frame(Some(10.0));
+        m.post(&f);
+        m.stamp = None;
+        m.post_speed(Some(12.0));
+        assert_eq!(
+            m.stamp,
+            Some(OverlayFrame {
+                speed_mps: Some(12.0),
+                ..f
+            })
+        );
+        // The next whole frame replaces it, and later speeds go into that one.
+        let mut g = f;
+        g.local_s = Some(1_797_197_077);
+        m.post(&g);
+        m.post_speed(None);
+        assert_eq!(
+            m.stamp,
+            Some(OverlayFrame {
+                speed_mps: None,
+                ..g
+            })
+        );
+    }
+
+    /// A rectangle in a mirrored region is the bitmap's rectangle reflected, and copying it
+    /// gives the pixels `pad` and `mirror_rows` give.
+    #[test]
+    fn mirrored_placement_matches_set_bitmap() {
+        let bm = Bitmap {
+            w: 3,
+            h: 2,
+            px: vec![1, 2, 3, 4, 5, 6],
+        };
+        let p = Place::new(&bm, (5, 3), Anchor::BottomLeft, true);
+        assert_eq!(
+            p.to_region(r(0, 0, 1, 1)),
+            r(4, 1, 1, 1),
+            "the bitmap's top-left pixel lands at the region's right"
+        );
+        let stride = 5 * 2 + 2;
+        let mut canvas = vec![0xffu8; stride * 3];
+        copy_placed(&bm, p, Rect::all(5, 3), canvas.as_mut_ptr(), stride);
+        let got: Vec<u16> = (0..3)
+            .flat_map(|y| (0..5).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let o = y * stride + x * 2;
+                u16::from_ne_bytes([canvas[o], canvas[o + 1]])
+            })
+            .collect();
+        let mut want = pad(&bm, 5, 3, Anchor::BottomLeft);
+        mirror_rows(&mut want, 5);
+        assert_eq!(got, want);
     }
 }

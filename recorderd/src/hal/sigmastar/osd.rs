@@ -10,6 +10,10 @@
 //! Background ([`Background`]): `Translucent` is black at 10/15 alpha (Dots), `Solid` is
 //! opaque, `None` drops the card and gives the text a thin dark outline instead.
 //!
+//! The stamp's speed sits right-aligned in a cell with room for three digits, so the stamp
+//! keeps its width at any speed. It changes with every GPS fix; [`StampPainter`] then redraws
+//! only that cell, the rest only when the time, date or position changes (once a second).
+//!
 //! The performance card ([`PerfPainter`], [`crate::perfcard`]) is a third card, at the top
 //! left, in the same look. Its speed, timer and delta change at the GNSS rate; only their
 //! cells are redrawn then ([`PerfPainter::paint`]), the rest only when the state changes.
@@ -416,14 +420,11 @@ pub fn position(lat: f64, lon: f64) -> String {
     )
 }
 
-/// Speed text and unit.
+/// Speed text and unit (the number as [`crate::hal::BurnIn::speed_text`] has it).
 pub fn speed(mps: Option<f64>, mph: bool) -> (String, &'static str) {
     let unit = if mph { "mph" } else { "km/h" };
     match mps {
-        Some(v) => {
-            let n = if mph { v * 2.236_936 } else { v * 3.6 };
-            (format!("{}", n.round().max(0.0) as u32), unit)
-        }
+        Some(v) => (crate::perfcard::speed_text(v, mph), unit),
         None => ("--".into(), unit),
     }
 }
@@ -432,11 +433,21 @@ fn round_up(v: u32, to: u32) -> u32 {
     v.div_ceil(to) * to
 }
 
-/// The stamp card for `f`, or `None` when no stamp element is on.
-pub fn stamp(f: &OverlayFrame, scale: Scale) -> Option<Bitmap> {
+/// What the stamp says: its texts and style.
+#[derive(Debug, Clone, PartialEq)]
+struct StampText {
+    bg: Background,
+    /// Speed number and unit.
+    speed: Option<(String, &'static str)>,
+    /// Time and date.
+    td: Option<(String, String)>,
+    /// Position line.
+    pos: Option<String>,
+}
+
+/// The stamp's texts for `f`, or `None` when no stamp element is on.
+fn stamp_text(f: &OverlayFrame) -> Option<StampText> {
     let b = &f.burnin;
-    let k = scale.k() as i32;
-    let (sf, tf, mf) = (scale.speed(), scale.time(), scale.small());
     let speed = b.speed.then(|| speed(f.speed_mps, b.mph));
     let td = if b.datetime {
         Some(match f.local_s {
@@ -457,16 +468,48 @@ pub fn stamp(f: &OverlayFrame, scale: Scale) -> Option<Bitmap> {
     if speed.is_none() && td.is_none() && pos.is_none() {
         return None;
     }
+    Some(StampText {
+        bg: b.background,
+        speed,
+        td,
+        pos,
+    })
+}
+
+/// The stamp's column lines: (text, face, colour).
+fn stamp_lines(t: &StampText, scale: Scale) -> Vec<(&str, &'static Face, [u8; 3])> {
+    let mut lines = Vec::new();
+    if let Some((time, date)) = &t.td {
+        lines.push((time.as_str(), scale.time(), WHITE));
+        lines.push((date.as_str(), scale.small(), GREY));
+    }
+    if let Some(p) = &t.pos {
+        lines.push((p.as_str(), scale.small(), GREY));
+    }
+    lines
+}
+
+/// Where everything of a stamp goes.
+#[derive(Debug, Clone, PartialEq)]
+struct StampGeom {
+    w: u32,
+    h: u32,
+    k: i32,
+    /// The speed's cell (the number right-aligned in room for `888`, so the stamp keeps its
+    /// width at any speed) and the x of its unit.
+    speed: Option<(Cell, i32)>,
+    /// Left edge of the divider.
+    divider: Option<i32>,
+    /// Left edge and top of the column.
+    col_x: i32,
+    col_y: i32,
+}
+
+fn stamp_geom(t: &StampText, scale: Scale) -> StampGeom {
+    let k = scale.k() as i32;
+    let (sf, mf) = (scale.speed(), scale.small());
     let (pad_x, pad_y, gap) = (32 * k, 22 * k, 12 * k);
-    // Column lines: (text, face, colour).
-    let mut lines: Vec<(String, &Face, [u8; 3])> = Vec::new();
-    if let Some((t, d)) = &td {
-        lines.push((t.clone(), tf, WHITE));
-        lines.push((d.clone(), mf, GREY));
-    }
-    if let Some(p) = &pos {
-        lines.push((p.clone(), mf, GREY));
-    }
+    let lines = stamp_lines(t, scale);
     let line_h = |f: &Face| f.ascent - f.descent;
     let col_h: i32 = lines.iter().map(|(_, f, _)| line_h(f)).sum();
     let col_w = lines
@@ -475,40 +518,170 @@ pub fn stamp(f: &OverlayFrame, scale: Scale) -> Option<Bitmap> {
         .max()
         .unwrap_or(0);
     let speed_cap = sf.ascent * 72 / 100;
-    let speed_w = speed.as_ref().map_or(0, |(n, u)| {
-        text_width(sf, n) as i32 + gap + text_width(mf, u) as i32
+    // Room for three digits (299 km/h, 186 mph); a longer text widens it.
+    let num_w = t.speed.as_ref().map_or(0, |(n, _)| {
+        text_width(sf, "888").max(text_width(sf, n)) as i32
     });
-    let divider = speed.is_some() && !lines.is_empty();
-    let inner_h = col_h.max(if speed.is_some() { speed_cap } else { 0 });
+    let speed_w = t
+        .speed
+        .as_ref()
+        .map_or(0, |(_, u)| num_w + gap + text_width(mf, u) as i32);
+    let divider = t.speed.is_some() && !lines.is_empty();
+    let inner_h = col_h.max(if t.speed.is_some() { speed_cap } else { 0 });
     let w = pad_x * 2 + speed_w + col_w + if divider { 2 * 28 * k + 2 * k } else { 0 };
     let h = inner_h + pad_y * 2;
     let (w, h) = (round_up(w as u32, 16), round_up(h as u32, 2));
-    let mut layer = Layer::new(w, h);
-    let mut x = pad_x;
-    if let Some((n, u)) = &speed {
+    let speed = t.speed.as_ref().map(|_| {
         // Numerals' cap height centred in the card.
         let base = (h as i32 + speed_cap) / 2;
-        let end = draw(&mut layer, sf, n, x, base, WHITE);
-        draw(&mut layer, mf, u, end + gap, base, GREY);
-        x += speed_w;
-    }
-    if divider {
+        // The cell reaches past the ink by the `None` style's outline and a pixel.
+        let m = k + 2;
+        let (mut top, mut bottom) = digit_extent(sf);
+        if let Some(g) = glyph(sf, '-').filter(|g| g.w > 0) {
+            top = top.min(g.top);
+            bottom = bottom.max(g.top + g.h as i32);
+        }
+        let cell = Cell {
+            x: pad_x - m,
+            y: base + top - m,
+            w: num_w + 2 * m,
+            h: bottom - top + 2 * m,
+            right: pad_x + num_w,
+            base,
+        };
+        (cell, pad_x + num_w + gap)
+    });
+    let mut x = pad_x + speed_w;
+    let divider = divider.then(|| {
         x += 28 * k;
-        let (top, bot) = (h as i32 * 25 / 100, h as i32 * 75 / 100);
+        let d = x;
+        x += 2 * k + 28 * k;
+        d
+    });
+    StampGeom {
+        w,
+        h,
+        k,
+        speed,
+        divider,
+        col_x: x,
+        col_y: (h as i32 - col_h) / 2,
+    }
+}
+
+/// The whole stamp.
+fn stamp_full(t: &StampText, g: &StampGeom, scale: Scale) -> Bitmap {
+    let k = g.k;
+    let mut layer = Layer::new(g.w, g.h);
+    if let (Some((n, u)), Some((cell, unit_x))) = (&t.speed, g.speed) {
+        draw_right(&mut layer, scale.speed(), n, cell.right, cell.base, WHITE);
+        draw(&mut layer, scale.small(), u, unit_x, cell.base, GREY);
+    }
+    if let Some(x) = g.divider {
+        let (top, bot) = (g.h as i32 * 25 / 100, g.h as i32 * 75 / 100);
         for yy in top..bot {
             for dx in 0..2 * k {
                 layer.put(x + dx, yy, GREY, 90);
             }
         }
-        x += 2 * k + 28 * k;
     }
-    let mut y = (h as i32 - col_h) / 2;
-    for (s, f, rgb) in &lines {
-        let lh = line_h(f);
-        draw(&mut layer, f, s, x, y + f.ascent, *rgb);
-        y += lh;
+    let mut y = g.col_y;
+    for (s, f, rgb) in stamp_lines(t, scale) {
+        draw(&mut layer, f, s, g.col_x, y + f.ascent, rgb);
+        y += f.ascent - f.descent;
     }
-    Some(finish(layer, b.background, 16 * scale.k(), k + 1))
+    finish(layer, t.bg, 16 * scale.k(), k + 1)
+}
+
+/// The stamp card for `f`, or `None` when no stamp element is on.
+pub fn stamp(f: &OverlayFrame, scale: Scale) -> Option<Bitmap> {
+    let t = stamp_text(f)?;
+    let g = stamp_geom(&t, scale);
+    Some(stamp_full(&t, &g, scale))
+}
+
+/// The stamp's bitmap, kept between frames: a new speed redraws only its cell (or the
+/// characters in it that changed), anything else the whole stamp. The speed changes with every
+/// GPS fix, the rest once a second.
+#[derive(Debug, Default)]
+pub struct StampPainter {
+    text: Option<StampText>,
+    scale: Option<Scale>,
+    geom: Option<StampGeom>,
+    bm: Option<Bitmap>,
+    /// What the last [`StampPainter::paint`] changed.
+    dirty: Vec<Rect>,
+}
+
+impl StampPainter {
+    /// Brings the bitmap ([`StampPainter::bitmap`]) up to `f` and says what was drawn; `None`
+    /// (and nothing kept) when no stamp element is on.
+    pub fn paint(&mut self, f: &OverlayFrame, scale: Scale) -> Option<Painted> {
+        let Some(t) = stamp_text(f) else {
+            self.reset();
+            return None;
+        };
+        self.dirty.clear();
+        // Everything but the speed's number.
+        let slow = |t: &StampText| StampText {
+            speed: t.speed.as_ref().map(|(_, u)| (String::new(), *u)),
+            ..t.clone()
+        };
+        let g = stamp_geom(&t, scale);
+        let painted = match (&self.text, &self.geom, &mut self.bm) {
+            (Some(old), Some(og), Some(bm))
+                if self.scale == Some(scale) && *og == g && slow(old) == slow(&t) =>
+            {
+                match (&old.speed, &t.speed, g.speed) {
+                    (Some((was, _)), Some((now, _)), Some((cell, _))) if was != now => {
+                        let face = scale.speed();
+                        let part = changed_part(cell, face, was, now, t.bg);
+                        let mut layer = Layer::new(part.w as u32, part.h as u32);
+                        draw_right(
+                            &mut layer,
+                            face,
+                            now,
+                            cell.right - part.x,
+                            cell.base - part.y,
+                            WHITE,
+                        );
+                        let px = finish(layer, t.bg, 0, g.k + 1);
+                        blit(bm, &px, part.x, part.y);
+                        self.dirty
+                            .extend(Rect::clipped(part.x, part.y, part.w, part.h, bm.w, bm.h));
+                        Painted::Cells(1)
+                    }
+                    _ => Painted::Nothing,
+                }
+            }
+            _ => {
+                let bm = stamp_full(&t, &g, scale);
+                self.dirty.push(Rect::all(bm.w, bm.h));
+                self.bm = Some(bm);
+                self.geom = Some(g);
+                self.scale = Some(scale);
+                Painted::Full
+            }
+        };
+        self.text = Some(t);
+        Some(painted)
+    }
+
+    /// The bitmap last painted.
+    pub fn bitmap(&self) -> Option<&Bitmap> {
+        self.bm.as_ref()
+    }
+
+    /// The parts of the bitmap the last [`StampPainter::paint`] changed (the whole bitmap
+    /// after a full draw, nothing when nothing changed).
+    pub fn dirty(&self) -> &[Rect] {
+        &self.dirty
+    }
+
+    /// Forgets everything (the next frame is drawn whole).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// The logo card (mark + "DTT" + "OS"), or `None` when the logo is off.
@@ -790,6 +963,31 @@ fn changed_span(face: &Face, old: &str, new: &str, right: i32) -> Option<(i32, i
     span
 }
 
+/// The part of `cell` to redraw when its right-aligned text goes from `was` to `now`: only the
+/// characters that changed when the two line up ([`changed_span`]; tabular digits, so usually
+/// the last one or two at 10 Hz), else the whole cell. Always the whole cell with the outline
+/// style, whose outline reaches past a character.
+fn changed_part(cell: Cell, face: &Face, was: &str, now: &str, bg: Background) -> Cell {
+    if bg == Background::None {
+        return cell;
+    }
+    match changed_span(face, was, now, cell.right) {
+        Some((a, b)) => {
+            let x0 = (a - 1).max(cell.x);
+            let x1 = (b + 1).min(cell.x + cell.w);
+            if x1 <= x0 {
+                return cell;
+            }
+            Cell {
+                x: x0,
+                w: x1 - x0,
+                ..cell
+            }
+        }
+        None => cell,
+    }
+}
+
 /// One fast cell on its own, as the full card has it there.
 fn perf_cell(
     c: &Card,
@@ -902,11 +1100,9 @@ impl PerfPainter {
                     Painted::Nothing
                 } else {
                     let old = self.fast.as_ref();
-                    // Only the characters that changed, when the text lines up with the old
-                    // one (tabular digits: usually the last one or two at 10 Hz). Not with
-                    // the outline style, whose outline reaches past a character.
+                    // Only the characters that changed ([`changed_part`]).
                     let part_of = |cell: Cell, which: Fastcell| -> Cell {
-                        let Some(o) = old.filter(|_| bg != Background::None) else {
+                        let Some(o) = old else {
                             return cell;
                         };
                         let (face, was, now) = match which {
@@ -919,21 +1115,7 @@ impl PerfPainter {
                                 _ => return cell,
                             },
                         };
-                        match changed_span(face, was, now, cell.right) {
-                            Some((a, b)) => {
-                                let x0 = (a - 1).max(cell.x);
-                                let x1 = (b + 1).min(cell.x + cell.w);
-                                if x1 <= x0 {
-                                    return cell;
-                                }
-                                Cell {
-                                    x: x0,
-                                    w: x1 - x0,
-                                    ..cell
-                                }
-                            }
-                            None => cell,
-                        }
+                        changed_part(cell, face, was, now, bg)
                     };
                     let mut n = 0;
                     let cells = [
@@ -1202,6 +1384,183 @@ mod tests {
         assert_eq!(position(52.52, -13.405), "52.52000 N  13.40500 W");
         assert_eq!(speed(Some(8.611), false), ("31".into(), "km/h"));
         assert_eq!(speed(None, true), ("--".into(), "mph"));
+    }
+
+    fn frame(speed_mps: Option<f64>) -> OverlayFrame {
+        OverlayFrame {
+            burnin: burnin(),
+            local_s: Some(1_797_197_076),
+            speed_mps,
+            position: Some((12.97194, 77.59369)),
+        }
+    }
+
+    /// A new speed redraws only the stamp's speed cell, and the result is exactly the stamp a
+    /// whole redraw gives.
+    #[test]
+    fn stamp_speed_cell_matches_a_full_draw() {
+        for bg in [Background::Translucent, Background::Solid, Background::None] {
+            for scale in [Scale::Fhd, Scale::Uhd] {
+                for mph in [false, true] {
+                    // Speeds in the unit shown.
+                    let kmh = |v: f64| {
+                        Some(if mph {
+                            v * dtt_core::performance::MPH
+                        } else {
+                            v / 3.6
+                        })
+                    };
+                    for (a, b) in [
+                        (kmh(72.0), kmh(73.0)),
+                        (kmh(8.0), kmh(1.0)),
+                        (kmh(9.0), kmh(10.0)),
+                        (kmh(99.0), kmh(100.0)),
+                        (kmh(120.0), kmh(119.0)),
+                        (kmh(0.0), kmh(299.0)),
+                        (None, kmh(47.0)),
+                        (kmh(47.0), None),
+                    ] {
+                        let fa = OverlayFrame {
+                            burnin: BurnIn {
+                                background: bg,
+                                mph,
+                                ..burnin()
+                            },
+                            ..frame(a)
+                        };
+                        let fb = OverlayFrame { speed_mps: b, ..fa };
+                        let mut p = StampPainter::default();
+                        assert_eq!(p.paint(&fa, scale), Some(Painted::Full));
+                        let before = p.bitmap().expect("bitmap").clone();
+                        assert_eq!(p.dirty(), [Rect::all(before.w, before.h)]);
+                        let what = p.paint(&fb, scale);
+                        let label = format!("{bg:?} {scale:?} mph {mph} {a:?} → {b:?}");
+                        assert_eq!(what, Some(Painted::Cells(1)), "{label}");
+                        let inc = p.bitmap().expect("bitmap").clone();
+                        let full = stamp(&fb, scale).expect("stamp");
+                        assert_eq!((inc.w, inc.h), (full.w, full.h), "{label}");
+                        let diff = inc.px.iter().zip(&full.px).filter(|(x, y)| x != y).count();
+                        assert_eq!(diff, 0, "{label}");
+                        // One dirty rectangle, inside the speed's cell, holding every change.
+                        let cell = stamp_geom(&stamp_text(&fb).expect("text"), scale)
+                            .speed
+                            .expect("speed cell")
+                            .0;
+                        let dirty = p.dirty().to_vec();
+                        assert_eq!(dirty.len(), 1, "{label}");
+                        let d = dirty[0];
+                        assert!(
+                            d.x as i32 >= cell.x
+                                && d.y as i32 >= cell.y
+                                && (d.x + d.w) as i32 <= cell.x + cell.w
+                                && (d.y + d.h) as i32 <= cell.y + cell.h,
+                            "{label}: {d:?} outside {cell:?}"
+                        );
+                        for (i, (x, y)) in before.px.iter().zip(&inc.px).enumerate() {
+                            if x != y {
+                                let (px, py) = (i as u32 % inc.w, i as u32 / inc.w);
+                                assert!(
+                                    px >= d.x && px < d.x + d.w && py >= d.y && py < d.y + d.h,
+                                    "{label}: pixel {px},{py} changed outside {d:?}"
+                                );
+                            }
+                        }
+                        assert!(d.w * d.h < inc.w * inc.h / 4, "{label}: {d:?}");
+                        assert_eq!(p.paint(&fb, scale), Some(Painted::Nothing));
+                        assert!(p.dirty().is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    /// The stamp keeps its size and layout from 0 to 299 km/h (and the same speeds in mph)
+    /// and without a fix, so every new speed is a cell redraw, never a whole one.
+    #[test]
+    fn stamp_layout_is_width_stable_at_any_speed() {
+        for scale in [Scale::Fhd, Scale::Uhd] {
+            for mph in [false, true] {
+                let at = |mps: Option<f64>| OverlayFrame {
+                    burnin: BurnIn { mph, ..burnin() },
+                    ..frame(mps)
+                };
+                let geom = |mps| stamp_geom(&stamp_text(&at(mps)).expect("text"), scale);
+                let g0 = geom(None);
+                let mut p = StampPainter::default();
+                assert_eq!(p.paint(&at(None), scale), Some(Painted::Full));
+                let mut shown = std::collections::BTreeSet::new();
+                for kmh in 0..=299 {
+                    let mps = Some(f64::from(kmh) / 3.6);
+                    assert_eq!(geom(mps), g0, "{scale:?} mph {mph} {kmh} km/h");
+                    let what = p.paint(&at(mps), scale);
+                    assert!(
+                        matches!(what, Some(Painted::Cells(1) | Painted::Nothing)),
+                        "{scale:?} mph {mph} {kmh} km/h: {what:?}"
+                    );
+                    shown.insert(speed(mps, mph).0);
+                }
+                let bm = p.bitmap().expect("bitmap");
+                assert_eq!((bm.w, bm.h), (g0.w, g0.h));
+                // Every whole number in the unit was drawn: 0–299 km/h, 0–186 mph.
+                assert_eq!(shown.len(), if mph { 187 } else { 300 });
+                // The same width as the stamp with three digits had before the fixed cell.
+                let (sf, mf) = (scale.speed(), scale.small());
+                let k = scale.k() as i32;
+                let t = stamp_text(&at(Some(200.0 / 3.6))).expect("text");
+                let col_w = stamp_lines(&t, scale)
+                    .iter()
+                    .map(|(s, f, _)| text_width(f, s) as i32)
+                    .max()
+                    .unwrap_or(0);
+                let unit = if mph { "mph" } else { "km/h" };
+                let three = 2 * 32 * k
+                    + text_width(sf, &speed(Some(200.0 / 3.6), mph).0) as i32
+                    + 12 * k
+                    + text_width(mf, unit) as i32
+                    + col_w
+                    + 2 * 28 * k
+                    + 2 * k;
+                assert_eq!(g0.w, round_up(three as u32, 16), "{scale:?} mph {mph}");
+            }
+        }
+    }
+
+    /// A new second, date or position draws the stamp whole; the same frame draws nothing.
+    #[test]
+    fn stamp_redraws_whole_for_its_other_lines() {
+        let mut p = StampPainter::default();
+        let f = frame(Some(10.0));
+        assert_eq!(p.paint(&f, Scale::Uhd), Some(Painted::Full));
+        assert_eq!(p.paint(&f, Scale::Uhd), Some(Painted::Nothing));
+        let mut g = f;
+        g.local_s = Some(1_797_197_077);
+        assert_eq!(p.paint(&g, Scale::Uhd), Some(Painted::Full));
+        g.position = Some((12.97195, 77.59369));
+        assert_eq!(p.paint(&g, Scale::Uhd), Some(Painted::Full));
+        g.burnin.background = Background::Solid;
+        assert_eq!(p.paint(&g, Scale::Uhd), Some(Painted::Full));
+        assert_eq!(p.paint(&g, Scale::Fhd), Some(Painted::Full));
+        // Nothing on: no stamp, nothing kept.
+        g.burnin.speed = false;
+        g.burnin.datetime = false;
+        g.burnin.gps = false;
+        assert_eq!(p.paint(&g, Scale::Fhd), None);
+        assert!(p.bitmap().is_none());
+    }
+
+    /// The stamp and the performance card show the same number for the same GPS speed.
+    #[test]
+    fn stamp_speed_rounds_as_the_card() {
+        for mph in [false, true] {
+            for i in 0..=3000 {
+                let mps = f64::from(i) * 0.0277;
+                assert_eq!(
+                    speed(Some(mps), mph).0,
+                    crate::perfcard::speed_text(mps, mph),
+                    "{mps} m/s"
+                );
+            }
+        }
     }
 
     #[test]

@@ -247,6 +247,10 @@ pub trait EncoderControl: Send {
     /// Updates the burned-in overlay (called once a second while recording). The default
     /// (simulation) draws nothing.
     fn overlay(&mut self, _f: &OverlayFrame) {}
+    /// A new speed for the overlay between two [`EncoderControl::overlay`] frames: the last
+    /// frame again with `speed_mps` (called on a GPS fix whose speed reads differently on the
+    /// stamp, [`BurnIn::speed_text`]). The default (simulation) draws nothing.
+    fn overlay_speed(&mut self, _speed_mps: Option<f64>) {}
 }
 
 /// Background of the burned-in elements.
@@ -296,6 +300,20 @@ pub struct BurnIn {
     pub mph: bool,
     /// The performance card (`burnin_performance`, [`crate::perfcard`]).
     pub performance: bool,
+}
+
+impl BurnIn {
+    /// The stamp's speed as it reads: whole numbers in the burn-in's unit, rounded as the
+    /// performance card rounds its speed ([`crate::perfcard::speed_text`], the same GPS speed
+    /// from the same receiver, so the two agree), `--` without a fix, empty while the speed is
+    /// off.
+    pub fn speed_text(&self, speed_mps: Option<f64>) -> String {
+        match speed_mps {
+            _ if !self.speed => String::new(),
+            Some(v) => crate::perfcard::speed_text(v, self.mph),
+            None => "--".into(),
+        }
+    }
 }
 
 /// One second of overlay content.
