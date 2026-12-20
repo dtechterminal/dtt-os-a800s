@@ -263,6 +263,38 @@ switch back, while recorderd still owns the card.
    `Too many other files` or `unmount ok1` in the log. App: Home "Recording · connected" with no
    rear inset, Health "Rear not connected" (A52).
 
+### 8. Newer Android on the phone (no camera change)
+
+app/README.md "Newer Android". Record the phone's Android version and build (Settings › About:
+17.0, 17.1 or 17 QPR2). Steps marked *QPR2* need 17 QPR2; on an older build record what shows.
+None of these touches the camera's recording: note `rec_status` before and after the batch.
+
+1. **PiP.** Open Live, wait for video, swipe Home. PASS when a PiP window shows the live video at
+   16:9 without a black gap or a new decoder: logcat `DttLive` has no new `surface …` line from
+   a fresh player, only a size change. Tap the window: Switch camera shows, disabled while the
+   rear is absent (R1); Lock clip shows only if `hello.features` has `moments` (not on Phase 1).
+   *QPR2:* the primary button is highlighted and the overlay buttons show without a tap. Expand
+   back to Live; close the PiP window: the stream ends (camweb's viewer count drops).
+2. **Phone heat** (simulated, adb only on the test phone):
+   `adb shell cmd thermalservice override-status 3` → "Phone is hot · live view reduced" and
+   logcat `decode mode ALL → KEY_FRAMES`; `override-status 4` → "Phone is too hot · live view
+   paused", the stream stops; tap **Tap to resume** → reduced again; `override-status 0`, then
+   about 30 s → normal (`… → live view NORMAL`); `adb shell cmd thermalservice reset` at the end.
+3. **Covered** (Android 15+): with Live open, pull the notification shade fully down: logcat
+   `window covered` and `decode mode … → NONE`; push it up: video returns at the next key frame.
+4. **Diagnostics.** Settings › System: "Last live view" shows the session just ended (latency,
+   frames dropped by the app, "Not available: this view draws through a TextureView"), "Phone
+   heat", and "Why the app last stopped": after `adb shell am force-stop dtt.a800s.e2e` and a
+   reopen, the newest row reads "Stopped by you (Force stop)". *QPR2:* logcat `DttDiag` has
+   `live view memory budget … MB` while Live plays.
+5. **Profiles** (Android 17): logcat `profiling triggers registered` at the first start. A cold-start
+   profile depends on the system's rate limiter; to force one, follow developer.android.com
+   "Debug commands for local profiling" on the test phone only. When one arrives: "Profiles 1 kept",
+   **Share profiles** opens the share sheet with a `.gz` file (do not send it anywhere).
+6. **Handoff** (Android 17, needs a second Android 17 device on the same account with the `.e2e`
+   build): with Live (or a clip's Viewer) on top, the other device offers the app; it opens Live
+   (or the clip) if paired, else pairing. BLOCKED if there is no second device.
+
 ### End of the batch
 
 1. The owner app's `lastUpdateTime`, `pairing.bin` and association count must match the

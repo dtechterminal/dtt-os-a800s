@@ -37,10 +37,15 @@
 
     <application>
 
+        <!-- Picture-in-picture for the Live screen (ui/live/Pip.kt): the activity handles the size
+             changes itself, so entering and leaving PiP (and rotating) keeps the video's surface
+             instead of recreating the activity. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true"
             android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

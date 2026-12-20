@@ -24,6 +24,7 @@ on the Rust `dtt-core` client through UniFFI. None of it has run on a phone or a
 | Draft 3 look: Google Sans Flex, the boards' colours mapped onto dynamic colour, blob icons, grouped rows, Home, pairing, Live, Library, Viewer, Trips, Health, Update, Settings, System, the notification and the widget (see "Draft 3 look") | Each screen compared with its board render on a Galaxy S23 Ultra (simulated build, dark and light) |
 | Performance (API §17): dashboard (speed, §17.4 state pill, GPS chip, friction circle, HUD mirror), tests (catalogue and a custom builder with the camera's rules), arm and cancel, history with trend graphs, result (graphs, splits, timeslip, level-road estimate, power from the garage car, clips, share card, CSV/VBO, delete), laps (line, session, delta, reference, saved lines), garage. Home tile when `hello.features` has `performance` | View models and maths unit-tested on `FakePerformance`; core bridge mapping unit-tested. Run on a Galaxy S23 Ultra against the fake (side-by-side `.perfdev` build). Not yet against perfd on a camera |
 | Live video (`live/LivePlayer`: fMP4 → MediaCodec on any `Surface`) | Demuxer tested on the JVM and against camweb (ffmpeg decodes its output); the MediaCodec part has not run on a device |
+| Newer Android (see "Newer Android: PiP, heat, diagnostics, Handoff"): picture-in-picture Live, phone-heat policy, pause when covered, compositor frame drops (car view), exit reasons, memory budget, profiling triggers with export, Handoff | Policies unit-tested; built against compileSdk 37.2. None of it has run on a phone yet |
 
 ## Build
 
@@ -76,6 +77,7 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 | camera | 60 | Contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
 | phone | 58 | `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (QR: approve, deny, timeout, other QR codes ignored, QR for a camera that isn't there, stale QR code; typed code and passphrase, wrong passphrase uses no attempt, short input, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PairedPhonesTest` (list, remove, own phone not removable here, *Forget all* stores the new passphrase), `SecurityTest` (ZXing decodes the pairing code from a padded Y plane and light-on-dark, gate grace window and no lock, S14 artwork rule), `MotionHapticsTest`, `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
 | phone, car/ | 48 | Android Auto: the real Car App Library templates built on the JVM (the live view's pane and its full-screen form: no card, action-strip buttons, PAN for taps, click wiring through `OnClickDelegate`, nothing parked-only), `RearLayout` (video boxes measured in the DHU at 1280×720 and 800×480), `FullScreenToggle` (tap exits only while the buttons show), `LiveWire` (bridge records round trip, EOF, garbage), `RearViewPolicy`, `RearViewFeed` against the fake, `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager`, the car's status words |
+| phone, platform | 21 | `PhoneHeatTest` (thresholds, hysteresis, tap to resume, and the view model: reduce keeps the stream, pause stops it, resume restarts it, recording untouched, covered → nothing decoded, PiP ignores cover), `PlatformPolicyTest` (PiP actions by version and limits, aspect clamp, exit reasons incl. Memory Limiter on 37.0/37.1/37.2, profile cap and the gzip store, jank tally, occlusion by version, memory budget, Handoff routes, extras and pairing fallback) |
 | phone, media/ | 13 | Android Auto media app: ids, tabs, voice search, words, events grouped Today/Earlier, status items, artwork cadence and tuning, the picture setting and the three artwork layouts, and that the media code never touches audio focus or audio output |
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
@@ -128,7 +130,8 @@ app/
                 ConnectionManager, CameraConnectionService, ConnectTileService, Triggers),
                 data/ (Keystore pairing store, prefs), live/ (LivePlayer: live view on any Surface),
                 ui/ (screens + view models, Nav3), widget/ (Glance), car/ (Car App Library),
-                ui/map/ (MapLibre wrapper, base-map choice)
+                ui/map/ (MapLibre wrapper, base-map choice), diag/ (exit reasons, memory
+                budget, profiling results)
 ```
 
 - **Repository.** `CameraRepository` mirrors API v1: hello, pairing steps (`pairStart` with a
@@ -222,6 +225,90 @@ app/
   entry. Home has the picture (front, rear PiP) and one sheet, resting or raised. Accessibility:
   content descriptions on pictures and icons, headings, 48 dp minimum touch targets, state
   descriptions, live regions for pairing errors, and sp type throughout (dynamic type).
+
+## Newer Android: PiP, heat, diagnostics, Handoff
+
+Every item is gated on the phone's version (`Build.VERSION.SDK_INT`, and `SDK_INT_FULL` against
+`VERSION_CODES_FULL.CINNAMON_BUN_2` for Android 17 QPR2, 37.2); on an older phone the app does
+what it did before. The pure rules are unit-tested; nothing here has run on a phone yet.
+
+| What | Android | Code |
+|---|---|---|
+| Picture-in-picture Live | 12+ | `ui/live/Pip.kt`, `MainActivity` |
+| PiP primary and overlay actions | 17 QPR2 | `PipActions.plan` |
+| Frame drops from the compositor | 17 QPR2, SurfaceView only | `live/FrameJank.kt`, `car/CarVideoSurface.kt` |
+| Phone heat policy | 10+ (status), 11+ (headroom) | `live/PhoneHeat.kt`, `LiveViewModel` |
+| Pause decoding while covered | 15+, strict mode on 17 QPR2 | `live/Occlusion.kt` |
+| Why the app last stopped | 11+ | `diag/ExitReasons.kt` |
+| Live view memory budget | 17 QPR2 | `diag/MemoryBudget.kt` |
+| Profiling triggers, export | 17 | `diag/Profiles.kt` |
+| Handoff | 17 | `ui/Handoff.kt`, `MainActivity` |
+
+- **Picture-in-picture.** While Live is on screen, leaving the app (Home gesture, another app)
+  puts the live view in a PiP window (`setAutoEnterEnabled`, Android 12+), at the stream's aspect
+  ratio (from its Meta, clamped to 2.39:1 … 1:2.39) with seamless resize, animating from where
+  the video sits on screen (`setSourceRectHint`). Leaving Live inside the
+  app turns auto-enter off again. In PiP only the video shows (a line when it isn't live) and the
+  other camera's still is not fetched; the camera serves one low-resolution live stream per
+  camera (API §7), so there is no lighter stream to switch to. Buttons: **Lock clip** (only when
+  the camera has `moments`; Phase 1 has not, A44) and **Switch camera** (disabled without a rear
+  camera). On 17 QPR2 they go through `setActions(list, primary)` with Lock clip as the primary
+  action and `setOverlayActions(list, primary)` cut to `getMaxNumPictureInPictureOverlayActions()`;
+  before, plain `setActions(list)`. The buttons are explicit, immutable PendingIntents to a
+  receiver that is not exported. `MainActivity` now handles `orientation|screenSize|
+  smallestScreenSize|screenLayout` itself, so entering PiP keeps the video's surface and decoder;
+  as a side effect rotation no longer recreates the activity (Compose re-lays out; the Live
+  surface is resized instead of rebuilt). Android 10 and 11 get no PiP (no auto-enter API).
+- **Frame drops** (`SurfaceView.registerOnJankDataListener`, 17 QPR2). Counted per session: janky
+  frames by cause (app, compositor, other), frames never presented, actual − intended present
+  time when the frame had one, and the longest gap between presented frames. Only a SurfaceView
+  has the listener: the car's live view (`dtt.a800s.live`) uses one, and logs its summary under
+  `DttLive` ("live session (car): …"; that package has no screen to show it). The phone's Live
+  and Home pictures are TextureView-backed embedded surfaces (for predictive back), so
+  System › Diagnostics says "Not available: this view draws through a TextureView" and shows the
+  player's own latency and dropped frames instead.
+- **Phone heat** (`PowerManager.addThermalStatusListener`, 10; `getThermalHeadroom(10 s)`, 11,
+  polled every 10 s and never faster than every 1.5 s, NaN treated as unknown). Only while Live is
+  on screen. `ThermalPolicy`:
+
+  | Phone | Live view |
+  |---|---|
+  | headroom ≥ 0.85 or status SEVERE | reduced: only key frames are decoded, "Phone is hot · live view reduced" |
+  | status CRITICAL or worse | paused: the stream stops (the viewer slot is freed), "Tap to resume" brings it back reduced until the status climbs further |
+  | status ≤ MODERATE and headroom < 0.70 (or unknown) for 30 s | back to normal (paused → reduced first, after 30 s below CRITICAL) |
+
+  The camera has no lighter stream or lower frame rate to ask for (API §7), so "reduced" is done
+  on the phone. Recording on the camera is never touched.
+- **Covered window** (`WindowManager.registerTrustedPresentationListener`, Android 15; the owner's
+  note said 14, but the API is level 35). It reports on the app's own window, which Live fills
+  with video: less than 1 % of the window shown for 500 ms counts as covered, and decoding pauses
+  (`DecodeMode.NONE`) while the stream keeps running, so it resumes at the next key frame. On 17
+  QPR2 the thresholds use `SIGNAL_MODE_STRICT_OCCLUSION` (only truly opaque windows count). The
+  signal is ignored in PiP, where the window is scaled down on purpose.
+- **Why the app last stopped** (`getHistoricalProcessExitReasons`, Android 11). Read at every start
+  off the main thread, logged under `DttDiag`, and listed in System › Diagnostics (newest five).
+  `REASON_MEMORY_LIMITER` and `REASON_ANOMALY` are named on 17 QPR2; on 17.0 and 17.1 a Memory
+  Limiter kill comes as `REASON_OTHER` with "MemoryLimiter" in the description and is named the same.
+- **Memory budget** (`MemoryBudgetManager`, 17 QPR2). While Live plays, the process budget is the
+  usage at start + 48 MB + one ARGB frame + 8 compressed access units of the stream's size
+  (`LiveMemoryBudget`); the over-budget listener is registered first, on its own thread, and
+  trims at most every 10 s: the player drops its input backlog and arrival times and goes on at
+  the next key frame. Decoded frames are graphics buffers, which the budget does not count. The
+  app has no thumbnail cache to drop; the Trips GPS cache is left alone (refetching a log costs
+  about 80 s, A22). 37.2 throws when a budget exceeds a system limit; that is caught and logged.
+  The `<memory-budget>` manifest element was not added: developer.android.com documents its
+  syntax only for system apps (source.android.com), not for apps like this one.
+- **Profiling** (`ProfilingManager`, 17). `TRIGGER_TYPE_OOM`, `ANOMALY`, `KILL_EXCESSIVE_CPU_USAGE`
+  (24 h cooldown each) and `COLD_START` (72 h) are registered once (they persist across restarts)
+  and results are collected at every start on a background thread, debug and release alike. Each
+  result is gzipped from `files/profiling/` into `files/diagnostics/profiles/`; the newest 3 are
+  kept, 50 MB at most (`ProfileCap`). System › Diagnostics › **Share profiles** hands them to the
+  share sheet through the FileProvider; nothing is uploaded.
+- **Handoff** (`Activity.setHandoffEnabled`, `onHandoffActivityDataRequested`, 17). On while Live
+  or a clip's Viewer is on top. The other device gets a launch of `MainActivity` with
+  `dtt.handoff.route` (`live` or `clip`) and `dtt.handoff.clip` (the clip id, checked against
+  `<Category>/<name>`); no web fallback. It opens that screen only if that phone is paired with a
+  camera, otherwise pairing. A crafted launch can only open a screen the app shows anyway.
 
 ## Maps
 
@@ -829,6 +916,12 @@ and the daily netbus.in check, both on the default network.
 
 ## Evidence (18 Dec 2026, this machine)
 
+- 20 Dec 2026, with PiP, phone heat and diagnostics: `./gradlew assembleDebug testDebugUnitTest
+  :camera:test lint`: BUILD SUCCESSFUL. 386 tests (camera 98, phone 270, core-bridge 18), 0
+  failures. Lint: no issues for phone (full and live) and core-bridge; camera has 2 warnings
+  (`GradleDependency`, `NewerVersionAvailable`), as before. `assembleDebug -Pdtt.camera=core`
+  builds. Nothing was run on a phone.
+
 - 19 Dec 2026, with Performance: `./gradlew assembleDebug testDebugUnitTest :camera:test lint`:
   BUILD SUCCESSFUL. 272 tests (camera 92, phone 166, core-bridge 14), 0 failures. Lint: no issues
   for phone (full and live) and core-bridge; camera has 1 warning (`GradleDependency`), as before.
@@ -875,6 +968,9 @@ Justified lint suppressions:
 
 - **Clip playback.** The Viewer shows the thumbnails, the clip's timeline with the impact marker,
   and offers save and share, but does not play clips (no playhead) or trim them.
+- **Newer Android features are unverified on a phone** (PiP, heat, cover, jank, budgets,
+  profiling, Handoff). Compositor frame drops are not available for the phone's own Live and Home
+  views (TextureView); only the car view reports them, and only in its log.
 - **Live video on a device is unverified.** The MediaCodec path of `LivePlayer` has not run on a
   phone or emulator, so its latency has not been measured; only the demuxer has (host). Video
   is scaled to the whole Surface: callers size the Surface to the stream's aspect ratio

@@ -17,6 +17,8 @@ import dtt.a800s.data.AssetFrameSource
 import dtt.a800s.data.KeystorePairingStore
 import dtt.a800s.data.PairingStore
 import dtt.a800s.data.Prefs
+import dtt.a800s.diag.ProfileStore
+import dtt.a800s.live.PhoneHeatMonitor
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.library.ClipListCache
 import dtt.a800s.ui.map.InternetMonitor
@@ -84,6 +86,12 @@ class AppContainer(context: Context) {
 
     /** Performance: the garage and settings kept on the phone. */
     val perf: PerfStore = AndroidPerfStore.open(app)
+
+    /** The phone's own heat, for the live view (never the camera's). */
+    val phoneHeat = PhoneHeatMonitor(app)
+
+    /** Android 17 profiling results, private and capped (System › Diagnostics exports them). */
+    val profiles: ProfileStore = ProfileStore.open(app)
 
     /** The phone's default network (maps only; the camera link is never the default network). */
     val internet = InternetMonitor(app)

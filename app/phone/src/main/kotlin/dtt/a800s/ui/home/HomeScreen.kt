@@ -258,6 +258,11 @@ private fun HeroVideo(controller: PictureController, modifier: Modifier) {
             surface.onChanged { w, h -> player.setSurface(this, w, h) }
             surface.onDestroyed {
                 controller.attachVideo(null)
+                if (player.latency() != null) {
+                    dtt.a800s.live.LiveDiagnostics.record(
+                        dtt.a800s.live.LiveDiagnostics.Session("phone Home", player.latency(), null, dtt.a800s.live.LiveDiagnostics.TEXTURE_VIEW, System.currentTimeMillis()),
+                    )
+                }
                 player.release()
             }
         }
