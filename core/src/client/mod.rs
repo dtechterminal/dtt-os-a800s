@@ -862,6 +862,21 @@ impl ApiClient {
         }
     }
 
+    /// `GET /api/v1/diagnostics?boots=N` (§19): the camera's diagnostics bundle, a ZIP archive
+    /// redacted on the camera (docs/DIAGNOSTICS.md). At most 16 MiB.
+    pub fn diagnostics(&self, boots: Option<u32>) -> Result<Vec<u8>, ClientError> {
+        let mut r = Req::new("GET", api_path(&["diagnostics"]));
+        if let Some(b) = boots {
+            r.query = query_of(&[("boots", b.to_string())]);
+        }
+        let mut resp = self.signed_call(&r)?;
+        Ok(resp
+            .body_mut()
+            .with_config()
+            .limit(16 << 20)
+            .read_to_vec()?)
+    }
+
     /// `GET /api/v1/status`: the full state (same sections as the events snapshot).
     pub fn status(&self) -> Result<events::Status, ClientError> {
         read_json(self.signed_call(&Req::new("GET", api_path(&["status"])))?)

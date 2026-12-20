@@ -339,6 +339,11 @@ impl DttClient {
         Ok(r?)
     }
 
+    /// `GET /api/v1/diagnostics?boots=` (§19): the camera's redacted diagnostics bundle (ZIP).
+    pub fn diagnostics(&self, boots: Option<u32>) -> Result<Vec<u8>, DttError> {
+        Ok(self.inner.diagnostics(boots)?)
+    }
+
     /// `GET /api/v1/status`.
     pub fn status(&self) -> Result<Status, DttError> {
         Ok(self.inner.status()?)
@@ -942,6 +947,19 @@ pub fn cursor_on_message(cursor: ResumeCursor, message: EventMessage) -> CursorU
 }
 
 /// Reconnect delay in milliseconds after `attempt` failures (1, 2, 4, 8, then 15 s).
+/// Redacts free text (log lines) with the shared rules and these known secrets
+/// (`dtt_core::redact`, docs/DIAGNOSTICS.md): what the app's "Report a problem" shares.
+#[uniffi::export]
+pub fn redact_text(text: String, secrets: Vec<String>) -> String {
+    crate::redact::Redactor::with_secrets(secrets).text(&text)
+}
+
+/// Redacts a JSON or JSON-lines document by key and value; anything else as text.
+#[uniffi::export]
+pub fn redact_json_text(text: String, secrets: Vec<String>) -> String {
+    crate::redact::Redactor::with_secrets(secrets).json_text(&text)
+}
+
 #[uniffi::export]
 pub fn reconnect_delay_ms(attempt: u32) -> u64 {
     events::reconnect_delay(attempt).as_millis() as u64

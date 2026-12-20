@@ -222,6 +222,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "md-5",
  "perf",
  "qrcodegen",
  "serde",
@@ -552,6 +553,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "diagbundle"
+version = "0.1.0"
+dependencies = [
+ "dtt-core",
+ "serde_json",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -606,6 +615,7 @@ dependencies = [
  "base64",
  "chacha20poly1305",
  "ed25519-dalek",
+ "flate2",
  "getrandom",
  "hkdf 0.13.0",
  "hmac 0.13.0",
@@ -697,6 +707,7 @@ dependencies = [
 name = "dtt-supervisor"
 version = "0.1.0"
 dependencies = [
+ "dtt-core",
  "libc",
  "perf",
  "serde",

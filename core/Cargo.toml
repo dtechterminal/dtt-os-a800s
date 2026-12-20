@@ -35,10 +35,15 @@ ureq = { version = "=3.6.0", default-features = false, optional = true }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"], optional = true }
 socket2 = { version = "0.6.7", optional = true }
 uniffi = { version = "0.33.0", default-features = false, features = ["macro-scaffolding"], optional = true }
+# Diagnostics bundles (feature `bundle`): ZIP entries deflated with the pure Rust backend, as
+# camweb already uses for the speed-camera list.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"], optional = true }
 
 [features]
 default = []
 client = ["dep:ureq", "dep:tungstenite", "dep:socket2"]
+# Diagnostics bundles as ZIP archives (docs/DIAGNOSTICS.md): camweb writes, tools/diagbundle reads.
+bundle = ["dep:flate2"]
 uniffi = ["client", "dep:uniffi"]
 # Host-only: builds the `uniffi-bindgen` binary that generates the Kotlin bindings.
 bindgen = ["uniffi", "uniffi/cli", "uniffi/cargo-metadata"]
