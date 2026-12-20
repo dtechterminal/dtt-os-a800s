@@ -3,9 +3,7 @@ package dtt.a800s
 import android.content.Context
 import android.os.Build
 import dtt.a800s.camera.CameraRepository
-import dtt.a800s.camera.UpdateSource
 import dtt.a800s.camera.fake.FakeCameraRepository
-import dtt.a800s.camera.fake.FakeUpdateSource
 import dtt.a800s.connection.AndroidCameraLink
 import dtt.a800s.connection.AndroidCarPresence
 import dtt.a800s.connection.CarPresence
@@ -35,6 +33,12 @@ import dtt.a800s.ui.map.InternetMonitor
 import dtt.a800s.ui.perf.AndroidPerfStore
 import dtt.a800s.ui.perf.PerfStore
 import dtt.a800s.ui.trips.TripsRepository
+import dtt.a800s.update.AndroidAppSide
+import dtt.a800s.update.FakeReleases
+import dtt.a800s.update.FileUpdateStore
+import dtt.a800s.update.OkHttpUpdateHttp
+import dtt.a800s.update.UpdateNotifications
+import dtt.a800s.update.Updates
 import dtt.a800s.speedcam.NetbusRefresher
 import dtt.a800s.speedcam.OkHttpNetbus
 import dtt.a800s.speedcam.SpeedcamPush
@@ -81,8 +85,6 @@ class AppContainer(context: Context) {
     /** Extra progress on the link notification (a file transfer, later): [LinkProgress]. */
     val linkProgress = LinkProgress()
 
-    val updates: UpdateSource = if (simulated) FakeUpdateSource() else UpdateSource { null }
-
     val connectionManager = ConnectionManager(repository, link, pairingStore, prefs, scope)
     val connection: CameraSession get() = connectionManager
 
@@ -108,6 +110,29 @@ class AppContainer(context: Context) {
         ClipTransferRunner(repository, { files.downloads }, gallery, gallery.folder, linkReady = { connectionManager.linkReady() }),
         sdkInt = Build.VERSION.SDK_INT,
         startService = { ClipDownloadService.start(app) },
+    )
+
+    /**
+     * App and camera updates from the GitHub Releases of [BuildConfig.UPDATE_REPO] (README
+     * "Updates"). The simulated build asks a simulated GitHub ([FakeReleases]) instead.
+     */
+    val appSide = AndroidAppSide(app)
+    val updateNotifications = UpdateNotifications(app)
+    private val updateDir = java.io.File(app.filesDir, "updates")
+    val updates = Updates(
+        http = if (simulated) FakeReleases(BuildConfig.UPDATE_REPO) else OkHttpUpdateHttp("DTT-A800S-app/${BuildConfig.VERSION_NAME}"),
+        store = FileUpdateStore(java.io.File(updateDir, "state.json")),
+        dir = updateDir,
+        appSide = appSide,
+        repo = repository,
+        session = connectionManager,
+        linkProgress = linkProgress,
+        clipDownloads = transfers.runner.active,
+        notifier = updateNotifications,
+        netInfo = { AndroidAppSide.netInfo(app) },
+        scope = scope,
+        clock = System::currentTimeMillis,
+        slug = BuildConfig.UPDATE_REPO,
     )
 
     /** The last clip listing, for Library while the camera is out of reach (A35). */

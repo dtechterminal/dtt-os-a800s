@@ -37,11 +37,17 @@ class MainActivity : ComponentActivity() {
     /** A screen handed off from another device (Android 17), for [AppNav] to open. */
     private val handedOff = MutableStateFlow<HandoffTarget?>(null)
 
+    /** An update notification was tapped: [AppNav] opens Settings › Software update. */
+    private val openUpdate = MutableStateFlow(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         pip // registers its receiver with the lifecycle
-        if (savedInstanceState == null) handedOff.value = Handoff.parse(intent)
+        if (savedInstanceState == null) {
+            handedOff.value = Handoff.parse(intent)
+            openUpdate.value = intent?.getStringExtra(EXTRA_OPEN) == OPEN_UPDATE
+        }
         setContent {
             val darkPref by container.prefs.darkTheme.collectAsStateWithLifecycle()
             val tiles by container.prefs.mapTiles.collectAsStateWithLifecycle()
@@ -64,6 +70,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         handoff = handedOff,
+                        openUpdate = openUpdate,
                     )
                 }
             }
@@ -73,6 +80,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         Handoff.parse(intent)?.let { handedOff.value = it }
+        if (intent.getStringExtra(EXTRA_OPEN) == OPEN_UPDATE) openUpdate.value = true
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
@@ -95,5 +103,11 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         container.connection.release(Want.UI)
         super.onStop()
+    }
+
+    companion object {
+        /** Which screen a notification opens. */
+        const val EXTRA_OPEN = "dtt.open"
+        const val OPEN_UPDATE = "update"
     }
 }

@@ -11,12 +11,14 @@ import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.FileQuery
-import dtt.a800s.camera.UpdatePackage
-import dtt.a800s.camera.UpdateSource
 import dtt.a800s.camera.logic.KnownSettings
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.ui.trips.TripsRepository
+import dtt.a800s.update.HomeUpdateCard
+import dtt.a800s.update.UpdateCards
+import dtt.a800s.update.Updates
+import dtt.a800s.update.Versions
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -35,7 +37,8 @@ data class HomeUi(
     val state: CameraState? = null,
     val features: Set<Feature> = emptySet(),
     val recentEvents: List<Clip> = emptyList(),
-    val update: UpdatePackage? = null,
+    /** Camera or app update to show (README "Updates"). */
+    val update: HomeUpdateCard? = null,
     val weekDistanceM: Double? = null,
     val busy: Boolean = false,
 )
@@ -43,7 +46,7 @@ data class HomeUi(
 class HomeViewModel(
     private val session: CameraSession,
     private val repo: CameraRepository,
-    private val updates: UpdateSource,
+    private val updates: Updates?,
     private val trips: TripsRepository?,
     nowMs: () -> Long,
     private val clock: () -> Instant = Instant::now,
@@ -55,9 +58,18 @@ class HomeViewModel(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
-    val ui: StateFlow<HomeUi> = combine(session.connection, session.state, session.features, session.paired, extras) { c, s, f, p, x ->
-        x.copy(connection = c, state = s, features = f, cameraName = p?.name ?: "A800S")
+    private val updateCard: kotlinx.coroutines.flow.Flow<HomeUpdateCard?> = updates?.let { u -> combine(u.record, u.progress) { r, p -> UpdateCards.home(r, p) } }
+        ?: kotlinx.coroutines.flow.flowOf(null)
+
+    val ui: StateFlow<HomeUi> = combine(
+        combine(session.connection, session.state, session.features) { c, s, f -> Triple(c, s, f) },
+        session.paired, extras, updateCard,
+    ) { (c, s, f), p, x, u ->
+        x.copy(connection = c, state = s, features = f, cameraName = p?.name ?: "A800S", update = u)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeUi())
+
+    /** "Install now" on the Home card: the user's tap installs the camera update. */
+    fun installCameraUpdate() { updates?.installCamera() }
 
     init {
         viewModelScope.launch {
@@ -80,9 +92,6 @@ class HomeViewModel(
 
     private suspend fun refreshExtras() {
         refreshEvents()
-        val pkg = runCatching { updates.latest() }.getOrNull()
-        val current = session.state.value?.device?.osVersion
-        extras.value = extras.value.copy(update = pkg?.takeIf { current == null || newer(it.version, current) })
         trips?.let { t ->
             val weekAgo = clock().minusSeconds(7 * 86_400)
             runCatching { t.trips() }.getOrNull()?.let { list ->
@@ -130,14 +139,6 @@ class HomeViewModel(
     }
 
     companion object {
-        fun newer(candidate: String, current: String): Boolean {
-            val a = candidate.split('.').map { it.toIntOrNull() ?: 0 }
-            val b = current.split('.').map { it.toIntOrNull() ?: 0 }
-            for (i in 0 until maxOf(a.size, b.size)) {
-                val d = a.getOrElse(i) { 0 } - b.getOrElse(i) { 0 }
-                if (d != 0) return d > 0
-            }
-            return false
-        }
+        fun newer(candidate: String, current: String): Boolean = Versions.newer(candidate, current)
     }
 }

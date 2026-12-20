@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -121,12 +122,28 @@ class ClipTransferRunner(
     private val linkReady: suspend () -> Boolean = { true },
     private val maxRetries: Int = 3,
 ) {
-    fun run(request: TransferRequest): Flow<TransferStatus> = flow {
+    private val _active = MutableStateFlow(0)
+
+    /** Requests being downloaded now, in the app or the service (a camera update waits for none). */
+    val active: StateFlow<Int> = _active.asStateFlow()
+
+    fun run(request: TransferRequest): Flow<TransferStatus> = flow { runCounted(request) }
+
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<TransferStatus>.runCounted(request: TransferRequest) {
+        _active.update { it + 1 }
+        try {
+            runRequest(request)
+        } finally {
+            _active.update { it - 1 }
+        }
+    }
+
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<TransferStatus>.runRequest(request: TransferRequest) {
         val id = request.id
         val d = dir()
         if (d == null) {
             emit(TransferStatus.Failed(id, "no_storage"))
-            return@flow
+            return
         }
         val count = request.items.size
         val total = request.totalBytes.takeIf { it > 0 }
@@ -170,13 +187,13 @@ class ClipTransferRunner(
             }
         } catch (e: CameraApiException) {
             emit(TransferStatus.Failed(id, e.code))
-            return@flow
+            return
         } catch (e: IOException) {
             emit(TransferStatus.Failed(id, "io_error"))
-            return@flow
+            return
         } catch (e: SecurityException) {
             emit(TransferStatus.Failed(id, "not_allowed"))
-            return@flow
+            return
         }
         emit(TransferStatus.Done(id, request.destination, saved))
     }

@@ -121,6 +121,7 @@ import dtt.a800s.ui.library.clipLabel
 import dtt.a800s.ui.theme.Dt
 import dtt.a800s.ui.theme.LocalFixedColors
 import dtt.a800s.ui.theme.Txt
+import dtt.a800s.update.HomeUpdateCard
 import java.time.LocalDate
 
 class HomeNav(
@@ -467,7 +468,9 @@ private fun SheetContent(ui: HomeUi, raised: Boolean, onRaise: (Boolean) -> Unit
                 Actions(ui, vm)
                 if (raised) Details(ui, nav.health) else Figures(ui, nav.health)
             }
-            ui.update?.let { u -> UpdateCard(u.version, listOfNotNull(if (u.signatureValid) "Signed" else null, Format.bytes(u.sizeBytes)).joinToString(" · "), nav.update) }
+            ui.update?.let { u ->
+                UpdateCard(u.title, u.detail, nav.update, if (u.action == HomeUpdateCard.Action.INSTALL_CAMERA) vm::installCameraUpdate else null)
+            }
             Sections(ui, nav)
             if (raised) RecentEvents(ui, vm, nav)
         }
@@ -656,9 +659,12 @@ private fun DetailRow(icon: ImageVector, label: String, value: String) {
     }
 }
 
-/** The accent card (tertiary container, 24 dp corners): "DTT OS 0.3.0 is ready · Signed · 6.2 MB". */
+/**
+ * The accent card (tertiary container, 24 dp corners): "DTT OS 0.3.0 is ready", what happens next,
+ * and "Install now" when the camera's update waits for the user's tap.
+ */
 @Composable
-private fun UpdateCard(version: String, detail: String, onClick: () -> Unit) {
+private fun UpdateCard(title: String, detail: String, onClick: () -> Unit, install: (() -> Unit)?) {
     val s = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(s.tertiaryContainer)
@@ -670,10 +676,14 @@ private fun UpdateCard(version: String, detail: String, onClick: () -> Unit) {
     ) {
         Icon(BoardIcons.PhoneUpdate, contentDescription = null, tint = s.onTertiaryContainer, modifier = Modifier.size(26.dp))
         Column(Modifier.weight(1f)) {
-            Txt("DTT OS $version is ready", style = Dt.style(14.5f, 600), color = s.onTertiaryContainer, maxLines = 1)
-            Txt(detail, style = BoardText.rowSub, color = s.onTertiaryContainer, maxLines = 1)
+            Txt(title, style = Dt.style(14.5f, 600), color = s.onTertiaryContainer, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Txt(detail, style = BoardText.rowSub, color = s.onTertiaryContainer, maxLines = if (install != null) 3 else 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(BoardIcons.ChevronRight, contentDescription = null, tint = s.onTertiaryContainer, modifier = Modifier.size(20.dp))
+        if (install != null) {
+            androidx.compose.material3.FilledTonalButton(onClick = install, modifier = Modifier.heightIn(min = 48.dp)) { Txt("Install now", style = Dt.style(14f, 600)) }
+        } else {
+            Icon(BoardIcons.ChevronRight, contentDescription = null, tint = s.onTertiaryContainer, modifier = Modifier.size(20.dp))
+        }
     }
 }
 

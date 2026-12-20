@@ -7,6 +7,7 @@ import dtt.a800s.connection.Notifications
 import dtt.a800s.diag.ExitReasons
 import dtt.a800s.diag.ProfilingTriggers
 import dtt.a800s.speedcam.NetbusWorker
+import dtt.a800s.update.UpdateWorker
 import dtt.a800s.widget.CameraWidget
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.combine
@@ -27,6 +28,12 @@ class DttApp : Application() {
         container.voice.start()
         container.speedcamPush.start()
         NetbusWorker.schedule(this)
+        // Updates (README "Updates"): the daily check, one after start when 6 h have passed, and
+        // the camera package going to the camera whenever it is connected.
+        container.updateNotifications.createChannel()
+        container.updates.onNeedsNetwork = { net, allowMobile -> UpdateWorker.scheduleDownload(this, net, allowMobile) }
+        container.updates.start()
+        UpdateWorker.schedule(this, container.updates.record.value.lastCheckMs, System.currentTimeMillis())
         container.scope.launch { container.tidyAssociations() }
         // The chosen car (UI-6): forget it if its association was removed, else keep observing it.
         container.scope.launch { container.carPresence.refresh() }

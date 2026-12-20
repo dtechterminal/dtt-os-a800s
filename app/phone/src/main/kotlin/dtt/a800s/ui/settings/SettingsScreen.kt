@@ -181,7 +181,8 @@ fun SettingsScreen(vm: SettingsViewModel, speedcams: SpeedcamsViewModel, nav: Se
     val voiceRow = if (Feature.VOICE in ui.features) Item.Nav(DttIcons.Speaker, "Camera voice", "Spoken warnings from the camera's own speaker, in your language", nav.voice) else null
     val deviceRows: List<Item> = buildList {
         add(Item.Nav(BoardIcons.Chip, "Device health", "Heat, SD card, power, GPS", nav.health))
-        if (Feature.UPDATE in ui.features) add(Item.Nav(BoardIcons.PhoneUpdate, "Software update", null, nav.update))
+        // The app's own updates are there too, so the row shows with any camera.
+        add(Item.Nav(BoardIcons.PhoneUpdate, "Software update", "This app and the camera, from DTT's releases", nav.update))
         if (Feature.CLIENTS in ui.features) add(Item.Nav(BoardIcons.Shield, "Paired phones", "Who the camera accepts; remove a lost phone", nav.phones))
         if (Feature.ACTIONS in ui.features) {
             add(Item.Nav(BoardIcons.Videocam, "Restart camera", null) { vm.action(CameraAction.REBOOT) })
