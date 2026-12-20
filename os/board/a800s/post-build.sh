@@ -11,6 +11,10 @@ for opt in TELNETD TELNET FTPD TFTPD HTTPD INETD TCPSVD UDPSVD NC_SERVER DEVMEM 
 	FLASH_ERASEALL FLASHCP NANDWRITE UBIUPDATEVOL; do
 	if grep -q "^CONFIG_$opt=y" "$BB_CONFIG"; then fail "busybox CONFIG_$opt is enabled"; fi
 done
+# Applets recorderd needs: mkdosfs formats the card for the app's Format card (format_sd,
+# recorderd/src/storage.rs).
+grep -q '^CONFIG_MKDOSFS=y' "$BB_CONFIG" || fail "busybox CONFIG_MKDOSFS is not set (format_sd needs mkdosfs)"
+[ -e "$TARGET_DIR/sbin/mkdosfs" ] || fail "/sbin/mkdosfs missing (format_sd needs it)"
 
 # 1b. Lab access (debug images with DTT_DEBUG_LAB=1 only; 4b): dropbear and its
 #     keys. Buildroot never removes files from the target dir, so any other
