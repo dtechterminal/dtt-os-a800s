@@ -889,7 +889,7 @@ fn stock_mode_image_restores_70mais_bootcmd() {
         vendor: &v,
         misc: None,
         packtime: "20261220120000",
-        boot: &BootEnv::Stock,
+        boot: &bootenv::STOCK,
     };
     let img = image::pack(&i).unwrap();
     image::verify_packed(&img, &i).unwrap();
@@ -910,11 +910,95 @@ fn stock_mode_image_restores_70mais_bootcmd() {
     );
     assert_eq!(
         bootenv::check(&p.script, &img).unwrap(),
-        (BootEnv::Stock, 0x400000)
+        (bootenv::STOCK, 0x400000)
     );
     // verify_packed refuses an image whose environment is not the one asked for.
     let other = Inputs { boot: &ab(), ..i };
     assert!(image::verify_packed(&img, &other).is_err());
+}
+
+/// [`CAMERA_ARGS`] with its first vendor word replaced by 70mai's media heap word (the same
+/// length, so still 489 bytes with mtdparts).
+fn heap_args() -> String {
+    CAMERA_ARGS.replace(
+        "vendor_00=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "mma_heap=mma_heap_name0,miu=0,sz=0x17E9C000",
+    )
+}
+
+/// `--mma-heap`: the recovery image can set the kernel's media heap. It writes 70mai's own
+/// `setenv bootargs` line, unquoted so U-Boot expands `$(mtdparts)` as 70mai's script does,
+/// with only the heap size changed; `check` reads the size back. `stock` gives 70mai's line.
+#[test]
+fn stock_mode_image_can_set_the_media_heap() {
+    use fwpack::uboot;
+    let a = bootenv::heap_bootargs(&heap_args(), 0x1000_0000).unwrap();
+    assert_eq!(a, heap_args().replace("sz=0x17E9C000", "sz=0x10000000"));
+    assert_eq!(
+        bootenv::heap_bootargs(&heap_args(), bootenv::STOCK_HEAP).unwrap(),
+        heap_args()
+    );
+    assert_eq!(bootenv::parse_heap("stock"), Ok(bootenv::STOCK_HEAP));
+    let boot = BootEnv::Stock {
+        bootargs: Some(a.clone()),
+    };
+    assert_eq!(boot.heap(), Some(0x1000_0000));
+    let (k, s, v) = (kernel(0x215217), slot(0x4bd000), vend(0x100000));
+    let i = Inputs {
+        kernel: &k,
+        slot: &s,
+        vendor: &v,
+        misc: None,
+        packtime: "20261221120000",
+        boot: &boot,
+    };
+    let img = image::pack(&i).unwrap();
+    image::verify_packed(&img, &i).unwrap();
+    let p = image::parse(&img).unwrap();
+    let cfg = set_config(&p.script);
+    assert_eq!(cfg[0], format!("setenv bootargs {a}"));
+    assert_eq!(cfg[1], "setenv dtt_len_a 0x4bd000");
+    assert_eq!(
+        bootenv::check(&p.script, &img).unwrap(),
+        (boot.clone(), 0x4bd000)
+    );
+    let ((line, _, _), problems) = bootenv::limits(&p.script, &boot, 0x4bd000);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(line <= uboot::TOKEN_MAX, "{line}");
+    // As the camera's: 489 bytes once U-Boot puts in mtdparts.
+    let expanded = a.replace("$(mtdparts)", &format!("mtdparts={CAMERA_MTDPARTS}"));
+    assert_eq!(expanded.len(), 489);
+    // The A/B mode carries the size into dtt_args.
+    let d = bootenv::dtt_args(&a).unwrap();
+    assert!(d.contains("sz=0x10000000 "), "{d}");
+    assert_eq!(BootEnv::Ab { dtt_args: d }.heap(), Some(0x1000_0000));
+    // An image whose bootargs line was changed to a heap too small is refused.
+    let bad = p.script.replace("sz=0x10000000", "sz=0x1000000");
+    assert!(
+        bootenv::check(&bad, &img)
+            .unwrap_err()
+            .contains("media heap")
+    );
+}
+
+#[test]
+fn media_heap_sizes_and_bootargs_out_of_range_are_refused() {
+    for h in ["0x1000000", "0x20000000", "0x10000001", "256M", ""] {
+        assert!(bootenv::parse_heap(h).is_err(), "{h}");
+    }
+    assert!(bootenv::heap_bootargs(&heap_args(), 0x17E9_D000).is_err());
+    for a in [
+        "LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000",
+        "LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000; reset $(mtdparts)",
+        "LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000 x=${bootcmd} $(mtdparts)",
+        "LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000 'x $(mtdparts)",
+        "mma_heap=mma_heap_name0,miu=0,sz=0x10000000 $(mtdparts)",
+        "LX_MEM=0x1ffe0000 $(mtdparts)",
+        "LX_MEM=0x1ffe0000 mma_heap=mma_heap_name0,miu=0,sz=0x10000000 mtdparts=nand0:1m(A) $(mtdparts)",
+    ] {
+        assert!(bootenv::check_bootargs(a).is_err(), "{a}");
+    }
+    assert!(bootenv::check_bootargs(&heap_args()).is_ok());
 }
 
 /// U-Boot 2015.01 runs at most 511 bytes per command string and per expanded `;` token
@@ -941,7 +1025,7 @@ fn script_lines_fit_what_uboot_takes() {
         assert!(a.len() + uboot::VENDOR_APPEND.len() < 516);
     }
     let (k, s, v) = (kernel(0x215217), slot(0x4bd000), vend(0x100000));
-    for boot in [env.clone(), BootEnv::Stock] {
+    for boot in [env.clone(), bootenv::STOCK] {
         let img = image::pack(&Inputs {
             kernel: &k,
             slot: &s,
@@ -992,7 +1076,7 @@ fn script_lines_fit_what_uboot_takes() {
 fn args_of(env: &BootEnv) -> String {
     match env {
         BootEnv::Ab { dtt_args } => dtt_args.clone(),
-        BootEnv::Stock => String::new(),
+        BootEnv::Stock { .. } => String::new(),
     }
 }
 
