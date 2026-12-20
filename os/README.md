@@ -254,6 +254,7 @@ From `os/out/legal-manifest.csv` (Buildroot `legal-info`, target packages):
 | linux-headers | 4.9.337 | GPL-2.0 (with syscall note) | headers only, nothing linked |
 | gcc runtime (`libgcc_s`, `libatomic`) | 15.3.0 | GPL-3.0 with GCC Runtime Library Exception | |
 | libnl | 3.12.0 | LGPL-2.1+ | dynamically linked by hostapd, wpa_supplicant, iw |
+| skeleton-init-common, skeleton-init-sysv | Buildroot 2026.11 | GPL-2.0-or-later | Buildroot's base rootfs files and init scripts (Buildroot itself is GPL-2.0) |
 
 Non-copyleft:
 
@@ -262,6 +263,7 @@ Non-copyleft:
 | musl | MIT |
 | hostapd, wpa_supplicant | BSD-3-Clause |
 | iw | ISC |
+| dropbear (lab images only, `DTT_DEBUG_LAB=1`; never in a release image) | MIT, BSD-2-Clause and others |
 | our binaries | no licence file yet |
 
 Releases must ship or offer the corresponding source of the GPL and LGPL packages. `make legal-info` collects it under `output/legal-info/sources/` in the build volume. The release workflow publishes `legal-manifest.csv` with each release (`dtt-os-X.Y.Z-legal-manifest.csv`) but not the sources yet: open before the repository is public (attach the GPL/LGPL source archives, or a written offer). The vendor files (stock kernel, glibc, vendor libraries) are not in our image; they stay on the owner's camera.
