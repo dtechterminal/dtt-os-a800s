@@ -40,9 +40,21 @@ fills them with real values; `src/shell.rs` decides which one is up.
 | State | When | Screen (board) | Keys |
 |---|---|---|---|
 | Start check | once, after the boot screen, for 10 s or until a key or the car moves | `StartCheck`: READY, both cameras with resolution, CARD (% full, GB free), GPS (fix), PARKING (powerd guard) | any key continues |
-| Moving | faster than 2 m/s (7.2 km/h) | the view chosen under Device › Screen › View (or `driving_view`): **Live** (`DriveLive`: video, band with clock and speed, rear frame), **Speed** (`DriveSpeed`), **Clock** (`Moving`, `MovingNight` 19:00–07:00), **Off** (panel off). Clock and Speed carry the note `REAR CAMERA NOT RECORDING`, `LOWERED FOR HEAT`… (the `Moving` board's rules) | every key saves the moment (`mark`), even with the panel off |
+| Moving | faster than 2 m/s (7.2 km/h) | the view chosen under Device › Screen › View (or `driving_view`): **Live** (`DriveLive`: video, band with clock and speed, rear frame), **Speed** (`DriveSpeed`), **Clock** (`Moving`, `MovingNight` 19:00–07:00), **Off** (panel off). Clock and Speed carry the note `REAR CAMERA NOT RECORDING`, `LOWERED FOR HEAT`… (the `Moving` board's rules). No key labels, unless the app's *Buttons while driving* is Shown (`driving_keys`, below) | every key saves the moment (`mark`), even with the panel off |
 | Stopped | 3 s at or under 2 m/s, or no fix | `StoppedLive` (Live view: the picture stays, rear frame above the keys) or `Stopped` (trip: duration and saves, the trip tape with saved moments, card and heat) | Photo · Save · Mic · Menu |
 | Parked | powerd `power.parking` | `Parked`: trip, parking guard line; dark again 30 s after a key | – · – · Guard (powerd `parking.enabled`) · Menu |
+
+**Buttons while driving** (`driving_keys`, owner 20 Dec 2026: "the menu buttons should usually
+hide when the car is moving; give this option in the app"). Hidden by default; set only from the
+app (camweb forwards it over the shell socket, below), not in the camera's menus. Shown: the
+driving views carry the Stopped screen's key row, and since every key saves the moment while
+moving, all four read SAVE · this moment. Live view: the row on the see-through band as when
+stopped, the rear picture above it (`video front+rear-high`, the Stopped position) and the
+speed-camera badge above it on the left (y 284 to 380). Clock and Speed (on black, with the rule):
+the clock or the speed moves up 24 pixels; Clock's note sits between the clock and the keys,
+Speed's goes to the right of the band (the only room left); while a camera is ahead, its badge
+takes the key row's place there as it takes the note's (the keys still save). Stopped, Start and
+Parked do not change. Screens `54`, `55`, `56`, `56a`.
 
 **Signals take the whole screen:** SAVED (`Saved`, white, 2 s: a mark from a key or the app, an
 impact from recorderd's `gsensor`, an event clip from stockbridge's `clip_saved`), HOT (`Heat`,
@@ -81,7 +93,7 @@ the phone's name (sanitised per type style) and the check code, Deny · – · �
 Aim (`Aim`) shows guide lines over the live picture with Front · Rear · – · Done.
 
 Screenshots from the simulator (ARGB4444 over a drawn stand-in for the video layer), in
-[`screens/`](screens/); the script produces all 50. Side by side with the boards: the gallery
+[`screens/`](screens/); the script produces all 57. Side by side with the boards: the gallery
 (`--dots-gallery`, the boards' own sample values) matches them to anti-aliasing (mean
 difference 0.3 to 2.0 levels of 255; Share differs by its QR code).
 
@@ -161,6 +173,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live` (reconnects quietly every 2 s while perfd is stopped: it runs on demand); `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes (the hold is what keeps an on-demand perfd running; it exits 120 s after the last one); when the hold finds no perfd, the supervisor's `{"op":"start","name":"perfd"}` (at most every 10 s) and the hold again every second until it answers; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (stored at once, drawn once a second), `performance_result` events (CONTRACTS "perfd socket") |
 | speedcamd | `/tmp/speedcam.sock` (`--speedcam`) | `subscribe` | `speedcam` section {`enabled`, `cameras`, `voice`, `gps`, `alert` {`distance_m`, `type`, `limit_kmh`} or null} (CONTRACTS "Speed cameras") |
 | Settings | `/data/shell.json` | read/write (atomic) | below |
+| Shell socket | `/tmp/shell.sock` (`--socket`; the image: `/run/dtt/shell.sock`, mode 0660, group `dtt-ctl`) | serves | `settings` → `{"ok":true,"values":{"driving_view","driving_keys"}}`, `setting <id> <value>` → `{"ok":true}` or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal"}`, saved and on the screen at once (`src/shell/remote.rs`). camweb forwards the app's *Camera screen* settings here, so this file keeps one writer. Polled with the keys and feeds; a client has 200 ms to send its line |
 
 **Leaving the screen.** `shell run` clears the overlay (zeros over `/dev/fb0`, both pages: cardv's live view alone) on every way out: an error return, a panic (hook), SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE (in the handler, then the default action) and SIGTERM, SIGINT or SIGHUP (the loop stops, then the process ends by that signal as before). Only SIGKILL leaves the last frame; the next start draws over it. So `dtt-ui` `exec`s the shell (os/README.md "Fail-safe"). Tests: `tests/overlay_exit.rs`.
 
@@ -198,7 +211,8 @@ fit, so stockbridge is linked into the shell binary behind the feature `stockbri
 and runs as its own process and supervisor service (`shell stockbridge`).
 
 Settings (`/data/shell.json`): `driving_view` (`live`/`speed`/`clock`/`off`; files with the old
-`full`/`minimal` read as `live`/`speed`), `screen_off_s`, `speed_unit`
+`full`/`minimal` read as `live`/`speed`; also from the app), `driving_keys` (`hidden`/`shown`,
+from the app only; files without it read as `hidden`), `screen_off_s`, `speed_unit`
 (`kmh`/`mph`), `forget_all_hold` (S10, **false**), `forget_all_key` (`k3`), `keymap`
 (`[[code, "k1"], …]`), `backlight` (path of a `brightness` file for `screen_dim`, none by default).
 
@@ -271,7 +285,7 @@ pre-rendered glyphs · `src/widget.rs` widgets and the damage-tracking composito
 `src/dots.rs` the Two dots design system and screens · `src/screens.rs` boot screen and MISC
 pictures · `src/shell.rs` navigation, keys, redraw policy, traits · `src/shell/views.rs` state to
 screens · `src/gallery.rs` the boards with their sample values (simulator only) ·
-`src/input.rs` short/long/hold gestures · `src/model.rs` status sections, display file, settings ·
+`src/input.rs` short/long/hold gestures · `src/model.rs` status sections, display file, settings · `src/shell/remote.rs` the shell socket's commands ·
 `src/device.rs` frame buffer, evdev, sockets, main loop · `src/sim.rs` fakes, script runner,
 bench · `src/png_out.rs` simulator PNGs and the U-Boot logo · `src/jpeg.rs` baseline JPEG
 encoder for that logo (simulator only, T.81 Annex K tables) · `src/perf.rs` Performance screens
@@ -282,7 +296,8 @@ encoder for that logo (simulator only, T.81 Annex K tables) · `src/perf.rs` Per
 
 Simulator script lines: `at <ms> key k1|k2|k3|k4|power [hold_ms]`, `at <ms> status <json>`,
 `at <ms> event <json>`, `at <ms> sample <json>` (a perfd live sample), `at <ms> phone-pair <name> <check>`, `at <ms> phone-fail`,
-`at <ms> down|up camweb|recorderd|powerd|perfd`, `at <ms> boot`, `at <ms> snap <name>`. The fake camweb behaves like the
+`at <ms> down|up camweb|recorderd|powerd|perfd`, `at <ms> boot`, `at <ms> snap <name>`,
+`at <ms> shell-ctl <line>` (a line on the shell socket, as camweb sends it: `setting driving_keys shown`). The fake camweb behaves like the
 display-file contract (countdown, new code after a failure, `closing` after approval).
 
 ## Boot screen

@@ -338,7 +338,8 @@ pub enum Key {
 }
 
 /// What the screen shows while the car moves (Two dots, "While driving is your choice"; set in
-/// the app under Settings › While driving, and on the camera under Device › Screen).
+/// the app under Settings › Camera screen, through camweb and the shell socket, and on the
+/// camera under Device › Screen).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DrivingView {
