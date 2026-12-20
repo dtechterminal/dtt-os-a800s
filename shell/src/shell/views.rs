@@ -393,7 +393,19 @@ impl Shell {
                     note: self.no_live_note(),
                 };
                 let bg = if live { Rgba::CLEAR } else { dots::GROUND };
-                (dots::stopped(&v), bg)
+                let mut out = dots::stopped(&v);
+                // Stopped near a camera (a red light before it, a jam): the badge stays. Live
+                // view: bottom left above the tape band, clear of the rear picture (x 586 on).
+                // Trip board: top right, beside THIS TRIP and above the tape's labels.
+                if let Some(d) = self.speedcam_distance() {
+                    if live {
+                        dots::speedcam_badge(&mut out, dots::MARGIN, STOPPED_BADGE_Y, d);
+                    } else {
+                        let x = crate::gfx::W - dots::MARGIN - dots::speedcam_badge_w(d);
+                        dots::speedcam_badge(&mut out, x, STOPPED_TRIP_BADGE_Y, d);
+                    }
+                }
+                (out, bg)
             }
             Mode::Parked => {
                 let p = &self.powerd_settings;
@@ -1664,6 +1676,13 @@ fn dur_text(s: u64) -> String {
         _ => format!("{} h {:02} min", s / 3600, s / 60 % 60),
     }
 }
+
+/// Top of the speed-camera badge on the Stopped screens: 12 pixels above the trip area, which
+/// starts at y 340 (the tape band in Live view, the note line otherwise).
+const STOPPED_BADGE_Y: i32 = 340 - 12 - dots::BADGE_H;
+/// Top of the badge on the Stopped trip board: 16 pixels under the band (which ends at 72), so
+/// it ends at 184, above the tape's SAVED label (about 196).
+const STOPPED_TRIP_BADGE_Y: i32 = 72 + 16;
 
 /// The speed-camera badge centred near the bottom (Clock and Speed views), 12 pixels up:
 /// below the Speed view's digits, which reach down to about 395.

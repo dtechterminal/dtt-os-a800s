@@ -33,6 +33,9 @@ at 21000 status {"thermal":{"step":0,"step_name":"normal","soc_c":62.5,"battery_
 # Stopped for 3 s: live picture, the trip tape, the keys.
 at 21500 status {"gps":{"fix":"3d","satellites":9,"speed_mps":0.2}}
 at 25500 snap 09-stopped-live
+at 25600 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":350,"type":"speed_fixed","limit_kmh":60}}}
+at 25700 snap 09a-stopped-live-speedcam
+at 25800 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":null}}
 at 26000 key k1
 at 26300 snap 10-stopped-photo
 at 27000 event {"kind":"clip_saved","category":"Photo"}
@@ -115,6 +118,9 @@ at 67500 key k4
 # Speed view: stopped without the live picture, then moving.
 at 68000 key k4
 at 68500 snap 50-stopped
+at 68600 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":350,"type":"speed_fixed","limit_kmh":60}}}
+at 68700 snap 50a-stopped-speedcam
+at 68800 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":null}}
 at 69000 status {"gps":{"fix":"3d","satellites":9,"speed_mps":13.1}}
 at 70500 snap 51-moving-speed
 at 70600 status {"speedcam":{"enabled":true,"cameras":1,"voice":"pack","gps":"fix","alert":{"distance_m":100,"type":"red_light","limit_kmh":null}}}
