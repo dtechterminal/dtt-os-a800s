@@ -116,7 +116,7 @@ class CoreMappingTest {
     @Test
     fun stateMergeReplacesWholeSections() {
         val first = status(
-            device = DeviceSection("id", "A800S", "0.2.4", "1.0", 10u, "2026-12-17T04:45:00Z", false, "unset", 0, "e1"),
+            device = DeviceSection("id", "A800S", "0.2.4", "1.0", 10u, "2026-12-17T04:45:00Z", false, "unset", 0, "e1", "IN"),
             recording = RecordingSection("recording", "normal", true, "2026-12-17T04:40:00Z", false),
             sd = SdSection("ok", 64_000_000_000u, 20_000_000_000u, 1_000_000_000u, 12.5, true),
         )
@@ -126,6 +126,7 @@ class CoreMappingTest {
         assertEquals(SdState.SLOW, s.sd?.state)
         assertEquals(0L, s.sd?.protectedBytes, "a section is replaced whole, not field by field")
         assertEquals(TimeSource.UNSET, s.device?.timeSource)
+        assertEquals("IN", s.device?.country)
     }
 
     @Test
