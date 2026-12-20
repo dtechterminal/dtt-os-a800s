@@ -71,8 +71,12 @@ video layer is on only while the viewer is. Two layout switches per look (`rear`
 When S10's hold key is K1 (`forget_all_key`), the hold stays S10's. The inset in Live view stays
 off (`REAR_INSET_CHECKED`) until the rear picture is checked in the car (V17).
 
-A recorder that cannot show the rear (recorderd answers `video rear` with `unsupported` until
-the rear is traced, RECORDERD-VALIDATION G2) does not cost the live picture: the shell goes
+recorderd shows the rear full screen when it runs with `--display-rear` (`display_rear=on` in
+`/data/recorder`, recorderd/README.md "Rear full screen on the camera display"); a refusal of
+`video rear` for a while (`unavailable`: the rear camera restarting, its preview failed), at the
+viewer or at a supervisor poll, closes the viewer to the front with `no picture` and never
+takes the front picture away. A recorder that cannot show the rear (recorderd without
+`--display-rear` answers `video rear` with `unsupported`) does not cost the live picture: the shell goes
 straight back to the front layout, says `not available yet` under PHOTO, and does not ask for
 the rear again until the recorder changes; Aim drops its REAR key. Likewise an `unsupported`
 inset layout (`front+rear`, `front+rear-high`) falls back to `front`, also when the refusal comes
@@ -81,13 +85,18 @@ a display stall is noticed, CAMERA-ISSUES R18). Only a refused front picture, or
 than `unsupported` (a stall answers `unavailable`), means "no picture for this boot" (opaque
 views, `RECORDING · NO LIVE PICTURE`). Screen `12`.
 
-**Signals take the whole screen:** SAVED (`Saved`, white, 2 s: a mark from a key or the app, an
-impact from recorderd's `gsensor`, an event clip from stockbridge's `clip_saved`), HOT (`Heat`,
-amber, 4 s on each powerd heat step up: what was lowered and the steps SCREEN · LIVE VIEW · FRAME
-RATE as powerd takes them), NOT RECORDING (`NotRecording`, hazard tape until a key: no card, card
-error, card full, card needs formatting, recording stopped, recorder error; back for a new reason),
-and the shutdown hazards (`Overheat` TOO HOT 85°, POWER LOST, PARKING OVER, BATTERY LOW). Any key
-leaves a signal; the key does nothing else.
+**Events are banners; states take the whole screen.** SAVED (`Saved`, white, 2 s: a mark from a
+key or the app, an impact from recorderd's `gsensor`, an event clip from stockbridge's
+`clip_saved`) and HOT (`Heat`, amber, 4 s on each powerd heat step up: what was lowered and the
+steps powerd took so far, screen dimmed · live view off · frame rate lowered) are an 88-pixel
+strip under the band, over whatever screen shows: the live picture, the band, the keys and a
+Performance run stay in view (the boards drew both as whole screens, which hid the road and a
+run for seconds at a time: the owner's drive of 20 Dec 2026). A key clears a banner and does
+what it does on the screen under it (moving, it saves again). NOT RECORDING (`NotRecording`,
+hazard tape until a key: no card, card error, card full, card needs formatting, recording
+stopped, recorder error; back for a new reason) and the shutdown hazards (`Overheat` TOO HOT
+85°, POWER LOST, PARKING OVER, BATTERY LOW) still take the whole screen, with no banner over
+them; any key leaves them and does nothing else. Screens `04`, `07`.
 
 **Menus are columns, each the key under it** (`Menu`, `MenuCamera`, `Setting`): three choices
 and a way back, values in large type, the setting in force white with `IN USE`.
@@ -136,6 +145,8 @@ difference 0.3 to 2.0 levels of 255; Share differs by its QR code).
   (*Device › More › More*).
 - Heat never pauses a camera: the board's `PAUSE REAR` step is not offered (D18). The camera's
   ladder is powerd's: screen dimmed, live view off, frame rate lowered.
+- SAVED and HOT are banners under the band, not the boards' whole screens (above); the gallery
+  draws them over Live view.
 - While powerd's `live_off` is in force, Live view shows as the Clock view.
 - The trip is the current recording (`recording.since`); a resolution change restarts it.
 - The front resolutions are the A800S's real ones: 1080p, 1600p, 2160p (the board says 1440p).
@@ -186,7 +197,11 @@ not answer.
 7. **Screen off after a timeout.** *Device › Screen › Sleep* (never, 30 s, 1, 3, 10 min); off
    while moving in the Off view; off when parked (30 s after a key press); the power key toggles
    it. The first press on a dark screen only wakes it, except while moving, where it saves the
-   moment. Signals, pairing, approvals and shutdowns wake it.
+   moment. Signals, pairing, approvals and shutdowns wake it. Performance is exempt while it is
+   busy (a test waiting, armed or timing, a lap session open, or a result for 60 s): the car
+   moving does not close its screens (it closes every other menu), so neither the timer nor the
+   Off view blanks a run. Once it is not busy and the car still moves, its screens close (a test
+   still set up is cancelled, as Back does) and the driving view and its timer take over.
 
 ## Interfaces
 
@@ -324,8 +339,9 @@ bench · `src/png_out.rs` simulator PNGs and the U-Boot logo · `src/jpeg.rs` ba
 encoder for that logo (simulator only, T.81 Annex K tables) · `src/perf.rs` Performance screens
 (model, views, keys, layouts; `perf::style` is their only font and colour table) ·
 `sim/screens.script` every screen · `sim/performance.script` the Performance screens
-(`cargo run -p shell --bin shell-sim -- shell/sim/performance.script OUTDIR`; five in
-[`screens/`](screens/) as `perf-*.png`).
+(`cargo run -p shell --bin shell-sim -- shell/sim/performance.script OUTDIR`; seven in
+[`screens/`](screens/) as `perf-*.png`, `perf-13`/`perf-14` a run while driving with the Off
+view).
 
 Simulator script lines: `at <ms> key k1|k2|k3|k4|power [hold_ms]`, `at <ms> status <json>`,
 `at <ms> event <json>`, `at <ms> sample <json>` (a perfd live sample), `at <ms> phone-pair <name> <check>`, `at <ms> phone-fail`,

@@ -5,6 +5,13 @@
 //! rate, bit rate, PTS spacing, process and system CPU, and the SoC and board temperatures.
 //! At the end one still per size is taken (`still-*.jpg`). The microphone goes to `<out>/mic.pcm` (s16le, 16 kHz mono: `ffplay -f s16le -ar 16000
 //! -ch_layout mono mic.pcm`). Then tears everything down. cardv must not be running.
+//!
+//! `--rear-display N` (RECORDERD-VALIDATION V8r, the rear full screen): the panel's video path
+//! with the rear preview as `run --display --display-rear` builds it, and N front ↔ rear
+//! switches spread over the run (`video rear`, then `video front`), while every stream records.
+//! The report's `rear_display` has each switch's result and time, the slowest call, and the
+//! display's health (stalls MI reported, the rear preview's state); the rear stream's
+//! `fps_by_pts` and `max_pts_gap_ms` show whether recording felt it.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
@@ -60,8 +67,18 @@ const SOC_TEMP: &str = "/sys/class/mstar/msys/TEMP_R";
 const NTC: &str = "/sys/class/power_supply/battery/subsystem/battery/device/ip6303/NTC";
 
 /// Runs the bench test.
-pub fn run(mut cfg: BackendConfig, seconds: u64, out: &Path, mic: bool) -> io::Result<Value> {
+pub fn run(
+    mut cfg: BackendConfig,
+    seconds: u64,
+    out: &Path,
+    mic: bool,
+    rear_toggles: u32,
+) -> io::Result<Value> {
     std::fs::create_dir_all(out)?;
+    if rear_toggles > 0 {
+        cfg.display = true;
+        cfg.display_rear = true;
+    }
     // The backend starts the microphone before the video (CAMERA-ISSUES R9).
     cfg.mic = mic;
     let clock = SystemClock::default();
@@ -137,6 +154,57 @@ pub fn run(mut cfg: BackendConfig, seconds: u64, out: &Path, mic: bool) -> io::R
             None
         }
     };
+    // The front ↔ rear switches, spread over the run.
+    let toggler = backend
+        .display
+        .clone()
+        .filter(|_| rear_toggles > 0)
+        .map(|d| {
+            let stop = stop.clone();
+            // Within 90 % of the window, so every switch is made before the streams stop.
+            let period =
+                Duration::from_millis((seconds * 900 / (2 * u64::from(rear_toggles))).max(200));
+            std::thread::spawn(move || {
+                use crate::hal::VideoLayout;
+                let mut ok = 0u32;
+                let mut failed = Vec::new();
+                let mut slowest_ms = 0u128;
+                let mut done = 0u32;
+                'outer: while done < rear_toggles {
+                    for l in [VideoLayout::Rear, VideoLayout::Front] {
+                        if stop.load(Ordering::Relaxed) {
+                            break 'outer;
+                        }
+                        let t = Instant::now();
+                        let r = d.lock().expect("display").show(l);
+                        slowest_ms = slowest_ms.max(t.elapsed().as_millis());
+                        match r {
+                            Ok(()) => ok += 1,
+                            Err(e) => {
+                                eprintln!("recorderd hw-test: video {l:?}: {e}");
+                                if failed.len() < 10 {
+                                    failed.push(format!("{l:?} #{done}: {e}"));
+                                }
+                            }
+                        }
+                        std::thread::sleep(period);
+                    }
+                    done += 1;
+                }
+                let h = d.lock().expect("display").health();
+                json!({
+                    "toggles": done,
+                    "calls_ok": ok,
+                    "failed": failed,
+                    "slowest_call_ms": slowest_ms as u64,
+                    "period_ms": period.as_millis() as u64,
+                    "health": serde_json::to_value(&h).unwrap_or(Value::Null),
+                })
+            })
+        });
+    if rear_toggles > 0 && toggler.is_none() {
+        eprintln!("recorderd hw-test: --rear-display: the display did not start");
+    }
     let (t0, i0) = cpu_jiffies();
     let u0 = crate::sys::usage();
     let mut temps = Vec::new();
@@ -183,6 +251,12 @@ pub fn run(mut cfg: BackendConfig, seconds: u64, out: &Path, mic: bool) -> io::R
     }
     super::pipeline::trace("hw-test: stopping readers");
     stop.store(true, Ordering::Relaxed);
+    let rear_display = match toggler.map(|t| t.join()) {
+        None if rear_toggles > 0 => json!({"error": "display not started"}),
+        None => Value::Null,
+        Some(Ok(v)) => v,
+        Some(Err(_)) => json!({"error": "toggle thread panicked"}),
+    };
     let mut errors = Vec::new();
     for t in threads {
         match t.join() {
@@ -247,5 +321,6 @@ pub fn run(mut cfg: BackendConfig, seconds: u64, out: &Path, mic: bool) -> io::R
         "process_cpu_pct_of_one_core": (proc_cpu / wall * 1000.0).round() / 10.0,
         "max_rss_mib": (u1.max_rss_bytes as f64 / 1048576.0 * 10.0).round() / 10.0,
         "temps": temps,
+        "rear_display": rear_display,
     }))
 }

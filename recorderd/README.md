@@ -39,8 +39,8 @@ recorderd run [--sd /mnt/mmc] [--data /data] [--socket /tmp/recorderd.sock] [--s
     [--gps /dev/ttyS3|none] [--gps-hz 2|5|10] [--gsensor /dev/i2c-2|none] [--sd-quota-mb N] \
     [--no-osd] [--perfd-socket /tmp/perfd.sock|none]
                                                           # quota: loop tests in a test folder
-recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic]
-                                                          # bench capture of every stream
+recorderd hw-test [--seconds N] [--out DIR] [--no-iq] [--no-osd] [--no-jpeg] [--no-mic] \
+    [--rear-display N]                                    # bench capture of every stream
 recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S] [--seconds N]
 recorderd mi-probe [--sys-init]                           # read-only MI structure check
 recorderd rear-probe [--seconds N] [--i2c BUS[:ADDR]|scan] [--vif]
@@ -318,16 +318,78 @@ One command per line (≤ 256 bytes), one JSON line back: `{"ok":true,…}` or
 | `photo` | `{"ok":true,"clip_id":…}`; JPEG from both cameras into `Photo/<Camera>` |
 | `mark` | `{"ok":true,"moment_id":…,"clip_ids_pending":true}`; 30 s before and after |
 | `mic on` / `mic off` | the `audio` setting; takes effect from the next clip |
-| `video front+rear` / `video front+rear-high` / `video front` / `video rear` / `video off` | what the screen's video layer shows (the rear picture at CONTRACTS "Rear picture-in-picture"); recording is unaffected. With `--display` no layout change touches the MI chain: the front preview is bound at start and stays bound, `off` relies on the shell's opaque views (CAMERA-ISSUES R18). `rear` answers `unsupported` (not traced yet; the inset layouts show the front alone). A layout with a picture answers `unavailable` while the preview is down or a display stall is active |
+| `video front+rear` / `video front+rear-high` / `video front` / `video rear` / `video off` | what the screen's video layer shows (the rear picture at CONTRACTS "Rear picture-in-picture"); recording is unaffected. With `--display` no layout change touches the MI chain: the front preview is bound at start and stays bound, `off` relies on the shell's opaque views (CAMERA-ISSUES R18). `rear` answers `unsupported` unless `run --display --display-rear` built the rear full screen (below; `unavailable` while the rear camera restarts or its preview failed); the inset layouts show the front alone. A layout with a picture answers `unavailable` while the preview is down or a display stall is active |
 
 `display` in `status` (both modes; not an API.md section): `layout` (the last `video` asked for,
 or `null`) and `out`, `null` without `--display`, else `running`, `preview`
 (`running`/`suspended` during a front restart/`failed`, with `preview_error`), `stall` (the
 last stall MI reported about VDISP, DISP or the display's DIVPs 12/14/15: `active` (a report in
 the last 30 s), `module`, `stuck_ms`, `since_s_ago`, `last_report_s_ago`, `reports`, `line`; or
-`null`), `stalls` (since start) and `restart_reports` (reports within 15 s of a front restart,
-not counted as stalls). The first report of each stall is logged as `recorderd: display stalled:
+`null`), `stalls` (since start), `restart_reports` (reports within 15 s of a front restart,
+not counted as stalls), `rear` (the rear full screen: `off` without `--display-rear`,
+`waiting` for the rear camera, `ready`, `shown`, `suspended` during a rear restart, `failed`
+with `rear_error`) and `rear_switches` (VDISP channel 16 calls since start). The first report of each stall is logged as `recorderd: display stalled:
 …`; recorderd reads them from `/dev/kmsg`.
+
+### Rear full screen on the camera display (`--display-rear`)
+
+The shell's rear viewer (hold PHOTO on the Stopped screen) asks for `video rear`. With
+`run --display --display-rear` (the wrapper passes it for `display_rear=on` in `/data/recorder`;
+off by default until the camera passes the test below, RECORDERD-VALIDATION V8r) recorderd builds
+cardv's picture-in-picture chain once, at the whole canvas: rear DIVP 1 (the rear encoder's
+source) → DIVP 13 (896×512) → VDISP input channel 16, which VDISP draws over channel 0 (the
+front). It is bound at start and stays bound; `video rear` enables channel 16 and a front layout
+disables it (`MI_VDISP_EnableInputChannel` / `DisableInputChannel`, one call per change, never a
+bind or unbind). Channel 0 and the front preview are never touched, so VDISP always has the
+front as a source (CAMERA-ISSUES R18). A rear restart (the no-video watchdog) hides the rear and
+unbinds DIVP 1 → DIVP 13 before the rear pipeline is destroyed, and binds it again after. Any
+failed rear call leaves the rear `failed` (refused, the front shows) until the next rear restart.
+Code: `hal/panel.rs` (the state machine, unit tests), `hal/sigmastar/display.rs` (MI calls).
+
+What only the camera can show: that VDISP composites channel 16 over channel 0 at the whole
+canvas with cardv's channel words; that a bound but disabled channel 16 drops DIVP 13's frames
+without holding the rear DIVP's buffers (the rear encoder shares DIVP 1's output, so a held
+buffer would cost rear frames); and that enabling or disabling channel 16 while VDISP runs never
+stalls it.
+
+On-camera test (main runs it; rear camera connected with a picture):
+
+1. Bench, cardv stopped, no shell (the hw-test builds the display itself):
+   `dmesg -c >/dev/null; recorderd hw-test --seconds 120 --out /mnt/mmc/dtt-test/rear-display --rear-display 50`.
+   Its log has `recorderd: display: rear preview bound (DIVP 13 → VDISP channel 16)` once and no
+   `recorderd: display stalled` or `recorderd: display: rear …: …` line. The report's
+   `rear_display`: `toggles` 50, `calls_ok` 100, `failed` `[]`, `slowest_call_ms` under 50,
+   `health.rear` `ready`, `health.rear_switches` 100, `health.stalls` 0. The rear stream's
+   `fps_by_pts` within 0.5 of a run without `--rear-display` (25) and `max_pts_gap_ms` under
+   100. Then `dmesg | grep -c "output not finished"` and `dmesg | grep -c "no wakeup event"`
+   both print 0. On the panel: the rear picture fills the screen every other 1.08 s, the right
+   way up, and the front shows in between.
+2. Switch boot: add `display_rear=on` to `/data/recorder` (beside `recorder=recorderd`) and
+   reboot. The service log has `recorderd: display_rear=on`,
+   `recorderd: --display-rear: rear preview on VDISP channel 16` and the `rear preview bound`
+   line; `recorderd call '{"op":"status"}'` shows `display.out.rear` `ready`.
+3. 50 front ↔ rear toggles over the socket, with the shell stopped so its polls do not ask for
+   its own layout in between (`dtt-supervisor ctl stop ui`; reboot afterwards):
+
+   ```sh
+   dmesg | grep -c "output not finished"     # 0
+   i=0; while [ $i -lt 50 ]; do
+     recorderd call '{"op":"video","layout":"rear"}'; sleep 1
+     recorderd call '{"op":"video","layout":"front+rear-high"}'; sleep 1
+     i=$((i+1))
+   done
+   dmesg | grep -c "output not finished"     # still 0
+   dmesg | grep -c "no wakeup event"         # 0
+   recorderd call '{"op":"status"}'          # display.out: rear ready, rear_switches 100, stalls 0
+   ```
+
+   Every `video` reply is `{"ok":true…}`. Recording: no `fault` line in `/data/activity.jsonl`
+   during the loop, and the rear clip spanning it has no PTS gap (ffprobe).
+4. With the shell (reboot): Stopped screen, hold PHOTO (rear full screen, `REAR` in the band),
+   any key back, 20 times; then open and close the menu once. The panel never freezes (the
+   clock moves), and `dmesg | grep -c "output not finished"` stays 0.
+5. If any step fails: remove `display_rear=on` (the default leaves the panel as before) and
+   bring back the step's log lines and `dmesg`.
 
 recorderd publishes only `recording`, `cameras`, `sd` and `gps`; `power` and `thermal` are
 powerd's.

@@ -629,22 +629,31 @@ impl Shell {
 
     // -------------------------------------------------------------- signals
 
-    fn saved_view(&self, at: i64, what: Saved) -> Vec<Widget> {
+    /// The event banner, drawn over the screen's own widgets ([`Shell::banner`]).
+    fn banner_view(&self, out: &mut Vec<Widget>, s: Signal) {
+        match s {
+            Signal::Saved { at, what } => self.saved_view(out, at, what),
+            Signal::Heat => self.heat_view(out),
+        }
+    }
+
+    fn saved_view(&self, out: &mut Vec<Widget>, at: i64, what: Saved) {
         let what = match what {
             Saved::Mark => "the current clip",
             Saved::Impact => "an impact",
             Saved::Event => "an event clip",
         };
-        dots::saved(&dots::Saved {
-            clock: self.clock_hm(),
-            cams: self.cams(),
-            line: format!("{} · {what}", hm(at)),
-            body: "Locked on the card. Recording goes on.".into(),
-        })
+        dots::saved(
+            out,
+            &dots::Saved {
+                line: format!("{} · {what}", hm(at)),
+                body: "Locked on the card. Recording goes on.".into(),
+            },
+        );
     }
 
     /// HOT: what powerd lowered, from its actions. Its ladder never pauses a camera (D18).
-    fn heat_view(&self) -> Vec<Widget> {
+    fn heat_view(&self, out: &mut Vec<Widget>) {
         let t = self.status.thermal.as_ref();
         let has = |a: &str| t.is_some_and(|t| t.actions.iter().any(|x| x == a));
         let line = if has("fps_reduced") {
@@ -656,32 +665,31 @@ impl Shell {
         } else {
             "Nothing lowered yet. Recording goes on."
         };
-        let steps = if t.is_some_and(|t| !t.actions.is_empty()) {
-            [
-                ("SCREEN", "screen_dim"),
-                ("LIVE VIEW", "live_off"),
-                ("FRAME RATE", "fps_reduced"),
-            ]
-            .iter()
-            .map(|(label, a)| dots::HeatStep {
-                label: label.to_string(),
-                taken: has(a),
-            })
-            .collect()
+        let taken: Vec<&str> = [
+            ("screen dimmed", "screen_dim"),
+            ("live view off", "live_off"),
+            ("frame rate lowered", "fps_reduced"),
+        ]
+        .iter()
+        .filter(|(_, a)| has(a))
+        .map(|(label, _)| *label)
+        .collect();
+        let steps = if taken.is_empty() {
+            "Steps: screen, live view, frame rate.".to_string()
         } else {
-            Vec::new()
+            format!("So far: {}.", taken.join(" · "))
         };
-        dots::heat(&dots::Heat {
-            clock: self.clock_hm(),
-            cams: self.cams(),
-            right: None,
-            word: match self.heat_c() {
-                Some(c) => format!("HOT {c}°"),
-                None => "HOT".into(),
+        dots::heat(
+            out,
+            &dots::Heat {
+                word: match self.heat_c() {
+                    Some(c) => format!("HOT {c}°"),
+                    None => "HOT".into(),
+                },
+                line: line.into(),
+                steps,
             },
-            line: line.into(),
-            steps,
-        })
+        );
     }
 
     fn not_recording_view(&self, reason: &str) -> Vec<Widget> {
@@ -1674,12 +1682,17 @@ impl Shell {
             Some(Overlay::Paused) => return (self.paused_view(), dots::GROUND),
             Some(Overlay::NotRecording(r)) => return (self.not_recording_view(r), dots::GROUND),
             Some(Overlay::Hold(s)) => return (self.hold_view(s), dots::GROUND),
-            Some(Overlay::Signal(Signal::Saved { at, what })) => {
-                return (self.saved_view(at, what), dots::WORDS);
-            }
-            Some(Overlay::Signal(Signal::Heat)) => return (self.heat_view(), dots::HEAT),
             None => {}
         }
+        let (mut w, bg) = self.build_page();
+        if let Some(s) = self.banner() {
+            self.banner_view(&mut w, s);
+        }
+        (w, bg)
+    }
+
+    /// The screen itself, under any event banner.
+    fn build_page(&self) -> (Vec<Widget>, Rgba) {
         match self.screen() {
             Screen::Home => self.home(),
             Screen::Menu(m) => {

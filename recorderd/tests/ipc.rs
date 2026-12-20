@@ -340,10 +340,14 @@ fn line_mode_for_shell() {
         stall: None,
         stalls: 2,
         restart_reports: 0,
+        rear: "ready",
+        rear_error: None,
+        rear_switches: 0,
     });
     let st = call("status");
     assert_eq!(st["display"]["out"]["stalls"], 2, "{st}");
     assert_eq!(st["display"]["out"]["preview"], "running", "{st}");
+    assert_eq!(st["display"]["out"]["rear"], "ready", "{st}");
     let r = call("video sideways");
     assert_eq!(
         (r["ok"].clone(), r["error"].clone()),

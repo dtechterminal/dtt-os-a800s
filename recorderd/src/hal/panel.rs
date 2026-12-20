@@ -14,6 +14,18 @@
 //! the display runs is VPE port 1 → DIVP 12, around a front restart (a fault path, where VPE is
 //! destroyed and made again).
 //!
+//! The rear full screen (`video rear`, opt-in: `run --display-rear`) follows the same rule. The
+//! rear preview, rear DIVP 1 → DIVP 13 → VDISP input channel 16 (cardv's picture-in-picture
+//! channel, the overlay VDISP draws over channel 0), is built once and stays bound. Channel 16
+//! covers the whole canvas; showing the rear enables it and leaving the rear disables it
+//! (`MI_VDISP_EnableInputChannel` / `DisableInputChannel` on channel 16 only). Channel 0 is never
+//! touched, so the front keeps feeding VDISP whatever shows, and switching front ↔ rear makes
+//! no bind or unbind call. A rear restart (a fault path) hides the rear, unfeeds DIVP 13 around
+//! it and feeds it again. A failed rear call hides the rear and leaves it failed (`video rear`
+//! refused) until a rear restart builds it again. A stall hides the rear at the next `video`
+//! request (the shell asks again at each supervisor poll, every 3 s) and refuses every picture
+//! while it lasts, so the shell goes back to the front and then opaque.
+//!
 //! [`StallWatch`] turns MI's own watchdog reports in the kernel log (`output not finished`,
 //! `no wakeup event`) about the display modules into a status entry and one log line per stall.
 
@@ -29,9 +41,9 @@ use super::{VideoLayout, VideoOut};
 const MOD_DIVP: u32 = 12;
 const MOD_VDISP: u32 = 14;
 const MOD_DISP: u32 = 15;
-/// The display's DIVP channels (the preview, the panel crop, the rotation); the rear camera's
-/// DIVP (channel 1) records and is not the display's.
-const DISPLAY_DIVPS: [u32; 3] = [12, 14, 15];
+/// The display's DIVP channels (the preview, the rear preview, the panel crop, the rotation);
+/// the rear camera's DIVP (channel 1) records and is not the display's.
+const DISPLAY_DIVPS: [u32; 4] = [12, 13, 14, 15];
 
 /// A stall report keeps the display "stalled" this long (MI repeats it about every 5 s while
 /// a task is stuck, though not always: bench boot 98 logged one report in a 35 s stall).
@@ -231,6 +243,46 @@ pub trait PanelChain: Send {
     fn stop_preview(&mut self);
     /// Tears the base down in reverse (errors ignored).
     fn stop_base(&mut self);
+    /// The rear preview: DIVP 13 made, rear DIVP 1 → DIVP 13 → VDISP input channel 16 bound,
+    /// channel 16's attributes set (the whole canvas). Channel 16 stays disabled (hidden).
+    fn start_rear(&mut self) -> io::Result<()>;
+    /// VDISP input channel 16 enabled (`true`, the rear covers the front) or disabled.
+    fn rear_visible(&mut self, on: bool) -> io::Result<()>;
+    /// Rear DIVP 1 → DIVP 13 bound (`true`) or unbound (`false`), around a rear restart.
+    fn rear_feed(&mut self, on: bool) -> io::Result<()>;
+    /// Unbinds and destroys the rear preview, channel 16 disabled (errors ignored).
+    fn stop_rear(&mut self);
+}
+
+/// Where the rear preview stands (`display.out.rear` in `status`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RearPreview {
+    /// Not asked for (`run` without `--display-rear`): `video rear` answers `unsupported`.
+    Off,
+    /// Asked for, not built yet (the rear camera is not running).
+    Waiting,
+    /// Built and fed; `shown` while VDISP channel 16 is enabled.
+    Ready {
+        /// Channel 16 enabled: the rear covers the front.
+        shown: bool,
+    },
+    /// Unfed while the rear pipeline restarts.
+    Suspended,
+    /// A rear call failed: hidden until a rear restart builds it again.
+    Failed(String),
+}
+
+impl RearPreview {
+    fn name(&self) -> &'static str {
+        match self {
+            RearPreview::Off => "off",
+            RearPreview::Waiting => "waiting",
+            RearPreview::Ready { shown: true } => "shown",
+            RearPreview::Ready { shown: false } => "ready",
+            RearPreview::Suspended => "suspended",
+            RearPreview::Failed(_) => "failed",
+        }
+    }
 }
 
 /// Where the preview stands.
@@ -260,6 +312,14 @@ pub struct DisplayHealth {
     pub stalls: u32,
     /// Stall reports ignored because a front restart was under way.
     pub restart_reports: u32,
+    /// The rear preview: `off` (not asked for), `waiting`, `ready`, `shown`, `suspended`,
+    /// `failed`.
+    pub rear: &'static str,
+    /// Why the rear preview failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rear_error: Option<String>,
+    /// Rear show/hide calls made since the display started (each one VDISP channel 16 call).
+    pub rear_switches: u32,
 }
 
 /// The panel's video path: built once, kept fed; layouts are bookkeeping (module docs).
@@ -267,6 +327,8 @@ pub struct PanelVideo<C: PanelChain> {
     chain: C,
     up: bool,
     preview: Preview,
+    rear: RearPreview,
+    rear_switches: u32,
     layout: VideoLayout,
     watch: Arc<Mutex<StallWatch>>,
     t0: Instant,
@@ -293,6 +355,8 @@ impl<C: PanelChain> PanelVideo<C> {
             chain,
             up: true,
             preview,
+            rear: RearPreview::Off,
+            rear_switches: 0,
             layout: VideoLayout::Off,
             watch: Arc::new(Mutex::new(StallWatch::default())),
             t0: Instant::now(),
@@ -319,36 +383,174 @@ impl<C: PanelChain> PanelVideo<C> {
         self.layout
     }
 
-    /// Shows `layout`. Makes no MI call: the picture keeps flowing whatever the layout (module
-    /// docs). The rear layouts show the front alone until the rear is traced (G2), and `rear`
-    /// answers `unsupported`. A layout with a picture answers an error while the preview is
-    /// down or a stall is going on, so the shell draws opaque views.
+    /// The rear preview is wanted (`run --display-rear`): built now if the rear camera runs
+    /// (`rear_running`), else at the rear's next successful restart ([`Self::resume_rear`]).
+    pub fn enable_rear(&mut self, rear_running: bool) {
+        if !self.up || self.rear != RearPreview::Off {
+            return;
+        }
+        self.rear = RearPreview::Waiting;
+        if rear_running {
+            self.build_rear();
+        }
+    }
+
+    fn build_rear(&mut self) {
+        self.rear = match self.chain.start_rear() {
+            Ok(()) => {
+                eprintln!("recorderd: display: rear preview bound (DIVP 13 → VDISP channel 16)");
+                RearPreview::Ready { shown: false }
+            }
+            Err(e) => {
+                eprintln!("recorderd: display: rear preview: {e}");
+                self.chain.stop_rear();
+                RearPreview::Failed(e.to_string())
+            }
+        };
+    }
+
+    /// Shows or hides the rear (VDISP channel 16) if that changes anything. A failed call
+    /// leaves the rear failed and tries to hide it, so the front shows.
+    fn set_rear_shown(&mut self, on: bool) -> io::Result<()> {
+        if self.rear != (RearPreview::Ready { shown: !on }) {
+            return Ok(());
+        }
+        self.rear_switches += 1;
+        match self.chain.rear_visible(on) {
+            Ok(()) => {
+                self.rear = RearPreview::Ready { shown: on };
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!(
+                    "recorderd: display: rear {}: {e}; the front shows",
+                    if on { "show" } else { "hide" }
+                );
+                let _ = self.chain.rear_visible(false);
+                self.rear = RearPreview::Failed(e.to_string());
+                Err(e)
+            }
+        }
+    }
+
+    /// Shows `layout`. The front layouts and `off` make no MI call: the picture keeps flowing
+    /// whatever the layout (module docs). `rear` enables VDISP channel 16 and a front layout
+    /// disables it again (one call each, only when it changes; never a bind); `off` leaves it
+    /// as it is. The inset layouts show the front alone (the inset is not built). `rear`
+    /// answers `unsupported` unless the rear preview was asked for ([`Self::enable_rear`]). A
+    /// layout with a picture answers an error while the preview is down or a stall is going
+    /// on, so the shell draws opaque views; a stall also hides the rear.
     pub fn show(&mut self, layout: VideoLayout) -> io::Result<()> {
         if !self.up {
             return Err(io::Error::other("display not running"));
         }
+        let now = self.now_ms();
+        let stalled = {
+            let w = self.watch.lock().expect("stall watch");
+            w.active(now)
+                .then(|| w.last(now).map(|s| s.module).unwrap_or("display"))
+        };
         if layout == VideoLayout::Rear {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "rear preview not yet traced (needs a rear camera); the front keeps showing",
-            ));
+            match &self.rear {
+                RearPreview::Off => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "rear preview not enabled (run --display-rear); the front keeps showing",
+                    ));
+                }
+                RearPreview::Waiting | RearPreview::Suspended => {
+                    return Err(io::Error::other(
+                        "rear preview not running (rear camera down); the front keeps showing",
+                    ));
+                }
+                RearPreview::Failed(e) => {
+                    return Err(io::Error::other(format!(
+                        "rear preview failed: {e}; the front keeps showing"
+                    )));
+                }
+                RearPreview::Ready { .. } => {}
+            }
+        }
+        if let Some(what) = stalled {
+            // A stall is no time to show the rear: back to the front, and the shell goes opaque.
+            if self.rear == (RearPreview::Ready { shown: true }) {
+                let _ = self.set_rear_shown(false);
+            }
+            // Not shown again by a rear restart: the shell asks for it again if it wants it.
+            if self.layout == VideoLayout::Rear {
+                self.layout = VideoLayout::Front;
+            }
+            if layout != VideoLayout::Off {
+                if layout != VideoLayout::Rear {
+                    self.layout = layout;
+                }
+                return Err(io::Error::other(format!(
+                    "display stalled ({what} output not finished)"
+                )));
+            }
+        }
+        match layout {
+            VideoLayout::Off => {}
+            VideoLayout::Rear => self.set_rear_shown(true)?,
+            _ => self.set_rear_shown(false)?,
         }
         self.layout = layout;
-        if layout == VideoLayout::Off {
+        if layout == VideoLayout::Off || layout == VideoLayout::Rear {
             return Ok(());
         }
         if let Preview::Failed(e) = &self.preview {
             return Err(io::Error::other(format!("front preview not running: {e}")));
         }
-        let now = self.now_ms();
-        let w = self.watch.lock().expect("stall watch");
-        if w.active(now) {
-            let what = w.last(now).map(|s| s.module).unwrap_or("display");
-            return Err(io::Error::other(format!(
-                "display stalled ({what} output not finished)"
-            )));
-        }
         Ok(())
+    }
+
+    /// Before the rear pipeline stops (a rear restart): the rear is hidden and DIVP 13 lets go
+    /// of the rear DIVP, so the rear's channels can be destroyed.
+    pub fn suspend_rear(&mut self) {
+        if let RearPreview::Ready { shown } = self.rear {
+            if shown && let Err(e) = self.chain.rear_visible(false) {
+                eprintln!("recorderd: display: hiding the rear: {e}");
+            }
+            if let Err(e) = self.chain.rear_feed(false) {
+                eprintln!("recorderd: display: unbinding the rear preview: {e}");
+            }
+            self.rear = RearPreview::Suspended;
+        }
+    }
+
+    /// After a rear restart: `ok` when the rear runs again. The preview is fed again (or built,
+    /// if it was waiting or had failed), and shown again if the layout is `rear`.
+    pub fn resume_rear(&mut self, ok: bool) {
+        if !self.up || self.rear == RearPreview::Off {
+            return;
+        }
+        if !ok {
+            // Still unfed; a later restart tries again.
+            if matches!(self.rear, RearPreview::Ready { .. }) {
+                self.rear = RearPreview::Suspended;
+            }
+            return;
+        }
+        match &self.rear {
+            RearPreview::Suspended => {
+                self.rear = match self.chain.rear_feed(true) {
+                    Ok(()) => RearPreview::Ready { shown: false },
+                    Err(e) => {
+                        eprintln!("recorderd: display: rear preview after a restart: {e}");
+                        self.chain.stop_rear();
+                        RearPreview::Failed(e.to_string())
+                    }
+                };
+            }
+            RearPreview::Waiting | RearPreview::Failed(_) => {
+                self.chain.stop_rear();
+                self.build_rear();
+            }
+            RearPreview::Ready { .. } | RearPreview::Off => {}
+        }
+        if self.layout == VideoLayout::Rear && self.set_rear_shown(true).is_err() {
+            self.layout = VideoLayout::Front;
+        }
     }
 
     /// Before the front pipeline stops (a front restart): the preview lets go of VPE port 1.
@@ -397,6 +599,9 @@ impl<C: PanelChain> PanelVideo<C> {
         if !std::mem::take(&mut self.up) {
             return;
         }
+        if self.rear != RearPreview::Off {
+            self.chain.stop_rear();
+        }
         self.chain.stop_preview();
         self.chain.stop_base();
     }
@@ -417,6 +622,12 @@ impl<C: PanelChain> PanelVideo<C> {
             stall: w.last(now),
             stalls: w.stalls(),
             restart_reports: w.ignored(),
+            rear: self.rear.name(),
+            rear_error: match &self.rear {
+                RearPreview::Failed(e) => Some(e.clone()),
+                _ => None,
+            },
+            rear_switches: self.rear_switches,
         }
     }
 }
@@ -543,6 +754,8 @@ mod tests {
         calls: Arc<Mutex<Vec<&'static str>>>,
         fail_preview: bool,
         fail_feed: bool,
+        fail_rear: bool,
+        fail_visible: bool,
     }
 
     impl Fake {
@@ -581,6 +794,174 @@ mod tests {
         fn stop_base(&mut self) {
             self.log("stop_base");
         }
+        fn start_rear(&mut self) -> io::Result<()> {
+            self.log("start_rear");
+            if self.fail_rear {
+                Err(io::Error::other("DIVP 13 failed"))
+            } else {
+                Ok(())
+            }
+        }
+        fn rear_visible(&mut self, on: bool) -> io::Result<()> {
+            self.log(if on { "rear show" } else { "rear hide" });
+            if on && self.fail_visible {
+                Err(io::Error::other("enable channel 16 failed"))
+            } else {
+                Ok(())
+            }
+        }
+        fn rear_feed(&mut self, on: bool) -> io::Result<()> {
+            self.log(if on { "rear feed on" } else { "rear feed off" });
+            Ok(())
+        }
+        fn stop_rear(&mut self) {
+            self.log("stop_rear");
+        }
+    }
+
+    /// Calls that bind, unbind, create or destroy anything.
+    fn chain_calls(calls: &[&str]) -> usize {
+        calls
+            .iter()
+            .filter(|c| !matches!(**c, "rear show" | "rear hide"))
+            .count()
+    }
+
+    fn with_rear() -> (Fake, PanelVideo<Fake>) {
+        let fake = Fake::default();
+        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        p.enable_rear(true);
+        assert_eq!(fake.calls(), ["start_base", "start_preview", "start_rear"]);
+        assert_eq!(p.health().rear, "ready");
+        (fake, p)
+    }
+
+    /// The rear full screen: 1000 scrambled layout changes and menu toggles, and 50 front ↔
+    /// rear toggles, make no bind, unbind, create or destroy call; only VDISP channel 16 is
+    /// enabled for `rear` and disabled for a front layout, once per change; `off` keeps it.
+    #[test]
+    fn the_rear_switches_only_the_overlay_channel() {
+        let (fake, mut p) = with_rear();
+        let mut x = 12_345u32;
+        for _ in 0..1000 {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let l = ALL[(x >> 16) as usize % ALL.len()];
+            p.show(l).unwrap();
+            p.show(VideoLayout::Off).unwrap();
+            assert_eq!(p.health().rear == "shown", l == VideoLayout::Rear, "{l:?}");
+            p.show(VideoLayout::FrontRearHigh).unwrap();
+            assert_eq!(p.health().rear, "ready");
+        }
+        let calls = fake.calls();
+        assert_eq!(chain_calls(&calls), 3, "{calls:?}");
+        // The shell's 50 front ↔ rear toggles (hold PHOTO, any key back).
+        let n = calls.len();
+        for _ in 0..50 {
+            p.show(VideoLayout::Rear).unwrap();
+            p.show(VideoLayout::Rear).unwrap();
+            p.show(VideoLayout::Front).unwrap();
+            p.show(VideoLayout::Front).unwrap();
+        }
+        let calls = fake.calls();
+        assert_eq!(&calls[n..n + 2], ["rear show", "rear hide"]);
+        assert_eq!(calls.len() - n, 100);
+        assert_eq!(chain_calls(&calls), 3);
+        assert_eq!(p.layout(), VideoLayout::Front);
+        p.stop();
+        assert_eq!(
+            &fake.calls()[calls.len()..],
+            ["stop_rear", "stop_preview", "stop_base"]
+        );
+    }
+
+    #[test]
+    fn a_rear_restart_hides_unfeeds_and_feeds_the_rear_again() {
+        let (fake, mut p) = with_rear();
+        p.show(VideoLayout::Rear).unwrap();
+        p.suspend_rear();
+        assert_eq!(p.health().rear, "suspended");
+        // Asked for while the rear restarts: refused, the front shows.
+        assert!(p.show(VideoLayout::Rear).is_err());
+        p.resume_rear(true);
+        assert_eq!(p.health().rear, "shown", "the layout is still rear");
+        assert_eq!(
+            &fake.calls()[3..],
+            [
+                "rear show",
+                "rear hide",
+                "rear feed off",
+                "rear feed on",
+                "rear show"
+            ]
+        );
+        // A restart that fails leaves it unfed; the next one feeds it again.
+        p.suspend_rear();
+        p.resume_rear(false);
+        assert_eq!(p.health().rear, "suspended");
+        p.show(VideoLayout::Front).unwrap();
+        p.resume_rear(true);
+        assert_eq!(p.health().rear, "ready");
+    }
+
+    #[test]
+    fn rear_failures_leave_the_front() {
+        // DIVP 13 cannot be built: reported, `rear` refused (not `unsupported`), the front fine.
+        let fake = Fake {
+            fail_rear: true,
+            ..Fake::default()
+        };
+        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        p.enable_rear(true);
+        let h = p.health();
+        assert_eq!(
+            (h.rear, h.rear_error.unwrap().contains("DIVP 13")),
+            ("failed", true)
+        );
+        let e = p.show(VideoLayout::Rear).unwrap_err();
+        assert_ne!(e.kind(), io::ErrorKind::Unsupported);
+        p.show(VideoLayout::Front).unwrap();
+        // Channel 16 cannot be enabled: hidden again, failed, the front shows.
+        let fake = Fake {
+            fail_visible: true,
+            ..Fake::default()
+        };
+        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        p.enable_rear(true);
+        p.show(VideoLayout::Front).unwrap();
+        assert!(p.show(VideoLayout::Rear).is_err());
+        assert_eq!(p.health().rear, "failed");
+        assert_eq!(p.layout(), VideoLayout::Front);
+        assert_eq!(&fake.calls()[3..], ["rear show", "rear hide"]);
+        p.show(VideoLayout::FrontRearHigh).unwrap();
+        assert_eq!(fake.calls().len(), 5, "a failed rear is left alone");
+        // The rear camera was down at the start: built at its first good restart.
+        let fake = Fake::default();
+        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        p.enable_rear(false);
+        assert_eq!(p.health().rear, "waiting");
+        assert!(p.show(VideoLayout::Rear).is_err());
+        p.resume_rear(true);
+        assert_eq!(p.health().rear, "ready");
+        assert!(fake.calls().contains(&"start_rear"));
+    }
+
+    #[test]
+    fn a_stall_while_the_rear_shows_hides_it() {
+        let (fake, mut p) = with_rear();
+        p.show(VideoLayout::Rear).unwrap();
+        let now = p.now_ms();
+        p.watch().lock().unwrap().line(now, NOT_FINISHED);
+        let e = p.show(VideoLayout::Rear).unwrap_err();
+        assert!(e.to_string().contains("stalled"), "{e}");
+        assert_eq!(p.health().rear, "ready");
+        assert_eq!(&fake.calls()[3..], ["rear show", "rear hide"]);
+        // A rear restart during the stall does not show it again.
+        p.suspend_rear();
+        p.resume_rear(true);
+        assert_eq!(p.health().rear, "ready");
+        assert_eq!(p.layout(), VideoLayout::Front);
+        p.show(VideoLayout::Off).unwrap();
+        assert!(p.show(VideoLayout::Front).is_err());
     }
 
     const ALL: [VideoLayout; 5] = [
@@ -626,6 +1007,7 @@ mod tests {
         assert!(p.show(VideoLayout::Front).is_err());
     }
 
+    /// Without `--display-rear`, `rear` is refused as before and nothing is built.
     #[test]
     fn rear_is_unsupported_and_keeps_the_last_layout() {
         let mut p = PanelVideo::start(Fake::default()).unwrap();

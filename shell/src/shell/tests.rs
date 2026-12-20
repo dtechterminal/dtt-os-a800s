@@ -28,6 +28,15 @@ fn has(s: &Sim, needle: &str) -> bool {
     texts(s).iter().any(|t| t.contains(needle))
 }
 
+/// The colour of the event banner's field, if one shows.
+fn banner(s: &Sim) -> Option<Rgba> {
+    let r = Rect::new(0, dots::BANNER_Y, W, dots::BANNER_H);
+    s.shell.build().0.iter().find_map(|w| match w.kind {
+        Kind::Fill { color, .. } if w.rect == r => Some(color),
+        _ => None,
+    })
+}
+
 fn sent(s: &Sim, cmd: &str) -> bool {
     s.fakes.borrow().commands.iter().any(|c| c == cmd)
 }
@@ -174,8 +183,11 @@ fn moving_every_key_saves_and_stopping_brings_the_keys() {
     assert!(sent(&s, "Recorderd mark"));
     assert!(has(&s, "SAVED"));
     assert!(has(&s, " · the current clip"));
-    assert_eq!(s.shell.build().1, dots::WORDS, "the white field");
-    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    // A banner over Live view: the picture, the band and the speed stay.
+    assert_eq!(banner(&s), Some(dots::WORDS), "the white banner");
+    assert_eq!(s.shell.build().1, Rgba::CLEAR);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRear);
+    assert!(has(&s, "50"), "the speed stays: {:?}", texts(&s));
     // The recorder's own report of the same mark is not a second one.
     let now = Now {
         mono_ms: s.t,
@@ -185,6 +197,12 @@ fn moving_every_key_saves_and_stopping_brings_the_keys() {
     assert_eq!(s.shell.saved.len(), 1);
     s.advance(s.t + 2_100);
     assert!(!has(&s, "SAVED"), "2 s, then back");
+    assert_eq!(banner(&s), None);
+    // A second key while the banner shows saves again (every key saves while moving).
+    press(&mut s, Key::K1);
+    assert_eq!(s.shell.saved.len(), 2);
+    assert_eq!(banner(&s), Some(dots::WORDS));
+    s.advance(s.t + 2_100);
     // Standing still for 3 s: stopped, with the live picture and the keys.
     status(&mut s, json!({"gps": {"fix": "3d", "speed_mps": 0.3}}));
     s.advance(s.t + 2_000);
@@ -201,7 +219,7 @@ fn moving_every_key_saves_and_stopping_brings_the_keys() {
     s.shell.settings.driving_view = DrivingView::Clock;
     s.shell.render();
     assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
-    for w in ["THIS TRIP", "1 saved", "SAVED "] {
+    for w in ["THIS TRIP", "2 saved", "SAVED "] {
         assert!(has(&s, w), "{w}: {:?}", texts(&s));
     }
     s.shell.settings.driving_view = DrivingView::Live;
@@ -317,7 +335,7 @@ fn speed_camera_ahead_badge() {
 }
 
 #[test]
-fn heat_takes_the_screen_and_never_pauses_a_camera() {
+fn heat_is_a_banner_and_never_pauses_a_camera() {
     let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
     recording(&mut s, "ok", 0.0);
     status(
@@ -325,8 +343,21 @@ fn heat_takes_the_screen_and_never_pauses_a_camera() {
         json!({"thermal": {"step": 3, "step_name": "critical", "battery_c": 82.0,
                 "actions": ["screen_dim", "live_off", "downloads_paused", "fps_reduced"]}}),
     );
-    assert_eq!(s.shell.build().1, dots::HEAT);
+    assert_eq!(banner(&s), Some(dots::HEAT));
+    assert_ne!(
+        s.shell.build().1,
+        dots::HEAT,
+        "a banner, not the whole screen"
+    );
     assert!(has(&s, "HOT 82°"));
+    assert!(
+        has(
+            &s,
+            "So far: screen dimmed · live view off · frame rate lowered."
+        ),
+        "{:?}",
+        texts(&s)
+    );
     assert!(has(&s, "Frame rate lowered. Recording goes on."));
     for t in texts(&s) {
         assert!(
@@ -337,8 +368,78 @@ fn heat_takes_the_screen_and_never_pauses_a_camera() {
     assert_eq!(s.shell.cams(), [Cam::Lowered, Cam::Lowered]);
     assert!(s.panel.borrow().dim);
     s.advance(s.t + 4_100);
-    assert_ne!(s.shell.build().1, dots::HEAT, "4 s, then back");
+    assert_eq!(banner(&s), None, "4 s, then gone");
     assert_eq!(s.fakes.borrow().video, VideoLayout::Off, "live view off");
+}
+
+/// The owner's drive of 20 Dec 2026: an event (an impact, a heat step) took the whole display,
+/// the live picture and Performance included. Now it is a banner under the band: the screen
+/// under it keeps its picture, its readings and its keys.
+#[test]
+fn events_are_banners_over_the_screen() {
+    use crate::perf::View;
+    // A launch the G-sensor takes for an impact, during a 0–100 run.
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    // Menu › Device › More › Timing › 0–100 km/h.
+    for k in [Key::K4, Key::K3, Key::K3, Key::K2, Key::K1, Key::K1] {
+        press(&mut s, k);
+        s.advance(s.t + 400);
+    }
+    assert_eq!(*s.shell.screen(), Screen::Performance(View::Test));
+    status(
+        &mut s,
+        json!({"performance": {"state": "running", "test": {"kind": "accel",
+            "preset": "0_100_kmh", "start_speed_mps": 0.0, "end_speed_mps": 27.7778,
+            "unit": "kmh"}, "gps": {"rate_hz": 10.0, "fix": "3d", "quality": "good"},
+            "lap": {"state": "off"}}, "gps": {"fix": "3d", "speed_mps": 12.0}}),
+    );
+    s.advance(s.t + 3_000);
+    assert_eq!(s.shell.mode(), Mode::Moving);
+    let before = texts(&s);
+    let now = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX + (s.t / 1000) as i64,
+    };
+    s.shell.on_event(&json!({"kind": "gsensor"}), now);
+    assert_eq!(*s.shell.screen(), Screen::Performance(View::Test));
+    assert_eq!(banner(&s), Some(dots::WORDS));
+    assert!(has(&s, "SAVED") && has(&s, " · an impact"));
+    for t in &before {
+        assert!(has(&s, t), "{t:?} still drawn under the banner");
+    }
+    assert_eq!(s.shell.build().1, crate::perf::style::BG);
+    // A key goes to the screen under the banner (CANCEL), and clears the banner.
+    press(&mut s, Key::K1);
+    assert!(sent(&s, "Perfd cancel"));
+    assert_eq!(banner(&s), None);
+    // Live view, moving: a heat step is a banner over the picture; the video stays on.
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 13.0);
+    assert_eq!(s.shell.mode(), Mode::Moving);
+    let video = s.fakes.borrow().video;
+    assert_ne!(video, VideoLayout::Off);
+    status(
+        &mut s,
+        json!({"thermal": {"step": 1, "step_name": "warm", "battery_c": 71.0,
+                "actions": ["screen_dim"]}}),
+    );
+    assert_eq!(banner(&s), Some(dots::HEAT));
+    assert!(has(&s, "HOT 71°") && has(&s, "So far: screen dimmed."));
+    assert_eq!(s.fakes.borrow().video, video, "the picture stays");
+    assert_eq!(s.shell.build().1, Rgba::CLEAR);
+    s.advance(s.t + 4_100);
+    assert_eq!(banner(&s), None);
+    // Not recording takes the whole screen; an event does not show over it.
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    let now = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX + (s.t / 1000) as i64,
+    };
+    s.shell.on_event(&json!({"kind": "gsensor"}), now);
+    assert!(has(&s, "NOT RECORDING"), "{:?}", texts(&s));
+    assert_eq!(banner(&s), None);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
 }
 
 #[test]
@@ -1200,6 +1301,46 @@ fn the_rear_viewer_in_one_hold() {
     recording(&mut s, "absent", 0.0);
     assert_eq!(*s.shell.screen(), Screen::Home);
     assert!(has(&s, "no rear signal"), "{:?}", texts(&s));
+}
+
+/// A switch boot whose recorderd shows the rear (`run --display-rear`): the viewer asks for
+/// `rear`; when recorderd refuses it for a while (the rear camera restarting answers
+/// `unavailable`), at the viewer or at a supervisor poll, the viewer closes to the front with
+/// "no picture", and the front picture stays: never "no picture for the rest of the boot".
+/// The rear is offered again afterwards.
+#[test]
+fn a_rear_refused_for_a_while_keeps_the_front_picture() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    let services = json!([{"name": "recorderd", "state": "running"}]);
+    supervisor(&mut s, services.clone(), Some(60));
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Rear);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Rear);
+    // The rear restarts while the viewer shows: the next poll's `video rear` is refused.
+    s.fakes.borrow_mut().unavailable = vec!["rear"];
+    supervisor(&mut s, services.clone(), Some(63));
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRearHigh);
+    assert!(!s.shell.no_picture());
+    assert_eq!(s.shell.build().1, Rgba::CLEAR);
+    assert!(has(&s, "no picture"), "{:?}", texts(&s));
+    // Asked for while refused: the same, at once.
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Home);
+    assert!(!s.shell.no_picture());
+    // Back: offered and shown again.
+    s.fakes.borrow_mut().unavailable.clear();
+    s.advance(s.t + 4_000);
+    assert!(has(&s, "hold: rear"), "{:?}", texts(&s));
+    hold(&mut s, Key::K1);
+    assert_eq!(*s.shell.screen(), Screen::Rear);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Rear);
+    // A stall refuses the front too: then, and only then, no picture for the boot.
+    s.fakes.borrow_mut().no_display = true;
+    supervisor(&mut s, services, Some(66));
+    assert!(s.shell.no_picture());
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
 }
 
 /// A switch boot whose recorderd cannot show the rear yet (`video rear` answers `unsupported`,

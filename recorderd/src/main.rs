@@ -6,7 +6,7 @@
 //!               [--powerd /tmp/powerd.sock] [--lib DIR] [--seconds N]
 //!               [--gps /dev/ttyS3|none] [--gps-socket /tmp/gps.sock] [--gps-hz 2|5|10]
 //!               [--gsensor /dev/i2c-2|none] [--no-osd] [--perfd-socket PATH|none]
-//!               [--display] [--ready-file PATH] [--zone-file PATH] [--rtc /dev/rtc0]
+//!               [--display [--display-rear]] [--ready-file PATH] [--zone-file PATH] [--rtc /dev/rtc0]
 //!               [--lab-restart-front S]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!                                                               (feature `sigmastar`)
@@ -18,7 +18,7 @@
 //! recorderd call --socket PATH '{"op":"status"}' [--out FILE]
 //! recorderd mi-probe [--lib DIR] [--sys-init]      (feature `sigmastar`, read-only)
 //! recorderd hw-test [--seconds N] [--out DIR] [--lib DIR] [--no-iq] [--no-osd] [--no-jpeg]
-//!                   [--no-mic]                                      (feature `sigmastar`)
+//!                   [--no-mic] [--rear-display N]                   (feature `sigmastar`)
 //! recorderd ab-test [--variants "stock,sharper,night label:id=v,id=v"] [--settle S]
 //!                   [--seconds N] [--out DIR] [--lib DIR]           (feature `sigmastar`)
 //! recorderd ab-crops [--in DIR] [--frame N] [--width W] [--height H]   (on the Mac)
@@ -50,7 +50,7 @@ fn usage() -> ExitCode {
                      JSON line each, beside the running recorder: [--seconds N] [--every-ms N]\n\
                      [--i2c BUS[:ADDR]|scan] [--vif] [--sys-init] [--lib DIR]\n\
          hw-test     (sigmastar builds) bench capture of every stream, cardv stopped:\n\
-                     [--seconds N] [--out DIR] [--no-iq]\n\
+                     [--seconds N] [--out DIR] [--no-iq] [--rear-display N]\n\
          ab-test     (sigmastar builds) picture A/B clips, cardv stopped:\n\
                      [--variants LIST] [--settle S] [--seconds N] [--out DIR]\n\
          ab-crops    side-by-side 100% crops of an ab-test run: [--in DIR] [--frame N]"
@@ -234,6 +234,9 @@ fn main() -> ExitCode {
                 secs,
                 std::path::Path::new(&out),
                 !flag("--no-mic"),
+                a.value("--rear-display")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0),
             )
             .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
         }
@@ -483,6 +486,13 @@ mod camera {
         // --display: the panel's video layer (G2), for a recorder switch boot where no cardv
         // drives the screen (dtt-recorderd passes it). Bench runs leave the display alone.
         bcfg.display = a.0.iter().any(|x| x == "--display");
+        // --display-rear: the rear full screen (`video rear`), opt-in until the camera shows the
+        // rear preview never stalls the panel (RECORDERD-VALIDATION V8r; dtt-recorderd passes it
+        // for `display_rear=on` in /data/recorder).
+        bcfg.display_rear = bcfg.display && a.0.iter().any(|x| x == "--display-rear");
+        if bcfg.display_rear {
+            eprintln!("recorderd: --display-rear: rear preview on VDISP channel 16");
+        }
         recorderd::sys::install_stop_signals();
         // Card recovery is not on the path to the first frame: the engine takes a snapshot of
         // the card (directory listings only) and repairs the clips a cut can have left open on

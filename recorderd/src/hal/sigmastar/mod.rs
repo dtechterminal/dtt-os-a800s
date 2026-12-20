@@ -67,6 +67,10 @@ pub struct BackendConfig {
     /// Drive the panel's video layer ([`display`], G2): `run` in a recorder switch boot,
     /// where no cardv shows the screen. Off for the bench tools.
     pub display: bool,
+    /// The rear full screen on the panel (`run --display-rear`; [`display`]): the rear preview
+    /// bound once at start into VDISP's overlay channel. Off until the camera shows it is safe
+    /// (RECORDERD-VALIDATION V8r); without it `video rear` answers `unsupported`.
+    pub display_rear: bool,
 }
 
 impl Default for BackendConfig {
@@ -79,6 +83,7 @@ impl Default for BackendConfig {
             perfd_socket: Some("/tmp/perfd.sock".into()),
             mic: true,
             display: false,
+            display_rear: false,
         }
     }
 }
@@ -196,8 +201,13 @@ impl Backend {
         };
         // The screen after the pipelines: the preview reads VPE port 1.
         let display = if cfg.display {
-            match display::start(a) {
-                Ok(d) => Some(Arc::new(Mutex::new(d))),
+            match display::start(a, (cfg.rear.width, cfg.rear.height)) {
+                Ok(mut d) => {
+                    if cfg.display_rear {
+                        d.enable_rear(rear_error.is_none());
+                    }
+                    Some(Arc::new(Mutex::new(d)))
+                }
                 Err(e) => {
                     eprintln!("recorderd: display unavailable: {e}");
                     None
@@ -616,9 +626,16 @@ impl EncoderControl for VencControl {
             }
             Camera::Rear => {
                 let _held = b.rear_lock.lock().expect("rear lock");
+                // The rear preview lets go of the rear DIVP before it is destroyed.
+                if let Some(d) = &b.display {
+                    d.lock().expect("display").suspend_rear();
+                }
                 pipeline::stop_rear(b.api);
                 let r = pipeline::start_rear(b.api, &cfg.rear);
                 *b.rear_error.lock().expect("rear") = r.as_ref().err().map(|e| e.to_string());
+                if let Some(d) = &b.display {
+                    d.lock().expect("display").resume_rear(r.is_ok());
+                }
                 r
             }
         };
