@@ -28,20 +28,31 @@
 //! bytes of the WAV, one JSON line back. Until recorderd serves it (docs/RECORDERD-VALIDATION.md
 //! G3) the connection fails and the alert is on the screen only (logged once).
 //!
+//! Every FIFO command is one complete line in one `write()` ([`send`]): cardv handles only the
+//! first line of each read, so two commands that reach it in one read lose the second (seen on
+//! the camera: `AoVol` and `audioplay` written back to back, the sound never played).
+//!
 //! **Volume** (default pending owner, speedcam/README.md "Defaults"): the alert is never
 //! louder than the user's speaker volume and never plays when it is off.
 //! - cardv: the stock *Speaker volume* (nvconf `Camera.Menu.ApkGetVol` in cardv's settings
 //!   store) is read before each alert. `OFF`, or a store that cannot be read: nothing is
 //!   played (the screen still shows the alert). Otherwise the alert plays at the lower of
-//!   `speedcam_volume` and the stock level. Only when that is below the stock level is
-//!   `AoVol` sent (it is global), and the stock level is put back [`RESTORE_AFTER_S`] after
-//!   the sound ([`Player::tick`]).
+//!   `speedcam_volume` and the stock level, by scaling the samples down from the stock level
+//!   ([`scaled`]): cardv plays at its own level and its `AoVol` is never touched (each `AoVol`
+//!   makes cardv queue its own volume sound, and putting `OFF` back logs "volume off").
 //! - recorderd: the same rule, applied by recorderd, which owns the speaker volume setting;
 //!   it answers `speaker_off` when it is off.
 //!
+//! The WAV is a file in tmpfs (a ring of [`RING`] names) that is deleted
+//! [`RESTORE_AFTER_S`] after the sound's estimated end ([`Player::tick`]; tmpfs is small).
+//!
 //! **Lab** ([`Level::LabMin`], `speedcamd run --sim-track … --volume-min` only): the lowest
 //! non-zero level (setting 1, cardv −33 dB), played even when the user's speaker is off, for a
-//! bench test next to someone asleep. Never in a service.
+//! bench test next to someone asleep. Never in a service. With the stock speaker on it is
+//! scaled like any alert. With it off (or unknown) cardv would play nothing, so only here is
+//! `AoVol -33` sent: alone, then speedcamd waits until cardv has read it from the FIFO
+//! ([`wait_read`]) before the `audioplay`, and the stock level is put back
+//! [`RESTORE_AFTER_S`] after the sound.
 
 use std::fs::OpenOptions;
 use std::io::{self, BufRead as _, Write as _};
@@ -54,9 +65,16 @@ use crate::speech;
 
 /// Files in the ring.
 pub const RING: usize = 4;
-/// The stock volume is put back this long after an announcement's estimated end (seconds):
-/// cardv may start it late, and a change while it plays could cut its tail.
+/// The ring file is deleted (and, lab only, the stock volume put back) this long after an
+/// announcement's estimated end (seconds): cardv may start it late, and a change while it
+/// plays could cut its tail.
 pub const RESTORE_AFTER_S: f64 = 1.5;
+/// Lab `AoVol`: how long to wait for cardv to read it before giving up (no `audioplay` then).
+pub const AOVOL_READ_TIMEOUT: Duration = Duration::from_secs(1);
+/// Lab `AoVol`: after cardv has read it, time for it to set the volume before the `audioplay`.
+pub const AOVOL_SETTLE: Duration = Duration::from_millis(50);
+/// Lab `AoVol`: never less than this between it and the `audioplay`, whatever `FIONREAD` says.
+pub const AOVOL_MIN_GAP: Duration = Duration::from_millis(200);
 /// cardv's settings store in RAM (Phase 1; CONTRACTS "Stock recorder status").
 pub const STOCK_STORE: &str = "/tmp/cgi_config.bin";
 /// recorderd's audio socket (speedcam/README.md "recorderd audio socket").
@@ -91,6 +109,18 @@ pub fn stock_db(store: &[u8]) -> Option<i32> {
 /// app's High/Medium/Low), 10 → -30, 1 → -33. 0 is not played at all.
 pub fn volume_db(v: u8) -> i32 {
     ((v.min(100) as f64 - 100.0) / 3.0).round() as i32
+}
+
+/// `samples` `db` decibels quieter (0 or more: unchanged).
+pub fn scaled(samples: &[i16], db: i32) -> Vec<i16> {
+    if db >= 0 {
+        return samples.to_vec();
+    }
+    let g = 10f64.powf(f64::from(db) / 20.0);
+    samples
+        .iter()
+        .map(|&s| (f64::from(s) * g).round() as i16)
+        .collect()
 }
 
 /// Our ring file names only: `<dir>/say-<n>.wav`, plain ASCII, absolute, no spaces.
@@ -149,7 +179,7 @@ pub enum Level {
 /// What became of one announcement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// Handed to the recorder; `volume` as sent (`AoVol` dB for cardv, 1–100 for recorderd).
+    /// Handed to the recorder; `volume` as played (dB for cardv, 1–100 for recorderd).
     Played { volume: i32 },
     /// Not played on purpose: `speedcam_volume` 0, the speaker is off, or its level is unknown.
     Silent(Silence),
@@ -189,8 +219,10 @@ pub struct Player {
     failed_logged: bool,
     /// The last silence reason logged (until it changes).
     silence_logged: Option<Silence>,
-    /// cardv: the stock volume to put back, and when.
+    /// cardv, lab only: the stock volume to put back, and when.
     restore: Option<(i32, f64)>,
+    /// cardv: ring files to delete, and when.
+    delete: Vec<(PathBuf, f64)>,
 }
 
 impl Player {
@@ -202,6 +234,7 @@ impl Player {
             failed_logged: false,
             silence_logged: None,
             restore: None,
+            delete: Vec::new(),
         }
     }
 
@@ -209,7 +242,8 @@ impl Player {
         &self.out
     }
 
-    /// Puts the stock volume back once the last announcement is over (call every loop).
+    /// Deletes played ring files and (lab) puts the stock volume back once the last
+    /// announcement is over (call every loop).
     pub fn tick(&mut self, now: f64) {
         if let Some((db, at)) = self.restore
             && now >= at
@@ -219,18 +253,28 @@ impl Player {
                 let _ = send(fifo, &format!("AoVol {db}"));
             }
         }
+        self.delete.retain(|(p, at)| {
+            if now < *at {
+                return true;
+            }
+            let _ = std::fs::remove_file(p);
+            false
+        });
     }
 
     /// When [`Player::tick`] has something to do (monotonic seconds).
     pub fn next_tick(&self) -> Option<f64> {
-        self.restore.map(|r| r.1)
+        let del = self.delete.iter().map(|d| d.1);
+        self.restore
+            .map(|r| r.1)
+            .into_iter()
+            .chain(del)
+            .reduce(f64::min)
     }
 
-    /// At exit: the stock volume back at once if it is still pending.
+    /// At exit: the stock volume back and the ring files gone at once.
     pub fn finish(&mut self) {
-        if let Some((_, at)) = self.restore {
-            self.tick(at);
-        }
+        self.tick(f64::INFINITY);
     }
 
     /// Seconds of sound still playing at `now`.
@@ -261,8 +305,9 @@ impl Player {
                 self.busy_until = self.busy_until.max(now)
                     + speech::seconds(samples)
                     + crate::engine::AUDIO_LATENCY_S;
+                let after = self.busy_until + RESTORE_AFTER_S;
                 if let Some((db, _)) = self.restore {
-                    self.restore = Some((db, self.busy_until + RESTORE_AFTER_S));
+                    self.restore = Some((db, after));
                 }
                 Outcome::Played { volume }
             }
@@ -291,7 +336,9 @@ impl Player {
         Outcome::Silent(why)
     }
 
-    /// cardv: the level, then the ring file and `audioplay`. `Ok(Err(_))`: silent on purpose.
+    /// cardv: the samples scaled to the alert level, the ring file, one `audioplay`. Lab with
+    /// the speaker off: `AoVol` first, read by cardv before the `audioplay`. `Ok(Err(_))`:
+    /// silent on purpose.
     fn play_cardv(
         &mut self,
         fifo: &Path,
@@ -302,44 +349,104 @@ impl Player {
         now: f64,
     ) -> io::Result<Result<i32, Silence>> {
         let stock = store.and_then(|p| std::fs::read(p).ok().and_then(|b| stock_db(&b)));
-        let db = match (level, stock) {
-            (Level::LabMin, _) => volume_db(LAB_MIN_VOLUME),
+        // The level to play at, and the AoVol it needs (lab with the speaker off only).
+        let (db, aovol) = match (level, stock) {
+            (Level::LabMin, Some(s)) if s != DB_OFF => (volume_db(LAB_MIN_VOLUME).min(s), None),
+            (Level::LabMin, _) => (volume_db(LAB_MIN_VOLUME), Some(volume_db(LAB_MIN_VOLUME))),
             (Level::Setting(_), None) => return Ok(Err(Silence::SpeakerUnknown)),
             (Level::Setting(_), Some(DB_OFF)) => return Ok(Err(Silence::SpeakerOff)),
-            (Level::Setting(v), Some(s)) => volume_db(v).min(s),
+            (Level::Setting(v), Some(s)) => (volume_db(v).min(s), None),
         };
+        // cardv plays at its current level: the stock one, or (lab) the AoVol.
+        let at = aovol.or(stock).unwrap_or(db);
         std::fs::create_dir_all(ring)?;
         let path = ring.join(format!("say-{}.wav", self.next % RING));
         if !safe_path(ring, &path) {
             return Err(io::Error::other(format!("refused path {}", path.display())));
         }
-        // Written in place: a ring file is only reused RING announcements later.
-        std::fs::write(&path, speech::wav(samples))?;
-        // cardv plays at the stock level between alerts (put back after each): AoVol only
-        // when this one differs, and then the stock level is put back after it.
-        let pending = self.restore.is_some();
-        if Some(db) != stock || pending {
-            send(fifo, &format!("AoVol {db}"))?;
+        // A ring name is only reused RING announcements later (its file long gone, or about to
+        // be: it is rewritten now and deleted after this sound instead).
+        self.delete.retain(|(p, _)| *p != path);
+        std::fs::write(&path, speech::wav(&scaled(samples, db - at)))?;
+        // Deleted after the sound (the same estimate as `play`'s).
+        let end =
+            self.busy_until.max(now) + speech::seconds(samples) + crate::engine::AUDIO_LATENCY_S;
+        self.delete.push((path.clone(), end + RESTORE_AFTER_S));
+        if let Some(v) = aovol
+            && self.restore.is_none()
+        {
+            let sent = send(fifo, &format!("AoVol {v}")).and_then(|f| wait_read(&f));
+            if let Err(e) = sent {
+                self.delete.pop();
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
         }
-        send(fifo, &format!("audioplay 1 {}", path.display()))?;
+        if let Err(e) = send(fifo, &format!("audioplay 1 {}", path.display())) {
+            self.delete.pop();
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
         self.next += 1;
-        self.restore = match stock {
-            Some(s) if s != db => Some((s, now)),
-            _ => None,
-        };
+        if aovol.is_some() {
+            // Lab: the stock level back after the sound; unknown: left at the lab level.
+            self.restore = stock.map(|s| (s, now));
+        }
         Ok(Ok(db))
     }
 }
 
-/// One line to cardv's FIFO: non-blocking open (ENXIO without a reader), one write of less
-/// than PIPE_BUF (atomic next to other writers: camweb, stockbridge).
-fn send(fifo: &Path, line: &str) -> io::Result<()> {
-    debug_assert!(!line.contains('\n'));
+/// One line to cardv's FIFO: non-blocking open (ENXIO without a reader), one `write()` of the
+/// whole line, less than PIPE_BUF (atomic next to other writers: camweb, stockbridge). The open
+/// FIFO is returned for [`wait_read`].
+fn send(fifo: &Path, line: &str) -> io::Result<std::fs::File> {
     let mut f = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_APPEND)
         .open(fifo)?;
-    f.write_all(format!("{line}\n").as_bytes())
+    write_line(&mut f, line)?;
+    Ok(f)
+}
+
+/// `line` and its newline in exactly one `write()`; a short write is an error.
+fn write_line<W: io::Write>(w: &mut W, line: &str) -> io::Result<()> {
+    if line.contains('\n') || line.len() >= 512 {
+        return Err(io::Error::other("not one short line"));
+    }
+    let buf = format!("{line}\n");
+    #[cfg(test)]
+    tests::WRITES.with(|v| v.borrow_mut().push(buf.clone()));
+    let n = w.write(buf.as_bytes())?;
+    if n != buf.len() {
+        return Err(io::Error::other(format!(
+            "short write {n} of {}",
+            buf.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Waits until the FIFO holds nothing unread (`FIONREAD` 0; Linux counts a pipe's unread bytes
+/// on either end), so cardv has taken what was just written in a read of its own, then
+/// [`AOVOL_SETTLE`], and at least [`AOVOL_MIN_GAP`] in all. Gives up after
+/// [`AOVOL_READ_TIMEOUT`].
+fn wait_read(f: &std::fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    let t = std::time::Instant::now();
+    loop {
+        let mut n: libc::c_int = 0;
+        if unsafe { libc::ioctl(f.as_raw_fd(), libc::FIONREAD, &mut n) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n == 0 {
+            std::thread::sleep(AOVOL_SETTLE.max(AOVOL_MIN_GAP.saturating_sub(t.elapsed())));
+            return Ok(());
+        }
+        if t.elapsed() >= AOVOL_READ_TIMEOUT {
+            return Err(io::Error::other("cardv did not read the AoVol"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// recorderd: one request per connection, 2 s at most. `Ok(Err(_))`: silent on purpose.
@@ -391,6 +498,12 @@ mod tests {
     use super::*;
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
+
+    thread_local! {
+        /// Every line [`write_line`] wrote on this thread.
+        pub(super) static WRITES: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("speedcam-player-{name}-{}", std::process::id()));
@@ -456,19 +569,43 @@ mod tests {
         assert_eq!(stock_db(b"nothing"), None);
     }
 
-    /// At the stock level or louder: played at the stock level, no AoVol, nothing to put
-    /// back. Quieter: AoVol, then the stock level back after the sound.
+    /// Every write() to cardv's FIFO this thread made (tests only).
+    pub(super) fn writes() -> Vec<String> {
+        WRITES.with(|v| v.borrow().clone())
+    }
+
+    /// The WAV's samples.
+    fn pcm(path: &Path) -> Vec<i16> {
+        let b = std::fs::read(path).unwrap();
+        b[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| i16::from_le_bytes(*c))
+            .collect()
+    }
+
     #[test]
-    fn never_louder_than_the_stock_volume() {
+    fn scaling() {
+        assert_eq!(scaled(&[1000, -1000, 7], 0), vec![1000, -1000, 7]);
+        assert_eq!(scaled(&[1000, -1000, 7], 5), vec![1000, -1000, 7]);
+        assert_eq!(scaled(&[1000, -1000], -20), vec![100, -100]);
+        assert_eq!(scaled(&[30_000], -10), vec![9487]);
+    }
+
+    /// Never louder than the stock volume, and cardv's AoVol is never touched: quieter alerts
+    /// are scaled down from the stock level. Each write() is one whole line.
+    #[test]
+    fn never_louder_than_the_stock_volume_and_no_aovol() {
         let d = tmp("cap");
         let (mut p, fifo, ring) = cardv(&d, Some(b"Camera.Menu.ApkGetVol=VOL7;;\n"));
-        let s = vec![100i16; 16_000];
+        let s = vec![10_000i16; 16_000];
         assert_eq!(
             p.play(&s, Level::Setting(100), 10.0),
             Outcome::Played { volume: -10 }
         );
         assert!((p.busy_s(10.0) - 1.4).abs() < 1e-9);
-        assert_eq!(p.next_tick(), None);
+        assert_eq!(pcm(&ring.join("say-0.wav"))[0], 10_000);
         assert_eq!(
             p.play(&s, Level::Setting(70), 20.0),
             Outcome::Played { volume: -10 }
@@ -477,27 +614,39 @@ mod tests {
             p.play(&s, Level::Setting(40), 30.0),
             Outcome::Played { volume: -20 }
         );
-        // 30 + 1 s + 0.4 s latency + 1.5 s.
-        assert_eq!(p.next_tick(), Some(32.9));
-        p.tick(32.0);
-        p.tick(33.0);
-        assert_eq!(p.next_tick(), None);
-        let r = ring.display();
-        assert_eq!(
-            std::fs::read_to_string(&fifo).unwrap(),
-            format!(
-                "audioplay 1 {r}/say-0.wav\naudioplay 1 {r}/say-1.wav\n\
-                 AoVol -20\naudioplay 1 {r}/say-2.wav\nAoVol -10\n"
-            )
-        );
+        // -20 dB on a -10 dB speaker: the samples 10 dB down.
+        assert_eq!(pcm(&ring.join("say-2.wav"))[0], 3162);
         assert_eq!(
             std::fs::read(ring.join("say-1.wav")).unwrap().len(),
             44 + 32_000
         );
+        let r = ring.display();
+        let want = format!(
+            "audioplay 1 {r}/say-0.wav\naudioplay 1 {r}/say-1.wav\naudioplay 1 {r}/say-2.wav\n"
+        );
+        assert_eq!(std::fs::read_to_string(&fifo).unwrap(), want);
+        let w = writes();
+        assert_eq!(w.len(), 3, "{w:?}");
+        for line in &w {
+            assert!(
+                line.starts_with("audioplay 1 ") && line.ends_with('\n'),
+                "{line:?}"
+            );
+            assert_eq!(line.matches('\n').count(), 1, "{line:?}");
+        }
+        // Each file is deleted 1.5 s after its sound: 30 + 1 s + 0.4 s latency + 1.5 s.
+        assert_eq!(p.next_tick(), Some(12.9));
+        p.tick(25.0);
+        assert!(!ring.join("say-0.wav").exists() && !ring.join("say-1.wav").exists());
+        assert!(ring.join("say-2.wav").exists());
+        assert_eq!(p.next_tick(), Some(32.9));
+        p.tick(33.0);
+        assert!(!ring.join("say-2.wav").exists());
+        assert_eq!(p.next_tick(), None);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The ring rotates; a pending put-back is pushed past the next sound.
+    /// The ring rotates; back to back sounds queue; nothing is left at exit.
     #[test]
     fn ring_and_back_to_back_sounds() {
         let d = tmp("ring");
@@ -509,24 +658,28 @@ mod tests {
                 Outcome::Played { volume: -10 }
             ));
         }
+        // The fifth reused say-0 before the first was deleted: deleted once, after the fifth.
+        assert_eq!(p.delete.len(), 4);
         p.finish();
         let r = ring.display();
         let mut want = String::new();
         for n in [0, 1, 2, 3, 0] {
-            want += &format!("AoVol -10\naudioplay 1 {r}/say-{n}.wav\n");
+            want += &format!("audioplay 1 {r}/say-{n}.wav\n");
         }
-        want += "AoVol 0\n";
         assert_eq!(std::fs::read_to_string(&fifo).unwrap(), want);
+        assert_eq!(std::fs::read_dir(&ring).unwrap().count(), 0);
+        assert_eq!(writes().len(), 5);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// OFF or unknown: nothing sent; volume 0: nothing sent. The lab level plays anyway, at
-    /// -33 dB, and puts OFF back.
+    /// OFF or unknown: nothing sent; volume 0: nothing sent. The lab level plays anyway: with
+    /// the speaker off by AoVol -33 (alone in its write, read by cardv before the audioplay)
+    /// and OFF put back after; with the speaker on by scaling, no AoVol.
     #[test]
     fn off_is_never_overridden_except_in_the_lab() {
         let d = tmp("off");
         let (mut p, fifo, ring) = cardv(&d, Some(b"Camera.Menu.ApkGetVol=OFF;;\n"));
-        let s = vec![0i16; 16_000];
+        let s = vec![10_000i16; 16_000];
         assert_eq!(
             p.play(&s, Level::Setting(70), 1.0),
             Outcome::Silent(Silence::SpeakerOff)
@@ -540,12 +693,23 @@ mod tests {
             p.play(&s, Level::LabMin, 3.0),
             Outcome::Played { volume: -33 }
         );
+        // Played at the AoVol: the samples as they are.
+        assert_eq!(pcm(&ring.join("say-0.wav"))[0], 10_000);
         p.tick(10.0);
         let r = ring.display();
         assert_eq!(
             std::fs::read_to_string(&fifo).unwrap(),
             format!("AoVol -33\naudioplay 1 {r}/say-0.wav\nAoVol -100\n")
         );
+        assert_eq!(
+            writes(),
+            [
+                "AoVol -33\n",
+                &format!("audioplay 1 {r}/say-0.wav\n"),
+                "AoVol -100\n"
+            ]
+        );
+        assert!(!ring.join("say-0.wav").exists());
         // No store: unknown, silent; the lab level still plays, and nothing is put back.
         let d2 = tmp("unknown");
         let (mut q, fifo2, _) = cardv(&d2, None);
@@ -557,14 +721,101 @@ mod tests {
             q.play(&s, Level::LabMin, 2.0),
             Outcome::Played { volume: -33 }
         );
-        assert_eq!(q.next_tick(), None);
+        assert_eq!(q.restore, None);
         assert!(
             std::fs::read_to_string(&fifo2)
                 .unwrap()
                 .starts_with("AoVol -33\naudioplay")
         );
+        // Speaker on (VOL4, -20 dB): the lab level by scaling 13 dB down, no AoVol.
+        let d3 = tmp("labon");
+        let (mut r3, fifo3, ring3) = cardv(&d3, Some(b"Camera.Menu.ApkGetVol=VOL4;;\n"));
+        assert_eq!(
+            r3.play(&s, Level::LabMin, 1.0),
+            Outcome::Played { volume: -33 }
+        );
+        assert_eq!(pcm(&ring3.join("say-0.wav"))[0], 2239);
+        r3.finish();
+        assert!(!std::fs::read_to_string(&fifo3).unwrap().contains("AoVol"));
+        for d in [d, d2, d3] {
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    /// A line is one write() of the whole line; anything else is refused before writing.
+    #[test]
+    fn one_line_per_write() {
+        struct Calls(Vec<Vec<u8>>, usize);
+        impl io::Write for Calls {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.push(b.to_vec());
+                Ok(b.len().min(self.1))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut c = Calls(Vec::new(), usize::MAX);
+        write_line(&mut c, "audioplay 1 /tmp/dtt-speedcam/say-0.wav").unwrap();
+        write_line(&mut c, "AoVol -33").unwrap();
+        assert_eq!(
+            c.0,
+            [
+                b"audioplay 1 /tmp/dtt-speedcam/say-0.wav\n".to_vec(),
+                b"AoVol -33\n".to_vec()
+            ]
+        );
+        assert!(write_line(&mut c, "AoVol -33\naudioplay 1 x").is_err());
+        assert!(write_line(&mut c, &"x".repeat(600)).is_err());
+        assert_eq!(c.0.len(), 2);
+        // A short write is an error, never completed by a second write().
+        let mut short = Calls(Vec::new(), 4);
+        assert!(write_line(&mut short, "AoVol -33").is_err());
+        assert_eq!(short.0.len(), 1);
+    }
+
+    /// The lab AoVol waits for cardv to read it: a real FIFO whose reader takes the line
+    /// only after 300 ms gets the audioplay in a later read (Linux: `FIONREAD` on the write
+    /// end; macOS reports 0 there).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lab_aovol_is_read_before_the_audioplay() {
+        let d = tmp("wait");
+        let fifo = d.join("cardv_fifo");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let f2 = fifo.clone();
+        let reader = std::thread::spawn(move || {
+            let mut f = std::fs::File::open(&f2).unwrap();
+            let mut reads = Vec::new();
+            std::thread::sleep(Duration::from_millis(300));
+            let mut buf = [0u8; 512];
+            let t = std::time::Instant::now();
+            while reads.len() < 2 && t.elapsed() < Duration::from_secs(5) {
+                let n = f.read(&mut buf).unwrap();
+                if n > 0 {
+                    reads.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                }
+            }
+            reads
+        });
+        // Let the reader open its end first.
+        std::thread::sleep(Duration::from_millis(100));
+        let mut p = Player::new(Output::Cardv {
+            fifo,
+            ring: d.join("ring"),
+            stock_store: None,
+        });
+        let t = std::time::Instant::now();
+        assert_eq!(
+            p.play(&[1, 2, 3], Level::LabMin, 0.0),
+            Outcome::Played { volume: -33 }
+        );
+        assert!(t.elapsed() >= Duration::from_millis(300));
+        let reads = reader.join().unwrap();
+        assert_eq!(reads[0], "AoVol -33\n");
+        assert!(reads[1].starts_with("audioplay 1 "), "{reads:?}");
         std::fs::remove_dir_all(&d).unwrap();
-        std::fs::remove_dir_all(&d2).unwrap();
     }
 
     /// A real FIFO with no reader: the open fails at once (ENXIO) instead of blocking.
