@@ -470,3 +470,118 @@ boot_if_file = "{d}/pending"
     assert!(sup.0.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The log store (supervisor/README.md "Logs"): every service's output and the supervisor's
+/// own, redacted, in RAM and in the store; a failure is written soon; shutdown writes the rest;
+/// each run is a new boot and only `keep_boots` stay.
+#[test]
+fn log_store_keeps_service_output() {
+    let d = tmp("log");
+    let sock = d.join("s.sock");
+    let ram = d.join("ram");
+    let store = d.join("store");
+    let secrets = d.join("hostapd.conf");
+    std::fs::write(
+        &secrets,
+        "interface=wlan0\nwpa_passphrase=k7m2p-9x4qr-ab3cd\n",
+    )
+    .unwrap();
+    let conf = format!(
+        r#"
+[supervisor]
+socket = "{sock}"
+cmdline = "/nonexistent"
+
+[supervisor.log]
+ram_dir = "{ram}"
+keep_boots = 2
+fallback_after_s = 0
+secret_files = ["{secrets}"]
+
+[[supervisor.log.store]]
+dir = "{store}"
+boot_kb = 64
+total_kb = 256
+hour_kb = 64
+flush_s = 3600
+urgent_s = 0
+
+[[service]]
+name = "talker"
+exec = ["/bin/sh", "-c", "echo 'hello from talker'; echo 'joined with k7m2p-9x4qr-ab3cd'; echo '$GPRMC,081836.00,A,5231.2004,N,01324.2972,E,23.45,084.4,181226,,,A*6C' >&2; exec sleep 60"]
+
+[[service]]
+name = "crasher"
+exec = ["/bin/sh", "-c", "echo 'about to fail'; exit 3"]
+restart = "never"
+"#,
+        sock = sock.display(),
+        ram = ram.display(),
+        store = store.display(),
+        secrets = secrets.display(),
+    );
+    let cfg = d.join("services.toml");
+    std::fs::write(&cfg, conf).unwrap();
+    // The store files of one boot, in order.
+    let boot = |n: usize| {
+        let mut v: Vec<_> = std::fs::read_dir(&store)
+            .map(|r| {
+                r.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.to_string_lossy().contains(&format!("boot-{n:05}-")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v.iter()
+            .map(|p| std::fs::read_to_string(p).unwrap_or_default())
+            .collect::<String>()
+    };
+    for run in 0..3 {
+        let mut sup = Reap(
+            Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+                .arg("--config")
+                .arg(&cfg)
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait_socket(&sock);
+        // The crash is urgent: in the store well before flush_s.
+        wait_for("crash in the store", || {
+            let s = boot(run + 1);
+            s.contains("crasher: about to fail") && s.contains("crasher exited")
+        });
+        wait_for("talker in RAM", || {
+            std::fs::read_to_string(ram.join("current.log"))
+                .unwrap_or_default()
+                .contains("talker: hello from talker")
+        });
+        assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
+        assert!(sup.0.wait().unwrap().success());
+        let s = boot(run + 1);
+        assert!(s.contains("talker: hello from talker"), "{s}");
+        assert!(s.contains("talker: joined with [secret]"), "{s}");
+        assert!(!s.contains("k7m2p"), "{s}");
+        assert!(
+            s.contains("talker: $GPRMC,081836.00,A,,,,,23.45,084.4,181226,,,A*--"),
+            "{s}"
+        );
+        assert!(
+            s.contains("supervisor: dtt-supervisor: all services stopped"),
+            "{s}"
+        );
+        assert!(s.contains("# dtt-log boot"), "{s}");
+    }
+    // Three runs (three boots: no /proc boot_id here), two kept.
+    let names: Vec<String> = std::fs::read_dir(&store)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut boots: Vec<&str> = names.iter().map(|n| &n[..10]).collect();
+    boots.sort();
+    boots.dedup();
+    assert_eq!(boots, ["boot-00002", "boot-00003"], "{names:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
