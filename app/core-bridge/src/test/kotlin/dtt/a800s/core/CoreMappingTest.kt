@@ -5,6 +5,7 @@ import dtt.a800s.camera.CameraAction
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraEvent
 import dtt.a800s.camera.CameraSide
+import dtt.a800s.camera.CameraUpdate
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.FragmentCheck
@@ -24,7 +25,10 @@ import uniffi.dtt_core.CameraSection
 import uniffi.dtt_core.CamerasSection
 import uniffi.dtt_core.ClipEntry
 import uniffi.dtt_core.DeviceSection
+import uniffi.dtt_core.CursorStep
 import uniffi.dtt_core.DttException
+import uniffi.dtt_core.EventMessage
+import uniffi.dtt_core.MessageType
 import uniffi.dtt_core.Event
 import uniffi.dtt_core.EventKind
 import uniffi.dtt_core.FileEntry
@@ -336,5 +340,43 @@ class CoreMappingTest {
         val odd = CoreMapping.speedcams(uniffi.dtt_core.SpeedcamStatus("v", ULong.MAX_VALUE, "yesterday", emptyList()))
         assertEquals(Int.MAX_VALUE, odd.count)
         assertNull(odd.fetchedAt)
+    }
+
+    @Test
+    fun performanceSamplesBecomeUpdatesAndLeaveTheStatusAlone() {
+        // A47: the camera sends about 8 `performance` frames a second (unnumbered, §17.2); they
+        // used to be dropped, so Performance showed "–" while the camera streamed valid fixes.
+        val sample = uniffi.dtt_core.LiveSample(
+            "2026-12-20T02:30:47.400Z", true, 12.5, 88.0, null, null, 5u, 10.0, 0.1, null, "gps", 27.9, 14.2, 1830.0, 129.0, null, null,
+        )
+        val m = EventMessage(MessageType.PERFORMANCE, "5e7e129d5c93835d", 414uL, "2026-12-20T02:30:46Z", null, null, null, null, sample)
+        val before = status(recording = RecordingSection("recording", "normal", false, null, false))
+        val (after, update) = CoreMapping.onMessage(CursorStep.Sample, m, before) { Instant.EPOCH }
+        assertEquals(before, after, "a sample never changes the status")
+        val p = assertIs<CameraUpdate.Performance>(update)
+        assertEquals(12.5, p.sample.speedMps)
+        assertEquals(27.9, p.sample.maxSpeedMps)
+        assertEquals(Instant.parse("2026-12-20T02:30:47.400Z"), p.sample.time)
+        assertEquals(RecordingState.RECORDING, p.state.recording?.state)
+        // Steps that are not for display emit nothing.
+        for (step in listOf(CursorStep.Ignore, CursorStep.Duplicate, CursorStep.Gap)) {
+            assertNull(CoreMapping.onMessage(step, m, before) { Instant.EPOCH }.second, "$step")
+        }
+    }
+
+    @Test
+    fun snapshotStateAndEventMessagesStillApply() {
+        val snap = EventMessage(MessageType.SNAPSHOT, "s", 1uL, "2026-12-20T02:30:46Z", null, true, status(recording = RecordingSection("recording", "normal", false, null, false)), null, null)
+        val (s1, u1) = CoreMapping.onMessage(CursorStep.Snapshot(true), snap, null) { Instant.EPOCH }
+        assertTrue(assertIs<CameraUpdate.State>(u1).lost)
+        val delta = EventMessage(MessageType.STATE, "s", 2uL, "2026-12-20T02:30:47Z", null, null, status(sd = SdSection("ok", 128uL, 64uL, 0uL, null, true)), null, null)
+        val (s2, u2) = CoreMapping.onMessage(CursorStep.Apply, delta, s1) { Instant.EPOCH }
+        val st = assertIs<CameraUpdate.State>(u2).state
+        assertEquals(RecordingState.RECORDING, st.recording?.state, "merged with the snapshot")
+        assertEquals(SdState.OK, st.sd?.state)
+        val ev = EventMessage(MessageType.EVENT, "s", 3uL, "2026-12-20T02:30:48Z", null, null, null, Event(7uL, EventKind.RecordingError("x")), null)
+        val (s3, u3) = CoreMapping.onMessage(CursorStep.Apply, ev, s2) { Instant.EPOCH }
+        assertEquals(s2, s3)
+        assertIs<CameraEvent.RecordingError>(assertIs<CameraUpdate.Event>(u3).event)
     }
 }
