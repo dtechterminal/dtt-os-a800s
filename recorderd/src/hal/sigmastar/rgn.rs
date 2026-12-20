@@ -17,7 +17,8 @@
 //! The performance card ([`crate::perfcard`]) is a fifth region, on the front main stream
 //! only, at the top left. A `perf-feed` thread follows perfd's live feed while
 //! `burnin_performance` is on and posts each change of the card; the drawing thread redraws
-//! only the card's fast cells (speed, timer, delta) at the GNSS rate. The stamp and the card
+//! only the card's fast cells (speed, timer, delta) at the GNSS rate, copying just those into
+//! the region's canvas (`MI_RGN_GetCanvasInfo` / `MI_RGN_UpdateCanvas`). The stamp and the card
 //! share one mailbox, each slot keeping only its newest value, so neither ever waits for or
 //! drops the other. An RGN error on the card hides it for [`PERF_BACKOFF`] and touches
 //! nothing else.
@@ -30,7 +31,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::api::{Api, check};
-use super::osd::{self, Bitmap, Painted, PerfPainter, Scale};
+use super::osd::{self, Bitmap, Painted, PerfPainter, Rect, Scale};
 use super::types::{
     ChnPort, RgnAttr, RgnBitmap, RgnChnAttr, RgnColor, RgnPalette, RgnSize, rgn_mod, rgn_pixfmt,
 };
@@ -78,6 +79,96 @@ rgn_api! {
     MI_RGN_AttachToChn(u32, *const ChnPort, *const RgnChnAttr);
     MI_RGN_DetachFromChn(u32, *const ChnPort);
     MI_RGN_SetBitMap(u32, *const RgnBitmap);
+    MI_RGN_GetCanvasInfo(u32, *mut RgnCanvas);
+    MI_RGN_UpdateCanvas(u32);
+}
+
+/// `MI_RGN_CanvasInfo_t`: the region's own buffer, mapped for the caller until
+/// `MI_RGN_UpdateCanvas`. Layout as stock cardv uses it (its `mid_OSD_CleanWidget_Rgn` reads
+/// the address at 8, width 12, height 16, stride 20, format 24; its MI trace shows the 64-bit
+/// physical address at 0, e.g. `0cedb000 00000000 b5c1d000 280 50 140 3` for a 640×80 I4
+/// region). The spare words only give a longer driver struct room; they are never read.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+struct RgnCanvas {
+    phy: u64,
+    virt: usize,
+    size: RgnSize,
+    stride: u32,
+    pixfmt: u32,
+    spare: [u32; 8],
+}
+
+// The camera's layout (armv7): what cardv's code reads.
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(std::mem::offset_of!(RgnCanvas, virt) == 8);
+    assert!(std::mem::offset_of!(RgnCanvas, size) == 12);
+    assert!(std::mem::offset_of!(RgnCanvas, stride) == 20);
+    assert!(std::mem::offset_of!(RgnCanvas, pixfmt) == 24);
+};
+
+impl RgnCanvas {
+    /// Whether the driver's answer describes the `w`×`h` ARGB4444 region recorderd made; the
+    /// canvas is written only then.
+    fn fits(&self, w: u32, h: u32) -> bool {
+        self.virt != 0
+            && self.virt.is_multiple_of(4)
+            && (self.size.w, self.size.h) == (w, h)
+            && self.pixfmt == rgn_pixfmt::ARGB4444
+            && self.stride >= w * 2
+            && self.stride <= w * 2 + 64
+            && self.stride.is_multiple_of(4)
+    }
+}
+
+/// What each canvas buffer of the performance card still lacks. Every paint is a generation
+/// with the rectangles it changed; a buffer (known by its physical address: the mapping moves
+/// between calls) gets what changed since it was last written, or everything when that is no
+/// longer known. Right for one buffer per region (what cardv's trace shows) and for more.
+#[derive(Debug, Default)]
+struct CanvasLog {
+    paints: u64,
+    log: std::collections::VecDeque<(u64, Vec<Rect>)>,
+    written: Vec<(u64, u64)>,
+}
+
+impl CanvasLog {
+    const KEEP: usize = 8;
+
+    /// A paint changed `rects`.
+    fn record(&mut self, rects: &[Rect]) {
+        self.paints += 1;
+        self.log.push_back((self.paints, rects.to_vec()));
+        while self.log.len() > Self::KEEP {
+            self.log.pop_front();
+        }
+    }
+
+    /// What buffer `phy` needs to show the newest paint (`None`: all of it).
+    fn needs(&self, phy: u64) -> Option<Vec<Rect>> {
+        let (_, last) = *self.written.iter().find(|(p, _)| *p == phy)?;
+        let oldest = self.log.front().map_or(self.paints + 1, |(g, _)| *g);
+        if last + 1 < oldest {
+            return None;
+        }
+        Some(
+            self.log
+                .iter()
+                .filter(|(g, _)| *g > last)
+                .flat_map(|(_, r)| r.iter().copied())
+                .collect(),
+        )
+    }
+
+    /// Buffer `phy` now shows the newest paint.
+    fn wrote(&mut self, phy: u64) {
+        self.written.retain(|(p, _)| *p != phy);
+        self.written.push((phy, self.paints));
+        if self.written.len() > 4 {
+            self.written.remove(0);
+        }
+    }
 }
 
 /// Where a card sits in the frame.
@@ -140,6 +231,13 @@ struct Regions {
     perf: PerfPainter,
     /// Whether the card shows (re-shown after a front resume).
     perf_on: Option<BurnIn>,
+    /// The card's region is written through its canvas: `None` until the first answer from
+    /// `MI_RGN_GetCanvasInfo` is checked, `Some(false)` after one did not fit (then
+    /// `MI_RGN_SetBitMap` as for the other cards, for the rest of the run).
+    canvas_ok: Option<bool>,
+    canvas: CanvasLog,
+    /// Time spent handing the card to MI_RGN in the last [`Regions::draw_perf`].
+    upload: Duration,
 }
 
 fn cam_index(c: Camera) -> usize {
@@ -151,6 +249,9 @@ fn cam_index(c: Camera) -> usize {
 
 impl Regions {
     fn hide(&mut self, i: usize) {
+        if i == PERF {
+            self.canvas = CanvasLog::default();
+        }
         let s = &mut self.slots[i];
         if s.size.take().is_some() {
             // SAFETY: plain calls on a region this module created and attached.
@@ -288,12 +389,18 @@ impl Regions {
         };
         // The painter is taken out for the call, so its bitmap is shown without a copy.
         let mut painter = std::mem::take(&mut self.perf);
-        let (bm, what) = painter.paint(c, burnin.background, t.scale());
+        let what = painter.paint(c, burnin.background, t.scale()).1;
+        if what != Painted::Nothing {
+            self.canvas.record(painter.dirty());
+        }
+        let bm = painter.bitmap().expect("painted");
+        let t0 = Instant::now();
         let r = if what == Painted::Nothing && self.perf_on == Some(burnin) {
             Ok(what)
         } else {
-            self.show(PERF, t, bm, burnin).map(|()| what)
+            self.show_perf(t, bm, burnin).map(|()| what)
         };
+        self.upload = t0.elapsed();
         self.perf = painter;
         if r.is_ok() {
             self.perf_on = Some(burnin);
@@ -301,16 +408,115 @@ impl Regions {
         r
     }
 
+    /// Shows the performance card: through the region's canvas, copying only what changed
+    /// (the region made exactly the card's size), or with `MI_RGN_SetBitMap` when the canvas
+    /// did not check out.
+    fn show_perf(&mut self, t: Target, bm: &Bitmap, burnin: BurnIn) -> io::Result<()> {
+        if self.canvas_ok == Some(false) || t.mirror {
+            return self.show(PERF, t, bm, burnin);
+        }
+        let s = &self.slots[PERF];
+        if s.size != Some((bm.w, bm.h))
+            || s.made_for != Some(burnin)
+            || s.dest != t.dest
+            || s.mirrored
+        {
+            self.hide(PERF);
+            self.create(PERF, t, bm.w, bm.h)?;
+            self.slots[PERF].made_for = Some(burnin);
+        }
+        if self.update_canvas(bm)? {
+            return Ok(());
+        }
+        eprintln!(
+            "recorderd: performance card: the region's canvas does not match it; \
+             MI_RGN_SetBitMap from now on"
+        );
+        self.canvas_ok = Some(false);
+        self.show(PERF, t, bm, burnin)
+    }
+
+    /// Brings the card's canvas up to `bm`; false (nothing written) when the canvas is not
+    /// what recorderd made. Every `MI_RGN_GetCanvasInfo` that succeeds is paired with one
+    /// `MI_RGN_UpdateCanvas`, and both are only called on the region while it is attached.
+    fn update_canvas(&mut self, bm: &Bitmap) -> io::Result<bool> {
+        let s = &self.slots[PERF];
+        let Some((w, h)) = s.size else {
+            return Err(io::Error::other("performance card: no region"));
+        };
+        let handle = s.handle;
+        let mut c = RgnCanvas::default();
+        // SAFETY: `c` is larger than the driver's struct; a plain call on an attached region.
+        let got = check("MI_RGN_GetCanvasInfo", unsafe {
+            (self.rgn.MI_RGN_GetCanvasInfo)(handle, &mut c)
+        });
+        if let Err(e) = got {
+            return if self.canvas_ok.is_none() {
+                eprintln!("recorderd: performance card: {e}");
+                Ok(false)
+            } else {
+                Err(e)
+            };
+        }
+        let fits = c.fits(w, h) && (bm.w, bm.h) == (w, h);
+        if fits {
+            if self.canvas_ok.is_none() {
+                eprintln!(
+                    "recorderd: performance card: drawn through its region's canvas \
+                     ({w}x{h}, stride {})",
+                    c.stride
+                );
+                self.canvas_ok = Some(true);
+            }
+            let rects = self
+                .canvas
+                .needs(c.phy)
+                .unwrap_or_else(|| vec![Rect::all(w, h)]);
+            for r in rects {
+                copy_rect(bm, r, c.virt as *mut u8, c.stride as usize);
+            }
+            self.canvas.wrote(c.phy);
+        }
+        // SAFETY: plain call, pairing the GetCanvasInfo above.
+        check("MI_RGN_UpdateCanvas", unsafe {
+            (self.rgn.MI_RGN_UpdateCanvas)(handle)
+        })?;
+        Ok(fits)
+    }
+
     /// Shows the card again after a front resume.
     fn reshow_perf(&mut self) {
         let painter = std::mem::take(&mut self.perf);
         if let (Some(b), Some(t), Some(bm)) = (self.perf_on, self.targets[0], painter.bitmap())
-            && self.show(PERF, t, bm, b).is_err()
+            && self.show_perf(t, bm, b).is_err()
         {
             self.hide(PERF);
             self.perf_on = None;
         }
         self.perf = painter;
+    }
+}
+
+/// Copies rectangle `r` of `bm` into a canvas at `dst` whose rows are `stride` bytes apart.
+/// The rectangle is clipped to the bitmap, which the caller checked is the canvas's size.
+fn copy_rect(bm: &Bitmap, r: Rect, dst: *mut u8, stride: usize) {
+    let x1 = (r.x + r.w).min(bm.w);
+    let y1 = (r.y + r.h).min(bm.h);
+    if x1 <= r.x || y1 <= r.y {
+        return;
+    }
+    let n = (x1 - r.x) as usize;
+    for y in r.y..y1 {
+        let src = &bm.px[(y * bm.w + r.x) as usize..][..n];
+        // SAFETY: the canvas holds bm.h rows of `stride` ≥ bm.w×2 bytes (RgnCanvas::fits), so
+        // row y from byte 2x on has room for n ≤ bm.w − x pixels; the source is n pixels.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                src.as_ptr().cast::<u8>(),
+                dst.add(y as usize * stride + r.x as usize * 2),
+                n * 2,
+            );
+        }
     }
 }
 
@@ -398,7 +604,8 @@ impl Mailbox {
     }
 }
 
-/// Drawing time of the performance card, logged every [`PerfStats::EVERY`].
+/// Drawing time of the performance card, logged every [`PerfStats::EVERY`]: all of it, and
+/// the part spent handing it to MI_RGN.
 #[derive(Debug, Default)]
 struct PerfStats {
     since: Option<Instant>,
@@ -406,33 +613,40 @@ struct PerfStats {
     cells: u32,
     total: Duration,
     max: Duration,
+    upload: Duration,
 }
 
 impl PerfStats {
     const EVERY: Duration = Duration::from_secs(30);
 
-    fn add(&mut self, what: Painted, took: Duration) {
-        let since = *self.since.get_or_insert_with(Instant::now);
+    /// One draw; the period starts at the first draw (not at a call that drew nothing).
+    fn add(&mut self, what: Painted, took: Duration, upload: Duration) -> Option<String> {
         match what {
             Painted::Full => self.full += 1,
             Painted::Cells(_) => self.cells += 1,
-            Painted::Nothing => return,
+            Painted::Nothing => return None,
         }
+        let since = *self.since.get_or_insert_with(Instant::now);
         self.total += took;
+        self.upload += upload;
         self.max = self.max.max(took);
-        if since.elapsed() >= Self::EVERY {
-            let n = self.full + self.cells;
-            eprintln!(
-                "recorderd: performance card: {n} draws in {:.0} s ({} whole, {} cells only), \
-                 mean {:.2} ms, max {:.2} ms",
-                since.elapsed().as_secs_f64(),
-                self.full,
-                self.cells,
-                self.total.as_secs_f64() * 1000.0 / f64::from(n.max(1)),
-                self.max.as_secs_f64() * 1000.0
-            );
-            *self = Self::default();
+        if since.elapsed() < Self::EVERY {
+            return None;
         }
+        let n = f64::from((self.full + self.cells).max(1));
+        let line = format!(
+            "recorderd: performance card: {} draws in {:.0} s ({} whole, {} cells only), \
+             mean {:.2} ms (MI_RGN {:.2} ms), max {:.2} ms",
+            self.full + self.cells,
+            since.elapsed().as_secs_f64(),
+            self.full,
+            self.cells,
+            self.total.as_secs_f64() * 1000.0 / n,
+            self.upload.as_secs_f64() * 1000.0 / n,
+            self.max.as_secs_f64() * 1000.0
+        );
+        *self = Self::default();
+        Some(line)
     }
 }
 
@@ -483,9 +697,17 @@ impl Painter {
         }
         self.perf_off_until = None;
         let t0 = Instant::now();
-        let r = self.regions.lock().expect("regions").draw_perf(card, b);
+        let (r, upload) = {
+            let mut g = self.regions.lock().expect("regions");
+            let r = g.draw_perf(card, b);
+            (r, g.upload)
+        };
         match r {
-            Ok(what) => self.stats.add(what, t0.elapsed()),
+            Ok(what) => {
+                if let Some(line) = self.stats.add(what, t0.elapsed(), upload) {
+                    eprintln!("{line}");
+                }
+            }
             Err(e) => {
                 eprintln!(
                     "recorderd: performance card: {e}; hidden for {} s",
@@ -546,6 +768,9 @@ impl Osd {
             last: None,
             perf: PerfPainter::default(),
             perf_on: None,
+            canvas_ok: None,
+            canvas: CanvasLog::default(),
+            upload: Duration::ZERO,
         }));
         let error = Arc::new(Mutex::new(None));
         let mail = Arc::new(Mailbox::default());
@@ -754,5 +979,155 @@ mod tests {
         let mut g = f(None, None);
         g.local_s = Some(1_797_197_077);
         assert_ne!(draw_key(&f(None, None)), draw_key(&g));
+    }
+
+    fn r(x: u32, y: u32, w: u32, h: u32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    /// A buffer gets everything first, then only what changed since it was last written;
+    /// a buffer that fell too far behind gets everything again.
+    #[test]
+    fn canvas_log_sends_each_buffer_what_it_lacks() {
+        let mut l = CanvasLog::default();
+        l.record(&[Rect::all(64, 8)]);
+        assert_eq!(l.needs(0xa000), None);
+        l.wrote(0xa000);
+        assert_eq!(l.needs(0xa000), Some(vec![]));
+        l.record(&[r(0, 0, 16, 8)]);
+        l.record(&[r(16, 0, 16, 8), r(32, 0, 16, 8)]);
+        assert_eq!(
+            l.needs(0xa000),
+            Some(vec![r(0, 0, 16, 8), r(16, 0, 16, 8), r(32, 0, 16, 8)])
+        );
+        // A second buffer (double buffering) starts from nothing.
+        assert_eq!(l.needs(0xb000), None);
+        l.wrote(0xb000);
+        l.record(&[r(0, 0, 16, 8)]);
+        assert_eq!(
+            l.needs(0xa000),
+            Some(vec![
+                r(0, 0, 16, 8),
+                r(16, 0, 16, 8),
+                r(32, 0, 16, 8),
+                r(0, 0, 16, 8)
+            ])
+        );
+        assert_eq!(l.needs(0xb000), Some(vec![r(0, 0, 16, 8)]));
+        l.wrote(0xa000);
+        for _ in 0..CanvasLog::KEEP {
+            l.record(&[r(0, 0, 16, 8)]);
+        }
+        assert_eq!(l.needs(0xb000), None);
+        assert_eq!(l.needs(0xa000).map(|v| v.len()), Some(CanvasLog::KEEP));
+    }
+
+    #[test]
+    fn canvas_must_be_the_region_recorderd_made() {
+        let good = RgnCanvas {
+            phy: 0xcedb000,
+            virt: 0xb5c1_d000,
+            size: RgnSize { w: 640, h: 80 },
+            stride: 1280,
+            pixfmt: rgn_pixfmt::ARGB4444,
+            spare: [0; 8],
+        };
+        assert!(good.fits(640, 80));
+        assert!(!good.fits(656, 80));
+        assert!(!good.fits(640, 82));
+        // cardv's I4 region: another format and half the stride.
+        assert!(
+            !RgnCanvas {
+                stride: 320,
+                pixfmt: 3,
+                ..good
+            }
+            .fits(640, 80)
+        );
+        assert!(!RgnCanvas { virt: 0, ..good }.fits(640, 80));
+        assert!(
+            !RgnCanvas {
+                stride: 1200,
+                ..good
+            }
+            .fits(640, 80)
+        );
+        assert!(
+            !RgnCanvas {
+                stride: 4096,
+                ..good
+            }
+            .fits(640, 80)
+        );
+        assert!(
+            RgnCanvas {
+                stride: 1344,
+                ..good
+            }
+            .fits(640, 80)
+        );
+    }
+
+    /// Copying a rectangle into a padded canvas touches only that rectangle.
+    #[test]
+    fn copy_rect_writes_only_the_rectangle() {
+        let bm = Bitmap {
+            w: 16,
+            h: 4,
+            px: (0..64).map(|i| i as u16 + 1).collect(),
+        };
+        let stride = 16 * 2 + 8;
+        let mut canvas = vec![0u8; stride * 4];
+        copy_rect(&bm, r(2, 1, 3, 2), canvas.as_mut_ptr(), stride);
+        for y in 0..4usize {
+            for x in 0..16usize {
+                let o = y * stride + x * 2;
+                let v = u16::from_ne_bytes([canvas[o], canvas[o + 1]]);
+                let inside = (2..5).contains(&x) && (1..3).contains(&y);
+                assert_eq!(v, if inside { bm.px[y * 16 + x] } else { 0 }, "{x},{y}");
+            }
+        }
+        assert!(
+            canvas
+                .chunks(stride)
+                .all(|row| row[32..].iter().all(|b| *b == 0))
+        );
+        // Clipped to the bitmap.
+        let mut canvas = vec![0u8; stride * 4];
+        copy_rect(&bm, r(14, 3, 8, 8), canvas.as_mut_ptr(), stride);
+        let written: Vec<(usize, u16)> = canvas
+            .chunks(2)
+            .enumerate()
+            .map(|(i, b)| (i, u16::from_ne_bytes([b[0], b[1]])))
+            .filter(|(_, v)| *v != 0)
+            .collect();
+        let at = |x: usize, y: usize| (y * stride) / 2 + x;
+        assert_eq!(written, vec![(at(14, 3), 63), (at(15, 3), 64)]);
+    }
+
+    #[test]
+    fn stats_period_starts_at_the_first_draw() {
+        let mut s = PerfStats::default();
+        assert_eq!(
+            s.add(Painted::Nothing, Duration::ZERO, Duration::ZERO),
+            None
+        );
+        assert!(s.since.is_none());
+        assert_eq!(
+            s.add(Painted::Full, Duration::from_millis(5), Duration::ZERO),
+            None
+        );
+        assert!(s.since.is_some());
+        s.since = Some(Instant::now() - PerfStats::EVERY);
+        let line = s
+            .add(
+                Painted::Cells(1),
+                Duration::from_millis(3),
+                Duration::from_millis(1),
+            )
+            .expect("a line");
+        assert!(line.contains("2 draws"), "{line}");
+        assert!(line.contains("(1 whole, 1 cells only)"), "{line}");
+        assert!(line.contains("mean 4.00 ms (MI_RGN 0.50 ms)"), "{line}");
     }
 }

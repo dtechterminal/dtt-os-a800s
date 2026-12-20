@@ -773,6 +773,38 @@ pub enum Painted {
     Cells(u8),
 }
 
+/// A rectangle of a bitmap, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    /// Left.
+    pub x: u32,
+    /// Top.
+    pub y: u32,
+    /// Width.
+    pub w: u32,
+    /// Height.
+    pub h: u32,
+}
+
+impl Rect {
+    /// The whole of a `w`×`h` bitmap.
+    pub fn all(w: u32, h: u32) -> Self {
+        Rect { x: 0, y: 0, w, h }
+    }
+
+    /// `x, y, w, h` clipped to a `bw`×`bh` bitmap (`None` when nothing is left).
+    fn clipped(x: i32, y: i32, w: i32, h: i32, bw: u32, bh: u32) -> Option<Self> {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(bw as i32), (y + h).min(bh as i32));
+        (x1 > x0 && y1 > y0).then(|| Rect {
+            x: x0 as u32,
+            y: y0 as u32,
+            w: (x1 - x0) as u32,
+            h: (y1 - y0) as u32,
+        })
+    }
+}
+
 /// The performance card's bitmap, kept between frames: a new state draws it whole, a new
 /// speed, timer or delta only its own cell.
 #[derive(Debug, Default)]
@@ -781,6 +813,8 @@ pub struct PerfPainter {
     fast: Option<Fast>,
     geom: Option<PerfGeom>,
     bm: Option<Bitmap>,
+    /// What the last [`PerfPainter::paint`] changed.
+    dirty: Vec<Rect>,
 }
 
 impl PerfPainter {
@@ -788,6 +822,8 @@ impl PerfPainter {
     pub fn paint(&mut self, c: &Card, bg: Background, scale: Scale) -> (&Bitmap, Painted) {
         let slow = slow_key(c, bg, scale);
         let f = fast(c);
+        let dirty = &mut self.dirty;
+        dirty.clear();
         let painted = match (&self.geom, &mut self.bm) {
             (Some(g), Some(bm)) if self.slow.as_ref() == Some(&slow) => {
                 if self.fast.as_ref() == Some(&f) {
@@ -812,6 +848,14 @@ impl PerfPainter {
                         if let (Some(cell), true) = (cell, changed) {
                             let part = perf_cell(c, g, cell, which, bg, scale);
                             blit(bm, &part, cell.x, cell.y);
+                            dirty.extend(Rect::clipped(
+                                cell.x,
+                                cell.y,
+                                part.w as i32,
+                                part.h as i32,
+                                bm.w,
+                                bm.h,
+                            ));
                             n += 1;
                         }
                     }
@@ -820,7 +864,9 @@ impl PerfPainter {
             }
             _ => {
                 let g = perf_geom(c, scale);
-                self.bm = Some(perf_full(c, &g, bg, scale));
+                let bm = perf_full(c, &g, bg, scale);
+                dirty.push(Rect::all(bm.w, bm.h));
+                self.bm = Some(bm);
                 self.geom = Some(g);
                 self.slow = Some(slow);
                 Painted::Full
@@ -828,6 +874,12 @@ impl PerfPainter {
         };
         self.fast = Some(f);
         (self.bm.as_ref().expect("bitmap"), painted)
+    }
+
+    /// The parts of the bitmap the last [`PerfPainter::paint`] changed (the whole bitmap
+    /// after a full draw, nothing when nothing changed).
+    pub fn dirty(&self) -> &[Rect] {
+        &self.dirty
     }
 
     /// The bitmap last painted.
@@ -905,7 +957,10 @@ mod tests {
                     (laps(-0.42), laps(0.07)),
                 ] {
                     let mut p = PerfPainter::default();
-                    assert_eq!(p.paint(&a, bg, scale).1, Painted::Full);
+                    let (before, what) = p.paint(&a, bg, scale);
+                    assert_eq!(what, Painted::Full);
+                    let before = before.clone();
+                    assert_eq!(p.dirty(), [Rect::all(before.w, before.h)]);
                     let (inc, what) = p.paint(&b, bg, scale);
                     assert!(matches!(what, Painted::Cells(1..=3)), "{what:?}");
                     let inc = inc.clone();
@@ -913,7 +968,28 @@ mod tests {
                     assert_eq!((inc.w, inc.h), (full.w, full.h));
                     let diff = inc.px.iter().zip(&full.px).filter(|(x, y)| x != y).count();
                     assert_eq!(diff, 0, "{bg:?} {scale:?} {}", b.timer);
+                    // Every changed pixel lies in a dirty rectangle (what the canvas copies).
+                    let Painted::Cells(n) = what else {
+                        unreachable!()
+                    };
+                    let dirty = p.dirty().to_vec();
+                    assert_eq!(dirty.len(), usize::from(n));
+                    for (i, (x, y)) in before.px.iter().zip(&inc.px).enumerate() {
+                        if x != y {
+                            let (px, py) = (i as u32 % inc.w, i as u32 / inc.w);
+                            assert!(
+                                dirty.iter().any(|r| px >= r.x
+                                    && px < r.x + r.w
+                                    && py >= r.y
+                                    && py < r.y + r.h),
+                                "{bg:?} {scale:?}: pixel {px},{py} changed outside {dirty:?}"
+                            );
+                        }
+                    }
+                    let area: u32 = dirty.iter().map(|r| r.w * r.h).sum();
+                    assert!(area < inc.w * inc.h / 2, "{area} of {}", inc.w * inc.h);
                     assert_eq!(p.paint(&b, bg, scale).1, Painted::Nothing);
+                    assert!(p.dirty().is_empty());
                 }
             }
         }

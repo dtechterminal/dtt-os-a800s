@@ -554,11 +554,21 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
   **Drawing.** The card's speed, timer and delta change at the sample rate (10 Hz, or what
   perfd's lease gives); the painter keeps the card's ARGB4444 bitmap and redraws only those
   cells (pixel-identical to a whole redraw: `perf_cells_match_a_full_draw`), the rest only when
-  the state changes. Each change is one `MI_RGN_SetBitMap` of the card. The stamp and the card
+  the state changes. The card reaches MI_RGN the way stock cardv draws its own OSD:
+  `MI_RGN_GetCanvasInfo` maps the region's buffer, recorderd copies in only the rectangles that
+  changed since that buffer (known by its physical address) was last written, and
+  `MI_RGN_UpdateCanvas` follows every successful `GetCanvasInfo`, on a region recorderd made at
+  exactly the card's size and only while it is attached. The struct layout is cardv's (checked
+  at compile time for the camera); the answer must name the region's size, ARGB4444 and a
+  stride of at least two bytes a pixel, or the card goes through `MI_RGN_SetBitMap` of the
+  whole bitmap for the rest of the run (logged once). The first image, with `SetBitMap` for
+  every change, cost about 20 ms a cells-only draw at 4K and 8 to 10 % of a core while the
+  numbers moved at 10 Hz. The stamp and the card
   share one mailbox to the `osd` thread, each slot keeping only its newest value, so neither
-  waits for or drops the other. Every 30 s the thread logs the card's draws and their mean and
-  longest time (`recorderd: performance card: …`). An RGN error on the card hides it for 10 s
-  (then it tries again) and touches nothing else; recording never waits for the card.
+  waits for or drops the other. Every 30 s the thread logs the card's draws, their mean time
+  and the part of it in MI_RGN, and the longest (`recorderd: performance card: …`); the period
+  starts at the first draw. An RGN error on the card hides it for 10 s (then it tries again)
+  and touches nothing else; recording never waits for the card.
 - **`run --no-osd`** leaves MI_RGN out entirely (no `MI_RGN_Init`, no regions), whatever the
   burn-in settings: for bench runs in a boot where cardv ran and was stopped.
 - **Never after a killed cardv in the same boot** (CAMERA-ISSUES R8): the first bench run with
