@@ -20,6 +20,7 @@ pub mod mockrec;
 pub mod pairing;
 pub mod performance;
 pub mod recorder;
+pub mod screen;
 pub mod speedcams;
 pub mod store;
 pub mod update;
@@ -137,6 +138,9 @@ pub struct V1Config {
     pub recorderd: Option<PathBuf>,
     /// The speed-camera directory ([`speedcams`]; `/data/speedcams` on the camera).
     pub speedcams_dir: PathBuf,
+    /// The camera screen's settings ([`screen`]): the shell's socket on the camera, in memory
+    /// in mock mode.
+    pub screen: screen::Link,
 }
 
 impl V1Config {
@@ -158,6 +162,11 @@ impl V1Config {
             perfd: None,
             recorderd: None,
             speedcams_dir: data_dir.join("speedcams"),
+            screen: if mock {
+                screen::Link::Memory
+            } else {
+                screen::Link::Off
+            },
             data_dir,
         }
         .without_performance()
@@ -297,6 +306,8 @@ pub struct V1 {
     pub rec: Option<recorder::Recorder>,
     /// The speed-camera list, its voice pack and settings (§18).
     pub speedcams: speedcams::Speedcams,
+    /// The camera screen's settings, owned by the shell ([`screen`]).
+    pub screen: screen::Screen,
     inner: Mutex<Inner>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// Downloads being sent (API.md §8.4: at most 2).
@@ -373,6 +384,7 @@ impl V1 {
             voice,
             rec,
             speedcams: speedcams::Speedcams::new(cfg.speedcams_dir.clone()),
+            screen: screen::Screen::new(cfg.screen.clone()),
             inner: Mutex::new(Inner {
                 verifier: Verifier::new(keys, random_id()),
                 pairing,

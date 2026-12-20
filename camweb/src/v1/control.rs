@@ -212,6 +212,7 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
     if let Some(r) = recorder::of(s) {
         // recorderd's own settings (its burn-in replaces the clip watermark), plus camweb's.
         let (mut schema, mut values) = recorder::settings_get(r)?;
+        s.v1.screen.add_to(&mut schema, &mut values);
         schema.push(web_on_home_wifi_schema());
         let web = s.v1.lock().prefs.web_on_home_wifi;
         values.insert(
@@ -232,6 +233,7 @@ pub fn settings(s: &AppState, _: &Req) -> HResult {
             values.insert(st.prop.into(), v.clone().into());
         }
     }
+    s.v1.screen.add_to(&mut schema, &mut values);
     schema.push(web_on_home_wifi_schema());
     let web = s.v1.lock().prefs.web_on_home_wifi;
     values.insert(
@@ -292,7 +294,10 @@ fn patch_recorderd(
         }
     };
     // Speed-camera settings stay with camweb (speedcamd reads them): checked before anything
-    // goes to recorderd, applied after it took its part.
+    // goes to recorderd, applied after it took its part. The camera screen's go to the shell:
+    // checked here too (and that it answers), applied last.
+    let mut errors = Vec::new();
+    let screen_plan = s.v1.screen.take(&mut values, &mut errors);
     let mut sc_plan: Vec<(&str, String)> = Vec::new();
     if s.v1.has("speedcams") {
         let ids: Vec<String> = values
@@ -300,7 +305,6 @@ fn patch_recorderd(
             .filter(|k| speedcams::is_setting(k))
             .cloned()
             .collect();
-        let mut errors = Vec::new();
         for id in ids {
             let v = values.remove(&id).unwrap_or(Value::Null);
             match v.as_str().map(|val| (val, speedcams::validate(&id, val))) {
@@ -313,15 +317,16 @@ fn patch_recorderd(
                 ),
             }
         }
-        if !errors.is_empty() {
-            return Err(ApiError::new(
-                400,
-                "invalid_value",
-                "invalid settings; nothing was applied",
-            )
-            .details(json!({ "errors": errors })));
-        }
     }
+    if !errors.is_empty() {
+        return Err(ApiError::new(
+            400,
+            "invalid_value",
+            "invalid settings; nothing was applied",
+        )
+        .details(json!({ "errors": errors })));
+    }
+    s.v1.screen.ready(&screen_plan)?;
     let mut applied = Map::new();
     if !values.is_empty() {
         let who = match req.ctx.kid() {
@@ -345,6 +350,7 @@ fn patch_recorderd(
         s.v1.save_prefs();
         applied.insert(WEB_ON_HOME_WIFI.into(), "live".into());
     }
+    s.v1.screen.apply(&screen_plan, &mut applied)?;
     ok(&json!({ "applied": applied }))
 }
 
@@ -356,11 +362,14 @@ struct PatchReq {
 /// `PATCH /api/v1/settings {"values": {...}}`: validated as a whole, then applied.
 pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
     s.v1.need("settings")?;
-    let b: PatchReq = parse_body(&req.body)?;
+    let mut b: PatchReq = parse_body(&req.body)?;
     if let Some(r) = recorder::of(s) {
         return patch_recorderd(s, r, req, b.values);
     }
     let mut errors = Vec::new();
+    // The camera screen's settings go to the shell (applied first: it is the part that may
+    // not answer, and everything is validated by then).
+    let screen_plan = s.v1.screen.take(&mut b.values, &mut errors);
     let mut plan: Vec<(&str, String)> = Vec::new();
     let mut sc_plan: Vec<(&str, String)> = Vec::new();
     let mut unknown = false;
@@ -418,6 +427,8 @@ pub fn patch_settings(s: &AppState, req: &Req) -> HResult {
         );
     }
     let mut applied = Map::new();
+    s.v1.screen.ready(&screen_plan)?;
+    s.v1.screen.apply(&screen_plan, &mut applied)?;
     if !sc_plan.is_empty() {
         speedcams::apply(&s.v1, &sc_plan)
             .map_err(|e| super::http::internal(format!("speedcam settings: {e}")))?;

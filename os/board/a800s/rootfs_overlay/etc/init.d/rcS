@@ -37,7 +37,7 @@ step mount -t tmpfs -o mode=0755,nosuid,nodev,size=8m tmpfs /run
 step mount -t tmpfs -o mode=1777,nosuid,nodev,size=16m tmpfs /tmp
 # /var/lock is a link to /run/lock; it can only be made once /run is mounted.
 step mkdir -p /run/lock
-# Control sockets (supervisor, updater, camweb): services in dtt-ctl create their
+# Control sockets (supervisor, updater, camweb, shell): services in dtt-ctl create their
 # own; the sticky bit stops one from removing another's.
 step mkdir -p /run/dtt && step chown root:dtt-ctl /run/dtt && step chmod 1775 /run/dtt
 # The updater's own: the fw_printenv/fw_setenv lock and script (updater/src/env.rs).

@@ -74,4 +74,4 @@ else
 fi
 
 echo "ui: DTT OS shell is the screen UI"
-exec /usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl
+exec /usr/bin/shell run --camweb-ctl /run/dtt/camweb.ctl --socket /run/dtt/shell.sock

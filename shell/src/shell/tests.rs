@@ -2,6 +2,7 @@ use super::*;
 use crate::dots::{self, Cam};
 use crate::gfx::PixelFormat;
 use crate::gfx::Rgba;
+use crate::model::DrivingKeys;
 use crate::sim::{Sim, Step};
 use crate::widget::Kind;
 
@@ -737,4 +738,203 @@ fn menus_use_recorderds_ids_in_a_switch_boot() {
             .any(|c| cardv_ids.iter().any(|id| c.contains(id))),
         "no cardv ids"
     );
+}
+
+/// The speed-camera badge's hazard field, if it shows.
+fn badge_rect(s: &Sim) -> Option<Rect> {
+    let w = s.shell.build().0;
+    w.iter()
+        .find(|w| {
+            matches!(
+                w.kind,
+                Kind::Icon {
+                    icon: crate::assets::Icon::SpeedCamera,
+                    ..
+                }
+            )
+        })
+        .and_then(|icon| {
+            w.iter()
+                .filter(|f| {
+                    let (r, i) = (f.rect, icon.rect);
+                    matches!(f.kind, Kind::Fill { color, .. } if color == dots::HAZARD)
+                        && r.x <= i.x
+                        && r.y <= i.y
+                        && r.x + r.w >= i.x + i.w
+                        && r.y + r.h >= i.y + i.h
+                })
+                .map(|f| f.rect)
+                .next()
+        })
+}
+
+/// Nothing but the key row reaches into it (`dots::KEYS_Y` down): the key words are there,
+/// every other run ends at its baseline above it (capitals and figures only: no descenders),
+/// every fill and icon is wholly above it or wholly part of the row.
+fn clear_of_keys(s: &Sim) {
+    for w in s.shell.build().0 {
+        match &w.kind {
+            Kind::Run { text, baseline, .. } => {
+                if text == "SAVE" || text == "this moment" {
+                    assert!(w.rect.y >= dots::KEYS_Y, "{text} at {:?}", w.rect);
+                } else {
+                    assert!(
+                        *baseline <= dots::KEYS_Y,
+                        "{text} at {baseline} reaches the keys"
+                    );
+                }
+            }
+            _ => assert!(
+                w.rect.y + w.rect.h <= dots::KEYS_Y || w.rect.y >= dots::KEYS_Y,
+                "{:?} at {:?} straddles the key row",
+                w.kind,
+                w.rect
+            ),
+        }
+    }
+}
+
+/// `driving_keys: shown` (the app's "Buttons while driving"): the key row on every driving
+/// view, each key SAVE because every key saves while moving; the rear picture and the badge
+/// above it; Stopped is unchanged.
+#[test]
+fn driving_keys_shown_while_moving() {
+    for view in [DrivingView::Live, DrivingView::Clock, DrivingView::Speed] {
+        let st = Settings {
+            driving_view: view,
+            driving_keys: DrivingKeys::Shown,
+            ..Settings::default()
+        };
+        let mut s = Sim::new(PixelFormat::Argb4444, st);
+        recording(&mut s, "ok", 20.0);
+        assert_eq!(s.shell.mode(), Mode::Moving);
+        let saves = texts(&s).iter().filter(|t| *t == "SAVE").count();
+        assert_eq!(saves, 4, "{view:?}: {:?}", texts(&s));
+        assert!(!has(&s, "MENU") && !has(&s, "PHOTO"), "{view:?}");
+        clear_of_keys(&s);
+        if view == DrivingView::Live {
+            // The rear picture goes above the key row, as when stopped.
+            assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRearHigh);
+            const { assert!(dots::REAR_INSET_STOPPED.y + dots::REAR_INSET_STOPPED.h <= dots::KEYS_Y) };
+            // The see-through band behind the keys.
+            assert!(
+                s.shell
+                    .build()
+                    .0
+                    .iter()
+                    .any(|w| w.rect == Rect::new(0, dots::KEYS_Y, W, H - dots::KEYS_Y))
+            );
+        } else {
+            assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+        }
+        // A camera ahead: in Live view the badge goes above the keys, left of the rear
+        // picture; in Clock and Speed it takes the key row's place.
+        status(
+            &mut s,
+            json!({"speedcam": {"enabled": true, "cameras": 1, "voice": "pack", "gps": "fix",
+                "alert": {"distance_m": 350, "type": "speed_fixed", "limit_kmh": 60}}}),
+        );
+        let b = badge_rect(&s).expect("badge");
+        if view == DrivingView::Live {
+            assert_eq!(b.y, dots::BADGE_OVER_KEYS_Y, "{view:?}");
+            assert!(b.y + b.h < dots::KEYS_Y);
+            assert!(b.x + b.w < dots::REAR_INSET_STOPPED.x);
+            assert_eq!(texts(&s).iter().filter(|t| *t == "SAVE").count(), 4);
+            clear_of_keys(&s);
+        } else {
+            assert!(!has(&s, "SAVE"), "{view:?}: {:?}", texts(&s));
+            assert!(b.y > dots::KEYS_Y, "{view:?}: {b:?}");
+        }
+        // Every key still saves the moment.
+        press(&mut s, Key::K1);
+        assert!(sent(&s, "Recorderd mark"), "{view:?}");
+    }
+    // The note moves above the keys: Clock under the clock, Speed into the band.
+    for view in [DrivingView::Clock, DrivingView::Speed] {
+        let st = Settings {
+            driving_view: view,
+            driving_keys: DrivingKeys::Shown,
+            ..Settings::default()
+        };
+        let mut s = Sim::new(PixelFormat::Argb4444, st);
+        recording(&mut s, "absent", 20.0);
+        assert!(has(&s, "REAR CAMERA NOT RECORDING"), "{view:?}");
+        clear_of_keys(&s);
+    }
+    // Stopped: Photo · Save · Mic · Menu as ever.
+    let st = Settings {
+        driving_keys: DrivingKeys::Shown,
+        ..Settings::default()
+    };
+    let mut s = Sim::new(PixelFormat::Argb4444, st);
+    recording(&mut s, "ok", 0.0);
+    s.advance(s.t + 11_000);
+    assert_eq!(s.shell.mode(), Mode::Stopped);
+    for w in ["PHOTO", "SAVE", "MIC", "MENU"] {
+        assert!(has(&s, w), "{w}");
+    }
+}
+
+/// The shell socket (`remote.rs`): camweb reads and changes the display settings; the shell
+/// validates, writes `/data/shell.json` and redraws at once.
+#[test]
+fn shell_socket_settings() {
+    let dir = std::env::temp_dir().join(format!("shell-socket-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("shell.json");
+    let _ = std::fs::remove_file(&file);
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    s.shell.settings_path = Some(file.clone());
+    recording(&mut s, "ok", 20.0);
+    let t = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX,
+    };
+    assert_eq!(
+        s.shell.on_ctl("settings", t),
+        json!({"ok": true, "values": {"driving_view": "live", "driving_keys": "hidden"}})
+    );
+    assert!(!has(&s, "SAVE"));
+    assert_eq!(
+        s.shell.on_ctl("setting driving_keys shown", t),
+        json!({"ok": true})
+    );
+    // On screen at once, and in the file.
+    assert_eq!(texts(&s).iter().filter(|t| *t == "SAVE").count(), 4);
+    assert_eq!(s.fakes.borrow().video, VideoLayout::FrontRearHigh);
+    assert_eq!(Settings::load(&file).driving_keys, DrivingKeys::Shown);
+    assert_eq!(
+        s.shell.on_ctl("setting driving_view clock", t),
+        json!({"ok": true})
+    );
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+    let saved = Settings::load(&file);
+    assert_eq!(
+        (saved.driving_view, saved.driving_keys),
+        (DrivingView::Clock, DrivingKeys::Shown)
+    );
+    // Errors change nothing.
+    for (line, code) in [
+        ("setting driving_keys maybe", "invalid_value"),
+        ("setting driving_view full", "invalid_value"),
+        ("setting driving_view Live", "invalid_value"),
+        ("setting keymap []", "unknown_setting"),
+        ("setting driving_keys", "unknown_command"),
+        ("reboot", "unknown_command"),
+    ] {
+        let r = s.shell.on_ctl(line, t);
+        assert_eq!(
+            (r["ok"].clone(), r["error"].clone()),
+            (json!(false), json!(code)),
+            "{line}"
+        );
+    }
+    assert_eq!(Settings::load(&file), s.shell.settings);
+    assert_eq!(s.shell.settings.driving_view, DrivingView::Clock);
+    // A setting that cannot be saved is not applied.
+    s.shell.settings_path = Some(dir.join("missing").join("shell.json"));
+    let r = s.shell.on_ctl("setting driving_keys hidden", t);
+    assert_eq!(r["error"], "internal");
+    assert_eq!(s.shell.settings.driving_keys, DrivingKeys::Shown);
+    let _ = std::fs::remove_dir_all(&dir);
 }

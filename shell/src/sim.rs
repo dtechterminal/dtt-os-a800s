@@ -451,6 +451,8 @@ pub enum Step {
     Service(Service, bool),
     /// Show the boot screen, as the camera does at start.
     Boot,
+    /// A line on the shell socket, as camweb sends it for the app (`setting driving_keys shown`).
+    ShellCtl(String),
 }
 
 /// Parses a script: `at <ms> <step> [args]`, `#` comments. See README "Simulator".
@@ -495,6 +497,7 @@ pub fn parse_script(text: &str) -> Result<Vec<(u64, Step)>, String> {
             "phone-fail" => Step::PhoneFail,
             "snap" => Step::Snap(rest.to_string()),
             "boot" => Step::Boot,
+            "shell-ctl" => Step::ShellCtl(rest.to_string()),
             "down" | "up" => {
                 let s = match rest {
                     "camweb" => Service::Camweb,
@@ -612,6 +615,12 @@ impl Sim {
             Step::PhoneFail => self.fakes.borrow_mut().phone_fail(),
             Step::Snap(_) => {}
             Step::Boot => self.shell.show_boot(now),
+            Step::ShellCtl(line) => {
+                let reply = self.shell.on_ctl(line, now);
+                if reply["ok"] != true {
+                    eprintln!("shell-ctl {line}: {reply}");
+                }
+            }
             Step::Service(svc, down) => {
                 let mut f = self.fakes.borrow_mut();
                 f.down.retain(|x| x != svc);

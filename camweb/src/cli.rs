@@ -56,6 +56,9 @@ pub struct Config {
     pub supervisor_socket: String,
     /// The speed-camera directory ("" = /data/speedcams, <data>/speedcams with -mock).
     pub speedcams_dir: String,
+    /// The shell's socket for the camera screen's settings ("" = /run/dtt/shell.sock on the
+    /// camera, in memory with -mock; "none" = not offered).
+    pub shell_socket: String,
 }
 
 impl Default for Config {
@@ -88,12 +91,13 @@ impl Default for Config {
             perfd_on_demand: false,
             supervisor_socket: String::new(),
             speedcams_dir: String::new(),
+            shell_socket: String::new(),
         }
     }
 }
 
 /// (name, type, usage, default shown in usage).
-const FLAGS: [(&str, &str, &str, &str); 27] = [
+const FLAGS: [(&str, &str, &str, &str); 28] = [
     (
         "ctl",
         "string",
@@ -218,6 +222,12 @@ const FLAGS: [(&str, &str, &str, &str); 27] = [
         "true",
     ),
     ("sd", "string", "SD card mount point", "\"/mnt/mmc\""),
+    (
+        "shell-socket",
+        "string",
+        "the shell's socket for the camera screen settings driving_view and driving_keys (default /run/dtt/shell.sock; in memory with -mock; none = not offered)",
+        "",
+    ),
     (
         "speedcams-dir",
         "string",
@@ -362,6 +372,7 @@ pub fn parse(args: &[String]) -> Result<Config, CliError> {
             }
             "supervisor-socket" => c.supervisor_socket = value.clone(),
             "speedcams-dir" => c.speedcams_dir = value.clone(),
+            "shell-socket" => c.shell_socket = value.clone(),
             "mock-phase1" => {
                 c.mock_phase1 = parse_bool(&value).ok_or_else(|| invalid("parse error"))?
             }

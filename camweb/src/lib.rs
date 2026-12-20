@@ -90,6 +90,12 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         ("", false) => PathBuf::from(v1::speedcams::DEFAULT_DIR),
         (p, _) => PathBuf::from(p),
     };
+    v.screen = match (cfg.shell_socket.as_str(), cfg.mock) {
+        ("none", _) => v1::screen::Link::Off,
+        ("", true) => v1::screen::Link::Memory,
+        ("", false) => v1::screen::Link::Socket(PathBuf::from(v1::screen::SHELL_SOCKET)),
+        (p, _) => v1::screen::Link::Socket(PathBuf::from(p)),
+    };
     v.netd_socket = match (cfg.netd_socket.as_str(), cfg.mock) {
         (_, true) | ("none", _) => None,
         ("", false) => Some(PathBuf::from(hotspot::NETD_SOCKET)),

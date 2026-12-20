@@ -909,6 +909,10 @@ Where a later decision differs from a board, the decision wins:
   event*.
 - **Settings** is built from the camera's settings schema, so it has rows the board doesn't (and
   heat copy from the camera, D18: the rear camera never turns off), plus *This phone* and *Device*.
+  The camera's screen comes the same way, with no code of its own here: group *Camera screen*,
+  *Screen while driving* (Live, Speed, Clock, Off; a list) and *Buttons while driving* (Hidden ·
+  Shown, a segmented choice; owner 20 Dec 2026), both live; camweb hands them to the camera's
+  screen (API.md §10.1). The simulated camera has both, with its own screen timeout in the group.
 - **Widget** is 2×2: recording, storage and heat when connected, last seen and Connect when not. It
   uses the launcher's font and follows the phone's dark or light mode.
 

@@ -644,6 +644,9 @@ pub struct LiveView {
     pub speed: Option<(String, String)>,
     /// The rear picture is in the corner (the video layer said so).
     pub rear: bool,
+    /// The key row (`driving_keys` shown): on a see-through band as on the Stopped screen, and
+    /// the rear picture above it (`REAR_INSET_STOPPED`) instead of in the low corner.
+    pub keys: Option<Keys>,
 }
 
 /// The frame and label of the rear picture: the picture itself is on the video layer.
@@ -673,10 +676,25 @@ pub fn live_view(v: &LiveView) -> Vec<Widget> {
         &Band::new(&v.clock, v.cams, BandGround::See).right(right),
     );
     if v.rear {
-        rear_frame(&mut out, REAR_INSET);
+        let inset = if v.keys.is_some() {
+            REAR_INSET_STOPPED
+        } else {
+            REAR_INSET
+        };
+        rear_frame(&mut out, inset);
+    }
+    if let Some(k) = &v.keys {
+        rect(&mut out, Rect::new(0, KEYS_Y, W, H - KEYS_Y), SEE);
+        keys(&mut out, k, KeysGround::Video);
     }
     out
 }
+
+/// Top of the speed-camera badge when the key row shows on a driving view: 12 pixels above it.
+pub const BADGE_OVER_KEYS_Y: i32 = KEYS_Y - 12 - BADGE_H;
+
+/// How far the Clock and Speed views move up when the key row shows under them.
+const RAISED_BY_KEYS: f32 = 24.0;
 
 /// Speed view (`Dots-DriveSpeed`).
 #[derive(Clone, Debug, PartialEq)]
@@ -691,33 +709,53 @@ pub struct SpeedView {
     pub unit: String,
     /// A line under the speed when a camera is not recording or is lowered (as the Clock view).
     pub note: Option<(String, Rgba)>,
+    /// The key row (`driving_keys` shown): the speed moves up 24 pixels and the note goes to
+    /// the band's right, the only place left for it.
+    pub keys: Option<Keys>,
 }
 
 /// Speed view.
 pub fn speed_view(v: &SpeedView) -> Vec<Widget> {
     let mut out = Vec::new();
-    band(&mut out, &Band::new(&v.clock, v.cams, BandGround::Plain));
+    let mut b = Band::new(&v.clock, v.cams, BandGround::Plain);
+    if v.keys.is_some()
+        && let Some((n, c)) = &v.note
+    {
+        b = b.right(Right::Small(n.clone(), *c));
+    }
+    band(&mut out, &b);
     if let Some(s) = &v.speed {
         // Centred group, baseline-aligned: the number (line box 400 at top 62), 28, the unit.
         let nw = width_f(Font::Speed400, s);
         let uw = width_f(Font::Caps34, &v.unit);
         let x = (W as f32 - (nw + 28.0 + uw)) / 2.0;
-        let base = baseline(Font::Speed400, 62.0);
+        let top = if v.keys.is_some() {
+            62.0 - RAISED_BY_KEYS
+        } else {
+            62.0
+        };
+        let base = baseline(Font::Speed400, top);
         run_at(&mut out, Font::Speed400, x, base, s, WORDS);
         run_at(&mut out, Font::Caps34, x + nw + 28.0, base, &v.unit, QUIET);
     }
-    if let Some((n, c)) = &v.note {
-        note(&mut out, n, *c);
+    match (&v.keys, &v.note) {
+        (Some(k), _) => keys(&mut out, k, KeysGround::Black),
+        (None, Some((n, c))) => note(&mut out, n, *c),
+        (None, None) => {}
     }
     out
 }
 
 /// The centred note in capitals near the bottom of the Clock and Speed views.
 fn note(out: &mut Vec<Widget>, s: &str, c: Rgba) {
+    note_at(out, s, c, 426.0);
+}
+
+fn note_at(out: &mut Vec<Widget>, s: &str, c: Rgba, top: f32) {
     let s = fit(Font::Caps26, s, W - 2 * MARGIN);
     let w = width_f(Font::Caps26, &s);
     // CSS centres the box, whose width includes the trailing letter spacing.
-    run(out, Font::Caps26, (W as f32 - w) / 2.0, 426.0, &s, c);
+    run(out, Font::Caps26, (W as f32 - w) / 2.0, top, &s, c);
 }
 
 /// Clock view (`Dots-Moving`, `Dots-MovingNight`): the time with the two dots as its colon.
@@ -732,13 +770,20 @@ pub struct ClockView {
     /// The note under the clock (`REAR CAMERA NOT RECORDING`), in hazard yellow when something
     /// stopped, heat amber when lowered.
     pub note: Option<(String, Rgba)>,
+    /// The key row (`driving_keys` shown): the clock moves up 24 pixels and the note sits
+    /// between it and the keys.
+    pub keys: Option<Keys>,
 }
 
 /// Clock view.
 pub fn clock_view(v: &ClockView) -> Vec<Widget> {
     let mut out = Vec::new();
     let digits = if v.night { NIGHT } else { QUIET };
-    let top = 86.0;
+    let top = if v.keys.is_some() {
+        86.0 - RAISED_BY_KEYS
+    } else {
+        86.0
+    };
     let dot_top = (top + (300.0 - 176.0) / 2.0) as i32;
     match &v.clock {
         Some((hh, mm)) => {
@@ -757,8 +802,15 @@ pub fn clock_view(v: &ClockView) -> Vec<Widget> {
             dot(&mut out, dx, dot_top + 120, 56, 7, v.cams[1]);
         }
     }
-    if let Some((n, c)) = &v.note {
-        note(&mut out, n, *c);
+    match (&v.keys, &v.note) {
+        // Digits end 24 pixels higher (about y 316); the note's capitals at 343 to 362, 30
+        // pixels above the key row.
+        (Some(_), Some((n, c))) => note_at(&mut out, n, *c, 340.0),
+        (None, Some((n, c))) => note(&mut out, n, *c),
+        _ => {}
+    }
+    if let Some(k) = &v.keys {
+        keys(&mut out, k, KeysGround::Black);
     }
     out
 }
