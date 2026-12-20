@@ -9,6 +9,8 @@
 # --sd DIR: where to record; else `sd=` in /data/recorder (the recorder switch file); else the
 # card root. Only /mnt/mmc or a directory under it. Lab rule (CAMERA-ISSUES R12): on a card
 # that holds the owner's footage, set sd=/mnt/mmc/dtt-test/<run> until the owner says otherwise.
+# `sd_quota_mb=N` in /data/recorder (lab): recorderd loops within N MB under that folder
+# (`--sd-quota-mb`), so a test run stays small. Digits only; anything else is ignored.
 # --card-bin PATH: run that recorderd from the card instead of the image's, copied to RAM first
 # so the card can go away under it (dtt-lab-recorderd).
 #
@@ -67,6 +69,14 @@ echo "recorderd: $(md5sum "$BIN" | cut -d' ' -f1) ${CARD_BIN:-$BIN}"
 if [ -z "$SD" ] && [ -f "$SWITCH" ]; then
 	SD=$(sed -n 's/^[ \t]*sd[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
 fi
+QUOTA=
+if [ -f "$SWITCH" ]; then
+	QUOTA=$(sed -n 's/^[ \t]*sd_quota_mb[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+	case $QUOTA in
+	'' | *[!0-9]*) QUOTA= ;;
+	*) echo "recorderd: sd quota ${QUOTA} MB" ;;
+	esac
+fi
 case "${SD:-/mnt/mmc}" in
 *..*) echo "recorderd: sd=$SD has '..'; recording into /mnt/mmc"; SD=/mnt/mmc ;;
 /mnt/mmc | /mnt/mmc/*) SD=${SD:-/mnt/mmc} ;;
@@ -85,4 +95,5 @@ echo "recorderd: recording into $SD"
 # "recorderd audio socket").
 exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl \
 	--powerd /tmp/powerd.sock --display --ready-file /tmp/recorderd_rec \
-	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio
+	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio \
+	${QUOTA:+--sd-quota-mb "$QUOTA"}
