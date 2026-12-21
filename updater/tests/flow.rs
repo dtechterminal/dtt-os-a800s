@@ -706,6 +706,44 @@ fn sd_install_drops_the_pending_install_and_slot_a_overrides() {
     assert!(booted.bootargs.contains("dtt.slot=b"));
 }
 
+/// Overrides the updater cannot remove (a file in place of the directory stands in for a
+/// root-owned /pkg, which a test run as root could clear): a slot install stops before the
+/// erase, but an SD install seen at boot is still recorded.
+#[test]
+fn overrides_that_cannot_be_cleared_stop_an_install_before_the_erase() {
+    let key = test_key(1);
+    let mut cam = armed_cam("pkg-stuck", &key, &image(1, 300_000));
+    for s in ["a", "b"] {
+        std::fs::create_dir_all(cam.dir.join("pkg").join(s)).unwrap();
+        std::fs::write(cam.dir.join("pkg").join(s).join("bin"), "x").unwrap();
+    }
+    // Records the PackTime first, so the next one counts as an SD install.
+    cam.updater().boot_check().unwrap();
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[slot_part(image(2, 200_000))]);
+    let e = inst(&mut cam, &key, &m, &p).unwrap_err();
+    assert_eq!(e.code, Code::Io, "{}", e.message);
+    assert!(e.message.contains("pkg/b/bin"), "{}", e.message);
+    assert!(cam.flash.writes.is_empty(), "nothing erased");
+    assert_eq!(cam.env.writes, 0);
+    assert!(cam.state.load().unwrap().pending.is_none());
+
+    sd_install(&mut cam, &image(3, 280_000), "20261220090000");
+    assert_eq!(
+        cam.updater().boot_check().unwrap(),
+        BootReport::SdInstall { armed: true }
+    );
+    assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+
+    // The image gives /pkg to the updater, which is not root.
+    let rcs = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../os/board/a800s/rootfs_overlay/etc/init.d/rcS"
+    );
+    let rcs = std::fs::read_to_string(rcs).unwrap();
+    let own = rcs.find("chown -Rh updater:updater /pkg").unwrap();
+    assert!(own > rcs.find("mount -o bind /run/dtt-vol/pkg /pkg").unwrap());
+}
+
 /// A state written before `packtime` existed is only stamped, never reset.
 #[test]
 fn first_boot_check_only_records_packtime() {

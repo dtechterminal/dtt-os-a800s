@@ -90,6 +90,10 @@ if step mount -t ubifs -o nosuid,nodev,noexec ubi0:dtt /run/dtt-vol; then
 		|| say "/data not mounted"
 	step mount -o bind /run/dtt-vol/pkg /pkg && step mount -o remount,bind,nosuid,nodev,exec /pkg \
 		|| say "/pkg not mounted"
+	# The updater (its own user) installs overrides here and clears them when their slot gets
+	# a new image. -R: also what root put there in a lab session, else that lab camweb would
+	# outlive the update. -h: never through a link to something else.
+	step chown -Rh updater:updater /pkg && step chmod 0755 /pkg || say "/pkg not the updater's"
 	step umount /run/dtt-vol && step rmdir /run/dtt-vol
 else
 	say "UBI volume dtt not mounted"

@@ -215,6 +215,17 @@ impl Updater<'_> {
         self.layout.pkg.dir.join(slot.letter()).join("bin")
     }
 
+    /// Removes the service overrides of `slot`; none there is fine.
+    fn clear_overrides(&self, slot: Slot) -> Result<()> {
+        let dir = self.pkg_bin_dir(slot);
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                err(Code::Io, format!("clear {}: {e}", dir.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The binary the supervisor runs for `name` in `slot`: the override if one is
     /// installed, else the image's own.
     pub fn service_binary(&self, name: &str, slot: Slot) -> PathBuf {
@@ -305,8 +316,9 @@ impl Updater<'_> {
         if len > cfg.max_bytes || len > info.size {
             return err(Code::NoSpace, "slot image too large");
         }
-        // Overrides installed for the old content of this slot must not apply to the new image.
-        let _ = std::fs::remove_dir_all(self.pkg_bin_dir(target));
+        // Overrides installed for the old content of this slot must not apply to the new image:
+        // one that cannot be removed stops the install here, before the slot is erased.
+        self.clear_overrides(target)?;
         self.flash.write_image(&part, &mut &content[..], len)?;
         let mut back = Vec::with_capacity(content.len());
         self.flash.read_image(&info, len, &mut back)?;
@@ -441,7 +453,10 @@ impl Updater<'_> {
             st.version.clear();
             st.last_error = None;
             st.services.retain(|_, r| r.slot != Slot::A.letter());
-            let _ = std::fs::remove_dir_all(self.pkg_bin_dir(Slot::A));
+            // Only logged: failing here would also keep a trial from being confirmed.
+            if let Err(e) = self.clear_overrides(Slot::A) {
+                eprintln!("dtt-updater: {}", e.message);
+            }
         }
         st.packtime = packtime;
         self.state.save(st)?;
