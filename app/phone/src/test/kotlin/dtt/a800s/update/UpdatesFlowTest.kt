@@ -443,6 +443,16 @@ class UpdatesFlowTest {
         assertTrue(r.gh.opens.isEmpty())
     }
 
+    /** "Install now" restarts the camera: not from a locked phone. The JVM can't build a notification, so the source is checked. */
+    @Test
+    fun installNowOnTheNotificationNeedsTheUnlock() {
+        val src = File("src/main/kotlin")
+            .resolve("dtt/a800s/update/UpdateNotifications.kt").readText()
+        val actions = Regex("addAction\\((\\w+)").findAll(src).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("installNow"), actions)
+        assertTrue(Regex("val installNow = NotificationCompat\\.Action\\.Builder\\([^\n]*install\\)\\s*\\.setAuthenticationRequired\\(true\\)").containsMatchIn(src))
+    }
+
     // ---------------- the install state machine ----------------
 
     @Test
