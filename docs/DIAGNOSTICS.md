@@ -144,10 +144,12 @@ cargo run -p diagbundle -- unpack dtt-report-20261220-081000.zip /tmp/report
 cargo run -p diagbundle -- check dtt-report-20261220-081000.zip
 ```
 
-`summary` prints the versions, temperatures, card, services that restarted, per-log line
+`summary` prints the report's title, description and versions as the app wrote them,
+the camera's versions, temperatures, card, services that restarted, per-log line
 counts, the interesting lines and the last lines of each log; `unpack` extracts with safe paths; `check` exits 1 and names the
 lines if the current redaction rules would still change something (a leak, or a report made
-with older rules).
+with older rules). A zip from an issue is not trusted: control characters in it are printed as
+escapes (`\u{1b}`), so a log line can not drive the terminal.
 
 ## Trying it on a camera
 
