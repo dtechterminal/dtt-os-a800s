@@ -150,15 +150,16 @@ impl Device for RealDevice {
     }
 
     /// Through the supervisor (`reboot`, granted to camweb in services.toml), which stops the
-    /// recorder cleanly first. camweb's user may not signal init, so busybox `reboot` works
-    /// only where camweb runs as root without a supervisor (started from the card on stock
-    /// firmware); its exit status says so.
+    /// recorder cleanly first; init syncs after that (inittab). No sync here before asking: a
+    /// hung card would keep the request from ever being sent. camweb's user may not signal
+    /// init, so busybox `reboot` works only where camweb runs as root without a supervisor
+    /// (started from the card on stock firmware); its exit status says so.
     fn reboot(&self) -> DevResult<()> {
-        sync();
         if self.supervisor.exists() {
             return ask_supervisor(&self.supervisor, "{\"op\":\"reboot\"}\n")
                 .map_err(|e| e.to_string());
         }
+        sync();
         match Command::new("reboot").stdin(Stdio::null()).status() {
             Ok(st) if st.success() => Ok(()),
             Ok(st) => Err(format!("reboot: {}", exit_text(st))),
