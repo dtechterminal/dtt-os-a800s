@@ -1396,3 +1396,56 @@ fn speedcamd_runs_unprivileged_in_both_boot_types() {
         rcs.contains("chown -R camweb:speedcam /data/speedcams && step chmod 2750 /data/speedcams")
     );
 }
+
+/// dtt-watermark (root) with files camweb left in place of its settings: cardv still starts, with
+/// the default watermark and UTC. The good files still count.
+#[test]
+fn cardv_start_does_not_wait_for_planted_files() {
+    let script = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../os/board/a800s/rootfs_overlay/usr/sbin/dtt-watermark"
+    ))
+    .unwrap();
+    let d = std::env::temp_dir().join(format!("dtt-wm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    let script = script
+        .replace("/data/camweb", d.join("data").to_str().unwrap())
+        .replace("/run/dtt", d.join("run").to_str().unwrap());
+    let (mark, zone) = (d.join("data/watermark"), d.join("data/utc_offset_s"));
+    let run = || {
+        use std::io::Read;
+        let mut c = std::process::Command::new("sh")
+            .args(["-c", &script, "sh", "sh", "-c", "echo \"$TZ\""])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if c.try_wait().unwrap().is_some() {
+                let mut tz = String::new();
+                c.stdout.take().unwrap().read_to_string(&mut tz).unwrap();
+                let set = std::fs::read_link(d.join("run/watermark")).unwrap();
+                return (tz.trim().to_string(), set.ends_with("off"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        c.kill().unwrap();
+        let _ = c.wait();
+        panic!("dtt-watermark waits");
+    };
+    std::fs::write(&mark, "off\n").unwrap();
+    std::fs::write(&zone, "19800\n").unwrap();
+    assert_eq!(run(), ("DTT-5:30".into(), true));
+    for f in [&mark, &zone] {
+        std::fs::rename(f, f.with_extension("real")).unwrap();
+        std::os::unix::fs::symlink(f.with_extension("real"), f).unwrap();
+    }
+    assert_eq!(run(), ("DTT0".into(), false), "links");
+    for f in [&mark, &zone] {
+        std::fs::remove_file(f).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(f).status();
+        assert!(made.unwrap().success());
+    }
+    assert_eq!(run(), ("DTT0".into(), false), "FIFOs");
+    std::fs::remove_dir_all(&d).unwrap();
+}

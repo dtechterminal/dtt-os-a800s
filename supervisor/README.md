@@ -177,7 +177,9 @@ without a UART. docs/DIAGNOSTICS.md describes the whole report.
   secrets it learns once a minute from `secret_files` (netd's state, hostapd's and
   wpa_supplicant's configurations, the lab's wifi.conf): passphrases and network names are
   replaced wherever they appear, and GPS positions, MAC addresses beyond the OUI, e-mail
-  addresses and the rest of the rules (docs/DIAGNOSTICS.md) never reach a file.
+  addresses and the rest of the rules (docs/DIAGNOSTICS.md) never reach a file. netd owns some
+  of those files, so only regular files of at most 64 KiB are read (`dtt_core::clock::read_small`):
+  a FIFO or a link there cannot stop the log writer.
 - **Where.** The current boot in RAM, `/run/dtt/log/current.log` (tmpfs, at most 512 KiB: the
   older half goes when it is full) and `state.json` (the boot number and kernel sequence, so a
   supervisor restarted by init in the same boot carries on). The last 8 boots in the first

@@ -486,6 +486,15 @@ fn log_store_keeps_service_output() {
         "interface=wlan0\nwpa_passphrase=k7m2p-9x4qr-ab3cd\n",
     )
     .unwrap();
+    // netd could leave a FIFO in its directory: the log writer must not wait for it.
+    let fifo = d.join("state.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
     let conf = format!(
         r#"
 [supervisor]
@@ -496,7 +505,7 @@ cmdline = "/nonexistent"
 ram_dir = "{ram}"
 keep_boots = 2
 fallback_after_s = 0
-secret_files = ["{secrets}"]
+secret_files = ["{fifo}", "{secrets}"]
 
 [[supervisor.log.store]]
 dir = "{store}"
@@ -518,6 +527,7 @@ restart = "never"
         sock = sock.display(),
         ram = ram.display(),
         store = store.display(),
+        fifo = fifo.display(),
         secrets = secrets.display(),
     );
     let cfg = d.join("services.toml");

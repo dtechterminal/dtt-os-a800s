@@ -620,6 +620,7 @@ dependencies = [
  "getrandom",
  "hkdf 0.13.0",
  "hmac 0.13.0",
+ "libc",
  "rand_core 0.6.4",
  "serde",
  "serde_json",
