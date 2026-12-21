@@ -950,27 +950,49 @@ fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
+/// The distance from `t0` to every row, negative before it: what [`kin::distance`] gives for
+/// that stretch, for all rows in one pass. A lap session has up to [`SESSION_ROWS`] rows, and
+/// adding up the trace again for each of them took seconds of a camera core.
+fn distances(rows: &[Row], t0: f64) -> Vec<f64> {
+    let mut out = Vec::with_capacity(rows.len());
+    // The distance covered up to the row, and up to `t0` (clamped to the ends of the trace).
+    let (mut sum, mut at_t0) = (0.0, 0.0);
+    let mut prev: Option<&Row> = None;
+    for r in rows {
+        if let Some(a) = prev
+            && r.t > a.t
+        {
+            let dt = r.t - a.t;
+            if t0 > a.t {
+                let x = t0.min(r.t) - a.t;
+                let v = a.speed_mps + (r.speed_mps - a.speed_mps) * x / dt;
+                at_t0 = sum + (a.speed_mps + v) / 2.0 * x;
+            }
+            sum += (a.speed_mps + r.speed_mps) / 2.0 * dt;
+        }
+        out.push(sum);
+        prev = Some(r);
+    }
+    for d in &mut out {
+        *d -= at_t0;
+    }
+    out
+}
+
 /// The trace of a saved result, relative to `t0`, at most `max` points (evenly downsampled).
 pub fn trace(rows: &[Row], t0: f64, max: usize) -> Vec<TracePoint> {
-    let pts: Vec<Pt> = rows.iter().map(Row::pt).collect();
     let all: Vec<TracePoint> = rows
         .iter()
-        .map(|r| {
-            let d = if r.t >= t0 {
-                kin::distance(&pts, t0, r.t)
-            } else {
-                -kin::distance(&pts, r.t, t0)
-            };
-            TracePoint {
-                t_s: round3(r.t - t0),
-                speed_mps: round3(r.speed_mps),
-                distance_m: round2(d),
-                lat: r.lat,
-                lon: r.lon,
-                heading_deg: r.heading_deg,
-                g_long: r.g_long.map(round3),
-                alt_m: r.alt_m.map(round2),
-            }
+        .zip(distances(rows, t0))
+        .map(|(r, d)| TracePoint {
+            t_s: round3(r.t - t0),
+            speed_mps: round3(r.speed_mps),
+            distance_m: round2(d),
+            lat: r.lat,
+            lon: r.lon,
+            heading_deg: r.heading_deg,
+            g_long: r.g_long.map(round3),
+            alt_m: r.alt_m.map(round2),
         })
         .collect();
     dtt_core::media::downsample(&all, max)
@@ -981,10 +1003,11 @@ pub fn lap_reference(detail: &ResultDetail, rows: &[Row], n: u32) -> Option<Refe
     let lap = detail.laps_list.iter().find(|l| l.n == n)?;
     let t0 = parse_time(&lap.started_at)?;
     let t1 = t0 + lap.time_s;
-    let pts: Vec<Pt> = rows.iter().map(Row::pt).collect();
     let mut table = vec![(0.0, 0.0)];
-    for r in rows.iter().filter(|r| r.t > t0 && r.t < t1) {
-        table.push((kin::distance(&pts, t0, r.t), r.t - t0));
+    for (r, d) in rows.iter().zip(distances(rows, t0)) {
+        if r.t > t0 && r.t < t1 {
+            table.push((d, r.t - t0));
+        }
     }
     table.push((lap.distance_m, lap.time_s));
     Some(Reference {
@@ -1117,6 +1140,74 @@ mod tests {
         assert_eq!(live.max_speed_mps, 30.0);
         assert!(live.avg_speed_mps > 10.0 && live.avg_speed_mps < 30.0);
         assert_eq!(live.g_source.as_deref(), Some("gps"));
+    }
+
+    /// A row every 100 ms with a wandering speed and one gap.
+    fn long_rows(n: usize) -> Vec<Row> {
+        (0..n)
+            .map(|i| Row {
+                t: T0 + i as f64 * 0.1 + if i > n / 2 { 1.7 } else { 0.0 },
+                valid: true,
+                speed_mps: 25.0 + 20.0 * (i as f64 * 0.013).sin(),
+                ..Row::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn distances_agree_with_the_integral() {
+        let rows = long_rows(200);
+        let pts: Vec<Pt> = rows.iter().map(Row::pt).collect();
+        // Between two rows, on a row, inside the gap, before the first and after the last.
+        for t0 in [4.237, 5.0, 11.0, -3.0, 900.0].map(|t| T0 + t) {
+            for (r, d) in rows.iter().zip(distances(&rows, t0)) {
+                let want = if r.t >= t0 {
+                    kin::distance(&pts, t0, r.t)
+                } else {
+                    -kin::distance(&pts, r.t, t0)
+                };
+                assert!(
+                    (d - want).abs() < 1e-6,
+                    "t0 {t0} row {}: {d} vs {want}",
+                    r.t
+                );
+            }
+        }
+        // Two rows with the same time add nothing.
+        let mut twice = rows.clone();
+        twice.insert(50, rows[50]);
+        assert_eq!(distances(&twice, T0)[199], distances(&rows, T0)[198]);
+        assert!(distances(&[], T0).is_empty());
+    }
+
+    /// A full lap session (30 min at 10 Hz) is one pass: added up again for every row it is
+    /// 324 million segments, tens of seconds in this build.
+    #[test]
+    fn a_long_session_is_traced_in_one_pass() {
+        let rows = long_rows(SESSION_ROWS);
+        let started = std::time::Instant::now();
+        let tr = trace(&rows, T0 + 100.05, usize::MAX);
+        let lap = Lap {
+            n: 1,
+            time_s: 1600.0,
+            distance_m: 40_000.0,
+            max_speed_mps: 45.0,
+            min_speed_mps: 5.0,
+            quality: "good".into(),
+            started_at: fmt_time(T0 + 100.05),
+        };
+        let detail = ResultDetail {
+            laps_list: vec![lap],
+            ..Default::default()
+        };
+        let r = lap_reference(&detail, &rows, 1).unwrap();
+        assert!(started.elapsed().as_secs_f64() < 1.0);
+        assert_eq!(tr.len(), SESSION_ROWS);
+        // The table counts from the lap's start, as the trace does.
+        let p = &tr[1001];
+        let q = r.table[1];
+        assert!((q.0 - p.distance_m).abs() < 0.01 && (q.1 - p.t_s).abs() < 0.001);
+        assert!(r.table.windows(2).all(|w| w[1].1 > w[0].1));
     }
 
     #[test]
