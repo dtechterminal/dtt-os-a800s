@@ -11,6 +11,7 @@ import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.ui.home.PictureController
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -33,7 +34,7 @@ class PictureControllerTest {
         rig.pairDirectly()
         rig.manager.want(Want.UI)
         advanceTimeBy(100)
-        val pc = PictureController(rig.manager, rig.fake, backgroundScope) { testScheduler.currentTime }
+        val pc = PictureController(rig.manager, rig.fake, backgroundScope, { testScheduler.currentTime })
         pc.start()
         return rig to pc
     }
@@ -90,6 +91,45 @@ class PictureControllerTest {
         pc.setSheetRaised(true)
         runCurrent()
         assertEquals(0, rig.fake.liveViewerCount, "live stops when the sheet is raised")
+    }
+
+    @Test
+    fun homeLeavesTheSecondSlotAloneWhileTheCarShowsTheCamera() = runTest {
+        val (rig, _) = connected()
+        val car = MutableStateFlow(1)
+        val pc = PictureController(rig.manager, rig.fake, backgroundScope, { testScheduler.currentTime }, car)
+        pc.start()
+        pc.setForeground(true)
+        advanceTimeBy(60_000)
+        assertEquals(0, rig.fake.liveViewerCount, "no live view without a tap")
+        assertEquals(PictureRules.Mode.STILL, pc.picture.value.mode, "stills go on")
+        pc.setLiveTapped(true)
+        advanceTimeBy(200)
+        assertEquals(1, rig.fake.liveViewerCount, "a tap still starts it")
+        pc.setLiveTapped(false)
+        runCurrent()
+        assertEquals(0, rig.fake.liveViewerCount)
+        // The car view closes: the dwell counts from here.
+        car.value = 0
+        advanceTimeBy(7_500)
+        assertEquals(0, rig.fake.liveViewerCount)
+        advanceTimeBy(1_000)
+        assertEquals(1, rig.fake.liveViewerCount)
+    }
+
+    @Test
+    fun aCarViewThatOpensEndsAHomeStreamNobodyAskedFor() = runTest {
+        val (rig, _) = connected()
+        val car = MutableStateFlow(0)
+        val pc = PictureController(rig.manager, rig.fake, backgroundScope, { testScheduler.currentTime }, car)
+        pc.start()
+        pc.setForeground(true)
+        advanceTimeBy(9_000)
+        assertEquals(1, rig.fake.liveViewerCount)
+        car.value = 1
+        runCurrent()
+        assertEquals(0, rig.fake.liveViewerCount)
+        assertEquals(PictureRules.Mode.STILL, pc.picture.value.mode)
     }
 
     @Test
@@ -150,7 +190,7 @@ class PictureControllerTest {
         rig.pairDirectly()
         rig.manager.want(Want.UI)
         advanceTimeBy(100)
-        val pc = PictureController(rig.manager, CameraVideo(rig.fake, fragments = 30), backgroundScope) { testScheduler.currentTime }
+        val pc = PictureController(rig.manager, CameraVideo(rig.fake, fragments = 30), backgroundScope, { testScheduler.currentTime })
         pc.start()
         pc.setForeground(true)
         pc.setLiveTapped(true)
