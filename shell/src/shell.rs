@@ -1518,11 +1518,16 @@ impl Shell {
             }
             Some(Overlay::NotRecording(r)) => {
                 // Until a key press (`Dots-NotRecording`); it comes back for a new reason.
-                if let Gesture::Short(k) = g
-                    && k != Key::Power
-                {
+                if let Gesture::Short(k) = g {
                     self.dismissed = Some(r);
-                    return;
+                    if k != Key::Power {
+                        return;
+                    }
+                    // The power key also puts the panel out (below), now: not after a banner
+                    // that waited under the hazard. The recorder may still record (`error`), so
+                    // the hazard is closed, not hidden: on the dark panel the next key while
+                    // moving saves the moment.
+                    self.signal = None;
                 }
             }
             Some(Overlay::Hold(_)) | None => {}

@@ -692,6 +692,24 @@ fn not_recording_obeys_the_power_key_until_a_new_fault() {
     assert!(s.panel.borrow().on && has(&s, "No card"));
 }
 
+/// The power key closes NOT RECORDING and does not only hide it: moving with the panel dark,
+/// the first key saves the moment, and the panel stays dark.
+#[test]
+fn a_key_saves_the_moment_after_the_power_key_closed_the_hazard() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 20.0);
+    status(&mut s, json!({"sd": {"state": "error"}}));
+    assert_eq!(s.shell.mode(), Mode::Moving);
+    // A banner waits under the hazard: the power key does not light the panel for it.
+    status(&mut s, json!({"thermal": {"step": 1}}));
+    assert!(s.shell.signal.is_some() && has(&s, "Card error"));
+    press(&mut s, Key::Power);
+    assert!(!s.panel.borrow().on);
+    assert!(!sent(&s, "Recorderd mark"));
+    press(&mut s, Key::K2);
+    assert!(sent(&s, "Recorderd mark"), "the first key");
+}
+
 /// recorderd reports `slow` while a card error still stands: when the slowness ends, the fault
 /// the driver closed is not a new one.
 #[test]

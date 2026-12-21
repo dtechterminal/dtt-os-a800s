@@ -199,7 +199,8 @@ not answer.
    while moving in the Off view; off when parked (30 s after a key press); the power key toggles
    it. The first press on a dark screen only wakes it, except while moving, where it saves the
    moment. Signals, pairing, approvals, shutdowns and a new reason for NOT RECORDING wake it.
-   NOT RECORDING and TEST RUNNING keep it on, but obey the power key, and a parked camera with a
+   NOT RECORDING and TEST RUNNING keep it on, but obey the power key (which closes NOT RECORDING
+   as any other key does, so moving, the next key saves the moment), and a parked camera with a
    card fault goes dark after the 30 s too. Performance is exempt while it is
    busy (a test waiting, armed or timing, a lap session open, or a result for 60 s): the car
    moving does not close its screens (it closes every other menu), so neither the timer nor the
