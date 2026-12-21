@@ -523,9 +523,6 @@ pub struct Counters {
     pub loop_passes: u64,
     /// Of them, the passes that listed the card (the others read only its free space).
     pub loop_listings: u64,
-    /// The card's space read by the engine itself (`statvfs` on the engine thread): only
-    /// when nothing was known of it ([`Engine::space_estimate`]).
-    pub space_direct_reads: u64,
     /// The card's space read on the card writer for the engine, besides the loop passes.
     pub space_writer_reads: u64,
     /// Times the protected clips were sized (`sd.protected_bytes`).
@@ -654,6 +651,9 @@ pub struct Engine {
     space_known: Option<(Space, u64)>,
     /// A read of the card's space is queued on the card writer.
     space_pending: bool,
+    /// `space_known` is the preflight's reading of the boot card, taken before recording
+    /// started: it serves only until the card writer's first.
+    space_seed: bool,
     /// Counts card changes: a reading taken before one (a pass or a read still queued
     /// then) is not kept for the card after it.
     space_card: u32,
@@ -897,6 +897,7 @@ impl Engine {
             free_reported: None,
             space_known: None,
             space_pending: false,
+            space_seed: false,
             space_card: 0,
             now: 0,
             last_space_check: 0,
@@ -1129,10 +1130,11 @@ impl Engine {
                 }
                 IoEvent::Space(card, r) => {
                     self.space_pending = false;
-                    // An error leaves nothing known: the next reader asks the card itself
-                    // and reports it.
+                    // An error leaves nothing known: status leaves the space out, and the
+                    // next loop pass reports the error.
                     if card == self.space_card {
                         self.space_known = r.ok().map(|sp| (sp, self.now));
+                        self.space_seed = false;
                     }
                 }
                 IoEvent::Activity(kind, data) => self.activity(kind, "recorderd", data),
@@ -2440,22 +2442,30 @@ impl Engine {
     // ---- space ------------------------------------------------------------------------
 
     /// The card's space without `statvfs` on the engine thread: the last reading taken on
-    /// the card writer (a loop pass's, or a read queued for this), less what the recording
-    /// wrote since. On FAT, `statvfs` waits for the lock a deletion holds, and the engine
-    /// read it beside the loop pass it had just queued and in every status reply (the first
-    /// clip set start after a boot took 1.2 s on the camera, 22 Dec; that it waited for the
-    /// lock is inferred). Only when nothing is
-    /// known (the start, another card, an error) is the card asked here. A reading older
+    /// the card writer (a loop pass's, or a read queued for the engine), less what the
+    /// recording wrote since. `None` until the first reading (the start, another card, an
+    /// error), and a read is queued then. On FAT, `statvfs` waits for the lock a deletion
+    /// holds, and the first one after a mount counts the whole FAT (1.1 to 2.6 s on the
+    /// camera): the engine read it at every clip set start and in every status reply, and
+    /// the first clip set start after a boot took 1.07 to 1.2 s (22 Dec). A reading older
     /// than [`SPACE_FRESH_US`] is read again on the card writer, and serves until then.
-    fn space_estimate(&mut self) -> io::Result<Space> {
-        let Some((sp, at)) = self.space_known else {
-            self.counters.space_direct_reads += 1;
-            let sp = self.storage.space()?;
+    fn space_estimate(&mut self) -> Option<Space> {
+        // Until then, the preflight's reading of the boot card (its own thread, at the
+        // start), so status does not leave the space out while the first one is counted. Not
+        // with a quota: the preflight reads the whole card.
+        if self.space_known.is_none()
+            && self.space_card == 0
+            && self.storage.quota().is_none()
+            && let Some(sp) = self.preflight_space()
+        {
             self.space_known = Some((sp, self.now));
-            return Ok(sp);
+            self.space_seed = true;
+        }
+        let fresh = match self.space_known {
+            None => true,
+            Some((_, at)) => self.space_seed || self.now.saturating_sub(at) >= SPACE_FRESH_US,
         };
-        let age = self.now.saturating_sub(at);
-        if age >= SPACE_FRESH_US && !self.space_pending && !self.room_pending {
+        if fresh && self.sd_present && !self.space_pending && !self.room_pending {
             self.space_pending = true;
             self.counters.space_writer_reads += 1;
             let storage = self.storage.clone();
@@ -2467,14 +2477,25 @@ impl Engine {
                 ));
             });
         }
+        let (sp, at) = self.space_known?;
         let written = if self.recording {
-            (self.bytes_per_s * age as f64 / 1e6) as u64
+            (self.bytes_per_s * self.now.saturating_sub(at) as f64 / 1e6) as u64
         } else {
             0
         };
-        Ok(Space {
+        Some(Space {
             total_bytes: sp.total_bytes,
             free_bytes: sp.free_bytes.saturating_sub(written),
+        })
+    }
+
+    /// The card's space as the preflight read it at the start, once it has.
+    fn preflight_space(&self) -> Option<Space> {
+        let report = self.preflight.as_ref()?.lock().ok()?;
+        let card = report.as_ref()?.get("card")?;
+        Some(Space {
+            total_bytes: card.get("total_bytes")?.as_u64()?,
+            free_bytes: card.get("free_bytes")?.as_u64()?,
         })
     }
 
@@ -2507,10 +2528,6 @@ impl Engine {
         };
         let need = policy.need(self.bytes_per_s);
         self.loop_state.need_bytes = need;
-        if self.space_known.is_none() && !self.room_pending {
-            // Read before the pass is queued, while no deletion of ours holds the FAT.
-            let _ = self.space_estimate();
-        }
         if !self.room_pending {
             self.room_pending = true;
             let open = self.open_paths();
@@ -2532,19 +2549,16 @@ impl Engine {
         self.poll_io();
         let mut ok = true;
         if starting {
+            // Nothing known yet (the start): the set starts, and the pass queued above,
+            // ahead of its files on the card writer, stops the recording if the card is full
+            // of what it may not delete ([`Engine::apply_room`]).
             match self.space_estimate() {
-                Err(e) => {
-                    self.write_error(&format!("space: {e}"));
-                    ok = false;
-                }
-                Ok(sp) if sp.free_bytes < FLOOR_BYTES => {
+                Some(sp) if sp.free_bytes < FLOOR_BYTES => {
                     if self.room_pending {
                         // At the floor: the pass decides whether a set may start, and its
                         // reading is the one judged.
                         self.io.barrier();
                         self.poll_io();
-                    } else {
-                        self.space_known = None;
                     }
                     let free = self.space_estimate().map_or(0, |s| s.free_bytes);
                     if free < FLOOR_BYTES {
@@ -2558,7 +2572,7 @@ impl Engine {
                         ok = false;
                     }
                 }
-                Ok(_) => {}
+                _ => {}
             }
         }
         self.step("loop", t);
@@ -2569,6 +2583,7 @@ impl Engine {
     /// if it is held short of it again that is written down again.
     fn loop_card_changed(&mut self) {
         self.space_known = None;
+        self.space_seed = false;
         self.space_card = self.space_card.wrapping_add(1);
         self.loop_state.reserve_waits = false;
         self.loop_state.reserve_held = false;
@@ -2587,6 +2602,7 @@ impl Engine {
             }
         };
         if card == self.space_card {
+            self.space_seed = false;
             self.space_known = Some((
                 Space {
                     total_bytes: out.total_bytes,
@@ -3022,6 +3038,7 @@ impl Engine {
                 self.close_all();
                 self.sd_present = false;
                 self.space_known = None;
+                self.space_seed = false;
                 self.space_card = self.space_card.wrapping_add(1);
                 self.bus.send(Push::Event(EventKind::Storage {
                     level: "critical".into(),
@@ -3351,12 +3368,15 @@ impl Engine {
                 Camera::Rear => cams.rear = Some(sec),
             }
         }
-        let space = self.space_estimate().unwrap_or_default();
-        let free = match self.free_reported {
-            Some(p) if p.abs_diff(space.free_bytes) < FLOOR_BYTES => p,
-            _ => space.free_bytes,
-        };
-        self.free_reported = Some(free);
+        // Left out until the card writer has read it once (the first second or so).
+        let space = self.space_estimate();
+        let free = space.map(|sp| match self.free_reported {
+            Some(p) if p.abs_diff(sp.free_bytes) < FLOOR_BYTES => p,
+            _ => sp.free_bytes,
+        });
+        if free.is_some() {
+            self.free_reported = free;
+        }
         let sd_state = if self.formatting.is_some() {
             "formatting"
         } else if !self.sd_present {
@@ -3406,8 +3426,8 @@ impl Engine {
             cameras: Some(cams),
             sd: Some(SdSection {
                 state: Some(sd_state.into()),
-                total_bytes: Some(space.total_bytes),
-                free_bytes: Some(free),
+                total_bytes: space.map(|sp| sp.total_bytes),
+                free_bytes: free,
                 protected_bytes: Some(protected),
                 write_latency_ms: Some((self.latency.p95() * 10.0).round() / 10.0),
                 loop_ok: Some(self.loop_ok),
@@ -3543,9 +3563,8 @@ impl Engine {
                 "reserve_held": self.loop_state.reserve_held,
                 "keep_sets": self.loop_state.keep_sets,
                 "loop_sets": self.loop_state.loop_sets,
-                // How the engine knew the card's space: read on the card writer (the
-                // passes and `space_writer_reads`) or, with nothing known, by itself.
-                "space_direct_reads": self.counters.space_direct_reads,
+                // The card's space as the engine knows it: read on the card writer by the
+                // passes and by `space_writer_reads` reads queued for the engine.
                 "space_writer_reads": self.counters.space_writer_reads,
             },
             "impacts_in_perf_run": self.counters.impacts_in_perf_run,

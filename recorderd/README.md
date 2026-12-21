@@ -783,19 +783,22 @@ the four had was not measured; each is a wait every fragment behind it shared.
   when that is short lists names (`scan_names`), deletes the oldest set, and reads the free
   space again for what the deletion gave. Most passes are the one `statvfs`.
 - **The engine does not read the card's space.** On FAT, `statvfs` waits for the lock a
-  deletion holds, and the engine read it at every clip set start (beside the pass it had
-  just queued, which deletes) and in every status reply. On the camera the first clip set
-  start after a boot held the engine for 1.2 s (22 Dec, image 1d4755f, 6 GB free, so not
-  the wait at the floor; the next nine took under 20 ms). That the FAT lock was what it
-  waited for is inferred, not measured. Now the engine keeps the last reading from
-  the card writer (a pass's, or a read queued for it when the last one is 10 s old) and
-  takes off what the recording wrote since (`Engine::space_estimate`). It asks the card
-  itself only when nothing is known: at the start before the first pass is queued, after
-  another card or a format, after an error. At the floor a clip set start still waits for
-  the pass, and judges its reading. Status `pipeline.loop.space_direct_reads` (1 on a
-  healthy run) and `space_writer_reads`; `tests/loop_storage.rs`. Writes by others (a
-  download's temporary file, the `dd` of ACCEPT) are not in the estimate until the next
-  reading, at most 10 s old.
+  deletion holds, and the first one after a mount counts the whole FAT (1 to 2.6 s here).
+  The engine read it at every clip set start, beside the loop pass it had just queued, and
+  in every status reply. On the camera the first clip set start after a boot held the
+  engine for 1.07 to 1.2 s (22 Dec, images 1d4755f and 600f405, 6 GB free, so not the wait
+  at the floor; the later starts took under 20 ms). Now only the card writer reads it: each
+  loop pass, and a read queued for the engine when the last reading is 10 s old or there
+  is none. The engine uses the last reading less what the recording wrote since
+  (`Engine::space_estimate`). Before the first, status gives the preflight's reading of the
+  boot card (its own thread, at the start; not with a quota); after another card or an
+  error it leaves `sd.free_bytes` and `total_bytes` out until the card writer has read
+  them. A clip set that starts with nothing known starts: the pass queued ahead of its
+  files stops the recording if the card is full of what it may not delete. At the floor a
+  start still waits for the pass and judges its reading. Writes by others (a download's
+  temporary file, the `dd` of ACCEPT) are in the estimate only from the next reading.
+  Status `pipeline.loop.space_writer_reads`; `tests/loop_storage.rs` (every read of the
+  simulated card's space is on `card-writer`).
 - **`sd.protected_bytes`.** The protected clips were sized every 10 s (a listing of the
   card and a `stat` per protected file). Now after a change to them (a clip protected or
   released, a protected file closed, its manifest signed, a deletion, a photo, a format, a

@@ -737,6 +737,9 @@ pub struct SimStorage {
     /// Told every step of the card writer ([`Storage::card_step`]), on the thread that does
     /// the card I/O: a test models a power cut with it.
     pub on_step: Arc<Mutex<Option<StepHook>>>,
+    /// The names of the threads that asked for the card's space, in order (`statvfs` on
+    /// the camera, which waits for the FAT: only the card writer may ask).
+    pub space_readers: Arc<Mutex<Vec<String>>>,
 }
 
 /// What [`SimStorage::on_step`] calls.
@@ -801,6 +804,7 @@ impl SimStorage {
             format_error: Arc::default(),
             formats: Arc::default(),
             on_step: Arc::default(),
+            space_readers: Arc::default(),
         }
     }
 
@@ -817,6 +821,8 @@ impl Storage for SimStorage {
     }
 
     fn space(&self) -> io::Result<Space> {
+        let name = std::thread::current().name().unwrap_or("?").to_owned();
+        self.space_readers.lock().expect("space readers").push(name);
         let used = crate::storage::dir_bytes(&self.root);
         let space = Space {
             total_bytes: self.capacity,

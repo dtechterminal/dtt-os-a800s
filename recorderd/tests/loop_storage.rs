@@ -1039,16 +1039,18 @@ fn protected_clips_are_sized_after_a_change_and_once_a_minute() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The engine does not ask the card for its space itself while it records: on FAT,
-/// `statvfs` waits for the lock a loop deletion holds, and held the engine 1.2 s at the
-/// start of a clip set on the camera (22 Dec). The loop passes and reads queued on the
-/// card writer give it; the engine reads it once, at the start, before any pass is queued.
-/// Status replies and clip set starts use that reading less what was written since.
+/// The engine never asks the card for its space itself: on FAT, `statvfs` waits for the
+/// lock a loop deletion holds, and the first one after a mount counts the whole FAT (the
+/// first clip set start after a boot took 1.07 to 1.2 s on the camera, 22 Dec). The loop
+/// passes and reads queued on the card writer give it; status replies and clip set starts
+/// use the last reading less what was written since.
 #[test]
-fn the_engine_reads_the_cards_space_only_at_the_start() {
+fn only_the_card_writer_reads_the_cards_space() {
     let dir = tempdir("loop-space-reads");
-    let env = recorderd::simulation::build(&common::spec(125), &dir.join("sd"), &dir.join("data"))
-        .unwrap();
+    let mut spec = common::spec(125);
+    spec.writer_thread = true;
+    let env = recorderd::simulation::build(&spec, &dir.join("sd"), &dir.join("data")).unwrap();
+    let card = env.storage.clone();
     let mut engine = env.engine;
     let (_tx, rx) = queue();
     run_merged(
@@ -1060,14 +1062,19 @@ fn the_engine_reads_the_cards_space_only_at_the_start() {
     )
     .unwrap();
     let st = status(&mut engine);
-    let _ = status(&mut engine);
     let lp = engine.pipeline_status()["loop"].clone();
     engine.shutdown();
-    assert!(lp["passes"].as_u64().unwrap() >= 3, "{lp}");
-    assert_eq!(lp["space_direct_reads"], 1, "{lp}");
-    // What status says is free is the card's free space (the simulated card counts what
-    // was written), less at most what the estimate counted for the time since the reading.
-    let card = recorderd::hal::sim::SimStorage::new(&dir.join("sd"), common::spec(125).capacity);
+    // How many passes the card writer finishes depends on how far it falls behind the
+    // simulated clock; at least the first does.
+    assert!(lp["passes"].as_u64().unwrap() >= 1, "{lp}");
+    let readers = card.space_readers.lock().unwrap().clone();
+    assert!(!readers.is_empty(), "{readers:?}");
+    assert!(
+        readers.iter().all(|t| t == "card-writer"),
+        "the card's space read off the card writer: {readers:?}"
+    );
+    // What status says is free is the card's free space, less at most what the estimate
+    // counted for the time since the reading.
     let free = card.space().unwrap().free_bytes;
     let said = st["sd"]["free_bytes"].as_u64().unwrap();
     assert!(
