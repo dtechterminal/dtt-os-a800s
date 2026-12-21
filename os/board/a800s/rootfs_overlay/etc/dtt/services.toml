@@ -216,7 +216,7 @@ name = "camweb"
 # -perfd-on-demand: camweb asks `start:perfd` when the app opens Performance (see perfd below).
 # -updater-socket: the update feature (API.md §11) through dtt-updater; -updater-on-demand:
 # camweb asks `start:updater` when its socket does not answer (see updater below). Packages are
-# staged on the card (/mnt/mmc/.dtt-update), or in /data/update without a card or room on it.
+# staged in RAM (/run/dtt-update, rcS), else in /data/update; camweb cannot write the card.
 exec = ["/usr/bin/camweb", "-data", "/data/camweb", "-ctl-socket", "/run/dtt/camweb.ctl",
         "-updater-socket", "/run/dtt/updater.sock", "-updater-on-demand",
         "-perfd-socket", "/tmp/perfd.sock", "-perfd-on-demand"]

@@ -771,3 +771,29 @@ fn arm_on_an_armed_camera_checks_and_writes_only_differences() {
     assert_eq!(arm(&mut cam, &new_a).unwrap_err().code, Code::NotArmed);
     assert_eq!(cam.env.writes, 0);
 }
+
+/// The image's layout accepts packages from the tmpfs rcS makes for camweb (the card is
+/// root's), and it is big enough for the largest slot image plus the 1 MiB camweb keeps free.
+#[test]
+fn packages_are_staged_in_a_tmpfs_of_their_own() {
+    let os = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../os/board/a800s/rootfs_overlay/etc"
+    );
+    let text = std::fs::read_to_string(format!("{os}/dtt/layout.toml")).unwrap();
+    let l = dtt_updater::layout::Layout::parse(&text).unwrap();
+    for d in ["/run/dtt-update", "/data/update", "/mnt/mmc/.dtt-update"] {
+        assert!(l.paths.staging.iter().any(|p| p.as_os_str() == d), "{d}");
+    }
+    let rcs = std::fs::read_to_string(format!("{os}/init.d/rcS")).unwrap();
+    let mount = rcs
+        .lines()
+        .find(|l| l.contains("mount -t tmpfs") && l.contains(" /run/dtt-update"))
+        .expect("tmpfs for packages");
+    assert!(
+        mount.contains("mode=2750,nosuid,nodev,noexec,size=12m"),
+        "{mount}"
+    );
+    assert!(l.slot.a.max_bytes.max(l.slot.b.max_bytes) + (1 << 20) <= 12 << 20);
+    assert!(rcs.contains("chown camweb:dtt-update /run/dtt-update"));
+}

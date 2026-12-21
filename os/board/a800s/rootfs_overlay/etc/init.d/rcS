@@ -29,9 +29,9 @@ step mount -t devtmpfs devtmpfs /dev 2>/dev/null || step mount -t tmpfs -o mode=
 step mkdir -p /dev/pts /dev/shm
 step mount -t devpts -o gid=5,mode=620,ptmxmode=0666 devpts /dev/pts
 # Size limits (docs/BOOT-TIERS.md "tmpfs sizes"): without size= each tmpfs may take half of
-# Linux's 119 MiB, so together they could take more than all of it. Measured while recording
-# (lab15b, 477 s): /tmp 44 kB, /run 24 kB, /dev/shm 4 kB. Nothing stages an update here (the
-# updater's staging is on the card or /data). The limits are ceilings, not reservations.
+# Linux's memory, so together they could take more than all of it. Measured while recording
+# (lab15b, 477 s): /tmp 44 kB, /run 24 kB, /dev/shm 4 kB. The limits are ceilings, not
+# reservations. An update package has its own tmpfs, /run/dtt-update below.
 step mount -t tmpfs -o mode=1777,nosuid,nodev,size=4m tmpfs /dev/shm
 step mount -t tmpfs -o mode=0755,nosuid,nodev,size=8m tmpfs /run
 step mount -t tmpfs -o mode=1777,nosuid,nodev,size=16m tmpfs /tmp
@@ -47,6 +47,14 @@ step mkdir -p /run/dtt/updater && step chown updater:updater /run/dtt/updater &&
 # here that group, and netd binds the socket 0660 (services.toml). netd's other
 # files here are 0600 (docs/CAMERA-ISSUES.md A2).
 step mkdir -p /run/netd && step chown netd:netd-ctl /run/netd && step chmod 2750 /run/netd
+# Update packages camweb stages (API.md §11): only root may write the card, and /data is too
+# small for a package beside its logs. camweb writes, dtt-updater (group dtt-update) reads;
+# setgid: new files take the directory's group. 12 MiB holds the largest slot image (layout.toml
+# max_bytes, 9.2 MB) and the 1 MiB camweb keeps free; empty, it takes no memory. A tmpfs of its
+# own, so a package can never fill /run. Not mounted: no staging here.
+step mkdir -p /run/dtt-update && step mount -t tmpfs -o mode=2750,nosuid,nodev,noexec,size=12m tmpfs /run/dtt-update \
+	&& step chown camweb:dtt-update /run/dtt-update && step chmod 2750 /run/dtt-update \
+	|| say "/run/dtt-update not mounted"
 
 # /dev via mdev; mdev.conf runs `dtt-updater mtd-perms` for every MTD node, which
 # removes writable nodes of the boot chain and KEY_CUST (updater/README.md).
@@ -94,8 +102,7 @@ step mkdir -p /data/camweb /data/netd /data/updater
 step chown camweb:camweb /data/camweb && step chmod 0700 /data/camweb
 step chown netd:netd /data/netd && step chmod 0700 /data/netd
 step chown updater:updater /data/updater && step chmod 0700 /data/updater
-# Update packages camweb stages when the card is missing or full (API.md §11): camweb writes,
-# dtt-updater (group dtt-update) reads. setgid: new files take the directory's group.
+# The other place for update packages (/run/dtt-update above), the same owner and group.
 step mkdir -p /data/update
 step chown camweb:dtt-update /data/update && step chmod 2750 /data/update
 # Speed-camera list, voice pack and settings: camweb writes (0640 files), speedcamd (user

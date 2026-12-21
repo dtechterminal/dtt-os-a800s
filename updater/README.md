@@ -317,9 +317,9 @@ If `/data` is lost during a trial (no marker, but `dtt_try` set), the updater do
 → {"op":"status"}
 ← {"ok":true,"current":{"version":"1.2.0","counter":42},"floor":40,"armed":true,
    "running_slot":"a","confirmed_slot":"a","trial":null,"pending":null,"code":null}
-→ {"op":"verify","path":"/mnt/mmc/.dtt-update/<sha256>"}
+→ {"op":"verify","path":"/run/dtt-update/<sha256>.pkg"}
 ← {"ok":true,"state":"verified","version":"1.2.1"}
-→ {"op":"install","path":"/mnt/mmc/.dtt-update/<sha256>"}
+→ {"op":"install","path":"/run/dtt-update/<sha256>.pkg"}
 ← {"event":"progress","state":"verifying","progress_pct":0}
 ← {"event":"progress","state":"installing","progress_pct":50}
 ← {"ok":true,"state":"idle","restarted":["camweb"]}        service scope
@@ -329,7 +329,7 @@ If `/data` is lost during a trial (no marker, but `dtt_try` set), the updater do
 failure: {"ok":false,"code":"rollback","error":"counter 41 is not above the installed 42"}
 ```
 
-A package path must resolve (after symlinks) to a file inside a staging directory: `/mnt/mmc/.dtt-update` or `/data/update`. camweb owns upload, resume and the API states (API.md §11). The updater owns verification and install. camweb's client is `camweb/src/v1/updater.rs` (`-updater-socket /run/dtt/updater.sock -updater-on-demand` in services.toml): `GET /update` and the first chunk of an upload ask `status` (`armed`, `current`); a complete upload (SHA-256 checked by camweb) is sent to `verify`; `POST /update/install` to `install`, its progress lines become `installing` and `progress_pct`, a slot package ends in `restarting`. camweb stages `<sha256>.pkg` on the card, or in `/data/update` (rcS: `camweb:dtt-update`, 2750) when the card is missing or has less room than the package plus 1 MiB, and removes older staged packages before a new upload. Its tests: `camweb/tests/api_update_updater.rs` (a stand-in updater and supervisor speaking this protocol).
+A package path must resolve (after symlinks) to a file inside a staging directory: `/run/dtt-update` (rcS: a 12 MiB tmpfs, `camweb:dtt-update`, 2750), `/data/update` (the same owner and mode) or `/mnt/mmc/.dtt-update`. The card's is for a package root copies there over SSH ("First slot update"): the card is mounted root-only, so camweb cannot write it. camweb owns upload, resume and the API states (API.md §11). The updater owns verification and install. camweb's client is `camweb/src/v1/updater.rs` (`-updater-socket /run/dtt/updater.sock -updater-on-demand` in services.toml): `GET /update` and the first chunk of an upload ask `status` (`armed`, `current`); a complete upload (SHA-256 checked by camweb) is sent to `verify`; `POST /update/install` to `install`, its progress lines become `installing` and `progress_pct`, a slot package ends in `restarting`. camweb stages `<sha256>.pkg` in one it can write with room for the package plus 1 MiB, and removes older staged packages before a new upload. Its tests: `camweb/tests/api_update_updater.rs` (a stand-in updater and supervisor speaking this protocol).
 
 ## Files
 
