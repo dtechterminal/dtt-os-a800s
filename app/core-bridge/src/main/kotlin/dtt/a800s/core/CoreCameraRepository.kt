@@ -126,6 +126,13 @@ class CoreCameraRepository(
     @Volatile private var deviceKey: ByteArray? = null
     @Volatile private var schema: List<SettingSpec> = emptyList()
 
+    /** The client whose events socket has opened once: later opens on that link are retried ([events]). */
+    @Volatile private var eventsOpened: DttClient? = null
+
+    /** Tests give stand-ins for core's client and its backoff, which need the native library. */
+    internal var newClient: (ClientConfig) -> DttClient = ::DttClient
+    internal var retryDelayMs: (failures: Int) -> Long = { reconnectDelayMs(it.toUInt()).toLong() }
+
     override fun bind(link: LinkBinding?) {
         val next = link?.let { l ->
             requireIpLiteral(l.address)
@@ -139,13 +146,14 @@ class CoreCameraRepository(
             )
             // Creating the client validates the config; no I/O happens until the first call.
             try {
-                DttClient(config).also { c -> l.credentials?.let { c.setCredentials(it.kid, it.apiKey) } }
+                newClient(config).also { c -> l.credentials?.let { c.setCredentials(it.kid, it.apiKey) } }
             } catch (e: Exception) {
                 throw CoreMapping.error(e)
             }
         }
         val old = synchronized(this) {
             deviceKey = link?.deviceKey
+            eventsOpened = null
             client.also { client = next }
         }
         old?.close() // UniFFI frees the Rust object once in-flight calls have returned
@@ -245,42 +253,54 @@ class CoreCameraRepository(
 
     // ---- events (API §5) ----
 
+    /**
+     * One flow for as long as the camera can be reached: a dropped, timed out or refused socket is
+     * opened again. Only the first open on a link fails directly, so a camera without events is
+     * known at once; a flow collected again on the same link (the Performance hold) retries its
+     * open like any other.
+     */
     override fun events(performance: Boolean): Flow<CameraUpdate> = flow {
         var cursor = ResumeCursor(null, null)
         var status: Status? = null
         var failures = 0
         while (true) {
             val resume = cursor.takeIf { c -> c.stream != null }
-            val socket: DttEventSocket = call { if (performance) it.openEventsPerformance(resume) else it.openEvents(resume) }
+            var socket: DttEventSocket? = null
             var reconnectNow = false
+            val on = client
             try {
+                val s = call { if (performance) it.openEventsPerformance(resume) else it.openEvents(resume) }
+                socket = s
+                eventsOpened = on
                 while (!reconnectNow) {
-                    val m = blockingRead(socket::disconnect) { socket.nextMessage() } // heartbeats every 15 s
+                    val m = blockingRead(s::disconnect) { s.nextMessage() } // heartbeats every 15 s
                     failures = 0
                     val step = cursorOnMessage(cursor, m)
                     cursor = step.cursor
-                    when (val s = step.step) {
-                        is CursorStep.Heartbeat -> if (s.behind) reconnectNow = true
+                    when (val st = step.step) {
+                        is CursorStep.Heartbeat -> if (st.behind) reconnectNow = true
                         CursorStep.Gap -> reconnectNow = true
                         else -> {
-                            val (next, update) = CoreMapping.onMessage(s, m, status, clock)
+                            val (next, update) = CoreMapping.onMessage(st, m, status, clock)
                             status = next
                             update?.let { emit(it) }
                         }
                     }
                 }
             } catch (e: CameraApiException) {
-                // Closed or timed out: reconnect with resume, 1, 2, 4, 8, 15 s (§5.1). A revoked key
-                // (4002) ends the stream. If the Wi-Fi itself is gone, the connection layer tears the
-                // whole session down.
-                if (e.code != ErrorCodes.NOT_CONNECTED || failures >= 5) throw e
-                delay(reconnectDelayMs(failures.toUInt()).toLong())
+                // Closed, timed out or not opened: again with resume, 1, 2, 4, 8, 15 s (§5.1). A
+                // revoked key (4002) ends the stream. If the Wi-Fi itself is gone, the connection
+                // layer tears the whole session down.
+                if (e.code != ErrorCodes.NOT_CONNECTED || failures >= 5 || eventsOpened !== on) throw e
+                delay(retryDelayMs(failures))
                 failures++
             } finally {
                 // disconnect() may send a close frame (up to 1 s): off the collector's thread.
-                withContext(NonCancellable + io) {
-                    socket.disconnect()
-                    socket.close()
+                socket?.let { s ->
+                    withContext(NonCancellable + io) {
+                        s.disconnect()
+                        s.close()
+                    }
                 }
             }
         }
