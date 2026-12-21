@@ -1,12 +1,15 @@
 //! Boot-time recovery after a power cut.
 //!
 //! 1. The `.mp4`s in the recording and low-resolution folders that can have been open at a
-//!    cut are scanned ([`crate::mp4::parse::scan`]); the `recover` command scans every one
-//!    ([`Scope`]). Clips are closed and synced at every rotation, so only the newest own clip
-//!    set of each category can hold a damaged tail, and none after a clean stop
-//!    ([`CleanMark`]). A full pass reads every clip on the card, which took 11–19 s before the
-//!    first frame on the camera and would take minutes on a full card (CAMERA-ISSUES R12). A file with a complete init segment and a damaged or
-//!    partial tail is cut back to its last complete, checked fragment (`ftruncate` + sync).
+//!    cut are scanned: every box, and the media of the last fragments, the only ones a cut can
+//!    have left unsynced ([`crate::mp4::parse::scan_tail`]). The `recover` command scans every
+//!    clip ([`Scope`]) and reads all of it ([`crate::mp4::parse::scan`]). Clips are closed and
+//!    synced at every rotation, so only the newest own clip set of each category can hold a
+//!    damaged tail, and none after a clean stop ([`CleanMark`]). A full pass reads every clip
+//!    on the card, which took 11–19 s before the first frame on the camera and would take
+//!    minutes on a full card (CAMERA-ISSUES R12). A file with a complete init segment and a
+//!    damaged, unreadable or partial tail is cut back to its last complete, checked fragment
+//!    (`ftruncate` + sync). One with a read error further up is left alone.
 //!    A file without a complete init segment holds no playable video and is deleted.
 //!    Only recorderd's own clips are touched: a file that does not start with recorderd's
 //!    `ftyp` (or a prefix of it, a cut during create) is left alone and counted as foreign.
@@ -78,28 +81,44 @@ pub fn is_own_clip(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Recovers one file in place.
+/// Recovers one file in place, checking all of it ([`parse::scan`]). A file with a read error
+/// ahead of its last fragments is left as it is, and the error returned.
 pub fn recover_file(path: &Path) -> io::Result<FileOutcome> {
+    recover_with(path, parse::scan).map(|(o, _)| o)
+}
+
+/// [`recover_file`] for a clip that a cut can have left open: checks the media of its last
+/// fragments only ([`parse::scan_tail`]). With the layout the file now has; `None` for a file
+/// that is not recorderd's or was deleted.
+pub fn recover_tail(path: &Path) -> io::Result<(FileOutcome, Option<parse::Layout>)> {
+    recover_with(path, parse::scan_tail)
+}
+
+fn recover_with(
+    path: &Path,
+    scan: fn(&mut File) -> io::Result<parse::Layout>,
+) -> io::Result<(FileOutcome, Option<parse::Layout>)> {
     let mut f = OpenOptions::new().read(true).write(true).open(path)?;
     if !is_ours(&mut f)? {
-        return Ok(FileOutcome::Foreign);
+        return Ok((FileOutcome::Foreign, None));
     }
-    let layout = parse::scan(&mut f)?;
+    let layout = scan(&mut f)?;
     if layout.init_len == 0 {
         drop(f);
         std::fs::remove_file(path)?;
-        return Ok(FileOutcome::Deleted);
+        return Ok((FileOutcome::Deleted, None));
     }
     if layout.is_clean() {
-        return Ok(FileOutcome::Clean);
+        return Ok((FileOutcome::Clean, Some(layout)));
     }
     f.set_len(layout.valid_len)?;
     f.sync_all()?;
-    Ok(FileOutcome::Truncated {
+    let outcome = FileOutcome::Truncated {
         from: layout.file_len,
         to: layout.valid_len,
-        problem: layout.problem.unwrap_or_default(),
-    })
+        problem: layout.problem.clone().unwrap_or_default(),
+    };
+    Ok((outcome, Some(layout)))
 }
 
 /// Report of a card pass.
@@ -257,7 +276,7 @@ pub fn prepare(root: &Path, snap: Snapshot, r: &mut Report) -> io::Result<Snapsh
         crate::sys::sync_dir(&d);
     }
     let moved = r.moved.len();
-    complete_moves(root, &snap.sets, r)?;
+    complete_moves(root, &snap.sets, r);
     Ok(if r.moved.len() == moved {
         Snapshot {
             temps: Vec::new(),
@@ -274,13 +293,24 @@ pub fn prepare(root: &Path, snap: Snapshot, r: &mut Report) -> io::Result<Snapsh
 /// The slow part of a pass (step 1): picks the snapshot's clips `scope` names and repairs
 /// them. Safe to run while recording, and more than once at the same time (a repair is
 /// idempotent; a file the loop deleted meanwhile is skipped).
+///
+/// A file that cannot be read or cut back is logged and left alone, and the others are still
+/// repaired; the first such error is returned at the end, with everything else in `r`. The
+/// clean stop writes no mark then, so the next start looks again.
 pub fn repair(root: &Path, snap: &Snapshot, scope: &Scope, r: &mut Report) -> io::Result<()> {
     let check = match scope {
         Scope::All => None,
         Scope::OpenAtCut(mark) => Some(open_at_cut(root, &snap.sets, mark.as_ref())),
     };
     let mut touched = HashSet::new();
-    for rel in snap.sets.iter().flat_map(|s| s.files.iter()) {
+    let mut failed = None;
+    // A set that is in Event as well is not checked: cutting a file under one of its names
+    // back would take the clusters from under the other ([`crate::storage::moved_to_event`]).
+    let sets = snap
+        .sets
+        .iter()
+        .filter(|s| !crate::storage::moved_to_event(root, &snap.sets, s));
+    for rel in sets.flat_map(|s| s.files.iter()) {
         let mut parts = rel.splitn(3, '/');
         let (Some(_cat), Some(dir), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
@@ -294,11 +324,19 @@ pub fn repair(root: &Path, snap: &Snapshot, scope: &Scope, r: &mut Report) -> io
             continue;
         }
         let p = root.join(rel);
-        let outcome = match recover_file(&p) {
+        let outcome = match scope {
+            Scope::All => recover_file(&p),
+            Scope::OpenAtCut(_) => recover_tail(&p).map(|(o, _)| o),
+        };
+        let outcome = match outcome {
             Ok(o) => o,
             // Deleted by the loop (or by another pass) since the snapshot.
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
+            Err(e) => {
+                eprintln!("recorderd: card recovery: {rel}: {e}");
+                failed.get_or_insert(e);
+                continue;
+            }
         };
         r.scanned += 1;
         match outcome {
@@ -316,7 +354,7 @@ pub fn repair(root: &Path, snap: &Snapshot, scope: &Scope, r: &mut Report) -> io
     for d in touched {
         crate::sys::sync_dir(&d);
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// Relative paths of the clips a [`Scope::OpenAtCut`] pass scans, among `sets`.
@@ -368,19 +406,22 @@ pub fn recover_card_scoped(root: &Path, scope: &Scope) -> io::Result<Report> {
 /// Step 3: a clip index present in `Event` and also in a loop folder is moved to `Event`
 /// with the type code already used there. Only recorderd's own sets: another recorder's
 /// files are never moved. A file already gone (moved by the recorder itself) is skipped.
-fn complete_moves(root: &Path, sets: &[ClipSet], r: &mut Report) -> io::Result<()> {
-    let events: Vec<&ClipSet> = sets
-        .iter()
-        .filter(|s| s.category == Category::Event)
-        .collect();
+///
+/// A file that Event has with content already is left where it is: after a cut in the middle
+/// of the rename both names are on the same clusters, and a rename over one frees them
+/// ([`crate::storage::moved_to_event`]). An empty one there is a rename that did not get far
+/// enough. An error is logged and costs that file's move only, never the recording that waits
+/// for this step.
+fn complete_moves(root: &Path, sets: &[ClipSet], r: &mut Report) {
     for s in sets.iter().filter(|s| s.loopable()) {
-        let Some(ev) = events
-            .iter()
-            .find(|e| e.index == s.index && e.base[2..] == s.base[2..])
-        else {
+        let Some(ev) = crate::storage::event_set(sets, s) else {
             continue;
         };
-        if !crate::storage::set_is_own(root, s) || !crate::storage::set_is_own(root, ev) {
+        // Cut after the thumbnails, which go first: no clip in Event yet to tell by.
+        let has_clip = ev.files.iter().any(|f| f.ends_with(".mp4"));
+        if !crate::storage::set_is_own(root, s)
+            || (has_clip && !crate::storage::set_is_own(root, ev))
+        {
             continue;
         }
         for f in &s.files {
@@ -388,17 +429,27 @@ fn complete_moves(root: &Path, sets: &[ClipSet], r: &mut Report) -> io::Result<(
             let dir = dir.split_once('/').map(|x| x.1).unwrap_or("");
             let new_name = format!("{}{}", ev.type_code, &name[2..]);
             let to = format!("Event/{dir}/{new_name}");
-            if let Some(parent) = root.join(&to).parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            match std::fs::rename(root.join(f), root.join(&to)) {
-                Ok(()) => r.moved.push((f.clone(), to)),
+            let (a, b) = (root.join(f), root.join(&to));
+            match std::fs::metadata(&b) {
+                Ok(m) if m.len() == 0 => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+                _ => continue,
+            }
+            if let Some(parent) = b.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match crate::sys::rename(&a, &b) {
+                Ok(()) => {
+                    r.moved.push((f.clone(), to));
+                    if let Err(e) = crate::sys::sync_renamed(&a, &b) {
+                        eprintln!("recorderd: sync {}: {e}", b.display());
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => eprintln!("recorderd: move {f}: {e}"),
             }
         }
     }
-    Ok(())
 }
 
 /// Whether a relative path is a clip file recorderd writes (`.mp4` in a recording or
@@ -483,6 +534,37 @@ mod tests {
         let mut r = Report::default();
         repair(&root, &snap, &Scope::All, &mut r).unwrap();
         assert!(new.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// One clip that cannot be read does not keep the others from being repaired, and the pass
+    /// still says so at the end: the clean stop then writes no mark.
+    #[test]
+    fn repair_goes_on_after_a_clip_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempdir("unreadable");
+        let ftyp = crate::mp4::write::ftyp();
+        // The front has an init segment's first bytes only, the rear as well.
+        let [front, back] = [
+            "Front/NO20261218-090000-000001F",
+            "Back/NO20261218-090000-000001B",
+        ]
+        .map(|n| root.join(format!("Normal/{n}.mp4")));
+        for p in [&front, &back] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, &ftyp[..8]).unwrap();
+        }
+        let snap = Snapshot::take(&root);
+        let first = root.join(&snap.sets[0].files[0]);
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o0)).unwrap();
+        if File::open(&first).is_ok() {
+            return; // root opens it
+        }
+        let mut r = Report::default();
+        let e = repair(&root, &snap, &Scope::All, &mut r).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(r.deleted, [snap.sets[0].files[1].clone()]);
+        assert!(first.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -333,7 +333,9 @@ open_card() {
 	[ -d "$MNT" ] || mkdir -p "$MNT"
 	for d in $DEVS; do
 		[ -b "/dev/$d" ] || continue
-		mountpoint -q "$MNT" || mount -t vfat -o rw,noatime,nosuid,nodev,noexec "/dev/$d" "$MNT" 2>/dev/null || continue
+		# errors=continue, as dtt-recorderd mounts the card (why: there): the first mount of a
+		# card decides for every later one, and in a debug image this is the first.
+		mountpoint -q "$MNT" || mount -t vfat -o rw,noatime,nosuid,nodev,noexec,errors=continue "/dev/$d" "$MNT" 2>/dev/null || continue
 		mkdir -p "$MNT/dtt-log" || { umount "$MNT"; continue; }
 		n=1
 		for f in "$MNT"/dtt-log/boot-*.txt; do

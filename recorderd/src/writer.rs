@@ -1081,7 +1081,8 @@ pub struct Worker {
     /// Who paces the write-back.
     writeback: Writeback,
     pacer: Pacer,
-    /// Tests: the wait for a range of this clip fails, as a card that did not take it.
+    /// Tests: the wait for a range of this clip fails, as a card that did not take it, and so
+    /// does the first sync of its file.
     #[cfg(test)]
     wait_fails: Option<u64>,
     /// Tests: every wait stops here while the gate is shut, as with a card that takes
@@ -1485,8 +1486,20 @@ impl Worker {
                     std::fs::create_dir_all(d)?;
                 }
                 let mut file = OpenOptions::new().write(true).create_new(true).open(&abs)?;
-                file.write_all(&init)?;
-                file.sync_data()?;
+                let made = file.write_all(&init).and_then(|()| file.sync_data());
+                #[cfg(test)]
+                let made = match self.wait_fails {
+                    Some(i) if i == id => Err(io::Error::from_raw_os_error(libc::EIO)),
+                    _ => made,
+                };
+                if let Err(e) = made {
+                    // The engine asks for the same name again at the next key frame, and a
+                    // file that is left here would refuse it until the next set. Only this
+                    // op's own file: a failed open may be a clip that exists.
+                    drop(file);
+                    let _ = std::fs::remove_file(&abs);
+                    return Err(e);
+                }
                 if let Some(d) = abs.parent() {
                     crate::sys::sync_dir(d);
                 }
@@ -2001,16 +2014,25 @@ impl Io {
     }
 }
 
-/// Renames `from` to `to` under `root` (creating the target folder), on the writer. Errors are
-/// logged, as the engine did when it renamed itself.
+/// Renames `from` to `to` under `root` (creating the target folder), on the writer, and syncs
+/// the rename ([`crate::sys::sync_renamed`]). Errors are logged, as the engine did when it
+/// renamed itself; whether the file has its new name is returned. A sync that fails is a write
+/// error of the clip if it is open here: the kernel does not report it again.
 pub fn rename_on(w: &mut Worker, root: &Path, from: &str, to: &str) -> bool {
     let (a, b) = (root.join(from), root.join(to));
     if let Some(d) = b.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    match std::fs::rename(&a, &b) {
+    match crate::sys::rename(&a, &b) {
         Ok(()) => {
             w.renamed(from, to);
+            if let Err(e) = crate::sys::sync_renamed(&a, &b) {
+                eprintln!("recorderd: sync {to}: {e}");
+                let open = w.files.iter().find(|(_, f)| f.rel == to).map(|(id, _)| *id);
+                if let Some(id) = open {
+                    w.fail_other(id, "sync", &e);
+                }
+            }
             true
         }
         Err(e) => {
@@ -3119,6 +3141,89 @@ mod tests {
         // paces the write-back and wherever the card work runs.
         assert_eq!(orders[0], orders[1]);
         assert_eq!(orders[0], orders[2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file whose first bytes did not reach the card is not left behind: the engine asks for
+    /// the same name again. A clip that exists under the name asked for is never touched.
+    #[test]
+    fn a_failed_create_leaves_the_name_free_and_an_existing_clip_alone() {
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-create-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (io, ev) = Io::thread(WorkerEnv::default()).unwrap();
+        let create = |name: &str, fails: bool| {
+            let id = io.next_id();
+            io.run("fail", move |w| w.wait_fails = fails.then_some(id));
+            io.submit(Op::Create {
+                id,
+                stream: StreamId::FRONT_MAIN,
+                abs: dir.join(name),
+                rel: name.into(),
+                init: b"init".to_vec(),
+            })
+            .unwrap();
+            io.barrier();
+            ev.try_iter()
+                .any(|e| matches!(e, Event::Failed { what: "open", .. }))
+        };
+        assert!(create("a", true));
+        assert!(!dir.join("a").exists());
+        assert!(!create("a", false), "the same name again");
+        assert_eq!(std::fs::read(dir.join("a")).unwrap(), b"init");
+        std::fs::write(dir.join("b"), b"a clip").unwrap();
+        assert!(create("b", false));
+        assert_eq!(std::fs::read(dir.join("b")).unwrap(), b"a clip");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The sync that follows a rename takes the kernel's one report of a write error with it:
+    /// a clip that is open is failed there and then, and has its new name all the same.
+    #[test]
+    fn a_failed_sync_after_a_rename_fails_the_open_clip() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-rename-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (io, ev) = Io::thread(WorkerEnv::default()).unwrap();
+        let ids = ["a", "b"].map(|n| {
+            let id = io.next_id();
+            io.submit(Op::Create {
+                id,
+                stream: StreamId::FRONT_MAIN,
+                abs: dir.join(n),
+                rel: n.into(),
+                init: b"init".to_vec(),
+            })
+            .unwrap();
+            id
+        });
+        io.barrier();
+        // Stands for the error: this file cannot be opened for the sync.
+        let locked = dir.join("a");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0)).unwrap();
+        if File::open(&locked).is_ok() {
+            return; // root opens it
+        }
+        let root = dir.clone();
+        io.run("protect", move |w| {
+            assert!(rename_on(w, &root, "a", "Event/a"));
+            assert!(rename_on(w, &root, "b", "Event/b"));
+        });
+        io.barrier();
+        assert!(dir.join("Event/a").exists() && dir.join("Event/b").exists());
+        let failed: Vec<(u64, &str)> = ev
+            .try_iter()
+            .filter_map(|e| match e {
+                Event::Failed { id, what, .. } => Some((id, what)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed, [(ids[0], "sync")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

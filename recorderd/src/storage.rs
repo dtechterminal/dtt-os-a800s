@@ -186,6 +186,50 @@ pub fn set_is_own(root: &Path, set: &ClipSet) -> bool {
         })
 }
 
+/// The Event set the loop set `s` was moved to, or is being moved to: the same index and time.
+pub fn event_set<'a>(sets: &'a [ClipSet], s: &ClipSet) -> Option<&'a ClipSet> {
+    sets.iter()
+        .find(|e| e.category == Category::Event && e.index == s.index && e.base[2..] == s.base[2..])
+}
+
+/// Whether Event holds a file with content for the loop set `s`. A power cut in the middle of
+/// a move leaves a file with two names on the same clusters ([`crate::sys::sync_renamed`]), and
+/// removing or cutting either one frees the clusters of both. The loop leaves such a set alone:
+/// it holds no space of its own.
+pub fn moved_to_event(root: &Path, sets: &[ClipSet], s: &ClipSet) -> bool {
+    s.loopable()
+        && event_set(sets, s).is_some_and(|e| {
+            e.files
+                .iter()
+                .any(|f| size_of(std::fs::metadata(root.join(f))) != Some(0))
+        })
+}
+
+/// The other names of `files` (all of one set): the file of the same camera folder, index and
+/// time in Event for one in a loop folder, and the other way round. A cut in the middle of a
+/// move leaves both, on the same clusters ([`moved_to_event`]), so a delete has to treat them
+/// as one protected file: both names go, with nothing written in between, or neither.
+pub fn second_names(sets: &[ClipSet], files: &[String]) -> Vec<String> {
+    // "Event", then "Front" and the name after its type code.
+    let parts = |f: &str| {
+        let (cat, rest) = f.split_once('/')?;
+        let (dir, name) = rest.split_once('/')?;
+        Some((cat == "Event", dir.to_owned(), name.get(2..)?.to_owned()))
+    };
+    let of: Vec<_> = files.iter().filter_map(|f| parts(f)).collect();
+    sets.iter()
+        .filter(|s| s.loopable() || s.category == Category::Event)
+        .flat_map(|s| &s.files)
+        .filter(|f| {
+            parts(f).is_some_and(|(event, dir, name)| {
+                of.iter()
+                    .any(|(e, d, n)| *e != event && *d == dir && *n == name)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 /// Parses a sidecar or media name back to its clip name: `X.mp4`, `XF.jpg` (thumbnail),
 /// `X.mp4.manifest.json`/`.sig`/`.partial`.
 fn clip_of(name: &str) -> Option<ClipName> {
@@ -429,7 +473,8 @@ fn delete_set(
 /// behind. `reserve` is the number of closed loop sets such a deletion must leave on the
 /// card ([`reserve_keeps`]); a set that would leave fewer stays, and the pass reports
 /// [`LoopOutcome::reserve_blocked`]. `open` holds the paths (relative) of files being
-/// written; a set containing one is skipped, and does not count as closed.
+/// written; a set containing one is skipped, and does not count as closed. So is a set that
+/// is in Event as well ([`moved_to_event`]).
 ///
 /// The card is listed by name only ([`scan_names`], no `stat`), and only when there is
 /// something to delete for. `freed` comes from the card's free space, read after each set.
@@ -451,10 +496,12 @@ pub fn make_room(
         out.listed = true;
         let root = storage.root();
         let sets = scan_names(root);
-        // Loop footage with no file open, oldest first: all a pass may look at.
+        // Loop footage with no file open and not in Event as well, oldest first: all a pass
+        // may look at.
         let closed: Vec<&ClipSet> = sets
             .iter()
             .filter(|s| s.loopable() && !s.files.iter().any(|f| open.contains(f)))
+            .filter(|s| !moved_to_event(root, &sets, s))
             .collect();
         // What the recording needs: as many sets as that takes.
         let mut next = 0;
@@ -1113,6 +1160,47 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_two_names_is_found_from_either() {
+        let root = std::env::temp_dir().join(format!(
+            "dtt-second-names-{}",
+            dtt_core::encoding::random_id()
+        ));
+        let v = |f: &[&str]| f.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let normal = v(&[
+            "Normal/.s_Front/NO20261218-090000-000001F.mp4",
+            "Normal/Front/NO20261218-090000-000001F.mp4",
+        ]);
+        let event = v(&[
+            "Event/.s_Front/EV20261218-090000-000001F.mp4",
+            "Event/Front/EV20261218-090000-000001F.mp4",
+        ]);
+        let alone = v(&[
+            // The rear of the same set, moved; the next set; another time under that index.
+            "Event/Back/EV20261218-090000-000001B.mp4",
+            "Normal/Front/NO20261218-090100-000002F.mp4",
+            "Event/Front/EV20261217-090100-000002F.mp4",
+        ]);
+        for f in normal.iter().chain(&event).chain(&alone) {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let sets = scan(&root);
+        let second = |files: &[String]| {
+            let mut n = second_names(&sets, files);
+            n.sort();
+            n
+        };
+        assert_eq!(second(&normal), event);
+        assert_eq!(second(&event), normal);
+        assert_eq!(second(&event[1..]), normal[1..]);
+        for f in &alone {
+            assert!(second(std::slice::from_ref(f)).is_empty(), "{f}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn quota_caps_the_reported_space() {
         let card = Space {
             total_bytes: 64 << 30,
@@ -1432,9 +1520,42 @@ mod tests {
             data,
             "fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro"
         );
+        // errors=continue has to outlive a format: with remount-ro the first damaged file
+        // that is read ends the recording.
+        let card = CAMERA_MOUNTS.replace("errors=remount-ro", "errors=continue");
+        let m = parse_mounts(&card);
+        let (_, data) =
+            split_mount_options(&card_mount(&m, Path::new("/mnt/mmc")).unwrap().options);
+        assert_eq!(
+            data,
+            "fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=continue"
+        );
         let (f, data) = split_mount_options("ro,noexec,sync");
         assert!(f.read_only && f.noexec && f.sync && !f.nosuid);
         assert_eq!(data, "");
+    }
+
+    /// Both places that mount the card for recorderd do it alike, and the debug logger, whose
+    /// mount comes first in its images, does not bring `errors=remount-ro` back.
+    #[test]
+    fn the_scripts_mount_the_card_so_that_one_damaged_file_does_not_end_the_recording() {
+        let options = |script: &str| {
+            let at = script.find("mount -t vfat -o ").expect("a vfat mount") + 17;
+            assert_eq!(script.matches("mount -t vfat").count(), 1);
+            let opts = script[at..].split_whitespace().next().unwrap();
+            split_mount_options(opts).1
+        };
+        macro_rules! board {
+            ($f:literal) => {
+                include_str!(concat!("../../os/board/a800s/", $f))
+            };
+        }
+        let launcher = options(board!("rootfs_overlay/usr/sbin/dtt-recorderd"));
+        assert_eq!(launcher, "errors=continue,fmask=0022,dmask=0022");
+        let hook = board!("rootfs_overlay/usr/sbin/dtt-card-hotplug");
+        assert_eq!(options(hook), launcher);
+        assert!(hook.contains("\numask 022\n"));
+        assert_eq!(options(board!("debug-sdlog/dtt-sdlog")), "errors=continue");
     }
 
     #[test]

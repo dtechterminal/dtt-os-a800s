@@ -219,33 +219,39 @@ impl GpsLog {
 
 /// Deletes `GPSData*.txt` logs not modified within `days` (setting `gps_log_days`, S12).
 /// Returns the names removed.
+///
+/// The days count back from the newest log, not from `now`: a clock set too far ahead (a phone
+/// with a wrong date, no GPS fix yet) would make every log look old, and they do not come back.
+/// A log dated after `now` says nothing about today and does not count as the newest.
 pub fn apply_retention(
     sd_root: &Path,
     days: u32,
     now: std::time::SystemTime,
     keep: &Path,
 ) -> Vec<String> {
-    let mut removed = Vec::new();
     let Ok(rd) = std::fs::read_dir(sd_root) else {
-        return removed;
+        return Vec::new();
     };
-    let limit = std::time::Duration::from_secs(u64::from(days) * 86_400);
+    let mut logs = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if !dtt_core::media::is_gps_log_name(&name) || e.path() == keep {
-            continue;
-        }
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|m| now.duration_since(m).ok())
-            .is_some_and(|age| age > limit);
-        if old && std::fs::remove_file(e.path()).is_ok() {
-            removed.push(name);
+        if dtt_core::media::is_gps_log_name(&name)
+            && let Ok(at) = e.metadata().and_then(|m| m.modified())
+        {
+            logs.push((name, at));
         }
     }
-    removed
+    let newest = logs.iter().map(|l| l.1).filter(|at| *at <= now).max();
+    let limit = std::time::Duration::from_secs(u64::from(days) * 86_400);
+    logs.retain(|(name, at)| {
+        let path = sd_root.join(name);
+        newest
+            .and_then(|n| n.duration_since(*at).ok())
+            .is_some_and(|age| age > limit)
+            && path != keep
+            && std::fs::remove_file(path).is_ok()
+    });
+    logs.into_iter().map(|l| l.0).collect()
 }
 
 #[cfg(test)]
@@ -284,6 +290,59 @@ mod tests {
         assert!(!g.apply(4, "$GPRMC,bad*00"));
         assert!(!g.apply(5, &with_sum("GPRMC,091501.00,V,,,,,,,181226,,,N")));
         assert!(!g.has_fix());
+    }
+
+    /// Retention keeps the logs of the last days that were driven, whatever the clock says.
+    #[test]
+    fn a_clock_set_ahead_does_not_make_every_log_old() {
+        use std::time::{Duration, SystemTime};
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-gps-retention-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let day = |n: u64| SystemTime::UNIX_EPOCH + Duration::from_secs((20_000 + n) * 86_400);
+        let put = |n: u32, at| {
+            let p = dir.join(format!("GPSData{n:06}.txt"));
+            let f = std::fs::File::create(&p).unwrap();
+            f.set_modified(at).unwrap();
+            p
+        };
+        let left = || {
+            let mut v: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        put(1, day(0));
+        put(2, day(10));
+        let open = put(3, day(35));
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        // Two months ahead: only what is older than 30 days before the newest log goes.
+        let removed = apply_retention(&dir, 30, day(100), &open);
+        assert_eq!(removed, ["GPSData000001.txt"]);
+        // The right time, and a log dated by a clock that was wrong: not the newest.
+        put(4, day(400));
+        assert!(apply_retention(&dir, 30, day(36), &open).is_empty());
+        assert_eq!(
+            left(),
+            [
+                "GPSData000002.txt",
+                "GPSData000003.txt",
+                "GPSData000004.txt",
+                "notes.txt"
+            ]
+        );
+        // The log that is open stays, however old; with no log to count from, none goes.
+        put(5, day(80));
+        assert_eq!(
+            apply_retention(&dir, 30, day(81), &open),
+            ["GPSData000002.txt"]
+        );
+        assert!(apply_retention(&dir, 30, day(1), Path::new("")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
