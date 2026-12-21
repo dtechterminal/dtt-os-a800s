@@ -25,6 +25,7 @@ import dtt.a800s.transfer.TransferStatus
 import dtt.a800s.transfer.TransferWords
 import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.trips.TripsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +37,9 @@ import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 data class ViewerUi(
     val clip: Clip? = null,
@@ -90,16 +93,18 @@ data class PlaybackUi(
 class ViewerViewModel(
     private var clipId: String,
     private val repo: CameraRepository,
-    session: CameraSession,
+    private val session: CameraSession,
     private val files: DeviceFiles?,
     private val trips: TripsRepository? = null,
-    private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    /** The phone's zone; clip names follow the camera's ([zoneOf]). */
+    private val phoneZone: () -> ZoneId = { ZoneId.systemDefault() },
     /** Save, Save to gallery and Share; null: saving is not offered (tests). */
     private val transfers: ClipTransfers? = null,
     /** Fetches files to play; null: Play is not offered (tests that don't play). */
     private val player: PlayCache? = null,
     /** Opened at this point of the clip (a Performance result's `clip_from_s`): plays the front from there. */
     private val atS: Double? = null,
+    private val clock: () -> Instant = Instant::now,
 ) : ViewModel() {
     private var playJob: Job? = null
     private val _ui = MutableStateFlow(ViewerUi(features = session.features.value))
@@ -121,9 +126,9 @@ class ViewerViewModel(
     private fun load() {
         viewModelScope.launch {
             _ui.update { it.copy(message = null) }
+            var found: Clip? = null
             try {
                 var cursor: String? = null
-                var found: Clip? = null
                 do {
                     val page = repo.files(FileQuery(limit = 200, cursor = cursor))
                     found = page.items.firstOrNull { it.id == clipId }
@@ -135,7 +140,6 @@ class ViewerViewModel(
                 }
                 _ui.update { it.copy(clip = found) }
                 if (atS != null && _ui.value.playback == null) play(CameraSide.FRONT)
-                locate(found)
                 val f = found.files.firstOrNull { it.camera == CameraSide.FRONT && it.thumb }?.let { repo.thumbnail(it.path) }
                 val r = found.files.firstOrNull { it.camera == CameraSide.REAR && it.thumb }?.let { repo.thumbnail(it.path) }
                 _ui.update { it.copy(front = f, rear = r) }
@@ -143,6 +147,8 @@ class ViewerViewModel(
                 AppLog.w("DttLibrary", "viewer load: ${e.message}")
                 _ui.update { it.copy(message = "Couldn't load the clip (${e.code})") }
             }
+            // Last: a large GPS log takes a minute or more to fetch, and the thumbnails must not wait for it.
+            found?.let { locate(it) }
         }
     }
 
@@ -190,11 +196,25 @@ class ViewerViewModel(
 
     /** The clip on the map: its part of the trip and the point to mark (PLAN §7: on the phone). */
     private suspend fun locate(c: Clip) {
-        val all = runCatching { trips?.trips() }.getOrNull() ?: return
-        val from = c.localTime.atZone(zone()).toEpochSecond()
+        val t = trips ?: return
+        val from = startOf(c).epochSecond
         val to = from + (c.durationS ?: 60.0).toLong()
-        _ui.update { it.copy(place = TrackGeo.clipPlace(all, from, to)) }
+        val parked = c.category == ClipCategory.PARKING || c.reason == "parking"
+        val place = try {
+            t.placeOf(from, to, parked)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w("DttLibrary", "clip place: ${e.message}")
+            null
+        }
+        _ui.update { it.copy(place = place) }
     }
+
+    /** When the clip began: its name is the camera's local time (docs/CONTRACTS.md "Camera clock"). */
+    private fun startOf(c: Clip): Instant = c.localTime.atZone(cameraZone()).toInstant()
+
+    private fun cameraZone(): ZoneId = zoneOf(session.state.value?.device?.utcOffsetS, phoneZone(), clock())
 
     /**
      * Save to the phone (the app's folder) or to the gallery ([destination]): both cameras, or
@@ -204,7 +224,7 @@ class ViewerViewModel(
     fun save(side: CameraSide? = null, thenShare: Boolean = false, destination: Destination = Destination.PHONE) {
         val c = _ui.value.clip ?: return
         val t = transfers ?: return
-        val request = t.newRequest(TransferItem.of(c, zone(), side), if (thenShare) Destination.PHONE else destination)
+        val request = t.newRequest(TransferItem.of(c, cameraZone(), side), if (thenShare) Destination.PHONE else destination)
         if (request.items.isEmpty()) return
         if (t.path(thenShare) == TransferPath.BACKGROUND_SERVICE && t.startInBackground(request)) {
             _ui.update { it.copy(busy = "Saving in the background", progress = 0f, message = TransferWords.IN_BACKGROUND) }
@@ -248,7 +268,7 @@ class ViewerViewModel(
         val dir = files ?: return
         viewModelScope.launch {
             _ui.update { it.copy(busy = "Building the Incident pack", progress = null) }
-            val file = File(dir.packs, "incident-${c.id}.zip")
+            val file = File(dir.packs, packName(c.id))
             try {
                 val pack = repo.buildIncidentPack(listOf(c.id), dir.sink(file))
                 _ui.update { it.copy(busy = null, pack = pack) }
@@ -285,7 +305,7 @@ class ViewerViewModel(
         val c = _ui.value.clip ?: return
         viewModelScope.launch {
             try {
-                val at = c.localTime.atZone(zone()).toInstant().plusSeconds(((c.durationS ?: 60.0) / 2).toLong())
+                val at = startOf(c).plusSeconds(((c.durationS ?: 60.0) / 2).toLong())
                 repo.markMoment(at = at)
                 _ui.update { it.copy(message = "Locking this clip, front and rear") }
             } catch (e: CameraApiException) {
@@ -296,4 +316,19 @@ class ViewerViewModel(
     }
 
     fun messageShown() = _ui.update { it.copy(message = null) }
+
+    companion object {
+        /** The pack's file for a clip id (`Event/EV…`, API §8.1): the id's slash is not a folder here. */
+        fun packName(clipId: String): String = "incident-" + clipId.replace(Regex("[^A-Za-z0-9._-]"), "-") + ".zip"
+
+        /**
+         * The zone the camera names clips in: its own offset ([cameraOffsetS]). While the phone's
+         * zone has that offset [now] the phone's rules are used, which also know the offset a clip
+         * from before a daylight-saving change was named in.
+         */
+        fun zoneOf(cameraOffsetS: Int?, phone: ZoneId, now: Instant): ZoneId = when (cameraOffsetS) {
+            null, phone.rules.getOffset(now).totalSeconds, !in ZoneOffset.MIN.totalSeconds..ZoneOffset.MAX.totalSeconds -> phone
+            else -> ZoneOffset.ofTotalSeconds(cameraOffsetS)
+        }
+    }
 }

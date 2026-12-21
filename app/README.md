@@ -217,6 +217,7 @@ app/
     `verifyIncidentFile` and the device key, and only if every file passes write the ZIP
     (`IncidentZip`, shared with the fake: STORED entries, `incident.json` with SHA-256s,
     `README.txt`, `<name>.manifest.json`, `<name>.manifest.sig`). Otherwise nothing is written.
+    The Viewer's file is `incident-Event-EV….zip`: the clip id's slash becomes a dash.
   - Trips: `gpsLogs` + `gpsLog` (core downloads and parses each log on the phone) through
     `CameraRepository.gpsTrack`, then `Trips` as before.
   - Settings: a value goes back in the type the schema gives it: `bool` and `int`, and also an
@@ -542,7 +543,13 @@ row opens the trip), Trip (new screen: the route at the top, then the times, num
 brakes; the canvas has no trip screen, so the map sits at the top like Trips), and the Viewer
 (where the clip was recorded: the trip's track, the clip's stretch highlighted, a marker at the
 impact or at the clip's middle, or where the car was parked; a tap opens the trip). Clip places
-come from `TrackGeo.clipPlace`, which matches clip times against the GPS trips.
+come from `TrackGeo.clipPlace`, which matches clip times against the GPS trips. The trips are kept
+for the connection, so for a clip that ends after the logs were listed `TripsRepository.placeOf`
+lists them again, at most once a minute. *Parked* needs logs read after the clip that hold a fix
+from its time on, unless the camera recorded it in parking mode; otherwise the Viewer shows no place.
+Clip names are the camera's local time: the Viewer (place, Lock, saved dates) uses the camera's
+`utc_offset_s`, and the phone's zone while both have the same offset. The thumbnails load before the
+place, which may wait for a large log.
 
 **How.** `ui/map/TrackMap.kt` is a thin `AndroidView` around MapLibre's `MapView` (texture
 mode, lifecycle forwarded). The tracks and markers are a MapLibre `GeoJsonSource` with line and
