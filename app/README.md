@@ -1214,6 +1214,9 @@ Where a later decision differs from a board, the decision wins:
   *Screen while driving* (Live, Speed, Clock, Off; a list) and *Buttons while driving* (Hidden ·
   Shown, a segmented choice; owner 20 Dec 2026), both live; camweb hands them to the camera's
   screen (API.md §10.1). The simulated camera has both, with its own screen timeout in the group.
+  After a saved change the settings are read again, since one can move another (a picture value sets
+  recorderd's preset to Custom); a refused one puts back only itself. Restart camera asks first,
+  without the screen lock; Format card and Reset ask for it (S9).
 - **Widget** is 2×2: recording, storage and heat when connected, last seen and Connect when not. It
   uses the launcher's font and follows the phone's dark or light mode.
 
