@@ -115,6 +115,43 @@ class CoreCancelTest {
     }
 
     @Test
+    fun aNewLiveStreamIsNotAskedForWhileALeftOneIsStillOpening(): Unit = runBlocking {
+        // camweb is slow and the car's stall rule tries again and again: the old requests must not
+        // be served first and take the viewer slots.
+        val c = Stalled()
+        val r = repo(c)
+        val took = tookMs { repeat(10) { withTimeoutOrNull(50) { r.live(CameraSide.REAR).collect {} } } }
+        assertTrue(took < 3_000, "waiting can be cancelled: $took ms")
+        assertEquals(1, c.calls.get(), "one request at the camera")
+        val viewer = launch(Dispatchers.Default) { r.live(CameraSide.FRONT).collect {} }
+        // Stills and the events socket have their own places.
+        withTimeoutOrNull(50) { r.still(CameraSide.REAR) }
+        val events = launch(Dispatchers.Default) { r.events().collect {} }
+        until("asked for the others") { c.calls.get() == 3 }
+        assertEquals(0, c.opened.get())
+        c.answer.countDown()
+        withTimeout(2_000) { viewer.join() }
+        assertEquals(4, c.calls.get(), "the stream that is wanted now")
+        until("both closed") { c.closed.get() >= 2 }
+        events.cancel()
+    }
+
+    @Test
+    fun aNewLinkDoesNotWaitForTheOldLinksStream(): Unit = runBlocking {
+        val c = Stalled()
+        val r = repo(c)
+        withTimeoutOrNull(50) { r.live(CameraSide.REAR).collect {} }
+        val waiting = launch(Dispatchers.Default, CoroutineStart.UNDISPATCHED) { r.live(CameraSide.REAR).collect {} }
+        val next = Stalled().also { it.answer.countDown() }
+        r.newClient = { next }
+        bind(r)
+        withTimeout(2_000) { waiting.join(); r.live(CameraSide.FRONT).collect {} }
+        assertEquals(2, next.closed.get())
+        assertEquals(1, c.calls.get())
+        c.answer.countDown()
+    }
+
+    @Test
     fun abandonedCallsAreBoundedAndANewLinkStartsClean(): Unit = runBlocking {
         val c = Stalled()
         val r = repo(c)

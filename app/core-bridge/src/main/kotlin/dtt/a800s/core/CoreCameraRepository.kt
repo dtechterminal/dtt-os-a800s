@@ -168,8 +168,8 @@ class CoreCameraRepository(
         }
         // The new link owes nothing to the old one's calls; whoever waited for them goes on.
         val before = left
-        left = MutableStateFlow(0)
-        before.value = Int.MIN_VALUE / 2
+        left = Left()
+        before.letGo()
         old?.close() // UniFFI frees the Rust object once in-flight calls have returned
     }
 
@@ -194,8 +194,17 @@ class CoreCameraRepository(
     /** Calls a caller may leave behind run here: they end by core's own timeouts, not with the caller. */
     private val own = CoroutineScope(SupervisorJob() + io)
 
-    /** [read] calls on this link that still run although their caller has gone. */
-    @Volatile private var left = MutableStateFlow(0)
+    /** Calls on one link that still run although their caller has gone, by kind. */
+    private class Left {
+        val reads = MutableStateFlow(0)
+        val lives = MutableStateFlow(0)
+        val events = MutableStateFlow(0)
+
+        /** Nobody waits for these any more. */
+        fun letGo() = listOf(reads, lives, events).forEach { it.value = Int.MIN_VALUE / 2 }
+    }
+
+    @Volatile private var left = Left()
 
     /**
      * A blocking call that only reads. A cancelled caller goes at once and the call ends by itself
@@ -203,7 +212,7 @@ class CoreCameraRepository(
      * next one waits (and can still be cancelled), so a stalled link never collects threads.
      */
     private suspend fun <T> read(maxLeft: Int = MAX_LEFT, block: (DttClient) -> T): T {
-        val left = left
+        val left = left.reads
         left.first { it < maxLeft }
         val d = own.async { runCatching { onClient(block) } }
         return try {
@@ -219,13 +228,25 @@ class CoreCameraRepository(
      * Opens a stream. If the caller is cancelled meanwhile it goes at once, and the stream is
      * dropped the moment it arrives: left alone, it would keep the camera's viewer slot (or its
      * events socket) until the garbage collector closed it.
+     *
+     * While one of its kind ([left]) is left behind like that, the next open waits (and can still
+     * be cancelled): a camera that answers late would give its two viewer slots to the streams
+     * nobody wants and refuse the one that is shown.
      */
-    private suspend fun <T> opening(drop: (T) -> Unit, open: (DttClient) -> T): T {
+    private suspend fun <T> opening(left: MutableStateFlow<Int>, drop: (T) -> Unit, open: (DttClient) -> T): T {
+        left.first { it < 1 }
         val d = own.async { runCatching { onClient(open) } }
         return try {
             d.await()
         } catch (e: CancellationException) {
-            own.launch { d.await().onSuccess(drop) }
+            left.update { it + 1 }
+            own.launch {
+                try {
+                    d.await().onSuccess(drop)
+                } finally {
+                    left.update { it - 1 }
+                }
+            }
             throw e
         }.getOrThrow()
     }
@@ -328,7 +349,7 @@ class CoreCameraRepository(
             var reconnectNow = false
             val on = client
             try {
-                val s = opening(::drop) { if (performance) it.openEventsPerformance(resume) else it.openEvents(resume) }
+                val s = opening(left.events, ::drop) { if (performance) it.openEventsPerformance(resume) else it.openEvents(resume) }
                 socket = s
                 eventsOpened = on
                 while (!reconnectNow) {
@@ -438,7 +459,7 @@ class CoreCameraRepository(
      * disconnects at once and frees the camera's viewer slot.
      */
     override fun live(camera: CameraSide): Flow<LiveFrame> = flow {
-        val stream = opening(::drop) { it.openLive(CoreMapping.side(camera)) }
+        val stream = opening(left.lives, ::drop) { it.openLive(CoreMapping.side(camera)) }
         try {
             while (true) {
                 val m = blockingRead(stream::disconnect) { stream.nextMessage() } ?: break

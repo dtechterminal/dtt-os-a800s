@@ -367,7 +367,11 @@ data class RearViewStatus(
 class LatestFeed(private val joinMs: Long = JOIN_MS) {
     private var current: Job? = null
 
-    /** [feed] takes over: ends the feed before it and waits until its stream is closed, at most [joinMs]. */
+    /**
+     * [feed] takes over: ends the feed before it and waits until that has let go, at most [joinMs].
+     * A stream that was playing is closed by then. One that was still being opened is closed when
+     * it arrives, and the repository opens no other until then.
+     */
     suspend fun takeOver(feed: Job) {
         val before = synchronized(this) { current.also { current = feed } } ?: return
         before.cancel()
