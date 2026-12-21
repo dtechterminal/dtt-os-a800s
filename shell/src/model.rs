@@ -53,8 +53,9 @@ pub struct Sd {
     pub total_bytes: u64,
     /// Free space.
     pub free_bytes: u64,
-    /// Recent p95 write latency.
-    pub write_latency_ms: Option<u32>,
+    /// Recent p95 write latency. A fraction of a millisecond in recorderd's section, always
+    /// there; an integer here would drop the whole section, the card's state with it.
+    pub write_latency_ms: Option<f64>,
 }
 
 /// `gps` section.
@@ -558,6 +559,25 @@ mod tests {
         assert_eq!(s.power.as_ref().unwrap().battery.mv, 4120);
         assert!((s.gps.as_ref().unwrap().speed_mps.unwrap() - 13.9).abs() < 1e-9);
         assert_eq!(s.recording.as_ref().unwrap().state, "recording");
+    }
+
+    /// recorderd's own shape (`Engine::status`): the latency has a fraction, and card sizes are
+    /// left out until the card was read.
+    #[test]
+    fn sd_section_as_recorderd_sends_it() {
+        let mut s = Status::default();
+        s.merge(
+            &serde_json::json!({"sd":{"state":"ok","total_bytes":128_000_000_000u64,
+            "free_bytes":48_640_000_000u64,"protected_bytes":0,"write_latency_ms":12.3,
+            "loop_ok":true}}),
+        );
+        let sd = s.sd.as_ref().expect("the section is kept");
+        assert_eq!((sd.state.as_str(), sd.write_latency_ms), ("ok", Some(12.3)));
+        s.merge(
+            &serde_json::json!({"sd":{"state":"missing","protected_bytes":0,
+            "write_latency_ms":0.0,"loop_ok":true}}),
+        );
+        assert_eq!(s.sd.as_ref().map(|s| s.state.as_str()), Some("missing"));
     }
 
     #[test]

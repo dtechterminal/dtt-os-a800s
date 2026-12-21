@@ -166,7 +166,9 @@ impl Shell {
         let rec = st
             .recording
             .as_ref()
-            .is_some_and(|r| r.state == "recording");
+            .is_some_and(|r| r.state == "recording")
+            // recorderd keeps saying `recording` while it waits for a card to come back.
+            && st.sd.as_ref().is_none_or(|s| s.state != "missing");
         let lowered = st.thermal.as_ref().is_some_and(|t| {
             t.actions
                 .iter()
@@ -1581,7 +1583,7 @@ impl Shell {
                     ));
                 }
                 if let Some(ms) = sd.and_then(|s| s.write_latency_ms) {
-                    body.push(format!("Writes take {ms} ms"));
+                    body.push(format!("Writes take {ms:.0} ms"));
                 }
                 body.push("Format the card in the app.".into());
                 ("DEVICE › CARD", line.to_string(), body)

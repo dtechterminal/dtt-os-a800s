@@ -458,6 +458,37 @@ fn not_recording_until_a_key_and_again_for_a_new_reason() {
     assert!(has(&s, "No card"));
 }
 
+/// A recorderd boot with the card pulled: recorderd keeps `recording` and the cameras `ok`,
+/// and only its `sd` section (with a latency that has a fraction) says that nothing is saved.
+#[test]
+fn a_pulled_card_in_a_recorderd_boot_is_a_hazard() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 13.0);
+    assert_eq!(s.shell.cams(), [Cam::Recording, Cam::Recording]);
+    status(
+        &mut s,
+        json!({"sd": {"state": "missing", "protected_bytes": 0, "write_latency_ms": 12.3,
+                "loop_ok": true}}),
+    );
+    assert!(
+        has(&s, "NOT RECORDING") && has(&s, "No card"),
+        "{:?}",
+        texts(&s)
+    );
+    press(&mut s, Key::K1);
+    assert!(!has(&s, "No card"), "until a key");
+    assert_eq!(s.shell.cams(), [Cam::Off, Cam::Off], "rings, not red dots");
+    // Back in: the hazard's reason is gone, the dots are red again.
+    status(
+        &mut s,
+        json!({"sd": {"state": "ok", "total_bytes": 128_000_000_000u64,
+                "free_bytes": 48_640_000_000u64, "write_latency_ms": 12.3}}),
+    );
+    assert_eq!(s.shell.cams(), [Cam::Recording, Cam::Recording]);
+    s.shell.push(Screen::Info(Info::Card));
+    assert!(has(&s, "Writes take 12 ms"), "{:?}", texts(&s));
+}
+
 #[test]
 fn parked_has_guard_and_menu() {
     let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
