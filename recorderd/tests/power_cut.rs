@@ -992,3 +992,340 @@ fn a_journal_lines_short_is_completed_at_the_next_start() {
     assert!(caught_up >= on_card - lines.len(), "{caught_up} catch_up");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An Event clip `name` (front) with its journal, both as a cut between two fragments leaves
+/// them; the journal has no line yet. Returns the card, the journal and the clip's bytes.
+fn event_clip(dir: &Path, name: &str, key_id: &str) -> (PathBuf, PathBuf, Vec<u8>) {
+    let sd = dir.join("sd");
+    let (made, bytes) = make_clip(dir, Audio::None, HevcEntry::Hvc1);
+    std::fs::remove_file(made).unwrap();
+    let journal = add_event_clip(&sd, name, key_id, &bytes);
+    (sd, journal, bytes)
+}
+
+/// Puts one more Event clip and its journal on the card at `sd`.
+fn add_event_clip(sd: &Path, name: &str, key_id: &str, bytes: &[u8]) -> PathBuf {
+    let clip = sd.join("Event/Front").join(name);
+    std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+    std::fs::write(&clip, bytes).unwrap();
+    let journal = sd
+        .join("Event/.h_Front")
+        .join(format!("{name}.manifest.partial"));
+    let header = recorderd::incident::JournalHeader {
+        v: 1,
+        camera_id: "0123456789abcdef".into(),
+        device_key_id: key_id.into(),
+        clip_id: format!("Event/{}", name.trim_end_matches("F.mp4")),
+        reason: "gsensor".into(),
+        path: format!("Event/Front/{name}"),
+        time_valid: true,
+        started_at: "2026-12-18T09:00:00.000000Z".into(),
+        clock: None,
+    };
+    recorderd::incident::create_journal(&journal, &header).unwrap();
+    journal
+}
+
+/// Renames on the card. FAT gives the new directory entry its size and first cluster only with
+/// the file's inode, so a rename whose folders are synced and whose file is not leaves an
+/// empty file under the new name and nothing under the old one. The simulated card is a
+/// folder of the host and does not show that, so the steps recorderd takes are kept
+/// (`sys::trace`, not in release builds) and played on a model of the card: power goes after
+/// every one of them.
+///
+/// The model holds what is on the card for certain. What the kernel writes back by itself in
+/// between is not in it.
+#[cfg(debug_assertions)]
+mod renames {
+    use super::*;
+    use recorderd::storage::make_room;
+    use recorderd::sys::trace::{self, FsOp};
+    use std::collections::BTreeMap;
+
+    /// The card: the files by the name they had first. `None`: an entry without a size.
+    #[derive(Default, Clone, PartialEq, Eq)]
+    struct Fat {
+        on_card: BTreeMap<PathBuf, Option<PathBuf>>,
+        /// The kernel's view: name to file.
+        names: BTreeMap<PathBuf, PathBuf>,
+        /// Folder entries that are not on the card: a new name (true) or an old one gone.
+        dirty: Vec<(PathBuf, bool)>,
+    }
+
+    impl Fat {
+        /// The file `p` names. One not seen before was made and synced before the steps.
+        fn file(&mut self, p: &Path) -> PathBuf {
+            if let Some(f) = self.names.get(p) {
+                return f.clone();
+            }
+            self.names.insert(p.to_owned(), p.to_owned());
+            self.on_card.insert(p.to_owned(), Some(p.to_owned()));
+            p.to_owned()
+        }
+
+        fn step(&mut self, op: &FsOp) {
+            match op {
+                FsOp::Renamed(a, b) => {
+                    let f = self.file(a);
+                    self.names.remove(a);
+                    self.names.insert(b.clone(), f);
+                    self.dirty.push((b.clone(), true));
+                    self.dirty.push((a.clone(), false));
+                }
+                FsOp::FileSynced(p) => {
+                    let f = self.file(p);
+                    self.on_card.insert(p.clone(), Some(f));
+                    self.dirty.retain(|(d, new)| !(*new && d == p));
+                }
+                FsOp::DirSynced(dir) => {
+                    let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.dirty)
+                        .into_iter()
+                        .partition(|(p, _)| p.parent() == Some(dir));
+                    self.dirty = rest;
+                    for (p, new) in here {
+                        if new {
+                            self.on_card.insert(p, None);
+                        } else {
+                            self.on_card.remove(&p);
+                        }
+                    }
+                }
+                // Its folder may reach the card at any time from here.
+                FsOp::Removed(p) => {
+                    self.names.remove(p);
+                    self.on_card.remove(p);
+                }
+            }
+        }
+
+        /// The names `file` has on the card, complete.
+        fn names_of(&self, file: &Path) -> Vec<&PathBuf> {
+            self.on_card
+                .iter()
+                .filter(|(_, f)| f.as_deref() == Some(file))
+                .map(|(p, _)| p)
+                .collect()
+        }
+    }
+
+    /// The card after each step, the same one only once.
+    fn cuts(ops: &[FsOp]) -> Vec<Fat> {
+        let mut fat = Fat::default();
+        let mut out = vec![];
+        for op in ops {
+            fat.step(op);
+            out.push(fat.clone());
+        }
+        out.dedup();
+        out
+    }
+
+    fn is_clip(p: &Path) -> bool {
+        p.extension().is_some_and(|e| e == "mp4")
+    }
+
+    fn in_event(p: &Path) -> bool {
+        p.components().any(|c| c.as_os_str() == "Event")
+    }
+
+    /// Puts `fat` in a folder `to`, as the camera would find it: the files' bytes come from
+    /// where the steps left them under `from`. A clip that is not of the moves is there too.
+    fn lay_out(fat: &Fat, last: &Fat, from: &Path, to: &Path) -> PathBuf {
+        let _ = std::fs::remove_dir_all(to);
+        let mut some = Vec::new();
+        for (p, f) in &fat.on_card {
+            let bytes = match f {
+                Some(f) => {
+                    let now = last.names.iter().find(|(_, x)| *x == f);
+                    std::fs::read(now.map_or(f, |(n, _)| n)).unwrap()
+                }
+                None => Vec::new(),
+            };
+            let at = to.join(p.strip_prefix(from).unwrap());
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            if is_clip(p) && !bytes.is_empty() {
+                some = bytes.clone();
+            }
+            std::fs::write(at, bytes).unwrap();
+        }
+        let other = to.join("Normal/Front/NO20261217-080000-000000F.mp4");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, some).unwrap();
+        other
+    }
+
+    /// Power goes after every step of `ops` (names under `sd`): every clip is on the card
+    /// whole under one of its names at least; and after the next start's recovery and a loop
+    /// pass that frees all it may, a clip that has reached Event is there whole, and no name
+    /// that shares its clusters has been removed. Returns the number of cards tried.
+    fn every_clip_survives(sd: &Path, ops: &[FsOp]) -> usize {
+        let all = cuts(ops);
+        let last = all.last().expect("steps").clone();
+        // The model saw every rename: its names are the ones that are there.
+        for p in last.names.keys() {
+            assert!(p.exists(), "{}", p.display());
+        }
+        let clips: Vec<PathBuf> = last
+            .names
+            .values()
+            .filter(|p| is_clip(p))
+            .cloned()
+            .collect();
+        let to = sd.with_extension("cut");
+        for (i, fat) in all.iter().enumerate() {
+            for c in &clips {
+                assert!(
+                    !fat.on_card.contains_key(c) && !fat.names.values().any(|f| f == c)
+                        || !fat.names_of(c).is_empty(),
+                    "card {i}: {} is gone: {:?}",
+                    c.display(),
+                    fat.on_card
+                );
+            }
+            let other = lay_out(fat, &last, sd, &to);
+            recorderd::recovery::recover_at_start(&to, &to.join("data")).unwrap();
+            let storage = recorderd::hal::sim::SimStorage::new(&to, 1 << 40);
+            make_room(&storage, u64::MAX, None, &Default::default()).unwrap();
+            assert!(!other.exists(), "card {i}: the loop still deletes");
+            let moved = fat.on_card.keys().any(|p| in_event(p));
+            for c in &clips {
+                let names = fat.names_of(c);
+                let Some(any) = names.first() else { continue };
+                let Some(at) = last.names.iter().find(|(_, f)| *f == c).map(|(n, _)| n) else {
+                    continue;
+                };
+                let now = to.join(at.strip_prefix(sd).unwrap());
+                if moved {
+                    assert_eq!(
+                        std::fs::read(&now).ok(),
+                        std::fs::read(at).ok(),
+                        "card {i}: {} after recovery and the loop",
+                        any.display()
+                    );
+                }
+                if names.len() > 1 {
+                    for n in names {
+                        let n = to.join(n.strip_prefix(sd).unwrap());
+                        assert!(n.exists(), "card {i}: {} removed", n.display());
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&to);
+        all.len()
+    }
+
+    /// An impact shortly after a clip change moves the closed clip set and the open one.
+    #[test]
+    fn a_cut_at_any_step_of_a_protect_keeps_every_clip() {
+        let dir = tempdir("rename-protect");
+        let (sd, data) = (dir.join("sd"), dir.join("data"));
+        let mut spec = common::spec(70);
+        spec.impacts = vec![(65_000_000, 3.0)];
+        let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+        let mut engine = env.engine;
+        let (_tx, rx) = recorderd::runner::queue();
+        trace::start();
+        recorderd::runner::run_merged(
+            &mut engine,
+            &env.clock,
+            env.sources,
+            &rx,
+            recorderd::runner::SimOptions::default(),
+        )
+        .unwrap();
+        engine.shutdown();
+        drop(engine);
+        // The moves: what the card writer renamed out of Normal, with the syncs around it.
+        let ops = trace::take();
+        let move_of = |op: &FsOp| matches!(op, FsOp::Renamed(a, b) if !in_event(a) && in_event(b));
+        let from = ops.iter().position(move_of).expect("a protect");
+        let to = ops.iter().rposition(move_of).unwrap();
+        let clips = ops[from..]
+            .iter()
+            .filter(|o| matches!(o, FsOp::Renamed(a, _) if is_clip(a)))
+            .count();
+        assert_eq!(clips, 6, "front, rear and low-resolution of two sets");
+        // Up to the end of the last move: its file and two folders.
+        let tried = every_clip_survives(&sd, &ops[from..to + 4]);
+        assert!(tried > 20, "{tried} cards");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The next start completes a move that a cut left half done: the front in Event, the rear
+    /// not, the low-resolution file an empty entry there.
+    #[test]
+    fn a_cut_at_any_step_of_completing_a_move_keeps_every_clip() {
+        let dir = tempdir("rename-complete");
+        let sd = dir.join("sd");
+        std::fs::create_dir_all(&sd).unwrap();
+        let (clip, bytes) = make_clip(&dir, Audio::None, HevcEntry::Hvc1);
+        std::fs::remove_file(clip).unwrap();
+        let put = |rel: &str, b: &[u8]| {
+            let p = sd.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b).unwrap();
+            p
+        };
+        put("Event/Front/EV20261218-090100-000002F.mp4", &bytes);
+        put("Event/.s_Front/EV20261218-090100-000002F.mp4", b"");
+        put("Normal/Back/NO20261218-090100-000002B.mp4", &bytes);
+        put("Normal/.s_Front/NO20261218-090100-000002F.mp4", &bytes);
+        // Both names on the same clusters: a cut between the two folders.
+        let twin = put("Normal/Front/NO20261218-090100-000002F.mp4", &bytes);
+        trace::start();
+        let r = recorderd::recovery::recover_at_start(&sd, &dir.join("data")).unwrap();
+        let ops = trace::take();
+        assert_eq!(r.moved.len(), 2, "{r:?}");
+        assert!(
+            twin.exists(),
+            "a rename over the Event clip frees its clusters"
+        );
+        let first = ops
+            .iter()
+            .position(|o| matches!(o, FsOp::Renamed(..)))
+            .unwrap();
+        every_clip_survives(&sd, &ops[first..]);
+        for f in [
+            "Back/EV20261218-090100-000002B.mp4",
+            ".s_Front/EV20261218-090100-000002F.mp4",
+        ] {
+            assert_eq!(
+                std::fs::read(sd.join("Event").join(f)).unwrap(),
+                bytes,
+                "{f}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Signing: as long as the manifest and its signature are not both whole on the card, the
+    /// journal is.
+    #[test]
+    fn a_cut_at_any_step_of_signing_leaves_the_journal_or_the_manifest() {
+        let dir = tempdir("rename-sign");
+        let key = dtt_core::incident::DeviceKey::generate();
+        let (sd, journal, _) = event_clip(&dir, "EV20261218-090000-000001F.mp4", &key.key_id());
+        let clock = common::Wall(std::time::Instant::now());
+        trace::start();
+        let done = recorderd::incident::complete_pending(&sd, &key, &clock).unwrap();
+        let ops = trace::take();
+        assert_eq!(done.len(), 1);
+        let gone = ops
+            .iter()
+            .position(|o| *o == FsOp::Removed(journal.clone()))
+            .expect("the journal removed");
+        let mut fat = Fat::default();
+        for (i, op) in ops.iter().enumerate() {
+            fat.step(op);
+            for ext in ["json", "sig"] {
+                let whole = fat.on_card.get(&journal.with_extension(ext));
+                assert!(
+                    i < gone || whole.is_some_and(Option::is_some),
+                    "step {i}: no journal, and the {ext}: {whole:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -2001,16 +2001,25 @@ impl Io {
     }
 }
 
-/// Renames `from` to `to` under `root` (creating the target folder), on the writer. Errors are
-/// logged, as the engine did when it renamed itself.
+/// Renames `from` to `to` under `root` (creating the target folder), on the writer, and syncs
+/// the rename ([`crate::sys::sync_renamed`]). Errors are logged, as the engine did when it
+/// renamed itself; whether the file has its new name is returned. A sync that fails is a write
+/// error of the clip if it is open here: the kernel does not report it again.
 pub fn rename_on(w: &mut Worker, root: &Path, from: &str, to: &str) -> bool {
     let (a, b) = (root.join(from), root.join(to));
     if let Some(d) = b.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    match std::fs::rename(&a, &b) {
+    match crate::sys::rename(&a, &b) {
         Ok(()) => {
             w.renamed(from, to);
+            if let Err(e) = crate::sys::sync_renamed(&a, &b) {
+                eprintln!("recorderd: sync {to}: {e}");
+                let open = w.files.iter().find(|(_, f)| f.rel == to).map(|(id, _)| *id);
+                if let Some(id) = open {
+                    w.fail_other(id, "sync", &e);
+                }
+            }
             true
         }
         Err(e) => {
@@ -3119,6 +3128,54 @@ mod tests {
         // paces the write-back and wherever the card work runs.
         assert_eq!(orders[0], orders[1]);
         assert_eq!(orders[0], orders[2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The sync that follows a rename takes the kernel's one report of a write error with it:
+    /// a clip that is open is failed there and then, and has its new name all the same.
+    #[test]
+    fn a_failed_sync_after_a_rename_fails_the_open_clip() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-rename-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (io, ev) = Io::thread(WorkerEnv::default()).unwrap();
+        let ids = ["a", "b"].map(|n| {
+            let id = io.next_id();
+            io.submit(Op::Create {
+                id,
+                stream: StreamId::FRONT_MAIN,
+                abs: dir.join(n),
+                rel: n.into(),
+                init: b"init".to_vec(),
+            })
+            .unwrap();
+            id
+        });
+        io.barrier();
+        // Stands for the error: this file cannot be opened for the sync.
+        let locked = dir.join("a");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0)).unwrap();
+        if File::open(&locked).is_ok() {
+            return; // root opens it
+        }
+        let root = dir.clone();
+        io.run("protect", move |w| {
+            assert!(rename_on(w, &root, "a", "Event/a"));
+            assert!(rename_on(w, &root, "b", "Event/b"));
+        });
+        io.barrier();
+        assert!(dir.join("Event/a").exists() && dir.join("Event/b").exists());
+        let failed: Vec<(u64, &str)> = ev
+            .try_iter()
+            .filter_map(|e| match e {
+                Event::Failed { id, what, .. } => Some((id, what)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed, [(ids[0], "sync")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

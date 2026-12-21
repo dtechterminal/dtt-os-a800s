@@ -969,20 +969,24 @@ fn write_signed_gated(
         (Placing::Manifest, &paths.0, &bytes[..]),
     ] {
         let tmp = crate::sys::write_temp(path, data)?;
-        let placed = gate(what, &mut || std::fs::rename(&tmp, path));
+        let placed = gate(what, &mut || crate::sys::rename(&tmp, path));
         if !matches!(placed, Ok(true)) {
             let _ = std::fs::remove_file(&tmp);
         }
         if !placed? {
             return Ok(false);
         }
-        if let Some(d) = path.parent() {
-            crate::sys::sync_dir(d);
+        match crate::sys::sync_renamed(&tmp, path) {
+            // Removed by the one who cancelled, right behind the gate: the next step asks.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            r => r?,
         }
     }
     if let Some(j) = journal {
         let mut remove = || {
             let _ = std::fs::remove_file(j);
+            #[cfg(debug_assertions)]
+            crate::sys::trace::note(crate::sys::trace::FsOp::Removed(j.to_owned()));
             Ok(())
         };
         // A job cancelled since leaves it alone: it may be the journal of the next job for

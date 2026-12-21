@@ -257,7 +257,7 @@ pub fn prepare(root: &Path, snap: Snapshot, r: &mut Report) -> io::Result<Snapsh
         crate::sys::sync_dir(&d);
     }
     let moved = r.moved.len();
-    complete_moves(root, &snap.sets, r)?;
+    complete_moves(root, &snap.sets, r);
     Ok(if r.moved.len() == moved {
         Snapshot {
             temps: Vec::new(),
@@ -280,7 +280,13 @@ pub fn repair(root: &Path, snap: &Snapshot, scope: &Scope, r: &mut Report) -> io
         Scope::OpenAtCut(mark) => Some(open_at_cut(root, &snap.sets, mark.as_ref())),
     };
     let mut touched = HashSet::new();
-    for rel in snap.sets.iter().flat_map(|s| s.files.iter()) {
+    // A set that is in Event as well is not checked: cutting a file under one of its names
+    // back would take the clusters from under the other ([`crate::storage::moved_to_event`]).
+    let sets = snap
+        .sets
+        .iter()
+        .filter(|s| !crate::storage::moved_to_event(root, &snap.sets, s));
+    for rel in sets.flat_map(|s| s.files.iter()) {
         let mut parts = rel.splitn(3, '/');
         let (Some(_cat), Some(dir), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
@@ -368,19 +374,22 @@ pub fn recover_card_scoped(root: &Path, scope: &Scope) -> io::Result<Report> {
 /// Step 3: a clip index present in `Event` and also in a loop folder is moved to `Event`
 /// with the type code already used there. Only recorderd's own sets: another recorder's
 /// files are never moved. A file already gone (moved by the recorder itself) is skipped.
-fn complete_moves(root: &Path, sets: &[ClipSet], r: &mut Report) -> io::Result<()> {
-    let events: Vec<&ClipSet> = sets
-        .iter()
-        .filter(|s| s.category == Category::Event)
-        .collect();
+///
+/// A file that Event has with content already is left where it is: after a cut in the middle
+/// of the rename both names are on the same clusters, and a rename over one frees them
+/// ([`crate::storage::moved_to_event`]). An empty one there is a rename that did not get far
+/// enough. An error is logged and costs that file's move only, never the recording that waits
+/// for this step.
+fn complete_moves(root: &Path, sets: &[ClipSet], r: &mut Report) {
     for s in sets.iter().filter(|s| s.loopable()) {
-        let Some(ev) = events
-            .iter()
-            .find(|e| e.index == s.index && e.base[2..] == s.base[2..])
-        else {
+        let Some(ev) = crate::storage::event_set(sets, s) else {
             continue;
         };
-        if !crate::storage::set_is_own(root, s) || !crate::storage::set_is_own(root, ev) {
+        // Cut after the thumbnails, which go first: no clip in Event yet to tell by.
+        let has_clip = ev.files.iter().any(|f| f.ends_with(".mp4"));
+        if !crate::storage::set_is_own(root, s)
+            || (has_clip && !crate::storage::set_is_own(root, ev))
+        {
             continue;
         }
         for f in &s.files {
@@ -388,17 +397,27 @@ fn complete_moves(root: &Path, sets: &[ClipSet], r: &mut Report) -> io::Result<(
             let dir = dir.split_once('/').map(|x| x.1).unwrap_or("");
             let new_name = format!("{}{}", ev.type_code, &name[2..]);
             let to = format!("Event/{dir}/{new_name}");
-            if let Some(parent) = root.join(&to).parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            match std::fs::rename(root.join(f), root.join(&to)) {
-                Ok(()) => r.moved.push((f.clone(), to)),
+            let (a, b) = (root.join(f), root.join(&to));
+            match std::fs::metadata(&b) {
+                Ok(m) if m.len() == 0 => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+                _ => continue,
+            }
+            if let Some(parent) = b.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match crate::sys::rename(&a, &b) {
+                Ok(()) => {
+                    r.moved.push((f.clone(), to));
+                    if let Err(e) = crate::sys::sync_renamed(&a, &b) {
+                        eprintln!("recorderd: sync {}: {e}", b.display());
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => eprintln!("recorderd: move {f}: {e}"),
             }
         }
     }
-    Ok(())
 }
 
 /// Whether a relative path is a clip file recorderd writes (`.mp4` in a recording or

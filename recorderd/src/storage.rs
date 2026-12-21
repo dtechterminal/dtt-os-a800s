@@ -186,6 +186,25 @@ pub fn set_is_own(root: &Path, set: &ClipSet) -> bool {
         })
 }
 
+/// The Event set the loop set `s` was moved to, or is being moved to: the same index and time.
+pub fn event_set<'a>(sets: &'a [ClipSet], s: &ClipSet) -> Option<&'a ClipSet> {
+    sets.iter()
+        .find(|e| e.category == Category::Event && e.index == s.index && e.base[2..] == s.base[2..])
+}
+
+/// Whether Event holds a file with content for the loop set `s`. A power cut in the middle of
+/// a move leaves a file with two names on the same clusters ([`crate::sys::sync_renamed`]), and
+/// removing or cutting either one frees the clusters of both. The loop leaves such a set alone:
+/// it holds no space of its own.
+pub fn moved_to_event(root: &Path, sets: &[ClipSet], s: &ClipSet) -> bool {
+    s.loopable()
+        && event_set(sets, s).is_some_and(|e| {
+            e.files
+                .iter()
+                .any(|f| size_of(std::fs::metadata(root.join(f))) != Some(0))
+        })
+}
+
 /// Parses a sidecar or media name back to its clip name: `X.mp4`, `XF.jpg` (thumbnail),
 /// `X.mp4.manifest.json`/`.sig`/`.partial`.
 fn clip_of(name: &str) -> Option<ClipName> {
@@ -429,7 +448,8 @@ fn delete_set(
 /// behind. `reserve` is the number of closed loop sets such a deletion must leave on the
 /// card ([`reserve_keeps`]); a set that would leave fewer stays, and the pass reports
 /// [`LoopOutcome::reserve_blocked`]. `open` holds the paths (relative) of files being
-/// written; a set containing one is skipped, and does not count as closed.
+/// written; a set containing one is skipped, and does not count as closed. So is a set that
+/// is in Event as well ([`moved_to_event`]).
 ///
 /// The card is listed by name only ([`scan_names`], no `stat`), and only when there is
 /// something to delete for. `freed` comes from the card's free space, read after each set.
@@ -451,10 +471,12 @@ pub fn make_room(
         out.listed = true;
         let root = storage.root();
         let sets = scan_names(root);
-        // Loop footage with no file open, oldest first: all a pass may look at.
+        // Loop footage with no file open and not in Event as well, oldest first: all a pass
+        // may look at.
         let closed: Vec<&ClipSet> = sets
             .iter()
             .filter(|s| s.loopable() && !s.files.iter().any(|f| open.contains(f)))
+            .filter(|s| !moved_to_event(root, &sets, s))
             .collect();
         // What the recording needs: as many sets as that takes.
         let mut next = 0;
