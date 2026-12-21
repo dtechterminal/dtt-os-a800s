@@ -350,7 +350,39 @@ struct PendingFormat {
     started: Instant,
 }
 
-type RecoveryResult = mpsc::Receiver<io::Result<(crate::recovery::Report, Vec<String>, u128)>>;
+type RecoveryResult = mpsc::Receiver<RecoveryDone>;
+
+/// What a background recovery did, also when part of it failed.
+struct RecoveryDone {
+    report: crate::recovery::Report,
+    /// Why not every clip could be repaired.
+    repair: io::Result<()>,
+    /// The manifests completed.
+    completed: io::Result<Vec<String>>,
+    ms: u128,
+}
+
+/// The repairs, then the journals: each journal's clip is hashed as it now is. A clip that
+/// cannot be read does not keep the other clips' manifests from being completed.
+fn recover_snapshot(
+    root: &Path,
+    snap: &crate::recovery::Snapshot,
+    mark: Option<crate::recovery::CleanMark>,
+    key: &DeviceKey,
+    clock: &dyn Clock,
+) -> RecoveryDone {
+    let t = Instant::now();
+    let mut report = crate::recovery::Report::default();
+    let scope = crate::recovery::Scope::OpenAtCut(mark);
+    let repair = crate::recovery::repair(root, snap, &scope, &mut report);
+    let completed = crate::incident::complete_pending_in(root, key, clock, Some(&snap.journals()));
+    RecoveryDone {
+        report,
+        repair,
+        completed,
+        ms: t.elapsed().as_millis(),
+    }
+}
 
 /// Default writer settings: 1 s fragments, `hvc1`, default fsync policy.
 pub fn default_writer(fps: f64) -> WriterConfig {
@@ -597,6 +629,8 @@ pub const STREAM_TIMEOUT_US: u64 = 2_000_000;
 /// (67 ms at 15 fps, the lowest rate the heat policy sets), so a stream that is only late
 /// leads on.
 pub const LEADER_SILENT_US: u64 = 250_000;
+/// The engine looks for the card once more this long after the first tick.
+const CARD_CHECK_US: u64 = 5_000_000;
 /// How long after its due time a clip set may still be recorded: the leader's next key frame,
 /// one that is late.
 const LATE_KEY_US: u64 = 5_000_000;
@@ -703,6 +737,8 @@ pub struct Engine {
     bytes_per_s: f64,
     last_rate: Option<(u64, u64)>,
     sd_present: bool,
+    /// When [`Engine::check_card`] looks, once (`u64::MAX`: it has).
+    card_check_us: Option<u64>,
     loop_ok: bool,
     sd_full: bool,
     last_status: Status,
@@ -1156,6 +1192,7 @@ impl Engine {
             bytes_per_s: 0.0,
             last_rate: None,
             sd_present: true,
+            card_check_us: None,
             loop_ok: true,
             sd_full: false,
             last_status: Status::default(),
@@ -1519,7 +1556,7 @@ impl Engine {
         }
         let report = crate::recovery::recover_at_start(&root, &self.cfg.data_dir)?;
         let completed = crate::incident::complete_pending(&root, &self.key, self.clock.as_ref())?;
-        self.log_recovery(&report, &completed)?;
+        self.log_recovery(&report, &completed);
         let sets = crate::storage::scan_names(&root);
         self.next_index = crate::storage::next_index(&sets);
         Ok(())
@@ -1544,43 +1581,28 @@ impl Engine {
             .name("card-recovery".into())
             .spawn(move || {
                 crate::sys::set_thread_nice(10);
-                let t = std::time::Instant::now();
-                let mut r = crate::recovery::Report::default();
-                let res = crate::recovery::repair(
+                // It reads whole clips while the first ones of this run are written.
+                crate::sys::set_io_priority(crate::sys::IoPriority::BestEffortLow);
+                let _ = tx.send(recover_snapshot(
                     &root2,
                     &snap2,
-                    &crate::recovery::Scope::OpenAtCut(mark2),
-                    &mut r,
-                )
-                .and_then(|()| {
-                    // After the repairs: a journal's clip is hashed as it now is.
-                    crate::incident::complete_pending_in(
-                        &root2,
-                        &key,
-                        clock.as_ref(),
-                        Some(&snap2.journals()),
-                    )
-                })
-                .map(|completed| (r, completed, t.elapsed().as_millis()));
-                let _ = tx.send(res);
+                    mark2,
+                    &key,
+                    clock.as_ref(),
+                ));
             });
         if let Err(e) = spawned {
             // No thread: the whole pass now, as without background recovery.
             eprintln!("recorderd: card recovery thread: {e}; recovering before recording");
-            let mut r = prepared;
-            crate::recovery::repair(
-                root,
-                &snap,
-                &crate::recovery::Scope::OpenAtCut(mark),
-                &mut r,
-            )?;
-            let completed = crate::incident::complete_pending_in(
-                root,
-                &self.key,
-                self.clock.as_ref(),
-                Some(&snap.journals()),
-            )?;
-            return self.log_recovery(&r, &completed);
+            let done = recover_snapshot(root, &snap, mark.clone(), &self.key, self.clock.as_ref());
+            let pending = PendingRecovery {
+                snapshot: snap,
+                mark,
+                prepared,
+                done: None,
+            };
+            self.recovered(pending, done);
+            return Ok(());
         }
         eprintln!(
             "recorderd: card snapshot: {} clip sets, {} temp files removed, {} files moved, {} ms; repairs continue while recording",
@@ -1599,30 +1621,20 @@ impl Engine {
     }
 
     /// The `recover` activity entry, when the pass changed anything.
-    fn log_recovery(
-        &mut self,
-        report: &crate::recovery::Report,
-        completed: &[String],
-    ) -> io::Result<()> {
+    fn log_recovery(&mut self, report: &crate::recovery::Report, completed: &[String]) {
         if report.truncated.is_empty()
             && report.deleted.is_empty()
             && report.moved.is_empty()
             && completed.is_empty()
         {
-            return Ok(());
+            return;
         }
-        let at = self.now_str();
-        let valid = self.clock.valid();
-        self.log.append(
-            &at,
-            valid,
-            None,
+        self.activity(
             "recover",
             "recorderd",
             json!({"truncated": report.truncated, "deleted": report.deleted, "moved": report.moved,
                    "manifests_completed": completed, "temp_removed": report.temp_removed}),
-        )?;
-        Ok(())
+        );
     }
 
     /// Takes the background recovery's result if it has come (once a second, and before a
@@ -1634,38 +1646,52 @@ impl Engine {
         let res = match done.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other(
-                "the recovery thread ended without a result",
-            )),
+            Err(mpsc::TryRecvError::Disconnected) => RecoveryDone {
+                report: Default::default(),
+                repair: Err(io::Error::other(
+                    "the recovery thread ended without a result",
+                )),
+                completed: Ok(Vec::new()),
+                ms: 0,
+            },
         };
         let p = self.recovery.take().expect("pending recovery");
+        self.recovered(p, res);
+    }
+
+    /// Reports what the background recovery did.
+    fn recovered(&mut self, p: PendingRecovery, done: RecoveryDone) {
         // It may have cut back or deleted a protected clip.
         self.protected_dirty = true;
-        match res {
-            Ok((r, completed, ms)) => {
-                eprintln!(
-                    "recorderd: card recovery (while recording): {} clips checked, {} skipped (closed before a clean stop or older), {} not recorderd's (left alone), {} cut back, {} deleted, {} manifests completed, {ms} ms",
-                    r.scanned,
-                    r.skipped,
-                    r.foreign,
-                    r.truncated.len(),
-                    r.deleted.len(),
-                    completed.len()
-                );
-                let all = crate::recovery::Report {
-                    moved: p.prepared.moved,
-                    temp_removed: p.prepared.temp_removed,
-                    ..r
-                };
-                if let Err(e) = self.log_recovery(&all, &completed) {
-                    eprintln!("recorderd: activity log: {e}");
-                }
-            }
-            Err(e) => {
-                eprintln!("recorderd: card recovery: {e}");
-                // Kept for the clean stop, which repairs the snapshot itself.
-                self.recovery = Some(PendingRecovery { done: None, ..p });
-            }
+        let (r, ms) = (done.report, done.ms);
+        let completed = done.completed.unwrap_or_else(|e| {
+            eprintln!("recorderd: card recovery: manifests: {e}");
+            Vec::new()
+        });
+        eprintln!(
+            "recorderd: card recovery (while recording): {} clips checked, {} skipped (closed before a clean stop or older), {} not recorderd's (left alone), {} cut back, {} deleted, {} manifests completed, {ms} ms",
+            r.scanned,
+            r.skipped,
+            r.foreign,
+            r.truncated.len(),
+            r.deleted.len(),
+            completed.len()
+        );
+        let all = crate::recovery::Report {
+            moved: p.prepared.moved,
+            temp_removed: p.prepared.temp_removed,
+            ..r
+        };
+        self.log_recovery(&all, &completed);
+        if let Err(e) = done.repair {
+            eprintln!("recorderd: card recovery: {e}");
+            // Kept for the clean stop, which repairs the snapshot itself. What was done until
+            // here is logged.
+            self.recovery = Some(PendingRecovery {
+                done: None,
+                prepared: Default::default(),
+                ..p
+            });
         }
     }
 
@@ -3648,7 +3674,7 @@ impl Engine {
                 temp_removed: p.prepared.temp_removed,
                 ..r
             };
-            let _ = self.log_recovery(&all, &[]);
+            self.log_recovery(&all, &[]);
         }
         if let Err(e) = crate::recovery::write_clean_mark(&self.cfg.data_dir, &self.cfg.sd_root) {
             eprintln!("recorderd: clean-stop mark: {e}");
@@ -3757,11 +3783,33 @@ impl Engine {
         self.live.end_all("unavailable");
     }
 
+    /// Whether there is a card, once more, [`CARD_CHECK_US`] after the first tick. The card
+    /// watcher reports changes from when it starts, which is after the engine has looked: a
+    /// card put in or taken out in between is reported by nobody.
+    fn check_card(&mut self) {
+        let due = *self.card_check_us.get_or_insert(self.now + CARD_CHECK_US);
+        if self.now < due || due == u64::MAX || self.formatting.is_some() {
+            return;
+        }
+        self.card_check_us = Some(u64::MAX);
+        let mounted = self.storage.mounted();
+        if mounted != self.sd_present {
+            let ev = if mounted {
+                PmuEvent::SdInserted
+            } else {
+                PmuEvent::SdRemoved
+            };
+            eprintln!("recorderd: card {ev:?} (found after the start)");
+            self.on_pmu(ev);
+        }
+    }
+
     // ---- tick and status ----------------------------------------------------------------
 
     fn on_tick(&mut self) {
         self.poll_recovery();
         self.poll_format();
+        self.check_card();
         self.check_streams();
         if self.recording {
             let has_fix = self.gps.has_fix();

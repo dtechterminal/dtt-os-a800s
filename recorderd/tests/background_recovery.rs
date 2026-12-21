@@ -193,3 +193,50 @@ fn a_stop_leaves_the_reading_back_to_the_next_start() {
     assert!(v.is_valid(), "{v:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A clip that cannot be repaired (here: a file that cannot be opened for writing) does not
+/// keep the manifests of the others from being completed. No clean-stop mark hides it.
+#[test]
+fn a_clip_that_cannot_be_repaired_does_not_hold_up_the_journals() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempdir("bg-recovery-error");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let (front, journal, keep, key) = cut_event_clip(&sd, &data);
+    let bad = sd.join("Parking/Front/PA20261218-090500-000009F.mp4");
+    std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+    std::fs::copy(&front, &bad).unwrap();
+    std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o444)).unwrap();
+    // Not for root, who may write it all the same.
+    let refused = std::fs::File::options().write(true).open(&bad).is_err();
+
+    let mut spec = common::spec(3);
+    spec.background_recovery = true;
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    for i in 1..100 {
+        engine.handle(recorderd::engine::Input::Tick(i * 1_000));
+        if !journal.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    engine.handle(recorderd::engine::Input::Tick(1_000_000));
+    let log = std::fs::read_to_string(data.join("activity.jsonl")).unwrap();
+    engine.shutdown();
+    assert!(!journal.exists(), "journal consumed");
+    assert_eq!(std::fs::read(&front).unwrap().len() as u64, keep);
+    manifest_ok(&sd, &key, &front);
+    // What was done is in the log though the pass failed.
+    assert!(
+        log.lines().any(|l| l.contains(r#""kind":"recover""#)
+            && l.contains("EV20261218-090100-000002F.mp4")
+            && l.contains("manifests_completed")),
+        "{log}"
+    );
+    assert_eq!(
+        recorderd::recovery::read_clean_mark(&data).is_none(),
+        refused
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -243,3 +243,38 @@ fn a_folder_on_a_card_only_loses_recorderds_folders() {
     let clips = front_clips(&sd);
     assert!(clips.iter().all(|c| !c.contains("-0900")), "{clips:?}");
 }
+
+/// A card put in, or taken out, between the engine's first look and the start of the card
+/// watcher is reported by nobody: the engine looks once more after five seconds.
+#[test]
+fn a_card_change_that_nobody_reported_is_found_after_the_start() {
+    use recorderd::engine::Input;
+    use recorderd::hal::PmuEvent;
+    use std::sync::atomic::Ordering;
+    let state = |e: &mut Engine| status(e)["sd"]["state"].clone();
+    for put_in in [true, false] {
+        let dir = tempdir("card-unseen");
+        let env =
+            recorderd::simulation::build(&common::spec(1), &dir.join("sd"), &dir.join("data"))
+                .unwrap();
+        let present = env.storage.present.clone();
+        let mut e = env.engine;
+        if put_in {
+            present.store(false, Ordering::Relaxed);
+            e.handle(Input::Pmu(1, PmuEvent::SdRemoved));
+            assert_eq!(state(&mut e), "missing");
+        }
+        present.store(put_in, Ordering::Relaxed);
+        for s in 1..=5 {
+            e.handle(Input::Tick(s * 1_000_000));
+        }
+        assert_eq!(state(&mut e) == "missing", put_in, "not yet");
+        e.handle(Input::Tick(6_000_000));
+        assert_eq!(state(&mut e) == "missing", !put_in);
+        // Once: from then on the watcher reports.
+        present.store(!put_in, Ordering::Relaxed);
+        e.handle(Input::Tick(20_000_000));
+        assert_eq!(state(&mut e) == "missing", !put_in);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

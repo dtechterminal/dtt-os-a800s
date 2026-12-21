@@ -1211,7 +1211,9 @@ folder search per file on FAT, and the scan ran three times. Now:
    open at the cut (`recovery::repair`, the same scope as above) and completes the Incident
    journals the snapshot holds (`incident::complete_pending_in`). It never sees a clip or
    journal of this run: they are not in the snapshot. A file the loop deletes meanwhile is
-   skipped; a repair is idempotent. The engine logs the result once a second at most
+   skipped; a repair is idempotent. The thread has the lowest best-effort I/O priority. A clip
+   that cannot be repaired does not keep the journals of the others from being completed: what
+   was done is logged, and the clean stop tries the repairs again. The engine logs the result once a second at most
    ("card recovery (while recording): N clips checked, … ms") and writes the `recover` entry.
 3. A clean stop (`shutdown`, power loss, powerd's shutdown) before the thread has reported runs
    the repair itself before it writes the clean-stop mark, so the mark can never hide a clip
@@ -1222,7 +1224,11 @@ is set (`tests/background_recovery.rs`). `run` logs the uptime at its start, at 
 at the first clip ("first clip open at uptime X s"; README "Boot to recording" below).
 
 **I/O priorities** (`sys::set_io_priority`, Linux `ioprio_set`): engine realtime class level 4
-(falls back to best effort 0), hasher best effort 7, other threads unchanged.
+(falls back to best effort 0), hasher and card recovery best effort 7, other threads unchanged.
+
+**The card at the start.** The engine looks for a card when it opens, and the card watcher reports
+changes from when it starts, a moment later. So the engine looks once more 5 s after its first
+tick and takes a difference as a card put in or taken out.
 
 ## Storage
 
