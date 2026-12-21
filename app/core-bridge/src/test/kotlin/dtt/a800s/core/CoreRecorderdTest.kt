@@ -13,8 +13,10 @@ import dtt.a800s.camera.LinkBinding
 import dtt.a800s.camera.PairingBundle
 import dtt.a800s.camera.PairingPassword
 import dtt.a800s.camera.PairingWindowState
+import dtt.a800s.camera.SettingType
 import dtt.a800s.camera.logic.ClipPlayback
 import dtt.a800s.camera.logic.Fmp4Index
+import dtt.a800s.camera.logic.KnownSettings
 import dtt.a800s.camera.perf.Perf
 import dtt.a800s.camera.perf.TestSetup
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +33,9 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.URI
+import java.net.UnixDomainSocketAddress
+import java.nio.ByteBuffer
+import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.TimeUnit
@@ -89,7 +94,8 @@ class CoreRecorderdTest {
         check(old.waitFor(240, TimeUnit.SECONDS)) { "recorderd sim did not finish" }
         check(old.exitValue() == 0) { "recorderd sim: " + File(dir, "recorderd-old.log").readText().takeLast(2000) }
         // 2. Recording now, in real time, while the phone is connected.
-        recorder = ProcessBuilder(recorderdBin, "sim", "--sd", sd.path, "--data", data.path, "--seconds", "900", "--speed", "1", "--start-utc", "now")
+        recorder = ProcessBuilder(recorderdBin, "sim", "--sd", sd.path, "--data", data.path, "--seconds", "900", "--speed", "1", "--start-utc", "now",
+            "--socket", File(dir, "rd.sock").path)
             .redirectErrorStream(true).redirectOutput(File(dir, "recorderd-live.log")).start()
         // 3. camweb on that card, with its simulated perfd.
         File(sd, ".camweb-mock").writeText("recorderd card\n")
@@ -227,7 +233,47 @@ class CoreRecorderdTest {
         }
     }
 
+    /** One request on recorderd's own socket (framed mode: `0x10` request, `0x11` response, docs/CONTRACTS.md). */
+    private fun recorderd(request: String): String {
+        SocketChannel.open(UnixDomainSocketAddress.of(File(dir, "rd.sock").path)).use { ch ->
+            val body = request.encodeToByteArray()
+            val out = ByteBuffer.allocate(5 + body.size).put(0x10).putInt(body.size).put(body)
+            out.flip()
+            while (out.hasRemaining()) ch.write(out)
+            fun read(n: Int): ByteBuffer {
+                val b = ByteBuffer.allocate(n)
+                while (b.hasRemaining()) check(ch.read(b) >= 0) { "recorderd closed the socket" }
+                b.flip()
+                return b
+            }
+            val head = read(5)
+            assertEquals(0x11, head.get().toInt())
+            return Charsets.UTF_8.decode(read(head.getInt())).toString()
+        }
+    }
+
+    /**
+     * Settings with number options and with digit strings, as the app sends them, against the real
+     * recorderd (camweb passes the values on as they are; `-mock` has its own settings, so this goes
+     * to recorderd's socket).
+     */
     @Test(priority = 3)
+    fun recorderdTakesTheSettingsTheAppSends() {
+        fun doc() = CoreMapping.settings(recorderd("""{"op":"settings_get"}"""))
+        val before = doc()
+        val wanted = mapOf("clip_length_s" to "120", "speaker_volume" to "0", "anti_flicker" to "60", "audio" to "false")
+        for ((id, v) in wanted) {
+            val spec = before.schema.first { it.id == id }
+            assertTrue(spec.type == SettingType.BOOL || spec.options.any { it.value == v }, "$id offers $v: $spec")
+            val reply = recorderd("""{"op":"settings_patch","values":${CoreMapping.settingsPatch(mapOf(id to v), before.schema)}}""")
+            assertTrue("\"ok\":true" in reply, "$id=$v: $reply")
+        }
+        val after = doc()
+        assertEquals(wanted, after.values.filterKeys { it in wanted })
+        assertEquals(mapOf("audio" to "true"), KnownSettings.audioPatch(after, true), "the mic button finds recorderd's setting")
+    }
+
+    @Test(priority = 4)
     fun performanceArmedShowsLiveAndItsResultListsAClipThatPlays(): Unit = runBlocking {
         val t0 = System.nanoTime()
         fun now() = (System.nanoTime() - t0) / 1e9

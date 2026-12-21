@@ -99,7 +99,7 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 
 | Module | Tests | What |
 |---|---|---|
-| camera | 121 | `Fmp4IndexTest` (a `sidx` for recorderd-shaped clips: references at key frames covering every fragment, a cut tail dropped, files with a `sidx` or not fragmented copied as they are; which file the Viewer plays and from where), contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
+| camera | 122 | `Fmp4IndexTest` (a `sidx` for recorderd-shaped clips: references at key frames covering every fragment, a cut tail dropped, files with a `sidx` or not fragmented copied as they are; which file the Viewer plays and from where), contract vectors (clip names, GPS lines, pairing QR payloads and Base45), UI-10 rules, pairing rules (exact SSID pattern, passphrases), trips, the fake's API behaviour (QR pairing waiting for the button, deny and timeout, a stale QR code, clients and passphrase rotation, also unpair closing the events stream, GPS tracks, download ETags), `Fmp4Test` (H.264/H.265 init → MediaCodec csd, fragments → Annex B, key flags, times, damaged input), `IncidentZipTest` (STORED entries, index hashes), `TrackGeoTest` (map bounds and minimum span, clip segment, where a clip was recorded or the car parked, the simulated tracks on the OSRM roads within 5 m and without jumps, polyline decoding) |
 | phone | 62 | `ViewerPlaybackTest` (Library → Viewer → Play against the simulated camera sending a real MP4: the front low-res copy fetched, made seekable, played again from the cache, the rear's own file, player errors and a file that is not a clip in words; a Performance result opens its clip playing at the run), `ConnectionManager` (state mapping, grace period, reconnect backoff, time sync, unpair), `UnpairTest` (camera revokes then phone forgets; unreachable or refusing camera keeps the key and offers "forget on this phone only"), `LiveVideoTest` (fMP4 and the fake's JPEG reach the player in order, replay for a player attached mid-stream, `play` stops at End), `PairingViewModel` (QR: approve, deny, timeout, other QR codes ignored, QR for a camera that isn't there, stale QR code; typed code and passphrase, wrong passphrase uses no attempt, short input, wrong code, 5 wrong codes, BSSID mismatch, declined chooser, closed window), `PairedPhonesTest` (list, remove, own phone not removable here, *Forget all* stores the new passphrase), `SecurityTest` (ZXing decodes the pairing code from a padded Y plane and light-on-dark, gate grace window and no lock, S14 artwork rule), `MotionHapticsTest`, `PictureController` (UI-10 on Home), library grouping, `MapsTest` (tiles off or offline → plain, vector → raster → plain, vector failure detection, compact attribution, indigo accents on a grey wallpaper, no process network binding in the sources) |
 | phone, connection | 26 | `JoinFailureTest` (A53: every `STATUS_LOCAL_ONLY_CONNECTION_FAILURE_*`, retry policy, wrong password stops after two and asks to pair again, cancelled dialog waits for the user or a new drive, not-found keeps retrying with the reason, no reason = as before), `CarPresenceTest` (which Bluetooth event starts the link with and without a chosen car, presence events, car vs user triggers, the camera link never sees or removes the car's association, choose/remove/removed-in-settings in Settings), `LinkNotificationTest` (Lock clip, status/tone/chip/bar for every connection state and camera trouble, promotion only while the link is up or coming up, progress segments, semantic styles, the Wi-Fi sharing words) |
 | phone, car/ | 48 | Android Auto: the real Car App Library templates built on the JVM (the live view's pane and its full-screen form: no card, action-strip buttons, PAN for taps, click wiring through `OnClickDelegate`, nothing parked-only), `RearLayout` (video boxes measured in the DHU at 1280×720 and 800×480), `FullScreenToggle` (tap exits only while the buttons show), `LiveWire` (bridge records round trip, EOF, garbage), `RearViewPolicy`, `RearViewFeed` against the fake, `Letterbox`, alert policy and the disconnect debounce, actions against the fake through `ConnectionManager`, the car's status words |
@@ -111,7 +111,7 @@ for is therefore covered by `PairingViewModelTest` (logic and states) instead of
 | core-bridge | 11 | dtt-core records → app model (live messages, summaries, delete and Not-an-event results, GPS, history, verification, actions, updates), settings JSON, error mapping (4002 → `revoked`, closed objects → `not_connected`), ETag sidecars, IP-literal rule. Never loads the native library |
 | core-bridge, opt-in | 6 | `CoreHostSmokeTest`, group `host`: see below |
 | core-bridge, opt-in | 12 | `CoreCamwebTest`, group `camweb`: against a real camweb, see below |
-| core-bridge, opt-in | 3 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback and Performance on a card recorderd wrote, see below |
+| core-bridge, opt-in | 4 | `CoreRecorderdTest`, group `camweb` + `-Pdtt.recorderd.bin`: Library, playback and Performance on a card recorderd wrote, and its settings on its own socket, see below |
 
 `./gradlew testDebugUnitTest` runs all of them except the opt-in group. Unit tests stay on the
 fake and do not need `libdtt_core`.
@@ -157,7 +157,9 @@ fragmented clips), the Viewer's play path (front low-res, rear and full front fi
 indexed by `Fmp4Index`, every frame decoded by ffprobe, a seek with ffmpeg), and Performance
 with the live stream open: the armed state on the stream within 2 s, at least 5 samples a
 second while armed, the result event, the result's clip in the listing and playable, and the
-same clips from a fresh connection.
+same clips from a fresh connection. The PATCH bodies the app builds for clip length, speaker
+volume, anti-flicker and sound go to the running recorderd over its own socket (`camweb -mock` has
+its own settings).
 
 ```sh
 CARGO_TARGET_DIR=/tmp/dtt-host cargo build -p camweb -p recorderd                                    # from the repo root
@@ -217,6 +219,13 @@ app/
     `README.txt`, `<name>.manifest.json`, `<name>.manifest.sig`). Otherwise nothing is written.
   - Trips: `gpsLogs` + `gpsLog` (core downloads and parses each log on the phone) through
     `CameraRepository.gpsTrack`, then `Trips` as before.
+  - Settings: a value goes back in the type the schema gives it: `bool` and `int`, and also an
+    `enum` whose option values are JSON numbers (recorderd's clip length, speaker volume, GPS log
+    days). Options that are strings of digits (anti-flicker `"50"`) stay strings.
+  - File names: a file whose name is empty, starts with a dot, or holds a slash, a backslash or a
+    control character is dropped (`CoreMapping.plainName`), and so is a clip left without files. The
+    names become file names on the phone (Save, the play cache, Incident packs), and the camera's
+    answers are not authenticated.
   - Updates: a package the app downloaded (`UpdatePackage.file`) is uploaded from where it is;
     any other is staged in the cache dir first. `uploadUpdateFile` sends 4 MiB chunks from the
     camera's `received_bytes` (resume), then the flow waits for the camera to report `verified`
@@ -1115,7 +1124,7 @@ Tested end to end with `-Pdtt.camera=core`; results, causes and fixes are rows A
   `phone/src/simulated/assets/fake`, which only `-Pdtt.camera=fake` adds; values the camera does not
   report (temperatures, thermal step, GPS fix, mic state) show as "–" or a plain label, never a
   stand-in. The mic toggle writes whatever sound setting the camera's schema has
-  (`camera/logic/KnownSettings`).
+  (`camera/logic/KnownSettings`: the simulated camera's, cardv's and recorderd's).
 - **Android 17 local network access.** API 37 blocks an app's traffic to LAN addresses without the
   runtime permission `android.permission.ACCESS_LOCAL_NETWORK` (Nearby devices): the camera's SYN went
   out and nothing came back, so pairing failed with "The camera did not answer in time". The full

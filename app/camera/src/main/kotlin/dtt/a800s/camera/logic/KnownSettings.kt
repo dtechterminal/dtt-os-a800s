@@ -13,9 +13,10 @@ import dtt.a800s.camera.SettingsDoc
 object KnownSettings {
     /**
      * "Record sound": the simulated camera's id first, then the stock recorder's (Phase 1 camweb,
-     * `ApkSetMic` with `ON`/`OFF`, camweb/src/settings.rs).
+     * `ApkSetMic` with `ON`/`OFF`, camweb/src/settings.rs) and recorderd's (`audio`, a bool,
+     * recorderd/src/settings.rs).
      */
-    val AUDIO_IDS = listOf("RecordAudio", "ApkSetMic")
+    val AUDIO_IDS = listOf("RecordAudio", "ApkSetMic", "audio")
 
     /** The PATCH values that turn recording sound [on] or off, or null if the camera has no such setting. */
     fun audioPatch(doc: SettingsDoc, on: Boolean): Map<String, String>? {
