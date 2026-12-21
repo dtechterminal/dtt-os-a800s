@@ -1081,7 +1081,8 @@ pub struct Worker {
     /// Who paces the write-back.
     writeback: Writeback,
     pacer: Pacer,
-    /// Tests: the wait for a range of this clip fails, as a card that did not take it.
+    /// Tests: the wait for a range of this clip fails, as a card that did not take it, and so
+    /// does the first sync of its file.
     #[cfg(test)]
     wait_fails: Option<u64>,
     /// Tests: every wait stops here while the gate is shut, as with a card that takes
@@ -1485,8 +1486,20 @@ impl Worker {
                     std::fs::create_dir_all(d)?;
                 }
                 let mut file = OpenOptions::new().write(true).create_new(true).open(&abs)?;
-                file.write_all(&init)?;
-                file.sync_data()?;
+                let made = file.write_all(&init).and_then(|()| file.sync_data());
+                #[cfg(test)]
+                let made = match self.wait_fails {
+                    Some(i) if i == id => Err(io::Error::from_raw_os_error(libc::EIO)),
+                    _ => made,
+                };
+                if let Err(e) = made {
+                    // The engine asks for the same name again at the next key frame, and a
+                    // file that is left here would refuse it until the next set. Only this
+                    // op's own file: a failed open may be a clip that exists.
+                    drop(file);
+                    let _ = std::fs::remove_file(&abs);
+                    return Err(e);
+                }
                 if let Some(d) = abs.parent() {
                     crate::sys::sync_dir(d);
                 }
@@ -3128,6 +3141,41 @@ mod tests {
         // paces the write-back and wherever the card work runs.
         assert_eq!(orders[0], orders[1]);
         assert_eq!(orders[0], orders[2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file whose first bytes did not reach the card is not left behind: the engine asks for
+    /// the same name again. A clip that exists under the name asked for is never touched.
+    #[test]
+    fn a_failed_create_leaves_the_name_free_and_an_existing_clip_alone() {
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-create-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (io, ev) = Io::thread(WorkerEnv::default()).unwrap();
+        let create = |name: &str, fails: bool| {
+            let id = io.next_id();
+            io.run("fail", move |w| w.wait_fails = fails.then_some(id));
+            io.submit(Op::Create {
+                id,
+                stream: StreamId::FRONT_MAIN,
+                abs: dir.join(name),
+                rel: name.into(),
+                init: b"init".to_vec(),
+            })
+            .unwrap();
+            io.barrier();
+            ev.try_iter()
+                .any(|e| matches!(e, Event::Failed { what: "open", .. }))
+        };
+        assert!(create("a", true));
+        assert!(!dir.join("a").exists());
+        assert!(!create("a", false), "the same name again");
+        assert_eq!(std::fs::read(dir.join("a")).unwrap(), b"init");
+        std::fs::write(dir.join("b"), b"a clip").unwrap();
+        assert!(create("b", false));
+        assert_eq!(std::fs::read(dir.join("b")).unwrap(), b"a clip");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
