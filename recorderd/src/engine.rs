@@ -815,7 +815,7 @@ impl Engine {
                 next_moment: 1,
                 ..Persist::default()
             });
-        let ident = crate::identity::load_or_create(&cfg.data_dir)?;
+        let ident = crate::identity::load_or_create(&cfg.data_dir);
         let key = Arc::new(ident.device_key);
         // Nothing about the log keeps the recorder from starting.
         let (mut log, verification) = ActivityLog::open(&cfg.data_dir.join("activity.jsonl"));
@@ -981,6 +981,10 @@ impl Engine {
         e.apply_rates();
         e.check_quota();
         e.log_result(booted);
+        if let Some(why) = ident.problem {
+            eprintln!("recorderd: device key: {why}");
+            e.activity("fault", "recorderd", json!({"device_key": why}));
+        }
         let signed = e.log.checkpoint(&at, valid, &e.key);
         e.log_result(signed);
         Ok(e)

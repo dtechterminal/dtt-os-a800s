@@ -346,12 +346,9 @@ impl PackPrompter {
     fn clip(packs: &[std::path::PathBuf], id: &str) -> Result<Vec<i16>, String> {
         let mut why = Vec::new();
         for p in packs {
-            let bytes = match std::fs::read(p) {
-                Ok(b) if b.len() <= dtt_core::voicepack::MAX_PACK_BYTES => b,
-                Ok(b) => {
-                    why.push(format!("{}: {} bytes", p.display(), b.len()));
-                    continue;
-                }
+            let max = dtt_core::voicepack::MAX_PACK_BYTES;
+            let bytes = match crate::identity::read_bounded(p, max) {
+                Ok(b) => b,
                 Err(e) => {
                     why.push(format!("{}: {e}", p.display()));
                     continue;

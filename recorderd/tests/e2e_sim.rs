@@ -232,6 +232,88 @@ fn record_impact_mark_not_event() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The camera's directories (services.toml): recorderd has `/data`, camweb `/data/camweb`,
+/// and the phone gets the device key from camweb when it is paired. The manifests of an
+/// Incident pack verify with that key, though a recorder of before had a key of its own.
+#[test]
+fn manifests_verify_with_the_key_the_phone_got_from_camweb() {
+    let dir = tempdir("e2e-key");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    std::fs::create_dir_all(data.join("camweb")).unwrap();
+    // The recorder of before, with its key and a log signed with it.
+    let own = dtt_core::incident::DeviceKey::from_seed(&[1; 32]);
+    let file = |id: &str, seed: &str| {
+        format!("{{\n  \"v\": 1,\n  \"camera_id\": \"{id}\",\n  \"device_key\": \"{seed}\"\n}}")
+    };
+    std::fs::write(
+        data.join("device.json"),
+        file("0101010101010101", &"01".repeat(32)),
+    )
+    .unwrap();
+    let at = "2026-12-18T08:00:00Z";
+    let (mut log, _) = recorderd::activity::ActivityLog::open(&data.join("activity.jsonl"));
+    log.checkpoint(at, true, &own).unwrap();
+    drop(log);
+    // As camweb's store writes it.
+    let paired = dtt_core::incident::DeviceKey::from_seed(&[2; 32]).public_key();
+    std::fs::write(
+        data.join("camweb/device.json"),
+        file("0202020202020202", &"02".repeat(32)),
+    )
+    .unwrap();
+
+    let mut spec = common::spec(30);
+    spec.impacts = vec![(5_000_000, 3.0)];
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    assert_eq!(engine.camera_id(), "0202020202020202");
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions::default(),
+    )
+    .unwrap();
+    engine.shutdown();
+    let mut files = Vec::new();
+    walk(&sd.join("Event"), &mut files);
+    let manifests: Vec<&PathBuf> = files
+        .iter()
+        .filter(|p| p.to_string_lossy().ends_with(".manifest.json"))
+        .collect();
+    assert_eq!(manifests.len(), 2, "{files:?}");
+    for m in manifests {
+        let clip = m.file_name().unwrap().to_string_lossy().into_owned();
+        let clip = clip.trim_end_matches(".manifest.json");
+        let media = files
+            .iter()
+            .find(|p| {
+                p.file_name().unwrap().to_string_lossy() == clip
+                    && !p.to_string_lossy().contains("/.s_")
+            })
+            .unwrap();
+        let v = dtt_core::incident::verify(
+            &std::fs::read(m).unwrap(),
+            &std::fs::read(m.with_extension("sig")).unwrap(),
+            &paired,
+            &std::fs::read(media).unwrap(),
+        );
+        assert!(v.is_valid(), "{}: {v:?}", media.display());
+    }
+    // Each file of the log verifies with the key that signed it.
+    for (name, key) in [
+        ("activity.jsonl", paired),
+        ("activity.1.jsonl", own.public_key()),
+    ] {
+        let v = recorderd::activity::verify_file(&data.join(name), Some(&key)).unwrap();
+        assert!(v.ok(), "{name}: {v:?}");
+    }
+    assert!(data.join("device.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A tampered activity log fails verification at the edited line.
 #[test]
 fn activity_log_detects_tampering() {
