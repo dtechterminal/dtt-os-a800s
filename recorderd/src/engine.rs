@@ -403,8 +403,10 @@ impl SetRec {
         self.category == Category::Event
     }
 
-    fn overlaps(&self, from: u64, to: u64) -> bool {
-        self.start_us <= to && self.end_us.is_none_or(|e| e > from)
+    /// Whether the set reaches into the time `from` to `to` (which may lie before the start
+    /// of the monotonic clock).
+    fn overlaps(&self, from: i64, to: i64) -> bool {
+        self.start_us as i64 <= to && self.end_us.is_none_or(|e| e as i64 > from)
     }
 }
 
@@ -416,8 +418,9 @@ enum WindowKind {
 
 #[derive(Debug, Clone)]
 struct Window {
-    from_us: u64,
-    to_us: u64,
+    /// Monotonic time; negative for a moment before the camera started.
+    from_us: i64,
+    to_us: i64,
     reason: String,
     kind: WindowKind,
     clip_ids: BTreeSet<String>,
@@ -559,6 +562,11 @@ pub const STREAM_TIMEOUT_US: u64 = 2_000_000;
 /// (67 ms at 15 fps, the lowest rate the heat policy sets), so a stream that is only late
 /// leads on.
 pub const LEADER_SILENT_US: u64 = 250_000;
+/// How long after its due time a clip set may still be recorded: the leader's next key frame,
+/// one that is late.
+const LATE_KEY_US: u64 = 5_000_000;
+/// A moment may be marked this far ahead (a phone's clock is not the camera's).
+pub const MARK_AHEAD_S: i64 = 300;
 /// Restart attempts of a faulted channel, at most this often.
 pub const RESTART_EVERY_US: u64 = 5_000_000;
 /// After a failed write or sync a new clip set starts early, at most this often.
@@ -2288,11 +2296,13 @@ impl Engine {
         self.rotate_at = Some(pts + clip_us);
         let utc_s = self.utc_at(pts).div_euclid(1_000_000);
         let local = unix_to_local(utc_s + self.persist.utc_offset_s);
-        // Protected from the start if a pending window reaches into it.
+        // Protected from the start if a pending window reaches into it, and not before: a
+        // moment may be marked for a time to come.
+        let reaches = move |w: &Window| w.to_us >= pts as i64 && w.from_us < (pts + clip_us) as i64;
         let covering = self
             .windows
             .iter()
-            .filter(|w| w.to_us >= pts)
+            .filter(|w| reaches(w))
             .min_by_key(|w| matches!(w.kind, WindowKind::Moment(_)));
         let (category, type_code, reason) = match (covering, self.parking) {
             (Some(w), _) => (Category::Event, "EV".to_owned(), Some(w.reason.clone())),
@@ -2312,7 +2322,7 @@ impl Engine {
         };
         self.next_index = (self.next_index + 1) % 1_000_000;
         let id = set.id();
-        for w in self.windows.iter_mut().filter(|w| w.to_us >= pts) {
+        for w in self.windows.iter_mut().filter(|w| reaches(w)) {
             w.clip_ids.insert(id.clone());
         }
         self.sets.push_back(set);
@@ -2826,8 +2836,8 @@ impl Engine {
         let post = u64::from(self.settings.event_post_s) * 1_000_000;
         let reason = if i.parking { "parking" } else { "gsensor" };
         self.add_window(Window {
-            from_us: i.at_us.saturating_sub(pre),
-            to_us: i.at_us + post,
+            from_us: i.at_us as i64 - pre as i64,
+            to_us: (i.at_us + post) as i64,
             reason: reason.into(),
             kind: WindowKind::Impact(i),
             clip_ids: BTreeSet::new(),
@@ -2835,10 +2845,15 @@ impl Engine {
     }
 
     fn add_window(&mut self, mut w: Window) {
+        let open_end = self
+            .rotate_at
+            .map_or(i64::MAX, |t| t as i64 + LATE_KEY_US as i64);
         let hits: Vec<u32> = self
             .sets
             .iter()
             .filter(|s| s.overlaps(w.from_us, w.to_us))
+            // The set being recorded ends at its rotation, give or take a key frame.
+            .filter(|s| s.end_us.is_some() || w.from_us < open_end)
             .map(|s| s.index)
             .collect();
         for idx in hits {
@@ -2852,7 +2867,7 @@ impl Engine {
 
     /// Windows whose post part has been written: emit their event.
     fn complete_windows(&mut self) {
-        let done_at = self.leader_written_us;
+        let done_at = self.leader_written_us as i64;
         let (done, keep): (Vec<Window>, Vec<Window>) = self
             .windows
             .drain(..)
@@ -4023,7 +4038,21 @@ impl Engine {
                 }
                 let now_utc = self.utc_at(self.now);
                 let at_s = at.unwrap_or(now_utc.div_euclid(1_000_000));
-                let mono_at = (self.now as i64 + (at_s * 1_000_000 - now_utc)).max(0) as u64;
+                // Compared in seconds: what comes in may be any number (milliseconds, say),
+                // and a window far ahead would protect every clip until then.
+                if at_s > now_utc.div_euclid(1_000_000) + MARK_AHEAD_S {
+                    return err("invalid_value", "`at` (Unix seconds) is in the future");
+                }
+                let mono_at = at_s
+                    .saturating_mul(1_000_000)
+                    .saturating_sub(now_utc)
+                    .saturating_add(self.now as i64);
+                let from_us = mono_at.saturating_sub(i64::from(pre_s) * 1_000_000);
+                let to_us = mono_at.saturating_add(i64::from(post_s) * 1_000_000);
+                if to_us <= self.now as i64 && !self.sets.iter().any(|s| s.overlaps(from_us, to_us))
+                {
+                    return err("not_found", "No clip of that time.");
+                }
                 let id = self.persist.next_moment.max(1);
                 self.persist.next_moment = id + 1;
                 self.save_persist();
@@ -4042,8 +4071,8 @@ impl Engine {
                     json!({"moment_id": id, "at": at_s, "pre_s": pre_s, "post_s": post_s}),
                 );
                 self.add_window(Window {
-                    from_us: mono_at.saturating_sub(u64::from(pre_s) * 1_000_000),
-                    to_us: mono_at + u64::from(post_s) * 1_000_000,
+                    from_us,
+                    to_us,
                     reason: "marked".into(),
                     kind: WindowKind::Moment(id),
                     clip_ids: BTreeSet::new(),
@@ -4302,7 +4331,7 @@ impl Engine {
                     let dir = cat_dir.split_once('/').map_or("", |x| x.1);
                     f.rel = format!("Normal/{dir}/NO{}", &name[2..]);
                 }
-                let (from, to) = (s.start_us, s.end_us.unwrap_or(u64::MAX));
+                let (from, to) = (s.start_us as i64, s.end_us.map_or(i64::MAX, |e| e as i64));
                 self.windows
                     .retain(|w| !(w.from_us <= to && w.to_us >= from));
             }
