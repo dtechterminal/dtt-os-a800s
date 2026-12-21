@@ -278,6 +278,9 @@ data class RearViewStatus(
     /** A still picture (API §6) to show while live is off, or null. */
     val still: ByteArray? = null,
 ) {
+    /** As the screen that decodes it shows it: with a decoder [problem], frames that arrive are not a live picture. */
+    fun shownBy(problem: String?): RearViewStatus = if (live && problem != null) copy(live = false, note = problem) else this
+
     override fun equals(other: Any?): Boolean =
         other is RearViewStatus && side == other.side && live == other.live && note == other.note && still === other.still
 
