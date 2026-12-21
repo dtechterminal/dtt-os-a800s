@@ -12,6 +12,12 @@
 //! before it starts recorderd, so that read is under way or done), so the figure is what
 //! the start waited for the card's free space, whoever asked first.
 //!
+//! Beside the write-back limits the preflight says when they do not go with who paces the
+//! write-back ([`paced_with_ratios`]): the card writer pacing itself while the kernel's
+//! dirty limit is still a ratio of the free memory. The launcher sets the two together;
+//! this is the one place that names the pair when something else started recorderd, or
+//! when a comparison asked for it.
+//!
 //! Once the pipelines are up a second line, `recorderd: kthreads: …`, gives the scheduling
 //! class and nice value of every kernel thread (the media drivers' and `mmcqd`: what a
 //! user-space priority must not be put above) and the SHA-256 drivers `/proc/crypto` lists
@@ -28,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::storage::{MountEntry, parse_mounts};
 use crate::sys::{StatLine, read_small};
+use crate::writer::Writeback;
 
 /// The active scheduler of a `queue/scheduler` line: the one in brackets (`noop [deadline]
 /// cfq` gives `deadline`); a line without brackets names its only scheduler.
@@ -229,6 +236,47 @@ fn read_trim(path: &str) -> Option<String> {
     read_small(path, &mut buf).map(|s| s.trim().to_owned())
 }
 
+/// The kernel's write-back limits as they are now: `vm.dirty_ratio`,
+/// `dirty_background_ratio`, `dirty_bytes`, `dirty_background_bytes`,
+/// `dirty_expire_centisecs`, `dirty_writeback_centisecs` (six small reads of `/proc/sys/vm`).
+/// Of each ratio and its bytes the kernel keeps one: writing one sets the other to 0.
+pub fn read_vm() -> [Option<u64>; 6] {
+    VM.map(|k| read_trim(&format!("/proc/sys/vm/{k}")).and_then(|v| v.parse().ok()))
+}
+
+/// [`read_vm`]'s values by name, for status (`null`: not there to read).
+pub fn vm_json(vm: &[Option<u64>; 6]) -> Value {
+    let vm: serde_json::Map<String, Value> = VM
+        .iter()
+        .zip(vm)
+        .map(|(k, v)| ((*k).to_owned(), json!(v)))
+        .collect();
+    Value::Object(vm)
+}
+
+/// The line for a card writer that paces its write-back while the kernel's dirty limit is a
+/// ratio (`vm.dirty_bytes` reads 0), without the `recorderd: ` in front; `None` for every
+/// other pair, and where the limits cannot be read.
+///
+/// The pacing is meant to run with small limits in bytes (the launcher's 2 MiB and 6 MiB):
+/// recorderd then has 2 MiB of at most about 6 on their way to the card. With a ratio the
+/// limit is a share of the free memory, tens of megabytes that any other program may fill
+/// ahead of those 2 MiB. README "Write-back paced by the card writer" expects this pair to
+/// do worst under load; it is there to be measured (`vm_dirty=ratio`), not used.
+pub fn paced_with_ratios(writeback: Writeback, vm: &[Option<u64>; 6]) -> Option<String> {
+    if writeback != Writeback::Paced || vm[2] != Some(0) {
+        return None;
+    }
+    Some(format!(
+        "write-back paced with the kernel's dirty limit as a ratio (vm.dirty_ratio {}, \
+         vm.dirty_background_ratio {}, vm.dirty_bytes 0): other programs' dirty pages may \
+         fill it ahead of the recorder's; the pair expected to do worst under load \
+         (vm_dirty=ratio asks for it; the launcher's default is 2 MiB and 6 MiB)",
+        or_q(&vm[0]),
+        or_q(&vm[1]),
+    ))
+}
+
 fn or_q<T: ToString>(v: &Option<T>) -> String {
     v.as_ref().map_or_else(|| "?".into(), T::to_string)
 }
@@ -262,7 +310,7 @@ impl Facts {
             scheduler,
             governor: read_trim(&format!("{cpufreq}/scaling_governor")),
             khz: KHZ.map(|k| num(format!("{cpufreq}/{k}"))),
-            vm: VM.map(|k| num(format!("/proc/sys/vm/{k}"))),
+            vm: read_vm(),
             statvfs_error: space.as_ref().err().map(ToString::to_string),
             statvfs: space.ok().map(|(total, free, block)| (block, total, free)),
             statvfs_at_start_ms,
@@ -313,11 +361,7 @@ impl Facts {
 
     /// JSON for status (`pipeline.preflight`).
     pub fn json(&self) -> Value {
-        let vm: serde_json::Map<String, Value> = VM
-            .iter()
-            .zip(&self.vm)
-            .map(|(k, v)| ((*k).to_owned(), json!(v)))
-            .collect();
+        let vm = vm_json(&self.vm);
         let khz: serde_json::Map<String, Value> = KHZ
             .iter()
             .zip(&self.khz)
@@ -397,9 +441,10 @@ pub struct Preflight {
 
 impl Preflight {
     /// Starts the `preflight` thread for the recording folder `sd`: it reads the facts, logs
-    /// the line, then waits for [`Preflight::pipelines_up`] and logs the kernel threads. A
-    /// thread that does not start is logged; recording does not depend on it.
-    pub fn start(sd: &Path) -> Self {
+    /// the line (and [`paced_with_ratios`] for `writeback`, when that is the pair), then
+    /// waits for [`Preflight::pipelines_up`] and logs the kernel threads. A thread that does
+    /// not start is logged; recording does not depend on it.
+    pub fn start(sd: &Path, writeback: Writeback) -> Self {
         let report: Report = Arc::default();
         let (go, wait) = mpsc::channel::<()>();
         let (sd, out) = (sd.to_owned(), report.clone());
@@ -408,7 +453,14 @@ impl Preflight {
             .spawn(move || {
                 let facts = Facts::collect(&sd);
                 eprintln!("recorderd: {}", facts.line());
-                *out.lock().expect("preflight") = Some(facts.json());
+                let mut json = facts.json();
+                // `null` unless the card writer paces under a ratio.
+                let note = paced_with_ratios(writeback, &facts.vm);
+                if let Some(n) = &note {
+                    eprintln!("recorderd: {n}");
+                }
+                json["writeback_note"] = json!(note.map(|n| format!("recorderd: {n}")));
+                *out.lock().expect("preflight") = Some(json);
                 // Ends here if the start failed before the pipelines came up.
                 if wait.recv().is_err() {
                     return;
@@ -540,6 +592,38 @@ mod tests {
         let (line, fields) = kernel_part();
         assert!(line.starts_with("kthreads: "));
         assert!(fields["kthreads"].is_array());
+    }
+
+    /// The review of S15: a card writer that paces while the kernel's limit is a ratio ran
+    /// without a word about it. Said for that pair, and for no other.
+    #[test]
+    fn pacing_under_a_ratio_is_said_and_no_other_pair_is() {
+        // rcS's ratios: dirty_ratio, dirty_background_ratio, dirty_bytes,
+        // dirty_background_bytes, then the two times.
+        let ratios = [Some(20), Some(5), Some(0), Some(0), Some(3000), Some(500)];
+        // The launcher's bytes: writing them sets the ratios to 0.
+        let bytes = [
+            Some(0),
+            Some(0),
+            Some(6 << 20),
+            Some(2 << 20),
+            Some(3000),
+            Some(500),
+        ];
+        let note = paced_with_ratios(Writeback::Paced, &ratios).unwrap();
+        assert!(
+            note.starts_with("write-back paced with the kernel's dirty limit as a ratio"),
+            "{note}"
+        );
+        assert!(
+            note.contains("vm.dirty_ratio 20, vm.dirty_background_ratio 5, vm.dirty_bytes 0"),
+            "{note}"
+        );
+        assert_eq!(paced_with_ratios(Writeback::Paced, &bytes), None);
+        assert_eq!(paced_with_ratios(Writeback::Kernel, &ratios), None);
+        assert_eq!(paced_with_ratios(Writeback::Kernel, &bytes), None);
+        // Nothing to read (the host): nothing is claimed.
+        assert_eq!(paced_with_ratios(Writeback::Paced, &[None; 6]), None);
     }
 
     #[test]

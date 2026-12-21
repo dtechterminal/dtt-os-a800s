@@ -56,6 +56,7 @@ impl Rig {
         let (io, _events) = Io::thread(WorkerEnv {
             storage: None,
             hasher: Some(link.clone()),
+            ..WorkerEnv::default()
         })
         .unwrap();
         let clock = Arc::new(Wall(Instant::now()));
@@ -157,7 +158,7 @@ impl Rig {
                 stream: StreamId::FRONT_MAIN,
                 bytes: bytes.clone(),
                 offset,
-                sync,
+                sync: sync.into(),
                 end_us: None,
                 frames: 30,
             })

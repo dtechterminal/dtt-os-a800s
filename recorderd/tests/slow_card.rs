@@ -9,14 +9,441 @@
 //! single error (ffprobe) and hold a complete reference chain (test-side GOP check); drops are
 //! whole GOPs, low-resolution streams first, counted and reported; the engine never waits on
 //! the card; the marked and impacted sets are protected with valid Incident manifests.
+//!
+//! The card writer's queue carries card work only (S08): a JPEG encoder that takes 1.5 s
+//! for a clip's thumbnail, or a still request that holds the encoder, delays no fragment.
+//! The thumbnail is encoded on its own thread and only its bytes are queued for the card.
+//!
+//! And the thumbnail's write never runs beside the engine's own work on the card: a
+//! barrier leaves the card writer with nothing to do, also when a thumbnail has just been
+//! encoded, so Not an event moves the whole clip set; and a whole-camera stop writes none.
 
 mod common;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use common::{gop_chain, mp4s, probe, tempdir};
+use dtt_core::media::Camera;
 use recorderd::engine::{Command, Engine};
+use recorderd::hal::{JpegEncoder, JpegSize};
 use recorderd::runner::{Hook, SimOptions, queue, run_merged};
+use serde_json::Value;
+
+/// The picture the slow encoder gives.
+const PICTURE: [u8; 6] = [0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9];
+
+/// An encoder that takes `ms` for a picture, as the camera's does while it waits for one
+/// (it gives up after 1.5 s).
+struct SlowJpeg {
+    ms: u64,
+    encodes: Arc<AtomicU64>,
+}
+
+impl JpegEncoder for SlowJpeg {
+    fn encode(&mut self, _camera: Camera, _size: JpegSize) -> std::io::Result<Vec<u8>> {
+        std::thread::sleep(Duration::from_millis(self.ms));
+        self.encodes.fetch_add(1, Ordering::SeqCst);
+        Ok(PICTURE.to_vec())
+    }
+}
+
+/// What a run saw while the thumbnail was not yet encoded.
+#[derive(Debug, Default)]
+struct Meanwhile {
+    /// The writer barrier of that moment, milliseconds.
+    barrier_ms: f64,
+    /// Front frames on the card by then.
+    written: u64,
+    /// The thumbnail helper's counters.
+    thumbs: Value,
+}
+
+/// A hook that waits for the card writer and looks at what is on the card and what the
+/// thumbnail helper has done.
+fn meanwhile(at_us: u64, seen: &Arc<Mutex<Meanwhile>>) -> Hook {
+    let seen = seen.clone();
+    (
+        at_us,
+        Box::new(move |e: &mut Engine| {
+            let t = Instant::now();
+            e.writer_barrier();
+            let barrier_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let st = e.command(Command::Status { detail: true });
+            let p = &st["status"]["pipeline"];
+            *seen.lock().unwrap() = Meanwhile {
+                barrier_ms,
+                written: p["ledger"]["streams"]["front_main"]["written"]
+                    .as_u64()
+                    .unwrap(),
+                thumbs: p["thumbs"].clone(),
+            };
+        }),
+    )
+}
+
+/// The thumbnails on the card, by path.
+fn thumbnails(sd: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut v: Vec<_> = walk(sd)
+        .into_iter()
+        .filter(|p| p.to_string_lossy().contains("/.t_"))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_thumbnail_encoder_that_takes_1500_ms_delays_no_fragment() {
+    let dir = tempdir("slow-thumb");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    // 14 s at four times real time: 3.5 s, in which the helper encodes the front clip's
+    // thumbnail (until 1.5 s) and then the rear's (until 3 s).
+    let mut spec = common::spec(14);
+    spec.writer_thread = true;
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let encodes: Arc<AtomicU64> = Arc::default();
+    *engine.jpeg().lock().unwrap() = Box::new(SlowJpeg {
+        ms: 1500,
+        encodes: encodes.clone(),
+    });
+    let seen: Arc<Mutex<Meanwhile>> = Arc::default();
+    // 4 s into the recording, 1 s into the first encode.
+    let hooks = vec![meanwhile(4_000_000, &seen)];
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            speed: Some(4.0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let detailed = engine.command(Command::Status { detail: true });
+    engine.shutdown();
+    let p = &detailed["status"]["pipeline"];
+
+    // While the encoder was busy with the first thumbnail, the card writer was not: it had
+    // nothing to wait for, and the first seconds of video were on the card.
+    let m = seen.lock().unwrap();
+    assert_eq!(m.thumbs["encoded"], 0, "{m:?}");
+    assert_eq!(m.thumbs["asked"], 2, "{m:?}");
+    assert_eq!(m.thumbs["thread"], true, "{m:?}");
+    assert!(m.thumbs["pending"].as_u64().unwrap() >= 1, "{m:?}");
+    assert!(m.barrier_ms < 500.0, "the writer waited: {m:?}");
+    assert!(m.written >= 60, "{m:?}");
+    // No op of the card writer took anywhere near an encode, the thumbnail's least of all:
+    // it is the write of a small file, a few milliseconds on the test host. (Before S08 it
+    // was the encode: 1500 ms here, with every fragment of that time queued behind it.)
+    let w = &p["writer"];
+    let thumb = &w["slowest_by_kind"]["thumbnail"];
+    assert_eq!(thumb["in"], "thumbnail", "{w}");
+    assert!(thumb["ms"].as_f64().unwrap() < 100.0, "{w}");
+    assert!(w["slowest"]["ms"].as_f64().unwrap() < 500.0, "{w}");
+    assert!(w["write"]["max_ms"].as_f64().unwrap() < 500.0, "{w}");
+    // Nor did the engine wait for it.
+    let worst = p["engine"]["slowest"]["ms"].as_f64().unwrap();
+    assert!(worst < 250.0, "engine stalled {worst} ms: {p}");
+    assert_eq!(p["dropped_aus"], 0, "{p}");
+    // Both thumbnails came, each under its clip's name, and the helper's time shows.
+    assert_eq!(encodes.load(Ordering::SeqCst), 2);
+    let after = engine.pipeline_detail();
+    assert_eq!(after["thumbs"]["encoded"], 2, "{after}");
+    assert_eq!(after["thumbs"]["dropped"], 0, "{after}");
+    assert!(
+        after["thumbs"]["slowest_encode_ms"].as_f64().unwrap() >= 1500.0,
+        "{after}"
+    );
+    let thumbs = thumbnails(&sd);
+    let names: Vec<String> = thumbs
+        .iter()
+        .map(|p| p.strip_prefix(&sd).unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Normal/.t_Back/NO20261218-090000-000001B.jpg",
+            "Normal/.t_Front/NO20261218-090000-000001F.jpg",
+        ]
+    );
+    for t in &thumbs {
+        assert_eq!(std::fs::read(t).unwrap(), PICTURE, "{}", t.display());
+    }
+    for f in mp4s(&sd) {
+        probe(&f);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_still_request_that_holds_the_encoder_delays_no_fragment() {
+    let dir = tempdir("held-thumb");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    // 10 s at four times real time: 2.5 s. A still request has the encoder for the first
+    // 1.2 s (the phone's stills share its lock).
+    let mut spec = common::spec(10);
+    spec.writer_thread = true;
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let jpeg = engine.jpeg();
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let still = std::thread::spawn(move || {
+        let _encoder = jpeg.lock().unwrap();
+        held_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(1200));
+    });
+    held_rx.recv().unwrap();
+    let seen: Arc<Mutex<Meanwhile>> = Arc::default();
+    // 3 s into the recording: 0.75 s, the still request has the encoder yet.
+    let hooks = vec![meanwhile(3_000_000, &seen)];
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            speed: Some(4.0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    still.join().unwrap();
+    let detailed = engine.command(Command::Status { detail: true });
+    engine.shutdown();
+    let p = &detailed["status"]["pipeline"];
+
+    let m = seen.lock().unwrap();
+    assert_eq!(m.thumbs["encoded"], 0, "{m:?}");
+    assert!(m.barrier_ms < 500.0, "the writer waited: {m:?}");
+    assert!(m.written >= 30, "{m:?}");
+    let w = &p["writer"];
+    assert!(
+        w["slowest_by_kind"]["thumbnail"]["ms"].as_f64().unwrap() < 100.0,
+        "{w}"
+    );
+    assert!(w["slowest"]["ms"].as_f64().unwrap() < 500.0, "{w}");
+    assert!(
+        p["engine"]["slowest"]["ms"].as_f64().unwrap() < 250.0,
+        "{p}"
+    );
+    // The helper waited for the encoder instead, and the thumbnails came after it.
+    assert!(
+        p["thumbs"]["slowest_encode_ms"].as_f64().unwrap() >= 400.0,
+        "{p}"
+    );
+    assert_eq!(p["thumbs"]["encoded"], 2, "{p}");
+    assert_eq!(thumbnails(&sd).len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The size of the picture the gated encoder gives: large enough that writing it takes
+/// the card writer a moment, so a write that only began when a barrier returned is not yet
+/// whole when the test looks.
+const BIG_PICTURE: usize = 4 << 20;
+
+/// An encoder that gives no picture until the test opens its gate: the thumbnail helper
+/// waits in it, and the test decides when the thumbnails are encoded.
+struct GatedJpeg {
+    open: Arc<AtomicBool>,
+}
+
+impl JpegEncoder for GatedJpeg {
+    fn encode(&mut self, _camera: Camera, _size: JpegSize) -> std::io::Result<Vec<u8>> {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !self.open.load(Ordering::SeqCst) {
+            if Instant::now() >= end {
+                return Err(std::io::Error::other("the gate never opened"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(vec![0xd8; BIG_PICTURE])
+    }
+}
+
+/// A run on the card writer's thread whose two thumbnails (front and rear) are encoded
+/// only when the gate opens, with an impact at 2 s if `event`: the clip set is in `Event`
+/// from then on. `at_5_s` is called 5 s in, with the gate still shut.
+fn gated_run(
+    tag: &str,
+    event: bool,
+    at_5_s: impl FnOnce(&mut Engine, &std::path::Path, &dyn Fn(&mut Engine)) + 'static,
+) -> (std::path::PathBuf, Engine) {
+    let dir = tempdir(tag);
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(8);
+    spec.writer_thread = true;
+    if event {
+        spec.impacts = vec![(2_000_000, 3.0)];
+    }
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let open: Arc<AtomicBool> = Arc::default();
+    *engine.jpeg().lock().unwrap() = Box::new(GatedJpeg { open: open.clone() });
+    let card = sd.clone();
+    let hooks: Vec<Hook> = vec![(
+        5_000_000,
+        Box::new(move |e: &mut Engine| {
+            // Opens the gate and waits until the helper has encoded both thumbnails. No
+            // input is handled meanwhile, so they wait for the engine to take them.
+            let encode = move |e: &mut Engine| {
+                open.store(true, Ordering::SeqCst);
+                let end = Instant::now() + Duration::from_secs(20);
+                loop {
+                    let t = e.pipeline_detail()["thumbs"].clone();
+                    if t["encoded"] == 2 && t["pending"] == 0 {
+                        break;
+                    }
+                    assert!(Instant::now() < end, "thumbnails not encoded: {t}");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            at_5_s(e, &card, &encode);
+        }),
+    )];
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    engine.shutdown();
+    (dir, engine)
+}
+
+/// The thumbnails under `sd` as `(path relative to the card, length)`.
+fn thumbnail_sizes(sd: &std::path::Path) -> Vec<(String, u64)> {
+    thumbnails(sd)
+        .iter()
+        .map(|p| {
+            (
+                p.strip_prefix(sd).unwrap().to_string_lossy().into_owned(),
+                std::fs::metadata(p).unwrap().len(),
+            )
+        })
+        .collect()
+}
+
+/// A barrier is what the engine waits for before it reads, moves or deletes files on the
+/// card itself. When it returns, the card writer has nothing left to do: the thumbnails
+/// that were encoded before it are on the card, whole, and none is queued behind it.
+/// (As S08 first had it, the barrier's caller took the encoded thumbnails after the wait
+/// and queued their writes then: they ran beside whatever the caller did next.)
+#[test]
+fn a_barrier_leaves_the_card_writer_idle_though_a_thumbnail_was_just_encoded() {
+    let seen: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
+    let s = seen.clone();
+    let (dir, engine) = gated_run("barrier-thumb", true, move |e, sd, encode| {
+        assert_eq!(thumbnails(sd).len(), 0, "the gate is shut");
+        encode(e);
+        e.writer_barrier();
+        // At once, before the engine does anything else.
+        *s.lock().unwrap() = thumbnail_sizes(sd);
+        assert_eq!(e.counters.thumbnails, 2);
+    });
+    let whole = BIG_PICTURE as u64;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            (
+                "Event/.t_Back/EV20261218-090000-000001B.jpg".to_owned(),
+                whole
+            ),
+            (
+                "Event/.t_Front/EV20261218-090000-000001F.jpg".to_owned(),
+                whole
+            ),
+        ],
+        "on the card when the barrier returned"
+    );
+    assert_eq!(engine.pipeline_detail()["thumbs"]["dropped"], 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Not an event with the thumbnails of the set just encoded: they are written under the
+/// `Event` name before the engine looks at the card, and move to `Normal` with the clips.
+/// Nothing stays behind in `Event`. (A thumbnail written there after the engine had
+/// listed the set stayed behind alone, and listed as a protected clip set of one picture.)
+#[test]
+fn not_an_event_moves_a_thumbnail_that_was_just_encoded_with_its_clip_set() {
+    let (dir, engine) = gated_run("not-event-thumb", true, |e, sd, encode| {
+        encode(e);
+        let r = e.command(Command::NotEvent {
+            ids: vec!["Event/EV20261218-090000-000001".into()],
+            by: None,
+        });
+        assert_eq!(
+            r["moved"]["Event/EV20261218-090000-000001"], "Normal/NO20261218-090000-000001",
+            "{r}"
+        );
+        // Whatever the card writer still had to do is done before the card is looked at.
+        e.writer_barrier();
+        let left: Vec<_> = walk(&sd.join("Event"));
+        assert_eq!(left, Vec::<std::path::PathBuf>::new(), "left in Event");
+    });
+    let sd = dir.join("sd");
+    let whole = BIG_PICTURE as u64;
+    assert_eq!(
+        thumbnail_sizes(&sd),
+        [
+            (
+                "Normal/.t_Back/NO20261218-090000-000001B.jpg".to_owned(),
+                whole
+            ),
+            (
+                "Normal/.t_Front/NO20261218-090000-000001F.jpg".to_owned(),
+                whole
+            ),
+        ]
+    );
+    let sets = recorderd::storage::scan(&sd);
+    assert!(
+        sets.iter().all(|s| s.id().starts_with("Normal/")),
+        "{sets:?}"
+    );
+    assert_eq!(engine.counters.write_errors, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A whole-camera stop (the power is going) writes no thumbnail, not even one that was
+/// encoded before it: the card writer's time is the clips'. (The stop used to forget the
+/// thumbnails only after its barriers, each of which had queued what was encoded by then.)
+#[test]
+fn a_whole_camera_stop_writes_no_thumbnail() {
+    let (dir, engine) = gated_run("stop-thumb", false, |e, sd, encode| {
+        encode(e);
+        let r = e.command(Command::PrepareShutdown {
+            reason: "power_loss".into(),
+        });
+        assert_eq!(r["closed"], true, "{r}");
+        e.writer_barrier();
+        assert_eq!(thumbnails(sd).len(), 0, "written by the stop");
+        assert_eq!(e.counters.thumbnails, 0);
+        assert_eq!(e.pipeline_detail()["thumbs"]["dropped"], 2);
+    });
+    let sd = dir.join("sd");
+    assert_eq!(thumbnails(&sd).len(), 0, "written after the stop");
+    assert_eq!(engine.pipeline_detail()["thumbs"]["encoded"], 2);
+    // The clips themselves are whole.
+    let clips = mp4s(&sd);
+    assert!(clips.len() >= 3, "{clips:?}");
+    for f in clips {
+        probe(&f);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn marks_and_protects_on_a_slow_card_drop_whole_gops_and_never_stall_the_engine() {

@@ -50,7 +50,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::hal::{Clock, RingStat};
+use crate::hal::{Clock, RingRead, RingStat};
 use crate::pipeline::{AUDIO_SLOT, FEED_SLOTS, SLOTS, feed_slot_name, slot_name};
 
 /// A ledger line at most this often (and one at the stop).
@@ -436,6 +436,17 @@ pub struct FeedCounters {
     copied_bytes: AtomicU64,
     copy_ns: AtomicU64,
     scan_ns: AtomicU64,
+    /// [`RingRead`]: 0 direct, 1 cached, 2 verify.
+    read: AtomicU8,
+    read_cached: AtomicU8,
+    cached_bytes: AtomicU64,
+    fallbacks: AtomicU64,
+    inv_ns: AtomicU64,
+    inv_max_ns: AtomicU64,
+    maps: AtomicU64,
+    mapped_bytes: AtomicU64,
+    verify_ns: AtomicU64,
+    mismatches: AtomicU64,
     /// 0 too early to say, 1 the number never moves, 2 it moves.
     seq_known: AtomicU8,
     seq_gaps: AtomicU64,
@@ -471,6 +482,16 @@ impl FeedCounters {
             copied_bytes: AtomicU64::new(0),
             copy_ns: AtomicU64::new(0),
             scan_ns: AtomicU64::new(0),
+            read: AtomicU8::new(0),
+            read_cached: AtomicU8::new(0),
+            cached_bytes: AtomicU64::new(0),
+            fallbacks: AtomicU64::new(0),
+            inv_ns: AtomicU64::new(0),
+            inv_max_ns: AtomicU64::new(0),
+            maps: AtomicU64::new(0),
+            mapped_bytes: AtomicU64::new(0),
+            verify_ns: AtomicU64::new(0),
+            mismatches: AtomicU64::new(0),
             seq_known: AtomicU8::new(0),
             seq_gaps: AtomicU64::new(0),
             seq_missing: AtomicU64::new(0),
@@ -542,6 +563,20 @@ impl FeedCounters {
             copied_bytes: r(&self.copied_bytes),
             copy_ns: r(&self.copy_ns),
             scan_ns: r(&self.scan_ns),
+            read: match self.read.load(Ordering::Relaxed) {
+                1 => RingRead::Cached,
+                2 => RingRead::Verify,
+                _ => RingRead::Direct,
+            },
+            read_cached: self.read_cached.load(Ordering::Relaxed) != 0,
+            cached_bytes: r(&self.cached_bytes),
+            fallbacks: r(&self.fallbacks),
+            inv_ns: r(&self.inv_ns),
+            inv_max_ns: r(&self.inv_max_ns),
+            maps: r(&self.maps),
+            mapped_bytes: r(&self.mapped_bytes),
+            verify_ns: r(&self.verify_ns),
+            mismatches: r(&self.mismatches),
             seq_known: match self.seq_known.load(Ordering::Relaxed) {
                 0 => None,
                 v => Some(v == 2),
@@ -676,6 +711,27 @@ pub struct FeedSnap {
     pub copy_ns: u64,
     /// Time the key NAL unit search took, ns.
     pub scan_ns: u64,
+    /// How the source was asked to copy.
+    pub read: RingRead,
+    /// Whether it copies through the cached mapping now.
+    pub read_cached: bool,
+    /// Of the copied bytes, those that came through the cached mapping.
+    pub cached_bytes: u64,
+    /// Packs copied the direct way because a mapping or a call to drop cache lines failed.
+    pub fallbacks: u64,
+    /// Time in the calls that drop cache lines, ns (not in `copy_ns`).
+    pub inv_ns: u64,
+    /// The longest of those calls, ns.
+    pub inv_max_ns: u64,
+    /// Cached mappings made.
+    pub maps: u64,
+    /// Bytes of the ring mapped cached now.
+    pub mapped_bytes: u64,
+    /// [`RingRead::Verify`]: time spent comparing, ns (not in `copy_ns`).
+    pub verify_ns: u64,
+    /// Packs whose cached bytes were not the direct ones, where the two were compared: two
+    /// lines of every pack, or every byte with [`RingRead::Verify`].
+    pub mismatches: u64,
     /// Whether the encoder numbers its frames ([`SeqTrack::known`]).
     pub seq_known: Option<bool>,
     /// Jumps in the frame numbers.
@@ -713,6 +769,29 @@ impl FeedSnap {
             Some(false) => json!("unknown"),
             None => Value::Null,
         };
+        let mut read = json!({
+            "copied_bytes": self.copied_bytes,
+            "copy_ms": self.copy_ns / 1_000_000,
+            "scan_ms": self.scan_ns / 1_000_000,
+            // MB/s of the copy alone: low (tens) means the ring is read as uncached memory.
+            "copy_mb_s": if self.copy_ns == 0 { 0.0 } else {
+                (self.copied_bytes as f64 * 1000.0 / self.copy_ns as f64 * 10.0).round() / 10.0
+            },
+            // What was asked for, and whether the cached mapping is what is read now.
+            "mode": self.read.name(),
+            "cached": self.read_cached,
+            "cached_bytes": self.cached_bytes,
+            "fallbacks": self.fallbacks,
+            "inv_ms": self.inv_ns / 1_000_000,
+            "inv_max_us": self.inv_max_ns / 1000,
+            "maps": self.maps,
+            "mapped_bytes": self.mapped_bytes,
+            // Packs whose cached bytes were not the direct ones, where they were compared.
+            "mismatches": self.mismatches,
+        });
+        if self.read == RingRead::Verify {
+            read["verify_ms"] = json!(self.verify_ns / 1_000_000);
+        }
         json!({
             "state": self.state.name(),
             "fed": self.fed,
@@ -724,15 +803,7 @@ impl FeedSnap {
             "reopens": self.reopens,
             "duplicates": self.duplicates,
             "empty_wakes": self.empty_wakes,
-            "read": {
-                "copied_bytes": self.copied_bytes,
-                "copy_ms": self.copy_ns / 1_000_000,
-                "scan_ms": self.scan_ns / 1_000_000,
-                // MB/s of the copy alone: low (tens) means the ring is uncached memory.
-                "copy_mb_s": if self.copy_ns == 0 { 0.0 } else {
-                    (self.copied_bytes as f64 * 1000.0 / self.copy_ns as f64 * 10.0).round() / 10.0
-                },
-            },
+            "read": read,
             "seq": seq,
             "pts": self.pts.json(),
             "capture_ms": if self.capture.n == 0 { Value::Null } else { self.capture.json(true) },
@@ -784,6 +855,15 @@ impl FeedProbe {
     /// The counters this probe publishes into.
     pub fn counters(&self) -> &'static FeedCounters {
         self.c
+    }
+
+    /// What the source knows about its ring before its first read: how it copies out of it
+    /// and the ring's size. The feed publishes it when it starts. Otherwise status would
+    /// name the direct read, and no ring, for a stream until its first access unit or
+    /// error, and for good for one that delivers nothing (a rear camera whose channel is
+    /// not there): in a boot that reads cached that looks like a source that fell back.
+    pub fn source(&self, ring: &RingStat) {
+        self.ring(ring);
     }
 
     /// One access unit (or audio frame) the feed took. `ring`: what the source knows about
@@ -875,6 +955,22 @@ impl FeedProbe {
         c.copied_bytes.store(r.copied_bytes, Ordering::Relaxed);
         c.copy_ns.store(r.copy_ns, Ordering::Relaxed);
         c.scan_ns.store(r.scan_ns, Ordering::Relaxed);
+        let read = match r.read {
+            RingRead::Direct => 0,
+            RingRead::Cached => 1,
+            RingRead::Verify => 2,
+        };
+        c.read.store(read, Ordering::Relaxed);
+        c.read_cached.store(u8::from(r.cached), Ordering::Relaxed);
+        c.cached_bytes.store(r.cached_bytes, Ordering::Relaxed);
+        c.fallbacks.store(u64::from(r.fallbacks), Ordering::Relaxed);
+        c.inv_ns.store(r.inv_ns, Ordering::Relaxed);
+        c.inv_max_ns.store(r.inv_max_ns, Ordering::Relaxed);
+        c.maps.store(u64::from(r.maps), Ordering::Relaxed);
+        c.mapped_bytes.store(r.mapped_bytes, Ordering::Relaxed);
+        c.verify_ns.store(r.verify_ns, Ordering::Relaxed);
+        c.mismatches
+            .store(u64::from(r.mismatches), Ordering::Relaxed);
     }
 }
 
@@ -1233,6 +1329,129 @@ impl Period {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `pipeline.feeds.<stream>.read`: the copy's counters as before, and how the source
+    /// reads the ring. The whole comparison's time only where it was asked for.
+    #[test]
+    fn a_feed_publishes_how_its_source_reads_the_ring() {
+        let c: &'static FeedCounters = Box::leak(Box::default());
+        let mut probe = FeedProbe {
+            slot: 0,
+            c,
+            clock: None,
+            seq: SeqTrack::default(),
+            pts: PtsSteps::new(30.0),
+            retrying: false,
+        };
+        // A source that says nothing about its ring (the simulation): the direct read.
+        probe.took(1000, 100, None, true);
+        let read = c.snapshot().json()["read"].clone();
+        assert_eq!(
+            (&read["mode"], &read["cached"], &read["fallbacks"]),
+            (&json!("direct"), &json!(false), &json!(0))
+        );
+        assert!(read.get("verify_ms").is_none(), "{read}");
+        let ring = RingStat {
+            copied_bytes: 6_000_000,
+            copy_ns: 20_000_000,
+            scan_ns: 1_500_000,
+            read: RingRead::Cached,
+            cached: true,
+            cached_bytes: 5_900_000,
+            fallbacks: 2,
+            inv_ns: 7_400_000,
+            inv_max_ns: 912_345,
+            maps: 31,
+            mapped_bytes: 4_149_248,
+            ..RingStat::default()
+        };
+        probe.took(34_333, 100, Some(ring), true);
+        assert_eq!(
+            c.snapshot().json()["read"],
+            json!({
+                "copied_bytes": 6_000_000, "copy_ms": 20, "scan_ms": 1, "copy_mb_s": 300.0,
+                "mode": "cached", "cached": true, "cached_bytes": 5_900_000, "fallbacks": 2,
+                "inv_ms": 7, "inv_max_us": 912, "maps": 31, "mapped_bytes": 4_149_248,
+                "mismatches": 0,
+            })
+        );
+        // A source that gave the cached read up, as an error's ring says it; and `verify`.
+        let ring = RingStat {
+            read: RingRead::Verify,
+            cached: false,
+            fallbacks: 8,
+            mapped_bytes: 0,
+            verify_ns: 3_000_000,
+            mismatches: 4,
+            ..ring
+        };
+        probe.error(Some(ring));
+        let read = c.snapshot().json()["read"].clone();
+        assert_eq!(
+            (
+                &read["mode"],
+                &read["cached"],
+                &read["fallbacks"],
+                &read["mapped_bytes"]
+            ),
+            (&json!("verify"), &json!(false), &json!(8), &json!(0))
+        );
+        assert_eq!(
+            (&read["verify_ms"], &read["mismatches"]),
+            (&json!(3), &json!(4))
+        );
+    }
+
+    /// A feed publishes what its source says of itself when it starts
+    /// ([`FeedProbe::source`]): status names the read that was asked for, whether the
+    /// mapping is there and the ring's size before the stream's first access unit, and for
+    /// a stream that never delivers one. (It said `direct` and `false` until then, in a
+    /// boot that read cached.)
+    #[test]
+    fn a_feed_publishes_its_source_s_read_before_the_first_access_unit() {
+        let c: &'static FeedCounters = Box::leak(Box::default());
+        let probe = FeedProbe {
+            slot: 0,
+            c,
+            clock: None,
+            seq: SeqTrack::default(),
+            pts: PtsSteps::new(25.0),
+            retrying: false,
+        };
+        probe.source(&RingStat {
+            capacity_bytes: 4_147_200,
+            read: RingRead::Verify,
+            cached: true,
+            ..RingStat::default()
+        });
+        let s = c.snapshot().json();
+        assert_eq!(
+            (&s["fed"], &s["errors"], &s["ring"]["capacity_bytes"]),
+            (&json!(0), &json!(0), &json!(4_147_200))
+        );
+        assert_eq!(
+            s["read"],
+            json!({
+                "copied_bytes": 0, "copy_ms": 0, "scan_ms": 0, "copy_mb_s": 0.0,
+                "mode": "verify", "cached": true, "cached_bytes": 0, "fallbacks": 0,
+                "inv_ms": 0, "inv_max_us": 0, "maps": 0, "mapped_bytes": 0,
+                "mismatches": 0, "verify_ms": 0,
+            })
+        );
+        // Nothing was read: the frame numbers are not judged yet, and no step was seen.
+        assert_eq!((&s["seq"], &s["pts"]["steps"]), (&Value::Null, &json!(0)));
+        // A source told to read cached whose library has not the three functions.
+        probe.source(&RingStat {
+            read: RingRead::Cached,
+            cached: false,
+            ..RingStat::default()
+        });
+        let read = c.snapshot().json()["read"].clone();
+        assert_eq!(
+            (&read["mode"], &read["cached"]),
+            (&json!("cached"), &json!(false))
+        );
+    }
 
     #[test]
     fn sequence_gaps_wrap_and_a_number_that_never_moves_is_unknown() {

@@ -205,6 +205,57 @@ pub struct Space {
     pub free_bytes: u64,
 }
 
+/// How a source copies an access unit out of the encoder's ring (`recorderd run --venc-read`,
+/// `venc_read=` in `/data/recorder`). On the camera the mapping `MI_VENC_GetStream` hands
+/// out is not cached and a copy from it runs at about 30 MB/s (11.6 % of a core for the 4K
+/// stream, 21 Dec 2026); `hal::sigmastar::ringmap` says what the cached read does and why
+/// it is safe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RingRead {
+    /// From the mapping `MI_VENC_GetStream` gives: the read of before.
+    #[default]
+    Direct,
+    /// The middle of every pack that is large enough through a cached mapping of the same
+    /// memory, its cache lines dropped before and after; the rest as [`RingRead::Direct`].
+    /// Two lines of every such pack are compared with the direct read.
+    Cached,
+    /// As [`RingRead::Cached`], and the same bytes read again the direct way and compared.
+    /// The direct bytes are the ones delivered. For a check on the camera: it costs both
+    /// copies.
+    Verify,
+}
+
+impl RingRead {
+    /// `cached`, `direct` or `verify`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "cached" => Some(Self::Cached),
+            "direct" => Some(Self::Direct),
+            "verify" => Some(Self::Verify),
+            _ => None,
+        }
+    }
+
+    /// What `recorderd run` reads with: what `--venc-read` asked for, and the direct read
+    /// without the option. The cached read has not run on the camera, and a stale line in
+    /// it would put wrong bytes into a clip without any error: until its check there has
+    /// passed (RECORDERD-VALIDATION V26) a recorderd that is not told reads as it did
+    /// before, so an image built to judge something else does not record through a read
+    /// nobody has measured. This line is what changes then.
+    pub fn for_run(asked: Option<Self>) -> Self {
+        asked.unwrap_or(Self::Direct)
+    }
+
+    /// The name status and the command line use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Cached => "cached",
+            Self::Verify => "verify",
+        }
+    }
+}
+
 /// What a source knows about its encoder's ring buffer at its last read, for the feed's
 /// counters ([`crate::ledger`]). The source only keeps these; whoever feeds the engine counts
 /// them, so reads that are not the feed's (stills, bench captures) never reach the ledger.
@@ -237,6 +288,32 @@ pub struct RingStat {
     pub copy_ns: u64,
     /// Time spent looking for a key NAL unit in what was copied, ns.
     pub scan_ns: u64,
+    /// How the source was asked to copy ([`RingRead`]).
+    pub read: RingRead,
+    /// Whether it reads through the cached mapping now: asked for, the three `MI_SYS`
+    /// functions found, and not given up after failures.
+    pub cached: bool,
+    /// Of [`RingStat::copied_bytes`], the bytes that came through the cached mapping.
+    pub cached_bytes: u64,
+    /// Packs copied the direct way because the mapping or a call to drop its cache lines
+    /// failed. Packs too small for the cached read are not among them.
+    pub fallbacks: u32,
+    /// Time spent in the calls that drop cache lines, ns. Not part of
+    /// [`RingStat::copy_ns`].
+    pub inv_ns: u64,
+    /// The longest of those calls, ns.
+    pub inv_max_ns: u64,
+    /// Cached mappings made so far (`MI_SYS_Mmap` calls that worked).
+    pub maps: u32,
+    /// Bytes of the ring mapped cached now.
+    pub mapped_bytes: u64,
+    /// [`RingRead::Verify`]: time spent reading the cached bytes again the direct way and
+    /// comparing, ns. Not part of [`RingStat::copy_ns`].
+    pub verify_ns: u64,
+    /// Packs whose cached bytes differed from the direct ones: in the two cache lines of
+    /// every pack that are compared, or anywhere with [`RingRead::Verify`]. Any is a fault:
+    /// the cached read then ends for the source (but with `Verify`, which goes on counting).
+    pub mismatches: u32,
 }
 
 /// A source of encoded video, one per stream.
@@ -248,7 +325,9 @@ pub trait VideoSource: Send {
     /// ([`crate::runner::RETRY_MS`]), so the call after an error must work like any other.
     fn next_au(&mut self) -> io::Result<Option<AccessUnit>>;
     /// The encoder's ring as the last [`VideoSource::next_au`] found it; `None` where there
-    /// is no ring to look at (the simulation).
+    /// is no ring to look at (the simulation). Before the first call it says what the source
+    /// knows of itself: how it reads the ring ([`RingStat::read`], [`RingStat::cached`]) and
+    /// the ring's size. A feed publishes that when it starts.
     fn ring(&self) -> Option<RingStat> {
         None
     }
@@ -509,13 +588,15 @@ pub trait Storage: Send + Sync {
         ))
     }
     /// Told after each step of the card writer that changes what is on the card for certain,
-    /// so a test can model a power cut at every step and check the order of the writes. The
+    /// so a test can model a power cut at every step and check the order of the writes, and
+    /// after each step of its paced write-back, which changes nothing that is certain. The
     /// real card needs nothing.
     fn card_step(&self, _step: &CardStep<'_>) {}
 }
 
 /// A step of the card writer ([`Storage::card_step`]): what is true of the card once it is
-/// done. A power cut keeps what was synced; anything written since may or may not be there.
+/// done. A power cut keeps what was synced; anything written since may or may not be there,
+/// whether its write-back has ended or not.
 #[derive(Debug)]
 pub enum CardStep<'a> {
     /// A clip was created: its `len` bytes (the init segment) and its name are synced.
@@ -545,6 +626,27 @@ pub enum CardStep<'a> {
     Closed {
         /// The writer's id of the clip.
         clip: u64,
+    },
+    /// Paced write-back ([`crate::writer::Writeback::Paced`]): the card was asked to take the
+    /// clip's bytes `from..to`, and the card writer went on without waiting.
+    WritebackStarted {
+        /// The writer's id of the clip.
+        clip: u64,
+        /// First byte of the range.
+        from: u64,
+        /// The byte after its last.
+        to: u64,
+    },
+    /// Paced write-back: the card writer waited until the card had taken the clip's bytes
+    /// `from..to`. They are not synced: the file's length and clusters are on the card only
+    /// with its next `fdatasync`, so a power cut can still lose them.
+    WritebackDone {
+        /// The writer's id of the clip.
+        clip: u64,
+        /// First byte of the range.
+        from: u64,
+        /// The byte after its last.
+        to: u64,
     },
     /// An Incident journal was created with its header, synced.
     JournalCreated {

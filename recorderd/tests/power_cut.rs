@@ -10,6 +10,14 @@
 //! synced bytes) and with a torn tail, and at each step every journal line must name bytes
 //! that were synced before it; the next start completes and signs the manifest every time.
 //! And a journal that is lines short because the hasher was behind is completed the same way.
+//!
+//! Since the clip set syncs in one burst (restructure S08): the front's fragment that is due
+//! syncs the front's file, then the rear's, then the low-resolution file, and only then are
+//! the journal lines of all of them appended. A cut at any step of a burst loses no stream
+//! more than two written fragments, and the rear's Event clip, which the front's bursts
+//! sync, is cut at every step like the front's. The low-resolution file of a protected set
+//! is in every second burst and never syncs for itself, whichever of the front's two
+//! streams the engine hears first.
 
 mod common;
 
@@ -17,7 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use common::{probe, tempdir};
+use common::{CardEvent, StepLog, probe, tempdir};
 use recorderd::clip::{ClipWriter, FsyncPolicy, WriterConfig, key_params};
 use recorderd::hal::sim::{
     AdtsAudioSource, FileVideoSource, PcmAudioSource, make_aac, make_h265, make_pcm,
@@ -459,6 +467,9 @@ impl CardModel {
                 }
                 *clip
             }
+            // Paced write-back makes nothing certain: a cut right after it keeps what the
+            // last sync kept, which the step before already took down.
+            CardStep::WritebackStarted { .. } | CardStep::WritebackDone { .. } => None,
         };
         // The card after this step, for a clip that is being hashed.
         let Some(c) = touched.and_then(|id| self.clips.get(&id)) else {
@@ -477,6 +488,15 @@ impl CardModel {
     }
 }
 
+/// The camera folder of a clip name: `…B.mp4` is the rear's.
+fn camera_folder(name: &str) -> &'static str {
+    if name.ends_with("B.mp4") {
+        "Back"
+    } else {
+        "Front"
+    }
+}
+
 /// The next start on a card that holds one Event clip of `media` bytes and its journal:
 /// recovery, then the pending manifest. Returns the clip as recovery left it and the manifest.
 fn next_start(
@@ -487,9 +507,10 @@ fn next_start(
     key: &dtt_core::incident::DeviceKey,
 ) -> (Vec<u8>, serde_json::Value) {
     let _ = std::fs::remove_dir_all(dir);
-    let clip = dir.join("Event/Front").join(name);
+    let cam = camera_folder(name);
+    let clip = dir.join(format!("Event/{cam}")).join(name);
     let partial = dir
-        .join("Event/.h_Front")
+        .join(format!("Event/.h_{cam}"))
         .join(format!("{name}.manifest.partial"));
     for p in [&clip, &partial] {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -499,7 +520,7 @@ fn next_start(
     recover_file(&clip).unwrap();
     let clock = common::Wall(std::time::Instant::now());
     let done = recorderd::incident::complete_pending(dir, key, &clock).unwrap();
-    assert_eq!(done, vec![format!("Event/Front/{name}")]);
+    assert_eq!(done, vec![format!("Event/{cam}/{name}")]);
     assert!(!partial.exists(), "journal consumed");
     let mj = std::fs::read(partial.with_extension("json")).unwrap();
     let sig = std::fs::read(partial.with_extension("sig")).unwrap();
@@ -510,7 +531,7 @@ fn next_start(
 }
 
 /// Runs the simulation with an impact, following the card writer, then cuts the power after
-/// every step that touched the front Event clip `name`: once with exactly the synced bytes,
+/// every step that touched the Event clip `name` (the front's or the rear's): once with exactly the synced bytes,
 /// once with half of what was written since (a torn fragment), and once with the journal's
 /// last line torn. Each time the next start must end with a valid, signed manifest that kept
 /// the journal's hashes. A protected clip is synced every `sync_every` fragments. Returns the
@@ -553,7 +574,7 @@ fn cut_at_every_step(
         .unwrap()
         .device_key;
 
-    let media = sd.join("Event/Front").join(name);
+    let media = sd.join(format!("Event/{}", camera_folder(name))).join(name);
     let full = std::fs::read(&media).unwrap();
     let cuts: BTreeSet<(u64, u64, Vec<u8>)> = model
         .cuts
@@ -670,6 +691,231 @@ fn journal_lines_wait_for_the_sync_of_a_clip_synced_every_third_fragment() {
     assert!(tried >= 20, "{tried} cuts");
     // Three fragments' lines behind one sync.
     assert!(model.most_lines >= 3, "{} appends", model.appends);
+}
+
+/// The rear's Event clip is synced by the front's bursts, never by its own fragments. Cut at
+/// every step of the card writer: no journal line of its names bytes a cut would lose, and
+/// the next start signs a valid manifest every time.
+#[test]
+fn the_rear_event_clip_synced_by_the_fronts_bursts_is_cut_at_every_step() {
+    let (model, tried) = cut_at_every_step(
+        "cut-steps-rear",
+        12_000_000,
+        25_500_000,
+        "EV20261218-090000-000001B.mp4",
+        1,
+    );
+    assert_eq!(model.unsynced_lines, Vec::<String>::new());
+    assert!(tried >= 40, "{tried} cuts");
+}
+
+/// A clip set in the loop and then protected (the impact comes at 14 s), followed step by
+/// step. One burst per syncing fragment of the front: its file, the rear's, the
+/// low-resolution file, then the journal lines. No file syncs on its own count, and a cut
+/// at any step finds at most two fragments of any file written and not synced.
+#[test]
+fn a_sync_burst_is_the_front_then_the_rear_then_low_then_the_journal_lines() {
+    use recorderd::runner::{SimOptions, run_merged};
+    let dir = tempdir("burst-order");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(30);
+    spec.impacts = vec![(14_000_000, 3.0)];
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let seen: Arc<Mutex<(StepLog, CardModel)>> = Arc::default();
+    let s = seen.clone();
+    *env.storage.on_step.lock().unwrap() = Some(Box::new(move |step| {
+        let mut s = s.lock().unwrap();
+        s.0.step(step);
+        s.1.step(step);
+    }));
+    let mut engine = env.engine;
+    let (_tx, rx) = recorderd::runner::queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            end_us: Some(27_500_000),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    engine.hasher_barrier();
+    let counted = engine.pipeline_status()["writer"]["bursts"].clone();
+    drop(engine); // power cut: the clips are still open
+    *env.storage.on_step.lock().unwrap() = None;
+    let (log, model) = std::mem::take(&mut *seen.lock().unwrap());
+    let events = &log.events;
+
+    // The journal's rule held at every append, for the front's clip and the rear's.
+    // (How many appends carry the lines depends on how far behind the hasher is.)
+    assert_eq!(model.unsynced_lines, Vec::<String>::new());
+    assert!(model.appends >= 1, "{} appends", model.appends);
+    // No file synced on its own count: the front's fragment led every sync.
+    for which in ['B', 'L'] {
+        assert_eq!(
+            StepLog::own_syncs(events, which),
+            Vec::<usize>::new(),
+            "{which}"
+        );
+    }
+    assert_eq!(counted["alone"], 0, "{counted}");
+    // Journal lines never came between two syncs of a burst: the step before a file's
+    // burst sync is a sync, which `own_syncs` checked. With the card work in line the
+    // hasher keeps step, and each burst's lines follow it. (A writer thread in a run that
+    // is not paced is far ahead of the hasher: the lines come with the barrier.)
+    let after_sync = events
+        .windows(2)
+        .filter(|w| matches!(w[0], CardEvent::Synced(_)) && w[1] == CardEvent::JournalLines)
+        .count();
+    assert!(spec.writer_thread || after_sync >= 10, "{after_sync}");
+
+    // In the loop (until the impact's journals): a burst every second fragment of the
+    // front, and each takes the rear's file and the low-resolution file along.
+    let first_journal = events
+        .iter()
+        .position(|e| *e == CardEvent::JournalCreated)
+        .expect("a journal");
+    let last_journal = events
+        .iter()
+        .rposition(|e| *e == CardEvent::JournalCreated)
+        .unwrap();
+    let looped = &events[..first_journal];
+    let bursts = StepLog::bursts(looped);
+    assert!(bursts.len() >= 5, "{bursts:?}");
+    assert!(bursts.iter().all(|b| b == "FBL"), "{bursts:?}");
+    let fragments = looped
+        .iter()
+        .filter(|e| **e == CardEvent::Written('F'))
+        .count();
+    assert!(
+        fragments >= 2 * bursts.len() && fragments <= 2 * bursts.len() + 1,
+        "{fragments} fragments, {} bursts",
+        bursts.len()
+    );
+    // Protected: a burst with every fragment of the front, the rear's file in each. The
+    // low-resolution file keeps the loop's count: in every second burst.
+    let protected = &events[last_journal..];
+    let bursts = StepLog::bursts(protected);
+    let fragments = protected
+        .iter()
+        .filter(|e| **e == CardEvent::Written('F'))
+        .count();
+    assert!(fragments >= 10, "{fragments}");
+    assert_eq!(bursts.len(), fragments, "{bursts:?}");
+    assert!(
+        bursts[1..].iter().all(|b| b == "FB" || b == "FBL"),
+        "{bursts:?}"
+    );
+    for pair in bursts[1..].windows(2) {
+        assert!(
+            (pair[0] == "FBL") != (pair[1] == "FBL"),
+            "low in every second burst: {bursts:?}"
+        );
+    }
+    // What a cut at the worst step costs on the card, per file.
+    assert!(log.most_unsynced('F') <= 2, "{}", log.most_unsynced('F'));
+    assert!(log.most_unsynced('B') <= 2, "{}", log.most_unsynced('B'));
+    assert!(log.most_unsynced('L') <= 2, "{}", log.most_unsynced('L'));
+    // The writer counted the same bursts.
+    let all = StepLog::bursts(events);
+    assert_eq!(counted["n"], all.len(), "{counted}");
+    assert_eq!(
+        counted["files"],
+        all.iter().map(String::len).sum::<usize>(),
+        "{counted}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The front's main and low-resolution streams carry the same timestamps, so which of the
+/// two cuts its fragment first is a matter of which feed thread the engine hears first,
+/// and that changes. Here it changes twice while the clip set is protected. The
+/// low-resolution file keeps the loop's count (every second fragment) and is taken along
+/// by every second burst of the main stream's. It must not reach a limit of its own
+/// before the burst that is to take it: until the review of S08 it counted to the
+/// protected figure plus the grace, three, got there when it cut ahead of the main
+/// stream, and synced alone: one more `fdatasync` at a moment of its own, and a count in
+/// `bursts.alone`, which is read as a sign of a stream without a leader.
+#[test]
+fn the_low_file_of_a_protected_set_never_syncs_alone_whichever_stream_cuts_first() {
+    use recorderd::engine::{Command, Input};
+    use recorderd::hal::StreamId;
+    let dir = tempdir("burst-low-order");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(12);
+    spec.rear = None;
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let log: Arc<Mutex<StepLog>> = Arc::default();
+    let l = log.clone();
+    *env.storage.on_step.lock().unwrap() = Some(Box::new(move |step| l.lock().unwrap().step(step)));
+    let mut engine = env.engine;
+    let mut video = env.sources.video;
+    let low_at = video
+        .iter()
+        .position(|v| v.info().stream == StreamId::FRONT_LOW)
+        .expect("a low-resolution stream");
+    let mut low = video.remove(low_at);
+    let main_at = video
+        .iter()
+        .position(|v| v.info().stream == StreamId::FRONT_MAIN)
+        .expect("the front's main stream");
+    let mut main = video.remove(main_at);
+    let mut marked = false;
+    while let (Some(m), Some(l)) = (main.next_au().unwrap(), low.next_au().unwrap()) {
+        assert_eq!(m.pts_us, l.pts_us, "the two streams share their timestamps");
+        let t = m.pts_us;
+        env.clock.advance_to(t);
+        if !marked && t >= 500_000 {
+            marked = true;
+            let r = engine.command(Command::Mark {
+                at: None,
+                pre_s: 5,
+                post_s: 30,
+                by: None,
+            });
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        // The main stream first, as the merged runner has it; from 2.5 s the
+        // low-resolution stream first; from 6.5 s the main stream again.
+        let low_first = (2_500_000..6_500_000).contains(&t);
+        let (first, second) = if low_first { (l, m) } else { (m, l) };
+        engine.handle(Input::Video(first));
+        engine.handle(Input::Video(second));
+    }
+    engine.writer_barrier();
+    let counted = engine.pipeline_status()["writer"]["bursts"].clone();
+    // The stop's own flushes and closes are not part of what is checked here.
+    let recorded = log.lock().unwrap().events.len();
+    engine.shutdown();
+    *env.storage.on_step.lock().unwrap() = None;
+    let mut log = std::mem::take(&mut *log.lock().unwrap());
+    log.events.truncate(recorded);
+    let events = &log.events;
+
+    // Protected from the first second: a burst with every fragment of the main stream.
+    assert!(events.contains(&CardEvent::JournalCreated), "{events:?}");
+    let bursts = StepLog::bursts(events);
+    let fragments = events
+        .iter()
+        .filter(|e| **e == CardEvent::Written('F'))
+        .count();
+    assert!(fragments >= 10, "{fragments}");
+    assert_eq!(bursts.len(), fragments, "{bursts:?}");
+    assert!(bursts.iter().all(|b| b == "F" || b == "FL"), "{bursts:?}");
+    // The low-resolution file went with the bursts, about every second one, and never
+    // synced for itself: not when it cut behind the main stream, not when it cut ahead.
+    let with_low = bursts.iter().filter(|b| *b == "FL").count();
+    assert!(with_low >= 4 && with_low <= fragments / 2 + 1, "{bursts:?}");
+    assert_eq!(StepLog::own_syncs(events, 'L'), Vec::<usize>::new());
+    assert_eq!(counted["alone"], 0, "{counted}");
+    // What a cut at the worst step costs it on the card: its two fragments, and a third
+    // when it cut ahead of the burst that takes them.
+    let most = log.most_unsynced('L');
+    assert!((2..=3).contains(&most), "{most}");
+    assert!(log.most_unsynced('F') <= 1, "{}", log.most_unsynced('F'));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The hasher far behind when power goes: the journal is many lines short of the fragments on

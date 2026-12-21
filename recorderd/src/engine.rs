@@ -4,8 +4,10 @@
 //! or from the simulation driver in timestamp order). The engine:
 //! - rotates clip sets on a key frame of the leading stream (front main) once the clip length
 //!   is reached, and each other stream follows at its own next key frame;
-//! - writes each stream to its file through [`ClipWriter`] and measures write latency;
-//! - keeps the loop's free space ([`crate::storage::make_room`]);
+//! - writes each stream to its file through [`ClipWriter`] and measures write latency, and
+//!   says which file leads its clip set's sync bursts ([`crate::clip::SyncRole`]);
+//! - keeps the loop's free space and works toward its reserve
+//!   ([`crate::storage::make_room`]);
 //! - turns impacts, *Mark this moment* and *Not an event* into protection changes (moves into
 //!   `Event`, Incident hashing) and events;
 //! - publishes status changes and events to the socket subscribers (live view is published
@@ -18,6 +20,10 @@
 //! (CAMERA-ISSUES R20). What the card cannot take is dropped from the files GOP by GOP
 //! ([`crate::pipeline`]). The rare commands that read the card themselves (delete, Not an
 //! event, format) and the stops wait for the writer first ([`crate::writer::Io::barrier`]).
+//!
+//! The writer's queue carries card work only. A thumbnail's JPEG is encoded by a helper
+//! thread ([`crate::thumb`]); the engine takes the bytes and queues their write under the
+//! name the clip set has by then.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
@@ -35,13 +41,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::activity::ActivityLog;
-use crate::clip::{ClipWriter, WriteStat, WriterConfig, key_params};
+use crate::clip::{ClipWriter, SyncRole, WriteStat, WriterConfig, key_params};
 use crate::gps::{GpsLog, GpsState};
 use crate::gsensor::{Detector, Impact};
 use crate::h265::{ParamSets, SpsInfo};
 use crate::hal::{
     AccessUnit, AudioConfig, AudioFrame, Clock, EncoderControl, JpegEncoder, JpegSize,
-    MotionSample, PmuEvent, Storage, StreamId, StreamInfo, StreamKind, VideoLayout, VideoOut,
+    MotionSample, PmuEvent, Space, Storage, StreamId, StreamInfo, StreamKind, VideoLayout,
+    VideoOut,
 };
 use crate::incident::{
     ClockInfo, Hasher, HasherConfig, Job, JournalHeader, JournalOp, LiveHash, journal_path,
@@ -56,8 +63,11 @@ use crate::pipeline::{
 use crate::presence::{Change, Presence, PresenceConfig, Prompter, Rear};
 use crate::settings::Settings;
 use crate::storage::{FLOOR_BYTES, LatencyMonitor, LoopOutcome, LoopPolicy};
+use crate::thumb::Thumbs;
 use crate::timefmt::{rfc3339_us, unix_to_local};
-use crate::writer::{Event as IoEvent, Io, WorkerEnv};
+use crate::writer::{
+    BURST_OTHERS, Event as IoEvent, Io, LOOP_OP, SPACE_OP, THUMBNAIL_OP, WorkerEnv,
+};
 
 /// One input to the engine.
 pub enum Input {
@@ -302,9 +312,12 @@ pub struct Config {
     /// thread, as simulations do by default (deterministic).
     pub writer_thread: bool,
     /// Media bytes the card writer may hold before GOPs are dropped from the files
-    /// ([`crate::writer::WRITER_BYTES`]); low-resolution streams get
-    /// [`crate::writer::LOW_EIGHTHS`] eighths of it.
+    /// ([`crate::writer::Writeback::writer_bytes`] unless the run was given its own);
+    /// low-resolution streams get [`crate::writer::LOW_EIGHTHS`] eighths of it.
     pub writer_bytes: u64,
+    /// Who paces the write-back of the fragments: the card writer (the default) or the
+    /// kernel, as before S15 ([`crate::writer::Writeback`]).
+    pub writeback: crate::writer::Writeback,
     /// The Incident hasher: the media bytes it may hold in memory
     /// ([`crate::incident::HELD_BYTES`]), and for tests a pace.
     pub hasher: HasherConfig,
@@ -504,8 +517,25 @@ pub struct Counters {
     pub sets: u64,
     /// Clip sets deleted by the loop.
     pub loop_deleted: u64,
+    /// Of them, deleted for the reserve alone (free space was already at `need`).
+    pub loop_deleted_for_reserve: u64,
+    /// Loop passes done.
+    pub loop_passes: u64,
+    /// Of them, the passes that listed the card (the others read only its free space).
+    pub loop_listings: u64,
+    /// The card's space read on the card writer for the engine, besides the loop passes.
+    pub space_writer_reads: u64,
+    /// Times the protected clips were sized (`sd.protected_bytes`).
+    pub protected_scans: u64,
+    /// Thumbnails queued for the card.
+    pub thumbnails: u64,
+    /// Times a file was synced at once because the stream that led its bursts had fallen
+    /// silent ([`LEADER_SILENT_US`]).
+    pub leader_silent_syncs: u64,
     /// Write errors.
     pub write_errors: u64,
+    /// Times the card began to count as slow (`sd.state: slow`, a `slow_writes` event).
+    pub slow_reports: u64,
     /// Impacts detected.
     pub impacts: u64,
     /// Channel faults detected (a stream stopped delivering).
@@ -521,6 +551,14 @@ pub struct Counters {
 
 /// A stream that stopped delivering access units is a fault after this long.
 pub const STREAM_TIMEOUT_US: u64 = 2_000_000;
+/// A stream that leads its clip set's sync bursts and has given no frame for this long
+/// leads them no more: the files it led are synced at once and count for themselves
+/// ([`Engine::set_sync_role`]). Far below [`STREAM_TIMEOUT_US`], because a burst that does
+/// not come is seconds of the other camera's video left unsynced, and the front going
+/// silent with an impact is the very case a protected rear clip is for. Well above a frame
+/// (67 ms at 15 fps, the lowest rate the heat policy sets), so a stream that is only late
+/// leads on.
+pub const LEADER_SILENT_US: u64 = 250_000;
 /// Restart attempts of a faulted channel, at most this often.
 pub const RESTART_EVERY_US: u64 = 5_000_000;
 
@@ -528,6 +566,34 @@ pub const RESTART_EVERY_US: u64 = 5_000_000;
 struct Fault {
     since_us: u64,
     last_restart_us: u64,
+}
+
+/// The loop's reserve and its last pass (status `pipeline.loop`).
+#[derive(Debug, Default)]
+struct LoopState {
+    /// What the last pass was asked to keep free at the least ([`LoopPolicy::need`]).
+    need_bytes: u64,
+    /// The card's reserve as the last pass found it ([`crate::storage::reserve_of`]).
+    reserve_bytes: u64,
+    /// Free space after the last pass.
+    free_bytes: u64,
+    /// A pass that was to work toward the reserve found no set it may delete for it. Until
+    /// the next clip set starts the passes ask for `need` only, and so list the card only
+    /// when `need` itself is short: nothing becomes deletable before a set closes, and a
+    /// card full of Event clips would otherwise be listed every 10 s for nothing.
+    reserve_waits: bool,
+    /// The closed loop clip sets a deletion for the reserve must leave on the card
+    /// ([`crate::storage::reserve_keeps`]), as the last pass was told.
+    keep_sets: u32,
+    /// The card is held short of its reserve: the last pass that worked toward it could
+    /// delete no further set for it. Stays up through the passes that only wait; down
+    /// again once a pass finds the reserve free or may delete for it again.
+    reserve_held: bool,
+    /// The closed loop clip sets on the card when a pass last said so.
+    loop_sets: u32,
+    /// That the card is held short of its reserve is in the activity log: written once for
+    /// a card (at the start, when one is put in, after a format), not with every clip set.
+    held_logged: bool,
 }
 
 /// The engine.
@@ -579,6 +645,18 @@ pub struct Engine {
     sd_full: bool,
     last_status: Status,
     free_reported: Option<u64>,
+    /// The card's space as last read on the card writer (a loop pass, or a read for the
+    /// engine), and when, on the engine's clock: status and the start of a clip set use it,
+    /// less what was written since ([`Engine::space_estimate`]).
+    space_known: Option<(Space, u64)>,
+    /// A read of the card's space is queued on the card writer.
+    space_pending: bool,
+    /// `space_known` is the preflight's reading of the boot card, taken before recording
+    /// started: it serves only until the card writer's first.
+    space_seed: bool,
+    /// Counts card changes: a reading taken before one (a pass or a read still queued
+    /// then) is not kept for the card after it.
+    space_card: u32,
     now: u64,
     last_space_check: u64,
     last_retention: u64,
@@ -614,8 +692,15 @@ pub struct Engine {
     protected_pending: bool,
     protected_dirty: bool,
     protected_at: u64,
+    /// Manifests signed when the protected clips were last sized: a signed manifest takes
+    /// the place of its journal, which changes what the protected clips hold.
+    protected_signed: u64,
     /// A loop pass is queued.
     room_pending: bool,
+    /// The loop's reserve and its last pass.
+    loop_state: LoopState,
+    /// The thumbnail helper.
+    thumbs: Thumbs,
     /// Slowest input since the start and since the last report.
     stall: (Slowest, Slowest),
     /// Slowest named step of the input being handled.
@@ -650,8 +735,16 @@ pub struct Engine {
 pub const SLOW_INPUT_MS: f64 = 150.0;
 /// At most one pipeline report this often.
 pub const REPORT_EVERY_US: u64 = 10_000_000;
-/// The writer rescans `protected_bytes` this often (camera; direct I/O: at every status).
-pub const PROTECTED_EVERY_US: u64 = 10_000_000;
+/// The protected clips are sized again this long after the last time when nothing is known
+/// to have changed (a protect, a protected clip's close, a delete and the like ask for it at
+/// once). Meanwhile `sd.protected_bytes` lags a protected clip that is being written.
+pub const PROTECTED_EVERY_US: u64 = 60_000_000;
+/// A reading of the card's space serves this long before the card writer reads it again
+/// ([`Engine::space_estimate`]); a loop pass, every 10 s while recording, reads it too.
+pub const SPACE_FRESH_US: u64 = 10_000_000;
+/// How long a clean stop waits for a thumbnail that is still being encoded (the hardware
+/// encoder gives up on a picture after 1.5 s).
+pub const THUMB_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Reply helpers: `{"ok": true, …}` and the API.md §2.3 error object.
 pub fn ok(v: Value) -> Value {
@@ -738,6 +831,7 @@ impl Engine {
         let env = WorkerEnv {
             storage: Some(storage.clone()),
             hasher: Some(link.clone()),
+            writeback: cfg.writeback,
         };
         let (io, io_events) = if cfg.writer_thread {
             Io::thread(env)?
@@ -752,13 +846,15 @@ impl Engine {
             clock.clone(),
             cfg.hasher,
         );
+        let jpeg = Arc::new(Mutex::new(jpeg));
         let mut e = Self {
             detector: Detector::new(settings.driving_threshold()),
             settings,
             persist,
             storage,
             clock,
-            jpeg: Arc::new(Mutex::new(jpeg)),
+            thumbs: Thumbs::start(jpeg.clone(), cfg.writer_thread),
+            jpeg,
             key,
             camera_id: ident.camera_id,
             hasher,
@@ -789,7 +885,9 @@ impl Engine {
             gps: GpsState::default(),
             last_gps_log_s: 0,
             stamp_speed: String::new(),
-            latency: LatencyMonitor::default(),
+            // What the share of time spent writing means depends on who paces the
+            // write-back, and so does the line above which the card is slow.
+            latency: LatencyMonitor::for_writeback(cfg.writeback),
             bytes_per_s: 0.0,
             last_rate: None,
             sd_present: true,
@@ -797,6 +895,10 @@ impl Engine {
             sd_full: false,
             last_status: Status::default(),
             free_reported: None,
+            space_known: None,
+            space_pending: false,
+            space_seed: false,
+            space_card: 0,
             now: 0,
             last_space_check: 0,
             last_retention: 0,
@@ -820,7 +922,9 @@ impl Engine {
             protected_pending: false,
             protected_dirty: true,
             protected_at: 0,
+            protected_signed: 0,
             room_pending: false,
+            loop_state: LoopState::default(),
             stall: Default::default(),
             step: None,
             steps: Steps::default(),
@@ -938,12 +1042,23 @@ impl Engine {
         self.io.barrier();
     }
 
-    /// Waits until the card writer has done everything queued (tests; the stops do it).
+    /// Waits until the card writer has done everything queued (tests; the stops do it),
+    /// and leaves it with nothing to do: the callers that read, move or delete files on
+    /// the card themselves (Not an event, delete, format) rely on that.
+    ///
+    /// So the thumbnails the helper has encoded are queued before the wait, and after it
+    /// only the writer's results are taken. Taken after it, as they were at first, a
+    /// thumbnail's write went into the queue behind the barrier and ran beside the
+    /// caller's own work on the card: written under the `Event` name while Not an event
+    /// was moving that set away, it stayed behind as a protected clip set of one picture.
+    /// A thumbnail that is encoded during the wait or after it is taken with the next
+    /// input, under the name its clip set has then.
     pub fn writer_barrier(&mut self) {
+        self.poll_thumbs();
         let t = Instant::now();
         self.io.barrier();
         self.step("barrier", t);
-        self.poll_io();
+        self.poll_writer();
     }
 
     /// Records a named step of the input being handled (the slowest names a stall), and
@@ -956,8 +1071,17 @@ impl Engine {
         }
     }
 
-    /// Takes the card writer's results: fragments written, failures, loop passes.
+    /// Takes the card writer's results, then queues the thumbnails that have been encoded
+    /// (with every input).
     fn poll_io(&mut self) {
+        self.poll_writer();
+        self.poll_thumbs();
+    }
+
+    /// Takes the card writer's results: fragments written, failures, loop passes. Queues
+    /// nothing for the card that the caller's next barrier would not cover: a result that
+    /// stops the recording ends with a barrier of its own.
+    fn poll_writer(&mut self) {
         while let Ok(ev) = self.io_events.try_recv() {
             match ev {
                 IoEvent::Written {
@@ -999,14 +1123,72 @@ impl Engine {
                 IoEvent::JournalFailed(message) => {
                     self.write_error(&format!("journal {message}"));
                 }
-                IoEvent::Room(r) => self.apply_room(r),
+                IoEvent::Room(card, r) => self.apply_room(card, r),
                 IoEvent::ProtectedBytes(b) => {
                     self.protected_bytes = b;
                     self.protected_pending = false;
                 }
+                IoEvent::Space(card, r) => {
+                    self.space_pending = false;
+                    // An error leaves nothing known: status leaves the space out, and the
+                    // next loop pass reports the error.
+                    if card == self.space_card {
+                        self.space_known = r.ok().map(|sp| (sp, self.now));
+                        self.space_seed = false;
+                    }
+                }
                 IoEvent::Activity(kind, data) => self.activity(kind, "recorderd", data),
             }
         }
+    }
+
+    /// Queues the thumbnails the helper has encoded for the card, each under the name its
+    /// clip set has now: a protect since the clip opened has moved the set, and the write
+    /// goes behind that rename in the card writer's order. A thumbnail whose clip set or
+    /// clip is gone is dropped, on the card writer too (a delete or the loop took the clip:
+    /// a thumbnail alone would list as a clip set).
+    fn poll_thumbs(&mut self) {
+        while let Some(t) = self.thumbs.take() {
+            let main = StreamId {
+                camera: t.camera,
+                kind: StreamKind::Main,
+            };
+            let names = self
+                .sets
+                .iter()
+                .find(|s| s.index == t.set)
+                .filter(|_| self.sd_present && self.formatting.is_none())
+                .and_then(|set| {
+                    let clip = set.files.iter().find(|f| f.stream == main)?;
+                    let base = set.base();
+                    let thumb = rel_of(set.category, FolderKind::Thumbnail, t.camera, &base, "jpg");
+                    Some((clip.rel.clone(), thumb))
+                });
+            let Some((clip, thumb)) = names else {
+                self.thumbs.dropped();
+                continue;
+            };
+            self.counters.thumbnails += 1;
+            let root = self.cfg.sd_root.clone();
+            self.io.run(THUMBNAIL_OP, move |_| {
+                if !root.join(&clip).exists() {
+                    return;
+                }
+                let p = root.join(thumb);
+                if let Some(d) = p.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let _ = std::fs::write(p, t.jpeg);
+            });
+        }
+    }
+
+    /// Waits until the thumbnail helper has encoded what it was asked for, at most `limit`,
+    /// and queues the writes (tests; the clean stop). False if it was still encoding.
+    pub fn thumb_barrier(&mut self, limit: std::time::Duration) -> bool {
+        let idle = self.thumbs.wait_idle(limit);
+        self.poll_thumbs();
+        idle
     }
 
     /// Manifests signed so far.
@@ -1146,6 +1328,8 @@ impl Engine {
             )),
         };
         let p = self.recovery.take().expect("pending recovery");
+        // It may have cut back or deleted a protected clip.
+        self.protected_dirty = true;
         match res {
             Ok((r, completed, ms)) => {
                 eprintln!(
@@ -1245,6 +1429,7 @@ impl Engine {
         }
         self.protected_dirty = true;
         self.sets.clear();
+        self.loop_card_changed();
         if let Err(e) = self.mount() {
             self.write_error(&format!("mount: {e}"));
         }
@@ -1678,7 +1863,8 @@ impl Engine {
                 return;
             }
         }
-        if au.stream == self.leader() && au.key {
+        let leader = self.leader();
+        if au.stream == leader && au.key {
             let due = self.rotate_at.is_none_or(|t| au.pts_us >= t);
             if due || self.force_rotate {
                 self.force_rotate = false;
@@ -1764,6 +1950,7 @@ impl Engine {
             return;
         }
         let t = Instant::now();
+        self.set_sync_role(au.stream, leader, au.pts_us);
         let (res, cut) = match self.writers.get_mut(&au.stream).and_then(|w| w.cw.as_mut()) {
             Some(cw) => {
                 let res = cw.push_video(au.pts_us, au.key, &au.data, &at);
@@ -1799,11 +1986,118 @@ impl Engine {
         }
     }
 
+    /// Before a sample goes into `stream`'s file: who counts that file's fragments toward
+    /// its next sync ([`SyncRole`]). The stream that leads rotation leads the syncs. The
+    /// others are led while it has a file open and is giving frames
+    /// ([`Engine::leader_leads`]), and count for themselves while it does not (a fault, a
+    /// card error, its key frame not yet come, a sensor that went silent a moment ago): one
+    /// camera's trouble never leaves the other's file unsynced. When the leader's next
+    /// fragment is the one that syncs, it is given the files to sync behind its own
+    /// ([`Engine::burst_others`]).
+    ///
+    /// A file that was led and is not any more had its written fragments waiting for a
+    /// burst that will not come: they are synced now, not at its next fragment (up to a
+    /// second later). Without this a protected rear clip had up to 3 s unsynced when the
+    /// front went silent, where it had 1 s before the bursts: it waited out
+    /// [`crate::clip::LED_GRACE`] or the 2 s until the silence is called a fault.
+    fn set_sync_role(&mut self, stream: StreamId, leader: StreamId, pts_us: u64) {
+        let role = if stream == leader {
+            SyncRole::Lead
+        } else if self.leader_leads(leader, pts_us) {
+            SyncRole::Led
+        } else {
+            SyncRole::Alone
+        };
+        let Some(cw) = self.writers.get_mut(&stream).and_then(|w| w.cw.as_mut()) else {
+            return;
+        };
+        let was = std::mem::replace(&mut cw.role, role);
+        match role {
+            SyncRole::Lead if cw.cut_will_sync(pts_us) => {
+                let protected = cw.protected;
+                let others = self.burst_others(stream, protected);
+                if let Some(cw) = self.writers.get_mut(&stream).and_then(|w| w.cw.as_mut()) {
+                    cw.set_burst(others);
+                }
+            }
+            // Unless this very sample cuts a fragment that syncs the file anyway.
+            SyncRole::Alone
+                if was == SyncRole::Led && cw.unsynced() > 0 && !cw.cut_will_sync(pts_us) =>
+            {
+                self.counters.leader_silent_syncs += 1;
+                if let Err(e) = cw.sync() {
+                    self.write_error(&format!("sync {}: {e}", stream.name()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `leader`'s bursts can be counted on by a file that gets a sample of time
+    /// `pts_us`: it has a file open, and its newest frame is no older than
+    /// [`LEADER_SILENT_US`]. A frame that reached its feed counts though the engine has not
+    /// come to it yet (as for the liveness check: an engine that is behind is not a stream
+    /// that stopped). A leader whose frames come and are dropped at the card writer's queue
+    /// still leads by this; its bursts do not come either, and the files it leads fall back
+    /// on [`crate::clip::LED_GRACE`].
+    fn leader_leads(&self, leader: StreamId, pts_us: u64) -> bool {
+        if !self.writers.get(&leader).is_some_and(|w| w.cw.is_some()) {
+            return false;
+        }
+        let newest = self
+            .last_au
+            .get(&leader)
+            .copied()
+            .unwrap_or(0)
+            .max(crate::runner::arrived_us(leader));
+        pts_us.saturating_sub(newest) <= LEADER_SILENT_US
+    }
+
+    /// The files the leader's burst syncs behind its own, in the order the card writer
+    /// takes them: the other main file, then the low-resolution ones. A file with nothing
+    /// handed to the writer since its last sync is left out. A low-resolution companion
+    /// keeps the loop's count while its set is protected and the leader syncs every
+    /// fragment: it is in every second burst, by the same count it would sync itself on
+    /// ([`ClipWriter::sync_every`]). Each file named counts again from here: its
+    /// fragments queued so far run before the leader's and are synced by this burst.
+    fn burst_others(&mut self, leader: StreamId, protected: bool) -> [u64; BURST_OTHERS] {
+        let mut ids = [0; BURST_OTHERS];
+        let mut n = 0;
+        for s in [
+            StreamId::FRONT_MAIN,
+            StreamId::REAR_MAIN,
+            StreamId::FRONT_LOW,
+            StreamId::REAR_LOW,
+        ] {
+            if s == leader {
+                continue;
+            }
+            let Some(cw) = self.writers.get_mut(&s).and_then(|w| w.cw.as_mut()) else {
+                continue;
+            };
+            let due = if protected && s.kind == StreamKind::Low {
+                cw.sync_every()
+            } else {
+                1
+            };
+            if cw.unsynced() >= due && n < BURST_OTHERS {
+                ids[n] = cw.id;
+                n += 1;
+                cw.burst_queued();
+            }
+        }
+        ids
+    }
+
     fn after_write(&mut self, stream: StreamId, stat: WriteStat, end_us: u64) {
         self.counters.fragments += 1;
         self.counters.bytes += stat.bytes as u64;
         // The writer timed the write, its sync and the card hook (`Storage::after_write`).
-        self.latency.record(stat.latency_ms, self.now, stat.synced);
+        // A write that waited for the write-back of earlier slices waited for the card, as
+        // one that synced did: both are judged by the share of time spent writing, not by
+        // how long a single one took.
+        let waited = stat.synced || stat.wait_ms > 0.0;
+        self.latency.record(stat.latency_ms, self.now, waited);
         let p95 = self.latency.p95();
         self.shared
             .write_latency_us
@@ -1813,6 +2107,7 @@ impl Engine {
             .store(self.latency.slow(), Ordering::Relaxed);
         if self.latency.slow() && !self.slow_reported {
             self.slow_reported = true;
+            self.counters.slow_reports += 1;
             self.bus.send(Push::Event(EventKind::Storage {
                 level: "warning".into(),
                 reason: "slow_writes".into(),
@@ -1863,6 +2158,8 @@ impl Engine {
     /// Starts a clip set at `pts`. False if there is no room.
     fn new_set(&mut self, pts: u64) -> bool {
         let t = Instant::now();
+        // A new set is when the loop looks toward the reserve again.
+        self.loop_state.reserve_waits = false;
         if !self.ensure_space(true) {
             return false;
         }
@@ -1970,7 +2267,9 @@ impl Engine {
         )?;
         cw.protected = set.protected();
         if stream.kind == StreamKind::Main {
-            self.write_thumb(stream.camera, set.category, &base);
+            // The picture of this moment, encoded off this thread and off the card writer;
+            // its bytes are queued for the card when they come ([`Engine::poll_thumbs`]).
+            self.thumbs.ask(set_index, stream.camera);
         }
         if let Some(s) = self.set_mut(set_index) {
             s.files.push(FileRec {
@@ -1998,23 +2297,6 @@ impl Engine {
         }
         self.step("open_writer", t);
         Ok(())
-    }
-
-    /// The thumbnail of a clip, encoded and written on the card writer (the JPEG encoder is
-    /// shared with the still requests of the socket: the engine does not wait for it).
-    fn write_thumb(&self, camera: Camera, category: Category, base: &str) {
-        let jpeg = self.jpeg.clone();
-        let rel = rel_of(category, FolderKind::Thumbnail, camera, base, "jpg");
-        let p = self.cfg.sd_root.join(rel);
-        self.io.run("thumbnail", move |_| {
-            let bytes = jpeg.lock().expect("jpeg").encode(camera, JpegSize::Thumb);
-            if let Ok(bytes) = bytes {
-                if let Some(d) = p.parent() {
-                    let _ = std::fs::create_dir_all(d);
-                }
-                let _ = std::fs::write(p, bytes);
-            }
-        });
     }
 
     fn clock_info(&self) -> ClockInfo {
@@ -2075,6 +2357,7 @@ impl Engine {
         let t = Instant::now();
         let at = self.now_str();
         let rel = cw.rel.clone();
+        let protected = cw.protected;
         let job = cw.hash.as_ref().map(|h| h.job);
         let set_index = self.writers.get(&stream).and_then(|w| w.set);
         let mut spans = Vec::new();
@@ -2128,6 +2411,10 @@ impl Engine {
         if let Some(w) = self.writers.get_mut(&stream) {
             w.set = None;
         }
+        if protected {
+            // Its final size is on the card with the close.
+            self.protected_dirty = true;
+        }
         self.emit_saved();
         self.step("close_writer", t);
     }
@@ -2154,6 +2441,64 @@ impl Engine {
 
     // ---- space ------------------------------------------------------------------------
 
+    /// The card's space without `statvfs` on the engine thread: the last reading taken on
+    /// the card writer (a loop pass's, or a read queued for the engine), less what the
+    /// recording wrote since. `None` until the first reading (the start, another card, an
+    /// error), and a read is queued then. On FAT, `statvfs` waits for the lock a deletion
+    /// holds, and the first one after a mount counts the whole FAT (1.1 to 2.6 s on the
+    /// camera): the engine read it at every clip set start and in every status reply, and
+    /// the first clip set start after a boot took 1.07 to 1.2 s (22 Dec). A reading older
+    /// than [`SPACE_FRESH_US`] is read again on the card writer, and serves until then.
+    fn space_estimate(&mut self) -> Option<Space> {
+        // Until then, the preflight's reading of the boot card (its own thread, at the
+        // start), so status does not leave the space out while the first one is counted. Not
+        // with a quota: the preflight reads the whole card.
+        if self.space_known.is_none()
+            && self.space_card == 0
+            && self.storage.quota().is_none()
+            && let Some(sp) = self.preflight_space()
+        {
+            self.space_known = Some((sp, self.now));
+            self.space_seed = true;
+        }
+        let fresh = match self.space_known {
+            None => true,
+            Some((_, at)) => self.space_seed || self.now.saturating_sub(at) >= SPACE_FRESH_US,
+        };
+        if fresh && self.sd_present && !self.space_pending && !self.room_pending {
+            self.space_pending = true;
+            self.counters.space_writer_reads += 1;
+            let storage = self.storage.clone();
+            let card = self.space_card;
+            self.io.run(SPACE_OP, move |w| {
+                w.emit(IoEvent::Space(
+                    card,
+                    storage.space().map_err(|e| e.to_string()),
+                ));
+            });
+        }
+        let (sp, at) = self.space_known?;
+        let written = if self.recording {
+            (self.bytes_per_s * self.now.saturating_sub(at) as f64 / 1e6) as u64
+        } else {
+            0
+        };
+        Some(Space {
+            total_bytes: sp.total_bytes,
+            free_bytes: sp.free_bytes.saturating_sub(written),
+        })
+    }
+
+    /// The card's space as the preflight read it at the start, once it has.
+    fn preflight_space(&self) -> Option<Space> {
+        let report = self.preflight.as_ref()?.lock().ok()?;
+        let card = report.as_ref()?.get("card")?;
+        Some(Space {
+            total_bytes: card.get("total_bytes")?.as_u64()?,
+            free_bytes: card.get("free_bytes")?.as_u64()?,
+        })
+    }
+
     fn open_paths(&self) -> HashSet<String> {
         self.writers
             .values()
@@ -2164,9 +2509,16 @@ impl Engine {
     /// Frees space for the loop. `starting`: before a new clip set. False when recording must
     /// stop (free space below the floor and nothing deletable).
     ///
-    /// The pass itself ([`crate::storage::make_room`]: a card listing with sizes and the
-    /// deletions) runs on the card writer; its result comes back as an event. Only at the
-    /// floor does a new set wait for it.
+    /// The pass itself ([`crate::storage::make_room`]: one `statvfs`, and only when space
+    /// is short a listing of names and the deletions) runs on the card writer; its result
+    /// comes back as an event. Only at the floor does a new set wait for it.
+    ///
+    /// The pass also works toward the reserve (5 % of the card), one clip set at a time,
+    /// and only while that leaves ten minutes of closed loop footage on the card
+    /// ([`crate::storage::reserve_keeps`]). After a pass that found nothing it may delete
+    /// for the reserve, the passes ask for `need` only until the next set starts: a card
+    /// full of protected clips is not listed every 10 s for space the recording does not
+    /// need.
     fn ensure_space(&mut self, starting: bool) -> bool {
         let t = Instant::now();
         self.last_space_check = self.now;
@@ -2175,34 +2527,40 @@ impl Engine {
             clip_us: u64::from(self.settings.clip_length_s) * 1_000_000,
         };
         let need = policy.need(self.bytes_per_s);
+        self.loop_state.need_bytes = need;
         if !self.room_pending {
             self.room_pending = true;
             let open = self.open_paths();
             let storage = self.storage.clone();
-            self.io.run("loop", move |w| {
+            // Toward the reserve too, but never into the loop's last minutes.
+            let keep = crate::storage::reserve_keeps(policy.clip_us);
+            self.loop_state.keep_sets = keep;
+            let reserve = (!self.loop_state.reserve_waits).then_some(keep);
+            let card = self.space_card;
+            self.io.run(LOOP_OP, move |w| {
                 // Files the writer has open now count too (the engine's list is older).
                 let mut open = open;
                 open.extend(w.open_rels());
-                let r = crate::storage::make_room(storage.as_ref(), need, &open)
+                let r = crate::storage::make_room(storage.as_ref(), need, reserve, &open)
                     .map_err(|e| e.to_string());
-                w.emit(IoEvent::Room(r));
+                w.emit(IoEvent::Room(card, r));
             });
         }
         self.poll_io();
         let mut ok = true;
         if starting {
-            match self.storage.space() {
-                Err(e) => {
-                    self.write_error(&format!("space: {e}"));
-                    ok = false;
-                }
-                Ok(sp) if sp.free_bytes < FLOOR_BYTES => {
+            // Nothing known yet (the start): the set starts, and the pass queued above,
+            // ahead of its files on the card writer, stops the recording if the card is full
+            // of what it may not delete ([`Engine::apply_room`]).
+            match self.space_estimate() {
+                Some(sp) if sp.free_bytes < FLOOR_BYTES => {
                     if self.room_pending {
-                        // At the floor: the pass decides whether a set may start.
+                        // At the floor: the pass decides whether a set may start, and its
+                        // reading is the one judged.
                         self.io.barrier();
                         self.poll_io();
                     }
-                    let free = self.storage.space().map_or(0, |s| s.free_bytes);
+                    let free = self.space_estimate().map_or(0, |s| s.free_bytes);
                     if free < FLOOR_BYTES {
                         self.sd_full = true;
                         if self.recording {
@@ -2214,32 +2572,86 @@ impl Engine {
                         ok = false;
                     }
                 }
-                Ok(_) => {}
+                _ => {}
             }
         }
         self.step("loop", t);
         ok && self.recording
     }
 
+    /// Another card, or this one emptied: what the loop knew of its reserve is void, and
+    /// if it is held short of it again that is written down again.
+    fn loop_card_changed(&mut self) {
+        self.space_known = None;
+        self.space_seed = false;
+        self.space_card = self.space_card.wrapping_add(1);
+        self.loop_state.reserve_waits = false;
+        self.loop_state.reserve_held = false;
+        self.loop_state.held_logged = false;
+    }
+
     /// The result of a loop pass.
-    fn apply_room(&mut self, r: Result<LoopOutcome, String>) {
+    fn apply_room(&mut self, card: u32, r: Result<LoopOutcome, String>) {
         self.room_pending = false;
         let out = match r {
             Ok(o) => o,
             Err(e) => {
+                self.space_known = None;
                 self.write_error(&format!("space: {e}"));
                 return;
             }
         };
+        if card == self.space_card {
+            self.space_seed = false;
+            self.space_known = Some((
+                Space {
+                    total_bytes: out.total_bytes,
+                    free_bytes: out.free_bytes,
+                },
+                self.now,
+            ));
+        }
+        self.counters.loop_passes += 1;
+        self.counters.loop_listings += u64::from(out.listed);
         self.counters.loop_deleted += out.deleted.len() as u64;
-        if !out.deleted.is_empty() {
-            // Loop deletions are routine: one activity entry per pass, not per clip.
+        self.counters.loop_deleted_for_reserve += u64::from(out.for_reserve);
+        self.loop_state.reserve_bytes = out.reserve_bytes;
+        self.loop_state.free_bytes = out.free_bytes;
+        if out.reserve_blocked {
+            self.loop_state.reserve_waits = true;
+            self.loop_state.reserve_held = true;
+            self.loop_state.loop_sets = out.loop_sets;
+        } else if out.for_reserve > 0 || out.free_bytes >= out.reserve_bytes {
+            self.loop_state.reserve_held = false;
+        }
+        if out.reserve_blocked && !self.loop_state.held_logged {
+            // Once for a card: after this it is the card's ordinary state, clip set after
+            // clip set. Recording is not affected, so it is no event for the app.
+            self.loop_state.held_logged = true;
+            let keep = self.loop_state.keep_sets;
+            eprintln!(
+                "recorderd: loop: {} MB free of a reserve of {} MB, and {} closed loop clip sets on the card: the reserve leaves the newest {keep}, so the card stays short of it",
+                out.free_bytes >> 20,
+                out.reserve_bytes >> 20,
+                out.loop_sets
+            );
             self.activity(
-                "delete",
+                "loop",
                 "recorderd",
-                json!({"loop": true, "ids": out.deleted, "freed_bytes": out.freed}),
+                json!({"reserve": "held", "loop_sets": out.loop_sets, "keep_sets": keep,
+                       "free_bytes": out.free_bytes, "reserve_bytes": out.reserve_bytes}),
             );
         }
+        if !out.deleted.is_empty() {
+            // Loop deletions are routine: one activity entry per pass, not per clip.
+            let mut detail = json!({"loop": true, "ids": out.deleted, "freed_bytes": out.freed});
+            if out.for_reserve > 0 {
+                detail["for_reserve"] = json!(out.for_reserve);
+            }
+            self.activity("delete", "recorderd", detail);
+        }
+        // Everything below is judged against `need` alone: the reserve is spare room, and
+        // a card that cannot give it is neither low on space nor a reason to stop.
         let was_ok = self.loop_ok;
         self.loop_ok = out.ok;
         if !out.ok && was_ok {
@@ -2625,6 +3037,9 @@ impl Engine {
             PmuEvent::SdRemoved => {
                 self.close_all();
                 self.sd_present = false;
+                self.space_known = None;
+                self.space_seed = false;
+                self.space_card = self.space_card.wrapping_add(1);
                 self.bus.send(Push::Event(EventKind::Storage {
                     level: "critical".into(),
                     reason: "card_removed".into(),
@@ -2636,6 +3051,9 @@ impl Engine {
                     self.write_error(&format!("mount: {e}"));
                 }
                 self.rotate_at = None;
+                // Another card, or this one after it was changed elsewhere.
+                self.protected_dirty = true;
+                self.loop_card_changed();
             }
         }
     }
@@ -2648,6 +3066,10 @@ impl Engine {
     /// ([`Engine::last_hashes_to_card`]).
     fn whole_camera_stop(&mut self, reason: &str) {
         let was = self.recording;
+        // No thumbnail goes to the card from here on, encoded or still being encoded: with
+        // the power going the card writer's time is the clips'. First of all, since each
+        // of the stop's barriers would queue what has been encoded by then.
+        self.thumbs.forget();
         self.flush_all();
         self.stop_recording_quiet();
         self.mark_clean();
@@ -2797,10 +3219,13 @@ impl Engine {
         }));
     }
 
-    /// Clean stop: closes every file, waits for the hasher, checkpoints the activity log.
+    /// Clean stop: closes every file, waits for the hasher (and, for at most
+    /// [`THUMB_STOP_WAIT`], for a thumbnail still being encoded), checkpoints the activity
+    /// log.
     pub fn shutdown(&mut self) {
         self.stop_recording_quiet();
         self.mark_clean();
+        self.thumb_barrier(THUMB_STOP_WAIT);
         self.hasher_barrier();
         self.report_ledger(true);
         let at = self.now_str();
@@ -2943,12 +3368,15 @@ impl Engine {
                 Camera::Rear => cams.rear = Some(sec),
             }
         }
-        let space = self.storage.space().unwrap_or_default();
-        let free = match self.free_reported {
-            Some(p) if p.abs_diff(space.free_bytes) < FLOOR_BYTES => p,
-            _ => space.free_bytes,
-        };
-        self.free_reported = Some(free);
+        // Left out until the card writer has read it once (the first second or so).
+        let space = self.space_estimate();
+        let free = space.map(|sp| match self.free_reported {
+            Some(p) if p.abs_diff(sp.free_bytes) < FLOOR_BYTES => p,
+            _ => sp.free_bytes,
+        });
+        if free.is_some() {
+            self.free_reported = free;
+        }
         let sd_state = if self.formatting.is_some() {
             "formatting"
         } else if !self.sd_present {
@@ -2998,8 +3426,8 @@ impl Engine {
             cameras: Some(cams),
             sd: Some(SdSection {
                 state: Some(sd_state.into()),
-                total_bytes: Some(space.total_bytes),
-                free_bytes: Some(free),
+                total_bytes: space.map(|sp| sp.total_bytes),
+                free_bytes: free,
                 protected_bytes: Some(protected),
                 write_latency_ms: Some((self.latency.p95() * 10.0).round() / 10.0),
                 loop_ok: Some(self.loop_ok),
@@ -3011,16 +3439,23 @@ impl Engine {
     }
 
     /// Asks the writer to size the protected clips again (a listing of the card and a `stat`
-    /// per protected file, once a second before R20 on the engine thread): with direct I/O at
-    /// every status, on the camera every [`PROTECTED_EVERY_US`] or after a change.
+    /// per protected file, once a second before R20 on the engine thread): after a change to
+    /// them (a clip protected or released, a protected file closed, a manifest signed, a
+    /// deletion, a photo, a format, a card put in, the start-up check's result), and
+    /// otherwise every [`PROTECTED_EVERY_US`] for the protected clip that is growing.
     fn refresh_protected_bytes(&mut self) {
-        let due = self.io.is_direct()
-            || (!self.protected_pending
-                && (self.protected_dirty
-                    || self.now.saturating_sub(self.protected_at) >= PROTECTED_EVERY_US));
+        let signed = self.manifests_signed();
+        if signed != self.protected_signed {
+            self.protected_signed = signed;
+            self.protected_dirty = true;
+        }
+        let due = !self.protected_pending
+            && (self.protected_dirty
+                || self.now.saturating_sub(self.protected_at) >= PROTECTED_EVERY_US);
         if !due {
             return;
         }
+        self.counters.protected_scans += 1;
         self.protected_pending = true;
         self.protected_dirty = false;
         self.protected_at = self.now;
@@ -3068,6 +3503,23 @@ impl Engine {
         ] {
             writer[k] = v;
         }
+        // What `sd.state: slow` is judged by: the share of the last 10 s the card writer
+        // spent writing fragments, the line it is slow above (by who paces the write-back)
+        // and how often the card began to count as slow.
+        writer["busy"] = json!({
+            "share": (self.latency.busy_share() * 1000.0).round() / 1000.0,
+            "slow_above": self.latency.slow_above(),
+            "slow_reports": self.counters.slow_reports,
+        });
+        // Beside the bursts: the syncs the engine asked for at once because the leader
+        // had fallen silent.
+        writer["bursts"]["leader_silent"] = json!(self.counters.leader_silent_syncs);
+        // Beside who paces the write-back: the kernel's dirty limits as they are now (the
+        // preflight has them as they were at the start), so a comparison run names both of
+        // its settings in one place.
+        if detail {
+            writer["vm"] = crate::preflight::vm_json(&crate::preflight::read_vm());
+        }
         let queue_high = crate::runner::PERIOD_MAX_QUEUED_BYTES.load(Ordering::Relaxed);
         let clips: serde_json::Map<String, Value> = self
             .last_clips
@@ -3095,6 +3547,26 @@ impl Engine {
                 "slow_input_ms": SLOW_INPUT_MS,
             },
             "hasher": self.hasher.status(),
+            // The loop's last pass: what the recording needs free, the reserve it works
+            // toward, and how often a pass had to list the card.
+            "loop": {
+                "need_bytes": self.loop_state.need_bytes,
+                "reserve_bytes": self.loop_state.reserve_bytes,
+                "free_bytes": self.loop_state.free_bytes,
+                "passes": self.counters.loop_passes,
+                "listings": self.counters.loop_listings,
+                "deleted": self.counters.loop_deleted,
+                "deleted_for_reserve": self.counters.loop_deleted_for_reserve,
+                "reserve_waits": self.loop_state.reserve_waits,
+                // Held short of the reserve by what is not the loop's to delete: the
+                // reserve leaves `keep_sets` closed loop sets, and `loop_sets` were left.
+                "reserve_held": self.loop_state.reserve_held,
+                "keep_sets": self.loop_state.keep_sets,
+                "loop_sets": self.loop_state.loop_sets,
+                // The card's space as the engine knows it: read on the card writer by the
+                // passes and by `space_writer_reads` reads queued for the engine.
+                "space_writer_reads": self.counters.space_writer_reads,
+            },
             "impacts_in_perf_run": self.counters.impacts_in_perf_run,
             "last_report": self.last_report,
             "last_clips": clips,
@@ -3122,6 +3594,8 @@ impl Engine {
             v["feed_last_errors"] = Value::Object(last);
             // What the live streams' feeds converted and published (counters only).
             v["live"] = self.live.status();
+            // The thumbnail helper: what it encoded, and its longest encode.
+            v["thumbs"] = self.thumbs.status();
             v["threads"] = json!(*self.shared.threads.lock().expect("threads"));
             v["preflight"] = json!(
                 self.preflight
@@ -3876,6 +4350,7 @@ impl Engine {
                 if !saved {
                     return err("camera_unavailable", "No picture.");
                 }
+                self.protected_dirty = true;
                 let clip_id = format!("Photo/{base}");
                 self.bus.send(Push::Event(EventKind::ClipSaved {
                     clip_id: clip_id.clone(),
@@ -3929,6 +4404,7 @@ impl Engine {
                 self.protected_dirty = true;
                 self.next_index = 1;
                 self.sets.clear();
+                self.loop_card_changed();
                 if was {
                     self.recording = true;
                     self.rec_error = None;

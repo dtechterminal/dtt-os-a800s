@@ -131,6 +131,46 @@ pub fn start_writeback(file: &std::fs::File, offset: u64, len: u64) {
     let _ = (file, offset, len);
 }
 
+/// Waits until `len` bytes of `file` at `offset` have been written to the card, starting the
+/// write-back of any of them that is still dirty first (`sync_file_range` with
+/// `WAIT_BEFORE | WRITE | WAIT_AFTER`; nothing off Linux). It writes the data pages only: the
+/// file's length and its clusters are on the card with the next `fdatasync`, so this is how
+/// the card writer paces itself ([`crate::writer::Writeback::Paced`]), never what makes
+/// bytes safe against a power cut.
+///
+/// An error is the write-back's: the card did not take pages of this file. On the camera's
+/// 4.9 kernel the wait reads that error and clears it (`filemap_check_errors`), so the
+/// `fdatasync` that follows would return success for data that never reached the card. The
+/// caller has to treat an error here as the file's write error.
+pub fn wait_writeback(file: &std::fs::File, offset: u64, len: u64) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: a valid descriptor and a range inside the file; the call writes and waits
+        // for pages of that file and touches no memory of ours.
+        let r = unsafe {
+            libc::sync_file_range(
+                file.as_raw_fd(),
+                offset as libc::off64_t,
+                len as libc::off64_t,
+                libc::SYNC_FILE_RANGE_WAIT_BEFORE
+                    | libc::SYNC_FILE_RANGE_WRITE
+                    | libc::SYNC_FILE_RANGE_WAIT_AFTER,
+            )
+        };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (file, offset, len);
+        Ok(())
+    }
+}
+
 /// Drops `len` bytes of `file` at `offset` from the page cache once they are on the card
 /// (`posix_fadvise(POSIX_FADV_DONTNEED)`; a no-op off Linux): clips are never read back while
 /// recording, and their pages crowded out free memory (sw1: 4 MB free, 78 MB cache).

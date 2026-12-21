@@ -815,6 +815,351 @@ fn recorderd_wrapper_takes_the_rear_display_switch() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// dtt-recorderd takes `writeback=` and `vm_dirty=` from /data/recorder in every image
+/// (recorderd/README.md "Write-back paced by the card writer"): who paces the write-back goes
+/// to recorderd as `--writeback`, and the kernel's dirty limits are set to match, so that
+/// `writeback=kernel` alone is the recorder of before and every other pair can be asked for.
+/// Only `paced` or `kernel`, and only limits in digits, get anywhere.
+#[test]
+fn recorderd_wrapper_takes_the_write_back_switches() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let start = script.find("WRITEBACK=paced\nVM_DIRTY=\n").unwrap();
+    let end = script.find("# --powerd: heat steps").unwrap();
+    let part = &script[start..end];
+    assert!(script.contains("--writeback \"$WRITEBACK\" "));
+    assert!(script.contains("\nVM=/proc/sys/vm\n"));
+    // The ratios the launcher goes back to are the ones rcS sets at every boot.
+    let rcs = std::fs::read_to_string(format!("{os}/rootfs_overlay/etc/init.d/rcS")).unwrap();
+    assert!(rcs.contains("vm/dirty_ratio=20 "));
+    assert!(rcs.contains("vm/dirty_background_ratio=5 "));
+    assert!(
+        part.contains("echo 5 > \"$VM/dirty_background_ratio\" && echo 20 > \"$VM/dirty_ratio\"")
+    );
+
+    let dir = std::env::temp_dir().join(format!("recorderd-writeback-{}", std::process::id()));
+    let vm = dir.join("vm");
+    std::fs::create_dir_all(&vm).unwrap();
+    let sw = dir.join("recorder");
+    const KEYS: [&str; 4] = [
+        "dirty_background_bytes",
+        "dirty_bytes",
+        "dirty_background_ratio",
+        "dirty_ratio",
+    ];
+    let bytes = |bg_kb: u64, limit_kb: u64| {
+        [
+            Some((bg_kb * 1024).to_string()),
+            Some((limit_kb * 1024).to_string()),
+            None,
+            None,
+        ]
+    };
+    let ratio = [None, None, Some("5".to_string()), Some("20".to_string())];
+    let cases = [
+        // Nothing asked: paced, 2 MiB and 6 MiB.
+        (None, "paced", bytes(2048, 6144)),
+        (Some("recorder=recorderd\n"), "paced", bytes(2048, 6144)),
+        (Some("writeback = paced \n"), "paced", bytes(2048, 6144)),
+        // The recorder of before with one line: the kernel paces, the stock ratios.
+        (
+            Some("recorder=recorderd\nwriteback=kernel\n"),
+            "kernel",
+            ratio.clone(),
+        ),
+        // The other two pairs of a comparison.
+        (
+            Some("writeback=kernel\nvm_dirty=bytes\n"),
+            "kernel",
+            bytes(2048, 6144),
+        ),
+        (Some("vm_dirty=ratio\n"), "paced", ratio.clone()),
+        // Other limits, in KiB.
+        (
+            Some("vm_dirty = 3072,12288 \n"),
+            "paced",
+            bytes(3072, 12288),
+        ),
+        (
+            Some("writeback=kernel\nvm_dirty=1024,4096\n"),
+            "kernel",
+            bytes(1024, 4096),
+        ),
+        // The last line of a key counts.
+        (
+            Some("writeback=kernel\nvm_dirty=ratio\nwriteback=paced\nvm_dirty=bytes\n"),
+            "paced",
+            bytes(2048, 6144),
+        ),
+        // Anything else is said and the default stays: that of the write-back in force.
+        (Some("writeback=fast\n"), "paced", bytes(2048, 6144)),
+        (
+            Some("writeback=kernel;reboot\n"),
+            "paced",
+            bytes(2048, 6144),
+        ),
+        (Some("vm_dirty=12288,3072\n"), "paced", bytes(2048, 6144)),
+        (Some("vm_dirty=3072,3072\n"), "paced", bytes(2048, 6144)),
+        (Some("vm_dirty=1,512\n"), "paced", bytes(2048, 6144)),
+        (Some("vm_dirty=3072\n"), "paced", bytes(2048, 6144)),
+        (Some("vm_dirty=3072,12288,1\n"), "paced", bytes(2048, 6144)),
+        (Some("vm_dirty=03072,12288\n"), "paced", bytes(2048, 6144)),
+        (Some("vm_dirty=0,12288\n"), "paced", bytes(2048, 6144)),
+        (Some("vm_dirty=3072,1234567\n"), "paced", bytes(2048, 6144)),
+        (
+            Some("vm_dirty=$(reboot),12288\n"),
+            "paced",
+            bytes(2048, 6144),
+        ),
+        (Some("vm_dirty=3m,12m\n"), "paced", bytes(2048, 6144)),
+        (
+            Some("writeback=kernel\nvm_dirty=on\n"),
+            "kernel",
+            ratio.clone(),
+        ),
+    ];
+    for (text, want, limits) in cases {
+        let _ = std::fs::remove_file(&sw);
+        if let Some(t) = text {
+            std::fs::write(&sw, t).unwrap();
+        }
+        for k in KEYS {
+            let _ = std::fs::remove_file(vm.join(k));
+        }
+        let prog = format!(
+            "SWITCH='{}'; VM='{}'\n{part}echo \"=$WRITEBACK\"\n",
+            sw.display(),
+            vm.display()
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let got = stdout.lines().last().unwrap_or("").trim_start_matches('=');
+        assert_eq!(got, want, "{text:?}: {stdout}");
+        let set = KEYS.map(|k| {
+            std::fs::read_to_string(vm.join(k))
+                .ok()
+                .map(|v| v.trim().to_owned())
+        });
+        assert_eq!(set, limits, "{text:?}: {stdout}");
+        // The log names what is in force, so a run's log tells its settings apart.
+        let said = match &limits[0] {
+            Some(bg) => format!(
+                "recorderd: write-back {want}; vm.dirty_background_bytes {} KiB, vm.dirty_bytes {} KiB",
+                bg.parse::<u64>().unwrap() / 1024,
+                limits[1].as_ref().unwrap().parse::<u64>().unwrap() / 1024
+            ),
+            None => format!(
+                "recorderd: write-back {want}; vm.dirty_background_ratio 5, vm.dirty_ratio 20"
+            ),
+        };
+        assert!(stdout.lines().any(|l| l == said), "{text:?}: {stdout}");
+    }
+    // Limits that cannot be set (no such files) are said, and recorderd starts all the same.
+    let prog = format!(
+        "SWITCH='{}/none'; VM='{}/none'\n{part}echo \"=$WRITEBACK\"\n",
+        dir.display(),
+        dir.display()
+    );
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&prog)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("cannot set vm.dirty_background_bytes and vm.dirty_bytes"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.lines().last(), Some("=paced"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+    // Neither launcher nor any service names a write-back: the switch file decides.
+    let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
+    let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
+    assert!(!lab.contains("--writeback") && !services.contains("--writeback"));
+}
+
+/// dtt-recorderd takes `writer_mb=` from /data/recorder in every image (recorderd/README.md
+/// "Write-back paced by the card writer"): the budget of recorderd's card writer queue goes
+/// on as `--writer-mb`, so a comparison can give either write-back the other's budget
+/// without a new image. Only a whole number from 16 to 64 in digits gets anywhere; without
+/// one recorderd is given no budget and takes the one that goes with its write-back.
+#[test]
+fn recorderd_wrapper_takes_the_writer_budget_switch() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let start = script.find("\nWRITER_MB=\n").unwrap() + 1;
+    let end = script
+        .find("# writeback=paced|kernel in the switch file")
+        .unwrap();
+    assert!(start < end);
+    let part = &script[start..end];
+    assert!(script.contains(" ${WRITER_MB:+--writer-mb \"$WRITER_MB\"} "));
+
+    let dir = std::env::temp_dir().join(format!("recorderd-writer-mb-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sw = dir.join("recorder");
+    let cases = [
+        // Nothing asked: nothing passed on, and nothing said.
+        (None, ""),
+        (Some("recorder=recorderd\nwriteback=kernel\n"), ""),
+        (Some("writer_mb=\n"), ""),
+        // A budget, in MiB.
+        (Some("writer_mb=40\n"), "40"),
+        (Some("recorder=recorderd\nwriter_mb = 32 \r\n"), "32"),
+        (Some("writer_mb=16\n"), "16"),
+        (Some("writer_mb=64\n"), "64"),
+        // The last line of the key counts.
+        (Some("writer_mb=48\nwriter_mb=24\n"), "24"),
+        // Anything else is said and recorderd's own budget stays.
+        (Some("writer_mb=15\n"), "bad"),
+        (Some("writer_mb=65\n"), "bad"),
+        (Some("writer_mb=8\n"), "bad"),
+        (Some("writer_mb=0\n"), "bad"),
+        (Some("writer_mb=040\n"), "bad"),
+        (Some("writer_mb=100\n"), "bad"),
+        (Some("writer_mb=32m\n"), "bad"),
+        (Some("writer_mb=3.2\n"), "bad"),
+        (Some("writer_mb=-32\n"), "bad"),
+        (Some("writer_mb=32;reboot\n"), "bad"),
+        (Some("writer_mb=$(reboot)\n"), "bad"),
+        (Some("writer_mb=40\nwriter_mb=lots\n"), "bad"),
+    ];
+    for (text, want) in cases {
+        let _ = std::fs::remove_file(&sw);
+        if let Some(t) = text {
+            std::fs::write(&sw, t).unwrap();
+        }
+        let prog = format!(
+            "SWITCH='{}'\n{part}echo \"=${{WRITER_MB:+--writer-mb $WRITER_MB}}\"\n",
+            sw.display()
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let got = stdout.lines().last().unwrap_or("");
+        let refused = stdout
+            .lines()
+            .any(|l| l.contains("is not a whole number from 16 to 64; recorderd's own budget"));
+        match want {
+            "" | "bad" => {
+                assert_eq!(got, "=", "{text:?}: {stdout}");
+                assert_eq!(refused, want == "bad", "{text:?}: {stdout}");
+                assert!(!stdout.contains("queue holds"), "{text:?}: {stdout}");
+            }
+            mb => {
+                assert_eq!(got, format!("=--writer-mb {mb}"), "{text:?}: {stdout}");
+                assert!(!refused, "{text:?}: {stdout}");
+                let said =
+                    format!("recorderd: writer_mb={mb}: the card writer's queue holds {mb} MiB");
+                assert!(stdout.lines().any(|l| l == said), "{text:?}: {stdout}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // Neither launcher nor any service names a budget: the switch file decides.
+    let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
+    let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
+    assert!(!lab.contains("--writer-mb") && !services.contains("--writer-mb"));
+}
+
+/// dtt-recorderd takes `venc_read=` from /data/recorder in every image (recorderd/README.md
+/// "Cached ring read"): how recorderd copies the encoded frames out of the encoders' rings
+/// goes on as `--venc-read`, so one image can compare the cached read with the direct one.
+/// Only `cached`, `direct` or `verify` gets anywhere; without one recorderd is told nothing
+/// and reads the direct way.
+#[test]
+fn recorderd_wrapper_takes_the_ring_read_switch() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let start = script.find("\nVENC_READ=\n").unwrap() + 1;
+    let end = script.find("# writer_mb=N in the switch file").unwrap();
+    assert!(start < end);
+    let part = &script[start..end];
+    assert!(script.contains(" ${VENC_READ:+--venc-read \"$VENC_READ\"} "));
+
+    let dir = std::env::temp_dir().join(format!("recorderd-venc-read-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sw = dir.join("recorder");
+    let cases = [
+        // Nothing asked: nothing passed on, and nothing said.
+        (None, ""),
+        (Some("recorder=recorderd\nwriteback=kernel\n"), ""),
+        (Some("venc_read=\n"), ""),
+        // One of the three reads.
+        (Some("venc_read=cached\n"), "cached"),
+        (Some("venc_read=direct\n"), "direct"),
+        (Some("venc_read=verify\n"), "verify"),
+        (
+            Some("recorder=recorderd\nvenc_read = direct \r\n"),
+            "direct",
+        ),
+        // The last line of the key counts.
+        (Some("venc_read=direct\nvenc_read=verify\n"), "verify"),
+        // Anything else is said and recorderd's own choice stays.
+        (Some("venc_read=on\n"), "bad"),
+        (Some("venc_read=Cached\n"), "bad"),
+        (Some("venc_read=uncached\n"), "bad"),
+        (Some("venc_read=direct,verify\n"), "bad"),
+        (Some("venc_read=direct;reboot\n"), "bad"),
+        (Some("venc_read=$(reboot)\n"), "bad"),
+        (Some("venc_read=*\n"), "bad"),
+        (Some("venc_read=direct\nvenc_read=1\n"), "bad"),
+    ];
+    for (text, want) in cases {
+        let _ = std::fs::remove_file(&sw);
+        if let Some(t) = text {
+            std::fs::write(&sw, t).unwrap();
+        }
+        let prog = format!(
+            "SWITCH='{}'\n{part}echo \"=${{VENC_READ:+--venc-read $VENC_READ}}\"\n",
+            sw.display()
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let got = stdout.lines().last().unwrap_or("");
+        let refused = stdout
+            .lines()
+            .any(|l| l.contains("is not cached, direct or verify; recorderd's own choice"));
+        match want {
+            "" | "bad" => {
+                assert_eq!(got, "=", "{text:?}: {stdout}");
+                assert_eq!(refused, want == "bad", "{text:?}: {stdout}");
+                assert!(!stdout.contains("how the encoded"), "{text:?}: {stdout}");
+            }
+            read => {
+                assert_eq!(got, format!("=--venc-read {read}"), "{text:?}: {stdout}");
+                assert!(!refused, "{text:?}: {stdout}");
+                let said = format!(
+                    "recorderd: venc_read={read}: how the encoded frames are copied out of the \
+                     encoders"
+                );
+                assert!(stdout.lines().any(|l| l == said), "{text:?}: {stdout}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // Neither launcher nor any service names a read: the switch file decides, and without
+    // it recorderd.
+    let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
+    let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
+    assert!(!lab.contains("--venc-read") && !services.contains("--venc-read"));
+}
+
 /// dtt-recorderd gives group cardv-ctl (camweb) read-only access to the battery chip's NTC,
 /// as cardv-wrapper's `--share-ro` does in cardv boots (CAMERA-ISSUES A51); a link is left
 /// alone and a missing node is no error.

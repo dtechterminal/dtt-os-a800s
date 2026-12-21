@@ -42,6 +42,7 @@ pub mod pipeline;
 pub mod probe;
 pub mod rearprobe;
 pub mod rgn;
+pub mod ringmap;
 pub mod sound;
 pub mod types;
 pub mod venc;
@@ -76,6 +77,9 @@ pub struct BackendConfig {
     /// bound once at start into VDISP's overlay channel. Off until the camera shows it is safe
     /// (RECORDERD-VALIDATION V8r); without it `video rear` answers `unsupported`.
     pub display_rear: bool,
+    /// How the stream sources copy out of the encoders' rings (`run --venc-read`,
+    /// [`ringmap`]). The bench tools and the stills read the direct way.
+    pub venc_read: crate::hal::RingRead,
 }
 
 impl Default for BackendConfig {
@@ -90,6 +94,7 @@ impl Default for BackendConfig {
             mic: true,
             display: false,
             display_rear: false,
+            venc_read: crate::hal::RingRead::Direct,
         }
     }
 }
@@ -303,24 +308,24 @@ impl Backend {
 
     /// One source per configured stream: front main, front low (if configured), rear main.
     /// The rear source exists even while the rear is faulted (D18); it delivers frames once
-    /// the channel runs again.
+    /// the channel runs again. Each copies out of its ring as
+    /// [`BackendConfig::venc_read`] says.
     pub fn venc_sources(&self) -> Vec<VencSource> {
         let c = self.config();
         let f = &c.front;
-        let mut v = vec![VencSource::new(
-            self.api,
+        let source =
+            |chn, info| VencSource::new(self.api, chn, info).reading(self.api, c.venc_read);
+        let mut v = vec![source(
             pipeline::chn::FRONT_MAIN,
             venc::info(StreamId::FRONT_MAIN, f.width, f.height, f.main.fps),
         )];
         if let Some((w, h, r)) = f.low {
-            v.push(VencSource::new(
-                self.api,
+            v.push(source(
                 pipeline::chn::FRONT_LOW,
                 venc::info(StreamId::FRONT_LOW, w, h, r.fps),
             ));
         }
-        v.push(VencSource::new(
-            self.api,
+        v.push(source(
             pipeline::chn::REAR_MAIN,
             venc::info(
                 StreamId::REAR_MAIN,
