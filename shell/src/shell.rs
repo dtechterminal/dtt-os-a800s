@@ -42,6 +42,11 @@ pub enum Service {
 pub trait Ctl {
     /// Sends `cmd` to `to` and returns the reply.
     fn send(&mut self, to: Service, cmd: &str) -> io::Result<Value>;
+    /// [`Ctl::send`] for a question that can be asked again later: gives up early, so a busy
+    /// service does not hold up the keys and the clock.
+    fn ask(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
+        self.send(to, cmd)
+    }
 }
 
 /// The frame buffer and panel.
@@ -448,6 +453,8 @@ pub struct Shell {
     dismissed: Option<&'static str>,
     photo_note: Option<(&'static str, u64)>,
     hold_s: Option<u32>,
+    /// This hold of the power key has sent `shutdown`.
+    power_off_sent: bool,
     last_input: u64,
     swallow: Option<Key>,
     force_off: bool,
@@ -552,6 +559,7 @@ impl Shell {
             rear_unsupported: false,
             inset_unsupported: false,
             hold_s: None,
+            power_off_sent: false,
             last_input: 0,
             swallow: None,
             force_off: false,
@@ -796,6 +804,13 @@ impl Shell {
 
     /// A key went down (`pressed`) or up.
     pub fn on_key(&mut self, key: Key, pressed: bool, now: Now) {
+        self.on_key_at(key, pressed, now.mono_ms, now);
+    }
+
+    /// [`Shell::on_key`] for an event read late: the key moved at `at_ms`, not after `now`. How
+    /// long it was held goes by that time, everything else by `now`. Else a tap during a slow
+    /// control call becomes a long press, and a power tap the hold that switches off.
+    pub fn on_key_at(&mut self, key: Key, pressed: bool, at_ms: u64, now: Now) {
         self.now = now;
         // While moving every key saves the moment, even with the panel off (the Off view).
         let saves = self.overlay().is_none()
@@ -814,7 +829,7 @@ impl Shell {
             return;
         }
         self.last_input = now.mono_ms;
-        for g in self.gestures.key(key, pressed, now.mono_ms) {
+        for g in self.gestures.key(key, pressed, at_ms.min(now.mono_ms)) {
             self.on_gesture(g);
         }
         self.render();
@@ -926,7 +941,7 @@ impl Shell {
         }
         // Only recorderd's own refusal counts: a slow or lost reply (socket timeout) is tried
         // again at the next poll rather than taking the picture away for the rest of the boot.
-        if let Ok(r) = self.ctl.send(Service::Recorderd, v.cmd())
+        if let Ok(r) = self.ctl.ask(Service::Recorderd, v.cmd())
             && r["ok"] != true
         {
             // recorderd answers `{"error": {"code", "message"}}`.
@@ -1463,9 +1478,15 @@ impl Shell {
         self.note(format!("gesture {g:?}"));
         // Holding the power key switches the camera off through powerd, on any screen (the stock
         // UI switched off on a press of it; a short press here only turns the screen off).
-        if g == Gesture::Holding(Key::Power, POWER_OFF_HOLD_S) {
-            let _ = self.call(Service::Powerd, "shutdown");
-            return;
+        // The first report at or past 3 s counts: a slow control call can skip the third second.
+        match g {
+            Gesture::Holding(Key::Power, s) if s >= POWER_OFF_HOLD_S && !self.power_off_sent => {
+                self.power_off_sent = true;
+                let _ = self.call(Service::Powerd, "shutdown");
+                return;
+            }
+            Gesture::Released(Key::Power) => self.power_off_sent = false,
+            _ => {}
         }
         match self.overlay() {
             Some(Overlay::Shutdown) => return,

@@ -335,6 +335,67 @@ fn a_status_in_the_same_pass_does_not_eat_the_second() {
     assert_eq!(s.shell.shown_speed, Some(13.9));
 }
 
+/// Key events read after the loop waited for a slow reply: the hold is timed by when the key
+/// moved, not by when the loop read it.
+#[test]
+fn a_slow_loop_does_not_turn_a_tap_into_a_hold() {
+    let at = |s: &Sim, ms: u64| Now {
+        mono_ms: s.t + ms,
+        unix_s: 1_797_643_900,
+    };
+    // Moving, a 150 ms tap whose release is read 1.2 s after the press: the moment is saved.
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 20.0);
+    s.shell.on_key_at(Key::K2, true, s.t, at(&s, 0));
+    s.shell.on_key_at(Key::K2, false, s.t + 150, at(&s, 1_200));
+    assert!(sent(&s, "Recorderd mark"));
+    // A power tap read 3.3 s late: the panel goes off, not the camera.
+    s.advance(s.t + 5_000);
+    s.shell.on_key_at(Key::Power, true, s.t, at(&s, 0));
+    s.shell
+        .on_key_at(Key::Power, false, s.t + 150, at(&s, 3_300));
+    assert!(!sent(&s, "Powerd shutdown"));
+    assert!(!s.panel.borrow().on);
+    // An event from after `now` counts as now: a hold stays a hold.
+    s.advance(s.t + 5_000);
+    press(&mut s, Key::Power);
+    assert!(s.panel.borrow().on);
+    s.shell.on_key_at(Key::Power, true, s.t + 9_000, at(&s, 0));
+    s.shell
+        .on_key_at(Key::Power, false, s.t + 9_100, at(&s, 1_000));
+    assert!(s.panel.borrow().on);
+}
+
+/// The loop waited through the third second of a real hold: the next report switches off, once.
+#[test]
+fn a_power_hold_counts_when_the_third_second_was_missed() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    let offs = |s: &Sim| {
+        s.fakes
+            .borrow()
+            .commands
+            .iter()
+            .filter(|c| *c == "Powerd shutdown")
+            .count()
+    };
+    for hold in 1..=2 {
+        let t0 = s.t;
+        let at = |ms: u64| Now {
+            mono_ms: t0 + ms,
+            unix_s: 1_797_643_900,
+        };
+        s.shell.on_key(Key::Power, true, at(0));
+        s.shell.on_timer(at(2_900));
+        s.shell.on_timer(at(4_100));
+        assert_eq!(offs(&s), hold);
+        s.shell.on_timer(at(5_100));
+        s.shell.on_key(Key::Power, false, at(5_200));
+        assert_eq!(offs(&s), hold, "once per hold");
+        s.t += 6_000;
+    }
+}
+
 #[test]
 fn the_chosen_view_while_moving() {
     for (view, video, bg) in [

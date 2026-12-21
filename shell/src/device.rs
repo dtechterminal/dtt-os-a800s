@@ -292,14 +292,22 @@ pub fn find_input(name: &str) -> Option<PathBuf> {
 /// and value. Kernel 4.9 has no 64-bit-time variant for 32-bit user space.
 pub const EVENT_SIZE: usize = 2 * std::mem::size_of::<libc::c_long>() + 8;
 
-/// Splits raw evdev bytes into `(type, code, value)`.
-pub fn parse_events(buf: &[u8]) -> Vec<(u16, u16, i32)> {
-    let t = 2 * std::mem::size_of::<libc::c_long>();
+/// Splits raw evdev bytes into `(time in ms, type, code, value)`. The time is on the clock the
+/// device was told to use ([`monotonic_events`]), wall time by default.
+pub fn parse_events(buf: &[u8]) -> Vec<(u64, u16, u16, i32)> {
+    const LONG: usize = std::mem::size_of::<libc::c_long>();
+    let t = 2 * LONG;
     buf.as_chunks::<EVENT_SIZE>()
         .0
         .iter()
         .map(|e| {
+            let [s, us] = [0, LONG].map(|i| {
+                let mut b = [0; LONG];
+                b.copy_from_slice(&e[i..i + LONG]);
+                libc::c_long::from_ne_bytes(b) as u64
+            });
             (
+                s.wrapping_mul(1000).wrapping_add(us / 1000),
                 u16::from_ne_bytes([e[t], e[t + 1]]),
                 u16::from_ne_bytes([e[t + 2], e[t + 3]]),
                 i32::from_ne_bytes([e[t + 4], e[t + 5], e[t + 6], e[t + 7]]),
@@ -309,6 +317,26 @@ pub fn parse_events(buf: &[u8]) -> Vec<(u16, u16, i32)> {
 }
 
 const EV_KEY: u16 = 1;
+/// `_IOW('E', 0xa0, int)`: the clock an evdev descriptor stamps its events with.
+const EVIOCSCLOCKID: u64 = 0x4004_45a0;
+
+/// Has the kernel stamp this descriptor's events with CLOCK_MONOTONIC ([`mono_ms`]); wall time,
+/// the default, jumps when a phone or the GPS sets the clock. Whether it did.
+fn monotonic_events(keys: &File) -> bool {
+    let mut clock: libc::c_int = libc::CLOCK_MONOTONIC as _;
+    ioctl(keys.as_raw_fd(), EVIOCSCLOCKID, &mut clock).is_ok()
+}
+
+/// CLOCK_MONOTONIC, milliseconds; [`Instant`] does not give its value.
+fn mono_ms() -> u64 {
+    // SAFETY: a zeroed timespec for clock_gettime to fill.
+    let t = unsafe {
+        let mut t: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t);
+        t
+    };
+    t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+}
 
 /// `shell probe-keys`: prints every key event so the owner can map the buttons (Phase 0).
 pub fn probe_keys(name: &str) -> io::Result<()> {
@@ -322,7 +350,7 @@ pub fn probe_keys(name: &str) -> io::Result<()> {
     let mut buf = vec![0u8; EVENT_SIZE * 16];
     loop {
         let n = f.read(&mut buf)?;
-        for (ty, code, value) in parse_events(&buf[..n]) {
+        for (_, ty, code, value) in parse_events(&buf[..n]) {
             if ty == EV_KEY {
                 let what = match value {
                     0 => "up",
@@ -510,26 +538,42 @@ pub struct UnixCtl {
 
 /// Sends one line and reads one JSON line back (2 s timeout).
 pub fn request(path: &Path, cmd: &str) -> io::Result<Value> {
+    request_within(path, cmd, Duration::from_secs(2))
+}
+
+fn request_within(path: &Path, cmd: &str, timeout: Duration) -> io::Result<Value> {
     let mut s = UnixStream::connect(path)?;
-    s.set_read_timeout(Some(Duration::from_secs(2)))?;
-    s.set_write_timeout(Some(Duration::from_secs(2)))?;
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))?;
     s.write_all(format!("{cmd}\n").as_bytes())?;
     let mut line = String::new();
     BufReader::new(s).take(64 * 1024).read_line(&mut line)?;
     serde_json::from_str(&line).map_err(io::Error::other)
 }
 
-impl Ctl for UnixCtl {
-    fn send(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
-        let p = match to {
+impl UnixCtl {
+    fn path(&self, to: Service) -> &Path {
+        match to {
             Service::Camweb => &self.camweb,
             Service::Recorderd => &self.recorderd,
             Service::Powerd => &self.powerd,
             Service::Netd => &self.netd,
             Service::Perfd => &self.perfd,
             Service::Supervisor => &self.supervisor,
-        };
-        request(p, cmd)
+        }
+    }
+}
+
+/// How long [`Ctl::ask`] waits.
+const ASK_TIMEOUT: Duration = Duration::from_millis(300);
+
+impl Ctl for UnixCtl {
+    fn send(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
+        request(self.path(to), cmd)
+    }
+
+    fn ask(&mut self, to: Service, cmd: &str) -> io::Result<Value> {
+        request_within(self.path(to), cmd, ASK_TIMEOUT)
     }
 }
 
@@ -790,6 +834,7 @@ fn file_stamp(p: &Path) -> Option<(SystemTime, u64, u64)> {
 /// The camera main loop: one thread, `poll(2)` on keys and feeds, timers from the controller.
 pub fn run(cfg: Config) -> io::Result<()> {
     let start = Instant::now();
+    let start_mono = mono_ms();
     let settings = Settings::load(&cfg.settings);
     let keymap = settings.keymap.clone();
     let backlight = settings.backlight.clone().map(PathBuf::from);
@@ -808,7 +853,8 @@ pub fn run(cfg: Config) -> io::Result<()> {
         settings,
         Some(cfg.settings.clone()),
     );
-    let mut keys: Option<File> = None;
+    // The key device, and whether its events carry the time `start_mono` is on.
+    let mut keys: Option<(File, bool)> = None;
     let mut keys_retry = Instant::now();
     let mut feeds: Vec<Feed> = [&cfg.powerd, &cfg.recorderd, &cfg.netd, &cfg.speedcam]
         .into_iter()
@@ -845,13 +891,17 @@ pub fn run(cfg: Config) -> io::Result<()> {
                     .custom_flags_nonblock()
                     .open(p)
                     .ok()
+                    .map(|f| {
+                        let timed = monotonic_events(&f);
+                        (f, timed)
+                    })
             });
         }
         for f in feeds.iter_mut() {
             f.poll_connect();
         }
         let mut fds: Vec<libc::pollfd> = Vec::new();
-        if let Some(k) = &keys {
+        if let Some((k, _)) = &keys {
             fds.push(libc::pollfd {
                 fd: k.as_raw_fd(),
                 events: libc::POLLIN,
@@ -885,16 +935,22 @@ pub fn run(cfg: Config) -> io::Result<()> {
             }
         }
         let t = now(start);
-        if let Some(k) = keys.as_mut() {
+        if let Some((k, timed)) = keys.as_mut() {
             match k.read(&mut evbuf) {
                 Ok(0) => keys = None,
                 Ok(n) => {
-                    for (ty, code, value) in parse_events(&evbuf[..n]) {
+                    for (ms, ty, code, value) in parse_events(&evbuf[..n]) {
                         if ty != EV_KEY || value == 2 {
                             continue;
                         }
                         if let Some((_, key)) = keymap.iter().find(|(c, _)| *c == code) {
-                            shell.on_key(*key, value == 1, t);
+                            // When it happened: this loop may have been waiting for a reply.
+                            let at = if *timed {
+                                ms.saturating_sub(start_mono)
+                            } else {
+                                t.mono_ms
+                            };
+                            shell.on_key_at(*key, value == 1, at, t);
                         }
                     }
                 }
@@ -968,13 +1024,16 @@ mod tests {
     #[test]
     fn parses_input_events() {
         let mut raw = vec![0u8; EVENT_SIZE * 2];
-        let t = 2 * std::mem::size_of::<libc::c_long>();
+        let l = std::mem::size_of::<libc::c_long>();
+        let t = 2 * l;
+        raw[..l].copy_from_slice(&(61 as libc::c_long).to_ne_bytes());
+        raw[l..t].copy_from_slice(&(250_900 as libc::c_long).to_ne_bytes());
         raw[t..t + 2].copy_from_slice(&1u16.to_ne_bytes());
         raw[t + 2..t + 4].copy_from_slice(&60u16.to_ne_bytes());
         raw[t + 4..t + 8].copy_from_slice(&1i32.to_ne_bytes());
         let ev = parse_events(&raw);
-        assert_eq!(ev[0], (1, 60, 1));
-        assert_eq!(ev[1], (0, 0, 0));
+        assert_eq!(ev[0], (61_250, 1, 60, 1));
+        assert_eq!(ev[1], (0, 0, 0, 0));
         assert_eq!(map_key(&Settings::default().keymap, 103), Some(Key::K2));
         // The camera's buttons, left to right, then power (docs/CAMERA-ISSUES.md U3).
         let km = Settings::default().keymap;
@@ -1011,6 +1070,32 @@ mod tests {
         let v = request(&p, "clients").unwrap();
         assert_eq!(v["ok"], true);
         th.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A busy recorder costs a question that can wait 300 ms, not the 2 s of a command.
+    #[test]
+    fn ask_gives_up_early() {
+        let dir = std::env::temp_dir().join(format!("shell-ask-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("r.sock");
+        let _ = std::fs::remove_file(&p);
+        let _silent = std::os::unix::net::UnixListener::bind(&p).unwrap();
+        let mut ctl = UnixCtl {
+            camweb: p.clone(),
+            recorderd: p.clone(),
+            powerd: p.clone(),
+            netd: p.clone(),
+            perfd: p.clone(),
+            supervisor: p.clone(),
+        };
+        let t = Instant::now();
+        assert!(ctl.ask(Service::Recorderd, "video front").is_err());
+        let took = t.elapsed();
+        assert!(
+            took >= ASK_TIMEOUT && took < Duration::from_millis(1500),
+            "{took:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
