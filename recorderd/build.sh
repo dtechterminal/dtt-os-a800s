@@ -3,7 +3,12 @@
 # Linux 4.9.84).
 #
 #   ./build.sh            the camera binary: feature `sigmastar`, dynamic glibc 2.30
+#   ./build.sh --no-default-features
+#                         the same without the bench subcommands (feature `lab`): what
+#                         os/build.sh puts in every image without lab access
 #   ./build.sh --musl     a static musl binary without cameras (build check, as camweb)
+#
+# Other arguments go to cargo as they are.
 #
 # The SigmaStar backend dlopens the camera's own MI libraries (/customer/.vendor/lib), which
 # are glibc 2.30 armhf; a static musl binary cannot load them. So the camera binary links

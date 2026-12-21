@@ -106,6 +106,10 @@ const RECENT_ROWS: usize = 3500;
 /// halves the kept rate, so a long session at 20 Hz ends up at the 10 Hz density).
 const SESSION_ROWS: usize = 18_000;
 
+/// A lap session in which the line has not been crossed for this long has been forgotten: longer
+/// than any lap or pit stop, and short enough to bound the lap's tables (36,000 fixes at 10 Hz).
+const LAP_IDLE_S: f64 = 3600.0;
+
 /// The GPS speed's standard deviation factor for a fix `dt` after the one before: √(0.1 / dt)
 /// below 100 ms, so the information a second stays that of 10 Hz; 1 otherwise.
 pub fn fast_fix_scale(dt: Option<f64>) -> f64 {
@@ -175,6 +179,8 @@ pub struct Engine {
     session: Vec<Row>,
     session_stride: usize,
     session_skip: usize,
+    /// The latest line crossing [`Engine::lap_forgotten`] saw and the monotonic time it did.
+    lap_seen: Option<(Option<f64>, f64)>,
     recent: VecDeque<Row>,
     local_offs: VecDeque<i64>,
     fusion: Fusion,
@@ -213,6 +219,7 @@ impl Engine {
             session: Vec::new(),
             session_stride: 1,
             session_skip: 0,
+            lap_seen: None,
             recent: VecDeque::new(),
             local_offs: VecDeque::new(),
             fusion: Fusion::new(),
@@ -374,7 +381,34 @@ impl Engine {
         self.session.clear();
         self.session_stride = 1;
         self.session_skip = 0;
+        self.lap_seen = None;
         Ok(())
+    }
+
+    /// Whether the lap session has gone [`LAP_IDLE_S`] without a line crossing, before the
+    /// first one or since the last; the caller then stops it. Asked every second with the
+    /// monotonic time, so it also ends a session without GPS. The save after the last lap is
+    /// the better one (the drive since has thinned these rows). For when that one failed, what
+    /// was driven after the last lap is dropped: it can be the whole way home.
+    pub fn lap_forgotten(&mut self, mono: f64) -> bool {
+        let Some(t) = &self.lap else {
+            return false;
+        };
+        let cross = t.last_cross();
+        let since = match self.lap_seen {
+            Some((c, since)) if c == cross => since,
+            _ => {
+                self.lap_seen = Some((cross, mono));
+                mono
+            }
+        };
+        if mono - since < LAP_IDLE_S {
+            return false;
+        }
+        if let Some(c) = cross {
+            self.session.retain(|r| r.t <= c + lap::MAX_SEGMENT_S);
+        }
+        true
     }
 
     /// Stops the lap session; returns it for saving when it has a lap.
@@ -607,6 +641,23 @@ impl Engine {
         out
     }
 
+    /// No GPS lines for a while (the mux is gone, the UART went quiet): what the last fix said
+    /// no longer holds. The section shows no fix, a start line can not be set at the old
+    /// position, and an armed test waits for GPS again. A running test and a lap session go on
+    /// as they are. Again before the next fix it does nothing.
+    pub fn gps_lost(&mut self) {
+        if self.last_fix.take().is_none() {
+            return;
+        }
+        self.last_pt = None;
+        self.moving_heading = None;
+        self.times.clear();
+        self.gps_g.clear();
+        if let Some(r) = self.run.as_mut() {
+            r.gps_lost();
+        }
+    }
+
     /// An accelerometer sample (g, chip axes) read at monotonic time `mono`. Returns the fused
     /// sample once the vehicle axis is learned and GPS has anchored the filter.
     pub fn on_accel(&mut self, a: [f64; 3], mono: f64) -> Option<FusedPt> {
@@ -814,8 +865,9 @@ impl Engine {
             .collect();
         let s = &self.setup;
         let decel = s.kind == kind::DECEL;
-        let refined = if (decel && o.t_launch.is_some()) || s.end_distance_m.is_some() {
-            // An accelerometer-triggered start is already a sample time; refine the end only.
+        let refined = if (decel && s.trigger() == "accel") || s.end_distance_m.is_some() {
+            // An accelerometer-triggered start is a sample time already, at whatever speed the
+            // car had: not re-timed at all, or the start would move to the nominal speed.
             // Distance tests end on distance, which fusion does not improve (no better position).
             None
         } else {
@@ -950,27 +1002,49 @@ fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
+/// The distance from `t0` to every row, negative before it: what [`kin::distance`] gives for
+/// that stretch, for all rows in one pass. A lap session has up to [`SESSION_ROWS`] rows, and
+/// adding up the trace again for each of them took seconds of a camera core.
+fn distances(rows: &[Row], t0: f64) -> Vec<f64> {
+    let mut out = Vec::with_capacity(rows.len());
+    // The distance covered up to the row, and up to `t0` (clamped to the ends of the trace).
+    let (mut sum, mut at_t0) = (0.0, 0.0);
+    let mut prev: Option<&Row> = None;
+    for r in rows {
+        if let Some(a) = prev
+            && r.t > a.t
+        {
+            let dt = r.t - a.t;
+            if t0 > a.t {
+                let x = t0.min(r.t) - a.t;
+                let v = a.speed_mps + (r.speed_mps - a.speed_mps) * x / dt;
+                at_t0 = sum + (a.speed_mps + v) / 2.0 * x;
+            }
+            sum += (a.speed_mps + r.speed_mps) / 2.0 * dt;
+        }
+        out.push(sum);
+        prev = Some(r);
+    }
+    for d in &mut out {
+        *d -= at_t0;
+    }
+    out
+}
+
 /// The trace of a saved result, relative to `t0`, at most `max` points (evenly downsampled).
 pub fn trace(rows: &[Row], t0: f64, max: usize) -> Vec<TracePoint> {
-    let pts: Vec<Pt> = rows.iter().map(Row::pt).collect();
     let all: Vec<TracePoint> = rows
         .iter()
-        .map(|r| {
-            let d = if r.t >= t0 {
-                kin::distance(&pts, t0, r.t)
-            } else {
-                -kin::distance(&pts, r.t, t0)
-            };
-            TracePoint {
-                t_s: round3(r.t - t0),
-                speed_mps: round3(r.speed_mps),
-                distance_m: round2(d),
-                lat: r.lat,
-                lon: r.lon,
-                heading_deg: r.heading_deg,
-                g_long: r.g_long.map(round3),
-                alt_m: r.alt_m.map(round2),
-            }
+        .zip(distances(rows, t0))
+        .map(|(r, d)| TracePoint {
+            t_s: round3(r.t - t0),
+            speed_mps: round3(r.speed_mps),
+            distance_m: round2(d),
+            lat: r.lat,
+            lon: r.lon,
+            heading_deg: r.heading_deg,
+            g_long: r.g_long.map(round3),
+            alt_m: r.alt_m.map(round2),
         })
         .collect();
     dtt_core::media::downsample(&all, max)
@@ -981,10 +1055,11 @@ pub fn lap_reference(detail: &ResultDetail, rows: &[Row], n: u32) -> Option<Refe
     let lap = detail.laps_list.iter().find(|l| l.n == n)?;
     let t0 = parse_time(&lap.started_at)?;
     let t1 = t0 + lap.time_s;
-    let pts: Vec<Pt> = rows.iter().map(Row::pt).collect();
     let mut table = vec![(0.0, 0.0)];
-    for r in rows.iter().filter(|r| r.t > t0 && r.t < t1) {
-        table.push((kin::distance(&pts, t0, r.t), r.t - t0));
+    for (r, d) in rows.iter().zip(distances(rows, t0)) {
+        if r.t > t0 && r.t < t1 {
+            table.push((d, r.t - t0));
+        }
     }
     table.push((lap.distance_m, lap.time_s));
     Some(Reference {
@@ -1119,6 +1194,74 @@ mod tests {
         assert_eq!(live.g_source.as_deref(), Some("gps"));
     }
 
+    /// A row every 100 ms with a wandering speed and one gap.
+    fn long_rows(n: usize) -> Vec<Row> {
+        (0..n)
+            .map(|i| Row {
+                t: T0 + i as f64 * 0.1 + if i > n / 2 { 1.7 } else { 0.0 },
+                valid: true,
+                speed_mps: 25.0 + 20.0 * (i as f64 * 0.013).sin(),
+                ..Row::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn distances_agree_with_the_integral() {
+        let rows = long_rows(200);
+        let pts: Vec<Pt> = rows.iter().map(Row::pt).collect();
+        // Between two rows, on a row, inside the gap, before the first and after the last.
+        for t0 in [4.237, 5.0, 11.0, -3.0, 900.0].map(|t| T0 + t) {
+            for (r, d) in rows.iter().zip(distances(&rows, t0)) {
+                let want = if r.t >= t0 {
+                    kin::distance(&pts, t0, r.t)
+                } else {
+                    -kin::distance(&pts, r.t, t0)
+                };
+                assert!(
+                    (d - want).abs() < 1e-6,
+                    "t0 {t0} row {}: {d} vs {want}",
+                    r.t
+                );
+            }
+        }
+        // Two rows with the same time add nothing.
+        let mut twice = rows.clone();
+        twice.insert(50, rows[50]);
+        assert_eq!(distances(&twice, T0)[199], distances(&rows, T0)[198]);
+        assert!(distances(&[], T0).is_empty());
+    }
+
+    /// A full lap session (30 min at 10 Hz) is one pass: added up again for every row it is
+    /// 324 million segments, tens of seconds in this build.
+    #[test]
+    fn a_long_session_is_traced_in_one_pass() {
+        let rows = long_rows(SESSION_ROWS);
+        let started = std::time::Instant::now();
+        let tr = trace(&rows, T0 + 100.05, usize::MAX);
+        let lap = Lap {
+            n: 1,
+            time_s: 1600.0,
+            distance_m: 40_000.0,
+            max_speed_mps: 45.0,
+            min_speed_mps: 5.0,
+            quality: "good".into(),
+            started_at: fmt_time(T0 + 100.05),
+        };
+        let detail = ResultDetail {
+            laps_list: vec![lap],
+            ..Default::default()
+        };
+        let r = lap_reference(&detail, &rows, 1).unwrap();
+        assert!(started.elapsed().as_secs_f64() < 1.0);
+        assert_eq!(tr.len(), SESSION_ROWS);
+        // The table counts from the lap's start, as the trace does.
+        let p = &tr[1001];
+        let q = r.table[1];
+        assert!((q.0 - p.distance_m).abs() < 0.01 && (q.1 - p.t_s).abs() < 0.001);
+        assert!(r.table.windows(2).all(|w| w[1].1 > w[0].1));
+    }
+
     #[test]
     fn a_test_at_twenty_hz() {
         // The high-rate profile: fixes every 50 ms. Same timing, "good", and the test window
@@ -1210,6 +1353,121 @@ mod tests {
         assert_eq!(e.section().lap.unwrap().state.as_deref(), Some("waiting"));
     }
 
+    /// Drives over a line across the road every 60 s, `laps` times, then away for ever; one
+    /// fix a second. Returns the engine and the time.
+    fn lap_session(laps: usize) -> (Engine, f64) {
+        let mut e = Engine::new(None);
+        e.set_line(LapLine {
+            lat: 52.0,
+            lon: 13.0,
+            heading_deg: 90.0,
+            width_m: 30.0,
+        })
+        .unwrap();
+        e.lap_start().unwrap();
+        let mut t = T0;
+        for _ in 0..=laps {
+            // 30 s towards the line and 30 s past it at 10 m/s, starting again from the far
+            // side: only the way over it matters here.
+            for i in 0..60 {
+                let mut f = fix(t, 10.0);
+                f.lon = Some(13.0 + (f64::from(i) - 29.5) * 1.5e-4);
+                e.on_fix(&f, t - T0, None);
+                assert!(!e.lap_forgotten(t - T0));
+                t += 1.0;
+            }
+        }
+        (e, t)
+    }
+
+    #[test]
+    fn a_forgotten_lap_session_ends_with_its_laps() {
+        let (mut e, start) = lap_session(3);
+        assert_eq!(e.section().lap.unwrap().laps, Some(3));
+        let crossed = e.lap.as_ref().unwrap().last_cross().unwrap();
+        // Driving on without crossing the line.
+        let mut t = start;
+        while !e.lap_forgotten(t - T0) {
+            let mut f = fix(t, 25.0);
+            f.lon = Some(13.1);
+            e.on_fix(&f, t - T0, None);
+            t += 1.0;
+            assert!(t < start + 2.0 * LAP_IDLE_S, "never ended");
+        }
+        assert!(t - crossed >= LAP_IDLE_S && t - crossed < LAP_IDLE_S + 5.0);
+        let s = e.lap_stop().unwrap();
+        assert!(!s.session_open);
+        assert_eq!(s.detail.laps_list.len(), 3);
+        // Up to the end of the last lap, not the hour after it.
+        assert!(s.rows.last().unwrap().t <= crossed + lap::MAX_SEGMENT_S);
+        assert!(s.rows.len() > 150);
+        assert!(!e.wants_sensors());
+    }
+
+    /// A session whose line is never crossed holds the sensors too, and ends the same way,
+    /// also without any fix. A new session starts a new hour.
+    #[test]
+    fn a_session_that_never_crossed_the_line_ends() {
+        let (mut e, _) = lap_session(0);
+        e.lap_stop();
+        for start in [100.0, 9000.0] {
+            e.lap_start().unwrap();
+            assert!(!e.lap_forgotten(start));
+            assert!(!e.lap_forgotten(start + LAP_IDLE_S - 1.0));
+            assert!(e.lap_forgotten(start + LAP_IDLE_S));
+            assert_eq!(e.lap_stop(), None);
+            assert!(!e.lap_forgotten(start + 2.0 * LAP_IDLE_S));
+        }
+    }
+
+    #[test]
+    fn lost_gps_leaves_nothing_of_the_last_fix() {
+        let mut e = Engine::new(None);
+        e.set_active(true);
+        e.arm(None).unwrap();
+        for i in 0..20 {
+            e.on_fix(&fix(T0 + f64::from(i) * 0.1, 0.0), f64::from(i) * 0.1, None);
+        }
+        e.on_fix(&fix(T0 + 2.0, 0.2), 2.0, None);
+        assert_eq!(e.section().state.as_deref(), Some("armed"));
+        let g = e.section().gps.unwrap();
+        assert_eq!(g.quality.as_deref(), Some("good"));
+        e.moving_heading = Some((T0 + 2.0, 90.0));
+        e.gps_lost();
+        let sec = e.section();
+        assert_eq!(sec.state.as_deref(), Some("waiting"));
+        assert_eq!(sec.waiting_for.as_deref(), Some("gps"));
+        let g = sec.gps.unwrap();
+        assert_eq!(g.rate_hz, Some(0.0));
+        assert_eq!(g.fix.as_deref(), Some("none"));
+        assert_eq!(g.quality.as_deref(), Some("none"));
+        assert_eq!(g.satellites, None);
+        assert_eq!(e.line_here(None).unwrap_err().code, "no_fix");
+        // Back: armed again once the car has stood for the usual time.
+        for i in 0..6 {
+            e.on_fix(&fix(T0 + 10.0 + f64::from(i) * 0.1, 0.0), 10.0, None);
+        }
+        assert_eq!(e.section().state.as_deref(), Some("armed"));
+        // A running test goes on through a short silence and is timed.
+        let mut saved = 0;
+        for i in 1..80 {
+            let (t, v) = (T0 + 10.5 + f64::from(i) * 0.1, f64::from(i) * 0.5);
+            let out = e.on_fix(&fix(t, v), t - T0, None);
+            saved += out.iter().filter(|o| matches!(o, Out::Save(_))).count();
+            if i == 30 {
+                e.gps_lost();
+                assert_eq!(e.section().state.as_deref(), Some("running"));
+            }
+        }
+        assert_eq!(saved, 1);
+        // So does a lap session.
+        e.cancel();
+        e.line_here(None).unwrap();
+        e.lap_start().unwrap();
+        e.gps_lost();
+        assert_eq!(e.section().lap.unwrap().state.as_deref(), Some("waiting"));
+    }
+
     #[test]
     fn presets_resolve_and_custom_is_checked() {
         let mut e = Engine::new(None);
@@ -1240,6 +1498,110 @@ mod tests {
             end_distance_m: None,
         });
         assert_eq!(bad.unwrap_err().code, "invalid_value");
+    }
+
+    /// Two stops from `v_top` at `b` m/s² (the first teaches the forward axis), 10 Hz fixes
+    /// and 32 Hz samples without noise, both shifted by a phase; the result of `setup`, armed
+    /// before the second stop, and when that stop began.
+    fn braking(
+        setup: &TestSetup,
+        v_top: f64,
+        b: f64,
+        gps_phase: f64,
+        acc_phase: f64,
+    ) -> (ResultSummary, f64) {
+        // Still for 5 s, 4 m/s² up to v_top, 5 s at speed, the stop; then the same again.
+        let cycle = 5.0 + v_top / 4.0 + 5.0 + v_top / b;
+        let brake_at = cycle - v_top / b;
+        let truth = |t: f64| -> (f64, f64) {
+            let r = if t >= 2.0 * cycle { 0.0 } else { t % cycle };
+            if r < 5.0 {
+                (0.0, 0.0)
+            } else if r < 5.0 + v_top / 4.0 {
+                ((r - 5.0) * 4.0, 4.0)
+            } else if r < brake_at {
+                (v_top, 0.0)
+            } else {
+                ((cycle - r) * b, -b)
+            }
+        };
+        let cfg = accel::ChipConfig::decode(0xc1, 0x00, 0x04).unwrap();
+        let mut e = Engine::new(Some(cfg));
+        e.set_active(true);
+        let (mut next_fix, mut next_acc) = (gps_phase, acc_phase);
+        let mut armed = false;
+        while next_fix < 2.0 * cycle + 3.0 {
+            if next_acc <= next_fix {
+                let g = truth(next_acc).1 / dtt_core::performance::G;
+                e.on_accel([g, 0.17, -0.985], next_acc);
+                next_acc += 1.0 / 32.0;
+                continue;
+            }
+            if !armed && next_fix > cycle + 1.0 {
+                assert!(e.model.axis_learned());
+                e.arm(Some(setup.clone())).unwrap();
+                armed = true;
+            }
+            for o in e.on_fix(&fix(T0 + next_fix, truth(next_fix).0), next_fix, None) {
+                if let Out::Save(s) = o {
+                    return (s.detail.summary, T0 + cycle + brake_at);
+                }
+            }
+            next_fix += 0.1;
+        }
+        panic!("no result at {v_top} m/s, {b} m/s², phases {gps_phase} and {acc_phase}");
+    }
+
+    /// Every combination of three decelerations and the phases of the two clocks.
+    fn braking_cases() -> impl Iterator<Item = (f64, f64, f64)> {
+        [6.0, 8.0, 9.5].into_iter().flat_map(|b| {
+            (0..5).flat_map(move |g| {
+                (0..6).map(move |a| (b, f64::from(g) * 0.02, f64::from(a) / 32.0 / 6.0))
+            })
+        })
+    }
+
+    /// The fused stop ends where the car stands: the extrapolation from 0.15 m/s to 0 uses the
+    /// deceleration measured before that crossing, not the sample after it, where the car
+    /// may stand already (that added up to 0.3 s).
+    #[test]
+    fn a_fused_stop_is_not_timed_too_long() {
+        let setup = preset_setup("100_0_kmh").unwrap();
+        let mut fused = 0;
+        for (b, g, a) in braking_cases() {
+            let (s, _) = braking(&setup, 32.0, b, g, a);
+            let want = 100.0 / 3.6 / b;
+            assert!(
+                (s.time_s.unwrap() - want).abs() < 0.01,
+                "{b} m/s², phases {g} and {a}: {s:?}, want {want}"
+            );
+            fused += u32::from(s.timing.as_deref() == Some("fused"));
+        }
+        assert!(fused > 10, "{fused} stops were timed on the fused trace");
+    }
+
+    /// A stop that started at the accelerometer's trigger, above the nominal speed, keeps
+    /// that start, its time and its distance: the fused trace never moves the start to the
+    /// crossing of the nominal speed.
+    #[test]
+    fn an_accelerometer_triggered_stop_keeps_its_start() {
+        let mut setup = preset_setup("100_0_kmh").unwrap();
+        setup.trigger = Some("accel".into());
+        let v = 30.0; // 108 km/h
+        for (b, g, a) in braking_cases() {
+            let (s, start) = braking(&setup, v, b, g, a);
+            assert_eq!(s.timing.as_deref(), Some("gps"), "{s:?}");
+            // The first sample of the braking, at most one sample period after its start.
+            let late = parse_time(&s.started_at).unwrap() - start;
+            assert!((-0.002..0.034).contains(&late), "{late}: {s:?}");
+            // Linear speed between 10 Hz fixes rounds the start of the braking off a little.
+            let want = v * v / 2.0 / b;
+            let d = s.distance_m.unwrap();
+            assert!(
+                d <= want + 0.5 && d > want - 1.5,
+                "{d} m, want {want}: {s:?}"
+            );
+        }
     }
 
     #[test]

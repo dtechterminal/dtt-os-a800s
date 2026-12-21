@@ -12,7 +12,9 @@
 //!   `latitude`, `longitude`, `coordinates`, …, also `home_lat` and `lat_e7`) become `[gps]`.
 //!   Any other pair of decimal numbers that reads as a coordinate (degrees with at least three
 //!   decimals after a comma, four after a space, or NMEA `ddmm.mmmm`) becomes `[gps],[gps]`.
-//!   Fewer decimals than that is a kilometre or more: rounded away already.
+//!   Fewer decimals than that is a kilometre or more: rounded away already. The speed-camera
+//!   id in speedcamd's older `passed camera ID (closest N m)` lines becomes `[gps]` too: the
+//!   published list turns it into a position.
 //! - **Secrets.** Values of keys that name a secret (`passphrase`, `password`, `psk`, `secret`,
 //!   `token`, `hmac`, `*_key`, `cookie`, `session`, `signature`, …) become `[redacted]`; PEM
 //!   private-key blocks become `[private key]`; and every *known* secret the caller passes in
@@ -480,7 +482,8 @@ fn is_placeholder(v: &str) -> bool {
 
 /// The per-line rules, in order. Each works on ASCII boundaries only, so UTF-8 stays intact.
 fn line_rules(line: &str) -> String {
-    let s = key_values(line);
+    let s = passed_camera(line);
+    let s = key_values(&s);
     let s = gps_log_line(&s);
     let s = nmea(&s);
     let s = emails(&s);
@@ -488,6 +491,19 @@ fn line_rules(line: &str) -> String {
     let s = coordinate_pairs(&s);
     let s = phones(&s);
     imeis(&s)
+}
+
+/// `passed camera ID (closest N m)`, logged by speedcamd until December 2026: the id (free
+/// text, so everything up to the last ` (closest`) becomes `[gps]`.
+fn passed_camera(line: &str) -> String {
+    const BEFORE: &str = "passed camera ";
+    if let Some(i) = line.find(BEFORE) {
+        let (head, rest) = line.split_at(i + BEFORE.len());
+        if let Some(j) = rest.rfind(" (closest") {
+            return [head, GPS, &rest[j..]].concat();
+        }
+    }
+    line.to_owned()
 }
 
 /// PEM blocks whose label says PRIVATE KEY, through their END line (or the end of the text).
@@ -1009,6 +1025,32 @@ mod tests {
         let out = redact_text(s);
         assert_eq!(redact_text(&out), out, "not idempotent for {s:?}");
         out
+    }
+
+    /// The ids of a published list are places: older speedcamd lines lose them, whatever the
+    /// list's ids look like. Today's line has none and stays whole.
+    #[test]
+    fn passed_speed_cameras_lose_their_id() {
+        for id in [
+            "3f9c0a77d1e24b58",
+            "osm_node/123456789",
+            "#17",
+            "A 100, km 12 (closest exit)",
+            "Straße 5",
+        ] {
+            assert_eq!(
+                r(&format!(
+                    "  4521.250 speedcamd: speedcamd: passed camera {id} (closest 12 m)"
+                )),
+                "  4521.250 speedcamd: speedcamd: passed camera [gps] (closest 12 m)"
+            );
+        }
+        for keep in [
+            "speedcamd: passed a speed_fixed camera (closest 12 m)",
+            "I passed camera shops all day",
+        ] {
+            assert_eq!(r(keep), keep);
+        }
     }
 
     #[test]

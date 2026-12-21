@@ -227,7 +227,10 @@ pub fn refine(
     };
     let from_still = |up: bool, t: f64| -> Option<f64> {
         let c = near(0.15, up, t)?;
+        // The sample that moves: after the crossing for a launch, before it for a stop (the
+        // one after it may already stand, with no deceleration left to extrapolate).
         let i = f.iter().position(|q| q.t >= c)?;
+        let i = if up { i } else { i.saturating_sub(1) };
         let a = (f[i].g_long * dtt_core::performance::G).abs().max(0.5);
         Some(if up { c - 0.15 / a } else { c + 0.15 / a })
     };

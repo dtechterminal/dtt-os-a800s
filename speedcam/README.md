@@ -82,7 +82,9 @@ Source: `src/engine.rs` (pure, tested with synthetic tracks), `src/index.rs`, `s
   above, in the same direction, is announced. Asking for a bearing in the list is the main defence;
   the alternative (map matching) needs a road map on the camera.
 - **Bends.** A camera more than 30° off the course (a sharp bend before it) is picked up only once
-  the road straightens or within 60 m. The debounce (two fixes) costs 0.5–1 s at cardv's 2 Hz.
+  the road straightens or within 60 m. The debounce (two fixes) costs 0.5–1 s:
+  the engine gets a fix every 0.4 to 0.5 s, also while another client makes the chip send 10 Hz
+  (recorderd does).
 - **Jitter.** A fix jumping sideways can drop a camera for a fix; three misses are needed to forget
   it, and a said callout is never repeated in the same pass.
 
@@ -223,8 +225,9 @@ because the speaker is off).
 
 **Log.** One stderr line when a list, voice pack or setting is loaded, one per announcement
 (`say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (-20 dB)`, or `screen only
-(speaker off)`) and one per camera passed after an announcement (with its id), plus the first
-failure of each kind. Nothing goes to the activity log (`/data/activity.jsonl`): that is
+(speaker off)`) and one per camera passed after an announcement (its type and the closest
+distance; never its id or place in the list, which is public and would show the route in a
+problem report), plus the first failure of each kind. Nothing goes to the activity log (`/data/activity.jsonl`): that is
 recorderd's signed evidence log, and an alert is not evidence of anything recorded. Nothing goes
 to the card.
 
@@ -232,8 +235,8 @@ to the card.
 GPS connection, the GPS thread is parked, the voice pack is not loaded, and the main thread
 sleeps in `poll` until the 5 s file check or a feed client. With a list but no fix it is
 connected to the mux and the GPS thread reads its lines; the main thread is woken only by the
-first fix. While driving: one fix every 0.5 s (cardv's 2 Hz), a grid search and a few
-comparisons each.
+first fix. While driving: one fix every 0.4 to 0.5 s (2 Hz with cardv; of recorderd's
+10 Hz the GPS thread passes on every fourth), a grid search and a few comparisons each.
 
 **Memory.** 20 bytes a camera in memory (the ids stay on flash): 1.0 MB at the 50,000-camera
 limit, 25 KB for the 1,244 netbus.in cameras of today. Plus the voice pack while alerts are on
@@ -301,7 +304,7 @@ speedcamd: sim 26.5 s: say "speed_fixed ahead, in 350 m, limit 60" at 364 m, 100
 speedcamd: sim 32.5 s: say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (-33 dB)
 speedcamd: sim 37.0 s: say "100 m" at 111 m, 65 km/h, 1.8 s of speech: played (-33 dB)
 speedcamd: sim 42.5 s: say "10 m" at 18 m, 60 km/h, 0.8 s of speech: played (-33 dB)
-speedcamd: sim 44.5 s: passed camera #0 (closest 1 m)
+speedcamd: sim 44.5 s: passed a speed_fixed camera (closest 1 m)
 speedcamd: bench run done: 4 announcement(s) played
 ```
 

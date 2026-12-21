@@ -7,7 +7,10 @@
 //! ```
 //!
 //! A bundle is either the camera's (`GET /api/v1/diagnostics`: `manifest.json`, `logs/…`) or
-//! the app's report (`report.json`, `app/…`, the camera's files under `camera/`).
+//! the app's report (`report.json`, `issue.md`, `app/…`, the camera's files under `camera/`).
+//!
+//! Anyone can attach a zip to an issue, so nothing in one reaches the terminal as it is:
+//! control characters are printed as escapes ([`one_line`]).
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -55,10 +58,24 @@ fn main() -> ExitCode {
     match run() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("diagbundle: {e}");
+            eprintln!("diagbundle: {}", one_line(&e));
             ExitCode::FAILURE
         }
     }
+}
+
+/// Text from a bundle for one line of output: control characters (ESC, the C1 range, carriage
+/// return, a newline in a name or a value) as Rust escapes; tabs and all other text as it is.
+fn one_line(t: &str) -> String {
+    let mut o = String::with_capacity(t.len());
+    for c in t.chars() {
+        if c.is_control() && c != '\t' {
+            o.extend(c.escape_default());
+        } else {
+            o.push(c);
+        }
+    }
+    o
 }
 
 fn load(f: &str) -> Result<Vec<Entry>, String> {
@@ -87,7 +104,7 @@ fn unpack(f: &str, dir: &Path) -> Result<(), String> {
             std::fs::create_dir_all(parent).map_err(|x| format!("{}: {x}", parent.display()))?;
         }
         std::fs::write(&out, &e.data).map_err(|x| format!("{}: {x}", out.display()))?;
-        println!("{}", out.display());
+        println!("{}", one_line(&out.display().to_string()));
     }
     Ok(())
 }
@@ -143,7 +160,7 @@ fn interesting(l: &str) -> bool {
 pub fn summary(entries: &[Entry]) -> String {
     let mut o = String::new();
     let mut line = |t: String| {
-        o.push_str(&t);
+        o.push_str(&one_line(&t));
         o.push('\n');
     };
     if let Some(r) = json_of(entries, "report.json") {
@@ -153,28 +170,26 @@ pub fn summary(entries: &[Entry]) -> String {
             s(&r["created"])
         ));
         line(format!("  kind:        {}", s(&r["kind"])));
-        line(format!("  title:       {}", s(&r["title"])));
-        line(format!(
-            "  app:         {} {} ({}) {} {}",
-            s(&r["app"]["package"]),
-            s(&r["app"]["version_name"]),
-            s(&r["app"]["version_code"]),
-            s(&r["app"]["build_type"]),
-            s(&r["app"]["camera_backend"])
-        ));
-        line(format!(
-            "  phone:       {} {}, Android {} (SDK {})",
-            s(&r["device"]["manufacturer"]),
-            s(&r["device"]["model"]),
-            s(&r["device"]["android_release"]),
-            s(&r["device"]["sdk_int"])
-        ));
-        line(format!("  camera:      {}", s(&r["camera"])));
-        if let Some(d) = r["description"].as_str() {
-            line("  description:".into());
-            for l in d.lines() {
-                line(format!("    {l}"));
+        // Both are whatever label and value pairs the app wrote.
+        for part in ["app", "camera"] {
+            for (k, v) in r[part].as_object().into_iter().flatten() {
+                line(format!("  {part}: {k}: {}", s(v)));
             }
+        }
+        for n in r["notes"].as_array().into_iter().flatten() {
+            line(format!("  note:        {}", s(n)));
+        }
+        line(String::new());
+    }
+    // The title and the user's words, as far as the versions and the log excerpt.
+    if let Some(e) = entries.iter().find(|e| e.name == "issue.md") {
+        let t = text(e);
+        for l in t
+            .lines()
+            .take_while(|l| !matches!(*l, "### Versions" | "### Log excerpt"))
+            .filter(|l| !l.is_empty() && !l.starts_with("<!--"))
+        {
+            line(format!("  {l}"));
         }
         line(String::new());
     }
@@ -331,16 +346,16 @@ pub fn check(entries: &[Entry]) -> Vec<String> {
     let mut out = Vec::new();
     for e in entries {
         if e.name.ends_with(".zip") {
-            out.push(format!(
+            out.push(one_line(&format!(
                 "{}: a nested archive (unpack and check it too)",
                 e.name
-            ));
+            )));
             continue;
         }
         let t = text(e);
         for (i, l) in t.lines().enumerate() {
             if red.json_line(l) != normalized(l) {
-                out.push(format!("{}:{}: {}", e.name, i + 1, l));
+                out.push(one_line(&format!("{}:{}: {}", e.name, i + 1, l)));
             }
         }
     }
@@ -379,6 +394,66 @@ mod tests {
         assert!(out.contains("! "), "{out}");
         assert!(out.contains("netd exited: Code(1)"), "{out}");
         assert!(out.contains("note:        older boots left out"), "{out}");
+    }
+
+    /// A report of the app (`DiagReport.reportJson`, `IssueReport.markdown`) after the rules
+    /// it goes through before it is saved.
+    #[test]
+    fn summarises_an_app_report() {
+        let red = Redactor::new();
+        let report = r#"{"format":"dtt-diag-report-v1","kind":"camera","created":"2026-12-22T08:10:00Z","app":{"App":"1.4.0 (140) dtt.a800s release core","Phone":"Google Pixel 9","Model":"Google Pixel 9","Android":"16 (API 36)"},"camera":{"Camera release":"1.4.0 (12)","Recorder":"recorderd"},"files":["report.json","issue.md"],"notes":["camera: logs/boot-00001-00.log is larger than 4096 KiB, left out"]}"#;
+        let issue = "<!-- camera.yml -->\n# [camera] Card error after a reboot\n\n### What happened?\n\nThe card was full.\nThen it stopped.\n\n### Steps to reproduce\n\nStart the car.\n\n### Versions\n\n```text\nApp: 1.4.0\n```\n\n### Log excerpt\n\n```text\n[app] a line\n```\n";
+        let mut z = ZipWriter::new(1_797_758_130);
+        z.add("report.json", red.json_text(report).as_bytes());
+        z.add("issue.md", red.text(issue).as_bytes());
+        let out = summary(&bundle::read(&z.finish(), 1 << 20, 1 << 22).unwrap());
+        for want in [
+            "kind:        camera",
+            "app: App: 1.4.0 (140) dtt.a800s release core",
+            "app: Model: Google Pixel 9",
+            "app: Android: 16 (API 36)",
+            "camera: Camera release: 1.4.0 (12)",
+            "camera: Recorder: recorderd",
+            "note:        camera: logs/boot-00001-00.log is larger",
+            "# [camera] Card error after a reboot",
+            "The card was full.",
+            "Then it stopped.",
+            "Start the car.",
+        ] {
+            assert!(out.contains(want), "{want} missing in {out}");
+        }
+        assert!(!out.contains("[app] a line"), "{out}");
+        assert!(!out.contains(": -"), "{out}");
+    }
+
+    /// Whatever a bundle holds, no control character but newline and tab is printed, and a
+    /// value can not make a line of its own. Other text is left alone.
+    #[test]
+    fn a_hostile_bundle_prints_no_escapes() {
+        let evil = "\u{1b}]0;owned\u{7}\u{1b}[2K\u{1b}[1A\u{9b}31m\rfail 3c:28:6d:aa:bb:cc é 71 °C";
+        let json = serde_json::json!({
+            "format": evil, "kind": format!("app\n{evil}"), "created": evil,
+            "app": {evil: evil}, "camera": {"x": evil}, "notes": [evil, "a\nclean: faked"],
+            "time_valid": true, "uptime_s": evil,
+        })
+        .to_string();
+        let mut z = ZipWriter::new(1_797_758_130);
+        z.add("report.json", json.as_bytes());
+        z.add("manifest.json", json.as_bytes());
+        z.add("issue.md", format!("# {evil}\n{evil}\n").as_bytes());
+        z.add("app/app.log", format!("{evil}\n{evil}: x\n").as_bytes());
+        z.add("a\u{1b}[2K\nb.log", evil.as_bytes());
+        z.add("in\u{1b}[2K.zip", b"PK");
+        let entries = bundle::read(&z.finish(), 1 << 20, 1 << 22).unwrap();
+        let out = summary(&entries);
+        let leaks = check(&entries);
+        assert!(leaks.len() >= 3, "{leaks:?}");
+        for t in leaks.iter().map(String::as_str).chain(out.lines()) {
+            assert!(!t.contains(|c: char| c.is_control() && c != '\t'), "{t:?}");
+        }
+        assert!(!out.lines().any(|l| l.starts_with("clean")), "{out}");
+        assert!(out.contains("\\u{1b}]0;owned\\u{7}"), "{out}");
+        assert!(out.contains("é 71 °C"), "{out}");
     }
 
     #[test]

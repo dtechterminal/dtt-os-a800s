@@ -88,9 +88,13 @@ Which features would need it always on: telemetry sidecars (they cover a clip on
 - a test is armed or running;
 - a lap session is open.
 
-Otherwise the chip stays at 2 Hz and the accelerometer is read at 8 Hz, only for the sidecar's per-fix mean.
+Otherwise the chip stays at 2 Hz.
 
-**Accelerometer.** It is read at the chip's own output rate, 32 Hz with cardv's configuration. Duplicate samples are skipped. perfd never writes a chip register: cardv's G-sensor owns them.
+A lap session that nobody stops does not hold them for ever: 60 minutes without a crossing of the line, before the first one or since the last, end it. What was saved after its last lap stays exactly as it is, and `performance_result` is sent for it. Only when that save failed are the laps saved at the end, without what was driven after the last one.
+
+**Accelerometer.** It is read at the chip's own output rate, 32 Hz with cardv's configuration, for as long as perfd runs (also in the 120 s before an idle exit). Each read is due one period after the last one was due, and the loop sleeps until then. Duplicate samples are skipped. perfd never writes a chip register: cardv's G-sensor owns them.
+
+**No GPS.** After 2 s without a line from the mux the last fix no longer counts: the section shows no fix, an armed test waits for GPS, and a start line is refused with `no_fix`. A running test (which a 3 s gap ends) and a lap session are left alone.
 
 **Heat.** perfd subscribes to powerd for `thermal`:
 - From step 2, a watcher's hold no longer keeps the 10 Hz.

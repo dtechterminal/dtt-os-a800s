@@ -89,22 +89,26 @@ impl Store {
         atomic_write(&self.json(id), &json)
     }
 
-    /// One result with its fixes.
-    pub fn load(&self, id: &str) -> io::Result<(ResultDetail, f64, Vec<Row>)> {
+    fn stored(&self, id: &str) -> io::Result<Stored> {
         if !is_result_id(id) {
             return Err(io::ErrorKind::NotFound.into());
         }
-        let s: Stored =
-            serde_json::from_slice(&fs::read(self.json(id))?).map_err(io::Error::other)?;
+        serde_json::from_slice(&fs::read(self.json(id))?).map_err(io::Error::other)
+    }
+
+    /// One result with its fixes.
+    pub fn load(&self, id: &str) -> io::Result<(ResultDetail, f64, Vec<Row>)> {
+        let s = self.stored(id)?;
         let rows = fs::read_to_string(self.rows(id))
             .map(|t| read_rows(&t))
             .unwrap_or_default();
         Ok((s.detail, s.t0, rows))
     }
 
-    /// The summary of one result.
+    /// The summary of one result. The fixes stay on the card: a list of long lap sessions is
+    /// megabytes of them.
     pub fn summary(&self, id: &str) -> io::Result<ResultSummary> {
-        self.load(id).map(|(d, _, _)| d.summary)
+        self.stored(id).map(|s| s.detail.summary)
     }
 
     /// Newest first; `cursor` is the last id of the previous page.
@@ -282,6 +286,26 @@ mod tests {
         assert!(st.delete(&id).unwrap());
         assert!(!st.delete(&id).unwrap());
         assert!(st.load("../etc").is_err());
+        assert!(st.summary("../etc").is_err());
+        let _ = fs::remove_dir_all(&sd);
+    }
+
+    /// The rows files are not even opened for a list: here each is a FIFO nobody writes, and
+    /// opening one would wait for ever.
+    #[test]
+    fn a_list_reads_no_rows() {
+        let sd = tmp("fifo");
+        let st = Store::new(&sd);
+        let id = "20261218-090000-l";
+        st.save(&detail(id), 1.0, &[]).unwrap();
+        fs::remove_file(st.rows(id)).unwrap();
+        let p = std::ffi::CString::new(st.rows(id).into_os_string().into_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path, alive for the call.
+        assert_eq!(unsafe { libc::mkfifo(p.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send((st.list(50, None).items.len(), st.newest())));
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(got, Ok((1, Some(id.to_string()))));
         let _ = fs::remove_dir_all(&sd);
     }
 }

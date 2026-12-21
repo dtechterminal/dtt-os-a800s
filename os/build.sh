@@ -70,7 +70,12 @@ if [ "${DTT_SKIP_CARGO:-0}" != 1 ]; then
 	# recorderd for the recorder switch (os/README.md "Recorder switch"): not an applet, it is a
 	# dynamic glibc 2.30 binary that dlopens the camera's SigmaStar libraries (recorderd/build.sh).
 	rm -f "$BINS/recorderd"
-	(cd "$REPO" && sh recorderd/build.sh >/dev/null)
+	# Its bench subcommands (feature `lab`: sim, live-probe, hw-test, ...) only where someone can
+	# log in to run them: about 104 KB compressed that no other image can use.
+	RECORDERD_FEATURES=--no-default-features
+	[ -n "${DTT_DEBUG_LAB_DIR:-}" ] && RECORDERD_FEATURES=
+	# shellcheck disable=SC2086 # one word or none
+	(cd "$REPO" && sh recorderd/build.sh $RECORDERD_FEATURES >/dev/null)
 	cp "${CARGO_TARGET_DIR:-$REPO/target}/armv7-unknown-linux-gnueabihf/release/recorderd" "$BINS/recorderd"
 fi
 
