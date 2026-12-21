@@ -24,29 +24,35 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Puts a finished rename on the card: the file under its new name, then its new folder, then
-/// the old one.
+/// Puts a finished rename on the card. FAT makes the new directory entry without a size or a
+/// first cluster and fills them in with the file's inode, seconds later, so the file is synced
+/// under its new name as well as the folders. The order depends on what a cut in between may
+/// leave:
 ///
-/// FAT makes the new directory entry without a size or a first cluster and fills them in with
-/// the file's inode, seconds later. Syncing the folders alone would write that empty entry and
-/// take the old name away: a power cut before the inode follows costs the whole file. So the
-/// file itself is synced first. A cut between the two folders leaves both names on the same
-/// clusters: [`crate::storage::moved_to_event`] keeps the loop off those.
+/// - A move to another folder: the file, its new folder, the old one. The folders first would
+///   write the empty entry and take the old name away, and a cut then costs the whole clip. A
+///   cut between the two folders leaves both names on the same clusters:
+///   [`crate::storage::moved_to_event`] keeps the loop off those,
+///   [`crate::storage::second_names`] is for a delete.
+/// - A temp file to its final name in the same folder: the folder, then the file. A cut leaves
+///   an empty file. The file first would leave the temp name on the finished file's clusters,
+///   and [`crate::recovery::prepare`] removes every leftover temp file, which frees them.
 ///
-/// On an error the old folder is not synced. The kernel reports a write error of the file's
-/// data once, here: for a file that is being written it is that file's write error.
+/// On an error of a move the old folder is not synced. The kernel reports a write error of the
+/// file's data once, here: for a file that is being written it is that file's write error.
 pub fn sync_renamed(from: &Path, to: &Path) -> io::Result<()> {
+    let (old, new) = (from.parent(), to.parent());
+    let moved = old != new;
+    if !moved && let Some(d) = new {
+        sync_dir(d);
+    }
     File::open(to)?.sync_all()?;
     #[cfg(debug_assertions)]
     trace::note(trace::FsOp::FileSynced(to.to_owned()));
-    let (old, new) = (from.parent(), to.parent());
-    if let Some(d) = new {
-        sync_dir(d);
-    }
-    if old != new
-        && let Some(d) = old
-    {
-        sync_dir(d);
+    if moved {
+        for d in [new, old].into_iter().flatten() {
+            sync_dir(d);
+        }
     }
     Ok(())
 }

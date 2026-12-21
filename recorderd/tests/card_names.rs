@@ -384,6 +384,37 @@ mod renames {
         other
     }
 
+    /// Of the files `fat` has under two names, no name is gone from the folder `to`: removing
+    /// one frees the clusters of the other.
+    fn shared_names_stay(fat: &Fat, i: usize, sd: &Path, to: &Path) {
+        for f in fat.on_card.values().flatten() {
+            let names = fat.names_of(f);
+            if names.len() > 1 {
+                for n in names {
+                    let n = to.join(n.strip_prefix(sd).unwrap());
+                    assert!(n.exists(), "card {i}: {} removed", n.display());
+                }
+            }
+        }
+    }
+
+    /// The next start after power went after any step of `ops`: the leftover temp files go,
+    /// and none of them is a second name of a finished file.
+    fn temp_files_go_alone(sd: &Path, ops: &[FsOp]) -> usize {
+        let all = cuts(ops);
+        let last = all.last().expect("steps").clone();
+        let to = sd.with_extension("cut");
+        let mut removed = 0;
+        for (i, fat) in all.iter().enumerate() {
+            lay_out(fat, &last, sd, &to);
+            let r = recorderd::recovery::recover_at_start(&to, &to.join("data")).unwrap();
+            removed += r.temp_removed;
+            shared_names_stay(fat, i, sd, &to);
+        }
+        let _ = std::fs::remove_dir_all(&to);
+        removed as usize
+    }
+
     /// Power goes after every step of `ops` (names under `sd`): every clip is on the card
     /// whole under one of its names at least; and after the next start's recovery and a loop
     /// pass that frees all it may, a clip that has reached Event is there whole, and no name
@@ -433,13 +464,8 @@ mod renames {
                         any.display()
                     );
                 }
-                if names.len() > 1 {
-                    for n in names {
-                        let n = to.join(n.strip_prefix(sd).unwrap());
-                        assert!(n.exists(), "card {i}: {} removed", n.display());
-                    }
-                }
             }
+            shared_names_stay(fat, i, sd, &to);
         }
         let _ = std::fs::remove_dir_all(&to);
         all.len()
@@ -556,6 +582,25 @@ mod renames {
                 );
             }
         }
+        // The temp file of each is there before the rename and until the folder's sync.
+        assert_eq!(temp_files_go_alone(&sd, &ops), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save photo writes the picture under a temp name first.
+    #[test]
+    fn a_cut_at_any_step_of_an_atomic_write_never_shares_its_clusters_with_the_temp_file() {
+        let dir = tempdir("rename-photo");
+        let sd = dir.join("sd");
+        let photo = sd.join("Photo/Front/PH20261218-090000-000003F.jpg");
+        trace::start();
+        recorderd::sys::write_atomic(&photo, b"a picture").unwrap();
+        let ops = trace::take();
+        assert_eq!(temp_files_go_alone(&sd, &ops), 2);
+        // Done: the picture is on the card whole, and the temp name is not.
+        let last = cuts(&ops).pop().unwrap();
+        assert_eq!(last.on_card.keys().collect::<Vec<_>>(), [&photo]);
+        assert!(last.on_card[&photo].is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -205,6 +205,31 @@ pub fn moved_to_event(root: &Path, sets: &[ClipSet], s: &ClipSet) -> bool {
         })
 }
 
+/// The other names of `files` (all of one set): the file of the same camera folder, index and
+/// time in Event for one in a loop folder, and the other way round. A cut in the middle of a
+/// move leaves both, on the same clusters ([`moved_to_event`]), so a delete has to treat them
+/// as one protected file: both names go, with nothing written in between, or neither.
+pub fn second_names(sets: &[ClipSet], files: &[String]) -> Vec<String> {
+    // "Event", then "Front" and the name after its type code.
+    let parts = |f: &str| {
+        let (cat, rest) = f.split_once('/')?;
+        let (dir, name) = rest.split_once('/')?;
+        Some((cat == "Event", dir.to_owned(), name.get(2..)?.to_owned()))
+    };
+    let of: Vec<_> = files.iter().filter_map(|f| parts(f)).collect();
+    sets.iter()
+        .filter(|s| s.loopable() || s.category == Category::Event)
+        .flat_map(|s| &s.files)
+        .filter(|f| {
+            parts(f).is_some_and(|(event, dir, name)| {
+                of.iter()
+                    .any(|(e, d, n)| *e != event && *d == dir && *n == name)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 /// Parses a sidecar or media name back to its clip name: `X.mp4`, `XF.jpg` (thumbnail),
 /// `X.mp4.manifest.json`/`.sig`/`.partial`.
 fn clip_of(name: &str) -> Option<ClipName> {
@@ -1132,6 +1157,47 @@ mod tests {
         ] {
             assert!(parse_lab_stalls(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_file_with_two_names_is_found_from_either() {
+        let root = std::env::temp_dir().join(format!(
+            "dtt-second-names-{}",
+            dtt_core::encoding::random_id()
+        ));
+        let v = |f: &[&str]| f.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let normal = v(&[
+            "Normal/.s_Front/NO20261218-090000-000001F.mp4",
+            "Normal/Front/NO20261218-090000-000001F.mp4",
+        ]);
+        let event = v(&[
+            "Event/.s_Front/EV20261218-090000-000001F.mp4",
+            "Event/Front/EV20261218-090000-000001F.mp4",
+        ]);
+        let alone = v(&[
+            // The rear of the same set, moved; the next set; another time under that index.
+            "Event/Back/EV20261218-090000-000001B.mp4",
+            "Normal/Front/NO20261218-090100-000002F.mp4",
+            "Event/Front/EV20261217-090100-000002F.mp4",
+        ]);
+        for f in normal.iter().chain(&event).chain(&alone) {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let sets = scan(&root);
+        let second = |files: &[String]| {
+            let mut n = second_names(&sets, files);
+            n.sort();
+            n
+        };
+        assert_eq!(second(&normal), event);
+        assert_eq!(second(&event), normal);
+        assert_eq!(second(&event[1..]), normal[1..]);
+        for f in &alone {
+            assert!(second(std::slice::from_ref(f)).is_empty(), "{f}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
