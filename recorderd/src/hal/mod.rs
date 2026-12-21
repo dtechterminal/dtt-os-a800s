@@ -231,6 +231,12 @@ pub struct RingStat {
     pub duplicates: u32,
     /// Wake-ups that brought no frame: the descriptor was readable, the channel had nothing.
     pub empty_wakes: u32,
+    /// Bytes copied out of the encoder's ring so far.
+    pub copied_bytes: u64,
+    /// Time spent copying them, ns (the ring is the encoder's memory, maybe uncached).
+    pub copy_ns: u64,
+    /// Time spent looking for a key NAL unit in what was copied, ns.
+    pub scan_ns: u64,
 }
 
 /// A source of encoded video, one per stream.
