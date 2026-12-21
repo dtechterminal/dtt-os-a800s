@@ -4588,12 +4588,16 @@ impl Engine {
     }
 
     fn not_event(&mut self, ids: Vec<String>, by: &str) -> Value {
+        if ids.len() > 500 {
+            return err("too_large", "At most 500 entries.");
+        }
         // Reads and moves files itself: everything queued for the card first.
         self.writer_barrier();
         self.protected_dirty = true;
         let mut moved = serde_json::Map::new();
         let mut failed = serde_json::Map::new();
         let root = self.cfg.sd_root.clone();
+        let mut sets = crate::storage::scan_names(&root);
         for id in ids {
             let Some(base) = id.strip_prefix("Event/") else {
                 failed.insert(
@@ -4602,21 +4606,18 @@ impl Engine {
                 );
                 continue;
             };
-            let code = &base[..2.min(base.len())];
-            if code != "EV" && code != "MK" {
+            if !(base.starts_with("EV") || base.starts_with("MK")) {
                 failed.insert(
                     id,
                     err("invalid_value", "Only EV and MK clips.")["error"].clone(),
                 );
                 continue;
             }
-            let Some(set) = crate::storage::scan(&root)
-                .into_iter()
-                .find(|s| s.id() == id)
-            else {
+            let Some(at) = sets.iter().position(|s| s.id() == id) else {
                 failed.insert(id, err("not_found", "No such clip.")["error"].clone());
                 continue;
             };
+            let set = sets.swap_remove(at);
             let new_base = format!("NO{}", &base[2..]);
             // Stop hashing and drop windows of a set still being written.
             for w in self.writers.values_mut() {
@@ -4650,6 +4651,7 @@ impl Engine {
                 }
             }
             let mut ok_all = true;
+            let mut dirs = BTreeSet::new();
             for f in &set.files {
                 let (cat_dir, name) = f.rsplit_once('/').expect("path");
                 let dir = cat_dir.split_once('/').map_or("", |x| x.1);
@@ -4662,6 +4664,14 @@ impl Engine {
                     ok_all = false;
                     continue;
                 }
+                // The new name has the clip's length and place on the card only with the
+                // file's own sync: on FAT a folder's sync writes the entry as the rename made
+                // it, empty.
+                if let Ok(f) = std::fs::File::open(root.join(&to)) {
+                    let _ = f.sync_all();
+                }
+                dirs.insert(root.join(&to).parent().expect("parent").to_owned());
+                dirs.insert(root.join(cat_dir));
                 for w in self.writers.values_mut() {
                     if let Some(cw) = &mut w.cw
                         && cw.rel == *f
@@ -4670,7 +4680,10 @@ impl Engine {
                         cw.abs = root.join(&to);
                     }
                 }
-                crate::sys::sync_dir(root.join(&to).parent().expect("parent"));
+            }
+            // The new names before the old ones go: `Normal` sorts after `Event`.
+            for d in dirs.iter().rev() {
+                crate::sys::sync_dir(d);
             }
             let new_id = format!("Normal/{new_base}");
             // In-memory set: back to Normal, and its windows no longer protect new sets.

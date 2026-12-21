@@ -125,3 +125,36 @@ fn a_marked_moment_is_an_ev_set_with_reason_marked() {
     assert!(recorderd::engine::is_protected_type("EV"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Any string may come as a clip id: one with a character of several bytes where the type
+/// code would be is refused like every other, and a list without end too.
+#[test]
+fn not_an_event_refuses_ids_that_are_no_clips() {
+    let dir = tempdir("not-event-ids");
+    let env =
+        recorderd::simulation::build(&common::spec(1), &dir.join("sd"), &dir.join("data")).unwrap();
+    let mut engine = env.engine;
+    let mut ask = |ids: &[&str]| {
+        engine.command(Command::NotEvent {
+            ids: ids.iter().map(|s| (*s).to_owned()).collect(),
+            by: None,
+        })
+    };
+    for (id, code) in [
+        ("Event/a€", "invalid_value"),
+        ("Event/aé", "invalid_value"),
+        ("Event/€", "invalid_value"),
+        ("Event/", "invalid_value"),
+        ("Event/E", "invalid_value"),
+        ("Normal/NO20261218-090000-000001", "invalid_value"),
+        ("Event/EV", "not_found"),
+        ("Event/MK€", "not_found"),
+    ] {
+        let r = ask(&[id]);
+        assert_eq!(r["failed"][id]["code"], code, "{id}: {r}");
+    }
+    let r = ask(&["Event/EV"; 501]);
+    assert_eq!(r["error"]["code"], "too_large", "{r}");
+    engine.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
