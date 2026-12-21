@@ -32,6 +32,8 @@ import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -126,16 +128,18 @@ class ViewerPlaceTest {
     @Test
     fun theThumbnailsDoNotWaitForTheGpsLog() = runTest {
         val rig = connected()
-        val gate = CompletableDeferred<Unit>()
+        val asked = CountDownLatch(1)
+        val never = CompletableDeferred<Unit>()
         val slow = object : CameraRepository by rig.fake {
-            override suspend fun gpsTrack(name: String): List<GpsLines.Line.Point> { gate.await(); return rig.fake.gpsTrack(name) }
+            override suspend fun gpsLogs(): List<GpsLog> { asked.countDown(); never.await(); return emptyList() }
         }
         val clip = rig.fake.files(FileQuery(limit = 50)).items.first { c -> c.files.any { it.thumb } }
         val vm = ViewerViewModel(clip.id, slow, rig.manager, null, TripsRepository(slow, rig.manager, backgroundScope), { ZONE })
         advanceTimeBy(1_000)
         assertNotNull(vm.ui.value.front)
         assertNull(vm.ui.value.place)
-        gate.complete(Unit)
+        // The trips are worked out on another thread: it must be waiting there, not still on its way, when the test ends.
+        assertTrue(asked.await(10, TimeUnit.SECONDS), "the logs are asked for after the thumbnails")
     }
 
     /** The session with the camera's own zone, as when the phone's changed after the camera was told. */
