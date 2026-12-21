@@ -471,6 +471,73 @@ boot_if_file = "{d}/pending"
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Slow clients of the control socket cannot stop the main loop: one that sends a byte now and
+/// then, and several that connect and send nothing, while the watchdog is petted and a real
+/// request is answered.
+#[test]
+fn slow_clients_do_not_hold_the_loop() {
+    let d = tmp("slow");
+    let sock = d.join("s.sock");
+    let dog = d.join("watchdog");
+    std::fs::write(&dog, "").unwrap();
+    let cfg = d.join("services.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "[supervisor]\nsocket = \"{}\"\ncmdline = \"/nonexistent\"\nwatchdog = \"{}\"\nwatchdog_interval_s = 1\n",
+            sock.display(),
+            dog.display()
+        ),
+    )
+    .unwrap();
+    let mut sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_socket(&sock);
+    let pets = || std::fs::metadata(&dog).unwrap().len();
+    let trickle = {
+        let mut s = UnixStream::connect(&sock).unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..5 {
+                if s.write_all(b" ").is_err() {
+                    break; // dropped by the supervisor
+                }
+                std::thread::sleep(Duration::from_millis(900));
+            }
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let before = pets();
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(pets() >= before + 2, "{before} pets, then {}", pets());
+    trickle.join().unwrap();
+
+    let silent: Vec<_> = (0..4)
+        .map(|_| UnixStream::connect(&sock).unwrap())
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let before = pets();
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(pets() >= before + 2, "{before} pets, then {}", pets());
+    drop(silent);
+    // A request in two parts within the time still counts.
+    let mut s = UnixStream::connect(&sock).unwrap();
+    s.write_all(b"{\"op\":").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    s.write_all(b"\"status\"}\n").unwrap();
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line).unwrap();
+    assert!(line.contains("\"ok\":true"), "{line}");
+    assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
+    assert!(sup.0.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The log store (supervisor/README.md "Logs"): every service's output and the supervisor's
 /// own, redacted, in RAM and in the store; a failure is written soon; shutdown writes the rest;
 /// each run is a new boot and only `keep_boots` stay.

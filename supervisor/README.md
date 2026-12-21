@@ -206,6 +206,7 @@ without a UART. docs/DIAGNOSTICS.md describes the whole report.
 ## Control socket
 
 `/run/dtt/supervisor.sock`, mode 0660, group `dtt-ctl`. One JSON request per line, one reply line.
+The supervisor answers in its main loop, so a request has 1 s in all to arrive (then the connection is dropped), and the loop takes one client a turn: exits, restarts and the watchdog have theirs between two slow clients.
 
 ```
 {"op":"status"}                      → {"ok":true,"slot":"a","shutting_down":false,"watchdog_ok":true,
