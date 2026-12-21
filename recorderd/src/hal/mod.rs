@@ -475,9 +475,22 @@ pub enum VideoLayout {
     /// Rear only (aiming the rear camera).
     #[serde(rename = "rear")]
     Rear,
-    /// Video layer off.
+    /// Video layer off: the shell's opaque views cover the picture (menus, the Speed and Clock
+    /// views). The picture keeps flowing at the full rate, since the shell's frame buffer
+    /// reaches the panel only with the video frames.
     #[serde(rename = "off")]
     Off,
+    /// The panel is off (blanked): video layer off and the preview fed at a few frames a second
+    /// (`hal::panel`). Any other layout brings the full rate back.
+    #[serde(rename = "sleep")]
+    Sleep,
+}
+
+impl VideoLayout {
+    /// The layout shows a camera picture (not `off` or `sleep`).
+    pub fn picture(self) -> bool {
+        !matches!(self, VideoLayout::Off | VideoLayout::Sleep)
+    }
 }
 
 /// The display's video layer (SigmaStar DISP; the simulation records the calls).

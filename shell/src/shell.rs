@@ -67,8 +67,11 @@ pub enum VideoLayout {
     Front,
     /// Rear only (Aim).
     Rear,
-    /// Video layer off (Speed, Clock and Off views, menus, signals, screen off).
+    /// Video layer off (Speed, Clock and Off views, menus, signals).
     Off,
+    /// The panel is off: the video layer off, and recorderd feeds the display a few frames a
+    /// second instead of 30 (nobody sees them; recorderd `hal::panel`).
+    Sleep,
 }
 
 impl VideoLayout {
@@ -79,7 +82,13 @@ impl VideoLayout {
             VideoLayout::Front => "video front",
             VideoLayout::Rear => "video rear",
             VideoLayout::Off => "video off",
+            VideoLayout::Sleep => "video sleep",
         }
+    }
+
+    /// A camera picture shows (not `off` or `sleep`).
+    pub fn picture(self) -> bool {
+        !matches!(self, VideoLayout::Off | VideoLayout::Sleep)
     }
 }
 
@@ -880,7 +889,7 @@ impl Shell {
             || self.picture_failed
             || !self.video_ok
             || !self.screen_on
-            || v == VideoLayout::Off
+            || !v.picture()
         {
             return;
         }
@@ -2160,7 +2169,10 @@ impl Shell {
     }
 
     fn wanted_video(&self, on: bool) -> VideoLayout {
-        if !on || self.overlay().is_some() {
+        if !on {
+            return VideoLayout::Sleep;
+        }
+        if self.overlay().is_some() {
             return VideoLayout::Off;
         }
         let live = self.settings.driving_view == DrivingView::Live && !self.live_off();
@@ -2237,7 +2249,7 @@ impl Shell {
                 r = self.call(Service::Recorderd, video.cmd());
             }
             self.video_ok = r.is_ok();
-            if !self.video_ok && video != VideoLayout::Off && self.recorder.switch_boot {
+            if !self.video_ok && video.picture() && self.recorder.switch_boot {
                 // Nothing would show under a see-through view but the power-on logo.
                 if !self.picture_failed {
                     self.note("live picture: recorderd cannot show it; opaque views".into());

@@ -239,7 +239,7 @@ pub struct Bridge {
 /// an unknown layout.
 pub fn preview_index(layout: &str) -> Option<Option<u8>> {
     match layout {
-        "off" => Some(None),
+        "off" | "sleep" => Some(None),
         "front" => Some(Some(0)),
         "rear" => Some(Some(1)),
         "front+rear" | "front+rear-high" => Some(Some(2)),
@@ -338,7 +338,7 @@ impl Bridge {
             // The shell's view switch (Aim rear, Live layouts) as the stock UI did it:
             // `disp switch N` (libzkgui `SetPreviewCamIdx`); cardv stops and restarts its
             // preview on the camera asked for, and stays on the front with no rear signal (bench:
-            // N 1 and 2 restart the front preview). `video off` needs nothing: the shell's
+            // N 1 and 2 restart the front preview). `video off` and `video sleep` need nothing: the shell's
             // opaque views cover cardv's picture. Only a change is sent: each switch restarts
             // the preview (a blink).
             c if c.starts_with("video ") => match preview_index(&c["video ".len()..]) {

@@ -41,8 +41,8 @@ clip; `moment_marked` instead when the `Event/Front` clip comes within 90 s of a
 Commands go to cardv's FIFO `/tmp/cardv_fifo`: `photo` → `capture`, `mark` → `lock 1`,
 `mic on|off` → nvconf `Camera.Menu.ApkGetMic` then `audiorec 0|1`, and the shell's view switch
 `video front|rear|front+rear|front+rear-high` → `disp switch 0|1|2|2` (the stock UI's command;
-sent only when the camera changes, since each one restarts cardv's preview; `video off` answers
-ok and sends nothing, the shell's opaque views cover the picture). With no rear signal cardv keeps
+sent only when the camera changes, since each one restarts cardv's preview; `video off` and
+`video sleep` answer ok and send nothing, the shell's opaque views cover the picture). With no rear signal cardv keeps
 the front (bench); the rear and both-camera indices are checked in the car with the rear camera.
 Everything recorderd has that cardv cannot do answers `unsupported`.
 

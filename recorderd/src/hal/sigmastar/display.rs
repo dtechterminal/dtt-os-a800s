@@ -101,6 +101,10 @@ const PANEL_CROP: SysWindow = SysWindow {
 };
 /// Frame rate of the display binds.
 const FPS: u32 = 30;
+/// VPE port 1 → DIVP 12's output rate while the panel is off (`sleep`, [`crate::hal::panel`]):
+/// a frame every 200 ms keeps VDISP, DIVP 15 and 14 and DISP moving, far inside MI's 5 s
+/// watchdog, for a sixth of the work.
+const SLEEP_FPS: u32 = 5;
 /// Words passed as a structure: far larger than any of the library's.
 type Words = [u32; 64];
 
@@ -284,6 +288,16 @@ impl PanelChain for MiChain {
                 (a.MI_SYS_UnBindChnPort)(&PREVIEW_VPE, &divp(DIVP_PREVIEW))
             })
         }
+    }
+
+    fn pace(&mut self, slow: bool) -> io::Result<()> {
+        let a = self.a;
+        // SAFETY: valid ports, plain call.
+        check("MI_SYS_UnBindChnPort VPE 1 → DIVP 12", unsafe {
+            (a.MI_SYS_UnBindChnPort)(&PREVIEW_VPE, &divp(DIVP_PREVIEW))
+        })?;
+        let dst = if slow { SLEEP_FPS } else { FPS };
+        bind_rate(a, &PREVIEW_VPE, &divp(DIVP_PREVIEW), dst, "VPE 1 → DIVP 12")
     }
 
     /// cardv's `CarDV_DispStopPreview`. Only at exit or after a failure: a layout change never
@@ -479,10 +493,17 @@ fn start_divp(
 }
 
 fn bind_pair(a: &Api, src: &ChnPort, dst: &ChnPort, what: &str) -> io::Result<()> {
+    bind_rate(a, src, dst, FPS, what)
+}
+
+/// Binds `src` → `dst` frame by frame, `src` at the full rate and `dst` taking `dst_fps` of
+/// them a second (MI drops the rest).
+fn bind_rate(a: &Api, src: &ChnPort, dst: &ChnPort, dst_fps: u32, what: &str) -> io::Result<()> {
     // SAFETY: valid ports, plain call.
-    check(&format!("MI_SYS_BindChnPort2 {what}"), unsafe {
-        (a.MI_SYS_BindChnPort2)(src, dst, FPS, FPS, bind::FRAME_BASE, 0)
-    })
+    check(
+        &format!("MI_SYS_BindChnPort2 {what} at {dst_fps} fps"),
+        unsafe { (a.MI_SYS_BindChnPort2)(src, dst, FPS, dst_fps, bind::FRAME_BASE, 0) },
+    )
 }
 
 #[cfg(test)]

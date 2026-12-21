@@ -83,7 +83,7 @@ pub struct Fakes {
     pub clients: Vec<(String, String, String)>,
     /// Video layout requested.
     pub video: VideoLayout,
-    /// recorderd has no display: picture requests (all but `video off`) fail.
+    /// recorderd has no display: picture requests (all but `video off` and `sleep`) fail.
     pub no_display: bool,
     /// Layouts recorderd cannot show yet (`rear`, `front+rear`…): `video` answers
     /// `unsupported` in recorderd's own error format, as recorderd does for the rear until it
@@ -361,7 +361,9 @@ impl Fakes {
                 };
                 json!({"ok": true})
             }
-            (Service::Recorderd, "video") if self.no_display && arg != Some("off") => {
+            (Service::Recorderd, "video")
+                if self.no_display && !matches!(arg, Some("off" | "sleep")) =>
+            {
                 json!({"ok": false, "error": "unsupported"})
             }
             (Service::Recorderd, "video") if arg.is_some_and(|a| self.unsupported.contains(&a)) => {
@@ -376,6 +378,7 @@ impl Fakes {
                     Some("front+rear-high") => VideoLayout::FrontRearHigh,
                     Some("front") => VideoLayout::Front,
                     Some("rear") => VideoLayout::Rear,
+                    Some("sleep") => VideoLayout::Sleep,
                     _ => VideoLayout::Off,
                 };
                 json!({"ok": true})
@@ -1373,7 +1376,11 @@ mod tests {
         assert!(s.panel.borrow().on);
         s.advance(31_000);
         assert!(!s.panel.borrow().on);
-        assert_eq!(s.fakes.borrow().video, VideoLayout::Off);
+        assert_eq!(
+            s.fakes.borrow().video,
+            VideoLayout::Sleep,
+            "the display fed slowly"
+        );
         press(&mut s, Key::K4);
         assert!(s.panel.borrow().on);
         assert_eq!(
