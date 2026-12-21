@@ -58,6 +58,14 @@ pub fn local_paths(cfg: &cli::Config) -> (PathBuf, PathBuf) {
     )
 }
 
+/// dtt-supervisor's control socket (`-supervisor-socket`).
+fn supervisor_socket(cfg: &cli::Config) -> PathBuf {
+    PathBuf::from(match cfg.supervisor_socket.as_str() {
+        "" => v1::performance::SUPERVISOR_SOCKET,
+        p => p,
+    })
+}
+
 /// The v1 configuration from the flags.
 pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
     let data = match (cfg.data.as_str(), cfg.mock) {
@@ -102,12 +110,7 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         (p, false) => Some(PathBuf::from(p)),
     };
     // On demand (services.toml): the supervisor starts perfd when camweb asks.
-    let supervisor = (cfg.perfd_on_demand && !cfg.mock).then(|| {
-        PathBuf::from(match cfg.supervisor_socket.as_str() {
-            "" => v1::performance::SUPERVISOR_SOCKET,
-            p => p,
-        })
-    });
+    let supervisor = (cfg.perfd_on_demand && !cfg.mock).then(|| supervisor_socket(cfg));
     match (cfg.perfd_socket.as_str(), cfg.mock) {
         ("none", _) => {}
         ("", false) if supervisor.is_none() => {}
@@ -132,12 +135,7 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
     }
     // The updater (API.md §11): on the camera only with its socket; -mock simulates one.
     if !cfg.updater_socket.is_empty() && cfg.updater_socket != "none" {
-        let sup = cfg.updater_on_demand.then(|| {
-            PathBuf::from(match cfg.supervisor_socket.as_str() {
-                "" => v1::performance::SUPERVISOR_SOCKET,
-                p => p,
-            })
-        });
+        let sup = cfg.updater_on_demand.then(|| supervisor_socket(cfg));
         v.enable_updater(v1::updater::UpdaterCfg {
             socket: PathBuf::from(&cfg.updater_socket),
             supervisor: sup,
@@ -202,7 +200,8 @@ pub fn build_state(cfg: &cli::Config) -> Result<Arc<AppState>, String> {
         logx::log(&format!("mock camera: SD at {}", md.sd_root().display()));
         (md.clone(), Some(md))
     } else {
-        (Arc::new(RealDevice::new(&cfg.sd, &cfg.rtsp)), None)
+        let dev = RealDevice::new(&cfg.sd, &cfg.rtsp, supervisor_socket(cfg));
+        (Arc::new(dev), None)
     };
     let max_viewers = usize::try_from(cfg.max_viewers).unwrap_or(0);
     // -recorderd implies live view from it; -recorderd-live alone relays only the live view.

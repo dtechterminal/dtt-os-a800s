@@ -57,12 +57,13 @@ impl std::fmt::Display for CallError {
     }
 }
 
-/// Asks the supervisor to start the updater. Errors are the supervisor's answer.
-fn ask_start(supervisor: &Path) -> std::io::Result<()> {
+/// Sends the supervisor one request line (supervisor/README.md "Control socket"). An error is
+/// the connection's, or the supervisor's refusal.
+pub fn ask_supervisor(supervisor: &Path, req: &str) -> std::io::Result<()> {
     let mut s = UnixStream::connect(supervisor)?;
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     s.set_write_timeout(Some(Duration::from_secs(5)))?;
-    s.write_all(b"{\"op\":\"start\",\"name\":\"updater\"}\n")?;
+    s.write_all(req.as_bytes())?;
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line)?;
     match serde_json::from_str::<Value>(&line) {
@@ -86,7 +87,8 @@ fn connect(cfg: &UpdaterCfg) -> Result<UnixStream, CallError> {
             cfg.socket.display()
         )));
     };
-    ask_start(sup).map_err(|e| CallError::Unavailable(format!("start:updater: {e}")))?;
+    ask_supervisor(sup, "{\"op\":\"start\",\"name\":\"updater\"}\n")
+        .map_err(|e| CallError::Unavailable(format!("start:updater: {e}")))?;
     let t0 = Instant::now();
     loop {
         match UnixStream::connect(&cfg.socket) {

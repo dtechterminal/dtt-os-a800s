@@ -716,7 +716,7 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 `POST /api/v1/actions/{name}` with `name` one of `record_start`, `record_stop`, `photo`, `reboot`, `format_sd`, `factory_reset`.
 
 - `format_sd` and `factory_reset` need the body `{"confirm": "<name>"}`; without it, 409 `confirm_required`.
-- Response: 200 `{"ok": true}`, or 202 for `reboot`, which runs after the reply.
+- Response: 200 `{"ok": true}`, or 202 for `reboot` once the supervisor has accepted it: the event sockets then close with 4000 and the camera stops its services. If it refuses or does not answer, 503 `unavailable`; nothing was closed and the camera goes on. On a slow link the 202 can be lost with the connection.
 - `factory_reset` erases `/data`, including every key, so all clients must pair again.
 - `format_sd` with recorderd (additive 21 Dec 2026): when the recorder records to the card's own mount point (`/mnt/mmc`), the whole card is formatted again, FAT32 with the volume label `DTTOS`, so every file goes, not only clips. The reply comes at once (`{"ok": true, "formatting": true}`); the format runs on its own thread while live view goes on. Meanwhile status `sd.state` is `formatting`, and `photo`, marks, deletes and `not_event` get 503 `sd_busy`; `record_start`/`record_stop` set what happens when the card is back. Recording resumes on the empty card, numbered from 1. If the card cannot be unmounted (a file is open on it) or `mkdosfs` fails, the card stays as it was, recording resumes, and a `recording_error` event says why. A lab run in a folder on the card (`sd=/mnt/mmc/dtt-test/<run>`) only clears recorderd's folders and GPS logs there.
 

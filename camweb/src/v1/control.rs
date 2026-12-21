@@ -565,15 +565,17 @@ pub fn action(s: &AppState, req: &Req) -> HResult {
         "photo" => fifo("capture")?,
         "format_sd" => fifo("app 14")?,
         "reboot" => {
-            s.v1.lock().hub.close_all(close_code::SHUTDOWN);
             s.v1.flush_last_seen();
-            let dev = s.dev.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                if let Err(e) = dev.reboot() {
-                    log(&format!("reboot: {e}"));
-                }
-            });
+            // Asked first: a refusal is this request's answer, and the clients stay connected.
+            if let Err(e) = s.dev.reboot() {
+                log(&format!("reboot: {e}"));
+                return Err(ApiError::new(
+                    503,
+                    "unavailable",
+                    "the camera did not restart",
+                ));
+            }
+            s.v1.lock().hub.close_all(close_code::SHUTDOWN);
             return Ok(json_resp(StatusCode::ACCEPTED, &json!({"ok": true})));
         }
         "factory_reset" => {

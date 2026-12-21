@@ -187,6 +187,9 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   and `/tmp/cgi_config.bin`, `/tmp/net_config.bin` writable), then `MenuSet <prop>=<value>` written to
   `/tmp/cardv_fifo`, which is exactly what `Config.cgi` does. Property names and allowed values are in
   [`src/settings.rs`](src/settings.rs); the v1 setting ids are these property names (API.md §10.1).
+* **Restart camera:** `{"op":"reboot"}` to dtt-supervisor (`-supervisor-socket`; services.toml
+  grants it), which closes the clips first. camweb's own user may not signal init. Without a
+  supervisor (started from the card on stock firmware, as root) it runs busybox `reboot`.
 * **Recorder:** `rec 0/1`, `capture`, `app 14` (format), `FactoryReset 0`, `rtsp 1/0` on the FIFO.
 * **Live:** live555 RTSP at `rtsp://127.0.0.1/liveRTSP/av0` (front) / `av1` (rear), TCP-interleaved.
   camweb turns the streamer on while someone is watching and off 20 s after the last viewer leaves.
@@ -236,7 +239,7 @@ before v1, the difference is mostly dtt-core's cryptography) and `dist/autorun_c
 Flags: `-listen`, `-sd`, `-rtsp`, `-rtsp-control`, `-max-viewers`, `-log`, `-mock`, `-mock-dir`,
 and new with v1: `-data` (data directory), `-hotspot-ip` (default `192.168.1.1`; the pairing
 bundle's address and an allowed `Host`), `-hotspot-ssid`, `-hotspot-bssid`, `-hotspot-security`,
-`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-perfd-on-demand` and `-supervisor-socket` (perfd started on demand), `-updater-socket`, `-updater-on-demand` and `-update-data-dir` (updates through dtt-updater, started on demand; the `/data` staging, default `/data/update`), `-recorderd-live` (live view relays recorderd's API.md §7 frames from its socket instead of remuxing cardv's RTSP stream; for images where recorderd records, docs/RECORDERD-VALIDATION.md G1), `-recorderd` (recorderd is the recorder: see *recorderd as the recorder*), `-ctl-socket`, `-display-file`, `-ctl <command>`
+`-hotspot-passphrase-file`, `-netd-socket` (see *Hotspot details*), `-perfd-socket` (Performance; `none` turns it off), `-perfd-on-demand` and `-supervisor-socket` (perfd started on demand; the same socket restarts the camera), `-updater-socket`, `-updater-on-demand` and `-update-data-dir` (updates through dtt-updater, started on demand; the `/data` staging, default `/data/update`), `-recorderd-live` (live view relays recorderd's API.md §7 frames from its socket instead of remuxing cardv's RTSP stream; for images where recorderd records, docs/RECORDERD-VALIDATION.md G1), `-recorderd` (recorderd is the recorder: see *recorderd as the recorder*), `-ctl-socket`, `-display-file`, `-ctl <command>`
 (send one control command and exit), `-mock-phase1`, `-voice-builtin`, `-shell-socket` (the camera screen's settings, above) and `-speedcams-dir` (default `/data/speedcams` on the camera, `<data>/speedcams` in mock mode). `-password` is gone.
 
 `-features LIST` (real camera only) replaces `hello.features` with a comma-separated subset of
