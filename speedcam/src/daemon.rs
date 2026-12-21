@@ -5,7 +5,8 @@
 //!   `subscribe`, then NMEA lines read on this thread alone, so the main loop never makes the
 //!   mux wait (it drops slow readers). No `rate` lease (2 Hz is enough), never `mode`. While
 //!   there is nothing to do (no list, alerts off) it holds no connection and is parked. It
-//!   passes on valid fixes and only the first fix of a no-fix spell, so the main loop sleeps
+//!   passes on a valid fix every 0.4 s at most ([`Thin`]: another client's lease can make the
+//!   chip send 10 a second) and only the first fix of a no-fix spell, so the main loop sleeps
 //!   while there is no fix. Not started at all in a bench run (`--sim-track`).
 //! - **Main**: one `poll` over a wake socket (the GPS thread and the signal handler write to
 //!   it) and the screen feed's sockets, with a timeout for the next timed thing (file check
@@ -130,6 +131,34 @@ impl ToMain {
     }
 }
 
+/// Shortest GPS time between two valid fixes passed on, ms: every one at the 2 Hz the engine's
+/// debounces are made for, about 2 of 10 a second at 10 Hz.
+const MIN_FIX_MS: i64 = 400;
+
+/// Which fixes the main loop gets.
+#[derive(Default)]
+struct Thin {
+    /// The last one passed on: valid, and its GPS time.
+    last: Option<(bool, i64)>,
+}
+
+impl Thin {
+    /// Whether to pass on a fix of GPS time `t_ms`: a change between valid and invalid always,
+    /// of a no-fix spell only the first, a valid one when the last is long enough ago (or the
+    /// GPS clock went back, as it does at midnight without a date).
+    fn pass(&mut self, valid: bool, t_ms: i64) -> bool {
+        let pass = match self.last {
+            Some((true, at)) if valid => !(0..MIN_FIX_MS).contains(&(t_ms - at)),
+            Some((was, _)) => was != valid,
+            None => true,
+        };
+        if pass {
+            self.last = Some((valid, t_ms));
+        }
+        pass
+    }
+}
+
 /// The GPS thread: connected while `want` is set, parked otherwise.
 fn gps_thread(socket: PathBuf, want: &AtomicBool, stop: &AtomicBool, to: ToMain) {
     let mut logged = false;
@@ -164,7 +193,7 @@ fn gps_thread(socket: PathBuf, want: &AtomicBool, stop: &AtomicBool, to: ToMain)
         let mut r = io::BufReader::with_capacity(1024, s);
         let mut asm = Assembler::default();
         let mut line = String::new();
-        let mut last_valid = None;
+        let mut thin = Thin::default();
         while !stop.load(Ordering::Relaxed) && want.load(Ordering::Relaxed) {
             line.clear();
             match (&mut r).take(513).read_line(&mut line) {
@@ -180,11 +209,9 @@ fn gps_thread(socket: PathBuf, want: &AtomicBool, stop: &AtomicBool, to: ToMain)
                         && let Some(f) = asm.push(&line)
                     {
                         let fix = to_fix(&f);
-                        // Every valid fix; of a no-fix spell only the first.
-                        if fix.valid || last_valid != Some(false) {
+                        if thin.pass(fix.valid, f.t_ms) {
                             to.send(Msg::Fix(fix));
                         }
-                        last_valid = Some(fix.valid);
                     }
                 }
                 Err(e)
@@ -759,6 +786,36 @@ mod tests {
         );
         assert!(seen_alert);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// At 2 Hz every valid fix goes on; at 10 Hz one every 0.4 s, so the engine's debounces last
+    /// as long as they are meant to. Losing and finding the fix is never held back.
+    #[test]
+    fn fixes_are_thinned_to_what_the_engine_is_made_for() {
+        let passed = |step: i64| {
+            let mut t = Thin::default();
+            (0..=6000 / step).filter(|i| t.pass(true, i * step)).count()
+        };
+        assert_eq!(passed(500), 13);
+        assert_eq!(passed(100), 16);
+        assert_eq!(passed(40), 16);
+        let mut t = Thin::default();
+        let got: Vec<bool> = [
+            (true, 1000),
+            (true, 1100),
+            (false, 1200),
+            (false, 1300),
+            (true, 1400),
+            (true, 1500),
+            (true, 1800),
+            // Midnight, no date yet.
+            (true, 100),
+        ]
+        .map(|(valid, at)| t.pass(valid, at))
+        .to_vec();
+        assert_eq!(got, [true, false, true, false, true, false, true, true]);
+        // A receiver that starts without a fix says so once.
+        assert!(Thin::default().pass(false, 0));
     }
 
     /// `speedcam_speak_when_speaker_off` picks the level that plays with the speaker off; the lab

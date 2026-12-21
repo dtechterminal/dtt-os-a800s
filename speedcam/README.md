@@ -82,7 +82,9 @@ Source: `src/engine.rs` (pure, tested with synthetic tracks), `src/index.rs`, `s
   above, in the same direction, is announced. Asking for a bearing in the list is the main defence;
   the alternative (map matching) needs a road map on the camera.
 - **Bends.** A camera more than 30° off the course (a sharp bend before it) is picked up only once
-  the road straightens or within 60 m. The debounce (two fixes) costs 0.5–1 s at cardv's 2 Hz.
+  the road straightens or within 60 m. The debounce (two fixes) costs 0.5–1 s:
+  the engine gets a fix every 0.4 to 0.5 s, also while another client makes the chip send 10 Hz
+  (recorderd does).
 - **Jitter.** A fix jumping sideways can drop a camera for a fix; three misses are needed to forget
   it, and a said callout is never repeated in the same pass.
 
@@ -233,8 +235,8 @@ to the card.
 GPS connection, the GPS thread is parked, the voice pack is not loaded, and the main thread
 sleeps in `poll` until the 5 s file check or a feed client. With a list but no fix it is
 connected to the mux and the GPS thread reads its lines; the main thread is woken only by the
-first fix. While driving: one fix every 0.5 s (cardv's 2 Hz), a grid search and a few
-comparisons each.
+first fix. While driving: one fix every 0.4 to 0.5 s (2 Hz with cardv; of recorderd's
+10 Hz the GPS thread passes on every fourth), a grid search and a few comparisons each.
 
 **Memory.** 20 bytes a camera in memory (the ids stay on flash): 1.0 MB at the 50,000-camera
 limit, 25 KB for the 1,244 netbus.in cameras of today. Plus the voice pack while alerts are on
