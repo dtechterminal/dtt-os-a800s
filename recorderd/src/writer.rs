@@ -62,8 +62,17 @@ use crate::pipeline::{AUDIO_SLOT, Slowest, slot};
 use crate::storage::LoopOutcome;
 
 /// Default budget of the writer queue: media bytes waiting for the card before the engine
-/// drops GOPs from the files (about 2.5 s of every stream at 4K, 36 Mb/s front).
-pub const WRITER_BYTES: u64 = 12 << 20;
+/// drops GOPs from the files: about 7 s of the 4K front stream alone (36 Mb/s), about 5 s
+/// with a rear main stream as well. The ACCEPT run (12 MiB, 20 Dec) lost frames with an
+/// `fdatasync` held up to 5.7 s by another writer on a nearly full card, and a 1 s stall
+/// lost low-resolution frames. Held only while the card falls behind; an empty queue costs
+/// nothing.
+pub const WRITER_BYTES: u64 = 32 << 20;
+
+/// The part of [`WRITER_BYTES`] low-resolution streams may fill, in eighths: their GOPs go
+/// first, and the last quarter is for the main streams. A low stream is a few percent of
+/// the bytes, so dropping it earlier frees almost nothing.
+pub const LOW_EIGHTHS: u64 = 6;
 
 /// An op at least this long counts as slow (status, the pipeline report).
 pub const SLOW_OP_MS: f64 = 150.0;
