@@ -20,15 +20,22 @@
 //!   keeps no file open between two turns.
 //! - Every fragment hash becomes a line of `.h_<Camera>/<name>.manifest.partial` (JSON
 //!   lines). The hasher sends the line to the card writer, which appends it only once the
-//!   bytes it names are synced, with one `fdatasync` per journal per sync of a clip. After a
-//!   power cut, [`complete_pending`] finishes and signs the manifest at the next boot,
-//!   re-hashing only what the journal does not have; `signed_at` then shows the delay.
+//!   bytes it names are synced, with one `fdatasync` per journal per sync of a clip; with no
+//!   clip open (after a stop) a line goes to the card when it comes. After a power cut,
+//!   [`complete_pending`] finishes and signs the manifest at the next boot, re-hashing only
+//!   what the journal does not have; `signed_at` then shows the delay.
 //!
-//! Two rules hold across the three threads:
+//! Three rules hold across the three threads:
 //! - **Cancel.** After [`Hasher::cancel_file`] returns, no journal is made and no journal
 //!   line and no manifest is written for that file by a job it covers. One lock
 //!   ([`Cancelled`]) is checked right before every such write and held for it: by the hasher
-//!   for a manifest, by the card writer for a journal and its lines.
+//!   for each step that puts a manifest in place, by the card writer for a journal and its
+//!   lines.
+//! - **The card writer never waits for the hasher.** The hasher has that lock only for a
+//!   rename or a removal ([`write_signed`]: the signing, the temp files and every sync are
+//!   outside it), and the card writer only takes it when it is free: a journal that is due
+//!   while it is taken is made, and its lines appended, with the next flush
+//!   ([`Journals::open`], [`Journals::flush`]).
 //! - **A line never makes a journal.** Only [`create_journal`] creates the file; lines are
 //!   appended to a file that exists. A journal that was removed (its manifest is signed, Not
 //!   an event, a delete, a format) stays removed whatever line arrives late.
@@ -214,6 +221,18 @@ const CHUNK: usize = 16 * 1024;
 /// Most cancelled files remembered ([`Cancelled`]); the oldest go first.
 const CANCELLED_MAX: usize = 1024;
 
+/// Most jobs remembered as signed ([`Cancelled::signed`]). One matters only until the card
+/// writer has its `End`, which the hasher sends right after the manifest.
+const SIGNED_MAX: usize = 64;
+
+/// How long a whole-camera stop (a power-loss warning, powerd's shutdown) waits for the
+/// hasher to finish the fragments it was handed with their bytes, so that their journal
+/// lines are on the card when the stop returns. The hasher has had the stop's own card work
+/// (the last syncs, the closes, the clean-stop mark) for them already, and holds at most
+/// [`HELD_BYTES`]; a hasher that needs longer is not waited for, and what it sends later
+/// goes to the card when it comes. Not measured on the camera.
+pub const STOP_WAIT: Duration = Duration::from_millis(300);
+
 /// How the hasher is run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HasherConfig {
@@ -221,6 +240,8 @@ pub struct HasherConfig {
     pub held_bytes: u64,
     /// Tests: hash at most this many bytes a second, as a hasher short of CPU would.
     pub slow_bytes_per_s: Option<u64>,
+    /// What a whole-camera stop waits for it at most ([`STOP_WAIT`]).
+    pub stop_wait: Duration,
 }
 
 impl Default for HasherConfig {
@@ -228,6 +249,7 @@ impl Default for HasherConfig {
         Self {
             held_bytes: HELD_BYTES,
             slow_bytes_per_s: None,
+            stop_wait: STOP_WAIT,
         }
     }
 }
@@ -324,6 +346,9 @@ pub enum Job {
     Cancel(u64),
     /// Replies once every earlier job is done and nothing is left to read back.
     Barrier(mpsc::Sender<()>),
+    /// Replies as soon as every earlier job is taken: each fragment that came with its bytes
+    /// is hashed and its journal line sent. Nothing is read back for it.
+    Reached(mpsc::Sender<()>),
     /// The hasher ends (its owner is gone).
     Stop,
 }
@@ -394,14 +419,23 @@ impl HasherStats {
 /// Files whose hashing was cancelled (Not an event, a delete): `(media path, first job id not
 /// covered)`. The lock around it is held while a covered write could happen, so after
 /// [`Hasher::cancel_file`] returns no job it covers makes a journal or writes a journal line
-/// or a manifest for that file: the hasher holds it for a manifest, the card writer for a
-/// journal and its lines.
+/// or a manifest for that file: the hasher holds it for each rename that puts a manifest in
+/// place (and for nothing slower), the card writer for a journal and its lines.
 #[derive(Default)]
-struct Cancelled(VecDeque<(PathBuf, u64)>);
+struct Cancelled {
+    files: VecDeque<(PathBuf, u64)>,
+    /// Jobs whose manifest is in place, noted under the lock that placed it. Their journal
+    /// is not needed any more, and the card writer makes none for them: a journal that was
+    /// still owed then ([`Journals::open`]) would otherwise be made after the hasher had
+    /// removed it, and the next start would sign the clip again from it.
+    signed: VecDeque<u64>,
+}
 
 impl Cancelled {
     fn covers(&self, file: &Path, job: u64) -> bool {
-        self.0.iter().any(|(p, before)| job < *before && p == file)
+        self.files
+            .iter()
+            .any(|(p, before)| job < *before && p == file)
     }
 }
 
@@ -513,6 +547,9 @@ struct JournalEntry {
     clip: Option<u64>,
     /// Bytes of that clip that are on the card for certain (`u64::MAX`: all, it is closed).
     synced: u64,
+    /// The header of a journal that is not on the card yet: the cancel lock was taken when
+    /// its job began ([`Journals::open`]). The next flush makes the file.
+    unmade: Option<Box<JournalHeader>>,
     /// Lines whose fragment is not synced yet: (end of the fragment, line).
     waiting: Vec<(u64, Vec<u8>)>,
     /// Lines that go to the card with the next sync, and how many they are.
@@ -520,13 +557,41 @@ struct JournalEntry {
     ready_lines: u64,
 }
 
+impl JournalEntry {
+    /// Creates the file with its header, if that is still to do. The caller holds the cancel
+    /// lock and has checked the job against it.
+    fn make(&mut self, storage: Option<&dyn Storage>) -> io::Result<()> {
+        let Some(header) = self.unmade.take() else {
+            return Ok(());
+        };
+        create_journal(&self.path, &header)?;
+        if let Some(s) = storage {
+            s.card_step(&CardStep::JournalCreated {
+                journal: &self.path,
+                media: &self.media,
+                clip: self.clip,
+            });
+        }
+        Ok(())
+    }
+
+    /// Lines kept in memory.
+    fn pending(&self) -> u64 {
+        self.ready_lines + self.waiting.len() as u64
+    }
+}
+
 /// The Incident journals, as the card writer keeps them. A line is appended only once the
 /// bytes it names are synced (so a line never names bytes a power cut lost), all the lines
 /// that are due go in one append with one `fdatasync`, and no journal file stays open
-/// between two appends (a format must be able to unmount the card).
+/// between two appends (a format must be able to unmount the card). The cancel lock is only
+/// ever taken when it is free: what it kept from being done is owed ([`Journals::owed`]) and
+/// done by a later flush.
 pub struct Journals {
     map: BTreeMap<u64, JournalEntry>,
     shared: Arc<Shared>,
+    /// A journal to make or lines to append that a taken cancel lock put off.
+    owed: bool,
 }
 
 impl Journals {
@@ -536,45 +601,61 @@ impl Journals {
         Self {
             map: BTreeMap::new(),
             shared: link.map_or_else(|| Shared::new(HELD_BYTES), |l| l.shared.clone()),
+            owed: false,
         }
     }
 
-    /// Creates the journal of `job` with its header, unless the job is cancelled for that file
-    /// (`false`). `synced`: how much of the media file is on the card for certain now.
+    /// The journal of `job` with its header, unless the job is cancelled for that file.
+    /// `synced`: how much of the media file is on the card for certain now.
+    ///
+    /// The file is made here if the cancel lock is free. If it is taken at this moment (the
+    /// hasher puts a manifest in place, the engine cancels), the journal is owed and the
+    /// next flush makes it, before its first line: the card writer comes here between two
+    /// writes of media and does not wait for that lock. The lines that come meanwhile are
+    /// kept as for any journal. A job cancelled by then makes no journal.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         &mut self,
         job: u64,
         path: PathBuf,
-        header: &JournalHeader,
+        header: Box<JournalHeader>,
         media: PathBuf,
         clip: Option<u64>,
         synced: u64,
-    ) -> io::Result<bool> {
+        storage: Option<&dyn Storage>,
+    ) -> io::Result<()> {
         // One entry per file: an older job's lines never reach the new journal.
         self.map.retain(|_, e| e.path != path);
-        {
+        let mut e = JournalEntry {
+            path,
+            media,
+            clip,
+            synced,
+            unmade: Some(header),
+            waiting: Vec::new(),
+            ready: Vec::new(),
+            ready_lines: 0,
+        };
+        match self.shared.cancelled.try_lock() {
             // Under the lock, as every write for a hashed file: a job that was cancelled
             // before its journal was made makes none. (The engine lets the card's queue run
             // out before it cancels; this holds without that.)
-            let cancelled = self.shared.cancelled.lock().expect("cancelled");
-            if cancelled.covers(&media, job) {
-                return Ok(false);
+            Ok(cancelled) => {
+                if cancelled.covers(&e.media, job) {
+                    return Ok(());
+                }
+                e.make(storage)?;
             }
-            create_journal(&path, header)?;
+            Err(_) => self.owed = true,
         }
-        self.map.insert(
-            job,
-            JournalEntry {
-                path,
-                media,
-                clip,
-                synced,
-                waiting: Vec::new(),
-                ready: Vec::new(),
-                ready_lines: 0,
-            },
-        );
-        Ok(true)
+        self.map.insert(job, e);
+        Ok(())
+    }
+
+    /// Whether a taken cancel lock put something off: a journal to make, lines to append.
+    /// The card writer flushes again at its next journal op and its next sync of a clip.
+    pub fn owed(&self) -> bool {
+        self.owed
     }
 
     /// A line from the hasher. Kept in memory until its fragment is synced and the next
@@ -597,7 +678,7 @@ impl Journals {
     /// The job is over: its journal is forgotten with the lines not yet written.
     pub fn end(&mut self, job: u64) {
         if let Some(e) = self.map.remove(&job) {
-            let n = e.ready_lines + e.waiting.len() as u64;
+            let n = e.pending();
             self.shared.stats.journal_dropped.fetch_add(n, Relaxed);
         }
     }
@@ -638,32 +719,50 @@ impl Journals {
         self.map.clear();
     }
 
-    /// Appends the lines that are due, one append and one `fdatasync` per journal, and
-    /// says what it did. A journal that is gone is forgotten without a
-    /// word. The cancel lock is taken without waiting: while the hasher signs a manifest or
-    /// the engine cancels, the lines stay for the next call, so the card writer never waits
-    /// for either.
+    /// Makes the journals that are owed and appends the lines that are due, one append and
+    /// one `fdatasync` per journal, and says what it did. A journal that is gone is
+    /// forgotten without a word. The cancel lock is taken without waiting: while the hasher
+    /// puts a manifest in place or the engine cancels, everything stays for the next call
+    /// ([`Journals::owed`]), so the card writer never waits for either.
     pub fn flush(&mut self, storage: Option<&dyn Storage>) -> Flushed {
         let mut done = Flushed::default();
-        if self.map.values().all(|e| e.ready.is_empty()) {
+        let due = |e: &JournalEntry| e.unmade.is_some() || !e.ready.is_empty();
+        if !self.map.values().any(due) {
+            self.owed = false;
             return done;
         }
         let Ok(cancelled) = self.shared.cancelled.try_lock() else {
+            self.owed = true;
             return done;
         };
+        self.owed = false;
         let st = &self.shared.stats;
-        // Checked under the lock, held for the appends: after `cancel_file` returns no line
-        // of a covered job is written.
+        // Checked under the lock, held for the creates and the appends: after `cancel_file`
+        // returns no journal of a covered job is made and no line of one is written.
         self.map.retain(|job, e| {
-            let keep = !cancelled.covers(&e.media, *job);
+            // Nor is anything written for a job whose manifest is in place: its journal is
+            // about to go, and one that was still owed is not made any more.
+            let keep = !cancelled.covers(&e.media, *job) && !cancelled.signed.contains(job);
             if !keep {
-                let n = e.ready_lines + e.waiting.len() as u64;
-                st.journal_dropped.fetch_add(n, Relaxed);
+                st.journal_dropped.fetch_add(e.pending(), Relaxed);
             }
             keep
         });
         let mut gone = Vec::new();
-        for (job, e) in self.map.iter_mut().filter(|(_, e)| !e.ready.is_empty()) {
+        for (job, e) in self.map.iter_mut().filter(|(_, e)| due(e)) {
+            if e.unmade.is_some() {
+                // Its job began while the lock was taken: made now, before its lines.
+                if let Err(err) = e.make(storage) {
+                    done.errors.push(format!("{}: {err}", e.path.display()));
+                    st.journal_dropped.fetch_add(e.pending(), Relaxed);
+                    gone.push(*job);
+                    continue;
+                }
+                done.made += 1;
+            }
+            if e.ready.is_empty() {
+                continue;
+            }
             match append_lines(&e.path, &e.ready) {
                 Ok(()) => {
                     done.appends += 1;
@@ -697,11 +796,29 @@ impl Journals {
         }
         done
     }
+
+    /// [`Journals::flush`] for a barrier, whose caller waits for everything that is due: if
+    /// the cancel lock is taken at that moment, the flush is tried again every millisecond
+    /// for at most `wait`. The others have that lock for a rename or for one push to a list,
+    /// so this is a moment; past `wait` the rest stays owed.
+    pub fn flush_within(&mut self, storage: Option<&dyn Storage>, wait: Duration) -> Flushed {
+        let end = Instant::now() + wait;
+        loop {
+            // A flush that found the lock taken did nothing: the last one is the result.
+            let done = self.flush(storage);
+            if !self.owed || Instant::now() >= end {
+                return done;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 /// What a [`Journals::flush`] did.
 #[derive(Debug, Default)]
 pub struct Flushed {
+    /// Journals made that were owed (one `fdatasync` each).
+    pub made: u32,
     /// Journals appended to (one `fdatasync` each).
     pub appends: u32,
     /// Failures, as `path: error`.
@@ -810,17 +927,74 @@ pub fn write_signed(
     paths: &(PathBuf, PathBuf),
     journal: Option<&Path>,
 ) -> io::Result<()> {
+    write_signed_gated(manifest, key, paths, journal, |_, step| {
+        step().map(|()| true)
+    })
+    .map(|_| ())
+}
+
+/// The steps of a manifest write that show on the card under a final name, in their order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placing {
+    /// The signature renamed into place.
+    Signature,
+    /// The manifest renamed into place: the clip is hashed from here on.
+    Manifest,
+    /// The journal removed.
+    JournalGone,
+}
+
+/// [`write_signed`] with every step that shows on the card under a final name run through
+/// `gate`: the rename of the signature, the rename of the manifest, the removal of the
+/// journal, in that order and each synced before the next, as before. `gate` is told which
+/// step it is and runs it, or answers `Ok(false)`: not any more (the job was cancelled). Then nothing
+/// further is put in place, the temp file of that step is removed, and this returns
+/// `Ok(false)`.
+///
+/// Everything slow is outside the gate: the manifest's bytes, the Ed25519 signature, both
+/// temp files with their `fsync`, and the syncs of the directory. The hasher's gate is the
+/// cancel lock, which the card writer and the engine's cancel also take: they wait for a
+/// rename at most.
+fn write_signed_gated(
+    manifest: &ManifestOut,
+    key: &DeviceKey,
+    paths: &(PathBuf, PathBuf),
+    journal: Option<&Path>,
+    mut gate: impl FnMut(Placing, &mut dyn FnMut() -> io::Result<()>) -> io::Result<bool>,
+) -> io::Result<bool> {
     let bytes = manifest_bytes(manifest);
     let sig = key.sign(&bytes);
-    crate::sys::write_atomic(&paths.1, &sig)?;
-    crate::sys::write_atomic(&paths.0, &bytes)?;
+    for (what, path, data) in [
+        (Placing::Signature, &paths.1, &sig[..]),
+        (Placing::Manifest, &paths.0, &bytes[..]),
+    ] {
+        let tmp = crate::sys::write_temp(path, data)?;
+        let placed = gate(what, &mut || std::fs::rename(&tmp, path));
+        if !matches!(placed, Ok(true)) {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        if !placed? {
+            return Ok(false);
+        }
+        if let Some(d) = path.parent() {
+            crate::sys::sync_dir(d);
+        }
+    }
     if let Some(j) = journal {
-        let _ = std::fs::remove_file(j);
+        let mut remove = || {
+            let _ = std::fs::remove_file(j);
+            Ok(())
+        };
+        // A job cancelled since leaves it alone: it may be the journal of the next job for
+        // this file by now, and the one who cancelled removes what is there.
+        if !gate(Placing::JournalGone, &mut remove)? {
+            return Ok(false);
+        }
     }
     if let Some(d) = paths.0.parent() {
         crate::sys::sync_dir(d);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Builds the manifest from fragment records sorted by index.
@@ -896,9 +1070,9 @@ impl Hasher {
     /// already written.
     pub fn cancel_file(&self, file: &Path, before_job: u64) {
         let mut c = self.link.shared.cancelled.lock().expect("cancelled");
-        c.0.push_back((file.to_owned(), before_job));
-        if c.0.len() > CANCELLED_MAX {
-            c.0.pop_front();
+        c.files.push_back((file.to_owned(), before_job));
+        if c.files.len() > CANCELLED_MAX {
+            c.files.pop_front();
         }
     }
 
@@ -912,6 +1086,16 @@ impl Hasher {
         let (tx, rx) = mpsc::channel();
         self.send(Job::Barrier(tx));
         let _ = rx.recv();
+    }
+
+    /// Waits, for at most `limit`, until the hasher has taken every job queued so far: each
+    /// fragment that came with its bytes is hashed and its journal line is on its way to
+    /// the card writer. Reading back and manifests are not waited for. Whether it got there
+    /// in time.
+    pub fn caught_up_within(&self, limit: Duration) -> bool {
+        let (tx, rx) = mpsc::channel();
+        self.send(Job::Reached(tx));
+        rx.recv_timeout(limit).is_ok()
     }
 
     /// Counters.
@@ -974,6 +1158,9 @@ impl HasherThread {
                             break;
                         }
                     }
+                    let _ = tx.send(());
+                }
+                Some(Job::Reached(tx)) => {
                     let _ = tx.send(());
                 }
                 Some(job) => self.job(job),
@@ -1070,7 +1257,7 @@ impl HasherThread {
                 }
             }
             Job::Cancel(id) => self.gone(id),
-            Job::Barrier(_) | Job::Stop => {}
+            Job::Barrier(_) | Job::Reached(_) | Job::Stop => {}
         }
     }
 
@@ -1261,14 +1448,32 @@ impl HasherThread {
         }
         let whole = hex(&std::mem::take(&mut st.whole).finalize());
         let m = build_manifest(&c.header, records, size, whole, &c.closed_at, &self.now());
-        {
-            // Checked under the lock, held for the write: after `cancel_file` returns no
-            // manifest of a covered job is written.
-            let guard = self.shared.cancelled.lock().expect("cancelled");
-            if guard.covers(&st.file, id) {
-                return Ok(true);
+        // The cancel lock is checked right before each step that shows on the card (the
+        // signature and the manifest renamed into place, the journal removed) and held for
+        // that step only: after `cancel_file` returns nothing of a covered job is put in
+        // place. The signing, the temp files and the syncs happen without it, so the card
+        // writer's journals and the engine's cancel never wait for them.
+        let (cancelled, file) = (&self.shared.cancelled, &st.file);
+        let gate = |what: Placing, step: &mut dyn FnMut() -> io::Result<()>| {
+            let mut guard = cancelled.lock().expect("cancelled");
+            if guard.covers(file, id) {
+                return Ok(false);
             }
-            write_signed(&m, &self.key, &c.manifest, Some(&c.journal))?;
+            step()?;
+            if what == Placing::Manifest {
+                // Under the lock that placed it: the card writer makes no journal for this
+                // job from here on (one may still be owed).
+                guard.signed.push_back(id);
+                if guard.signed.len() > SIGNED_MAX {
+                    guard.signed.pop_front();
+                }
+            }
+            Ok(true)
+        };
+        let placed = write_signed_gated(&m, &self.key, &c.manifest, Some(&c.journal), gate)?;
+        if !placed {
+            // Cancelled meanwhile: the one who cancelled removes what was put in place.
+            return Ok(true);
         }
         stats.signed.fetch_add(1, Relaxed);
         eprintln!(
@@ -1389,4 +1594,318 @@ pub fn complete_pending_in(
         }
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "recorderd-incident-{tag}-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn header(name: &str) -> JournalHeader {
+        JournalHeader {
+            v: 1,
+            camera_id: "0123456789abcdef".into(),
+            device_key_id: "k".into(),
+            clip_id: "Event/EV20261218-090000-000001".into(),
+            reason: "gsensor".into(),
+            path: format!("Event/Front/{name}"),
+            time_valid: true,
+            started_at: "2026-12-18T09:00:00.000000Z".into(),
+            clock: None,
+        }
+    }
+
+    /// A journal for a closed file `name` in `dir`: the journals, the lock's owner, the media
+    /// and the journal path.
+    fn rig(dir: &Path, name: &str) -> (Journals, Link, PathBuf, PathBuf) {
+        let (media, path) = (dir.join(name), dir.join(format!("{name}.manifest.partial")));
+        std::fs::write(&media, [7u8; 64]).unwrap();
+        let (link, _jobs) = link(HasherConfig::default());
+        (Journals::new(Some(&link)), link, media, path)
+    }
+
+    const NAME: &str = "EV20261218-090000-000001F.mp4";
+
+    /// The card writer makes a journal between two writes of media. While the hasher puts a
+    /// manifest in place, or the engine cancels, the cancel lock is taken: the writer does
+    /// not wait for it. The journal is owed, its lines are kept, and the first flush that
+    /// finds the lock free makes the file and appends them.
+    #[test]
+    fn the_card_writer_does_not_wait_for_the_cancel_lock_to_make_a_journal() {
+        let dir = tmp("open");
+        let (mut journals, link, media, path) = rig(&dir, NAME);
+        let held = link.shared.cancelled.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (p, m, h) = (path.clone(), media.clone(), Box::new(header(NAME)));
+        let t = thread::spawn(move || {
+            let made = journals.open(1, p, h, m, None, u64::MAX, None);
+            let _ = tx.send(());
+            (journals, made)
+        });
+        let came_back = rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        if !came_back {
+            // Let the thread end before the test fails.
+            drop(held);
+            t.join().unwrap().1.unwrap();
+            panic!("the card writer waited for the cancel lock");
+        }
+        let (mut journals, made) = t.join().unwrap();
+        made.unwrap();
+        assert!(!path.exists(), "made without the lock");
+        assert!(journals.owed());
+        // A line comes, and a sync of a clip: still taken, nothing written, nothing lost.
+        journals.line(1, 64, b"{\"i\":0}\n".to_vec());
+        let done = journals.flush(None);
+        assert_eq!((done.made, done.appends), (0, 0));
+        assert!(!path.exists() && journals.owed());
+        drop(held);
+        let done = journals.flush(None);
+        assert_eq!((done.made, done.appends), (1, 1), "{:?}", done.errors);
+        assert!(!journals.owed());
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("\"clip_id\""), "the header first: {text}");
+        assert_eq!(lines[1], "{\"i\":0}");
+        assert_eq!(link.shared.stats.journal_lines.load(Relaxed), 1);
+        assert_eq!(link.shared.stats.journal_dropped.load(Relaxed), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cancel rule for a journal that was owed: a job cancelled before the lock was free
+    /// makes none, and its lines are dropped.
+    #[test]
+    fn a_journal_that_was_owed_is_not_made_once_its_job_is_cancelled() {
+        let dir = tmp("open-cancel");
+        let (mut journals, link, media, path) = rig(&dir, NAME);
+        let mut held = link.shared.cancelled.lock().unwrap();
+        journals
+            .open(
+                1,
+                path.clone(),
+                Box::new(header(NAME)),
+                media.clone(),
+                None,
+                u64::MAX,
+                None,
+            )
+            .unwrap();
+        journals.line(1, 64, b"{\"i\":0}\n".to_vec());
+        // What `cancel_file` does, by the one who has the lock.
+        held.files.push_back((media.clone(), 2));
+        drop(held);
+        let done = journals.flush(None);
+        assert_eq!((done.made, done.appends), (0, 0));
+        assert!(done.errors.is_empty(), "{:?}", done.errors);
+        assert!(!path.exists(), "a journal after the cancel");
+        assert_eq!(link.shared.stats.journal_dropped.load(Relaxed), 1);
+        // A later line of that job finds nothing.
+        journals.line(1, 64, b"{\"i\":1}\n".to_vec());
+        journals.flush(None);
+        assert!(!path.exists());
+        // The next job for the file is not covered.
+        journals
+            .open(
+                2,
+                path.clone(),
+                Box::new(header(NAME)),
+                media,
+                None,
+                u64::MAX,
+                None,
+            )
+            .unwrap();
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A journal that is still owed when its job's manifest is put in place is not made any
+    /// more: the hasher removes the journal right after, and one made behind that would have
+    /// the next start sign the clip again. The hasher notes the job under the lock that
+    /// places the manifest; the card writer reads that under the same lock.
+    #[test]
+    fn a_journal_that_was_owed_is_not_made_once_its_manifest_is_in_place() {
+        let dir = tmp("open-signed");
+        let (mut journals, link, media, path) = rig(&dir, NAME);
+        let mut held = link.shared.cancelled.lock().unwrap();
+        journals
+            .open(
+                1,
+                path.clone(),
+                Box::new(header(NAME)),
+                media,
+                None,
+                u64::MAX,
+                None,
+            )
+            .unwrap();
+        journals.line(1, 64, b"{\"i\":0}\n".to_vec());
+        assert!(journals.owed());
+        // What the hasher's gate does when it has renamed the manifest into place.
+        held.signed.push_back(1);
+        drop(held);
+        let done = journals.flush(None);
+        assert_eq!((done.made, done.appends), (0, 0));
+        assert!(done.errors.is_empty(), "{:?}", done.errors);
+        assert!(!path.exists(), "a journal behind its manifest");
+        assert!(!journals.owed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A barrier's flush: the lock is taken at that moment and let go a little later. The
+    /// flush is tried again and writes; with the lock taken for longer than it may wait, it
+    /// gives up after that time and the lines stay owed.
+    #[test]
+    fn a_barrier_s_flush_tries_again_while_the_cancel_lock_is_taken() {
+        let dir = tmp("flush-within");
+        let (mut journals, link, media, path) = rig(&dir, NAME);
+        journals
+            .open(
+                1,
+                path.clone(),
+                Box::new(header(NAME)),
+                media,
+                None,
+                u64::MAX,
+                None,
+            )
+            .unwrap();
+        journals.line(1, 64, b"{\"i\":0}\n".to_vec());
+        let lines = |p: &Path| std::fs::read_to_string(p).unwrap().lines().count();
+        let hold = |ms: u64| {
+            let (l, (tx, rx)) = (link.clone(), mpsc::channel());
+            let t = thread::spawn(move || {
+                let _held = l.shared.cancelled.lock().unwrap();
+                tx.send(()).unwrap();
+                thread::sleep(Duration::from_millis(ms));
+            });
+            rx.recv().unwrap();
+            t
+        };
+        let holder = hold(30);
+        let t = Instant::now();
+        let done = journals.flush_within(None, Duration::from_secs(20));
+        assert_eq!(done.appends, 1, "{:?}", done.errors);
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+        assert!(!journals.owed());
+        assert_eq!(lines(&path), 2);
+        holder.join().unwrap();
+
+        journals.line(1, 64, b"{\"i\":1}\n".to_vec());
+        let holder = hold(400);
+        let t = Instant::now();
+        let done = journals.flush_within(None, Duration::from_millis(40));
+        let took = t.elapsed();
+        assert_eq!(done.appends, 0);
+        assert!(took >= Duration::from_millis(40), "{took:?}");
+        assert!(journals.owed());
+        assert_eq!(lines(&path), 2, "written without the lock");
+        holder.join().unwrap();
+        assert_eq!(journals.flush(None).appends, 1);
+        assert_eq!(lines(&path), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn listing(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The hasher has the cancel lock only for the steps that show on the card: when the
+    /// gate is asked, the temp file of that step is already written and synced, and the
+    /// signing is done. A gate that says no (the job was cancelled) ends it there: nothing
+    /// further is put in place, no temp file is left, and the journal is left alone.
+    #[test]
+    fn a_manifest_is_staged_outside_its_gate_and_only_placed_through_it() {
+        let dir = tmp("gate");
+        let key = DeviceKey::generate();
+        let media = [9u8; 300];
+        let digest = |b: &[u8]| hex(&Sha256::digest(b));
+        let records = vec![
+            fragment(0, 0, digest(&media[..100]), 100, "live", "t0"),
+            fragment(1, 100, digest(&media[100..]), 200, "live", "t1"),
+        ];
+        let head = JournalHeader {
+            device_key_id: key.key_id(),
+            ..header(NAME)
+        };
+        let m = build_manifest(&head, records, 300, digest(&media), "t2", "t3");
+        let base = format!("{NAME}.manifest");
+        let names = |ext: &str| format!("{base}.{ext}");
+        let fresh = |tag: &str| {
+            let d = dir.join(tag);
+            std::fs::create_dir_all(&d).unwrap();
+            let journal = d.join(names("partial"));
+            std::fs::write(&journal, b"{}\n").unwrap();
+            let paths = (d.join(names("json")), d.join(names("sig")));
+            (d, paths, journal)
+        };
+
+        // Every step let through: what is on the card each time the gate is asked.
+        let (d, paths, journal) = fresh("all");
+        let (mut seen, mut steps) = (Vec::new(), Vec::new());
+        let placed = write_signed_gated(&m, &key, &paths, Some(&journal), |what, step| {
+            seen.push(listing(&d));
+            steps.push(what);
+            step().map(|()| true)
+        })
+        .unwrap();
+        assert!(placed);
+        assert_eq!(
+            steps,
+            [Placing::Signature, Placing::Manifest, Placing::JournalGone]
+        );
+        let tmp_of = |ext: &str| format!(".{}.tmp", names(ext));
+        assert_eq!(
+            seen,
+            [
+                vec![tmp_of("sig"), names("partial")],
+                vec![tmp_of("json"), names("partial"), names("sig")],
+                vec![names("json"), names("partial"), names("sig")],
+            ],
+            "the signature, the manifest, the journal's removal"
+        );
+        assert_eq!(listing(&d), [names("json"), names("sig")]);
+        let (mj, sig) = (
+            std::fs::read(&paths.0).unwrap(),
+            std::fs::read(&paths.1).unwrap(),
+        );
+        let v = dtt_core::incident::verify(&mj, &sig, &key.public_key(), &media);
+        assert!(v.is_valid(), "{v:?}");
+
+        // Cancelled before the first, the second and the third step.
+        let left = [
+            vec![names("partial")],
+            vec![names("partial"), names("sig")],
+            vec![names("json"), names("partial"), names("sig")],
+        ];
+        for (no_at, left) in left.iter().enumerate() {
+            let (d, paths, journal) = fresh(&format!("no-{no_at}"));
+            let mut asked = 0;
+            let placed = write_signed_gated(&m, &key, &paths, Some(&journal), |_, step| {
+                asked += 1;
+                if asked > no_at {
+                    return Ok(false);
+                }
+                step().map(|()| true)
+            })
+            .unwrap();
+            assert!(!placed, "cancelled at step {no_at}");
+            assert_eq!(asked, no_at + 1, "asked again after a no");
+            assert_eq!(&listing(&d), left, "cancelled at step {no_at}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

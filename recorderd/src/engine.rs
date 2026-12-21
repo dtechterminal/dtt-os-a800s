@@ -2642,18 +2642,40 @@ impl Engine {
     /// A whole-camera stop (power loss, powerd's shutdown): front and rear stop together
     /// (D18), every file is flushed, synced and closed, and the activity log checkpointed.
     /// Incident manifests still being hashed are completed at the next start from their
-    /// journals, so this does not wait for the hasher.
+    /// journals, so this does not wait for the hasher's reading back or its manifests; only,
+    /// and for a bounded time, for the hashes of the fragments written last
+    /// ([`Engine::last_hashes_to_card`]).
     fn whole_camera_stop(&mut self, reason: &str) {
         let was = self.recording;
         self.flush_all();
         self.stop_recording_quiet();
         self.mark_clean();
+        self.last_hashes_to_card();
         if was {
             let at = self.now_str();
             let valid = self.clock.valid();
             self.activity("stop", "recorderd", json!({"reason": reason}));
             let _ = self.log.checkpoint(&at, valid, &self.key);
         }
+    }
+
+    /// The journal lines of the fragments written last, at a whole-camera stop. The hasher
+    /// is given up to [`HasherConfig::stop_wait`] to finish the fragments it was handed with
+    /// their bytes (it has had the stop's syncs and closes for them already), then the card
+    /// writer writes their lines. Without this they were hashed after the stop's last
+    /// barrier, their lines stayed in memory, and when the power went the next start hashed
+    /// those fragments from the card as it found them: the seconds around an impact that is
+    /// followed by a power loss. Reading back and the manifests are not waited for; a line
+    /// the hasher sends later goes to the card when it comes, since no clip is open
+    /// ([`crate::writer`]).
+    fn last_hashes_to_card(&mut self) {
+        if !self.sd_present {
+            return;
+        }
+        let t = Instant::now();
+        self.hasher.caught_up_within(self.cfg.hasher.stop_wait);
+        self.step("hasher wait", t);
+        self.writer_barrier();
     }
 
     /// Every clip is closed and synced: the next start need not scan any of them

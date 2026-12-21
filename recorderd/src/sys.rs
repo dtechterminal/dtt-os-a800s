@@ -3,7 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Syncs a directory, so that a created, renamed or removed entry survives a power cut. Errors
 /// are ignored (some file systems refuse to fsync a directory).
@@ -13,8 +13,10 @@ pub fn sync_dir(dir: &Path) {
     }
 }
 
-/// Writes `bytes` to `path` atomically: temp file, sync, rename, sync of the directory.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// The first half of [`write_atomic`]: `bytes` in a temp file beside `path` (`.<name>.tmp`),
+/// synced. Returns the temp file, for the caller to rename to `path` (and to sync the
+/// directory), or to remove.
+pub fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(
@@ -30,14 +32,22 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .truncate(true)
             .open(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        f.sync_all()
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    res?;
-    sync_dir(dir);
+    res.map(|()| tmp)
+}
+
+/// Writes `bytes` to `path` atomically: temp file, sync, rename, sync of the directory.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = write_temp(path, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    sync_dir(path.parent().unwrap_or(Path::new(".")));
     Ok(())
 }
 

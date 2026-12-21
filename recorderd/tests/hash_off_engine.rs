@@ -75,6 +75,16 @@ impl Rig {
         self.io.barrier();
     }
 
+    /// The card writer has run every op queued so far. Not a barrier: nothing is written
+    /// that would not have been written anyway.
+    fn writer_idle(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.io.run("test mark", move |_| {
+            let _ = tx.send(());
+        });
+        rx.recv().unwrap();
+    }
+
     fn paths(&self, name: &str) -> Paths {
         let h = self.dir.join("Event/.h_Front");
         Paths {
@@ -233,7 +243,16 @@ struct Paths {
 impl Paths {
     /// Nothing of the clip's hashing is on the card.
     fn none_left(&self) -> bool {
-        !self.journal.exists() && !self.json.exists() && !self.sig.exists()
+        !self.journal.exists() && !self.json.exists() && !self.sig.exists() && !self.temp_left()
+    }
+
+    /// A temp file of the manifest or its signature is on the card (the hasher writes them
+    /// before it takes the cancel lock, and removes them itself when the job is cancelled).
+    fn temp_left(&self) -> bool {
+        [&self.json, &self.sig].iter().any(|p| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            p.with_file_name(format!(".{name}.tmp")).exists()
+        })
     }
 }
 
@@ -267,6 +286,7 @@ fn the_hasher_never_holds_more_than_its_budget_and_leaves_no_fragment_out() {
     let cfg = HasherConfig {
         held_bytes: HELD_BYTES,
         slow_bytes_per_s: Some(16 << 20),
+        ..Default::default()
     };
     let rig = Rig::new("hash-budget", cfg);
     let name = "EV20261218-090000-000001F.mp4";
@@ -333,6 +353,7 @@ fn a_fragment_that_missed_memory_does_not_send_the_rest_of_the_clip_to_the_card(
     let cfg = HasherConfig {
         held_bytes: 3 * MIB as u64 / 2,
         slow_bytes_per_s: Some(4 << 20),
+        ..Default::default()
     };
     let rig = Rig::new("hash-miss", cfg);
     let name = "EV20261218-090000-000001F.mp4";
@@ -446,6 +467,7 @@ fn a_fragment_over_the_budget_is_held_alone() {
     let cfg = HasherConfig {
         held_bytes: MIB as u64,
         slow_bytes_per_s: Some(4 << 20),
+        ..Default::default()
     };
     let rig = Rig::new("hash-big-alone", cfg);
     let name = "EV20261218-090000-000001F.mp4";
@@ -502,6 +524,7 @@ fn after_cancel_no_journal_line_and_no_manifest_is_written() {
         HasherConfig {
             held_bytes: HELD_BYTES,
             slow_bytes_per_s: Some(4 << 20),
+            ..Default::default()
         },
     );
     let mut cancelled_mid_job = 0;
@@ -548,6 +571,7 @@ fn after_cancel_no_journal_line_and_no_manifest_is_written() {
                 manifest,
                 "round {round}: a manifest after the cancel"
             );
+            assert!(!p.temp_left(), "round {round}: a temp file was left");
         }
     }
     assert!(
@@ -666,6 +690,65 @@ fn journal_lines_wait_for_the_sync_and_go_in_one_append() {
     let _ = std::fs::remove_dir_all(&rig.dir);
 }
 
+/// A stop closes every clip and waits for the card writer, not for the hasher: the lines of
+/// the fragments hashed last come after the writer's last barrier, and no sync of a clip
+/// follows that would take them along. They used to stay in memory until the power went, and
+/// the next start hashed those fragments from the card as it found them. With no clip open a
+/// line goes to the card when it comes (its file is closed: every byte it names is synced).
+/// While a clip is being written the lines of a closed file still wait for the next sync of
+/// a clip, so the card flushes once for all of them.
+#[test]
+fn a_line_that_comes_when_no_clip_is_open_goes_to_the_card_at_once() {
+    let rig = Rig::new("hash-stop-lines", HasherConfig::default());
+    let name = "EV20261218-090000-000001F.mp4";
+    let p = rig.paths(name);
+    let lines = |p: &Paths| std::fs::read_to_string(&p.journal).unwrap().lines().count();
+    let st = rig.hasher.stats();
+    let clip = rig.open_clip(&p, name, 1, noise(512, 1));
+    rig.fragment(clip, 1, 1, 512, noise(4096, 1), true);
+    // The stop: the clip is closed and the writer has done everything queued. (No finish:
+    // the manifest would take the journal away, and the test could not look at it.)
+    rig.io
+        .submit(Op::Close {
+            id: clip,
+            stream: StreamId::FRONT_MAIN,
+        })
+        .unwrap();
+    rig.barrier();
+    assert_eq!(lines(&p), 3, "header, init segment, fragment");
+    let syncs = st.journal_syncs.load(Relaxed);
+    // What the hasher sends for a fragment it finished after that barrier.
+    let late = |k: u8| JournalOp::Line {
+        job: 1,
+        end: 512 + 4096,
+        line: format!("{{\"late\":{k}}}\n").into_bytes(),
+    };
+    rig.io.journal(late(0));
+    rig.writer_idle();
+    assert_eq!(lines(&p), 4, "the line stayed in memory");
+    assert_eq!(st.journal_syncs.load(Relaxed), syncs + 1);
+    assert_eq!(st.journal_dropped.load(Relaxed), 0);
+
+    // Another clip is being written: the closed file's lines wait for its next sync and go
+    // in one append.
+    let other = "EV20261218-090100-000002F.mp4";
+    let q = rig.paths(other);
+    let clip2 = rig.open_clip(&q, other, 2, noise(512, 2));
+    rig.barrier();
+    let syncs = st.journal_syncs.load(Relaxed);
+    for k in 1..=3 {
+        rig.io.journal(late(k));
+    }
+    rig.writer_idle();
+    assert_eq!(lines(&p), 4, "an append of its own while a clip was open");
+    assert_eq!(st.journal_syncs.load(Relaxed), syncs);
+    rig.io.submit(Op::Sync { id: clip2 }).unwrap();
+    rig.writer_idle();
+    assert_eq!(lines(&p), 7, "the three went with the sync");
+    assert_eq!(st.journal_syncs.load(Relaxed), syncs + 1, "in one append");
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
 /// Not an event, then the same clip protected again (an impact right after): the new job has
 /// the next id and the same file. The cancel covers the jobs before it only, so the clip is
 /// hashed and signed again.
@@ -720,6 +803,7 @@ fn the_engine_does_not_wait_for_a_slow_hasher() {
     spec.hasher = HasherConfig {
         held_bytes: 256 << 10,
         slow_bytes_per_s: Some(1 << 20),
+        ..Default::default()
     };
     let budget = spec.hasher.held_bytes;
     let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
@@ -858,4 +942,183 @@ fn not_an_event_while_the_hasher_is_behind_leaves_no_journal_or_manifest() {
     );
     assert!(!sd.join("Event/Front").exists() || common::mp4s(&sd.join("Event")).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The fragments of the card's Event clips that have a `live` hash on the card: in a journal,
+/// or in the manifest once that is signed (it is put in place before its journal goes).
+fn live_on_card(sd: &Path) -> u64 {
+    let mut n = 0;
+    for cam in [".h_Front", ".h_Back"] {
+        let dir = sd.join("Event").join(cam);
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        for name in &names {
+            if name.ends_with(".manifest.json") {
+                let m: Value = serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap())
+                    .expect("a manifest");
+                n += hashed(&m).iter().filter(|l| **l == "live").count() as u64;
+            } else if let Some(stem) = name.strip_suffix(".manifest.partial")
+                && !names.contains(&format!("{stem}.manifest.json"))
+                && let Ok((_, lines)) = recorderd::incident::read_journal(&dir.join(name))
+            {
+                n += lines.iter().filter(|l| l.hashed == "live").count() as u64;
+            }
+        }
+    }
+    n
+}
+
+/// What a whole-camera stop was like with the hasher behind: how long it took, the `live`
+/// hashes on the card when it returned, and the journal appends that came after it by
+/// themselves.
+struct StopRun {
+    dir: PathBuf,
+    sd: PathBuf,
+    engine: Engine,
+    took: Duration,
+    live_at_stop: u64,
+    appends_after: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Records 20.4 s with an impact at 5 s and a hasher far slower than the run, then stops
+/// the whole camera as powerd's shutdown and a power-loss warning do, with `stop_wait` for
+/// the hasher. The clips are open until the stop: its own flush hands the hasher the last
+/// fragments.
+fn stop_with_the_hasher_behind(tag: &str, pace: u64, stop_wait: Duration) -> StopRun {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    let dir = tempdir(tag);
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(30);
+    spec.writer_thread = true;
+    spec.writer_bytes = 1 << 30;
+    spec.impacts = vec![(5_000_000, 3.0)];
+    spec.hasher = HasherConfig {
+        slow_bytes_per_s: Some(pace),
+        stop_wait,
+        ..Default::default()
+    };
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let (stopped, appends_after) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicU64::new(0)),
+    );
+    let (s, a) = (stopped.clone(), appends_after.clone());
+    *env.storage.on_step.lock().unwrap() = Some(Box::new(move |step| {
+        if s.load(Relaxed) && matches!(step, recorderd::hal::CardStep::JournalLines { .. }) {
+            a.fetch_add(1, Relaxed);
+        }
+    }));
+    let mut engine = env.engine;
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            end_us: Some(20_400_000),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let t = Instant::now();
+    let r = engine.command(Command::PrepareShutdown {
+        reason: "ignition_off".into(),
+    });
+    let took = t.elapsed();
+    stopped.store(true, Relaxed);
+    // No barrier here: the card as it is when the stop has returned.
+    let live_at_stop = live_on_card(&sd);
+    assert_eq!(r["ok"], true, "{r}");
+    StopRun {
+        dir,
+        sd,
+        engine,
+        took,
+        live_at_stop,
+        appends_after,
+    }
+}
+
+/// An impact, and the camera is stopped seconds later (the ignition goes, or the power: a
+/// power-loss warning stops it the same way). The hasher was still at the fragments written
+/// last when the stop's last barrier had passed: their lines stayed in memory, and the next
+/// start hashed those fragments from the card as it found them. Now the stop gives the
+/// hasher a bounded time for what it holds, and when it returns every hash made from memory
+/// is on the card. (The bound is generous here, so that the test checks what the wait is
+/// for and not how fast this host is.)
+#[test]
+fn a_whole_camera_stop_puts_the_hashes_of_the_last_fragments_on_the_card() {
+    let run = stop_with_the_hasher_behind("hash-stop", 512 << 10, Duration::from_secs(300));
+    let live = |e: &Engine| {
+        e.pipeline_status()["hasher"]["fragments"]["live"]
+            .as_u64()
+            .unwrap()
+    };
+    // Every fragment that came with its bytes is hashed when the stop returns, and its hash
+    // is on the card.
+    let hashed_at_stop = live(&run.engine);
+    assert_eq!(run.live_at_stop, hashed_at_stop);
+    // What is left is reading back what was written before the impact, and the manifests:
+    // not waited for.
+    run.engine.hasher_barrier();
+    assert_eq!(
+        live(&run.engine),
+        hashed_at_stop,
+        "the stop returned before the hasher had every fragment it was handed"
+    );
+    assert_eq!(hashed_at_stop, 32, "front and rear, 15 s each");
+    let h = run.engine.pipeline_status()["hasher"].clone();
+    assert_eq!(h["signed"], 2, "{h}");
+    assert_eq!(h["failed"], 0, "{h}");
+    assert_eq!(live_on_card(&run.sd), hashed_at_stop, "in the manifests");
+    let _ = std::fs::remove_dir_all(&run.dir);
+}
+
+/// The wait is bounded: a hasher that needs seconds for what it holds is not waited for
+/// (the camera may have no more time than that). What it hashes after the stop still
+/// reaches the card, a line when it comes: nothing is open any more, so no sync of a clip
+/// is coming that would take the lines along.
+#[test]
+fn a_whole_camera_stop_does_not_wait_long_for_a_hasher_that_is_far_behind() {
+    let run = stop_with_the_hasher_behind("hash-stop-far", 384 << 10, Duration::from_millis(50));
+    let fragments = |e: &Engine| {
+        let f = e.pipeline_status()["hasher"]["fragments"].clone();
+        ["live", "read_back", "catch_up"]
+            .iter()
+            .map(|k| f[*k].as_u64().unwrap())
+            .sum::<u64>()
+    };
+    let hashed_at_stop = fragments(&run.engine);
+    // No barrier and no command from here on: the hasher and the card writer by themselves.
+    let rest = Instant::now();
+    let after = run.appends_after.clone();
+    wait_for(
+        "journal lines of fragments hashed after the stop",
+        Duration::from_secs(120),
+        || after.load(Relaxed) >= 3,
+    );
+    run.engine.hasher_barrier();
+    let rest = rest.elapsed();
+    let all = fragments(&run.engine);
+    assert!(
+        all >= hashed_at_stop + 8,
+        "the hasher was not far behind: {hashed_at_stop} of {all} at the stop"
+    );
+    // The stop took its own card work and the bound, not the seconds the hasher needed.
+    assert!(
+        run.took < rest / 2,
+        "the stop took {:?}, the hasher {rest:?} more",
+        run.took
+    );
+    let h = run.engine.pipeline_status()["hasher"].clone();
+    assert_eq!(h["signed"], 2, "{h}");
+    assert_eq!(h["failed"], 0, "{h}");
+    assert_eq!(h["fragments"]["live"], 32, "front and rear, 15 s each: {h}");
+    assert_eq!(live_on_card(&run.sd), 32, "in the manifests");
+    let _ = std::fs::remove_dir_all(&run.dir);
 }

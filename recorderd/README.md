@@ -436,15 +436,39 @@ camera. Now the engine does no SHA-256.
   that are due go in one append with one `fdatasync`, right after the clip's own sync (and
   at a barrier). No journal stays open between appends, and an append never creates the
   file: a journal that was removed (its manifest is signed, Not an event, a delete, a
-  format) is not made again by a late line. Lines of a file that is already closed wait
-  for the next sync of any clip or the next barrier; until then a power cut costs the next
-  start that fragment's hash again, nothing else.
+  format) is not made again by a late line. While a clip is open, lines of a file that is
+  already closed wait for the next sync of any clip or the next barrier, so the card
+  flushes once for all of them. While no clip is open (after a stop) no such sync is
+  coming: a line goes to the card when it arrives.
+- **A whole-camera stop** (a power-loss warning, powerd's shutdown) closes every clip and
+  writes the clean-stop mark as before, then gives the hasher at most 300 ms
+  (`incident::STOP_WAIT`) to finish the fragments it was handed with their bytes, and the
+  card writer writes their lines (engine step `hasher_wait`). Reading back and the
+  manifests are not waited for; what the hasher sends later goes to the card when it
+  comes. Until 21 Dec 2026 the stop did not wait at all and a closed file's lines only
+  went with the next sync of a clip, which after a stop never came: the hashes of the
+  fragments written last stayed in memory, and after an impact followed by a power loss
+  the next start hashed those fragments from the card as it found them. Not measured on
+  the camera: how long the hasher needs for the last fragments at the caps.
 - **Cancel** (Not an event, a delete). One lock is checked right before, and held during,
-  every manifest write (hasher), every journal create and every journal append (card
-  writer; for an append it does not wait for the lock: the lines stay for the next sync if
-  the hasher holds it). After `Hasher::cancel_file` returns, no job started before it
-  makes a journal or writes a journal line or a manifest for that file; a clip protected
-  again afterwards gets a new job that is not covered.
+  every step that puts a manifest in place (hasher: the rename of the signature, the
+  rename of the manifest, the removal of the journal, each by itself), every journal
+  create and every journal append (card writer). After `Hasher::cancel_file` returns, no
+  job started before it makes a journal or writes a journal line or a manifest for that
+  file; a clip protected again afterwards gets a new job that is not covered.
+- **The card writer never waits for the hasher.** The hasher signs and writes its two
+  temp files, with their `fsync`, before it takes that lock, and syncs the directory
+  after it has let it go: it has the lock for a rename. (Until 21 Dec 2026 it had it for
+  the whole manifest write, and the card writer waited for it, between two writes of
+  media, whenever a journal was to be made meanwhile.) The card writer only takes the
+  lock when it is free. A journal that is to be made while it is taken is owed: its lines
+  are kept, and the next journal op or sync of a clip makes the file and appends them; a
+  job cancelled by then makes none, nor one whose manifest is in place by then (the hasher
+  notes the job under the lock that places it: a journal made behind its manifest would
+  have the next start sign the clip again). Lines that are due while it is taken stay for
+  that same next time. Only a barrier, whose caller waits for all of it, tries again for up to
+  20 ms (`writer::BARRIER_JOURNAL_WAIT`). A job cancelled between two of the hasher's
+  steps leaves no temp file; what it had put in place is removed by the one who cancelled.
 - **Barrier and Format card.** A full barrier is writer, hasher, writer
   (`Engine::hasher_barrier`): the jobs reach the hasher, the hasher finishes, its journal
   lines and removals reach the card. `format_sd` waits for one before the unmount, so
@@ -504,7 +528,8 @@ so each was mapped, page-faulted and unmapped. Now no sample is copied there.
   and `buffers` they took, `max_buffers` (most in one fragment) and `short` (calls the
   kernel cut short; the rest went with the next call). `pipeline.engine.steps`: one row per
   named step of the engine since the start (`fragment`, `cut`, `open_writer`,
-  `close_writer`, `new_set`, `loop`, `protect`, `status`, `barrier`, `activity_log`) with
+  `close_writer`, `new_set`, `loop`, `protect`, `status`, `barrier`, `activity_log`, and
+  `hasher_wait`, a whole-camera stop's wait for the hasher) with
   `n`, `mean_ms`, `max_ms` and the runs of 5 ms and of 20 ms or more (`over_5_ms`,
   `over_20_ms`; 20 ms is the plan's budget for an engine step). `pipeline.engine.slowest`
   names only the step of the one slowest input, so it cannot say how long a cut took once
@@ -961,7 +986,9 @@ recorderd connects to `/tmp/powerd.sock` (`--powerd`), sends `participate record
 parking recording. On `prepare_shutdown` it flushes, fsyncs and closes every clip (front and
 rear together), checkpoints the activity log, and answers `ready` within `deadline_ms`; Incident
 manifests still being hashed are finished from their journals at the next start, so the
-handshake does not wait for the hasher. It retries the connection every 2 s.
+handshake waits for the hasher only for the hashes of the fragments written last, and for at
+most 300 ms ("Incident hashing: the hasher and the journal"). It retries the connection every
+2 s.
 
 ### Audio socket (G3)
 

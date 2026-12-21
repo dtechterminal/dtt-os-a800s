@@ -27,8 +27,13 @@
 //! passes it on once the write is done ([`Op::Hash`]). The hasher sends each fragment's
 //! journal line back ([`Op::Journal`]). The writer appends a line only once the bytes it
 //! names are synced (a line never names bytes a power cut lost), all the lines that are due
-//! in one append with one `fdatasync` per journal, right after a sync of a clip. No journal
-//! file stays open between two appends, and a line never creates one.
+//! in one append with one `fdatasync` per journal, right after a sync of a clip; while no
+//! clip is open (after a stop) no such sync is coming, and a line goes to the card when it
+//! arrives. No journal file stays open between two appends, and a line never creates one.
+//! The writer never waits for the hasher: the lock they share for a cancel is only taken
+//! when it is free, and what that put off is done at the next journal op or sync
+//! ([`crate::incident::Journals::owed`]); only a barrier, whose caller waits for all of it,
+//! tries for up to [`BARRIER_JOURNAL_WAIT`].
 //!
 //! What the writer measures ([`IoStats`], status `pipeline.writer`): every op's time under a
 //! static name (no string is built per op), the slowest op of each [`Kind`], and for fragment
@@ -68,6 +73,12 @@ pub const SLOW_OP_MS: f64 = 150.0;
 /// The kernel's own limit is 1024 (`IOV_MAX`); 64 keeps the list on the stack (512 B on the
 /// camera).
 pub const WRITEV_BUFFERS: usize = 64;
+
+/// For how long a barrier tries again to write the journal lines that are due when the
+/// cancel lock is taken at that moment ([`crate::incident::Journals::flush_within`]). The
+/// hasher has that lock for one rename, the engine for one push to a list; a holder that is
+/// kept off the CPU for longer is not waited for, and the lines go with the next journal op.
+pub const BARRIER_JOURNAL_WAIT: Duration = Duration::from_millis(20);
 
 /// A closure run on the writer, in order.
 pub type Task = Box<dyn FnOnce(&mut Worker) + Send>;
@@ -576,11 +587,18 @@ impl Worker {
     }
 
     /// Appends the Incident journal lines whose fragments are synced, one append and one
-    /// `fdatasync` per journal. Called right after a sync of a clip, and at a barrier.
-    fn flush_journals(&mut self) {
+    /// `fdatasync` per journal, and makes the journals that are owed. Called right after a
+    /// sync of a clip, at a barrier (`wait`: [`BARRIER_JOURNAL_WAIT`]), for a line that
+    /// comes while no clip is open, and at a journal op while something is owed.
+    fn flush_journals(&mut self, wait: Duration) {
         let t = Instant::now();
-        let done = self.journals.flush(self.storage.as_deref());
-        if done.appends > 0 || !done.errors.is_empty() {
+        let storage = self.storage.as_deref();
+        let done = if wait.is_zero() {
+            self.journals.flush(storage)
+        } else {
+            self.journals.flush_within(storage, wait)
+        };
+        if done.appends > 0 || done.made > 0 || !done.errors.is_empty() {
             self.journal_ms += t.elapsed().as_secs_f64() * 1000.0;
         }
         for message in done.errors {
@@ -589,6 +607,8 @@ impl Worker {
     }
 
     fn journal(&mut self, op: JournalOp) {
+        // Whether the card gets what is due now, not with the next sync of a clip.
+        let mut now = false;
         match op {
             JournalOp::Open {
                 job,
@@ -605,25 +625,30 @@ impl Worker {
                         None => return,
                     },
                 };
+                // Made now, or owed if the cancel lock is taken; not made if the job was
+                // cancelled before the card writer came to it.
+                let storage = self.storage.as_deref();
                 let made =
                     self.journals
-                        .open(job, path.clone(), &header, media.clone(), clip, synced);
-                match made {
-                    Ok(true) => {
-                        let s = CardStep::JournalCreated {
-                            journal: &path,
-                            media: &media,
-                            clip,
-                        };
-                        step(&self.storage, &s);
-                    }
-                    // Cancelled before the card writer came to it.
-                    Ok(false) => {}
-                    Err(e) => self.emit(Event::JournalFailed(format!("{}: {e}", path.display()))),
+                        .open(job, path.clone(), header, media, clip, synced, storage);
+                if let Err(e) = made {
+                    self.emit(Event::JournalFailed(format!("{}: {e}", path.display())));
                 }
             }
-            JournalOp::Line { job, end, line } => self.journals.line(job, end, line),
+            JournalOp::Line { job, end, line } => {
+                self.journals.line(job, end, line);
+                // No clip is open (a stop, and the hasher still at the fragments written
+                // last): no sync is coming that would take the line along, and nothing
+                // waits for the card behind it. Every file a line can name is closed then,
+                // so its bytes are synced.
+                now = self.files.is_empty();
+            }
             JournalOp::End { job } => self.journals.end(job),
+        }
+        // What a taken cancel lock put off is tried again at every journal op: the hasher's
+        // `End` comes right after it let the lock go.
+        if now || self.journals.owed() {
+            self.flush_journals(Duration::ZERO);
         }
     }
 
@@ -663,7 +688,7 @@ impl Worker {
         // fragments. A journal error is reported; the clip goes on (the manifest is completed
         // from the clip at the next start if the journal is short).
         if sync {
-            self.flush_journals();
+            self.flush_journals(Duration::ZERO);
         }
         Ok(WriteStat {
             bytes: bytes.len(),
@@ -685,7 +710,7 @@ impl Worker {
         drop_synced(f, end);
         step(&self.storage, &CardStep::Synced { clip: id, len: end });
         self.journals.synced(id, end);
-        self.flush_journals();
+        self.flush_journals(Duration::ZERO);
         Ok(())
     }
 
@@ -700,7 +725,7 @@ impl Worker {
         step(&self.storage, &CardStep::Synced { clip: id, len: end });
         step(&self.storage, &CardStep::Closed { clip: id });
         self.journals.closed(id, true);
-        self.flush_journals();
+        self.flush_journals(Duration::ZERO);
         Ok(())
     }
 
@@ -798,7 +823,7 @@ impl Worker {
             }
             Op::Barrier(tx) => {
                 // Done with everything queued: the journal lines that are due as well.
-                self.flush_journals();
+                self.flush_journals(BARRIER_JOURNAL_WAIT);
                 let _ = tx.send(());
                 Ok(None)
             }
@@ -1136,7 +1161,10 @@ impl Io {
                     let _ = brx.recv();
                 }
             }
-            Mode::Direct(w) => w.lock().expect("writer").flush_journals(),
+            Mode::Direct(w) => w
+                .lock()
+                .expect("writer")
+                .flush_journals(BARRIER_JOURNAL_WAIT),
         }
     }
 }
