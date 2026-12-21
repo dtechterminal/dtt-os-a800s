@@ -1351,7 +1351,10 @@ tick and takes a difference as a card put in or taken out.
   first creates it, atomically, for camweb's user. A damaged file is not touched and does not
   stop the recorder: it signs with `/data/device.json` then and logs a `fault` entry with
   `device_key`. The key is read once, at the start: after a factory reset, which gives camweb
-  a new one, recorderd signs with the new key from the next restart.
+  a new one, recorderd signs with the new key from the next restart. Until then a clip that is
+  protected gets a manifest of the old key, which does not verify with the key the phone gets
+  at the new pairing. Nor does one whose journal the old key's run left and the next start
+  completes: its header names the old key.
 - **Activity log** (S11, `activity.rs`, `/data/activity.jsonl`): every delete, format, Not an
   event, protect, mark, settings change, time change, start/stop, recovery and channel fault is a
   hash-chained line; signed checkpoints every 64 entries and at start and stop let a phone that
