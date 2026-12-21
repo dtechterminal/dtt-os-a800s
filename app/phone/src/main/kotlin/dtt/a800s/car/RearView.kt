@@ -13,6 +13,7 @@ import dtt.a800s.connection.ConnectionState
 import dtt.a800s.live.LiveFrameSink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -176,6 +177,12 @@ object RearViewPolicy {
     /** `Retry-After: 5` on `too_many_viewers` (API §7); used for other camera refusals too. */
     const val REFUSED_RETRY_MS = 5_000L
 
+    /**
+     * `too_many_viewers` on the first try of a view: the slot may still be the stream just closed
+     * (the other camera's, after a switch), which the camera frees a moment after the socket.
+     */
+    const val SLOT_RETRY_MS = 500L
+
     /** A planned stop (`session_limit`, recorder restart): back almost at once. */
     const val PLANNED_RETRY_MS = 250L
 
@@ -278,6 +285,27 @@ data class RearViewStatus(
 }
 
 /**
+ * Keeps one car feed running at a time ([LiveBridgeProvider]). "A800S live" closes its pipe and
+ * opens the other camera's at once, but the full app notices a closed pipe only at its next write.
+ * Until then the old stream holds one of the camera's two viewer slots, and with the phone's own
+ * live view in the other the new one was refused.
+ */
+class LatestFeed(private val joinMs: Long = JOIN_MS) {
+    private var current: Job? = null
+
+    /** [feed] takes over: ends the feed before it and waits until its stream is closed, at most [joinMs]. */
+    suspend fun takeOver(feed: Job) {
+        val before = synchronized(this) { current.also { current = feed } } ?: return
+        before.cancel()
+        withTimeoutOrNull(joinMs) { before.join() }
+    }
+
+    companion object {
+        const val JOIN_MS = 1_000L
+    }
+}
+
+/**
  * Streams one camera to [sink] while the car view is visible, and reconnects by
  * [RearViewPolicy] without user action. One live stream at a time (API §7); it ends the moment
  * the view is not visible, so the camera's viewer slot (2 in total) is freed at once.
@@ -328,12 +356,19 @@ class RearViewFeed(
 
     private suspend fun loop(s: CameraSide) {
         var attempt = 0
+        var firstTry = true
         while (true) {
             if (heatBlocked()) {
                 coolDown(s, RearViewPolicy.HOT)
                 continue
             }
             val (code, played) = playOnce(s)
+            val freshRefusal = firstTry && code == ErrorCodes.TOO_MANY_VIEWERS
+            firstTry = false
+            if (freshRefusal) {
+                delay(RearViewPolicy.SLOT_RETRY_MS)
+                continue
+            }
             if (played) attempt = 0
             when (val next = RearViewPolicy.next(code, attempt)) {
                 is RearViewPolicy.Next.Retry -> {
