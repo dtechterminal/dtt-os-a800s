@@ -265,6 +265,77 @@ class LiveGap(private val holdMs: Long = RearViewPolicy.HOLD_MS, private val sta
     }
 }
 
+/** How one live stream ended ([watched]). */
+data class LiveEnded(
+    /**
+     * The camera's stop code (a kind 4 frame), the code its request failed with, or
+     * [RearViewPolicy.STALLED]; null when the stream just closed or the link dropped.
+     */
+    val code: String?,
+    /** At least one picture arrived. */
+    val played: Boolean,
+    /** The camera ended a running stream by [code], as against refusing it or the link failing. */
+    val byCamera: Boolean = false,
+)
+
+/**
+ * Collects a camera's live stream until it ends, by the [LiveGap] rules every screen shares:
+ * [onHeld] true after [holdMs] without a frame (the picture is not current) and false when frames
+ * come again; after [stallMs] the stream is ended. A link that dies without closing would
+ * otherwise show its last picture as live until core's read timeout, 40 s later. Everything but
+ * cancellation ends up in the result.
+ */
+suspend fun Flow<LiveFrame>.watched(
+    holdMs: Long = RearViewPolicy.HOLD_MS,
+    stallMs: Long = RearViewPolicy.STALL_MS,
+    onHeld: (Boolean) -> Unit,
+    onFrame: suspend (LiveFrame) -> Unit,
+): LiveEnded = coroutineScope {
+    var code: String? = null
+    var byCamera = false
+    var played = false
+    var stalled = false
+    val frames = AtomicLong(0)
+    val stream = launch {
+        try {
+            transformWhile { f -> if (f is LiveFrame.End) { code = f.code; byCamera = true; false } else { emit(f); true } }
+                .collect { f ->
+                    frames.incrementAndGet()
+                    if (f is LiveFrame.Media) played = true
+                    onFrame(f)
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CameraApiException) {
+            code = e.code
+        } catch (_: Exception) {
+            code = null // I/O: the link dropped
+        }
+    }
+    val watchdog = launch {
+        val gap = LiveGap(holdMs, stallMs)
+        var seen = 0L
+        while (true) {
+            delay(LiveGap.TICK_MS)
+            val n = frames.get()
+            when (gap.tick(n != seen, LiveGap.TICK_MS)) {
+                LiveGap.Event.HOLD -> onHeld(true)
+                LiveGap.Event.RESUMED -> onHeld(false)
+                LiveGap.Event.STALLED -> {
+                    stalled = true
+                    stream.cancel()
+                    return@launch
+                }
+                LiveGap.Event.NONE -> Unit
+            }
+            seen = n
+        }
+    }
+    stream.join()
+    watchdog.cancel()
+    if (stalled) LiveEnded(RearViewPolicy.STALLED, played) else LiveEnded(code, played, byCamera)
+}
+
 /** What the car screen shows about the rear view. */
 data class RearViewStatus(
     val side: CameraSide = CameraSide.REAR,
@@ -388,69 +459,34 @@ class RearViewFeed(
         }
     }
 
-    /**
-     * One live stream. Returns the stop code (null: closed or link dropped) and whether a frame
-     * was shown. A quiet stream keeps its last picture ([LiveGap]): marked after [holdMs],
-     * ended (code [RearViewPolicy.STALLED]) only after [stallMs].
-     */
-    private suspend fun playOnce(s: CameraSide): Pair<String?, Boolean> {
-        var code: String? = null
-        var played = false
-        var stalled = false
-        val frames = AtomicLong(0)
+    /** One live stream. Returns the stop code ([LiveEnded.code]) and whether a frame was shown. */
+    private suspend fun playOnce(s: CameraSide): LiveEnded {
         streamsStarted++
-        try {
-            coroutineScope {
-                val stream = launch {
-                    try {
-                        repo.live(s)
-                            .transformWhile { f -> if (f is LiveFrame.End) { code = f.code; false } else { emit(f); true } }
-                            .collect { f ->
-                                frames.incrementAndGet()
-                                sink.onFrame(f)
-                                if (f is LiveFrame.Media && !played) {
-                                    played = true
-                                    _status.update { it.copy(live = true, note = null, still = null) }
-                                }
-                            }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: CameraApiException) {
-                        code = e.code
-                    } catch (_: Exception) {
-                        code = null // I/O: the link dropped
+        var played = false
+        val end = try {
+            repo.live(s).watched(
+                holdMs, stallMs,
+                onHeld = { held ->
+                    if (held) {
+                        if (played) _status.update { it.copy(note = RearViewPolicy.WAITING) }
+                    } else {
+                        _status.update { if (it.note == RearViewPolicy.WAITING) it.copy(note = null) else it }
                     }
+                },
+            ) { f ->
+                sink.onFrame(f)
+                if (f is LiveFrame.Media && !played) {
+                    played = true
+                    _status.update { it.copy(live = true, note = null, still = null) }
                 }
-                val watchdog = launch {
-                    val gap = LiveGap(holdMs, stallMs)
-                    var seen = 0L
-                    while (true) {
-                        delay(LiveGap.TICK_MS)
-                        val n = frames.get()
-                        when (gap.tick(n != seen, LiveGap.TICK_MS)) {
-                            LiveGap.Event.HOLD -> if (played) _status.update { it.copy(note = RearViewPolicy.WAITING) }
-                            LiveGap.Event.RESUMED -> _status.update { if (it.note == RearViewPolicy.WAITING) it.copy(note = null) else it }
-                            LiveGap.Event.STALLED -> {
-                                stalled = true
-                                stream.cancel()
-                                return@launch
-                            }
-                            LiveGap.Event.NONE -> Unit
-                        }
-                        seen = n
-                    }
-                }
-                stream.join()
-                watchdog.cancel()
             }
         } catch (e: CancellationException) {
             sink.stop()
             throw e
         }
-        if (stalled) code = RearViewPolicy.STALLED
         sink.stop()
         _status.update { it.copy(live = false) }
-        return code to played
+        return end
     }
 
     /** Stills until live is allowed again, at least [PictureRules.MAX_REFRESH_S] apart from the stop. */

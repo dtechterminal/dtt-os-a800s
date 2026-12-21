@@ -11,6 +11,8 @@ import dtt.a800s.camera.Still
 import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.car.LiveBridgeProvider
+import dtt.a800s.car.RearViewPolicy
+import dtt.a800s.car.watched
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.live.LiveFrameSink
@@ -27,7 +29,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
@@ -261,39 +262,38 @@ class PictureController(
 
     /** One live stream (front). Returns to re-evaluate after the server ends it with a reconnectable code. */
     private suspend fun live() {
-        var end: LiveFrame.End? = null
         var format = "jpeg"
-        try {
-            repo.live(CameraSide.FRONT)
-                .transformWhile { f -> if (f is LiveFrame.End) { end = f; false } else { emit(f); true } }
-                .collect { f ->
-                    if (f is LiveFrame.Meta) format = f.format
-                    when {
-                        format == "jpeg" -> if (f is LiveFrame.Media) _picture.update { it.copy(front = f.bytes, capturedAt = null) }
-                        else -> {
-                            if (f is LiveFrame.Media && !_picture.value.video) _picture.update { it.copy(video = true) }
-                            toSink(f)
-                        }
+        val end = try {
+            repo.live(CameraSide.FRONT).watched(
+                onHeld = { held -> _picture.update { if (held) it.copy(note = RearViewPolicy.WAITING) else it.copy(note = null) } },
+            ) { f ->
+                if (f is LiveFrame.Meta) format = f.format
+                when {
+                    format == "jpeg" -> if (f is LiveFrame.Media) _picture.update { it.copy(front = f.bytes, capturedAt = null) }
+                    else -> {
+                        if (f is LiveFrame.Media && !_picture.value.video) _picture.update { it.copy(video = true) }
+                        toSink(f)
                     }
                 }
+            }
         } catch (e: CancellationException) {
             endVideo()
             throw e
-        } catch (e: CameraApiException) {
-            endVideo()
-            block(15_000, "Live view unavailable (${e.code})")
-            return
         }
         endVideo()
-        val e = end
-        if (e == null) { // the stream closed without a reason: reconnect if still wanted, gently
+        val code = end.code
+        if (code == null || code == RearViewPolicy.STALLED) { // closed without a reason, or gone quiet: reconnect if still wanted, gently
             delay(1_000)
             return
         }
-        when (val a = PictureRules.onLiveEnded(e.code)) {
+        if (!end.byCamera) {
+            block(15_000, "Live view unavailable ($code)")
+            return
+        }
+        when (val a = PictureRules.onLiveEnded(code)) {
             PictureRules.EndAction.Reconnect -> delay(250)
             PictureRules.EndAction.StillsUntilCool -> block(60_000, "Live view is off while the camera is hot")
-            is PictureRules.EndAction.StillsFor -> block(a.retryAfterMs, endNote(e.code))
+            is PictureRules.EndAction.StillsFor -> block(a.retryAfterMs, endNote(code))
         }
     }
 

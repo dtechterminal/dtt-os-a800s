@@ -213,6 +213,36 @@ class PictureControllerTest {
     }
 
     @Test
+    fun aHomeStreamThatGoesQuietIsMarkedAndThenOpenedAgain() = runTest {
+        val (rig, _) = connected()
+        var opens = 0
+        val repo = object : CameraRepository by rig.fake {
+            override fun live(camera: CameraSide): Flow<LiveFrame> = flow {
+                opens++
+                emit(LiveFrame.Meta("avc1.4d001f", 1280, 720, "h264"))
+                emit(LiveFrame.Init(byteArrayOf(1)))
+                emit(LiveFrame.Media(byteArrayOf(2), keyFrame = true))
+                if (opens == 1) kotlinx.coroutines.awaitCancellation()
+                while (true) { emit(LiveFrame.Media(byteArrayOf(3), keyFrame = false)); kotlinx.coroutines.delay(33) }
+            }
+        }
+        val pc = PictureController(rig.manager, repo, backgroundScope, { testScheduler.currentTime })
+        pc.start()
+        pc.setForeground(true)
+        pc.setLiveTapped(true)
+        advanceTimeBy(1_000)
+        assertTrue(pc.picture.value.video)
+        assertNull(pc.picture.value.note)
+        advanceTimeBy(1_000)
+        assertEquals("Waiting for the camera…", pc.picture.value.note)
+        assertEquals(1, opens)
+        advanceTimeBy(5_500) // ended after 6 s, opened again 1 s later
+        assertEquals(2, opens)
+        assertTrue(pc.picture.value.video)
+        assertNull(pc.picture.value.note)
+    }
+
+    @Test
     fun aRearStillFromAnEarlierBootIsDroppedWhenTheCameraReportsNoRear() = runTest {
         // A52, run 3: a recorderd switch boot (stills, rear stream), then back on cardv (no stills,
         // rear not connected). Home kept the switch boot's rear inset while Health said no rear.

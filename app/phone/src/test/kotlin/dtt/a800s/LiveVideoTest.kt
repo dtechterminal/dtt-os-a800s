@@ -1,19 +1,29 @@
 package dtt.a800s
 
+import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.CameraSide
+import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.LiveFrame
+import dtt.a800s.camera.Still
+import dtt.a800s.camera.StillSize
+import dtt.a800s.car.RearViewPolicy
 import dtt.a800s.connection.Want
 import dtt.a800s.live.LiveFrameSink
 import dtt.a800s.live.play
 import dtt.a800s.ui.live.LiveVideo
 import dtt.a800s.ui.live.LiveViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -21,7 +31,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.testng.annotations.AfterMethod
 import org.testng.annotations.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -97,6 +109,156 @@ class LiveVideoTest {
         val late = Recorder()
         vm.attachVideo(late)
         assertEquals(2, late.calls.size, "Meta and the newest frame: ${late.calls}")
+        vm.setForeground(false)
+        runCurrent()
+    }
+
+    // ---- the Live screen keeps itself going ----
+
+    /** Each open of the stream runs the next of [streams]; the last one repeats. Stills come from [picture]. */
+    private class Script(
+        private val rig: TestRig,
+        private vararg val streams: suspend FlowCollector<LiveFrame>.() -> Unit,
+    ) : CameraRepository by rig.fake {
+        var opens = 0
+        var stills = 0
+        var picture: suspend (CameraSide) -> Still = { Still.Frame(byteArrayOf(it.ordinal.toByte()), "e", T0, 3) }
+        override fun live(camera: CameraSide): Flow<LiveFrame> = flow { streams[minOf(opens++, streams.size - 1)]() }
+        override suspend fun still(camera: CameraSide, size: StillSize, ifNoneMatch: String?): Still {
+            stills++
+            return picture(camera)
+        }
+    }
+
+    private val plays: suspend FlowCollector<LiveFrame>.() -> Unit = {
+        start()
+        while (true) { emit(LiveFrame.Media(byteArrayOf(3), keyFrame = false)); delay(40) }
+    }
+
+    private suspend fun FlowCollector<LiveFrame>.start() {
+        emit(LiveFrame.Meta("avc1.640028", 640, 360, "h264"))
+        emit(LiveFrame.Init(byteArrayOf(1)))
+        emit(LiveFrame.Media(byteArrayOf(2), keyFrame = true))
+    }
+
+    private fun fails(code: String): suspend FlowCollector<LiveFrame>.() -> Unit = { throw CameraApiException(code, "refused", 503) }
+
+    /** The Live screen in front, connected, on [repo]. */
+    private suspend fun TestScope.live(rig: TestRig, repo: CameraRepository): LiveViewModel {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        rig.pairDirectly()
+        val vm = LiveViewModel(rig.manager, repo)
+        rig.manager.want(Want.UI)
+        vm.setForeground(true)
+        return vm
+    }
+
+    @Test
+    fun aRefusedStreamIsTriedAgainByItself() = runTest {
+        // Android Auto and a browser hold the two slots, then one goes. It used to stay refused
+        // until the owner left the screen.
+        val rig = TestRig(this)
+        val repo = Script(rig, fails(ErrorCodes.TOO_MANY_VIEWERS), plays)
+        val vm = live(rig, repo)
+        advanceTimeBy(1_000)
+        assertEquals("Two viewers are already watching live (Android Auto counts)", vm.ui.value.note)
+        assertFalse(vm.ui.value.streaming)
+        advanceTimeBy(5_000)
+        assertEquals(2, repo.opens)
+        assertTrue(vm.ui.value.streaming)
+        assertNull(vm.ui.value.note)
+        vm.setForeground(false)
+        runCurrent()
+    }
+
+    @Test
+    fun aBrokenLinkIsTriedAgainAndTheNoteDoesNotBlink() = runTest {
+        // camweb restarts: refused a few times while the Wi-Fi stays up.
+        val rig = TestRig(this)
+        val lost = fails(ErrorCodes.NOT_CONNECTED)
+        val repo = Script(rig, lost, lost, lost, plays)
+        val vm = live(rig, repo)
+        val notes = mutableListOf<String?>()
+        backgroundScope.launch { vm.ui.collect { if (notes.lastOrNull() != it.note) notes += it.note } }
+        advanceTimeBy(5_000) // 0.5 + 1 + 2 s
+        assertEquals(4, repo.opens)
+        assertTrue(vm.ui.value.streaming)
+        assertEquals(listOf("Lost the connection to the camera · reconnecting", null), notes.dropWhile { it == null })
+        assertEquals(1, repo.stills, "a retry does not ask for another still of the other camera")
+        vm.setForeground(false)
+        runCurrent()
+    }
+
+    @Test
+    fun anUnpairedPhoneIsNotTriedAgain() = runTest {
+        val rig = TestRig(this)
+        val repo = Script(rig, fails(ErrorCodes.REVOKED))
+        val vm = live(rig, repo)
+        advanceTimeBy(60_000)
+        assertEquals(1, repo.opens)
+        assertEquals("This phone was unpaired from the camera", vm.ui.value.note)
+        vm.setForeground(false)
+        runCurrent()
+    }
+
+    @Test
+    fun aStreamThatGoesQuietIsMarkedAndThenOpenedAgain() = runTest {
+        // The link died without closing: core's read only gives up after 40 s.
+        val rig = TestRig(this)
+        val repo = Script(rig, { start(); awaitCancellation() }, plays)
+        val vm = live(rig, repo)
+        advanceTimeBy(1_000)
+        assertTrue(vm.ui.value.streaming)
+        assertNull(vm.ui.value.note)
+        advanceTimeBy(1_500)
+        assertEquals(RearViewPolicy.WAITING, vm.ui.value.note, "the picture is not current")
+        assertEquals(1, repo.opens)
+        advanceTimeBy(5_000) // ended after 6 s, tried again 0.5 s later
+        assertEquals(2, repo.opens)
+        assertTrue(vm.ui.value.streaming)
+        assertNull(vm.ui.value.note)
+        vm.setForeground(false)
+        runCurrent()
+    }
+
+    @Test
+    fun theVideoDoesNotWaitForTheStillOfTheOtherCamera() = runTest {
+        val rig = TestRig(this)
+        val repo = Script(rig, plays)
+        val answers = mutableMapOf<CameraSide, CompletableDeferred<Still>>()
+        repo.picture = { s -> CompletableDeferred<Still>().also { answers[s] = it }.await() }
+        val vm = live(rig, repo)
+        advanceTimeBy(500)
+        assertTrue(vm.ui.value.streaming, "live while the still hangs")
+        answers.getValue(CameraSide.REAR).complete(Still.Frame(byteArrayOf(7), "e", T0, 3))
+        runCurrent()
+        assertContentEquals(byteArrayOf(7), vm.ui.value.pipFrame)
+        // Swapped before the still came: it would show the main camera in the small picture.
+        vm.swap()
+        advanceTimeBy(500)
+        val late = answers.getValue(CameraSide.FRONT)
+        vm.swap()
+        late.complete(Still.Frame(byteArrayOf(8), "e", T0, 3))
+        advanceTimeBy(500)
+        assertContentEquals(byteArrayOf(7), vm.ui.value.pipFrame)
+        vm.setForeground(false)
+        runCurrent()
+    }
+
+    @Test
+    fun aDecoderThatGaveUpIsNotCalledLive() = runTest {
+        val rig = TestRig(this)
+        val vm = live(rig, Script(rig, plays))
+        advanceTimeBy(500)
+        assertTrue(vm.ui.value.streaming)
+        vm.videoFailed("Live video stopped: the decoder failed")
+        advanceTimeBy(1_000) // frames keep coming
+        assertFalse(vm.ui.value.streaming)
+        assertEquals("Live video stopped: the decoder failed", vm.ui.value.note)
+        vm.attachVideo(Recorder()) // a new surface, a new decoder
+        advanceTimeBy(100)
+        assertTrue(vm.ui.value.streaming)
+        assertNull(vm.ui.value.note)
         vm.setForeground(false)
         runCurrent()
     }
