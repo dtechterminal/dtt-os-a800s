@@ -12,6 +12,7 @@ import dtt.a800s.camera.Still
 import dtt.a800s.camera.StillSize
 import dtt.a800s.camera.logic.PictureRules
 import dtt.a800s.car.LiveEnded
+import dtt.a800s.car.LiveTries
 import dtt.a800s.car.RearViewPolicy
 import dtt.a800s.car.watched
 import dtt.a800s.connection.CameraSession
@@ -199,23 +200,22 @@ class LiveViewModel(
         // Picture-in-picture shows one camera only: no still of the other one. Not awaited (the
         // video must not wait for it) and not a child of this run, which would have to wait for it.
         if (!pip.value) pipStill = viewModelScope.launch { freezePip(other(r.side)) }
-        var attempt = 0
+        val tries = LiveTries()
         while (true) {
-            val (code, played) = play(r.side)
+            val end = play(r.side)
             _ui.update { it.copy(streaming = false) }
-            if (played) attempt = 0
-            when (val next = RearViewPolicy.next(code, attempt)) {
+            when (val next = tries.next(end)) {
+                null -> delay(RearViewPolicy.SLOT_RETRY_MS) // after a swap: the slot of the camera before
                 is RearViewPolicy.Next.Retry -> {
-                    _ui.update { it.copy(note = noteFor(code, next.note)) }
+                    _ui.update { it.copy(note = noteFor(end.code, next.note)) }
                     delay(next.afterMs)
-                    attempt++
                 }
                 is RearViewPolicy.Next.WaitForCool -> {
                     _ui.update { it.copy(note = HOT_NOTE) }
                     do delay(PictureRules.MAX_REFRESH_S * 1_000L) while (PictureRules.liveBlockedByHeat(session.state.value?.thermal))
                 }
                 is RearViewPolicy.Next.Stop -> {
-                    _ui.update { it.copy(note = noteFor(code, next.note)) }
+                    _ui.update { it.copy(note = noteFor(end.code, next.note)) }
                     awaitCancellation()
                 }
             }

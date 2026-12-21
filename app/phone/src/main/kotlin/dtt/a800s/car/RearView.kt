@@ -265,6 +265,28 @@ class LiveGap(private val holdMs: Long = RearViewPolicy.HOLD_MS, private val sta
     }
 }
 
+/**
+ * The tries of one view of one camera, from when it is asked for until it is not: the car's rear
+ * view and the phone's Live count and decide alike.
+ */
+class LiveTries {
+    private var attempt = 0
+    private var first = true
+
+    /**
+     * What to do after a stream that ended with [end]. Null: a first try met a full camera, which
+     * may only be the view's own old slot. Ask again after [RearViewPolicy.SLOT_RETRY_MS] and say
+     * nothing yet.
+     */
+    fun next(end: LiveEnded): RearViewPolicy.Next? {
+        val ownSlot = first && end.code == ErrorCodes.TOO_MANY_VIEWERS
+        first = false
+        if (ownSlot) return null
+        if (end.played) attempt = 0
+        return RearViewPolicy.next(end.code, attempt).also { if (it is RearViewPolicy.Next.Retry) attempt++ }
+    }
+}
+
 /** How one live stream ended ([watched]). */
 data class LiveEnded(
     /**
@@ -433,26 +455,17 @@ class RearViewFeed(
     private fun heatBlocked() = PictureRules.liveBlockedByHeat(session.state.value?.thermal)
 
     private suspend fun loop(s: CameraSide) {
-        var attempt = 0
-        var firstTry = true
+        val tries = LiveTries()
         while (true) {
             if (heatBlocked()) {
                 coolDown(s, RearViewPolicy.HOT)
                 continue
             }
-            val (code, played) = playOnce(s)
-            val freshRefusal = firstTry && code == ErrorCodes.TOO_MANY_VIEWERS
-            firstTry = false
-            if (freshRefusal) {
-                delay(RearViewPolicy.SLOT_RETRY_MS)
-                continue
-            }
-            if (played) attempt = 0
-            when (val next = RearViewPolicy.next(code, attempt)) {
+            when (val next = tries.next(playOnce(s))) {
+                null -> delay(RearViewPolicy.SLOT_RETRY_MS)
                 is RearViewPolicy.Next.Retry -> {
                     _status.update { it.copy(live = false, note = next.note) }
                     if (next.stills) stillsFor(s, next.afterMs) else delay(next.afterMs)
-                    attempt++
                 }
                 is RearViewPolicy.Next.WaitForCool -> coolDown(s, next.note)
                 is RearViewPolicy.Next.Stop -> {

@@ -158,15 +158,38 @@ class LiveVideoTest {
         // Android Auto and a browser hold the two slots, then one goes. It used to stay refused
         // until the owner left the screen.
         val rig = TestRig(this)
-        val repo = Script(rig, fails(ErrorCodes.TOO_MANY_VIEWERS), plays)
+        val full = fails(ErrorCodes.TOO_MANY_VIEWERS)
+        val repo = Script(rig, full, full, plays)
         val vm = live(rig, repo)
-        advanceTimeBy(1_000)
+        advanceTimeBy(1_000) // one quick try, then the camera is really full
+        assertEquals(2, repo.opens)
         assertEquals("Two viewers are already watching live (Android Auto counts)", vm.ui.value.note)
         assertFalse(vm.ui.value.streaming)
         advanceTimeBy(5_000)
-        assertEquals(2, repo.opens)
+        assertEquals(3, repo.opens)
         assertTrue(vm.ui.value.streaming)
         assertNull(vm.ui.value.note)
+        vm.setForeground(false)
+        runCurrent()
+    }
+
+    @Test
+    fun aSwapWithTheOtherSlotInTheCarWaitsForItsOwnSlot() = runTest {
+        // The car has the other slot, and the camera has not yet noticed that this phone closed
+        // the front camera's stream when the rear one is asked for.
+        val rig = TestRig(this)
+        val repo = Script(rig, plays, fails(ErrorCodes.TOO_MANY_VIEWERS), plays)
+        val vm = live(rig, repo)
+        val notes = mutableListOf<String?>()
+        backgroundScope.launch { vm.ui.collect { notes += it.note } }
+        advanceTimeBy(1_000)
+        assertTrue(vm.ui.value.streaming)
+        vm.swap()
+        advanceTimeBy(1_000)
+        assertEquals(3, repo.opens)
+        assertEquals(CameraSide.REAR, vm.ui.value.main)
+        assertTrue(vm.ui.value.streaming, "back within a second")
+        assertTrue(notes.none { it?.contains("viewers") == true }, "only the car is watching: $notes")
         vm.setForeground(false)
         runCurrent()
     }
