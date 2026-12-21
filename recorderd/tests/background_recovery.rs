@@ -213,16 +213,16 @@ fn a_clip_that_cannot_be_repaired_does_not_hold_up_the_journals() {
     spec.background_recovery = true;
     let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
     let mut engine = env.engine;
-    for i in 1..100 {
+    // Until the thread's result is in the log.
+    let mut log = String::new();
+    for i in 1..200 {
         engine.handle(recorderd::engine::Input::Tick(i * 1_000));
-        if !journal.exists() {
+        log = std::fs::read_to_string(data.join("activity.jsonl")).unwrap();
+        if log.contains("manifests_completed") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    engine.handle(recorderd::engine::Input::Tick(1_000_000));
-    let log = std::fs::read_to_string(data.join("activity.jsonl")).unwrap();
     engine.shutdown();
     assert!(!journal.exists(), "journal consumed");
     assert_eq!(std::fs::read(&front).unwrap().len() as u64, keep);
