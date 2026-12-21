@@ -359,6 +359,8 @@ pub struct Now {
 
 /// Keep the screen on this long after a key press while parked.
 const PARK_WAKE_MS: u64 = 30_000;
+/// The hazard screen's reason for `sd.state` `error`.
+const CARD_ERROR: &str = "Card error";
 /// Seconds the power key is held to switch the camera off (powerd `shutdown`).
 const POWER_OFF_HOLD_S: u32 = 3;
 /// Results such as "Paired with …".
@@ -428,6 +430,9 @@ pub struct Shell {
     saved: Vec<(i64, Saved)>,
     last_mark_ms: Option<u64>,
     heat_step: u8,
+    /// Why nothing was being recorded at the last status ([`Shell::not_recording`]).
+    fault: Option<&'static str>,
+    /// The hazard screen a key closed; it comes back for a new `fault`.
     dismissed: Option<&'static str>,
     photo_note: Option<(&'static str, u64)>,
     hold_s: Option<u32>,
@@ -525,6 +530,7 @@ impl Shell {
             saved: Vec::new(),
             last_mark_ms: None,
             heat_step: 0,
+            fault: None,
             dismissed: None,
             photo_note: None,
             rear_note: None,
@@ -826,8 +832,18 @@ impl Shell {
             self.signal(Signal::Heat, HEAT_MS);
         }
         self.heat_step = step;
-        if self.not_recording().is_none() {
+        let fault = self.not_recording();
+        // recorderd says `slow` in place of `error` while both hold: not the end of the fault.
+        let slow = fault.is_none()
+            && self.fault == Some(CARD_ERROR)
+            && self.status.sd.as_ref().is_some_and(|s| s.state == "slow");
+        if fault != self.fault && !slow {
+            self.fault = fault;
             self.dismissed = None;
+            if fault.is_some() {
+                // A new fault lights a dark panel.
+                self.wake();
+            }
         }
         if !was_parked && self.mode() == Mode::Parked {
             self.refresh_powerd_settings();
@@ -994,7 +1010,8 @@ impl Shell {
                     Some(RESULT_MS),
                 );
             }
-            "heat" | "storage" => self.wake(),
+            // `heat` and `storage` have nothing of their own to show, so they do not light the
+            // panel: a heat step up and a card fault do, from the status (`on_status`).
             _ => {}
         }
         self.render();
@@ -1354,7 +1371,7 @@ impl Shell {
         }
         match self.status.sd.as_ref().map(|s| s.state.as_str()) {
             Some("missing") => return Some("No card"),
-            Some("error") => return Some("Card error"),
+            Some("error") => return Some(CARD_ERROR),
             Some("full") => return Some("Card full"),
             Some("needs_format") => return Some("Card needs formatting"),
             _ => {}
@@ -2121,7 +2138,20 @@ impl Shell {
     // ------------------------------------------------------------ output
 
     fn wanted_on(&self) -> bool {
-        if self.overlay().is_some() || self.banner().is_some() {
+        let idle = self.now.mono_ms.saturating_sub(self.last_input);
+        match self.overlay() {
+            // States that may last: the power key puts them out, and a parked camera does not
+            // light the car for one. A new fault wakes the panel (`on_status`).
+            Some(Overlay::NotRecording(_) | Overlay::Paused) if self.force_off => return false,
+            Some(Overlay::NotRecording(_))
+                if self.mode() == Mode::Parked && idle >= PARK_WAKE_MS =>
+            {
+                return false;
+            }
+            Some(_) => return true,
+            None => {}
+        }
+        if self.banner().is_some() {
             return true;
         }
         if self.force_off {
@@ -2130,7 +2160,6 @@ impl Shell {
         if *self.screen() != Screen::Home {
             return true;
         }
-        let idle = self.now.mono_ms.saturating_sub(self.last_input);
         match self.mode() {
             Mode::Moving if self.settings.driving_view == DrivingView::Off => return false,
             Mode::Parked if idle >= PARK_WAKE_MS => return false,

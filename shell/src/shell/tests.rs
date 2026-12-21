@@ -489,6 +489,86 @@ fn a_pulled_card_in_a_recorderd_boot_is_a_hazard() {
     assert!(has(&s, "Writes take 12 ms"), "{:?}", texts(&s));
 }
 
+fn event(s: &mut Sim, v: Value) {
+    let now = Now {
+        mono_ms: s.t,
+        unix_s: crate::sim::T0_UNIX + (s.t / 1000) as i64,
+    };
+    s.shell.on_event(&v, now);
+}
+
+const PARKED: &str =
+    r#"{"power": {"source": "acc", "acc": false, "parking": true, "battery": {"mv": 4000}}}"#;
+
+/// The power key puts out NOT RECORDING, the panel stays dark for the same fault and lights for
+/// a new one; an event with nothing to show does not light it.
+#[test]
+fn not_recording_obeys_the_power_key_until_a_new_fault() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    assert!(has(&s, "No card"));
+    press(&mut s, Key::Power);
+    assert!(!s.panel.borrow().on, "dark after the power key");
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    s.advance(s.t + 5_000);
+    assert!(!s.panel.borrow().on, "the same fault");
+    event(
+        &mut s,
+        json!({"kind": "storage", "level": "warning", "reason": "slow_writes"}),
+    );
+    event(&mut s, json!({"kind": "heat", "step": 1}));
+    assert!(!s.panel.borrow().on, "nothing to show");
+    status(&mut s, json!({"sd": {"state": "error"}}));
+    assert!(s.panel.borrow().on, "a new fault lights the panel");
+    assert!(has(&s, "Card error"));
+    press(&mut s, Key::Power);
+    status(&mut s, json!({"sd": {"state": "ok"}}));
+    assert!(!s.panel.borrow().on);
+    // The panel off, recording: the card goes.
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    assert!(s.panel.borrow().on && has(&s, "No card"));
+}
+
+/// recorderd reports `slow` while a card error still stands: when the slowness ends, the fault
+/// the driver closed is not a new one.
+#[test]
+fn a_slow_spell_does_not_bring_a_closed_card_error_back() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 13.0);
+    status(&mut s, json!({"sd": {"state": "error"}}));
+    press(&mut s, Key::K2);
+    for state in ["slow", "error", "slow", "error"] {
+        status(&mut s, json!({"sd": {"state": state}}));
+        assert!(!has(&s, "Card error"), "{state}");
+    }
+    status(&mut s, json!({"sd": {"state": "ok"}}));
+    status(&mut s, json!({"sd": {"state": "error"}}));
+    assert!(has(&s, "Card error"), "after a good card it is new");
+    // A missing card is a fault of its own, whatever came before.
+    status(&mut s, json!({"sd": {"state": "slow"}}));
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    assert!(has(&s, "No card"));
+}
+
+#[test]
+fn a_card_fault_does_not_keep_a_parked_camera_lit() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 0.0);
+    status(&mut s, json!({"sd": {"state": "missing"}}));
+    status(&mut s, serde_json::from_str(PARKED).unwrap());
+    assert_eq!(s.shell.mode(), Mode::Parked);
+    s.advance(s.t + 29_000);
+    assert!(s.panel.borrow().on && has(&s, "No card"));
+    s.advance(s.t + 2_000);
+    assert!(!s.panel.borrow().on, "dark 30 s after parking");
+    // A key shows it again, for 30 s.
+    press(&mut s, Key::K2);
+    assert!(s.panel.borrow().on && has(&s, "No card"));
+    s.advance(s.t + 31_000);
+    assert!(!s.panel.borrow().on);
+}
+
 #[test]
 fn parked_has_guard_and_menu() {
     let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
@@ -880,6 +960,11 @@ fn cardv_stopped_for_a_test_shows_test_running() {
     press(&mut s, Key::K4);
     assert!(!sent(&s, "Recorderd mark"));
     assert!(has(&s, "TEST RUNNING"));
+    // The power key puts the panel out, and lights it again.
+    press(&mut s, Key::Power);
+    assert!(!s.panel.borrow().on);
+    press(&mut s, Key::Power);
+    assert!(s.panel.borrow().on && has(&s, "TEST RUNNING"));
     // The age counts on from the first sighting.
     s.advance(s.t + 120_000);
     supervisor(
