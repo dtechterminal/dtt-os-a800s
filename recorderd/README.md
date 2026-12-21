@@ -97,7 +97,7 @@ feeder of each camera's live stream publishes it ("Live view from the feed threa
 | source feeders: `venc-front-main`, `venc-front-low`, `venc-rear-main` (`venc-rear-low`), `audio-in`, `gps-in`, `motion-in`, `pmu-in` | block on the HAL, push inputs; video and audio are dropped (counted per stream) if the queue is full or holds 16 MB of media (8 MB for low-resolution streams), whole GOPs at a time (`pipeline.rs`), never blocked. The video and audio feeders count what they take (`ledger.rs`). The feeder of each camera's live stream (`venc-front-low`; `venc-rear-main`, or `venc-rear-low` where the backend has one) converts each access unit for live view and publishes it before it offers it to the queue (`live.rs`). An error of the source never ends a feeder: it is counted, the engine reports it, and the source is called again 50 ms later ("Feed errors and channel restarts"); a feeder ends only with its source or with the queue |
 | `tick` (`runner.rs`) | one tick a second into the queue; every 10 s the per-thread CPU table (`sampler.rs`) |
 | `preflight` (`preflight.rs`) | once at the start: reads what the system is set to, logs the preflight line, and after the bring-up the kernel-thread line; then it ends |
-| engine (`engine.rs`) | muxing, clip sets, rotation, loop decisions, events, protection, status; queues every card operation and, behind a protected fragment's write, its hasher job with the same buffers (no SHA-256 on this thread); at a fragment cut it builds the `moof` and the `mdat` header and copies no sample ("Fragments: one `writev`, no copy at the cut"); drops whole GOPs from the files when the writer holds `writer_bytes` (40 MiB with paced write-back, 32 MiB with the kernel's; low-resolution streams three quarters of it) |
+| engine (`engine.rs`) | muxing, clip sets, rotation, loop decisions, events, protection, status; queues every card operation and, behind a protected fragment's write, its hasher job with the same buffers (no SHA-256 on this thread); at a fragment cut it builds the `moof` and the `mdat` header and copies no sample ("Fragments: one `writev`, no copy at the cut"); drops whole GOPs from the files when the writer holds `writer_bytes` (64 MiB with paced write-back, 32 MiB with the kernel's; low-resolution streams three quarters of it) |
 | `card-writer` (`writer.rs`) | every write, fsync, rename and delete on the card, in order; a fragment goes to the kernel with `writev` from the buffers its samples were collected in, 64 a call; a clip set's files are synced in one burst behind the leading stream's fragment (front, rear, low-resolution, then the journal lines); a loop pass reads the card's free space and, only when space is short, lists names; hasher jobs are passed on after the writes queued before them, with the fragment's buffers while the hasher holds under 8 MiB; Incident journal lines, appended once the bytes they name are synced; I/O priority realtime 4 (best effort 0 if refused). Simulations run it in the engine thread unless `SimSpec::writer_thread` |
 | `thumb` (`thumb.rs`) | the hardware JPEG of each clip's thumbnail, under the lock the phone's still requests share; hands the bytes to the engine, which queues their write; nice 10. Simulations with the card work in line encode where the clip is opened |
 | `hasher` (`incident.rs`) | SHA-256 of every protected fragment, from memory as it is written or read back from the card (fragments from before the impact, and those that did not fit in memory), whole-file hashes, manifest signing; opens a clip only for one read turn; best-effort 7 I/O priority, nice 10 |
@@ -877,8 +877,8 @@ can be switched back on its own, in the same image.
   clip and its small files (journals, the GPS log) are dirty. What the card cannot take
   waits in the card writer's queue, where it is counted against the budget and dropped by
   whole GOPs past it, and not as dirty pages, where the kernel would stop the next `write`
-  for as long as it sees fit. The budget is 40 MiB with the pacing
-  (`writer::PACED_WRITER_BYTES`), 8 MiB more than without: see "What a stalled card costs"
+  for as long as it sees fit. The budget is 64 MiB with the pacing
+  (`writer::PACED_WRITER_BYTES`), twice that without: see "What a stalled card costs"
   below.
 - **The kernel's dirty limits are bytes in a recorderd boot.** The launcher
   (`dtt-recorderd`) sets `vm.dirty_background_bytes` to 2 MiB and `vm.dirty_bytes` to
@@ -919,7 +919,7 @@ stock ratios, 32 MiB), and the four pairs of a comparison are two lines at most.
 launcher logs what it set
 (`recorderd: write-back paced; vm.dirty_background_bytes 2048 KiB, vm.dirty_bytes 6144 KiB`)
 and recorderd what it runs with (`recorderd: write-back paced: the card writer waits for
-the card every 1024 KiB; the card writer's queue holds 40 MiB`). A value that is not one
+the card every 1024 KiB; the card writer's queue holds 64 MiB`). A value that is not one
 of these is said in the log and the default stays.
 
 The launcher always passes `--writeback`. A `recorderd run` that gets none leaves the
@@ -1005,7 +1005,8 @@ full load with a budget of 32 MiB (the review of S15; the plan's verifier had as
 same). While every fragment syncs (a protected clip set) there is no difference: the card
 writer waits in each fragment's sync either way.
 
-The paced queue is therefore 8 MiB larger, 40 MiB: the second the page cache held
+The paced queue was therefore made 8 MiB larger, 40 MiB, and after the camera runs below
+64 MiB: the second the page cache held
 (`tests` in `writer.rs` hold a card's waits and count what stays in each queue). It is
 memory only while the card is behind, and the same boot gives up more than that in dirty
 pages (6 MiB where the stock ratios allowed about 36 MB). `writer_mb=32` puts the paced
@@ -1022,13 +1023,28 @@ card that is busy 0.8 of the time needs four seconds for each second of stall.
 the card is idle, which is the same in both arms ("Card stall on request"). What it does
 show is the drain: `pipeline.writer.backlog.last` after each stall.
 
-Nothing of this has run on the camera. Five things in it are reasoning, not measurement.
+On the camera (22 Dec, lab images 1d4755f and 600f405, ACCEPT with the `dd` load, card
+98 % full, front only at 25 to 27 Mbit/s, 30 min each):
+
+| run | lost frames (main + low) | slowest write | slowest `fdatasync` | queue high water | `dd` |
+|---|---|---|---|---|---|
+| `writeback=kernel`, queue 32 MiB | 1,125 + 3,225 | 25.2 s | 4.9 s | 35.7 MiB | 8.5 MiB/s |
+| paced, queue 40 MiB | 89 + 551 | 4.95 s | 8.2 s | 43.7 MiB | 11.1 MiB/s |
+| paced, `writer_mb=64` | 0 + 0 | 4.9 s | 4.6 s | 37.1 MiB | 11.1 MiB/s |
+
+All three rode the 1, 2 and 2.5 s stalls without a loss. The pacing takes the 25 s
+`write` away (the dirty limit, not a search for clusters, by the first of the reasons
+below); the card's own stalls under the `dd` stay, up to 5 to 8 s, and only the queue
+carries them: 43.7 MiB in the run that lost frames. Hence 64 MiB. The rear camera adds
+about a third to the recording, and no run with it has measured the queue yet.
+
+Before those runs, five things in it were reasoning, not measurement.
 First, why the limits must be small when the recorder paces itself: while another program
 keeps the card busy, the card serves what is queued roughly in the order the clusters were
 allocated, and recorderd has 2 MiB in that queue, so its share of the card is about 2 MiB
 over what the kernel lets the queue hold. At 6 MiB that estimate is 5 MB/s of a card that
 does 12 to 13 MB/s: a little more than the front alone needs at the 35 Mbit/s of that run
-(4.4 MB/s), and less than front and rear together, for which the queue's 40 MiB have to
+(4.4 MB/s), and less than front and rear together, for which the queue's 64 MiB have to
 carry the difference while the other program writes. At the plan's 12 MiB it is under
 3 MB/s, and with the stock ratios far less. `writeback=paced` with `vm_dirty=ratio`
 is therefore expected to be the worst of the four pairs under a load, and is there to be
@@ -1055,7 +1071,8 @@ such a card and not a fault of the rule; whether it is wanted on the screen is f
 camera to show.
 Fifth, the 8 MiB: that the paced queue holds up to a second more of a stall is read from
 the code and held by a test; how often a stall on the road comes that close to the
-budget, and what 40 MiB of queue do to the memory left during one, is not known.
+budget, and what 40 MiB of queue do to the memory left during one, was not known (the
+runs above: 43.7 MiB needed once, about 190 MB available).
 
 The plan's third part, a larger buffer for the 4K encoder's ring, is left out of this
 stage.

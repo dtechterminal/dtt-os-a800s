@@ -200,7 +200,7 @@ esac
 [ -n "$VENC_READ" ] && echo "recorderd: venc_read=$VENC_READ: how the encoded frames are copied out of the encoders"
 # writer_mb=N in the switch file: how many MiB of video may wait in recorderd's card writer
 # queue before whole GOPs are dropped from the files (--writer-mb), a whole number from 16 to
-# 64. Without it recorderd takes the budget that goes with its write-back: 40 MiB paced,
+# 64. Without it recorderd takes the budget that goes with its write-back: 64 MiB paced,
 # 32 MiB with the kernel's. Paced, what a stalled card does not take waits in that queue and
 # no longer in the page cache, so the queue is larger by the second of video the page cache
 # held (recorderd/README.md "Write-back paced by the card writer"). The key is for comparing

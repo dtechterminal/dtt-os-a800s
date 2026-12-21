@@ -15,7 +15,7 @@
 //!   the one being collected, plus (camera) what waits in the card writer's queue (bounded by
 //!   [`crate::writer::Writeback::writer_bytes`], empty while the card keeps up). Media in RAM
 //!   was the same budget as before the writer existed, where it waited in the engine queue;
-//!   paced write-back has 8 MiB more ([`crate::writer::PACED_WRITER_BYTES`]).
+//!   paced write-back has twice it ([`crate::writer::PACED_WRITER_BYTES`]).
 //! - Who counts the fragments is the file's [`SyncRole`]. The file of the stream that leads
 //!   its clip set counts its own, and its fragment that is due takes the set's other files
 //!   along in one burst ([`crate::writer::SyncAfter::Burst`]): the card commits once for the

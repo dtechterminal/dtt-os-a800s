@@ -110,8 +110,13 @@ use crate::storage::LoopOutcome;
 /// nothing.
 pub const WRITER_BYTES: u64 = 32 << 20;
 
-/// The budget while the card writer paces the write-back ([`Writeback::Paced`]): 8 MiB more,
-/// for what the page cache no longer holds.
+/// The budget while the card writer paces the write-back ([`Writeback::Paced`]): 64 MiB,
+/// twice [`WRITER_BYTES`]. Measured on the camera (22 Dec, ACCEPT with the `dd` load, card
+/// 98 % full, front only at 26 to 27 Mbit/s): with 40 MiB the queue reached 43.7 MiB and
+/// dropped 640 frames; with 64 MiB it reached 37 MiB in a run like it and dropped none.
+///
+/// It was 40 MiB, 8 MiB more than [`WRITER_BYTES`], for what the page cache no longer
+/// holds:
 ///
 /// With the write-back left to the kernel a fragment that does not sync is copied into the
 /// page cache and leaves the queue whether the card takes it or not; the writer stops only
@@ -123,11 +128,13 @@ pub const WRITER_BYTES: u64 = 32 << 20;
 /// reaches the budget up to that second of video earlier (the review of S15: about 0.7 s
 /// of roughly 4.7 s). The queue gets the second back.
 ///
-/// The 8 MiB are memory only while the card is behind, and less than the same boot gave
-/// up in dirty pages: the launcher's limits are 6 MiB where the stock ratios allowed about
-/// 36 MB. Reasoned from the code, not measured on the camera; `writer_mb=` in
-/// `/data/recorder` sets another budget for a comparison ([`parse_writer_mb`]).
-pub const PACED_WRITER_BYTES: u64 = 40 << 20;
+/// The queue is memory only while the card is behind (about 190 MB were available on the
+/// camera with the recorder running); the same boot gives up about 30 MB of dirty pages
+/// (the launcher's limits are 6 MiB where the stock ratios allowed about 36 MB). With the
+/// rear connected the recording is about a third larger and the stalls fill the queue that
+/// much faster, which no run has measured yet. `writer_mb=` in `/data/recorder` sets
+/// another budget for a comparison ([`parse_writer_mb`]).
+pub const PACED_WRITER_BYTES: u64 = 64 << 20;
 
 /// The budgets `--writer-mb` takes, MiB: from half of [`WRITER_BYTES`] to twice it. The
 /// queue is anonymous memory of a process the kernel does not kill first, on a camera
@@ -3246,8 +3253,8 @@ mod tests {
     fn the_budget_option_takes_16_to_64_mib() {
         assert_eq!(parse_writer_mb("16"), Some(16 << 20));
         assert_eq!(parse_writer_mb("32"), Some(WRITER_BYTES));
-        assert_eq!(parse_writer_mb("40"), Some(PACED_WRITER_BYTES));
-        assert_eq!(parse_writer_mb("64"), Some(64 << 20));
+        assert_eq!(parse_writer_mb("40"), Some(40 << 20));
+        assert_eq!(parse_writer_mb("64"), Some(PACED_WRITER_BYTES));
         for bad in [
             "",
             "0",
