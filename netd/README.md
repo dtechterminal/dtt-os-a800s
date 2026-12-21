@@ -81,7 +81,7 @@ netd ctl '{"v":1,"id":1,"cmd":"rotate","apply_in_s":0,"reason":"forget_all"}'
 
 ## Phase 1 stopgap (stock firmware with the 350d autorun)
 
-`stopgap/autorun_dtt_net.sh` plus `netd stopgap` apply as much of S1 and S2 as the stock firmware allows. It is **off unless the card has `dtt-net/ENABLE`**. It writes nothing to flash itself.
+`stopgap/autorun_dtt_net.sh` plus `netd stopgap` apply as much of S1 and S2 as the stock firmware allows. It is **off unless the card has `dtt-net/ENABLE`**. It writes nothing to flash itself. The command is behind the cargo feature `stopgap`, on by default: `netd/build.sh` and the tests have it, and the camera image's own binary (dtt/) is built without it, because no DTT OS image can run it (about 10 KB compressed).
 
 Card layout (`netd/build.sh` makes `dist/`):
 

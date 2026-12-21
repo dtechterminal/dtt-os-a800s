@@ -24,6 +24,12 @@ libc = "0.2.191"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Fingerprints of the stock scripts the Phase 1 stopgap relies on.
-sha2 = "0.11.3"
+sha2 = { version = "0.11.3", optional = true }
 # mDNS socket options that std lacks (SO_REUSEADDR before bind, IP_MULTICAST_IF).
 socket2 = "0.6.7"
+
+[features]
+default = ["stopgap"]
+# `netd stopgap` (README "Phase 1 stopgap"): for the stock firmware only, which runs a netd of
+# its own from the card (build.sh). dtt/, the camera image's binary, is built without it.
+stopgap = ["dep:sha2"]
