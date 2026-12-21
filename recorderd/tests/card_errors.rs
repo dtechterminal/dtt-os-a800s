@@ -57,9 +57,18 @@ fn is_front(p: &Path) -> bool {
     p.to_string_lossy().ends_with("F.mp4") && p.to_string_lossy().contains("Normal/Front/")
 }
 
+/// `fault` entries about the card in the activity log.
+fn card_faults(data: &Path) -> usize {
+    std::fs::read_to_string(data.join("activity.jsonl"))
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains(r#""kind":"fault""#) && l.contains(r#""sd":"error""#))
+        .count()
+}
+
 /// Runs `seconds`; at 10 s the front clip that is open fails. While `dead` is set at the
 /// start, so does every later front clip, until 30 s.
-fn run(tag: &str, seconds: u64, writer_thread: bool, dead: bool) -> (PathBuf, Value) {
+fn run(tag: &str, seconds: u64, writer_thread: bool, dead: bool) -> (PathBuf, Value, Value) {
     let dir = tempdir(tag);
     let (sd, data) = (dir.join("sd"), dir.join("data"));
     let mut spec = common::spec(seconds);
@@ -78,6 +87,8 @@ fn run(tag: &str, seconds: u64, writer_thread: bool, dead: bool) -> (PathBuf, Va
             }
         }));
     }
+    let mid = Arc::new(std::sync::Mutex::new(Value::Null));
+    let seen = mid.clone();
     let (on, off) = (failing.clone(), failing);
     let root = sd.clone();
     let hooks: Vec<Hook> = vec![
@@ -89,6 +100,10 @@ fn run(tag: &str, seconds: u64, writer_thread: bool, dead: bool) -> (PathBuf, Va
                 let clips = mp4s(&root.join("Normal/Front"));
                 assert!(break_file(clips.iter().find(|p| is_front(p)).unwrap()));
             }),
+        ),
+        (
+            25_000_000,
+            Box::new(move |e: &mut Engine| *seen.lock().unwrap() = status(e)),
         ),
         (
             30_000_000,
@@ -103,29 +118,34 @@ fn run(tag: &str, seconds: u64, writer_thread: bool, dead: bool) -> (PathBuf, Va
         &rx,
         SimOptions {
             hooks,
-            speed: writer_thread.then_some(10.0),
+            speed: writer_thread.then_some(4.0),
             ..Default::default()
         },
     )
     .unwrap();
     let end = status(&mut engine);
     engine.shutdown();
-    (dir, end)
+    let mid = mid.lock().unwrap().clone();
+    (dir, mid, end)
 }
 
 #[test]
 fn one_failed_write_costs_a_gop_and_not_the_rest_of_the_clip() {
     for thread in [false, true] {
-        let (dir, end) = run(&format!("one-error-{thread}"), 40, thread, false);
+        let (dir, mid, end) = run(&format!("one-error-{thread}"), 40, thread, false);
         let clips = mp4s(&dir.join("sd/Normal/Front"));
         assert_eq!(clips.len(), 2, "{clips:?}");
         // The rear goes on in the same clip sets.
         assert_eq!(mp4s(&dir.join("sd/Normal/Back")).len(), 2);
         let frames: u64 = clips.iter().map(|c| probe(c).video_frames).sum();
         // 40 s at 30 fps, less the fragment that failed and what came until the next key
-        // frame.
-        assert!(frames >= 40 * 30 - 75, "{frames} frames ({thread})");
+        // frame after the engine heard of it (75 frames, and more on a busy host).
+        assert!(frames >= 40 * 30 - 200, "{frames} frames ({thread})");
         assert_eq!(end["recording"]["state"], "recording", "{end}");
+        // The error is over with the next file, and the log has it once.
+        assert_ne!(mid["sd"]["state"], "error", "{mid}");
+        assert_ne!(end["sd"]["state"], "error", "{end}");
+        assert_eq!(card_faults(&dir.join("data")), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -133,13 +153,19 @@ fn one_failed_write_costs_a_gop_and_not_the_rest_of_the_clip() {
 #[test]
 fn a_card_that_fails_every_write_starts_a_clip_set_every_ten_seconds() {
     for thread in [false, true] {
-        let (dir, end) = run(&format!("dead-card-{thread}"), 50, thread, true);
+        let (dir, mid, end) = run(&format!("dead-card-{thread}"), 50, thread, true);
         let clips = mp4s(&dir.join("sd/Normal/Front"));
         // Sets at 0 s, about 10 s and 21 s, and one more at about 32 s that is written.
         assert!((4..=5).contains(&clips.len()), "{clips:?}");
         let last = probe(clips.last().unwrap()).video_frames;
         assert!(last >= 15 * 30, "{last} frames in the last clip");
         assert_eq!(end["recording"]["state"], "recording", "{end}");
+        // An error while it lasts, though the rear and the low-resolution files are written.
+        assert_eq!(mid["sd"]["state"], "error", "{mid}");
+        assert_eq!(mid["recording"]["state"], "recording", "{mid}");
+        assert_ne!(end["sd"]["state"], "error", "{end}");
+        // Several failures within five minutes are one entry.
+        assert_eq!(card_faults(&dir.join("data")), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

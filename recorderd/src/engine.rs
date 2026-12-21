@@ -563,6 +563,8 @@ pub const LEADER_SILENT_US: u64 = 250_000;
 pub const RESTART_EVERY_US: u64 = 5_000_000;
 /// After a failed write or sync a new clip set starts early, at most this often.
 pub const LOST_FILE_RETRY_US: u64 = 10_000_000;
+/// A card error is a `fault` entry of the activity log at most this often.
+pub const FAULT_ENTRY_EVERY_US: u64 = 300_000_000;
 
 #[derive(Debug, Clone, Copy)]
 struct Fault {
@@ -638,7 +640,13 @@ pub struct Engine {
     /// ([`Engine::resume_when_card`]).
     stopped_full: bool,
     rec_since: Option<String>,
+    /// Why the recording stopped, if it did not at the owner's request.
     rec_error: Option<String>,
+    /// A card error (a failed open, write or sync), as the writer's file number at that
+    /// time: over once a main stream's fragment is written to a file opened after it.
+    card_error: Option<u64>,
+    /// When a card error was last a `fault` entry ([`FAULT_ENTRY_EVERY_US`]).
+    fault_entry_us: Option<u64>,
     windows: Vec<Window>,
     moments: Vec<Moment>,
     detector: Detector,
@@ -891,6 +899,8 @@ impl Engine {
             stopped_full: false,
             rec_since: None,
             rec_error: None,
+            card_error: None,
+            fault_entry_us: None,
             windows: Vec::new(),
             moments: Vec::new(),
             gps: GpsState::default(),
@@ -1097,10 +1107,10 @@ impl Engine {
             match ev {
                 IoEvent::Written {
                     stream,
+                    id,
                     stat,
                     end_us,
-                    ..
-                } => self.after_write(stream, stat, end_us.unwrap_or(self.now)),
+                } => self.after_write(stream, id, stat, end_us.unwrap_or(self.now)),
                 IoEvent::Failed {
                     stream,
                     id,
@@ -1472,6 +1482,7 @@ impl Engine {
     fn resume_recording(&mut self) {
         self.recording = true;
         self.stopped_full = false;
+        self.card_error = None;
         // The next clip set's loop pass says so again if the card is still full.
         self.sd_full = false;
         self.rec_error = None;
@@ -1990,10 +2001,10 @@ impl Engine {
         }
         let t = Instant::now();
         self.set_sync_role(au.stream, leader, au.pts_us);
-        let (res, cut) = match self.writers.get_mut(&au.stream).and_then(|w| w.cw.as_mut()) {
+        let (id, res, cut) = match self.writers.get_mut(&au.stream).and_then(|w| w.cw.as_mut()) {
             Some(cw) => {
                 let res = cw.push_video(au.pts_us, au.key, &au.data, &at);
-                (res, cw.take_cut_ms())
+                (cw.id, res, cw.take_cut_ms())
             }
             None => {
                 self.skip(au.stream, idle);
@@ -2013,7 +2024,7 @@ impl Engine {
                 l.admitted += 1;
                 l.file_pts.note(au.pts_us, open_new);
                 if let Some(stat) = stat {
-                    self.after_write(au.stream, stat, au.pts_us);
+                    self.after_write(au.stream, id, stat, au.pts_us);
                 }
             }
             Err(e) => {
@@ -2129,7 +2140,12 @@ impl Engine {
         ids
     }
 
-    fn after_write(&mut self, stream: StreamId, stat: WriteStat, end_us: u64) {
+    /// A fragment of `stream` is written to the writer's file `id`.
+    fn after_write(&mut self, stream: StreamId, id: u64, stat: WriteStat, end_us: u64) {
+        if stream.kind == StreamKind::Main && self.card_error.is_some_and(|at| id > at) {
+            self.card_error = None;
+            eprintln!("recorderd: the card takes writes again");
+        }
         self.counters.fragments += 1;
         self.counters.bytes += stat.bytes as u64;
         // The writer timed the write, its sync and the card hook (`Storage::after_write`).
@@ -2195,15 +2211,22 @@ impl Engine {
         }
     }
 
-    /// A card error. Recording goes on (the next set or fragment retries); the first error
-    /// after a start is also an activity `fault` entry, so the log shows why clips are missing.
+    /// A card error. Recording goes on (the next set or fragment retries); an error is also
+    /// an activity `fault` entry, so the log shows why clips are missing, but not each one
+    /// of a card that keeps failing ([`FAULT_ENTRY_EVERY_US`]).
     fn write_error(&mut self, msg: &str) {
         self.counters.write_errors += 1;
         eprintln!("recorderd: {msg}");
-        if self.rec_error.is_none() {
+        if ["open", "write", "sync"].iter().any(|w| msg.starts_with(w)) {
+            self.card_error = Some(self.io.next_id());
+        }
+        if self
+            .fault_entry_us
+            .is_none_or(|t| self.now.saturating_sub(t) >= FAULT_ENTRY_EVERY_US)
+        {
+            self.fault_entry_us = Some(self.now);
             self.activity("fault", "recorderd", json!({"sd": "error", "message": msg}));
         }
-        self.rec_error = Some(msg.to_owned());
         self.bus.send(Push::Event(EventKind::Storage {
             level: "critical".into(),
             reason: "write_error".into(),
@@ -2417,6 +2440,7 @@ impl Engine {
         let at = self.now_str();
         let rel = cw.rel.clone();
         let protected = cw.protected;
+        let id = cw.id;
         let job = cw.hash.as_ref().map(|h| h.job);
         let set_index = self.writers.get(&stream).and_then(|w| w.set);
         let mut spans = Vec::new();
@@ -2438,7 +2462,7 @@ impl Engine {
                 }
                 self.last_clips.insert(stream, (rel.clone(), c.frames));
                 if let Some(s) = stat {
-                    self.after_write(stream, s, self.now);
+                    self.after_write(stream, id, s, self.now);
                 }
                 if let Some(h) = hash {
                     // After the close on the writer: the hasher finishes what it has not
@@ -2645,6 +2669,7 @@ impl Engine {
         self.space_known = None;
         self.space_seed = false;
         self.space_card = self.space_card.wrapping_add(1);
+        self.card_error = None;
         self.loop_state.reserve_waits = false;
         self.loop_state.reserve_held = false;
         self.loop_state.held_logged = false;
@@ -3242,10 +3267,10 @@ impl Engine {
                 .map(|cw| {
                     let r = cw.flush(None, &at);
                     let _ = cw.sync();
-                    r
+                    (cw.id, r)
                 });
-            if let Some(Ok(Some(stat))) = res {
-                self.after_write(s, stat, self.now);
+            if let Some((id, Ok(Some(stat)))) = res {
+                self.after_write(s, id, stat, self.now);
             }
         }
         // On the card before the reply (power-loss warning, powerd's shutdown).
@@ -3473,11 +3498,7 @@ impl Engine {
             "full"
         } else if self.latency.slow() {
             "slow"
-        } else if self
-            .rec_error
-            .as_deref()
-            .is_some_and(|e| e.starts_with("write") || e.starts_with("open"))
-        {
+        } else if self.card_error.is_some() {
             "error"
         } else {
             "ok"
