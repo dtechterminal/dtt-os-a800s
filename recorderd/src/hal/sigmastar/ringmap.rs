@@ -58,6 +58,10 @@
 //!    and so is every pack when a mapping or the first invalidate fails
 //!    ([`MapStats::fallbacks`]). After [`GIVE_UP`] such failures in a row, or one invalidate
 //!    after the read that fails twice, the source reads the direct way for good.
+//!    A pack is also copied the direct way, and counted so, when its two addresses do not
+//!    agree: `phys` is 0, or `data` and `phys` differ within the page. The library's
+//!    mapping begins on a page boundary as ours does (`MI_SYS_Mmap` takes nothing else),
+//!    so a pack for which that does not hold is not what this module takes it for.
 //! 6. Of every pack read this way, the first and the last cached line are read the direct
 //!    way too and compared (128 bytes: about 4 µs at 30 MB/s). If they differ, the pack is
 //!    taken from the direct mapping, the difference is counted and logged
@@ -357,6 +361,20 @@ impl RingMap {
             out.extend_from_slice(direct);
             return;
         };
+        // Rule 5: `data` and `phys` are one place in two mappings that both begin on a page
+        // boundary. Where they are not, nothing is mapped on the word of `phys`.
+        if phys == 0 || (phys ^ data as usize as u64) & (PAGE - 1) != 0 {
+            if self.fails == 0 {
+                eprintln!(
+                    "recorderd: VENC channel {}: a pack at {phys:#x} is handed out at {data:p}: \
+                     the two do not agree within the page; it is copied the direct way",
+                    self.chn
+                );
+            }
+            self.failed();
+            out.extend_from_slice(direct);
+            return;
+        }
         let Some(lines) = self.lines(phys, len, &cut) else {
             self.failed();
             out.extend_from_slice(direct);
@@ -605,6 +623,34 @@ pub(super) mod model {
         Mark,
     }
 
+    /// Bytes that begin on a page boundary, as a mapping does.
+    struct Pages {
+        buf: Vec<u8>,
+        skip: usize,
+    }
+
+    impl Pages {
+        fn new(len: usize, fill: u8) -> Self {
+            let buf = vec![fill; len + 4096];
+            let skip = buf.as_ptr().align_offset(4096);
+            Self { buf, skip }
+        }
+    }
+
+    impl std::ops::Deref for Pages {
+        type Target = [u8];
+        fn deref(&self) -> &[u8] {
+            &self.buf[self.skip..self.skip + self.buf.len() - 4096]
+        }
+    }
+
+    impl std::ops::DerefMut for Pages {
+        fn deref_mut(&mut self) -> &mut [u8] {
+            let len = self.buf.len() - 4096;
+            &mut self.buf[self.skip..self.skip + len]
+        }
+    }
+
     /// A stretch of physical memory.
     ///
     /// `ram` is what the encoder wrote, and what the mapping that is not cached shows.
@@ -613,8 +659,8 @@ pub(super) mod model {
     /// So a reader that does not invalidate every line it reads gets old bytes.
     struct Mem {
         base: u64,
-        ram: Box<[u8]>,
-        seen: Box<[u8]>,
+        ram: Pages,
+        seen: Pages,
         /// Where the cached mapping shows every byte inverted (offsets): a test then sees
         /// which bytes of its output came through it.
         invert: Vec<(usize, usize)>,
@@ -655,8 +701,8 @@ pub(super) mod model {
             assert!(len <= 0x0400_0000 && len.is_multiple_of(4096));
             MEMS.lock().unwrap_or_else(|e| e.into_inner()).push(Mem {
                 base,
-                ram: vec![0x11; len].into(),
-                seen: vec![0xee; len].into(),
+                ram: Pages::new(len, 0x11),
+                seen: Pages::new(len, 0xee),
                 invert: Vec::new(),
                 mappable: (0, len),
                 fail_mmap: 0,
@@ -1200,6 +1246,38 @@ mod tests {
         assert!(!map.active());
         assert!(ram.live().is_empty());
         assert_eq!(map.stats().fallbacks, 0);
+    }
+
+    /// A pack whose physical address is 0, or does not agree with where it is handed out
+    /// within the page, is not mapped at all: it is copied the direct way and counted.
+    #[test]
+    fn a_pack_whose_addresses_do_not_agree_is_copied_the_direct_way() {
+        let ram = Ram::new(64 * PAGE);
+        let frame = pattern(30_000, 4);
+        ram.write(PAGE, &frame);
+        let mut map = RingMap::new(CALLS, 7, 1 << 20, false);
+        for (n, phys) in [0, ram.phys(PAGE) + 8, ram.phys(PAGE) - 1]
+            .into_iter()
+            .enumerate()
+        {
+            let mut out = Vec::new();
+            // SAFETY: the model's memory, which nothing writes during the read.
+            unsafe { map.read(phys, ram.direct(PAGE), frame.len(), &mut out) };
+            assert_eq!(out, frame, "{phys:#x}");
+            assert_eq!(map.stats().fallbacks, n as u32 + 1, "{phys:#x}");
+        }
+        assert!(ram.calls().is_empty(), "no MI_SYS call was made");
+        assert_eq!(map.stats().cached_bytes, 0);
+        // A whole number of pages off is nothing this can see; such a pack is mapped where
+        // `phys` says. Here that is another place of the same memory, whose bytes differ,
+        // and the compared lines end the cached read.
+        ram.write(16 * PAGE, &pattern(30_000, 5));
+        let mut out = Vec::new();
+        // SAFETY: as above.
+        unsafe { map.read(ram.phys(16 * PAGE), ram.direct(PAGE), frame.len(), &mut out) };
+        assert_eq!(out, frame);
+        assert_eq!(map.stats().mismatches, 1);
+        assert!(!map.active());
     }
 
     /// Rule 6: a cached view that is not the ring's bytes in the first or the last cached

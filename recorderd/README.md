@@ -460,9 +460,11 @@ rules are narrow:
 - A pack whose cached part would be under 4 KiB (packs up to about 5 KiB) is read as
   before, and is no fallback: the two system calls would cost about what they save.
 - If the mapping or the first invalidate fails, that pack is read as before and counted
-  (`fallbacks`). After eight such packs in a row, or an invalidate after the read that
-  fails twice, the source reads the direct way for the rest of its life
-  (`"cached": false`).
+  (`fallbacks`). So is a pack whose two addresses do not agree (`phys` 0, or `phys` and
+  the address it is handed out at differing within the page: both mappings begin on a
+  page boundary), for which nothing is mapped at all. After eight such packs in a row, or
+  an invalidate after the read that fails twice, the source reads the direct way for the
+  rest of its life (`"cached": false`).
 - Of every pack read this way the first and the last cached line are read the direct way
   as well and compared. If they differ, the pack is taken from the direct mapping, the
   difference is counted and logged (`mismatches`,
