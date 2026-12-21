@@ -45,6 +45,9 @@ pub const MAX_SUBSCRIBERS: usize = 4;
 pub const QUEUE: usize = 128;
 /// Longest GOP kept for fast start.
 pub const MAX_GOP: usize = 300;
+/// A camera whose newest access unit is older than this has no current picture for a viewer
+/// that joins now ([`LiveHub::subscribe`]).
+pub const STALE: Duration = Duration::from_secs(2);
 /// Converted access units a feed keeps while its camera's lock is held, before it waits for
 /// the lock (about a quarter of a second of video; a holder is done in microseconds).
 pub const MAX_WAITING: usize = 8;
@@ -93,6 +96,8 @@ struct State {
     params: Option<Arc<Params>>,
     fps: f64,
     gop: Vec<Arc<LiveAu>>,
+    /// When the newest access unit came.
+    last: Option<Instant>,
     subs: Vec<(SyncSender<LiveMsg>, Arc<AtomicBool>)>,
 }
 
@@ -102,6 +107,7 @@ impl Default for State {
             params: None,
             fps: 0.0,
             gop: Vec::new(),
+            last: None,
             // Never more: a viewer joining allocates nothing under the lock.
             subs: Vec::with_capacity(MAX_SUBSCRIBERS),
         }
@@ -113,6 +119,7 @@ impl State {
     /// queue is full is dropped.
     fn deliver(&mut self, cam: &Cam, au: Arc<LiveAu>, params: Option<Params>, fps: f64) {
         self.fps = fps;
+        self.last = Some(Instant::now());
         let mut init = None;
         if au.key {
             if let Some(p) = params
@@ -239,7 +246,10 @@ impl LiveHub {
     }
 
     /// Subscribes to a camera. `None` when the subscriber limit is reached. The viewer
-    /// starts with the parameter sets and the GOP so far, if the hub has them.
+    /// starts with the parameter sets and the GOP so far, if the hub has them. If the
+    /// stream has stood still for [`STALE`], the cache is from before that and not the
+    /// picture of now: it is dropped, and the next key frame brings the parameter sets to
+    /// every viewer again.
     pub fn subscribe(&self, camera: Camera) -> Option<LiveSub> {
         let cam = self.cam(camera);
         // Made before the lock is taken: under it only references are copied.
@@ -251,6 +261,10 @@ impl LiveHub {
             state.subs.retain(|s| s.1.load(Ordering::Relaxed));
             if state.subs.len() >= MAX_SUBSCRIBERS {
                 return None;
+            }
+            if state.last.is_some_and(|t| t.elapsed() >= STALE) {
+                state.params = None;
+                state.gop.clear();
             }
             if let Some(p) = &state.params
                 && !state.gop.is_empty()
@@ -521,6 +535,32 @@ mod tests {
             key: n.is_multiple_of(25),
             sample: vec![0, 0, 0, 1, n as u8],
         }
+    }
+
+    /// A viewer that joins after the camera stood still is not shown the GOP from before, and
+    /// what it gets first once frames come again are the parameter sets, though they are the
+    /// same as before.
+    #[test]
+    fn a_viewer_joining_a_stream_that_stood_still_waits_for_the_next_key_frame() {
+        let hub = LiveHub::new();
+        for n in 0..3 {
+            let p = (n == 0).then(params);
+            hub.publish(Camera::Front, au(n), p, 25.0);
+        }
+        let mut now = hub.subscribe(Camera::Front).unwrap();
+        assert!(matches!(now.try_recv(), Ok(LiveMsg::Init(..))));
+        let stood = Instant::now().checked_sub(STALE).unwrap();
+        hub.cam(Camera::Front).state.lock().unwrap().last = Some(stood);
+        let mut late = hub.subscribe(Camera::Front).unwrap();
+        assert!(late.try_recv().is_err());
+        // The rest of a GOP nobody can decode, then a key frame.
+        for n in 24..27 {
+            let p = (n == 25).then(params);
+            hub.publish(Camera::Front, au(n), p, 25.0);
+        }
+        assert!(matches!(late.try_recv(), Ok(LiveMsg::Init(..))));
+        assert!(matches!(late.try_recv(), Ok(LiveMsg::Au(a)) if a.key));
+        assert!(matches!(late.try_recv(), Ok(LiveMsg::Au(a)) if !a.key));
     }
 
     /// What the recorder publishes after a GOP-aligned drop (CAMERA-ISSUES R20): a GOP's
