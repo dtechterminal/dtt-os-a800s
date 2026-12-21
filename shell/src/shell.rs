@@ -426,6 +426,8 @@ pub struct Shell {
     display: Box<dyn Display>,
     ctl: Box<dyn Ctl>,
     now: Now,
+    /// The second [`Shell::on_second`] last ran for; only [`Shell::on_timer`] writes it.
+    last_second: Option<u64>,
     shown_speed: Option<f64>,
     moving: bool,
     slow_since: Option<u64>,
@@ -532,6 +534,7 @@ impl Shell {
             display,
             ctl,
             now: Now::default(),
+            last_second: None,
             shown_speed: None,
             moving: false,
             slow_since: None,
@@ -1170,12 +1173,16 @@ impl Shell {
 
     /// Advances timers (gestures, signals, messages); call at [`Shell::next_deadline`].
     pub fn on_timer(&mut self, now: Now) {
-        let second = now.mono_ms / 1000 != self.now.mono_ms / 1000 || self.now == Now::default();
+        // Not judged by `self.now`: a key, a feed line or the supervisor's reply handled in the
+        // same pass has moved it into this second already.
+        let second = Some(now.mono_ms / 1000);
+        let new_second = second != self.last_second;
+        self.last_second = second;
         self.now = now;
         for g in self.gestures.tick(now.mono_ms) {
             self.on_gesture(g);
         }
-        if second {
+        if new_second {
             self.on_second();
         }
         if self.signal.is_some_and(|(_, t)| now.mono_ms >= t) {

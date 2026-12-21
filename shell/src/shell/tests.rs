@@ -314,6 +314,27 @@ fn an_app_mark_beside_a_key_mark_shows() {
     assert_eq!(s.shell.saved.len(), 2);
 }
 
+/// A feed line or the supervisor's reply handled just before the timer, in the pass that
+/// crosses a second, does not take that second's tick away.
+#[test]
+fn a_status_in_the_same_pass_does_not_eat_the_second() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    let at = |ms: u64| Now {
+        mono_ms: ms,
+        unix_s: 1_797_643_900 + (ms / 1000) as i64,
+    };
+    s.shell.on_timer(at(5_900));
+    s.shell
+        .on_status(&json!({"gps": {"fix": "3d", "speed_mps": 13.9}}), at(6_002));
+    s.shell.on_timer(at(6_002));
+    assert_eq!(s.shell.shown_speed, Some(13.9));
+    // Still once a second.
+    s.shell
+        .on_status(&json!({"gps": {"fix": "3d", "speed_mps": 14.9}}), at(6_500));
+    s.shell.on_timer(at(6_500));
+    assert_eq!(s.shell.shown_speed, Some(13.9));
+}
+
 #[test]
 fn the_chosen_view_while_moving() {
     for (view, video, bg) in [
