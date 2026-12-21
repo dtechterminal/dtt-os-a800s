@@ -648,7 +648,7 @@ impl Shell {
         dots::saved(
             out,
             &dots::Saved {
-                line: format!("{} · {what}", hm(at)),
+                line: format!("{} · {what}", hm(self.local_s(at))),
                 body: "Locked on the card. Recording goes on.".into(),
             },
         );

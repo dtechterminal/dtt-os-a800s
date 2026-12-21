@@ -394,8 +394,12 @@ const SAVED_MS: u64 = 2_000;
 const HEAT_MS: u64 = 4_000;
 /// A key's feedback line (`taking`, `saved`).
 const NOTE_MS: u64 = 3_000;
-/// recorderd's `moment_marked` for a mark made here arrives later (stockbridge polls every 5 s).
+/// The `moment_marked` for a mark made here arrives later. stockbridge gives no id and polls
+/// every 5 s: one this soon is the key's own. recorderd names the moment in its reply
+/// ([`Shell::pending_marks`]).
 const MARK_ECHO_MS: u64 = 10_000;
+/// How many clip ids of saved moments are remembered ([`Shell::moment_clips`]).
+const MOMENT_CLIPS: usize = 32;
 /// An event clip this soon after a saved moment is that moment's clip (30 s after the mark).
 const EVENT_ECHO_S: i64 = 90;
 
@@ -428,7 +432,13 @@ pub struct Shell {
     start_until: Option<u64>,
     signal: Option<(Signal, u64)>,
     saved: Vec<(i64, Saved)>,
+    /// When a key last marked a moment, if the recorder gave no id for it (stockbridge).
     last_mark_ms: Option<u64>,
+    /// Moments marked here whose `moment_marked` has not come: recorderd sends it once the 30 s
+    /// after the mark are written.
+    pending_marks: Vec<u64>,
+    /// Clips of moments already shown as saved: their `clip_saved` is not another one.
+    moment_clips: Vec<String>,
     heat_step: u8,
     /// Why nothing was being recorded at the last status ([`Shell::not_recording`]).
     fault: Option<&'static str>,
@@ -529,6 +539,8 @@ impl Shell {
             signal: None,
             saved: Vec::new(),
             last_mark_ms: None,
+            pending_marks: Vec::new(),
+            moment_clips: Vec::new(),
             heat_step: 0,
             fault: None,
             dismissed: None,
@@ -986,10 +998,23 @@ impl Shell {
         let echo = self
             .last_mark_ms
             .is_some_and(|t| now.mono_ms.saturating_sub(t) < MARK_ECHO_MS);
-        match ev["kind"].as_str().unwrap_or("") {
+        let kind = ev["kind"].as_str().unwrap_or("");
+        if matches!(kind, "gsensor" | "moment_marked") {
+            self.remember_clips(&ev["clip_ids"]);
+        }
+        match kind {
             "gsensor" => self.saved_signal(Saved::Impact),
             // A mark made here comes back from the recorder; a mark from the app is new.
-            "moment_marked" if !echo => self.saved_signal(Saved::Mark),
+            "moment_marked" => {
+                let own = ev["moment_id"]
+                    .as_u64()
+                    .and_then(|id| self.pending_marks.iter().position(|p| *p == id));
+                if let Some(i) = own {
+                    self.pending_marks.remove(i);
+                } else if !echo {
+                    self.saved_signal(Saved::Mark);
+                }
+            }
             "clip_saved" if ev["category"] == "Photo" => {
                 self.photo_note = Some(("saved", now.mono_ms + NOTE_MS));
             }
@@ -998,7 +1023,8 @@ impl Shell {
                     .saved
                     .last()
                     .is_some_and(|(t, _)| now.unix_s - t < EVENT_ECHO_S);
-                if !recent {
+                let known = self.moment_clips.iter().any(|c| ev["clip_id"] == **c);
+                if !recent && !known {
                     self.saved_signal(Saved::Event);
                 }
             }
@@ -1717,8 +1743,11 @@ impl Shell {
     /// Mark this moment: the white SAVED banner when the recorder took it.
     fn save_moment(&mut self) {
         match self.call(Service::Recorderd, "mark") {
-            Ok(_) => {
-                self.last_mark_ms = Some(self.now.mono_ms);
+            Ok(v) => {
+                match v["moment_id"].as_u64() {
+                    Some(id) => self.pending_marks.push(id),
+                    None => self.last_mark_ms = Some(self.now.mono_ms),
+                }
                 self.saved_signal(Saved::Mark);
             }
             Err(_) => self.message(
@@ -1728,6 +1757,18 @@ impl Shell {
                 Some(RESULT_MS),
             ),
         }
+    }
+
+    /// Keeps the clip ids of a saved moment, the newest [`MOMENT_CLIPS`] of them: the last of
+    /// its clips can close minutes after it.
+    fn remember_clips(&mut self, ids: &Value) {
+        for id in ids.as_array().into_iter().flatten() {
+            if let Some(id) = id.as_str() {
+                self.moment_clips.push(id.to_owned());
+            }
+        }
+        let old = self.moment_clips.len().saturating_sub(MOMENT_CLIPS);
+        self.moment_clips.drain(..old);
     }
 
     fn saved_signal(&mut self, what: Saved) {

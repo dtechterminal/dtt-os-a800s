@@ -105,6 +105,13 @@ fn the_screen_shows_local_time_from_the_zone_file() {
     });
     assert_eq!(s.shell.clock.as_deref(), Some("04:30"));
     assert_eq!(views::date(s.shell.local_s(1_797_548_400)), "18 DEC");
+    // The SAVED banner too.
+    let now = Now {
+        mono_ms: 4500,
+        unix_s: 1_797_548_400,
+    };
+    s.shell.on_event(&json!({"kind": "gsensor"}), now);
+    assert!(has(&s, "04:30 · an impact"), "{:?}", texts(&s));
 }
 
 /// The sections stockbridge publishes on the camera in Phase 1 (stockbridge tests and the
@@ -232,6 +239,79 @@ fn moving_every_key_saves_and_stopping_brings_the_keys() {
     status(&mut s, json!({"gps": {"fix": "3d", "speed_mps": 12.0}}));
     s.advance(s.t + 1_000);
     assert_eq!(*s.shell.screen(), Screen::Home);
+}
+
+/// recorderd names the moment in its reply, sends `moment_marked` once the 30 s after it are
+/// written, and `clip_saved` when its last clip closes: one key is one banner and one save.
+#[test]
+fn a_mark_in_a_recorderd_boot_is_saved_once() {
+    let st = Settings {
+        driving_view: DrivingView::Off,
+        ..Settings::default()
+    };
+    let mut s = Sim::new(PixelFormat::Argb4444, st);
+    recording(&mut s, "ok", 20.0);
+    s.fakes.borrow_mut().next_moment = Some(7);
+    press(&mut s, Key::K2);
+    s.advance(s.t + 5_000);
+    press(&mut s, Key::K3);
+    assert_eq!(s.shell.saved.len(), 2);
+    s.advance(s.t + 26_000);
+    assert!(!s.panel.borrow().on);
+    for (id, clips) in [
+        (7, json!(["Event/EV20261218-090012-000502"])),
+        (
+            8,
+            json!([
+                "Event/EV20261218-090012-000502",
+                "Event/EV20261218-090312-000503"
+            ]),
+        ),
+    ] {
+        event(
+            &mut s,
+            json!({"kind": "moment_marked", "moment_id": id, "clip_ids": clips}),
+        );
+        assert!(!s.panel.borrow().on, "no banner for the key's own mark");
+        s.advance(s.t + 5_000);
+    }
+    s.advance(s.t + 100_000);
+    event(
+        &mut s,
+        json!({"kind": "clip_saved", "category": "Event",
+                "clip_id": "Event/EV20261218-090312-000503"}),
+    );
+    assert!(!s.panel.borrow().on, "nor for its clip");
+    assert_eq!(s.shell.saved.len(), 2);
+    assert!(s.shell.pending_marks.is_empty());
+    // A mark from the app, and an event clip of nobody's here, are new.
+    event(
+        &mut s,
+        json!({"kind": "moment_marked", "moment_id": 9, "clip_ids": []}),
+    );
+    assert!(s.panel.borrow().on);
+    assert_eq!(s.shell.saved.len(), 3);
+    s.advance(s.t + 100_000);
+    event(
+        &mut s,
+        json!({"kind": "clip_saved", "category": "Event",
+                "clip_id": "Event/EV20261218-091012-000509"}),
+    );
+    assert_eq!(s.shell.saved.len(), 4);
+}
+
+/// A mark from the app soon after a key's is told apart by its id.
+#[test]
+fn an_app_mark_beside_a_key_mark_shows() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    recording(&mut s, "ok", 20.0);
+    s.fakes.borrow_mut().next_moment = Some(7);
+    press(&mut s, Key::K2);
+    event(
+        &mut s,
+        json!({"kind": "moment_marked", "moment_id": 6, "clip_ids": []}),
+    );
+    assert_eq!(s.shell.saved.len(), 2);
 }
 
 #[test]
