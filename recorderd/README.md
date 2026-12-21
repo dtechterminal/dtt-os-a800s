@@ -1277,6 +1277,13 @@ at the first clip ("first clip open at uptime X s"; README "Boot to recording" b
 - **Stops are logged.** A stop for a full card is a `stop` activity entry with `reason: sd_full`
   and the message; the first card error after a start (open, write, close, space) is a `fault`
   entry with `sd: error` (recording retries at the next set).
+- **After a stop for a full card** the recorder records again by itself once there is room: when
+  the owner deletes a clip or says Not an event (a loop pass then finds the room, or a clip set
+  it may delete now), after a format, and when another card is put in. The resume is a `record`
+  entry with `reason: sd_room` in the first case. The owner's own stop (`record_stop`) holds
+  through all of these. A format that fails and leaves no card mounted is the same: recording
+  goes on when a card is put in. A card put in starts with an empty list of clip sets, since
+  the numbers of an empty card start again at 1.
 - **Write latency**: each fragment write (write + any fsync, on the card writer; for the fragment
   that leads a sync burst, the syncs of the set's other files too) is timed; `sd.write_latency_ms` is
   the p95 of the last 64 writes; above 200 ms (camweb's `SD_LATENCY_LIMIT_MS`) the card is

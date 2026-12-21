@@ -16,14 +16,14 @@ mod common;
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::{mp4s, probe, tempdir};
 use dtt_core::events::EventKind;
-use recorderd::engine::{Command, Engine, Push};
+use recorderd::engine::{Command, Engine, Input, Push};
 use recorderd::hal::sim::SimStorage;
-use recorderd::hal::{Space, Storage};
+use recorderd::hal::{PmuEvent, Space, Storage};
 use recorderd::runner::{Hook, SimOptions, queue, run_merged};
 use recorderd::storage::{
     FLOOR_BYTES, files_sized_here, heads_read_here, make_room, reserve_keeps, reserve_of,
@@ -270,7 +270,13 @@ fn only_protected_clips_left_stops_recording() {
         "the Event clip is untouched"
     );
     assert!(other.exists());
-    assert!(mp4s(&sd.join("Normal")).is_empty(), "nothing recorded");
+    let begun = mp4s(&sd.join("Normal/Front"));
+    if recorderd::simulation::writer_thread_from_env() {
+        // The first clip set may be begun while the card writer still reads the card.
+        assert!(begun.len() <= 1, "{begun:?}");
+    } else {
+        assert!(begun.is_empty(), "nothing recorded: {begun:?}");
+    }
     let low = events.try_iter().any(|p| matches!(p, Push::Event(EventKind::Storage { ref reason, .. }) if reason == "low_space"));
     assert!(low, "low_space event");
     // The stop is in the activity log with its reason (CAMERA-ISSUES R17: never silent).
@@ -1081,5 +1087,274 @@ fn only_the_card_writer_reads_the_cards_space() {
         said.abs_diff(free) < FLOOR_BYTES,
         "said {said}, card {free}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The simulated card of [`on_a_full_card`], for its hooks.
+struct Card {
+    sd: std::path::PathBuf,
+    /// In the slot.
+    present: Arc<AtomicBool>,
+    /// A format takes the whole card.
+    whole: Arc<AtomicBool>,
+}
+
+/// A run of 40 s on a card full of what the loop may not delete: one protected clip set of
+/// 200 MiB, and less than the 64 MB floor beside it.
+fn on_a_full_card(tag: &str, hooks: impl FnOnce(&Card) -> Vec<Hook>) -> (Engine, Card, Vec<Push>) {
+    let dir = tempdir(tag);
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    old_set(&sd, "Event", "EV", 99, 200 * MIB);
+    let mut spec = common::spec(40);
+    spec.capacity = 200 * MIB + FLOOR_BYTES - 4 * MIB;
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let events = engine.bus.subscribe();
+    let card = Card {
+        sd,
+        present: env.storage.present.clone(),
+        whole: env.storage.whole_card.clone(),
+    };
+    let hooks = hooks(&card);
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (engine, card, events.try_iter().collect())
+}
+
+fn action(e: &mut Engine, name: &str) -> Value {
+    e.command(Command::Action {
+        name: name.into(),
+        by: Some("owner".into()),
+    })
+}
+
+fn assert_full(e: &mut Engine) {
+    let st = status(e);
+    assert_eq!(st["sd"]["state"], "full", "{st}");
+    assert_ne!(st["recording"]["state"], "recording", "{st}");
+}
+
+fn assert_recording(e: &mut Engine) {
+    let st = status(e);
+    assert_eq!(st["recording"]["state"], "recording", "{st}");
+    // Real write times on a simulated clock may read as a slow card (see format_sd.rs).
+    assert_ne!(st["sd"]["state"], "full", "{st}");
+    assert_ne!(st["sd"]["state"], "error", "{st}");
+}
+
+/// Front clips on the card that this run began after its first seconds (it starts at 09:00:00).
+/// With the card writer on its thread the first clip set is begun while the full card is still
+/// being read.
+fn new_front(sd: &Path) -> usize {
+    mp4s(&sd.join("Normal/Front"))
+        .iter()
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            name.starts_with("NO20261218-") && !name.contains("-09000")
+        })
+        .count()
+}
+
+const FULL_SET: &str = "Event/EV20261201-013900-000099";
+
+/// A recording that a full card stopped goes on once the owner has made room: by deleting a
+/// protected clip, or with Not an event (the loop may then delete that clip).
+#[test]
+fn a_full_card_records_again_when_the_owner_makes_room() {
+    let delete: Hook = (
+        10_000_000,
+        Box::new(|e: &mut Engine| {
+            assert_full(e);
+            let r = e.command(Command::Delete {
+                paths: vec![],
+                ids: vec![FULL_SET.into()],
+                include_protected: true,
+                by: None,
+            });
+            assert_eq!(r["deleted"][0], FULL_SET, "{r}");
+        }),
+    );
+    let not_event: Hook = (
+        10_000_000,
+        Box::new(|e: &mut Engine| {
+            assert_full(e);
+            let r = e.command(Command::NotEvent {
+                ids: vec![FULL_SET.into()],
+                by: None,
+            });
+            assert!(r["moved"][FULL_SET].is_string(), "{r}");
+        }),
+    );
+    for (tag, hook) in [("full-delete", delete), ("full-not-event", not_event)] {
+        let later: Hook = (15_000_000, Box::new(assert_recording));
+        let (mut engine, card, _) = on_a_full_card(tag, |_| vec![hook, later]);
+        assert_recording(&mut engine);
+        engine.shutdown();
+        assert_eq!(new_front(&card.sd), 1, "{tag}");
+        let _ = std::fs::remove_dir_all(card.sd.parent().unwrap());
+    }
+}
+
+/// The owner's own stop holds: room on the card does not undo it. And a delete that leaves
+/// the card full does not start a recording that would stop at once.
+#[test]
+fn room_on_the_card_does_not_undo_the_owners_stop() {
+    let hooks = |_: &Card| -> Vec<Hook> {
+        vec![(
+            10_000_000,
+            Box::new(|e: &mut Engine| {
+                assert_full(e);
+                assert_eq!(action(e, "record_stop")["ok"], true);
+                let r = e.command(Command::Delete {
+                    paths: vec![],
+                    ids: vec![FULL_SET.into()],
+                    include_protected: true,
+                    by: None,
+                });
+                assert_eq!(r["deleted"][0], FULL_SET, "{r}");
+            }),
+        )]
+    };
+    let (mut engine, card, _) = on_a_full_card("full-owner-stop", hooks);
+    assert_ne!(status(&mut engine)["recording"]["state"], "recording");
+    engine.shutdown();
+    assert_eq!(new_front(&card.sd), 0);
+
+    let hooks = |_: &Card| -> Vec<Hook> {
+        vec![(
+            10_000_000,
+            Box::new(|e: &mut Engine| {
+                // The thumbnail alone: 10 bytes.
+                let r = e.command(Command::Delete {
+                    paths: vec!["Event/Back/EV20261201-013900-000099B.mp4".into()],
+                    ids: vec![],
+                    include_protected: false,
+                    by: None,
+                });
+                assert_eq!(r["deleted"].as_array().unwrap().len(), 0, "{r}");
+            }),
+        )]
+    };
+    let (mut engine, card, events) = on_a_full_card("full-still", hooks);
+    assert_full(&mut engine);
+    engine.shutdown();
+    assert_eq!(new_front(&card.sd), 0);
+    let stops = events
+        .iter()
+        .filter(|p| matches!(p, Push::Event(EventKind::RecordingError { .. })))
+        .count();
+    assert_eq!(stops, 1, "stopped once, not again and again");
+}
+
+/// Formatting the full card, or putting an empty one in, as the screen suggests: recording
+/// goes on without a reboot. The whole card and a lab folder both.
+#[test]
+fn a_full_card_records_again_after_a_format_or_with_a_new_card() {
+    for whole in [true, false] {
+        let hooks = |c: &Card| -> Vec<Hook> {
+            let switch = c.whole.clone();
+            vec![
+                (
+                    10_000_000,
+                    Box::new(move |e: &mut Engine| {
+                        assert_full(e);
+                        switch.store(whole, Ordering::Relaxed);
+                        assert_eq!(action(e, "format_sd")["ok"], true);
+                    }),
+                ),
+                (
+                    12_000_000,
+                    Box::new(|e: &mut Engine| {
+                        e.format_barrier();
+                        assert_recording(e);
+                    }),
+                ),
+            ]
+        };
+        let (mut engine, card, _) = on_a_full_card("full-format", hooks);
+        assert_recording(&mut engine);
+        engine.shutdown();
+        assert_eq!(new_front(&card.sd), 1, "whole card: {whole}");
+    }
+
+    let hooks = |c: &Card| -> Vec<Hook> {
+        let (out, back, sd) = (c.present.clone(), c.present.clone(), c.sd.clone());
+        vec![
+            (
+                10_000_000,
+                Box::new(move |e: &mut Engine| {
+                    assert_full(e);
+                    out.store(false, Ordering::Relaxed);
+                    e.handle(Input::Pmu(10_000_000, PmuEvent::SdRemoved));
+                    assert_eq!(status(e)["sd"]["state"], "missing");
+                    // Another card, empty.
+                    std::fs::remove_dir_all(&sd).unwrap();
+                    std::fs::create_dir_all(&sd).unwrap();
+                }),
+            ),
+            (
+                15_000_000,
+                Box::new(move |e: &mut Engine| {
+                    back.store(true, Ordering::Relaxed);
+                    e.handle(Input::Pmu(15_000_000, PmuEvent::SdInserted));
+                    assert_recording(e);
+                }),
+            ),
+        ]
+    };
+    let (mut engine, card, _) = on_a_full_card("full-new-card", hooks);
+    assert_recording(&mut engine);
+    engine.shutdown();
+    assert_eq!(new_front(&card.sd), 1);
+}
+
+/// An empty card put in for one with a few clips: the numbers start again at 1, and the first
+/// clip set is written though the old card had one of that number.
+#[test]
+fn an_empty_card_put_in_while_recording_is_written_at_once() {
+    let dir = tempdir("swap-card");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let env = recorderd::simulation::build(&common::spec(40), &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let present = env.storage.present.clone();
+    let root = sd.clone();
+    let hooks: Vec<Hook> = vec![(
+        15_000_000,
+        Box::new(move |e: &mut Engine| {
+            present.store(false, Ordering::Relaxed);
+            e.handle(Input::Pmu(15_000_000, PmuEvent::SdRemoved));
+            e.writer_barrier();
+            std::fs::remove_dir_all(&root).unwrap();
+            std::fs::create_dir_all(&root).unwrap();
+            present.store(true, Ordering::Relaxed);
+            e.handle(Input::Pmu(15_000_000, PmuEvent::SdInserted));
+        }),
+    )];
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    engine.shutdown();
+    let clips = mp4s(&sd.join("Normal/Front"));
+    assert_eq!(clips.len(), 1, "{clips:?}");
+    assert!(clips[0].to_string_lossy().ends_with("-000001F.mp4"));
     let _ = std::fs::remove_dir_all(&dir);
 }

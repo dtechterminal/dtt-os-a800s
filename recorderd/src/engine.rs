@@ -628,6 +628,10 @@ pub struct Engine {
     parking: bool,
     acc: Option<bool>,
     recording: bool,
+    /// Recording stopped because of the card (full, or gone after a format that failed), not
+    /// at the owner's request: it resumes once the card has room or another one is in
+    /// ([`Engine::resume_when_card`]).
+    stopped_full: bool,
     rec_since: Option<String>,
     rec_error: Option<String>,
     windows: Vec<Window>,
@@ -878,6 +882,7 @@ impl Engine {
             parking: false,
             acc: None,
             recording: true,
+            stopped_full: false,
             rec_since: None,
             rec_error: None,
             windows: Vec::new(),
@@ -1379,8 +1384,8 @@ impl Engine {
             });
         if let Err(e) = spawned {
             self.sd_present = self.storage.mounted();
-            if was_recording && self.sd_present {
-                self.resume_recording();
+            if was_recording {
+                self.resume_when_card();
             }
             return err("unavailable", &format!("format thread: {e}"));
         }
@@ -1426,6 +1431,7 @@ impl Engine {
         if res.is_ok() {
             // Its snapshot named clips that are gone.
             self.recovery = None;
+            self.sd_full = false;
         }
         self.protected_dirty = true;
         self.sets.clear();
@@ -1433,8 +1439,8 @@ impl Engine {
         if let Err(e) = self.mount() {
             self.write_error(&format!("mount: {e}"));
         }
-        if f.resume && self.sd_present {
-            self.resume_recording();
+        if f.resume {
+            self.resume_when_card();
         }
         match res {
             Ok(()) => eprintln!(
@@ -1453,9 +1459,30 @@ impl Engine {
 
     fn resume_recording(&mut self) {
         self.recording = true;
+        self.stopped_full = false;
+        // The next clip set's loop pass says so again if the card is still full.
+        self.sd_full = false;
         self.rec_error = None;
         self.rotate_at = None;
         self.shared.recording.store(true, Ordering::Relaxed);
+    }
+
+    /// Records again if there is a card, else as soon as one is put in.
+    fn resume_when_card(&mut self) {
+        if self.sd_present {
+            self.resume_recording();
+        } else {
+            self.stopped_full = true;
+        }
+    }
+
+    /// The owner removed or released clips. If the full card had stopped the recording, a
+    /// loop pass finds out whether there is room now (or a clip set the loop may delete for
+    /// it): with room the recording resumes ([`Engine::apply_room`]).
+    fn room_was_made(&mut self) {
+        if self.stopped_full {
+            self.ensure_space(false);
+        }
     }
 
     fn now_str(&self) -> String {
@@ -2564,6 +2591,7 @@ impl Engine {
                     if free < FLOOR_BYTES {
                         self.sd_full = true;
                         if self.recording {
+                            self.stopped_full = true;
                             self.stop_recording(
                                 "sd_full",
                                 "SD card full: only protected clips are left",
@@ -2669,7 +2697,24 @@ impl Engine {
         let below_floor = out.free_bytes < FLOOR_BYTES;
         self.sd_full = below_floor;
         if below_floor && out.exhausted && self.recording {
+            self.stopped_full = true;
             self.stop_recording("sd_full", "SD card full: only protected clips are left");
+        } else if !below_floor
+            && self.stopped_full
+            && card == self.space_card
+            && self.sd_present
+            && self.formatting.is_none()
+        {
+            eprintln!(
+                "recorderd: the card has room again ({} MB free): recording resumes",
+                out.free_bytes >> 20
+            );
+            self.resume_recording();
+            self.activity(
+                "record",
+                "recorderd",
+                json!({"state": "start", "reason": "sd_room"}),
+            );
         }
     }
 
@@ -3047,13 +3092,22 @@ impl Engine {
                 }));
             }
             PmuEvent::SdInserted => {
-                if let Err(e) = self.mount() {
-                    self.write_error(&format!("mount: {e}"));
-                }
+                let mounted = self.mount();
                 self.rotate_at = None;
-                // Another card, or this one after it was changed elsewhere.
+                // Another card, or this one after it was changed elsewhere. The clip sets
+                // known from before may not be on it, and on an empty card the numbers start
+                // again: a set of the old card with the number of a new one would keep every
+                // stream of the new one from opening its file.
+                self.sets.clear();
+                self.sd_full = false;
                 self.protected_dirty = true;
                 self.loop_card_changed();
+                if self.stopped_full {
+                    self.resume_when_card();
+                }
+                if let Err(e) = mounted {
+                    self.write_error(&format!("mount: {e}"));
+                }
             }
         }
     }
@@ -3066,6 +3120,7 @@ impl Engine {
     /// ([`Engine::last_hashes_to_card`]).
     fn whole_camera_stop(&mut self, reason: &str) {
         let was = self.recording;
+        self.stopped_full = false;
         // No thumbnail goes to the card from here on, encoded or still being encoded: with
         // the power going the card writer's time is the clips'. First of all, since each
         // of the stop's barriers would queue what has been encoded by then.
@@ -3223,6 +3278,7 @@ impl Engine {
     /// [`THUMB_STOP_WAIT`], for a thumbnail still being encoded), checkpoints the activity
     /// log.
     pub fn shutdown(&mut self) {
+        self.stopped_full = false;
         self.stop_recording_quiet();
         self.mark_clean();
         self.thumb_barrier(THUMB_STOP_WAIT);
@@ -4179,6 +4235,7 @@ impl Engine {
                 .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_owned()))
                 .collect();
             self.bus.send(Push::Event(EventKind::NotEvent { moved: m }));
+            self.room_was_made();
         }
         ok(json!({"moved": moved, "failed": failed}))
     }
@@ -4277,6 +4334,9 @@ impl Engine {
             );
             deleted.push(key);
         }
+        if !deleted.is_empty() {
+            self.room_was_made();
+        }
         ok(json!({"deleted": deleted, "failed": failed}))
     }
 
@@ -4301,15 +4361,14 @@ impl Engine {
         match name {
             "record_start" => {
                 if !self.recording {
-                    self.recording = true;
-                    self.rec_error = None;
-                    self.rotate_at = None;
-                    self.shared.recording.store(true, Ordering::Relaxed);
+                    self.resume_recording();
                     self.activity("record", by, json!({"state": "start"}));
                 }
                 ok(json!({}))
             }
             "record_stop" => {
+                // The owner's stop holds, also over one the full card had made.
+                self.stopped_full = false;
                 if self.recording {
                     self.stop_recording_quiet();
                     self.activity("record", by, json!({"state": "stop"}));
@@ -4368,7 +4427,9 @@ impl Engine {
                 }
                 let root = self.cfg.sd_root.clone();
                 let before = crate::storage::scan(&root);
-                let was = self.recording;
+                // Recording that only the full card had stopped goes on on the empty one. From
+                // here the format carries that ([`PendingFormat::resume`]).
+                let was = self.recording || std::mem::take(&mut self.stopped_full);
                 self.stop_recording_quiet();
                 // The card's queue, then the hasher, then the journal lines it made: after
                 // this the hasher has no work and no file of the card open, so the unmount
@@ -4405,10 +4466,9 @@ impl Engine {
                 self.next_index = 1;
                 self.sets.clear();
                 self.loop_card_changed();
+                self.sd_full = false;
                 if was {
-                    self.recording = true;
-                    self.rec_error = None;
-                    self.shared.recording.store(true, Ordering::Relaxed);
+                    self.resume_when_card();
                 }
                 ok(json!({}))
             }
