@@ -139,6 +139,7 @@ pub fn v1_config(cfg: &cli::Config) -> Result<V1Config, String> {
         v.enable_updater(v1::updater::UpdaterCfg {
             socket: PathBuf::from(&cfg.updater_socket),
             supervisor: sup,
+            ram_staging: (!cfg.mock).then(|| PathBuf::from(v1::updater::RAM_STAGING)),
             data_staging: match cfg.update_data_dir.as_str() {
                 "none" => None,
                 "" => Some(PathBuf::from(v1::updater::DATA_STAGING)),
