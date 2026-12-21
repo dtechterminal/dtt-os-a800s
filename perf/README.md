@@ -92,6 +92,8 @@ Otherwise the chip stays at 2 Hz.
 
 **Accelerometer.** It is read at the chip's own output rate, 32 Hz with cardv's configuration, for as long as perfd runs (also in the 120 s before an idle exit). Each read is due one period after the last one was due, and the loop sleeps until then. Duplicate samples are skipped. perfd never writes a chip register: cardv's G-sensor owns them.
 
+**No GPS.** After 2 s without a line from the mux the last fix no longer counts: the section shows no fix, an armed test waits for GPS, and a start line is refused with `no_fix`. A running test (which a 3 s gap ends) and a lap session are left alone.
+
 **Heat.** perfd subscribes to powerd for `thermal`:
 - From step 2, a watcher's hold no longer keeps the 10 Hz.
 - From step 3, or with `shutdown_pending`, tests end, a lap session is saved and stopped, and new ones are refused with `heat`.

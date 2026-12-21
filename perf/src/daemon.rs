@@ -37,6 +37,9 @@ use crate::watch::Watcher;
 const MAX_CLIENTS: usize = 16;
 const MAX_LINE: usize = 256;
 const MAX_OUT: usize = 128 * 1024;
+/// Without a line from the GPS for this long, its last fix no longer counts (the chip sends at
+/// least twice a second).
+const GPS_LOST: Duration = Duration::from_secs(2);
 
 /// Daemon options.
 #[derive(Debug, Clone)]
@@ -1140,6 +1143,9 @@ impl Daemon {
             && let Some(f) = self.asm.finish()
         {
             self.on_fix(&f);
+        }
+        if self.last_line.is_some_and(|t| t.elapsed() > GPS_LOST) {
+            self.engine.gps_lost();
         }
         self.publish_state(false);
     }

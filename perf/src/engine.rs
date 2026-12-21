@@ -607,6 +607,23 @@ impl Engine {
         out
     }
 
+    /// No GPS lines for a while (the mux is gone, the UART went quiet): what the last fix said
+    /// no longer holds. The section shows no fix, a start line can not be set at the old
+    /// position, and an armed test waits for GPS again. A running test and a lap session go on
+    /// as they are. Again before the next fix it does nothing.
+    pub fn gps_lost(&mut self) {
+        if self.last_fix.take().is_none() {
+            return;
+        }
+        self.last_pt = None;
+        self.moving_heading = None;
+        self.times.clear();
+        self.gps_g.clear();
+        if let Some(r) = self.run.as_mut() {
+            r.gps_lost();
+        }
+    }
+
     /// An accelerometer sample (g, chip axes) read at monotonic time `mono`. Returns the fused
     /// sample once the vehicle axis is learned and GPS has anchored the filter.
     pub fn on_accel(&mut self, a: [f64; 3], mono: f64) -> Option<FusedPt> {
@@ -1299,6 +1316,54 @@ mod tests {
         assert_eq!(e.lap_stop(), None);
         e.lap_start().unwrap();
         assert_eq!(e.arm(None).unwrap_err().code, "busy");
+        assert_eq!(e.section().lap.unwrap().state.as_deref(), Some("waiting"));
+    }
+
+    #[test]
+    fn lost_gps_leaves_nothing_of_the_last_fix() {
+        let mut e = Engine::new(None);
+        e.set_active(true);
+        e.arm(None).unwrap();
+        for i in 0..20 {
+            e.on_fix(&fix(T0 + f64::from(i) * 0.1, 0.0), f64::from(i) * 0.1, None);
+        }
+        e.on_fix(&fix(T0 + 2.0, 0.2), 2.0, None);
+        assert_eq!(e.section().state.as_deref(), Some("armed"));
+        let g = e.section().gps.unwrap();
+        assert_eq!(g.quality.as_deref(), Some("good"));
+        e.moving_heading = Some((T0 + 2.0, 90.0));
+        e.gps_lost();
+        let sec = e.section();
+        assert_eq!(sec.state.as_deref(), Some("waiting"));
+        assert_eq!(sec.waiting_for.as_deref(), Some("gps"));
+        let g = sec.gps.unwrap();
+        assert_eq!(g.rate_hz, Some(0.0));
+        assert_eq!(g.fix.as_deref(), Some("none"));
+        assert_eq!(g.quality.as_deref(), Some("none"));
+        assert_eq!(g.satellites, None);
+        assert_eq!(e.line_here(None).unwrap_err().code, "no_fix");
+        // Back: armed again once the car has stood for the usual time.
+        for i in 0..6 {
+            e.on_fix(&fix(T0 + 10.0 + f64::from(i) * 0.1, 0.0), 10.0, None);
+        }
+        assert_eq!(e.section().state.as_deref(), Some("armed"));
+        // A running test goes on through a short silence and is timed.
+        let mut saved = 0;
+        for i in 1..80 {
+            let (t, v) = (T0 + 10.5 + f64::from(i) * 0.1, f64::from(i) * 0.5);
+            let out = e.on_fix(&fix(t, v), t - T0, None);
+            saved += out.iter().filter(|o| matches!(o, Out::Save(_))).count();
+            if i == 30 {
+                e.gps_lost();
+                assert_eq!(e.section().state.as_deref(), Some("running"));
+            }
+        }
+        assert_eq!(saved, 1);
+        // So does a lap session.
+        e.cancel();
+        e.line_here(None).unwrap();
+        e.lap_start().unwrap();
+        e.gps_lost();
         assert_eq!(e.section().lap.unwrap().state.as_deref(), Some("waiting"));
     }
 

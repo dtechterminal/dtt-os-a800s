@@ -128,6 +128,15 @@ impl Run {
         }
     }
 
+    /// The fixes stopped coming: a test that is not running waits for GPS again. A running one
+    /// is left alone; the gap ends it when the fixes return.
+    pub fn gps_lost(&mut self) {
+        if self.phase != Phase::Running {
+            self.still_since = None;
+            self.phase = Phase::Waiting("gps");
+        }
+    }
+
     fn standing(&self) -> bool {
         self.setup.kind == kind::ACCEL && self.setup.start_speed_mps <= 0.0
     }
