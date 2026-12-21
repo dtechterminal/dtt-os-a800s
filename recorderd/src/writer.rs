@@ -95,7 +95,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::clip::WriteStat;
-use crate::hal::{CardStep, Storage, StreamId};
+use crate::hal::{CardStep, Space, Storage, StreamId};
 use crate::incident::{Job, JournalOp, Journals, Link};
 use crate::ledger::{CARD_US, Hist, HistSnap};
 use crate::mp4::write::Parts;
@@ -237,6 +237,8 @@ pub const BARRIER_JOURNAL_WAIT: Duration = Duration::from_millis(20);
 pub const LOOP_OP: &str = "loop";
 /// The name of a thumbnail's write among the [`Op::Run`] tasks: timed as its own [`Kind`].
 pub const THUMBNAIL_OP: &str = "thumbnail";
+/// The name of a read of the card's space for the engine among the [`Op::Run`] tasks.
+pub const SPACE_OP: &str = "space";
 
 /// Most files a burst syncs behind its leader: every other video stream's.
 pub const BURST_OTHERS: usize = AUDIO_SLOT - 1;
@@ -509,10 +511,14 @@ pub enum Event {
     /// An Incident journal could not be created or appended to (`path: error`). The clip goes
     /// on; the manifest is completed from the clip at the next start if the journal is short.
     JournalFailed(String),
-    /// A loop pass.
-    Room(Result<LoopOutcome, String>),
+    /// A loop pass, and the engine's count of card changes when it was queued.
+    Room(u32, Result<LoopOutcome, String>),
     /// Bytes held by protected clips.
     ProtectedBytes(u64),
+    /// The card's space, read on the card writer for the engine (`statvfs` waits for the
+    /// FAT's lock while a deletion holds it: the engine does not read it itself).
+    /// With the engine's count of card changes when it was queued.
+    Space(u32, Result<Space, String>),
     /// An activity entry for the engine to write (`kind`, data).
     Activity(&'static str, Value),
 }

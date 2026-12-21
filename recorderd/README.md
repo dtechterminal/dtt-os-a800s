@@ -782,6 +782,20 @@ the four had was not measured; each is a wait every fragment behind it shared.
   needs no sizes. A pass now reads the free space, and only
   when that is short lists names (`scan_names`), deletes the oldest set, and reads the free
   space again for what the deletion gave. Most passes are the one `statvfs`.
+- **The engine does not read the card's space.** On FAT, `statvfs` waits for the lock a
+  deletion holds, and the engine read it at every clip set start (beside the pass it had
+  just queued, which deletes) and in every status reply. On the camera the first clip set
+  start after a boot held the engine for 1.2 s (22 Dec, image 1d4755f, 6 GB free, so not
+  the wait at the floor; the next nine took under 20 ms). That the FAT lock was what it
+  waited for is inferred, not measured. Now the engine keeps the last reading from
+  the card writer (a pass's, or a read queued for it when the last one is 10 s old) and
+  takes off what the recording wrote since (`Engine::space_estimate`). It asks the card
+  itself only when nothing is known: at the start before the first pass is queued, after
+  another card or a format, after an error. At the floor a clip set start still waits for
+  the pass, and judges its reading. Status `pipeline.loop.space_direct_reads` (1 on a
+  healthy run) and `space_writer_reads`; `tests/loop_storage.rs`. Writes by others (a
+  download's temporary file, the `dd` of ACCEPT) are not in the estimate until the next
+  reading, at most 10 s old.
 - **`sd.protected_bytes`.** The protected clips were sized every 10 s (a listing of the
   card and a `stat` per protected file). Now after a change to them (a clip protected or
   released, a protected file closed, its manifest signed, a deletion, a photo, a format, a

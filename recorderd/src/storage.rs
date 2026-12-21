@@ -347,6 +347,8 @@ pub struct LoopOutcome {
     pub freed: u64,
     /// Free space afterwards.
     pub free_bytes: u64,
+    /// The card's size, as the pass read it.
+    pub total_bytes: u64,
     /// `need` was reached. The reserve does not count here.
     pub ok: bool,
     /// `need` was not reached and nothing deletable was left (only protected clips or open
@@ -439,6 +441,7 @@ pub fn make_room(
 ) -> io::Result<LoopOutcome> {
     let mut out = LoopOutcome::default();
     let mut space = storage.space()?;
+    out.total_bytes = space.total_bytes;
     out.reserve_bytes = reserve_of(space.total_bytes);
     let target = match reserve {
         Some(_) => need.max(out.reserve_bytes),

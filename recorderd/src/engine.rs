@@ -47,7 +47,8 @@ use crate::gsensor::{Detector, Impact};
 use crate::h265::{ParamSets, SpsInfo};
 use crate::hal::{
     AccessUnit, AudioConfig, AudioFrame, Clock, EncoderControl, JpegEncoder, JpegSize,
-    MotionSample, PmuEvent, Storage, StreamId, StreamInfo, StreamKind, VideoLayout, VideoOut,
+    MotionSample, PmuEvent, Space, Storage, StreamId, StreamInfo, StreamKind, VideoLayout,
+    VideoOut,
 };
 use crate::incident::{
     ClockInfo, Hasher, HasherConfig, Job, JournalHeader, JournalOp, LiveHash, journal_path,
@@ -64,7 +65,9 @@ use crate::settings::Settings;
 use crate::storage::{FLOOR_BYTES, LatencyMonitor, LoopOutcome, LoopPolicy};
 use crate::thumb::Thumbs;
 use crate::timefmt::{rfc3339_us, unix_to_local};
-use crate::writer::{BURST_OTHERS, Event as IoEvent, Io, LOOP_OP, THUMBNAIL_OP, WorkerEnv};
+use crate::writer::{
+    BURST_OTHERS, Event as IoEvent, Io, LOOP_OP, SPACE_OP, THUMBNAIL_OP, WorkerEnv,
+};
 
 /// One input to the engine.
 pub enum Input {
@@ -520,6 +523,11 @@ pub struct Counters {
     pub loop_passes: u64,
     /// Of them, the passes that listed the card (the others read only its free space).
     pub loop_listings: u64,
+    /// The card's space read by the engine itself (`statvfs` on the engine thread): only
+    /// when nothing was known of it ([`Engine::space_estimate`]).
+    pub space_direct_reads: u64,
+    /// The card's space read on the card writer for the engine, besides the loop passes.
+    pub space_writer_reads: u64,
     /// Times the protected clips were sized (`sd.protected_bytes`).
     pub protected_scans: u64,
     /// Thumbnails queued for the card.
@@ -640,6 +648,15 @@ pub struct Engine {
     sd_full: bool,
     last_status: Status,
     free_reported: Option<u64>,
+    /// The card's space as last read on the card writer (a loop pass, or a read for the
+    /// engine), and when, on the engine's clock: status and the start of a clip set use it,
+    /// less what was written since ([`Engine::space_estimate`]).
+    space_known: Option<(Space, u64)>,
+    /// A read of the card's space is queued on the card writer.
+    space_pending: bool,
+    /// Counts card changes: a reading taken before one (a pass or a read still queued
+    /// then) is not kept for the card after it.
+    space_card: u32,
     now: u64,
     last_space_check: u64,
     last_retention: u64,
@@ -722,6 +739,9 @@ pub const REPORT_EVERY_US: u64 = 10_000_000;
 /// to have changed (a protect, a protected clip's close, a delete and the like ask for it at
 /// once). Meanwhile `sd.protected_bytes` lags a protected clip that is being written.
 pub const PROTECTED_EVERY_US: u64 = 60_000_000;
+/// A reading of the card's space serves this long before the card writer reads it again
+/// ([`Engine::space_estimate`]); a loop pass, every 10 s while recording, reads it too.
+pub const SPACE_FRESH_US: u64 = 10_000_000;
 /// How long a clean stop waits for a thumbnail that is still being encoded (the hardware
 /// encoder gives up on a picture after 1.5 s).
 pub const THUMB_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -875,6 +895,9 @@ impl Engine {
             sd_full: false,
             last_status: Status::default(),
             free_reported: None,
+            space_known: None,
+            space_pending: false,
+            space_card: 0,
             now: 0,
             last_space_check: 0,
             last_retention: 0,
@@ -1099,10 +1122,18 @@ impl Engine {
                 IoEvent::JournalFailed(message) => {
                     self.write_error(&format!("journal {message}"));
                 }
-                IoEvent::Room(r) => self.apply_room(r),
+                IoEvent::Room(card, r) => self.apply_room(card, r),
                 IoEvent::ProtectedBytes(b) => {
                     self.protected_bytes = b;
                     self.protected_pending = false;
+                }
+                IoEvent::Space(card, r) => {
+                    self.space_pending = false;
+                    // An error leaves nothing known: the next reader asks the card itself
+                    // and reports it.
+                    if card == self.space_card {
+                        self.space_known = r.ok().map(|sp| (sp, self.now));
+                    }
                 }
                 IoEvent::Activity(kind, data) => self.activity(kind, "recorderd", data),
             }
@@ -2408,6 +2439,45 @@ impl Engine {
 
     // ---- space ------------------------------------------------------------------------
 
+    /// The card's space without `statvfs` on the engine thread: the last reading taken on
+    /// the card writer (a loop pass's, or a read queued for this), less what the recording
+    /// wrote since. On FAT, `statvfs` waits for the lock a deletion holds, and the engine
+    /// read it beside the loop pass it had just queued and in every status reply (the first
+    /// clip set start after a boot took 1.2 s on the camera, 22 Dec; that it waited for the
+    /// lock is inferred). Only when nothing is
+    /// known (the start, another card, an error) is the card asked here. A reading older
+    /// than [`SPACE_FRESH_US`] is read again on the card writer, and serves until then.
+    fn space_estimate(&mut self) -> io::Result<Space> {
+        let Some((sp, at)) = self.space_known else {
+            self.counters.space_direct_reads += 1;
+            let sp = self.storage.space()?;
+            self.space_known = Some((sp, self.now));
+            return Ok(sp);
+        };
+        let age = self.now.saturating_sub(at);
+        if age >= SPACE_FRESH_US && !self.space_pending && !self.room_pending {
+            self.space_pending = true;
+            self.counters.space_writer_reads += 1;
+            let storage = self.storage.clone();
+            let card = self.space_card;
+            self.io.run(SPACE_OP, move |w| {
+                w.emit(IoEvent::Space(
+                    card,
+                    storage.space().map_err(|e| e.to_string()),
+                ));
+            });
+        }
+        let written = if self.recording {
+            (self.bytes_per_s * age as f64 / 1e6) as u64
+        } else {
+            0
+        };
+        Ok(Space {
+            total_bytes: sp.total_bytes,
+            free_bytes: sp.free_bytes.saturating_sub(written),
+        })
+    }
+
     fn open_paths(&self) -> HashSet<String> {
         self.writers
             .values()
@@ -2437,6 +2507,10 @@ impl Engine {
         };
         let need = policy.need(self.bytes_per_s);
         self.loop_state.need_bytes = need;
+        if self.space_known.is_none() && !self.room_pending {
+            // Read before the pass is queued, while no deletion of ours holds the FAT.
+            let _ = self.space_estimate();
+        }
         if !self.room_pending {
             self.room_pending = true;
             let open = self.open_paths();
@@ -2445,30 +2519,34 @@ impl Engine {
             let keep = crate::storage::reserve_keeps(policy.clip_us);
             self.loop_state.keep_sets = keep;
             let reserve = (!self.loop_state.reserve_waits).then_some(keep);
+            let card = self.space_card;
             self.io.run(LOOP_OP, move |w| {
                 // Files the writer has open now count too (the engine's list is older).
                 let mut open = open;
                 open.extend(w.open_rels());
                 let r = crate::storage::make_room(storage.as_ref(), need, reserve, &open)
                     .map_err(|e| e.to_string());
-                w.emit(IoEvent::Room(r));
+                w.emit(IoEvent::Room(card, r));
             });
         }
         self.poll_io();
         let mut ok = true;
         if starting {
-            match self.storage.space() {
+            match self.space_estimate() {
                 Err(e) => {
                     self.write_error(&format!("space: {e}"));
                     ok = false;
                 }
                 Ok(sp) if sp.free_bytes < FLOOR_BYTES => {
                     if self.room_pending {
-                        // At the floor: the pass decides whether a set may start.
+                        // At the floor: the pass decides whether a set may start, and its
+                        // reading is the one judged.
                         self.io.barrier();
                         self.poll_io();
+                    } else {
+                        self.space_known = None;
                     }
-                    let free = self.storage.space().map_or(0, |s| s.free_bytes);
+                    let free = self.space_estimate().map_or(0, |s| s.free_bytes);
                     if free < FLOOR_BYTES {
                         self.sd_full = true;
                         if self.recording {
@@ -2490,21 +2568,33 @@ impl Engine {
     /// Another card, or this one emptied: what the loop knew of its reserve is void, and
     /// if it is held short of it again that is written down again.
     fn loop_card_changed(&mut self) {
+        self.space_known = None;
+        self.space_card = self.space_card.wrapping_add(1);
         self.loop_state.reserve_waits = false;
         self.loop_state.reserve_held = false;
         self.loop_state.held_logged = false;
     }
 
     /// The result of a loop pass.
-    fn apply_room(&mut self, r: Result<LoopOutcome, String>) {
+    fn apply_room(&mut self, card: u32, r: Result<LoopOutcome, String>) {
         self.room_pending = false;
         let out = match r {
             Ok(o) => o,
             Err(e) => {
+                self.space_known = None;
                 self.write_error(&format!("space: {e}"));
                 return;
             }
         };
+        if card == self.space_card {
+            self.space_known = Some((
+                Space {
+                    total_bytes: out.total_bytes,
+                    free_bytes: out.free_bytes,
+                },
+                self.now,
+            ));
+        }
         self.counters.loop_passes += 1;
         self.counters.loop_listings += u64::from(out.listed);
         self.counters.loop_deleted += out.deleted.len() as u64;
@@ -2931,6 +3021,8 @@ impl Engine {
             PmuEvent::SdRemoved => {
                 self.close_all();
                 self.sd_present = false;
+                self.space_known = None;
+                self.space_card = self.space_card.wrapping_add(1);
                 self.bus.send(Push::Event(EventKind::Storage {
                     level: "critical".into(),
                     reason: "card_removed".into(),
@@ -3259,7 +3351,7 @@ impl Engine {
                 Camera::Rear => cams.rear = Some(sec),
             }
         }
-        let space = self.storage.space().unwrap_or_default();
+        let space = self.space_estimate().unwrap_or_default();
         let free = match self.free_reported {
             Some(p) if p.abs_diff(space.free_bytes) < FLOOR_BYTES => p,
             _ => space.free_bytes,
@@ -3451,6 +3543,10 @@ impl Engine {
                 "reserve_held": self.loop_state.reserve_held,
                 "keep_sets": self.loop_state.keep_sets,
                 "loop_sets": self.loop_state.loop_sets,
+                // How the engine knew the card's space: read on the card writer (the
+                // passes and `space_writer_reads`) or, with nothing known, by itself.
+                "space_direct_reads": self.counters.space_direct_reads,
+                "space_writer_reads": self.counters.space_writer_reads,
             },
             "impacts_in_perf_run": self.counters.impacts_in_perf_run,
             "last_report": self.last_report,

@@ -1038,3 +1038,41 @@ fn protected_clips_are_sized_after_a_change_and_once_a_minute() {
     assert!(last.2.abs_diff(on_card) < 64 << 10, "{last:?} {on_card}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The engine does not ask the card for its space itself while it records: on FAT,
+/// `statvfs` waits for the lock a loop deletion holds, and held the engine 1.2 s at the
+/// start of a clip set on the camera (22 Dec). The loop passes and reads queued on the
+/// card writer give it; the engine reads it once, at the start, before any pass is queued.
+/// Status replies and clip set starts use that reading less what was written since.
+#[test]
+fn the_engine_reads_the_cards_space_only_at_the_start() {
+    let dir = tempdir("loop-space-reads");
+    let env = recorderd::simulation::build(&common::spec(125), &dir.join("sd"), &dir.join("data"))
+        .unwrap();
+    let mut engine = env.engine;
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions::default(),
+    )
+    .unwrap();
+    let st = status(&mut engine);
+    let _ = status(&mut engine);
+    let lp = engine.pipeline_status()["loop"].clone();
+    engine.shutdown();
+    assert!(lp["passes"].as_u64().unwrap() >= 3, "{lp}");
+    assert_eq!(lp["space_direct_reads"], 1, "{lp}");
+    // What status says is free is the card's free space (the simulated card counts what
+    // was written), less at most what the estimate counted for the time since the reading.
+    let card = recorderd::hal::sim::SimStorage::new(&dir.join("sd"), common::spec(125).capacity);
+    let free = card.space().unwrap().free_bytes;
+    let said = st["sd"]["free_bytes"].as_u64().unwrap();
+    assert!(
+        said.abs_diff(free) < FLOOR_BYTES,
+        "said {said}, card {free}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
