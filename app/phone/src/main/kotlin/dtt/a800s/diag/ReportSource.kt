@@ -122,7 +122,8 @@ class AndroidReportSource(
         return listOf(
             "App" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${context.packageName} ${BuildConfig.BUILD_TYPE} ${BuildConfig.CAMERA_BACKEND}",
             "A800S live" to live,
-            "Phone" to "${Build.MANUFACTURER} ${Build.MODEL}",
+            // Not "Phone": the redaction rules take that label's value for a phone number (dtt_core::redact).
+            "Model" to "${Build.MANUFACTURER} ${Build.MODEL}",
             "Android" to "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
         )
     }
