@@ -6,6 +6,7 @@ import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.ClipCategory
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.TransferProgress
+import dtt.a800s.camera.logic.ClipPlayback
 import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
@@ -18,6 +19,7 @@ import dtt.a800s.ui.perf.PerfResultViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -29,6 +31,7 @@ import org.testng.annotations.Test
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -124,6 +127,30 @@ class ViewerPlaybackTest {
         vm.stopPlayback("This clip can't be played on the phone (ERROR_CODE_DECODING_FAILED)")
         assertNull(vm.ui.value.playback?.file)
         assertEquals("This clip can't be played on the phone (ERROR_CODE_DECODING_FAILED)", vm.ui.value.playback?.error)
+        env.dir.deleteRecursively()
+    }
+
+    @Test
+    fun aClipDamagedOnTheCardIsSaidAndItsCopyDropped() = runTest {
+        // gap-live-chain-3: the index error ended the app, and the .part file stayed, so every
+        // later Play of the clip ended it again.
+        fun box(type: String, body: ByteArray) =
+            java.nio.ByteBuffer.allocate(8 + body.size).putInt(8 + body.size).put(type.toByteArray(Charsets.ISO_8859_1)).put(body).array()
+        val init = sample.copyOf(Fmp4Index.index(File.createTempFile("sample", ".mp4").apply { writeBytes(sample); deleteOnExit() }).initSize.toInt())
+        // A moof that ends in a tfdt with nothing in it, as a bad block can leave it.
+        val traf = box("traf", box("tfhd", byteArrayOf(0, 2, 0, 0, 0, 0, 0, 1)) + box("tfdt", ByteArray(0)))
+        val damaged = init + box("moof", traf) + box("mdat", ByteArray(100))
+        val env = connected()
+        val repo = object : CameraRepository by env.rig.fake {
+            override fun download(path: String, sink: ByteSink, resumeFrom: Long): Flow<TransferProgress> = flow {
+                sink.open(append = false).use { it.write(damaged) }
+                emit(TransferProgress(damaged.size.toLong(), damaged.size.toLong(), done = true))
+            }
+        }
+        val cache = PlayCache(repo, { env.dir }, io = StandardTestDispatcher(testScheduler))
+        val src = ClipPlayback.Source(CameraSide.FRONT, "Normal/Front/x.mp4", "x.mp4", lowRes = false)
+        assertFailsWith<PlayCache.NotPlayable> { cache.prepare(src, growing = false).collect {} }
+        assertTrue(env.dir.listFiles()!!.none { it.name.endsWith(".part") })
         env.dir.deleteRecursively()
     }
 

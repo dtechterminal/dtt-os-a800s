@@ -129,8 +129,8 @@ object Fmp4Index {
         }
         while (at + 8 <= len) {
             val h = header(f, at, len) ?: break
+            if (h.size > len - at) break // cut tail
             val end = at + h.size
-            if (end > len) break // cut tail
             when (h.type) {
                 "moov" -> tracks = parseMoov(read(f, at + h.headerSize, h.size - h.headerSize, "moov"))
                 "sidx" -> hadSidx = true
@@ -199,7 +199,7 @@ object Fmp4Index {
             var hdr = 8
             if (size == 1L && at + 16 <= to) { size = u64(b, at + 8); hdr = 16 }
             if (size == 0L) size = (to - at).toLong()
-            if (size < hdr || at + size > to) break
+            if (size < hdr || size > to - at) break
             out += Box(String(b, at + 4, 4, Charsets.ISO_8859_1), at + hdr, (at + size).toInt())
             at += size.toInt()
         }
@@ -213,12 +213,12 @@ object Fmp4Index {
         val tracks = linkedMapOf<Long, Track>()
         for (trak in children(b, 0, b.size).filter { it.type == "trak" }) {
             val tkhd = child(b, trak, "tkhd") ?: continue
-            val id = if (b[tkhd.body].toInt() == 1) u32(b, tkhd.body + 20) else u32(b, tkhd.body + 12)
+            val id = if (u8(b, tkhd.body) == 1) u32(b, tkhd.body + 20) else u32(b, tkhd.body + 12)
             val mdia = child(b, trak, "mdia") ?: continue
             val mdhd = child(b, mdia, "mdhd") ?: continue
-            val ts = if (b[mdhd.body].toInt() == 1) u32(b, mdhd.body + 20) else u32(b, mdhd.body + 12)
+            val ts = if (u8(b, mdhd.body) == 1) u32(b, mdhd.body + 20) else u32(b, mdhd.body + 12)
             val hdlr = child(b, mdia, "hdlr")
-            val video = hdlr != null && String(b, hdlr.body + 8, 4, Charsets.ISO_8859_1) == "vide"
+            val video = hdlr != null && need(b, hdlr.body + 8, 4) && String(b, hdlr.body + 8, 4, Charsets.ISO_8859_1) == "vide"
             if (ts > 0) tracks[id] = Track(id, ts, video)
         }
         val mvex = child(b, top, "mvex")
@@ -237,7 +237,7 @@ object Fmp4Index {
 
     /** The video track's start, length and whether its first sample is a key frame. */
     private fun parseMoof(b: ByteArray, tracks: Map<Long, Track>): FragTimes {
-        val video = tracks.values.firstOrNull { it.video } ?: tracks.values.first()
+        val video = tracks.values.firstOrNull { it.video } ?: tracks.values.firstOrNull() ?: throw Fmp4IndexException("no track")
         for (traf in children(b, 0, b.size).filter { it.type == "traf" }) {
             val tfhd = child(b, traf, "tfhd") ?: continue
             val flags = u32(b, tfhd.body) and 0xffffff
@@ -254,7 +254,7 @@ object Fmp4Index {
             val tfdt = child(b, traf, "tfdt")
             val start = when {
                 tfdt == null -> 0L
-                b[tfdt.body].toInt() == 1 -> u64(b, tfdt.body + 4)
+                u8(b, tfdt.body) == 1 -> u64(b, tfdt.body + 4)
                 else -> u32(b, tfdt.body + 4)
             }
             var duration = 0L
@@ -268,7 +268,13 @@ object Fmp4Index {
                 if (tf and 0x04 != 0L) { first = u32(b, p); p += 4 }
                 val per = listOf(0x100L, 0x200L, 0x400L, 0x800L).count { tf and it != 0L } * 4
                 if (count * per > trun.end - p) throw Fmp4IndexException("bad trun")
-                for (i in 0 until count.toInt()) {
+                if (per == 0) {
+                    // Every sample has the defaults: nothing to read per sample, and nothing here
+                    // that bounds the count, so it is not walked.
+                    if (key == null && count > 0) key = (first ?: defFlags) and NON_SYNC == 0L
+                    duration += count * defDur
+                }
+                if (per > 0) for (i in 0 until count.toInt()) {
                     var q = p + i * per
                     val d = if (tf and 0x100 != 0L) u32(b, q).also { q += 4 } else defDur
                     if (tf and 0x200 != 0L) q += 4
@@ -277,6 +283,8 @@ object Fmp4Index {
                     duration += d
                 }
             }
+            // The sidx has 32 bits for it; a damaged count or duration would only make up a length.
+            if (duration !in 0..0xffff_ffffL) throw Fmp4IndexException("bad fragment duration")
             return FragTimes(start, duration, key ?: false)
         }
         return FragTimes(0, 0, false)
@@ -286,7 +294,14 @@ object Fmp4Index {
     private const val NON_SYNC = 0x0001_0000L
     private const val MAX_BOX = 4L shl 20
 
-    private fun u16(b: ByteArray, at: Int): Int = ((b[at].toInt() and 0xff) shl 8) or (b[at + 1].toInt() and 0xff)
+    /** A `moov` or `moof` damaged on the card can end anywhere: a read past it is a bad file, not a crash. */
+    private fun need(b: ByteArray, at: Int, n: Int): Boolean {
+        if (at < 0 || n > b.size - at) throw Fmp4IndexException("truncated box")
+        return true
+    }
+
+    private fun u8(b: ByteArray, at: Int): Int { need(b, at, 1); return b[at].toInt() and 0xff }
+    private fun u16(b: ByteArray, at: Int): Int = (u8(b, at) shl 8) or u8(b, at + 1)
     private fun u32(b: ByteArray, at: Int): Long = (u16(b, at).toLong() shl 16) or u16(b, at + 2).toLong()
     private fun u64(b: ByteArray, at: Int): Long = (u32(b, at) shl 32) or u32(b, at + 4)
 

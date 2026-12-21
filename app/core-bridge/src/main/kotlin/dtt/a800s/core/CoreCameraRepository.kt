@@ -58,23 +58,30 @@ import java.net.InetAddress
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.dtt_core.ClientConfig
 import uniffi.dtt_core.CursorStep
 import uniffi.dtt_core.DttClient
 import uniffi.dtt_core.DttEventSocket
+import uniffi.dtt_core.DttLiveStream
 import uniffi.dtt_core.FilesQuery
 import uniffi.dtt_core.ResumeCursor
 import uniffi.dtt_core.Status
@@ -95,7 +102,10 @@ import uniffi.dtt_core.verifyIncidentFile
  *
  * Threading: the core client blocks, so every call runs on [io] and streams are exposed as Flows.
  * The events socket and live view read on [io]; when the collector goes away, `disconnect()` wakes
- * the blocked read at once (core/README.md, "Streams, cancelling and progress").
+ * the blocked read at once (core/README.md, "Streams, cancelling and progress"). Opening a stream
+ * ([opening]) and the calls that only read ([read]) let a cancelled caller go at once too, so a
+ * timeout around them holds; a call that changes something on the camera is always waited for,
+ * since giving up on it would report a failure for something the camera then does.
  *
  * Network: [bind] passes `Network.getNetworkHandle()` from the connection layer as
  * `ClientConfig.networkHandle`; core binds every socket (HTTP, the events WebSocket, live view)
@@ -126,6 +136,13 @@ class CoreCameraRepository(
     @Volatile private var deviceKey: ByteArray? = null
     @Volatile private var schema: List<SettingSpec> = emptyList()
 
+    /** The client whose events socket has opened once: later opens on that link are retried ([events]). */
+    @Volatile private var eventsOpened: DttClient? = null
+
+    /** Tests give stand-ins for core's client and its backoff, which need the native library. */
+    internal var newClient: (ClientConfig) -> DttClient = ::DttClient
+    internal var retryDelayMs: (failures: Int) -> Long = { reconnectDelayMs(it.toUInt()).toLong() }
+
     override fun bind(link: LinkBinding?) {
         val next = link?.let { l ->
             requireIpLiteral(l.address)
@@ -139,15 +156,20 @@ class CoreCameraRepository(
             )
             // Creating the client validates the config; no I/O happens until the first call.
             try {
-                DttClient(config).also { c -> l.credentials?.let { c.setCredentials(it.kid, it.apiKey) } }
+                newClient(config).also { c -> l.credentials?.let { c.setCredentials(it.kid, it.apiKey) } }
             } catch (e: Exception) {
                 throw CoreMapping.error(e)
             }
         }
         val old = synchronized(this) {
             deviceKey = link?.deviceKey
+            eventsOpened = null
             client.also { client = next }
         }
+        // The new link owes nothing to the old one's calls; whoever waited for them goes on.
+        val before = left
+        left = Left()
+        before.letGo()
         old?.close() // UniFFI frees the Rust object once in-flight calls have returned
     }
 
@@ -156,15 +178,81 @@ class CoreCameraRepository(
         if (!literal) throw CameraApiException(ErrorCodes.INVALID_VALUE, "Camera address must be an IP literal on the bound network, not '$host'")
     }
 
-    /** Runs one blocking core call on [io], mapping every core failure to [CameraApiException]. */
-    private suspend fun <T> call(block: (DttClient) -> T): T = withContext(io) {
+    /** One blocking core call on this thread, mapping every core failure to [CameraApiException]. */
+    private fun <T> onClient(block: (DttClient) -> T): T {
         val c = client ?: throw CameraApiException(ErrorCodes.NOT_CONNECTED, "No camera link")
-        try {
+        return try {
             block(c)
         } catch (e: Exception) {
             throw CoreMapping.error(e)
         }
     }
+
+    /** Runs one blocking core call on [io]. A cancelled caller waits until it has returned. */
+    private suspend fun <T> call(block: (DttClient) -> T): T = withContext(io) { onClient(block) }
+
+    /** Calls a caller may leave behind run here: they end by core's own timeouts, not with the caller. */
+    private val own = CoroutineScope(SupervisorJob() + io)
+
+    /** Calls on one link that still run although their caller has gone, by kind. */
+    private class Left {
+        val reads = MutableStateFlow(0)
+        val lives = MutableStateFlow(0)
+        val events = MutableStateFlow(0)
+
+        /** Nobody waits for these any more. */
+        fun letGo() = listOf(reads, lives, events).forEach { it.value = Int.MIN_VALUE / 2 }
+    }
+
+    @Volatile private var left = Left()
+
+    /**
+     * A blocking call that only reads. A cancelled caller goes at once and the call ends by itself
+     * (5 s to connect, [ioTimeoutMs] per read). While [maxLeft] calls are left behind like that, the
+     * next one waits (and can still be cancelled), so a stalled link never collects threads.
+     */
+    private suspend fun <T> read(maxLeft: Int = MAX_LEFT, block: (DttClient) -> T): T {
+        val left = left.reads
+        left.first { it < maxLeft }
+        val d = own.async { runCatching { onClient(block) } }
+        return try {
+            d.await()
+        } catch (e: CancellationException) {
+            left.update { it + 1 }
+            d.invokeOnCompletion { left.update { it - 1 } }
+            throw e
+        }.getOrThrow()
+    }
+
+    /**
+     * Opens a stream. If the caller is cancelled meanwhile it goes at once, and the stream is
+     * dropped the moment it arrives: left alone, it would keep the camera's viewer slot (or its
+     * events socket) until the garbage collector closed it.
+     *
+     * While one of its kind ([left]) is left behind like that, the next open waits (and can still
+     * be cancelled): a camera that answers late would give its two viewer slots to the streams
+     * nobody wants and refuse the one that is shown.
+     */
+    private suspend fun <T> opening(left: MutableStateFlow<Int>, drop: (T) -> Unit, open: (DttClient) -> T): T {
+        left.first { it < 1 }
+        val d = own.async { runCatching { onClient(open) } }
+        return try {
+            d.await()
+        } catch (e: CancellationException) {
+            left.update { it + 1 }
+            own.launch {
+                try {
+                    d.await().onSuccess(drop)
+                } finally {
+                    left.update { it - 1 }
+                }
+            }
+            throw e
+        }.getOrThrow()
+    }
+
+    private fun drop(s: DttEventSocket) { s.disconnect(); s.close() }
+    private fun drop(s: DttLiveStream) { s.disconnect(); s.close() }
 
     /**
      * One blocking stream read on [io]. If the caller is cancelled meanwhile, [disconnect] wakes the
@@ -245,48 +333,55 @@ class CoreCameraRepository(
 
     // ---- events (API §5) ----
 
+    /**
+     * One flow for as long as the camera can be reached: a dropped, timed out or refused socket is
+     * opened again. Only the first open on a link fails directly, so a camera without events is
+     * known at once; a flow collected again on the same link (the Performance hold) retries its
+     * open like any other.
+     */
     override fun events(performance: Boolean): Flow<CameraUpdate> = flow {
         var cursor = ResumeCursor(null, null)
         var status: Status? = null
         var failures = 0
         while (true) {
             val resume = cursor.takeIf { c -> c.stream != null }
-            val socket: DttEventSocket = call { if (performance) it.openEventsPerformance(resume) else it.openEvents(resume) }
+            var socket: DttEventSocket? = null
             var reconnectNow = false
+            val on = client
             try {
+                val s = opening(left.events, ::drop) { if (performance) it.openEventsPerformance(resume) else it.openEvents(resume) }
+                socket = s
+                eventsOpened = on
                 while (!reconnectNow) {
-                    val m = blockingRead(socket::disconnect) { socket.nextMessage() } // heartbeats every 15 s
+                    val m = blockingRead(s::disconnect) { s.nextMessage() } // heartbeats every 15 s
                     failures = 0
                     val step = cursorOnMessage(cursor, m)
                     cursor = step.cursor
-                    when (val s = step.step) {
-                        is CursorStep.Heartbeat -> if (s.behind) reconnectNow = true
+                    when (val st = step.step) {
+                        is CursorStep.Heartbeat -> if (st.behind) reconnectNow = true
                         CursorStep.Gap -> reconnectNow = true
                         else -> {
-                            val (next, update) = CoreMapping.onMessage(s, m, status, clock)
+                            val (next, update) = CoreMapping.onMessage(st, m, status, clock)
                             status = next
                             update?.let { emit(it) }
                         }
                     }
                 }
             } catch (e: CameraApiException) {
-                // Closed or timed out: reconnect with resume, 1, 2, 4, 8, 15 s (§5.1). A revoked key
-                // (4002) ends the stream. If the Wi-Fi itself is gone, the connection layer tears the
-                // whole session down.
-                if (e.code != ErrorCodes.NOT_CONNECTED || failures >= 5) throw e
-                delay(reconnectDelayMs(failures.toUInt()).toLong())
+                // Closed, timed out or not opened: again with resume, 1, 2, 4, 8, 15 s (§5.1). A
+                // revoked key (4002) ends the stream. If the Wi-Fi itself is gone, the connection
+                // layer tears the whole session down.
+                if (e.code != ErrorCodes.NOT_CONNECTED || failures >= 5 || eventsOpened !== on) throw e
+                delay(retryDelayMs(failures))
                 failures++
             } finally {
                 // disconnect() may send a close frame (up to 1 s): off the collector's thread.
-                withContext(NonCancellable + io) {
-                    socket.disconnect()
-                    socket.close()
-                }
+                socket?.let { withContext(NonCancellable + io) { drop(it) } }
             }
         }
     }
 
-    override suspend fun status(): CameraState = call { CoreMapping.state(it.status()) }
+    override suspend fun status(): CameraState = read { CoreMapping.state(it.status()) }
 
     // ---- performance (API §17) ----
 
@@ -349,7 +444,7 @@ class CoreCameraRepository(
 
     // ---- still and live (API §6, §7) ----
 
-    override suspend fun still(camera: CameraSide, size: StillSize, ifNoneMatch: String?): Still = call { c ->
+    override suspend fun still(camera: CameraSide, size: StillSize, ifNoneMatch: String?): Still = read { c ->
         val s = c.still(CoreMapping.side(camera), size == StillSize.LARGE, ifNoneMatch)
         if (s == null) {
             Still.NotModified(PictureRules.DEFAULT_REFRESH_S)
@@ -364,7 +459,7 @@ class CoreCameraRepository(
      * disconnects at once and frees the camera's viewer slot.
      */
     override fun live(camera: CameraSide): Flow<LiveFrame> = flow {
-        val stream = call { it.openLive(CoreMapping.side(camera)) }
+        val stream = opening(left.lives, ::drop) { it.openLive(CoreMapping.side(camera)) }
         try {
             while (true) {
                 val m = blockingRead(stream::disconnect) { stream.nextMessage() } ?: break
@@ -373,16 +468,13 @@ class CoreCameraRepository(
                 if (f is LiveFrame.End) break
             }
         } finally {
-            withContext(NonCancellable + io) {
-                stream.disconnect()
-                stream.close()
-            }
+            withContext(NonCancellable + io) { drop(stream) }
         }
     }
 
     // ---- files (API §8) ----
 
-    override suspend fun files(query: FileQuery): FilePage = call {
+    override suspend fun files(query: FileQuery): FilePage = read {
         CoreMapping.page(it.files(FilesQuery(query.category?.wire, query.camera?.wire ?: "all", query.limit.toUInt(), query.cursor)))
     }
 
@@ -390,7 +482,7 @@ class CoreCameraRepository(
 
     /** null when the camera has no thumbnail for the file (`no_thumbnail`), no such file, or no `thumbs` feature. */
     override suspend fun thumbnail(path: String): ByteArray? = try {
-        call { it.thumbnail(path, null) }?.jpeg
+        read { it.thumbnail(path, null) }?.jpeg
     } catch (e: CameraApiException) {
         if (e.code in NO_THUMB_CODES) null else throw e
     }
@@ -433,10 +525,13 @@ class CoreCameraRepository(
     override suspend fun delete(paths: List<String>, ids: List<String>, includeProtected: Boolean): DeleteResult =
         call { CoreMapping.deleted(it.deleteFiles(paths, ids, includeProtected)) }
 
-    override suspend fun gpsLogs(): List<GpsLog> = call { c -> c.gpsLogs().map(CoreMapping::gpsLog) }
+    override suspend fun gpsLogs(): List<GpsLog> = read { c -> c.gpsLogs().map(CoreMapping::gpsLog) }
 
-    /** Core downloads the raw log and parses it on the phone with the v1 line rules (every column). */
-    override suspend fun gpsTrack(name: String): List<GpsLines.Line.Point> = call { c -> c.gpsLog(name).map(CoreMapping::gpsPoint) }
+    /**
+     * Core downloads the raw log and parses it on the phone with the v1 line rules (every column).
+     * A long drive's log is tens of MB: never a second one next to one that was left behind.
+     */
+    override suspend fun gpsTrack(name: String): List<GpsLines.Line.Point> = read(maxLeft = 1) { c -> c.gpsLog(name).map(CoreMapping::gpsPoint) }
 
     // ---- UI-8 (API §9) ----
 
@@ -568,6 +663,8 @@ class CoreCameraRepository(
     override suspend fun installUpdate(sha256: String) = call { it.installUpdate(sha256) }
 
     private companion object {
+        /** [read] calls left behind by their callers before the next one waits. */
+        const val MAX_LEFT = 4
         const val HISTORY_PAGE = 200 // the camera's maximum (§5.4)
         const val MAX_HISTORY_PAGES = 10 // the camera keeps 500 events
         val NO_THUMB_CODES = setOf(ErrorCodes.NO_THUMBNAIL, ErrorCodes.NOT_FOUND, ErrorCodes.NOT_SUPPORTED)

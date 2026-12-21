@@ -72,6 +72,10 @@ class PlayCache(
             } catch (e: Fmp4Index.Fmp4IndexException) {
                 part.delete()
                 throw NotPlayable(e.message ?: "not an MP4")
+            } catch (e: IndexOutOfBoundsException) {
+                // A clip damaged on the card. The copy must go too, or every Play of it ends here again.
+                part.delete()
+                throw NotPlayable("the file is damaged")
             } catch (e: java.io.IOException) {
                 throw NotPlayable(e.message ?: "cannot read the file")
             }
