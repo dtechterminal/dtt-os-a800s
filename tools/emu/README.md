@@ -74,7 +74,8 @@ boot:
    Then `bootm` and the initrd window.
 4. Linux: partitions, mounts, device-node permissions, NAND protection,
    supervisor status, `dtt-updater status`. `/data` and `/pkg` must be bind
-   mounts of the UBI volume `dtt` (`/data` noexec, `/pkg` not), and our
+   mounts of the UBI volume `dtt` (`/data` noexec, `/pkg` not), `/pkg` the
+   updater's and `/run/dtt-update` camweb's 12 MiB tmpfs, and our
    services must run (no SIGILL from the `cortex-a7` build). cardv never
    records here, so Wi-Fi and camweb start when their gate times out (20 s);
    the updater must be stopped after boot (on demand) and run after
@@ -107,6 +108,21 @@ boot:
    debug image must have written `boot-1` to `boot-3`. cardv is stopped before
    camweb's first start here: camweb must still start (20 s fallback), restart,
    and the updater and perfd must start on request, with cardv left stopped.
+
+With `DTT_EMU_UPDATE=<file.dttpkg>` in the environment, `verify` also installs that slot package,
+the way an app update goes (not run yet: written on 22 Dec 2026 without the emulator at hand).
+The package must be signed with a key the image under test trusts and have a higher counter: a
+release package on a lab image, or one made with a lab key on an image built with
+`DTT_RELEASE_PUBKEYS` (updater/README.md). It is the only test of `MtdFlash` before a camera.
+
+- 7a, third boot: camweb's user stages the package in `/run/dtt-update`, the updater's user
+  verifies and installs it on `/dev/mtdN` (nandsim): erase, write, read-back, the environment
+  write. An old override in `/pkg/b/bin` must be gone, and a boot check before the reboot must
+  leave the trial at `b3`.
+- 8: on the flash file, only ENV0, MISC, `customer` (its last 9 MiB are slot B) and UBI may have
+  changed, the vendor image is kept and slot B holds the package's image. Power-on 4 boots slot B
+  on trial; the updater confirms it (by hand, since cardv never comes up here), and U-Boot's next
+  power-on boots slot B as the confirmed one.
 
 The card's logs are copied to `sdlog/` in the work directory.
 
