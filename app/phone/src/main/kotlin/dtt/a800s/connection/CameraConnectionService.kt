@@ -54,7 +54,8 @@ class CameraConnectionService : LifecycleService() {
             }
             ACTION_MARK -> lifecycleScope.launch { runCatching { container.repository.markMoment() } }
         }
-        val name = session.paired.value?.name ?: "A800S"
+        val paired = container.connectionManager.pairedNow()
+        val name = paired?.name ?: "A800S"
         val trigger = intent?.getStringExtra(EXTRA_TRIGGER)
         // Started (by a trigger, the tile or a tap on it): "Tap to connect" has done its job.
         getSystemService(NotificationManager::class.java).cancel(Notifications.ID_TAP_TO_CONNECT)
@@ -65,7 +66,7 @@ class CameraConnectionService : LifecycleService() {
             notification(session.connection.value, session.state.value, name, session.features.value, container.linkProgress.segments.value),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
         )
-        if (session.paired.value == null) {
+        if (paired == null) {
             stopSelf()
             return START_NOT_STICKY
         }

@@ -2,57 +2,76 @@ package dtt.a800s.data
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import dtt.a800s.diag.AppLog
 import java.io.File
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Where [KeystorePairingStore] gets its key: Android Keystore ([AndroidPairingKeys]), or a fake in tests. */
+internal interface PairingKeys {
+    /** The key, null when there is none. Throws when that could not be found out. */
+    fun find(): SecretKey?
+
+    /** Makes the key, replacing any that has its name. */
+    fun create(): SecretKey
+}
+
 /**
  * The pairing (API key, passphrase, device key) encrypted with an AES-256-GCM key that never
  * leaves Android Keystore (API §4.5). Platform APIs only. Backups are off for the whole app.
+ *
+ * The Keystore is another process and can fail for a moment, often just when the car starts this
+ * app in the background. [load] then says "no pairing" for now only: it is asked again
+ * ([dtt.a800s.connection.ConnectionManager.pairedNow]), never makes a key (a new one under the
+ * same name would make the pairing unreadable for good), and never deletes the file.
  */
-class KeystorePairingStore(context: Context) : PairingStore {
-    private val file = File(context.noBackupFilesDir, "pairing.bin")
+class KeystorePairingStore internal constructor(private val file: File, private val keys: PairingKeys) : PairingStore {
+    constructor(context: Context) : this(File(context.noBackupFilesDir, "pairing.bin"), AndroidPairingKeys)
 
     @Volatile private var cached: PairedCamera? = null
-    @Volatile private var loaded = false
 
-    private fun key(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        gen.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build(),
-        )
-        return gen.generateKey()
-    }
+    /** [cached] is the answer: read, or nothing is stored, or what is stored can never be read. */
+    @Volatile private var loaded = false
 
     @Synchronized
     override fun load(): PairedCamera? {
         if (loaded) return cached
-        cached = runCatching {
-            if (!file.isFile) return@runCatching null
-            val all = file.readBytes()
-            val c = Cipher.getInstance(TRANSFORM)
-            c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, all.copyOfRange(0, 12)))
-            PairedCamera.decode(c.doFinal(all, 12, all.size - 12))
-        }.onFailure { AppLog.w(TAG, "pairing unreadable; treating as unpaired (${it.javaClass.simpleName})") }.getOrNull()
+        cached = try {
+            read()
+        } catch (e: Exception) {
+            val forGood = e is AEADBadTagException || e is KeyPermanentlyInvalidatedException
+            AppLog.w(TAG, "pairing unreadable${if (forGood) "" else " for now"}; treating as unpaired (${e.javaClass.simpleName})")
+            if (!forGood) return null
+            null
+        }
         loaded = true
         return cached
+    }
+
+    /** The stored pairing; null when there is none or it can never be read. Throws when it may work later. */
+    private fun read(): PairedCamera? {
+        if (!file.isFile) return null
+        val all = file.readBytes()
+        val key = keys.find()
+        if (key == null || all.size <= IV_BYTES) {
+            AppLog.w(TAG, "pairing unreadable; treating as unpaired (${if (key == null) "its key is gone" else "cut file"})")
+            return null
+        }
+        val c = Cipher.getInstance(TRANSFORM)
+        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, all, 0, IV_BYTES))
+        return PairedCamera.decode(c.doFinal(all, IV_BYTES, all.size - IV_BYTES))
     }
 
     @Synchronized
     override fun save(camera: PairedCamera) {
         val c = Cipher.getInstance(TRANSFORM)
-        c.init(Cipher.ENCRYPT_MODE, key())
+        c.init(Cipher.ENCRYPT_MODE, keys.find() ?: keys.create())
         val out = c.iv + c.doFinal(camera.encode())
         val tmp = File(file.parentFile, "pairing.bin.tmp")
         tmp.writeBytes(out)
@@ -69,8 +88,32 @@ class KeystorePairingStore(context: Context) : PairingStore {
     }
 
     private companion object {
-        const val ALIAS = "dtt_pairing_v1"
         const val TRANSFORM = "AES/GCM/NoPadding"
+        const val IV_BYTES = 12
         const val TAG = "DttPairing"
+    }
+}
+
+private object AndroidPairingKeys : PairingKeys {
+    private const val ALIAS = "dtt_pairing_v1"
+
+    /**
+     * `getKey`, not `getEntry` or `containsAlias`: since Android 12 those catch an error of the
+     * Keystore service and report it as "no such key". `getKey` returns null only when the key
+     * does not exist and throws `UnrecoverableKeyException` for anything else.
+     */
+    override fun find(): SecretKey? =
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(ALIAS, null) as SecretKey?
+
+    override fun create(): SecretKey {
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return gen.generateKey()
     }
 }

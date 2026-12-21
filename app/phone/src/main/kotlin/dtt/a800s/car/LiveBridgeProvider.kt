@@ -106,7 +106,7 @@ class LiveBridgeProvider : ContentProvider() {
      */
     private suspend fun session(pipe: Pipe, version: Int): Unit = kotlinx.coroutines.coroutineScope {
         val session = container.connection
-        if (session.paired.value != null) CameraConnectionService.start(context!!, "android_auto_session")
+        if (container.connectionManager.pairedNow() != null) CameraConnectionService.start(context!!, "android_auto_session")
         if (version >= 2) {
             launch {
                 combine(session.connection, session.state) { c, s -> CarOverlay.of(c, s) }

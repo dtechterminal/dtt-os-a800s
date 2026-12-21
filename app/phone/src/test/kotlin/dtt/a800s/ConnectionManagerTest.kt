@@ -9,6 +9,8 @@ import dtt.a800s.camera.TimeSource
 import dtt.a800s.connection.ConnectionManager
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
+import dtt.a800s.data.PairedCamera
+import dtt.a800s.data.PairingStore
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -18,6 +20,7 @@ import org.testng.annotations.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ConnectionManagerTest {
@@ -220,6 +223,30 @@ class ConnectionManagerTest {
         rig.manager.reloadPairing()
         runCurrent()
         assertEquals(ConnectionState.NotPaired, rig.manager.connection.value)
+    }
+
+    @Test
+    fun aPairingThatCouldNotBeReadAtFirstIsReadAgainByTheNextTrigger() = runTest {
+        val rig = TestRig(this)
+        rig.pairDirectly()
+        rig.manager.disconnectNow()
+        // The Keystore fails while the process starts, and once more for the first trigger.
+        var failures = 2
+        val store = object : PairingStore by rig.store {
+            override fun load(): PairedCamera? = if (failures-- > 0) null else rig.store.load()
+        }
+        val manager = ConnectionManager(rig.fake, rig.link, store, rig.prefs, backgroundScope, rig.clock, { ZONE })
+        assertEquals(ConnectionState.NotPaired, manager.connection.value)
+        assertNull(manager.pairedNow())
+        assertNotNull(manager.pairedNow())
+        assertIs<ConnectionState.Disconnected>(manager.connection.value)
+
+        failures = 1
+        val opened = ConnectionManager(rig.fake, rig.link, store, rig.prefs, backgroundScope, rig.clock, { ZONE })
+        assertEquals(ConnectionState.NotPaired, opened.connection.value)
+        opened.want(Want.UI)
+        advanceTimeBy(100)
+        assertIs<ConnectionState.Connected>(opened.connection.value)
     }
 
     @Test

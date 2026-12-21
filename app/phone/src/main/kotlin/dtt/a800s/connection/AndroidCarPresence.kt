@@ -151,7 +151,7 @@ class CarPresenceService : CompanionDeviceService() {
         val container = (applicationContext as DttApp).container
         val chosen = container.prefs.carDevice.value
         AppLog.i(TAG, "presence $presence for association $associationId")
-        if (CarTriggerRules.startsOnPresence(container.prefs.connectWithCar.value, container.connection.paired.value != null, chosen, associationId, presence)) {
+        if (CarTriggerRules.startsOnPresence(container.prefs.connectWithCar.value, container.connectionManager.pairedNow() != null, chosen, associationId, presence)) {
             startFromCarTrigger(this, "car_presence")
         } else if (presence == CarTriggerRules.Presence.DISCONNECTED && chosen?.associationId == associationId) {
             getSystemService(NotificationManager::class.java).cancel(Notifications.ID_TAP_TO_CONNECT)

@@ -183,6 +183,22 @@ class ConnectionManager(
         if (_paired.value == null) ConnectionState.NotPaired
         else ConnectionState.Disconnected(prefs.lastSeenMs.value?.let(Instant::ofEpochMilli))
 
+    /**
+     * The paired camera, for a trigger that acts only when there is one. A process the car just
+     * started may have found the pairing unreadable for a moment ([dtt.a800s.data.KeystorePairingStore]), so this
+     * reads it again while there is none.
+     */
+    @Synchronized
+    fun pairedNow(): PairedCamera? {
+        if (_paired.value == null) {
+            store.load()?.let {
+                _paired.value = it
+                _connection.value = ConnectionState.Disconnected(lastSeen())
+            }
+        }
+        return _paired.value
+    }
+
     override fun reloadPairing() {
         // A new pairing brings the current passphrase: try again.
         stoppedFor = null
@@ -247,7 +263,7 @@ class ConnectionManager(
 
     private fun start() {
         if (job?.isActive == true) return
-        if (_paired.value == null) {
+        if (pairedNow() == null) {
             _connection.value = ConnectionState.NotPaired
             return
         }

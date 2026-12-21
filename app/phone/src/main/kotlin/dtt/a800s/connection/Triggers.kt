@@ -38,7 +38,7 @@ class CarBluetoothReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
         val container = (context.applicationContext as DttApp).container
-        if (!container.prefs.connectWithCar.value || container.connection.paired.value == null) return
+        if (!container.prefs.connectWithCar.value || container.connectionManager.pairedNow() == null) return
         if (Build.VERSION.SDK_INT >= 31 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -81,7 +81,7 @@ class CarBluetoothReceiver : BroadcastReceiver() {
 class AndroidAutoTrigger(private val context: Context) {
     private val observer = Observer<Int> { type ->
         val container = (context.applicationContext as DttApp).container
-        if (type == CarConnection.CONNECTION_TYPE_PROJECTION && container.prefs.connectWithCar.value && container.connection.paired.value != null) {
+        if (type == CarConnection.CONNECTION_TYPE_PROJECTION && container.prefs.connectWithCar.value && container.connectionManager.pairedNow() != null) {
             startFromCarTrigger(context, "android_auto")
         }
     }
