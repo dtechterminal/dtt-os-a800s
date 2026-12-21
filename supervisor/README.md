@@ -79,12 +79,14 @@ working_dir = "/"
 nice = 0
 oom_score_adj = 300               # -1000..1000, written at spawn; absent: 0 ("OOM priorities")
 reboot_on_exit = false            # true: starts once per boot; an exit it did not ask for reboots
+kill_group_on_exit = false        # true: its own exit also kills what is left of its process group
 ```
 
 ## Behaviour
 
 - **Start.** Services start in file order. The first start waits for the `after` list and the gate (`wait_for_file`, `start_delay_s`); every start waits for `requires` ("Dependencies", "Boot tiers"). `on_demand` services start only when asked for. A failed spawn counts as a failure.
 - **Restart.** Exits are restarted per `restart`, with exponential backoff. After `max_failures` quick failures a non-critical service is marked `failed`. A critical service keeps being retried at `backoff_max_ms`.
+- **Children left behind.** A stop signals the whole process group. A service that dies on its own leaves its children running, reparented to the supervisor; with `kill_group_on_exit` they get SIGKILL before it is started again. Only netd has it: a new netd does not know the old hostapd, udhcpd and wpa_supplicant and would start a second set on the same interface. Never cardv or recorderd: their group holds what the vendor bring-up started, which runs once per boot.
 - **Watchdog.** The supervisor writes to the watchdog every `watchdog_interval_s`. It stops when a critical service has been down for `critical_down_reset_s`, and the hardware then resets the camera. A service is down from the moment it is due to start (its `after` list up and its gate open) until it runs, and from any exit or stop until it runs again. While it waits for its `after` list, its first-start gate or a `start` request it is not down: a delayed Wi-Fi service never counts, and neither does a critical service whose non-critical dependency gave up (netd when the Wi-Fi driver fails), because a reset would cut the recording for the sake of Wi-Fi. If the device is missing, it runs without one and says so on the console. The magic close `V` is never written, so the watchdog stays armed while the supervisor is restarted.
 - **Shutdown** (SIGTERM, or `ctl shutdown`). The supervisor stops services one by one in reverse file order: `stop_signal` to the process group, then SIGKILL after `stop_timeout_s`. It answers `ctl shutdown` when all are stopped, then exits 0. busybox init does not respawn during shutdown.
 - **Child setup** (in the forked child, before `exec`). This order is required on Linux 4.9: `setsid`; drop every capability not listed from the bounding set; `PR_SET_KEEPCAPS`; `setgroups`, `setresgid`, `setresuid`; `capset` (permitted = inheritable = effective = listed); raise the listed caps to the ambient set; `PR_SET_NO_NEW_PRIVS`; `PR_SET_PDEATHSIG` = SIGTERM. Ambient capabilities exist since 4.3. stdin is `/dev/null`; stdout and stderr are the supervisor's (the console).
@@ -270,7 +272,7 @@ PHASE0: the stock FIFO (`/tmp/cardv_fifo`, CONTRACTS) stop command, and how long
 ## Checks
 
 ```sh
-cargo test -p dtt-supervisor                 # 30 state-machine tests, 5 real-process tests
+cargo test -p dtt-supervisor                 # state machine (fakes), real processes, scripts
 cargo clippy -p dtt-supervisor --all-targets -- -D warnings
 cargo build --release --target armv7-unknown-linux-musleabihf -p dtt-supervisor
 ```

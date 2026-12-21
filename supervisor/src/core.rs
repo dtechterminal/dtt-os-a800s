@@ -344,17 +344,20 @@ impl Supervisor {
         }
     }
 
-    /// A child exited (reaped by the runtime). Unknown pids are ignored.
-    pub fn on_exit(&mut self, pid: u32, exit: Exit, now: u64) {
+    /// A child exited (reaped by the runtime). Unknown pids are ignored. True: the runtime kills
+    /// what is left of its process group (`kill_group_on_exit`).
+    pub fn on_exit(&mut self, pid: u32, exit: Exit, now: u64) -> bool {
         let shutting_down = self.shutting_down;
         let Some(s) = self.services.iter_mut().find(|s| match s.state {
             State::Running { pid: p, .. } | State::Stopping { pid: p, .. } => p == pid,
             _ => false,
         }) else {
-            return;
+            return false;
         };
         let critical = s.spec.critical;
         let mut reboot = false;
+        // A stop has signalled the whole group already.
+        let kill_group = s.spec.kill_group_on_exit && matches!(s.state, State::Running { .. });
         match s.state {
             State::Stopping { restart, .. } => {
                 s.state = if restart && !shutting_down {
@@ -404,6 +407,7 @@ impl Supervisor {
             s.down_since = Some(now);
         }
         self.reboot_due |= reboot;
+        kill_group
     }
 
     /// Whether a `reboot_on_exit` service has exited on its own since the last call.

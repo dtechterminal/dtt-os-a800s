@@ -439,6 +439,10 @@ fn shipped_phase1_services_file_parses() {
     // the control sockets of group dtt-ctl, recorderd's among them.
     let netd = c.services.iter().find(|s| s.name == "netd").unwrap();
     assert!(netd.supplementary_groups.is_empty(), "{netd:?}");
+    // Its orphans go with it; nobody else's group is touched, a recorder's least of all.
+    for s in &c.services {
+        assert_eq!(s.kill_group_on_exit, s.name == "netd", "{}", s.name);
+    }
     let users = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../os/board/a800s/users.table"

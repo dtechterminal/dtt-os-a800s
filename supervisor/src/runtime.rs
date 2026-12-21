@@ -168,7 +168,7 @@ fn now_ms(start: Instant) -> u64 {
     start.elapsed().as_millis() as u64
 }
 
-fn reap(sup: &mut Supervisor, now: u64, journal: Option<&Journal>) {
+fn reap(sup: &mut Supervisor, now: u64, journal: Option<&Journal>, sp: &mut dyn Spawner) {
     loop {
         let mut status = 0;
         // SAFETY: waitpid with WNOHANG on any child.
@@ -187,7 +187,10 @@ fn reap(sup: &mut Supervisor, now: u64, journal: Option<&Journal>) {
             // A crash: its last lines should reach the store soon.
             j.urgent();
         }
-        sup.on_exit(pid as u32, exit, now);
+        if sup.on_exit(pid as u32, exit, now) {
+            // The number stays this group's while a process is in it; none left: ESRCH.
+            sp.signal(pid as u32, libc::SIGKILL);
+        }
     }
 }
 
@@ -288,7 +291,7 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
 
     loop {
         let now = now_ms(start);
-        reap(&mut sup, now, journal.as_deref());
+        reap(&mut sup, now, journal.as_deref(), &mut sp);
         if sup.take_reboot() {
             // The recorder switch counts a recorderd that exited before it settled: written
             // before init is asked to reboot.

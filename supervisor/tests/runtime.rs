@@ -471,6 +471,67 @@ boot_if_file = "{d}/pending"
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// `kill_group_on_exit` (netd): when the service dies on its own its children go too, before it is
+/// started again. Without the flag (a recorder, whose group holds the vendor bring-up's helpers)
+/// they stay.
+#[test]
+fn only_a_flagged_service_takes_its_children_with_it() {
+    let d = tmp("orphan");
+    let sock = d.join("s.sock");
+    let service = |name: &str, flag: &str| {
+        format!(
+            "[[service]]\nname = \"{name}\"\n\
+             exec = [\"/bin/sh\", \"-c\", \"sleep 60 & echo $! >> {}/{name}; wait\"]\n{flag}\n",
+            d.display()
+        )
+    };
+    let conf = format!(
+        "[supervisor]\nsocket = \"{}\"\ncmdline = \"/nonexistent\"\n\n{}{}",
+        sock.display(),
+        service("netd", "kill_group_on_exit = true"),
+        service("recorder", ""),
+    );
+    let cfg = d.join("services.toml");
+    std::fs::write(&cfg, conf).unwrap();
+    let mut sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_socket(&sock);
+    let children = |n: &str| -> Vec<i64> {
+        std::fs::read_to_string(d.join(n))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.parse().ok())
+            .collect()
+    };
+    for (name, survives) in [("netd", false), ("recorder", true)] {
+        wait_for("first child", || children(name).len() == 1);
+        let pid = svc(&call(&sock, r#"{"op":"status"}"#), name)["pid"]
+            .as_i64()
+            .unwrap();
+        // SAFETY: kills the service process alone, not its group.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        wait_for("started again", || children(name).len() == 2);
+        let c = children(name);
+        // A killed child is gone once reaped: by the supervisor on Linux, by init on macOS.
+        if !survives {
+            wait_for("old child gone", || !alive(c[0]));
+        }
+        assert_eq!(alive(c[0]), survives, "{name}");
+        assert!(alive(c[1]), "{name}: the new child runs");
+    }
+    assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
+    assert!(sup.0.wait().unwrap().success());
+    // SAFETY: the child the recorder left behind.
+    unsafe { libc::kill(children("recorder")[0] as i32, libc::SIGKILL) };
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Slow clients of the control socket cannot stop the main loop: one that sends a byte now and
 /// then, and several that connect and send nothing, while the watchdog is petted and a real
 /// request is answered.
