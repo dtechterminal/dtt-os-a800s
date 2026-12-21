@@ -43,7 +43,7 @@ use crate::hal::{
     MotionSample, PmuEvent, Storage, StreamId, StreamInfo, StreamKind, VideoLayout, VideoOut,
 };
 use crate::incident::{
-    ClockInfo, Hasher, Job, JournalHeader, LiveHash, create_journal, journal_path,
+    ClockInfo, Hasher, HasherConfig, Job, JournalHeader, JournalOp, LiveHash, journal_path,
 };
 use crate::ledger::{FEEDS, Gaps, LEDGER_EVERY_US, Period, PtsSteps, Row, Skip};
 use crate::live::{LiveAu, LiveHub};
@@ -303,6 +303,9 @@ pub struct Config {
     /// Media bytes the card writer may hold before GOPs are dropped from the files
     /// ([`crate::writer::WRITER_BYTES`]); low-resolution streams get half.
     pub writer_bytes: u64,
+    /// The Incident hasher: the media bytes it may hold in memory
+    /// ([`crate::incident::HELD_BYTES`]), and for tests a pace.
+    pub hasher: HasherConfig,
 }
 
 /// The background part of a card recovery that has not reported yet.
@@ -720,16 +723,26 @@ impl Engine {
             "recorderd",
             json!({"version": env!("CARGO_PKG_VERSION"), "log_ok": verification.ok(), "log_problem": verification.problem}),
         )?;
-        let hasher = Hasher::start(key.clone(), clock.clone());
+        // The card writer passes jobs on to the hasher, and the hasher sends its journal
+        // lines to the card writer: the queue first, then the writer, then the thread.
+        let (link, jobs) = crate::incident::link(cfg.hasher);
         let env = WorkerEnv {
             storage: Some(storage.clone()),
-            hasher: Some(hasher.sender()),
+            hasher: Some(link.clone()),
         };
         let (io, io_events) = if cfg.writer_thread {
             Io::thread(env)?
         } else {
             Io::direct(env)
         };
+        let hasher = Hasher::start(
+            link,
+            jobs,
+            io.clone(),
+            key.clone(),
+            clock.clone(),
+            cfg.hasher,
+        );
         let mut e = Self {
             detector: Detector::new(settings.driving_threshold()),
             settings,
@@ -846,7 +859,6 @@ impl Engine {
         &self.camera_id
     }
 
-    /// Waits for the hasher (tests, shutdown).
     /// The display's video layer (shell's `video` command); none in tests by default.
     pub fn set_video_out(&mut self, out: Box<dyn VideoOut>) {
         self.video_out = Some(out);
@@ -907,11 +919,13 @@ impl Engine {
         }
     }
 
-    /// Waits until the card writer and then the hasher have finished every queued job (tests,
-    /// shutdown).
+    /// Waits until the card writer and the hasher have finished everything queued (tests,
+    /// shutdown): the writer first (it passes the jobs on), then the hasher, then the writer
+    /// again for the journal lines the hasher sent it.
     pub fn hasher_barrier(&self) {
         self.io.barrier();
         self.hasher.barrier();
+        self.io.barrier();
     }
 
     /// Waits until the card writer has done everything queued (tests; the stops do it).
@@ -960,12 +974,18 @@ impl Engine {
                             if let Some(w) = self.writers.get_mut(&stream) {
                                 w.idle = Skip::WriteError;
                             }
+                            if let Some(h) = &cw.hash {
+                                self.hasher.send(Job::Cancel(h.job));
+                            }
                             if let Some(s) = self.set_mut(set) {
                                 s.files.retain(|f| f.rel != cw.rel);
                             }
                         }
                     }
                     self.write_error(&format!("{what} {}: {message}", stream.name()));
+                }
+                IoEvent::JournalFailed(message) => {
+                    self.write_error(&format!("journal {message}"));
                 }
                 IoEvent::Room(r) => self.apply_room(r),
                 IoEvent::ProtectedBytes(b) => {
@@ -979,7 +999,7 @@ impl Engine {
 
     /// Manifests signed so far.
     pub fn manifests_signed(&self) -> u64 {
-        self.hasher.stats.signed.load(Ordering::Relaxed)
+        self.hasher.stats().signed.load(Ordering::Relaxed)
     }
 
     /// Card recovery and pending manifests (at start and when a card is inserted).
@@ -1144,9 +1164,14 @@ impl Engine {
 
     /// Formats the whole card on a thread (FAT32, [`crate::storage::CARD_LABEL`]): nothing of
     /// recorderd's is open on it, the GPS log closed and the writer idle. Live view goes on;
-    /// recording comes back with the card ([`Engine::poll_format`]).
+    /// recording comes back with the card ([`Engine::poll_format`]). The caller has waited
+    /// for the hasher: it has no file open, and what it sent the writer is done by the
+    /// barrier here. The writer keeps no journal open between two appends.
     fn start_format(&mut self, was_recording: bool) -> Value {
-        self.io.run("gps log", |w| w.gps = None);
+        self.io.run("gps log", |w| {
+            w.gps = None;
+            w.forget_journals();
+        });
         self.writer_barrier();
         self.sd_present = false;
         let storage = self.storage.clone();
@@ -1930,11 +1955,9 @@ impl Engine {
             .params
             .clone()
             .ok_or(io::ErrorKind::InvalidData)?;
-        let hash = if set.protected() && stream.kind == StreamKind::Main {
-            Some(self.live_hash(&set, stream, &rel, true)?)
-        } else {
-            None
-        };
+        // Protected from its first byte: every fragment goes to the hasher as it is written.
+        let hash = (set.protected() && stream.kind == StreamKind::Main)
+            .then(|| self.live_hash(&set, stream, &rel));
         let audio = self.cfg.audio.clone().filter(|_| self.settings.audio);
         let mut writer_cfg = self.cfg.writer;
         writer_cfg.fps = self.writers[&stream].info.fps;
@@ -2017,13 +2040,9 @@ impl Engine {
         }
     }
 
-    fn live_hash(
-        &mut self,
-        set: &SetRec,
-        stream: StreamId,
-        rel: &str,
-        from_start: bool,
-    ) -> io::Result<LiveHash> {
+    /// A new hasher job for the main file `rel` of a protected set: its id, where its journal
+    /// and manifest go and what they say about the clip.
+    fn live_hash(&mut self, set: &SetRec, stream: StreamId, rel: &str) -> LiveHash {
         let name = rel.rsplit('/').next().unwrap_or(rel);
         let dir = self
             .cfg
@@ -2046,33 +2065,23 @@ impl Engine {
             started_at: rfc3339_us(self.utc_at(set.start_us)),
             clock: Some(self.clock_info()),
         };
-        // Created by the writer before the clip's first journal line (and after a protect's
-        // renames queued before it).
-        {
-            let (journal, header) = (journal.clone(), header.clone());
-            self.io.run("journal", move |_| {
-                if let Err(e) = create_journal(&journal, &header) {
-                    eprintln!("recorderd: journal {}: {e}", journal.display());
-                }
-            });
-        }
+        // The journal itself is created by the card writer when the job starts: after the
+        // clip's create, or after a protect's renames queued before it.
         let job = self.next_job;
         self.next_job += 1;
-        Ok(LiveHash {
+        LiveHash {
             job,
             journal,
             manifest,
             header,
-            records: Vec::new(),
-            whole: from_start.then(sha2::Sha256::default),
-        })
+        }
     }
 
     fn close_writer(&mut self, stream: StreamId, cw: ClipWriter) {
         let t = Instant::now();
         let at = self.now_str();
         let rel = cw.rel.clone();
-        let abs = cw.abs.clone();
+        let job = cw.hash.as_ref().map(|h| h.job);
         let set_index = self.writers.get(&stream).and_then(|w| w.set);
         let mut spans = Vec::new();
         match cw.close(&at) {
@@ -2096,24 +2105,24 @@ impl Engine {
                     self.after_write(stream, s, self.now);
                 }
                 if let Some(h) = hash {
-                    let whole = h.whole.map(|w| {
-                        use sha2::Digest as _;
-                        dtt_core::encoding::hex(&w.finalize())
-                    });
-                    // After the close on the writer: the hasher may read the whole file.
+                    // After the close on the writer: the hasher finishes what it has not
+                    // hashed yet from the card, then signs.
                     self.io.to_hasher(Job::Finish {
                         id: h.job,
-                        file: abs,
                         journal: h.journal,
                         manifest: h.manifest,
                         header: Box::new(h.header),
-                        live: h.records,
-                        whole,
                         closed_at: at,
                     });
                 }
             }
-            Err(e) => self.write_error(&format!("close {rel}: {e}")),
+            Err(e) => {
+                // No manifest now: the journal on the card completes it at the next start.
+                if let Some(job) = job {
+                    self.hasher.send(Job::Cancel(job));
+                }
+                self.write_error(&format!("close {rel}: {e}"));
+            }
         }
         if let Some(i) = set_index
             && let Some(s) = self.set_mut(i)
@@ -2421,62 +2430,46 @@ impl Engine {
         }
         self.protected_dirty = true;
         *self.set_mut(index)? = new.clone();
-        // Hashing: open main files live from now (with catch-up of what is written), closed
-        // ones fully by catch-up.
+        // Hashing: open main files from memory from now on (what is written already is read
+        // back), closed ones wholly by read-back. All of it behind the moves above.
         for f in new.files.clone() {
             if f.stream.kind != StreamKind::Main {
                 continue;
             }
-            let hash = match self.live_hash(&new, f.stream, &f.rel, false) {
-                Ok(h) => h,
-                Err(e) => {
-                    eprintln!("recorderd: journal {}: {e}", f.rel);
-                    continue;
-                }
-            };
-            let abs = root.join(&f.rel);
+            let hash = self.live_hash(&new, f.stream, &f.rel);
             let open_writer = self
                 .writers
                 .get_mut(&f.stream)
                 .and_then(|w| w.cw.as_mut())
                 .filter(|cw| cw.rel == f.rel);
             match open_writer {
-                Some(cw) => {
-                    let spans: Vec<(u64, u64, u64)> = cw
-                        .spans
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (o, l))| (i as u64, *o, *l))
-                        .collect();
-                    self.io.to_hasher(Job::CatchUp {
-                        id: hash.job,
-                        file: abs,
-                        spans,
-                        journal: hash.journal.clone(),
-                    });
-                    cw.hash = Some(hash);
-                }
+                Some(cw) => cw.start_hash(hash),
                 None => {
+                    let abs = root.join(&f.rel);
                     let spans: Vec<(u64, u64, u64)> = f
                         .spans
                         .iter()
                         .enumerate()
                         .map(|(i, (o, l))| (i as u64, *o, *l))
                         .collect();
-                    self.io.to_hasher(Job::CatchUp {
+                    self.io.journal(JournalOp::Open {
+                        job: hash.job,
+                        path: hash.journal.clone(),
+                        header: Box::new(hash.header.clone()),
+                        media: abs.clone(),
+                        clip: None,
+                    });
+                    self.io.to_hasher(Job::Start {
                         id: hash.job,
-                        file: abs.clone(),
+                        file: abs,
+                        clip: None,
                         spans,
-                        journal: hash.journal.clone(),
                     });
                     self.io.to_hasher(Job::Finish {
                         id: hash.job,
-                        file: abs,
                         journal: hash.journal,
                         manifest: hash.manifest,
                         header: Box::new(hash.header),
-                        live: Vec::new(),
-                        whole: None,
                         closed_at: self.now_str(),
                     });
                 }
@@ -2792,7 +2785,7 @@ impl Engine {
     pub fn shutdown(&mut self) {
         self.stop_recording_quiet();
         self.mark_clean();
-        self.hasher.barrier();
+        self.hasher_barrier();
         self.report_ledger(true);
         let at = self.now_str();
         let valid = self.clock.valid();
@@ -3084,6 +3077,7 @@ impl Engine {
                 "slow_inputs": self.counters.slow_inputs,
                 "slow_input_ms": SLOW_INPUT_MS,
             },
+            "hasher": self.hasher.status(),
             "impacts_in_perf_run": self.counters.impacts_in_perf_run,
             "last_report": self.last_report,
             "last_clips": clips,
@@ -3615,8 +3609,10 @@ impl Engine {
                     cw.protected = false;
                 }
             }
-            // Hashing of closed files may still be queued: cancel it synchronously, then
-            // remove journals and manifests (listed afresh: one may have just been written).
+            // Hashing of closed files may still be queued or half done: cancel it
+            // synchronously (after this neither the hasher nor the card writer writes a
+            // manifest or a journal line for these files), then remove journals and manifests
+            // (listed afresh: one may have just been written).
             for f in &set.files {
                 self.hasher.cancel_file(&root.join(f), self.next_job);
             }
@@ -3877,7 +3873,10 @@ impl Engine {
                 let before = crate::storage::scan(&root);
                 let was = self.recording;
                 self.stop_recording_quiet();
-                self.hasher.barrier();
+                // The card's queue, then the hasher, then the journal lines it made: after
+                // this the hasher has no work and no file of the card open, so the unmount
+                // is not refused and no manifest or journal line comes after the format.
+                self.hasher_barrier();
                 // The whole card when the recording folder is its mount point; a folder on a
                 // card (a lab run) only loses recorderd's folders.
                 let whole = self.sd_present && self.storage.whole_card();
@@ -3900,7 +3899,10 @@ impl Engine {
                         }
                     }
                 }
-                self.io.run("gps log", |w| w.gps = None);
+                self.io.run("gps log", |w| {
+                    w.gps = None;
+                    w.forget_journals();
+                });
                 self.writer_barrier();
                 self.protected_dirty = true;
                 self.next_index = 1;

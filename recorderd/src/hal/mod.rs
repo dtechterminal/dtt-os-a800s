@@ -502,6 +502,65 @@ pub trait Storage: Send + Sync {
             "this storage cannot be formatted",
         ))
     }
+    /// Told after each step of the card writer that changes what is on the card for certain,
+    /// so a test can model a power cut at every step and check the order of the writes. The
+    /// real card needs nothing.
+    fn card_step(&self, _step: &CardStep<'_>) {}
+}
+
+/// A step of the card writer ([`Storage::card_step`]): what is true of the card once it is
+/// done. A power cut keeps what was synced; anything written since may or may not be there.
+#[derive(Debug)]
+pub enum CardStep<'a> {
+    /// A clip was created: its `len` bytes (the init segment) and its name are synced.
+    Created {
+        /// The writer's id of the clip.
+        clip: u64,
+        /// Its path.
+        path: &'a Path,
+        /// Bytes on the card.
+        len: u64,
+    },
+    /// A fragment was written; the clip is `len` bytes long, not all of them synced.
+    Written {
+        /// The writer's id of the clip.
+        clip: u64,
+        /// Bytes written so far.
+        len: u64,
+    },
+    /// `fdatasync` returned: `len` bytes of the clip are on the card.
+    Synced {
+        /// The writer's id of the clip.
+        clip: u64,
+        /// Bytes on the card.
+        len: u64,
+    },
+    /// The clip was closed, all of it synced.
+    Closed {
+        /// The writer's id of the clip.
+        clip: u64,
+    },
+    /// An Incident journal was created with its header, synced.
+    JournalCreated {
+        /// The journal.
+        journal: &'a Path,
+        /// The media file its lines will name.
+        media: &'a Path,
+        /// The writer's id of that file while it is open.
+        clip: Option<u64>,
+    },
+    /// Lines were appended to a journal and synced. Each names bytes of `media` that must
+    /// have been synced before.
+    JournalLines {
+        /// The journal.
+        journal: &'a Path,
+        /// The media file the lines name.
+        media: &'a Path,
+        /// The writer's id of that file while it is open (`None`: closed, all of it synced).
+        clip: Option<u64>,
+        /// The lines (JSON, one per fragment).
+        lines: &'a [u8],
+    },
 }
 
 /// What the camera's own screen shows on the hardware video layer (shell asks with `video …`;

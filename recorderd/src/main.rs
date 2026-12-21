@@ -748,6 +748,7 @@ mod camera {
             // Card I/O off the engine thread (CAMERA-ISSUES R20).
             writer_thread: true,
             writer_bytes: recorderd::writer::WRITER_BYTES,
+            hasher: Default::default(),
         };
         let mic_ms = t_mic.elapsed().as_millis();
         // Bench only: card stalls on request (README "Card stall on request"). `on`: when the

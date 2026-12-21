@@ -67,6 +67,10 @@ pub struct SimSpec {
     pub writer_thread: bool,
     /// The writer's media budget ([`Config::writer_bytes`]).
     pub writer_bytes: u64,
+    /// The Incident hasher's budget, and a pace for tests ([`Config::hasher`]).
+    pub hasher: crate::incident::HasherConfig,
+    /// When clips are synced (the default policy unless a test sets another).
+    pub fsync: crate::clip::FsyncPolicy,
 }
 
 impl SimSpec {
@@ -103,6 +107,8 @@ impl SimSpec {
             } else {
                 crate::writer::WRITER_BYTES
             },
+            hasher: Default::default(),
+            fsync: Default::default(),
         }
     }
 }
@@ -197,12 +203,16 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
     let cfg = Config {
         sd_root: sd.to_owned(),
         data_dir: data.to_owned(),
-        writer: default_writer(fps),
+        writer: crate::clip::WriterConfig {
+            fsync: spec.fsync,
+            ..default_writer(fps)
+        },
         streams,
         audio: audio.as_ref().map(|a| a.config()),
         background_recovery: spec.background_recovery,
         writer_thread: spec.writer_thread,
         writer_bytes: spec.writer_bytes,
+        hasher: spec.hasher,
     };
     let engine = Engine::open(
         cfg,

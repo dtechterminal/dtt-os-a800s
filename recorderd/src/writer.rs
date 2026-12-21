@@ -12,11 +12,18 @@
 //!   caller's thread and file ops return their result; runs stay deterministic.
 //!
 //! Ordering is what keeps the power-cut guarantees: a file is created and synced before its
-//! fragments, a fragment is written (and synced, per the policy) before its Incident journal
-//! line, a rename comes after the create it refers to, and a hasher job for a file is passed
-//! on only after every write queued before it. [`Io::barrier`] waits until everything queued
-//! is done: the engine calls it before a clean-stop mark, at a power-loss warning, and before
-//! the rare commands that read the card themselves (delete, Not an event, format).
+//! fragments, a rename comes after the create it refers to, and a hasher job for a file is
+//! passed on only after every write queued before it. [`Io::barrier`] waits until everything
+//! queued is done: the engine calls it before a clean-stop mark, at a power-loss warning, and
+//! before the rare commands that read the card themselves (delete, Not an event, format).
+//!
+//! Incident hashing ([`crate::incident`]) costs the writer no SHA-256: a flagged clip queues a
+//! hasher job behind each fragment write, sharing the fragment's bytes, and the writer passes
+//! it on once the write is done ([`Op::Hash`]). The hasher sends each fragment's journal line
+//! back ([`Op::Journal`]). The writer appends a line only once the bytes it names are synced
+//! (a line never names bytes a power cut lost), all the lines that are due in one append with
+//! one `fdatasync` per journal, right after a sync of a clip. No journal file stays open
+//! between two appends, and a line never creates one.
 //!
 //! What the writer measures ([`IoStats`], status `pipeline.writer`): every op's time under a
 //! static name (no string is built per op), the slowest op of each [`Kind`], and for fragment
@@ -36,8 +43,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::clip::WriteStat;
-use crate::hal::{Storage, StreamId};
-use crate::incident::Job;
+use crate::hal::{CardStep, Storage, StreamId};
+use crate::incident::{Job, JournalOp, Journals, Link};
 use crate::ledger::{CARD_US, Hist, HistSnap};
 use crate::pipeline::{AUDIO_SLOT, Slowest, slot};
 use crate::storage::LoopOutcome;
@@ -73,16 +80,14 @@ pub enum Op {
         id: u64,
         /// Stream.
         stream: StreamId,
-        /// `moof`+`mdat`.
-        bytes: Vec<u8>,
+        /// `moof`+`mdat`, shared with the fragment's hasher job if the clip is flagged.
+        bytes: Arc<Vec<u8>>,
         /// Offset it goes to (the file's length before it).
         offset: u64,
         /// `fdatasync` after it.
         sync: bool,
         /// Time of the next sample (`None`: at close).
         end_us: Option<u64>,
-        /// Incident journal line to append (and sync) once the fragment is written.
-        journal: Option<(PathBuf, Vec<u8>)>,
         /// Video frames in the fragment (the frame ledger counts them written or failed).
         frames: u32,
     },
@@ -98,8 +103,12 @@ pub enum Op {
         /// Stream.
         stream: StreamId,
     },
-    /// Pass a job on to the hasher.
+    /// Pass a job on to the hasher. A fragment keeps its bytes only while the hasher holds
+    /// less than its budget ([`Link::forward`]); a job of a file that is not open here (its
+    /// create or a write failed) is not passed on.
     Hash(Job),
+    /// Incident journal work: create one, take a line from the hasher, forget one.
+    Journal(JournalOp),
     /// Anything else, by name (renames, journals, thumbnails, the GPS log, the loop).
     Run(&'static str, Task),
     /// Reply once everything before it is done.
@@ -117,7 +126,7 @@ pub enum Kind {
     Sync,
     /// `fsync` and close.
     Close,
-    /// An Incident journal line appended after its fragment.
+    /// An Incident journal: its creation, and the lines appended with a sync of a clip.
     Journal,
     /// Anything else by name ([`Op::Run`]): renames, thumbnails, the GPS log, the loop.
     Run,
@@ -207,6 +216,9 @@ impl Op {
             Op::Sync { .. } => ("sync", Some(Kind::Sync)),
             Op::Close { stream, .. } => (stream_op(Kind::Close, *stream), Some(Kind::Close)),
             Op::Hash(_) => ("hash job", None),
+            Op::Journal(JournalOp::Open { .. }) => ("journal", Some(Kind::Journal)),
+            Op::Journal(JournalOp::Line { .. }) => ("journal line", None),
+            Op::Journal(JournalOp::End { .. }) => ("journal end", None),
             Op::Run(n, _) => (*n, Some(Kind::Run)),
             Op::Barrier(_) => ("barrier", None),
         };
@@ -249,18 +261,20 @@ pub enum Event {
         /// Time of the next sample (`None`: at close).
         end_us: Option<u64>,
     },
-    /// A file op failed (once per file; its later ops are skipped), or (`journal`) an
-    /// Incident journal line could not be written (the clip goes on).
+    /// A file op failed (once per file; its later ops are skipped).
     Failed {
         /// Stream.
         stream: StreamId,
         /// File id.
         id: u64,
-        /// `open`, `write`, `sync`, `close`, `journal`.
+        /// `open`, `write`, `sync`, `close`.
         what: &'static str,
         /// The error.
         message: String,
     },
+    /// An Incident journal could not be created or appended to (`path: error`). The clip goes
+    /// on; the manifest is completed from the clip at the next start if the journal is short.
+    JournalFailed(String),
     /// A loop pass.
     Room(Result<LoopOutcome, String>),
     /// Bytes held by protected clips.
@@ -351,8 +365,15 @@ impl IoStats {
     }
 
     /// An op ran: `ok` unless it failed or was skipped after its file failed; `stat` for a
-    /// fragment that was written.
-    fn op_done(&self, m: &OpMeta, took: Duration, ok: bool, stat: Option<&WriteStat>) {
+    /// fragment that was written; `journal_ms` the Incident journal lines appended with it.
+    fn op_done(
+        &self,
+        m: &OpMeta,
+        took: Duration,
+        ok: bool,
+        stat: Option<&WriteStat>,
+        journal_ms: f64,
+    ) {
         self.ops.fetch_add(1, Ordering::Relaxed);
         let ms = took.as_secs_f64() * 1000.0;
         if ms >= SLOW_OP_MS {
@@ -379,18 +400,19 @@ impl IoStats {
         s.all.note(ms, m.name);
         s.period.note(ms, m.name);
         match (stat, m.kind) {
-            // A fragment: its write, its sync and its journal line apart.
+            // A fragment: its write and its sync apart.
             (Some(w), _) => {
                 s.kinds[Kind::Write as usize].note(w.write_ms, m.name);
                 if w.synced {
                     s.kinds[Kind::Sync as usize].note(w.sync_ms, m.sync_name);
                 }
-                if w.journal_ms > 0.0 {
-                    s.kinds[Kind::Journal as usize].note(w.journal_ms, "journal");
-                }
             }
-            (None, Some(k)) => s.kinds[k as usize].note(ms, m.name),
+            (None, Some(k)) => s.kinds[k as usize].note((ms - journal_ms).max(0.0), m.name),
             (None, None) => {}
+        }
+        // The journal lines that went to the card with the op, apart from it.
+        if journal_ms > 0.0 {
+            s.kinds[Kind::Journal as usize].note(journal_ms, "journal lines");
         }
     }
 }
@@ -399,6 +421,7 @@ impl IoStats {
 struct Outcome {
     ok: bool,
     stat: Option<WriteStat>,
+    journal_ms: f64,
 }
 
 struct OpenClip {
@@ -409,16 +432,27 @@ struct OpenClip {
     end: u64,
 }
 
-/// The writer's state: open clips, the GPS log, where to send events and hasher jobs.
+/// The writer's state: open clips, the Incident journals, the GPS log, where to send events
+/// and hasher jobs.
 pub struct Worker {
     files: HashMap<u64, OpenClip>,
     failed: HashSet<u64>,
     /// The card (sizes, the simulation's slow-card hook); `None` in bare uses.
     pub storage: Option<Arc<dyn Storage>>,
-    hasher: Option<mpsc::Sender<Job>>,
+    hasher: Option<Link>,
+    journals: Journals,
+    /// Time the current op spent appending journal lines, milliseconds.
+    journal_ms: f64,
     events: mpsc::Sender<Event>,
     /// The GPS log being written.
     pub gps: Option<crate::gps::GpsLog>,
+}
+
+/// Tells the card what the writer just did ([`Storage::card_step`]).
+fn step(storage: &Option<Arc<dyn Storage>>, s: &CardStep<'_>) {
+    if let Some(card) = storage {
+        card.card_step(s);
+    }
 }
 
 impl Worker {
@@ -441,14 +475,142 @@ impl Worker {
         }
     }
 
-    fn file(&mut self, id: u64) -> io::Result<&mut OpenClip> {
-        self.files
+    /// Forgets every Incident journal (the card is about to be formatted).
+    pub fn forget_journals(&mut self) {
+        self.journals.clear();
+    }
+
+    /// Appends the Incident journal lines whose fragments are synced, one append and one
+    /// `fdatasync` per journal. Called right after a sync of a clip, and at a barrier.
+    fn flush_journals(&mut self) {
+        let t = Instant::now();
+        let done = self.journals.flush(self.storage.as_deref());
+        if done.appends > 0 || !done.errors.is_empty() {
+            self.journal_ms += t.elapsed().as_secs_f64() * 1000.0;
+        }
+        for message in done.errors {
+            self.emit(Event::JournalFailed(message));
+        }
+    }
+
+    fn journal(&mut self, op: JournalOp) {
+        match op {
+            JournalOp::Open {
+                job,
+                path,
+                header,
+                media,
+                clip,
+            } => {
+                let (clip, synced) = match clip {
+                    None => (None, u64::MAX),
+                    Some(id) => match self.files.get(&id) {
+                        Some(f) => (Some(id), f.synced_to),
+                        // The file never opened: no journal for it.
+                        None => return,
+                    },
+                };
+                let made =
+                    self.journals
+                        .open(job, path.clone(), &header, media.clone(), clip, synced);
+                match made {
+                    Ok(true) => {
+                        let s = CardStep::JournalCreated {
+                            journal: &path,
+                            media: &media,
+                            clip,
+                        };
+                        step(&self.storage, &s);
+                    }
+                    // Cancelled before the card writer came to it.
+                    Ok(false) => {}
+                    Err(e) => self.emit(Event::JournalFailed(format!("{}: {e}", path.display()))),
+                }
+            }
+            JournalOp::Line { job, end, line } => self.journals.line(job, end, line),
+            JournalOp::End { job } => self.journals.end(job),
+        }
+    }
+
+    /// Appends one fragment, syncs it if asked, and then appends the journal lines that the
+    /// sync made due.
+    fn write(&mut self, id: u64, bytes: &[u8], offset: u64, sync: bool) -> io::Result<WriteStat> {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        let f = self
+            .files
             .get_mut(&id)
-            .ok_or_else(|| io::Error::other("file not open"))
+            .ok_or_else(|| io::Error::other("file not open"))?;
+        f.file.write_all(bytes)?;
+        crate::sys::start_writeback(&f.file, offset, bytes.len() as u64);
+        let end = offset + bytes.len() as u64;
+        f.end = end;
+        let mut write = t.elapsed();
+        step(&self.storage, &CardStep::Written { clip: id, len: end });
+        let mut sync_ms = 0.0;
+        if sync {
+            let ts = Instant::now();
+            f.file.sync_data()?;
+            drop_synced(f, end);
+            sync_ms = ms(ts.elapsed());
+            step(&self.storage, &CardStep::Synced { clip: id, len: end });
+            self.journals.synced(id, end);
+        }
+        if let Some(s) = &self.storage {
+            // The simulation's slow card: part of the write, as the trait says.
+            let th = Instant::now();
+            s.after_write(bytes.len());
+            write += th.elapsed();
+        }
+        // The journal lines after their fragments: a line never names bytes a cut lost. They
+        // go with a sync of a clip, so the card flushes once for the lines of several
+        // fragments. A journal error is reported; the clip goes on (the manifest is completed
+        // from the clip at the next start if the journal is short).
+        if sync {
+            self.flush_journals();
+        }
+        Ok(WriteStat {
+            bytes: bytes.len(),
+            latency_ms: ms(t.elapsed()),
+            synced: sync,
+            write_ms: ms(write),
+            sync_ms,
+            journal_ms: self.journal_ms,
+        })
+    }
+
+    fn sync(&mut self, id: u64) -> io::Result<()> {
+        let f = self
+            .files
+            .get_mut(&id)
+            .ok_or_else(|| io::Error::other("file not open"))?;
+        f.file.sync_data()?;
+        let end = f.end;
+        drop_synced(f, end);
+        step(&self.storage, &CardStep::Synced { clip: id, len: end });
+        self.journals.synced(id, end);
+        self.flush_journals();
+        Ok(())
+    }
+
+    fn close(&mut self, id: u64) -> io::Result<()> {
+        let f = self
+            .files
+            .remove(&id)
+            .ok_or_else(|| io::Error::other("file not open"))?;
+        f.file.sync_all()?;
+        let end = f.end;
+        drop(f);
+        step(&self.storage, &CardStep::Synced { clip: id, len: end });
+        step(&self.storage, &CardStep::Closed { clip: id });
+        self.journals.closed(id, true);
+        self.flush_journals();
+        Ok(())
     }
 
     /// Runs one op. File ops return their result; the rest report through events.
     fn exec(&mut self, op: Op) -> io::Result<Option<WriteStat>> {
+        self.journal_ms = 0.0;
         match op {
             Op::Create {
                 id,
@@ -466,92 +628,72 @@ impl Worker {
                 if let Some(d) = abs.parent() {
                     crate::sys::sync_dir(d);
                 }
+                let len = init.len() as u64;
                 self.files.insert(
                     id,
                     OpenClip {
                         file,
                         stream,
                         rel,
-                        synced_to: 0,
-                        end: init.len() as u64,
+                        synced_to: len,
+                        end: len,
                     },
                 );
+                let created = CardStep::Created {
+                    clip: id,
+                    path: &abs,
+                    len,
+                };
+                step(&self.storage, &created);
                 Ok(None)
             }
             Op::Write {
                 id,
-                stream,
                 bytes,
                 offset,
                 sync,
-                journal,
                 ..
             } => {
-                let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-                let t = Instant::now();
-                let f = self.file(id)?;
-                f.file.write_all(&bytes)?;
-                crate::sys::start_writeback(&f.file, offset, bytes.len() as u64);
-                f.end = offset + bytes.len() as u64;
-                let mut write = t.elapsed();
-                let mut sync_ms = 0.0;
-                if sync {
-                    let ts = Instant::now();
-                    f.file.sync_data()?;
-                    let end = f.end;
-                    drop_synced(f, end);
-                    sync_ms = ms(ts.elapsed());
+                let r = self.write(id, &bytes, offset, sync);
+                if r.is_err() {
+                    // Lines for bytes that were not synced will never be due.
+                    self.journals.closed(id, false);
                 }
-                if let Some(s) = &self.storage {
-                    // The simulation's slow card: part of the write, as the trait says.
-                    let th = Instant::now();
-                    s.after_write(bytes.len());
-                    write += th.elapsed();
-                }
-                // The journal line after its fragment: a line never names bytes a cut lost.
-                // A journal error is reported; the clip goes on (the manifest is completed
-                // from the clip at the next start if the journal is short).
-                let mut journal_ms = 0.0;
-                if let Some((path, line)) = journal {
-                    let tj = Instant::now();
-                    if let Err(e) = crate::incident::append_journal(&path, &line) {
-                        self.emit(Event::Failed {
-                            stream,
-                            id,
-                            what: "journal",
-                            message: format!("{}: {e}", path.display()),
-                        });
-                    }
-                    journal_ms = ms(tj.elapsed());
-                }
-                Ok(Some(WriteStat {
-                    bytes: bytes.len(),
-                    latency_ms: ms(t.elapsed()),
-                    synced: sync,
-                    write_ms: ms(write),
-                    sync_ms,
-                    journal_ms,
-                }))
+                r.map(Some)
             }
             Op::Sync { id } => {
-                let f = self.file(id)?;
-                f.file.sync_data()?;
-                let end = f.end;
-                drop_synced(f, end);
-                Ok(None)
+                let r = self.sync(id);
+                if r.is_err() {
+                    self.journals.closed(id, false);
+                }
+                r.map(|()| None)
             }
             Op::Close { id, .. } => {
-                let f = self
-                    .files
-                    .remove(&id)
-                    .ok_or_else(|| io::Error::other("file not open"))?;
-                f.file.sync_all()?;
-                Ok(None)
+                let r = self.close(id);
+                if r.is_err() {
+                    self.journals.closed(id, false);
+                }
+                r.map(|()| None)
             }
             Op::Hash(job) => {
                 if let Some(h) = &self.hasher {
-                    let _ = h.send(job);
+                    // Of a file that is not open here (its create or a write failed) there
+                    // is nothing on the card to hash.
+                    let open = match &job {
+                        Job::Fragment { clip, .. }
+                        | Job::Start {
+                            clip: Some(clip), ..
+                        } => self.files.contains_key(clip),
+                        _ => true,
+                    };
+                    if open {
+                        h.forward(job);
+                    }
                 }
+                Ok(None)
+            }
+            Op::Journal(op) => {
+                self.journal(op);
                 Ok(None)
             }
             Op::Run(_, task) => {
@@ -559,6 +701,8 @@ impl Worker {
                 Ok(None)
             }
             Op::Barrier(tx) => {
+                // Done with everything queued: the journal lines that are due as well.
+                self.flush_journals();
                 let _ = tx.send(());
                 Ok(None)
             }
@@ -584,6 +728,7 @@ impl Worker {
             return Outcome {
                 ok: false,
                 stat: None,
+                journal_ms: 0.0,
             };
         }
         let end_us = match &op {
@@ -604,11 +749,13 @@ impl Worker {
                 Outcome {
                     ok: true,
                     stat: Some(stat),
+                    journal_ms: self.journal_ms,
                 }
             }
             Ok(None) => Outcome {
                 ok: true,
                 stat: None,
+                journal_ms: self.journal_ms,
             },
             Err(e) => {
                 if let (Some(id), Some(stream)) = (id, stream) {
@@ -626,6 +773,7 @@ impl Worker {
                 Outcome {
                     ok: false,
                     stat: None,
+                    journal_ms: self.journal_ms,
                 }
             }
         }
@@ -658,8 +806,8 @@ pub struct Io {
 pub struct WorkerEnv {
     /// The card.
     pub storage: Option<Arc<dyn Storage>>,
-    /// The hasher's queue.
-    pub hasher: Option<mpsc::Sender<Job>>,
+    /// The hasher's queue, budget and cancel list ([`crate::incident::link`]).
+    pub hasher: Option<Link>,
 }
 
 impl WorkerEnv {
@@ -668,7 +816,9 @@ impl WorkerEnv {
             files: HashMap::new(),
             failed: HashSet::new(),
             storage: self.storage,
+            journals: Journals::new(self.hasher.as_ref()),
             hasher: self.hasher,
+            journal_ms: 0.0,
             events,
             gps: None,
         }
@@ -703,7 +853,13 @@ impl Io {
                     let t = Instant::now();
                     let out = w.run_queued(op);
                     st.queued.fetch_sub(meta.bytes, Ordering::Relaxed);
-                    st.op_done(&meta, t.elapsed(), out.ok, out.stat.as_ref());
+                    st.op_done(
+                        &meta,
+                        t.elapsed(),
+                        out.ok,
+                        out.stat.as_ref(),
+                        out.journal_ms,
+                    );
                 }
             })?;
         Ok((
@@ -790,8 +946,8 @@ impl Io {
         }
     }
 
-    /// Video frames a clip lost before the writer got them: a fragment whose journal record
-    /// failed, a file given up with samples pending.
+    /// Video frames a clip lost before the writer got them: a file given up with samples
+    /// pending.
     pub fn frames_lost(&self, stream: StreamId, n: u64) {
         self.stats.frames[slot(stream)]
             .clip_lost
@@ -818,9 +974,13 @@ impl Io {
         match &self.mode {
             Mode::Direct(w) => {
                 let t = Instant::now();
-                let r = w.lock().expect("writer").exec(op);
+                let mut w = w.lock().expect("writer");
+                let r = w.exec(op);
+                let journal_ms = w.journal_ms;
+                drop(w);
                 let stat = r.as_ref().ok().and_then(Option::as_ref);
-                self.stats.op_done(&meta, t.elapsed(), r.is_ok(), stat);
+                self.stats
+                    .op_done(&meta, t.elapsed(), r.is_ok(), stat, journal_ms);
                 r
             }
             Mode::Thread(tx) => {
@@ -850,13 +1010,22 @@ impl Io {
         let _ = self.submit(Op::Hash(job));
     }
 
-    /// Waits until everything queued so far is done (direct: nothing to wait for).
+    /// Queues Incident journal work.
+    pub fn journal(&self, op: JournalOp) {
+        let _ = self.submit(Op::Journal(op));
+    }
+
+    /// Waits until everything queued so far is done, the journal lines that are due included
+    /// (direct: nothing is queued, so only those lines are left to write).
     pub fn barrier(&self) {
-        if let Mode::Thread(tx) = &self.mode {
-            let (btx, brx) = mpsc::channel();
-            if tx.send(Op::Barrier(btx)).is_ok() {
-                let _ = brx.recv();
+        match &self.mode {
+            Mode::Thread(tx) => {
+                let (btx, brx) = mpsc::channel();
+                if tx.send(Op::Barrier(btx)).is_ok() {
+                    let _ = brx.recv();
+                }
             }
+            Mode::Direct(w) => w.lock().expect("writer").flush_journals(),
         }
     }
 }
@@ -907,11 +1076,10 @@ mod tests {
             io.submit(Op::Write {
                 id,
                 stream: s,
-                bytes: vec![k as u8; 10],
+                bytes: Arc::new(vec![k as u8; 10]),
                 offset: 4 + k * 10,
                 sync: k == 2,
                 end_us: Some(k),
-                journal: None,
                 frames: 30,
             })
             .unwrap();
@@ -930,11 +1098,10 @@ mod tests {
         io.submit(Op::Write {
             id: bad,
             stream: s,
-            bytes: vec![1],
+            bytes: Arc::new(vec![1]),
             offset: 0,
             sync: false,
             end_us: None,
-            journal: None,
             frames: 7,
         })
         .unwrap();
@@ -1019,11 +1186,10 @@ mod tests {
             io.submit(Op::Write {
                 id,
                 stream: s,
-                bytes: vec![k as u8; 10],
+                bytes: Arc::new(vec![k as u8; 10]),
                 offset: 4 + k * 10,
                 sync: false,
                 end_us: Some(k),
-                journal: None,
                 frames: 30,
             })
             .unwrap();

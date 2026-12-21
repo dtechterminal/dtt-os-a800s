@@ -1,5 +1,5 @@
-//! One clip file being written: fragmenting, writing, fsync policy, write latency and live
-//! hashing.
+//! One clip file being written: fragmenting, writing, fsync policy, write latency, and handing
+//! each fragment of a flagged clip to the hasher.
 //!
 //! Power-safety rules kept here:
 //! - The file is append-only. Bytes once written are never rewritten (no `moov` patching, no
@@ -17,13 +17,17 @@
 //!
 //! The I/O itself goes through [`Io`] ([`crate::writer`]): on the camera the card writer
 //! thread does it in order, so this type only builds fragments and keeps the file's layout.
+//!
+//! No SHA-256 runs here (the engine thread): a flagged clip queues a hasher job behind each
+//! fragment's write, with the same bytes ([`crate::incident`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::h265::{self, ParamSets, SpsInfo};
 use crate::hal::{AudioCodec, AudioConfig, AudioFrame, StreamId};
-use crate::incident::LiveHash;
+use crate::incident::{FragmentBytes, Job, JournalOp, LiveHash};
 use crate::mp4::VIDEO_TIMESCALE;
 use crate::mp4::write::{
     HevcEntry, Run, Sample, TrackRun, TrackSpec, fragment, hevc_sample, init_segment,
@@ -69,7 +73,8 @@ pub struct WriteStat {
     /// Bytes written.
     pub bytes: usize,
     /// Time the whole op took: the `write`, the `fdatasync` if one ran, the card hook and the
-    /// journal line, milliseconds (what `sd.write_latency_ms` is made from).
+    /// journal lines that went with the sync, milliseconds (what `sd.write_latency_ms` is made
+    /// from).
     pub latency_ms: f64,
     /// Whether it was synced.
     pub synced: bool,
@@ -77,7 +82,8 @@ pub struct WriteStat {
     pub write_ms: f64,
     /// The `fdatasync`, milliseconds (0 if none ran).
     pub sync_ms: f64,
-    /// The Incident journal line, milliseconds (0 if the fragment had none).
+    /// Incident journal lines appended right after the sync, milliseconds (0 if none were
+    /// due).
     pub journal_ms: f64,
 }
 
@@ -108,7 +114,7 @@ impl AudioTrack {
 pub struct Closed {
     /// Final length.
     pub len: u64,
-    /// The live hash, if the clip had one.
+    /// The clip's hasher job, if it is flagged.
     pub hash: Option<LiveHash>,
     /// The last fragment's write, if one was pending.
     pub stat: Option<WriteStat>,
@@ -146,7 +152,7 @@ pub struct ClipWriter {
     cfg: WriterConfig,
     /// Protected (Event/marked): sync every fragment.
     pub protected: bool,
-    /// Live hashing, while flagged.
+    /// The hasher job its fragments go to, while flagged ([`ClipWriter::start_hash`]).
     pub hash: Option<LiveHash>,
     /// Parameter sets of this file (a change starts a new file).
     pub ps: ParamSets,
@@ -214,11 +220,9 @@ impl ClipWriter {
         let init = init_segment(&tracks);
         let id = io.next_id();
         let init_len = init.len() as u64;
-        let mut hash = hash;
-        let journal = match &mut hash {
-            Some(h) => Some((h.journal.clone(), h.record(0, 0, &init, at)?)),
-            None => None,
-        };
+        // A clip flagged from its first byte: the init segment is its fragment 0 (about 1 kB,
+        // copied for the hasher).
+        let first = hash.as_ref().map(|_| Arc::new(init.clone()));
         io.submit(Op::Create {
             id,
             stream,
@@ -226,13 +230,23 @@ impl ClipWriter {
             rel: rel.to_owned(),
             init,
         })?;
-        if let Some((path, line)) = journal {
-            let task = move |_: &mut crate::writer::Worker| {
-                if let Err(e) = crate::incident::append_journal(&path, &line) {
-                    eprintln!("recorderd: journal {}: {e}", path.display());
-                }
-            };
-            io.run("journal", task);
+        if let (Some(h), Some(bytes)) = (&hash, first) {
+            open_journal(&io, h, abs, id);
+            io.to_hasher(Job::Start {
+                id: h.job,
+                file: abs.to_owned(),
+                clip: Some(id),
+                spans: Vec::new(),
+            });
+            io.to_hasher(Job::Fragment {
+                id: h.job,
+                clip: id,
+                i: 0,
+                offset: 0,
+                len: init_len,
+                bytes: Some(FragmentBytes::new(bytes)),
+                at: at.to_owned(),
+            });
         }
         let w = Self {
             rel: rel.to_owned(),
@@ -260,6 +274,26 @@ impl ClipWriter {
             ps,
         };
         Ok(w)
+    }
+
+    /// Starts hashing this file mid-way (a protect): the journal is created after
+    /// everything queued so far, what is written by then is read back by the hasher, and
+    /// every fragment from now on goes to it with its bytes as it is written.
+    pub fn start_hash(&mut self, hash: LiveHash) {
+        open_journal(&self.io, &hash, &self.abs, self.id);
+        let spans = self
+            .spans
+            .iter()
+            .enumerate()
+            .map(|(i, (o, l))| (i as u64, *o, *l))
+            .collect();
+        self.io.to_hasher(Job::Start {
+            id: hash.job,
+            file: self.abs.clone(),
+            clip: Some(self.id),
+            spans,
+        });
+        self.hash = Some(hash);
     }
 
     /// Bytes in the file.
@@ -421,7 +455,8 @@ impl ClipWriter {
             return Ok(None);
         }
         self.seq += 1;
-        let bytes = fragment(self.seq, &runs);
+        // One buffer for the write and, if the clip is flagged, for the hasher.
+        let bytes = Arc::new(fragment(self.seq, &runs));
         self.unsynced += 1;
         let every = if self.protected {
             self.cfg.fsync.protected_every
@@ -435,28 +470,31 @@ impl ClipWriter {
         let i = self.spans.len() as u64;
         let off = self.offset;
         let len = bytes.len() as u64;
-        let journal = match &mut self.hash {
-            Some(h) => match h.record(i, off, &bytes, at) {
-                Ok(line) => Some((h.journal.clone(), line)),
-                Err(e) => {
-                    self.io.frames_lost(self.stream, u64::from(frames));
-                    return Err(e);
-                }
-            },
-            None => None,
-        };
         self.spans.push((off, len));
         self.offset += len;
-        self.io.submit(Op::Write {
+        let stat = self.io.submit(Op::Write {
             id: self.id,
             stream: self.stream,
-            bytes,
+            bytes: bytes.clone(),
             offset: off,
             sync: synced,
             end_us,
-            journal,
             frames,
-        })
+        })?;
+        // Behind the write: the card writer passes it on once the fragment is written, so the
+        // hasher never reads or journals what is not on the card. Nothing is hashed here.
+        if let Some(h) = &self.hash {
+            self.io.to_hasher(Job::Fragment {
+                id: h.job,
+                clip: self.id,
+                i,
+                offset: off,
+                len,
+                bytes: Some(FragmentBytes::new(bytes)),
+                at: at.to_owned(),
+            });
+        }
+        Ok(stat)
     }
 
     /// Syncs now (power-loss warning).
@@ -490,6 +528,18 @@ impl Drop for ClipWriter {
             self.io.frames_lost(self.stream, self.video.len() as u64);
         }
     }
+}
+
+/// Queues the creation of a flagged clip's journal, bound to the clip while the writer has it
+/// open: a line is appended only once the bytes it names are synced.
+fn open_journal(io: &Io, hash: &LiveHash, media: &Path, clip: u64) {
+    io.journal(JournalOp::Open {
+        job: hash.job,
+        path: hash.journal.clone(),
+        header: Box::new(hash.header.clone()),
+        media: media.to_owned(),
+        clip: Some(clip),
+    });
 }
 
 /// Parameter sets and SPS of a key frame, if it carries them.

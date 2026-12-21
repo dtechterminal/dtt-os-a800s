@@ -734,6 +734,58 @@ pub struct SimStorage {
     pub format_error: Arc<Mutex<Option<String>>>,
     /// The volume labels of the formats so far.
     pub formats: Arc<Mutex<Vec<String>>>,
+    /// Told every step of the card writer ([`Storage::card_step`]), on the thread that does
+    /// the card I/O: a test models a power cut with it.
+    pub on_step: Arc<Mutex<Option<StepHook>>>,
+}
+
+/// What [`SimStorage::on_step`] calls.
+pub type StepHook = Box<dyn FnMut(&super::CardStep<'_>) + Send>;
+
+/// The regular files this process has open under `root`: what makes the camera's unmount
+/// before a format fail with `EBUSY` (it is not lazy).
+pub fn open_files_under(root: &Path) -> Vec<PathBuf> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    let mut open = Vec::new();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let dir = if cfg!(target_os = "linux") {
+            "/proc/self/fd"
+        } else {
+            "/dev/fd"
+        };
+        let fds: Vec<i32> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().parse().ok())
+            .collect();
+        for fd in fds {
+            // SAFETY: fstat only writes the zeroed struct it is given; a descriptor that has
+            // been closed since the listing gives an error.
+            let regular = unsafe {
+                let mut st: libc::stat = std::mem::zeroed();
+                libc::fstat(fd, &mut st) == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+            };
+            if !regular {
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            let path = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok();
+            #[cfg(target_os = "macos")]
+            let path = {
+                let mut buf = [0u8; libc::PATH_MAX as usize];
+                // SAFETY: F_GETPATH writes at most PATH_MAX bytes, NUL-terminated, into buf.
+                let ok = unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) } == 0;
+                let len = buf.iter().position(|b| *b == 0).unwrap_or(0);
+                ok.then(|| PathBuf::from(String::from_utf8_lossy(&buf[..len]).into_owned()))
+            };
+            if let Some(p) = path.filter(|p| p.starts_with(&root)) {
+                open.push(p);
+            }
+        }
+    }
+    open
 }
 
 impl SimStorage {
@@ -748,6 +800,7 @@ impl SimStorage {
             whole_card: Arc::default(),
             format_error: Arc::default(),
             formats: Arc::default(),
+            on_step: Arc::default(),
         }
     }
 
@@ -788,8 +841,17 @@ impl Storage for SimStorage {
         self.whole_card.load(Ordering::Relaxed)
     }
 
-    /// As on the camera: the card goes away for a moment, comes back empty.
+    /// As on the camera: the card goes away for a moment, comes back empty. And as there, a
+    /// file still open on it makes the unmount, and with it the format, fail.
     fn format(&self, label: &str) -> io::Result<()> {
+        let open = open_files_under(&self.root);
+        if !open.is_empty() {
+            return Err(io::Error::other(format!(
+                "umount: Device or resource busy ({} open: {})",
+                open.len(),
+                open[0].display()
+            )));
+        }
         self.present.store(false, Ordering::Relaxed);
         std::thread::sleep(std::time::Duration::from_millis(50));
         let failed = self.format_error.lock().unwrap().take();
@@ -815,6 +877,12 @@ impl Storage for SimStorage {
         let ms = self.latency_ms.load(Ordering::Relaxed);
         if ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+
+    fn card_step(&self, step: &super::CardStep<'_>) {
+        if let Some(hook) = self.on_step.lock().unwrap().as_mut() {
+            hook(step);
         }
     }
 }
