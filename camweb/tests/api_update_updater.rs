@@ -141,7 +141,7 @@ fn setup() -> Setup {
     let dir = std::env::temp_dir().join(format!(
         "camweb-updater-{}-{}",
         std::process::id(),
-        rand_suffix()
+        next_suffix()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -179,12 +179,10 @@ fn setup() -> Setup {
     }
 }
 
-fn rand_suffix() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos() as u64
+/// A number of its own for each test's directory (two tests can read the same clock).
+fn next_suffix() -> usize {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
 }
 
 fn err(r: &common::Resp) -> (u16, String) {
@@ -358,6 +356,7 @@ fn refused_packages_fail_with_the_updater_s_code_and_no_card_is_needed() {
 /// there).
 #[test]
 fn a_package_is_staged_where_camweb_can_write() {
+    use std::os::unix::fs::PermissionsExt as _;
     let Setup { ts, data, ram, .. } = setup();
     let p = ts.pair("phone");
     let c = &p.client;
@@ -375,11 +374,17 @@ fn a_package_is_staged_where_camweb_can_write() {
     let name = upload(1);
     assert!(ram.join(&name).exists());
     assert!(!data.join(&name).exists() && !card.join(&name).exists());
-    // RAM and /data cannot be written (a file is in the way of each): the card.
+    // RAM cannot be made (a file is in the way), /data/update is there but belongs to someone
+    // else: the card.
     std::fs::remove_dir_all(&ram).unwrap();
-    std::fs::remove_dir_all(&data).unwrap();
     std::fs::write(&ram, b"").unwrap();
-    std::fs::write(&data, b"").unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(data.join("probe"), b"").is_ok() {
+        eprintln!("running as root: the directory is made unusable another way");
+        std::fs::remove_dir_all(&data).unwrap();
+        std::fs::write(&data, b"").unwrap();
+    }
     let name = upload(2);
     assert!(card.join(&name).exists());
     // And with the card not writable either, the upload says so instead of starting.
