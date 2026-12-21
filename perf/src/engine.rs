@@ -814,8 +814,9 @@ impl Engine {
             .collect();
         let s = &self.setup;
         let decel = s.kind == kind::DECEL;
-        let refined = if (decel && o.t_launch.is_some()) || s.end_distance_m.is_some() {
-            // An accelerometer-triggered start is already a sample time; refine the end only.
+        let refined = if (decel && s.trigger() == "accel") || s.end_distance_m.is_some() {
+            // An accelerometer-triggered start is a sample time already, at whatever speed the
+            // car had: not re-timed at all, or the start would move to the nominal speed.
             // Distance tests end on distance, which fusion does not improve (no better position).
             None
         } else {
@@ -1331,6 +1332,110 @@ mod tests {
             end_distance_m: None,
         });
         assert_eq!(bad.unwrap_err().code, "invalid_value");
+    }
+
+    /// Two stops from `v_top` at `b` m/s² (the first teaches the forward axis), 10 Hz fixes
+    /// and 32 Hz samples without noise, both shifted by a phase; the result of `setup`, armed
+    /// before the second stop, and when that stop began.
+    fn braking(
+        setup: &TestSetup,
+        v_top: f64,
+        b: f64,
+        gps_phase: f64,
+        acc_phase: f64,
+    ) -> (ResultSummary, f64) {
+        // Still for 5 s, 4 m/s² up to v_top, 5 s at speed, the stop; then the same again.
+        let cycle = 5.0 + v_top / 4.0 + 5.0 + v_top / b;
+        let brake_at = cycle - v_top / b;
+        let truth = |t: f64| -> (f64, f64) {
+            let r = if t >= 2.0 * cycle { 0.0 } else { t % cycle };
+            if r < 5.0 {
+                (0.0, 0.0)
+            } else if r < 5.0 + v_top / 4.0 {
+                ((r - 5.0) * 4.0, 4.0)
+            } else if r < brake_at {
+                (v_top, 0.0)
+            } else {
+                ((cycle - r) * b, -b)
+            }
+        };
+        let cfg = accel::ChipConfig::decode(0xc1, 0x00, 0x04).unwrap();
+        let mut e = Engine::new(Some(cfg));
+        e.set_active(true);
+        let (mut next_fix, mut next_acc) = (gps_phase, acc_phase);
+        let mut armed = false;
+        while next_fix < 2.0 * cycle + 3.0 {
+            if next_acc <= next_fix {
+                let g = truth(next_acc).1 / dtt_core::performance::G;
+                e.on_accel([g, 0.17, -0.985], next_acc);
+                next_acc += 1.0 / 32.0;
+                continue;
+            }
+            if !armed && next_fix > cycle + 1.0 {
+                assert!(e.model.axis_learned());
+                e.arm(Some(setup.clone())).unwrap();
+                armed = true;
+            }
+            for o in e.on_fix(&fix(T0 + next_fix, truth(next_fix).0), next_fix, None) {
+                if let Out::Save(s) = o {
+                    return (s.detail.summary, T0 + cycle + brake_at);
+                }
+            }
+            next_fix += 0.1;
+        }
+        panic!("no result at {v_top} m/s, {b} m/s², phases {gps_phase} and {acc_phase}");
+    }
+
+    /// Every combination of three decelerations and the phases of the two clocks.
+    fn braking_cases() -> impl Iterator<Item = (f64, f64, f64)> {
+        [6.0, 8.0, 9.5].into_iter().flat_map(|b| {
+            (0..5).flat_map(move |g| {
+                (0..6).map(move |a| (b, f64::from(g) * 0.02, f64::from(a) / 32.0 / 6.0))
+            })
+        })
+    }
+
+    /// The fused stop ends where the car stands: the extrapolation from 0.15 m/s to 0 uses the
+    /// deceleration measured before that crossing, not the sample after it, where the car
+    /// may stand already (that added up to 0.3 s).
+    #[test]
+    fn a_fused_stop_is_not_timed_too_long() {
+        let setup = preset_setup("100_0_kmh").unwrap();
+        let mut fused = 0;
+        for (b, g, a) in braking_cases() {
+            let (s, _) = braking(&setup, 32.0, b, g, a);
+            let want = 100.0 / 3.6 / b;
+            assert!(
+                (s.time_s.unwrap() - want).abs() < 0.01,
+                "{b} m/s², phases {g} and {a}: {s:?}, want {want}"
+            );
+            fused += u32::from(s.timing.as_deref() == Some("fused"));
+        }
+        assert!(fused > 10, "{fused} stops were timed on the fused trace");
+    }
+
+    /// A stop that started at the accelerometer's trigger, above the nominal speed, keeps
+    /// that start, its time and its distance: the fused trace never moves the start to the
+    /// crossing of the nominal speed.
+    #[test]
+    fn an_accelerometer_triggered_stop_keeps_its_start() {
+        let mut setup = preset_setup("100_0_kmh").unwrap();
+        setup.trigger = Some("accel".into());
+        let v = 30.0; // 108 km/h
+        for (b, g, a) in braking_cases() {
+            let (s, start) = braking(&setup, v, b, g, a);
+            assert_eq!(s.timing.as_deref(), Some("gps"), "{s:?}");
+            // The first sample of the braking, at most one sample period after its start.
+            let late = parse_time(&s.started_at).unwrap() - start;
+            assert!((-0.002..0.034).contains(&late), "{late}: {s:?}");
+            // Linear speed between 10 Hz fixes rounds the start of the braking off a little.
+            let want = v * v / 2.0 / b;
+            let d = s.distance_m.unwrap();
+            assert!(
+                d <= want + 0.5 && d > want - 1.5,
+                "{d} m, want {want}: {s:?}"
+            );
+        }
     }
 
     #[test]
