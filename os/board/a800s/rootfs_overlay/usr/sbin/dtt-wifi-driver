@@ -30,7 +30,8 @@ ssv_cfg() {
 }
 # END ssv_cfg
 VENDOR_CFG=/customer/wifi/lib/ssv6x5x-wifi.cfg
-CFG=/run/dtt/ssv6x5x-wifi.cfg
+# In /run, which only root writes: group dtt-ctl could leave a link in /run/dtt.
+CFG=/run/ssv6x5x-wifi.cfg
 if [ -f "$VENDOR_CFG" ] && ! grep -qs " $VENDOR_CFG " /proc/mounts; then
 	if ssv_cfg "$VENDOR_CFG" "$CFG" && mount -o bind "$CFG" "$VENDOR_CFG"; then
 		echo "wifi-driver: max_rx_aggr_size = 1"

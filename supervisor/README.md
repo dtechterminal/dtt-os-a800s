@@ -232,7 +232,7 @@ Recording paused" card (shell/README.md "Test running and switch boots").
 - Shipped rules:
   - camweb: `reboot` (`POST /api/v1/actions/reboot`), `restart:cardv` (settings whose `apply` is `restart`), `start:updater` (the updater runs on demand: camweb starts it before it talks to the updater socket) and `start:perfd` (Performance, on demand the same way).
   - updater: `restart:camweb`, `restart:netd` and `reboot`.
-  - netd: nothing.
+  - netd: nothing; it is not in `dtt-ctl`, so it cannot open the socket.
 
 ## Users and capabilities (S14)
 
@@ -243,8 +243,8 @@ Recording paused" card (shell/README.md "Test running and switch boots").
 | `stockbridge` (`shell stockbridge`) | **root** | all | — | Reads cardv's root-owned files and nvconf store for the screen UI |
 | `ui` (`dtt-ui`, the DTT OS shell) | **root** | all | — | Draws on `/dev/fb0` and sends `disp start` to cardv's FIFO. The stock UI (zkgui) is not in the vendor image any more |
 | `wifi-driver` (oneshot, delayed tier) | **root** | all | — | `insmod` of the vendor Wi-Fi module, once cardv records |
-| `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | dtt-ctl | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these |
-| `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl | `PUT /api/v1/time` sets the clock (UTC) and the RTC (`/dev/rtc0`, group camweb by mdev.conf). Port 8080 needs nothing. recorderd (root) sets the clock from GPS (CONTRACTS "Camera clock") |
+| `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | none | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these. They parse radio frames from anyone in range, so never dtt-ctl: that group may stop recording and format the card through recorderd's socket |
+| `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl, netd-ctl | `PUT /api/v1/time` sets the clock (UTC) and the RTC (`/dev/rtc0`, group camweb by mdev.conf). Port 8080 needs nothing. recorderd (root) sets the clock from GPS (CONTRACTS "Camera clock") |
 | `perfd` (on demand) | **root** | all | — | Reads the MC3413 on `/dev/i2c-2` (read only, root-only node), connects to the GPS mux `/tmp/gps.sock` (`root:gps` 0660), writes results to `/mnt/mmc/DTT/Performance` (cardv's vfat mount, root-only writes). Not critical: a failure never resets the board. Not running unless camweb started it |
 | `updater` (on demand) | updater (1003) | none | dtt-ctl, mtdw, media, dtt-update | Writes only the slot partitions and ENV (`/dev/mtdN` group `mtdw`, set by `dtt-updater mtd-perms`). Not running unless camweb started it or a trial boot waits for confirmation |
 | `rearfix` (oneshot, once per boot) | sdfix (1004) | `CAP_DAC_OVERRIDE`, `CAP_FOWNER` | media | `camweb rearfix --once`: hides the stock rear clip's disabled track on the card (CAMERA-ISSUES R3), one pass 120 s after recording starts, then exits. The stock recorder mounts the card root-only, so writing those files needs DAC override, and putting their modified time back needs FOWNER. No network. Gone with `recorderd` |

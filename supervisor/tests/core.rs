@@ -435,6 +435,17 @@ fn shipped_phase1_services_file_parses() {
             );
         }
     }
+    // netd's children (hostapd, wpa_supplicant) parse radio frames from strangers: no access to
+    // the control sockets of group dtt-ctl, recorderd's among them.
+    let netd = c.services.iter().find(|s| s.name == "netd").unwrap();
+    assert!(netd.supplementary_groups.is_empty(), "{netd:?}");
+    let users = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../os/board/a800s/users.table"
+    ))
+    .unwrap();
+    let line = users.lines().find(|l| l.starts_with("netd ")).unwrap();
+    assert_eq!(line.split_whitespace().nth(7), Some("-"), "{line}");
     // The log store (supervisor/README.md "Logs"): the card first, only while mounted, then
     // /data with a smaller write budget; camweb's group may read them.
     let log = c.supervisor.log.as_ref().expect("[supervisor.log]");

@@ -189,12 +189,13 @@ start_delay_s = 2
 # netd: hotspot, home Wi-Fi, mDNS. Starts when wifi-driver has finished (the delayed tier).
 # wpa_supplicant and udhcpc run only while a home network is configured (netd/README.md).
 # Network configuration needs CAP_NET_ADMIN; DHCP needs CAP_NET_RAW and port 67
-# needs CAP_NET_BIND_SERVICE. hostapd/wpa_supplicant inherit them as children.
+# needs CAP_NET_BIND_SERVICE. hostapd/wpa_supplicant inherit them as children, and parse radio
+# frames from anyone in range, so not in dtt-ctl: that group may use the recorder's socket
+# (stop recording, delete, format). camweb reaches netd through group netd-ctl (/run/netd, rcS).
 [[service]]
 name = "netd"
 exec = ["/usr/bin/netd", "run", "--socket-mode", "660"]
 user = "netd"
-supplementary_groups = ["dtt-ctl"]
 capabilities = ["CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_NET_BIND_SERVICE"]
 after = ["wifi-driver"]
 critical = true
