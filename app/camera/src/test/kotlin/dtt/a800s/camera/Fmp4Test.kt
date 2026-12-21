@@ -119,6 +119,72 @@ class Fmp4Test {
         assertFalse(a.sameAs(Fmp4.parseInit(init("avc1", avcC(), 1280, 720))))
     }
 
+    /** 2^63 - 8: added to an offset of 8 it is negative. */
+    private val huge = Long.MAX_VALUE - 7
+
+    // Each of these ended the app (gap-live-chain-3): OutOfMemoryError after a second of walking
+    // backwards or adding samples, or an index error nobody caught. The time limit is the check
+    // that nothing loops first.
+    @Test(timeOut = 5_000)
+    fun aBoxSizeThatOverflowsIsRefused() {
+        val t = Fmp4.parseInit(init("avc1", avcC()))
+        val f = cat(box("free"), u32(1), "free".toByteArray(), u64(huge))
+        assertEquals(24, f.size)
+        assertFailsWith<Fmp4.Fmp4Exception> { Fmp4.samples(f, t) }
+        assertFailsWith<Fmp4.Fmp4Exception> { Fmp4.parseInit(f) }
+    }
+
+    @Test(timeOut = 5_000)
+    fun aSampleCountTheFragmentCantHoldIsRefused() {
+        val t = Fmp4.parseInit(init("avc1", avcC()))
+        // No per-sample fields and no default size: nothing else bounds the count.
+        val traf = box("traf", full("tfhd", 0, 0x020000, u32(1)), full("trun", 0, 1, u32(0x7fffffff), u32(60)))
+        val f = cat(box("moof", traf), box("mdat"))
+        assertEquals(60, f.size)
+        assertFailsWith<Fmp4.Fmp4Exception> { Fmp4.samples(f, t) }
+        val negative = cat(box("moof", box("traf", full("tfhd", 0, 0x020000, u32(1)), full("trun", 0, 0, u32(0xffffffffL)))), box("mdat"))
+        assertFailsWith<Fmp4.Fmp4Exception> { Fmp4.samples(negative, t) }
+    }
+
+    @Test(timeOut = 5_000)
+    fun samplesThatAllPointAtTheSameBytesAreRefused() {
+        val t = Fmp4.parseInit(init("avc1", avcC()))
+        val nal = cat(u32(96), ByteArray(96) { 0x41 })
+        fun moof(offset: Long) = box(
+            "moof",
+            box("traf", full("tfhd", 0, 0x020000, u32(1)), *Array(200) { full("trun", 0, 0x000201, u32(1), u32(offset), u32(nal.size.toLong())) }),
+        )
+        assertFailsWith<Fmp4.Fmp4Exception> { Fmp4.samples(cat(moof(moof(0).size + 8L), box("mdat", nal)), t) }
+    }
+
+    @Test(timeOut = 5_000)
+    fun aBaseOffsetOutsideTheFragmentIsRefused() {
+        val t = Fmp4.parseInit(init("avc1", avcC()))
+        for (base in listOf(Long.MAX_VALUE, Long.MAX_VALUE - 4, Long.MIN_VALUE, -1L, 1L shl 40)) for (offset in listOf(0L, 1L, 0xffffffffL)) {
+            val traf = box(
+                "traf",
+                full("tfhd", 0, 0x000001, u32(1), u64(base)),
+                full("trun", 0, 0x000201, u32(1), u32(offset), u32(6)),
+            )
+            assertFailsWith<Fmp4.Fmp4Exception>("base $base offset $offset") { Fmp4.samples(cat(box("moof", traf), box("mdat", ByteArray(6))), t) }
+        }
+    }
+
+    @Test(timeOut = 60_000)
+    fun anyDamagedByteEndsQuicklyInASampleOrAnError() {
+        val i = init("avc1", avcC())
+        val t = Fmp4.parseInit(i)
+        val f = fragment(1, 90_000, true, byteArrayOf(0x65, 1, 2, 3))
+        for (at in f.indices) for (v in listOf(0, 1, 0x7f, 0x80, 0xff)) {
+            val bad = f.copyOf().also { it[at] = v.toByte() }
+            try { Fmp4.samples(bad, t) } catch (_: Fmp4.Fmp4Exception) { }
+        }
+        for (at in i.indices) for (v in listOf(0, 1, 0x7f, 0x80, 0xff)) {
+            val bad = i.copyOf().also { it[at] = v.toByte() }
+            try { Fmp4.parseInit(bad) } catch (_: Fmp4.Fmp4Exception) { }
+        }
+    }
+
     @Test
     fun damagedInputIsAnErrorNotACrash() {
         val i = init("avc1", avcC())

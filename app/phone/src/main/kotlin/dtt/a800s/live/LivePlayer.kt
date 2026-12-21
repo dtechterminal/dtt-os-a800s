@@ -254,7 +254,8 @@ class LivePlayer internal constructor(
             is LiveFrame.Init -> if (format != JPEG) {
                 val t = try {
                     Fmp4.parseInit(f.bytes)
-                } catch (e: Fmp4.Fmp4Exception) {
+                } catch (e: Exception) {
+                    if (e !is Fmp4.Fmp4Exception && e !is IndexOutOfBoundsException) throw e
                     fail("The camera sent a live stream this app can't read (${e.message})")
                     return
                 }
@@ -348,7 +349,9 @@ class LivePlayer internal constructor(
         if (waitingForKey && !key) return
         val got = try {
             Fmp4.samples(bytes, t)
-        } catch (e: Fmp4.Fmp4Exception) {
+        } catch (e: Exception) {
+            // Uncaught here it would end the app: bad bytes cost a wait for the next key frame.
+            if (e !is Fmp4.Fmp4Exception && e !is IndexOutOfBoundsException) throw e
             AppLog.w(TAG, "bad fragment: ${e.message}")
             waitingForKey = true
             return

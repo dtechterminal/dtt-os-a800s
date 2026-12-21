@@ -187,6 +187,48 @@ class Fmp4IndexTest {
         assertContentEquals(plain, pd.readBytes())
     }
 
+    private fun moofOf(vararg traf: ByteArray) = cat(box("moof", box("traf", *traf)), box("mdat", ByteArray(8)))
+    private fun indexOf(vararg parts: ByteArray) = Fmp4Index.index(tmp("d.mp4", cat(init, *parts)))
+
+    // gap-live-chain-3: a clip damaged on the card must be "can't be played", not a crash.
+    @Test(timeOut = 10_000)
+    fun aDamagedMoofIsRefusedQuickly() {
+        val tfhd = full("tfhd", 0, 0x02_0000, u32(1))
+        // The moof ends in an 8-byte tfdt: there is no version byte to read.
+        assertFailsWith<Fmp4Index.Fmp4IndexException> { indexOf(moofOf(tfhd, box("tfdt"))) }
+        // A box size that overflows sent the walk back to the start, for ever.
+        val loop = cat(box("moof", box("free"), u32(1), "free".toByteArray(), u64(Long.MAX_VALUE - 7)), box("mdat", ByteArray(8)))
+        assertEquals(0.0, indexOf(loop).durationS)
+        // A damaged count with nothing per sample: 2^31 rounds of a loop.
+        val trex = full("tfhd", 0, 0x02_0008, u32(1), u32(3000))
+        assertFailsWith<Fmp4Index.Fmp4IndexException> { indexOf(moofOf(trex, full("trun", 0, 0, u32(0x7fffffff)))) }
+    }
+
+    @Test
+    fun samplesWithoutTheirOwnFieldsCountByTheDefaults() {
+        val f = moofOf(full("tfhd", 0, 0x02_0028, u32(1), u32(3000), u32(0x0101_0000)), full("tfdt", 1, 0, u64(0)), full("trun", 0, 0x4, u32(15), u32(0x0200_0000)))
+        val one = indexOf(f).fragments.single()
+        assertEquals(45_000, one.durationTicks)
+        assertTrue(one.key, "by the first sample's own flags")
+    }
+
+    @Test(timeOut = 120_000)
+    fun anyDamagedByteOfAMoofEndsQuicklyInAnIndexOrAnError() {
+        val f = fragment(0, true)
+        val moof = f.size - (15 * 10 + 23 * 4) - 8
+        val dir = Files.createTempDirectory("fmp4ix").toFile()
+        val file = File(dir, "d.mp4")
+        for (at in 0 until minOf(moof, 160)) for (v in listOf(0, 1, 0x7f, 0xff)) {
+            file.writeBytes(cat(init, f.copyOf().also { it[at] = v.toByte() }))
+            try { Fmp4Index.index(file) } catch (_: Fmp4Index.Fmp4IndexException) { }
+        }
+        for (at in init.indices) {
+            file.writeBytes(cat(init.copyOf().also { it[at] = 0xff.toByte() }, f))
+            try { Fmp4Index.index(file) } catch (_: Fmp4Index.Fmp4IndexException) { }
+        }
+        dir.deleteRecursively()
+    }
+
     @Test
     fun notAnMp4IsRefused() {
         assertFailsWith<Fmp4Index.Fmp4IndexException> { Fmp4Index.index(tmp("x.mp4", ByteArray(4096) { 7 })) }
