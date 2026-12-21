@@ -16,7 +16,7 @@ use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found
 use super::store::{self, Prefs};
 use super::{V1, ctx_of, recorder, require_auth, speedcams, watermark};
 use crate::hotspot::HotspotInfo;
-use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, WRITE_TIMEOUT, handle_live};
+use crate::live::{LiveCtl, LiveError, SESSION_LIMIT, StopReason, WRITE_TIMEOUT, handle_live};
 use crate::logx::log;
 use crate::router::{BoxFut, Params, Req};
 use crate::settings::Setting;
@@ -111,40 +111,38 @@ pub fn live(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFut 
         if cam != "front" && cam != "rear" {
             return Err(not_found("camera is front or rear"));
         }
-        let heat_step = {
+        let rear = cam == "rear";
+        let rear_state = |g: &super::Inner| -> Option<String> {
+            g.hub.status.cameras.as_ref()?.rear.as_ref()?.state.clone()
+        };
+        let check = {
             let s = s.clone();
             move || {
                 let g = s.v1.lock();
-                g.hub
-                    .status
-                    .thermal
-                    .as_ref()
-                    .and_then(|t| t.step)
-                    .unwrap_or(0)
+                let hot = g.hub.status.thermal.as_ref().and_then(|t| t.step) >= Some(2);
+                if hot {
+                    Some(StopReason::Heat)
+                // Only `absent`, not every fault: recorderd ends the stream of a camera it
+                // restarts (`no_signal`) itself, and the client may ask again sooner then.
+                } else if rear && rear_state(&g).as_deref() == Some("absent") {
+                    Some(StopReason::CameraLost)
+                } else {
+                    None
+                }
             }
         };
-        if heat_step() >= 2 {
+        if check() == Some(StopReason::Heat) {
             return Err(
                 ApiError::new(503, "heat", "live view is off while the camera is hot")
                     .retry_after(60),
             );
         }
-        let rear_absent = {
-            let g = s.v1.lock();
-            g.hub
-                .status
-                .cameras
-                .as_ref()
-                .and_then(|c| c.rear.as_ref())
-                .and_then(|r| r.state.as_deref())
-                .is_some_and(|st| st != "ok")
-        };
-        if cam == "rear" && rear_absent {
+        if rear && rear_state(&s.v1.lock()).is_some_and(|st| st != "ok") {
             return Err(camera_unavailable("the rear camera is not connected"));
         }
         let ctl = LiveCtl {
             cancel: s.v1.cancel_rx(&auth.kid),
-            heat: Arc::new(move || heat_step() >= 2),
+            check: Arc::new(check),
             limit: SESSION_LIMIT,
             write_timeout: WRITE_TIMEOUT,
         };

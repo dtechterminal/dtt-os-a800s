@@ -193,7 +193,8 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
 * **Recorder:** `rec 0/1`, `capture`, `app 14` (format), `FactoryReset 0`, `rtsp 1/0` on the FIFO.
 * **Live:** live555 RTSP at `rtsp://127.0.0.1/liveRTSP/av0` (front) / `av1` (rear), TCP-interleaved.
   camweb turns the streamer on while someone is watching and off 20 s after the last viewer leaves.
-  v1 stop rules: heat step 2, 5 s without reading, 10-minute sessions, revocation.
+  v1 stop rules: heat step 2, 5 s without reading, 10-minute sessions, revocation, the rear camera
+  gone from the cable (`cameras.rear.state` `absent`).
 * **Files:** `/mnt/mmc/{Normal,Event,Parking,Lapse,Photo}/{Front,Back}`, with low-res previews in
   `.s_Front`. Only these folders and `GPSData*.txt` are reachable (`dtt_core::media`). Files
   modified in the last 90 s are `growing` while recording and cannot be deleted. Downloads: 128 KiB

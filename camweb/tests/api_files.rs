@@ -535,6 +535,53 @@ fn live_view_v1() {
     assert_eq!(err4["error"]["code"], "revoked");
 }
 
+/// The rear camera is unplugged while it is watched: the recorder goes on with a dark frame at
+/// full rate, so the stream itself never stops. camweb ends it when the status says `absent`;
+/// a channel fault (`no_signal`) and the front camera's stream are left alone.
+#[test]
+fn a_rear_stream_ends_when_the_camera_is_gone() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    let rear = |state: &str| {
+        let doc = json!({"cameras": {"front": {"state": "ok"}, "rear": {"state": state}}});
+        p.client
+            .call_json("POST", &["debug", "state"], &[], Some(&doc))
+            .expect("state");
+    };
+    let (st, _, mut body) = signed_open(&ts, &s, "/api/v1/live/rear", &[]);
+    assert_eq!(st, 200);
+    rear("no_signal");
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(5) {
+        let (k, payload) = live_msg(&mut body).expect("msg");
+        assert_ne!(k, LIVE_ERROR, "{}", String::from_utf8_lossy(&payload));
+    }
+    rear("absent");
+    let t0 = Instant::now();
+    let end = loop {
+        assert!(t0.elapsed() < Duration::from_secs(5), "never ended");
+        let (k, payload) = live_msg(&mut body).expect("msg");
+        if k == LIVE_ERROR {
+            break serde_json::from_slice::<Value>(&payload).expect("json");
+        }
+    };
+    assert_eq!(end["error"]["code"], "camera_unavailable");
+    let r = ts.signed(&s, "GET", "/api/v1/live/rear", None, &[]);
+    assert_eq!(err(&r), (503, "camera_unavailable".into()));
+    // The front camera's stream does not care.
+    let (st, _, mut front) = signed_open(&ts, &s, "/api/v1/live/front", &[]);
+    assert_eq!(st, 200);
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(5) {
+        let (k, payload) = live_msg(&mut front).expect("msg");
+        assert_ne!(k, LIVE_ERROR, "{}", String::from_utf8_lossy(&payload));
+    }
+}
+
 #[test]
 fn mock_recorderd_still_mark_not_event_manifest() {
     if !need_ffmpeg() {

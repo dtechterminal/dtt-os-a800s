@@ -489,7 +489,8 @@ repeat: [kind u8][length u32 big-endian][payload: length bytes]
   - the heat step reaches 2 or higher (`heat`);
   - the client stops reading for 5 s (`slow_client`; no frame is sent if writes are blocked);
   - the stream has run for 10 minutes (`session_limit`). The app may reconnect if the view is still visible;
-  - the client's key is revoked;
+  - the client's key is revoked (`revoked`);
+  - the rear camera is no longer on the cable, so `cameras.rear.state` became `absent` (`camera_unavailable`, rear streams only, within about 4 s; the picture itself goes on as a dark frame at full rate, so a client cannot see it from the frames). A new request then gets 503 `camera_unavailable` until the camera is back. `no_signal` does not end a stream this way: the recorder restarts the camera's channel;
   - the recorder restarts its stream, after which the client reconnects.
 - **Phase 1 behaviour.** In Phase 1 the source is stock RTSP (`rtsp://127.0.0.1/liveRTSP/av0`/`av1`). camweb turns the streamer on for the first viewer and off 20 s after the last one, as it does today.
 - **Client rules (normative).**
