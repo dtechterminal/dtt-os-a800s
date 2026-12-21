@@ -641,8 +641,10 @@ fn verify(v1: &V1, path: &std::path::Path, sha: &str) {
     let (got, head) = match res {
         Ok(x) => x,
         Err(e) => {
+            // The card or its reader failed. Kept, the upload would count as complete: the
+            // client could never send the package again.
             log(&format!("update: {e}"));
-            set_state(v1, "failed", None, Some("no_space"), true);
+            fail(v1, path, "io");
             return;
         }
     };

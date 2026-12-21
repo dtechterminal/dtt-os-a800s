@@ -195,3 +195,60 @@ fn connections_of_one_peer_are_limited() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// The package cannot be read back for its check (here it is deleted while its last bytes come
+/// in; on the camera a card error): it is `failed` with `io` and gone, so the client can send
+/// it again from the start.
+#[test]
+fn a_package_that_cannot_be_read_back_can_be_sent_again() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let pkg = vec![9u8; 200_000];
+    let sha = sha256_hex(&pkg);
+    let path = format!("/api/v1/update/package/{sha}?offset=0&size={}", pkg.len());
+    let signer = ts.signer(&p.kid, p.key);
+    let (h, _) = signed_headers(&signer, "PUT", &path, &pkg);
+    let mut h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    h.push(("Connection", "close"));
+    let line = format!("PUT {path}");
+    let mut s = hold(ts.addr, &line, &h, pkg.len(), &pkg[..1000]);
+    let staged = camweb::device::Device::sd_root(&*ts.mock)
+        .join(".dtt-update")
+        .join(format!("{sha}.pkg"));
+    // The first bytes are in the file: it is open, and deleting its name changes only the check.
+    let t0 = Instant::now();
+    while std::fs::metadata(&staged).map_or(0, |m| m.len()) < 1000 {
+        assert!(t0.elapsed() < Duration::from_secs(5), "never written");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::remove_file(&staged).expect("remove");
+    s.write_all(&pkg[1000..]).expect("rest");
+    let (a, _) = answer(s, Duration::from_secs(10));
+    assert!(a.starts_with("HTTP/1.1 200"), "{a}");
+    let wait = |want: &str| {
+        let t0 = Instant::now();
+        loop {
+            let u = p
+                .client
+                .call_json("GET", &["update"], &[], None)
+                .expect("update");
+            if u["state"] == want {
+                return u;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "{u}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert_eq!(wait("failed")["code"], "io");
+    assert!(
+        p.client
+            .update_upload_progress(&sha)
+            .expect("progress")
+            .is_none()
+    );
+    assert_eq!(put(&ts, &p, &sha, &pkg).status, 200);
+    wait("verified");
+}
