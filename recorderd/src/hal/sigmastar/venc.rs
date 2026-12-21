@@ -18,6 +18,12 @@
 //! A restart ([`crate::hal::EncoderControl::restart`]) destroys the camera's channels and
 //! creates them again: the source finds that out from `poll` or `Query`, gives its descriptor
 //! up and asks for the new channel's every 20 ms.
+//!
+//! "A loss" in the table is the moment a descriptor that had been held was given up, every
+//! time: also when no frame came since the loss before (a channel that came back without a
+//! picture and is restarted again). A descriptor that fails as soon as it is handed out
+//! (within 20 ms) is no new loss, as a `GetFd` that fails is none: a channel that stays
+//! broken is asked at the caller's pace once its second is over.
 
 use std::io;
 use std::os::fd::RawFd;
@@ -41,6 +47,8 @@ const REOPEN_MS: u64 = 20;
 
 /// For how long after a loss the descriptor is asked for every [`REOPEN_MS`]; after that at
 /// the caller's pace (a feed: twice a second), so a channel that stays away costs nothing.
+/// Every descriptor that was held and then lost starts this time again
+/// ([`VencSource::lose`]).
 const REOPEN_FAST: Duration = Duration::from_secs(1);
 
 /// Wake-ups in a row without a frame that are answered at once (the frame may be a moment
@@ -117,7 +125,10 @@ pub struct VencSource {
     ring: RingStat,
     /// Whether this source ever had a descriptor: the next one is a reopen.
     opened: bool,
-    /// Since when the descriptor is lost; cleared by the next frame.
+    /// Since when the descriptor it has now is held.
+    held_since: Option<Instant>,
+    /// When a descriptor that had been held was last given up ([`VencSource::lose`]);
+    /// cleared by the next frame.
     lost: Option<Instant>,
     /// Wake-ups in a row that brought no frame.
     empty: u32,
@@ -149,6 +160,7 @@ impl VencSource {
             },
             info,
             opened: false,
+            held_since: None,
             lost: None,
             empty: 0,
             last: None,
@@ -167,6 +179,7 @@ impl VencSource {
             let fd = unsafe { (self.calls.get_fd)(self.chn) };
             if fd >= 0 {
                 self.fd = Some(fd);
+                self.held_since = Some(Instant::now());
                 if std::mem::replace(&mut self.opened, true) {
                     self.ring.reopens = self.ring.reopens.wrapping_add(1);
                 }
@@ -176,6 +189,7 @@ impl VencSource {
     }
 
     fn close(&mut self) {
+        self.held_since = None;
         if self.fd.take().is_some() {
             // SAFETY: closes the descriptor obtained from GetFd.
             unsafe { (self.calls.close_fd)(self.chn) };
@@ -183,9 +197,26 @@ impl VencSource {
     }
 
     /// Gives the descriptor up: the next read asks for the channel's current one.
+    ///
+    /// The loss is timed from now if the descriptor had been held for a while: a restart
+    /// took the channel away, and the new channel's descriptor is asked for in the fast
+    /// steps, also when no frame came since the loss before. (That time used to be kept
+    /// until a frame came, so a second restart of a camera that gave no picture in between
+    /// was only looked for twice a second, and the new channel's first frames could be left
+    /// out by the encoder.) A descriptor that failed within [`REOPEN_MS`] of being handed
+    /// out belongs to the loss before it and leaves that one's time as it is, as a `GetFd`
+    /// that fails does.
     fn lose(&mut self) {
+        let now = Instant::now();
+        let held = self
+            .held_since
+            .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(REOPEN_MS));
         self.close();
-        self.lost.get_or_insert_with(Instant::now);
+        if held {
+            self.lost = Some(now);
+        } else {
+            self.lost.get_or_insert(now);
+        }
     }
 
     /// How long to wait before the descriptor is asked for again, of the `ms` the caller
@@ -763,6 +794,60 @@ mod tests {
             "{:?}",
             t.elapsed()
         );
+    }
+
+    /// Two restarts with no frame between them: the channel came back from the first
+    /// without a picture, and more than a second later it is restarted again. The second
+    /// loss is a loss of its own: the new channel's descriptor is found within the 20 ms
+    /// steps, as after the first. (The time of the first loss used to be kept until a frame
+    /// came, and the second restart was looked for every 500 ms.)
+    #[test]
+    fn a_second_restart_without_a_frame_in_between_is_read_again_within_the_fast_steps() {
+        const CHN: u32 = 908;
+        let first = readable();
+        chan(CHN, |c| {
+            c.fd = Some(first.0.as_raw_fd());
+            c.frames = [frame(1000, 1, 24)].into();
+        });
+        let mut src = source(CHN);
+        assert_eq!(src.next_au().unwrap().expect("a frame").pts_us, 1000);
+        // The first restart: the descriptor hangs up. The new channel is there, but silent:
+        // its descriptor is held and every poll on it times out.
+        let gone = hung_up();
+        let (quiet, quiet_end) = std::io::pipe().unwrap();
+        src.fd = Some(gone.as_raw_fd());
+        chan(CHN, |c| c.fd = Some(quiet.as_raw_fd()));
+        let t0 = Instant::now();
+        while t0.elapsed() < REOPEN_FAST + Duration::from_millis(100) {
+            assert!(src.read(50).unwrap().is_none());
+        }
+        assert!(src.fd.is_some(), "the silent channel's descriptor is held");
+        assert!(src.lost.is_some(), "no frame came since the first loss");
+        assert_eq!(src.ring().unwrap().reopens, 1);
+        // The second restart: that descriptor hangs up too, and there is none to get until
+        // the channel is created again, 200 ms later.
+        chan(CHN, |c| c.fd = None);
+        drop(quiet_end);
+        let new = readable();
+        let new_fd = new.0.as_raw_fd();
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            chan(CHN, |c| {
+                c.fd = Some(new_fd);
+                c.frames = [frame(900_000, 2, 48)].into();
+            });
+        });
+        let t = Instant::now();
+        let au = src.next_au().unwrap().expect("the new channel's frame");
+        let took = t.elapsed();
+        back.join().unwrap();
+        assert_eq!((au.pts_us, au.data.len()), (900_000, 48));
+        assert!(
+            took >= Duration::from_millis(200) && took < Duration::from_millis(400),
+            "{took:?}"
+        );
+        assert_eq!(src.ring().unwrap().reopens, 2);
+        assert!(src.lost.is_none());
     }
 
     /// A restart: the channel goes and comes back 200 ms later. The feed's read finds the

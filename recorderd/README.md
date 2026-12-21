@@ -388,6 +388,12 @@ known; a read that races a restart is one way.
 - **After a restart** the reader finds its descriptor dead, gives it up and asks for the
   new channel's every 20 ms for a second (the 4K ring is estimated to hold 0.4 to 0.7 s
   of the stream, so the 500 ms it waited before could cost frames of the new channel).
+  That second starts again with every descriptor that was held and then lost, also when
+  no frame came since the loss before: until 21 Dec 2026 the time of the first loss was
+  kept until a frame came, so the second restart of a camera that gave no picture in
+  between was looked for every 500 ms. A descriptor that fails within 20 ms of being
+  handed out starts no new second (nor does a failed `MI_VENC_GetFd`): a channel that
+  stays broken is asked twice a second once its second is over.
 
 None of this has run on the camera yet. `--lab-restart-front` and `--lab-restart-rear`
 (below) are how it is checked there.
