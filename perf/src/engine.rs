@@ -387,8 +387,9 @@ impl Engine {
 
     /// Whether the lap session has gone [`LAP_IDLE_S`] without a line crossing, before the
     /// first one or since the last; the caller then stops it. Asked every second with the
-    /// monotonic time, so it also ends a session without GPS. What was driven after the last
-    /// lap is dropped: it is not a lap, and it can be the whole way home.
+    /// monotonic time, so it also ends a session without GPS. The save after the last lap is
+    /// the better one (the drive since has thinned these rows). For when that one failed, what
+    /// was driven after the last lap is dropped: it can be the whole way home.
     pub fn lap_forgotten(&mut self, mono: f64) -> bool {
         let Some(t) = &self.lap else {
             return false;

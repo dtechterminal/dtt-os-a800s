@@ -90,7 +90,7 @@ Which features would need it always on: telemetry sidecars (they cover a clip on
 
 Otherwise the chip stays at 2 Hz.
 
-A lap session that nobody stops does not hold them for ever: 60 minutes without a crossing of the line, before the first one or since the last, end it. Its completed laps are saved as with `lap stop`, without what was driven after the last one.
+A lap session that nobody stops does not hold them for ever: 60 minutes without a crossing of the line, before the first one or since the last, end it. What was saved after its last lap stays exactly as it is, and `performance_result` is sent for it. Only when that save failed are the laps saved at the end, without what was driven after the last one.
 
 **Accelerometer.** It is read at the chip's own output rate, 32 Hz with cardv's configuration, for as long as perfd runs (also in the 120 s before an idle exit). Each read is due one period after the last one was due, and the loop sleeps until then. Duplicate samples are skipped. perfd never writes a chip register: cardv's G-sensor owns them.
 

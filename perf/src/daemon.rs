@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use dtt_core::events::EventKind;
-use dtt_core::performance::{LapLine, TestSetup, kind};
+use dtt_core::performance::{LapLine, ResultSummary, TestSetup, kind};
 use dtt_core::telemetry::{AccelInfo, Mark};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -204,6 +204,8 @@ pub struct Daemon {
     holds: HashMap<String, Instant>,
     settings: Settings,
     session_id: Option<String>,
+    /// The lap session's last save failed: the card does not have all of its laps.
+    lap_unsaved: bool,
     best_lap: Option<f64>,
     pending_lap: Option<(i64, u32, f64, String, bool)>,
     last_state: Value,
@@ -267,6 +269,10 @@ fn bad(msg: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::nmea::Fix;
+    use dtt_core::media::{Camera, Category};
+
     #[test]
     fn group_lookup() {
         let g = "root:x:0:\ndtt-ctl:x:2001:camweb,netd\nmedia:x:2002:\n";
@@ -298,6 +304,157 @@ mod tests {
         let now = due + ms(500);
         due = super::next_read(due, now, period);
         assert_eq!(due, now + period);
+    }
+
+    /// 2026-12-18T10:00:00Z.
+    const T0: f64 = 1_797_588_000.0;
+
+    /// A daemon with a subscribed client (what it is told stays in `out`) and an open session.
+    fn lap_daemon(tag: &str) -> (Daemon, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("perfd-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut d = Daemon::new(Opts {
+            sd: dir.join("sd"),
+            socket: dir.join("p.sock"),
+            gps_socket: dir.join("none.sock"),
+            recorder_socket: None,
+            accel: false,
+            zone_file: None,
+            clock: Some(Default::default()),
+            settings: None,
+            powerd_socket: None,
+            ..Opts::default()
+        })
+        .unwrap();
+        d.clients.push(Client {
+            stream: UnixStream::pair().unwrap().0,
+            inbuf: Vec::new(),
+            out: Vec::new(),
+            subscribed: true,
+            live: false,
+            dead: false,
+        });
+        let line = r#"line set {"lat":52.0,"lon":13.0,"heading_deg":90.0,"width_m":30.0}"#;
+        assert_eq!(d.command(line)["ok"], true);
+        assert_eq!(d.command("lap start")["ok"], true);
+        (d, dir)
+    }
+
+    /// Minute `m` at 10 Hz with a new clip: over the line, or somewhere else.
+    fn minute(d: &mut Daemon, m: u32, over_line: bool) {
+        for i in 0..600 {
+            let s = f64::from(m * 60) + f64::from(i) * 0.1;
+            let t = T0 + s;
+            let ms = (t * 1000.0).round() as i64;
+            d.opts.clock.as_ref().unwrap().store(ms, Ordering::Relaxed);
+            if i == 0 {
+                let l = engine::fmt_local(T0 as i64 + i64::from(m) * 60).replace(['-', ':'], "");
+                let name = format!("NO{}-{:06}F.mp4", l.replace('T', "-"), m + 1);
+                let sc = d.sidecars.as_mut().unwrap();
+                sc.on_file(Category::Normal, Camera::Front, &name, ms, 10.0);
+            }
+            let f = Fix {
+                t_ms: ms,
+                dated: true,
+                valid: true,
+                lat: Some(52.0),
+                lon: Some(if over_line {
+                    13.0 + (f64::from(i) - 299.5) * 1.5e-5
+                } else {
+                    13.1
+                }),
+                speed_mps: 10.0,
+                heading_deg: Some(90.0),
+                satellites: Some(12),
+                hdop: Some(0.7),
+                fix_type: Some(3),
+                ..Fix::default()
+            };
+            let outs = d.engine.on_fix(&f, s, Some(ms));
+            d.handle(outs);
+            d.end_forgotten_lap(s);
+        }
+    }
+
+    fn results_told(d: &Daemon) -> Vec<Value> {
+        String::from_utf8_lossy(&d.clients[0].out)
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|v| v["type"] == "event")
+            .collect()
+    }
+
+    /// Eight laps at 10 Hz, then an hour of driving on: the end of the session changes nothing
+    /// in what was saved after the last lap (all fixes, quality, clips), and tells the clients.
+    #[test]
+    fn a_forgotten_session_keeps_its_last_save() {
+        let (mut d, dir) = lap_daemon("forgotten");
+        for m in 0..9 {
+            minute(&mut d, m, true);
+        }
+        let id = d.session_id.clone().unwrap();
+        let read = |ext| std::fs::read(d.store.dir().join(format!("{id}.{ext}"))).unwrap();
+        let before = (read("json"), read("rows.csv"));
+        let (r, _, rows) = d.store.load(&id).unwrap();
+        assert_eq!(r.laps_list.len(), 8);
+        assert!(rows.len() > 4800, "{}", rows.len());
+        assert_eq!(
+            (r.summary.quality.as_str(), r.summary.rate_hz),
+            ("good", 10.0)
+        );
+        assert_eq!(r.summary.clips.len(), 9);
+        assert!(results_told(&d).is_empty());
+        for m in 9..70 {
+            minute(&mut d, m, false);
+        }
+        assert!(!d.engine.wants_sensors(), "never ended");
+        assert_eq!(d.session_id, None);
+        let (r, _, rows_after) = d.store.load(&id).unwrap();
+        assert_eq!(rows_after.len(), rows.len());
+        assert_eq!(
+            (r.summary.quality.as_str(), r.summary.rate_hz),
+            ("good", 10.0)
+        );
+        let read = |ext| std::fs::read(d.store.dir().join(format!("{id}.{ext}"))).unwrap();
+        assert!(before == (read("json"), read("rows.csv")), "saved again");
+        let ev = results_told(&d);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0]["data"]["result_id"], id.as_str());
+        assert_eq!(ev[0]["data"]["quality"], "good");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The card refused the save after the last lap: the laps are saved at the end after all.
+    /// A session deleted while it was open does not come back.
+    #[test]
+    fn a_forgotten_session_is_saved_when_its_last_save_failed() {
+        let (mut d, dir) = lap_daemon("unsaved");
+        let results = d.store.dir().to_path_buf();
+        std::fs::create_dir_all(results.parent().unwrap()).unwrap();
+        std::fs::write(&results, b"in the way").unwrap();
+        for m in 0..3 {
+            minute(&mut d, m, true);
+        }
+        let id = d.session_id.clone().unwrap();
+        assert!(d.lap_unsaved);
+        std::fs::remove_file(&results).unwrap();
+        d.end_forgotten_lap(1e5);
+        let (r, _, _) = d.store.load(&id).unwrap();
+        assert_eq!(r.laps_list.len(), 2);
+        assert_eq!(results_told(&d).len(), 1);
+
+        assert_eq!(d.command("lap start")["ok"], true);
+        for m in 10..13 {
+            minute(&mut d, m, true);
+        }
+        let id = d.session_id.clone().unwrap();
+        assert_eq!(d.command(&format!("delete {id}"))["ok"], true);
+        d.end_forgotten_lap(2e5);
+        assert!(!d.engine.wants_sensors());
+        assert!(d.store.load(&id).is_err());
+        assert_eq!(results_told(&d).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -381,6 +538,7 @@ impl Daemon {
             holds: HashMap::new(),
             settings,
             session_id: None,
+            lap_unsaved: false,
             best_lap: None,
             pending_lap: None,
             last_state: Value::Null,
@@ -596,7 +754,43 @@ impl Daemon {
     fn end_session(&mut self) -> Option<String> {
         let id = self.engine.lap_stop().map(|s| self.save(s));
         self.session_id = None;
+        self.lap_unsaved = false;
         id
+    }
+
+    /// Ends the lap session when it was forgotten ([`Engine::lap_forgotten`]). The save after
+    /// its last lap stays as it is: since then the drive on has thinned the laps' own fixes and
+    /// pushed their clips out of the tracker, so saving again would replace it with less. Only
+    /// when that save failed is it made up for now.
+    fn end_forgotten_lap(&mut self, mono: f64) {
+        if !self.engine.lap_forgotten(mono) {
+            return;
+        }
+        eprintln!("perfd: lap session ended: the line was not crossed for an hour");
+        if self.lap_unsaved {
+            self.end_session();
+            return;
+        }
+        self.engine.lap_stop();
+        // Gone from the card when it was deleted meanwhile: then there is nothing to tell.
+        if let Some(id) = self.session_id.take()
+            && let Ok(sm) = self.store.summary(&id)
+        {
+            self.announce(&sm);
+        }
+    }
+
+    /// Tells the clients about a finished result. The section (with `last_result_id`) goes out
+    /// first, so a client acting on the event sees it already.
+    fn announce(&mut self, sm: &ResultSummary) {
+        self.publish_state(false);
+        let ev = EventKind::PerformanceResult {
+            result_id: sm.id.clone(),
+            result_kind: sm.kind.clone(),
+            time_s: sm.time_s,
+            quality: sm.quality.clone(),
+        };
+        self.broadcast(&json!({"type": "event", "data": ev}), false);
     }
 
     /// Handles one command line; the reply.
@@ -814,23 +1008,18 @@ impl Daemon {
             let to = s.rows.last().map_or(s.t0, |r| r.t);
             s.detail.summary.clips = sc.ranges(from, to, s.t0, off, self.local_now_ms());
         }
-        if let Err(e) = self.store.save(&s.detail, s.t0, &s.rows) {
+        let r = self.store.save(&s.detail, s.t0, &s.rows);
+        if s.detail.summary.kind == kind::LAP {
+            self.lap_unsaved = r.is_err();
+        }
+        if let Err(e) = r {
             eprintln!("perfd: save {id}: {e}");
             return id;
         }
         self.engine.set_last_result(id.clone());
         let sm = &s.detail.summary;
-        let ev = EventKind::PerformanceResult {
-            result_id: id.clone(),
-            result_kind: sm.kind.clone(),
-            time_s: sm.time_s,
-            quality: sm.quality.clone(),
-        };
         if !s.session_open {
-            // The section (with `last_result_id`) goes out first, so a client acting on the
-            // event sees it already.
-            self.publish_state(false);
-            self.broadcast(&json!({"type": "event", "data": ev}), false);
+            self.announce(sm);
         }
         if sm.kind != kind::LAP {
             let label = sm.test.as_ref().map(TestSetup::label);
@@ -1149,10 +1338,7 @@ impl Daemon {
         if self.last_line.is_some_and(|t| t.elapsed() > GPS_LOST) {
             self.engine.gps_lost();
         }
-        if self.engine.lap_forgotten(self.mono()) {
-            eprintln!("perfd: lap session ended: the line was not crossed for an hour");
-            self.end_session();
-        }
+        self.end_forgotten_lap(self.mono());
         self.publish_state(false);
     }
 
