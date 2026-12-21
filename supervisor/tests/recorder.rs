@@ -1075,7 +1075,7 @@ fn recorderd_wrapper_takes_the_writer_budget_switch() {
 /// "Cached ring read"): how recorderd copies the encoded frames out of the encoders' rings
 /// goes on as `--venc-read`, so one image can compare the cached read with the direct one.
 /// Only `cached`, `direct` or `verify` gets anywhere; without one recorderd is told nothing
-/// and reads cached.
+/// and reads the direct way.
 #[test]
 fn recorderd_wrapper_takes_the_ring_read_switch() {
     let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");

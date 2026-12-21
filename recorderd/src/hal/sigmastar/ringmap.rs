@@ -129,9 +129,39 @@
 //!   copy's own, a few instructions ahead of it, so inside the guard as well.
 //! - That no kernel code reads the ring through a cached mapping without invalidating
 //!   first. Such code would see its own stale lines without us as well.
-//! - `MI_SYS` serves these calls under one lock with its other calls. A call of another
-//!   thread that sleeps under it would hold a feed's read up; [`MapStats::inv_max_ns`] shows
-//!   it.
+//! - That no call of another thread keeps `MI_SYS`'s lock for longer than the ring has
+//!   room (the next section).
+//!
+//! # The `MI_SYS` lock
+//!
+//! The two invalidates are calls into `MI_SYS`, made with the pack in hand; the direct read
+//! makes none. `mi_sys.ko` serves every call under one mutex: each of its `MI_SYS_IOCTL_*`
+//! handlers takes the same lock and keeps it until the call is done (read from the module
+//! of 2.2.31ww). Who else takes it in a recorder boot:
+//!
+//! - The burn-in for every stamp (`libmi_rgn`: `Mmap`, `FlushInvCache`, `Munmap`), the
+//!   microphone's reads (`libmi_ai`: `ChnOutputPortGetBuf`, `ChnOutputPortPutBuf`), the
+//!   encoder library when it maps a ring, and a bind (`MI_SYS_BindChnPort2`), which edits
+//!   the bind lists. No wait for anything else was found in these.
+//! - An unbind (`MI_SYS_UnBindChnPort`). It waits under the lock until the tasks of the
+//!   port it unbinds are finished: it sleeps 10 ms, looks again, and nothing in the code
+//!   ends that wait. recorderd unbinds when it restarts a camera's chain
+//!   ([`crate::hal::EncoderControl::restart`]: every bind of that camera, and its preview),
+//!   when the panel goes to `sleep` and when it comes back (one unbind and one bind each),
+//!   when a preview is built again after a display stall, and when a stream's frame rate
+//!   changes.
+//!
+//! So while one camera's chain is restarted, a feed of the other camera can wait in
+//! `MI_SYS_FlushInvCache` for as long as an unbind takes, with a pack held, up to twice a
+//! pack. The encoder goes on filling the ring meanwhile, and the 4K ring is estimated to
+//! hold 0.4 to 0.7 s of its stream. A wait longer than that makes the encoder leave frames
+//! out: the feed's `pts.missing`, not a drop of the recorder. How long an unbind keeps the
+//! lock on the camera is not known. A chain that works should finish its tasks within a
+//! frame or two; one that is stuck, which is what a restart is for, may not.
+//! [`MapStats::inv_max_ns`] is the longest call, and RECORDERD-VALIDATION V26 D restarts
+//! each camera and switches the panel while the other camera's feeds are judged. Nothing
+//! here limits the wait. Should D show a long one, the cached read is to be left out while
+//! a restart or a switch is under way, or for a pack whose first invalidate waited.
 //!
 //! # What it costs
 //!
@@ -386,6 +416,10 @@ impl RingMap {
         // (`RingMap::lines`), of which the first `cut.cached` are read. They are the pack's
         // own bytes, which nobody writes before the release (the caller's contract).
         out.extend_from_slice(unsafe { std::slice::from_raw_parts(lines, cut.cached) });
+        // The tests' model of the memory is told of the read here: that it lies between the
+        // two invalidates is rule 3, and no `MI_SYS` call shows where a read was.
+        #[cfg(test)]
+        model::read(lines, cut.cached);
         out.extend_from_slice(&direct[cut.head + cut.cached..]);
         // Rule 3, second call: no line of the pack stays cached past its release.
         if !self.invalidate(lines, cut.lines) && !self.invalidate(lines, cut.lines) {
@@ -619,9 +653,17 @@ pub(super) mod model {
         Munmap(usize, usize),
         /// `MI_SYS_FlushInvCache`: offset, size, whether it worked.
         Flush(usize, usize, bool),
+        /// No call: bytes were copied through the cached mapping (offset, length), noted by
+        /// [`super::RingMap::read`] right after its copy ([`read`]).
+        Read(usize, usize),
         /// Put in by a test (the encoder stand-in's release).
         Mark,
     }
+
+    /// How far past the last byte it reads a copy may load cache lines: the camera's
+    /// `memcpy` asks for lines up to 292 bytes ahead and the core's prefetcher has at most
+    /// three line fills under way (the module docs of [`super`]).
+    const AHEAD: usize = 292 + 3 * LINE;
 
     /// Bytes that begin on a page boundary, as a mapping does.
     struct Pages {
@@ -674,6 +716,13 @@ pub(super) mod model {
         deaf: bool,
         flushes: usize,
         live: Vec<(usize, usize)>,
+        /// Per cache line: loaded through the cached mapping and not dropped since. A read
+        /// loads the lines it touches and those a copy may load ahead of it ([`AHEAD`]);
+        /// only an `MI_SYS_FlushInvCache` that works drops one. A line that is still loaded
+        /// when its pack is released is the stale line rule 3's second call is there for.
+        loaded: Vec<bool>,
+        /// The most lines that were loaded at a release ([`Ram::mark`]).
+        kept: usize,
         log: Vec<Call>,
     }
 
@@ -710,6 +759,8 @@ pub(super) mod model {
                 deaf: false,
                 flushes: 0,
                 live: Vec::new(),
+                loaded: vec![false; len / LINE],
+                kept: 0,
                 log: Vec::new(),
             });
             Self(base)
@@ -762,8 +813,24 @@ pub(super) mod model {
             with(self.0, |m| m.deaf = true);
         }
 
+        /// The encoder stand-in releases a pack: from here on its space may be written
+        /// again. Noted in the calls, and how many lines are loaded at this moment.
         pub fn mark(self) {
-            with(self.0, |m| m.log.push(Call::Mark));
+            with(self.0, |m| {
+                m.kept = m.kept.max(m.loaded.iter().filter(|l| **l).count());
+                m.log.push(Call::Mark);
+            });
+        }
+
+        /// Cache lines loaded through the cached mapping and not dropped since.
+        pub fn loaded(self) -> usize {
+            with(self.0, |m| m.loaded.iter().filter(|l| **l).count())
+        }
+
+        /// The most lines that were loaded at a release ([`Ram::mark`]) so far. Not 0: a
+        /// line stayed cached through us past its pack's release.
+        pub fn kept(self) -> usize {
+            with(self.0, |m| m.kept)
         }
 
         /// The calls so far, taken out.
@@ -855,11 +922,26 @@ pub(super) mod model {
         }
         // Every line the range touches is dropped: the next read of it shows memory.
         let (lo, hi) = (at - at % LINE, (at + size).next_multiple_of(LINE));
-        for i in lo..hi.min(m.ram.len()) {
+        let hi = hi.min(m.ram.len());
+        for i in lo..hi {
             let inverted = m.invert.iter().any(|&(from, to)| (from..to).contains(&i));
             m.seen[i] = if inverted { !m.ram[i] } else { m.ram[i] };
         }
+        m.loaded[lo / LINE..hi / LINE].fill(false);
         0
+    }
+
+    /// [`super::RingMap::read`] copied `len` bytes through the cached mapping at `va`: the
+    /// lines it read, and those a copy may load ahead of it ([`AHEAD`]), are in the cache
+    /// from here on. An address outside the model's memories is not noted.
+    pub fn read(va: *const u8, len: usize) {
+        let mut mems = MEMS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((m, at)) = find(&mut mems, va.cast_mut().cast()) else {
+            return;
+        };
+        m.log.push(Call::Read(at, len));
+        let end = (at + len + AHEAD).min(m.ram.len());
+        m.loaded[at / LINE..end.div_ceil(LINE)].fill(true);
     }
 
     /// The stand-ins.
@@ -951,7 +1033,10 @@ mod tests {
 
     /// The bytes come out right although the cached view starts out stale, the first and
     /// the last bytes come the direct way, and the calls are: map the pack's pages,
-    /// invalidate its whole lines, and invalidate them again after the copy.
+    /// invalidate its whole lines, and invalidate them again after the copy. The copy lies
+    /// between the two (both calls before it would leave every line it loaded in the
+    /// cache), and when the read returns no line is loaded through the mapping any more,
+    /// those a copy loads ahead of itself included.
     #[test]
     fn a_pack_is_read_between_two_invalidates_of_its_whole_lines() {
         let ram = Ram::new(64 * PAGE);
@@ -978,9 +1063,11 @@ mod tests {
             [
                 Call::Mmap(3 * PAGE, 10 * PAGE, true),
                 Call::Flush(lines, cut.lines, true),
+                Call::Read(lines, cut.cached),
                 Call::Flush(lines, cut.lines, true),
             ]
         );
+        assert_eq!(ram.loaded(), 0, "a line stayed cached after the read");
         let s = map.stats();
         assert_eq!(
             (s.cached_bytes, s.fallbacks, s.maps),
@@ -1005,6 +1092,7 @@ mod tests {
                 let frame = pattern(len, pass.wrapping_mul(40).wrapping_add(n));
                 ram.write(at, &frame);
                 assert_eq!(read(&mut map, ram, at, len), frame, "pass {pass} frame {n}");
+                assert_eq!(ram.loaded(), 0, "pass {pass} frame {n}");
                 at += len;
             }
         }
@@ -1030,7 +1118,7 @@ mod tests {
         let calls: Vec<Call> = ram
             .calls()
             .into_iter()
-            .filter(|c| !matches!(c, Call::Flush(..)))
+            .filter(|c| matches!(c, Call::Mmap(..) | Call::Munmap(..)))
             .collect();
         assert_eq!(
             calls,
@@ -1219,6 +1307,7 @@ mod tests {
                 [
                     Call::Mmap(..),
                     Call::Flush(_, _, true),
+                    Call::Read(..),
                     Call::Flush(_, _, false),
                     Call::Flush(_, _, true)
                 ]
@@ -1226,6 +1315,7 @@ mod tests {
             "{calls:?}"
         );
         assert!(map.active());
+        assert_eq!(ram.loaded(), 0, "the second try dropped the lines");
         // Both tries fail.
         ram.fail_flush(&[1, 2]);
         let out = read(&mut map, ram, PAGE, frame.len());
@@ -1236,6 +1326,7 @@ mod tests {
                 calls[..],
                 [
                     Call::Flush(_, _, true),
+                    Call::Read(..),
                     Call::Flush(_, _, false),
                     Call::Flush(_, _, false),
                     Call::Munmap(..)
@@ -1243,6 +1334,8 @@ mod tests {
             ),
             "{calls:?}"
         );
+        // What the read loaded is still in the cache: the reason the source stops here.
+        assert!(ram.loaded() > 0);
         assert!(!map.active());
         assert!(ram.live().is_empty());
         assert_eq!(map.stats().fallbacks, 0);
@@ -1310,6 +1403,8 @@ mod tests {
             assert_eq!(map.active(), !seen, "{name}");
             assert_eq!(ram.live().is_empty(), seen, "{name}");
             assert_eq!(s.fallbacks, 0, "{name}");
+            // The lines are dropped before the comparison, whatever it finds.
+            assert_eq!(ram.loaded(), 0, "{name}");
             let wrong = out.iter().zip(&frame).filter(|(a, b)| a != b).count();
             // What the two lines do not show stays in the output: one byte, in this model.
             assert_eq!(wrong, usize::from(name == "a byte between"), "{name}");
@@ -1351,6 +1446,7 @@ mod tests {
         for n in 1..=7 {
             assert_eq!(read(&mut map, ram, PAGE + 9, frame.len()), frame);
             assert_eq!(map.stats().mismatches, n);
+            assert_eq!(ram.loaded(), 0);
         }
         assert!(map.active(), "a mismatch is reported, not acted on");
     }

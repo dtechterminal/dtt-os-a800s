@@ -723,10 +723,11 @@ mod tests {
 
     /// The cached read through a source: every access unit comes out as the encoder wrote
     /// it, although the cached view of the ring is stale until its lines are dropped; the
-    /// lines of each pack are dropped before the copy and again before the release, and
-    /// only lines that lie wholly inside the pack. A frame that wraps comes as two packs
-    /// and each is read by the same rules. The second lap over the ring reads the new
-    /// bytes, and the window is the ring's by then.
+    /// lines of each pack are dropped before the copy and again after it, before the
+    /// release, and only lines that lie wholly inside the pack. At no release is a line
+    /// still loaded through the mapping. A frame that wraps comes as two packs and each is
+    /// read by the same rules. The second lap over the ring reads the new bytes, and the
+    /// window is the ring's by then.
     #[test]
     fn a_cached_source_reads_every_pack_between_two_invalidates_before_its_release() {
         const CHN: u32 = 911;
@@ -743,6 +744,11 @@ mod tests {
             c.ring_len = RING;
         });
         let mut src = ring_source(CHN, ram, RingRead::Cached);
+        // How the source reads is known before its first read (the feed publishes it when
+        // it starts).
+        let ring = src.ring().unwrap();
+        assert_eq!((ring.read, ring.cached), (RingRead::Cached, true));
+        assert_eq!((ring.capacity_bytes, ring.copied_bytes), (1_036_800, 0));
         let mut cached = 0u64;
         let mut wrapped = 0;
         for (n, (pts, bytes)) in frames.iter().enumerate() {
@@ -753,26 +759,34 @@ mod tests {
             let calls = ram.calls();
             let before = until_release(&calls);
             assert_eq!(calls.len(), before.len() + 1, "nothing after the release");
-            // Per pack: its whole lines dropped, and dropped again. A mapping only before.
-            let flushes: Vec<(usize, usize)> = before
+            // Per pack: its whole lines dropped, the copy, the lines dropped again. A
+            // mapping only before.
+            let steps: Vec<Call> = before
                 .iter()
-                .filter_map(|c| match *c {
-                    Call::Flush(at, len, true) => Some((at, len)),
-                    Call::Mmap(_, _, true) | Call::Munmap(..) => None,
-                    other => panic!("frame {n}: {other:?}"),
-                })
+                .copied()
+                .filter(|c| !matches!(c, Call::Mmap(_, _, true) | Call::Munmap(..)))
                 .collect();
             let mut want = Vec::new();
             for &(at, len) in &pieces {
                 let cut = split(ram.phys(at), len).expect("a pack large enough");
                 assert!(at + cut.head + cut.lines <= at + len);
-                want.extend([(at + cut.head, cut.lines); 2]);
+                let lines = at + cut.head;
+                want.extend([
+                    Call::Flush(lines, cut.lines, true),
+                    Call::Read(lines, cut.cached),
+                    Call::Flush(lines, cut.lines, true),
+                ]);
                 cached += cut.cached as u64;
             }
-            assert_eq!(flushes, want, "frame {n}");
+            assert_eq!(steps, want, "frame {n}");
             wrapped += usize::from(pieces.len() == 2);
         }
         assert_eq!(wrapped, 2, "the frames went round the ring twice");
+        assert_eq!(
+            ram.kept(),
+            0,
+            "a line was still cached when its pack was released"
+        );
         let ring = src.ring().unwrap();
         assert_eq!((ring.read, ring.cached), (RingRead::Cached, true));
         assert_eq!(ring.copied_bytes, 7 * 50_000);

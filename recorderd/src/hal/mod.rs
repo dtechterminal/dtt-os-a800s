@@ -236,11 +236,14 @@ impl RingRead {
         }
     }
 
-    /// What `recorderd run` reads with: what `--venc-read` asked for, and the cached read
-    /// without the option. Unlike the write-back this needs nothing set up by the launcher,
-    /// so a recorderd that is not told takes its own default.
+    /// What `recorderd run` reads with: what `--venc-read` asked for, and the direct read
+    /// without the option. The cached read has not run on the camera, and a stale line in
+    /// it would put wrong bytes into a clip without any error: until its check there has
+    /// passed (RECORDERD-VALIDATION V26) a recorderd that is not told reads as it did
+    /// before, so an image built to judge something else does not record through a read
+    /// nobody has measured. This line is what changes then.
     pub fn for_run(asked: Option<Self>) -> Self {
-        asked.unwrap_or(Self::Cached)
+        asked.unwrap_or(Self::Direct)
     }
 
     /// The name status and the command line use.
@@ -322,7 +325,9 @@ pub trait VideoSource: Send {
     /// ([`crate::runner::RETRY_MS`]), so the call after an error must work like any other.
     fn next_au(&mut self) -> io::Result<Option<AccessUnit>>;
     /// The encoder's ring as the last [`VideoSource::next_au`] found it; `None` where there
-    /// is no ring to look at (the simulation).
+    /// is no ring to look at (the simulation). Before the first call it says what the source
+    /// knows of itself: how it reads the ring ([`RingStat::read`], [`RingStat::cached`]) and
+    /// the ring's size. A feed publishes that when it starts.
     fn ring(&self) -> Option<RingStat> {
         None
     }

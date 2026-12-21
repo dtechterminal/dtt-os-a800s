@@ -182,9 +182,10 @@ echo "recorderd: [$(up) s] recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
 # and after its read. direct: from the mapping the encoder hands out, which is not cached and
 # is read at 30 MB/s; the read of before. verify: cached, and every such byte read again the
 # direct way and compared, for a check on the camera (it costs both copies). Without the key
-# nothing is passed and recorderd takes its own choice, cached. Any other value is said and
-# recorderd's choice stays. A recorderd from before the option (--card-bin) ignores it and
-# reads the direct way.
+# nothing is passed and recorderd takes its own choice, direct: the cached read is asked for
+# here until it has passed on the camera (docs/RECORDERD-VALIDATION.md V26). Any other value
+# is said and recorderd's choice stays. A recorderd from before the option (--card-bin)
+# ignores it and reads the direct way.
 VENC_READ=
 if [ -f "$SWITCH" ]; then
 	VENC_READ=$(sed -n 's/^[ \t]*venc_read[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')

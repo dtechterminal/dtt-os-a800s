@@ -74,6 +74,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/feed_errors.rs` | Feed threads never end on an error of their source (`run_threads`, real time). Streams whose reads fail every few calls, as a failed `MI_VENC_GetStream` does, and a microphone and a G-sensor that fail too, still deliver everything: every error is counted per feed (`pipeline.feed_errors`), the engine's pipeline line names the feeds, the counts and the newest error, the ledger explains every frame, and written equals the frames in the files. A source that only fails is called at most 20 times a second, the engine is told once a second, and its feed thread ends when the queue is gone. |
 | `tests/d18_rear_feed.rs` | D18 on the camera's path: the rear channel dies at 3 s, so every read of it fails. The engine reports the fault once and restarts the channel; the rear's feed thread is still there, delivers again, and the rear records into the next clip set. The failed reads are counted (at most 20 a second) and named in the pipeline line; every file decodes. Before, the first failed read ended the thread and the rear recorded nothing more until the reboot. |
 | `tests/feed_rear_absent.rs` | R20 with R19: a rear camera that is not recorded still reaches the engine (the picture guard counts its bytes), but uses none of the queue budget, makes no other stream drop, and what the queue cannot take of it is not counted as a drop: the ledger counts it as not recorded, never as lost. |
+| `tests/feed_read_mode.rs` | `pipeline.feeds.<stream>.read` from the feed's start ("Cached ring read"). Four sources that deliver nothing (as the rear source does while the rear camera has no channel): right after `start_media_feeds` each stream shows the read its source was asked for (`verify`, `cached`, and `direct` for a source without a ring), whether the cached mapping is there, and the ring's size, with `fed` 0. Before, all four read `direct`, `false` and a ring of 0 bytes until a first access unit or error. |
 | `tests/stamp_speed.rs` | The stamp's speed follows every GPS fix: a fix whose speed reads differently on the stamp goes to the backend between the once-a-second frames, a fix that reads the same does not, nor any while not recording or with the speed off. |
 | `tests/encryption.rs` | S7 prototype: round trip, cut files open to a playable prefix, tampering, reordering and record transplant are detected. |
 
@@ -445,10 +446,10 @@ ordinary memory, took 0.013 %. The memory is slow because of how it is mapped:
 `MI_VENC_GetStream` maps the channel's ring with the cache off, and every pack's address
 points into that mapping.
 
-A feed now reads the middle of every large pack through a second mapping of the same
-memory, with the cache on (`hal/sigmastar/ringmap.rs`; its module text has the reasoning
-in full). A stale cache line would put wrong bytes into a clip without any error, so the
-rules are narrow:
+A feed that is told to (the switch below: it is not the default yet) reads the middle of
+every large pack through a second mapping of the same memory, with the cache on
+(`hal/sigmastar/ringmap.rs`; its module text has the reasoning in full). A stale cache
+line would put wrong bytes into a clip without any error, so the rules are narrow:
 
 - Only cache lines that lie wholly inside the pack are read through the cached mapping.
   The bytes before the first such line (up to 63), the last sixteen whole lines (1024
@@ -509,9 +510,17 @@ check, and `verify` below is made for its first step.
 
 | Line | Effect |
 |---|---|
-| none, or `venc_read=cached` | the cached read; `recorderd run --venc-read cached`, and what `run` does without the option |
-| `venc_read=direct` | every pack from the mapping `MI_VENC_GetStream` hands out, as before this stage; no `MI_SYS` call is made |
+| none, or `venc_read=direct` | every pack from the mapping `MI_VENC_GetStream` hands out, as before this stage; no `MI_SYS` call is made. `recorderd run --venc-read direct`, and what `run` does without the option |
+| `venc_read=cached` | the cached read; `recorderd run --venc-read cached` |
 | `venc_read=verify` | the cached read, and every byte of it read again the direct way and compared; the direct bytes are the ones recorded. It costs both copies: for a check, not for a drive |
+
+The direct read stays the default until the cached one has passed on the camera
+(RECORDERD-VALIDATION V26: A, C against B, and D for the lock). It has not run there; a
+stale line would be wrong bytes in a clip with no error and no counter, since the two
+compared lines of a pack say nothing about the lines between them (only `verify` reads
+those twice); and whether a feed waits long for `MI_SYS`'s lock is not measured (below).
+An image built to judge something else therefore records as before unless the key is in
+`/data/recorder`. The default is one line, `hal::RingRead::for_run`.
 
 The launcher passes the key on as `--venc-read` and says so
 (`recorderd: venc_read=direct: how the encoded frames are copied out of the encoders`); a
@@ -524,16 +533,42 @@ The stills and the bench tools (`hw-test`, `ab-test`) read the direct way.
 
 **Status**, `pipeline.feeds.<stream>.read` (detail): `mode` is what was asked for
 (`cached`, `direct`, `verify`) and `cached` whether the cached mapping is what is read now
-(false when the library has not the three functions, and after the source gave up);
+(false when the library has not the three functions, and after the source gave up). Both,
+and `ring.capacity_bytes`, are there from the moment the feed starts: a stream that has
+delivered nothing yet, or never does (the rear source while the rear camera has no
+channel), shows them too. (Until 21 Dec 2026 the feed published them with its first access
+unit or error, and such a stream read `direct` and `false` in a boot that read cached.)
 `cached_bytes` of `copied_bytes` came through it; `fallbacks`; `inv_ms`, the time in
 `MI_SYS_FlushInvCache`, which is not part of `copy_ms`, and `inv_max_us`, the longest such
-call (`MI_SYS` serves these calls under one lock with its others: a long one would show
-here); `maps`, the mappings made, and `mapped_bytes`, what is mapped now (the ring's size
+call (a long one waited for `MI_SYS`'s lock: below); `maps`, the mappings made, and
+`mapped_bytes`, what is mapped now (the ring's size
 in whole pages once it is known: 4,149,248 for the 4K ring); `mismatches`, the packs whose
 cached bytes were not the direct ones where the two were compared (two lines a pack; with
 `verify` every byte, and its time as `verify_ms`). Anything but 0 there is a fault of the
 cached read; the first five are described in the log. The cost of reading a stream is
 `copy_ms` + `inv_ms`, and the `venc-*` rows of `pipeline.threads`.
+
+**The `MI_SYS` lock.** The two invalidates are calls into `MI_SYS`, made while the pack is
+held; the direct read makes no `MI_SYS` call. `mi_sys.ko` serves every call under one
+mutex: each `MI_SYS_IOCTL_*` handler takes the same lock and keeps it until the call is
+done (read from the module of 2.2.31ww, as is what follows). In most of what else takes it
+in a recorder boot no further wait was found: the burn-in for every stamp, the
+microphone's reads, a bind. An unbind is different: `MI_SYS_UnBindChnPort` waits under the
+lock until the tasks of the port it unbinds are finished, asleep 10 ms at a time, and
+nothing in the code ends that wait. recorderd unbinds when it restarts a camera's chain
+(every bind of that camera, and its preview), when the panel goes to `sleep` and when it
+comes back (one unbind and one bind each), when a preview is built again after a display
+stall, and when a stream's frame rate changes. So while the rear chain is restarted a
+front feed can sit in `MI_SYS_FlushInvCache` with a pack in hand for as long as an unbind
+takes, up to twice a pack, while the encoder goes on filling its ring (an estimated 0.4 to
+0.7 s of the 4K stream). A wait longer than that would make the encoder leave frames out,
+which shows as that stream's `pts.missing` and not as a drop of the recorder. How long an
+unbind keeps the lock on the camera is not known: a chain that works should finish its
+tasks within a frame or two, a stuck one may not. V26 D measures it, on the feeds of the
+camera that is not restarted (`read.inv_max_us`, `ring.max_frames`, `pts.missing`,
+`pts.max_ms`). Nothing in the code limits the wait yet: if D shows a long one, the cached
+read is to be left out while a restart or a switch is under way, or for a pack whose first
+invalidate waited.
 
 ### Incident hashing: the hasher and the journal
 

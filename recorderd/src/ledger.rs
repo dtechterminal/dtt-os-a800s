@@ -857,6 +857,15 @@ impl FeedProbe {
         self.c
     }
 
+    /// What the source knows about its ring before its first read: how it copies out of it
+    /// and the ring's size. The feed publishes it when it starts. Otherwise status would
+    /// name the direct read, and no ring, for a stream until its first access unit or
+    /// error, and for good for one that delivers nothing (a rear camera whose channel is
+    /// not there): in a boot that reads cached that looks like a source that fell back.
+    pub fn source(&self, ring: &RingStat) {
+        self.ring(ring);
+    }
+
     /// One access unit (or audio frame) the feed took. `ring`: what the source knows about
     /// the encoder's ring from this read. `judged`: whether a step in the presentation times
     /// may count as a gap (not for a rear camera that is not recorded: its frames are the
@@ -1390,6 +1399,57 @@ mod tests {
         assert_eq!(
             (&read["verify_ms"], &read["mismatches"]),
             (&json!(3), &json!(4))
+        );
+    }
+
+    /// A feed publishes what its source says of itself when it starts
+    /// ([`FeedProbe::source`]): status names the read that was asked for, whether the
+    /// mapping is there and the ring's size before the stream's first access unit, and for
+    /// a stream that never delivers one. (It said `direct` and `false` until then, in a
+    /// boot that read cached.)
+    #[test]
+    fn a_feed_publishes_its_source_s_read_before_the_first_access_unit() {
+        let c: &'static FeedCounters = Box::leak(Box::default());
+        let probe = FeedProbe {
+            slot: 0,
+            c,
+            clock: None,
+            seq: SeqTrack::default(),
+            pts: PtsSteps::new(25.0),
+            retrying: false,
+        };
+        probe.source(&RingStat {
+            capacity_bytes: 4_147_200,
+            read: RingRead::Verify,
+            cached: true,
+            ..RingStat::default()
+        });
+        let s = c.snapshot().json();
+        assert_eq!(
+            (&s["fed"], &s["errors"], &s["ring"]["capacity_bytes"]),
+            (&json!(0), &json!(0), &json!(4_147_200))
+        );
+        assert_eq!(
+            s["read"],
+            json!({
+                "copied_bytes": 0, "copy_ms": 0, "scan_ms": 0, "copy_mb_s": 0.0,
+                "mode": "verify", "cached": true, "cached_bytes": 0, "fallbacks": 0,
+                "inv_ms": 0, "inv_max_us": 0, "maps": 0, "mapped_bytes": 0,
+                "mismatches": 0, "verify_ms": 0,
+            })
+        );
+        // Nothing was read: the frame numbers are not judged yet, and no step was seen.
+        assert_eq!((&s["seq"], &s["pts"]["steps"]), (&Value::Null, &json!(0)));
+        // A source told to read cached whose library has not the three functions.
+        probe.source(&RingStat {
+            read: RingRead::Cached,
+            cached: false,
+            ..RingStat::default()
+        });
+        let read = c.snapshot().json()["read"].clone();
+        assert_eq!(
+            (&read["mode"], &read["cached"]),
+            (&json!("cached"), &json!(false))
         );
     }
 

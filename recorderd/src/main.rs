@@ -106,9 +106,9 @@ impl Args {
     }
 
     /// `--venc-read cached|direct|verify`: how the feeds copy out of the encoders' rings
-    /// (README "Cached ring read"). `None` without the option (`run` then reads cached:
-    /// [`recorderd::hal::RingRead::for_run`]); any other value is an error, so a comparison
-    /// run cannot record with a read it did not ask for.
+    /// (README "Cached ring read"). `None` without the option (`run` then reads the direct
+    /// way: [`recorderd::hal::RingRead::for_run`]); any other value is an error, so a
+    /// comparison run cannot record with a read it did not ask for.
     #[cfg(any(test, feature = "sigmastar"))]
     fn venc_read(&self) -> std::io::Result<Option<recorderd::hal::RingRead>> {
         let bad = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
@@ -774,8 +774,8 @@ mod camera {
             writer_bytes >> 20
         );
         // How the feeds copy out of the encoders' rings (README "Cached ring read"). Read
-        // before the bring-up too. Without the option the cached read: it needs nothing
-        // set up outside recorderd.
+        // before the bring-up too. Without the option the direct read, as before the
+        // option existed: the cached read is asked for until it has passed on the camera.
         let asked_read = a.venc_read()?;
         let venc_read = recorderd::hal::RingRead::for_run(asked_read);
         eprintln!(
@@ -1243,15 +1243,16 @@ mod tests {
         }
     }
 
-    /// `--venc-read` takes `cached`, `direct` or `verify`. Without it `run` reads cached.
-    /// Anything else is an error and starts nothing, so a comparison on the camera never
-    /// measures a read it did not ask for.
+    /// `--venc-read` takes `cached`, `direct` or `verify`. Without it `run` reads the direct
+    /// way: the cached read is not the default before it has passed on the camera
+    /// (RECORDERD-VALIDATION V26). Anything else is an error and starts nothing, so a
+    /// comparison on the camera never measures a read it did not ask for.
     #[test]
     fn the_ring_read_option_takes_three_values_and_refuses_the_rest() {
         use recorderd::hal::RingRead;
         let none = args(&["run", "--sd", "/mnt/mmc"]);
         assert_eq!(none.venc_read().unwrap(), None);
-        assert_eq!(RingRead::for_run(None), RingRead::Cached);
+        assert_eq!(RingRead::for_run(None), RingRead::Direct);
         for (value, read) in [
             ("cached", RingRead::Cached),
             ("direct", RingRead::Direct),

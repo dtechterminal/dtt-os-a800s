@@ -544,6 +544,12 @@ pub fn start_media_feeds(
         let info = v.info();
         let rear = info.stream.camera == Camera::Rear;
         let probe = FeedProbe::new(slot(info.stream), info.fps, clock());
+        // How the source reads its ring is known now, and status says so from here on: not
+        // only once the stream's first access unit has come, which a rear camera without a
+        // channel never delivers.
+        if let Some(ring) = v.ring() {
+            probe.source(&ring);
+        }
         let mut live = live.and_then(|hub| LiveFeed::for_stream(hub, &info, &streams));
         media_feed(feed_name(info.stream), tx.clone(), probe, move |p| {
             match v.next_au() {
