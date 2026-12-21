@@ -56,9 +56,10 @@ class UpdatesFlowTest {
         override fun canInstall() = allowed
         override fun foreground() = onScreen
         override fun install(apk: File, release: AppRelease) { installed += release.packageName to apk.length() }
-        /** A PackageInstaller session of ours is at work. */
-        var session = false
-        override fun installing(packageName: String) = session
+        /** PackageInstaller's sessions of ours. */
+        val sessions = mutableListOf<InstallSession>()
+        override fun installSessions(packageName: String) = sessions.toList()
+        override fun abandonSession(id: Int) { sessions.removeAll { it.id == id } }
     }
 
     private inner class Rig(
@@ -420,18 +421,43 @@ class UpdatesFlowTest {
         val first = Rig(this, withApk = true, withPkg = false)
         first.updates.run(CheckPolicy.Trigger.SCHEDULED)
         assertEquals(AppJob.Stage.INSTALLING, first.store.load().apps.single().stage)
-        // The next process, while Android still installs the committed session: left alone.
-        val busy = Rig(this, withApk = true, withPkg = false, store = first.store, dir = first.dir)
-        busy.app.session = true
-        busy.updates.start()
-        assertEquals(AppJob.Stage.INSTALLING, busy.updates.record.value.apps.single().stage)
-        // Without a session at work no outcome will ever come.
+        // Killed while it copied the APK: no outcome will ever come, although Android keeps the
+        // session it had open active until the phone restarts.
         val next = Rig(this, withApk = true, withPkg = false, store = first.store, dir = first.dir)
+        next.app.sessions += InstallSession(7, sealed = false, active = true)
         next.updates.start()
         assertEquals(AppJob.Stage.READY, next.updates.record.value.apps.single().stage)
+        assertTrue(next.app.sessions.isEmpty(), "the session cut off is abandoned")
         next.updates.installApps()
         runCurrent()
         assertEquals(1, next.app.installed.size)
+    }
+
+    @Test
+    fun aCommittedInstallOutlivesTheProcess() = runTest {
+        // Nothing committed: ready. Being installed: left alone. Waiting for the user: Install
+        // asks again. The session cut off beside it goes each time.
+        val cutOff = InstallSession(7, sealed = false, active = true)
+        for ((session, want) in listOf(
+            null to AppJob.Stage.READY,
+            InstallSession(8, sealed = true, active = true) to AppJob.Stage.INSTALLING,
+            InstallSession(8, sealed = true, active = false) to AppJob.Stage.NEEDS_USER,
+        )) {
+            val first = Rig(this, withApk = true, withPkg = false)
+            first.updates.run(CheckPolicy.Trigger.SCHEDULED)
+            val next = Rig(this, withApk = true, withPkg = false, store = first.store, dir = first.dir)
+            next.app.sessions += listOfNotNull(cutOff, session)
+            next.updates.start()
+            assertEquals(want, next.updates.record.value.apps.single().stage)
+            assertEquals(listOfNotNull(session), next.app.sessions, "a committed session is kept")
+            if (want != AppJob.Stage.NEEDS_USER) continue
+            // The broadcast that started this process still shows Android's question.
+            next.updates.onAppInstallResult("dtt.a800s", AppInstallResult.NeedsUser(null))
+            assertNotNull(next.notifier.app)
+            next.updates.installApps()
+            runCurrent()
+            assertEquals(1, next.app.installed.size)
+        }
     }
 
     @Test

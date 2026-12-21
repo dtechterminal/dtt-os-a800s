@@ -796,8 +796,8 @@ version; the live package's session result posts "A800S live updated to x". A ca
 confirmation leaves the update ready. While Android's question waits, later checks leave its
 notification up and do not ask again; if it was swiped away, **Install** starts a new session and
 Android asks again. An install cut off by the end of the process (killed while it copied the APK) is
-ready again at the next start, unless PackageInstaller still has a session of ours at work; sessions
-left over are abandoned.
+ready again at the next start, and its session is abandoned, even though Android still lists it as
+active. A session that was committed is kept: it is being installed, or it waits for the user.
 
 **The camera** (`Updates`, `CameraUpdateRules`, `CameraInstallMachine`). The app remembers the
 camera's `current.version`/`counter` (API §11) from each connection. A package is fetched when

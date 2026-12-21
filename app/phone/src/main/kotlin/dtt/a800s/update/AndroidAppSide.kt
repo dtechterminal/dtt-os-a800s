@@ -96,14 +96,13 @@ class AndroidAppSide(private val context: Context) : AppSide {
         AppLog.i(TAG, "install session $id for ${release.packageName} ${release.versionName}")
     }
 
-    override fun installing(packageName: String): Boolean {
-        val installer = pm.packageInstaller
-        val ours = runCatching { installer.mySessions }.getOrDefault(emptyList()).filter { it.appPackageName == packageName }
-        // A session is active while it is written or installed; one from a dead process stays
-        // listed, but is not.
-        if (ours.any { it.isActive }) return true
-        for (s in ours) runCatching { installer.abandonSession(s.sessionId) }.onFailure { AppLog.w(TAG, "session ${s.sessionId} not abandoned", it) }
-        return false
+    override fun installSessions(packageName: String): List<InstallSession> =
+        runCatching { pm.packageInstaller.mySessions }.getOrDefault(emptyList())
+            .filter { it.appPackageName == packageName }
+            .map { InstallSession(it.sessionId, sealed = it.isSealed, active = it.isActive) }
+
+    override fun abandonSession(id: Int) {
+        runCatching { pm.packageInstaller.abandonSession(id) }.onFailure { AppLog.w(TAG, "session $id not abandoned", it) }
     }
 
     companion object {

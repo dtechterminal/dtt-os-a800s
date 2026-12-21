@@ -43,6 +43,13 @@ sealed interface AppInstallResult {
     data class Failed(val status: Int, val message: String?) : AppInstallResult
 }
 
+/**
+ * A PackageInstaller session of ours. [sealed]: it was committed, so an outcome comes. [active]:
+ * open or being installed. A session whose process died while it was open also stays active,
+ * until the phone restarts. A committed one that waits for the user's OK is not active.
+ */
+data class InstallSession(val id: Int, val sealed: Boolean, val active: Boolean)
+
 /** The Android side of app updates ([AndroidAppSide]); a fake in tests. */
 interface AppSide {
     fun targets(): List<AppTarget>
@@ -56,12 +63,10 @@ interface AppSide {
     fun foreground(): Boolean
     /** Commits [apk] to a PackageInstaller session; the outcome comes to [Updates.onAppInstallResult]. */
     fun install(apk: File, release: AppRelease)
-    /**
-     * True while a PackageInstaller session of ours for [packageName] is at work, so its outcome
-     * still comes. Otherwise nothing is under way, and sessions left over (this process died
-     * while it copied the APK into one) are abandoned.
-     */
-    fun installing(packageName: String): Boolean
+    /** Our PackageInstaller sessions for [packageName] that have not ended. */
+    fun installSessions(packageName: String): List<InstallSession>
+    /** Drops the session [id] and what was copied into it. */
+    fun abandonSession(id: Int)
 }
 
 /** What the user is told outside the app ([UpdateNotifications]). */
@@ -361,12 +366,22 @@ class Updates(
 
     /**
      * At start: INSTALLING is stored before the APK is copied into a session, so a process that
-     * died meanwhile never gets an outcome. Without a session at work the job is ready again;
-     * else it would stay INSTALLING and hold back every later release.
+     * died meanwhile never gets an outcome, and the job would stay INSTALLING and hold back every
+     * later release. Nobody can still be writing a session that was not committed, active or not:
+     * it is abandoned and the job is ready again. A committed one is kept, as its outcome comes:
+     * it is being installed, or Android waits for the user's OK (Install asks again).
      */
     private fun resumeAppInstalls() {
         for (j in _record.value.apps.filter { it.stage == AppJob.Stage.INSTALLING }) {
-            if (!appSide.installing(j.release.packageName)) editApp(j.release.packageName) { it.copy(stage = AppJob.Stage.READY) }
+            val pkg = j.release.packageName
+            val (committed, cutOff) = appSide.installSessions(pkg).partition { it.sealed }
+            cutOff.forEach { appSide.abandonSession(it.id) }
+            val stage = when {
+                committed.any { it.active } -> AppJob.Stage.INSTALLING
+                committed.isNotEmpty() -> AppJob.Stage.NEEDS_USER
+                else -> AppJob.Stage.READY
+            }
+            editApp(pkg) { it.copy(stage = stage) }
         }
     }
 
