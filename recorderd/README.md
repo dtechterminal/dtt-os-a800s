@@ -261,14 +261,17 @@ camera yet: what it costs there is an estimate (roughly 15 to 20 times the Mac's
   0.2–0.3 ms/s from about 60 small `/proc` reads per sample).
 - **Preflight** (`preflight.rs`; detail `pipeline.preflight`). Once at the start, on its
   own thread, what the system is really set to:
-  `recorderd: preflight: card /dev/mmcblk0p1 on /mnt/mmc vfat (rw,noatime,…), cluster 32768 B, first statvfs 3512.4 ms; scheduler mmcblk0 "noop [deadline] cfq"; cpufreq ondemand 400000-1200000 kHz (hardware 400000-1200000, now 1008000); vm dirty_ratio 20 dirty_background_ratio 10 …; schedstat yes; 1000 clock reads 143 us`
+  `recorderd: preflight: card /dev/mmcblk0p1 on /mnt/mmc vfat (rw,noatime,…), cluster 32768 B, statvfs at start 3512.4 ms; scheduler mmcblk0 "noop [deadline] cfq"; cpufreq ondemand 400000-1200000 kHz (hardware 400000-1200000, now 1008000); vm dirty_ratio 20 dirty_background_ratio 10 …; schedstat yes; 1000 clock reads 143 us`
   After the bring-up a second line gives the scheduling class and priority of the kernel
   threads, and the SHA-256 drivers in `/proc/crypto`:
   `recorderd: kthreads: fifo 98: vif0_P0_MAIN, vpe0_P0_MAIN; other nice 0: kworker x2, mmcqd; sha256 in /proc/crypto: sha256-generic (100)`.
   (The values in both examples are made up: they show the format, not the camera.)
   It reads `/proc/mounts`, `/proc/<pid>/stat`, `/proc/crypto`, `/proc/sys/vm` and `/sys`,
-  and calls `statvfs` on the recording folder (the first one after a mount reads the whole
-  FAT, so this one is timed and the engine's comes after it). It opens nothing under
+  and calls `statvfs` on the recording folder and times it (`statvfs at start`, status
+  `card.statvfs_at_start_ms`). The first `statvfs` after a mount reads the whole FAT; this
+  one need not be that first one, since the launcher (`dtt-recorderd`) runs `df /mnt/mmc`
+  in the background before it starts recorderd, so the figure is what recorderd's start
+  waited for the card's free space, whoever asked first. It opens nothing under
   `/proc/mi_modules` and no file on the card, so Format card is not affected.
 
 ### Live view from the feed threads

@@ -6,8 +6,11 @@
 //! I/O scheduler, the CPU clock governor and its limits, the `vm.dirty_*` write-back limits,
 //! the options the card is really mounted with, the FAT cluster size, whether the kernel
 //! keeps `schedstat` (the per-thread CPU figures are 10 ms ticks without it), what 1,000
-//! clock reads cost (a syscall each without a vDSO clock), and how long the first `statvfs`
-//! of the card took (Linux reads the whole FAT for it once per mount).
+//! clock reads cost (a syscall each without a vDSO clock), and how long a `statvfs` of the
+//! card took at the start. Linux reads the whole FAT for the first one after a mount; this
+//! one need not be the first (on the camera the launcher runs `df /mnt/mmc` in the background
+//! before it starts recorderd, so that read is under way or done), so the figure is what
+//! the start waited for the card's free space, whoever asked first.
 //!
 //! Once the pipelines are up a second line, `recorderd: kthreads: …`, gives the scheduling
 //! class and nice value of every kernel thread (the media drivers' and `mmcqd`: what a
@@ -196,8 +199,8 @@ pub struct Facts {
     pub statvfs: Option<(u64, u64, u64)>,
     /// Why the `statvfs` failed.
     pub statvfs_error: Option<String>,
-    /// How long that `statvfs` took, milliseconds.
-    pub statvfs_ms: f64,
+    /// How long that `statvfs`, made at the start, took, milliseconds.
+    pub statvfs_at_start_ms: f64,
     /// Whether the kernel keeps `/proc/<pid>/schedstat`.
     pub schedstat: bool,
     /// What 1,000 reads of the monotonic clock took, microseconds.
@@ -231,12 +234,13 @@ fn or_q<T: ToString>(v: &Option<T>) -> String {
 }
 
 impl Facts {
-    /// Reads everything for the recording folder `sd`. The `statvfs` comes first: it is the
-    /// figure that depends on nobody having asked before.
+    /// Reads everything for the recording folder `sd`. The `statvfs` comes first, so its time
+    /// is the start's own wait for the card (it is not always the first `statvfs` of the
+    /// mount: the module docs).
     pub fn collect(sd: &Path) -> Self {
         let t = Instant::now();
         let space = crate::sys::statvfs_block(sd);
-        let statvfs_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let statvfs_at_start_ms = t.elapsed().as_secs_f64() * 1000.0;
         let mounts = std::fs::read_to_string("/proc/mounts")
             .map(|m| parse_mounts(&m))
             .unwrap_or_default();
@@ -261,7 +265,7 @@ impl Facts {
             vm: VM.map(|k| num(format!("/proc/sys/vm/{k}"))),
             statvfs_error: space.as_ref().err().map(ToString::to_string),
             statvfs: space.ok().map(|(total, free, block)| (block, total, free)),
-            statvfs_ms,
+            statvfs_at_start_ms,
             schedstat: Path::new("/proc/self/schedstat").exists(),
             clock_1000_us,
         }
@@ -291,8 +295,8 @@ impl Facts {
             .map(|(k, v)| format!("{k} {}", or_q(v)))
             .collect();
         format!(
-            "preflight: card {card}, {space}, first statvfs {:.1} ms; scheduler {} \"{}\"; cpufreq {} {}-{} kHz (hardware {}-{}, now {}); vm {}; schedstat {}; 1000 clock reads {} us",
-            self.statvfs_ms,
+            "preflight: card {card}, {space}, statvfs at start {:.1} ms; scheduler {} \"{}\"; cpufreq {} {}-{} kHz (hardware {}-{}, now {}); vm {}; schedstat {}; 1000 clock reads {} us",
+            self.statvfs_at_start_ms,
             or_q(&self.disk),
             or_q(&self.scheduler),
             or_q(&self.governor),
@@ -329,7 +333,7 @@ impl Facts {
                 "cluster_bytes": self.statvfs.map(|s| s.0),
                 "total_bytes": self.statvfs.map(|s| s.1),
                 "free_bytes": self.statvfs.map(|s| s.2),
-                "first_statvfs_ms": (self.statvfs_ms * 10.0).round() / 10.0,
+                "statvfs_at_start_ms": (self.statvfs_at_start_ms * 10.0).round() / 10.0,
                 "statvfs_error": self.statvfs_error,
             },
             "scheduler": {
@@ -501,17 +505,19 @@ mod tests {
             vm: [Some(20), Some(10), Some(0), Some(0), Some(3000), Some(500)],
             statvfs: Some((32_768, 127_000_000_000, 90_000_000_000)),
             statvfs_error: None,
-            statvfs_ms: 3512.44,
+            statvfs_at_start_ms: 3512.44,
             schedstat: true,
             clock_1000_us: 143,
         };
         assert_eq!(
             f.line(),
-            "preflight: card /dev/mmcblk0p1 on /mnt/mmc vfat (rw,noatime,errors=remount-ro), cluster 32768 B, first statvfs 3512.4 ms; scheduler mmcblk0 \"noop [deadline] cfq\"; cpufreq ondemand 400000-1200000 kHz (hardware 400000-1200000, now 1008000); vm dirty_ratio 20 dirty_background_ratio 10 dirty_bytes 0 dirty_background_bytes 0 dirty_expire_centisecs 3000 dirty_writeback_centisecs 500; schedstat yes; 1000 clock reads 143 us"
+            "preflight: card /dev/mmcblk0p1 on /mnt/mmc vfat (rw,noatime,errors=remount-ro), cluster 32768 B, statvfs at start 3512.4 ms; scheduler mmcblk0 \"noop [deadline] cfq\"; cpufreq ondemand 400000-1200000 kHz (hardware 400000-1200000, now 1008000); vm dirty_ratio 20 dirty_background_ratio 10 dirty_bytes 0 dirty_background_bytes 0 dirty_expire_centisecs 3000 dirty_writeback_centisecs 500; schedstat yes; 1000 clock reads 143 us"
         );
         let j = f.json();
         assert_eq!(j["scheduler"]["active"], "deadline");
         assert_eq!(j["card"]["cluster_bytes"], 32_768);
+        assert_eq!(j["card"]["statvfs_at_start_ms"], 3512.4);
+        assert!(j["card"].get("first_statvfs_ms").is_none());
         assert_eq!(j["card"]["options"], "rw,noatime,errors=remount-ro");
         assert_eq!(j["cpufreq"]["khz"]["scaling_max_freq"], 1_200_000);
         assert_eq!(j["vm"]["dirty_expire_centisecs"], 3000);

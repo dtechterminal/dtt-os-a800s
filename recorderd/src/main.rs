@@ -678,8 +678,19 @@ mod camera {
                 lab_restarts.push((opt, thread, stream, schedule));
             }
         }
+        // Bench only: card stalls on request (README "Card stall on request"). Read here
+        // too: a value that does not parse must end the start before the cameras are up,
+        // not after it, where nothing would stop them again.
+        let lab_stall_at = match a.value("--lab-card-stall") {
+            Some(v) => {
+                let at = recorderd::storage::parse_lab_stalls(&v)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+                Some((v, at))
+            }
+            None => None,
+        };
         // The preflight line (the card's mount and scheduler, the CPU clock, the write-back
-        // limits, the first statvfs), read on its own thread while the cameras come up.
+        // limits, a statvfs at the start), read on its own thread while the cameras come up.
         let mut preflight = recorderd::preflight::Preflight::start(&sd);
         // The sensor mode is fixed at bring-up (`front_mode` applies on restart); everything
         // else the engine pushes live right after opening (EncoderControl::tune).
@@ -810,19 +821,14 @@ mod camera {
             live,
         };
         let mic_ms = t_mic.elapsed().as_millis();
-        // Bench only: card stalls on request (README "Card stall on request"). `on`: when the
-        // socket asks (`lab_card_stall`); `MS@S,…`: also by themselves, S seconds from here.
-        let lab_stall = match a.value("--lab-card-stall") {
-            Some(v) => {
-                let at = recorderd::storage::parse_lab_stalls(&v)
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-                eprintln!(
-                    "recorderd: --lab-card-stall {v}: the card writer stalls on request (bench only)"
-                );
-                Some((Arc::new(recorderd::storage::LabStall::default()), at))
-            }
-            None => None,
-        };
+        // Bench only: card stalls on request (parsed before the bring-up, above). `on`: when
+        // the socket asks (`lab_card_stall`); `MS@S,…`: also by themselves, S seconds from here.
+        let lab_stall = lab_stall_at.map(|(v, at)| {
+            eprintln!(
+                "recorderd: --lab-card-stall {v}: the card writer stalls on request (bench only)"
+            );
+            (Arc::new(recorderd::storage::LabStall::default()), at)
+        });
         let t_open = Instant::now();
         let mut card = CardStorage::new(&sd);
         if let Some(mb) = a.value("--sd-quota-mb").and_then(|s| s.parse::<u64>().ok()) {
@@ -987,6 +993,11 @@ mod camera {
         // times EVERY seconds apart, as the liveness check does after a fault
         // (CAMERA-ISSUES R14: the picture after a restart; that the feed threads read the
         // new channel). Each restart logs how long it took and when frames came again.
+        //
+        // The threads are not joined at the stop, so a restart holds this lock, and the stop
+        // takes it before it stops the backend and never gives it back: no restart runs
+        // while the chains are torn down, and none begins after.
+        let restart_gate = Arc::new(std::sync::Mutex::new(()));
         for (opt, thread, stream, schedule) in lab_restarts {
             eprintln!(
                 "recorderd: {opt}: {} restart(s) of the {} camera, the first in {} s, every {} s (bench only)",
@@ -996,6 +1007,7 @@ mod camera {
                 schedule.every_s
             );
             let mut control = backend.control();
+            let gate = restart_gate.clone();
             std::thread::Builder::new()
                 .name(thread.into())
                 .spawn(move || {
@@ -1004,7 +1016,10 @@ mod camera {
                     recorderd::labrestart::run(
                         opt,
                         schedule,
-                        || control.restart(stream),
+                        || {
+                            let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
+                            control.restart(stream)
+                        },
                         || feed.flow().1,
                         Duration::from_millis(recorderd::labrestart::RESUME_MS),
                         &recorderd::sys::STOP,
@@ -1067,6 +1082,9 @@ mod camera {
             "{}",
             serde_json::to_string_pretty(&report).unwrap_or_default()
         );
+        // A forced restart that is under way ends first, and none begins from here on (the
+        // lock is kept until the process ends).
+        let _no_restart = restart_gate.lock().unwrap_or_else(|e| e.into_inner());
         audio::stop(backend.api());
         backend.stop();
         // Feeder threads still sit in poll on encoder descriptors that are gone; leave now.
