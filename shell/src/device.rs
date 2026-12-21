@@ -205,6 +205,12 @@ impl Drop for FbDisplay {
     }
 }
 
+/// What to convert into the back page: it missed the previous frame's damage too. Mostly the same
+/// widgets change every frame, so the two lists are joined, not converted one after the other.
+fn back_page_damage(damage: &[Rect], prev: &[Rect]) -> Vec<Rect> {
+    crate::widget::merge([damage, prev].concat())
+}
+
 impl Display for FbDisplay {
     fn present(&mut self, scene: &Canvas, damage: &[Rect]) -> io::Result<()> {
         let (fmt, stride) = (self.format, self.stride);
@@ -215,10 +221,8 @@ impl Display for FbDisplay {
             }
             return Ok(());
         }
-        // The back page missed the previous frame's damage too.
         let back = 1 - self.front;
-        let mut all: Vec<Rect> = damage.to_vec();
-        all.extend(self.prev_damage.iter().copied());
+        let all = back_page_damage(damage, &self.prev_damage);
         let p = self.page(back);
         for r in &all {
             fmt.convert(scene, *r, p, stride);
@@ -1019,6 +1023,76 @@ mod tests {
         // id 16, smem_start, 4×u32, 3×u16 + pad, u32, mmio_start, 2×u32, u16 + 2×u16
         let fix = if long == 4 { 68 } else { 80 };
         assert_eq!(std::mem::size_of::<FixInfo>(), fix);
+    }
+
+    /// Counts what [`FbDisplay::present`] would convert.
+    struct Counting {
+        prev: Vec<Rect>,
+        /// Converted, and what two passes over both frames' damage would convert.
+        px: std::rc::Rc<std::cell::Cell<(i64, i64)>>,
+    }
+
+    impl Display for Counting {
+        fn present(&mut self, _: &Canvas, damage: &[Rect]) -> io::Result<()> {
+            let area = |r: &[Rect]| {
+                r.iter()
+                    .map(|r| i64::from(r.w) * i64::from(r.h))
+                    .sum::<i64>()
+            };
+            let all = back_page_damage(damage, &self.prev);
+            for r in damage.iter().chain(&self.prev) {
+                for (x, y) in [(r.x, r.y), (r.right() - 1, r.bottom() - 1)] {
+                    let p = Rect::new(x, y, 1, 1);
+                    assert!(
+                        all.iter().any(|a| a.intersect(&p) == p),
+                        "{r:?} not covered"
+                    );
+                }
+            }
+            let (a, b) = self.px.get();
+            self.px
+                .set((a + area(&all), b + area(damage) + area(&self.prev)));
+            self.prev = damage.to_vec();
+            Ok(())
+        }
+        fn set_power(&mut self, _: bool) -> io::Result<()> {
+            Ok(())
+        }
+        fn set_dim(&mut self, _: bool) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The Speed view with the speed changing every second: the same digits change each time,
+    /// and are converted once per frame, not once per page they were missed on.
+    #[test]
+    fn a_frame_converts_repeated_damage_once() {
+        use crate::sim::{FakeCtl, Fakes};
+        let px = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+        let fakes = std::rc::Rc::new(std::cell::RefCell::new(Fakes::default()));
+        let mut shell = Shell::new(
+            Box::new(Counting {
+                prev: Vec::new(),
+                px: px.clone(),
+            }),
+            Box::new(FakeCtl(fakes)),
+            Settings {
+                driving_view: crate::model::DrivingView::Speed,
+                ..Settings::default()
+            },
+            None,
+        );
+        for s in 0..20u64 {
+            let t = Now {
+                mono_ms: s * 1000,
+                unix_s: 1_797_643_900 + s as i64,
+            };
+            let gps = serde_json::json!({"gps": {"fix": "3d", "speed_mps": 10.0 + s as f64}});
+            shell.on_status(&gps, t);
+            shell.on_timer(t);
+        }
+        let (once, twice) = px.get();
+        assert!(once * 10 <= twice * 6, "{once} px of {twice}");
     }
 
     #[test]
