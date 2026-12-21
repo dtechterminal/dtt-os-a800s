@@ -268,7 +268,7 @@ writes the stock settings store in flash (`nvconf set`, `FactoryReset`) or forma
 | `src/serve_content.rs`, `src/static_files.rs` | file responses with Range/If-Range and the conditional headers; embedded UI |
 | `src/httputil.rs`, `src/sys.rs` | JSON output, query parsing, time and syscalls |
 | `web/` | the UI: sign-in screen, events WebSocket with resume and backoff, live, album, settings, device (time, storage, GPS, Wi-Fi, update, phones and browsers) |
-| `tests/` | `api.rs`, `api_files.rs`, `client_v1.rs`, `pairing_qr.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs`, `held_connections.rs` (bodies and connections that never end) |
+| `tests/` | `api.rs`, `api_files.rs`, `client_v1.rs`, `pairing_qr.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs`, `held_connections.rs` (bodies and connections that never end), `restart.rs` (Restart camera through the supervisor) |
 
 ### HTTP stack and memory
 
