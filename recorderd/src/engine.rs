@@ -485,6 +485,11 @@ enum CardFound {
     },
 }
 
+/// The list of them, which is only ever held to add or take one.
+fn found_on_card(found: &Mutex<Vec<CardFound>>) -> std::sync::MutexGuard<'_, Vec<CardFound>> {
+    found.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A protected clip set on the card, not one of those in memory.
 struct CardSet {
     /// Its name before; `None`: it was protected already.
@@ -786,8 +791,8 @@ pub struct Engine {
     /// The card writer.
     io: Io,
     io_events: mpsc::Receiver<IoEvent>,
-    /// What lookups on the card found (the card writer has the sender).
-    card_found: (mpsc::Sender<CardFound>, mpsc::Receiver<CardFound>),
+    /// What lookups on the card found: the card writer adds, the engine takes.
+    card_found: Arc<Mutex<Vec<CardFound>>>,
     /// Taking a lookup's result queued more for the card ([`Engine::writer_barrier`]).
     card_more: bool,
     /// Where the reply of the command being handled goes, until something takes it to
@@ -947,7 +952,7 @@ fn lock_on_card(
         };
         if from_id.is_some() {
             set.type_code = "EV".to_owned();
-            let mut dirs = BTreeSet::new();
+            let mut moved = Vec::new();
             for f in &s.files {
                 let Some((dir, name)) = f.rsplit_once('/') else {
                     continue;
@@ -958,7 +963,7 @@ fn lock_on_card(
                 if root.join(&to).exists() || !crate::writer::rename_on(w, root, f, &to) {
                     continue;
                 }
-                dirs.extend([&to, f].map(|p| root.join(p).parent().map(Path::to_owned)));
+                moved.push((f.clone(), to.clone()));
                 if let Some(stream) = main_stream(&to) {
                     set.files.push(FileRec {
                         stream,
@@ -968,10 +973,7 @@ fn lock_on_card(
                     });
                 }
             }
-            // `Event` sorts first: the new names before the old ones are gone.
-            for d in dirs.iter().flatten() {
-                crate::sys::sync_dir(d);
-            }
+            sync_folders(root, &moved);
             if set.files.is_empty() {
                 continue;
             }
@@ -983,6 +985,19 @@ fn lock_on_card(
         });
     }
     out
+}
+
+/// Syncs the folders of files renamed on the card (from, to; paths relative to its root), each
+/// once: those with the new names before those the old names went from.
+fn sync_folders(root: &Path, moved: &[(String, String)]) {
+    let mut done = Vec::new();
+    for p in moved.iter().map(|m| &m.1).chain(moved.iter().map(|m| &m.0)) {
+        let dir = p.rsplit_once('/').map_or("", |x| x.0);
+        if !done.contains(&dir) {
+            done.push(dir);
+            crate::sys::sync_dir(&root.join(dir));
+        }
+    }
 }
 
 /// The stream of a full-resolution clip, by its path on the card.
@@ -1224,7 +1239,7 @@ impl Engine {
             prompter: None,
             io,
             io_events,
-            card_found: mpsc::channel(),
+            card_found: Arc::default(),
             card_more: false,
             reply: None,
             write_gates: HashMap::new(),
@@ -1475,8 +1490,16 @@ impl Engine {
 
     /// Takes what lookups on the card found ([`Engine::look_on_card`]).
     fn poll_card(&mut self) {
-        while let Ok(f) = self.card_found.1.try_recv() {
-            match f {
+        // One at a time, the lock not held: without the writer's thread handling one adds more.
+        loop {
+            let next = {
+                let mut found = found_on_card(&self.card_found);
+                if found.is_empty() {
+                    return;
+                }
+                found.remove(0)
+            };
+            match next {
                 CardFound::Locked { moment, sets } => self.locked_on_card(moment, sets),
                 CardFound::Spans {
                     set,
@@ -3357,10 +3380,10 @@ impl Engine {
         let offset = self.persist.utc_offset_s;
         let local = (from.saturating_add(offset), to.saturating_add(offset));
         let clip_s = i64::from(self.settings.clip_length_s);
-        let (root, found) = (self.cfg.sd_root.clone(), self.card_found.0.clone());
+        let (root, found) = (self.cfg.sd_root.clone(), self.card_found.clone());
         self.io.run("find clips", move |w| {
             let sets = lock_on_card(w, &root, local, (clip_s, offset), &known);
-            let _ = found.send(CardFound::Locked { moment, sets });
+            found_on_card(&found).push(CardFound::Locked { moment, sets });
         });
         // Without the writer's thread the answer is there already.
         self.poll_card();
@@ -3388,14 +3411,14 @@ impl Engine {
             }));
             // One clip at a time, so that the recording's writes go between.
             for f in &c.set.files {
-                let (root, found) = (self.cfg.sd_root.clone(), self.card_found.0.clone());
+                let (root, found) = (self.cfg.sd_root.clone(), self.card_found.clone());
                 let (set, f, started_s) = (c.set.clone(), f.clone(), c.started_s);
                 self.card_more = true;
                 self.io.run("read clip", move |_| {
                     if let Ok((spans, last_s)) = closed_spans(&root.join(&f.rel))
                         && !spans.is_empty()
                     {
-                        let _ = found.send(CardFound::Spans {
+                        found_on_card(&found).push(CardFound::Spans {
                             set,
                             stream: f.stream,
                             rel: f.rel,
@@ -4756,7 +4779,7 @@ impl Engine {
                 }
             }
             let mut ok_all = true;
-            let mut dirs = BTreeSet::new();
+            let mut renamed = Vec::new();
             for f in &set.files {
                 let (cat_dir, name) = f.rsplit_once('/').expect("path");
                 let dir = cat_dir.split_once('/').map_or("", |x| x.1);
@@ -4775,8 +4798,6 @@ impl Engine {
                 if let Ok(f) = std::fs::File::open(root.join(&to)) {
                     let _ = f.sync_all();
                 }
-                dirs.insert(root.join(&to).parent().expect("parent").to_owned());
-                dirs.insert(root.join(cat_dir));
                 for w in self.writers.values_mut() {
                     if let Some(cw) = &mut w.cw
                         && cw.rel == *f
@@ -4785,11 +4806,9 @@ impl Engine {
                         cw.abs = root.join(&to);
                     }
                 }
+                renamed.push((f.clone(), to));
             }
-            // The new names before the old ones go: `Normal` sorts after `Event`.
-            for d in dirs.iter().rev() {
-                crate::sys::sync_dir(d);
-            }
+            sync_folders(&root, &renamed);
             let new_id = format!("Normal/{new_base}");
             // In-memory set: back to Normal, and its windows no longer protect new sets.
             if let Some(s) = self.sets.iter_mut().find(|s| s.id() == id) {
