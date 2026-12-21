@@ -106,6 +106,10 @@ const RECENT_ROWS: usize = 3500;
 /// halves the kept rate, so a long session at 20 Hz ends up at the 10 Hz density).
 const SESSION_ROWS: usize = 18_000;
 
+/// A lap session in which the line has not been crossed for this long has been forgotten: longer
+/// than any lap or pit stop, and short enough to bound the lap's tables (36,000 fixes at 10 Hz).
+const LAP_IDLE_S: f64 = 3600.0;
+
 /// The GPS speed's standard deviation factor for a fix `dt` after the one before: √(0.1 / dt)
 /// below 100 ms, so the information a second stays that of 10 Hz; 1 otherwise.
 pub fn fast_fix_scale(dt: Option<f64>) -> f64 {
@@ -175,6 +179,8 @@ pub struct Engine {
     session: Vec<Row>,
     session_stride: usize,
     session_skip: usize,
+    /// The latest line crossing [`Engine::lap_forgotten`] saw and the monotonic time it did.
+    lap_seen: Option<(Option<f64>, f64)>,
     recent: VecDeque<Row>,
     local_offs: VecDeque<i64>,
     fusion: Fusion,
@@ -213,6 +219,7 @@ impl Engine {
             session: Vec::new(),
             session_stride: 1,
             session_skip: 0,
+            lap_seen: None,
             recent: VecDeque::new(),
             local_offs: VecDeque::new(),
             fusion: Fusion::new(),
@@ -374,7 +381,33 @@ impl Engine {
         self.session.clear();
         self.session_stride = 1;
         self.session_skip = 0;
+        self.lap_seen = None;
         Ok(())
+    }
+
+    /// Whether the lap session has gone [`LAP_IDLE_S`] without a line crossing, before the
+    /// first one or since the last; the caller then stops it. Asked every second with the
+    /// monotonic time, so it also ends a session without GPS. What was driven after the last
+    /// lap is dropped: it is not a lap, and it can be the whole way home.
+    pub fn lap_forgotten(&mut self, mono: f64) -> bool {
+        let Some(t) = &self.lap else {
+            return false;
+        };
+        let cross = t.last_cross();
+        let since = match self.lap_seen {
+            Some((c, since)) if c == cross => since,
+            _ => {
+                self.lap_seen = Some((cross, mono));
+                mono
+            }
+        };
+        if mono - since < LAP_IDLE_S {
+            return false;
+        }
+        if let Some(c) = cross {
+            self.session.retain(|r| r.t <= c + lap::MAX_SEGMENT_S);
+        }
+        true
     }
 
     /// Stops the lap session; returns it for saving when it has a lap.
@@ -1317,6 +1350,73 @@ mod tests {
         e.lap_start().unwrap();
         assert_eq!(e.arm(None).unwrap_err().code, "busy");
         assert_eq!(e.section().lap.unwrap().state.as_deref(), Some("waiting"));
+    }
+
+    /// Drives over a line across the road every 60 s, `laps` times, then away for ever; one
+    /// fix a second. Returns the engine and the time.
+    fn lap_session(laps: usize) -> (Engine, f64) {
+        let mut e = Engine::new(None);
+        e.set_line(LapLine {
+            lat: 52.0,
+            lon: 13.0,
+            heading_deg: 90.0,
+            width_m: 30.0,
+        })
+        .unwrap();
+        e.lap_start().unwrap();
+        let mut t = T0;
+        for _ in 0..=laps {
+            // 30 s towards the line and 30 s past it at 10 m/s, starting again from the far
+            // side: only the way over it matters here.
+            for i in 0..60 {
+                let mut f = fix(t, 10.0);
+                f.lon = Some(13.0 + (f64::from(i) - 29.5) * 1.5e-4);
+                e.on_fix(&f, t - T0, None);
+                assert!(!e.lap_forgotten(t - T0));
+                t += 1.0;
+            }
+        }
+        (e, t)
+    }
+
+    #[test]
+    fn a_forgotten_lap_session_ends_with_its_laps() {
+        let (mut e, start) = lap_session(3);
+        assert_eq!(e.section().lap.unwrap().laps, Some(3));
+        let crossed = e.lap.as_ref().unwrap().last_cross().unwrap();
+        // Driving on without crossing the line.
+        let mut t = start;
+        while !e.lap_forgotten(t - T0) {
+            let mut f = fix(t, 25.0);
+            f.lon = Some(13.1);
+            e.on_fix(&f, t - T0, None);
+            t += 1.0;
+            assert!(t < start + 2.0 * LAP_IDLE_S, "never ended");
+        }
+        assert!(t - crossed >= LAP_IDLE_S && t - crossed < LAP_IDLE_S + 5.0);
+        let s = e.lap_stop().unwrap();
+        assert!(!s.session_open);
+        assert_eq!(s.detail.laps_list.len(), 3);
+        // Up to the end of the last lap, not the hour after it.
+        assert!(s.rows.last().unwrap().t <= crossed + lap::MAX_SEGMENT_S);
+        assert!(s.rows.len() > 150);
+        assert!(!e.wants_sensors());
+    }
+
+    /// A session whose line is never crossed holds the sensors too, and ends the same way,
+    /// also without any fix. A new session starts a new hour.
+    #[test]
+    fn a_session_that_never_crossed_the_line_ends() {
+        let (mut e, _) = lap_session(0);
+        e.lap_stop();
+        for start in [100.0, 9000.0] {
+            e.lap_start().unwrap();
+            assert!(!e.lap_forgotten(start));
+            assert!(!e.lap_forgotten(start + LAP_IDLE_S - 1.0));
+            assert!(e.lap_forgotten(start + LAP_IDLE_S));
+            assert_eq!(e.lap_stop(), None);
+            assert!(!e.lap_forgotten(start + 2.0 * LAP_IDLE_S));
+        }
     }
 
     #[test]

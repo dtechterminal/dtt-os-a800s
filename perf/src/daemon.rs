@@ -583,16 +583,20 @@ impl Daemon {
         self.shutdown_pending = shutdown_pending;
         if self.too_hot() {
             self.engine.cancel();
-            if let Some(saved) = self.engine.lap_stop() {
-                self.save(saved);
-            }
-            self.session_id = None;
+            self.end_session();
             if let Some(sc) = self.sidecars.as_mut() {
                 sc.flush();
             }
         }
         self.update_active();
         self.publish_state(false);
+    }
+
+    /// Ends the lap session, if there is one; the id its completed laps are saved under.
+    fn end_session(&mut self) -> Option<String> {
+        let id = self.engine.lap_stop().map(|s| self.save(s));
+        self.session_id = None;
+        id
     }
 
     /// Handles one command line; the reply.
@@ -683,9 +687,7 @@ impl Daemon {
                     Err(e) => fail(e),
                 },
                 "stop" => {
-                    let saved = self.engine.lap_stop();
-                    let id = saved.map(|s| self.save(s));
-                    self.session_id = None;
+                    let id = self.end_session();
                     json!({"ok": true, "result_id": id})
                 }
                 _ => bad("lap start | lap stop"),
@@ -1146,6 +1148,10 @@ impl Daemon {
         }
         if self.last_line.is_some_and(|t| t.elapsed() > GPS_LOST) {
             self.engine.gps_lost();
+        }
+        if self.engine.lap_forgotten(self.mono()) {
+            eprintln!("perfd: lap session ended: the line was not crossed for an hour");
+            self.end_session();
         }
         self.publish_state(false);
     }

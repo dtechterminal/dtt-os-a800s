@@ -185,6 +185,11 @@ impl LapTimer {
         &self.laps
     }
 
+    /// GPS time of the latest line crossing.
+    pub fn last_cross(&self) -> Option<f64> {
+        self.last_cross
+    }
+
     /// Best lap time.
     pub fn best_s(&self) -> Option<f64> {
         self.best.as_ref().map(|(i, _)| self.laps[*i].time_s)
