@@ -1071,6 +1071,95 @@ fn recorderd_wrapper_takes_the_writer_budget_switch() {
     assert!(!lab.contains("--writer-mb") && !services.contains("--writer-mb"));
 }
 
+/// dtt-recorderd takes `venc_read=` from /data/recorder in every image (recorderd/README.md
+/// "Cached ring read"): how recorderd copies the encoded frames out of the encoders' rings
+/// goes on as `--venc-read`, so one image can compare the cached read with the direct one.
+/// Only `cached`, `direct` or `verify` gets anywhere; without one recorderd is told nothing
+/// and reads cached.
+#[test]
+fn recorderd_wrapper_takes_the_ring_read_switch() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let start = script.find("\nVENC_READ=\n").unwrap() + 1;
+    let end = script.find("# writer_mb=N in the switch file").unwrap();
+    assert!(start < end);
+    let part = &script[start..end];
+    assert!(script.contains(" ${VENC_READ:+--venc-read \"$VENC_READ\"} "));
+
+    let dir = std::env::temp_dir().join(format!("recorderd-venc-read-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sw = dir.join("recorder");
+    let cases = [
+        // Nothing asked: nothing passed on, and nothing said.
+        (None, ""),
+        (Some("recorder=recorderd\nwriteback=kernel\n"), ""),
+        (Some("venc_read=\n"), ""),
+        // One of the three reads.
+        (Some("venc_read=cached\n"), "cached"),
+        (Some("venc_read=direct\n"), "direct"),
+        (Some("venc_read=verify\n"), "verify"),
+        (
+            Some("recorder=recorderd\nvenc_read = direct \r\n"),
+            "direct",
+        ),
+        // The last line of the key counts.
+        (Some("venc_read=direct\nvenc_read=verify\n"), "verify"),
+        // Anything else is said and recorderd's own choice stays.
+        (Some("venc_read=on\n"), "bad"),
+        (Some("venc_read=Cached\n"), "bad"),
+        (Some("venc_read=uncached\n"), "bad"),
+        (Some("venc_read=direct,verify\n"), "bad"),
+        (Some("venc_read=direct;reboot\n"), "bad"),
+        (Some("venc_read=$(reboot)\n"), "bad"),
+        (Some("venc_read=*\n"), "bad"),
+        (Some("venc_read=direct\nvenc_read=1\n"), "bad"),
+    ];
+    for (text, want) in cases {
+        let _ = std::fs::remove_file(&sw);
+        if let Some(t) = text {
+            std::fs::write(&sw, t).unwrap();
+        }
+        let prog = format!(
+            "SWITCH='{}'\n{part}echo \"=${{VENC_READ:+--venc-read $VENC_READ}}\"\n",
+            sw.display()
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let got = stdout.lines().last().unwrap_or("");
+        let refused = stdout
+            .lines()
+            .any(|l| l.contains("is not cached, direct or verify; recorderd's own choice"));
+        match want {
+            "" | "bad" => {
+                assert_eq!(got, "=", "{text:?}: {stdout}");
+                assert_eq!(refused, want == "bad", "{text:?}: {stdout}");
+                assert!(!stdout.contains("how the encoded"), "{text:?}: {stdout}");
+            }
+            read => {
+                assert_eq!(got, format!("=--venc-read {read}"), "{text:?}: {stdout}");
+                assert!(!refused, "{text:?}: {stdout}");
+                let said = format!(
+                    "recorderd: venc_read={read}: how the encoded frames are copied out of the \
+                     encoders"
+                );
+                assert!(stdout.lines().any(|l| l == said), "{text:?}: {stdout}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // Neither launcher nor any service names a read: the switch file decides, and without
+    // it recorderd.
+    let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
+    let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
+    assert!(!lab.contains("--venc-read") && !services.contains("--venc-read"));
+}
+
 /// dtt-recorderd gives group cardv-ctl (camweb) read-only access to the battery chip's NTC,
 /// as cardv-wrapper's `--share-ro` does in cardv boots (CAMERA-ISSUES A51); a link is left
 /// alone and a missing node is no error.

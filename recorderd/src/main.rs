@@ -11,7 +11,8 @@
 //!               [--lab-restart-front S[,EVERY,COUNT]] [--lab-restart-rear S[,EVERY,COUNT]]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!               [--lab-card-stall on|MS@S[,MS@S…]] [--writeback paced|kernel]
-//!               [--writer-mb 16..64]                            (feature `sigmastar`)
+//!               [--writer-mb 16..64] [--venc-read cached|direct|verify]
+//!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
 //!               [--impact SECONDS:G]... [--power-loss SECONDS] [--start-utc now|EPOCH_S]
@@ -101,6 +102,27 @@ impl Args {
         match recorderd::writer::Writeback::parse(&v) {
             Some(w) => Ok(Some(w)),
             None => Err(bad(format!("--writeback: `{v}` is not paced or kernel"))),
+        }
+    }
+
+    /// `--venc-read cached|direct|verify`: how the feeds copy out of the encoders' rings
+    /// (README "Cached ring read"). `None` without the option (`run` then reads cached:
+    /// [`recorderd::hal::RingRead::for_run`]); any other value is an error, so a comparison
+    /// run cannot record with a read it did not ask for.
+    #[cfg(any(test, feature = "sigmastar"))]
+    fn venc_read(&self) -> std::io::Result<Option<recorderd::hal::RingRead>> {
+        let bad = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
+        let Some(v) = self.value("--venc-read") else {
+            if self.0.iter().any(|a| a == "--venc-read") {
+                return Err(bad("--venc-read needs cached, direct or verify".into()));
+            }
+            return Ok(None);
+        };
+        match recorderd::hal::RingRead::parse(&v) {
+            Some(r) => Ok(Some(r)),
+            None => Err(bad(format!(
+                "--venc-read: `{v}` is not cached, direct or verify"
+            ))),
         }
     }
 }
@@ -751,6 +773,30 @@ mod camera {
             },
             writer_bytes >> 20
         );
+        // How the feeds copy out of the encoders' rings (README "Cached ring read"). Read
+        // before the bring-up too. Without the option the cached read: it needs nothing
+        // set up outside recorderd.
+        let asked_read = a.venc_read()?;
+        let venc_read = recorderd::hal::RingRead::for_run(asked_read);
+        eprintln!(
+            "recorderd: ring read {}: {}{}",
+            venc_read.name(),
+            match venc_read {
+                recorderd::hal::RingRead::Cached =>
+                    "packs are copied through a cached mapping, their cache lines dropped \
+                     before and after",
+                recorderd::hal::RingRead::Direct =>
+                    "packs are copied from the mapping the encoder hands out, which is not cached",
+                recorderd::hal::RingRead::Verify =>
+                    "packs are copied through a cached mapping and compared with the direct \
+                     read; this costs both copies",
+            },
+            if asked_read.is_some() {
+                ""
+            } else {
+                " (no --venc-read)"
+            }
+        );
         // The preflight line (the card's mount and scheduler, the CPU clock, the write-back
         // limits, a statvfs at the start), read on its own thread while the cameras come up.
         let mut preflight = recorderd::preflight::Preflight::start(&sd, writeback);
@@ -764,6 +810,7 @@ mod camera {
         }
         let mut bcfg = BackendConfig {
             front: recorderd::hal::sigmastar::FrontConfig::for_mode(&settings.front_mode),
+            venc_read,
             ..BackendConfig::default()
         };
         bcfg.front.mirror = settings.front_mirror;
@@ -1192,6 +1239,39 @@ mod tests {
             &["run", "--writeback"],
         ] {
             let e = args(bad).writeback().unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+    }
+
+    /// `--venc-read` takes `cached`, `direct` or `verify`. Without it `run` reads cached.
+    /// Anything else is an error and starts nothing, so a comparison on the camera never
+    /// measures a read it did not ask for.
+    #[test]
+    fn the_ring_read_option_takes_three_values_and_refuses_the_rest() {
+        use recorderd::hal::RingRead;
+        let none = args(&["run", "--sd", "/mnt/mmc"]);
+        assert_eq!(none.venc_read().unwrap(), None);
+        assert_eq!(RingRead::for_run(None), RingRead::Cached);
+        for (value, read) in [
+            ("cached", RingRead::Cached),
+            ("direct", RingRead::Direct),
+            ("verify", RingRead::Verify),
+        ] {
+            let a = args(&["run", "--venc-read", value, "--sd", "/mnt/mmc"]);
+            assert_eq!(a.venc_read().unwrap(), Some(read));
+            assert_eq!(RingRead::for_run(Some(read)), read);
+            assert_eq!(read.name(), value);
+        }
+        // A source that is not told (the stills, the bench tools) reads the direct way.
+        assert_eq!(RingRead::default(), RingRead::Direct);
+        for bad in [
+            &["run", "--venc-read", "on"][..],
+            &["run", "--venc-read", "Cached"],
+            &["run", "--venc-read", ""],
+            &["run", "--venc-read", "--sd", "/mnt/mmc"],
+            &["run", "--venc-read"],
+        ] {
+            let e = args(bad).venc_read().unwrap_err();
             assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
         }
     }

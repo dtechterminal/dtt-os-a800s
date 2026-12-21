@@ -23,6 +23,10 @@
 # and `writer_mb=` how much may wait in recorderd's card writer queue (below). All three are
 # honoured in every image, so one image can run a comparison.
 #
+# Ring read (recorderd/README.md "Cached ring read"): `venc_read=` in the switch file says how
+# recorderd copies the encoded frames out of the encoders' buffers (below). Honoured in every
+# image too.
+#
 # Boot to recording (recorderd/README.md "Boot to recording"): each step logs the uptime it
 # ended at ("recorderd: [4.31 s] ..."), so a boot log gives the per-stage budget. Nothing that
 # can wait is on the path: /misc is unmounted and the binary's checksum logged in the
@@ -172,6 +176,27 @@ fi
 [ -n "$RESTART_FRONT$RESTART_REAR" ] &&
 	echo "recorderd: lab_restart_front=$RESTART_FRONT lab_restart_rear=$RESTART_REAR: forced restarts (bench only)"
 echo "recorderd: [$(up) s] recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
+# venc_read=cached|direct|verify in the switch file: how recorderd's feeds copy the encoded
+# frames out of the encoders' rings (--venc-read; recorderd/README.md "Cached ring read").
+# cached: through a cached mapping of the ring, the cache lines of every pack dropped before
+# and after its read. direct: from the mapping the encoder hands out, which is not cached and
+# is read at 30 MB/s; the read of before. verify: cached, and every such byte read again the
+# direct way and compared, for a check on the camera (it costs both copies). Without the key
+# nothing is passed and recorderd takes its own choice, cached. Any other value is said and
+# recorderd's choice stays. A recorderd from before the option (--card-bin) ignores it and
+# reads the direct way.
+VENC_READ=
+if [ -f "$SWITCH" ]; then
+	VENC_READ=$(sed -n 's/^[ \t]*venc_read[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+fi
+case $VENC_READ in
+'' | cached | direct | verify) ;;
+*)
+	echo "recorderd: venc_read= in $SWITCH is not cached, direct or verify; recorderd's own choice"
+	VENC_READ=
+	;;
+esac
+[ -n "$VENC_READ" ] && echo "recorderd: venc_read=$VENC_READ: how the encoded frames are copied out of the encoders"
 # writer_mb=N in the switch file: how many MiB of video may wait in recorderd's card writer
 # queue before whole GOPs are dropped from the files (--writer-mb), a whole number from 16 to
 # 64. Without it recorderd takes the budget that goes with its write-back: 40 MiB paced,
@@ -283,4 +308,5 @@ exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-gr
 	--powerd /tmp/powerd.sock --display $REAR --ready-file /tmp/recorderd_rec \
 	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio ${QUOTA:+--sd-quota-mb "$QUOTA"} \
 	${RESTART_FRONT:+--lab-restart-front "$RESTART_FRONT"} ${RESTART_REAR:+--lab-restart-rear "$RESTART_REAR"} \
-	--writeback "$WRITEBACK" ${WRITER_MB:+--writer-mb "$WRITER_MB"} ${STALL:+--lab-card-stall "$STALL"}
+	--writeback "$WRITEBACK" ${WRITER_MB:+--writer-mb "$WRITER_MB"} ${VENC_READ:+--venc-read "$VENC_READ"} \
+	${STALL:+--lab-card-stall "$STALL"}

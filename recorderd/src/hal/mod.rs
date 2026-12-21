@@ -205,6 +205,54 @@ pub struct Space {
     pub free_bytes: u64,
 }
 
+/// How a source copies an access unit out of the encoder's ring (`recorderd run --venc-read`,
+/// `venc_read=` in `/data/recorder`). On the camera the mapping `MI_VENC_GetStream` hands
+/// out is not cached and a copy from it runs at about 30 MB/s (11.6 % of a core for the 4K
+/// stream, 21 Dec 2026); `hal::sigmastar::ringmap` says what the cached read does and why
+/// it is safe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RingRead {
+    /// From the mapping `MI_VENC_GetStream` gives: the read of before.
+    #[default]
+    Direct,
+    /// The middle of every pack that is large enough through a cached mapping of the same
+    /// memory, its cache lines dropped before and after; the rest as [`RingRead::Direct`].
+    /// Two lines of every such pack are compared with the direct read.
+    Cached,
+    /// As [`RingRead::Cached`], and the same bytes read again the direct way and compared.
+    /// The direct bytes are the ones delivered. For a check on the camera: it costs both
+    /// copies.
+    Verify,
+}
+
+impl RingRead {
+    /// `cached`, `direct` or `verify`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "cached" => Some(Self::Cached),
+            "direct" => Some(Self::Direct),
+            "verify" => Some(Self::Verify),
+            _ => None,
+        }
+    }
+
+    /// What `recorderd run` reads with: what `--venc-read` asked for, and the cached read
+    /// without the option. Unlike the write-back this needs nothing set up by the launcher,
+    /// so a recorderd that is not told takes its own default.
+    pub fn for_run(asked: Option<Self>) -> Self {
+        asked.unwrap_or(Self::Cached)
+    }
+
+    /// The name status and the command line use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Cached => "cached",
+            Self::Verify => "verify",
+        }
+    }
+}
+
 /// What a source knows about its encoder's ring buffer at its last read, for the feed's
 /// counters ([`crate::ledger`]). The source only keeps these; whoever feeds the engine counts
 /// them, so reads that are not the feed's (stills, bench captures) never reach the ledger.
@@ -237,6 +285,32 @@ pub struct RingStat {
     pub copy_ns: u64,
     /// Time spent looking for a key NAL unit in what was copied, ns.
     pub scan_ns: u64,
+    /// How the source was asked to copy ([`RingRead`]).
+    pub read: RingRead,
+    /// Whether it reads through the cached mapping now: asked for, the three `MI_SYS`
+    /// functions found, and not given up after failures.
+    pub cached: bool,
+    /// Of [`RingStat::copied_bytes`], the bytes that came through the cached mapping.
+    pub cached_bytes: u64,
+    /// Packs copied the direct way because the mapping or a call to drop its cache lines
+    /// failed. Packs too small for the cached read are not among them.
+    pub fallbacks: u32,
+    /// Time spent in the calls that drop cache lines, ns. Not part of
+    /// [`RingStat::copy_ns`].
+    pub inv_ns: u64,
+    /// The longest of those calls, ns.
+    pub inv_max_ns: u64,
+    /// Cached mappings made so far (`MI_SYS_Mmap` calls that worked).
+    pub maps: u32,
+    /// Bytes of the ring mapped cached now.
+    pub mapped_bytes: u64,
+    /// [`RingRead::Verify`]: time spent reading the cached bytes again the direct way and
+    /// comparing, ns. Not part of [`RingStat::copy_ns`].
+    pub verify_ns: u64,
+    /// Packs whose cached bytes differed from the direct ones: in the two cache lines of
+    /// every pack that are compared, or anywhere with [`RingRead::Verify`]. Any is a fault:
+    /// the cached read then ends for the source (but with `Verify`, which goes on counting).
+    pub mismatches: u32,
 }
 
 /// A source of encoded video, one per stream.

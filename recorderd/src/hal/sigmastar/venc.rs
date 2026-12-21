@@ -24,14 +24,25 @@
 //! picture and is restarted again). A descriptor that fails as soon as it is handed out
 //! (within 20 ms) is no new loss, as a `GetFd` that fails is none: a channel that stays
 //! broken is asked at the caller's pace once its second is over.
+//!
+//! # The copy
+//!
+//! Between `GetStream` and `ReleaseStream` every pack is copied out of the encoder's ring.
+//! The mapping the library hands out is not cached, and the copy from it ran at 30 MB/s on
+//! the camera. A source made with [`VencSource::reading`] copies the middle of every large
+//! pack through a cached mapping of its own instead ([`super::ringmap`]: the rules, and why
+//! they are safe), and gives that mapping up with the descriptor: on every row of the table
+//! that says "closed", and when the source is dropped. The stills and the bench tools read
+//! the direct way.
 
 use std::io;
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
 
 use super::api::{Api, check};
+use super::ringmap::{MapCalls, RingMap};
 use super::types::{VencPack, VencStat, VencStream};
-use crate::hal::{AccessUnit, RingStat, StreamId, StreamInfo, VideoSource};
+use crate::hal::{AccessUnit, RingRead, RingStat, StreamId, StreamInfo, VideoSource};
 
 /// Poll interval of `next_au`. It never gives up on a silent channel: a rear camera without
 /// signal is a D18 fault the engine reports and recovers from (it sees no frames for 2 s),
@@ -142,6 +153,9 @@ pub struct VencSource {
     last: Option<(u64, usize)>,
     /// How many times in a row that access unit came again since.
     repeats: u32,
+    /// The cached windows on the ring, for a source that reads through them
+    /// ([`VencSource::reading`]). `None`: every pack is copied the direct way.
+    map: Option<RingMap>,
 }
 
 // SAFETY: the pack buffer only holds pointers between GetStream and ReleaseStream inside
@@ -149,9 +163,39 @@ pub struct VencSource {
 unsafe impl Send for VencSource {}
 
 impl VencSource {
-    /// A source for channel `chn` (which need not run yet).
+    /// A source for channel `chn` (which need not run yet). It copies the direct way
+    /// ([`RingRead::Direct`]).
     pub fn new(api: &'static Api, chn: u32, info: StreamInfo) -> Self {
         Self::with_calls(Calls::of(api), chn, info)
+    }
+
+    /// The same source, copying out of the ring the way `read` says. A library without the
+    /// three `MI_SYS` functions the cached read needs leaves the direct read, and the log
+    /// says so; status shows it as `"cached": false`.
+    pub fn reading(self, api: &'static Api, read: RingRead) -> Self {
+        let calls = match read {
+            RingRead::Direct => None,
+            RingRead::Cached | RingRead::Verify => MapCalls::of(api)
+                .inspect_err(|e| {
+                    eprintln!(
+                        "recorderd: VENC channel {}: no cached read ({e}); packs are copied the \
+                         direct way",
+                        self.chn
+                    );
+                })
+                .ok(),
+        };
+        self.with_read(read, calls)
+    }
+
+    fn with_read(mut self, read: RingRead, calls: Option<MapCalls>) -> Self {
+        self.ring.read = read;
+        self.map = calls.filter(|_| read != RingRead::Direct).map(|c| {
+            let verify = read == RingRead::Verify;
+            RingMap::new(c, self.chn, self.ring.capacity_bytes, verify)
+        });
+        self.ring.cached = self.map.is_some();
+        self
     }
 
     fn with_calls(calls: Calls, chn: u32, info: StreamInfo) -> Self {
@@ -171,6 +215,7 @@ impl VencSource {
             empty: 0,
             last: None,
             repeats: 0,
+            map: None,
         }
     }
 
@@ -194,11 +239,18 @@ impl VencSource {
         self.fd
     }
 
+    /// Gives the descriptor up, and with it the cached windows: the ring they show may be
+    /// destroyed next (a restart), and the next channel's may lie elsewhere. The next pack
+    /// maps what it needs again.
     fn close(&mut self) {
         self.held_since = None;
         if self.fd.take().is_some() {
             // SAFETY: closes the descriptor obtained from GetFd.
             unsafe { (self.calls.close_fd)(self.chn) };
+        }
+        if let Some(map) = &mut self.map {
+            map.clear();
+            self.ring.mapped_bytes = 0;
         }
     }
 
@@ -310,6 +362,7 @@ impl VencSource {
             .filter(|p| !p.data.is_null())
             .map(|p| p.len as usize)
             .sum();
+        let before = self.map.as_ref().map(RingMap::stats).unwrap_or_default();
         let t0 = Instant::now();
         let mut data = Vec::with_capacity(total);
         let mut pts = 0u64;
@@ -318,10 +371,16 @@ impl VencSource {
                 pts = p.pts;
             }
             if !p.data.is_null() && p.len > 0 {
-                // SAFETY: the library maps `len` bytes at `data` until ReleaseStream.
-                data.extend_from_slice(unsafe {
-                    std::slice::from_raw_parts(p.data, p.len as usize)
-                });
+                let len = p.len as usize;
+                match self.map.as_mut() {
+                    // SAFETY: the library maps `len` bytes at `data` until ReleaseStream,
+                    // and `phys` is where the pack lies; the release comes after this loop.
+                    Some(map) => unsafe { map.read(p.phys, p.data, len, &mut data) },
+                    // SAFETY: the library maps `len` bytes at `data` until ReleaseStream.
+                    None => {
+                        data.extend_from_slice(unsafe { std::slice::from_raw_parts(p.data, len) })
+                    }
+                }
             }
         }
         let t1 = Instant::now();
@@ -337,8 +396,26 @@ impl VencSource {
         let t2 = Instant::now();
         let key = has_key(&data);
         let r = &mut self.ring;
+        // The copy's own time: the calls that drop cache lines and the comparison are
+        // counted apart. (A mapping, which is rare, stays in it.)
+        let mut copy_ns = (t1 - t0).as_nanos() as u64;
+        if let Some(map) = &self.map {
+            let s = map.stats();
+            copy_ns = copy_ns
+                .saturating_sub(s.inv_ns - before.inv_ns)
+                .saturating_sub(s.verify_ns - before.verify_ns);
+            r.cached = map.active();
+            r.cached_bytes = s.cached_bytes;
+            r.fallbacks = s.fallbacks;
+            r.inv_ns = s.inv_ns;
+            r.inv_max_ns = s.inv_max_ns;
+            r.maps = s.maps;
+            r.mapped_bytes = s.mapped_bytes;
+            r.verify_ns = s.verify_ns;
+            r.mismatches = s.mismatches;
+        }
         r.copied_bytes = r.copied_bytes.wrapping_add(data.len() as u64);
-        r.copy_ns = r.copy_ns.wrapping_add((t1 - t0).as_nanos() as u64);
+        r.copy_ns = r.copy_ns.wrapping_add(copy_ns);
         r.scan_ns = r.scan_ns.wrapping_add(t2.elapsed().as_nanos() as u64);
         let au = AccessUnit {
             stream: self.info.stream,
@@ -433,6 +510,8 @@ mod tests {
     use std::os::fd::AsRawFd as _;
     use std::sync::Mutex;
 
+    use super::super::ringmap::model::{self, Call, Ram};
+    use super::super::ringmap::{GIVE_UP, split};
     use super::*;
 
     #[test]
@@ -463,6 +542,15 @@ mod tests {
         /// What the next `GetStream` and `ReleaseStream` calls return (0 once used up).
         get_codes: VecDeque<i32>,
         release_codes: VecDeque<i32>,
+        /// The memory the frames are handed out of, with its physical address, as the
+        /// camera's ring is ([`model`]). `None`: out of the queue's own bytes, at physical
+        /// address 0.
+        ram: Option<Ram>,
+        /// Where in that memory the first frame of the queue lies.
+        at: usize,
+        /// The ring's length in that memory: a frame that reaches past it comes as two
+        /// packs, the second at the ring's start (0: no end).
+        ring_len: usize,
         get_fd: u32,
         close_fd: u32,
         query: u32,
@@ -490,6 +578,23 @@ mod tests {
         })
     }
 
+    impl Chan {
+        /// The pieces of the ring the first frame of the queue lies in: offset and length.
+        /// One, or two for a frame that wraps.
+        fn pieces(&self) -> Vec<(usize, usize)> {
+            let Some((_, data)) = self.frames.front() else {
+                return Vec::new();
+            };
+            let len = data.len();
+            if self.ring_len > 0 && self.at + len > self.ring_len {
+                let first = self.ring_len - self.at;
+                vec![(self.at, first), (0, len - first)]
+            } else {
+                vec![(self.at, len)]
+            }
+        }
+    }
+
     unsafe extern "C" fn query(chn: u32, st: *mut VencStat) -> i32 {
         chan(chn, |c| {
             c.query += 1;
@@ -498,7 +603,7 @@ mod tests {
             }
             // SAFETY: the source passes a valid VencStat.
             let st = unsafe { &mut *st };
-            st.cur_packs = u32::from(!c.frames.is_empty());
+            st.cur_packs = c.pieces().len() as u32;
             st.left_frames = c.frames.len() as u32;
             st.left_bytes = c.frames.iter().map(|f| f.1.len() as u32).sum();
             0
@@ -514,18 +619,33 @@ mod tests {
                 return code;
             }
             let seq = c.get_stream;
+            let (ram, pieces) = (c.ram, c.pieces());
             let Some((pts, data)) = c.frames.front_mut() else {
                 return -1;
             };
-            // SAFETY: the source passes a stream with room for the one pack Query reported.
-            // The bytes stay in the ring (the map) until a release takes the frame off.
+            // SAFETY: the source passes a stream with room for the packs Query reported.
+            // The bytes stay in the ring (the map, or the model's memory) until a release
+            // takes the frame off.
             unsafe {
                 let s = &mut *s;
-                let p = &mut *s.packs;
-                p.data = data.as_mut_ptr();
-                p.len = data.len() as u32;
-                p.pts = *pts;
-                s.count = 1;
+                let mut done = 0;
+                for (i, &(at, len)) in pieces.iter().enumerate() {
+                    let p = &mut *s.packs.add(i);
+                    match ram {
+                        // The encoder wrote the piece into the ring before the frame is
+                        // handed out.
+                        Some(ram) => {
+                            ram.write(at, &data[done..done + len]);
+                            p.phys = ram.phys(at);
+                            p.data = ram.direct(at);
+                        }
+                        None => p.data = data.as_mut_ptr(),
+                    }
+                    p.len = len as u32;
+                    p.pts = *pts;
+                    done += len;
+                }
+                s.count = pieces.len() as u32;
                 s.seq = seq;
             }
             0
@@ -535,9 +655,16 @@ mod tests {
     unsafe extern "C" fn release_stream(chn: u32, _s: *mut VencStream) -> i32 {
         chan(chn, |c| {
             c.release += 1;
+            if let Some(ram) = c.ram {
+                ram.mark();
+            }
             match c.release_codes.pop_front() {
                 Some(code) if code != 0 => code,
                 _ => {
+                    // The next frame lies behind this one, round the ring.
+                    if let Some(&(at, len)) = c.pieces().last() {
+                        c.at = at + len;
+                    }
                     c.frames.pop_front();
                     0
                 }
@@ -571,6 +698,282 @@ mod tests {
 
     fn frame(pts: u64, fill: u8, len: usize) -> (u64, Vec<u8>) {
         (pts, vec![fill; len])
+    }
+
+    /// A frame whose bytes differ from place to place and from `seed` to `seed`.
+    fn ramp(pts: u64, seed: u8, len: usize) -> (u64, Vec<u8>) {
+        let data = (0..len)
+            .map(|i| (i as u8).wrapping_mul(29).wrapping_add(seed) ^ (i >> 7) as u8)
+            .collect();
+        (pts, data)
+    }
+
+    /// A source on the stand-in channel `chn` whose frames lie in `ram`, reading as `read`
+    /// says through the model's `MI_SYS` calls.
+    fn ring_source(chn: u32, ram: Ram, read: RingRead) -> VencSource {
+        chan(chn, |c| c.ram = Some(ram));
+        source(chn).with_read(read, Some(model::CALLS))
+    }
+
+    /// The `MI_SYS` calls of one access unit: what came before its release.
+    fn until_release(calls: &[Call]) -> &[Call] {
+        let end = calls.iter().position(|c| *c == Call::Mark);
+        &calls[..end.expect("a release")]
+    }
+
+    /// The cached read through a source: every access unit comes out as the encoder wrote
+    /// it, although the cached view of the ring is stale until its lines are dropped; the
+    /// lines of each pack are dropped before the copy and again before the release, and
+    /// only lines that lie wholly inside the pack. A frame that wraps comes as two packs
+    /// and each is read by the same rules. The second lap over the ring reads the new
+    /// bytes, and the window is the ring's by then.
+    #[test]
+    fn a_cached_source_reads_every_pack_between_two_invalidates_before_its_release() {
+        const CHN: u32 = 911;
+        const RING: usize = 32 * 4096;
+        let ram = Ram::new(64 * 4096);
+        let pipe = readable();
+        let frames: Vec<(u64, Vec<u8>)> = (0..7u8)
+            .map(|n| ramp(1000 + 33_333 * u64::from(n), n.wrapping_mul(37), 50_000))
+            .collect();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = frames.clone().into();
+            c.at = 100;
+            c.ring_len = RING;
+        });
+        let mut src = ring_source(CHN, ram, RingRead::Cached);
+        let mut cached = 0u64;
+        let mut wrapped = 0;
+        for (n, (pts, bytes)) in frames.iter().enumerate() {
+            let pieces = chan(CHN, |c| c.pieces());
+            let au = src.next_au().unwrap().expect("the frame");
+            assert_eq!(au.pts_us, *pts);
+            assert!(au.data == *bytes, "frame {n} is not what the encoder wrote");
+            let calls = ram.calls();
+            let before = until_release(&calls);
+            assert_eq!(calls.len(), before.len() + 1, "nothing after the release");
+            // Per pack: its whole lines dropped, and dropped again. A mapping only before.
+            let flushes: Vec<(usize, usize)> = before
+                .iter()
+                .filter_map(|c| match *c {
+                    Call::Flush(at, len, true) => Some((at, len)),
+                    Call::Mmap(_, _, true) | Call::Munmap(..) => None,
+                    other => panic!("frame {n}: {other:?}"),
+                })
+                .collect();
+            let mut want = Vec::new();
+            for &(at, len) in &pieces {
+                let cut = split(ram.phys(at), len).expect("a pack large enough");
+                assert!(at + cut.head + cut.lines <= at + len);
+                want.extend([(at + cut.head, cut.lines); 2]);
+                cached += cut.cached as u64;
+            }
+            assert_eq!(flushes, want, "frame {n}");
+            wrapped += usize::from(pieces.len() == 2);
+        }
+        assert_eq!(wrapped, 2, "the frames went round the ring twice");
+        let ring = src.ring().unwrap();
+        assert_eq!((ring.read, ring.cached), (RingRead::Cached, true));
+        assert_eq!(ring.copied_bytes, 7 * 50_000);
+        assert_eq!(
+            (ring.cached_bytes, ring.fallbacks, ring.mismatches),
+            (cached, 0, 0)
+        );
+        assert!(ring.inv_ns > 0 && ring.inv_max_ns > 0 && ring.inv_max_ns <= ring.inv_ns);
+        assert_eq!(ring.verify_ns, 0);
+        // One window, over the ring's pages, and no mapping in the second lap.
+        assert_eq!(ram.live(), [(0, RING)]);
+        assert_eq!(ring.mapped_bytes, RING as u64);
+        assert_eq!(
+            ring.maps, 3,
+            "one mapping per frame until the ring was known"
+        );
+        drop(src);
+        assert!(ram.live().is_empty(), "a dropped source leaves no mapping");
+    }
+
+    /// The windows go with the descriptor: after a failed `MI_VENC_GetStream`, a failed
+    /// release and a channel that was destroyed (a restart) nothing is mapped, and the
+    /// next pack maps again.
+    #[test]
+    fn a_source_that_gives_its_descriptor_up_unmaps_and_maps_again() {
+        const CHN: u32 = 912;
+        let ram = Ram::new(64 * 4096);
+        let pipe = readable();
+        let frames: Vec<(u64, Vec<u8>)> = (0..5u8)
+            .map(|n| ramp(1000 + 33_333 * u64::from(n), n, 20_000))
+            .collect();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = frames.clone().into();
+        });
+        let mut src = ring_source(CHN, ram, RingRead::Cached);
+        let next = |src: &mut VencSource, n: usize| {
+            let au = src.next_au().unwrap().expect("the frame");
+            assert!(au.data == frames[n].1, "frame {n}");
+        };
+        next(&mut src, 0);
+        assert_eq!(ram.live().len(), 1);
+        assert_eq!(src.ring().unwrap().mapped_bytes, 5 * 4096);
+
+        // GetStream fails: the descriptor is given up, and the window with it.
+        chan(CHN, |c| c.get_codes = [-1].into());
+        assert!(src.next_au().is_err());
+        assert!(ram.live().is_empty());
+        assert_eq!(src.ring().unwrap().mapped_bytes, 0);
+        next(&mut src, 1);
+        assert_eq!(ram.live().len(), 1);
+
+        // The release fails: the access unit is delivered (it was read between its two
+        // invalidates), and the window is gone when the read returns.
+        chan(CHN, |c| c.release_codes = [-1].into());
+        next(&mut src, 2);
+        assert!(ram.live().is_empty());
+        // The ring hands that frame out again: left out, the one behind it is delivered.
+        next(&mut src, 3);
+        assert_eq!(src.ring().unwrap().duplicates, 1);
+        assert_eq!(ram.live().len(), 1);
+
+        // A restart: the descriptor hangs up, the new channel's frame comes through a new
+        // window.
+        let gone = hung_up();
+        src.fd = Some(gone.as_raw_fd());
+        assert!(src.read(50).unwrap().is_none());
+        assert!(
+            ram.live().is_empty(),
+            "the destroyed channel's ring is unmapped"
+        );
+        next(&mut src, 4);
+        assert_eq!(ram.live().len(), 1);
+        let ring = src.ring().unwrap();
+        assert_eq!((ring.fallbacks, ring.reopens), (0, 3));
+        assert!(ring.cached);
+        // Every mapping that was made was unmapped again, but the one that lives.
+        let calls = ram.calls();
+        let maps = calls.iter().filter(|c| matches!(c, Call::Mmap(..))).count();
+        let unmaps = calls
+            .iter()
+            .filter(|c| matches!(c, Call::Munmap(..)))
+            .count();
+        assert_eq!(maps, unmaps + 1);
+        assert_eq!(maps as u32, ring.maps);
+    }
+
+    /// A source that reads the direct way makes no `MI_SYS` call, whatever its packs' size:
+    /// the source `new` makes (stills, bench tools), one told `direct`, and one told
+    /// `cached` whose library has not the three functions.
+    #[test]
+    fn a_direct_source_makes_no_mi_sys_call() {
+        const CHN: u32 = 913;
+        let ram = Ram::new(64 * 4096);
+        ram.invert();
+        let pipe = readable();
+        let frames = [
+            ramp(1000, 1, 40_000),
+            ramp(34_333, 2, 40_000),
+            ramp(67_666, 3, 40_000),
+        ];
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = frames.clone().into();
+            c.ram = Some(ram);
+        });
+        let mut src = source(CHN);
+        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[0].1);
+        let ring = src.ring().unwrap();
+        assert_eq!(
+            (ring.read, ring.cached, ring.cached_bytes),
+            (RingRead::Direct, false, 0)
+        );
+        drop(src);
+        let mut src = source(CHN).with_read(RingRead::Direct, Some(model::CALLS));
+        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[1].1);
+        assert_eq!(src.ring().unwrap().read, RingRead::Direct);
+        drop(src);
+        let mut src = source(CHN).with_read(RingRead::Cached, None);
+        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[2].1);
+        let ring = src.ring().unwrap();
+        assert_eq!(
+            (ring.read, ring.cached, ring.fallbacks),
+            (RingRead::Cached, false, 0)
+        );
+        assert_eq!(ring.copied_bytes, 40_000);
+        drop(src);
+        assert_eq!(ram.calls(), [Call::Mark; 3], "only the three releases");
+    }
+
+    /// A camera where the mapping is refused: every pack is copied the direct way and
+    /// counted, and after eight the source stops asking. No access unit is lost or wrong.
+    #[test]
+    fn a_source_whose_mapping_fails_falls_back_and_then_gives_up() {
+        const CHN: u32 = 914;
+        let ram = Ram::new(64 * 4096);
+        ram.invert();
+        ram.fail_mmap(1000);
+        let pipe = readable();
+        let frames: Vec<(u64, Vec<u8>)> = (0..12u8)
+            .map(|n| ramp(1000 + 33_333 * u64::from(n), n, 12_000))
+            .collect();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = frames.clone().into();
+        });
+        let mut src = ring_source(CHN, ram, RingRead::Cached);
+        for (n, (_, bytes)) in frames.iter().enumerate() {
+            let au = src.next_au().unwrap().expect("the frame");
+            assert!(au.data == *bytes, "frame {n}");
+            let ring = src.ring().unwrap();
+            let failed = (n as u32 + 1).min(GIVE_UP);
+            assert_eq!(ring.fallbacks, failed, "frame {n}");
+            assert_eq!(ring.cached, failed < GIVE_UP, "frame {n}");
+        }
+        let ring = src.ring().unwrap();
+        assert_eq!((ring.cached_bytes, ring.maps, ring.mapped_bytes), (0, 0, 0));
+        assert_eq!(
+            ring.read,
+            RingRead::Cached,
+            "what was asked for stays in status"
+        );
+        let tried = ram
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Mmap(..)))
+            .count();
+        assert_eq!(tried as u32, GIVE_UP, "no call after the source gave up");
+    }
+
+    /// `verify` through a source: a cached view that shows other bytes than the ring holds
+    /// is counted for every access unit, and the access units are the ring's all the same.
+    #[test]
+    fn a_verifying_source_counts_what_differs_and_delivers_the_ring_s_bytes() {
+        const CHN: u32 = 915;
+        let ram = Ram::new(64 * 4096);
+        let pipe = readable();
+        let frames = [
+            ramp(1000, 4, 30_000),
+            ramp(34_333, 5, 30_000),
+            ramp(67_666, 6, 30_000),
+        ];
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = frames.clone().into();
+            c.at = 4096 + 17;
+        });
+        let mut src = ring_source(CHN, ram, RingRead::Verify);
+        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[0].1);
+        let ring = src.ring().unwrap();
+        assert_eq!(
+            (ring.read, ring.cached, ring.mismatches),
+            (RingRead::Verify, true, 0)
+        );
+        assert!(ring.cached_bytes > 0 && ring.verify_ns > 0);
+        ram.invert();
+        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[1].1);
+        assert_eq!(src.next_au().unwrap().expect("the frame").data, frames[2].1);
+        let ring = src.ring().unwrap();
+        assert_eq!((ring.mismatches, ring.fallbacks), (2, 0));
+        assert!(ring.cached, "a mismatch is reported, not acted on");
     }
 
     /// A failed `MI_VENC_GetStream` stays an error for every reader (a still ends its wait

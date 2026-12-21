@@ -21,7 +21,8 @@ cargo test -p recorderd                      # unit + integration tests (ffmpeg/
 cargo test -p recorderd --all-features       # adds the S7 encryption test
 cargo clippy -p recorderd --all-targets --all-features -- -D warnings
 cargo test -p recorderd --features sigmastar # adds the backend's pure parts (burn-in, tuning maths,
-                                             # the VENC reader against stand-in MI functions)
+                                             # the VENC reader and the cached ring read against
+                                             # stand-in MI functions and a model of the memory)
 recorderd/build.sh                           # the camera binary (sigmastar, glibc 2.30, zigbuild)
 recorderd/build.sh --musl                    # static ARMv7 musl binary without cameras (build check)
 cargo run --release -p recorderd -- sim --sd /tmp/sd --data /tmp/data --seconds 300 \
@@ -255,7 +256,11 @@ camera yet: what it costs there is an estimate (roughly 15 to 20 times the Mac's
   (4,147,200 for the 4K channel); `mi_errors` (`get_stream`, `release_stream`); `reopens`,
   the times the source got a new descriptor after losing one (once per channel restart,
   and after an MI error); `duplicates`, access units left out because the encoder handed
-  the one before out again; `empty_wakes`, wake-ups that brought no frame; `seq`, the
+  the one before out again; `empty_wakes`, wake-ups that brought no frame; `read`, the copy
+  out of the encoder's ring: `copied_bytes`, `copy_ms`, `copy_mb_s` (of the copy alone),
+  `scan_ms` (the search for the key NAL unit), and how the ring is read: `mode`, `cached`,
+  `cached_bytes`, `fallbacks`, `mismatches`, `inv_ms`, `inv_max_us`, `maps`, `mapped_bytes`
+  ("Cached ring read" below); `seq`, the
   gaps in `MI_VENC_GetStream`'s frame number (`gaps`, `missing`, `resets`), or `"unknown"`
   if the number never moves; `pts`, the steps in the presentation times as the feed got
   them; `capture_ms`, recorderd's clock minus the presentation time (a histogram from 5 ms
@@ -429,6 +434,104 @@ known; a read that races a restart is one way.
 
 None of this has run on the camera yet. `--lab-restart-front` and `--lab-restart-rear`
 (below) are how it is checked there.
+
+### Cached ring read
+
+Every encoded frame is copied once, out of the encoder's ring into recorderd's memory
+(`hal/sigmastar/venc.rs`). In the ACCEPT run of 21 Dec 2026 (image 8b3a38a) that copy ran
+at 30 MB/s: 6.33 GB of the 4K stream in 209 s of copying over 1800 s, 11.6 % of a core
+(CAMERA-ISSUES R23). The search for the key NAL unit in the same bytes, once they were in
+ordinary memory, took 0.013 %. The memory is slow because of how it is mapped:
+`MI_VENC_GetStream` maps the channel's ring with the cache off, and every pack's address
+points into that mapping.
+
+A feed now reads the middle of every large pack through a second mapping of the same
+memory, with the cache on (`hal/sigmastar/ringmap.rs`; its module text has the reasoning
+in full). A stale cache line would put wrong bytes into a clip without any error, so the
+rules are narrow:
+
+- Only cache lines that lie wholly inside the pack are read through the cached mapping.
+  The bytes before the first such line (up to 63), the last sixteen whole lines (1024
+  bytes) and what follows them are read as before: at most 1,150 bytes a pack, about 1 %
+  of a 4K frame of that run's mean size (117 kB).
+- Before the read `MI_SYS_FlushInvCache` on the pack's whole lines (clean and invalidate
+  by address), and after it, before `MI_VENC_ReleaseStream`, the same call again.
+- Nothing is written through the cached mapping.
+- A pack whose cached part would be under 4 KiB (packs up to about 5 KiB) is read as
+  before, and is no fallback: the two system calls would cost about what they save.
+- If the mapping or the first invalidate fails, that pack is read as before and counted
+  (`fallbacks`). After eight such packs in a row, or an invalidate after the read that
+  fails twice, the source reads the direct way for the rest of its life
+  (`"cached": false`).
+- Of every pack read this way the first and the last cached line are read the direct way
+  as well and compared. If they differ, the pack is taken from the direct mapping, the
+  difference is counted and logged (`mismatches`,
+  `CACHED READ MISMATCH: pack at …`), and the source reads the direct way for the rest of
+  its life. Two lines say nothing about the lines between them; they are there for the two
+  ways the whole could be wrong, a mapping that is not the pack's memory and an invalidate
+  that drops nothing.
+- The mapping is kept from frame to frame. It grows over the packs seen until it covers
+  the ring (about thirty `MI_SYS_Mmap` calls for the 4K ring, then none) and is unmapped
+  whenever the source gives its descriptor up (a channel restart, an MI error: "Feed
+  errors and channel restarts") and at the end. A frame that wraps comes as two packs,
+  each read by these rules.
+
+Why this is enough, in short. The encoder writes the ring behind the processor's back, and
+a pack's bytes are final when `MI_VENC_GetStream` hands it out; its space goes back to the
+encoder only at the release. The Cortex-A7's data caches are tagged by physical address,
+so the first invalidate drops every line of the pack from every cache, whatever mapping
+loaded it, and the read after it loads the final bytes from memory. That alone makes our
+read right. The second invalidate and the margins are for everybody else: the kernel has a
+cached mapping of each ring too, and a line we left in the cache could be found there,
+stale, by kernel code that stores into part of it after the encoder has written under it.
+So no line stays cached through us past the release, and no line is loaded that is not
+wholly ours: the copy's prefetching (the camera's `memcpy` asks for lines up to 292 bytes
+ahead, the core's own prefetcher has three line fills under way at most) stays inside the
+1024 bytes left at the end.
+
+Where the facts come from. No SDK header is in the tree. The three functions' arguments
+(`MI_SYS_Mmap(phys: u64, size: u32, va: *mut *mut void, cache: u8)`,
+`MI_SYS_Munmap(va, size: u32)`, `MI_SYS_FlushInvCache(va, size: u32)`), what the kernel
+does for each, and how `MI_VENC_GetStream` maps the ring and fills a pack were read from
+the camera's own libraries and modules of firmware 2.2.31ww, read-only, by disassembly.
+The same three calls are not new to a recorder boot: the vendor's region library maps
+every canvas this way and flushes it (`MI_RGN_GetCanvasInfo`, `MI_RGN_UpdateCanvas`), so
+the burn-in has run them since it draws through the canvas. New is the memory they are
+used on and that the mapping is read. **Not run on the camera yet** (21 Dec 2026): the
+gain is reasoned, not measured (cached memory is expected to be read several times faster
+than 30 MB/s on this core; against that stand two system calls a pack and two passes over
+its lines), and the safety rests on the reading above. RECORDERD-VALIDATION V26 is the
+check, and `verify` below is made for its first step.
+
+**Switch**, in `/data/recorder`, honoured in every image and read at recorderd's start:
+
+| Line | Effect |
+|---|---|
+| none, or `venc_read=cached` | the cached read; `recorderd run --venc-read cached`, and what `run` does without the option |
+| `venc_read=direct` | every pack from the mapping `MI_VENC_GetStream` hands out, as before this stage; no `MI_SYS` call is made |
+| `venc_read=verify` | the cached read, and every byte of it read again the direct way and compared; the direct bytes are the ones recorded. It costs both copies: for a check, not for a drive |
+
+The launcher passes the key on as `--venc-read` and says so
+(`recorderd: venc_read=direct: how the encoded frames are copied out of the encoders`); a
+value that is not one of the three is said and recorderd's own choice stays. recorderd
+logs what it runs with (`recorderd: ring read cached: packs are copied through a cached
+mapping, their cache lines dropped before and after`), and each stream's source once at
+its first cached read (`recorderd: VENC channel 0: packs are read through a cached
+mapping`). `--venc-read` with any other value ends recorderd before the cameras come up.
+The stills and the bench tools (`hw-test`, `ab-test`) read the direct way.
+
+**Status**, `pipeline.feeds.<stream>.read` (detail): `mode` is what was asked for
+(`cached`, `direct`, `verify`) and `cached` whether the cached mapping is what is read now
+(false when the library has not the three functions, and after the source gave up);
+`cached_bytes` of `copied_bytes` came through it; `fallbacks`; `inv_ms`, the time in
+`MI_SYS_FlushInvCache`, which is not part of `copy_ms`, and `inv_max_us`, the longest such
+call (`MI_SYS` serves these calls under one lock with its others: a long one would show
+here); `maps`, the mappings made, and `mapped_bytes`, what is mapped now (the ring's size
+in whole pages once it is known: 4,149,248 for the 4K ring); `mismatches`, the packs whose
+cached bytes were not the direct ones where the two were compared (two lines a pack; with
+`verify` every byte, and its time as `verify_ms`). Anything but 0 there is a fault of the
+cached read; the first five are described in the log. The cost of reading a stream is
+`copy_ms` + `inv_ms`, and the `venc-*` rows of `pipeline.threads`.
 
 ### Incident hashing: the hasher and the journal
 
@@ -1420,6 +1523,9 @@ vendor-made is linked, copied or committed. No SigmaStar header and no GPL sourc
 (OpenIPC/research `star/include/infinity6e` holds SigmaStar's headers: cited, never read for
 this). Evidence about the stock recorder comes from the stock image read read-only and from the
 live camera (`mi-probe`, `/proc/mi_modules`, cardv's memory read through `/proc/PID/mem`).
+The three `MI_SYS` functions of the cached ring read (`hal/sigmastar/ringmap.rs`) are declared
+from that evidence alone: where the stock libraries' code takes each argument ("Cached ring
+read").
 
 **Libc and build.** The MI libraries are glibc 2.30 armhf, so the camera binary is a dynamic
 glibc build: `cargo zigbuild --target armv7-unknown-linux-gnueabihf.2.30`, `-C
