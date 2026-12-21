@@ -281,6 +281,9 @@ fn reference_client() {
     // Heat lowers rates; step is echoed.
     let r = c.request(&json!({"op": "heat", "step": 2}));
     assert_eq!(r["step"], 2, "{r}");
+    let r = c.request(&json!({"op": "status"}));
+    assert_eq!(r["status"]["heat_step"], 2, "{r}");
+    assert!(r["status"].get("thermal").is_none(), "{r}");
     let r = c.request(&json!({"op": "activity_verify"}));
     assert_eq!(r["ok"], true, "{r}");
 

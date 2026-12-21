@@ -1369,7 +1369,9 @@ tick and takes a difference as a card put in or taken out.
   the file cut back to its last whole entry.
 - **Clock**: recorderd keeps UTC. Until the clock is valid (`time` from camweb, or ntp), the
   first GPS fix sets it; GPS time is also recorded beside the camera clock in every manifest and
-  in activity entries (`gps_at`).
+  in activity entries (`gps_at`). A fix within 2 s of a valid clock changes nothing, but the first
+  one of a run makes `gps` the clock's source and sets `gps_agrees` in the `clock` reply, so
+  camweb can tell a clock that is right from one nobody has set.
 - **GPS log**: `GPSData<n>.txt` in the stock line format and units (CONTRACTS "GPS log": column 5
   the heading in 0.01°, column 6 the speed in cm/s, `ts` UTC), one line per second with a fix;
   `a1`–`a3` are the strongest G-sensor reading in that second. Retention by
@@ -1571,7 +1573,7 @@ live-stream framing of API.md §7, so camweb forwards live frames unchanged.
 | `op` | Request fields | Response |
 |---|---|---|
 | `hello` | – | `proto` (1), `server`, `version`, `features` |
-| `status` | `detail`? | `status` (API.md §5.2 sections owned by recorderd, and `pipeline`: see "Drops and stalls" and "Instruments"). With `detail: true` the `pipeline` object carries the instruments' tables too; camweb asks for them only for the diagnostics bundle |
+| `status` | `detail`? | `status` (API.md §5.2 sections owned by recorderd, `pipeline`: see "Drops and stalls" and "Instruments", and `heat_step`: powerd's heat step as a number, 0 to 3, which is not in the pushes). With `detail: true` the `pipeline` object carries the instruments' tables too; camweb asks for them only for the diagnostics bundle |
 | `subscribe` | – | `{"ok":true}`, then pushes `snapshot`, `state`, `event`, `clock` (`{utc, source}` when the clock is set), `heartbeat` every 15 s of silence, `lost` if the client fell 256 messages behind (resubscribe) |
 | `live` | `camera` | `{"ok":true}` then live frames until the connection closes; error frame (kind 4) `unavailable` after 5 s without video, `slow_client` if it falls behind its queue; `too_many_viewers` (4 per camera). A viewer starts with the GOP so far; if the camera's newest frame is over 2 s old, with the next key frame instead. Front = low-res stream; rear = rear low-res if present, else rear main (API.md Q7) |
 | `still` | `camera`, `size` (`small`/`large`), `if_none_match` | `etag`, `captured_at`, `refresh_s` (3, or 5 on a slow card), `not_modified`, `length`, then a `0x12` JPEG unless not modified. At most one hardware encode per second per camera and size |
@@ -1584,7 +1586,7 @@ live-stream framing of API.md §7, so camweb forwards live frames unchanged.
 | `settings_patch` | `values`, `by`? | `applied`; all-or-nothing, `unknown_setting`/`invalid_value` with per-id `details` |
 | `action` | `name` (`record_start`, `record_stop`, `photo`, `format_sd`: on the card's own mount point the whole card is formatted FAT32 as `DTTOS` on a `card-format` thread, `sd.state` `formatting` meanwhile, recording back from clip 1 (docs/API.md §10.2; a lab folder only loses recorderd's folders), `reset_settings`: every setting to its default, for camweb's factory reset), `by`? | per action |
 | `time` | `utc_offset_s`, `source`, `by`? | after camweb sets the system clock (UTC) and the zone file (API.md §10.3): zone for clip names and the burn-in, source. The clock is never shifted (CONTRACTS "Camera clock") |
-| `clock` | | `camera_utc`, `camera_valid`, `camera_source`, `gps_utc`?, `camera_minus_gps_ms`?, `gps_sets` (clock sets from GPS in this run; camweb asks at start and after a clock jump) |
+| `clock` | | `camera_utc`, `camera_valid`, `camera_source`, `gps_utc`?, `camera_minus_gps_ms`?, `gps_sets` (clock sets from GPS in this run; camweb asks at start and after a clock jump), `gps_agrees` (a fix of this run agreed with the clock) |
 | `activity_verify` | – | the verification report (head, entries, checkpoints) |
 | `heat` | `step` | `step`; normally from powerd, kept for tests and Phase 1 tooling |
 | `video` | `layout` | as in line mode |

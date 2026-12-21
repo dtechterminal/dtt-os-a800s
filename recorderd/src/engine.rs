@@ -186,7 +186,8 @@ pub enum Command {
     ActivityVerify,
     /// The camera clock: `camera_utc`, `camera_valid`, `camera_source`, GPS time and the
     /// difference when a fix is recent, and `gps_sets` (how often this run set or stepped the
-    /// clock from GPS; camweb asks at start and after a clock jump, API.md §10.3).
+    /// clock from GPS; camweb asks at start and after a clock jump, API.md §10.3) and
+    /// `gps_agrees` (a fix of this run agreed with it).
     Clock,
     /// powerd's heat step (0–3): lowers bitrate and frame rate on both channels (D18).
     Heat {
@@ -771,6 +772,8 @@ pub struct Engine {
     gps_step_seen: Option<i64>,
     /// How often this run set the clock from GPS (recorderd runs once per boot).
     gps_sets: u64,
+    /// A fix of this run agreed with the clock: it was right, though GPS never set it.
+    gps_agrees: bool,
     video_layout: Option<VideoLayout>,
     /// The background card recovery still running ([`Config::background_recovery`]).
     recovery: Option<PendingRecovery>,
@@ -1213,6 +1216,7 @@ impl Engine {
             ready_file: None,
             gps_step_seen: None,
             gps_sets: 0,
+            gps_agrees: false,
             video_layout: None,
             recovery: None,
             formatting: None,
@@ -3430,11 +3434,21 @@ impl Engine {
 
     /// Clock discipline (docs/CONTRACTS.md "Camera clock"): a fix sets a clock that was never
     /// set, and steps one more than [`dtt_core::clock::GPS_STEP_S`] off once a second fix agrees
-    /// (a single bad sentence never moves a set clock). `t` is when the fix's sentence arrived.
+    /// (a single bad sentence never moves a set clock). The first fix of a run that agrees with
+    /// the clock makes GPS its source, without a step. `t` is when the fix's sentence arrived.
     fn gps_discipline(&mut self, t: u64, utc: i64) {
         let clock_s = self.clock.utc_us_at(t).div_euclid(1_000_000);
         if !dtt_core::clock::gps_step(clock_s, utc) {
             self.gps_step_seen = None;
+            // Not a receiver whose own time is years out, which never steps the clock either.
+            let agrees = (utc - clock_s).abs() <= dtt_core::clock::GPS_STEP_S;
+            if agrees && !self.gps_agrees {
+                self.gps_agrees = true;
+                if self.persist.time_source != "gps" {
+                    self.persist.time_source = "gps".into();
+                    self.save_persist();
+                }
+            }
             return;
         }
         let d = utc - clock_s;
@@ -4440,6 +4454,8 @@ impl Engine {
                 } else {
                     self.pipeline_status()
                 };
+                // A number and not a `thermal` section, which is powerd's.
+                st["heat_step"] = json!(self.heat_step);
                 self.step("status", t);
                 ok(json!({"status": st, "display": self.display_status()}))
             }
@@ -4663,6 +4679,7 @@ impl Engine {
             Command::Clock => {
                 let mut v = serde_json::to_value(self.clock_info()).unwrap_or_default();
                 v["gps_sets"] = json!(self.gps_sets);
+                v["gps_agrees"] = json!(self.gps_agrees);
                 ok(v)
             }
             Command::ActivityVerify => {
