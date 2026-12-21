@@ -12,7 +12,8 @@
 //! | `poll` reported an error or a hang-up, or `Query` failed: the channel was destroyed (a restart) | closed, asked for again by the next read | `Ok(None)` | as without a descriptor |
 //! | readable, but `Query` has no packs | kept | `Ok(None)` | none the first two times in a row, then 5 ms |
 //! | `GetStream` failed | closed | an error | the caller's: a feed waits [`crate::runner::RETRY_MS`], a still ends |
-//! | `ReleaseStream` failed | closed | a feed: the access unit, which was copied before; [`VencSource::read`]: an error | none |
+//! | `ReleaseStream` failed | closed | a feed: the access unit, which was copied before; [`VencSource::read`]: an error | none: an access unit was delivered |
+//! | a feed got the access unit before again (the ring kept it: its release failed) | as its own release left it | nothing; from the third in a row an error | 20 ms; from the third the feed's [`crate::runner::RETRY_MS`] |
 //!
 //! A restart ([`crate::hal::EncoderControl::restart`]) destroys the camera's channels and
 //! creates them again: the source finds that out from `poll` or `Query`, gives its descriptor
@@ -49,6 +50,13 @@ const EMPTY_FREE: u32 = 2;
 /// The wait after a wake-up that brought no frame, past the first [`EMPTY_FREE`]: a channel
 /// that stays readable with nothing to take wakes its reader at most 200 times a second.
 const EMPTY_WAKE_MS: u64 = 5;
+
+/// How many times in a row the feed's read leaves a repeat of the access unit before out and
+/// reads again by itself, after [`REOPEN_MS`] each time. From the next repeat on the read
+/// returns an error: the feed loop counts it, tells the engine and waits
+/// [`crate::runner::RETRY_MS`], so a ring that keeps one access unit (a release that fails
+/// every time) is read at most 20 times a second, and the feed still notices a closed queue.
+const REPEATS_WAITED: u32 = 2;
 
 /// H.265 NAL types that start a decodable picture (BLA, IDR, CRA: 16–21) or carry a VPS.
 fn is_key_nal(t: u8) -> bool {
@@ -115,6 +123,8 @@ pub struct VencSource {
     empty: u32,
     /// Time and size of the access unit [`VideoSource::next_au`] returned last.
     last: Option<(u64, usize)>,
+    /// How many times in a row that access unit came again since.
+    repeats: u32,
 }
 
 // SAFETY: the pack buffer only holds pointers between GetStream and ReleaseStream inside
@@ -142,6 +152,7 @@ impl VencSource {
             lost: None,
             empty: 0,
             last: None,
+            repeats: 0,
         }
     }
 
@@ -317,18 +328,35 @@ impl VideoSource for VencSource {
     /// may then hand the same access unit out again, so one with the time and the size of
     /// the one before is left out and counted ([`RingStat::duplicates`]): written twice, a
     /// P-frame would be decoded against itself.
+    ///
+    /// A repeat is never read again at once: the ring may keep that access unit for as
+    /// long as its release fails, and a read of it comes back without a wait. The first
+    /// [`REPEATS_WAITED`] in a row wait [`REOPEN_MS`] here; every further one is an error
+    /// for the feed loop, until an access unit that is not a repeat comes (after the
+    /// engine's restart of the channel, if the ring does not recover by itself).
     fn next_au(&mut self) -> io::Result<Option<AccessUnit>> {
         loop {
-            let Some((au, _released)) = self.take(POLL_MS)? else {
+            let Some((au, released)) = self.take(POLL_MS)? else {
                 continue;
             };
             let id = (au.pts_us, au.data.len());
-            if self.last == Some(id) {
-                self.ring.duplicates = self.ring.duplicates.wrapping_add(1);
-                continue;
+            if self.last != Some(id) {
+                self.last = Some(id);
+                self.repeats = 0;
+                return Ok(Some(au));
             }
-            self.last = Some(id);
-            return Ok(Some(au));
+            self.ring.duplicates = self.ring.duplicates.wrapping_add(1);
+            self.repeats = self.repeats.saturating_add(1);
+            if self.repeats > REPEATS_WAITED {
+                let why = released
+                    .err()
+                    .map_or_else(String::new, |e| format!(" ({e})"));
+                return Err(io::Error::other(format!(
+                    "VENC channel {}: the access unit before came again, {} times in a row{why}",
+                    self.chn, self.repeats
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(REOPEN_MS));
         }
     }
 
@@ -562,6 +590,108 @@ mod tests {
         });
         let e = src.read(100).unwrap_err();
         assert_eq!(e.to_string(), "MI_VENC_ReleaseStream failed: 0xffffffff");
+    }
+
+    /// A ring that keeps the access unit it handed out (every `MI_VENC_ReleaseStream` fails):
+    /// the feed's read does not spin on the repeats. It gets the access unit once, waits
+    /// after each of the first repeats, and from the next one on returns an error, so the
+    /// feed loop counts it, tells the engine and waits before it calls again.
+    #[test]
+    fn a_ring_that_keeps_its_access_unit_does_not_spin() {
+        const CHN: u32 = 906;
+        let pipe = readable();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = [frame(1000, 7, 64), frame(34_333, 8, 32)].into();
+            // Far more failures than the test's reads can use up: the release never works.
+            c.release_codes = vec![-1; 100_000].into();
+        });
+        let mut src = source(CHN);
+        let au = src.next_au().unwrap().expect("the copied access unit");
+        assert_eq!((au.pts_us, au.data.len()), (1000, 64));
+        assert_eq!(chan(CHN, |c| c.get_stream), 1);
+
+        // The same one comes again and again: an error, after a wait for each repeat that
+        // was read again at once.
+        let t = Instant::now();
+        let e = src
+            .next_au()
+            .expect_err("an error, not the next frame and not a spin");
+        assert!(
+            t.elapsed() >= Duration::from_millis(u64::from(REPEATS_WAITED) * REOPEN_MS),
+            "{:?}",
+            t.elapsed()
+        );
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "VENC channel 906: the access unit before came again, {} times in a row \
+                 (MI_VENC_ReleaseStream failed: 0xffffffff)",
+                REPEATS_WAITED + 1
+            )
+        );
+        assert!(e.to_string().len() <= crate::pipeline::FEED_ERROR_CHARS);
+        let ring = src.ring().unwrap();
+        assert_eq!(ring.duplicates, REPEATS_WAITED + 1);
+        assert_eq!(ring.release_errors, REPEATS_WAITED + 2);
+        assert_eq!(chan(CHN, |c| c.get_stream), REPEATS_WAITED + 2);
+
+        // The feed loop: it waits RETRY_MS after an error and calls again. While the ring
+        // stays as it is, every call is one read and one error.
+        let t0 = Instant::now();
+        let mut calls = 0u32;
+        while t0.elapsed() < Duration::from_millis(300) {
+            assert!(src.next_au().is_err());
+            calls += 1;
+            std::thread::sleep(Duration::from_millis(crate::runner::RETRY_MS));
+        }
+        let most = 300 / crate::runner::RETRY_MS as u32 + 1;
+        assert!((2..=most).contains(&calls), "{calls} calls");
+        assert_eq!(chan(CHN, |c| c.get_stream), REPEATS_WAITED + 2 + calls);
+        let ring = src.ring().unwrap();
+        assert_eq!(ring.duplicates, REPEATS_WAITED + 1 + calls);
+        assert_eq!(
+            ring.get_errors, 0,
+            "the reads worked: only the release fails"
+        );
+
+        // The ring works again (a restart made a new channel): the next frame comes, and
+        // the count of repeats starts again.
+        chan(CHN, |c| {
+            c.release_codes.clear();
+            c.frames = [frame(900_000, 9, 48), frame(933_333, 9, 16)].into();
+        });
+        let au = src.next_au().unwrap().expect("the new channel's frame");
+        assert_eq!((au.pts_us, au.data.len()), (900_000, 48));
+        assert_eq!(src.repeats, 0);
+        assert!(src.lost.is_none());
+        assert_eq!(src.next_au().unwrap().expect("the next").pts_us, 933_333);
+    }
+
+    /// One repeat (a release that failed once) is left out after a short wait, and the frame
+    /// behind it comes without an error.
+    #[test]
+    fn a_single_repeat_is_waited_for_and_is_no_error() {
+        const CHN: u32 = 907;
+        let pipe = readable();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = [frame(1000, 7, 64), frame(34_333, 8, 32)].into();
+            c.release_codes = [-1].into();
+        });
+        let mut src = source(CHN);
+        assert_eq!(src.next_au().unwrap().expect("the first").pts_us, 1000);
+        let t = Instant::now();
+        let au = src.next_au().unwrap().expect("the frame behind the repeat");
+        assert_eq!(au.pts_us, 34_333);
+        assert!(
+            t.elapsed() >= Duration::from_millis(REOPEN_MS),
+            "{:?}",
+            t.elapsed()
+        );
+        let ring = src.ring().unwrap();
+        assert_eq!((ring.release_errors, ring.duplicates), (1, 1));
+        assert_eq!(src.repeats, 0);
     }
 
     /// A channel whose descriptor stays readable with nothing to take does not make its

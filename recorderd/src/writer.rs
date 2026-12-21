@@ -117,8 +117,8 @@ pub enum Op {
         /// Stream.
         stream: StreamId,
     },
-    /// Pass a job on to the hasher. A fragment keeps its bytes only while the hasher holds
-    /// less than its budget ([`Link::forward`]); a job of a file that is not open here (its
+    /// Pass a job on to the hasher. A fragment keeps its bytes only while they fit beside
+    /// what the hasher holds ([`Link::forward`]); a job of a file that is not open here (its
     /// create or a write failed) is not passed on.
     Hash(Job),
     /// Incident journal work: create one, take a line from the hasher, forget one.

@@ -10,6 +10,8 @@
 //! - the engine does not wait for a slow hasher, and nothing is left out of a manifest;
 //! - the bytes the hasher holds never pass its budget, a fragment that does not fit is read
 //!   back from the card (`catch_up`), and the fragments after it are hashed from memory again;
+//! - a fragment larger than the whole budget (a front second from about 68 Mbit/s) is hashed
+//!   from memory when the hasher holds nothing, and is then the only thing it holds;
 //! - after `cancel_file` returns, neither the hasher nor the card writer writes a journal
 //!   line or a manifest for that file, and a line that comes late never makes a journal
 //!   (Not an event, delete, a finished job); a job cancelled before its journal was made
@@ -336,11 +338,12 @@ fn a_fragment_that_missed_memory_does_not_send_the_rest_of_the_clip_to_the_card(
     let name = "EV20261218-090000-000001F.mp4";
     let p = rig.paths(name);
     let clip = rig.open_clip(&p, name, 1, noise(1024, 99));
-    // A fits; B is larger than the budget and is passed on without its bytes. It is three
-    // turns of read-back long.
+    // A fits. B does not fit beside A, which is still being hashed when B is written (A
+    // takes 0.25 s at this pace, and B is not synced by itself, so it follows A at once): B
+    // is passed on without its bytes. It is three turns of read-back long.
     let big = 3 * SLICE_BYTES as usize;
     rig.fragment(clip, 1, 1, 1024, noise(MIB, 1), true);
-    rig.fragment(clip, 1, 2, 1024 + MIB as u64, noise(big, 2), true);
+    rig.fragment(clip, 1, 2, 1024 + MIB as u64, noise(big, 2), false);
     let st = rig.hasher.stats();
     rig.io.barrier();
     wait_for("A is hashed", Duration::from_secs(20), || {
@@ -369,6 +372,120 @@ fn a_fragment_that_missed_memory_does_not_send_the_rest_of_the_clip_to_the_card(
     // The whole-file hash took the init segment and A from memory; B and C from the card.
     assert_eq!(st.whole_ram.load(Relaxed), 1024 + MIB as u64);
     assert_eq!(st.bytes_read.load(Relaxed), (big + MIB) as u64);
+    let m = rig.verified(&p);
+    assert_eq!(hashed(&m), ["live", "live", "catch_up", "live"]);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+/// A fragment larger than the whole budget is hashed from memory when the hasher holds
+/// nothing. A front second is that large from about 68 Mbit/s (the setting goes to 80), and
+/// until this was fixed such a fragment never went along with its bytes: every front
+/// fragment was read back from the card it had just been written to, and the whole-file
+/// hash never came from memory.
+#[test]
+fn a_fragment_larger_than_the_budget_is_hashed_from_memory_when_nothing_is_held() {
+    // One second at 80 Mbit/s.
+    const BIG: usize = 10_000_000;
+    assert!(BIG as u64 > HELD_BYTES);
+    let rig = Rig::new("hash-big", HasherConfig::default());
+    let name = "EV20261218-090000-000001F.mp4";
+    let p = rig.paths(name);
+    let clip = rig.open_clip(&p, name, 1, noise(1024, 99));
+    let st = rig.hasher.stats();
+    let mut offset = 1024u64;
+    for i in 1..=3u64 {
+        // A hasher that keeps up: it is done with the fragment before when the next comes.
+        rig.io.barrier();
+        wait_for(
+            "the hasher is done with what it has",
+            Duration::from_secs(60),
+            || {
+                st.live.load(Relaxed) + st.read_back.load(Relaxed) == i
+                    && st.held.load(Relaxed) == 0
+            },
+        );
+        rig.fragment(clip, 1, i, offset, noise(BIG, i), true);
+        offset += BIG as u64;
+    }
+    rig.close_clip(&p, name, clip, 1);
+    rig.barrier();
+
+    assert_eq!(
+        (
+            st.live.load(Relaxed),
+            st.read_back.load(Relaxed),
+            st.catch_up.load(Relaxed)
+        ),
+        (4, 0, 0),
+        "the init segment and three fragments, all from memory"
+    );
+    assert_eq!(st.bytes_read.load(Relaxed), 0, "nothing read from the card");
+    assert_eq!(
+        st.whole_ram.load(Relaxed),
+        offset,
+        "the whole-file hash too"
+    );
+    // The most held is one such fragment: more than the budget, and never two.
+    assert_eq!(st.max_held.load(Relaxed), BIG as u64);
+    assert_eq!(st.held.load(Relaxed), 0);
+    assert_eq!(st.failed.load(Relaxed), 0);
+    let status = rig.hasher.status();
+    assert_eq!(status["live_share"], 1.0, "{status}");
+    assert_eq!(status["budget_bytes"], HELD_BYTES);
+    assert_eq!(status["max_held_bytes"], BIG as u64);
+    let m = rig.verified(&p);
+    assert_eq!(hashed(&m), ["live"; 4]);
+    let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+/// A fragment over the budget goes along only when nothing is held, so what the hasher
+/// holds stays bounded by the budget or by that one fragment: one that comes while it is
+/// held is read back, however small.
+#[test]
+fn a_fragment_over_the_budget_is_held_alone() {
+    let cfg = HasherConfig {
+        held_bytes: MIB as u64,
+        slow_bytes_per_s: Some(4 << 20),
+    };
+    let rig = Rig::new("hash-big-alone", cfg);
+    let name = "EV20261218-090000-000001F.mp4";
+    let p = rig.paths(name);
+    let clip = rig.open_clip(&p, name, 1, noise(1024, 99));
+    let st = rig.hasher.stats();
+    rig.io.barrier();
+    wait_for(
+        "the init segment is hashed",
+        Duration::from_secs(20),
+        || st.live.load(Relaxed) == 1 && st.held.load(Relaxed) == 0,
+    );
+    // X is one and a half budgets: it goes along, nothing is held. Y comes right behind
+    // it (it is not synced by itself), while X is being hashed (0.375 s at this pace), and
+    // does not.
+    let big = 3 * MIB / 2;
+    let small = 64 * 1024;
+    rig.fragment(clip, 1, 1, 1024, noise(big, 1), true);
+    rig.fragment(clip, 1, 2, (1024 + big) as u64, noise(small, 2), false);
+    rig.io.barrier();
+    wait_for("X and Y are hashed", Duration::from_secs(20), || {
+        st.live.load(Relaxed) + st.read_back.load(Relaxed) == 3 && st.held.load(Relaxed) == 0
+    });
+    // Z, as large as X, when nothing is held again.
+    rig.fragment(clip, 1, 3, (1024 + big + small) as u64, noise(big, 3), true);
+    rig.close_clip(&p, name, clip, 1);
+    rig.barrier();
+
+    assert_eq!(
+        (st.live.load(Relaxed), st.read_back.load(Relaxed)),
+        (3, 1),
+        "the init segment, X and Z from memory; Y from the card"
+    );
+    assert_eq!(
+        st.max_held.load(Relaxed),
+        big as u64,
+        "one fragment over the budget, and nothing beside it"
+    );
+    assert_eq!(st.held.load(Relaxed), 0);
+    assert_eq!(st.failed.load(Relaxed), 0);
     let m = rig.verified(&p);
     assert_eq!(hashed(&m), ["live", "live", "catch_up", "live"]);
     let _ = std::fs::remove_dir_all(&rig.dir);

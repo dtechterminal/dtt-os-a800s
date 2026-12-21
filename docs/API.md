@@ -644,7 +644,7 @@ The camera records proof for Event and marked clips only (PLAN §7). The app ass
 **On the camera.**
 - Hashing runs while a clip is flagged.
 - `recorderd` hashes each fragment with SHA-256 from the bytes it wrote, on its hasher thread, right after the write (`"hashed": "live"`). Fragment 0 is the init segment (`ftyp`+`moov`); after that, one fragment per `moof`+`mdat`.
-- Fragments written before the trigger, in the current or previous clip, are re-read once and hashed straight away (`"hashed": "catch_up"`). So is a fragment written while flagged whose bytes the hasher could not keep in memory (it holds at most 8 MiB not yet hashed). The manifest records which hashes are which; the format is unchanged.
+- Fragments written before the trigger, in the current or previous clip, are re-read once and hashed straight away (`"hashed": "catch_up"`). So is a fragment written while flagged whose bytes the hasher could not keep in memory (it holds at most 8 MiB not yet hashed, or one fragment where a single one is larger: a front second from about 68 Mbit/s). The manifest records which hashes are which; the format is unchanged.
 - When the clip closes, `recorderd` writes the manifest and signs its exact bytes with the camera's **device key**. That is an Ed25519 key generated on the camera at first boot, kept in `/data` and never exported. It is unrelated to 70mai's signing (D9) and separate from the release key (§11).
 - If power is cut first, the manifest is completed and signed at the next boot, and `signed_at` shows the delay.
 - Files: `.h_<Camera>/<name>.manifest.json` and `.h_<Camera>/<name>.manifest.sig` (64 raw bytes).

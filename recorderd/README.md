@@ -57,7 +57,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | Test file | What it proves |
 |---|---|
 | `tests/power_cut.rs` | A clip cut at every byte of the init segment, at every box boundary and 1–15 bytes either side, at every box midpoint and at 200 random offsets (AAC, PCM, and hev1 video-only variants) is repaired to exactly the last complete fragment, parses cleanly, and ffprobe decodes every kept frame. Zero-filled tails (FAT size updated before data) are cut. An Event clip cut mid-fragment by a power loss gets its Incident manifest completed from the journal at the next start; dtt-core's verifier accepts it. An Event clip (protected mid-way, protected from its first byte, and synced only every third fragment) is cut after every step of the card writer (create, write, sync, journal create, journal append; `SimStorage::on_step`), with exactly the synced bytes, with a torn unsynced fragment and with a torn last journal line: at every step each journal line names bytes that were synced before it, and every cut ends at the next start with a signed manifest that kept the journal's hashes and that dtt-core's verifier accepts. A journal that is lines short because the hasher was behind at the cut is completed the same way, the missing fragments as `catch_up`. |
-| `tests/hash_off_engine.rs` | Incident hashing off the engine (S04). With a hasher slowed to 16 MiB/s against 24 one-MiB fragments it never holds more than its 8 MiB, the fragments that did not fit are read back, and the manifest has every fragment and verifies. A fragment that missed memory does not send the following ones to the card. After `cancel_file` returns (24 rounds against a running hasher and card writer) neither the journal nor a manifest is written or made again; a line that comes late never makes a journal, and a job cancelled before the card writer came to its journal makes none; lines wait for the clip's sync and go in one append; a clip protected again after a cancel is hashed again. In a simulation with the hasher at 1 MiB/s and a 256 KiB budget no engine input waits for it (slowest under 250 ms on a loaded host; a few ms alone), both kinds of fragment are in the manifest and it verifies; Not an event while the hasher is behind leaves no journal and no manifest. `tests/format_after_event.rs` formats the card after an Event with the hasher behind: the simulated card refuses a format while any file under it is open, as `umount` does; nothing from before the format is on the card afterwards and no journal or manifest comes late. |
+| `tests/hash_off_engine.rs` | Incident hashing off the engine (S04). With a hasher slowed to 16 MiB/s against 24 one-MiB fragments it never holds more than its 8 MiB, the fragments that did not fit are read back, and the manifest has every fragment and verifies. A fragment that missed memory does not send the following ones to the card. A fragment larger than the whole budget (10 MB, a front second at 80 Mbit/s) is hashed from memory when the hasher holds nothing, the whole-file hash with it; it is then the only thing held, and a fragment that comes meanwhile is read back. After `cancel_file` returns (24 rounds against a running hasher and card writer) neither the journal nor a manifest is written or made again; a line that comes late never makes a journal, and a job cancelled before the card writer came to its journal makes none; lines wait for the clip's sync and go in one append; a clip protected again after a cancel is hashed again. In a simulation with the hasher at 1 MiB/s and a 256 KiB budget no engine input waits for it (slowest under 250 ms on a loaded host; a few ms alone), both kinds of fragment are in the manifest and it verifies; Not an event while the hasher is behind leaves no journal and no manifest. `tests/format_after_event.rs` formats the card after an Event with the hasher behind: the simulated card refuses a format while any file under it is open, as `umount` does; nothing from before the format is on the card afterwards and no journal or manifest comes late. |
 | `tests/fragment_writev.rs` | Fragments written with `writev` from the buffers they were collected in (S14). The clip writer from before S14 is kept in the test as the reference (its fragment cut and its `fragment()`), and each case carries the SHA-256 of the file the code before S14 wrote of the same stream. At 30 and 60 fps, without audio and with PCM and AAC, the file is the reference's byte for byte, with the card work in line and on the card-writer thread; a 60 fps fragment with audio (77 buffers) takes two `writev` calls and a 30 fps one (47) one, none cut short. Every journal line and the whole-file hash of a clip hashed from its first byte (from memory), and of one protected mid-way (the part before from the card), are the SHA-256 of the reference's bytes, and dtt-core's verifier accepts the manifest. Over 400 random runs `fragment_parts` (the head and the buffers) and `fragment` (one buffer, live view) are the old `fragment()` byte for byte. Unit tests in `writer.rs`: a file that cuts vectored writes short (at every buffer boundary, a byte either side of one, at most 1 to 200 bytes a call, any number, every other call interrupted) ends up with the same bytes for 0 to 300 buffers, no call is given more than 64 buffers or an empty one, and a write that takes nothing or fails part-way is the write's error. An ignored test prints what the cut costs on the host. |
 | `tests/d18_rear.rs` | D18: rear signal loss is a reported fault (event, activity log, `cameras.rear.state = no_signal`, channel restarts every 5 s) that recovers by itself while the front keeps recording; heat steps 0–3 and parking set both channels, the rear never below 15 fps or 0 bit/s; only a whole-camera stop stops the rear, and no setting or command switches it off. |
 | `tests/rear_presence.rs` | R19: with no rear camera on the cable no rear clip is written and the rear is `absent`; unplugged, the rear clip closes after 2 s (a 1 s glitch changes nothing), stills are refused, `rear_lost` is said once, and the rear comes back with a new clip set about 1 s after the decoder locks (`rear_back`); a camera plugged in later joins the open set; a rear picture records whatever the status says (guard); with no status reads the rear records as before. No fault, no restart, no error event. Live view of a rear that is not on the cable is published as before: a viewer joining then has the cached GOP at once. |
@@ -352,13 +352,26 @@ known; a read that races a restart is one way.
   | `poll` reported an error or a hang-up, or `MI_VENC_Query` failed (the channel was destroyed: a restart) | closed, asked for again | nothing yet | as without a descriptor |
   | readable, but no packs | kept | nothing yet | none twice in a row, then 5 ms each time |
   | `MI_VENC_GetStream` failed | closed, asked for again | an error | the feed loop's 50 ms |
-  | `MI_VENC_ReleaseStream` failed | closed, asked for again | the access unit (it was copied before the release) | none |
+  | `MI_VENC_ReleaseStream` failed | closed, asked for again | the access unit (it was copied before the release) | none: an access unit was delivered |
+  | the access unit before came again | as its own release left it | nothing yet; from the third in a row an error | 20 ms; from the third the feed loop's 50 ms |
 
   After a failed release the encoder may hand the same access unit out again. Written
   twice, a P-frame would be decoded against itself, so the feed leaves out an access unit
-  with the time and the size of the one before and counts it (`duplicates`). The readers
-  that are not a feed (stills, `hw-test`, `ab-test`) keep both failures as errors: a still
-  ends its 1.5 s wait at once, a bench capture stops.
+  with the time and the size of the one before and counts it (`duplicates`). A ring that
+  keeps the access unit (every release fails) hands it out on every read, without a wait
+  of its own: the first two repeats in a row are waited for here, 20 ms each, and every
+  further one is an error for the feed loop (`VENC channel N: the access unit before came
+  again, 3 times in a row (MI_VENC_ReleaseStream failed: 0x…)`), which counts it, tells the
+  engine and waits its 50 ms. Such a ring is read 20 times a second. Until 21 Dec 2026 the
+  read looped on the repeats without a wait and never came back to the feed loop, which
+  then neither counted an error nor told the engine nor saw a closed queue: about 311,000
+  reads in 500 ms against the tests' stand-in MI functions on the development Mac (debug
+  build), a thread that never slept. No frame comes meanwhile, so while recording the
+  liveness check takes the stream for faulted after 2 s and restarts its channel, every 5 s
+  until frames come. A restart destroys the channel and its ring and creates them again;
+  whether a release fails that way on the camera at all, and whether a restart then ends
+  it, is not known. The readers that are not a feed (stills, `hw-test`, `ab-test`) keep
+  both failures as errors: a still ends its 1.5 s wait at once, a bench capture stops.
 - **What a restart is.** `EncoderControl::restart` (the liveness check after 2 s without
   frames, D18 below) is the one thing that tears a chain down while the recorder runs. On
   the camera it takes that camera's burn-in regions off and destroys them (`MI_RGN`),
@@ -394,9 +407,19 @@ camera. Now the engine does no SHA-256.
   kernel. The card writer passes the job on once the
   fragment is written (as before) and decides then whether the bytes go along: the hasher
   holds at most 8 MiB of fragments it has not hashed yet (`incident::HELD_BYTES`; at the
-  caps a front fragment is about 5.6 MB). A fragment that does not fit goes without its
-  bytes and is read back from the card. No fragment is left out, and neither the engine nor
-  the card writer waits for the hasher.
+  default caps a front fragment is about 5.6 MB). A fragment that does not fit goes without
+  its bytes and is read back from the card. No fragment is left out, and neither the engine
+  nor the card writer waits for the hasher.
+- **A fragment larger than the 8 MiB.** `front_bitrate_mbps` goes to 80, and from about
+  68 Mbit/s a front second at its cap is over 8 MiB (8.5 to 10 MB). Such a fragment goes
+  along when the hasher holds nothing, and is then all it holds: the most held is 8 MiB,
+  or that one fragment. Until 21 Dec 2026 it never went along, whatever the hasher held,
+  so at those caps every front fragment of a protected clip was read back (8.5 to 10 MB a
+  second beside the recording, and from the card itself: a synced fragment's pages are
+  dropped from the page cache), `live_share` counted none of them and the whole-file hash
+  never came from memory. What comes while such a fragment is held is read back: at those
+  caps that is the rear's fragment whenever its second ends while the front's is being
+  hashed. Not measured on the camera, at any cap.
 - **Fragment hashes** come from memory whenever the bytes came along (`"hashed": "live"`),
   whatever happened to the fragments before it. Fragments written before the impact, and
   the ones that did not fit, are read back (`"hashed": "catch_up"`).
@@ -431,7 +454,8 @@ camera. Now the engine does no SHA-256.
   `fragments.read_back` (written while protected but hashed from the card: they did not
   fit), `fragments.catch_up` (written before the protect), `live_share` = live / (live +
   read_back), null until one of them exists; `held_bytes`, `max_held_bytes`,
-  `budget_bytes`; `ram_bytes` and `card_bytes`, the bytes hashed from each;
+  `budget_bytes` (`max_held_bytes` is over it only by one fragment that is larger than
+  the budget by itself); `ram_bytes` and `card_bytes`, the bytes hashed from each;
   `whole_ram_bytes`, the part of the whole-file hashes that came from memory; `files`,
   `signed`, `failed`; `journal.lines`, `journal.syncs` (appends, one `fdatasync` each) and
   `journal.dropped` (lines not written: cancelled, or the journal was gone). The log has a
@@ -440,9 +464,10 @@ camera. Now the engine does no SHA-256.
   (made-up figures: they show the format).
 
 Not measured on the camera: whether the hasher, at nice 10, keeps up at the caps. A front
-fragment there is most of the 8 MiB, so a hasher that needs longer than a fragment's second
-for one has the next read back; `live_share` and `max_held_bytes` show it
-(RECORDERD-VALIDATION V22). The hashing work is the same as before; only its thread changed.
+fragment at the default 45 Mbit/s is most of the 8 MiB, so a hasher that needs longer than
+a fragment's second for one has the next read back; `live_share` and `max_held_bytes` show
+it (RECORDERD-VALIDATION V22, whose `live_share` criterion is for the default caps). The
+hashing work is the same as before; only its thread changed.
 
 ### Fragments: one `writev`, no copy at the cut
 
@@ -974,7 +999,8 @@ since S04; NEON-less SHA-256 on an A7 is in the tens of MB/s, so hashing a 53 Mb
 clip could take a noticeable share of one core while protected), and fsyncs. Phase 0 step 6
 measures the CPU budget (PLAN §7, < 15 %); measure these on the device before relying on them.
 Memory is bounded by the queue (16 MB of media), the writer's budget, the hasher's 8 MiB of
-fragments not hashed yet, the live GOP cache (≤ 300 access units per camera; a live stream's
+fragments not hashed yet (or one fragment, where a front second is larger: up to 10 MB at
+the 80 Mbit/s setting), the live GOP cache (≤ 300 access units per camera; a live stream's
 feed holds at most 9 more while its camera's lock is held) and one fragment per open file.
 
 ## SigmaStar integration

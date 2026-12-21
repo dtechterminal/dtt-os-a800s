@@ -7,8 +7,9 @@
 //!   the write, and behind it a hasher job that shares the fragment's bytes
 //!   ([`Job::Fragment`]).
 //! - The card writer passes a job on once the fragment is written: with the bytes while the
-//!   hasher holds less than its budget ([`HELD_BYTES`]), without them past that, so a write
-//!   never waits for a hash ([`Link::forward`]). It also owns the journals ([`Journals`]).
+//!   hasher then holds no more than its budget ([`HELD_BYTES`]) or holds nothing else,
+//!   without them otherwise, so a write never waits for a hash ([`Link::forward`]). It also
+//!   owns the journals ([`Journals`]).
 //! - The [`Hasher`] thread (nice 10) computes every digest. A fragment that came with its
 //!   bytes is hashed from memory (`live`); what was on the card before the trigger, and a
 //!   fragment that came without bytes, is read back (`catch_up`). The whole-file SHA-256 is
@@ -195,6 +196,11 @@ fn fragment(
 /// Media bytes the hasher may hold in memory while they wait to be hashed (the plan's RAM
 /// budget). A fragment that would take it over is passed on without its bytes and read back
 /// from the card; it is never left out.
+///
+/// One fragment goes along whatever its size when the hasher holds nothing: a front second
+/// at its cap is larger than this from about 68 Mbit/s (`front_bitrate_mbps` goes to 80:
+/// 10 MB), and would otherwise never be hashed from memory. So the most held is this
+/// budget, or one fragment where a single one is larger ([`Link::forward`]).
 pub const HELD_BYTES: u64 = 8 << 20;
 
 /// What one turn of reading back takes from the card before the hasher looks at its queue
@@ -295,7 +301,8 @@ pub enum Job {
         offset: u64,
         /// Length.
         len: u64,
-        /// Its bytes; `None` once the hasher holds its budget (then it is read back).
+        /// Its bytes; `None` once they did not fit beside what the hasher held (then it is
+        /// read back).
         bytes: Option<FragmentBytes>,
         /// When it was cut (the record's `at`).
         at: String,
@@ -439,15 +446,19 @@ pub fn link(cfg: HasherConfig) -> (Link, mpsc::Receiver<Job>) {
 impl Link {
     /// Passes a job on to the hasher. A fragment keeps its bytes only while the hasher then
     /// holds no more than its budget; past that they are let go here and the hasher reads the
-    /// fragment back. Nothing waits: the card writer calls this between two writes.
+    /// fragment back. A fragment that is larger than the budget by itself keeps them when
+    /// the hasher holds nothing: it is the only thing held then, and without this no such
+    /// fragment would ever be hashed from memory. Nothing waits: the card writer calls this
+    /// between two writes.
     pub fn forward(&self, mut job: Job) {
         if let Job::Fragment { bytes, .. } = &mut job
             && let Some(b) = bytes
         {
             let st = &self.shared.stats;
             let n = b.data.len() as u64;
-            // Only this thread adds; the hasher only takes away.
-            if st.held.load(Relaxed) + n > self.shared.budget {
+            // Only this thread adds; the hasher only takes away: a 0 read here stays 0.
+            let held = st.held.load(Relaxed);
+            if held != 0 && held + n > self.shared.budget {
                 *bytes = None;
             } else {
                 let now = st.held.fetch_add(n, Relaxed) + n;
