@@ -343,13 +343,13 @@ pub fn gps_clock(r: &Recorder) -> Option<(u64, bool)> {
 // ------------------------------------------------------------------- status
 
 /// recorderd's status for the sampler: the sections ([`owned_sections`] picks its own), and
-/// the heat step it has from powerd (0 when it does not say). The step is a number of its own
-/// in the reply: a `thermal` section would replace the temperatures camweb measured.
+/// the heat step it has from powerd (0 when it does not say). The step is a plain number among
+/// the sections: a `thermal` section would replace the temperatures camweb measured.
 pub fn status(r: &Recorder) -> Option<(Value, u8)> {
     let mut v = r.call(&json!({"op": "status"})).ok()?;
     let st = v.get_mut("status")?.take();
-    let step = v["heat_step"].as_u64().or(st["heat_step"].as_u64());
-    Some((st, step.unwrap_or(0).min(3) as u8))
+    let step = st["heat_step"].as_u64().unwrap_or(0).min(3) as u8;
+    Some((st, step))
 }
 
 /// Whether clients see the heat step (`thermal.step`, `step_name`, `actions`). Off until the

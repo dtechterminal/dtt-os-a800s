@@ -52,7 +52,7 @@ struct FakeRecorderd {
     gps_sets: Arc<AtomicU64>,
     /// The `clock` op's `gps_agrees`.
     gps_agrees: Arc<AtomicBool>,
-    /// The `heat_step` of the `status` reply.
+    /// The `heat_step` in the `status` object, where recorderd has it.
     heat: Arc<AtomicU64>,
     /// The `cameras.rear` section the `status` op reports (none at first).
     rear: Arc<Mutex<Option<Value>>>,
@@ -131,8 +131,9 @@ fn fake_recorderd() -> FakeRecorderd {
                             if let Some(r) = rear_section.lock().unwrap().clone() {
                                 cameras["rear"] = r;
                             }
-                            json!({"ok": true, "heat_step": heat_step.load(Ordering::SeqCst),
-                                   "status": {"recording": {"state": "recording", "mode": "normal"},
+                            json!({"ok": true,
+                                   "status": {"heat_step": heat_step.load(Ordering::SeqCst),
+                                           "recording": {"state": "recording", "mode": "normal"},
                                            "cameras": cameras,
                                            "power": {"source": "should be ignored"}}})
                         }
