@@ -15,6 +15,22 @@
 //!   the one being collected, plus (camera) what waits in the card writer's queue (bounded by
 //!   [`crate::writer::WRITER_BYTES`], empty while the card keeps up). Media in RAM is the same
 //!   budget as before the writer existed: it used to wait in the engine queue instead.
+//! - Who counts the fragments is the file's [`SyncRole`]. The file of the stream that leads
+//!   its clip set counts its own, and its fragment that is due takes the set's other files
+//!   along in one burst ([`crate::writer::SyncAfter::Burst`]): the card commits once for the
+//!   set, not once per stream at unrelated moments. A file that is led does not sync by its
+//!   own count. At the leader's sync it has written at most as many fragments since the last
+//!   one as the leader has, give or take the one in flight, so its loss window is the
+//!   leader's plus at most one fragment: with 1 s fragments and a sync every second one, up
+//!   to 2 written fragments and the one being collected, where a file on its own count has
+//!   up to 1 written and the one being collected. If no burst comes (the leader's frames are
+//!   being dropped, or it stopped and the engine has not yet called it a fault), the led
+//!   file syncs itself once it is [`LED_GRACE`] fragments past its own count.
+//! - The low-resolution companion of a protected set keeps the loop's count: it is in every
+//!   second burst, so a cut can cost it 2 written fragments and the one being collected.
+//!   Until S08 it was synced with every fragment while its set was protected (1 written
+//!   fragment less at a cut). It carries no Incident hashes; the main files, which do, are
+//!   in every burst.
 //!
 //! The I/O itself goes through [`Io`] ([`crate::writer`]): on the camera the card writer
 //! thread does it in order, so this type only builds fragments and keeps the file's layout.
@@ -40,7 +56,7 @@ use crate::mp4::write::{
     HevcEntry, Parts, Run, Sample, TrackParts, TrackSpec, fragment_parts, hevc_sample, init_segment,
 };
 use crate::pipeline::FrameCount;
-use crate::writer::{Io, Op, WorkerEnv};
+use crate::writer::{BURST_OTHERS, Io, Op, SyncAfter, WorkerEnv};
 
 /// When to `fdatasync`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +75,25 @@ impl Default for FsyncPolicy {
         }
     }
 }
+
+/// Who counts a file's fragments toward its next `fdatasync` (module docs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SyncRole {
+    /// The file itself, by [`FsyncPolicy`]: no stream leads its clip set now.
+    #[default]
+    Alone,
+    /// The file itself, and its fragment that is due syncs the set's other files behind it
+    /// ([`ClipWriter::set_burst`]).
+    Lead,
+    /// The leader's bursts. The file syncs itself only when none came for [`LED_GRACE`]
+    /// fragments past its own count.
+    Led,
+}
+
+/// How many fragments past its own count a led file waits for the leader's burst before it
+/// syncs itself. The leader's burst normally finds it at its count, or one past it when the
+/// two streams' fragments end at nearly the same time; two is past both.
+pub const LED_GRACE: u32 = 2;
 
 /// Writer settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,15 +114,15 @@ pub struct WriterConfig {
 pub struct WriteStat {
     /// Bytes written.
     pub bytes: usize,
-    /// Time the whole op took: the `write`, the `fdatasync` if one ran, the card hook and the
-    /// journal lines that went with the sync, milliseconds (what `sd.write_latency_ms` is made
-    /// from).
+    /// Time the whole op took: the `write`, the `fdatasync` if one ran (and those of the
+    /// files a burst synced behind it), the card hook and the journal lines that went with
+    /// the sync, milliseconds (what `sd.write_latency_ms` is made from).
     pub latency_ms: f64,
     /// Whether it was synced.
     pub synced: bool,
     /// Of that, the `write` itself (with the simulation's slow-card hook), milliseconds.
     pub write_ms: f64,
-    /// The `fdatasync`, milliseconds (0 if none ran).
+    /// The `fdatasync` of the fragment's own file, milliseconds (0 if none ran).
     pub sync_ms: f64,
     /// Incident journal lines appended right after the sync, milliseconds (0 if none were
     /// due).
@@ -156,6 +191,11 @@ pub struct ClipWriter {
     frag_start_us: u64,
     audio: Option<AudioTrack>,
     unsynced: u32,
+    /// Who counts this file's fragments toward its next sync. The engine sets it before
+    /// each sample: it knows which stream leads and whether that stream has a file open.
+    pub role: SyncRole,
+    /// The files the next syncing fragment takes along ([`ClipWriter::set_burst`]).
+    burst: [u64; BURST_OTHERS],
     cfg: WriterConfig,
     /// Protected (Event/marked): sync every fragment.
     pub protected: bool,
@@ -277,6 +317,8 @@ impl ClipWriter {
                 next_dt: None,
             }),
             unsynced: 0,
+            role: SyncRole::Alone,
+            burst: [0; BURST_OTHERS],
             cfg,
             protected: false,
             hash,
@@ -329,6 +371,45 @@ impl ClipWriter {
     /// Video samples collected for the next fragment (the frame ledger's "in a fragment").
     pub fn pending_frames(&self) -> u64 {
         self.video.len() as u64
+    }
+
+    /// Fragments handed to the card writer since the last sync of this file was queued: its
+    /// own, or a burst's ([`ClipWriter::burst_queued`]).
+    pub fn unsynced(&self) -> u32 {
+        self.unsynced
+    }
+
+    /// Fragments between two syncs of this file on its own count.
+    fn sync_every(&self) -> u32 {
+        let every = if self.protected {
+            self.cfg.fsync.protected_every
+        } else {
+            self.cfg.fsync.every_fragments
+        };
+        every.max(1)
+    }
+
+    /// Whether [`ClipWriter::push_video`] with this time cuts a fragment that syncs on this
+    /// file's own count. A leader's engine asks before the push, to name the files that
+    /// fragment takes along ([`ClipWriter::set_burst`]).
+    pub fn cut_will_sync(&self, pts_us: u64) -> bool {
+        let pts_us = pts_us.max(self.last_pts_us);
+        self.role != SyncRole::Led
+            && !self.video.is_empty()
+            && pts_us.saturating_sub(self.frag_start_us) >= self.cfg.fragment_us
+            && self.unsynced + 1 >= self.sync_every()
+    }
+
+    /// The files (writer ids, 0 for none) this leader's next syncing fragment syncs behind
+    /// itself, in this order. Used by that fragment and then forgotten.
+    pub fn set_burst(&mut self, others: [u64; BURST_OTHERS]) {
+        self.burst = others;
+    }
+
+    /// A leader's burst that names this file was queued: it syncs every fragment handed to
+    /// the card writer so far, and the count starts again.
+    pub fn burst_queued(&mut self) {
+        self.unsynced = 0;
     }
 
     /// Adds one access unit (Annex-B). Cuts a fragment first when the pending samples span
@@ -474,13 +555,16 @@ impl ClipWriter {
         // The same buffers for the write and, if the clip is flagged, for the hasher.
         let bytes = Arc::new(fragment_parts(self.seq, tracks));
         self.unsynced += 1;
-        let every = if self.protected {
-            self.cfg.fsync.protected_every
-        } else {
-            self.cfg.fsync.every_fragments
+        let every = self.sync_every();
+        let sync = match self.role {
+            // The leader's burst syncs this file; past the grace none came, and it syncs
+            // itself.
+            SyncRole::Led if self.unsynced < every + LED_GRACE => SyncAfter::No,
+            _ if self.unsynced < every => SyncAfter::No,
+            SyncRole::Lead => SyncAfter::Burst(std::mem::take(&mut self.burst)),
+            SyncRole::Alone | SyncRole::Led => SyncAfter::Alone,
         };
-        let synced = self.unsynced >= every.max(1);
-        if synced {
+        if sync.syncs() {
             self.unsynced = 0;
         }
         let i = self.spans.len() as u64;
@@ -493,7 +577,7 @@ impl ClipWriter {
             stream: self.stream,
             bytes: bytes.clone(),
             offset: off,
-            sync: synced,
+            sync,
             end_us,
             frames,
         })?;

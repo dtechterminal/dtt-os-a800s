@@ -35,12 +35,27 @@
 //! ([`crate::incident::Journals::owed`]); only a barrier, whose caller waits for all of it,
 //! tries for up to [`BARRIER_JOURNAL_WAIT`].
 //!
+//! Syncs come in bursts ([`SyncAfter::Burst`]). The stream that leads a clip set (the front)
+//! syncs on its fragment count as before; the fragment that is due carries the other open
+//! files that have unsynced bytes, and the writer syncs them right behind it: the leader's
+//! file, the other main file, a low-resolution file when its turn has come, then the journal
+//! lines all of that made due, in that order. Before, every stream synced on its own count
+//! and the card was asked to commit at three unrelated moments every two seconds (every
+//! second while a set was protected). A stream syncs alone ([`SyncAfter::Alone`]) only while
+//! no leader records, or when the leader's burst is overdue ([`crate::clip`]). If the
+//! leader's own write fails, the files its burst named are synced all the same.
+//!
+//! The queue carries card work only. A thumbnail's JPEG is encoded on a helper thread
+//! ([`crate::thumb`]) and comes here as bytes to write; the loop's pass lists the card by
+//! name and sizes nothing ([`crate::storage::make_room`]).
+//!
 //! What the writer measures ([`IoStats`], status `pipeline.writer`): every op's time under a
 //! static name (no string is built per op), the slowest op of each [`Kind`], and for fragment
 //! writes the `write` and the `fdatasync` apart, each with a histogram, since a card that is
 //! slow to take data and one that is slow to commit it need different cures; how many
 //! `writev` calls and buffers the fragments took, and how many calls the kernel cut short
-//! ([`Writev`]). For the frame ledger ([`crate::ledger`]) it counts the video frames of the
+//! ([`Writev`]); the sync bursts, the files they synced and the syncs a stream made alone
+//! ([`Bursts`]). For the frame ledger ([`crate::ledger`]) it counts the video frames of the
 //! fragments it was handed, wrote, and could not write.
 
 use std::collections::{HashMap, HashSet};
@@ -89,6 +104,46 @@ pub const WRITEV_BUFFERS: usize = 64;
 /// kept off the CPU for longer is not waited for, and the lines go with the next journal op.
 pub const BARRIER_JOURNAL_WAIT: Duration = Duration::from_millis(20);
 
+/// The name of the loop's pass among the [`Op::Run`] tasks: timed as its own [`Kind`].
+pub const LOOP_OP: &str = "loop";
+/// The name of a thumbnail's write among the [`Op::Run`] tasks: timed as its own [`Kind`].
+pub const THUMBNAIL_OP: &str = "thumbnail";
+
+/// Most files a burst syncs behind its leader: every other video stream's.
+pub const BURST_OTHERS: usize = AUDIO_SLOT - 1;
+
+/// What a fragment write syncs once its bytes are with the kernel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SyncAfter {
+    /// Nothing.
+    #[default]
+    No,
+    /// Its own file, then the journal lines that made due: a stream on its own count.
+    Alone,
+    /// A burst: its own file, then these files in this order (writer ids, 0 for none), then
+    /// the journal lines all of it made due. A file that is not open, or has nothing unsynced,
+    /// is passed over.
+    Burst([u64; BURST_OTHERS]),
+}
+
+impl SyncAfter {
+    /// Whether the fragment's own file is synced.
+    pub fn syncs(self) -> bool {
+        self != SyncAfter::No
+    }
+}
+
+impl From<bool> for SyncAfter {
+    /// `true`: the fragment's own file, alone.
+    fn from(sync: bool) -> Self {
+        if sync {
+            SyncAfter::Alone
+        } else {
+            SyncAfter::No
+        }
+    }
+}
+
 /// A closure run on the writer, in order.
 pub type Task = Box<dyn FnOnce(&mut Worker) + Send>;
 
@@ -118,8 +173,8 @@ pub enum Op {
         bytes: Arc<Parts>,
         /// Offset it goes to (the file's length before it).
         offset: u64,
-        /// `fdatasync` after it.
-        sync: bool,
+        /// What is synced after it.
+        sync: SyncAfter,
         /// Time of the next sample (`None`: at close).
         end_us: Option<u64>,
         /// Video frames in the fragment (the frame ledger counts them written or failed).
@@ -143,7 +198,7 @@ pub enum Op {
     Hash(Job),
     /// Incident journal work: create one, take a line from the hasher, forget one.
     Journal(JournalOp),
-    /// Anything else, by name (renames, journals, thumbnails, the GPS log, the loop).
+    /// Anything else, by name (renames, thumbnails' bytes, the GPS log, the loop).
     Run(&'static str, Task),
     /// Reply once everything before it is done.
     Barrier(mpsc::Sender<()>),
@@ -162,13 +217,18 @@ pub enum Kind {
     Close,
     /// An Incident journal: its creation, and the lines appended with a sync of a clip.
     Journal,
-    /// Anything else by name ([`Op::Run`]): renames, thumbnails, the GPS log, the loop.
+    /// A loop pass ([`LOOP_OP`]): the card's space, and when something is to delete the
+    /// listing by name and the deletions.
+    Loop,
+    /// A thumbnail's write ([`THUMBNAIL_OP`]): the bytes only, the JPEG was encoded elsewhere.
+    Thumbnail,
+    /// Anything else by name ([`Op::Run`]): renames, the GPS log, the protected clips' sizes.
     Run,
 }
 
 impl Kind {
     /// How many kinds there are.
-    pub const N: usize = 6;
+    pub const N: usize = 8;
 
     /// All of them, in counter order.
     pub const ALL: [Kind; Self::N] = [
@@ -177,6 +237,8 @@ impl Kind {
         Kind::Sync,
         Kind::Close,
         Kind::Journal,
+        Kind::Loop,
+        Kind::Thumbnail,
         Kind::Run,
     ];
 
@@ -188,6 +250,8 @@ impl Kind {
             Kind::Sync => "sync",
             Kind::Close => "close",
             Kind::Journal => "journal",
+            Kind::Loop => "loop",
+            Kind::Thumbnail => "thumbnail",
             Kind::Run => "run",
         }
     }
@@ -253,7 +317,14 @@ impl Op {
             Op::Journal(JournalOp::Open { .. }) => ("journal", Some(Kind::Journal)),
             Op::Journal(JournalOp::Line { .. }) => ("journal line", None),
             Op::Journal(JournalOp::End { .. }) => ("journal end", None),
-            Op::Run(n, _) => (*n, Some(Kind::Run)),
+            Op::Run(n, _) => (
+                *n,
+                Some(match *n {
+                    LOOP_OP => Kind::Loop,
+                    THUMBNAIL_OP => Kind::Thumbnail,
+                    _ => Kind::Run,
+                }),
+            ),
             Op::Barrier(_) => ("barrier", None),
         };
         let (sync_name, frames) = match self {
@@ -365,7 +436,22 @@ pub struct IoStats {
     /// The `writev` calls of the fragments written (one lock a fragment, so a status reads
     /// figures that belong together).
     writev: Mutex<Writev>,
+    /// Sync bursts led, the files they synced, and syncs a stream made alone.
+    bursts: AtomicU64,
+    burst_files: AtomicU64,
+    alone: AtomicU64,
     frames: [FrameCounters; AUDIO_SLOT],
+}
+
+/// [`Io::bursts`]: how the fragment writes synced (`pipeline.writer.bursts`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Bursts {
+    /// Bursts: syncing fragments of the stream that leads ([`SyncAfter::Burst`]).
+    pub n: u64,
+    /// Files those bursts synced, the leader's own included (one `fdatasync` each).
+    pub files: u64,
+    /// Fragments that synced their own file alone ([`SyncAfter::Alone`]).
+    pub alone: u64,
 }
 
 /// [`Io::writev`]: how the fragments written so far went to the kernel
@@ -448,6 +534,9 @@ impl Default for IoStats {
             write: Hist::new(CARD_US),
             sync: Hist::new(CARD_US),
             writev: Mutex::default(),
+            bursts: AtomicU64::new(0),
+            burst_files: AtomicU64::new(0),
+            alone: AtomicU64::new(0),
             frames: Default::default(),
         }
     }
@@ -469,6 +558,29 @@ impl IoStats {
         w.buffers += u64::from(v.buffers);
         w.max_buffers = w.max_buffers.max(u64::from(v.buffers));
         w.short += u64::from(v.short);
+    }
+
+    /// A fragment synced its own file: leading a burst, or alone.
+    fn synced(&self, sync: SyncAfter) {
+        match sync {
+            SyncAfter::No => {}
+            SyncAfter::Alone => {
+                self.alone.fetch_add(1, Ordering::Relaxed);
+            }
+            SyncAfter::Burst(_) => {
+                self.bursts.fetch_add(1, Ordering::Relaxed);
+                self.burst_files.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// A burst synced one more file behind its leader's: an `fdatasync` like any other, in
+    /// the histogram and among the slowest syncs under that file's stream.
+    fn burst_file(&self, ms: f64, name: &'static str) {
+        self.burst_files.fetch_add(1, Ordering::Relaxed);
+        self.sync.add((ms * 1000.0) as u64);
+        let mut s = self.slow.lock().expect("writer stats");
+        s.kinds[Kind::Sync as usize].note(ms, name);
     }
 
     /// An op that was handed over never ran (the writer stopped).
@@ -661,9 +773,73 @@ impl Worker {
         }
     }
 
-    /// Appends one fragment from the buffers it came in, syncs it if asked, and then appends
-    /// the journal lines that the sync made due.
-    fn write(&mut self, id: u64, bytes: &Parts, offset: u64, sync: bool) -> io::Result<WriteStat> {
+    /// One more file of a burst, behind the leader's own sync: `fdatasync`, its pages out of
+    /// the cache, its journal lines made due. A file that is not open here (it failed, or it
+    /// was closed, which synced it) or has nothing unsynced is passed over. An error is that
+    /// file's own, as if its own sync had failed: its later ops are skipped and the engine is
+    /// told once; the burst goes on.
+    fn sync_other(&mut self, id: u64) {
+        let Some(f) = self.files.get_mut(&id) else {
+            return;
+        };
+        if f.end <= f.synced_to {
+            return;
+        }
+        let (stream, end) = (f.stream, f.end);
+        let t = Instant::now();
+        match f.file.sync_data() {
+            Ok(()) => {
+                drop_synced(f, end);
+                self.stats.burst_file(
+                    t.elapsed().as_secs_f64() * 1000.0,
+                    stream_op(Kind::Sync, stream),
+                );
+                step(&self.storage, &CardStep::Synced { clip: id, len: end });
+                self.journals.synced(id, end);
+            }
+            Err(e) => {
+                self.files.remove(&id);
+                self.failed.insert(id);
+                self.journals.closed(id, false);
+                self.emit(Event::Failed {
+                    stream,
+                    id,
+                    what: "sync",
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+
+    /// The files a burst syncs behind its leader `own`, in the order given.
+    fn sync_others(&mut self, own: u64, sync: SyncAfter) {
+        if let SyncAfter::Burst(others) = sync {
+            for other in others.into_iter().filter(|o| *o != 0 && *o != own) {
+                self.sync_other(other);
+            }
+        }
+    }
+
+    /// A burst whose leader could not be written or synced (its file failed, now or
+    /// earlier): the other files are synced all the same, and their journal lines
+    /// appended. The engine has counted them as synced from the moment it queued the burst.
+    fn burst_without_leader(&mut self, own: u64, sync: SyncAfter) {
+        if matches!(sync, SyncAfter::Burst(_)) {
+            self.sync_others(own, sync);
+            self.flush_journals(Duration::ZERO);
+        }
+    }
+
+    /// Appends one fragment from the buffers it came in, syncs what `sync` says (its file;
+    /// for a burst the other files behind it, in the order given), and then appends the
+    /// journal lines that all of it made due.
+    fn write(
+        &mut self,
+        id: u64,
+        bytes: &Parts,
+        offset: u64,
+        sync: SyncAfter,
+    ) -> io::Result<WriteStat> {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let t = Instant::now();
         let f = self
@@ -678,13 +854,15 @@ impl Worker {
         let mut write = t.elapsed();
         step(&self.storage, &CardStep::Written { clip: id, len: end });
         let mut sync_ms = 0.0;
-        if sync {
+        if sync.syncs() {
             let ts = Instant::now();
             f.file.sync_data()?;
             drop_synced(f, end);
             sync_ms = ms(ts.elapsed());
             step(&self.storage, &CardStep::Synced { clip: id, len: end });
             self.journals.synced(id, end);
+            self.stats.synced(sync);
+            self.sync_others(id, sync);
         }
         if let Some(s) = &self.storage {
             // The simulation's slow card: part of the write, as the trait says.
@@ -693,16 +871,17 @@ impl Worker {
             write += th.elapsed();
         }
         // The journal lines after their fragments: a line never names bytes a cut lost. They
-        // go with a sync of a clip, so the card flushes once for the lines of several
-        // fragments. A journal error is reported; the clip goes on (the manifest is completed
-        // from the clip at the next start if the journal is short).
-        if sync {
+        // go with a sync of a clip, after the last file of a burst, so the card flushes once
+        // for the lines of several fragments and files. A journal error is reported; the clip
+        // goes on (the manifest is completed from the clip at the next start if the journal
+        // is short).
+        if sync.syncs() {
             self.flush_journals(Duration::ZERO);
         }
         Ok(WriteStat {
             bytes: bytes.len(),
             latency_ms: ms(t.elapsed()),
-            synced: sync,
+            synced: sync.syncs(),
             write_ms: ms(write),
             sync_ms,
             journal_ms: self.journal_ms,
@@ -788,6 +967,7 @@ impl Worker {
                 if r.is_err() {
                     // Lines for bytes that were not synced will never be due.
                     self.journals.closed(id, false);
+                    self.burst_without_leader(id, sync);
                 }
                 r.map(Some)
             }
@@ -851,9 +1031,14 @@ impl Worker {
         if let Some(id) = id
             && self.failed.contains(&id)
         {
-            // A failed file: its later ops are skipped (the engine was told once).
-            if matches!(op, Op::Close { .. }) {
-                self.failed.remove(&id);
+            // A failed file: its later ops are skipped (the engine was told once). What a
+            // burst of its was to sync behind it is synced all the same.
+            match op {
+                Op::Close { .. } => {
+                    self.failed.remove(&id);
+                }
+                Op::Write { sync, .. } => self.burst_without_leader(id, sync),
+                _ => {}
             }
             return Outcome {
                 ok: false,
@@ -1055,12 +1240,26 @@ impl Io {
         *self.stats.writev.lock().expect("writer stats")
     }
 
+    /// How the fragment writes synced: bursts, the files they synced, syncs alone.
+    pub fn bursts(&self) -> Bursts {
+        Bursts {
+            n: self.stats.bursts.load(Ordering::Relaxed),
+            files: self.stats.burst_files.load(Ordering::Relaxed),
+            alone: self.stats.alone.load(Ordering::Relaxed),
+        }
+    }
+
     /// JSON for status: `write` and `sync` (count, mean, shortest, longest, the bounds the
-    /// 95 % and 99 % quantiles stay under); with `detail` also their counts per bucket,
-    /// `slowest_by_kind` and `writev` ([`Writev`]).
+    /// 95 % and 99 % quantiles stay under) and `bursts` ([`Bursts`]); with `detail` also
+    /// their counts per bucket, `slowest_by_kind` and `writev` ([`Writev`]).
     pub fn timing_json(&self, detail: bool) -> Value {
         let (write, sync) = self.write_sync();
-        let mut v = json!({"write": write.json(detail), "sync": sync.json(detail)});
+        let b = self.bursts();
+        let mut v = json!({
+            "write": write.json(detail),
+            "sync": sync.json(detail),
+            "bursts": {"n": b.n, "files": b.files, "alone": b.alone},
+        });
         if detail {
             let w = self.writev();
             v["writev"] = json!({
@@ -1201,6 +1400,201 @@ pub fn rename_on(w: &mut Worker, root: &Path, from: &str, to: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A card that writes down which clip was written and which synced, in order.
+    #[derive(Default)]
+    struct Steps(Mutex<Vec<(&'static str, u64)>>);
+
+    impl Storage for Steps {
+        fn root(&self) -> &Path {
+            Path::new("/")
+        }
+
+        fn space(&self) -> io::Result<crate::hal::Space> {
+            Ok(crate::hal::Space::default())
+        }
+
+        fn mounted(&self) -> bool {
+            true
+        }
+
+        fn card_step(&self, step: &CardStep<'_>) {
+            let s = match step {
+                CardStep::Written { clip, .. } => ("written", *clip),
+                CardStep::Synced { clip, .. } => ("synced", *clip),
+                CardStep::Closed { clip } => ("closed", *clip),
+                _ => return,
+            };
+            self.0.lock().unwrap().push(s);
+        }
+    }
+
+    #[test]
+    fn a_burst_syncs_the_leaders_file_then_the_others_in_the_order_given() {
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-burst-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let steps: Arc<Steps> = Arc::default();
+        let (io, _ev) = Io::thread(WorkerEnv {
+            storage: Some(steps.clone()),
+            hasher: None,
+        })
+        .unwrap();
+        let streams = [
+            StreamId::FRONT_MAIN,
+            StreamId::REAR_MAIN,
+            StreamId::FRONT_LOW,
+        ];
+        let ids: Vec<u64> = streams
+            .iter()
+            .map(|&stream| {
+                let id = io.next_id();
+                io.submit(Op::Create {
+                    id,
+                    stream,
+                    abs: dir.join(format!("{id}.mp4")),
+                    rel: format!("{id}.mp4"),
+                    init: b"init".to_vec(),
+                })
+                .unwrap();
+                id
+            })
+            .collect();
+        let (front, rear, low) = (ids[0], ids[1], ids[2]);
+        let mut ends = [4u64; 3];
+        let mut write = |k: usize, sync: SyncAfter| {
+            io.submit(Op::Write {
+                id: ids[k],
+                stream: streams[k],
+                bytes: Arc::new(vec![7u8; 10].into()),
+                offset: ends[k],
+                sync,
+                end_us: None,
+                frames: 30,
+            })
+            .unwrap();
+            ends[k] += 10;
+        };
+        // Rear and low have a fragment each; the front's burst names low before rear, a
+        // file that was never opened, and itself.
+        write(1, SyncAfter::No);
+        write(2, SyncAfter::No);
+        write(0, SyncAfter::Burst([low, rear, 999]));
+        // Nothing of the rear's is unsynced now: the next burst passes it over.
+        write(2, SyncAfter::No);
+        write(0, SyncAfter::Burst([rear, low, front]));
+        // A file on its own count, and one that has been closed meanwhile.
+        write(1, SyncAfter::Alone);
+        write(2, SyncAfter::No);
+        io.submit(Op::Close {
+            id: low,
+            stream: streams[2],
+        })
+        .unwrap();
+        write(0, SyncAfter::Burst([rear, low, 0]));
+        io.barrier();
+        let got = steps.0.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            [
+                ("written", rear),
+                ("written", low),
+                ("written", front),
+                ("synced", front),
+                ("synced", low),
+                ("synced", rear),
+                ("written", low),
+                ("written", front),
+                ("synced", front),
+                ("synced", low),
+                ("written", rear),
+                ("synced", rear),
+                ("written", low),
+                ("synced", low),
+                ("closed", low),
+                ("written", front),
+                ("synced", front),
+            ]
+        );
+        // Three bursts and the six files they synced (3, 2 and the leader's alone); one
+        // sync on a file's own count. Each `fdatasync` is in the histogram, the close's
+        // apart.
+        assert_eq!(
+            io.bursts(),
+            Bursts {
+                n: 3,
+                files: 6,
+                alone: 1
+            }
+        );
+        let (write, sync) = io.write_sync();
+        assert_eq!((write.n, sync.n), (8, 7));
+        let brief = io.timing_json(false);
+        assert_eq!(brief["bursts"]["n"], 3);
+        assert_eq!(brief["bursts"]["files"], 6);
+        assert_eq!(brief["bursts"]["alone"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_burst_whose_leader_failed_still_syncs_the_others() {
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-burst-failed-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for threaded in [false, true] {
+            let steps: Arc<Steps> = Arc::default();
+            let env = WorkerEnv {
+                storage: Some(steps.clone()),
+                hasher: None,
+            };
+            let (io, _ev) = if threaded {
+                Io::thread(env).unwrap()
+            } else {
+                Io::direct(env)
+            };
+            // The rear's file opens; the front's cannot be created.
+            let (front, rear) = (io.next_id(), io.next_id());
+            let _ = io.submit(Op::Create {
+                id: front,
+                stream: StreamId::FRONT_MAIN,
+                abs: dir.join("no/such/\0dir"),
+                rel: "x".into(),
+                init: Vec::new(),
+            });
+            io.submit(Op::Create {
+                id: rear,
+                stream: StreamId::REAR_MAIN,
+                abs: dir.join(format!("rear-{threaded}.mp4")),
+                rel: "rear.mp4".into(),
+                init: b"init".to_vec(),
+            })
+            .unwrap();
+            let write = |id: u64, stream: StreamId, sync: SyncAfter| {
+                let _ = io.submit(Op::Write {
+                    id,
+                    stream,
+                    bytes: Arc::new(vec![7u8; 10].into()),
+                    offset: 4,
+                    sync,
+                    end_us: None,
+                    frames: 30,
+                });
+            };
+            write(rear, StreamId::REAR_MAIN, SyncAfter::No);
+            write(front, StreamId::FRONT_MAIN, SyncAfter::Burst([rear, 0, 0]));
+            io.barrier();
+            assert_eq!(
+                steps.0.lock().unwrap().clone(),
+                [("written", rear), ("synced", rear)],
+                "writer thread: {threaded}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn thread_ops_run_in_order_and_report() {
         let dir = std::env::temp_dir().join(format!(
@@ -1226,7 +1620,7 @@ mod tests {
                 stream: s,
                 bytes: Arc::new(vec![k as u8; 10].into()),
                 offset: 4 + k * 10,
-                sync: k == 2,
+                sync: (k == 2).into(),
                 end_us: Some(k),
                 frames: 30,
             })
@@ -1248,7 +1642,7 @@ mod tests {
             stream: s,
             bytes: Arc::new(vec![1].into()),
             offset: 0,
-            sync: false,
+            sync: SyncAfter::No,
             end_us: None,
             frames: 7,
         })
@@ -1336,7 +1730,7 @@ mod tests {
                 stream: s,
                 bytes: Arc::new(vec![k as u8; 10].into()),
                 offset: 4 + k * 10,
-                sync: false,
+                sync: SyncAfter::No,
                 end_us: Some(k),
                 frames: 30,
             })
@@ -1586,7 +1980,7 @@ mod tests {
             stream: s,
             bytes: Arc::new(parts),
             offset: 4,
-            sync: true,
+            sync: SyncAfter::Alone,
             end_us: None,
             frames: 60,
         };
@@ -1598,7 +1992,7 @@ mod tests {
             stream: s,
             bytes: Arc::new(b"tail".to_vec().into()),
             offset: 4 + want.len() as u64,
-            sync: false,
+            sync: SyncAfter::No,
             end_us: None,
             frames: 1,
         })

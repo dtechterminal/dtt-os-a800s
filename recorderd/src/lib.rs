@@ -10,7 +10,8 @@
 //! - [`perfcard`]: the performance card burned into the front video, from perfd's feed.
 //! - [`policy`]: heat-step encoder rates under D18 (the rear camera never turns off on its own).
 //! - [`engine`], [`runner`]: the recorder state machine and what drives it; [`writer`]: the
-//!   card writer thread; [`pipeline`]: GOP-aligned dropping and the stall telemetry.
+//!   card writer thread; [`thumb`]: the thumbnail helper thread; [`pipeline`]: GOP-aligned
+//!   dropping and the stall telemetry.
 //! - [`ledger`], [`sampler`], [`preflight`]: the pipeline's instruments: where every access
 //!   unit went, per-thread CPU, and what the system under recorderd is set to.
 //! - [`presence`]: whether a rear camera is on the cable (CAMERA-ISSUES R19).
@@ -52,5 +53,6 @@ pub mod simulation;
 pub mod speaker;
 pub mod storage;
 pub mod sys;
+pub mod thumb;
 pub mod timefmt;
 pub mod writer;

@@ -113,7 +113,11 @@ fn the_whole_card_is_formatted_as_dttos_and_recording_goes_on_from_clip_one() {
             Box::new(|e: &mut Engine| {
                 e.format_barrier();
                 let st = status(e);
-                assert_eq!(st["sd"]["state"], "ok", "{st}");
+                // Not `formatting` any more. (`slow` is the other value a simulation with the
+                // writer thread may show: its write times are real time, its clock is not,
+                // and a sync burst's time comes to the engine as one sample.)
+                let sd = st["sd"]["state"].as_str().unwrap_or("").to_owned();
+                assert!(sd == "ok" || sd == "slow", "{st}");
                 assert_eq!(st["recording"]["state"], "recording", "{st}");
             }),
         ),

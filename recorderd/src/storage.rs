@@ -4,12 +4,27 @@
 //! `.s_<Camera>`, thumbnails in `.t_<Camera>`, Incident hashes in `.h_<Camera>`. Names come
 //! from `dtt_core::media::ClipName`.
 //!
-//! Loop rule: before each clip set and after every fragment batch, while free space is below
+//! Loop rule: before each clip set and every 10 s, while free space is below
 //! [`LoopPolicy::need`] (a 64 MB floor plus room for the next clip set at the measured bit
 //! rate), the oldest deletable clip set goes, with all its companions. Deletable means a loop
 //! category (`Normal`, `Parking`, `Lapse`), no file of the set open, and not protected. Event
 //! (`EV`, and `MK` from an earlier version) and Photo are never deleted by the loop; when only they are left, `loop_ok`
 //! turns false and recording stops at the floor instead of overwriting evidence.
+//!
+//! The reserve: beyond `need` the loop works toward 5 % of the card free ([`reserve_of`]),
+//! one clip set a pass (the owner's decision, 21 Dec 2026). With only `need` free a 119 GB
+//! card ran about 99.6 % full: a new clip has only the gaps the last deleted ones left to go
+//! into. What the reserve gains on that card is still to be measured. The reserve is a wish,
+//! not a limit: `loop_ok`, the `low_space` event and the stop at the floor are judged against
+//! `need` alone, so a card whose protected clips leave less than 5 % free records on without
+//! a warning.
+//!
+//! A pass ([`make_room`]) reads the card's space and, only when something is to delete, lists
+//! the clip folders by name. It sizes no file: on FAT a `stat` is a linear search of the
+//! file's folder, on the order of a second cold for the 1,300 clips of a full card, and
+//! every fragment queued for the card waits behind a pass (one took 10.9 s while another
+//! process wrote to the card, ACCEPT run of 21 Dec 2026; the listing's share of that was not
+//! measured). What a deletion freed is read from the card's free space instead.
 //!
 //! Stock cardv writes the same names into the same folders. Its clips (anything that is not
 //! recorderd's own fMP4, [`set_is_own`]) are loop footage only in `Normal`, where the loop
@@ -119,7 +134,19 @@ fn clip_of(name: &str) -> Option<ClipName> {
     ClipName::parse(n).ok()
 }
 
-/// Lists every clip set on the card, oldest index first, with sizes.
+thread_local! {
+    /// Files sized by [`scan`] on this thread ([`files_sized_here`]).
+    static SIZED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many files the scans of the calling thread have sized (one `stat` each) so far. The
+/// loop pass must add none: a test reads this before and after a pass on its own thread.
+pub fn files_sized_here() -> u64 {
+    SIZED.with(std::cell::Cell::get)
+}
+
+/// Lists every clip set on the card, oldest index first, with sizes: one `stat` per file.
+/// For the commands that need sizes (delete, format's summary, tests); never for the loop.
 pub fn scan(root: &Path) -> Vec<ClipSet> {
     scan_inner(root, true)
 }
@@ -155,6 +182,7 @@ fn scan_inner(root: &Path, sizes: bool) -> Vec<ClipSet> {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let Some(c) = clip_of(&name) else { continue };
                 let bytes = if sizes {
+                    SIZED.with(|n| n.set(n.get() + 1));
                     e.metadata().map(|m| m.len()).unwrap_or(0)
                 } else {
                     0
@@ -209,66 +237,109 @@ impl LoopPolicy {
     }
 }
 
+/// The part of the card the loop tries to keep free beyond [`LoopPolicy::need`]: one
+/// twentieth, 5 %.
+pub const RESERVE_DIVISOR: u64 = 20;
+
+/// The loop's reserve on a card of `total_bytes` (with a test quota: of the quota, which is
+/// what [`Storage::space`] then reports as the total).
+pub fn reserve_of(total_bytes: u64) -> u64 {
+    total_bytes / RESERVE_DIVISOR
+}
+
 /// What a loop pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoopOutcome {
     /// Clip ids deleted.
     pub deleted: Vec<String>,
-    /// Bytes freed.
+    /// Bytes freed: the card's free space after the deletions less what it was before them.
     pub freed: u64,
     /// Free space afterwards.
     pub free_bytes: u64,
-    /// The target was reached.
+    /// `need` was reached. The reserve does not count here.
     pub ok: bool,
-    /// Nothing deletable was left (only protected clips or open files).
+    /// `need` was not reached and nothing deletable was left (only protected clips or open
+    /// files).
     pub exhausted: bool,
+    /// The pass listed the card (it had something to delete for; a pass that finds enough
+    /// free space reads only the card's space).
+    pub listed: bool,
+    /// The card's reserve ([`reserve_of`]), whether or not this pass worked toward it.
+    pub reserve_bytes: u64,
+    /// Of `deleted`, the sets that went for the reserve alone (`need` was already free): at
+    /// most one a pass.
+    pub for_reserve: u32,
+    /// The pass was to work toward the reserve, is still short of it, and found no set to
+    /// delete for it. Listing the card again changes nothing until a clip set closes.
+    pub reserve_blocked: bool,
 }
 
-/// Deletes oldest loopable clip sets until `need` bytes are free. `open` holds the paths
-/// (relative) of files being written; a set containing one is skipped.
+/// One loop pass: deletes the oldest loopable clip sets until `need` bytes are free, however
+/// many that takes, and with `reserve` then at most one more toward the card's reserve
+/// ([`reserve_of`]): a card that was run full reaches the reserve over many passes, each a
+/// short job for the card writer, not in one burst of deletions that fragments wait behind.
+/// `open` holds the paths (relative) of files being written; a set containing one is
+/// skipped.
+///
+/// The card is listed by name only ([`scan_names`], no `stat`), and only when there is
+/// something to delete for. `freed` comes from the card's free space, read after each set.
 pub fn make_room(
     storage: &dyn Storage,
     need: u64,
+    reserve: bool,
     open: &HashSet<String>,
 ) -> io::Result<LoopOutcome> {
     let mut out = LoopOutcome::default();
     let mut space = storage.space()?;
-    if space.free_bytes >= need {
-        out.ok = true;
-        out.free_bytes = space.free_bytes;
-        return Ok(out);
-    }
-    let root = storage.root().to_owned();
-    for set in scan(&root) {
-        if space.free_bytes >= need {
-            break;
-        }
-        if !set.loopable() || set.files.iter().any(|f| open.contains(f)) {
-            continue;
-        }
-        // Ownership is read only where it decides (a file header per clip).
-        if set.category != Category::Normal && !set.deletable(set_is_own(&root, &set)) {
-            continue;
-        }
-        let mut dirs = HashSet::new();
-        for f in &set.files {
-            let p = root.join(f);
-            if std::fs::remove_file(&p).is_ok()
-                && let Some(d) = p.parent()
-            {
-                dirs.insert(d.to_owned());
+    out.reserve_bytes = reserve_of(space.total_bytes);
+    let target = if reserve {
+        need.max(out.reserve_bytes)
+    } else {
+        need
+    };
+    if space.free_bytes < target {
+        out.listed = true;
+        let root = storage.root().to_owned();
+        for set in scan_names(&root) {
+            if space.free_bytes >= target {
+                break;
             }
+            // `need` is there: what goes now goes for the reserve, one set a pass.
+            let for_reserve = space.free_bytes >= need;
+            if for_reserve && out.for_reserve > 0 {
+                break;
+            }
+            if !set.loopable() || set.files.iter().any(|f| open.contains(f)) {
+                continue;
+            }
+            // Ownership is read only where it decides (a file header per clip).
+            if set.category != Category::Normal && !set.deletable(set_is_own(&root, &set)) {
+                continue;
+            }
+            let mut dirs = HashSet::new();
+            for f in &set.files {
+                let p = root.join(f);
+                if std::fs::remove_file(&p).is_ok()
+                    && let Some(d) = p.parent()
+                {
+                    dirs.insert(d.to_owned());
+                }
+            }
+            for d in dirs {
+                crate::sys::sync_dir(&d);
+            }
+            let before = space.free_bytes;
+            space = storage.space()?;
+            out.freed += space.free_bytes.saturating_sub(before);
+            out.deleted.push(set.id());
+            out.for_reserve += u32::from(for_reserve);
         }
-        for d in dirs {
-            crate::sys::sync_dir(&d);
-        }
-        out.freed += set.bytes;
-        out.deleted.push(set.id());
-        space = storage.space()?;
     }
     out.free_bytes = space.free_bytes;
     out.ok = space.free_bytes >= need;
     out.exhausted = !out.ok;
+    // Short of the reserve with nothing deleted for it: the listing had no set to give.
+    out.reserve_blocked = reserve && space.free_bytes < out.reserve_bytes && out.for_reserve == 0;
     Ok(out)
 }
 

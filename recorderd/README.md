@@ -56,16 +56,16 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 
 | Test file | What it proves |
 |---|---|
-| `tests/power_cut.rs` | A clip cut at every byte of the init segment, at every box boundary and 1–15 bytes either side, at every box midpoint and at 200 random offsets (AAC, PCM, and hev1 video-only variants) is repaired to exactly the last complete fragment, parses cleanly, and ffprobe decodes every kept frame. Zero-filled tails (FAT size updated before data) are cut. An Event clip cut mid-fragment by a power loss gets its Incident manifest completed from the journal at the next start; dtt-core's verifier accepts it. An Event clip (protected mid-way, protected from its first byte, and synced only every third fragment) is cut after every step of the card writer (create, write, sync, journal create, journal append; `SimStorage::on_step`), with exactly the synced bytes, with a torn unsynced fragment and with a torn last journal line: at every step each journal line names bytes that were synced before it, and every cut ends at the next start with a signed manifest that kept the journal's hashes and that dtt-core's verifier accepts. A journal that is lines short because the hasher was behind at the cut is completed the same way, the missing fragments as `catch_up`. |
+| `tests/power_cut.rs` | A clip cut at every byte of the init segment, at every box boundary and 1–15 bytes either side, at every box midpoint and at 200 random offsets (AAC, PCM, and hev1 video-only variants) is repaired to exactly the last complete fragment, parses cleanly, and ffprobe decodes every kept frame. Zero-filled tails (FAT size updated before data) are cut. An Event clip cut mid-fragment by a power loss gets its Incident manifest completed from the journal at the next start; dtt-core's verifier accepts it. An Event clip (protected mid-way, protected from its first byte, and synced only every third fragment) is cut after every step of the card writer (create, write, sync, journal create, journal append; `SimStorage::on_step`), with exactly the synced bytes, with a torn unsynced fragment and with a torn last journal line: at every step each journal line names bytes that were synced before it, and every cut ends at the next start with a signed manifest that kept the journal's hashes and that dtt-core's verifier accepts. A journal that is lines short because the hasher was behind at the cut is completed the same way, the missing fragments as `catch_up`. Since the clip set syncs in one burst (S08): the card writer's steps of a set in the loop and then protected are the front's file, the rear's, the low-resolution file, then the journal lines, with every fragment of the front once protected and every second one before; no file syncs on its own count while the front records, no file ever has more than two fragments written and not synced, and the rear's Event clip, which the front's bursts sync, is cut at every step with the same result as the front's. |
 | `tests/hash_off_engine.rs` | Incident hashing off the engine (S04). With a hasher slowed to 16 MiB/s against 24 one-MiB fragments it never holds more than its 8 MiB, the fragments that did not fit are read back, and the manifest has every fragment and verifies. A fragment that missed memory does not send the following ones to the card. A fragment larger than the whole budget (10 MB, a front second at 80 Mbit/s) is hashed from memory when the hasher holds nothing, the whole-file hash with it; it is then the only thing held, and a fragment that comes meanwhile is read back. After `cancel_file` returns (24 rounds against a running hasher and card writer) neither the journal nor a manifest is written or made again; a line that comes late never makes a journal, and a job cancelled before the card writer came to its journal makes none; lines wait for the clip's sync and go in one append; a clip protected again after a cancel is hashed again. In a simulation with the hasher at 1 MiB/s and a 256 KiB budget no engine input waits for it (slowest under 250 ms on a loaded host; a few ms alone), both kinds of fragment are in the manifest and it verifies; Not an event while the hasher is behind leaves no journal and no manifest. `tests/format_after_event.rs` formats the card after an Event with the hasher behind: the simulated card refuses a format while any file under it is open, as `umount` does; nothing from before the format is on the card afterwards and no journal or manifest comes late. |
 | `tests/fragment_writev.rs` | Fragments written with `writev` from the buffers they were collected in (S14). The clip writer from before S14 is kept in the test as the reference (its fragment cut and its `fragment()`), and each case carries the SHA-256 of the file the code before S14 wrote of the same stream. At 30 and 60 fps, without audio and with PCM and AAC, the file is the reference's byte for byte, with the card work in line and on the card-writer thread; a 60 fps fragment with audio (77 buffers) takes two `writev` calls and a 30 fps one (47) one, none cut short. Every journal line and the whole-file hash of a clip hashed from its first byte (from memory), and of one protected mid-way (the part before from the card), are the SHA-256 of the reference's bytes, and dtt-core's verifier accepts the manifest. Over 400 random runs `fragment_parts` (the head and the buffers) and `fragment` (one buffer, live view) are the old `fragment()` byte for byte. Unit tests in `writer.rs`: a file that cuts vectored writes short (at every buffer boundary, a byte either side of one, at most 1 to 200 bytes a call, any number, every other call interrupted) ends up with the same bytes for 0 to 300 buffers, no call is given more than 64 buffers or an empty one, and a write that takes nothing or fails part-way is the write's error. An ignored test prints what the cut costs on the host. |
-| `tests/d18_rear.rs` | D18: rear signal loss is a reported fault (event, activity log, `cameras.rear.state = no_signal`, channel restarts every 5 s) that recovers by itself while the front keeps recording; heat steps 0–3 and parking set both channels, the rear never below 15 fps or 0 bit/s; only a whole-camera stop stops the rear, and no setting or command switches it off. |
+| `tests/d18_rear.rs` | D18: rear signal loss is a reported fault (event, activity log, `cameras.rear.state = no_signal`, channel restarts every 5 s) that recovers by itself while the front keeps recording; heat steps 0–3 and parking set both channels, the rear never below 15 fps or 0 bit/s; only a whole-camera stop stops the rear, and no setting or command switches it off. In reverse (S08): while the front gives no frames the rear leads the clip set and syncs every second fragment of its own, the front's bursts take it along again when the front is back, and through the 2 s before the fault is called the rear never has more written and unsynced than its count and the grace (4 fragments). |
 | `tests/rear_presence.rs` | R19: with no rear camera on the cable no rear clip is written and the rear is `absent`; unplugged, the rear clip closes after 2 s (a 1 s glitch changes nothing), stills are refused, `rear_lost` is said once, and the rear comes back with a new clip set about 1 s after the decoder locks (`rear_back`); a camera plugged in later joins the open set; a rear picture records whatever the status says (guard); with no status reads the rear records as before. No fault, no restart, no error event. Live view of a rear that is not on the cable is published as before: a viewer joining then has the cached GOP at once. |
 | `tests/e2e_sim.rs` | Loop recording with audio, impact → Event, Mark this moment, Not an event, thumbnails, GPS log lines, signed manifests verified with the device key, events on the bus, activity log verified, tampering detected. |
-| `tests/loop_storage.rs` | Oldest-first deletion keeps the 64 MB floor and never touches Event clips; a card with only protected clips left stops recording with `loop_ok: false` and a `low_space` event; a slow card shows in `write_latency_ms`, `sd.state: slow` and a `slow_writes` event. |
+| `tests/loop_storage.rs` | Oldest-first deletion keeps the 64 MB floor and never touches Event clips; a card with only protected clips left stops recording with `loop_ok: false` and a `low_space` event; a slow card shows in `write_latency_ms`, `sd.state: slow` and a `slow_writes` event. A loop pass on 1,400 clip sets lists names and sizes no file (a counter in `storage::scan`, and a card that counts how often it is asked for its space: once, and once per deleted set); what it freed is the card's own figure. The reserve: with 5 % of the card above what the recording needs, each pass deletes one clip set until it is reached and the later passes list nothing; with a quota it is 5 % of the quota; when only protected clips keep the card short of it, recording goes on with `loop_ok: true` and no `low_space` event, the card is listed once per clip set and not with each 10 s pass, and a set that closes later goes for it. `sd.protected_bytes` is sized after a change (a mark, the protected clip's close, its manifest) and otherwise once a minute, not with each status. |
 | `tests/ipc.rs` | The reference client for camweb (framed mode: hello, status with and without `detail`, subscribe, live view of the front and of the rear assembled into fMP4s that ffprobe plays, stills with ETags, settings, mark, delete of an open file, heat) and for shell (line mode). A viewer that joins in the middle of a GOP, while the publishing thread is held, gets meta, init and the 13 access units since the key frame at once for each camera, goes on without a hole, and its fMP4 plays. |
 | `tests/powerd.rs` | Against a stand-in powerd: heat steps and parking from powerd's `subscribe`, and `prepare_shutdown` answered with `ready` within the deadline, after every file is closed and playable. |
-| `tests/slow_card.rs` | CAMERA-ISSUES R20 regression: marks, a gsensor protect and a card that takes 400 ms per write in two windows, with the card writer thread and a small writer budget. No engine input waits for a slow write (slowest under 250 ms against 400 ms writes; well under 100 ms on an idle host); drops are whole GOPs, low-resolution first, counted per stream and reported; every file passes a test-side reference-chain check (a frame follows the previous one or starts a later GOP) and decodes without one ffprobe error; the protected sets' manifests verify and the clean-stop mark is written after the writer drained. Every status has the writer's `write` and `fdatasync` times apart and the frame ledger's equation for every stream (fed = written + in flight + not recorded + dropped, nothing unaccounted); with `detail` each term has its reasons, they add up to it, and the ledger's writer drops are the per-stream counters; after the stop nothing is in flight and what the ledger calls written is the number of frames in the files. |
+| `tests/slow_card.rs` | CAMERA-ISSUES R20 regression: marks, a gsensor protect and a card that takes 400 ms per write in two windows, with the card writer thread and a small writer budget. No engine input waits for a slow write (slowest under 250 ms against 400 ms writes; well under 100 ms on an idle host); drops are whole GOPs, low-resolution first, counted per stream and reported; every file passes a test-side reference-chain check (a frame follows the previous one or starts a later GOP) and decodes without one ffprobe error; the protected sets' manifests verify and the clean-stop mark is written after the writer drained. Every status has the writer's `write` and `fdatasync` times apart and the frame ledger's equation for every stream (fed = written + in flight + not recorded + dropped, nothing unaccounted); with `detail` each term has its reasons, they add up to it, and the ledger's writer drops are the per-stream counters; after the stop nothing is in flight and what the ledger calls written is the number of frames in the files. The card writer's queue carries card work only (S08): with a JPEG encoder that takes 1.5 s per thumbnail, and with a still request holding the encoder for 1.2 s, the writer has the first seconds of video on the card while the encode is still running, its `thumbnail` op is the write of a small file (under 100 ms on the test host against 1500), no engine input waits, nothing is dropped, and both thumbnails are on the card under their clips' names after the stop. |
 | `tests/feed_gop.rs` | R20: an engine that stalls 250 ms of every 300 ms makes the feed threads drop at the queue; what reaches the engine is whole-GOP prefixes per stream, the low-resolution stream drops first, and the per-stream counters match; the feeds' own counters (`ledger::FEEDS`) hold every frame taken, and the ledger's queue drops are those counters. |
 | `tests/feed_ledger.rs` | The frame ledger on the camera's path (`run_threads`: real feed threads, the queue, the engine, the card-writer thread, in real time). A stream that leaves a frame number out, one whose frame number never moves (`seq: "unknown"`) and one that withholds a frame (a step in its presentation times, at the feed and in its file) are each reported; ring high-water marks and capture latency are counted per stream; every frame is written or named; the `frames LOST:` line at the stop names the two frames the encoders left out; written equals the frames in the files, which all decode. A live viewer of each camera, subscribed at the engine's hub, gets every access unit the feed of that camera's live stream took, and `pipeline.live` counts as many. |
 | `tests/live_from_feed.rs` | Live view from the feed threads (S05), on real feed threads and the simulation's streams in real time. With an engine that stalls 250 ms of every 300 ms and a queue that drops GOPs of the front low stream, a viewer of each camera still gets every access unit in order, none later than 50 ms after the source handed it out (under 1 ms on the development Mac) and no two more than two frame periods apart. A viewer that joins mid-GOP while the stream is stopped has the parameter sets and the GOP so far at once, goes on with the next frame when the stream does, and what it got plays. |
@@ -80,9 +80,11 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 One engine thread owns all state; everything else talks to it through one bounded queue
 (`runner::queue`, 4096 inputs and at most 16 MB of media, about 5 s of every stream at 4K30).
 On the camera the card I/O itself (clip writes and syncs, Incident journal lines, protect
-renames, thumbnails, the GPS log, loop deletions, the `protected_bytes` scan) runs on the
+renames, thumbnail files, the GPS log, loop deletions, the `protected_bytes` scan) runs on the
 `card-writer` thread, in the order the engine queued it (`writer.rs`, CAMERA-ISSUES R20), so a
-slow card never holds up the engine, live view or commands. On the camera the video and audio feeders start right after the bring-up,
+slow card never holds up the engine, live view or commands. Its queue carries card work only:
+a thumbnail's JPEG is encoded on the `thumb` thread, and only its bytes are queued ("The card
+writer's queue: card work only"). On the camera the video and audio feeders start right after the bring-up,
 before the engine opens, so the encoders are drained from their first frame and the start-up
 costs no frames (CAMERA-ISSUES R12). Live view does not go through the queue or the engine: the
 feeder of each camera's live stream publishes it ("Live view from the feed threads").
@@ -93,7 +95,8 @@ feeder of each camera's live stream publishes it ("Live view from the feed threa
 | `tick` (`runner.rs`) | one tick a second into the queue; every 10 s the per-thread CPU table (`sampler.rs`) |
 | `preflight` (`preflight.rs`) | once at the start: reads what the system is set to, logs the preflight line, and after the bring-up the kernel-thread line; then it ends |
 | engine (`engine.rs`) | muxing, clip sets, rotation, loop decisions, events, protection, status; queues every card operation and, behind a protected fragment's write, its hasher job with the same buffers (no SHA-256 on this thread); at a fragment cut it builds the `moof` and the `mdat` header and copies no sample ("Fragments: one `writev`, no copy at the cut"); drops whole GOPs from the files when the writer holds `writer_bytes` (32 MiB; low-resolution streams 24 MiB) |
-| `card-writer` (`writer.rs`) | every write, fsync, rename and delete on the card, in order; a fragment goes to the kernel with `writev` from the buffers its samples were collected in, 64 a call; hasher jobs are passed on after the writes queued before them, with the fragment's buffers while the hasher holds under 8 MiB; Incident journal lines, appended once the bytes they name are synced; I/O priority realtime 4 (best effort 0 if refused). Simulations run it in the engine thread unless `SimSpec::writer_thread` |
+| `card-writer` (`writer.rs`) | every write, fsync, rename and delete on the card, in order; a fragment goes to the kernel with `writev` from the buffers its samples were collected in, 64 a call; a clip set's files are synced in one burst behind the leading stream's fragment (front, rear, low-resolution, then the journal lines); a loop pass reads the card's free space and, only when space is short, lists names; hasher jobs are passed on after the writes queued before them, with the fragment's buffers while the hasher holds under 8 MiB; Incident journal lines, appended once the bytes they name are synced; I/O priority realtime 4 (best effort 0 if refused). Simulations run it in the engine thread unless `SimSpec::writer_thread` |
+| `thumb` (`thumb.rs`) | the hardware JPEG of each clip's thumbnail, under the lock the phone's still requests share; hands the bytes to the engine, which queues their write; nice 10. Simulations with the card work in line encode where the clip is opened |
 | `hasher` (`incident.rs`) | SHA-256 of every protected fragment, from memory as it is written or read back from the card (fragments from before the impact, and those that did not fit in memory), whole-file hashes, manifest signing; opens a clip only for one read turn; best-effort 7 I/O priority, nice 10 |
 | socket (`ipc.rs`) | one thread per connection (max 16); a live viewer's thread reads from the hub in `live.rs` (GOP cache, at most 4 viewers per camera) and builds that viewer's fragments |
 | powerd client (`powerd.rs`) | heat steps, parking and ACC from powerd; the shutdown handshake |
@@ -102,7 +105,7 @@ feeder of each camera's live stream publishes it ("Live view from the feed threa
 Modules: `hal` (traits, `sim`, `sigmastar` stub) · `h265` (NAL, parameter sets, SPS) · `mp4`
 (write/parse fMP4) · `clip` (one file) · `recovery` · `storage` (names, sets, loop, latency) ·
 `incident` · `activity` · `gps` · `gsensor` · `settings` · `policy` (D18 rates) · `identity` ·
-`live` · `ipc` · `powerd` · `presence` (rear camera on the cable) · `runner` · `writer` (card I/O thread) · `pipeline` (GOP-aligned
+`live` · `ipc` · `powerd` · `presence` (rear camera on the cable) · `runner` · `writer` (card I/O thread) · `thumb` (thumbnail encodes off the card writer) · `pipeline` (GOP-aligned
 drops, stall telemetry) · `ledger` (frame ledger, feed counters) · `sampler` (per-thread CPU) ·
 `preflight` (system settings at the start) · `labrestart` (forced restarts, bench runs) · `simulation` · `sys` (fsync, ioprio, nice, statvfs,
 `/proc` readers) · `crypto` (S7, feature) · `timefmt`.
@@ -125,7 +128,11 @@ drops, stall telemetry) · `ledger` (frame ledger, feed counters) · `sampler` (
   (`write rear-main` includes its fsync, `protect` the renames and directory syncs), and
   apart from that the `write` and the `fdatasync` of every fragment (`writer.write`,
   `writer.sync`: `n`, `mean_ms`, `min_ms`, `max_ms` and the bucket bounds the 95 % and 99 %
-  quantiles stay under; a fragment's `write` is all the `writev` calls it took); the engine's slow inputs (≥ 150 ms) and slowest input named by input and step
+  quantiles stay under; a fragment's `write` is all the `writev` calls it took), and how
+  the fragments synced (`writer.bursts`: `n` bursts, the `files` they synced, and `alone`,
+  the fragments that synced their own file because no stream led); the loop's last pass
+  (`loop`: `need_bytes`, `reserve_bytes`, `free_bytes`, `passes`, `listings`, `deleted`,
+  `deleted_for_reserve`, `reserve_waits`); the engine's slow inputs (≥ 150 ms) and slowest input named by input and step
   (`tick/status`, `mark/protect`, `video/close_writer`, …); `last_clips` per stream (frames
   written against expected, gaps, longest gap); `impacts_in_perf_run`; `last_report`; the
   frame ledger's equation per stream (`ledger`, below); `hasher`, what the Incident hasher
@@ -175,7 +182,9 @@ thread builds the answer:
   `lost_lines` and `last_line`, and `feed_errors` with one number per feed thread;
 - `{"op":"status","detail":true}` adds the tables: the buckets (`le_ms`) and
   `writer.slowest_by_kind` (`create`, `write`, `sync`, `close`, `journal`: the journal
-  appends that went with one op, `run`), `writer.writev` (the `writev` calls and buffers
+  appends that went with one op, `loop`: a loop pass, `thumbnail`: the write of a
+  thumbnail's bytes, `run`: the other tasks), `thumbs` (the thumbnail helper: `asked`,
+  `encoded`, `failed`, `dropped`, `pending`, `slowest_encode_ms`), `writer.writev` (the `writev` calls and buffers
   the fragments took) and `engine.steps` (every named step of the engine with its own
   times; both in "Fragments: one `writev`, no copy at the cut"), the
   ledger's reasons and `file_pts`, `feeds`, `feed_last_errors`, `live`, `threads` and
@@ -579,6 +588,75 @@ pages back only from its top: after a stall `VmRSS` can stay higher than before 
 most what the queue held (its budget is 12 MB), although that memory is free for the next
 samples. V24 writes `VmRSS` down before a stall and after it.
 
+### The card writer's queue: card work only
+
+Everything the card writer does waits its turn behind what was queued before it, the
+fragments included. Until S08 four things in that queue were not card work, or were more
+card work than they had to be. In the 30 minute run of 21 Dec 2026 with a `dd` writing
+beside the recorder (card 98 % full, 119 GB FAT32) the writer's slowest ops were a fragment
+write of 29.4 s, a loop pass of 10.9 s and a sync of 6.5 s, its queue reached 36 MiB against
+a budget of 32, and 13,073 frames were dropped from the files. What share of that each of
+the four had was not measured; each is a wait every fragment behind it shared.
+
+- **Thumbnails.** A clip's thumbnail was encoded by a task in the queue, under the lock the
+  JPEG encoder shares with the phone's still requests, and the encoder waits up to 1.5 s for
+  a picture. That was at every clip change, twice (front and rear). Now the `thumb` thread
+  (nice 10) encodes; the engine takes the bytes at its next input and queues an ordinary
+  write under the name the clip set has by then (`thumb.rs`, `Engine::poll_thumbs`). The
+  helper does not write the file itself: a protect may have moved the set to `Event`
+  meanwhile, or a delete removed it, and a write by the path the helper was given would
+  race the writer's ordered renames and deletes. On the card writer the write is skipped
+  if the clip is gone. A whole-camera stop does not wait for an encode (its thumbnail is
+  dropped); a clean stop waits up to 2 s for it.
+- **The loop pass.** `make_room` read the card's free space and then listed every clip set
+  with its size: one `stat` per file on the card, each a linear search of its folder on
+  FAT (on the order of a second cold for about 1,300 clips, by the scan's own note). It
+  needs no sizes. A pass now reads the free space, and only
+  when that is short lists names (`scan_names`), deletes the oldest set, and reads the free
+  space again for what the deletion gave. Most passes are the one `statvfs`.
+- **`sd.protected_bytes`.** The protected clips were sized every 10 s (a listing of the
+  card and a `stat` per protected file). Now after a change to them (a clip protected or
+  released, a protected file closed, its manifest signed, a deletion, a photo, a format, a
+  card put in, the start-up check's result) and otherwise once a minute, which is how far
+  the figure can lag a protected clip that is being written.
+- **One sync burst per clip set.** Each file used to count its own fragments and sync on
+  its own count, so a set of three files committed to the card at three unrelated moments
+  every 2 s (on FAT an `fdatasync` also writes out the allocation table's dirty blocks, so
+  each was a commit of its own). Now the stream that leads
+  the clip set (the front) counts, and its fragment that is due syncs the front's file, then
+  the rear's, then the low-resolution file, and then the journal lines of all of them are
+  appended (`clip::SyncRole`, `writer::SyncAfter::Burst`). The number of `fdatasync` calls
+  is the same; they come together. While the front has no file open (a fault, a card
+  error) each file counts for itself again, and a file that is led but sees no burst for
+  two fragments past its count syncs itself (`clip::LED_GRACE`; `writer.bursts.alone`
+  counts these). A burst whose leader's write failed still syncs the others.
+
+What a power cut without warning can cost has changed with the burst, and it is the price
+of the stage. With 1 s fragments, as seconds of video not yet synced at the worst moment
+(the card writer's queue and the sync's own time come on top, before and after):
+
+| File | Before S08 | Since S08 |
+|---|---|---|
+| front, in the loop | 2 s | 2 s |
+| rear and low-resolution, in the loop | 2 s | 2 to 3 s, by where its fragments end between the front's |
+| front, protected | 1 s | 1 s |
+| rear, protected | 1 s | 1 to 2 s |
+| low-resolution, protected set | 1 s | 2 to 3 s: it keeps the loop's count and is in every second burst |
+| rear, in the 2 s before a silent front is called a fault | 2 s | up to 4 s |
+
+The low-resolution file carries no Incident hashes; the main files, which do, are in every
+burst. A power-loss warning and `prepare_shutdown` sync everything as before. No journal
+line names bytes that are not synced, at any step of a burst (`tests/power_cut.rs`).
+
+`sd.write_latency_ms` is the p95 of whole fragment ops, and the front's syncing fragment now
+carries the other files' syncs: on the same card the figure is about the sum of the three
+syncs where it was about one of them. `slow` is judged by the share of time spent
+writing, which the burst does not change. For the same reason the burst is the card
+writer's longest regular op, and everything queued waits for all of it: whether the
+longest single op (`pipeline.writer.slowest`) and the queue's high-water mark
+(`writer.max_bytes`) went down or up with the burst is for the camera to say; the
+simulation's card has no allocation table to flush.
+
 ### Forced restarts (bench runs only)
 
 `recorderd run --lab-restart-front S[,EVERY,COUNT]` and `--lab-restart-rear S[,EVERY,COUNT]`
@@ -659,9 +737,12 @@ timescale, durations from PTS. Audio is AAC (`mp4a`+`esds`) or 16-bit PCM (`sowt
 parameter sets (resolution, after a channel restart) starts a new clip set.
 
 **Fsync policy** (`clip::FsyncPolicy`): the init segment and directory entry on create;
-`fdatasync` every 2 fragments for loop clips (≤ 1 s lost on a power cut) and every fragment for
-protected clips; everything on a power-loss warning, on `prepare_shutdown`, and on close.
-Directories are synced after create, rename and delete.
+`fdatasync` every 2 fragments for loop clips and every fragment for protected clips, counted
+by the stream that leads the clip set, whose fragment syncs the set's files in one burst (the
+low-resolution file of a protected set every second burst); everything on a power-loss
+warning, on `prepare_shutdown`, and on close. What a cut without warning costs each file is
+in "The card writer's queue: card work only". Directories are synced after create, rename
+and delete.
 
 **Recovery** (`recovery.rs`, at every start and on card insertion) walks each clip it checks: box sizes,
 `moof` structure, increasing `mfhd` sequence, `trun` data offsets inside the `mdat`, and every
@@ -717,7 +798,9 @@ at the first clip ("first clip open at uptime X s"; README "Boot to recording" b
   low-res, rear) shares one index and start time; the front main stream leads rotation at key
   frames (`clip_length_s`, 60/120/180 s).
 - **Loop** (`storage::make_room`): before each set and every 10 s, free space must be at least
-  64 MB plus 1.5 clip sets at the measured bit rate. Oldest sets go first (by index), only
+  64 MB plus 1.5 clip sets at the measured bit rate (`need`). A pass reads the card's free
+  space; only when that is short does it list the card, by name, and it sizes no file.
+  Oldest sets go first (by index), only
   `Normal`/`Parking`/`Lapse` sets that are not EV/MK and contain no open file. `Event` and
   `Photo` are never deleted by the loop. Clips that are not recorderd's own (stock cardv's,
   `storage::set_is_own`: not every `.mp4` starts with recorderd's `ftyp`) go only from
@@ -725,6 +808,21 @@ at the first clip ("first clip open at uptime X s"; README "Boot to recording" b
   never deleted (owner decision, CAMERA-ISSUES R12; `tests/foreign_clips.rs`). If nothing deletable is left and free space is under
   64 MB, recording stops with `sd.state: full`, `loop_ok: false` and a `storage` event
   (`low_space`). `sd.free_bytes` is reported with 64 MB hysteresis so it does not chatter.
+- **Reserve.** With `need` alone a full 119 GB card stays about 99.6 % full, and a new clip
+  has only the gaps the last deleted ones left to go into. So the loop also works toward a
+  reserve of 5 % of the card (the owner's decision, 21 Dec 2026; what it gains on the
+  camera is still to be measured; `storage::reserve_of`; with `--sd-quota-mb`, 5 % of the
+  quota), gradually: a pass
+  deletes at most one clip set beyond what `need` takes, so a card that was full gives the
+  reserve up over some minutes of passes and not in one long one. The reserve is spare
+  room and nothing more: `loop_ok`, the `low_space` event and the stop at the floor are
+  judged against `need` as before. When a pass finds no set it may delete for the reserve
+  (only protected clips and the open set are left), the passes ask for `need` alone until
+  the next clip set starts, so such a card is listed once per clip set and not every 10 s.
+  On such a card the reserve takes the loop's history: each set goes once it is closed and
+  the next one has started. The reserve is in `pipeline.loop.reserve_bytes`, with
+  `free_bytes`, `deleted_for_reserve` and `reserve_waits`; a pass that deleted for it has
+  `for_reserve` in its `delete` activity entry. `status.sd` (API.md) is unchanged.
 - **Other files and cardv.** Stock cardv unmounts a card that holds too much it does not own
   (CAMERA-ISSUES S13). recorderd's clips in the card root are in cardv's folders with cardv's
   names; a lab run under `--sd /mnt/mmc/dtt-test/<run>` is not, and the loop never deletes
@@ -738,7 +836,8 @@ at the first clip ("first clip open at uptime X s"; README "Boot to recording" b
 - **Stops are logged.** A stop for a full card is a `stop` activity entry with `reason: sd_full`
   and the message; the first card error after a start (open, write, close, space) is a `fault`
   entry with `sd: error` (recording retries at the next set).
-- **Write latency**: each fragment write (write + any fsync, on the card writer) is timed; `sd.write_latency_ms` is
+- **Write latency**: each fragment write (write + any fsync, on the card writer; for the fragment
+  that leads a sync burst, the syncs of the set's other files too) is timed; `sd.write_latency_ms` is
   the p95 of the last 64 writes; above 200 ms (camweb's `SD_LATENCY_LIMIT_MS`) the card is
   `slow`, a `slow_writes` event goes out once, and stills refresh every 5 s instead of 3.
 

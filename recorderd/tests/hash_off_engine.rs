@@ -157,7 +157,7 @@ impl Rig {
                 stream: StreamId::FRONT_MAIN,
                 bytes: bytes.clone(),
                 offset,
-                sync,
+                sync: sync.into(),
                 end_us: None,
                 frames: 30,
             })

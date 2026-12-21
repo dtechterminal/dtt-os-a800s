@@ -2,6 +2,9 @@
 //! rate on both channels; rear signal loss is a fault that is reported and recovered from;
 //! only a whole-camera stop stops the rear, and then the front stops too.
 //!
+//! In reverse: while the front gives no frames, the rear leads its clip set and syncs its
+//! file on its own count (S08: the front's fragments lead the syncs only while it records).
+//!
 //! These run on the merged runner (simulated time). That the rear's feed thread itself
 //! outlives a channel whose reads fail, and delivers again after the restart, is checked on
 //! the camera's path in `d18_rear_feed.rs` (a test binary of its own: the feed counters are
@@ -11,7 +14,7 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use common::{mp4s, probe, tempdir};
+use common::{CardEvent, StepLog, mp4s, probe, tempdir};
 use dtt_core::events::EventKind;
 use recorderd::engine::{Command, Engine, Push};
 use recorderd::hal::{PmuEvent, StreamId};
@@ -323,5 +326,113 @@ fn only_a_whole_camera_stop_stops_the_rear() {
     let rear = files(&sd, "Back");
     assert_eq!(front.len(), 2, "{front:?}");
     assert_eq!(rear.len(), 2, "{rear:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The front sensor delivers nothing from 12 s to 30 s. Until then the front's fragments
+/// lead the syncs of the clip set; while it is lost the rear syncs every second fragment of
+/// its own; when it is back the front leads again. At no step has the rear's file more
+/// written and unsynced fragments than its count and the grace it gives a silent leader.
+#[test]
+fn the_rear_syncs_on_its_own_count_while_the_front_is_lost() {
+    let dir = tempdir("d18-front-lost");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(45);
+    spec.front_gaps = vec![(12_000_000, 30_000_000)];
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let log: Arc<Mutex<StepLog>> = Arc::default();
+    let l = log.clone();
+    *env.storage.on_step.lock().unwrap() = Some(Box::new(move |step| l.lock().unwrap().step(step)));
+    let mut engine = env.engine;
+    let states: Arc<Mutex<Vec<(u64, States)>>> = Arc::default();
+    let mut hooks: Vec<Hook> = Vec::new();
+    for t in [11u64, 17, 29, 37] {
+        let (log, states) = (log.clone(), states.clone());
+        hooks.push((
+            t * 1_000_000,
+            Box::new(move |e: &mut Engine| {
+                // Everything queued so far is on the card before the mark.
+                e.writer_barrier();
+                log.lock().unwrap().events.push(CardEvent::Mark(t));
+                states.lock().unwrap().push((t, camera_states(e)));
+            }),
+        ));
+    }
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    engine.writer_barrier();
+    let counted = engine.pipeline_status()["writer"]["bursts"].clone();
+    // The stop's own flushes and closes are not part of what is checked here.
+    let recorded = log.lock().unwrap().events.len();
+    engine.shutdown();
+    *env.storage.on_step.lock().unwrap() = None;
+    let mut log = std::mem::take(&mut *log.lock().unwrap());
+    log.events.truncate(recorded);
+    let mark = |t: u64| {
+        log.events
+            .iter()
+            .position(|e| *e == CardEvent::Mark(t))
+            .unwrap()
+    };
+    let (before, lost, back) = (
+        &log.events[..mark(11)],
+        &log.events[mark(17)..mark(29)],
+        &log.events[mark(37)..],
+    );
+
+    // Recording went on throughout, and the rear was never reported lost.
+    for (t, s) in states.lock().unwrap().iter() {
+        assert_eq!((s.0.as_str(), s.2.as_str()), ("recording", "ok"), "{t} s");
+    }
+    // Before the loss and after it: the front's bursts sync the rear's file.
+    for part in [before, back] {
+        let bursts = StepLog::bursts(part);
+        assert!(bursts.len() >= 3, "{bursts:?}");
+        assert!(bursts.iter().all(|b| b.starts_with("FB")), "{bursts:?}");
+        assert_eq!(StepLog::own_syncs(part, 'B'), Vec::<usize>::new());
+    }
+    // While it is lost (the fault is called 2 s into the silence): the front writes
+    // nothing, and the rear syncs every second fragment of its own.
+    assert!(
+        !lost.contains(&CardEvent::Written('F')) && !lost.contains(&CardEvent::Synced('F')),
+        "{lost:?}"
+    );
+    let own = StepLog::own_syncs(lost, 'B');
+    assert!(own.len() >= 5, "{lost:?}");
+    for pair in own.windows(2) {
+        let written = lost[pair[0]..pair[1]]
+            .iter()
+            .filter(|e| **e == CardEvent::Written('B'))
+            .count();
+        assert_eq!(written, 2, "{lost:?}");
+        assert_eq!(lost[pair[1] - 1], CardEvent::Written('B'), "{lost:?}");
+    }
+    // Over the whole run, the silence before the fault included: never more than the
+    // rear's count and the grace.
+    let most = log.most_unsynced('B');
+    assert!(
+        most <= 2 + recorderd::clip::LED_GRACE,
+        "{most} fragments of the rear written and not synced"
+    );
+    assert!(log.most_unsynced('F') <= 2);
+    assert!(counted["n"].as_u64().unwrap() >= 15, "{counted}");
+
+    // One fault, the front's; every file plays.
+    assert_eq!(engine.counters.faults, 2, "front main and front low");
+    let rear = files(&sd, "Back");
+    assert!(rear.len() >= 2, "{rear:?}");
+    for f in mp4s(&sd) {
+        probe(&f);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

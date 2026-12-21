@@ -60,6 +60,8 @@ pub struct SimSpec {
     pub gps_fix_after_s: u64,
     /// Rear signal-loss intervals `[from, to)` (D18 fault tests).
     pub rear_gaps: Vec<(u64, u64)>,
+    /// The same for the front sensor: neither of its streams delivers.
+    pub front_gaps: Vec<(u64, u64)>,
     /// Card recovery on a thread while recording, as `run` does on the camera
     /// ([`crate::engine::Config::background_recovery`]); off: before the engine opens.
     pub background_recovery: bool,
@@ -98,6 +100,7 @@ impl SimSpec {
             sd_quota: None,
             gps_fix_after_s: 3,
             rear_gaps: Vec::new(),
+            front_gaps: Vec::new(),
             background_recovery: false,
             writer_thread: writer_thread_from_env(),
             writer_bytes: if writer_thread_from_env() {
@@ -157,9 +160,14 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
             video.push(Box::new(src));
             Ok(())
         };
-    add(&spec.front, StreamId::FRONT_MAIN, "front", Vec::new())?;
+    add(
+        &spec.front,
+        StreamId::FRONT_MAIN,
+        "front",
+        spec.front_gaps.clone(),
+    )?;
     if let Some(v) = &spec.front_low {
-        add(v, StreamId::FRONT_LOW, "frontlow", Vec::new())?;
+        add(v, StreamId::FRONT_LOW, "frontlow", spec.front_gaps.clone())?;
     }
     if let Some(v) = &spec.rear {
         add(v, StreamId::REAR_MAIN, "rear", spec.rear_gaps.clone())?;
