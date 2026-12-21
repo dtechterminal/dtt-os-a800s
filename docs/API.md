@@ -534,7 +534,7 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 ```
 
 - `kind` is `video` or `photo`.
-- `growing` is true while the recorder may still append, which includes the 90 s protection window of today's camweb.
+- `growing` is true while the recorder may still append, which includes the 90 s protection window of today's camweb. A file dated more than 90 s in the future (the clock was ahead and has been corrected) is closed.
 - `duration_s` is optional: it is filled when it is cheap (the recorder's sidecar, or the `mvhd` box) and omitted otherwise. A fragmented clip (recorderd's) has no length in `mvhd`: its length is read from its fragments, one read per 0.5 s fragment, and kept for closed files. One listing spends at most 3 s on lengths not kept yet; clips after that go out without `duration_s`, and a later listing has them.
 - `protected` is true for Event and marked clips; `reason` is `gsensor`, `parking`, `manual` or `marked`.
 - `hashed` is true when a manifest exists.

@@ -535,6 +535,33 @@ fn live_view_v1() {
     assert_eq!(err4["error"]["code"], "revoked");
 }
 
+/// The clock was hours ahead while a clip was recorded and was then corrected: the closed clip
+/// keeps its future date and is still a closed clip, with an ETag. A date a few seconds ahead
+/// may be the clip being written.
+#[test]
+fn a_clip_dated_in_the_future_is_closed() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let path = "Normal/Front/NO20261217-101500-000101F.mp4";
+    let etag = |ahead: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(ts.mock_sd().join(path))
+            .and_then(|f| f.set_modified(std::time::SystemTime::now() + Duration::from_secs(ahead)))
+            .expect("mtime");
+        let mut out = Vec::new();
+        p.client
+            .download(path, None, None, &mut out)
+            .expect("download")
+            .etag
+    };
+    assert!(etag(3600).is_some());
+    assert!(etag(20).is_none());
+}
+
 /// The rear camera is unplugged while it is watched: the recorder goes on with a dark frame at
 /// full rate, so the stream itself never stops. camweb ends it when the status says `absent`;
 /// a channel fault (`no_signal`) and the front camera's stream are left alone.
