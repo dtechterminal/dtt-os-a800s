@@ -4,6 +4,8 @@
 //!
 //! In reverse: while the front gives no frames, the rear leads its clip set and syncs its
 //! file on its own count (S08: the front's fragments lead the syncs only while it records).
+//! It does not wait for the front's silence to be called a fault: a quarter of a second
+//! after the front's last frame the rear's file is synced, protected or not.
 //!
 //! These run on the merged runner (simulated time). That the rear's feed thread itself
 //! outlives a channel whose reads fail, and delivers again after the restart, is checked on
@@ -329,16 +331,36 @@ fn only_a_whole_camera_stop_stops_the_rear() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The front sensor delivers nothing from 12 s to 30 s. Until then the front's fragments
-/// lead the syncs of the clip set; while it is lost the rear syncs every second fragment of
-/// its own; when it is back the front leads again. At no step has the rear's file more
-/// written and unsynced fragments than its count and the grace it gives a silent leader.
-#[test]
-fn the_rear_syncs_on_its_own_count_while_the_front_is_lost() {
-    let dir = tempdir("d18-front-lost");
+/// What a run with the front sensor silent from 12 s to 30 s left behind.
+struct FrontLost {
+    /// The card writer's steps, the stop's own left out, with marks at 11, 17, 29 and 37 s.
+    log: StepLog,
+    /// `pipeline.writer.bursts` before the stop.
+    counted: Value,
+    /// Faults the engine called.
+    faults: u64,
+}
+
+impl FrontLost {
+    fn mark(&self, t: u64) -> usize {
+        self.log
+            .events
+            .iter()
+            .position(|e| *e == CardEvent::Mark(t))
+            .unwrap()
+    }
+}
+
+/// 45 s with the front sensor delivering nothing from 12 s to 30 s; with `impact_us`, an
+/// impact then, which protects the clip set. Checks what holds either way: recording goes
+/// on, the rear is never reported lost, the front's bursts sync the rear's file before the
+/// loss and after it, the front writes nothing while it is lost, and every file plays.
+fn front_lost(tag: &str, impact_us: Option<u64>) -> FrontLost {
+    let dir = tempdir(tag);
     let (sd, data) = (dir.join("sd"), dir.join("data"));
     let mut spec = common::spec(45);
     spec.front_gaps = vec![(12_000_000, 30_000_000)];
+    spec.impacts = impact_us.map(|t| (t, 3.0)).into_iter().collect();
     let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
     let log: Arc<Mutex<StepLog>> = Arc::default();
     let l = log.clone();
@@ -378,16 +400,15 @@ fn the_rear_syncs_on_its_own_count_while_the_front_is_lost() {
     *env.storage.on_step.lock().unwrap() = None;
     let mut log = std::mem::take(&mut *log.lock().unwrap());
     log.events.truncate(recorded);
-    let mark = |t: u64| {
-        log.events
-            .iter()
-            .position(|e| *e == CardEvent::Mark(t))
-            .unwrap()
+    let run = FrontLost {
+        log,
+        counted,
+        faults: engine.counters.faults,
     };
     let (before, lost, back) = (
-        &log.events[..mark(11)],
-        &log.events[mark(17)..mark(29)],
-        &log.events[mark(37)..],
+        &run.log.events[..run.mark(11)],
+        &run.log.events[run.mark(17)..run.mark(29)],
+        &run.log.events[run.mark(37)..],
     );
 
     // Recording went on throughout, and the rear was never reported lost.
@@ -401,12 +422,49 @@ fn the_rear_syncs_on_its_own_count_while_the_front_is_lost() {
         assert!(bursts.iter().all(|b| b.starts_with("FB")), "{bursts:?}");
         assert_eq!(StepLog::own_syncs(part, 'B'), Vec::<usize>::new());
     }
-    // While it is lost (the fault is called 2 s into the silence): the front writes
-    // nothing, and the rear syncs every second fragment of its own.
+    // While it is lost (the fault is called 2 s into the silence) the front writes nothing.
     assert!(
         !lost.contains(&CardEvent::Written('F')) && !lost.contains(&CardEvent::Synced('F')),
         "{lost:?}"
     );
+    // One fault, the front's; every file plays.
+    assert_eq!(run.faults, 2, "front main and front low");
+    for f in mp4s(&sd) {
+        probe(&f);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    run
+}
+
+/// How many fragments of the rear were written between the front's last fragment before
+/// it fell silent and the first sync the rear made for itself (not in a burst of the
+/// front's): what the rear had on the card and not synced, or was still to cut, when it
+/// stopped waiting for the front.
+fn rear_fragments_until_its_own_sync(run: &FrontLost) -> usize {
+    let gone = &run.log.events[run.mark(11)..run.mark(17)];
+    let own = *StepLog::own_syncs(gone, 'B')
+        .first()
+        .expect("a sync of the rear's own");
+    let silent = gone[..own]
+        .iter()
+        .rposition(|e| *e == CardEvent::Written('F'))
+        .expect("the front's last fragment before the loss");
+    gone[silent..own]
+        .iter()
+        .filter(|e| **e == CardEvent::Written('B'))
+        .count()
+}
+
+/// Until the loss the front's fragments lead the syncs of the clip set; while it is lost
+/// the rear syncs every second fragment of its own; when it is back the front leads again.
+/// The rear does not wait for the fault to be called: a quarter of a second into the
+/// front's silence its file is synced, with never more than three fragments written and
+/// unsynced (two that waited for the front's next burst, and one cut meanwhile). Before
+/// the review of S08 it waited out its count and the grace: four.
+#[test]
+fn the_rear_syncs_on_its_own_count_while_the_front_is_lost() {
+    let run = front_lost("d18-front-lost", None);
+    let lost = &run.log.events[run.mark(17)..run.mark(29)];
     let own = StepLog::own_syncs(lost, 'B');
     assert!(own.len() >= 5, "{lost:?}");
     for pair in own.windows(2) {
@@ -417,22 +475,50 @@ fn the_rear_syncs_on_its_own_count_while_the_front_is_lost() {
         assert_eq!(written, 2, "{lost:?}");
         assert_eq!(lost[pair[1] - 1], CardEvent::Written('B'), "{lost:?}");
     }
-    // Over the whole run, the silence before the fault included: never more than the
-    // rear's count and the grace.
-    let most = log.most_unsynced('B');
+    // The silence before the fault: synced at once, one sync the engine asked for.
+    assert_eq!(run.counted["leader_silent"], 1, "{}", run.counted);
+    // Its fragment that ended as the front fell silent, and no second one after it: with
+    // the grace it was three.
+    assert_eq!(rear_fragments_until_its_own_sync(&run), 2);
+    let most = run.log.most_unsynced('B');
     assert!(
-        most <= 2 + recorderd::clip::LED_GRACE,
+        most < 2 + recorderd::clip::LED_GRACE,
         "{most} fragments of the rear written and not synced"
     );
-    assert!(log.most_unsynced('F') <= 2);
-    assert!(counted["n"].as_u64().unwrap() >= 15, "{counted}");
+    assert!(run.log.most_unsynced('F') <= 2);
+    assert!(run.counted["n"].as_u64().unwrap() >= 15, "{}", run.counted);
+}
 
-    // One fault, the front's; every file plays.
-    assert_eq!(engine.counters.faults, 2, "front main and front low");
-    let rear = files(&sd, "Back");
-    assert!(rear.len() >= 2, "{rear:?}");
-    for f in mp4s(&sd) {
-        probe(&f);
+/// The same with the clip set protected by an impact at 9 s, the case a rear Event clip is
+/// for: the front goes silent with the impact and the power may follow. The rear's file is
+/// synced a quarter of a second into the silence, and then with every fragment of its own.
+/// It never has more than two fragments written and unsynced (one that waited for the
+/// front's next burst, one cut meanwhile); before the review of S08 it had three, where it
+/// had one before the bursts.
+#[test]
+fn a_protected_rear_clip_is_synced_at_once_when_the_front_falls_silent() {
+    let run = front_lost("d18-front-lost-event", Some(9_000_000));
+    // Protected before the loss: a burst with every fragment of the front.
+    let before = &run.log.events[..run.mark(11)];
+    assert!(before.contains(&CardEvent::JournalCreated), "{before:?}");
+    // The silence: synced at once.
+    assert_eq!(run.counted["leader_silent"], 1, "{}", run.counted);
+    assert_eq!(rear_fragments_until_its_own_sync(&run), 2);
+    let most = run.log.most_unsynced('B');
+    assert!(
+        most <= 2,
+        "{most} fragments of the protected rear written and not synced"
+    );
+    // On its own count from there: every fragment, first alone and then, once the fault
+    // is called, as the stream that leads.
+    let gone = &run.log.events[run.mark(11)..run.mark(29)];
+    let own = StepLog::own_syncs(gone, 'B');
+    assert!(own.len() >= 12, "{gone:?}");
+    for pair in own[1..].windows(2) {
+        let written = gone[pair[0]..pair[1]]
+            .iter()
+            .filter(|e| **e == CardEvent::Written('B'))
+            .count();
+        assert_eq!(written, 1, "{gone:?}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

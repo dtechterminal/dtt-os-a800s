@@ -15,7 +15,9 @@
 //! syncs the front's file, then the rear's, then the low-resolution file, and only then are
 //! the journal lines of all of them appended. A cut at any step of a burst loses no stream
 //! more than two written fragments, and the rear's Event clip, which the front's bursts
-//! sync, is cut at every step like the front's.
+//! sync, is cut at every step like the front's. The low-resolution file of a protected set
+//! is in every second burst and never syncs for itself, whichever of the front's two
+//! streams the engine hears first.
 
 mod common;
 
@@ -821,6 +823,95 @@ fn a_sync_burst_is_the_front_then_the_rear_then_low_then_the_journal_lines() {
         all.iter().map(String::len).sum::<usize>(),
         "{counted}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The front's main and low-resolution streams carry the same timestamps, so which of the
+/// two cuts its fragment first is a matter of which feed thread the engine hears first,
+/// and that changes. Here it changes twice while the clip set is protected. The
+/// low-resolution file keeps the loop's count (every second fragment) and is taken along
+/// by every second burst of the main stream's. It must not reach a limit of its own
+/// before the burst that is to take it: until the review of S08 it counted to the
+/// protected figure plus the grace, three, got there when it cut ahead of the main
+/// stream, and synced alone: one more `fdatasync` at a moment of its own, and a count in
+/// `bursts.alone`, which is read as a sign of a stream without a leader.
+#[test]
+fn the_low_file_of_a_protected_set_never_syncs_alone_whichever_stream_cuts_first() {
+    use recorderd::engine::{Command, Input};
+    use recorderd::hal::StreamId;
+    let dir = tempdir("burst-low-order");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(12);
+    spec.rear = None;
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let log: Arc<Mutex<StepLog>> = Arc::default();
+    let l = log.clone();
+    *env.storage.on_step.lock().unwrap() = Some(Box::new(move |step| l.lock().unwrap().step(step)));
+    let mut engine = env.engine;
+    let mut video = env.sources.video;
+    let low_at = video
+        .iter()
+        .position(|v| v.info().stream == StreamId::FRONT_LOW)
+        .expect("a low-resolution stream");
+    let mut low = video.remove(low_at);
+    let main_at = video
+        .iter()
+        .position(|v| v.info().stream == StreamId::FRONT_MAIN)
+        .expect("the front's main stream");
+    let mut main = video.remove(main_at);
+    let mut marked = false;
+    while let (Some(m), Some(l)) = (main.next_au().unwrap(), low.next_au().unwrap()) {
+        assert_eq!(m.pts_us, l.pts_us, "the two streams share their timestamps");
+        let t = m.pts_us;
+        env.clock.advance_to(t);
+        if !marked && t >= 500_000 {
+            marked = true;
+            let r = engine.command(Command::Mark {
+                at: None,
+                pre_s: 5,
+                post_s: 30,
+                by: None,
+            });
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        // The main stream first, as the merged runner has it; from 2.5 s the
+        // low-resolution stream first; from 6.5 s the main stream again.
+        let low_first = (2_500_000..6_500_000).contains(&t);
+        let (first, second) = if low_first { (l, m) } else { (m, l) };
+        engine.handle(Input::Video(first));
+        engine.handle(Input::Video(second));
+    }
+    engine.writer_barrier();
+    let counted = engine.pipeline_status()["writer"]["bursts"].clone();
+    // The stop's own flushes and closes are not part of what is checked here.
+    let recorded = log.lock().unwrap().events.len();
+    engine.shutdown();
+    *env.storage.on_step.lock().unwrap() = None;
+    let mut log = std::mem::take(&mut *log.lock().unwrap());
+    log.events.truncate(recorded);
+    let events = &log.events;
+
+    // Protected from the first second: a burst with every fragment of the main stream.
+    assert!(events.contains(&CardEvent::JournalCreated), "{events:?}");
+    let bursts = StepLog::bursts(events);
+    let fragments = events
+        .iter()
+        .filter(|e| **e == CardEvent::Written('F'))
+        .count();
+    assert!(fragments >= 10, "{fragments}");
+    assert_eq!(bursts.len(), fragments, "{bursts:?}");
+    assert!(bursts.iter().all(|b| b == "F" || b == "FL"), "{bursts:?}");
+    // The low-resolution file went with the bursts, about every second one, and never
+    // synced for itself: not when it cut behind the main stream, not when it cut ahead.
+    let with_low = bursts.iter().filter(|b| *b == "FL").count();
+    assert!(with_low >= 4 && with_low <= fragments / 2 + 1, "{bursts:?}");
+    assert_eq!(StepLog::own_syncs(events, 'L'), Vec::<usize>::new());
+    assert_eq!(counted["alone"], 0, "{counted}");
+    // What a cut at the worst step costs it on the card: its two fragments, and a third
+    // when it cut ahead of the burst that takes them.
+    let most = log.most_unsynced('L');
+    assert!((2..=3).contains(&most), "{most}");
+    assert!(log.most_unsynced('F') <= 1, "{}", log.most_unsynced('F'));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

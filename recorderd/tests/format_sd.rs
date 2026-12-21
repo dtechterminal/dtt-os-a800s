@@ -113,11 +113,15 @@ fn the_whole_card_is_formatted_as_dttos_and_recording_goes_on_from_clip_one() {
             Box::new(|e: &mut Engine| {
                 e.format_barrier();
                 let st = status(e);
-                // Not `formatting` any more. (`slow` is the other value a simulation with the
-                // writer thread may show: its write times are real time, its clock is not,
-                // and a sync burst's time comes to the engine as one sample.)
-                let sd = st["sd"]["state"].as_str().unwrap_or("").to_owned();
-                assert!(sd == "ok" || sd == "slow", "{st}");
+                // The card is `ok` again. A run on the card writer's thread may show `slow`
+                // instead, and only such a run: its write times are real time and its clock
+                // is not, and the share of time the card was busy is taken over at least
+                // 1 s of that clock, so the first sync burst after the format can read as a
+                // busy card. With the card work inline the times are the simulation's own
+                // and the state is exact.
+                let sd = st["sd"]["state"].as_str().unwrap_or("");
+                let on_a_thread = recorderd::simulation::writer_thread_from_env();
+                assert!(sd == "ok" || (on_a_thread && sd == "slow"), "{st}");
                 assert_eq!(st["recording"]["state"], "recording", "{st}");
             }),
         ),

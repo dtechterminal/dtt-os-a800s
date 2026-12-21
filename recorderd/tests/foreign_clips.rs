@@ -129,7 +129,7 @@ fn stock_clips_survive_recovery_and_leave_only_normal_through_the_loop() {
 
     // The loop, asked for more room than the card has, deletes all it may, oldest first.
     let storage = SimStorage::new(&sd, 1 << 20);
-    let out = make_room(&storage, u64::MAX, false, &HashSet::new()).unwrap();
+    let out = make_room(&storage, u64::MAX, None, &HashSet::new()).unwrap();
     assert!(out.exhausted);
     assert_eq!(
         out.deleted,

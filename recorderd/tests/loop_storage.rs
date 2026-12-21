@@ -3,10 +3,13 @@
 //! `loop_ok: false`; a slow card shows in `write_latency_ms`, `sd.state` and an event.
 //!
 //! The pass itself lists names and sizes no file (1,400 clip sets, freed bytes from the
-//! card's free space). Beyond what the recording needs the loop works toward a reserve of
-//! 5 % of the card, one clip set a pass; a card whose protected clips keep it short of the
-//! reserve neither stops nor warns, and is not listed again until the next clip set. The
-//! protected clips are sized after a change and otherwise once a minute.
+//! card's free space), and reads a file's first bytes only for a `Parking` or `Lapse` set,
+//! where ownership decides. Beyond what the recording needs the loop works toward a reserve
+//! of 5 % of the card, one clip set a pass, and only while ten minutes of closed loop
+//! footage stay behind: a card whose protected clips keep it short of the reserve neither
+//! stops nor warns, keeps its last loop clip sets, says once that it is held short, and is
+//! not listed again until the next clip set. The protected clips are sized after a change
+//! and otherwise once a minute.
 
 mod common;
 
@@ -22,7 +25,10 @@ use recorderd::engine::{Command, Engine, Push};
 use recorderd::hal::sim::SimStorage;
 use recorderd::hal::{Space, Storage};
 use recorderd::runner::{Hook, SimOptions, queue, run_merged};
-use recorderd::storage::{FLOOR_BYTES, files_sized_here, make_room, reserve_of, scan_names};
+use recorderd::storage::{
+    FLOOR_BYTES, files_sized_here, heads_read_here, make_room, reserve_keeps, reserve_of,
+    scan_names,
+};
 use serde_json::Value;
 
 const MIB: u64 = 1 << 20;
@@ -66,8 +72,9 @@ fn old_base(code: &str, index: u32) -> String {
 }
 
 /// One clip set as another recorder left it (the start-up check leaves it alone; from
-/// `Normal` the loop may delete it, from `Event` nothing may): front and rear clip, the
-/// low-resolution companion and a thumbnail, `bytes` in all.
+/// `Normal` the loop may delete it, from `Event` nothing may, and from `Parking` and `Lapse`
+/// it may not either): front and rear clip, the low-resolution companion and a thumbnail,
+/// `bytes` in all.
 fn old_set(sd: &Path, folder: &str, code: &str, index: u32, bytes: u64) -> String {
     // The head of a stock clip: `isom` `ftyp`, then `mdat`.
     let mut head = vec![0, 0, 0, 0x1c];
@@ -77,16 +84,34 @@ fn old_set(sd: &Path, folder: &str, code: &str, index: u32, bytes: u64) -> Strin
     head.extend_from_slice(&[0, 0, 0, 16]);
     head.extend_from_slice(b"mdat");
     head.extend_from_slice(&[0x5a; 8]);
+    set_with_head(sd, folder, code, index, bytes, &head)
+}
+
+/// The same four files as recorderd's own: each clip starts with recorderd's `ftyp`, which
+/// is all the loop reads of it. (No engine opens on these cards: they are not whole clips.)
+fn own_set(sd: &Path, folder: &str, code: &str, index: u32, bytes: u64) -> String {
+    let head = recorderd::mp4::write::ftyp();
+    set_with_head(sd, folder, code, index, bytes, &head)
+}
+
+fn set_with_head(
+    sd: &Path,
+    folder: &str,
+    code: &str,
+    index: u32,
+    bytes: u64,
+    head: &[u8],
+) -> String {
     let base = old_base(code, index);
     let dir = sd.join(folder);
     let (rear, low, thumb) = (bytes / 4, 4096, 10);
     sparse(
         &dir.join(format!("Front/{base}F.mp4")),
-        &head,
+        head,
         bytes - rear - low - thumb,
     );
-    sparse(&dir.join(format!("Back/{base}B.mp4")), &head, rear);
-    sparse(&dir.join(format!(".s_Front/{base}F.mp4")), &head, low);
+    sparse(&dir.join(format!("Back/{base}B.mp4")), head, rear);
+    sparse(&dir.join(format!(".s_Front/{base}F.mp4")), head, low);
     sparse(
         &dir.join(format!(".t_Front/{base}F.jpg")),
         &[0xff, 0xd8, 0xff, 0xd9],
@@ -335,22 +360,37 @@ fn slow_card_is_reported() {
 fn a_loop_pass_lists_names_and_sizes_no_file() {
     let dir = tempdir("loop-names");
     let sd = dir.join("sd");
-    // 1,400 clip sets of four files and 1 MiB each, and 10 MiB free.
-    let ids: Vec<String> = (1..=1400)
+    // Older than everything in the loop folder: three stock `Parking` sets and a stock
+    // `Lapse` set (never the loop's to delete), two `Parking` sets of recorderd's own
+    // (the loop's), two `Event` sets. Then 1,400 clip sets in `Normal`. Four files and
+    // 1 MiB each, and 10 MiB free.
+    for i in 1..=3 {
+        old_set(&sd, "Parking", "PA", i, MIB);
+    }
+    let own_parking: Vec<String> = (4..=5)
+        .map(|i| own_set(&sd, "Parking", "PA", i, MIB))
+        .collect();
+    old_set(&sd, "Lapse", "TL", 6, MIB);
+    for i in 7..=8 {
+        own_set(&sd, "Event", "EV", i, MIB);
+    }
+    let ids: Vec<String> = (11..=1410)
         .map(|i| old_set(&sd, "Normal", "NO", i, MIB))
         .collect();
-    let capacity = 1410 * MIB;
+    let capacity = 1418 * MIB;
     let card = Counting {
         card: SimStorage::new(&sd, capacity),
         asked: AtomicU64::new(0),
     };
     let asked = || card.asked.load(Ordering::Relaxed);
     assert_eq!(card.space().unwrap().free_bytes, 10 * MIB);
-    let (sized, asked0) = (files_sized_here(), asked());
+    let (sized, heads, asked0) = (files_sized_here(), heads_read_here(), asked());
 
-    // 13.5 MiB wanted: four sets go, the oldest first, with every file of theirs.
-    let out = make_room(&card, 13 * MIB + MIB / 2, false, &HashSet::new()).unwrap();
-    assert_eq!(out.deleted, ids[..4], "oldest first");
+    // 13.5 MiB wanted: four sets go, the oldest the loop may delete first, with every file
+    // of theirs: recorderd's own two in `Parking`, then two from `Normal`.
+    let out = make_room(&card, 13 * MIB + MIB / 2, None, &HashSet::new()).unwrap();
+    let gone: Vec<String> = own_parking.iter().chain(&ids[..2]).cloned().collect();
+    assert_eq!(out.deleted, gone, "oldest first");
     assert!(out.listed && out.ok && !out.exhausted, "{out:?}");
     assert_eq!(
         (out.for_reserve, out.reserve_blocked),
@@ -362,36 +402,181 @@ fn a_loop_pass_lists_names_and_sizes_no_file() {
     assert_eq!((out.freed, out.free_bytes), (4 * MIB, 14 * MIB), "{out:?}");
     assert_eq!(files_sized_here(), sized, "the pass sized a file");
     assert_eq!(asked() - asked0, 5);
+    // A file was opened only where ownership decides: one clip of each stock `Parking`
+    // and `Lapse` set (the first that is not recorderd's settles it), all three clips of
+    // each of recorderd's own. None of the 1,400 sets in `Normal`.
+    assert_eq!(heads_read_here() - heads, 3 + 2 * 3 + 1);
     let left = scan_names(&sd);
-    assert_eq!(left.len(), 1396);
-    assert_eq!(left[0].id(), ids[4]);
+    assert_eq!(left.len(), 1404);
+    let left_normal: Vec<String> = left
+        .iter()
+        .filter(|s| s.id().starts_with("Normal/"))
+        .map(|s| s.id())
+        .collect();
+    assert_eq!(left_normal[0], ids[2]);
     for folder in ["Front", "Back", ".s_Front", ".t_Front"] {
         let n = std::fs::read_dir(sd.join("Normal").join(folder))
             .unwrap()
             .count();
-        assert_eq!(n, 1396, "{folder}");
+        assert_eq!(n, 1398, "{folder}");
+    }
+    // The stock `Parking` and `Lapse` sets and the `Event` sets are all there.
+    for (kept, n) in [("Parking/PA", 3), ("Lapse/TL", 1), ("Event/EV", 2)] {
+        let there = left.iter().filter(|s| s.id().starts_with(kept)).count();
+        assert_eq!(there, n, "{kept}");
     }
 
-    // Enough free: the card is asked for its space and not listed.
-    let asked1 = asked();
-    let out = make_room(&card, 13 * MIB, false, &HashSet::new()).unwrap();
+    // Enough free: the card is asked for its space and not listed, and no file is opened.
+    let (asked1, heads1) = (asked(), heads_read_here());
+    let out = make_room(&card, 13 * MIB, None, &HashSet::new()).unwrap();
     assert!(!out.listed && out.ok && out.deleted.is_empty(), "{out:?}");
     assert_eq!(asked() - asked1, 1);
+    assert_eq!(heads_read_here(), heads1);
 
-    // Toward the reserve (5 % of the card, 70.5 MiB): one set a pass, however far it is.
+    // Toward the reserve (5 % of the card, 70.9 MiB): one set a pass, however far it is.
+    // 1,398 closed sets are far more than the ten it leaves, and they are counted by name:
+    // the only files opened are those of the four stock sets older than the set that goes.
     assert_eq!(out.reserve_bytes, reserve_of(capacity));
     assert_eq!(out.reserve_bytes, capacity / 20);
     for k in 0..3 {
-        let out = make_room(&card, 13 * MIB, true, &HashSet::new()).unwrap();
-        assert_eq!(out.deleted, ids[4 + k..5 + k], "{out:?}");
+        let heads = heads_read_here();
+        let out = make_room(&card, 13 * MIB, Some(10), &HashSet::new()).unwrap();
+        assert_eq!(out.deleted, ids[2 + k..3 + k], "{out:?}");
         assert_eq!((out.for_reserve, out.freed), (1, MIB), "{out:?}");
         assert!(out.ok && !out.exhausted && !out.reserve_blocked, "{out:?}");
+        assert_eq!(heads_read_here() - heads, 4, "pass {k}");
     }
     // Short of `need` and of the reserve: what `need` takes, and one set more.
-    let out = make_room(&card, 19 * MIB, true, &HashSet::new()).unwrap();
-    assert_eq!(out.deleted, ids[7..10], "{out:?}");
+    let out = make_room(&card, 19 * MIB, Some(10), &HashSet::new()).unwrap();
+    assert_eq!(out.deleted, ids[5..8], "{out:?}");
     assert_eq!((out.for_reserve, out.free_bytes), (1, 20 * MIB), "{out:?}");
     assert_eq!(files_sized_here(), sized, "a pass sized a file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The reserve never takes the loop's last clip sets: a deletion for it must leave `keep`
+/// closed loop sets on the card. What the recording needs is not held by that.
+#[test]
+fn a_deletion_for_the_reserve_leaves_the_newest_loop_sets() {
+    let dir = tempdir("loop-keep");
+    let sd = dir.join("sd");
+    // A 4 GiB card (reserve 204.8 MiB) filled by other data: 12 clip sets of 1 MiB in
+    // `Normal`, and 100 MiB free.
+    let ids: Vec<String> = (1..=12)
+        .map(|i| old_set(&sd, "Normal", "NO", i, MIB))
+        .collect();
+    let capacity: u64 = 4 << 30;
+    sparse(&sd.join("Other/blob.bin"), &[], capacity - 112 * MIB);
+    let card = SimStorage::new(&sd, capacity);
+    assert_eq!(card.space().unwrap().free_bytes, 100 * MIB);
+    let none = HashSet::new();
+    let (sized, heads) = (files_sized_here(), heads_read_here());
+
+    // Twelve closed sets, ten to leave: the oldest goes, and the next pass may delete again.
+    let out = make_room(&card, 50 * MIB, Some(10), &none).unwrap();
+    assert_eq!(out.deleted, ids[..1], "{out:?}");
+    assert_eq!(
+        (out.for_reserve, out.reserve_blocked),
+        (1, false),
+        "{out:?}"
+    );
+    // Eleven: one more goes, and the pass says that this was the last for now.
+    let out = make_room(&card, 50 * MIB, Some(10), &none).unwrap();
+    assert_eq!(out.deleted, ids[1..2], "{out:?}");
+    assert_eq!((out.for_reserve, out.reserve_blocked), (1, true), "{out:?}");
+    assert_eq!(out.loop_sets, 10, "{out:?}");
+    // Ten: nothing goes, however short of the reserve the card is. It is no shortage:
+    // `need` is free.
+    for _ in 0..3 {
+        let out = make_room(&card, 50 * MIB, Some(10), &none).unwrap();
+        assert!(out.listed && out.deleted.is_empty(), "{out:?}");
+        assert!(out.reserve_blocked && out.ok && !out.exhausted, "{out:?}");
+        assert_eq!((out.for_reserve, out.loop_sets), (0, 10), "{out:?}");
+        assert_eq!(out.free_bytes, 102 * MIB, "{out:?}");
+    }
+    assert_eq!(scan_names(&sd).len(), 10);
+    // A set with a file open is not closed footage: with the newest set being written,
+    // nine are closed and eleven would have to be for one to go. (At eleven on the card:)
+    let newest = own_set(&sd, "Normal", "NO", 13, MIB);
+    let open: HashSet<String> = [format!("Normal/Front/{}F.mp4", old_base("NO", 13))].into();
+    let out = make_room(&card, 50 * MIB, Some(10), &open).unwrap();
+    assert!(out.deleted.is_empty() && out.reserve_blocked, "{out:?}");
+    assert_eq!(out.loop_sets, 10, "{out:?}");
+    // Closed, it counts, and the oldest goes for it.
+    let out = make_room(&card, 50 * MIB, Some(10), &none).unwrap();
+    assert_eq!(out.deleted, ids[2..3], "{out:?}");
+    assert!(out.reserve_blocked, "{out:?}");
+    // All of this by name: no file sized, none opened (every set is in `Normal`).
+    assert_eq!(files_sized_here(), sized);
+    assert_eq!(heads_read_here(), heads);
+
+    // What the recording needs is not held back by the sets the reserve leaves: 3.5 MiB
+    // more than is free takes the four oldest, and leaves six.
+    let free = card.space().unwrap().free_bytes;
+    let out = make_room(&card, free + 3 * MIB + MIB / 2, Some(10), &none).unwrap();
+    assert_eq!(out.deleted, ids[3..7], "{out:?}");
+    assert!(out.ok && out.for_reserve == 0, "{out:?}");
+    assert!(out.reserve_blocked && out.loop_sets == 6, "{out:?}");
+    let left: Vec<String> = scan_names(&sd).iter().map(|s| s.id()).collect();
+    assert_eq!(left[..5], ids[7..], "{left:?}");
+    assert_eq!(left[5], newest);
+
+    // The count is in clip sets of the length in use: ten minutes of them.
+    assert_eq!(
+        [60u64, 120, 180].map(|s| reserve_keeps(s * 1_000_000)),
+        [10, 5, 4]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Closed loop sets are recorderd's own in `Parking` and `Lapse` too, and another
+/// recorder's there are not: those the loop may not delete, so they are no footage it
+/// could lose. Their headers are read only when the sets in `Normal` are too few to
+/// decide, the newest first.
+#[test]
+fn the_sets_the_reserve_leaves_are_counted_among_those_the_loop_may_delete() {
+    let dir = tempdir("loop-keep-own");
+    let sd = dir.join("sd");
+    // Oldest: five stock `Parking` sets. Then eight sets in `Normal`. Newest: three
+    // `Parking` sets of recorderd's own (the car was parked last).
+    for i in 1..=5 {
+        old_set(&sd, "Parking", "PA", i, MIB);
+    }
+    let normal: Vec<String> = (6..=13)
+        .map(|i| old_set(&sd, "Normal", "NO", i, MIB))
+        .collect();
+    for i in 14..=16 {
+        own_set(&sd, "Parking", "PA", i, MIB);
+    }
+    let capacity: u64 = 4 << 30;
+    sparse(&sd.join("Other/blob.bin"), &[], capacity - 116 * MIB);
+    let card = SimStorage::new(&sd, capacity);
+    assert_eq!(card.space().unwrap().free_bytes, 100 * MIB);
+    let none = HashSet::new();
+
+    // Sixteen loop sets by name, eleven the loop may delete: the oldest of those goes,
+    // and ten are left, so that was the last.
+    let heads = heads_read_here();
+    let out = make_room(&card, 50 * MIB, Some(10), &none).unwrap();
+    assert_eq!(out.deleted, normal[..1], "{out:?}");
+    assert!(out.reserve_blocked && out.loop_sets == 10, "{out:?}");
+    // Opened: one clip of each stock set to pass it over (5), then, the seven behind it in
+    // `Normal` being too few to decide, the three clips of each of recorderd's own three.
+    assert_eq!(heads_read_here() - heads, 5 + 3 * 3);
+    // Ten: the stock sets do not make up for the eleventh.
+    let out = make_room(&card, 50 * MIB, Some(10), &none).unwrap();
+    assert!(out.deleted.is_empty() && out.reserve_blocked, "{out:?}");
+    assert_eq!(out.loop_sets, 10, "{out:?}");
+    // With eleven sets in `Normal` behind the one that goes, no header says anything the
+    // names do not.
+    for i in 17..=21 {
+        old_set(&sd, "Normal", "NO", i, MIB);
+    }
+    let heads = heads_read_here();
+    let out = make_room(&card, 50 * MIB, Some(10), &none).unwrap();
+    assert_eq!(out.deleted, normal[1..2], "{out:?}");
+    assert!(!out.reserve_blocked, "{out:?}");
+    assert_eq!(heads_read_here() - heads, 5, "the stock sets older than it");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -410,20 +595,20 @@ fn the_reserve_of_a_quota_is_a_twentieth_of_the_quota() {
         (800 * MIB, 200 * MIB)
     );
     // 5 % of the quota is 40 MiB, below what the recording needs here: nothing to do.
-    let out = make_room(&card, 150 * MIB, true, &HashSet::new()).unwrap();
+    let out = make_room(&card, 150 * MIB, Some(2), &HashSet::new()).unwrap();
     assert_eq!(out.reserve_bytes, 40 * MIB);
     assert!(!out.listed && out.deleted.is_empty() && out.ok, "{out:?}");
     // With a quota of 6 GiB it is 307.2 MiB, and the loop works toward that.
     card.raise_quota(6 << 30);
     sparse(&sd.join("Other/blob.bin"), &[], (6 << 30) - 800 * MIB);
-    let out = make_room(&card, 150 * MIB, true, &HashSet::new()).unwrap();
+    let out = make_room(&card, 150 * MIB, Some(2), &HashSet::new()).unwrap();
     assert_eq!(out.reserve_bytes, (6 << 30) / 20);
     assert_eq!(out.deleted, ids[..1], "{out:?}");
     assert_eq!((out.for_reserve, out.free_bytes), (1, 300 * MIB), "{out:?}");
-    let out = make_room(&card, 150 * MIB, true, &HashSet::new()).unwrap();
+    let out = make_room(&card, 150 * MIB, Some(2), &HashSet::new()).unwrap();
     assert_eq!(out.deleted, ids[1..2], "{out:?}");
     // The reserve is reached: no listing.
-    let out = make_room(&card, 150 * MIB, true, &HashSet::new()).unwrap();
+    let out = make_room(&card, 150 * MIB, Some(2), &HashSet::new()).unwrap();
     assert!(!out.listed && out.deleted.is_empty(), "{out:?}");
     assert!(out.free_bytes >= out.reserve_bytes, "{out:?}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -440,6 +625,8 @@ struct Seen {
     deleted: u64,
     for_reserve: u64,
     waits: bool,
+    held: bool,
+    loop_sets: u64,
     reserve_bytes: u64,
     free_bytes: u64,
 }
@@ -473,6 +660,8 @@ fn run_and_watch(
                     deleted: n("deleted"),
                     for_reserve: n("deleted_for_reserve"),
                     waits: l["reserve_waits"] == true,
+                    held: l["reserve_held"] == true,
+                    loop_sets: n("loop_sets"),
                     reserve_bytes: n("reserve_bytes"),
                     free_bytes: n("free_bytes"),
                 });
@@ -502,18 +691,28 @@ fn low_space(events: &[Push]) -> bool {
     )
 }
 
+/// The activity entries that say the card is held short of its reserve.
+fn held_entries(data: &Path) -> Vec<Value> {
+    let log = std::fs::read_to_string(data.join("activity.jsonl")).unwrap();
+    log.lines()
+        .filter(|l| l.contains(r#""kind":"loop""#))
+        .map(|l| serde_json::from_str(l.split_once(' ').unwrap().1).unwrap())
+        .collect()
+}
+
 #[test]
 fn the_loop_works_toward_the_reserve_one_clip_set_a_pass() {
     let per_set = set_bytes();
     let dir = tempdir("loop-reserve");
     let (sd, data) = (dir.join("sd"), dir.join("data"));
     // A 16 GiB card: the reserve is 819.2 MiB, far above what the recording needs
-    // (64 MiB and 1.5 clip sets). Six old clip sets, and other data up to 3.5 old sets
-    // short of the reserve: four passes each delete one set, the fifth finds it reached.
+    // (64 MiB and 1.5 clip sets). Sixteen old clip sets, so the ten the reserve leaves
+    // are never in question, and other data up to 3.5 old sets short of the reserve: four
+    // passes each delete one set, the fifth finds it reached.
     let capacity: u64 = 16 << 30;
     let reserve = capacity / 20;
     let old = (16 * MIB).max(4 * per_set);
-    let ids: Vec<String> = (1..=6)
+    let ids: Vec<String> = (1..=16)
         .map(|i| old_set(&sd, "Normal", "NO", i, old))
         .collect();
     let free0 = reserve - old * 7 / 2;
@@ -521,7 +720,7 @@ fn the_loop_works_toward_the_reserve_one_clip_set_a_pass() {
         free0 > FLOOR_BYTES + 4 * per_set,
         "never short of what the recording needs"
     );
-    sparse(&sd.join("Other/blob.bin"), &[], capacity - free0 - 6 * old);
+    sparse(&sd.join("Other/blob.bin"), &[], capacity - free0 - 16 * old);
     let mut spec = common::spec(75);
     spec.capacity = capacity;
     let (engine, seen, events) = run_and_watch(&spec, &sd, &data);
@@ -536,7 +735,7 @@ fn the_loop_works_toward_the_reserve_one_clip_set_a_pass() {
             s.for_reserve, s.deleted,
             "all of them for the reserve: {s:?}"
         );
-        assert!(!s.waits, "{s:?}");
+        assert!(!s.waits && !s.held, "{s:?}");
         if k > 0 {
             let p = &seen[k - 1];
             assert!(s.deleted - p.deleted <= s.passes - p.passes, "{p:?} {s:?}");
@@ -553,7 +752,8 @@ fn the_loop_works_toward_the_reserve_one_clip_set_a_pass() {
     assert_eq!(engine.counters.loop_deleted_for_reserve, 4);
     assert!(!low_space(&events), "no low_space event for the reserve");
     let left: Vec<String> = scan_names(&sd).iter().map(|s| s.id()).collect();
-    assert_eq!(left[..2], ids[4..], "the oldest four went: {left:?}");
+    assert_eq!(left[..12], ids[4..], "the oldest four went: {left:?}");
+    assert_eq!(held_entries(&data), Vec::<Value>::new());
     let log = std::fs::read_to_string(data.join("activity.jsonl")).unwrap();
     let passes = log
         .lines()
@@ -597,6 +797,8 @@ fn protected_clips_short_of_the_reserve_neither_stop_nor_warn_nor_list_every_pas
         // passes every 10 s since then have not listed it again.
         assert_eq!(s.listings, 1, "{s:?}");
         assert!(s.waits, "{s:?}");
+        // Status says the card is held short of its reserve, with no loop set on it.
+        assert!(s.held && s.loop_sets == 0, "{s:?}");
         assert!(
             s.free_bytes < reserve && s.free_bytes > FLOOR_BYTES,
             "{s:?}"
@@ -606,6 +808,18 @@ fn protected_clips_short_of_the_reserve_neither_stop_nor_warn_nor_list_every_pas
     assert!(last.passes >= 5, "a pass every 10 s: {last:?}");
     assert_eq!(engine.counters.loop_listings, 1);
     assert!(!low_space(&events), "no low_space event");
+    // It is written down, once.
+    let held = held_entries(&data);
+    assert_eq!(held.len(), 1, "{held:?}");
+    let d = &held[0]["data"];
+    assert_eq!(
+        (&d["reserve"], &d["loop_sets"]),
+        (&"held".into(), &0.into())
+    );
+    assert_eq!(
+        (&d["keep_sets"], &d["reserve_bytes"]),
+        (&10.into(), &reserve.into())
+    );
     assert_eq!(engine.counters.write_errors, 0);
     let left: Vec<String> = scan_names(&sd).iter().map(|s| s.id()).collect();
     assert_eq!(left[..6], events_on_card[..], "{left:?}");
@@ -615,8 +829,13 @@ fn protected_clips_short_of_the_reserve_neither_stop_nor_warn_nor_list_every_pas
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The card of the test above: nothing on it is the loop's but what this run records.
+/// Until the review of S08 the reserve took each clip set of the run as soon as it had
+/// closed and the next had started: the loop held one closed set, and a start after a
+/// power cut deleted the minutes before the cut. Now the reserve leaves ten closed loop
+/// sets, so on this card it takes none.
 #[test]
-fn the_next_clip_set_looks_toward_the_reserve_again() {
+fn the_reserve_does_not_take_the_clip_sets_a_full_card_has_just_recorded() {
     let per_set = set_bytes();
     let dir = tempdir("loop-reserve-next");
     let (sd, data) = (dir.join("sd"), dir.join("data"));
@@ -628,9 +847,69 @@ fn the_next_clip_set_looks_toward_the_reserve_again() {
     }
     let free0 = reserve - old * 7 / 2;
     sparse(&sd.join("Other/blob.bin"), &[], capacity - free0 - 6 * old);
-    // Three clip sets (0, 60 and 120 s). Once the second has started the loop looks again;
-    // the first set, closed by then or by the third set's start, is the only thing on the
-    // card the loop may delete, and it goes for the reserve. Recording goes on throughout.
+    // Three clip sets (0, 60 and 120 s). With each the loop looks toward the reserve
+    // again, finds one or two closed sets where ten must stay, and deletes nothing.
+    let mut spec = common::spec(128);
+    spec.capacity = capacity;
+    let (engine, seen, events) = run_and_watch(&spec, &sd, &data);
+
+    let at = |t: u64| seen.iter().find(|s| s.at_s == t).unwrap();
+    for s in &seen {
+        assert_eq!(s.state, "recording", "{s:?}");
+        assert!(s.loop_ok && s.held, "{s:?}");
+        assert_eq!((s.deleted, s.for_reserve), (0, 0), "{s:?}");
+        assert!(s.loop_sets <= 2, "{s:?}");
+    }
+    // The first set: one listing, and none in the passes every 10 s after it.
+    let first = at(58);
+    assert_eq!((first.listings, first.loop_sets), (1, 0), "{first:?}");
+    assert!(first.waits && first.passes >= 6, "{first:?}");
+    // The second set: looked again within one pass of its start (the pass that comes with
+    // a set is left out when the one every 10 s is still on its way to the card writer),
+    // and not again in the passes after that.
+    assert_eq!(at(73).listings, 2, "{:?}", at(73));
+    assert_eq!(at(118).listings, 2, "{:?}", at(118));
+    assert!(at(118).passes >= at(73).passes + 4, "{:?}", at(118));
+    let last = at(123);
+    assert!(
+        last.listings <= 3 && last.passes >= 12,
+        "a listing with each set, not one with each pass: {last:?}"
+    );
+    assert!(!low_space(&events));
+    assert_eq!(engine.counters.write_errors, 0);
+    assert_eq!(engine.counters.loop_deleted, 0);
+    // Every clip set of this run is on the card, the first included.
+    let left: Vec<String> = scan_names(&sd).iter().map(|s| s.id()).collect();
+    for index in ["-000007", "-000008", "-000009"] {
+        assert!(left.iter().any(|i| i.ends_with(index)), "{index}: {left:?}");
+    }
+    // Held short of the reserve: said once for the card, not with every clip set.
+    assert_eq!(held_entries(&data).len(), 1);
+    let log = std::fs::read_to_string(data.join("activity.jsonl")).unwrap();
+    assert!(!log.contains(r#""kind":"delete""#), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A card whose other files leave less than the reserve free, with twelve old loop clip
+/// sets: the reserve takes them down to ten and holds there. From then on a set goes only
+/// when one of this run's has closed behind it, so ten minutes of closed footage are on
+/// the card at every moment, the newest always among them.
+#[test]
+fn a_card_held_short_of_its_reserve_keeps_ten_closed_loop_sets() {
+    let per_set = set_bytes();
+    let dir = tempdir("loop-reserve-held");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let capacity: u64 = 32 << 30;
+    let reserve = capacity / 20;
+    let old = (16 * MIB).max(4 * per_set);
+    let ids: Vec<String> = (1..=12)
+        .map(|i| old_set(&sd, "Normal", "NO", i, old))
+        .collect();
+    // Four old sets short of the reserve, and only three can go in this run: it is never
+    // reached. Never short of what the recording needs either.
+    let free0 = reserve - 4 * old;
+    assert!(free0 > FLOOR_BYTES + 4 * per_set);
+    sparse(&sd.join("Other/blob.bin"), &[], capacity - free0 - 12 * old);
     let mut spec = common::spec(128);
     spec.capacity = capacity;
     let (engine, seen, events) = run_and_watch(&spec, &sd, &data);
@@ -639,33 +918,41 @@ fn the_next_clip_set_looks_toward_the_reserve_again() {
     for s in &seen {
         assert_eq!(s.state, "recording", "{s:?}");
         assert!(s.loop_ok, "{s:?}");
-        assert!(s.deleted <= 1 && s.for_reserve == s.deleted, "{s:?}");
+        assert_eq!(s.for_reserve, s.deleted, "{s:?}");
+        assert!(s.free_bytes < reserve, "{s:?}");
     }
-    // The first set: one listing, and none in the passes every 10 s after it.
+    // Twelve closed sets: the pass with the first clip set takes one, the next pass one
+    // more, and says that ten are left.
+    assert_eq!((at(3).deleted, at(3).held), (1, false), "{:?}", at(3));
+    let held = at(13);
+    assert_eq!((held.deleted, held.loop_sets), (2, 10), "{held:?}");
+    assert!(held.held && held.waits, "{held:?}");
+    // Ten: nothing more goes while the first set of this run is being written, and the
+    // card is not listed for it.
     let first = at(58);
-    assert_eq!((first.listings, first.deleted), (1, 0), "{first:?}");
-    assert!(first.waits && first.passes >= 6, "{first:?}");
-    // The second set: looked again within one pass of its start (the pass that comes with
-    // a set is left out when the one every 10 s is still on its way to the card writer).
-    assert_eq!(at(73).listings, 2, "{:?}", at(73));
-    // Whether the first set went then or with the third set, the passes in between that
-    // found nothing did not list the card again.
-    assert_eq!(at(118).listings, at(88).listings, "{:?}", at(118));
-    assert!(at(118).passes >= at(88).passes + 3, "{:?}", at(118));
+    assert_eq!((first.deleted, first.listings), (2, 2), "{first:?}");
+    assert!(first.held && first.passes >= 6, "{first:?}");
+    // One more can go once this run's first set has closed behind the ten (with the
+    // third set, or a pass after the second's start when the pass that comes with a set
+    // was left out). Never more than that.
     let last = at(123);
-    assert_eq!((last.deleted, last.for_reserve), (1, 1), "{last:?}");
-    assert!(
-        last.listings <= 4 && last.passes >= 12,
-        "a listing with each set and one after a deletion, not one with each pass: {last:?}"
-    );
+    assert!((2..=3).contains(&last.deleted), "{last:?}");
+    assert!(last.held && last.listings <= 5, "{last:?}");
+    assert_eq!(engine.counters.loop_deleted, last.deleted);
+    // On the card: the old sets but the oldest two or three, and all of this run's.
+    let left: Vec<String> = scan_names(&sd).iter().map(|s| s.id()).collect();
+    let gone = last.deleted as usize;
+    assert_eq!(left[..12 - gone], ids[gone..], "{left:?}");
+    for index in ["-000013", "-000014", "-000015"] {
+        assert!(left.iter().any(|i| i.ends_with(index)), "{index}: {left:?}");
+    }
     assert!(!low_space(&events));
     assert_eq!(engine.counters.write_errors, 0);
-    let left: Vec<String> = scan_names(&sd).iter().map(|s| s.id()).collect();
-    assert!(
-        !left.iter().any(|i| i.ends_with("-000007")),
-        "the first set of this run went: {left:?}"
-    );
-    assert!(left.iter().any(|i| i.ends_with("-000008")), "{left:?}");
+    // Said once, when the ten were reached.
+    let entries = held_entries(&data);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let d = &entries[0]["data"];
+    assert_eq!((&d["loop_sets"], &d["keep_sets"]), (&10.into(), &10.into()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

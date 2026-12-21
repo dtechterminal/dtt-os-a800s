@@ -14,6 +14,11 @@
 //! leave a thumbnail under the old name, or bring back one of a set that is gone. Through
 //! the engine the write takes its place in the queue like any other.
 //!
+//! The engine takes the results with every input, and once more before it waits for the
+//! card writer at a barrier ([`crate::engine::Engine::writer_barrier`]), never after the
+//! wait: a barrier's caller goes on to read, move or delete files on the card itself, and
+//! a thumbnail's write queued behind the barrier would run beside that.
+//!
 //! With the card work in line (simulations) there is no thread: the encode runs where it
 //! is asked for, as it did, and its result is taken the same way.
 
@@ -171,8 +176,8 @@ impl Thumbs {
         self.stats.dropped.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Drops what was asked for so far when it comes (a whole-camera stop: nothing new goes
-    /// to the card after it).
+    /// Drops what was asked for so far when it is taken, whether it is still being encoded
+    /// or waits encoded (a whole-camera stop: nothing new goes to the card after it).
     pub fn forget(&mut self) {
         self.epoch += 1;
     }

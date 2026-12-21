@@ -521,6 +521,9 @@ pub struct Counters {
     pub protected_scans: u64,
     /// Thumbnails queued for the card.
     pub thumbnails: u64,
+    /// Times a file was synced at once because the stream that led its bursts had fallen
+    /// silent ([`LEADER_SILENT_US`]).
+    pub leader_silent_syncs: u64,
     /// Write errors.
     pub write_errors: u64,
     /// Impacts detected.
@@ -538,6 +541,14 @@ pub struct Counters {
 
 /// A stream that stopped delivering access units is a fault after this long.
 pub const STREAM_TIMEOUT_US: u64 = 2_000_000;
+/// A stream that leads its clip set's sync bursts and has given no frame for this long
+/// leads them no more: the files it led are synced at once and count for themselves
+/// ([`Engine::set_sync_role`]). Far below [`STREAM_TIMEOUT_US`], because a burst that does
+/// not come is seconds of the other camera's video left unsynced, and the front going
+/// silent with an impact is the very case a protected rear clip is for. Well above a frame
+/// (67 ms at 15 fps, the lowest rate the heat policy sets), so a stream that is only late
+/// leads on.
+pub const LEADER_SILENT_US: u64 = 250_000;
 /// Restart attempts of a faulted channel, at most this often.
 pub const RESTART_EVERY_US: u64 = 5_000_000;
 
@@ -556,11 +567,23 @@ struct LoopState {
     reserve_bytes: u64,
     /// Free space after the last pass.
     free_bytes: u64,
-    /// A pass that was to work toward the reserve found no set to delete for it. Until the
-    /// next clip set starts the passes ask for `need` only, and so list the card only when
-    /// `need` itself is short: nothing becomes deletable before a set closes, and a card
-    /// full of Event clips would otherwise be listed every 10 s for nothing.
+    /// A pass that was to work toward the reserve found no set it may delete for it. Until
+    /// the next clip set starts the passes ask for `need` only, and so list the card only
+    /// when `need` itself is short: nothing becomes deletable before a set closes, and a
+    /// card full of Event clips would otherwise be listed every 10 s for nothing.
     reserve_waits: bool,
+    /// The closed loop clip sets a deletion for the reserve must leave on the card
+    /// ([`crate::storage::reserve_keeps`]), as the last pass was told.
+    keep_sets: u32,
+    /// The card is held short of its reserve: the last pass that worked toward it could
+    /// delete no further set for it. Stays up through the passes that only wait; down
+    /// again once a pass finds the reserve free or may delete for it again.
+    reserve_held: bool,
+    /// The closed loop clip sets on the card when a pass last said so.
+    loop_sets: u32,
+    /// That the card is held short of its reserve is in the activity log: written once for
+    /// a card (at the start, when one is put in, after a format), not with every clip set.
+    held_logged: bool,
 }
 
 /// The engine.
@@ -987,12 +1010,23 @@ impl Engine {
         self.io.barrier();
     }
 
-    /// Waits until the card writer has done everything queued (tests; the stops do it).
+    /// Waits until the card writer has done everything queued (tests; the stops do it),
+    /// and leaves it with nothing to do: the callers that read, move or delete files on
+    /// the card themselves (Not an event, delete, format) rely on that.
+    ///
+    /// So the thumbnails the helper has encoded are queued before the wait, and after it
+    /// only the writer's results are taken. Taken after it, as they were at first, a
+    /// thumbnail's write went into the queue behind the barrier and ran beside the
+    /// caller's own work on the card: written under the `Event` name while Not an event
+    /// was moving that set away, it stayed behind as a protected clip set of one picture.
+    /// A thumbnail that is encoded during the wait or after it is taken with the next
+    /// input, under the name its clip set has then.
     pub fn writer_barrier(&mut self) {
+        self.poll_thumbs();
         let t = Instant::now();
         self.io.barrier();
         self.step("barrier", t);
-        self.poll_io();
+        self.poll_writer();
     }
 
     /// Records a named step of the input being handled (the slowest names a stall), and
@@ -1005,8 +1039,17 @@ impl Engine {
         }
     }
 
-    /// Takes the card writer's results: fragments written, failures, loop passes.
+    /// Takes the card writer's results, then queues the thumbnails that have been encoded
+    /// (with every input).
     fn poll_io(&mut self) {
+        self.poll_writer();
+        self.poll_thumbs();
+    }
+
+    /// Takes the card writer's results: fragments written, failures, loop passes. Queues
+    /// nothing for the card that the caller's next barrier would not cover: a result that
+    /// stops the recording ends with a barrier of its own.
+    fn poll_writer(&mut self) {
         while let Ok(ev) = self.io_events.try_recv() {
             match ev {
                 IoEvent::Written {
@@ -1056,7 +1099,6 @@ impl Engine {
                 IoEvent::Activity(kind, data) => self.activity(kind, "recorderd", data),
             }
         }
-        self.poll_thumbs();
     }
 
     /// Queues the thumbnails the helper has encoded for the card, each under the name its
@@ -1346,6 +1388,7 @@ impl Engine {
         }
         self.protected_dirty = true;
         self.sets.clear();
+        self.loop_card_changed();
         if let Err(e) = self.mount() {
             self.write_error(&format!("mount: {e}"));
         }
@@ -1904,14 +1947,22 @@ impl Engine {
 
     /// Before a sample goes into `stream`'s file: who counts that file's fragments toward
     /// its next sync ([`SyncRole`]). The stream that leads rotation leads the syncs. The
-    /// others are led while it has a file open, and count for themselves while it has none
-    /// (a fault, a card error, its key frame not yet come): one camera's trouble never
-    /// leaves the other's file unsynced. When the leader's next fragment is the one that
-    /// syncs, it is given the files to sync behind its own ([`Engine::burst_others`]).
+    /// others are led while it has a file open and is giving frames
+    /// ([`Engine::leader_leads`]), and count for themselves while it does not (a fault, a
+    /// card error, its key frame not yet come, a sensor that went silent a moment ago): one
+    /// camera's trouble never leaves the other's file unsynced. When the leader's next
+    /// fragment is the one that syncs, it is given the files to sync behind its own
+    /// ([`Engine::burst_others`]).
+    ///
+    /// A file that was led and is not any more had its written fragments waiting for a
+    /// burst that will not come: they are synced now, not at its next fragment (up to a
+    /// second later). Without this a protected rear clip had up to 3 s unsynced when the
+    /// front went silent, where it had 1 s before the bursts: it waited out
+    /// [`crate::clip::LED_GRACE`] or the 2 s until the silence is called a fault.
     fn set_sync_role(&mut self, stream: StreamId, leader: StreamId, pts_us: u64) {
         let role = if stream == leader {
             SyncRole::Lead
-        } else if self.writers.get(&leader).is_some_and(|w| w.cw.is_some()) {
+        } else if self.leader_leads(leader, pts_us) {
             SyncRole::Led
         } else {
             SyncRole::Alone
@@ -1919,25 +1970,56 @@ impl Engine {
         let Some(cw) = self.writers.get_mut(&stream).and_then(|w| w.cw.as_mut()) else {
             return;
         };
-        cw.role = role;
-        if role != SyncRole::Lead || !cw.cut_will_sync(pts_us) {
-            return;
+        let was = std::mem::replace(&mut cw.role, role);
+        match role {
+            SyncRole::Lead if cw.cut_will_sync(pts_us) => {
+                let protected = cw.protected;
+                let others = self.burst_others(stream, protected);
+                if let Some(cw) = self.writers.get_mut(&stream).and_then(|w| w.cw.as_mut()) {
+                    cw.set_burst(others);
+                }
+            }
+            // Unless this very sample cuts a fragment that syncs the file anyway.
+            SyncRole::Alone
+                if was == SyncRole::Led && cw.unsynced() > 0 && !cw.cut_will_sync(pts_us) =>
+            {
+                self.counters.leader_silent_syncs += 1;
+                if let Err(e) = cw.sync() {
+                    self.write_error(&format!("sync {}: {e}", stream.name()));
+                }
+            }
+            _ => {}
         }
-        let protected = cw.protected;
-        let others = self.burst_others(stream, protected);
-        if let Some(cw) = self.writers.get_mut(&stream).and_then(|w| w.cw.as_mut()) {
-            cw.set_burst(others);
+    }
+
+    /// Whether `leader`'s bursts can be counted on by a file that gets a sample of time
+    /// `pts_us`: it has a file open, and its newest frame is no older than
+    /// [`LEADER_SILENT_US`]. A frame that reached its feed counts though the engine has not
+    /// come to it yet (as for the liveness check: an engine that is behind is not a stream
+    /// that stopped). A leader whose frames come and are dropped at the card writer's queue
+    /// still leads by this; its bursts do not come either, and the files it leads fall back
+    /// on [`crate::clip::LED_GRACE`].
+    fn leader_leads(&self, leader: StreamId, pts_us: u64) -> bool {
+        if !self.writers.get(&leader).is_some_and(|w| w.cw.is_some()) {
+            return false;
         }
+        let newest = self
+            .last_au
+            .get(&leader)
+            .copied()
+            .unwrap_or(0)
+            .max(crate::runner::arrived_us(leader));
+        pts_us.saturating_sub(newest) <= LEADER_SILENT_US
     }
 
     /// The files the leader's burst syncs behind its own, in the order the card writer
     /// takes them: the other main file, then the low-resolution ones. A file with nothing
     /// handed to the writer since its last sync is left out. A low-resolution companion
     /// keeps the loop's count while its set is protected and the leader syncs every
-    /// fragment: it is in every second burst. Each file named counts again from here: its
+    /// fragment: it is in every second burst, by the same count it would sync itself on
+    /// ([`ClipWriter::sync_every`]). Each file named counts again from here: its
     /// fragments queued so far run before the leader's and are synced by this burst.
     fn burst_others(&mut self, leader: StreamId, protected: bool) -> [u64; BURST_OTHERS] {
-        let every = self.cfg.writer.fsync.every_fragments.max(1);
         let mut ids = [0; BURST_OTHERS];
         let mut n = 0;
         for s in [
@@ -1953,7 +2035,7 @@ impl Engine {
                 continue;
             };
             let due = if protected && s.kind == StreamKind::Low {
-                every
+                cw.sync_every()
             } else {
                 1
             };
@@ -2327,10 +2409,12 @@ impl Engine {
     /// is short a listing of names and the deletions) runs on the card writer; its result
     /// comes back as an event. Only at the floor does a new set wait for it.
     ///
-    /// The pass also works toward the reserve (5 % of the card), one clip set at a time.
-    /// After a pass that found nothing it may delete for the reserve, the passes ask for
-    /// `need` only until the next set starts: a card full of protected clips is not listed
-    /// every 10 s for space the recording does not need.
+    /// The pass also works toward the reserve (5 % of the card), one clip set at a time,
+    /// and only while that leaves ten minutes of closed loop footage on the card
+    /// ([`crate::storage::reserve_keeps`]). After a pass that found nothing it may delete
+    /// for the reserve, the passes ask for `need` only until the next set starts: a card
+    /// full of protected clips is not listed every 10 s for space the recording does not
+    /// need.
     fn ensure_space(&mut self, starting: bool) -> bool {
         let t = Instant::now();
         self.last_space_check = self.now;
@@ -2344,7 +2428,10 @@ impl Engine {
             self.room_pending = true;
             let open = self.open_paths();
             let storage = self.storage.clone();
-            let reserve = !self.loop_state.reserve_waits;
+            // Toward the reserve too, but never into the loop's last minutes.
+            let keep = crate::storage::reserve_keeps(policy.clip_us);
+            self.loop_state.keep_sets = keep;
+            let reserve = (!self.loop_state.reserve_waits).then_some(keep);
             self.io.run(LOOP_OP, move |w| {
                 // Files the writer has open now count too (the engine's list is older).
                 let mut open = open;
@@ -2387,6 +2474,14 @@ impl Engine {
         ok && self.recording
     }
 
+    /// Another card, or this one emptied: what the loop knew of its reserve is void, and
+    /// if it is held short of it again that is written down again.
+    fn loop_card_changed(&mut self) {
+        self.loop_state.reserve_waits = false;
+        self.loop_state.reserve_held = false;
+        self.loop_state.held_logged = false;
+    }
+
     /// The result of a loop pass.
     fn apply_room(&mut self, r: Result<LoopOutcome, String>) {
         self.room_pending = false;
@@ -2405,6 +2500,28 @@ impl Engine {
         self.loop_state.free_bytes = out.free_bytes;
         if out.reserve_blocked {
             self.loop_state.reserve_waits = true;
+            self.loop_state.reserve_held = true;
+            self.loop_state.loop_sets = out.loop_sets;
+        } else if out.for_reserve > 0 || out.free_bytes >= out.reserve_bytes {
+            self.loop_state.reserve_held = false;
+        }
+        if out.reserve_blocked && !self.loop_state.held_logged {
+            // Once for a card: after this it is the card's ordinary state, clip set after
+            // clip set. Recording is not affected, so it is no event for the app.
+            self.loop_state.held_logged = true;
+            let keep = self.loop_state.keep_sets;
+            eprintln!(
+                "recorderd: loop: {} MB free of a reserve of {} MB, and {} closed loop clip sets on the card: the reserve leaves the newest {keep}, so the card stays short of it",
+                out.free_bytes >> 20,
+                out.reserve_bytes >> 20,
+                out.loop_sets
+            );
+            self.activity(
+                "loop",
+                "recorderd",
+                json!({"reserve": "held", "loop_sets": out.loop_sets, "keep_sets": keep,
+                       "free_bytes": out.free_bytes, "reserve_bytes": out.reserve_bytes}),
+            );
         }
         if !out.deleted.is_empty() {
             // Loop deletions are routine: one activity entry per pass, not per clip.
@@ -2814,7 +2931,7 @@ impl Engine {
                 self.rotate_at = None;
                 // Another card, or this one after it was changed elsewhere.
                 self.protected_dirty = true;
-                self.loop_state.reserve_waits = false;
+                self.loop_card_changed();
             }
         }
     }
@@ -2827,11 +2944,13 @@ impl Engine {
     /// ([`Engine::last_hashes_to_card`]).
     fn whole_camera_stop(&mut self, reason: &str) {
         let was = self.recording;
+        // No thumbnail goes to the card from here on, encoded or still being encoded: with
+        // the power going the card writer's time is the clips'. First of all, since each
+        // of the stop's barriers would queue what has been encoded by then.
+        self.thumbs.forget();
         self.flush_all();
         self.stop_recording_quiet();
         self.mark_clean();
-        // A thumbnail still being encoded is not waited for with the power going.
-        self.thumbs.forget();
         self.last_hashes_to_card();
         if was {
             let at = self.now_str();
@@ -3259,6 +3378,9 @@ impl Engine {
         ] {
             writer[k] = v;
         }
+        // Beside the bursts: the syncs the engine asked for at once because the leader
+        // had fallen silent.
+        writer["bursts"]["leader_silent"] = json!(self.counters.leader_silent_syncs);
         let queue_high = crate::runner::PERIOD_MAX_QUEUED_BYTES.load(Ordering::Relaxed);
         let clips: serde_json::Map<String, Value> = self
             .last_clips
@@ -3297,6 +3419,11 @@ impl Engine {
                 "deleted": self.counters.loop_deleted,
                 "deleted_for_reserve": self.counters.loop_deleted_for_reserve,
                 "reserve_waits": self.loop_state.reserve_waits,
+                // Held short of the reserve by what is not the loop's to delete: the
+                // reserve leaves `keep_sets` closed loop sets, and `loop_sets` were left.
+                "reserve_held": self.loop_state.reserve_held,
+                "keep_sets": self.loop_state.keep_sets,
+                "loop_sets": self.loop_state.loop_sets,
             },
             "impacts_in_perf_run": self.counters.impacts_in_perf_run,
             "last_report": self.last_report,
@@ -4135,6 +4262,7 @@ impl Engine {
                 self.protected_dirty = true;
                 self.next_index = 1;
                 self.sets.clear();
+                self.loop_card_changed();
                 if was {
                     self.recording = true;
                     self.rec_error = None;

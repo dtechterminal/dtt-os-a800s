@@ -23,14 +23,17 @@
 //!   one as the leader has, give or take the one in flight, so its loss window is the
 //!   leader's plus at most one fragment: with 1 s fragments and a sync every second one, up
 //!   to 2 written fragments and the one being collected, where a file on its own count has
-//!   up to 1 written and the one being collected. If no burst comes (the leader's frames are
-//!   being dropped, or it stopped and the engine has not yet called it a fault), the led
-//!   file syncs itself once it is [`LED_GRACE`] fragments past its own count.
-//! - The low-resolution companion of a protected set keeps the loop's count: it is in every
-//!   second burst, so a cut can cost it 2 written fragments and the one being collected.
-//!   Until S08 it was synced with every fragment while its set was protected (1 written
-//!   fragment less at a cut). It carries no Incident hashes; the main files, which do, are
-//!   in every burst.
+//!   up to 1 written and the one being collected. A leader that gives no frames for a
+//!   quarter of a second leads no more: the engine has the files it led synced at once and
+//!   they count for themselves ([`crate::engine::LEADER_SILENT_US`]), long before the
+//!   silence is called a fault. If no burst comes though the leader's frames do (they are
+//!   being dropped at the card writer's queue), the led file syncs itself once it is
+//!   [`LED_GRACE`] fragments past its own count.
+//! - The low-resolution companion of a protected set keeps the loop's count
+//!   ([`ClipWriter::sync_every`]): it is in every second burst, so a cut can cost it 2
+//!   written fragments and the one being collected. Until S08 it was synced with every
+//!   fragment while its set was protected (1 written fragment less at a cut). It carries no
+//!   Incident hashes; the main files, which do, are in every burst.
 //!
 //! The I/O itself goes through [`Io`] ([`crate::writer`]): on the camera the card writer
 //! thread does it in order, so this type only builds fragments and keeps the file's layout.
@@ -49,7 +52,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::h265::{self, ParamSets, SpsInfo};
-use crate::hal::{AudioCodec, AudioConfig, AudioFrame, StreamId};
+use crate::hal::{AudioCodec, AudioConfig, AudioFrame, StreamId, StreamKind};
 use crate::incident::{FragmentBytes, Job, JournalOp, LiveHash};
 use crate::mp4::VIDEO_TIMESCALE;
 use crate::mp4::write::{
@@ -92,7 +95,9 @@ pub enum SyncRole {
 
 /// How many fragments past its own count a led file waits for the leader's burst before it
 /// syncs itself. The leader's burst normally finds it at its count, or one past it when the
-/// two streams' fragments end at nearly the same time; two is past both.
+/// two streams' fragments end at nearly the same time; two is past both. A leader that has
+/// stopped giving frames is not waited for this long: the engine sees that within a quarter
+/// of a second ([`crate::engine::LEADER_SILENT_US`]).
 pub const LED_GRACE: u32 = 2;
 
 /// Writer settings.
@@ -197,7 +202,7 @@ pub struct ClipWriter {
     /// The files the next syncing fragment takes along ([`ClipWriter::set_burst`]).
     burst: [u64; BURST_OTHERS],
     cfg: WriterConfig,
-    /// Protected (Event/marked): sync every fragment.
+    /// Protected (Event/marked): a main file syncs every fragment ([`ClipWriter::sync_every`]).
     pub protected: bool,
     /// The hasher job its fragments go to, while flagged ([`ClipWriter::start_hash`]).
     pub hash: Option<LiveHash>,
@@ -379,9 +384,15 @@ impl ClipWriter {
         self.unsynced
     }
 
-    /// Fragments between two syncs of this file on its own count.
-    fn sync_every(&self) -> u32 {
-        let every = if self.protected {
+    /// Fragments between two syncs of this file on its own count: the policy's count for
+    /// a protected clip if it is a protected main file, else the loop's. A low-resolution
+    /// file keeps the loop's count while its set is protected (module docs), here and
+    /// where the engine puts it into a leader's burst, which asks this: counted by the
+    /// protected figure here alone, it reached its own limit one fragment before the
+    /// burst that was to take it whenever it cut ahead of the main stream, and synced
+    /// alone.
+    pub fn sync_every(&self) -> u32 {
+        let every = if self.protected && self.stream.kind == StreamKind::Main {
             self.cfg.fsync.protected_every
         } else {
             self.cfg.fsync.every_fragments

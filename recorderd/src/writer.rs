@@ -42,8 +42,9 @@
 //! lines all of that made due, in that order. Before, every stream synced on its own count
 //! and the card was asked to commit at three unrelated moments every two seconds (every
 //! second while a set was protected). A stream syncs alone ([`SyncAfter::Alone`]) only while
-//! no leader records, or when the leader's burst is overdue ([`crate::clip`]). If the
-//! leader's own write fails, the files its burst named are synced all the same.
+//! no leader records or the leader gives no frames, or when the leader's burst is overdue
+//! ([`crate::clip`]). If the leader's own write fails, the files its burst named are synced
+//! all the same.
 //!
 //! The queue carries card work only. A thumbnail's JPEG is encoded on a helper thread
 //! ([`crate::thumb`]) and comes here as bytes to write; the loop's pass lists the card by
