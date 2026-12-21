@@ -1203,7 +1203,7 @@ The camera's speaker is the stock recorder's in Phase 1: the alerts go through i
 | `recorderd.json` | recorderd's `status` with its pipeline's instruments (the frame ledger, per-thread CPU, the card's write and sync times, what the live streams' feeds published, the preflight; recorderd/README.md "Instruments"); recorderd boots only |
 | `netd.json` | netd's `status`, passphrases and network names redacted |
 | `settings.json` | `{"values"}`: enumerated, boolean and numeric settings; any free-text value is `"[text]"` |
-| `events.json` | the last 100 history items (§5.4): heat, storage, faults |
+| `events.json` | the last 100 history items (§5.4): heat, storage, faults; in `client` items the `name` is always `[id]`, also of clients that are gone |
 | `activity.jsonl` | the last 200 entries of `/data/activity.jsonl` (CONTRACTS "Activity log"), hashes kept, entries redacted (so their hashes no longer verify) |
 | `logs/current.log` | this boot from the supervisor's log store (supervisor/README.md "Logs") |
 | `logs/<card\|data>/boot-NNNNN.log` | previous boots, each the first part and the newest parts that were kept |

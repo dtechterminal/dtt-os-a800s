@@ -193,6 +193,14 @@ pub fn build(s: &AppState, boots: usize) -> (String, Vec<u8>) {
             .take(100)
             .rev()
             .cloned()
+            .map(|mut v| {
+                // The redactor knows only the names of clients paired now, and none under six
+                // letters; the kid tells the clients apart.
+                if v["kind"] == "client" {
+                    v["name"] = "[id]".into();
+                }
+                v
+            })
             .collect();
         drop(g);
         put_json(&mut files, "events.json", json!({ "items": items }));

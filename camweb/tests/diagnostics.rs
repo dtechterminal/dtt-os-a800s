@@ -67,6 +67,11 @@ fn bundle_is_signed_complete_and_redacted() {
     assert_eq!(r.status, 401, "{}", r.text());
 
     let phone = srv.pair("Pixel of Jane Doe");
+    // A phone with a name too short for the redactor's words, and a browser that is gone.
+    srv.pair("Maria");
+    srv.browser_login("Laptop of Oskar");
+    let gone = srv.state.v1.lock().clients.last().unwrap().kid.clone();
+    assert!(camweb::v1::control::revoke_kid(&srv.state.v1, &gone));
     let hello = phone.client.hello().unwrap();
     assert!(hello.features.iter().any(|f| f == "diagnostics"));
     let zip = phone.client.diagnostics(None).unwrap();
@@ -114,6 +119,8 @@ fn bundle_is_signed_complete_and_redacted() {
         for bad in [
             hotspot_pass.as_str(),
             "Jane Doe",
+            "Maria",
+            "Oskar",
             "jane@example.org",
             "4807.0380",
             "52.520008",
@@ -122,6 +129,18 @@ fn bundle_is_signed_complete_and_redacted() {
             assert!(!t.contains(bad), "{bad} in {}", x.name);
         }
     }
+    // The events themselves are there, with the kid.
+    let events: serde_json::Value = serde_json::from_str(entry(&e, "events.json")).unwrap();
+    let revoked = events["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["change"] == "revoked")
+        .expect("the revocation");
+    assert_eq!(
+        (&revoked["name"], &revoked["kid"]),
+        (&"[id]".into(), &gone.into())
+    );
     let versions: serde_json::Value = serde_json::from_str(entry(&e, "versions.json")).unwrap();
     assert_eq!(versions["camweb"], env!("CARGO_PKG_VERSION"));
     let settings: serde_json::Value = serde_json::from_str(entry(&e, "settings.json")).unwrap();
