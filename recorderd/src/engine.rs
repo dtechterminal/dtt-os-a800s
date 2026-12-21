@@ -561,6 +561,8 @@ pub const STREAM_TIMEOUT_US: u64 = 2_000_000;
 pub const LEADER_SILENT_US: u64 = 250_000;
 /// Restart attempts of a faulted channel, at most this often.
 pub const RESTART_EVERY_US: u64 = 5_000_000;
+/// After a failed write or sync a new clip set starts early, at most this often.
+pub const LOST_FILE_RETRY_US: u64 = 10_000_000;
 
 #[derive(Debug, Clone, Copy)]
 struct Fault {
@@ -625,6 +627,9 @@ pub struct Engine {
     next_index: u32,
     rotate_at: Option<u64>,
     force_rotate: bool,
+    /// When the last clip set brought forward by a failed file was due
+    /// ([`Engine::file_lost`]).
+    lost_file_us: Option<u64>,
     parking: bool,
     acc: Option<bool>,
     recording: bool,
@@ -879,6 +884,7 @@ impl Engine {
             next_index: 1,
             rotate_at: None,
             force_rotate: false,
+            lost_file_us: None,
             parking: false,
             acc: None,
             recording: true,
@@ -1122,6 +1128,12 @@ impl Engine {
                                 s.files.retain(|f| f.rel != cw.rel);
                             }
                         }
+                    } else if self
+                        .writers
+                        .get(&stream)
+                        .is_some_and(|w| w.cw.as_ref().is_some_and(|c| c.id == id))
+                    {
+                        self.file_lost(stream);
                     }
                     self.write_error(&format!("{what} {}: {message}", stream.name()));
                 }
@@ -2008,6 +2020,7 @@ impl Engine {
                 // Not taken (the fragment before it failed: its samples are counted by the
                 // clip or the writer).
                 self.skip(au.stream, Skip::WriteError);
+                self.file_lost(au.stream);
                 self.write_error(&format!("write {}: {e}", au.stream.name()));
             }
         }
@@ -2160,6 +2173,25 @@ impl Engine {
         if stream == self.leader() {
             self.leader_written_us = end_us;
             self.complete_windows();
+        }
+    }
+
+    /// A write or sync of `stream`'s open file failed. The card writer takes nothing more for
+    /// that file until it is closed, so for a main stream the next clip set is brought
+    /// forward to the leader's next key frame: every stream's file is closed and opened
+    /// again there, as at any seam. At most once per [`LOST_FILE_RETRY_US`], so a dead card
+    /// does not start a clip set at every key frame; a failure within that time brings the
+    /// next set forward to its end.
+    fn file_lost(&mut self, stream: StreamId) {
+        if stream.kind != StreamKind::Main {
+            return;
+        }
+        let at = self
+            .lost_file_us
+            .map_or(self.now, |t| self.now.max(t + LOST_FILE_RETRY_US));
+        if self.rotate_at.is_some_and(|t| at < t) {
+            self.rotate_at = Some(at);
+            self.lost_file_us = Some(at);
         }
     }
 
