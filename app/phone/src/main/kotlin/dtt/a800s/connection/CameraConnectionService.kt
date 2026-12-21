@@ -42,14 +42,14 @@ class CameraConnectionService : LifecycleService() {
 
     /** The user started it too (tile, widget, a tap), so the end of the drive does not stop it. */
     private val byUser = MutableStateFlow(false)
-    private var lastStartId = 0
+    private val lastStart = MutableStateFlow(0)
 
     // The type is in the full app's manifest. Lint of the live package (which shares this code
     // but never declares or starts the service) can't see that.
     @SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        lastStartId = startId
+        lastStart.value = startId
         if (startedByUser(intent?.action, intent?.getStringExtra(EXTRA_TRIGGER), running = observing)) byUser.value = true
         val session = container.connection
         when (intent?.action) {
@@ -104,8 +104,8 @@ class CameraConnectionService : LifecycleService() {
      */
     private suspend fun stopAfterTheDrive() {
         do {
-            awaitDriveOver(byUser, CarNearby.here.left, container.connection.connection)
-        } while (!stopSelfResult(lastStartId))
+            awaitDriveOver(byUser, CarNearby.here.left, container.connection.connection, lastStart)
+        } while (!stopSelfResult(lastStart.value))
         AppLog.i(TAG, "the car and the camera are gone: stopping until the next drive")
     }
 
@@ -148,7 +148,6 @@ class CameraConnectionService : LifecycleService() {
 
         /** Starts the service; false if Android refused a background start. */
         fun start(context: Context, trigger: String): Boolean = try {
-            if (trigger in CAR_TRIGGERS) CarNearby.here.started()
             ContextCompat.startForegroundService(context, intent(context, ACTION_CONNECT, trigger))
             true
         } catch (e: IllegalStateException) {

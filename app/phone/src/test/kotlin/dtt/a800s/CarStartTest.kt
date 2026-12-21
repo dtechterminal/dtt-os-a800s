@@ -182,10 +182,10 @@ class CarStartTest {
     private val minute = 60_000L
 
     /** Runs [awaitDriveOver] beside the test; the result says when it returned (virtual ms), or -1. */
-    private fun TestScope.driveOver(byUser: Flow<Boolean>, left: Flow<Boolean>, c: Flow<ConnectionState>): () -> Long {
+    private fun TestScope.driveOver(byUser: Flow<Boolean>, left: Flow<Boolean>, c: Flow<ConnectionState>, lastStart: Flow<Int> = flowOf(1)): () -> Long {
         var at = -1L
         backgroundScope.launch {
-            awaitDriveOver(byUser, left, c)
+            awaitDriveOver(byUser, left, c, lastStart)
             at = testScheduler.currentTime
         }
         runCurrent()
@@ -196,7 +196,6 @@ class CarStartTest {
     fun aServiceTheCarStartedEndsAfterTheDrive() = runTest {
         val car = CarNearby()
         car.projection(true)
-        car.started()
         val c = MutableStateFlow<ConnectionState>(connected)
         val over = driveOver(flowOf(false), car.left, c)
         // Parked at home: the car is off, the camera stays in reach for an hour, then it is gone.
@@ -238,6 +237,23 @@ class CarStartTest {
     }
 
     @Test
+    fun theCarsBluetoothComingBackAfterTheDriveOnlyBeginsTheWaitAgain() = runTest {
+        // No car chosen. Android Auto ended, then the head unit's Bluetooth reconnects for a
+        // moment (car_bluetooth): nothing will ever say that this one is over.
+        val car = CarNearby()
+        car.projection(true)
+        val starts = MutableStateFlow(1)
+        val over = driveOver(flowOf(false), car.left, flowOf(away), starts)
+        car.projection(false)
+        advanceTimeBy(3 * minute)
+        starts.value = 2
+        advanceTimeBy(DRIVE_OVER_MS - 1_000)
+        assertEquals(-1, over(), "a new drive gets its time to reach the camera")
+        advanceTimeBy(60 * minute)
+        assertEquals(3 * minute + DRIVE_OVER_MS, over())
+    }
+
+    @Test
     fun aServiceTheUserStartedTooIsNotEnded() = runTest {
         val byUser = MutableStateFlow(false)
         val over = driveOver(byUser, flowOf(true), flowOf(away))
@@ -270,10 +286,9 @@ class CarStartTest {
         assertFalse(car.left.value)
         car.presence(false)
         assertTrue(car.left.value)
-        // The next drive, started by the Bluetooth broadcast.
-        car.started()
+        // The next drive. Bluetooth goes first, Android Auto is still on.
+        car.presence(true)
         assertFalse(car.left.value)
-        // Bluetooth goes first, Android Auto is still on.
         car.projection(true)
         car.presence(false)
         assertFalse(car.left.value)

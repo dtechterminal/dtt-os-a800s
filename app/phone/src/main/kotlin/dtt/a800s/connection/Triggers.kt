@@ -106,10 +106,13 @@ class AndroidAutoTrigger(private val context: Context) {
  * Whether the car that started the link is gone, so the service it started can end after the drive
  * ([awaitDriveOver]). Two things tell: Android Auto's projection ending ([AndroidAutoTrigger]) and
  * the chosen car's Bluetooth going away ([CarPresenceService]). The car is gone when one of them
- * ends while the other is not there.
+ * ends while the other is not there, and is back only when one of them says so.
  *
- * With neither (no Android Auto, no car chosen, started by the Bluetooth broadcast alone) nothing
- * says the drive is over: [left] stays false and the service runs until Disconnect.
+ * The Bluetooth broadcast of a car that was not chosen says nothing here, because no signal would
+ * ever take it back: a head unit that reconnects once after the drive would keep the service for
+ * good. Its start only begins the wait of [awaitDriveOver] again. With neither sign since the
+ * process began (no Android Auto, no car chosen) nothing says a drive is over: [left] stays false
+ * and the service runs until Disconnect.
  */
 class CarNearby {
     private val _left = MutableStateFlow(false)
@@ -139,12 +142,6 @@ class CarNearby {
         present = false
     }
 
-    /** A car trigger starts the service: the car is here, whatever the last drive left behind. */
-    @Synchronized
-    fun started() {
-        _left.value = false
-    }
-
     private fun update(ended: Boolean) {
         if (projecting || present) _left.value = false else if (ended) _left.value = true
     }
@@ -158,19 +155,20 @@ class CarNearby {
 /**
  * Returns when the service has nothing left to do after a drive: only car triggers started it
  * ([byUser] false), the car is gone ([carLeft]) and the camera has not been connected for
- * [graceMs] in one piece. A short stop, a phone still in reach of the parked camera, or the car
- * coming back start the wait again.
+ * [graceMs] in one piece. A short stop, a phone still in reach of the parked camera, the car
+ * coming back, or another start of the service ([lastStart], its id) begin the wait again.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal suspend fun awaitDriveOver(
     byUser: Flow<Boolean>,
     carLeft: Flow<Boolean>,
     connection: Flow<ConnectionState>,
+    lastStart: Flow<Int>,
     graceMs: Long = DRIVE_OVER_MS,
 ) {
-    combine(byUser, carLeft, connection) { user, left, c -> !user && left && c !is ConnectionState.Connected }
+    combine(byUser, carLeft, connection, lastStart) { user, left, c, start -> (!user && left && c !is ConnectionState.Connected) to start }
         .distinctUntilChanged()
-        .mapLatest { over ->
+        .mapLatest { (over, _) ->
             if (over) delay(graceMs)
             over
         }
