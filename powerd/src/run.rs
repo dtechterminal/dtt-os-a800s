@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::daemon::{Daemon, Out};
+use crate::daemon::{Daemon, MARKER_USES, Out};
 use crate::hw::{PowerControl, Sensors, Watchdog};
 use crate::server::Server;
 
@@ -43,39 +43,44 @@ pub struct Parts {
     pub exit_after_off: bool,
 }
 
-/// Extension of the "parked" marker, beside the settings file (`/data/powerd.parked`): an empty
-/// file ([`Daemon::parked_marker`]).
+/// Extension of the "parked" marker, beside the settings file (`/data/powerd.parked`): as
+/// many bytes long as restarts have used it ([`Daemon::parked_marker`]).
 pub const MARKER_EXT: &str = "parked";
 
 /// The marker file, written and removed when the daemon's word on it changes.
 struct Marker {
     path: Option<PathBuf>,
-    there: bool,
+    now: Option<u8>,
 }
 
 impl Marker {
     /// Looks for the marker of an earlier run and tells the daemon.
     fn load(settings: Option<&PathBuf>, d: &mut Daemon) -> Marker {
         let path = settings.map(|p| p.with_extension(MARKER_EXT));
-        let there = path.as_ref().is_some_and(|p| p.exists());
-        if there {
+        let now = path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len().min(MARKER_USES.into()) as u8);
+        if let Some(used) = now {
             log("stopped while the car stood with the ignition off");
-            d.resume_parked();
+            d.resume_parked(used);
         }
-        Marker { path, there }
+        Marker { path, now }
     }
 
     fn follow(&mut self, d: &Daemon) {
         let want = d.parked_marker();
-        let Some(p) = self.path.as_ref().filter(|_| want != self.there) else {
+        let Some(p) = self.path.as_ref().filter(|_| want != self.now) else {
             return;
         };
         // One try per change: without the file only a restart while parked is not noticed.
-        self.there = want;
-        let r = if want {
-            std::fs::File::create(p).and_then(|f| f.sync_all())
-        } else {
-            std::fs::remove_file(p)
+        self.now = want;
+        let r = match want {
+            Some(used) => std::fs::File::create(p).and_then(|f| {
+                f.set_len(used.into())?;
+                f.sync_all()
+            }),
+            None => std::fs::remove_file(p),
         };
         if let Err(e) = r {
             log(&format!("{}: {e}", p.display()));
@@ -223,15 +228,16 @@ mod tests {
         }
         d.sample(750, acc(false));
         m.follow(&d);
-        // The restart, the ignition still off.
-        let mut d = new();
-        let mut m = Marker::load(settings.as_ref(), &mut d);
-        assert!(d.parked_marker());
-        d.sample(0, acc(false));
-        m.follow(&d);
-        assert!(!file.exists(), "used");
-        d.sample(300_000, acc(false));
-        assert!(d.parking());
+        // Restarts with the ignition still off: each parks again, and the file counts them.
+        for left in [Some(1), Some(2), None] {
+            let mut d = new();
+            let mut m = Marker::load(settings.as_ref(), &mut d);
+            d.sample(0, acc(false));
+            m.follow(&d);
+            assert_eq!(file.metadata().ok().map(|m| m.len()), left);
+            d.sample(300_000, acc(false));
+            assert!(d.parking());
+        }
         // Without a settings file (tests, a bench run) there is no marker either.
         let mut d = new();
         Marker::load(None, &mut d).follow(&d);

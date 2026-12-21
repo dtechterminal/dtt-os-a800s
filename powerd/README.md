@@ -106,12 +106,16 @@ off, `no` ends parking. Nothing is decided before ACC was read once: the driver'
 about 8 s after boot, and not read is not off.
 
 A restart while parked (recorderd ended, a panic, the watchdog) finds the ignition off, which under
-`auto` looks like a USB cable. So parking leaves a marker, the empty file `powerd.parked` beside the
-settings, if the ignition was seen on in that run: it is written when the delay starts, removed when
-the ignition comes on or the guard is turned off, and used once, after a restart with the ignition
-still off, which then parks again after the delay with a new `parking.max_h`. "ACC seen" itself is
-not stored: a camera moved to a USB cable would park during every drive; with the marker it does so
-at most in its first.
+`auto` looks like a USB cable. So parking leaves a marker, the file `powerd.parked` beside the
+settings, if the ignition was seen on in that run: it is written when the delay starts and removed
+when the ignition comes on, the guard is turned off or the wire is set to `no`. A restart with the
+marker there and the ignition still off parks again after the delay, with a new `parking.max_h`.
+The marker serves three restarts of one stop (the file's length in bytes is the count); a camera
+that restarts more often than that while parked needs `power.acc_wired` set to `yes`, which has no
+such limit and is the right setting for every hardwired camera. "ACC seen" itself is not stored: a
+camera moved to a USB cable would park during every drive. With the marker it does so in its first
+drive only, because a run that used the marker also removes it when it switches off in order, as it
+does when the cable's power goes. With a battery too weak for that it is the first three.
 
 Settings (`settings`, `set <id> <json>` on the socket; stored atomically in
 `/data/powerd.json`): `parking.enabled` (true), `parking.delay_s` (300, 0–3600),
