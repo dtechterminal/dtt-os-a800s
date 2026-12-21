@@ -1,0 +1,115 @@
+//! Connections and request bodies that never end: a phone that walks out of Wi-Fi range in the
+//! middle of an upload, and a device on the hotspot that holds connections open. Neither may
+//! keep the owner's phone out (API.md §2.1).
+
+mod common;
+
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use common::{Phone, TestServer, need_ffmpeg, signed_headers, test_server};
+use dtt_core::encoding::sha256_hex;
+
+/// Sends a request head with `Content-Length: len` and `sent` as the start of its body, and
+/// leaves the connection open.
+fn hold(
+    addr: SocketAddr,
+    line: &str,
+    headers: &[(&str, &str)],
+    len: usize,
+    sent: &[u8],
+) -> TcpStream {
+    let mut s = TcpStream::connect(addr).expect("connect");
+    let mut head = format!("{line} HTTP/1.1\r\nHost: {addr}\r\nX-Camweb: 1\r\n");
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str(&format!("Content-Length: {len}\r\n\r\n"));
+    s.write_all(head.as_bytes()).expect("head");
+    s.write_all(sent).expect("body");
+    s
+}
+
+/// The whole answer (camweb closes the connection after it) and how long it took.
+fn answer(mut s: TcpStream, max: Duration) -> (String, Duration) {
+    s.set_read_timeout(Some(max)).expect("timeout");
+    let t0 = Instant::now();
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) if out.is_empty() => panic!("no answer in {max:?}: {e}"),
+            Err(_) => break,
+        }
+    }
+    (String::from_utf8_lossy(&out).into_owned(), t0.elapsed())
+}
+
+fn put(ts: &TestServer, p: &Phone, sha: &str, pkg: &[u8]) -> common::Resp {
+    let s = ts.signer(&p.kid, p.key);
+    ts.signed(
+        &s,
+        "PUT",
+        &format!("/api/v1/update/package/{sha}?offset=0&size={}", pkg.len()),
+        Some(pkg),
+        &[],
+    )
+}
+
+/// The phone leaves in the middle of an update chunk, with no FIN or RST: later uploads are
+/// `busy` only until the chunk's timer ends, not until the camera restarts.
+#[test]
+fn a_held_update_chunk_ends_and_the_next_upload_works() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    ts.state.v1.body_wait_ms.store(1500, Ordering::Relaxed);
+    let p = ts.pair("phone");
+    let pkg = vec![7u8; 300_000];
+    let sha = sha256_hex(&pkg);
+    let path = format!("/api/v1/update/package/{sha}?offset=0&size={}", pkg.len());
+    let signer = ts.signer(&p.kid, p.key);
+    let (h, _) = signed_headers(&signer, "PUT", &path, &pkg);
+    let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let held = hold(ts.addr, &format!("PUT {path}"), &h, pkg.len(), &pkg[..1000]);
+    let t0 = Instant::now();
+    while !ts.state.v1.lock().update.writing {
+        assert!(t0.elapsed() < Duration::from_secs(5), "never written");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let r = put(&ts, &p, &sha, &pkg);
+    assert_eq!(
+        (r.status, r.json()["error"]["code"].as_str()),
+        (409, Some("busy"))
+    );
+    let (a, _) = answer(held, Duration::from_secs(10));
+    assert!(a.starts_with("HTTP/1.1 400"), "{a}");
+    assert!(a.contains("upload interrupted"), "{a}");
+    let r = put(&ts, &p, &sha, &pkg);
+    assert_eq!(r.status, 200, "{}", r.text());
+}
+
+/// A JSON body that trickles in ends as a whole after the same time, however often a byte comes.
+#[test]
+fn a_trickled_json_body_ends() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    ts.state.v1.body_wait_ms.store(1500, Ordering::Relaxed);
+    let s = hold(ts.addr, "POST /api/v1/web/login", &[], 60_000, b"{");
+    let mut w = s.try_clone().expect("clone");
+    std::thread::spawn(move || {
+        while w.write_all(b" ").is_ok() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let (a, took) = answer(s, Duration::from_secs(10));
+    assert!(a.starts_with("HTTP/1.1 400"), "{a}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}

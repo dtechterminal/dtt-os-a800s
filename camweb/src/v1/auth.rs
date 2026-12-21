@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use dtt_core::auth::{AuthError, BodyHash, SignedRequest, Verified, header as dh};
 use dtt_core::encoding::sha256_hex;
-use hyper::body::Incoming;
+use hyper::body::{Bytes, Incoming};
 use hyper::{HeaderMap, Method};
 
 use super::http::{ApiError, cookie};
@@ -109,29 +109,53 @@ impl SourceLimiter {
     }
 }
 
-/// Reads a request body of at most `limit` bytes (413 `too_large` beyond).
-pub async fn read_body(body: &mut Incoming, limit: usize) -> Result<Vec<u8>, ApiError> {
+/// How long a request body may stand still, and the most a whole JSON body may take
+/// ([`super::V1::body_wait`]). A phone that leaves the hotspot in the middle of a body sends
+/// neither FIN nor RST, and the camera has nothing to send on that connection, so only a
+/// timer ends the wait.
+pub const BODY_WAIT: Duration = Duration::from_secs(30);
+
+/// The next data of a request body (`None` at its end). Nothing for `wait`, or a connection
+/// that broke, is the same 400: the upload was interrupted.
+pub async fn next_data(body: &mut Incoming, wait: Duration) -> Result<Option<Bytes>, ApiError> {
     use hyper::body::Body as _;
-    let mut out = Vec::new();
     loop {
-        let frame = std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)).await;
-        match frame {
-            None => return Ok(out),
-            Some(Err(e)) => return Err(super::http::bad_request(format!("reading body: {e}"))),
-            Some(Ok(f)) => {
+        let frame = std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx));
+        match tokio::time::timeout(wait, frame).await {
+            Ok(None) => return Ok(None),
+            Ok(Some(Ok(f))) => {
                 if let Ok(d) = f.into_data() {
-                    if out.len() + d.len() > limit {
-                        return Err(ApiError::new(
-                            413,
-                            "too_large",
-                            format!("request body over {limit} bytes"),
-                        ));
-                    }
-                    out.extend_from_slice(&d);
+                    return Ok(Some(d));
                 }
             }
+            _ => return Err(super::http::bad_request("upload interrupted")),
         }
     }
+}
+
+/// Reads a request body of at most `limit` bytes (413 `too_large` beyond) within `wait`.
+pub async fn read_body(
+    body: &mut Incoming,
+    limit: usize,
+    wait: Duration,
+) -> Result<Vec<u8>, ApiError> {
+    let all = async {
+        let mut out = Vec::new();
+        while let Some(d) = next_data(body, wait).await? {
+            if out.len() + d.len() > limit {
+                return Err(ApiError::new(
+                    413,
+                    "too_large",
+                    format!("request body over {limit} bytes"),
+                ));
+            }
+            out.extend_from_slice(&d);
+        }
+        Ok(out)
+    };
+    tokio::time::timeout(wait, all)
+        .await
+        .unwrap_or_else(|_| Err(super::http::bad_request("upload interrupted")))
 }
 
 fn is_signed(h: &HeaderMap) -> bool {

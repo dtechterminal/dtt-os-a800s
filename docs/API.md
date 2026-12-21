@@ -47,6 +47,7 @@ Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication �
 ### 2.1 JSON
 
 - `Content-Type: application/json` (UTF-8). Request bodies are at most 64 KiB unless an endpoint says otherwise (413 `too_large`).
+- A body has to arrive: a JSON body whole within 30 s, an upload (§10.6, §11, §18) with no pause of 30 s or more. Otherwise 400 `bad_request` ("upload interrupted") and the connection closes.
 - Keys are `snake_case`. Units are in the key name: `_bytes` (integer), `_s` (seconds, number), `_ms`, `_c` (°C), `_mps` (m/s), `_deg`, `_mv`, `_pct`.
 - Optional fields are omitted when unknown. `null` appears only where this document shows it.
 - Integers stay below 2^53.
@@ -771,6 +772,7 @@ The updater design (PLAN §5: Ed25519-signed manifest, anti-rollback counter, zs
   - Each chunk is signed with its own body hash (§4). The offset is in the query, so it is signed too.
   - A wrong offset gets 409 `upload_offset_mismatch` with `details.received_bytes`.
   - Response: `{"received_bytes": N}`.
+  - A chunk that stops arriving for 30 s (the phone left Wi-Fi range) is dropped and the package cut back to the chunk's start. Until then another chunk gets 409 `busy`; the client waits and reads the progress again.
 - **Resume:** `GET /api/v1/update/package/{sha256}` → `{"received_bytes", "size_bytes"}`.
 - **Cancel:** `DELETE /api/v1/update/package/{sha256}`.
 - **Staging.** The camera writes the package to its SD card (`/mnt/mmc/.dtt-update/<sha256>.pkg`), or to `/data/update` when there is no card or the card has less free space than the package plus 1 MiB. The first chunk (`offset=0`) checks the space for the whole `size` and removes packages left from earlier uploads; neither place with room gets 507 `no_space` (`details.needed_bytes`).

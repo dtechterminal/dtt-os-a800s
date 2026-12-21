@@ -36,7 +36,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dtt_core::auth::{AuthError, KeyLookup, Verifier, header as dtt_header};
 use dtt_core::encoding::random_id;
@@ -351,6 +351,8 @@ pub struct V1 {
     pub perf_link: performance::Link,
     /// Treat loopback connections as hotspot connections (tests turn this off).
     pub loopback_is_hotspot: AtomicBool,
+    /// [`auth::BODY_WAIT`] in milliseconds (tests shorten it).
+    pub body_wait_ms: AtomicU64,
     pub started: Instant,
     pub boot_id: String,
     fw_version: String,
@@ -462,6 +464,7 @@ impl V1 {
             sd_latency_ms: AtomicU64::new(0),
             perf_link: performance::Link::default(),
             loopback_is_hotspot: AtomicBool::new(true),
+            body_wait_ms: AtomicU64::new(auth::BODY_WAIT.as_millis() as u64),
             started: Instant::now(),
             fw_version,
             save_lock: Mutex::new(HashMap::new()),
@@ -688,6 +691,11 @@ impl V1 {
         let ip = canonical_ip(c.local.ip());
         ip == self.cfg.hotspot_ip
             || (ip.is_loopback() && self.loopback_is_hotspot.load(Ordering::Relaxed))
+    }
+
+    /// How long a request body may stand still ([`auth::BODY_WAIT`]).
+    pub fn body_wait(&self) -> Duration {
+        Duration::from_millis(self.body_wait_ms.load(Ordering::Relaxed))
     }
 
     // ------------------------------------------------------------- revocation
@@ -1271,7 +1279,7 @@ async fn dispatch_inner(app: &App, mut req: Request<Incoming>, conn: Option<Conn
         Handler::Blocking(f) => {
             let f = *f;
             let (parts, mut body) = req.into_parts();
-            let body = auth::read_body(&mut body, MAX_JSON_BODY).await?;
+            let body = auth::read_body(&mut body, MAX_JSON_BODY, s.v1.body_wait()).await?;
             if matches!(acc, Access::Auth | Access::PairConfirm) {
                 let hash = dtt_core::encoding::sha256(&body);
                 ctx.auth = Some(auth::authenticate(

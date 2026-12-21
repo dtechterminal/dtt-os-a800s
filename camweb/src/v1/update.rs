@@ -46,7 +46,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::http::{ApiError, HResult, invalid_value, json as json_resp, not_found, ok, parse_body};
 use super::updater::{self, CallError, UpdaterCfg};
-use super::{V1, ctx_of};
+use super::{V1, auth, ctx_of};
 use crate::logx::log;
 use crate::router::{BoxFut, Params, Req};
 use crate::state::AppState;
@@ -514,16 +514,15 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
         let mut n: u64 = 0;
         let mut err: Option<ApiError> = None;
         loop {
-            use hyper::body::Body as _;
-            let frame =
-                std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await;
-            let Some(frame) = frame else { break };
-            let Ok(frame) = frame else {
-                err = Some(super::http::bad_request("upload interrupted"));
-                break;
-            };
-            let Ok(data) = frame.into_data() else {
-                continue;
+            // A phone that left in the middle of the chunk ends here after `body_wait`: the
+            // `Writing` guard must not keep every later upload out.
+            let data = match auth::next_data(&mut body, v1.body_wait()).await {
+                Ok(Some(d)) => d,
+                Ok(None) => break,
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
             };
             n += data.len() as u64;
             if n > MAX_CHUNK || offset + n > total {

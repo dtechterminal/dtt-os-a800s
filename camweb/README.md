@@ -122,6 +122,11 @@ mode the codes and the QR payload are also logged, and `POST /api/v1/debug/pairi
 `rate_limited` with `Retry-After` on every signed request (API.md §4.7, `SourceLimiter` in
 `src/v1/auth.rs`).
 
+**Bodies that never end.** A phone that walks out of Wi-Fi range sends neither FIN nor RST, and the
+camera has nothing to send while it reads a body, so TCP never notices. Every body goes through
+`auth::next_data`: 30 s without data is an interrupted upload (400), and a JSON body has 30 s as a
+whole (API.md §2.1). An update chunk that ends this way is cut back and the next one is accepted.
+
 ### Data directory
 
 `-data` (default `/data`; mock mode: `$TMPDIR/camweb-mock-data`) holds, mode 0700, files 0600, each
@@ -251,7 +256,7 @@ writes the stock settings store in flash (`nvconf set`, `FactoryReset`) or forma
 | `src/serve_content.rs`, `src/static_files.rs` | file responses with Range/If-Range and the conditional headers; embedded UI |
 | `src/httputil.rs`, `src/sys.rs` | JSON output, query parsing, time and syscalls |
 | `web/` | the UI: sign-in screen, events WebSocket with resume and backoff, live, album, settings, device (time, storage, GPS, Wi-Fi, update, phones and browsers) |
-| `tests/` | `api.rs`, `api_files.rs`, `client_v1.rs`, `pairing_qr.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs` |
+| `tests/` | `api.rs`, `api_files.rs`, `client_v1.rs`, `pairing_qr.rs` (end to end with dtt-core's client), `media.rs`, `unit.rs`, `live_manager.rs`, `held_connections.rs` (bodies and connections that never end) |
 
 ### HTTP stack and memory
 
