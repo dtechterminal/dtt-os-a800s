@@ -430,7 +430,8 @@ mod mtd {
             remaining -= n as u64;
             off += eb;
         }
-        f.sync_all()?;
+        // No fsync: a write to /dev/mtdN goes to the chip before it returns, and mtdchar has no
+        // fsync handler, so Linux 4.9 answers EINVAL. install_slot reads the slot back instead.
         Ok(())
     }
 

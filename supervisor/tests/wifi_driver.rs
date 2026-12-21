@@ -69,4 +69,8 @@ fn the_config_is_bound_before_the_driver_loads() {
     let load = s.find("/bin/sh /customer/.vendor/wifi-driver.sh").unwrap();
     assert!(bind < load);
     assert!(s.contains("VENDOR_CFG=/customer/wifi/lib/ssv6x5x-wifi.cfg\n"));
+    assert!(
+        s.contains("\nCFG=/run/ssv6x5x-wifi.cfg\n"),
+        "not in /run/dtt, where group dtt-ctl may make files"
+    );
 }

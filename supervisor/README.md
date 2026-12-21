@@ -79,12 +79,14 @@ working_dir = "/"
 nice = 0
 oom_score_adj = 300               # -1000..1000, written at spawn; absent: 0 ("OOM priorities")
 reboot_on_exit = false            # true: starts once per boot; an exit it did not ask for reboots
+kill_group_on_exit = false        # true: its own exit also kills what is left of its process group
 ```
 
 ## Behaviour
 
 - **Start.** Services start in file order. The first start waits for the `after` list and the gate (`wait_for_file`, `start_delay_s`); every start waits for `requires` ("Dependencies", "Boot tiers"). `on_demand` services start only when asked for. A failed spawn counts as a failure.
 - **Restart.** Exits are restarted per `restart`, with exponential backoff. After `max_failures` quick failures a non-critical service is marked `failed`. A critical service keeps being retried at `backoff_max_ms`.
+- **Children left behind.** A stop signals the whole process group. A service that dies on its own leaves its children running, reparented to the supervisor; with `kill_group_on_exit` they get SIGKILL before it is started again. Only netd has it: a new netd does not know the old hostapd, udhcpd and wpa_supplicant and would start a second set on the same interface. Never cardv or recorderd: their group holds what the vendor bring-up started, which runs once per boot.
 - **Watchdog.** The supervisor writes to the watchdog every `watchdog_interval_s`. It stops when a critical service has been down for `critical_down_reset_s`, and the hardware then resets the camera. A service is down from the moment it is due to start (its `after` list up and its gate open) until it runs, and from any exit or stop until it runs again. While it waits for its `after` list, its first-start gate or a `start` request it is not down: a delayed Wi-Fi service never counts, and neither does a critical service whose non-critical dependency gave up (netd when the Wi-Fi driver fails), because a reset would cut the recording for the sake of Wi-Fi. If the device is missing, it runs without one and says so on the console. The magic close `V` is never written, so the watchdog stays armed while the supervisor is restarted.
 - **Shutdown** (SIGTERM, or `ctl shutdown`). The supervisor stops services one by one in reverse file order: `stop_signal` to the process group, then SIGKILL after `stop_timeout_s`. It answers `ctl shutdown` when all are stopped, then exits 0. busybox init does not respawn during shutdown.
 - **Child setup** (in the forked child, before `exec`). This order is required on Linux 4.9: `setsid`; drop every capability not listed from the bounding set; `PR_SET_KEEPCAPS`; `setgroups`, `setresgid`, `setresuid`; `capset` (permitted = inheritable = effective = listed); raise the listed caps to the ambient set; `PR_SET_NO_NEW_PRIVS`; `PR_SET_PDEATHSIG` = SIGTERM. Ambient capabilities exist since 4.3. stdin is `/dev/null`; stdout and stderr are the supervisor's (the console).
@@ -177,7 +179,9 @@ without a UART. docs/DIAGNOSTICS.md describes the whole report.
   secrets it learns once a minute from `secret_files` (netd's state, hostapd's and
   wpa_supplicant's configurations, the lab's wifi.conf): passphrases and network names are
   replaced wherever they appear, and GPS positions, MAC addresses beyond the OUI, e-mail
-  addresses and the rest of the rules (docs/DIAGNOSTICS.md) never reach a file.
+  addresses and the rest of the rules (docs/DIAGNOSTICS.md) never reach a file. netd owns some
+  of those files, so only regular files of at most 64 KiB are read (`dtt_core::clock::read_small`):
+  a FIFO or a link there cannot stop the log writer.
 - **Where.** The current boot in RAM, `/run/dtt/log/current.log` (tmpfs, at most 512 KiB: the
   older half goes when it is full) and `state.json` (the boot number and kernel sequence, so a
   supervisor restarted by init in the same boot carries on). The last 8 boots in the first
@@ -204,6 +208,7 @@ without a UART. docs/DIAGNOSTICS.md describes the whole report.
 ## Control socket
 
 `/run/dtt/supervisor.sock`, mode 0660, group `dtt-ctl`. One JSON request per line, one reply line.
+The supervisor answers in its main loop, so a request has 1 s in all to arrive (then the connection is dropped), and the loop takes one client a turn: exits, restarts and the watchdog have theirs between two slow clients.
 
 ```
 {"op":"status"}                      → {"ok":true,"slot":"a","shutting_down":false,"watchdog_ok":true,
@@ -230,7 +235,7 @@ Recording paused" card (shell/README.md "Test running and switch boots").
 - Shipped rules:
   - camweb: `reboot` (`POST /api/v1/actions/reboot`), `restart:cardv` (settings whose `apply` is `restart`), `start:updater` (the updater runs on demand: camweb starts it before it talks to the updater socket) and `start:perfd` (Performance, on demand the same way).
   - updater: `restart:camweb`, `restart:netd` and `reboot`.
-  - netd: nothing.
+  - netd: nothing; it is not in `dtt-ctl`, so it cannot open the socket.
 
 ## Users and capabilities (S14)
 
@@ -241,8 +246,8 @@ Recording paused" card (shell/README.md "Test running and switch boots").
 | `stockbridge` (`shell stockbridge`) | **root** | all | — | Reads cardv's root-owned files and nvconf store for the screen UI |
 | `ui` (`dtt-ui`, the DTT OS shell) | **root** | all | — | Draws on `/dev/fb0` and sends `disp start` to cardv's FIFO. The stock UI (zkgui) is not in the vendor image any more |
 | `wifi-driver` (oneshot, delayed tier) | **root** | all | — | `insmod` of the vendor Wi-Fi module, once cardv records |
-| `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | dtt-ctl | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these |
-| `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl | `PUT /api/v1/time` sets the clock (UTC) and the RTC (`/dev/rtc0`, group camweb by mdev.conf). Port 8080 needs nothing. recorderd (root) sets the clock from GPS (CONTRACTS "Camera clock") |
+| `netd` | netd (1002) | `CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE` | none | Interfaces, addresses, routes, nl80211; DHCP raw sockets and port 67. hostapd and wpa_supplicant run as its children and inherit only these. They parse radio frames from anyone in range, so never dtt-ctl: that group may stop recording and format the card through recorderd's socket |
+| `camweb` | camweb (1001) | `CAP_SYS_TIME` | dtt-ctl, media, dtt-update, cardv-ctl, netd-ctl | `PUT /api/v1/time` sets the clock (UTC) and the RTC (`/dev/rtc0`, group camweb by mdev.conf). Port 8080 needs nothing. recorderd (root) sets the clock from GPS (CONTRACTS "Camera clock") |
 | `perfd` (on demand) | **root** | all | — | Reads the MC3413 on `/dev/i2c-2` (read only, root-only node), connects to the GPS mux `/tmp/gps.sock` (`root:gps` 0660), writes results to `/mnt/mmc/DTT/Performance` (cardv's vfat mount, root-only writes). Not critical: a failure never resets the board. Not running unless camweb started it |
 | `updater` (on demand) | updater (1003) | none | dtt-ctl, mtdw, media, dtt-update | Writes only the slot partitions and ENV (`/dev/mtdN` group `mtdw`, set by `dtt-updater mtd-perms`). Not running unless camweb started it or a trial boot waits for confirmation |
 | `rearfix` (oneshot, once per boot) | sdfix (1004) | `CAP_DAC_OVERRIDE`, `CAP_FOWNER` | media | `camweb rearfix --once`: hides the stock rear clip's disabled track on the card (CAMERA-ISSUES R3), one pass 120 s after recording starts, then exits. The stock recorder mounts the card root-only, so writing those files needs DAC override, and putting their modified time back needs FOWNER. No network. Gone with `recorderd` |
@@ -267,7 +272,7 @@ PHASE0: the stock FIFO (`/tmp/cardv_fifo`, CONTRACTS) stop command, and how long
 ## Checks
 
 ```sh
-cargo test -p dtt-supervisor                 # 30 state-machine tests, 5 real-process tests
+cargo test -p dtt-supervisor                 # state machine (fakes), real processes, scripts
 cargo clippy -p dtt-supervisor --all-targets -- -D warnings
 cargo build --release --target armv7-unknown-linux-musleabihf -p dtt-supervisor
 ```

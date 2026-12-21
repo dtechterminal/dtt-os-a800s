@@ -258,6 +258,11 @@ pub struct ServiceSpec {
     /// refused once it has started.
     #[serde(default)]
     pub reboot_on_exit: bool,
+    /// An exit the supervisor did not ask for also ends (SIGKILL) what the service left in its
+    /// process group, before it is started again (netd: hostapd, udhcpd, wpa_supplicant). Never
+    /// for a recorder: its group holds what the vendor bring-up started, once per boot.
+    #[serde(default)]
+    pub kill_group_on_exit: bool,
 }
 
 fn default_restart() -> Restart {

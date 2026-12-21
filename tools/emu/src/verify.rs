@@ -205,6 +205,87 @@ pub(crate) struct Boot {
 /// The files U-Boot's update check looks for on the card.
 const SD_UPDATE_FILES: [&str; 3] = ["FW_DR2800.bin", "FORCEUPD.txt", "SKIPMD5.txt"];
 
+/// A slot package to install in the third boot ([`SLOT_UPDATE`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct SlotUpdate {
+    pub version: String,
+    pub counter: u64,
+    /// The slot image the package installs.
+    pub size: usize,
+    pub sha256: String,
+}
+
+/// The environment variable naming the package. It must be signed with a key the image under
+/// test trusts, and have a higher counter.
+const SLOT_UPDATE: &str = "DTT_EMU_UPDATE";
+/// Its name on the card (8.3).
+const SLOT_UPDATE_FILE: &str = "UPDATE.PKG";
+
+/// What a package installs, from its manifest. The signature is the camera's to check.
+pub fn slot_update(pkg: &[u8]) -> Result<SlotUpdate, String> {
+    use dtt_updater::manifest::{Manifest, SLOT_COMPONENT};
+    let len = pkg.get(8..12).ok_or("not a package")?;
+    let len = u32::from_le_bytes(len.try_into().unwrap_or_default()) as usize;
+    let json = pkg.get(12..12 + len).ok_or("truncated package")?;
+    let m = Manifest::parse(json).map_err(|e| e.message)?;
+    match &m.components[..] {
+        [c] if c.name == SLOT_COMPONENT => Ok(SlotUpdate {
+            version: m.version.clone(),
+            counter: m.counter,
+            size: c.size_bytes as usize,
+            sha256: c.sha256.clone(),
+        }),
+        _ => Err("not a slot package".into()),
+    }
+}
+
+/// In the running guest: the package staged as camweb stages it, then verified and installed by
+/// the updater's own user, on the MTD devices.
+fn install_slot_update(q: &mut Qemu, r: &mut Report, u: &SlotUpdate) {
+    let pkg = "/run/dtt-update/emu.pkg";
+    let (code, out) = sh(
+        q,
+        &format!(
+            "dtt-supervisor --config /etc/dtt/services.toml ctl stop updater >/dev/null; \
+             mkdir -p /tmp/emu-sd && mount -t vfat -o noatime /dev/vdb1 /tmp/emu-sd && \
+             su -s /bin/sh camweb -c 'cp /tmp/emu-sd/{SLOT_UPDATE_FILE} {pkg}'; rc=$?; \
+             umount /tmp/emu-sd; ls -l /run/dtt-update; free; (exit $rc)"
+        ),
+    );
+    r.check(code == 0, "camweb's user stages the package in RAM", &out);
+    let updater = |cmd: &str| format!("su -s /bin/sh updater -c 'dtt-updater {cmd}' 2>&1");
+    let (code, out) = sh(q, &updater(&format!("verify {pkg}")));
+    r.check(
+        code == 0 && out.contains(&format!("\"version\":\"{}\"", u.version)),
+        "the updater's user reads the package and accepts it",
+        &out,
+    );
+    let (code, out) = sh(q, &updater(&format!("install {pkg} --no-reboot")));
+    r.check(
+        code == 0 && out.contains("\"trial_slot\":\"b\""),
+        "slot install on /dev/mtdN: erase, write, read-back, trial armed",
+        &out,
+    );
+    let (_, out) = sh(
+        q,
+        "[ -e /pkg/b/bin ] && echo kept || echo cleared; ls -lR /pkg",
+    );
+    r.check(
+        out.starts_with("cleared"),
+        "slot B's old service override is gone",
+        &out,
+    );
+    let (_, out) = sh(
+        q,
+        &format!("{}; {}", updater("boot-check"), updater("status")),
+    );
+    r.check(
+        out.contains("Normal") && out.contains("\"trial\":\"b3\""),
+        "a boot check before the reboot leaves the trial armed",
+        &out,
+    );
+}
+
 /// U-Boot's update check at power-on, with the card in: an image already
 /// installed must be found with the same PackTime, or the camera updates again on every
 /// power-on (the loop the owner saw, 19 Dec 2026).
@@ -746,7 +827,19 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     // The card holds the image, as the owner's did, and stays in for every
     // power-on below (U-Boot checks it each time; the debug image logs to it).
     let card = o.work.join("sd.img");
-    sd::create(&card, SD_CARD_SIZE, &[("FW_DR2800.bin", &img[..])])?;
+    let update = match std::env::var_os(SLOT_UPDATE) {
+        Some(p) => {
+            let b = std::fs::read(&p).map_err(|e| format!("{SLOT_UPDATE}: {e}"))?;
+            let u = slot_update(&b).map_err(|e| format!("{SLOT_UPDATE}: {e}"))?;
+            Some((b, u))
+        }
+        None => None,
+    };
+    let mut on_card = vec![("FW_DR2800.bin", &img[..])];
+    if let Some((b, _)) = &update {
+        on_card.push((SLOT_UPDATE_FILE, b));
+    }
+    sd::create(&card, SD_CARD_SIZE, &on_card)?;
     let card_img = sd::read_dir(&card, "")?
         .unwrap_or_default()
         .into_iter()
@@ -1020,6 +1113,22 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         bind_ok("/pkg", false),
         "/pkg: ubi0:dtt (ubifs), nosuid,nodev, exec allowed",
         &mounts,
+    );
+    // Where camweb stages update packages, and whose /pkg is (rcS).
+    let (_, own) = sh(q, "ls -ld /run/dtt-update /pkg");
+    let owned = |path: &str, mode: &str, who: [&str; 2]| {
+        own.lines().any(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            f.last() == Some(&path) && f[0] == mode && f.get(2..4) == Some(&who[..])
+        })
+    };
+    r.check(
+        mount_at(&mounts, "/run/dtt-update")
+            .is_some_and(|m| m.fstype == "tmpfs" && m.has("noexec") && m.has("size=12288k"))
+            && owned("/run/dtt-update", "drwxr-s---", ["camweb", "dtt-update"])
+            && owned("/pkg", "drwxr-xr-x", ["updater", "updater"]),
+        "/run/dtt-update: a 12 MiB tmpfs, camweb:dtt-update 2750; /pkg is the updater's",
+        &format!("{own}\n{mounts}"),
     );
     let dtt_points: Vec<&str> = mounts
         .lines()
@@ -1447,6 +1556,14 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         r.check(code == 0, "dtt-updater boot-check", &bc);
     }
 
+    if update.is_some() {
+        // An old override of slot B, for the slot install in the third boot to clear.
+        let _ = sh(
+            q,
+            "mkdir -p /pkg/b/bin && echo old > /pkg/b/bin/camweb; sync",
+        );
+    }
+
     r.section("7. Power cut while writing /data, then third boot");
     let _ = sh(
         q,
@@ -1458,6 +1575,7 @@ pub fn run(o: &Opts) -> Result<Report, String> {
     std::thread::sleep(Duration::from_secs(3));
     q.kill();
     drop(b2);
+    let before_update = region_hashes(&f, &built.parts)?;
     let Some(mut b3) = power_on(o, &flash, 3, false, Some(&card), &mut r)? else {
         return Ok(r);
     };
@@ -1501,6 +1619,10 @@ pub fn run(o: &Opts) -> Result<Report, String> {
             "/data mounts after the cut and keeps the earlier file",
             &m3,
         );
+        if let Some((_, u)) = &update {
+            r.section("7a. A slot package (OTA) into slot B");
+            install_slot_update(q, &mut r, u);
+        }
         let _ = q.send_line("poweroff");
         let _ = q.wait_exit(Duration::from_secs(60));
     }
@@ -1530,6 +1652,97 @@ pub fn run(o: &Opts) -> Result<Report, String> {
                     .map(|(n, l)| (n, l.len(), l.contains("dtt-sdlog: clean shutdown")))
                     .collect::<Vec<_>>()
             ),
+        );
+    }
+    if let Some((_, u)) = &update {
+        r.section("8. The slot package's trial boot and confirm");
+        // The third run is off: the flash file holds everything it wrote.
+        let after = region_hashes(&f, &built.parts)?;
+        let changed: Vec<&str> = before_update
+            .iter()
+            .zip(&after)
+            .filter(|(a, b)| a.1 != b.1)
+            .map(|(a, _)| a.0.as_str())
+            .collect();
+        r.check(
+            changed
+                .iter()
+                .all(|p| ["ENV0", "MISC", "customer", "UBI"].contains(p)),
+            "the slot install leaves CIS, IPL0, IPL_CUST0/1, UBOOT0/1, KERNEL, RECOVERY, rootfs, KEY_CUST as they were",
+            &format!("changed: {changed:?}"),
+        );
+        let (b, end) = (
+            customer.offset + customer.size - slot_b,
+            customer.offset + customer.size,
+        );
+        let vendor_kept = f
+            .read_skip_bad(customer.offset, b, vendor.len())
+            .is_ok_and(|v| v == vendor);
+        r.check(vendor_kept, "the vendor image before slot B is kept", "");
+        let got = f.read_skip_bad(b, end, u.size).map_err(|e| e.to_string())?;
+        r.check(
+            sha(&got) == u.sha256,
+            &format!("ROOTFS_B holds the package's slot image ({} bytes)", u.size),
+            "",
+        );
+        let env = UBoot::power_on(&f)?.env;
+        r.check(
+            env.get("dtt_try").map(String::as_str) == Some("b3")
+                && env.get("dtt_slot").map(String::as_str) == Some("a"),
+            "ENV0: trial of slot B armed with 3 tries, slot A still the confirmed one",
+            &env_diff(&env1, &env).join("\n"),
+        );
+        let Some(mut b4) = power_on(o, &flash, 4, false, Some(&card), &mut r)? else {
+            return Ok(r);
+        };
+        r.check(
+            sha(&b4.booted.initrd) == u.sha256 && b4.booted.bootargs.contains("dtt.slot=b"),
+            "U-Boot boots the trial: slot B, exactly the package's image",
+            &b4.booted.bootargs,
+        );
+        let q = &mut b4.q;
+        let up = q.attach_console(Duration::from_secs(300));
+        if r.check(
+            up.is_ok(),
+            "slot B reaches the console",
+            up.as_ref().err().map_or("", |e| e.as_str()),
+        ) {
+            park_hardware_services(q, &mut r, debug_sdlog, false);
+            // The pending marker started the updater; without cardv it would never see the
+            // critical services up and would reboot after 300 s. Confirmed by hand instead.
+            let (_, out) = sh(
+                q,
+                "cat /etc/dtt/release.json; \
+                 dtt-supervisor --config /etc/dtt/services.toml ctl stop updater >/dev/null; sleep 2; \
+                 su -s /bin/sh updater -c 'dtt-updater boot-check; dtt-updater confirm; dtt-updater status' 2>&1; \
+                 [ -e /data/updater/pending ] && echo marker || echo no-marker",
+            );
+            r.check(
+                out.contains("Trial(B)")
+                    && out.contains("\"confirmed\":true")
+                    && out.contains("\"confirmed_slot\":\"b\"")
+                    && out.contains("\"pending\":null")
+                    && out.contains("no-marker"),
+                &format!(
+                    "trial of {} (counter {}) seen and confirmed",
+                    u.version, u.counter
+                ),
+                &out,
+            );
+            let _ = q.send_line("poweroff");
+            let _ = q.wait_exit(Duration::from_secs(60));
+        }
+        drop(b4);
+        let mut ub = UBoot::power_on(&f)?;
+        let env = ub.env.clone();
+        let next = ub.boot()?.map(|b| b.bootargs).unwrap_or_default();
+        r.check(
+            env.get("dtt_slot").map(String::as_str) == Some("b")
+                && !env.contains_key("dtt_try")
+                && env.get("dtt_counter") == Some(&u.counter.to_string())
+                && next.contains("dtt.slot=b"),
+            "after the confirm: slot B is the confirmed one, no trial, and the next power-on boots it",
+            &format!("{}\n{next}", env_diff(&env1, &env).join("\n")),
         );
     }
     let report = o.work.join("report.md");

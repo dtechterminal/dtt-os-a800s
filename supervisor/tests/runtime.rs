@@ -471,6 +471,134 @@ boot_if_file = "{d}/pending"
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// `kill_group_on_exit` (netd): when the service dies on its own its children go too, before it is
+/// started again. Without the flag (a recorder, whose group holds the vendor bring-up's helpers)
+/// they stay.
+#[test]
+fn only_a_flagged_service_takes_its_children_with_it() {
+    let d = tmp("orphan");
+    let sock = d.join("s.sock");
+    let service = |name: &str, flag: &str| {
+        format!(
+            "[[service]]\nname = \"{name}\"\n\
+             exec = [\"/bin/sh\", \"-c\", \"sleep 60 & echo $! >> {}/{name}; wait\"]\n{flag}\n",
+            d.display()
+        )
+    };
+    let conf = format!(
+        "[supervisor]\nsocket = \"{}\"\ncmdline = \"/nonexistent\"\n\n{}{}",
+        sock.display(),
+        service("netd", "kill_group_on_exit = true"),
+        service("recorder", ""),
+    );
+    let cfg = d.join("services.toml");
+    std::fs::write(&cfg, conf).unwrap();
+    let mut sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_socket(&sock);
+    let children = |n: &str| -> Vec<i64> {
+        std::fs::read_to_string(d.join(n))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.parse().ok())
+            .collect()
+    };
+    for (name, survives) in [("netd", false), ("recorder", true)] {
+        wait_for("first child", || children(name).len() == 1);
+        let pid = svc(&call(&sock, r#"{"op":"status"}"#), name)["pid"]
+            .as_i64()
+            .unwrap();
+        // SAFETY: kills the service process alone, not its group.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        wait_for("started again", || children(name).len() == 2);
+        let c = children(name);
+        // A killed child is gone once reaped: by the supervisor on Linux, by init on macOS.
+        if !survives {
+            wait_for("old child gone", || !alive(c[0]));
+        }
+        assert_eq!(alive(c[0]), survives, "{name}");
+        assert!(alive(c[1]), "{name}: the new child runs");
+    }
+    assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
+    assert!(sup.0.wait().unwrap().success());
+    // SAFETY: the child the recorder left behind.
+    unsafe { libc::kill(children("recorder")[0] as i32, libc::SIGKILL) };
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Slow clients of the control socket cannot stop the main loop: one that sends a byte now and
+/// then, and several that connect and send nothing, while the watchdog is petted and a real
+/// request is answered.
+#[test]
+fn slow_clients_do_not_hold_the_loop() {
+    let d = tmp("slow");
+    let sock = d.join("s.sock");
+    let dog = d.join("watchdog");
+    std::fs::write(&dog, "").unwrap();
+    let cfg = d.join("services.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "[supervisor]\nsocket = \"{}\"\ncmdline = \"/nonexistent\"\nwatchdog = \"{}\"\nwatchdog_interval_s = 1\n",
+            sock.display(),
+            dog.display()
+        ),
+    )
+    .unwrap();
+    let mut sup = Reap(
+        Command::new(env!("CARGO_BIN_EXE_dtt-supervisor"))
+            .arg("--config")
+            .arg(&cfg)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_socket(&sock);
+    let pets = || std::fs::metadata(&dog).unwrap().len();
+    let trickle = {
+        let mut s = UnixStream::connect(&sock).unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..5 {
+                if s.write_all(b" ").is_err() {
+                    break; // dropped by the supervisor
+                }
+                std::thread::sleep(Duration::from_millis(900));
+            }
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let before = pets();
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(pets() >= before + 2, "{before} pets, then {}", pets());
+    trickle.join().unwrap();
+
+    let silent: Vec<_> = (0..4)
+        .map(|_| UnixStream::connect(&sock).unwrap())
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let before = pets();
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(pets() >= before + 2, "{before} pets, then {}", pets());
+    drop(silent);
+    // A request in two parts within the time still counts.
+    let mut s = UnixStream::connect(&sock).unwrap();
+    s.write_all(b"{\"op\":").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    s.write_all(b"\"status\"}\n").unwrap();
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line).unwrap();
+    assert!(line.contains("\"ok\":true"), "{line}");
+    assert_eq!(call(&sock, r#"{"op":"shutdown"}"#)["stopped"], true);
+    assert!(sup.0.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The log store (supervisor/README.md "Logs"): every service's output and the supervisor's
 /// own, redacted, in RAM and in the store; a failure is written soon; shutdown writes the rest;
 /// each run is a new boot and only `keep_boots` stay.
@@ -486,6 +614,15 @@ fn log_store_keeps_service_output() {
         "interface=wlan0\nwpa_passphrase=k7m2p-9x4qr-ab3cd\n",
     )
     .unwrap();
+    // netd could leave a FIFO in its directory: the log writer must not wait for it.
+    let fifo = d.join("state.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
     let conf = format!(
         r#"
 [supervisor]
@@ -496,7 +633,7 @@ cmdline = "/nonexistent"
 ram_dir = "{ram}"
 keep_boots = 2
 fallback_after_s = 0
-secret_files = ["{secrets}"]
+secret_files = ["{fifo}", "{secrets}"]
 
 [[supervisor.log.store]]
 dir = "{store}"
@@ -518,6 +655,7 @@ restart = "never"
         sock = sock.display(),
         ram = ram.display(),
         store = store.display(),
+        fifo = fifo.display(),
         secrets = secrets.display(),
     );
     let cfg = d.join("services.toml");

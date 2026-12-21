@@ -435,6 +435,21 @@ fn shipped_phase1_services_file_parses() {
             );
         }
     }
+    // netd's children (hostapd, wpa_supplicant) parse radio frames from strangers: no access to
+    // the control sockets of group dtt-ctl, recorderd's among them.
+    let netd = c.services.iter().find(|s| s.name == "netd").unwrap();
+    assert!(netd.supplementary_groups.is_empty(), "{netd:?}");
+    // Its orphans go with it; nobody else's group is touched, a recorder's least of all.
+    for s in &c.services {
+        assert_eq!(s.kill_group_on_exit, s.name == "netd", "{}", s.name);
+    }
+    let users = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../os/board/a800s/users.table"
+    ))
+    .unwrap();
+    let line = users.lines().find(|l| l.starts_with("netd ")).unwrap();
+    assert_eq!(line.split_whitespace().nth(7), Some("-"), "{line}");
     // The log store (supervisor/README.md "Logs"): the card first, only while mounted, then
     // /data with a smaller write budget; camweb's group may read them.
     let log = c.supervisor.log.as_ref().expect("[supervisor.log]");
@@ -1309,6 +1324,13 @@ fn requires_holds_starts_and_restarts_until_the_dependency_runs() {
     stop_svc(&mut s, &mut sp, "cardv", 1000);
     s.on_exit(cardv, Exit::Signal(15), 1100);
     s.on_exit(pid_of(&s, "stockbridge").unwrap(), Exit::Code(1), 1200);
+    // Its backoff ends at 1,700 ms; from then on it waits for cardv, not for the clock.
+    let (mut t, mut ticks) = (1200, 0);
+    while t < 60_000 {
+        t = s.tick(t, &mut sp, &mut wd);
+        ticks += 1;
+    }
+    assert!(ticks <= 3, "{ticks} ticks in 60 s");
     s.tick(60_000, &mut sp, &mut wd);
     assert_eq!(count(&sp, "stockbridge"), 1);
     assert_eq!(
@@ -1395,4 +1417,57 @@ fn speedcamd_runs_unprivileged_in_both_boot_types() {
     assert!(
         rcs.contains("chown -R camweb:speedcam /data/speedcams && step chmod 2750 /data/speedcams")
     );
+}
+
+/// dtt-watermark (root) with files camweb left in place of its settings: cardv still starts, with
+/// the default watermark and UTC. The good files still count.
+#[test]
+fn cardv_start_does_not_wait_for_planted_files() {
+    let script = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../os/board/a800s/rootfs_overlay/usr/sbin/dtt-watermark"
+    ))
+    .unwrap();
+    let d = std::env::temp_dir().join(format!("dtt-wm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    let script = script
+        .replace("/data/camweb", d.join("data").to_str().unwrap())
+        .replace("/run/dtt", d.join("run").to_str().unwrap());
+    let (mark, zone) = (d.join("data/watermark"), d.join("data/utc_offset_s"));
+    let run = || {
+        use std::io::Read;
+        let mut c = std::process::Command::new("sh")
+            .args(["-c", &script, "sh", "sh", "-c", "echo \"$TZ\""])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if c.try_wait().unwrap().is_some() {
+                let mut tz = String::new();
+                c.stdout.take().unwrap().read_to_string(&mut tz).unwrap();
+                let set = std::fs::read_link(d.join("run/watermark")).unwrap();
+                return (tz.trim().to_string(), set.ends_with("off"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        c.kill().unwrap();
+        let _ = c.wait();
+        panic!("dtt-watermark waits");
+    };
+    std::fs::write(&mark, "off\n").unwrap();
+    std::fs::write(&zone, "19800\n").unwrap();
+    assert_eq!(run(), ("DTT-5:30".into(), true));
+    for f in [&mark, &zone] {
+        std::fs::rename(f, f.with_extension("real")).unwrap();
+        std::os::unix::fs::symlink(f.with_extension("real"), f).unwrap();
+    }
+    assert_eq!(run(), ("DTT0".into(), false), "links");
+    for f in [&mark, &zone] {
+        std::fs::remove_file(f).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(f).status();
+        assert!(made.unwrap().success());
+    }
+    assert_eq!(run(), ("DTT0".into(), false), "FIFOs");
+    std::fs::remove_dir_all(&d).unwrap();
 }

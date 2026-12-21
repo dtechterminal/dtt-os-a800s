@@ -16,6 +16,13 @@ use crate::config::{Config, ServiceSpec};
 use crate::core::{After, Exit, Spawner, Supervisor, System, Watchdog};
 use crate::journal::Journal;
 
+/// What one control request may take in all, from accept to its last byte. The main loop waits
+/// for it, and with it restarts and the watchdog. Not shorter: at the camera's load a real client
+/// can wait hundreds of milliseconds between its connect and its write.
+const REQUEST_TIME: Duration = Duration::from_secs(1);
+/// What a reply may take when the client does not read it.
+const REPLY_TIME: Duration = Duration::from_millis(500);
+
 static PIPE_W: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn on_signal(sig: libc::c_int) {
@@ -161,7 +168,7 @@ fn now_ms(start: Instant) -> u64 {
     start.elapsed().as_millis() as u64
 }
 
-fn reap(sup: &mut Supervisor, now: u64, journal: Option<&Journal>) {
+fn reap(sup: &mut Supervisor, now: u64, journal: Option<&Journal>, sp: &mut dyn Spawner) {
     loop {
         let mut status = 0;
         // SAFETY: waitpid with WNOHANG on any child.
@@ -180,7 +187,10 @@ fn reap(sup: &mut Supervisor, now: u64, journal: Option<&Journal>) {
             // A crash: its last lines should reach the store soon.
             j.urgent();
         }
-        sup.on_exit(pid as u32, exit, now);
+        if sup.on_exit(pid as u32, exit, now) {
+            // The number stays this group's while a process is in it; none left: ESRCH.
+            sp.signal(pid as u32, libc::SIGKILL);
+        }
     }
 }
 
@@ -281,7 +291,7 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
 
     loop {
         let now = now_ms(start);
-        reap(&mut sup, now, journal.as_deref());
+        reap(&mut sup, now, journal.as_deref(), &mut sp);
         if sup.take_reboot() {
             // The recorder switch counts a recorderd that exited before it settled: written
             // before init is asked to reboot.
@@ -349,19 +359,21 @@ pub fn run(config: Config, slot: &str, mut watch: Option<crate::recorder::Watch>
                 }
             }
         }
-        if let Some(l) = &listener {
-            while let Ok((stream, _)) = l.accept() {
-                let caller = caller_name(&stream, own_uid, &users);
-                if let Some(s) = handle(
-                    &mut sup,
-                    caller.as_deref(),
-                    stream,
-                    now_ms(start),
-                    &mut sp,
-                    &mut sys,
-                ) {
-                    waiting_for_stop.push(s);
-                }
+        // One client a turn, so that exits, timers and the watchdog have theirs between two slow
+        // ones. poll returns at once while more are waiting.
+        if let Some(l) = &listener
+            && let Ok((stream, _)) = l.accept()
+        {
+            let caller = caller_name(&stream, own_uid, &users);
+            if let Some(s) = handle(
+                &mut sup,
+                caller.as_deref(),
+                stream,
+                now_ms(start),
+                &mut sp,
+                &mut sys,
+            ) {
+                waiting_for_stop.push(s);
             }
         }
     }
@@ -417,6 +429,30 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     (r == 0).then_some(uid)
 }
 
+/// The request line, at most 4096 bytes (what it has at the end of the stream, too). `None` when
+/// [`REQUEST_TIME`] passes first: the time counts for the whole line, not for each read, so a
+/// client that sends a byte now and then cannot hold the loop.
+fn read_request(mut stream: &UnixStream) -> Option<String> {
+    let end = Instant::now() + REQUEST_TIME;
+    let mut buf = [0u8; 4096];
+    let mut n = 0;
+    while n < buf.len() && !buf[..n].contains(&b'\n') {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let _ = stream.set_read_timeout(Some(left));
+        match stream.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    let line = buf[..n].split(|&b| b == b'\n').next()?;
+    Some(String::from_utf8_lossy(line).into_owned())
+}
+
 fn handle(
     sup: &mut Supervisor,
     caller: Option<&str>,
@@ -426,14 +462,8 @@ fn handle(
     sys: &mut dyn System,
 ) -> Option<UnixStream> {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-    let mut line = String::new();
-    if BufReader::new((&stream).take(4096))
-        .read_line(&mut line)
-        .is_err()
-    {
-        return None;
-    }
+    let _ = stream.set_write_timeout(Some(REPLY_TIME));
+    let line = read_request(&stream)?;
     match sup.request_as(caller, line.trim(), now, sp, sys) {
         After::Reply(r) => {
             let mut s = &stream;
