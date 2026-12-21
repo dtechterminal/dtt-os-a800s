@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -316,8 +317,12 @@ impl BootEnv for FwEnvTool {
             f.write_all(script.as_bytes())?;
             f.sync_all()?;
         }
+        // Its own process group: the supervisor stops a service by its whole group, and a SIGTERM
+        // between fw_setenv's erase and its write would leave the only environment copy erased.
+        // If the updater goes, fw_setenv still finishes.
         let status = self.protect.unlocked(|| {
             Ok(Command::new(&self.setenv)
+                .process_group(0)
                 .arg("-l")
                 .arg(&self.scratch)
                 .arg("-c")
