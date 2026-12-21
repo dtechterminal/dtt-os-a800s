@@ -50,8 +50,8 @@ use crate::ledger::{FEEDS, Gaps, LEDGER_EVERY_US, Period, PtsSteps, Row, Skip};
 use crate::live::LiveHub;
 use crate::mp4::write::HevcEntry;
 use crate::pipeline::{
-    AUDIO_SLOT, DropCounters, FEED_SLOTS, FrameCount, GopGate, QUEUE_DROPS, Slowest, VIDEO_STREAMS,
-    Verdict, feed_slot_name, slot, slot_name,
+    AUDIO_SLOT, DropCounters, FEED_SLOTS, FrameCount, GopGate, QUEUE_DROPS, Slowest, Steps,
+    VIDEO_STREAMS, Verdict, feed_slot_name, slot, slot_name,
 };
 use crate::presence::{Change, Presence, PresenceConfig, Prompter, Rear};
 use crate::settings::Settings;
@@ -619,6 +619,8 @@ pub struct Engine {
     stall: (Slowest, Slowest),
     /// Slowest named step of the input being handled.
     step: Option<(&'static str, f64)>,
+    /// Every named step's own times since the start (`pipeline.engine.steps`).
+    steps: Steps,
     /// Last pipeline report (drops, stalls) and the counters it reported.
     last_report_us: u64,
     /// Uptime (s) at the last report, the period's slow inputs and impacts not protected.
@@ -820,6 +822,7 @@ impl Engine {
             room_pending: false,
             stall: Default::default(),
             step: None,
+            steps: Steps::default(),
             last_report_us: 0,
             report_uptime: crate::sys::uptime(),
             period_slow_inputs: 0,
@@ -942,9 +945,11 @@ impl Engine {
         self.poll_io();
     }
 
-    /// Records a named step of the input being handled (the slowest names a stall).
+    /// Records a named step of the input being handled (the slowest names a stall), and
+    /// its time in the step's own row.
     fn step(&mut self, name: &'static str, t: Instant) {
         let ms = t.elapsed().as_secs_f64() * 1000.0;
+        self.steps.note(name, ms);
         if self.step.is_none_or(|(_, m)| ms > m) {
             self.step = Some((name, ms));
         }
@@ -1758,14 +1763,21 @@ impl Engine {
             return;
         }
         let t = Instant::now();
-        let res = match self.writers.get_mut(&au.stream).and_then(|w| w.cw.as_mut()) {
-            Some(cw) => cw.push_video(au.pts_us, au.key, &au.data, &at),
+        let (res, cut) = match self.writers.get_mut(&au.stream).and_then(|w| w.cw.as_mut()) {
+            Some(cw) => {
+                let res = cw.push_video(au.pts_us, au.key, &au.data, &at);
+                (res, cw.take_cut_ms())
+            }
             None => {
                 self.skip(au.stream, idle);
                 return;
             }
         };
         self.step("fragment", t);
+        // The cut alone, apart from the access unit's conversion that `fragment` also holds.
+        if let Some(ms) = cut {
+            self.steps.note("cut", ms);
+        }
         match res {
             Ok(stat) => {
                 // In the clip: the first sample of a new file continues the stream's times
@@ -3006,10 +3018,10 @@ impl Engine {
     }
 
     /// [`Engine::pipeline_status`] with the instruments' tables (status with `detail`, the
-    /// diagnostics bundle's `recorderd.json`, the bench report): the writer's histograms and
-    /// its slowest op of each kind, the ledger by reason with the files' continuity, the
-    /// feeds' counters, what the live streams' feeds published, per-thread CPU and the
-    /// preflight.
+    /// diagnostics bundle's `recorderd.json`, the bench report): the writer's histograms, its
+    /// slowest op of each kind and its `writev` counters, the engine's steps each with its
+    /// own times, the ledger by reason with the files' continuity, the feeds' counters, what
+    /// the live streams' feeds published, per-thread CPU and the preflight.
     pub fn pipeline_detail(&self) -> Value {
         self.pipeline_json(true)
     }
@@ -3067,6 +3079,9 @@ impl Engine {
             "feed_errors": crate::ledger::feed_errors_json(&self.feed_failures()),
         });
         if detail {
+            // Each named step's own times: `fragment` is one access unit into its clip (its
+            // conversion to a sample, and the cut when one is due), `cut` the cut alone.
+            v["engine"]["steps"] = self.steps.json();
             // The feeds' counters are process-wide: only an engine fed by them shows them.
             v["feeds"] = if self.ledger.feeds {
                 crate::ledger::feeds_json()

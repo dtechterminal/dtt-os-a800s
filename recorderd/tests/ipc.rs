@@ -146,6 +146,10 @@ fn reference_client() {
         p.get("threads").is_none() && p.get("preflight").is_none(),
         "{p}"
     );
+    assert!(
+        p["writer"].get("writev").is_none() && p["engine"].get("steps").is_none(),
+        "{p}"
+    );
     let st = c.request(&json!({"op": "status", "detail": true}));
     let p = &st["status"]["pipeline"];
     for k in ["threads", "feeds", "preflight"] {
@@ -156,6 +160,23 @@ fn reference_client() {
         "{p}"
     );
     assert!(p["writer"]["slowest_by_kind"].is_object(), "{p}");
+    // S14: every fragment so far went to the card in one `writev` (its head, 30 samples and
+    // the audio frames are under 64 buffers), none cut short; and the engine's steps have
+    // their own rows: each access unit's push, and the fragment cuts apart from them.
+    let w = &p["writer"]["writev"];
+    assert!(w["fragments"].as_u64().unwrap() >= 1, "{p}");
+    assert_eq!(w["calls"], w["fragments"], "{p}");
+    assert!(w["max_buffers"].as_u64().unwrap() > 30, "{p}");
+    assert_eq!(w["short"], 0, "{p}");
+    let steps = &p["engine"]["steps"];
+    let cuts = steps["cut"]["n"].as_u64().unwrap();
+    assert!(cuts >= 1, "{p}");
+    assert!(
+        steps["fragment"]["n"].as_u64().unwrap() > 30 * cuts / 2,
+        "{p}"
+    );
+    assert!(steps["cut"]["max_ms"].is_f64(), "{p}");
+    assert!(steps["fragment"]["over_20_ms"].is_u64(), "{p}");
 
     // Live view of the front camera: meta, init, a key frame, then frames.
     let live_file = dir.join("live.mp4");

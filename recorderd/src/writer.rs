@@ -17,24 +17,30 @@
 //! queued is done: the engine calls it before a clean-stop mark, at a power-loss warning, and
 //! before the rare commands that read the card themselves (delete, Not an event, format).
 //!
+//! A fragment comes as the buffers it was collected in ([`Parts`]: the `moof` and the `mdat`
+//! header, then every sample) and goes to the kernel with `writev`, [`WRITEV_BUFFERS`] buffers
+//! a call, so its bytes are copied once here, into the page cache, and nowhere before
+//! ([`write_parts`]).
+//!
 //! Incident hashing ([`crate::incident`]) costs the writer no SHA-256: a flagged clip queues a
-//! hasher job behind each fragment write, sharing the fragment's bytes, and the writer passes
-//! it on once the write is done ([`Op::Hash`]). The hasher sends each fragment's journal line
-//! back ([`Op::Journal`]). The writer appends a line only once the bytes it names are synced
-//! (a line never names bytes a power cut lost), all the lines that are due in one append with
-//! one `fdatasync` per journal, right after a sync of a clip. No journal file stays open
-//! between two appends, and a line never creates one.
+//! hasher job behind each fragment write, sharing the fragment's buffers, and the writer
+//! passes it on once the write is done ([`Op::Hash`]). The hasher sends each fragment's
+//! journal line back ([`Op::Journal`]). The writer appends a line only once the bytes it
+//! names are synced (a line never names bytes a power cut lost), all the lines that are due
+//! in one append with one `fdatasync` per journal, right after a sync of a clip. No journal
+//! file stays open between two appends, and a line never creates one.
 //!
 //! What the writer measures ([`IoStats`], status `pipeline.writer`): every op's time under a
 //! static name (no string is built per op), the slowest op of each [`Kind`], and for fragment
 //! writes the `write` and the `fdatasync` apart, each with a histogram, since a card that is
-//! slow to take data and one that is slow to commit it need different cures. For the frame
-//! ledger ([`crate::ledger`]) it counts the video frames of the fragments it was handed,
-//! wrote, and could not write.
+//! slow to take data and one that is slow to commit it need different cures; how many
+//! `writev` calls and buffers the fragments took, and how many calls the kernel cut short
+//! ([`Writev`]). For the frame ledger ([`crate::ledger`]) it counts the video frames of the
+//! fragments it was handed, wrote, and could not write.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::{self, IoSlice, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -46,6 +52,7 @@ use crate::clip::WriteStat;
 use crate::hal::{CardStep, Storage, StreamId};
 use crate::incident::{Job, JournalOp, Journals, Link};
 use crate::ledger::{CARD_US, Hist, HistSnap};
+use crate::mp4::write::Parts;
 use crate::pipeline::{AUDIO_SLOT, Slowest, slot};
 use crate::storage::LoopOutcome;
 
@@ -55,6 +62,12 @@ pub const WRITER_BYTES: u64 = 12 << 20;
 
 /// An op at least this long counts as slow (status, the pipeline report).
 pub const SLOW_OP_MS: f64 = 150.0;
+
+/// Most buffers one `writev` is given. A 4K fragment at 30 fps with audio is 47 (the head, 30
+/// samples, 16 audio frames) and goes in one call; 1080p60 with audio is 77 and takes two.
+/// The kernel's own limit is 1024 (`IOV_MAX`); 64 keeps the list on the stack (512 B on the
+/// camera).
+pub const WRITEV_BUFFERS: usize = 64;
 
 /// A closure run on the writer, in order.
 pub type Task = Box<dyn FnOnce(&mut Worker) + Send>;
@@ -80,8 +93,9 @@ pub enum Op {
         id: u64,
         /// Stream.
         stream: StreamId,
-        /// `moof`+`mdat`, shared with the fragment's hasher job if the clip is flagged.
-        bytes: Arc<Vec<u8>>,
+        /// `moof`+`mdat` in the buffers they were collected in, shared with the fragment's
+        /// hasher job if the clip is flagged.
+        bytes: Arc<Parts>,
         /// Offset it goes to (the file's length before it).
         offset: u64,
         /// `fdatasync` after it.
@@ -328,7 +342,76 @@ pub struct IoStats {
     write: Hist,
     /// Each `fdatasync`.
     sync: Hist,
+    /// The `writev` calls of the fragments written (one lock a fragment, so a status reads
+    /// figures that belong together).
+    writev: Mutex<Writev>,
     frames: [FrameCounters; AUDIO_SLOT],
+}
+
+/// [`Io::writev`]: how the fragments written so far went to the kernel
+/// (`pipeline.writer.writev` with the detail).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Writev {
+    /// Fragments written.
+    pub fragments: u64,
+    /// `writev` calls they took: one a fragment, one more for every [`WRITEV_BUFFERS`]
+    /// buffers past the first, and one more for every call cut short.
+    pub calls: u64,
+    /// Buffers handed over: a fragment's head, its video samples and its audio frames.
+    pub buffers: u64,
+    /// Most buffers in one fragment.
+    pub max_buffers: u64,
+    /// Calls that took only part of what they were given; the rest went with the next call.
+    pub short: u64,
+}
+
+/// What one fragment's [`write_parts`] took.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Vectored {
+    calls: u32,
+    buffers: u32,
+    short: u32,
+}
+
+/// Writes `parts` to `w` in order with vectored writes of at most [`WRITEV_BUFFERS`] buffers
+/// each, so a fragment of more buffers than that takes several calls. A call that takes only
+/// part of its buffers (a short write: the kernel may return one at any byte) is followed by
+/// one for the rest of them, from the byte it stopped at, before the next buffers are taken;
+/// an interrupted call is made again. Empty buffers are left out, so a call that returns 0
+/// took nothing of at least one byte: an error, as in `write_all`.
+fn write_parts<'a, W: Write + ?Sized>(
+    w: &mut W,
+    parts: impl IntoIterator<Item = &'a [u8]>,
+) -> io::Result<Vectored> {
+    let mut parts = parts.into_iter().filter(|p| !p.is_empty());
+    let mut done = Vectored::default();
+    let mut batch = [IoSlice::new(&[]); WRITEV_BUFFERS];
+    loop {
+        let mut n = 0;
+        for p in parts.by_ref().take(WRITEV_BUFFERS) {
+            batch[n] = IoSlice::new(p);
+            n += 1;
+        }
+        if n == 0 {
+            return Ok(done);
+        }
+        done.buffers += n as u32;
+        let mut left = &mut batch[..n];
+        while !left.is_empty() {
+            match w.write_vectored(left) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(taken) => {
+                    done.calls += 1;
+                    IoSlice::advance_slices(&mut left, taken);
+                    if !left.is_empty() {
+                        done.short += 1;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
 }
 
 impl Default for IoStats {
@@ -344,6 +427,7 @@ impl Default for IoStats {
             slow: Mutex::default(),
             write: Hist::new(CARD_US),
             sync: Hist::new(CARD_US),
+            writev: Mutex::default(),
             frames: Default::default(),
         }
     }
@@ -355,6 +439,16 @@ impl IoStats {
         if let Some((slot, n)) = m.frames {
             self.frames[slot].submitted.fetch_add(n, Ordering::Relaxed);
         }
+    }
+
+    /// A fragment went to the kernel.
+    fn vectored(&self, v: Vectored) {
+        let mut w = self.writev.lock().expect("writer stats");
+        w.fragments += 1;
+        w.calls += u64::from(v.calls);
+        w.buffers += u64::from(v.buffers);
+        w.max_buffers = w.max_buffers.max(u64::from(v.buffers));
+        w.short += u64::from(v.short);
     }
 
     /// An op that was handed over never ran (the writer stopped).
@@ -444,6 +538,7 @@ pub struct Worker {
     /// Time the current op spent appending journal lines, milliseconds.
     journal_ms: f64,
     events: mpsc::Sender<Event>,
+    stats: Arc<IoStats>,
     /// The GPS log being written.
     pub gps: Option<crate::gps::GpsLog>,
 }
@@ -532,16 +627,17 @@ impl Worker {
         }
     }
 
-    /// Appends one fragment, syncs it if asked, and then appends the journal lines that the
-    /// sync made due.
-    fn write(&mut self, id: u64, bytes: &[u8], offset: u64, sync: bool) -> io::Result<WriteStat> {
+    /// Appends one fragment from the buffers it came in, syncs it if asked, and then appends
+    /// the journal lines that the sync made due.
+    fn write(&mut self, id: u64, bytes: &Parts, offset: u64, sync: bool) -> io::Result<WriteStat> {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let t = Instant::now();
         let f = self
             .files
             .get_mut(&id)
             .ok_or_else(|| io::Error::other("file not open"))?;
-        f.file.write_all(bytes)?;
+        let vectored = write_parts(&mut f.file, bytes.iter())?;
+        self.stats.vectored(vectored);
         crate::sys::start_writeback(&f.file, offset, bytes.len() as u64);
         let end = offset + bytes.len() as u64;
         f.end = end;
@@ -811,7 +907,7 @@ pub struct WorkerEnv {
 }
 
 impl WorkerEnv {
-    fn worker(self, events: mpsc::Sender<Event>) -> Worker {
+    fn worker(self, events: mpsc::Sender<Event>, stats: Arc<IoStats>) -> Worker {
         Worker {
             files: HashMap::new(),
             failed: HashSet::new(),
@@ -820,6 +916,7 @@ impl WorkerEnv {
             hasher: self.hasher,
             journal_ms: 0.0,
             events,
+            stats,
             gps: None,
         }
     }
@@ -829,9 +926,10 @@ impl Io {
     /// Ops run at once in the caller's thread.
     pub fn direct(env: WorkerEnv) -> (Self, mpsc::Receiver<Event>) {
         let (etx, erx) = mpsc::channel();
+        let stats: Arc<IoStats> = Arc::default();
         let io = Self {
-            mode: Mode::Direct(Arc::new(Mutex::new(env.worker(etx)))),
-            stats: Arc::default(),
+            mode: Mode::Direct(Arc::new(Mutex::new(env.worker(etx, stats.clone())))),
+            stats,
         };
         (io, erx)
     }
@@ -843,7 +941,7 @@ impl Io {
         let (tx, rx) = mpsc::channel::<Op>();
         let stats: Arc<IoStats> = Arc::default();
         let st = stats.clone();
-        let mut w = env.worker(etx);
+        let mut w = env.worker(etx, stats.clone());
         std::thread::Builder::new()
             .name("card-writer".into())
             .spawn(move || {
@@ -918,13 +1016,26 @@ impl Io {
         (self.stats.write.snapshot(), self.stats.sync.snapshot())
     }
 
+    /// How the fragments written so far went to the kernel: `writev` calls and buffers.
+    pub fn writev(&self) -> Writev {
+        *self.stats.writev.lock().expect("writer stats")
+    }
+
     /// JSON for status: `write` and `sync` (count, mean, shortest, longest, the bounds the
-    /// 95 % and 99 % quantiles stay under); with `detail` also their counts per bucket and
-    /// `slowest_by_kind`.
+    /// 95 % and 99 % quantiles stay under); with `detail` also their counts per bucket,
+    /// `slowest_by_kind` and `writev` ([`Writev`]).
     pub fn timing_json(&self, detail: bool) -> Value {
         let (write, sync) = self.write_sync();
         let mut v = json!({"write": write.json(detail), "sync": sync.json(detail)});
         if detail {
+            let w = self.writev();
+            v["writev"] = json!({
+                "fragments": w.fragments,
+                "calls": w.calls,
+                "buffers": w.buffers,
+                "max_buffers": w.max_buffers,
+                "short": w.short,
+            });
             let kinds: serde_json::Map<String, Value> = Kind::ALL
                 .iter()
                 .zip(self.slowest_by_kind())
@@ -1076,7 +1187,7 @@ mod tests {
             io.submit(Op::Write {
                 id,
                 stream: s,
-                bytes: Arc::new(vec![k as u8; 10]),
+                bytes: Arc::new(vec![k as u8; 10].into()),
                 offset: 4 + k * 10,
                 sync: k == 2,
                 end_us: Some(k),
@@ -1098,7 +1209,7 @@ mod tests {
         io.submit(Op::Write {
             id: bad,
             stream: s,
-            bytes: Arc::new(vec![1]),
+            bytes: Arc::new(vec![1].into()),
             offset: 0,
             sync: false,
             end_us: None,
@@ -1186,7 +1297,7 @@ mod tests {
             io.submit(Op::Write {
                 id,
                 stream: s,
-                bytes: Arc::new(vec![k as u8; 10]),
+                bytes: Arc::new(vec![k as u8; 10].into()),
                 offset: 4 + k * 10,
                 sync: false,
                 end_us: Some(k),
@@ -1227,6 +1338,265 @@ mod tests {
         assert_eq!(std::fs::read(&abs).unwrap().len(), 34);
         let st = stall.status();
         assert_eq!((&st["stalls"], &st["pending_ms"]), (&1.into(), &0.into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that takes of each vectored write what a rule says, as the kernel may, and
+    /// checks what it is offered: never more than [`WRITEV_BUFFERS`] buffers, never an empty
+    /// one, never nothing.
+    struct Choppy<F> {
+        out: Vec<u8>,
+        rule: F,
+        /// Per call that took something: buffers offered, bytes offered, bytes taken.
+        calls: Vec<(usize, usize, usize)>,
+    }
+
+    impl<F: FnMut(&[IoSlice<'_>]) -> io::Result<usize>> Choppy<F> {
+        fn new(rule: F) -> Self {
+            Self {
+                out: Vec::new(),
+                rule,
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl<F: FnMut(&[IoSlice<'_>]) -> io::Result<usize>> Write for Choppy<F> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.write_vectored(&[IoSlice::new(buf)])
+        }
+
+        fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+            assert!(!bufs.is_empty() && bufs.len() <= WRITEV_BUFFERS);
+            assert!(bufs.iter().all(|b| !b.is_empty()), "an empty buffer");
+            let offered: usize = bufs.iter().map(|b| b.len()).sum();
+            let taken = (self.rule)(bufs)?.min(offered);
+            let mut left = taken;
+            for b in bufs {
+                let k = left.min(b.len());
+                self.out.extend_from_slice(&b[..k]);
+                left -= k;
+            }
+            if taken > 0 {
+                self.calls.push((bufs.len(), offered, taken));
+            }
+            Ok(taken)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// `n` buffers of 0 to 9 bytes behind a 5-byte head, every byte different from the one
+    /// before it in the file.
+    fn buffers(n: usize) -> Vec<Vec<u8>> {
+        let mut next = 0u8;
+        let mut fill = |len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    next = next.wrapping_add(1);
+                    next
+                })
+                .collect()
+        };
+        let mut all = vec![fill(5)];
+        all.extend((0..n).map(|i| fill((i * 7 + 3) % 10)));
+        all
+    }
+
+    /// The plan's writer test, with the verifier's two cases: a fragment of more buffers than
+    /// one `writev` takes goes in batches, and a file that cuts writes short at every buffer
+    /// boundary, a byte either side of one, and anywhere else still ends up with the same
+    /// bytes in the same order.
+    #[test]
+    fn short_writes_at_every_boundary_and_batches_past_64_buffers_leave_the_same_bytes() {
+        type Rule = Box<dyn FnMut(&[IoSlice<'_>]) -> io::Result<usize>>;
+        let offered = |b: &[IoSlice<'_>]| b.iter().map(|x| x.len()).sum::<usize>();
+        // Fragments of the camera's shapes and around the batch size: 47 buffers is 4K at
+        // 30 fps with audio, 77 is 1080p60 with audio.
+        for n in [0usize, 1, 46, 62, 63, 64, 65, 76, 127, 128, 129, 300] {
+            let bufs = buffers(n);
+            let want: Vec<u8> = bufs.concat();
+            let filled = bufs.iter().filter(|b| !b.is_empty()).count();
+            let mut rules: Vec<(String, Rule)> = vec![
+                ("everything".into(), Box::new(move |b| Ok(offered(b)))),
+                // Stops at every buffer boundary.
+                ("the first buffer".into(), Box::new(|b| Ok(b[0].len()))),
+                // A byte before a boundary, and a byte past one.
+                (
+                    "a byte short of the first buffer".into(),
+                    Box::new(|b| Ok(b[0].len().saturating_sub(1).max(1))),
+                ),
+                (
+                    "a byte into the second buffer".into(),
+                    Box::new(|b| Ok(b[0].len() + 1)),
+                ),
+                (
+                    "all but the last byte".into(),
+                    Box::new(move |b| Ok((offered(b) - 1).max(1))),
+                ),
+            ];
+            for most in [1usize, 2, 3, 7, 10, 64, 200] {
+                rules.push((
+                    format!("at most {most} bytes"),
+                    Box::new(move |b| Ok(most.min(offered(b)))),
+                ));
+            }
+            let mut x = 0x2545_f491_4f6c_dd1du64 + n as u64;
+            rules.push((
+                "any number of bytes".into(),
+                Box::new(move |b| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    Ok(1 + (x % offered(b) as u64) as usize)
+                }),
+            ));
+            // Every other call is interrupted and made again.
+            let mut odd = false;
+            rules.push((
+                "interrupted every other call".into(),
+                Box::new(move |b| {
+                    odd = !odd;
+                    if odd {
+                        Err(io::ErrorKind::Interrupted.into())
+                    } else {
+                        Ok(b[0].len())
+                    }
+                }),
+            ));
+            for (name, rule) in rules {
+                let mut file = Choppy::new(rule);
+                let done = write_parts(&mut file, bufs.iter().map(Vec::as_slice))
+                    .unwrap_or_else(|e| panic!("{n} buffers, {name}: {e}"));
+                assert!(file.out == want, "{n} buffers, {name}: the bytes differ");
+                assert_eq!(done.buffers as usize, filled, "{n} buffers, {name}");
+                assert_eq!(done.calls as usize, file.calls.len(), "{n} buffers, {name}");
+                let short = file.calls.iter().filter(|c| c.2 < c.1).count();
+                assert_eq!(done.short as usize, short, "{n} buffers, {name}");
+                if name == "everything" {
+                    // One call for every 64 buffers, none cut short.
+                    assert_eq!(file.calls.len(), filled.div_ceil(WRITEV_BUFFERS), "{n}");
+                    assert_eq!(short, 0, "{n} buffers");
+                    let full = file.calls.iter().rev().skip(1);
+                    assert!(full.clone().all(|c| c.0 == WRITEV_BUFFERS), "{n} buffers");
+                }
+            }
+        }
+    }
+
+    /// A card that takes no more (a write that returns 0) or fails part-way ends the fragment
+    /// with the error, as `write_all` did; what it took before stays in the file, in order.
+    #[test]
+    fn a_write_that_takes_nothing_or_fails_part_way_is_an_error() {
+        let bufs = buffers(100);
+        let want: Vec<u8> = bufs.concat();
+        let mut left = 3;
+        let mut full = Choppy::new(|b: &[IoSlice<'_>]| {
+            left -= 1;
+            Ok(if left >= 0 { b[0].len() } else { 0 })
+        });
+        let e = write_parts(&mut full, bufs.iter().map(Vec::as_slice)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WriteZero);
+        assert!(!full.out.is_empty() && want.starts_with(&full.out));
+        let mut calls = 0;
+        let mut broken = Choppy::new(|b: &[IoSlice<'_>]| {
+            calls += 1;
+            if calls > 70 {
+                return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+            }
+            Ok(b[0].len() + 1)
+        });
+        let e = write_parts(&mut broken, bufs.iter().map(Vec::as_slice)).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ENOSPC));
+        assert!(broken.out.len() > 70 && want.starts_with(&broken.out));
+        // Nothing to write is no call at all.
+        let mut none = Choppy::new(|_: &[IoSlice<'_>]| panic!("called"));
+        let empty: [&[u8]; 3] = [&[], &[], &[]];
+        assert_eq!(write_parts(&mut none, empty).unwrap(), Vectored::default());
+    }
+
+    /// Through the writer thread: a fragment in 150 buffers reaches the file whole and in
+    /// order, in three `writev` calls, and the counters say so.
+    #[test]
+    fn a_fragment_of_many_buffers_is_written_in_batches() {
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-parts-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (io, ev) = Io::thread(WorkerEnv::default()).unwrap();
+        let s = StreamId::FRONT_MAIN;
+        let id = io.next_id();
+        let abs = dir.join("a.mp4");
+        io.submit(Op::Create {
+            id,
+            stream: s,
+            abs: abs.clone(),
+            rel: "a.mp4".into(),
+            init: b"init".to_vec(),
+        })
+        .unwrap();
+        let mut bufs = buffers(149);
+        let want: Vec<u8> = bufs.concat();
+        let filled = bufs.iter().filter(|b| !b.is_empty()).count();
+        let head = bufs.remove(0);
+        let parts = Parts::new(head, bufs);
+        assert_eq!(parts.len(), want.len());
+        let op = Op::Write {
+            id,
+            stream: s,
+            bytes: Arc::new(parts),
+            offset: 4,
+            sync: true,
+            end_us: None,
+            frames: 60,
+        };
+        // What counts against the writer's budget is every buffer's bytes.
+        assert_eq!(op.bytes(), want.len() as u64);
+        io.submit(op).unwrap();
+        io.submit(Op::Write {
+            id,
+            stream: s,
+            bytes: Arc::new(b"tail".to_vec().into()),
+            offset: 4 + want.len() as u64,
+            sync: false,
+            end_us: None,
+            frames: 1,
+        })
+        .unwrap();
+        io.submit(Op::Close { id, stream: s }).unwrap();
+        io.barrier();
+        assert_eq!(io.queued_bytes(), 0);
+        let file = std::fs::read(&abs).unwrap();
+        assert_eq!(&file[..4], b"init");
+        assert!(file[4..4 + want.len()] == want[..], "the fragment differs");
+        assert_eq!(&file[4 + want.len()..], b"tail");
+        let w = io.writev();
+        assert_eq!(
+            w,
+            Writev {
+                fragments: 2,
+                calls: filled.div_ceil(WRITEV_BUFFERS) as u64 + 1,
+                buffers: filled as u64 + 1,
+                max_buffers: filled as u64,
+                short: 0,
+            }
+        );
+        assert!(filled > 2 * WRITEV_BUFFERS, "{filled} buffers");
+        let j = io.timing_json(true);
+        assert_eq!(j["writev"]["calls"], w.calls);
+        assert_eq!(j["writev"]["max_buffers"], w.max_buffers);
+        assert!(io.timing_json(false).get("writev").is_none());
+        let stats: Vec<usize> = ev
+            .try_iter()
+            .filter_map(|e| match e {
+                Event::Written { stat, .. } => Some(stat.bytes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stats, vec![want.len(), 4]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

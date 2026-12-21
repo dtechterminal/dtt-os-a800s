@@ -31,6 +31,7 @@ use recorderd::incident::{
     FragmentBytes, HELD_BYTES, Hasher, HasherConfig, Job, JournalHeader, JournalOp, SLICE_BYTES,
     link,
 };
+use recorderd::mp4::write::Parts;
 use recorderd::runner::{Hook, SimOptions, queue, run_merged};
 use recorderd::writer::{Io, Op, WorkerEnv};
 use serde_json::Value;
@@ -100,7 +101,7 @@ impl Rig {
     /// journal, the job and the init segment as fragment 0. Returns the writer's file id.
     fn open_clip(&self, p: &Paths, name: &str, job: u64, init: Vec<u8>) -> u64 {
         let id = self.io.next_id();
-        let first = Arc::new(init.clone());
+        let first = Arc::new(Parts::from(init.clone()));
         self.io
             .submit(Op::Create {
                 id,
@@ -137,7 +138,7 @@ impl Rig {
 
     /// One fragment: its write, and behind it the hasher job with the same bytes.
     fn fragment(&self, clip: u64, job: u64, i: u64, offset: u64, bytes: Vec<u8>, sync: bool) {
-        let bytes = Arc::new(bytes);
+        let bytes = Arc::new(Parts::from(bytes));
         self.io
             .submit(Op::Write {
                 id: clip,

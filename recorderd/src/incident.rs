@@ -54,6 +54,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::hal::{CardStep, Clock, Storage};
+use crate::mp4::write::Parts;
 use crate::timefmt::rfc3339_us;
 use crate::writer::{Io, Op};
 
@@ -239,17 +240,18 @@ pub struct LiveHash {
     pub header: JournalHeader,
 }
 
-/// A fragment's bytes on their way to the hasher: the bytes of the write, shared, not copied.
-/// They count against the hasher's budget from the moment the card writer passes them on
-/// ([`Link::forward`]) until the hasher has hashed them.
+/// A fragment's bytes on their way to the hasher: the buffers of the write, shared, not
+/// copied ([`Parts`]: the head, then every sample, hashed in that order, which is the order
+/// they have in the file). They count against the hasher's budget from the moment the card
+/// writer passes them on ([`Link::forward`]) until the hasher has hashed them.
 pub struct FragmentBytes {
-    data: Arc<Vec<u8>>,
+    data: Arc<Parts>,
     hold: Option<Hold>,
 }
 
 impl FragmentBytes {
-    /// The bytes of a write.
-    pub fn new(data: Arc<Vec<u8>>) -> Self {
+    /// The buffers of a write.
+    pub fn new(data: Arc<Parts>) -> Self {
         Self { data, hold: None }
     }
 }
@@ -1097,7 +1099,8 @@ impl HasherThread {
             let stats = &self.shared.stats;
             let level = st.whole_to == offset;
             let mut h = Sha256::new();
-            for c in b.data.chunks(CHUNK) {
+            // In file order: the buffers as the write handed them to the kernel.
+            for c in b.data.iter().flat_map(|part| part.chunks(CHUNK)) {
                 h.update(c);
                 if level {
                     st.whole.update(c);

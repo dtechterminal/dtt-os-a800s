@@ -211,6 +211,78 @@ impl Slowest {
     }
 }
 
+/// What the plan allows one step of the engine, milliseconds ([`StepTimes::over_20_ms`]).
+pub const STEP_BUDGET_MS: f64 = 20.0;
+
+/// One named step of the engine: how often it ran and how long it took.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StepTimes {
+    /// Times it ran.
+    pub n: u64,
+    /// All of them together, milliseconds.
+    pub total_ms: f64,
+    /// The longest, milliseconds.
+    pub max_ms: f64,
+    /// How many took 5 ms or more.
+    pub over_5_ms: u64,
+    /// How many took [`STEP_BUDGET_MS`] or more.
+    pub over_20_ms: u64,
+}
+
+/// The engine's named steps since the start (`pipeline.engine.steps`, with the detail).
+/// [`Slowest`] names one step, the one in the slowest input; this keeps every step's own
+/// longest run, so a step can be held to a budget whatever else took longer.
+#[derive(Debug, Default)]
+pub struct Steps(Vec<(&'static str, StepTimes)>);
+
+impl Steps {
+    /// One run of the step `name`. There are about ten names, so the list is searched.
+    pub fn note(&mut self, name: &'static str, ms: f64) {
+        let i = match self.0.iter().position(|(n, _)| *n == name) {
+            Some(i) => i,
+            None => {
+                self.0.push((name, StepTimes::default()));
+                self.0.len() - 1
+            }
+        };
+        let s = &mut self.0[i].1;
+        s.n += 1;
+        s.total_ms += ms;
+        s.max_ms = s.max_ms.max(ms);
+        s.over_5_ms += u64::from(ms >= 5.0);
+        s.over_20_ms += u64::from(ms >= STEP_BUDGET_MS);
+    }
+
+    /// A step's times (all zero if it never ran).
+    pub fn get(&self, name: &str) -> StepTimes {
+        self.0
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or_else(StepTimes::default, |(_, s)| *s)
+    }
+
+    /// JSON for status: per step `n`, `mean_ms`, `max_ms`, `over_5_ms` and `over_20_ms`
+    /// (a space in a step's name is `_` here).
+    pub fn json(&self) -> Value {
+        let round = |ms: f64| (ms * 1000.0).round() / 1000.0;
+        let steps: serde_json::Map<String, Value> = self
+            .0
+            .iter()
+            .map(|(name, s)| {
+                let v = json!({
+                    "n": s.n,
+                    "mean_ms": round(s.total_ms / s.n.max(1) as f64),
+                    "max_ms": round(s.max_ms),
+                    "over_5_ms": s.over_5_ms,
+                    "over_20_ms": s.over_20_ms,
+                });
+                (name.replace(' ', "_"), v)
+            })
+            .collect();
+        Value::Object(steps)
+    }
+}
+
 /// Frames a closed clip got against what its duration implies.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrameCount {
@@ -311,6 +383,26 @@ pub fn delta(a: &[(u64, u64); SLOTS], b: &[(u64, u64); SLOTS]) -> [(u64, u64); S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_step_keeps_its_own_times() {
+        let mut s = Steps::default();
+        for ms in [0.2, 4.999, 5.0, 31.5] {
+            s.note("fragment", ms);
+        }
+        s.note("activity log", 20.0);
+        let f = s.get("fragment");
+        assert_eq!((f.n, f.max_ms, f.over_5_ms, f.over_20_ms), (4, 31.5, 2, 1));
+        assert!((f.total_ms - 41.699).abs() < 1e-9);
+        assert_eq!(s.get("cut"), StepTimes::default());
+        let j = s.json();
+        assert_eq!(
+            j["fragment"],
+            json!({"n": 4, "mean_ms": 10.425, "max_ms": 31.5, "over_5_ms": 2, "over_20_ms": 1})
+        );
+        assert_eq!(j["activity_log"]["over_20_ms"], 1);
+        assert_eq!(j.as_object().unwrap().len(), 2);
+    }
 
     #[test]
     fn a_gop_is_kept_as_a_prefix() {
