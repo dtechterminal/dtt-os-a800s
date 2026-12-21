@@ -626,7 +626,9 @@ to a camera with `speedcams` (A46): both fetch only when the phone has no list o
 20 h old, and not while backing off, so a fresh install has a list within minutes instead of after
 the periodic job's first period (about 18 h). `attribution.json` is asked for with `If-None-Match`; a 304 ends the check (one small
 request a day). Only when it changed are the layer files asked for, also conditionally; new
-copies land in `.part` files and replace the phone's copies only when the whole list was built.
+copies land in `.part` files and replace the phone's copies only when the whole list was built. A
+download stops at 4 MB (`attribution.json`) or 32 MB (a layer), and a list over the camera's 2 MB
+limit is refused before it replaces the good one.
 A failure keeps the old list and backs off 1 h, 2 h, … up to a day (or the server's
 `Retry-After`, up to a week). *Check now* runs at most once a minute. User-Agent
 `DTT-A800S-app/<version>`, nothing else about the phone.
