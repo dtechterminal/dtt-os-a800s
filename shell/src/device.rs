@@ -807,8 +807,23 @@ fn now(start: Instant) -> Now {
 const ZONE_POLL: Duration = Duration::from_secs(2);
 
 /// The zone file's offset (seconds east of UTC, within ±14 h), if there is a valid one.
+///
+/// The directory is camweb's and the shell runs as root: a FIFO, a device or a link planted
+/// there must not stop the screen or feed it without end, so only a regular file is read, and
+/// at most 32 bytes of it.
 pub fn read_zone(path: &std::path::Path) -> Option<i64> {
-    parse_zone(&std::fs::read_to_string(path).ok()?)
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    f.take(32).read_to_string(&mut text).ok()?;
+    parse_zone(&text)
 }
 
 /// The zone file's text as an offset (dtt-core's `clock::parse_offset`, which the shell does not
@@ -1093,6 +1108,31 @@ mod tests {
         }
         let (once, twice) = px.get();
         assert!(once * 10 <= twice * 6, "{once} px of {twice}");
+    }
+
+    #[test]
+    fn the_zone_file_is_a_small_regular_file_or_nothing() {
+        let dir = std::env::temp_dir().join(format!("shell-zone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("utc_offset_s");
+        assert_eq!(read_zone(&p), None);
+        std::fs::write(&p, "19800\n").unwrap();
+        assert_eq!(read_zone(&p), Some(19_800));
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        assert_eq!(read_zone(&link), None, "a link");
+        std::fs::write(&p, format!("19800{}1", " ".repeat(64 * 1024))).unwrap();
+        assert_eq!(read_zone(&p), Some(19_800), "the rest is not read");
+        // A FIFO nobody writes to: the open must not wait for a writer.
+        let fifo = dir.join("fifo");
+        let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_zone(&fifo)));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
