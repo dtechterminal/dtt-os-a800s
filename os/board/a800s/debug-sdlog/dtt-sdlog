@@ -128,6 +128,43 @@ sizes() {
 	done
 }
 
+# The services' stream is emptied once it is past SVC_KEEP bytes, and only when
+# all of it is on the card. The sizes were read before the pass copied the
+# other streams, and the copy takes its time: what the services wrote meanwhile
+# used to be cut off with the rest and was in no log. So the size is read again
+# ($src and $off are drain's): what came since is copied, up to three times,
+# and the stream is emptied when a read finds nothing new. One instant is left,
+# between that read and the emptying: a line written then is lost.
+#
+# A stream that is written during every one of those copies is left to grow and
+# tried again at the next pass. It lives in RAM, so past SVC_MOST bytes it is
+# emptied all the same, and our own stream says so.
+SVC_KEEP=262144
+SVC_MOST=1048576
+cut_svc() {
+	tries=3
+	while :; do
+		sizes
+		size=$size_svc
+		[ "$size" -eq "$off" ] && break
+		if [ "$size" -lt "$off" ]; then
+			# Emptied by somebody else: all of it is new.
+			off=0
+			return 0
+		fi
+		if [ "$tries" -eq 0 ]; then
+			[ "$size" -gt "$SVC_MOST" ] || return 0
+			echo "dtt-sdlog: svc.out emptied at $size bytes while it was being written: its last $((size - off)) bytes or more are not in this log" >> "$STATE/log.out"
+			break
+		fi
+		tries=$((tries - 1))
+		tail -c +$((off + 1)) "$src" | head -c $((size - off)) | stamp svc || return 1
+		off=$size
+	done
+	: > "$src"
+	off=0
+}
+
 # New bytes of a RAM stream ($STATE/<name>.out, its size from `sizes`) to the
 # card. Sets `wrote` when it appended; fails only when the card write failed.
 drain() {
@@ -138,13 +175,17 @@ drain() {
 	tail -c +$((off + 1)) "$src" | head -c $((size - off)) | stamp "$2" || return 1
 	wrote=1
 	off=$size
-	# Keep RAM small: our own stream is ours alone; the services' stream is
-	# truncated now and then (a line written in that instant can be lost).
-	if [ "$1" = log ] || { [ "$1" = svc ] && [ "$off" -gt 262144 ]; }; then
+	rc=0
+	# Keep RAM small: our own stream is ours alone and emptied once copied; the
+	# services' stream now and then (cut_svc).
+	if [ "$1" = log ]; then
 		: > "$src"
 		off=0
+	elif [ "$1" = svc ] && [ "$off" -gt "$SVC_KEEP" ]; then
+		cut_svc || rc=1
 	fi
 	eval "off_$1=\$off"
+	return $rc
 }
 
 # One pass: what the streams gained goes to the card, and the log file is

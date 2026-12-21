@@ -36,7 +36,42 @@ impl Rig {
             "ls",
             "echo ls >> \"$CALLS/ls\"\nPATH=$REAL_PATH exec ls \"$@\"\n",
         );
+        // `head`: a service that writes while the daemon copies. While the file `late`
+        // exists, every copy (each runs one `head`) is preceded by one more line in
+        // svc.out, numbered and noted in `appended`; `late` holds how many are left
+        // (`always`: no end).
+        rig.stub(
+            "head",
+            "if [ -f \"$CALLS/late\" ]; then\n\
+             \tread -r left < \"$CALLS/late\"\n\
+             \tn=$(($(wc -l < \"$CALLS/appended\" 2>/dev/null || echo 0) + 1))\n\
+             \techo \"written during copy $n\" >> \"$CALLS/appended\"\n\
+             \techo \"written during copy $n\" >> \"$STATE/svc.out\"\n\
+             \tcase $left in\n\
+             \talways) ;;\n\
+             \t1) rm -f \"$CALLS/late\" ;;\n\
+             \t*) echo $((left - 1)) > \"$CALLS/late\" ;;\n\
+             \tesac\n\
+             fi\n\
+             PATH=$REAL_PATH exec head \"$@\"\n",
+        );
         rig
+    }
+
+    /// From now on a service writes a line during each of the next `n` copies (`always`:
+    /// during every copy until [`Rig::rest`]).
+    fn write_during_copies(&self, n: &str) {
+        std::fs::write(self.dir.path().join("late"), format!("{n}\n")).unwrap();
+    }
+
+    /// Shell for: the service stops writing.
+    fn rest(&self) -> String {
+        format!("rm -f '{}'\n", self.dir.path().join("late").display())
+    }
+
+    /// The lines the service wrote during copies, in order.
+    fn written_during_copies(&self) -> Vec<String> {
+        self.calls("appended")
     }
 
     fn stub(&self, name: &str, body: &str) {
@@ -198,5 +233,113 @@ fn the_services_stream_is_cut_back_after_256_kib() {
     assert_eq!(
         std::fs::read_to_string(st.join("svc.out")).unwrap(),
         "after the cut\n"
+    );
+}
+
+/// The lines of the card log that came from the services, without their stamp.
+fn svc_lines(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter_map(|l| l.strip_prefix("[    12.34 svc] "))
+        .collect()
+}
+
+/// The sizes are read once at the start of a pass, and the copy takes its time. What a
+/// service wrote in between used to be cut off with the rest when the stream was emptied
+/// after its copy: it was never in the log. Now the size is read again before the stream is
+/// emptied and what came since is copied first.
+#[test]
+fn what_the_services_write_during_the_copy_is_not_cut_off_with_the_stream() {
+    let r = Rig::new();
+    let st = r.state();
+    let line = "x".repeat(1023);
+    let big: String = (0..300).map(|_| format!("{line}\n")).collect();
+    std::fs::write(st.join("svc.out"), &big).unwrap();
+    r.write_during_copies("1");
+    r.sh(&format!(
+        "copy_pass\n{}copy_pass\n",
+        append(&st.join("svc.out"), "after the cut\n")
+    ));
+    let log = std::fs::read_to_string(r.log()).unwrap();
+    let svc = svc_lines(&log);
+    assert_eq!(
+        svc.len(),
+        302,
+        "300 lines, the one written meanwhile, one after"
+    );
+    assert_eq!(svc[300..], ["written during copy 1", "after the cut"]);
+    // Emptied in the first pass, once all of it was on the card.
+    assert_eq!(
+        std::fs::read_to_string(st.join("svc.out")).unwrap(),
+        "after the cut\n"
+    );
+    // The first pass: its `ls`, one that found the new line, one that found nothing new.
+    assert_eq!(r.calls("ls").len(), 3 + 1);
+}
+
+/// A stream that is written during every copy is not emptied while that goes on: it is left
+/// for the next pass, and no line is lost or copied twice. Once the services rest, it is
+/// emptied.
+#[test]
+fn a_stream_that_is_written_all_the_time_is_emptied_when_it_rests() {
+    let r = Rig::new();
+    let st = r.state();
+    let line = "x".repeat(1023);
+    let big: String = (0..300).map(|_| format!("{line}\n")).collect();
+    std::fs::write(st.join("svc.out"), &big).unwrap();
+    r.write_during_copies("always");
+    let out = r.sh(&format!(
+        "copy_pass; echo rc=$?; wc -c < '{svc}'\ncopy_pass; echo rc=$?\n{rest}copy_pass; echo rc=$?; wc -c < '{svc}'\n",
+        svc = st.join("svc.out").display(),
+        rest = r.rest()
+    ));
+    let out: Vec<&str> = out.lines().map(str::trim).collect();
+    assert_eq!(out.len(), 5, "{out:?}");
+    assert_eq!((out[0], out[2], out[3]), ("rc=0", "rc=0", "rc=0"));
+    assert!(
+        out[1].parse::<u64>().unwrap() > 300 * 1024,
+        "emptied while it was written: {out:?}"
+    );
+    assert_eq!(out[4], "0", "not emptied once it rested: {out:?}");
+    let wrote = r.written_during_copies();
+    assert!(wrote.len() >= 6, "{wrote:?}");
+    let log = std::fs::read_to_string(r.log()).unwrap();
+    let svc = svc_lines(&log);
+    assert_eq!(svc.len(), 300 + wrote.len());
+    assert_eq!(svc[300..], wrote[..], "every line once, in order");
+}
+
+/// The stream lives in RAM: one that is written all the time is emptied all the same once
+/// it is past 1 MiB, and the log says so.
+#[test]
+fn a_stream_written_all_the_time_is_emptied_past_1_mib_and_the_log_says_so() {
+    let r = Rig::new();
+    let st = r.state();
+    let line = "x".repeat(1023);
+    let big: String = (0..1100).map(|_| format!("{line}\n")).collect();
+    std::fs::write(st.join("svc.out"), &big).unwrap();
+    r.write_during_copies("always");
+    let out = r.sh(&format!(
+        "copy_pass; echo rc=$?; wc -c < '{svc}'\n{rest}copy_pass; echo rc=$?\n",
+        svc = st.join("svc.out").display(),
+        rest = r.rest()
+    ));
+    let out: Vec<&str> = out.lines().map(str::trim).collect();
+    assert_eq!(out, ["rc=0", "0", "rc=0"]);
+    let log = std::fs::read_to_string(r.log()).unwrap();
+    let wrote = r.written_during_copies();
+    let svc = svc_lines(&log);
+    // Every line but the one written during the last copy, which the stream was emptied
+    // with: the log names the loss.
+    assert_eq!(svc.len(), 1100 + wrote.len() - 1);
+    assert_eq!(svc[1100..], wrote[..wrote.len() - 1]);
+    let note = log
+        .lines()
+        .find_map(|l| l.strip_prefix("[    12.34 log] dtt-sdlog: svc.out emptied "))
+        .unwrap_or_else(|| panic!("no note in the log: {}", &log[log.len() - 300..]));
+    let lost = wrote.last().unwrap().len() + 1;
+    assert!(
+        note.contains("while it was being written")
+            && note.contains(&format!("its last {lost} bytes or more")),
+        "{note}"
     );
 }
