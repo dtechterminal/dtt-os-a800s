@@ -63,7 +63,8 @@ impl Rig {
             powerd,
         };
         let end = Instant::now() + Duration::from_secs(5);
-        while !r.dir.join("perfd.sock").exists() {
+        // The file is there from `bind`, a moment before `listen`: connecting is what counts.
+        while UnixStream::connect(r.dir.join("perfd.sock")).is_err() {
             assert!(Instant::now() < end);
             std::thread::sleep(Duration::from_millis(10));
         }
