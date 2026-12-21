@@ -223,8 +223,9 @@ because the speaker is off).
 
 **Log.** One stderr line when a list, voice pack or setting is loaded, one per announcement
 (`say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (-20 dB)`, or `screen only
-(speaker off)`) and one per camera passed after an announcement (with its id), plus the first
-failure of each kind. Nothing goes to the activity log (`/data/activity.jsonl`): that is
+(speaker off)`) and one per camera passed after an announcement (its type and the closest
+distance; never its id or place in the list, which is public and would show the route in a
+problem report), plus the first failure of each kind. Nothing goes to the activity log (`/data/activity.jsonl`): that is
 recorderd's signed evidence log, and an alert is not evidence of anything recorded. Nothing goes
 to the card.
 
@@ -301,7 +302,7 @@ speedcamd: sim 26.5 s: say "speed_fixed ahead, in 350 m, limit 60" at 364 m, 100
 speedcamd: sim 32.5 s: say "200 m" at 205 m, 85 km/h, 1.7 s of speech: played (-33 dB)
 speedcamd: sim 37.0 s: say "100 m" at 111 m, 65 km/h, 1.8 s of speech: played (-33 dB)
 speedcamd: sim 42.5 s: say "10 m" at 18 m, 60 km/h, 0.8 s of speech: played (-33 dB)
-speedcamd: sim 44.5 s: passed camera #0 (closest 1 m)
+speedcamd: sim 44.5 s: passed a speed_fixed camera (closest 1 m)
 speedcamd: bench run done: 4 announcement(s) played
 ```
 

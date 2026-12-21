@@ -29,7 +29,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use dtt_core::speedcams::{self as sc, Settings, Stored, Types};
+use dtt_core::speedcams::{self as sc, Settings, Types};
 use perf::nmea::Assembler;
 use serde_json::{Value, json};
 
@@ -224,7 +224,6 @@ pub fn level_for(volume_min: bool, s: &Settings) -> Level {
 /// What the main loop holds.
 struct State {
     opts: Opts,
-    list: Option<(File, Stored)>,
     index: Index,
     list_key: Option<FileKey>,
     voice: Option<Voice>,
@@ -297,14 +296,15 @@ impl State {
         }
         self.list_key = k;
         self.engine.reset();
-        match k.map(|_| sc::open_store(&lp)) {
+        let read = |_| File::open(&lp).and_then(|f| sc::read_store(&mut io::BufReader::new(f)));
+        match k.map(read) {
             None => {
-                if self.list.take().is_some() {
+                if !self.index.is_empty() {
                     eprintln!("speedcamd: no list");
                 }
                 self.index = Index::default();
             }
-            Some(Ok((f, mut st))) => {
+            Some(Ok(mut st)) => {
                 eprintln!(
                     "speedcamd: list {} loaded: {} cameras {:?}",
                     st.summary.version,
@@ -314,11 +314,9 @@ impl State {
                 let mut cams = std::mem::take(&mut st.cameras);
                 cams.shrink_to_fit();
                 self.index = Index::new(cams);
-                self.list = Some((f, st));
             }
             Some(Err(e)) => {
                 eprintln!("speedcamd: list {} ignored: {e}", lp.display());
-                self.list = None;
                 self.index = Index::default();
             }
         }
@@ -398,14 +396,12 @@ impl State {
             .update(&self.index, &f, |c| types.allows(c.kind), busy);
         for p in &u.passed {
             if p.announced {
-                let id = self
-                    .list
-                    .as_ref()
-                    .and_then(|(file, st)| sc::read_id(file, st, p.cam as usize).ok())
-                    .unwrap_or_else(|| format!("#{}", p.cam));
+                // Never which one (no id, no index in the list): the list is public, and the
+                // log goes into problem reports.
                 eprintln!(
-                    "speedcamd: {}passed camera {id} (closest {:.0} m)",
+                    "speedcamd: {}passed a {} camera (closest {:.0} m)",
                     self.stamp(f.t),
+                    self.index.cameras[p.cam as usize].kind.name(),
                     p.closest_m
                 );
             }
@@ -526,7 +522,6 @@ pub fn run(opts: Opts, stop: &AtomicBool) -> io::Result<()> {
         let mut st = State {
             player: Player::new(opts.output.clone()),
             opts,
-            list: None,
             index: Index::default(),
             list_key: None,
             voice: None,
