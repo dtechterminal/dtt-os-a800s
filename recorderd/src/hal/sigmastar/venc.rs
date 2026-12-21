@@ -71,7 +71,9 @@ fn is_key_nal(t: u8) -> bool {
     (16..=21).contains(&t) || t == 32
 }
 
-/// Whether an Annex-B access unit contains a key NAL unit.
+/// Whether an Annex-B access unit contains a key NAL unit. The first slice decides: every slice
+/// of a picture has the same type, and the parameter sets come before it, so the scan stops
+/// there instead of reading the whole frame (29 of 30 frames have no key NAL unit).
 pub fn has_key(au: &[u8]) -> bool {
     let mut i = 0;
     while i + 3 < au.len() {
@@ -79,6 +81,10 @@ pub fn has_key(au: &[u8]) -> bool {
             let t = (au[i + 3] >> 1) & 0x3f;
             if is_key_nal(t) {
                 return true;
+            }
+            if t < 32 {
+                // A slice that is not a key picture's.
+                return false;
             }
             i += 3;
         } else {
@@ -298,9 +304,16 @@ impl VencSource {
             return Err(e);
         }
         self.ring.seq = s.seq;
-        let mut data = Vec::new();
+        let packs = &self.packs[..(s.count as usize).min(self.packs.len())];
+        let total: usize = packs
+            .iter()
+            .filter(|p| !p.data.is_null())
+            .map(|p| p.len as usize)
+            .sum();
+        let t0 = Instant::now();
+        let mut data = Vec::with_capacity(total);
         let mut pts = 0u64;
-        for (i, p) in self.packs.iter().take(s.count as usize).enumerate() {
+        for (i, p) in packs.iter().enumerate() {
             if i == 0 {
                 pts = p.pts;
             }
@@ -311,6 +324,7 @@ impl VencSource {
                 });
             }
         }
+        let t1 = Instant::now();
         // SAFETY: releases exactly the stream obtained above.
         let rel = unsafe { (c.release_stream)(self.chn, &mut s) };
         let released = check("MI_VENC_ReleaseStream", rel);
@@ -320,10 +334,16 @@ impl VencSource {
         } else {
             self.lost = None;
         }
+        let t2 = Instant::now();
+        let key = has_key(&data);
+        let r = &mut self.ring;
+        r.copied_bytes = r.copied_bytes.wrapping_add(data.len() as u64);
+        r.copy_ns = r.copy_ns.wrapping_add((t1 - t0).as_nanos() as u64);
+        r.scan_ns = r.scan_ns.wrapping_add(t2.elapsed().as_nanos() as u64);
         let au = AccessUnit {
             stream: self.info.stream,
             pts_us: pts,
-            key: has_key(&data),
+            key,
             data,
         };
         Ok(Some((au, released)))
@@ -423,6 +443,10 @@ mod tests {
         assert!(!has_key(&[0, 0, 0, 1, 0x02, 1, 0xaa]));
         // CRA (21).
         assert!(has_key(&[0, 0, 1, 0x2a, 1]));
+        // The first slice decides: a P slice ends the search, whatever bytes follow it.
+        assert!(!has_key(&[0, 0, 0, 1, 0x02, 1, 0xaa, 0, 0, 1, 0x26, 1]));
+        // Parameter sets and SEI before an IDR slice: key (VPS already says so).
+        assert!(has_key(&[0, 0, 1, 0x4e, 1, 5, 0, 0, 1, 0x26, 1]));
     }
 
     /// What the stand-in MI functions below answer for one channel number. Every test has a

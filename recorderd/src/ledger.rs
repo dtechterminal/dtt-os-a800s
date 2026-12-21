@@ -433,6 +433,9 @@ pub struct FeedCounters {
     reopens: AtomicU64,
     duplicates: AtomicU64,
     empty_wakes: AtomicU64,
+    copied_bytes: AtomicU64,
+    copy_ns: AtomicU64,
+    scan_ns: AtomicU64,
     /// 0 too early to say, 1 the number never moves, 2 it moves.
     seq_known: AtomicU8,
     seq_gaps: AtomicU64,
@@ -465,6 +468,9 @@ impl FeedCounters {
             reopens: AtomicU64::new(0),
             duplicates: AtomicU64::new(0),
             empty_wakes: AtomicU64::new(0),
+            copied_bytes: AtomicU64::new(0),
+            copy_ns: AtomicU64::new(0),
+            scan_ns: AtomicU64::new(0),
             seq_known: AtomicU8::new(0),
             seq_gaps: AtomicU64::new(0),
             seq_missing: AtomicU64::new(0),
@@ -533,6 +539,9 @@ impl FeedCounters {
             reopens: r(&self.reopens),
             duplicates: r(&self.duplicates),
             empty_wakes: r(&self.empty_wakes),
+            copied_bytes: r(&self.copied_bytes),
+            copy_ns: r(&self.copy_ns),
+            scan_ns: r(&self.scan_ns),
             seq_known: match self.seq_known.load(Ordering::Relaxed) {
                 0 => None,
                 v => Some(v == 2),
@@ -661,6 +670,12 @@ pub struct FeedSnap {
     pub duplicates: u64,
     /// Wake-ups of the source that brought no frame.
     pub empty_wakes: u64,
+    /// Bytes the source copied out of the encoder's ring.
+    pub copied_bytes: u64,
+    /// Time that copy took, ns.
+    pub copy_ns: u64,
+    /// Time the key NAL unit search took, ns.
+    pub scan_ns: u64,
     /// Whether the encoder numbers its frames ([`SeqTrack::known`]).
     pub seq_known: Option<bool>,
     /// Jumps in the frame numbers.
@@ -709,6 +724,15 @@ impl FeedSnap {
             "reopens": self.reopens,
             "duplicates": self.duplicates,
             "empty_wakes": self.empty_wakes,
+            "read": {
+                "copied_bytes": self.copied_bytes,
+                "copy_ms": self.copy_ns / 1_000_000,
+                "scan_ms": self.scan_ns / 1_000_000,
+                // MB/s of the copy alone: low (tens) means the ring is uncached memory.
+                "copy_mb_s": if self.copy_ns == 0 { 0.0 } else {
+                    (self.copied_bytes as f64 * 1000.0 / self.copy_ns as f64 * 10.0).round() / 10.0
+                },
+            },
             "seq": seq,
             "pts": self.pts.json(),
             "capture_ms": if self.capture.n == 0 { Value::Null } else { self.capture.json(true) },
@@ -848,6 +872,9 @@ impl FeedProbe {
             .store(u64::from(r.duplicates), Ordering::Relaxed);
         c.empty_wakes
             .store(u64::from(r.empty_wakes), Ordering::Relaxed);
+        c.copied_bytes.store(r.copied_bytes, Ordering::Relaxed);
+        c.copy_ns.store(r.copy_ns, Ordering::Relaxed);
+        c.scan_ns.store(r.scan_ns, Ordering::Relaxed);
     }
 }
 
