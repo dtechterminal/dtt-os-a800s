@@ -88,9 +88,9 @@ Which features would need it always on: telemetry sidecars (they cover a clip on
 - a test is armed or running;
 - a lap session is open.
 
-Otherwise the chip stays at 2 Hz and the accelerometer is read at 8 Hz, only for the sidecar's per-fix mean.
+Otherwise the chip stays at 2 Hz.
 
-**Accelerometer.** It is read at the chip's own output rate, 32 Hz with cardv's configuration. Duplicate samples are skipped. perfd never writes a chip register: cardv's G-sensor owns them.
+**Accelerometer.** It is read at the chip's own output rate, 32 Hz with cardv's configuration, for as long as perfd runs (also in the 120 s before an idle exit). Each read is due one period after the last one was due, and the loop sleeps until then. Duplicate samples are skipped. perfd never writes a chip register: cardv's G-sensor owns them.
 
 **Heat.** perfd subscribes to powerd for `thermal`:
 - From step 2, a watcher's hold no longer keeps the 10 Hz.

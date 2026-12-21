@@ -4,8 +4,7 @@
 //! - GPS from the mux socket (`/tmp/gps.sock`, [`crate::muxd`]): NMEA lines → fixes → the
 //!   [`Engine`]. It holds a 10 Hz lease only while performance mode is wanted (a client's
 //!   `hold`, an armed or running test, a lap session), else the chip stays at its 2 Hz.
-//! - The MC3413 (read only): 32 Hz while performance mode is wanted, 8 Hz otherwise (for the
-//!   telemetry sidecar's per-fix mean).
+//! - The MC3413 (read only) at its own output rate, 32 Hz, for as long as perfd runs.
 //! - Telemetry sidecars for the recorder's clips ([`Sidecars`], [`Watcher`]).
 //! - Results to `DTT/Performance` ([`Store`]); after a test (and a new best lap) it asks the
 //!   recorder to lock the current clip (`mark` on `/tmp/recorderd.sock`; in Phase 1
@@ -238,6 +237,23 @@ fn realtime_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// `poll`'s timeout for `d`, rounded up to the millisecond: rounded down, the last part of a
+/// millisecond before a deadline was a busy loop of timeouts of 0.
+fn poll_ms(d: Duration) -> libc::c_int {
+    d.as_micros().div_ceil(1000) as libc::c_int
+}
+
+/// The accelerometer's next read after the one due at `due` and made at `now`: a period after
+/// `due`, so that late wake-ups do not add up to a lower rate than the chip's. More than one
+/// period late, the count starts again from `now`: the missed samples are gone.
+fn next_read(due: Instant, now: Instant, period: Duration) -> Instant {
+    if now > due + period {
+        now + period
+    } else {
+        due + period
+    }
+}
+
 fn fail(e: CmdError) -> Value {
     json!({"ok": false, "error": e.code, "message": e.message})
 }
@@ -253,6 +269,32 @@ mod tests {
         let g = "root:x:0:\ndtt-ctl:x:2001:camweb,netd\nmedia:x:2002:\n";
         assert_eq!(super::group_id(g, "dtt-ctl"), Some(2001));
         assert_eq!(super::group_id(g, "dtt"), None);
+    }
+
+    #[test]
+    fn poll_waits_until_the_deadline() {
+        let us = std::time::Duration::from_micros;
+        assert_eq!(super::poll_ms(us(0)), 0);
+        assert_eq!(super::poll_ms(us(1)), 1);
+        assert_eq!(super::poll_ms(us(31_000)), 31);
+        assert_eq!(super::poll_ms(us(31_250)), 32);
+    }
+
+    /// 32 Hz reads, each made up to a few milliseconds after it was due: still 32 a second. A
+    /// long stall is not followed by a burst.
+    #[test]
+    fn late_reads_do_not_lower_the_rate() {
+        let ms = std::time::Duration::from_millis;
+        let period = std::time::Duration::from_secs_f64(1.0 / 32.0);
+        let start = std::time::Instant::now();
+        let mut due = start;
+        for i in 0..320 {
+            due = super::next_read(due, due + ms(i % 10), period);
+        }
+        assert!((due - start).abs_diff(ms(10_000)) < ms(1));
+        let now = due + ms(500);
+        due = super::next_read(due, now, period);
+        assert_eq!(due, now + period);
     }
 }
 
@@ -1026,7 +1068,7 @@ impl Daemon {
         // At the chip's output rate (cardv's configuration, never changed here); a read that
         // returns the same sample as before means the chip had nothing new.
         let period = Duration::from_secs_f64(1.0 / self.accel_hz.max(1.0));
-        self.next_accel = now + period;
+        self.next_accel = next_read(self.next_accel, now, period);
         #[cfg(target_os = "linux")]
         {
             if self.chip.is_none() {
@@ -1200,7 +1242,7 @@ impl Daemon {
         if self.has_chip() {
             wake = wake.min(self.next_accel);
         }
-        let timeout = wake.saturating_duration_since(now).as_millis() as i32;
+        let timeout = poll_ms(wake.saturating_duration_since(now));
         let mut fds = vec![libc::pollfd {
             fd: self.listener.as_raw_fd(),
             events: libc::POLLIN,
