@@ -122,7 +122,11 @@ fn error(status: u16, code: &str) -> Reply {
     json_reply(status, json!({"error": {"code": code, "message": code}}))
 }
 
-fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
+/// Reads a request; the body stays unread (and empty) when `refuse` says so.
+fn read_request(
+    stream: &mut TcpStream,
+    refuse: impl FnOnce(&Request) -> bool,
+) -> io::Result<Option<Request>> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -156,9 +160,33 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
         .header("Content-Length")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    if refuse(&req) {
+        return Ok(Some(req));
+    }
+    if req.header("Expect") == Some("100-continue") {
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+    }
     req.body = vec![0; len];
     stream.read_exact(&mut req.body)?;
     Ok(Some(req))
+}
+
+/// The camera is busy and `req` is an update chunk: camweb answers it 409 without reading its
+/// body and closes the connection.
+fn refused_as_busy(cam: &Shared, req: &Request) -> bool {
+    let mut c = cam.lock().unwrap();
+    if c.update_busy == 0 || req.method != "PUT" || !req.path.starts_with("/api/v1/update/package/")
+    {
+        return false;
+    }
+    c.update_busy -= 1;
+    if c.update_busy == 0
+        && let Some(n) = c.update_cut.take()
+        && let Some((_, got)) = &mut c.update
+    {
+        got.truncate(n);
+    }
+    true
 }
 
 fn write_reply(stream: &mut TcpStream, cam: &Shared, r: Reply) -> io::Result<()> {
@@ -508,16 +536,6 @@ fn route(cam: &Shared, req: &Request) -> Reply {
             None => error(404, "not_found"),
         },
         ("PUT", p) if p.starts_with("/api/v1/update/package/") => {
-            if c.update_busy > 0 {
-                c.update_busy -= 1;
-                if c.update_busy == 0
-                    && let Some(n) = c.update_cut.take()
-                    && let Some((_, got)) = &mut c.update
-                {
-                    got.truncate(n);
-                }
-                return error(409, "busy");
-            }
             let q: HashMap<&str, u64> = req
                 .query
                 .split('&')
@@ -668,7 +686,17 @@ fn serve_events(cam: Shared, stream: TcpStream, req: Request) {
 }
 
 fn serve_conn(cam: Shared, mut stream: TcpStream) {
-    while let Ok(Some(req)) = read_request(&mut stream) {
+    loop {
+        let mut busy = false;
+        let read = read_request(&mut stream, |r| {
+            busy = refused_as_busy(&cam, r);
+            busy
+        });
+        let Ok(Some(req)) = read else { return };
+        if busy {
+            let _ = write_reply(&mut stream, &cam, error(409, "busy"));
+            return;
+        }
         if req.path == "/api/v1/events" {
             serve_events(cam, stream, req);
             return;

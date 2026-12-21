@@ -554,6 +554,8 @@ impl ApiClient {
             .timeout_connect(Some(config.connect_timeout))
             .timeout_per_read(Some(config.io_timeout))
             .timeout_per_write(Some(config.io_timeout))
+            // Used only by calls with `Expect: 100-continue` (upload_update_chunk).
+            .timeout_await_100(Some(config.io_timeout))
             .build();
         let agent = ureq::Agent::with_parts(
             agent_config,
@@ -1538,6 +1540,10 @@ impl ApiClient {
         r.query = query_of(&q);
         r.body = chunk;
         r.binary = true;
+        // The camera refuses a chunk (`busy`) without reading it and closes the connection. A
+        // client still sending 4 MiB would see a broken pipe instead of the answer, so the body
+        // waits until the camera asks for it.
+        r.headers.push(("Expect", "100-continue".into()));
         let v: Value = read_json(self.signed_call(&r)?)?;
         v["received_bytes"]
             .as_u64()
