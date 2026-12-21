@@ -613,6 +613,8 @@ pub struct Engine {
     camera_id: String,
     hasher: Hasher,
     log: ActivityLog,
+    /// Why the last entry is not in the activity log (status `pipeline.activity_error`).
+    log_error: Option<String>,
     /// Live view hub ([`Config::live`]): the feeds publish, the socket subscribes.
     pub live: Arc<LiveHub>,
     /// Event bus.
@@ -815,7 +817,11 @@ impl Engine {
             });
         let ident = crate::identity::load_or_create(&cfg.data_dir)?;
         let key = Arc::new(ident.device_key);
-        let (mut log, verification) = ActivityLog::open(&cfg.data_dir.join("activity.jsonl"))?;
+        // Nothing about the log keeps the recorder from starting.
+        let (mut log, verification) = ActivityLog::open(&cfg.data_dir.join("activity.jsonl"));
+        if let Some(p) = &verification.problem {
+            eprintln!("recorderd: activity log: {p}");
+        }
         let writers = cfg
             .streams
             .iter()
@@ -834,14 +840,17 @@ impl Engine {
             .collect();
         let at = rfc3339_us(clock.utc_us_at(clock.mono_us()));
         let valid = clock.valid();
-        log.append(
+        if let Err(e) = log.rotate_if_due(&at, valid, &key) {
+            eprintln!("recorderd: activity log: rotate: {e}");
+        }
+        let booted = log.append(
             &at,
             valid,
             None,
             "boot",
             "recorderd",
             json!({"version": env!("CARGO_PKG_VERSION"), "log_ok": verification.ok(), "log_problem": verification.problem}),
-        )?;
+        );
         // The card writer passes jobs on to the hasher, and the hasher sends its journal
         // lines to the card writer: the queue first, then the writer, then the thread.
         let (link, jobs) = crate::incident::link(cfg.hasher);
@@ -876,6 +885,7 @@ impl Engine {
             camera_id: ident.camera_id,
             hasher,
             log,
+            log_error: None,
             live: cfg.live.clone(),
             bus: Arc::new(Bus::default()),
             shared: Arc::new(Shared {
@@ -970,7 +980,9 @@ impl Engine {
         e.apply_tuning();
         e.apply_rates();
         e.check_quota();
-        e.log.checkpoint(&at, valid, &e.key)?;
+        e.log_result(booted);
+        let signed = e.log.checkpoint(&at, valid, &e.key);
+        e.log_result(signed);
         Ok(e)
     }
 
@@ -1527,13 +1539,30 @@ impl Engine {
         let at = self.now_str();
         let valid = self.clock.valid();
         let gps = self.gps_at();
-        if let Err(e) = self.log.append(&at, valid, gps, kind, by, data) {
-            eprintln!("recorderd: activity log: {e}");
-        }
+        let res = self.log.append(&at, valid, gps, kind, by, data);
+        self.log_result(res);
         if self.log.checkpoint_due() {
-            let _ = self.log.checkpoint(&at, valid, &self.key);
+            let res = match self.log.rotate_if_due(&at, valid, &self.key) {
+                // The first entry of the new file is signed.
+                Ok(true) => Ok(String::new()),
+                Ok(false) => self.log.checkpoint(&at, valid, &self.key),
+                Err(e) => {
+                    let _ = self.log.checkpoint(&at, valid, &self.key);
+                    Err(e)
+                }
+            };
+            self.log_result(res);
         }
         self.step("activity log", t);
+    }
+
+    /// The outcome of an entry for the activity log. One that is lost is reported (stderr,
+    /// status) and stops nothing.
+    fn log_result(&mut self, res: io::Result<String>) {
+        self.log_error = res.err().map(|e| {
+            eprintln!("recorderd: activity log: {e}");
+            e.to_string()
+        });
     }
 
     /// Handles one input.
@@ -3678,6 +3707,7 @@ impl Engine {
             },
             "impacts_in_perf_run": self.counters.impacts_in_perf_run,
             "last_report": self.last_report,
+            "activity_error": self.log_error,
             "last_clips": clips,
             "ledger": self.ledger_status(detail),
             "feed_errors": crate::ledger::feed_errors_json(&self.feed_failures()),
