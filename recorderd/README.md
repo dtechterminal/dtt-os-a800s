@@ -1023,7 +1023,7 @@ card that is busy 0.8 of the time needs four seconds for each second of stall.
 the card is idle, which is the same in both arms ("Card stall on request"). What it does
 show is the drain: `pipeline.writer.backlog.last` after each stall.
 
-On the camera (22 Dec, lab images 1d4755f and 600f405, ACCEPT with the `dd` load, card
+On the camera (22 Dec, lab images 1d4755f, 600f405 and 481acdd, ACCEPT with the `dd` load, card
 98 % full, front only at 25 to 27 Mbit/s, 30 min each):
 
 | run | lost frames (main + low) | slowest write | slowest `fdatasync` | queue high water | `dd` |
@@ -1031,8 +1031,9 @@ On the camera (22 Dec, lab images 1d4755f and 600f405, ACCEPT with the `dd` load
 | `writeback=kernel`, queue 32 MiB | 1,125 + 3,225 | 25.2 s | 4.9 s | 35.7 MiB | 8.5 MiB/s |
 | paced, queue 40 MiB | 89 + 551 | 4.95 s | 8.2 s | 43.7 MiB | 11.1 MiB/s |
 | paced, `writer_mb=64` | 0 + 0 | 4.9 s | 4.6 s | 37.1 MiB | 11.1 MiB/s |
+| paced, 64 MiB as the default (481acdd) | 0 + 0 | 3.0 s | 2.9 s | 35.6 MiB | 7.3 MiB/s |
 
-All three rode the 1, 2 and 2.5 s stalls without a loss. The pacing takes the 25 s
+All four rode the 1, 2 and 2.5 s stalls without a loss. The pacing takes the 25 s
 `write` away (the dirty limit, not a search for clusters, by the first of the reasons
 below); the card's own stalls under the `dd` stay, up to 5 to 8 s, and only the queue
 carries them: 43.7 MiB in the run that lost frames. Hence 64 MiB. The rear camera adds
@@ -1072,7 +1073,8 @@ camera to show.
 Fifth, the 8 MiB: that the paced queue holds up to a second more of a stall is read from
 the code and held by a test; how often a stall on the road comes that close to the
 budget, and what 40 MiB of queue do to the memory left during one, was not known (the
-runs above: 43.7 MiB needed once, about 190 MB available).
+runs above: 43.7 MiB needed once, about 190 MB available; after
+the run with 64 MiB recorderd's peak was 51 MB resident, with 167 MB available).
 
 The plan's third part, a larger buffer for the 4K encoder's ring, is left out of this
 stage.
