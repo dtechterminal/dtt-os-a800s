@@ -110,7 +110,7 @@ impl SimSpec {
                 // the same assertions hold in both modes (slow_card sets its own).
                 1 << 30
             } else {
-                crate::writer::WRITER_BYTES
+                writeback_from_env().writer_bytes()
             },
             writeback: writeback_from_env(),
             hasher: Default::default(),
@@ -127,12 +127,28 @@ pub fn writer_thread_from_env() -> bool {
 
 /// `RECORDERD_SIM_WRITEBACK=kernel` runs every simulation with the write-back left to the
 /// kernel, as before S15 ([`crate::writer::Writeback::Kernel`]): the path kept for a
-/// comparison on the camera has to pass what the paced one passes.
+/// comparison on the camera has to pass what the paced one passes. `paced`, or the variable
+/// not set, is the card writer's own pacing.
+///
+/// # Panics
+/// On any other value ([`writeback_of`]).
 pub fn writeback_from_env() -> crate::writer::Writeback {
-    std::env::var("RECORDERD_SIM_WRITEBACK")
-        .ok()
-        .and_then(|v| crate::writer::Writeback::parse(&v))
-        .unwrap_or_default()
+    writeback_of(std::env::var_os("RECORDERD_SIM_WRITEBACK").as_deref())
+}
+
+/// [`writeback_from_env`] for a value of the variable (`None`: not set).
+///
+/// # Panics
+/// On a value that is neither `paced` nor `kernel`, an empty one included. It used to mean
+/// paced: a mistyped value in the CI workflow would have run the paced simulations once
+/// more and passed, with the kernel's path never run (the review of S15).
+pub fn writeback_of(value: Option<&std::ffi::OsStr>) -> crate::writer::Writeback {
+    let Some(v) = value else {
+        return crate::writer::Writeback::default();
+    };
+    v.to_str()
+        .and_then(crate::writer::Writeback::parse)
+        .unwrap_or_else(|| panic!("RECORDERD_SIM_WRITEBACK={v:?} is neither `paced` nor `kernel`"))
 }
 
 /// A built simulation.
@@ -280,5 +296,33 @@ impl InfoClone for FileVideoSource {
     fn info_clone(&self) -> crate::hal::StreamInfo {
         use crate::hal::VideoSource as _;
         self.info()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::writeback_of;
+    use crate::writer::Writeback;
+
+    /// `RECORDERD_SIM_WRITEBACK` takes `paced` and `kernel`. Anything else stops the run
+    /// instead of meaning paced: the suite that is to run the kernel's path cannot pass
+    /// without running it.
+    #[test]
+    fn the_write_back_variable_takes_two_values_and_stops_at_any_other() {
+        assert_eq!(writeback_of(None), Writeback::Paced);
+        assert_eq!(writeback_of(Some(OsStr::new("paced"))), Writeback::Paced);
+        assert_eq!(writeback_of(Some(OsStr::new("kernel"))), Writeback::Kernel);
+        for bad in ["", "Kernel", "kernal", "kernel ", "1", "on", "paced,kernel"] {
+            let taken = std::panic::catch_unwind(|| writeback_of(Some(OsStr::new(bad))));
+            assert!(taken.is_err(), "{bad:?} was taken as {taken:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let bad = OsStr::from_bytes(b"kern\xffel");
+            assert!(std::panic::catch_unwind(|| writeback_of(Some(bad))).is_err());
+        }
     }
 }

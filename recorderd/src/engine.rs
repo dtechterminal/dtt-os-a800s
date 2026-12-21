@@ -309,8 +309,8 @@ pub struct Config {
     /// thread, as simulations do by default (deterministic).
     pub writer_thread: bool,
     /// Media bytes the card writer may hold before GOPs are dropped from the files
-    /// ([`crate::writer::WRITER_BYTES`]); low-resolution streams get
-    /// [`crate::writer::LOW_EIGHTHS`] eighths of it.
+    /// ([`crate::writer::Writeback::writer_bytes`] unless the run was given its own);
+    /// low-resolution streams get [`crate::writer::LOW_EIGHTHS`] eighths of it.
     pub writer_bytes: u64,
     /// Who paces the write-back of the fragments: the card writer (the default) or the
     /// kernel, as before S15 ([`crate::writer::Writeback`]).
@@ -529,6 +529,8 @@ pub struct Counters {
     pub leader_silent_syncs: u64,
     /// Write errors.
     pub write_errors: u64,
+    /// Times the card began to count as slow (`sd.state: slow`, a `slow_writes` event).
+    pub slow_reports: u64,
     /// Impacts detected.
     pub impacts: u64,
     /// Channel faults detected (a stream stopped delivering).
@@ -863,7 +865,9 @@ impl Engine {
             gps: GpsState::default(),
             last_gps_log_s: 0,
             stamp_speed: String::new(),
-            latency: LatencyMonitor::default(),
+            // What the share of time spent writing means depends on who paces the
+            // write-back, and so does the line above which the card is slow.
+            latency: LatencyMonitor::for_writeback(cfg.writeback),
             bytes_per_s: 0.0,
             last_rate: None,
             sd_present: true,
@@ -2070,6 +2074,7 @@ impl Engine {
             .store(self.latency.slow(), Ordering::Relaxed);
         if self.latency.slow() && !self.slow_reported {
             self.slow_reported = true;
+            self.counters.slow_reports += 1;
             self.bus.send(Push::Event(EventKind::Storage {
                 level: "warning".into(),
                 reason: "slow_writes".into(),
@@ -3386,6 +3391,14 @@ impl Engine {
         ] {
             writer[k] = v;
         }
+        // What `sd.state: slow` is judged by: the share of the last 10 s the card writer
+        // spent writing fragments, the line it is slow above (by who paces the write-back)
+        // and how often the card began to count as slow.
+        writer["busy"] = json!({
+            "share": (self.latency.busy_share() * 1000.0).round() / 1000.0,
+            "slow_above": self.latency.slow_above(),
+            "slow_reports": self.counters.slow_reports,
+        });
         // Beside the bursts: the syncs the engine asked for at once because the leader
         // had fallen silent.
         writer["bursts"]["leader_silent"] = json!(self.counters.leader_silent_syncs);

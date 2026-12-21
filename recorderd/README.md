@@ -59,7 +59,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/power_cut.rs` | A clip cut at every byte of the init segment, at every box boundary and 1–15 bytes either side, at every box midpoint and at 200 random offsets (AAC, PCM, and hev1 video-only variants) is repaired to exactly the last complete fragment, parses cleanly, and ffprobe decodes every kept frame. Zero-filled tails (FAT size updated before data) are cut. An Event clip cut mid-fragment by a power loss gets its Incident manifest completed from the journal at the next start; dtt-core's verifier accepts it. An Event clip (protected mid-way, protected from its first byte, and synced only every third fragment) is cut after every step of the card writer (create, write, sync, journal create, journal append; `SimStorage::on_step`), with exactly the synced bytes, with a torn unsynced fragment and with a torn last journal line: at every step each journal line names bytes that were synced before it, and every cut ends at the next start with a signed manifest that kept the journal's hashes and that dtt-core's verifier accepts. A journal that is lines short because the hasher was behind at the cut is completed the same way, the missing fragments as `catch_up`. Since the clip set syncs in one burst (S08): the card writer's steps of a set in the loop and then protected are the front's file, the rear's, the low-resolution file, then the journal lines, with every fragment of the front once protected and every second one before; no file syncs on its own count while the front records, no file ever has more than two fragments written and not synced, and the rear's Event clip, which the front's bursts sync, is cut at every step with the same result as the front's. With the low-resolution stream's fragments cut before the front's at the same instant, the low-resolution file of a protected set is still synced by the bursts only (every second one), never alone. |
 | `tests/hash_off_engine.rs` | Incident hashing off the engine (S04). With a hasher slowed to 16 MiB/s against 24 one-MiB fragments it never holds more than its 8 MiB, the fragments that did not fit are read back, and the manifest has every fragment and verifies. A fragment that missed memory does not send the following ones to the card. A fragment larger than the whole budget (10 MB, a front second at 80 Mbit/s) is hashed from memory when the hasher holds nothing, the whole-file hash with it; it is then the only thing held, and a fragment that comes meanwhile is read back. After `cancel_file` returns (24 rounds against a running hasher and card writer) neither the journal nor a manifest is written or made again; a line that comes late never makes a journal, and a job cancelled before the card writer came to its journal makes none; lines wait for the clip's sync and go in one append; a clip protected again after a cancel is hashed again. In a simulation with the hasher at 1 MiB/s and a 256 KiB budget no engine input waits for it (slowest under 250 ms on a loaded host; a few ms alone), both kinds of fragment are in the manifest and it verifies; Not an event while the hasher is behind leaves no journal and no manifest. `tests/format_after_event.rs` formats the card after an Event with the hasher behind: the simulated card refuses a format while any file under it is open, as `umount` does; nothing from before the format is on the card afterwards and no journal or manifest comes late. |
 | `tests/fragment_writev.rs` | Fragments written with `writev` from the buffers they were collected in (S14). The clip writer from before S14 is kept in the test as the reference (its fragment cut and its `fragment()`), and each case carries the SHA-256 of the file the code before S14 wrote of the same stream. At 30 and 60 fps, without audio and with PCM and AAC, the file is the reference's byte for byte, with the card work in line and on the card-writer thread; a 60 fps fragment with audio (77 buffers) takes two `writev` calls and a 30 fps one (47) one, none cut short. That is with the write-back left to the kernel; every case runs paced as well (S15), where the file is the same and a fragment takes at least one call a slice of 1 MiB and at most one more for each slice after its first than its buffers alone would. Every journal line and the whole-file hash of a clip hashed from its first byte (from memory), and of one protected mid-way (the part before from the card), are the SHA-256 of the reference's bytes, and dtt-core's verifier accepts the manifest. Over 400 random runs `fragment_parts` (the head and the buffers) and `fragment` (one buffer, live view) are the old `fragment()` byte for byte. Unit tests in `writer.rs`: a file that cuts vectored writes short (at every buffer boundary, a byte either side of one, at most 1 to 200 bytes a call, any number, every other call interrupted) ends up with the same bytes for 0 to 300 buffers, no call is given more than 64 buffers or an empty one, and a write that takes nothing or fails part-way is the write's error. An ignored test prints what the cut costs on the host. |
-| `tests/paced_writeback.rs` | Paced write-back (S15). The same recording (a protected clip set, the cut to the next set, a set of the loop's) with the card writer pacing, with the write-back left to the kernel, and paced on the card-writer thread leaves the same clips byte for byte, and the card writer's creates, writes, syncs and closes come in the same order, so a power cut keeps the same bytes. `pipeline.writer.writeback.mode` names the setting in every status; the detail has the slices, the waits, `max_held_bytes` and `wait_errors`, and `writer.vm` the six `vm.dirty_*` values. Unit tests in `writer.rs`, with real files and fragments of 3.5 MiB, 1.2 MiB and 40 KiB in three clips, on the card-writer thread and in line: never more than two slices are on their way and at most one once a fragment is in, a wait is for the oldest range and never for the newest, every range is whole pages and no page is asked for twice, `max_held_bytes`, `wait.n` and `slice.n` are what the steps say, and with `kernel` the writer starts and waits for nothing. The pacing rule alone over 20,000 ranges of three files, with syncs between; slices that end anywhere in a buffer, against a file that takes three bytes a call, leave the same bytes and count each buffer once. A wait that fails (a test seam: the host's page cache does not fail) fails the clip its range is in as `write`, whether that clip's own fragment or another clip's found it, the clip's later ops are skipped and the other clips are written whole. `supervisor/tests/recorder.rs` runs the launcher's lines for `writeback=` and `vm_dirty=` against a stand-in for `/proc/sys/vm`: the four pairs, other limits in KiB, the last line of a key, and 13 values that are not taken. |
+| `tests/paced_writeback.rs` | Paced write-back (S15). The same recording (a protected clip set, the cut to the next set, a set of the loop's) with the card writer pacing, with the write-back left to the kernel, and paced on the card-writer thread leaves the same clips byte for byte, and the card writer's creates, writes, syncs and closes come in the same order, so a power cut keeps the same bytes. `pipeline.writer.writeback.mode` names the setting in every status; the detail has the slices, the waits, `max_held_bytes` and `wait_errors`, and `writer.vm` the six `vm.dirty_*` values. Unit tests in `writer.rs`, with real files and fragments of 3.5 MiB, 1.2 MiB and 40 KiB in three clips, on the card-writer thread and in line: never more than two slices are on their way and at most one once a fragment is in, a wait is for the oldest range and never for the newest, every range is whole pages and no page is asked for twice, `max_held_bytes`, `wait.n` and `slice.n` are what the steps say, and with `kernel` the writer starts and waits for nothing. The pacing rule alone over 20,000 ranges of three files, with syncs between; slices that end anywhere in a buffer, against a file that takes three bytes a call, leave the same bytes and count each buffer once. A wait that fails (a test seam: the host's page cache does not fail) fails the clip its range is in as `write`, whether that clip's own fragment or another clip's found it, the clip's later ops are skipped and the other clips are written whole. `supervisor/tests/recorder.rs` runs the launcher's lines for `writeback=` and `vm_dirty=` against a stand-in for `/proc/sys/vm`: the four pairs, other limits in KiB, the last line of a key, and 13 values that are not taken. After the review of S15: `storage.rs` models a card writer with paced write-back and every stream at its default ceiling on a card of 12.5 MB/s and on one of 9.4 MB/s, and `slow` is said at no moment of a minute nor at a start with video waiting (3 s and 2 s of it), where the line of before S15 says it all the time; a stall of 2.5 s on the faster card is not slow either; a card that takes 7.0 MB/s is, and so is a card for as long as it drains a stall it needs most of 10 s to make up for (5 s on the faster card, 1 s on the other). In `writer.rs`, with a test seam that holds every wait for the card: one second of every stream at the ceilings, none of it syncing, stays in the paced queue's count whole (2 MiB of it with the kernel) and leaves the kernel arm's queue, and the paced budget is larger by at least that second; with each request to the card taking 20 ms, `writeback.start` has every request and `slice`, `start` and `wait` together are the `write`; a backlog period runs from the first byte that waits to the empty queue. `Writeback::for_run`, `--writer-mb`, the preflight's line for pacing under a ratio, and `RECORDERD_SIM_WRITEBACK` stopping at a value it does not know each have a unit test; the status fields are checked in this file and in `loop_storage.rs`; `supervisor/tests/recorder.rs` runs the launcher's lines for `writer_mb=` (eight values taken, twelve not). |
 | `tests/d18_rear.rs` | D18: rear signal loss is a reported fault (event, activity log, `cameras.rear.state = no_signal`, channel restarts every 5 s) that recovers by itself while the front keeps recording; heat steps 0–3 and parking set both channels, the rear never below 15 fps or 0 bit/s; only a whole-camera stop stops the rear, and no setting or command switches it off. In reverse (S08): while the front gives no frames the rear leads the clip set and syncs every second fragment of its own, the front's bursts take it along again when the front is back, and from the moment the front falls silent the rear's file is synced at once (`writer.bursts.leader_silent`, 250 ms of silence), two fragments ahead of where its count and the grace would have, in the loop and in a protected set alike, and then by each fragment (protected) or every second (loop) of its own. |
 | `tests/rear_presence.rs` | R19: with no rear camera on the cable no rear clip is written and the rear is `absent`; unplugged, the rear clip closes after 2 s (a 1 s glitch changes nothing), stills are refused, `rear_lost` is said once, and the rear comes back with a new clip set about 1 s after the decoder locks (`rear_back`); a camera plugged in later joins the open set; a rear picture records whatever the status says (guard); with no status reads the rear records as before. No fault, no restart, no error event. Live view of a rear that is not on the cable is published as before: a viewer joining then has the cached GOP at once. |
 | `tests/e2e_sim.rs` | Loop recording with audio, impact → Event, Mark this moment, Not an event, thumbnails, GPS log lines, signed manifests verified with the device key, events on the bus, activity log verified, tampering detected. |
@@ -95,7 +95,7 @@ feeder of each camera's live stream publishes it ("Live view from the feed threa
 | source feeders: `venc-front-main`, `venc-front-low`, `venc-rear-main` (`venc-rear-low`), `audio-in`, `gps-in`, `motion-in`, `pmu-in` | block on the HAL, push inputs; video and audio are dropped (counted per stream) if the queue is full or holds 16 MB of media (8 MB for low-resolution streams), whole GOPs at a time (`pipeline.rs`), never blocked. The video and audio feeders count what they take (`ledger.rs`). The feeder of each camera's live stream (`venc-front-low`; `venc-rear-main`, or `venc-rear-low` where the backend has one) converts each access unit for live view and publishes it before it offers it to the queue (`live.rs`). An error of the source never ends a feeder: it is counted, the engine reports it, and the source is called again 50 ms later ("Feed errors and channel restarts"); a feeder ends only with its source or with the queue |
 | `tick` (`runner.rs`) | one tick a second into the queue; every 10 s the per-thread CPU table (`sampler.rs`) |
 | `preflight` (`preflight.rs`) | once at the start: reads what the system is set to, logs the preflight line, and after the bring-up the kernel-thread line; then it ends |
-| engine (`engine.rs`) | muxing, clip sets, rotation, loop decisions, events, protection, status; queues every card operation and, behind a protected fragment's write, its hasher job with the same buffers (no SHA-256 on this thread); at a fragment cut it builds the `moof` and the `mdat` header and copies no sample ("Fragments: one `writev`, no copy at the cut"); drops whole GOPs from the files when the writer holds `writer_bytes` (32 MiB; low-resolution streams 24 MiB) |
+| engine (`engine.rs`) | muxing, clip sets, rotation, loop decisions, events, protection, status; queues every card operation and, behind a protected fragment's write, its hasher job with the same buffers (no SHA-256 on this thread); at a fragment cut it builds the `moof` and the `mdat` header and copies no sample ("Fragments: one `writev`, no copy at the cut"); drops whole GOPs from the files when the writer holds `writer_bytes` (40 MiB with paced write-back, 32 MiB with the kernel's; low-resolution streams three quarters of it) |
 | `card-writer` (`writer.rs`) | every write, fsync, rename and delete on the card, in order; a fragment goes to the kernel with `writev` from the buffers its samples were collected in, 64 a call; a clip set's files are synced in one burst behind the leading stream's fragment (front, rear, low-resolution, then the journal lines); a loop pass reads the card's free space and, only when space is short, lists names; hasher jobs are passed on after the writes queued before them, with the fragment's buffers while the hasher holds under 8 MiB; Incident journal lines, appended once the bytes they name are synced; I/O priority realtime 4 (best effort 0 if refused). Simulations run it in the engine thread unless `SimSpec::writer_thread` |
 | `thumb` (`thumb.rs`) | the hardware JPEG of each clip's thumbnail, under the lock the phone's still requests share; hands the bytes to the engine, which queues their write; nice 10. Simulations with the card work in line encode where the clip is opened |
 | `hasher` (`incident.rs`) | SHA-256 of every protected fragment, from memory as it is written or read back from the card (fragments from before the impact, and those that did not fit in memory), whole-file hashes, manifest signing; opens a clip only for one read turn; best-effort 7 I/O priority, nice 10 |
@@ -175,7 +175,9 @@ drops, stall telemetry) · `ledger` (frame ledger, feed counters) · `sampler` (
   runs the recorder suite in both modes. Tests that read state mid-run call
   `Engine::writer_barrier` first. `RECORDERD_SIM_WRITEBACK=kernel` runs them all with the
   write-back left to the kernel (the path kept for comparisons on the camera, "Write-back
-  paced by the card writer"); CI runs the suite that way too.
+  paced by the card writer"); CI runs the suite that way too. The variable takes `kernel`
+  and `paced`; any other value stops the run, so a mistyped one cannot pass as the paced
+  suite run twice.
 
 ### Instruments
 
@@ -185,7 +187,8 @@ before. None of it changes what is recorded. The ledger and the preflight are in
 thread builds the answer:
 
 - every `status` carries what is cheap: the old fields, `writer.write` and `writer.sync`
-  without their buckets, `writer.writeback.mode`, and `ledger` with the equation's six figures per stream (`fed`,
+  without their buckets, `writer.writeback.mode`, `writer.busy` (what `sd.state: slow` is
+  judged by: `share`, `slow_above`, `slow_reports`; "Storage"), and `ledger` with the equation's six figures per stream (`fed`,
   `written`, `in_flight`, `not_recorded`, `dropped`, `unaccounted`), `ok`, `lost`,
   `lost_lines` and `last_line`, and `feed_errors` with one number per feed thread;
 - `{"op":"status","detail":true}` adds the tables: the buckets (`le_ms`) and
@@ -193,8 +196,10 @@ thread builds the answer:
   appends that went with one op, `loop`: a loop pass, `thumbnail`: the write of a
   thumbnail's bytes, `run`: the other tasks), `thumbs` (the thumbnail helper: `asked`,
   `encoded`, `failed`, `dropped`, `pending`, `slowest_encode_ms`), `writer.writev` (the `writev` calls and buffers
-  the fragments took), `writer.writeback` (the slices and waits of the paced write-back)
-  with `writer.vm` (the kernel's dirty limits as they are now) and `engine.steps` (every named step of the engine with its own
+  the fragments took), `writer.writeback` (the slices, the requests to the card and the
+  waits of the paced write-back) with `writer.vm` (the kernel's dirty limits as they are
+  now), `writer.backlog` (how long media waited in the card writer's queue without a
+  break; "Write-back paced by the card writer") and `engine.steps` (every named step of the engine with its own
   times; both in "Fragments: one `writev`, no copy at the cut"), the
   ledger's reasons and `file_pts`, `feeds`, `feed_last_errors`, `live`, `threads` and
   `preflight`.
@@ -284,6 +289,12 @@ camera yet: what it costs there is an estimate (roughly 15 to 20 times the Mac's
   threads, and the SHA-256 drivers in `/proc/crypto`:
   `recorderd: kthreads: fifo 98: vif0_P0_MAIN, vpe0_P0_MAIN; other nice 0: kworker x2, mmcqd; sha256 in /proc/crypto: sha256-generic (100)`.
   (The values in both examples are made up: they show the format, not the camera.)
+  When the card writer paces its write-back while the kernel's dirty limit is a ratio
+  (`vm.dirty_bytes` 0), a line of its own says so, and `writeback_note` in the status has
+  it (`null` otherwise): `recorderd: write-back paced with the kernel's dirty limit as a
+  ratio (vm.dirty_ratio 20, vm.dirty_background_ratio 5, vm.dirty_bytes 0): …`. That is
+  the pair `vm_dirty=ratio` asks for, and the one a launcher that sets no limits would
+  give ("Write-back paced by the card writer").
   It reads `/proc/mounts`, `/proc/<pid>/stat`, `/proc/crypto`, `/proc/sys/vm` and `/sys`,
   and calls `statvfs` on the recording folder and times it (`statvfs at start`, status
   `card.statvfs_at_start_ms`). The first `statvfs` after a mount reads the whole FAT; this
@@ -707,9 +718,11 @@ can be switched back on its own, in the same image.
   the card's own speed. recorderd so has 2 MiB at most on their way to the card, over all
   its clips (`writeback.max_held_bytes`); beside them only the last part of a page of each
   clip and its small files (journals, the GPS log) are dirty. What the card cannot take
-  waits in the card writer's queue, where it is counted against the 32 MiB budget and
-  dropped by whole GOPs past it, and not as dirty pages, where the kernel would stop the
-  next `write` for as long as it sees fit.
+  waits in the card writer's queue, where it is counted against the budget and dropped by
+  whole GOPs past it, and not as dirty pages, where the kernel would stop the next `write`
+  for as long as it sees fit. The budget is 40 MiB with the pacing
+  (`writer::PACED_WRITER_BYTES`), 8 MiB more than without: see "What a stalled card costs"
+  below.
 - **The kernel's dirty limits are bytes in a recorderd boot.** The launcher
   (`dtt-recorderd`) sets `vm.dirty_background_bytes` to 2 MiB and `vm.dirty_bytes` to
   6 MiB before it starts recorderd. The kernel throttles nobody while the total is under
@@ -732,33 +745,63 @@ after it would return success for bytes that never reached the card. A wait that
 therefore the write error of the file its range is in: that clip fails as `write`
 (`writeback.wait_errors`), whichever fragment's pacing found it, and the other clips go on.
 
-**Switches**, both in `/data/recorder`, honoured in every image and read at recorderd's
+**Switches**, all in `/data/recorder`, honoured in every image and read at recorderd's
 start (os/README.md "Recorder switch"):
 
 | Line | Effect |
 |---|---|
-| `writeback=paced` (default) | the card writer paces; `recorderd run --writeback paced` |
+| `writeback=paced` (the launcher's default) | the card writer paces; `recorderd run --writeback paced` |
 | `writeback=kernel` | a fragment in one `write` and its write-back left to the kernel, as before S15 |
 | `vm_dirty=bytes` | 2 MiB and 6 MiB; the default with `writeback=paced` |
 | `vm_dirty=ratio` | `dirty_background_ratio` 5 and `dirty_ratio` 20, as rcS set them; the default with `writeback=kernel` |
 | `vm_dirty=BG_KB,LIMIT_KB` | the two limits in KiB, to try others (`vm_dirty=3072,12288` is the plan's first guess) |
+| `writer_mb=N` | the card writer's budget, 16 to 64 MiB (`--writer-mb`); without it 40 paced and 32 with `kernel` |
 
-So `writeback=kernel` alone is the recorder of before S15, and the four pairs of a
-comparison are two lines at most. The launcher logs what it set
+So `writeback=kernel` alone is the recorder of before S15 (the kernel's write-back, the
+stock ratios, 32 MiB), and the four pairs of a comparison are two lines at most. The
+launcher logs what it set
 (`recorderd: write-back paced; vm.dirty_background_bytes 2048 KiB, vm.dirty_bytes 6144 KiB`)
 and recorderd what it runs with (`recorderd: write-back paced: the card writer waits for
-the card every 1024 KiB`). A value that is not one of these is said in the log and the
-default stays.
+the card every 1024 KiB; the card writer's queue holds 40 MiB`). A value that is not one
+of these is said in the log and the default stays.
 
-**Status.** Every `status` has `pipeline.writer.writeback.mode` (`paced` or `kernel`). With
-`detail` the object also has `slice_bytes`, `max_held_bytes` (the most that was on its way
-at once, the newest slice included; 2,097,152 at most), `slice` (the `writev` calls of
-each slice: the copy into the page cache and whatever the kernel made the `write` wait
-for), `wait` (each wait for the card) and `wait_errors`; and `pipeline.writer.vm` has the
-six `vm.dirty_*` values as they are at that moment (`pipeline.preflight.vm` has them as
-they were at the start). `slice` and `wait` tell time inside `write` (the copy, a sleep at
-the kernel's dirty limit, the file system finding clusters) from time the card took to
-take bytes. With `writeback=kernel` there is one `slice` a fragment and no `wait`.
+The launcher always passes `--writeback`. A `recorderd run` that gets none leaves the
+write-back to the kernel with the 32 MiB budget, and says so (`… (no --writeback: started
+as before the option)`): whatever started it that way, a launcher from before the option
+with this recorderd on the card for one, set no limits in bytes, and pacing under the
+stock ratios is the pair expected to do worst under load (below). When that pair does run
+(`vm_dirty=ratio`, a limit the launcher could not set, a start by hand), the preflight
+says so in a line of its own (`recorderd: write-back paced with the kernel's dirty limit
+as a ratio …`, `pipeline.preflight.writeback_note`).
+
+**Status.** Every `status` has `pipeline.writer.writeback.mode` (`paced` or `kernel`) and
+`pipeline.writer.busy` (below). With `detail` the object also has `slice_bytes`,
+`max_held_bytes` (the most that was on its way at once, the newest slice included;
+2,097,152 at most), `slice` (the `writev` calls of each slice: the copy into the page
+cache and whatever the kernel made the `write` wait for), `start` (each request to the
+card to take a range, `sync_file_range` with `SYNC_FILE_RANGE_WRITE`), `wait` (each wait
+for the card) and `wait_errors`; and `pipeline.writer.vm` has the six `vm.dirty_*` values
+as they are at that moment (`pipeline.preflight.vm` has them as they were at the start).
+The three histograms are all of a fragment's `write` (a test holds them to it): `slice`
+is time inside `write` (the copy, a sleep at the kernel's dirty limit, the file system
+finding clusters), `wait` is time the card took to take bytes, and `start` is the call
+between them. That call queues the pages and returns as a rule, but it goes through the
+file system and the block layer and may sleep there (for a free place in the card's
+request queue, or to read the part of the allocation table that says where the file's
+clusters are: the review's reading and ours, not checked against the 4.9 source and not
+measured); as first written it was timed by neither of the other two, so a `write` that
+slept in it would have looked short in both. With `writeback=kernel` there is one `slice`
+and one `start` a fragment and no `wait`.
+
+`pipeline.writer.backlog` (with `detail`; the card writer on its thread) says how long
+media waited in the queue without a break. A period begins when bytes are handed to an
+idle card writer and ends when none are left: on a card that keeps up that is well under
+a second, every second. `n` counts the periods of 2 s or more (`over_ms`) that have
+ended; `last` is the newest of those (`ms`, `max_bytes`: the most that waited in it, the
+fragment being written included, and `ago_ms`); `longest` the longest of any length;
+`now` the one that is running (zeros with the queue empty). After a stall, `last.ms` is
+the stall and the time the backlog took to drain, and `last.max_bytes` is that stall's
+own high-water mark, which `writer.max_bytes` (the highest since the start) cannot give.
 
 What the pacing moves in the figures that were there before, on the same card:
 
@@ -767,21 +810,68 @@ What the pacing moves in the figures that were there before, on the same card:
   slices, so its `write` is a few hundred milliseconds and counts among the ops over
   150 ms (`slow_ops`) as a rule. `writer.sync` is shorter by about as much: most of the
   file's bytes are on the card when its `fdatasync` starts. The sum, and with it the share
-  of time the card writer is busy, should stay about where it was; that is for the camera
+  of time the card writer is busy, should stay about where it was while every fragment
+  syncs (a protected clip set). In a loop clip, which syncs every second fragment, it is
+  larger by whatever the kernel used to write out by itself between two syncs (dirty
+  pages above its background limit, about 9 MB with the stock ratios): the card writer
+  never waited for that and waits for all of it now. The review of S15 estimates 0.6 to
+  0.65 of the time paced against about 0.48 for front and rear at their ceilings on a
+  card of 12 MB/s. The card does the same work either way; the figures are for the camera
   to say.
 - `sd.state: slow` is judged for a write that waited for the card as for one that synced:
-  by the share of the last 10 s spent writing, not by its own time against 200 ms.
+  by the share of the last 10 s spent writing (`pipeline.writer.busy.share`), not by its
+  own time against 200 ms. Paced, that share is the share of time the card needs for the
+  recording, and the line it is slow above is 0.9 (`busy.slow_above`), where it is 0.5
+  with the kernel's write-back ("Storage", Write latency). One half would have been a
+  false warning on a card that keeps up: the review of S15 found it, and the run of
+  21 Dec shows the same figure from the other side. That run had the kernel's write-back,
+  the front alone at 35 Mbit/s and no frame dropped. Where every fragment synced (an
+  Event clip open), so that the share was the card's duty there too, the card writer was
+  busy 0.47 and 0.55 of the time over two windows of 521 s and 411 s, and the four
+  statuses taken there said `slow`; the two taken with no Event clip open said `ok`
+  (0.49 and 0.39 over the windows before them, which had Event clips in them as well).
+  `busy.slow_reports` counts how often the card began to count as slow since the start.
 - `writer.writev.calls`: a call also ends where a slice does, so a fragment of more than
   1 MiB takes at least one call a slice. `buffers` counts a buffer cut by a slice's end
   once.
 
-Nothing of this has run on the camera. Three things in it are reasoning, not measurement.
+**What a stalled card costs.** Left to the kernel, a fragment that does not sync is copied
+into the page cache and leaves the card writer's queue whether the card takes it or not;
+the card writer stops only at the next `fdatasync`. A loop clip syncs every second
+fragment, so when the card stalls right after a sync, one second of every stream is out of
+the queue and waits as dirty pages: up to 7.4 MB at the default ceilings (45 and
+12 Mbit/s, and 1 Mbit/s for each low-resolution stream). Paced, the card writer waits for
+the card after the second megabyte of a fragment, and that fragment and everything behind
+it stay in the queue's count. The same stall therefore reaches the budget up to a second
+of video earlier, and GOPs are dropped that much sooner: about 0.7 s of roughly 4.7 s at
+full load with a budget of 32 MiB (the review of S15; the plan's verifier had asked the
+same). While every fragment syncs (a protected clip set) there is no difference: the card
+writer waits in each fragment's sync either way.
+
+The paced queue is therefore 8 MiB larger, 40 MiB: the second the page cache held
+(`tests` in `writer.rs` hold a card's waits and count what stays in each queue). It is
+memory only while the card is behind, and the same boot gives up more than that in dirty
+pages (6 MiB where the stock ratios allowed about 36 MB). `writer_mb=32` puts the paced
+recorder back on the budget of before and `writer_mb=40` gives the kernel arm the new
+one, for a comparison.
+
+How a backlog drains does not differ. In both arms the card writer gets no further than
+the card takes bytes, so after a stall the queue empties at the card's speed less the
+recording's rate, and a second stall before it is empty adds to what is left; with the
+kernel's write-back up to that one second is in the page cache and not in the count. A
+card that is busy 0.8 of the time needs four seconds for each second of stall.
+
+`--lab-card-stall` shows none of the difference: it holds the card writer's thread while
+the card is idle, which is the same in both arms ("Card stall on request"). What it does
+show is the drain: `pipeline.writer.backlog.last` after each stall.
+
+Nothing of this has run on the camera. Five things in it are reasoning, not measurement.
 First, why the limits must be small when the recorder paces itself: while another program
 keeps the card busy, the card serves what is queued roughly in the order the clusters were
 allocated, and recorderd has 2 MiB in that queue, so its share of the card is about 2 MiB
 over what the kernel lets the queue hold. At 6 MiB that estimate is 5 MB/s of a card that
 does 12 to 13 MB/s: a little more than the front alone needs at the 35 Mbit/s of that run
-(4.4 MB/s), and less than front and rear together, for which the queue's 32 MiB have to
+(4.4 MB/s), and less than front and rear together, for which the queue's 40 MiB have to
 carry the difference while the other program writes. At the plan's 12 MiB it is under
 3 MB/s, and with the stock ratios far less. `writeback=paced` with `vm_dirty=ratio`
 is therefore expected to be the worst of the four pairs under a load, and is there to be
@@ -796,7 +886,19 @@ not. Where the `card-writer` thread sleeps during a long write says it directly
 (`/proc/<pid>/task/<tid>/wchan`). Third, the syncs and journal appends of 5.8 and 6.5 s
 in that run are close to the 5 s after which the card's I/O scheduler (`deadline`) serves
 a write it has passed over, which no dirty limit changes; that has not been tested, and
-nothing here sets the scheduler.
+nothing here sets the scheduler. Fourth, the line above which a paced card is slow. That
+the share of time spent writing is the card's duty follows from the code; where a card
+stands on it does not. In the run of 21 Dec (the card 98 % full) 4.43 MB/s took 0.47 to
+0.55 of the card writer's time with every fragment synced. If that time goes with the
+bytes, every stream at its ceiling all the time (7.4 MB/s) is 0.8 to 0.9 there, at the
+line or just under it; if part of it goes with the syncs, less. A card that takes
+12.5 MB/s would be near 0.6. At 0.8 a stall of one second is enough for `slow` to be said
+for some seconds while the backlog drains (the model in `storage.rs`), which is true of
+such a card and not a fault of the rule; whether it is wanted on the screen is for the
+camera to show.
+Fifth, the 8 MiB: that the paced queue holds up to a second more of a stall is read from
+the code and held by a test; how often a stall on the road comes that close to the
+budget, and what 40 MiB of queue do to the memory left during one, is not known.
 
 The plan's third part, a larger buffer for the 4K encoder's ring, is left out of this
 stage.
@@ -848,7 +950,11 @@ card writer a stall of a known length instead (`storage.rs` `LabStall`):
 
 It holds the writer thread, not the card: the card is idle meanwhile, so nothing piles up in
 the page cache as it would behind a card that really stopped, and the first writes after the
-hold are fast. It measures the ride-through of the queues, not the card.
+hold are fast. It measures the ride-through of the queues, not the card. For the same reason
+it cannot tell the two write-back arms apart in how long they ride a stall ("What a stalled
+card costs" above): the hold is before the write in both. What it gives for each stall is
+`pipeline.writer.backlog.last` in a status with detail: how long the queue held more than a
+write in passing (the hold and the drain after it) and the most it held.
 
 No shipped recorder takes it. Without the option the op answers `unavailable`. The option
 comes only from the lab launcher (`dtt-lab-recorderd`, `DTT_LAB_RECORDER` images) and, in a
@@ -1001,7 +1107,10 @@ at the first clip ("first clip open at uptime X s"; README "Boot to recording" b
   `slow`, a `slow_writes` event goes out once, and stills refresh every 5 s instead of 3.
   A write that synced, or that waited for the card between its slices (paced write-back),
   is not slow by its own time: those are judged by the share of the last 10 s spent
-  writing, above one half.
+  writing. Left to the kernel the line is one half (of the time between the first and the
+  last write of those 10 s); paced it is nine tenths of the 10 s themselves, because there
+  the share is the card's duty in every clip ("What the pacing moves" above).
+  `pipeline.writer.busy` has the share, the line and how often the state went to `slow`.
 
 ## Events and evidence
 

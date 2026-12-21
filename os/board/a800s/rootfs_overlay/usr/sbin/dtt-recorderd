@@ -19,8 +19,9 @@
 # (`lab_restart_front=`, `lab_restart_rear=`, below).
 #
 # Write-back (recorderd/README.md "Write-back paced by the card writer"): `writeback=` in the
-# switch file says who paces it and `vm_dirty=` what the kernel's dirty limits are in this
-# boot (below). Both are honoured in every image, so one image can run a comparison.
+# switch file says who paces it, `vm_dirty=` what the kernel's dirty limits are in this boot
+# and `writer_mb=` how much may wait in recorderd's card writer queue (below). All three are
+# honoured in every image, so one image can run a comparison.
 #
 # Boot to recording (recorderd/README.md "Boot to recording"): each step logs the uptime it
 # ended at ("recorderd: [4.31 s] ..."), so a boot log gives the per-stage budget. Nothing that
@@ -171,13 +172,37 @@ fi
 [ -n "$RESTART_FRONT$RESTART_REAR" ] &&
 	echo "recorderd: lab_restart_front=$RESTART_FRONT lab_restart_rear=$RESTART_REAR: forced restarts (bench only)"
 echo "recorderd: [$(up) s] recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
+# writer_mb=N in the switch file: how many MiB of video may wait in recorderd's card writer
+# queue before whole GOPs are dropped from the files (--writer-mb), a whole number from 16 to
+# 64. Without it recorderd takes the budget that goes with its write-back: 40 MiB paced,
+# 32 MiB with the kernel's. Paced, what a stalled card does not take waits in that queue and
+# no longer in the page cache, so the queue is larger by the second of video the page cache
+# held (recorderd/README.md "Write-back paced by the card writer"). The key is for comparing
+# budgets without a new image. Any other value is said and recorderd's own budget stays. A
+# recorderd from before the option ignores it.
+WRITER_MB=
+if [ -f "$SWITCH" ]; then
+	WRITER_MB=$(sed -n 's/^[ \t]*writer_mb[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+fi
+case $WRITER_MB in
+'') ;;
+*[!0-9]* | 0* | ???*) WRITER_MB=bad ;;
+*) { [ "$WRITER_MB" -ge 16 ] && [ "$WRITER_MB" -le 64 ]; } || WRITER_MB=bad ;;
+esac
+if [ "$WRITER_MB" = bad ]; then
+	echo "recorderd: writer_mb= in $SWITCH is not a whole number from 16 to 64; recorderd's own budget"
+	WRITER_MB=
+fi
+[ -n "$WRITER_MB" ] && echo "recorderd: writer_mb=$WRITER_MB: the card writer's queue holds $WRITER_MB MiB"
 # writeback=paced|kernel in the switch file: who paces the write-back of the clips
 # (--writeback). paced, the default: recorderd's card writer writes a fragment in slices of
 # 1 MiB and waits for the card between them, so it never holds more than about 2 MiB that the
 # card has not taken. kernel: the path from before, a fragment in one write and the kernel's
 # dirty limits deciding when a write sleeps. Any other value is said and paced stays. A
 # recorderd from before the option (--card-bin) ignores it and writes the old way: give it
-# vm_dirty=ratio as well, or its fragments are over the small limits by themselves.
+# vm_dirty=ratio as well, or its fragments are over the small limits by themselves. The
+# option is always passed: a recorderd that gets none leaves the write-back to the kernel,
+# because whatever started it that way (a launcher from before this one) set no byte limits.
 #
 # vm_dirty= in the switch file: the kernel's dirty limits from here on (rcS sets the stock
 # ratios at every boot; cardv boots keep those, the stock recorder was tuned with them):
@@ -258,4 +283,4 @@ exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-gr
 	--powerd /tmp/powerd.sock --display $REAR --ready-file /tmp/recorderd_rec \
 	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio ${QUOTA:+--sd-quota-mb "$QUOTA"} \
 	${RESTART_FRONT:+--lab-restart-front "$RESTART_FRONT"} ${RESTART_REAR:+--lab-restart-rear "$RESTART_REAR"} \
-	--writeback "$WRITEBACK" ${STALL:+--lab-card-stall "$STALL"}
+	--writeback "$WRITEBACK" ${WRITER_MB:+--writer-mb "$WRITER_MB"} ${STALL:+--lab-card-stall "$STALL"}

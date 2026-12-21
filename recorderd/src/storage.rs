@@ -51,6 +51,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dtt_core::media::{Camera, Category, ClipName, FolderKind, camera_folder};
 
 use crate::hal::{Space, Storage};
+use crate::writer::Writeback;
 
 /// The floor below which nothing new is started (also the `sd.free_bytes` push step, API.md
 /// §5.1).
@@ -58,16 +59,62 @@ pub const FLOOR_BYTES: u64 = 64 << 20;
 
 /// SD write latency above which the card counts as slow (camweb's `SD_LATENCY_LIMIT_MS`),
 /// for writes that do not sync. A write that syncs waits for everything since the last sync
-/// (2 s of 4K, about 11 MB) and is judged by [`BUSY_SLOW`] instead; so is one that waited
-/// for the card between its slices (paced write-back).
+/// (2 s of 4K, about 11 MB) and is judged by the share of time spent writing instead
+/// ([`busy_slow`]); so is one that waited for the card between its slices (paced
+/// write-back).
 pub const SLOW_MS: f64 = 200.0;
 
-/// Share of the last [`BUSY_WINDOW_US`] spent writing above which the card counts as slow: it
-/// no longer keeps up with comfortable headroom (sw1 at 4K: one sync of about 600 ms every 2 s
-/// read as "slow" by the p95 alone, a false `slow_writes` warning in every 4K boot).
+/// Share of the last [`BUSY_WINDOW_US`] spent writing above which the card counts as slow
+/// while the write-back is left to the kernel ([`Writeback::Kernel`]): it no longer keeps up
+/// with comfortable headroom (sw1 at 4K: one sync of about 600 ms every 2 s read as "slow"
+/// by the p95 alone, a false `slow_writes` warning in every 4K boot).
+///
+/// The card writer waits for the card only in an `fdatasync` there. What the kernel wrote
+/// out by itself between two syncs (dirty pages above its background limit) it never waits
+/// for, so in a loop clip, which syncs every second fragment, the share can be less than
+/// the time the card needs. While every fragment syncs (a protected clip set) it is all of
+/// that time, and one half is then a card twice as fast as the recording needs. The ACCEPT
+/// run of 21 Dec 2026 without load (front only, 35 Mbit/s, no frame dropped by the
+/// recorder) had such a card: over the two windows in which every fragment synced the card
+/// writer was busy 0.47 and 0.55 of the time, and the four statuses taken there said
+/// `slow`; the two taken with no Event clip open said `ok`. This arm is the recorder of
+/// before S15 and is left as it was.
 pub const BUSY_SLOW: f64 = 0.5;
+
+/// The same line while the card writer paces the write-back ([`Writeback::Paced`]).
+///
+/// There every fragment's `write` waits for the card to take the megabytes before it,
+/// whether it syncs or not, so the share of time spent writing is the share of time the
+/// card needs for the recording, its duty, in a loop clip too. [`BUSY_SLOW`] would call a
+/// card slow that is twice as fast as the recording needs, in every clip. The card of the
+/// run above (119 GB, 98 % full) is about that: 4.43 MB/s took 0.47 to 0.55 of the card
+/// writer's time and no frame was dropped. Estimates with every stream at its default
+/// ceiling all the time (45 and 12 Mbit/s and 1 Mbit/s for each low-resolution stream,
+/// 7.4 MB/s), not measurements: 0.8 to 0.9 on that card if its time goes with the bytes
+/// (less if part of it goes with the syncs, of which a loop clip has half as many), and
+/// 0.6 on a card that takes 12.5 MB/s.
+///
+/// Nine tenths is where the card stops keeping up with any headroom: less than a tenth of
+/// its time is to spare, what a stall left in the card writer's queue drains nine times
+/// slower than it came, and at 1.0 the queue only grows until GOPs are dropped. The line
+/// is not higher because a card writer that is behind does other card work too (the loop's
+/// pass, a new clip set's files, journal lines), which is not in the share: it reads a few
+/// hundredths under 1 then. A stall the card needs most of the window to make up for reads
+/// as slow until the backlog is gone (by the model in the tests: 5 s at a duty of 0.6, and
+/// already 1 s at 0.8, where each second of stall takes four more to drain).
+pub const PACED_BUSY_SLOW: f64 = 0.9;
+
 /// The busy-share window.
 pub const BUSY_WINDOW_US: u64 = 10_000_000;
+
+/// The share of the last [`BUSY_WINDOW_US`] spent writing above which the card counts as
+/// slow, by who paces the write-back: [`PACED_BUSY_SLOW`] or [`BUSY_SLOW`].
+pub fn busy_slow(writeback: Writeback) -> f64 {
+    match writeback {
+        Writeback::Paced => PACED_BUSY_SLOW,
+        Writeback::Kernel => BUSY_SLOW,
+    }
+}
 
 /// Every folder kind under a category, for each camera.
 pub fn camera_dirs() -> Vec<String> {
@@ -455,8 +502,10 @@ pub fn make_room(
 pub struct LatencyMonitor {
     samples: VecDeque<f64>,
     cap: usize,
-    /// `(at_us, ms, synced)` over the last [`BUSY_WINDOW_US`].
+    /// `(at_us, ms, waited)` over the last [`BUSY_WINDOW_US`].
     busy: VecDeque<(u64, f64, bool)>,
+    /// Who paces the write-back: what the busy share means, and the line it is slow above.
+    writeback: Writeback,
 }
 
 impl Default for LatencyMonitor {
@@ -466,13 +515,28 @@ impl Default for LatencyMonitor {
 }
 
 impl LatencyMonitor {
-    /// Keeps the last `cap` samples.
+    /// Keeps the last `cap` samples; the write-back left to the kernel ([`BUSY_SLOW`]).
     pub fn new(cap: usize) -> Self {
         Self {
             samples: VecDeque::with_capacity(cap),
             cap,
             busy: VecDeque::new(),
+            writeback: Writeback::Kernel,
         }
+    }
+
+    /// The monitor of a recorder whose write-back `writeback` paces: the busy share means
+    /// another thing with each, and so does the line above which it is slow ([`busy_slow`]).
+    pub fn for_writeback(writeback: Writeback) -> Self {
+        Self {
+            writeback,
+            ..Self::default()
+        }
+    }
+
+    /// The busy share above which the card counts as slow.
+    pub fn slow_above(&self) -> f64 {
+        busy_slow(self.writeback)
     }
 
     /// Adds one write's latency.
@@ -494,12 +558,12 @@ impl LatencyMonitor {
         v[rank - 1]
     }
 
-    /// Adds one write that took `ms` and ended at `at_us`; `synced` if it waited for the
+    /// Adds one write that took `ms` and ended at `at_us`; `waited` if it waited for the
     /// card: for a sync, or between its slices for the write-back of the ones before
-    /// (paced write-back, [`crate::writer::Writeback::Paced`]).
-    pub fn record(&mut self, ms: f64, at_us: u64, synced: bool) {
+    /// (paced write-back, [`Writeback::Paced`]).
+    pub fn record(&mut self, ms: f64, at_us: u64, waited: bool) {
         self.push(ms);
-        self.busy.push_back((at_us, ms, synced));
+        self.busy.push_back((at_us, ms, waited));
         while self
             .busy
             .front()
@@ -509,19 +573,43 @@ impl LatencyMonitor {
         }
     }
 
-    /// Share of the window spent writing (0 before a full second of samples).
+    /// Share of the last [`BUSY_WINDOW_US`] spent writing.
+    ///
+    /// With the kernel's write-back the figure is the one from before S15: the time of the
+    /// writes that ended in the window, each counted whole, over the time from the first of
+    /// them to the last (at least a second). The first write ended where that time begins,
+    /// so the share reads up to one write high (about 0.06 with a sync of 600 ms), and
+    /// higher over the first seconds of a recording.
+    ///
+    /// Paced, the share is judged as the card's duty against a line near 1
+    /// ([`PACED_BUSY_SLOW`]) and has to be that: the time spent in writes during the
+    /// window's 10 s up to the last write's end, a write that began before them counted
+    /// from where they begin. Until a recording is 10 s old it reads low, never high.
     pub fn busy_share(&self) -> f64 {
         let (Some(first), Some(last)) = (self.busy.front(), self.busy.back()) else {
             return 0.0;
         };
-        let span_us = last.0.saturating_sub(first.0).max(1_000_000);
-        let ms: f64 = self.busy.iter().map(|b| b.1).sum();
-        ms * 1000.0 / span_us as f64
+        match self.writeback {
+            Writeback::Kernel => {
+                let span_us = last.0.saturating_sub(first.0).max(1_000_000);
+                let ms: f64 = self.busy.iter().map(|b| b.1).sum();
+                ms * 1000.0 / span_us as f64
+            }
+            Writeback::Paced => {
+                let from_us = last.0.saturating_sub(BUSY_WINDOW_US);
+                let us: f64 = self
+                    .busy
+                    .iter()
+                    .map(|&(at_us, ms, _)| (ms * 1000.0).min(at_us.saturating_sub(from_us) as f64))
+                    .sum();
+                us / BUSY_WINDOW_US as f64
+            }
+        }
     }
 
-    /// The card is slow: writes took more than [`BUSY_SLOW`] of the recent time, or writes
-    /// that did not wait for the card are slow themselves (p95 above [`SLOW_MS`]). With
-    /// only [`push`]ed samples (no times), the p95 of all decides.
+    /// The card is slow: writes took more than [`LatencyMonitor::slow_above`] of the recent
+    /// time, or writes that did not wait for the card are slow themselves (p95 above
+    /// [`SLOW_MS`]). With only [`push`]ed samples (no times), the p95 of all decides.
     ///
     /// [`push`]: LatencyMonitor::push
     pub fn slow(&self) -> bool {
@@ -534,7 +622,7 @@ impl LatencyMonitor {
             .get(((0.95 * plain.len() as f64).ceil() as usize).saturating_sub(1))
             .copied()
             .unwrap_or(0.0);
-        self.busy_share() > BUSY_SLOW || p95 > SLOW_MS
+        self.busy_share() > self.slow_above() || p95 > SLOW_MS
     }
 }
 
@@ -1123,6 +1211,175 @@ mod tests {
         }
         assert!(m.busy_share() > BUSY_SLOW);
         assert!(m.slow());
+    }
+
+    /// A recording with every stream at its default ceiling, as a card writer with paced
+    /// write-back times it on a card that takes `card` MB/s: every second 5.625 MB of front,
+    /// 1.5 MB of rear and two low-resolution fragments of 125 kB come, and are written one
+    /// after the other. A fragment of a main stream waits for the card to take the
+    /// megabytes before it, synced or not, so its `write` is the card's time for its bytes
+    /// (the front's here also for the low ones, which wait for nothing themselves); the
+    /// front syncs every second fragment (a loop clip) for 60 ms more. `first` seconds of
+    /// video are there when the writing starts (they waited for the files to be made), and
+    /// `stall` holds the front's write of one second for so many milliseconds. Each write
+    /// goes to every monitor; returns the seconds in which the first of them said slow.
+    fn paced_run(
+        monitors: &mut [&mut LatencyMonitor],
+        seconds: u64,
+        card: f64,
+        first: u64,
+        stall: Option<(u64, f64)>,
+    ) -> Vec<u64> {
+        let mut slow = Vec::new();
+        let mut free_us = 0u64;
+        for s in 0..seconds {
+            let came_us = s.saturating_sub(first.saturating_sub(1)) * 1_000_000;
+            let held = stall.filter(|h| h.0 == s).map_or(0.0, |h| h.1);
+            let sync = if s % 2 == 1 { 60.0 } else { 0.0 };
+            for (ms, waited) in [
+                (5875.0 / card + sync + held, true),
+                (1500.0 / card, true),
+                (3.0, false),
+                (3.0, false),
+            ] {
+                free_us = free_us.max(came_us) + (ms * 1000.0) as u64;
+                for m in monitors.iter_mut() {
+                    m.record(ms, free_us, waited);
+                }
+                if monitors[0].slow() && slow.last() != Some(&s) {
+                    slow.push(s);
+                }
+            }
+        }
+        slow
+    }
+
+    /// The review of S15: with paced write-back the share of time spent writing is the
+    /// card's duty, in a loop clip too, and the line drawn for writes that leave their
+    /// bytes to the kernel (one half) calls a card slow that keeps up with room to spare.
+    /// On a card that takes 12.5 MB/s and on one that takes 9.4 MB/s (the card of 21 Dec
+    /// 2026 at its better figure, if its time goes with the bytes) the recording at its
+    /// ceilings is not slow at any moment, from its first write on; a card that needs more
+    /// time than the recording gives it is.
+    #[test]
+    fn a_paced_card_is_slow_by_its_duty_not_by_half_the_time() {
+        assert_eq!(busy_slow(Writeback::Kernel), BUSY_SLOW);
+        assert_eq!(busy_slow(Writeback::Paced), PACED_BUSY_SLOW);
+        assert_eq!(LatencyMonitor::default().slow_above(), BUSY_SLOW);
+        let kernel = LatencyMonitor::for_writeback(Writeback::Kernel);
+        assert_eq!(kernel.slow_above(), BUSY_SLOW);
+
+        // (MB/s, the share at least and at most, seconds of video waiting at the start)
+        for (card, low, high, first) in [(12.5, 0.58, 0.68, 3), (9.4, 0.78, 0.86, 2)] {
+            let mut paced = LatencyMonitor::for_writeback(Writeback::Paced);
+            assert_eq!(paced.slow_above(), PACED_BUSY_SLOW);
+            // The line of before S15 on the same writes.
+            let mut old = LatencyMonitor::default();
+            let slow = paced_run(&mut [&mut paced, &mut old], 60, card, 1, None);
+            assert_eq!(slow, Vec::<u64>::new(), "{card} MB/s");
+            let share = paced.busy_share();
+            assert!(share > low && share < high, "{card} MB/s: {share}");
+            // Every main fragment is long by itself, and none of them counts as a slow
+            // write: they waited for the card.
+            assert!(paced.p95() > SLOW_MS, "{card} MB/s");
+            assert!(old.busy_share() > BUSY_SLOW, "{card} MB/s");
+            assert!(old.slow(), "{card} MB/s: slow for as long as it records");
+
+            // Video that waited for the files to be made (the start of 21 Dec had 1.4 s
+            // of it): written without a pause, as on any card, and not slow for it.
+            let mut start = LatencyMonitor::for_writeback(Writeback::Paced);
+            let slow = paced_run(&mut [&mut start], 20, card, first, None);
+            assert_eq!(slow, Vec::<u64>::new(), "{card} MB/s, the start");
+        }
+
+        // A stall the card makes up for in a few seconds is not slow: 2.5 s with the
+        // card writer busy 0.6 of the time.
+        let mut stalled = LatencyMonitor::for_writeback(Writeback::Paced);
+        let slow = paced_run(&mut [&mut stalled], 40, 12.5, 1, Some((20, 2500.0)));
+        assert_eq!(slow, Vec::<u64>::new());
+        // One it needs most of the window to make up for is said while the backlog
+        // drains, and no longer: 5 s on that card, and 1 s on the one that is busy 0.8 of
+        // the time (four seconds of draining for each second of stall).
+        for (card, held) in [(12.5, 5_000.0), (9.4, 1_000.0)] {
+            let mut long = LatencyMonitor::for_writeback(Writeback::Paced);
+            let slow = paced_run(&mut [&mut long], 60, card, 1, Some((20, held)));
+            assert!(slow.first().is_some_and(|s| *s >= 20), "{card}: {slow:?}");
+            assert!(slow.last().is_some_and(|s| *s < 45), "{card}: {slow:?}");
+            assert!(!long.slow(), "{card}");
+        }
+
+        // A card that takes 7.0 MB/s of the 7.4 MB/s: the writer goes from one fragment
+        // to the next without a pause and falls behind. Slow once a window of it has
+        // passed, and for as long as it lasts.
+        let mut behind = LatencyMonitor::for_writeback(Writeback::Paced);
+        let slow = paced_run(&mut [&mut behind], 40, 7.0, 1, None);
+        assert!(behind.busy_share() > 0.97, "{}", behind.busy_share());
+        assert!(slow.first().is_some_and(|s| *s <= 10), "{slow:?}");
+        assert_eq!(slow.last(), Some(&39), "{slow:?}");
+        assert_eq!(slow.len() as u64, 40 - slow[0], "{slow:?}");
+
+        // Writes that waited for nothing and are slow themselves still say so.
+        let mut plain = LatencyMonitor::for_writeback(Writeback::Paced);
+        paced_run(&mut [&mut plain], 12, 12.5, 1, None);
+        for k in 0..20u64 {
+            plain.record(250.0, 13_000_000 + k * 100_000, false);
+        }
+        assert!(plain.slow());
+    }
+
+    /// The paced share is the time spent writing in the 10 s up to the last write's end,
+    /// over those 10 s: low while a recording is younger than that, 1.0 and not more when
+    /// the writer never paused, and a write longer than the window counts as the window.
+    /// The kernel arm's figure is the one from before S15.
+    #[test]
+    fn the_paced_share_is_exact_and_the_kernel_one_is_as_it_was() {
+        let mut paced = LatencyMonitor::for_writeback(Writeback::Paced);
+        let mut kernel = LatencyMonitor::default();
+        assert_eq!((paced.busy_share(), kernel.busy_share()), (0.0, 0.0));
+        for at in [1_400_000u64, 1_800_000, 2_200_000] {
+            paced.record(400.0, at, true);
+            kernel.record(400.0, at, true);
+        }
+        // Three writes without a pause right after a start: 1.2 s of writing in the last
+        // 10 s paced; 1.2 s over 1 s as it was.
+        assert!(
+            (paced.busy_share() - 0.12).abs() < 1e-9,
+            "{}",
+            paced.busy_share()
+        );
+        assert!(
+            (kernel.busy_share() - 1.2).abs() < 1e-9,
+            "{}",
+            kernel.busy_share()
+        );
+        assert!(!paced.slow() && kernel.slow());
+        // A full window of them: all the time, and not more than that.
+        for k in 0..30u64 {
+            let at = 2_600_000 + k * 400_000;
+            paced.record(400.0, at, true);
+            kernel.record(400.0, at, true);
+        }
+        assert!(
+            (paced.busy_share() - 1.0).abs() < 1e-9,
+            "{}",
+            paced.busy_share()
+        );
+        assert!(
+            (kernel.busy_share() - 1.04).abs() < 1e-9,
+            "{}",
+            kernel.busy_share()
+        );
+        assert!(paced.slow() && kernel.slow());
+        // One write of 25 s after a pause: the whole window, no more.
+        let mut one = LatencyMonitor::for_writeback(Writeback::Paced);
+        one.record(300.0, 1_000_000, true);
+        one.record(25_000.0, 60_000_000, true);
+        assert!(
+            (one.busy_share() - 1.0).abs() < 1e-9,
+            "{}",
+            one.busy_share()
+        );
+        assert!(one.slow());
     }
 
     /// The camera's own `/proc/mounts` (21 Dec 2026), with a debug logger's second mount.

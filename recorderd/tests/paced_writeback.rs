@@ -116,12 +116,36 @@ fn the_same_recording_whoever_paces_the_write_back() {
             run.brief["writer"]
         );
         assert!(run.brief["writer"].get("vm").is_none());
+        // And what `sd.state: slow` is judged by, in every status: the share of the last
+        // 10 s spent writing and the line it is slow above. Paced, that share is the card's
+        // duty and the line is near all of the time; left to the kernel it is as it was.
+        let busy = &run.brief["writer"]["busy"];
+        let line = if mode == "paced" {
+            recorderd::storage::PACED_BUSY_SLOW
+        } else {
+            recorderd::storage::BUSY_SLOW
+        };
+        assert_eq!(busy["slow_above"], line, "{busy}");
+        assert!(busy["share"].as_f64().is_some_and(|s| s >= 0.0), "{busy}");
+        assert!(busy["slow_reports"].is_u64(), "{busy}");
+        assert_eq!(run.detail["writer"]["busy"]["slow_above"], line);
         let wb = &run.detail["writer"]["writeback"];
         assert_eq!(wb["mode"], mode, "{wb}");
         assert_eq!(wb["slice_bytes"], SLICE_BYTES, "{wb}");
         assert_eq!(wb["wait_errors"], 0, "{wb}");
         assert!(wb["slice"]["le_ms"].is_object(), "{wb}");
+        assert!(wb["start"]["le_ms"].is_object(), "{wb}");
         assert!(wb["wait"]["le_ms"].is_object(), "{wb}");
+        // How long media waited in the card writer's queue: with the instruments only.
+        assert!(run.brief["writer"].get("backlog").is_none());
+        let backlog = &run.detail["writer"]["backlog"];
+        assert_eq!(
+            backlog["over_ms"],
+            recorderd::writer::BACKLOG_MS,
+            "{backlog}"
+        );
+        assert_eq!(backlog["now"]["ms"], 0, "{backlog}");
+        assert!(backlog["n"].is_u64() && backlog["longest"]["ms"].is_u64());
         // Beside it the kernel's dirty limits as they are now: all six by name, a number
         // each on Linux and `null` where there is no /proc/sys/vm to read.
         let vm = run.detail["writer"]["vm"].as_object().expect("writer.vm");
@@ -151,6 +175,8 @@ fn the_same_recording_whoever_paces_the_write_back() {
         let wb = &run.detail["writer"]["writeback"];
         assert_eq!(wb["max_held_bytes"], p.max_held, "{wb}");
         assert_eq!(wb["wait"]["n"], p.done, "{wb}");
+        // Every request to the card to take a range was timed.
+        assert_eq!(wb["start"]["n"], p.started, "{wb}");
         // One slice a fragment here: every fragment is smaller than a slice.
         assert_eq!(
             wb["slice"]["n"], run.detail["writer"]["writev"]["fragments"],
@@ -163,6 +189,11 @@ fn the_same_recording_whoever_paces_the_write_back() {
     let wb = &kernel.detail["writer"]["writeback"];
     assert_eq!(wb["max_held_bytes"], 0, "{wb}");
     assert_eq!(wb["wait"]["n"], 0, "{wb}");
+    // One request a fragment, timed as well.
+    assert_eq!(
+        wb["start"]["n"], kernel.detail["writer"]["writev"]["fragments"],
+        "{wb}"
+    );
     assert_eq!(
         wb["slice"]["n"], kernel.detail["writer"]["writev"]["fragments"],
         "{wb}"

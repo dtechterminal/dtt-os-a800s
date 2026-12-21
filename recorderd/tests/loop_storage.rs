@@ -348,6 +348,18 @@ fn slow_card_is_reported() {
     );
     let slow = events.try_iter().any(|p| matches!(p, Push::Event(EventKind::Storage { ref reason, .. }) if reason == "slow_writes"));
     assert!(slow, "slow_writes event");
+    // Counted where a run can read it afterwards, beside the share and the line it is
+    // judged against.
+    let busy = &engine.pipeline_status()["writer"]["busy"];
+    assert!(
+        busy["slow_reports"].as_u64().is_some_and(|n| n >= 1),
+        "{busy}"
+    );
+    assert_eq!(
+        busy["slow_above"],
+        recorderd::storage::busy_slow(common::spec(1).writeback),
+        "{busy}"
+    );
     // Recording carried on through the slow patch.
     assert_eq!(engine.counters.write_errors, 0);
     for f in mp4s(&sd) {

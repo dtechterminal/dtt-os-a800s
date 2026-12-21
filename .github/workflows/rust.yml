@@ -58,7 +58,7 @@ jobs:
           RECORDERD_SIM_WRITER_THREAD: "1"
       # And with the write-back left to the kernel (recorderd/README.md "Write-back paced
       # by the card writer"): the path kept for comparisons on the camera has to pass what
-      # the paced one passes.
+      # the paced one passes. A value the simulations do not know stops them.
       - run: cargo test --locked -p recorderd
         env:
           RECORDERD_SIM_WRITEBACK: kernel

@@ -35,7 +35,10 @@
 //! recorder's bytes. The `fdatasync` calls are where they were and mean what they meant: a
 //! wait for write-back puts data pages on the card, never the file's length or its clusters.
 //! [`Writeback::Kernel`] is the path from before: the whole fragment in one go, its
-//! write-back started and left to the kernel (kept for a comparison on the camera).
+//! write-back started and left to the kernel (kept for a comparison on the camera, and
+//! what `recorderd run` does when it is not told: [`Writeback::for_run`]). What the page
+//! cache held of a stall that way now waits in the queue, which is larger for it
+//! ([`PACED_WRITER_BYTES`]).
 //!
 //! Incident hashing ([`crate::incident`]) costs the writer no SHA-256: a flagged clip queues a
 //! hasher job behind each fragment write, sharing the fragment's buffers, and the writer
@@ -71,10 +74,13 @@
 //! slow to take data and one that is slow to commit it need different cures; how many
 //! `writev` calls and buffers the fragments took, and how many calls the kernel cut short
 //! ([`Writev`]); the sync bursts, the files they synced and the syncs a stream made alone
-//! ([`Bursts`]); and of the write-back the `writev` calls of each slice and each wait for
-//! the card apart, and the most bytes that were on their way at once (`writeback`). With
-//! paced write-back a fragment's `write` is its slices and the waits between them: time the
-//! card took, where it used to be time the kernel took to copy. For the frame ledger
+//! ([`Bursts`]); of the write-back the `writev` calls of each slice, each request to the
+//! card to take a range and each wait for the card apart (the three are all of a paced
+//! `write`), and the most bytes that were on their way at once (`writeback`); and how long
+//! media waited in its queue without a break ([`Backlog`]: after a stall, the stall and
+//! the time the backlog took to drain, with that stall's own peak). With paced write-back
+//! a fragment's `write` is its slices and the waits between them: time the card took,
+//! where it used to be time the kernel took to copy. For the frame ledger
 //! ([`crate::ledger`]) it counts the video frames of the fragments it was handed, wrote, and
 //! could not write.
 
@@ -103,6 +109,46 @@ use crate::storage::LoopOutcome;
 /// lost low-resolution frames. Held only while the card falls behind; an empty queue costs
 /// nothing.
 pub const WRITER_BYTES: u64 = 32 << 20;
+
+/// The budget while the card writer paces the write-back ([`Writeback::Paced`]): 8 MiB more,
+/// for what the page cache no longer holds.
+///
+/// With the write-back left to the kernel a fragment that does not sync is copied into the
+/// page cache and leaves the queue whether the card takes it or not; the writer stops only
+/// at the next `fdatasync`. A loop clip syncs every second fragment, so when the card
+/// stalls, up to one second of every stream is out of the queue and waits as dirty pages
+/// (7.4 MB at the default ceilings of 45 and 12 Mbit/s and 1 Mbit/s for each low-resolution
+/// stream). Paced, the writer waits for the card after the second megabyte of a fragment
+/// and the fragment stays in the queue's count until it is written, so the same stall
+/// reaches the budget up to that second of video earlier (the review of S15: about 0.7 s
+/// of roughly 4.7 s). The queue gets the second back.
+///
+/// The 8 MiB are memory only while the card is behind, and less than the same boot gave
+/// up in dirty pages: the launcher's limits are 6 MiB where the stock ratios allowed about
+/// 36 MB. Reasoned from the code, not measured on the camera; `writer_mb=` in
+/// `/data/recorder` sets another budget for a comparison ([`parse_writer_mb`]).
+pub const PACED_WRITER_BYTES: u64 = 40 << 20;
+
+/// The budgets `--writer-mb` takes, MiB: from half of [`WRITER_BYTES`] to twice it. The
+/// queue is anonymous memory of a process the kernel does not kill first, on a camera
+/// with about 180 MB available.
+pub const WRITER_MB: std::ops::RangeInclusive<u64> = 16..=64;
+
+/// `--writer-mb N`: the card writer's budget in bytes, for a whole number of MiB in
+/// [`WRITER_MB`] written in digits. `None` for anything else.
+pub fn parse_writer_mb(s: &str) -> Option<u64> {
+    if s.is_empty() || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mb: u64 = s.parse().ok()?;
+    WRITER_MB.contains(&mb).then_some(mb << 20)
+}
+
+/// A backlog: a stretch of time in which media bytes waited for the card writer without a
+/// break ([`Backlog`]) counts as one from this long on. On a card that keeps up the queue
+/// is empty at least once for every second of video, and once for every sync burst (2 s)
+/// with the write-back left to the kernel.
+pub const BACKLOG_MS: u64 = 2000;
 
 /// The part of [`WRITER_BYTES`] low-resolution streams may fill, in eighths: their GOPs go
 /// first, and the last quarter is for the main streams. A low stream is a few percent of
@@ -149,6 +195,26 @@ impl Writeback {
             "paced" => Some(Self::Paced),
             "kernel" => Some(Self::Kernel),
             _ => None,
+        }
+    }
+
+    /// What `recorderd run` records with: what `--writeback` asked for, and without the
+    /// option the kernel's write-back, as before the option existed. The launcher of an
+    /// image always passes it. One from before it (an older lab image with this recorderd
+    /// on the card) passes nothing and sets none of the small dirty limits the pacing is
+    /// meant to run with: paced under the stock ratios is the pair expected to do worst
+    /// under load (README "Write-back paced by the card writer"), and nothing would say
+    /// that it runs. So a recorderd that is not told stays the recorder that launcher knew.
+    pub fn for_run(asked: Option<Self>) -> Self {
+        asked.unwrap_or(Self::Kernel)
+    }
+
+    /// The card writer's budget that goes with it ([`PACED_WRITER_BYTES`],
+    /// [`WRITER_BYTES`]).
+    pub fn writer_bytes(self) -> u64 {
+        match self {
+            Self::Paced => PACED_WRITER_BYTES,
+            Self::Kernel => WRITER_BYTES,
         }
     }
 
@@ -506,6 +572,11 @@ pub struct IoStats {
     /// The `writev` calls of each slice: the copy into the page cache, and whatever the
     /// kernel made the `write` wait for. One a fragment with [`Writeback::Kernel`].
     slice: Hist,
+    /// Each request to the card to take a range (`sync_file_range` with
+    /// `SYNC_FILE_RANGE_WRITE`): one a slice paced, one a fragment otherwise. It queues I/O
+    /// and returns as a rule, but it is a call into the file system and the block layer and
+    /// may sleep there.
+    start: Hist,
     /// Each wait for the write-back of a slice ([`Writeback::Paced`]).
     wait: Hist,
     /// Most bytes whose write-back was started and not yet waited for, the newest slice
@@ -513,7 +584,108 @@ pub struct IoStats {
     max_held: AtomicU64,
     /// Files failed by a write-back error that a wait found.
     wait_errors: AtomicU64,
+    /// The stretches of time in which media bytes waited without a break.
+    backlog: Mutex<BacklogState>,
     frames: [FrameCounters; AUDIO_SLOT],
+}
+
+/// One stretch of time in which media bytes (fragments, and the first bytes of a new clip)
+/// waited for the card writer without a break.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BacklogPeriod {
+    /// How long it lasted, milliseconds.
+    pub ms: u64,
+    /// The most media bytes that waited during it, the fragment being written included.
+    pub max_bytes: u64,
+}
+
+/// [`Io::backlog`]: how long the card writer was behind (`pipeline.writer.backlog`).
+///
+/// The queue's high-water mark says how near the budget a stall came, but not which stall,
+/// and nothing said how long the queue took to empty again. A period begins when media
+/// bytes are handed to an idle writer and ends when none are left; after a stall it is the
+/// stall and the time the backlog took to drain, and its peak is that stall's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Backlog {
+    /// Periods of at least [`BACKLOG_MS`] that have ended.
+    pub n: u64,
+    /// The period running now (zeros while the queue is empty), whatever its length.
+    pub now: BacklogPeriod,
+    /// The last period of at least [`BACKLOG_MS`] that ended, and how long ago,
+    /// milliseconds.
+    pub last: Option<(BacklogPeriod, u64)>,
+    /// The longest period that ended.
+    pub longest: BacklogPeriod,
+}
+
+#[derive(Debug, Default)]
+struct BacklogState {
+    /// Media bytes handed over and not done. Counted under this lock, apart from
+    /// [`IoStats::queued`], so that a period's end and the next one's beginning are told
+    /// apart whichever thread comes first.
+    bytes: u64,
+    /// When the running period began, and its peak.
+    running: Option<(Instant, u64)>,
+    n: u64,
+    last: Option<(BacklogPeriod, Instant)>,
+    longest: BacklogPeriod,
+}
+
+impl BacklogState {
+    /// Media bytes were handed to the writer's queue at `at`.
+    fn add(&mut self, bytes: u64, at: Instant) {
+        if bytes == 0 {
+            return;
+        }
+        self.bytes += bytes;
+        match &mut self.running {
+            Some((_, max)) => *max = (*max).max(self.bytes),
+            None => self.running = Some((at, self.bytes)),
+        }
+    }
+
+    /// The writer was done at `at` with media bytes that were handed over (written, failed
+    /// or never run).
+    fn done(&mut self, bytes: u64, at: Instant) {
+        if bytes == 0 {
+            return;
+        }
+        self.bytes = self.bytes.saturating_sub(bytes);
+        if self.bytes > 0 {
+            return;
+        }
+        let Some((since, max_bytes)) = self.running.take() else {
+            return;
+        };
+        let period = BacklogPeriod {
+            ms: at.saturating_duration_since(since).as_millis() as u64,
+            max_bytes,
+        };
+        if period.ms > self.longest.ms {
+            self.longest = period;
+        }
+        if period.ms >= BACKLOG_MS {
+            self.n += 1;
+            self.last = Some((period, at));
+        }
+    }
+
+    /// What there is to say at `at`.
+    fn read(&self, at: Instant) -> Backlog {
+        Backlog {
+            n: self.n,
+            now: self
+                .running
+                .map_or_else(BacklogPeriod::default, |(since, max_bytes)| BacklogPeriod {
+                    ms: at.saturating_duration_since(since).as_millis() as u64,
+                    max_bytes,
+                }),
+            last: self
+                .last
+                .map(|(p, ended)| (p, at.saturating_duration_since(ended).as_millis() as u64)),
+            longest: self.longest,
+        }
+    }
 }
 
 /// [`Io::paced`]: what the paced write-back did (`pipeline.writer.writeback`).
@@ -521,6 +693,8 @@ pub struct IoStats {
 pub struct Paced {
     /// The `writev` calls of each slice.
     pub slice: HistSnap,
+    /// Each request to the card to take a range.
+    pub start: HistSnap,
     /// Each wait for the write-back of a slice.
     pub wait: HistSnap,
     /// Most bytes whose write-back was started and not yet waited for.
@@ -667,9 +841,11 @@ impl Default for IoStats {
             burst_files: AtomicU64::new(0),
             alone: AtomicU64::new(0),
             slice: Hist::new(CARD_US),
+            start: Hist::new(CARD_US),
             wait: Hist::new(CARD_US),
             max_held: AtomicU64::new(0),
             wait_errors: AtomicU64::new(0),
+            backlog: Mutex::default(),
             frames: Default::default(),
         }
     }
@@ -680,6 +856,22 @@ impl IoStats {
     fn submitted(&self, m: &OpMeta) {
         if let Some((slot, n)) = m.frames {
             self.frames[slot].submitted.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// Media bytes were handed to the writer's queue.
+    fn backlog_add(&self, bytes: u64) {
+        if bytes > 0 {
+            let mut b = self.backlog.lock().expect("writer stats");
+            b.add(bytes, Instant::now());
+        }
+    }
+
+    /// The writer is done with media bytes that were handed over.
+    fn backlog_done(&self, bytes: u64) {
+        if bytes > 0 {
+            let mut b = self.backlog.lock().expect("writer stats");
+            b.done(bytes, Instant::now());
         }
     }
 
@@ -879,6 +1071,13 @@ pub struct Worker {
     /// Tests: the wait for a range of this clip fails, as a card that did not take it.
     #[cfg(test)]
     wait_fails: Option<u64>,
+    /// Tests: every wait stops here while the gate is shut, as with a card that takes
+    /// nothing.
+    #[cfg(test)]
+    wait_gate: Option<Arc<tests::Gate>>,
+    /// Tests: every request to the card to take a range takes this long.
+    #[cfg(test)]
+    start_takes: Option<Duration>,
 }
 
 /// Tells the card what the writer just did ([`Storage::card_step`]).
@@ -1029,6 +1228,10 @@ impl Worker {
     /// Waits for the write-back of one range ([`crate::sys::wait_writeback`]).
     fn wait_for(&self, file: &File, r: &Started) -> io::Result<()> {
         #[cfg(test)]
+        if let Some(gate) = &self.wait_gate {
+            gate.pass();
+        }
+        #[cfg(test)]
         if self.wait_fails == Some(r.id) {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
@@ -1101,7 +1304,14 @@ impl Worker {
                     from: f.started_to,
                     to,
                 };
+                // Timed apart: neither the copy nor a wait, and it may sleep (`start`).
+                let ts = Instant::now();
+                #[cfg(test)]
+                if let Some(d) = self.start_takes {
+                    std::thread::sleep(d);
+                }
                 crate::sys::start_writeback(&f.file, r.from, r.len());
+                self.stats.start.add(ts.elapsed().as_micros() as u64);
                 f.started_to = to;
                 let started = CardStep::WritebackStarted {
                     clip: id,
@@ -1161,7 +1371,13 @@ impl Worker {
                 let vectored = write_parts(&mut f.file, bytes.iter())?;
                 self.stats.vectored(vectored);
                 self.stats.slice.add(t.elapsed().as_micros() as u64);
+                let ts = Instant::now();
+                #[cfg(test)]
+                if let Some(d) = self.start_takes {
+                    std::thread::sleep(d);
+                }
                 crate::sys::start_writeback(&f.file, offset, bytes.len() as u64);
+                self.stats.start.add(ts.elapsed().as_micros() as u64);
                 0.0
             }
         };
@@ -1474,6 +1690,10 @@ impl WorkerEnv {
             pacer: Pacer::default(),
             #[cfg(test)]
             wait_fails: None,
+            #[cfg(test)]
+            wait_gate: None,
+            #[cfg(test)]
+            start_takes: None,
         }
     }
 }
@@ -1510,6 +1730,7 @@ impl Io {
                     let t = Instant::now();
                     let out = w.run_queued(op);
                     st.queued.fetch_sub(meta.bytes, Ordering::Relaxed);
+                    st.backlog_done(meta.bytes);
                     st.op_done(
                         &meta,
                         t.elapsed(),
@@ -1595,11 +1816,20 @@ impl Io {
         self.writeback
     }
 
-    /// What the write-back did: the `writev` calls of each slice, each wait for the card,
-    /// and the most bytes that were on their way at once.
+    /// How long the card writer was behind: the stretches of time in which media bytes
+    /// waited for it without a break (thread mode; in line nothing ever waits).
+    pub fn backlog(&self) -> Backlog {
+        let b = self.stats.backlog.lock().expect("writer stats");
+        b.read(Instant::now())
+    }
+
+    /// What the write-back did: the `writev` calls of each slice, each request to the card
+    /// to take a range, each wait for the card, and the most bytes that were on their way
+    /// at once.
     pub fn paced(&self) -> Paced {
         Paced {
             slice: self.stats.slice.snapshot(),
+            start: self.stats.start.snapshot(),
             wait: self.stats.wait.snapshot(),
             max_held_bytes: self.stats.max_held.load(Ordering::Relaxed),
             wait_errors: self.stats.wait_errors.load(Ordering::Relaxed),
@@ -1609,7 +1839,8 @@ impl Io {
     /// JSON for status: `write` and `sync` (count, mean, shortest, longest, the bounds the
     /// 95 % and 99 % quantiles stay under), `bursts` ([`Bursts`]) and `writeback.mode`
     /// ([`Writeback`]); with `detail` also their counts per bucket, `slowest_by_kind`,
-    /// `writev` ([`Writev`]) and the rest of `writeback` ([`Paced`], and `slice_bytes`).
+    /// `writev` ([`Writev`]), the rest of `writeback` ([`Paced`], and `slice_bytes`) and
+    /// `backlog` ([`Backlog`]).
     pub fn timing_json(&self, detail: bool) -> Value {
         let (write, sync) = self.write_sync();
         let b = self.bursts();
@@ -1625,8 +1856,20 @@ impl Io {
             wb["slice_bytes"] = json!(SLICE_BYTES);
             wb["max_held_bytes"] = json!(p.max_held_bytes);
             wb["slice"] = p.slice.json(true);
+            wb["start"] = p.start.json(true);
             wb["wait"] = p.wait.json(true);
             wb["wait_errors"] = json!(p.wait_errors);
+            let b = self.backlog();
+            let period = |p: BacklogPeriod| json!({"ms": p.ms, "max_bytes": p.max_bytes});
+            v["backlog"] = json!({
+                "over_ms": BACKLOG_MS,
+                "n": b.n,
+                "now": period(b.now),
+                "last": b.last.map(|(p, ago_ms)| {
+                    json!({"ms": p.ms, "max_bytes": p.max_bytes, "ago_ms": ago_ms})
+                }),
+                "longest": period(b.longest),
+            });
             let w = self.writev();
             v["writev"] = json!({
                 "fragments": w.fragments,
@@ -1698,8 +1941,10 @@ impl Io {
                 let q = self.stats.queued.fetch_add(n, Ordering::Relaxed) + n;
                 self.stats.max_queued.fetch_max(q, Ordering::Relaxed);
                 self.stats.period_max_queued.fetch_max(q, Ordering::Relaxed);
+                self.stats.backlog_add(n);
                 tx.send(op).map_err(|_| {
                     self.stats.queued.fetch_sub(n, Ordering::Relaxed);
+                    self.stats.backlog_done(n);
                     self.stats.never_ran(&meta);
                     io::Error::other("the card writer stopped")
                 })?;
@@ -1765,6 +2010,40 @@ pub fn rename_on(w: &mut Worker, root: &Path, from: &str, to: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A card that takes nothing while the gate is shut: every wait for write-back stops
+    /// at it ([`Worker::wait_for`]).
+    #[derive(Default)]
+    pub(super) struct Gate {
+        shut: Mutex<bool>,
+        moved: std::sync::Condvar,
+        /// Waits that came to the gate.
+        came: AtomicU64,
+    }
+
+    impl Gate {
+        fn set(&self, shut: bool) {
+            *self.shut.lock().unwrap() = shut;
+            self.moved.notify_all();
+        }
+
+        pub(super) fn pass(&self) {
+            self.came.fetch_add(1, Ordering::SeqCst);
+            let mut shut = self.shut.lock().unwrap();
+            while *shut {
+                shut = self.moved.wait(shut).unwrap();
+            }
+        }
+    }
+
+    /// Polls `done` every millisecond; panics with `what` after 20 s.
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 
     /// A card that writes down which clip was written and which synced, in order.
     #[derive(Default)]
@@ -2937,6 +3216,334 @@ mod tests {
         assert!(std::fs::read(dir.join("0.mp4")).unwrap() == wants[0]);
         let low_file = std::fs::read(dir.join("2.mp4")).unwrap();
         assert!(low_file.len() < 4 + 3 * SLICE_BYTES, "{}", low_file.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What `recorderd run` records with and how large its queue is. Not told, it leaves the
+    /// write-back to the kernel with the budget of before: a launcher from before the
+    /// option sets none of the limits the pacing is meant to run with (the review of S15).
+    #[test]
+    fn a_run_that_is_not_told_leaves_the_write_back_to_the_kernel() {
+        assert_eq!(Writeback::for_run(None), Writeback::Kernel);
+        assert_eq!(Writeback::for_run(Some(Writeback::Paced)), Writeback::Paced);
+        assert_eq!(
+            Writeback::for_run(Some(Writeback::Kernel)),
+            Writeback::Kernel
+        );
+        assert_eq!(Writeback::for_run(None).writer_bytes(), WRITER_BYTES);
+        assert_eq!(Writeback::Kernel.writer_bytes(), 32 << 20);
+        assert_eq!(Writeback::Paced.writer_bytes(), PACED_WRITER_BYTES);
+    }
+
+    /// `--writer-mb` takes a whole number of MiB from 16 to 64, in digits.
+    #[test]
+    fn the_budget_option_takes_16_to_64_mib() {
+        assert_eq!(parse_writer_mb("16"), Some(16 << 20));
+        assert_eq!(parse_writer_mb("32"), Some(WRITER_BYTES));
+        assert_eq!(parse_writer_mb("40"), Some(PACED_WRITER_BYTES));
+        assert_eq!(parse_writer_mb("64"), Some(64 << 20));
+        for bad in [
+            "",
+            "0",
+            "8",
+            "15",
+            "65",
+            "128",
+            "032",
+            "32m",
+            "32 ",
+            " 32",
+            "+32",
+            "-32",
+            "3.2e1",
+            "0x20",
+            "99999999999999999999",
+        ] {
+            assert_eq!(parse_writer_mb(bad), None, "{bad:?}");
+        }
+    }
+
+    /// The review of S15: with paced write-back a card stall reaches the queue's budget
+    /// earlier. One second of every stream at the default ceilings, none of it syncing (a
+    /// loop clip right after its burst), and a card that takes nothing. Left to the kernel
+    /// the second is copied into the page cache and leaves the queue. Paced, the writer
+    /// stops at its first wait with 2 MiB handed to the kernel, and the whole second stays
+    /// in the queue's count. The paced budget is larger by at least that second.
+    #[test]
+    fn a_stalled_card_keeps_a_second_in_the_paced_queue_and_its_budget_has_room_for_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-stall-{}",
+            dtt_core::encoding::random_id()
+        ));
+        let streams = [
+            StreamId::FRONT_MAIN,
+            StreamId::REAR_MAIN,
+            StreamId::FRONT_LOW,
+            StreamId::REAR_LOW,
+        ];
+        let settings = crate::settings::Settings::default();
+        let sizes: Vec<usize> = streams
+            .iter()
+            .map(|s| (settings.recorded_bps(*s) / 8) as usize)
+            .collect();
+        let second: u64 = sizes.iter().map(|n| *n as u64).sum();
+        // 45 and 12 Mbit/s and 1 Mbit/s for each low-resolution stream.
+        assert_eq!(second, 59_000_000 / 8);
+        let mut waiting = Vec::new();
+        for writeback in [Writeback::Paced, Writeback::Kernel] {
+            let d = dir.join(writeback.name());
+            std::fs::create_dir_all(&d).unwrap();
+            let (io, ev) = Io::thread(WorkerEnv {
+                writeback,
+                ..WorkerEnv::default()
+            })
+            .unwrap();
+            let ids: Vec<u64> = streams
+                .iter()
+                .enumerate()
+                .map(|(k, &stream)| {
+                    let id = io.next_id();
+                    io.submit(Op::Create {
+                        id,
+                        stream,
+                        abs: d.join(format!("{k}.mp4")),
+                        rel: format!("{k}.mp4"),
+                        init: b"init".to_vec(),
+                    })
+                    .unwrap();
+                    id
+                })
+                .collect();
+            io.barrier();
+            // The four files were made (their first bytes are counted too): nothing waits.
+            let made = io.backlog();
+            assert_eq!(
+                (made.n, made.now),
+                (0, BacklogPeriod::default()),
+                "{made:?}"
+            );
+            let gate: Arc<Gate> = Arc::default();
+            gate.set(true);
+            let g = gate.clone();
+            io.run("the card stalls", move |w| w.wait_gate = Some(g));
+            for (k, &stream) in streams.iter().enumerate() {
+                io.submit(Op::Write {
+                    id: ids[k],
+                    stream,
+                    bytes: Arc::new(fragment_of(sizes[k], 31, k as u8)),
+                    offset: 4,
+                    sync: SyncAfter::No,
+                    end_us: None,
+                    frames: 30,
+                })
+                .unwrap();
+            }
+            match writeback {
+                // The writer is in its first wait, and stays there.
+                Writeback::Paced => {
+                    wait_until("no wait came", || gate.came.load(Ordering::SeqCst) > 0);
+                    std::thread::sleep(Duration::from_millis(50));
+                    assert_eq!(gate.came.load(Ordering::SeqCst), 1);
+                    assert_eq!(io.paced().max_held_bytes, 2 * SLICE_BYTES as u64);
+                }
+                // Nothing waits for the card: the queue empties.
+                Writeback::Kernel => {
+                    wait_until("the queue did not empty", || io.queued_bytes() == 0);
+                    assert_eq!(gate.came.load(Ordering::SeqCst), 0);
+                }
+            }
+            waiting.push(io.queued_bytes());
+            let b = io.backlog();
+            match writeback {
+                Writeback::Paced => {
+                    // The backlog that is running: all of the second, since it came. Held
+                    // until it is the longest so far.
+                    assert_eq!(b.now.max_bytes, second, "{b:?}");
+                    assert!(b.now.ms >= 50, "{b:?}");
+                    assert_eq!((b.n, b.last), (0, None), "{b:?}");
+                    wait_until("the stall", || io.backlog().now.ms > made.longest.ms + 20);
+                }
+                Writeback::Kernel => assert_eq!(b.now, BacklogPeriod::default(), "{b:?}"),
+            }
+            // The card takes bytes again.
+            gate.set(false);
+            for (k, &stream) in streams.iter().enumerate() {
+                io.submit(Op::Close { id: ids[k], stream }).unwrap();
+            }
+            io.barrier();
+            assert!(
+                !ev.try_iter().any(|e| matches!(e, Event::Failed { .. })),
+                "{}",
+                writeback.name()
+            );
+            for (k, n) in sizes.iter().enumerate() {
+                let len = std::fs::metadata(d.join(format!("{k}.mp4"))).unwrap().len();
+                assert_eq!(len, 4 + *n as u64, "{} file {k}", writeback.name());
+            }
+            // The period ended with the queue empty. Paced it was the longest so far,
+            // and its peak the second; too short to count as a backlog in this test.
+            let b = io.backlog();
+            assert_eq!((b.n, b.now), (0, BacklogPeriod::default()), "{b:?}");
+            let detail = io.timing_json(true);
+            assert_eq!(detail["backlog"]["over_ms"], BACKLOG_MS);
+            assert_eq!(detail["backlog"]["now"]["ms"], 0);
+            assert_eq!(detail["backlog"]["last"], Value::Null);
+            assert_eq!(detail["backlog"]["longest"]["ms"], b.longest.ms);
+            if writeback == Writeback::Paced {
+                assert_eq!(b.longest.max_bytes, second, "{b:?}");
+                assert_eq!(detail["backlog"]["longest"]["max_bytes"], second);
+            }
+            assert!(io.timing_json(false).get("backlog").is_none());
+        }
+        assert_eq!(waiting, [second, 0]);
+        assert!(
+            PACED_WRITER_BYTES - WRITER_BYTES >= waiting[0] - waiting[1],
+            "{} more for {} that wait",
+            PACED_WRITER_BYTES - WRITER_BYTES,
+            waiting[0]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A backlog is timed from the first media byte handed to an idle writer to the moment
+    /// none is left, with the most that waited in between. Only one of 2 s or more counts
+    /// and is kept as the last one; the longest is kept whatever its length.
+    #[test]
+    fn a_backlog_runs_from_the_first_byte_that_waits_to_the_empty_queue() {
+        const MB: u64 = 1_000_000;
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let period = |ms, max_bytes| BacklogPeriod { ms, max_bytes };
+        let mut b = BacklogState::default();
+        assert_eq!(b.read(at(0)), Backlog::default());
+        // A second of a card that keeps up: three fragments, done within 700 ms.
+        b.add(5 * MB, at(0));
+        b.add(MB, at(300));
+        assert_eq!(b.read(at(400)).now, period(400, 6 * MB));
+        b.done(5 * MB, at(500));
+        b.add(MB, at(600));
+        b.done(MB, at(650));
+        b.done(MB, at(700));
+        let r = b.read(at(900));
+        assert_eq!((r.n, r.last, r.now), (0, None, period(0, 0)));
+        assert_eq!(r.longest, period(700, 6 * MB));
+        // A stall: three seconds of video come before the first is written, then the
+        // writer catches up. One period of 4.5 s, with 15 MB waiting at its peak.
+        b.add(5 * MB, at(1000));
+        b.add(5 * MB, at(2000));
+        b.add(5 * MB, at(3000));
+        b.done(5 * MB, at(3500));
+        b.add(5 * MB, at(4000));
+        b.done(5 * MB, at(4300));
+        b.done(5 * MB, at(4900));
+        assert_eq!(b.read(at(5000)).now, period(4000, 15 * MB));
+        b.done(5 * MB, at(5500));
+        let r = b.read(at(7500));
+        assert_eq!(r.n, 1);
+        assert_eq!(r.last, Some((period(4500, 15 * MB), 2000)));
+        assert_eq!(r.longest, period(4500, 15 * MB));
+        assert_eq!(r.now, period(0, 0));
+        // The next second of a card that keeps up changes none of it.
+        b.add(5 * MB, at(8000));
+        b.done(5 * MB, at(8500));
+        let r = b.read(at(9000));
+        assert_eq!((r.n, r.longest), (1, period(4500, 15 * MB)));
+        assert_eq!(r.last, Some((period(4500, 15 * MB), 3500)));
+        // Ops without media bytes (the loop's pass, a rename) neither begin nor end one.
+        b.add(0, at(9100));
+        b.done(0, at(9200));
+        assert_eq!(b.read(at(9300)).now, period(0, 0));
+    }
+
+    /// The review of S15: the request to the card to take a range was timed by neither
+    /// `slice` nor `wait`, so a write that slept there would have looked short in both.
+    /// With each request taking 20 ms: `start` has every one of them, and `slice`, `start`
+    /// and `wait` together are the `write`, all but what is small beside the requests.
+    #[test]
+    fn slice_start_and_wait_are_all_of_a_write() {
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-start-{}",
+            dtt_core::encoding::random_id()
+        ));
+        const TAKES: Duration = Duration::from_millis(20);
+        let fragments = 3u64;
+        for writeback in [Writeback::Paced, Writeback::Kernel] {
+            let name = writeback.name();
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let steps: Arc<AllSteps> = Arc::default();
+            let (io, ev) = Io::thread(WorkerEnv {
+                storage: Some(steps.clone()),
+                hasher: None,
+                writeback,
+            })
+            .unwrap();
+            let id = io.next_id();
+            io.submit(Op::Create {
+                id,
+                stream: StreamId::FRONT_MAIN,
+                abs: d.join("0.mp4"),
+                rel: "0.mp4".into(),
+                init: b"init".to_vec(),
+            })
+            .unwrap();
+            io.run("slow requests", |w| w.start_takes = Some(TAKES));
+            let len = 3 * SLICE_BYTES + (SLICE_BYTES >> 1) + 123;
+            for k in 0..fragments {
+                io.submit(Op::Write {
+                    id,
+                    stream: StreamId::FRONT_MAIN,
+                    bytes: Arc::new(fragment_of(len, 31, k as u8)),
+                    offset: 4 + k * len as u64,
+                    sync: SyncAfter::No,
+                    end_us: None,
+                    frames: 30,
+                })
+                .unwrap();
+            }
+            io.barrier();
+            assert!(
+                !ev.try_iter().any(|e| matches!(e, Event::Failed { .. })),
+                "{name}"
+            );
+            let p = io.paced();
+            let asked = steps
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|s| matches!(s, Step::Started(..)))
+                .count() as u64;
+            match writeback {
+                // One request a slice: four a fragment here.
+                Writeback::Paced => {
+                    assert_eq!(asked, 4 * fragments, "{name}");
+                    assert_eq!(p.start.n, asked, "{name}");
+                }
+                // One a fragment, and nothing told to the card's steps.
+                Writeback::Kernel => assert_eq!((p.start.n, asked), (fragments, 0), "{name}"),
+            }
+            let took = TAKES.as_micros() as u64;
+            assert!(p.start.sum_us >= p.start.n * took, "{name}: {:?}", p.start);
+            assert!(p.start.min_us >= took, "{name}: {:?}", p.start);
+            let (write, _) = io.write_sync();
+            assert_eq!(write.n, fragments, "{name}");
+            let parts = p.slice.sum_us + p.start.sum_us + p.wait.sum_us;
+            // The three are inside the write (100 µs for the rounding of each figure).
+            assert!(
+                write.sum_us + 100 >= parts,
+                "{name}: {} of {parts}",
+                write.sum_us
+            );
+            // And they are all of it: what is in none of them is far less than the
+            // requests took. Before the fix it was at least as much.
+            let rest = write.sum_us.saturating_sub(parts);
+            assert!(rest < p.start.sum_us / 2, "{name}: {rest} µs in no figure");
+            let detail = io.timing_json(true);
+            assert_eq!(detail["writeback"]["start"]["n"], p.start.n, "{name}");
+            assert!(detail["writeback"]["start"]["le_ms"].is_object(), "{name}");
+            assert!(io.timing_json(false)["writeback"].get("start").is_none());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

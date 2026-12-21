@@ -983,6 +983,94 @@ fn recorderd_wrapper_takes_the_write_back_switches() {
     assert!(!lab.contains("--writeback") && !services.contains("--writeback"));
 }
 
+/// dtt-recorderd takes `writer_mb=` from /data/recorder in every image (recorderd/README.md
+/// "Write-back paced by the card writer"): the budget of recorderd's card writer queue goes
+/// on as `--writer-mb`, so a comparison can give either write-back the other's budget
+/// without a new image. Only a whole number from 16 to 64 in digits gets anywhere; without
+/// one recorderd is given no budget and takes the one that goes with its write-back.
+#[test]
+fn recorderd_wrapper_takes_the_writer_budget_switch() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    let start = script.find("\nWRITER_MB=\n").unwrap() + 1;
+    let end = script
+        .find("# writeback=paced|kernel in the switch file")
+        .unwrap();
+    assert!(start < end);
+    let part = &script[start..end];
+    assert!(script.contains(" ${WRITER_MB:+--writer-mb \"$WRITER_MB\"} "));
+
+    let dir = std::env::temp_dir().join(format!("recorderd-writer-mb-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sw = dir.join("recorder");
+    let cases = [
+        // Nothing asked: nothing passed on, and nothing said.
+        (None, ""),
+        (Some("recorder=recorderd\nwriteback=kernel\n"), ""),
+        (Some("writer_mb=\n"), ""),
+        // A budget, in MiB.
+        (Some("writer_mb=40\n"), "40"),
+        (Some("recorder=recorderd\nwriter_mb = 32 \r\n"), "32"),
+        (Some("writer_mb=16\n"), "16"),
+        (Some("writer_mb=64\n"), "64"),
+        // The last line of the key counts.
+        (Some("writer_mb=48\nwriter_mb=24\n"), "24"),
+        // Anything else is said and recorderd's own budget stays.
+        (Some("writer_mb=15\n"), "bad"),
+        (Some("writer_mb=65\n"), "bad"),
+        (Some("writer_mb=8\n"), "bad"),
+        (Some("writer_mb=0\n"), "bad"),
+        (Some("writer_mb=040\n"), "bad"),
+        (Some("writer_mb=100\n"), "bad"),
+        (Some("writer_mb=32m\n"), "bad"),
+        (Some("writer_mb=3.2\n"), "bad"),
+        (Some("writer_mb=-32\n"), "bad"),
+        (Some("writer_mb=32;reboot\n"), "bad"),
+        (Some("writer_mb=$(reboot)\n"), "bad"),
+        (Some("writer_mb=40\nwriter_mb=lots\n"), "bad"),
+    ];
+    for (text, want) in cases {
+        let _ = std::fs::remove_file(&sw);
+        if let Some(t) = text {
+            std::fs::write(&sw, t).unwrap();
+        }
+        let prog = format!(
+            "SWITCH='{}'\n{part}echo \"=${{WRITER_MB:+--writer-mb $WRITER_MB}}\"\n",
+            sw.display()
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let got = stdout.lines().last().unwrap_or("");
+        let refused = stdout
+            .lines()
+            .any(|l| l.contains("is not a whole number from 16 to 64; recorderd's own budget"));
+        match want {
+            "" | "bad" => {
+                assert_eq!(got, "=", "{text:?}: {stdout}");
+                assert_eq!(refused, want == "bad", "{text:?}: {stdout}");
+                assert!(!stdout.contains("queue holds"), "{text:?}: {stdout}");
+            }
+            mb => {
+                assert_eq!(got, format!("=--writer-mb {mb}"), "{text:?}: {stdout}");
+                assert!(!refused, "{text:?}: {stdout}");
+                let said =
+                    format!("recorderd: writer_mb={mb}: the card writer's queue holds {mb} MiB");
+                assert!(stdout.lines().any(|l| l == said), "{text:?}: {stdout}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // Neither launcher nor any service names a budget: the switch file decides.
+    let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
+    let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
+    assert!(!lab.contains("--writer-mb") && !services.contains("--writer-mb"));
+}
+
 /// dtt-recorderd gives group cardv-ctl (camweb) read-only access to the battery chip's NTC,
 /// as cardv-wrapper's `--share-ro` does in cardv boots (CAMERA-ISSUES A51); a link is left
 /// alone and a missing node is no error.

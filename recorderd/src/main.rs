@@ -11,7 +11,7 @@
 //!               [--lab-restart-front S[,EVERY,COUNT]] [--lab-restart-rear S[,EVERY,COUNT]]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!               [--lab-card-stall on|MS@S[,MS@S…]] [--writeback paced|kernel]
-//!                                                               (feature `sigmastar`)
+//!               [--writer-mb 16..64]                            (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
 //!               [--impact SECONDS:G]... [--power-loss SECONDS] [--start-utc now|EPOCH_S]
@@ -87,8 +87,9 @@ impl Args {
     }
 
     /// `--writeback paced|kernel`: who paces the write-back of the fragments (README "Write-back
-    /// paced by the card writer"). `None` without the option; any other value is an error, so
-    /// a comparison run cannot record with a setting it did not ask for.
+    /// paced by the card writer"). `None` without the option (`sim` then paces, `run` leaves
+    /// it to the kernel: [`recorderd::writer::Writeback::for_run`]); any other value is an
+    /// error, so a comparison run cannot record with a setting it did not ask for.
     fn writeback(&self) -> std::io::Result<Option<recorderd::writer::Writeback>> {
         let bad = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
         let Some(v) = self.value("--writeback") else {
@@ -100,39 +101,6 @@ impl Args {
         match recorderd::writer::Writeback::parse(&v) {
             Some(w) => Ok(Some(w)),
             None => Err(bad(format!("--writeback: `{v}` is not paced or kernel"))),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Args;
-    use recorderd::writer::Writeback;
-
-    fn args(a: &[&str]) -> Args {
-        Args(a.iter().map(|s| (*s).to_owned()).collect())
-    }
-
-    /// `--writeback` takes `paced` or `kernel`. Without it nothing is asked for and the
-    /// default stays; anything else is an error and starts nothing, so a comparison run
-    /// never records with a setting it did not ask for.
-    #[test]
-    fn the_write_back_option_takes_two_values_and_refuses_the_rest() {
-        let none = args(&["run", "--sd", "/mnt/mmc"]);
-        assert_eq!(none.writeback().unwrap(), None);
-        let paced = args(&["run", "--writeback", "paced", "--sd", "/mnt/mmc"]);
-        assert_eq!(paced.writeback().unwrap(), Some(Writeback::Paced));
-        let kernel = args(&["run", "--sd", "/mnt/mmc", "--writeback", "kernel"]);
-        assert_eq!(kernel.writeback().unwrap(), Some(Writeback::Kernel));
-        for bad in [
-            &["run", "--writeback", "on"][..],
-            &["run", "--writeback", "Kernel"],
-            &["run", "--writeback", ""],
-            &["run", "--writeback", "--sd", "/mnt/mmc"],
-            &["run", "--writeback"],
-        ] {
-            let e = args(bad).writeback().unwrap_err();
-            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
         }
     }
 }
@@ -746,23 +714,46 @@ mod camera {
         };
         // Who paces the write-back (README "Write-back paced by the card writer"). Read
         // before the bring-up, like the options above: a value that does not parse starts
-        // nothing.
-        let writeback = a.writeback()?.unwrap_or_default();
+        // nothing. Without the option the kernel does, as before the option existed: only
+        // a launcher that passes it has set the dirty limits the pacing is meant for.
+        let asked = a.writeback()?;
+        let writeback = recorderd::writer::Writeback::for_run(asked);
+        // The card writer's budget: the one that goes with the write-back, or
+        // `--writer-mb` (`writer_mb=` in /data/recorder, for a comparison).
+        let writer_bytes = match a.value("--writer-mb") {
+            Some(v) => recorderd::writer::parse_writer_mb(&v).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("--writer-mb: `{v}` is not a whole number from 16 to 64"),
+                )
+            })?,
+            None if a.0.iter().any(|x| x == "--writer-mb") => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "--writer-mb needs a whole number from 16 to 64",
+                ));
+            }
+            None => writeback.writer_bytes(),
+        };
         eprintln!(
-            "recorderd: write-back {}{}",
+            "recorderd: write-back {}{}; the card writer's queue holds {} MiB",
             writeback.name(),
-            match writeback {
-                recorderd::writer::Writeback::Paced => format!(
+            match (writeback, asked) {
+                (recorderd::writer::Writeback::Paced, _) => format!(
                     ": the card writer waits for the card every {} KiB",
                     recorderd::writer::SLICE_BYTES >> 10
                 ),
-                recorderd::writer::Writeback::Kernel =>
+                (recorderd::writer::Writeback::Kernel, Some(_)) =>
                     ": left to the kernel's dirty limits (--writeback kernel)".into(),
-            }
+                (recorderd::writer::Writeback::Kernel, None) =>
+                    ": left to the kernel's dirty limits (no --writeback: started as before the option)"
+                        .into(),
+            },
+            writer_bytes >> 20
         );
         // The preflight line (the card's mount and scheduler, the CPU clock, the write-back
         // limits, a statvfs at the start), read on its own thread while the cameras come up.
-        let mut preflight = recorderd::preflight::Preflight::start(&sd);
+        let mut preflight = recorderd::preflight::Preflight::start(&sd, writeback);
         // The sensor mode is fixed at bring-up (`front_mode` applies on restart); everything
         // else the engine pushes live right after opening (EncoderControl::tune).
         let mut settings = recorderd::settings::Settings::load(&data.join("recorderd.json"))?;
@@ -887,7 +878,7 @@ mod camera {
             background_recovery: true,
             // Card I/O off the engine thread (CAMERA-ISSUES R20).
             writer_thread: true,
-            writer_bytes: recorderd::writer::WRITER_BYTES,
+            writer_bytes,
             writeback,
             hasher: Default::default(),
             live,
@@ -1161,5 +1152,47 @@ mod camera {
         backend.stop();
         // Feeder threads still sit in poll on encoder descriptors that are gone; leave now.
         std::process::exit(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+    use recorderd::writer::Writeback;
+
+    fn args(a: &[&str]) -> Args {
+        Args(a.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    /// `--writeback` takes `paced` or `kernel`. Without it nothing is asked for: a
+    /// simulation paces, and `run` leaves the write-back to the kernel, as a launcher from
+    /// before the option expects of it. Anything else is an error and starts nothing, so a
+    /// comparison run never records with a setting it did not ask for.
+    #[test]
+    fn the_write_back_option_takes_two_values_and_refuses_the_rest() {
+        let none = args(&["run", "--sd", "/mnt/mmc"]);
+        assert_eq!(none.writeback().unwrap(), None);
+        assert_eq!(
+            Writeback::for_run(none.writeback().unwrap()),
+            Writeback::Kernel
+        );
+        let paced = args(&["run", "--writeback", "paced", "--sd", "/mnt/mmc"]);
+        assert_eq!(paced.writeback().unwrap(), Some(Writeback::Paced));
+        assert_eq!(
+            Writeback::for_run(paced.writeback().unwrap()),
+            Writeback::Paced
+        );
+        let kernel = args(&["run", "--sd", "/mnt/mmc", "--writeback", "kernel"]);
+        assert_eq!(kernel.writeback().unwrap(), Some(Writeback::Kernel));
+        for bad in [
+            &["run", "--writeback", "on"][..],
+            &["run", "--writeback", "Kernel"],
+            &["run", "--writeback", ""],
+            &["run", "--writeback", "--sd", "/mnt/mmc"],
+            &["run", "--writeback"],
+        ] {
+            let e = args(bad).writeback().unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+        }
     }
 }
