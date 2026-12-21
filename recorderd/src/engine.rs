@@ -3561,7 +3561,7 @@ impl Engine {
                     }
                     // No display to drive (bench runs, a display that did not start): a
                     // picture cannot be shown, so the shell draws opaque views instead.
-                    None if layout != VideoLayout::Off => {
+                    None if layout.picture() => {
                         return err("unsupported", "no display in this run");
                     }
                     None => {}

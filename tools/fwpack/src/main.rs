@@ -1,6 +1,6 @@
 //! dtt-fwpack vendor STOCK_FW.bin OUTDIR [--voice PACK.dttvoice]
 //! dtt-fwpack misc --stock STOCK_FW.bin --file NAME=PATH… -o misc.img
-//! dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--misc misc.img] [--packtime YYYYMMDDhhmmss] [--boot-env ab|stock] -o FW_DR2800.bin
+//! dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--misc misc.img] [--packtime YYYYMMDDhhmmss] [--boot-env ab|stock] [--mma-heap stock|0xSIZE] -o FW_DR2800.bin
 //! dtt-fwpack check FW_DR2800.bin
 
 use fwpack::bootenv::{self, BootEnv};
@@ -17,11 +17,14 @@ const USAGE: &str = "usage:
       build a MISC littlefs image: the stock image's MISC files, each NAME replaced by PATH
       (NAME must be one of them, e.g. boot0_480x854.jpg, the power-on logo)
   dtt-fwpack pack --stock STOCK_FW.bin --slot slot.img --vendor vendor.sqfs [--misc misc.img] [--packtime N]
-                  [--boot-env ab|stock] -o OUT.bin
+                  [--boot-env ab|stock] [--mma-heap stock|0xSIZE] -o OUT.bin
       build an SD update image: stock kernel -> KERNEL+RECOVERY, slot.img -> rootfs,
       misc.img -> MISC (only with --misc), vendor -> customer; the environment then boots that
       slot A: --boot-env ab (default) with the A/B boot script, armed; stock: 70mai's bootcmd,
-      not armed (recovery when the A/B script does not come up)
+      not armed (recovery when the A/B script does not come up);
+      --mma-heap sets the media heap the kernel keeps for the camera pipeline (70mai: 0x17E9C000,
+      `stock`); Linux gets the rest of the 512 MiB. Stock mode then sets bootargs as 70mai's
+      script does, with that size; without it bootargs is kept
   dtt-fwpack check IMAGE.bin
       parse an image, verify its MYMD5 trailer and that it writes only KERNEL, RECOVERY, rootfs,
       MISC (a littlefs image with config.ini and its boot logo), customer, and resets the
@@ -264,8 +267,22 @@ fn print_boot_env(env: &BootEnv, len: u64, what: &str) {
             bootenv::ENV_SECTION
         );
     }
+    let sets_bootargs = matches!(env, BootEnv::Stock { bootargs: Some(_) });
+    if let Some(h) = env.heap() {
+        println!(
+            "  media heap {h:#x} ({:.1} MiB; 70mai's {:#x}){}",
+            h as f64 / 1048576.0,
+            bootenv::STOCK_HEAP,
+            if sets_bootargs {
+                ", `$(mtdparts)` expanded by U-Boot"
+            } else {
+                ""
+            }
+        );
+    }
     println!(
-        "  kept: dtt_counter, dtt_floor, dtt_len_b, dtt_b_bootargs, dtt_stock_bootcmd, bootargs, mtdparts"
+        "  kept: dtt_counter, dtt_floor, dtt_len_b, dtt_b_bootargs, dtt_stock_bootcmd, {}mtdparts",
+        if sets_bootargs { "" } else { "bootargs, " }
     );
 }
 
@@ -292,7 +309,22 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
         bootenv::Mode::Ab => BootEnv::Ab {
             dtt_args: bootenv::dtt_args(bootenv::stock_bootargs(&sp.script)?)?,
         },
-        bootenv::Mode::Stock => BootEnv::Stock,
+        bootenv::Mode::Stock => BootEnv::Stock { bootargs: None },
+    };
+    let boot = match get("--mma-heap")
+        .map(|h| bootenv::parse_heap(&h))
+        .transpose()?
+    {
+        None => boot,
+        Some(size) => {
+            let a = bootenv::heap_bootargs(bootenv::stock_bootargs(&sp.script)?, size)?;
+            match boot {
+                BootEnv::Ab { .. } => BootEnv::Ab {
+                    dtt_args: bootenv::dtt_args(&a)?,
+                },
+                BootEnv::Stock { .. } => BootEnv::Stock { bootargs: Some(a) },
+            }
+        }
     };
     let out = need("-o")?;
     let img = image::pack(&image::Inputs {

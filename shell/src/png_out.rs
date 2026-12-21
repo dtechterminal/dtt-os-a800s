@@ -58,7 +58,7 @@ pub fn write(panel: &Panel, video: VideoLayout, path: &Path) -> io::Result<()> {
             for x in 0..W {
                 let inside = |r: Rect| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
                 let base = match video {
-                    VideoLayout::Off => [0, 0, 0],
+                    VideoLayout::Off | VideoLayout::Sleep => [0, 0, 0],
                     VideoLayout::Front => front_px(x, y),
                     VideoLayout::Rear => rear_px(Rect::screen(), x, y),
                     VideoLayout::FrontRear if inside(REAR_INSET) => rear_px(REAR_INSET, x, y),

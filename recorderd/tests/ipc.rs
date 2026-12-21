@@ -577,6 +577,7 @@ fn line_mode_for_shell() {
     assert_eq!(call("mark")["ok"], true);
     assert_eq!(call("mic off")["ok"], true);
     assert_eq!(call("video front+rear")["ok"], true);
+    assert_eq!(call("video sleep")["ok"], true, "the panel off");
     assert_eq!(call("video off")["ok"], true);
     // The video layer's state is in `status` beside the sections (CAMERA-ISSUES R18).
     let st = call("status");
@@ -592,11 +593,14 @@ fn line_mode_for_shell() {
         rear: "ready",
         rear_error: None,
         rear_switches: 0,
+        slow: true,
+        sleeps: 1,
     });
     let st = call("status");
     assert_eq!(st["display"]["out"]["stalls"], 2, "{st}");
     assert_eq!(st["display"]["out"]["preview"], "running", "{st}");
     assert_eq!(st["display"]["out"]["rear"], "ready", "{st}");
+    assert_eq!(st["display"]["out"]["slow"], true, "{st}");
     let r = call("video sideways");
     assert_eq!(
         (r["ok"].clone(), r["error"].clone()),
@@ -637,6 +641,7 @@ fn line_mode_for_shell() {
         shown,
         [
             recorderd::hal::VideoLayout::FrontRear,
+            recorderd::hal::VideoLayout::Sleep,
             recorderd::hal::VideoLayout::Off
         ]
     );

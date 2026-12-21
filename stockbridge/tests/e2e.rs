@@ -189,10 +189,11 @@ fn feeds_and_commands() {
     let mut c = Conn::open(&sock("recorderd"));
     assert_eq!(c.cmd("photo")["ok"], true);
     assert_eq!(c.cmd("mic on")["ok"], true);
-    // The view switch: only changes reach cardv; `off` needs nothing.
+    // The view switch: only changes reach cardv; `off` and `sleep` need nothing.
     assert_eq!(c.cmd("video front")["ok"], true);
     assert_eq!(c.cmd("video rear")["ok"], true);
     assert_eq!(c.cmd("video off")["ok"], true);
+    assert_eq!(c.cmd("video sleep")["ok"], true);
     assert_eq!(c.cmd("video rear")["ok"], true);
     assert_eq!(c.cmd("video front+rear-high")["ok"], true);
     assert_eq!(c.cmd("video sideways")["error"], "invalid_value");
