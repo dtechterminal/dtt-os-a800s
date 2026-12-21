@@ -302,7 +302,8 @@ pub struct Config {
     /// thread, as simulations do by default (deterministic).
     pub writer_thread: bool,
     /// Media bytes the card writer may hold before GOPs are dropped from the files
-    /// ([`crate::writer::WRITER_BYTES`]); low-resolution streams get half.
+    /// ([`crate::writer::WRITER_BYTES`]); low-resolution streams get
+    /// [`crate::writer::LOW_EIGHTHS`] eighths of it.
     pub writer_bytes: u64,
     /// The Incident hasher: the media bytes it may hold in memory
     /// ([`crate::incident::HELD_BYTES`]), and for tests a pace.
@@ -1662,7 +1663,7 @@ impl Engine {
         // low-resolution streams first (live view already has the access unit).
         if self.writers.contains_key(&au.stream) {
             let limit = match au.stream.kind {
-                StreamKind::Low => self.cfg.writer_bytes / 2,
+                StreamKind::Low => self.cfg.writer_bytes / 8 * crate::writer::LOW_EIGHTHS,
                 StreamKind::Main => self.cfg.writer_bytes,
             };
             let room = self.io.queued_bytes() + au.data.len() as u64 <= limit;
