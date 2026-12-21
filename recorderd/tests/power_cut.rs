@@ -1036,6 +1036,182 @@ fn add_event_clip(sd: &Path, name: &str, key_id: &str, bytes: &[u8]) -> PathBuf 
     journal
 }
 
+/// The start-up pass over the journals a cut left: each one for itself.
+mod journals {
+    use super::*;
+    use dtt_core::incident::DeviceKey;
+    use recorderd::hal::Clock;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const A: &str = "EV20261218-090000-000001F.mp4";
+    const B: &str = "EV20261218-090100-000002F.mp4";
+
+    fn complete(sd: &Path, key: &DeviceKey) -> Vec<String> {
+        let clock = common::Wall(std::time::Instant::now());
+        recorderd::incident::complete_pending(sd, key, &clock).unwrap()
+    }
+
+    fn signed(sd: &Path, name: &str, key: &DeviceKey) {
+        let at = |ext: &str| {
+            std::fs::read(sd.join(format!("Event/.h_Front/{name}.manifest.{ext}"))).unwrap()
+        };
+        let clip = std::fs::read(sd.join("Event/Front").join(name)).unwrap();
+        let v = dtt_core::incident::verify(&at("json"), &at("sig"), &key.public_key(), &clip);
+        assert!(v.is_valid(), "{v:?}");
+    }
+
+    fn hidden(sd: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(sd.join("Event/.h_Front"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// A clip that cannot be read keeps its journal for a later start and does not keep the
+    /// other clip from getting its manifest, whichever the folder lists first.
+    #[test]
+    fn an_unreadable_clip_costs_neither_its_journal_nor_the_next_manifest() {
+        for (bad, good) in [(A, B), (B, A)] {
+            let dir = tempdir("journal-unreadable");
+            let key = DeviceKey::generate();
+            let (sd, _, bytes) = event_clip(&dir, A, &key.key_id());
+            add_event_clip(&sd, B, &key.key_id(), &bytes);
+            let clip = sd.join("Event/Front").join(bad);
+            let mode =
+                |m| std::fs::set_permissions(&clip, std::fs::Permissions::from_mode(m)).unwrap();
+            mode(0o0);
+            if std::fs::File::open(&clip).is_ok() {
+                return; // root opens it
+            }
+            assert_eq!(complete(&sd, &key), [format!("Event/Front/{good}")]);
+            signed(&sd, good, &key);
+            let mut left = [
+                format!("{good}.manifest.json"),
+                format!("{good}.manifest.sig"),
+                format!("{bad}.manifest.partial"),
+            ];
+            left.sort();
+            assert_eq!(hidden(&sd), left);
+            // The error has passed: the next start signs it.
+            mode(0o644);
+            assert_eq!(complete(&sd, &key), [format!("Event/Front/{bad}")]);
+            signed(&sd, bad, &key);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Two cuts, one at the start and one while the engine cranks: the clip of the first is
+    /// not in the newest set any more and still has its torn tail when its journal is
+    /// completed. The manifest is for the file as it is on the card then.
+    #[test]
+    fn a_torn_tail_the_repair_did_not_look_at_is_cut_before_signing() {
+        let dir = tempdir("journal-torn");
+        let key = DeviceKey::generate();
+        let (sd, _, bytes) = event_clip(&dir, A, &key.key_id());
+        let clip = sd.join("Event/Front").join(A);
+        let last = scan_bytes(&bytes).fragments.last().unwrap().offset;
+        std::fs::write(&clip, &bytes[..last as usize + 3_000]).unwrap();
+        assert_eq!(complete(&sd, &key).len(), 1);
+        assert_eq!(std::fs::metadata(&clip).unwrap().len(), last);
+        signed(&sd, A, &key);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A journal of another camera, one that names a file that is not its own clip, and one
+    /// whose clip another recorder wrote: neither signed nor removed.
+    #[test]
+    fn a_journal_that_is_not_this_cameras_is_left_alone() {
+        let dir = tempdir("journal-foreign");
+        let (key, other) = (DeviceKey::generate(), DeviceKey::generate());
+        let (sd, journal, bytes) = event_clip(&dir, A, &other.key_id());
+        let clip = sd.join("Event/Front").join(A);
+        std::fs::write(dir.join("outside.mp4"), &bytes).unwrap();
+        let ours = std::fs::read_to_string(add_event_clip(&sd, A, &key.key_id(), &bytes)).unwrap();
+        let named = |path: &str| ours.replace(&format!("Event/Front/{A}"), path);
+        let outside = dir.join("outside.mp4").display().to_string();
+        for text in [
+            ours.replace(&key.key_id(), &other.key_id()),
+            named("../outside.mp4"),
+            named(&outside),
+            named(&format!("Event/Front/../Front/{A}")),
+            named(&format!("Event/Front/{B}")),
+        ] {
+            assert_ne!(text, ours);
+            std::fs::write(&journal, &text).unwrap();
+            assert!(complete(&sd, &key).is_empty(), "{text}");
+            assert_eq!(std::fs::read_to_string(&journal).unwrap(), text);
+            assert_eq!(hidden(&sd), [format!("{A}.manifest.partial")]);
+        }
+        std::fs::write(&journal, &ours).unwrap();
+        std::fs::write(&clip, b"\0\0\0\x18ftypisom and the rest").unwrap();
+        assert!(complete(&sd, &key).is_empty());
+        assert_eq!(hidden(&sd), [format!("{A}.manifest.partial")]);
+        assert!(clip.exists());
+        // The same journal over its own clip is signed.
+        std::fs::write(&clip, &bytes).unwrap();
+        assert_eq!(complete(&sd, &key).len(), 1);
+        signed(&sd, A, &key);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A journal goes when there is nothing to sign: no clip, a clip cut while it was made,
+    /// no header.
+    #[test]
+    fn a_journal_without_a_clip_or_a_header_is_removed() {
+        let dir = tempdir("journal-gone");
+        let key = DeviceKey::generate();
+        let (sd, _, bytes) = event_clip(&dir, A, &key.key_id());
+        let clip = sd.join("Event/Front").join(A);
+        for case in 0..4 {
+            let journal = add_event_clip(&sd, A, &key.key_id(), &bytes);
+            match case {
+                0 => std::fs::remove_file(&clip).unwrap(),
+                1 => std::fs::write(&clip, &bytes[..20]).unwrap(),
+                2 => std::fs::write(&journal, b"").unwrap(),
+                _ => std::fs::write(&journal, b"{\"v\":1,\"cam").unwrap(),
+            }
+            assert!(complete(&sd, &key).is_empty(), "case {case}");
+            assert!(hidden(&sd).is_empty(), "case {case}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The owner deletes the clip, or says it is not an event, while the pass reads it: no
+    /// manifest appears for a clip that is gone.
+    #[test]
+    fn a_clip_deleted_while_it_is_hashed_gets_no_manifest() {
+        /// Asked for the time once the clip is open: the delete comes in there.
+        struct Deletes(Vec<PathBuf>);
+        impl Clock for Deletes {
+            fn mono_us(&self) -> u64 {
+                for p in &self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+                0
+            }
+            fn utc_us_at(&self, _mono_us: u64) -> i64 {
+                1_780_000_000_000_000
+            }
+            fn valid(&self) -> bool {
+                true
+            }
+            fn set_utc_us(&self, _mono_us: u64, _utc_us: i64) -> bool {
+                false
+            }
+        }
+        let dir = tempdir("journal-deleted");
+        let key = DeviceKey::generate();
+        let (sd, journal, _) = event_clip(&dir, A, &key.key_id());
+        let clock = Deletes(vec![sd.join("Event/Front").join(A), journal]);
+        let done = recorderd::incident::complete_pending(&sd, &key, &clock).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert!(hidden(&sd).is_empty(), "{:?}", hidden(&sd));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// Renames on the card. FAT gives the new directory entry its size and first cluster only with
 /// the file's inode, so a rename whose folders are synced and whose file is not leaves an
 /// empty file under the new name and nothing under the old one. The simulated card is a

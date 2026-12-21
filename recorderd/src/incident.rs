@@ -32,7 +32,7 @@
 //!   for each step that puts a manifest in place, by the card writer for a journal and its
 //!   lines.
 //! - **The card writer never waits for the hasher.** The hasher has that lock only for a
-//!   rename or a removal ([`write_signed`]: the signing, the temp files and every sync are
+//!   rename or a removal ([`write_signed_gated`]: the signing, the temp files and every sync are
 //!   outside it), and the card writer only takes it when it is free: a journal that is due
 //!   while it is taken is made, and its lines appended, with the next flush
 //!   ([`Journals::open`], [`Journals::flush`]).
@@ -919,20 +919,6 @@ fn read_range(f: &mut File, off: u64, len: u64, hashers: &mut [&mut Sha256]) -> 
     Ok(())
 }
 
-/// Writes the signature, then the manifest (whose presence means "hashed"), then removes the
-/// journal. Each file is written to a temp name, synced and renamed.
-pub fn write_signed(
-    manifest: &ManifestOut,
-    key: &DeviceKey,
-    paths: &(PathBuf, PathBuf),
-    journal: Option<&Path>,
-) -> io::Result<()> {
-    write_signed_gated(manifest, key, paths, journal, |_, step| {
-        step().map(|()| true)
-    })
-    .map(|_| ())
-}
-
 /// The steps of a manifest write that show on the card under a final name, in their order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Placing {
@@ -944,12 +930,13 @@ enum Placing {
     JournalGone,
 }
 
-/// [`write_signed`] with every step that shows on the card under a final name run through
-/// `gate`: the rename of the signature, the rename of the manifest, the removal of the
-/// journal, in that order and each synced before the next, as before. `gate` is told which
-/// step it is and runs it, or answers `Ok(false)`: not any more (the job was cancelled). Then nothing
-/// further is put in place, the temp file of that step is removed, and this returns
-/// `Ok(false)`.
+/// Writes the signature, then the manifest (whose presence means "hashed"), then removes the
+/// journal. Each file is written to a temp name, synced and renamed. Every step that shows on
+/// the card under a final name goes through `gate`: the rename of the signature, the rename of
+/// the manifest, the removal of the journal, in that order and each synced before the next.
+/// `gate` is told which step it is and runs it, or answers `Ok(false)`: not any more (the job
+/// was cancelled). Then nothing further is put in place, the temp file of that step is
+/// removed, and this returns `Ok(false)`.
 ///
 /// Everything slow is outside the gate: the manifest's bytes, the Ed25519 signature, both
 /// temp files with their `fsync`, and the syncs of the directory. The hasher's gate is the
@@ -1507,6 +1494,9 @@ pub fn complete_pending(
 /// [`complete_pending`] limited to the journals named in `only` (paths relative to the card
 /// root), when given: the background start-up pass completes the journals a cut left, never one
 /// the running recorder's hasher is writing (README "Card recovery").
+///
+/// Each journal is for itself: an error is logged, that journal stays for the next start, and
+/// the pass goes on.
 pub fn complete_pending_in(
     sd_root: &Path,
     key: &DeviceKey,
@@ -1519,85 +1509,130 @@ pub fn complete_pending_in(
             dtt_core::media::Camera::Front,
             dtt_core::media::Camera::Rear,
         ] {
-            let dir = sd_root
-                .join(cat.folder())
-                .join(dtt_core::media::camera_folder(
-                    dtt_core::media::FolderKind::Hashes,
-                    cam,
-                ));
-            let Ok(rd) = std::fs::read_dir(&dir) else {
+            let folder = |kind| {
+                format!(
+                    "{}/{}",
+                    cat.folder(),
+                    dtt_core::media::camera_folder(kind, cam)
+                )
+            };
+            let hashes = folder(dtt_core::media::FolderKind::Hashes);
+            let clips = folder(dtt_core::media::FolderKind::Recording);
+            let Ok(rd) = std::fs::read_dir(sd_root.join(&hashes)) else {
                 continue;
             };
             for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().and_then(|x| x.to_str()) != Some("partial") {
-                    continue;
-                }
-                if let Some(only) = only {
-                    let rel = p.strip_prefix(sd_root).unwrap_or(&p).to_string_lossy();
-                    if !only.contains(rel.as_ref()) {
-                        continue;
-                    }
-                }
-                let Ok((header, journal)) = read_journal(&p) else {
-                    let _ = std::fs::remove_file(&p);
+                let name = e.file_name().to_string_lossy().into_owned();
+                let Some(clip) = name.strip_suffix(".manifest.partial") else {
                     continue;
                 };
-                let media = sd_root.join(&header.path);
-                let Ok(mut f) = File::open(&media) else {
-                    let _ = std::fs::remove_file(&p);
-                    continue;
-                };
-                let layout = crate::mp4::parse::scan(&mut f)?;
-                if layout.init_len == 0 {
-                    let _ = std::fs::remove_file(&p);
+                let rel = format!("{hashes}/{name}");
+                if only.is_some_and(|o| !o.contains(&rel)) {
                     continue;
                 }
-                let mut spans = vec![(0u64, layout.init_len)];
-                spans.extend(layout.fragments.iter().map(|s| (s.offset, s.len)));
-                let mut whole = Sha256::new();
-                let mut records = Vec::new();
-                let now = rfc3339_us(clock.utc_us_at(clock.mono_us()));
-                for (i, (off, len)) in spans.iter().enumerate() {
-                    let mut h = Sha256::new();
-                    read_range(&mut f, *off, *len, &mut [&mut h, &mut whole])?;
-                    let disk = hex(&h.finalize());
-                    let rec = match journal
-                        .iter()
-                        .find(|r| r.offset == *off && r.length == *len)
-                    {
-                        // Keep what was recorded when written, even if the card now differs:
-                        // verification then points at the damaged fragment.
-                        Some(r) => Fragment {
-                            i: i as u64,
-                            ..r.clone()
-                        },
-                        None => fragment(i as u64, *off, disk, *len, "catch_up", &now),
-                    };
-                    records.push(rec);
+                let clip = format!("{clips}/{clip}");
+                match complete_one(sd_root, key, clock, &sd_root.join(&rel), &clip) {
+                    Ok(true) => done.push(clip),
+                    Ok(false) => {}
+                    Err(e) => eprintln!("recorderd: manifest {clip}: {e}; its journal stays"),
                 }
-                let size = layout.valid_len;
-                let closed_at = journal
-                    .iter()
-                    .map(|r| r.at.clone())
-                    .max()
-                    .unwrap_or_else(|| now.clone());
-                let m = build_manifest(
-                    &header,
-                    records,
-                    size,
-                    hex(&whole.finalize()),
-                    &closed_at,
-                    &now,
-                );
-                let json = p.with_extension("json");
-                let sig = p.with_extension("sig");
-                write_signed(&m, key, &(json, sig), Some(&p))?;
-                done.push(header.path);
             }
         }
     }
     Ok(done)
+}
+
+/// Completes the journal at `path`, which by its own name is that of the clip `clip`. Whether
+/// a manifest was signed.
+///
+/// The journal goes with the clip: only when it has no readable header, or when there is no
+/// clip (any more). One that names another clip, or another camera's key, is not ours to sign
+/// and is left where it is, and so is one whose clip another recorder wrote.
+fn complete_one(
+    sd_root: &Path,
+    key: &DeviceKey,
+    clock: &dyn Clock,
+    path: &Path,
+    clip: &str,
+) -> io::Result<bool> {
+    use crate::recovery::{FileOutcome, is_clip_path, recover_tail};
+    let gone = || {
+        let _ = std::fs::remove_file(path);
+        Ok(false)
+    };
+    let (header, journal) = match read_journal(path) {
+        Ok(j) => j,
+        // No line, or not a header. An error of the card has a number.
+        Err(e) if e.raw_os_error().is_none() => return gone(),
+        Err(e) => return Err(e),
+    };
+    if header.path != clip || !is_clip_path(clip) || header.device_key_id != key.key_id() {
+        eprintln!(
+            "recorderd: {}: not a journal of this camera, left alone",
+            path.display()
+        );
+        return Ok(false);
+    }
+    let media = sd_root.join(clip);
+    // The clip has to end where its last whole fragment does, or its size would not be the
+    // manifest's: a second cut can leave one behind that the repair did not look at.
+    let layout = match recover_tail(&media) {
+        Ok((_, Some(l))) => l,
+        Ok((FileOutcome::Deleted, _)) => return gone(),
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return gone(),
+        Err(e) => return Err(e),
+    };
+    let mut f = File::open(&media)?;
+    let mut spans = vec![(0u64, layout.init_len)];
+    spans.extend(layout.fragments.iter().map(|s| (s.offset, s.len)));
+    let mut whole = Sha256::new();
+    let mut records = Vec::new();
+    let now = rfc3339_us(clock.utc_us_at(clock.mono_us()));
+    for (i, (off, len)) in spans.iter().enumerate() {
+        let mut h = Sha256::new();
+        read_range(&mut f, *off, *len, &mut [&mut h, &mut whole])?;
+        let disk = hex(&h.finalize());
+        let rec = match journal
+            .iter()
+            .find(|r| r.offset == *off && r.length == *len)
+        {
+            // Keep what was recorded when written, even if the card now differs:
+            // verification then points at the damaged fragment.
+            Some(r) => Fragment {
+                i: i as u64,
+                ..r.clone()
+            },
+            None => fragment(i as u64, *off, disk, *len, "catch_up", &now),
+        };
+        records.push(rec);
+    }
+    let closed_at = journal
+        .iter()
+        .map(|r| r.at.clone())
+        .max()
+        .unwrap_or_else(|| now.clone());
+    let m = build_manifest(
+        &header,
+        records,
+        layout.valid_len,
+        hex(&whole.finalize()),
+        &closed_at,
+        &now,
+    );
+    let paths = (path.with_extension("json"), path.with_extension("sig"));
+    // The clip may have been deleted, or marked Not an event, while it was read: that takes
+    // the journal and the clip away, and no manifest is put behind them.
+    let placed = write_signed_gated(&m, key, &paths, Some(path), |what, step| {
+        if what != Placing::JournalGone && !(path.exists() && media.exists()) {
+            return Ok(false);
+        }
+        step().map(|()| true)
+    })?;
+    if !placed {
+        let _ = std::fs::remove_file(&paths.1);
+    }
+    Ok(placed)
 }
 
 #[cfg(test)]
