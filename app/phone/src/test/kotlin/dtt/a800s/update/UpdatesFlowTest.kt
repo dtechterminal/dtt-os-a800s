@@ -34,13 +34,15 @@ class UpdatesFlowTest {
 
     class FakeNotifier : UpdateNotifier {
         val calls = mutableListOf<String>()
+        /** The app's notification slot: what it shows now, null once cancelled. */
+        var app: String? = null
         override fun cameraReady(version: String, scope: String) { calls += "ready $version" }
         override fun cameraResult(job: CameraJob) { calls += "result ${job.stage} ${job.code}" }
         override fun cancelCamera() { calls += "cancel camera" }
-        override fun appNeedsPermission() { calls += "permission" }
-        override fun appNeedsUser(label: String, versionName: String, confirm: Any?) { calls += "confirm $versionName" }
-        override fun appFailed(label: String, detail: String) { calls += "app failed: $detail" }
-        override fun cancelApp() = Unit
+        override fun appNeedsPermission() { calls += "permission"; app = calls.last() }
+        override fun appNeedsUser(label: String, versionName: String, confirm: Any?) { calls += "confirm $versionName"; app = calls.last() }
+        override fun appFailed(label: String, detail: String) { calls += "app failed: $detail"; app = calls.last() }
+        override fun cancelApp() { app = null }
     }
 
     class FakeAppSide : AppSide {
@@ -54,17 +56,22 @@ class UpdatesFlowTest {
         override fun canInstall() = allowed
         override fun foreground() = onScreen
         override fun install(apk: File, release: AppRelease) { installed += release.packageName to apk.length() }
+        /** A PackageInstaller session of ours is at work. */
+        var session = false
+        override fun installing(packageName: String) = session
     }
 
-    private inner class Rig(val scope: TestScope, withApk: Boolean = false, withPkg: Boolean = true, counter: Int = 42, minCounter: Int = 40) {
+    private inner class Rig(
+        val scope: TestScope, withApk: Boolean = false, withPkg: Boolean = true, counter: Int = 42, minCounter: Int = 40,
+        val store: MemoryUpdateStore = MemoryUpdateStore(),
+        val dir: File = Files.createTempDirectory("dtt-upd").toFile(),
+    ) {
         val cam = TestRig(scope)
         val gh = FakeGitHub().apply {
             releaseJson = FakeGitHub.releaseJson(apk.takeIf { withApk }, pkg.takeIf { withPkg }, counter = counter, minCounter = minCounter)
             if (withApk) assets["dtt-a800s-full-1.2.0.apk"] = apk
             if (withPkg) assets["dtt-os-1.2.0.dttpkg"] = pkg
         }
-        val dir: File = Files.createTempDirectory("dtt-upd").toFile()
-        val store = MemoryUpdateStore()
         val app = FakeAppSide()
         val notifier = FakeNotifier()
         val linkProgress = LinkProgress()
@@ -377,6 +384,54 @@ class UpdatesFlowTest {
         // The new version starts: MY_PACKAGE_REPLACED clears the job.
         r.updates.onReplaced("dtt.a800s", 10200)
         assertTrue(r.updates.record.value.apps.isEmpty())
+    }
+
+    @Test
+    fun installAsksAgainAfterAndroidsQuestionWasSwipedAway() = runTest {
+        val r = Rig(this, withApk = true, withPkg = false)
+        r.updates.run(CheckPolicy.Trigger.SCHEDULED)
+        r.updates.onAppInstallResult("dtt.a800s", AppInstallResult.NeedsUser(null))
+        assertEquals("confirm 1.2.0", r.notifier.app)
+        // The next checks find the same release: the question stays up and is not opened again.
+        advanceTimeBy(61_000)
+        r.updates.run(CheckPolicy.Trigger.MANUAL, userInitiated = true)
+        r.updates.setAllowMobileData(true)
+        runCurrent()
+        assertEquals(AppJob.Stage.NEEDS_USER, r.updates.record.value.apps.single().stage)
+        assertEquals("confirm 1.2.0", r.notifier.app, "still there to tap")
+        assertEquals(1, r.app.installed.size)
+        // Swiped away: the Install button starts a new session.
+        r.updates.installApps()
+        runCurrent()
+        assertEquals(2, r.app.installed.size)
+        assertEquals(AppJob.Stage.INSTALLING, r.updates.record.value.apps.single().stage)
+        // The release was withdrawn for an older one: nothing waits any more, so nothing asks.
+        r.updates.onAppInstallResult("dtt.a800s", AppInstallResult.NeedsUser(null))
+        r.gh.releaseJson = FakeGitHub.releaseJson(apk, null, versionCode = 1)
+        r.gh.latestHeaders = mapOf("etag" to "\"another\"")
+        advanceTimeBy(61_000)
+        r.updates.run(CheckPolicy.Trigger.MANUAL)
+        assertTrue(r.updates.record.value.apps.isEmpty())
+        assertNull(r.notifier.app)
+    }
+
+    @Test
+    fun anInstallCutOffByTheEndOfTheProcessIsReadyAgainAtStart() = runTest {
+        val first = Rig(this, withApk = true, withPkg = false)
+        first.updates.run(CheckPolicy.Trigger.SCHEDULED)
+        assertEquals(AppJob.Stage.INSTALLING, first.store.load().apps.single().stage)
+        // The next process, while Android still installs the committed session: left alone.
+        val busy = Rig(this, withApk = true, withPkg = false, store = first.store, dir = first.dir)
+        busy.app.session = true
+        busy.updates.start()
+        assertEquals(AppJob.Stage.INSTALLING, busy.updates.record.value.apps.single().stage)
+        // Without a session at work no outcome will ever come.
+        val next = Rig(this, withApk = true, withPkg = false, store = first.store, dir = first.dir)
+        next.updates.start()
+        assertEquals(AppJob.Stage.READY, next.updates.record.value.apps.single().stage)
+        next.updates.installApps()
+        runCurrent()
+        assertEquals(1, next.app.installed.size)
     }
 
     @Test

@@ -56,6 +56,12 @@ interface AppSide {
     fun foreground(): Boolean
     /** Commits [apk] to a PackageInstaller session; the outcome comes to [Updates.onAppInstallResult]. */
     fun install(apk: File, release: AppRelease)
+    /**
+     * True while a PackageInstaller session of ours for [packageName] is at work, so its outcome
+     * still comes. Otherwise nothing is under way, and sessions left over (this process died
+     * while it copied the APK into one) are abandoned.
+     */
+    fun installing(packageName: String): Boolean
 }
 
 /** What the user is told outside the app ([UpdateNotifications]). */
@@ -200,7 +206,8 @@ class Updates(
             else -> CameraJob(cam, CameraJob.Stage.DOWNLOADING)
         }
         edit { it.copy(apps = apps, camera = camera) }
-        if (apps.none { it.stage != AppJob.Stage.NEEDS_USER && it.stage != AppJob.Stage.NEEDS_PERMISSION }) notifier.cancelApp()
+        // The notification carries Android's question: it goes only when no job waits for the user.
+        if (apps.none { it.stage == AppJob.Stage.NEEDS_USER || it.stage == AppJob.Stage.NEEDS_PERMISSION }) notifier.cancelApp()
         tidyFiles()
     }
 
@@ -291,10 +298,14 @@ class Updates(
 
     /**
      * Installs ready APKs: on the user's tap, or in the background when nobody is using the app
-     * (an update closes the app, and with it the camera link).
+     * (an update closes the app, and with it the camera link). One that waits for Android's
+     * question is started again only by [askAgain], the Install button: Android's dialog or its
+     * notification may be gone, and a check must not open it by itself.
      */
-    private fun maybeInstallApps(userInitiated: Boolean) {
-        val ready = _record.value.apps.filter { it.stage == AppJob.Stage.READY || it.stage == AppJob.Stage.NEEDS_PERMISSION }
+    private fun maybeInstallApps(userInitiated: Boolean, askAgain: Boolean = false) {
+        val ready = _record.value.apps.filter {
+            it.stage == AppJob.Stage.READY || it.stage == AppJob.Stage.NEEDS_PERMISSION || (askAgain && it.stage == AppJob.Stage.NEEDS_USER)
+        }
         if (ready.isEmpty()) return
         if (!appSide.canInstall()) {
             ready.forEach { j -> editApp(j.release.packageName) { it.copy(stage = AppJob.Stage.NEEDS_PERMISSION, notified = true) } }
@@ -323,7 +334,7 @@ class Updates(
 
     /** "Install" on the Update screen. */
     fun installApps() {
-        scope.launch { runLock.withLock { maybeInstallApps(userInitiated = true) } }
+        scope.launch { runLock.withLock { maybeInstallApps(userInitiated = true, askAgain = true) } }
     }
 
     fun onAppInstallResult(packageName: String, result: AppInstallResult) {
@@ -348,6 +359,17 @@ class Updates(
         }
     }
 
+    /**
+     * At start: INSTALLING is stored before the APK is copied into a session, so a process that
+     * died meanwhile never gets an outcome. Without a session at work the job is ready again;
+     * else it would stay INSTALLING and hold back every later release.
+     */
+    private fun resumeAppInstalls() {
+        for (j in _record.value.apps.filter { it.stage == AppJob.Stage.INSTALLING }) {
+            if (!appSide.installing(j.release.packageName)) editApp(j.release.packageName) { it.copy(stage = AppJob.Stage.READY) }
+        }
+    }
+
     /** This app was replaced (`MY_PACKAGE_REPLACED`): the job for [versionCode] or older is done. */
     fun onReplaced(packageName: String, versionCode: Long) {
         val job = _record.value.apps.firstOrNull { it.release.packageName == packageName } ?: return
@@ -359,6 +381,7 @@ class Updates(
     fun start() {
         if (started) return
         started = true
+        resumeAppInstalls()
         scope.launch {
             var wasConnected = false
             session.connection.collect { c ->

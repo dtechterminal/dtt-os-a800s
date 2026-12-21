@@ -68,9 +68,9 @@ class AndroidAppSide(private val context: Context) : AppSide {
     }
 
     /**
-     * A PackageInstaller session for [release]'s package. On Android 12+ it asks for no user
-     * action (`USER_ACTION_NOT_REQUIRED`): Android honours that when this app installed the
-     * package before (or is updating itself) and still asks the first time.
+     * A PackageInstaller session for [release]'s package. Android asks the user every time: it
+     * honours `USER_ACTION_NOT_REQUIRED` (12+) only for an app that also declares
+     * UPDATE_PACKAGES_WITHOUT_USER_ACTION, which this app does not.
      */
     override fun install(apk: File, release: AppRelease) {
         val installer = pm.packageInstaller
@@ -94,6 +94,16 @@ class AndroidAppSide(private val context: Context) : AppSide {
             session.commit(PendingIntent.getBroadcast(context, id, intent, flags).intentSender)
         }
         AppLog.i(TAG, "install session $id for ${release.packageName} ${release.versionName}")
+    }
+
+    override fun installing(packageName: String): Boolean {
+        val installer = pm.packageInstaller
+        val ours = runCatching { installer.mySessions }.getOrDefault(emptyList()).filter { it.appPackageName == packageName }
+        // A session is active while it is written or installed; one from a dead process stays
+        // listed, but is not.
+        if (ours.any { it.isActive }) return true
+        for (s in ours) runCatching { installer.abandonSession(s.sessionId) }.onFailure { AppLog.w(TAG, "session ${s.sessionId} not abandoned", it) }
+        return false
     }
 
     companion object {
