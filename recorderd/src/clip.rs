@@ -125,8 +125,13 @@ pub struct WriteStat {
     pub latency_ms: f64,
     /// Whether it was synced.
     pub synced: bool,
-    /// Of that, the `write` itself (with the simulation's slow-card hook), milliseconds.
+    /// Of that, the `write` itself (with the simulation's slow-card hook), milliseconds. With
+    /// paced write-back ([`crate::writer::Writeback::Paced`]) the waits for the card between
+    /// its slices are part of it.
     pub write_ms: f64,
+    /// Of the `write`, the waits for the write-back of earlier slices, milliseconds (0
+    /// unless the write-back is paced, and for a fragment too small to make a wait due).
+    pub wait_ms: f64,
     /// The `fdatasync` of the fragment's own file, milliseconds (0 if none ran).
     pub sync_ms: f64,
     /// Incident journal lines appended right after the sync, milliseconds (0 if none were

@@ -56,6 +56,7 @@ impl Rig {
         let (io, _events) = Io::thread(WorkerEnv {
             storage: None,
             hasher: Some(link.clone()),
+            ..WorkerEnv::default()
         })
         .unwrap();
         let clock = Arc::new(Wall(Instant::now()));

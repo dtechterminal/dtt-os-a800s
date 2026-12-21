@@ -467,6 +467,9 @@ impl CardModel {
                 }
                 *clip
             }
+            // Paced write-back makes nothing certain: a cut right after it keeps what the
+            // last sync kept, which the step before already took down.
+            CardStep::WritebackStarted { .. } | CardStep::WritebackDone { .. } => None,
         };
         // The card after this step, for a clip that is being hashed.
         let Some(c) = touched.and_then(|id| self.clips.get(&id)) else {

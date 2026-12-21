@@ -229,6 +229,24 @@ fn read_trim(path: &str) -> Option<String> {
     read_small(path, &mut buf).map(|s| s.trim().to_owned())
 }
 
+/// The kernel's write-back limits as they are now: `vm.dirty_ratio`,
+/// `dirty_background_ratio`, `dirty_bytes`, `dirty_background_bytes`,
+/// `dirty_expire_centisecs`, `dirty_writeback_centisecs` (six small reads of `/proc/sys/vm`).
+/// Of each ratio and its bytes the kernel keeps one: writing one sets the other to 0.
+pub fn read_vm() -> [Option<u64>; 6] {
+    VM.map(|k| read_trim(&format!("/proc/sys/vm/{k}")).and_then(|v| v.parse().ok()))
+}
+
+/// [`read_vm`]'s values by name, for status (`null`: not there to read).
+pub fn vm_json(vm: &[Option<u64>; 6]) -> Value {
+    let vm: serde_json::Map<String, Value> = VM
+        .iter()
+        .zip(vm)
+        .map(|(k, v)| ((*k).to_owned(), json!(v)))
+        .collect();
+    Value::Object(vm)
+}
+
 fn or_q<T: ToString>(v: &Option<T>) -> String {
     v.as_ref().map_or_else(|| "?".into(), T::to_string)
 }
@@ -262,7 +280,7 @@ impl Facts {
             scheduler,
             governor: read_trim(&format!("{cpufreq}/scaling_governor")),
             khz: KHZ.map(|k| num(format!("{cpufreq}/{k}"))),
-            vm: VM.map(|k| num(format!("/proc/sys/vm/{k}"))),
+            vm: read_vm(),
             statvfs_error: space.as_ref().err().map(ToString::to_string),
             statvfs: space.ok().map(|(total, free, block)| (block, total, free)),
             statvfs_at_start_ms,
@@ -313,11 +331,7 @@ impl Facts {
 
     /// JSON for status (`pipeline.preflight`).
     pub fn json(&self) -> Value {
-        let vm: serde_json::Map<String, Value> = VM
-            .iter()
-            .zip(&self.vm)
-            .map(|(k, v)| ((*k).to_owned(), json!(v)))
-            .collect();
+        let vm = vm_json(&self.vm);
         let khz: serde_json::Map<String, Value> = KHZ
             .iter()
             .zip(&self.khz)

@@ -69,6 +69,8 @@ pub struct SimSpec {
     pub writer_thread: bool,
     /// The writer's media budget ([`Config::writer_bytes`]).
     pub writer_bytes: u64,
+    /// Who paces the write-back ([`Config::writeback`]).
+    pub writeback: crate::writer::Writeback,
     /// The Incident hasher's budget, and a pace for tests ([`Config::hasher`]).
     pub hasher: crate::incident::HasherConfig,
     /// When clips are synced (the default policy unless a test sets another).
@@ -110,6 +112,7 @@ impl SimSpec {
             } else {
                 crate::writer::WRITER_BYTES
             },
+            writeback: writeback_from_env(),
             hasher: Default::default(),
             fsync: Default::default(),
         }
@@ -120,6 +123,16 @@ impl SimSpec {
 /// as on the camera (CI runs the suite in both modes; CAMERA-ISSUES R20).
 pub fn writer_thread_from_env() -> bool {
     std::env::var("RECORDERD_SIM_WRITER_THREAD").is_ok_and(|v| v == "1")
+}
+
+/// `RECORDERD_SIM_WRITEBACK=kernel` runs every simulation with the write-back left to the
+/// kernel, as before S15 ([`crate::writer::Writeback::Kernel`]): the path kept for a
+/// comparison on the camera has to pass what the paced one passes.
+pub fn writeback_from_env() -> crate::writer::Writeback {
+    std::env::var("RECORDERD_SIM_WRITEBACK")
+        .ok()
+        .and_then(|v| crate::writer::Writeback::parse(&v))
+        .unwrap_or_default()
 }
 
 /// A built simulation.
@@ -220,6 +233,7 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
         background_recovery: spec.background_recovery,
         writer_thread: spec.writer_thread,
         writer_bytes: spec.writer_bytes,
+        writeback: spec.writeback,
         hasher: spec.hasher,
         live: Arc::new(crate::live::LiveHub::new()),
     };

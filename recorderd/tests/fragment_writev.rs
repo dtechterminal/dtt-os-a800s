@@ -43,7 +43,7 @@ use recorderd::mp4::write::{
     hevc_sample, init_segment,
 };
 use recorderd::mp4::{FLAGS_NON_SYNC, FLAGS_SYNC, VIDEO_TIMESCALE};
-use recorderd::writer::{Event, Io, WRITEV_BUFFERS, WorkerEnv};
+use recorderd::writer::{Event, Io, SLICE_BYTES, WRITEV_BUFFERS, WorkerEnv, Writeback};
 use sha2::{Digest as _, Sha256};
 
 // ---- the reference: the clip writer before S14 -----------------------------------------------
@@ -676,17 +676,28 @@ fn head_and_buffers_are_the_old_fragment_byte_for_byte() {
     }
 }
 
+/// Both ways a fragment's bytes get to the card: paced by the card writer in slices, and
+/// left to the kernel in one go. Every file must be the same either way.
+const MODES: [Writeback; 2] = [Writeback::Paced, Writeback::Kernel];
+
 /// The card work in line (the simulations, the power-cut tests): every case's file is the
-/// reference's.
+/// reference's, however its write-back is paced.
 #[test]
 fn the_file_is_what_the_joined_fragments_were() {
     let dir = tempdir("writev-direct");
     let (ps, _) = params();
-    for case in &CASES {
+    for (case, writeback) in CASES.iter().flat_map(|c| MODES.map(|m| (c, m))) {
         let inputs = case.inputs(&ps);
         let (want, spans) = reference(case, &inputs);
-        let (io, _events) = Io::direct(WorkerEnv::default());
-        let abs = dir.join(format!("{}.mp4", case.name.replace([' ', ','], "")));
+        let (io, _events) = Io::direct(WorkerEnv {
+            writeback,
+            ..WorkerEnv::default()
+        });
+        let abs = dir.join(format!(
+            "{}-{}.mp4",
+            case.name.replace([' ', ','], ""),
+            writeback.name()
+        ));
         let closed = record(case, &inputs, &io, &abs, None, None);
         let got = std::fs::read(&abs).unwrap();
         assert!(got == want, "{}: the file differs", case.name);
@@ -699,12 +710,17 @@ fn the_file_is_what_the_joined_fragments_were() {
 
 /// What the card writer's counters must say after one clip of a case: every fragment's
 /// buffers are its head, its video samples and its audio frames, and each fragment took one
-/// `writev` for every [`WRITEV_BUFFERS`] of them, none cut short.
+/// `writev` for every [`WRITEV_BUFFERS`] of them, none cut short. That is exact when the
+/// kernel paces the write-back. When the card writer does, a fragment is written in slices
+/// of [`SLICE_BYTES`] and a call ends where a slice does: every slice takes at least one
+/// call, and every slice after a fragment's first at most one more than the buffers alone
+/// would have. A buffer cut in two by a slice's end still counts once.
 fn batches(case: &Case, io: &Io, file: &[u8]) {
     let l = scan_bytes(file);
     let mut calls = 0u64;
     let mut buffers = 0u64;
     let mut most = 0u64;
+    let (mut at_least, mut at_most) = (0u64, 0u64);
     for f in &l.fragments {
         let video = f
             .moof
@@ -724,18 +740,36 @@ fn batches(case: &Case, io: &Io, file: &[u8]) {
                 _ => t.samples.len() as u64,
             });
         let n = 1 + video + audio;
-        calls += n.div_ceil(WRITEV_BUFFERS as u64);
+        let by_buffers = n.div_ceil(WRITEV_BUFFERS as u64);
+        let slices = f.len.div_ceil(SLICE_BYTES as u64);
+        calls += by_buffers;
+        at_least += by_buffers.max(slices);
+        at_most += by_buffers + slices - 1;
         buffers += n;
         most = most.max(n);
     }
     let w = io.writev();
     assert_eq!(w.fragments, l.fragments.len() as u64, "{}", case.name);
     assert_eq!(
-        (w.buffers, w.max_buffers, w.calls, w.short),
-        (buffers, most, calls, 0),
+        (w.buffers, w.max_buffers, w.short),
+        (buffers, most, 0),
         "{}",
         case.name
     );
+    if io.writeback() == Writeback::Paced {
+        assert!(
+            (at_least..=at_most).contains(&w.calls),
+            "{}: {} calls, {at_least} to {at_most} expected",
+            case.name,
+            w.calls
+        );
+        // The cases are made so that the slices show: some fragment is past one slice.
+        let p = io.paced();
+        assert!(p.slice.n >= w.calls.min(at_least), "{}: {p:?}", case.name);
+        assert_eq!(p.wait_errors, 0, "{}", case.name);
+        return;
+    }
+    assert_eq!(w.calls, calls, "{}", case.name);
     // 30 fps with the camera's audio is 47 or 48 buffers and one call a fragment; 60 fps
     // with audio is past 64 and takes two.
     let expect = match (case.fps, case.audio) {
@@ -757,13 +791,14 @@ struct Rig {
 }
 
 impl Rig {
-    fn new() -> Self {
+    fn new(writeback: Writeback) -> Self {
         let cfg = HasherConfig::default();
         let key = Arc::new(DeviceKey::generate());
         let (link, jobs) = link(cfg);
         let (io, events) = Io::thread(WorkerEnv {
             storage: None,
             hasher: Some(link.clone()),
+            writeback,
         })
         .unwrap();
         let clock = Arc::new(Wall(Instant::now()));
@@ -811,11 +846,18 @@ impl Rig {
 /// reference's, and so is every digest. `protect_at` as in [`record`]; `live_from`: the first
 /// fragment whose digest must have come from memory.
 fn hashed_like_the_reference(case: &Case, protect_at: usize, live_from: usize) {
+    for writeback in MODES {
+        hashed_in_mode(case, protect_at, live_from, writeback);
+    }
+}
+
+/// [`hashed_like_the_reference`] one way of pacing the write-back.
+fn hashed_in_mode(case: &Case, protect_at: usize, live_from: usize, writeback: Writeback) {
     let dir = tempdir("writev-hash");
     let (ps, _) = params();
     let inputs = case.inputs(&ps);
     let (want, spans) = reference(case, &inputs);
-    let rig = Rig::new();
+    let rig = Rig::new(writeback);
     let abs = dir.join("Event/Front/clip.mp4");
     let hash = rig.live_hash(&dir, 1);
     let closed = record(

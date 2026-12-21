@@ -312,6 +312,9 @@ pub struct Config {
     /// ([`crate::writer::WRITER_BYTES`]); low-resolution streams get
     /// [`crate::writer::LOW_EIGHTHS`] eighths of it.
     pub writer_bytes: u64,
+    /// Who paces the write-back of the fragments: the card writer (the default) or the
+    /// kernel, as before S15 ([`crate::writer::Writeback`]).
+    pub writeback: crate::writer::Writeback,
     /// The Incident hasher: the media bytes it may hold in memory
     /// ([`crate::incident::HELD_BYTES`]), and for tests a pace.
     pub hasher: HasherConfig,
@@ -806,6 +809,7 @@ impl Engine {
         let env = WorkerEnv {
             storage: Some(storage.clone()),
             hasher: Some(link.clone()),
+            writeback: cfg.writeback,
         };
         let (io, io_events) = if cfg.writer_thread {
             Io::thread(env)?
@@ -2052,7 +2056,11 @@ impl Engine {
         self.counters.fragments += 1;
         self.counters.bytes += stat.bytes as u64;
         // The writer timed the write, its sync and the card hook (`Storage::after_write`).
-        self.latency.record(stat.latency_ms, self.now, stat.synced);
+        // A write that waited for the write-back of earlier slices waited for the card, as
+        // one that synced did: both are judged by the share of time spent writing, not by
+        // how long a single one took.
+        let waited = stat.synced || stat.wait_ms > 0.0;
+        self.latency.record(stat.latency_ms, self.now, waited);
         let p95 = self.latency.p95();
         self.shared
             .write_latency_us
@@ -3381,6 +3389,12 @@ impl Engine {
         // Beside the bursts: the syncs the engine asked for at once because the leader
         // had fallen silent.
         writer["bursts"]["leader_silent"] = json!(self.counters.leader_silent_syncs);
+        // Beside who paces the write-back: the kernel's dirty limits as they are now (the
+        // preflight has them as they were at the start), so a comparison run names both of
+        // its settings in one place.
+        if detail {
+            writer["vm"] = crate::preflight::vm_json(&crate::preflight::read_vm());
+        }
         let queue_high = crate::runner::PERIOD_MAX_QUEUED_BYTES.load(Ordering::Relaxed);
         let clips: serde_json::Map<String, Value> = self
             .last_clips

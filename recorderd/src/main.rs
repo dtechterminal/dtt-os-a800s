@@ -10,11 +10,12 @@
 //!               [--osd-format argb4444|i8|i4|i4hi]
 //!               [--lab-restart-front S[,EVERY,COUNT]] [--lab-restart-rear S[,EVERY,COUNT]]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
-//!               [--lab-card-stall on|MS@S[,MS@S…]]
+//!               [--lab-card-stall on|MS@S[,MS@S…]] [--writeback paced|kernel]
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
 //!               [--impact SECONDS:G]... [--power-loss SECONDS] [--start-utc now|EPOCH_S]
+//!               [--writeback paced|kernel]
 //! recorderd recover --sd DIR
 //! recorderd verify-log --data DIR
 //! recorderd call --socket PATH '{"op":"status"}' [--out FILE]
@@ -45,6 +46,7 @@ fn usage() -> ExitCode {
                      [--audio aac|pcm|none]\n\
                      [--capacity-mb N] [--impact SECONDS:G]... [--power-loss SECONDS]\n\
                      [--start-utc now|EPOCH_S] (default 2026-12-18 09:00:00 UTC)\n\
+                     [--writeback paced|kernel]\n\
          recover     run the boot-time recovery on a card: --sd DIR\n\
          verify-log  check the activity log: --data DIR\n\
          call        one framed socket request, response JSON to stdout, a binary body to\n\
@@ -82,6 +84,56 @@ impl Args {
             .filter(|w| w[0] == flag)
             .map(|w| w[1].clone())
             .collect()
+    }
+
+    /// `--writeback paced|kernel`: who paces the write-back of the fragments (README "Write-back
+    /// paced by the card writer"). `None` without the option; any other value is an error, so
+    /// a comparison run cannot record with a setting it did not ask for.
+    fn writeback(&self) -> std::io::Result<Option<recorderd::writer::Writeback>> {
+        let bad = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
+        let Some(v) = self.value("--writeback") else {
+            if self.0.iter().any(|a| a == "--writeback") {
+                return Err(bad("--writeback needs paced or kernel".into()));
+            }
+            return Ok(None);
+        };
+        match recorderd::writer::Writeback::parse(&v) {
+            Some(w) => Ok(Some(w)),
+            None => Err(bad(format!("--writeback: `{v}` is not paced or kernel"))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+    use recorderd::writer::Writeback;
+
+    fn args(a: &[&str]) -> Args {
+        Args(a.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    /// `--writeback` takes `paced` or `kernel`. Without it nothing is asked for and the
+    /// default stays; anything else is an error and starts nothing, so a comparison run
+    /// never records with a setting it did not ask for.
+    #[test]
+    fn the_write_back_option_takes_two_values_and_refuses_the_rest() {
+        let none = args(&["run", "--sd", "/mnt/mmc"]);
+        assert_eq!(none.writeback().unwrap(), None);
+        let paced = args(&["run", "--writeback", "paced", "--sd", "/mnt/mmc"]);
+        assert_eq!(paced.writeback().unwrap(), Some(Writeback::Paced));
+        let kernel = args(&["run", "--sd", "/mnt/mmc", "--writeback", "kernel"]);
+        assert_eq!(kernel.writeback().unwrap(), Some(Writeback::Kernel));
+        for bad in [
+            &["run", "--writeback", "on"][..],
+            &["run", "--writeback", "Kernel"],
+            &["run", "--writeback", ""],
+            &["run", "--writeback", "--sd", "/mnt/mmc"],
+            &["run", "--writeback"],
+        ] {
+            let e = args(bad).writeback().unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+        }
     }
 }
 
@@ -528,6 +580,9 @@ fn sim(a: &Args) -> std::io::Result<()> {
         Some("none") => SimAudio::None,
         _ => SimAudio::Aac,
     };
+    if let Some(w) = a.writeback()? {
+        spec.writeback = w;
+    }
     if let Some(mb) = a.value("--capacity-mb").and_then(|s| s.parse::<u64>().ok()) {
         spec.capacity = mb << 20;
     }
@@ -689,6 +744,22 @@ mod camera {
             }
             None => None,
         };
+        // Who paces the write-back (README "Write-back paced by the card writer"). Read
+        // before the bring-up, like the options above: a value that does not parse starts
+        // nothing.
+        let writeback = a.writeback()?.unwrap_or_default();
+        eprintln!(
+            "recorderd: write-back {}{}",
+            writeback.name(),
+            match writeback {
+                recorderd::writer::Writeback::Paced => format!(
+                    ": the card writer waits for the card every {} KiB",
+                    recorderd::writer::SLICE_BYTES >> 10
+                ),
+                recorderd::writer::Writeback::Kernel =>
+                    ": left to the kernel's dirty limits (--writeback kernel)".into(),
+            }
+        );
         // The preflight line (the card's mount and scheduler, the CPU clock, the write-back
         // limits, a statvfs at the start), read on its own thread while the cameras come up.
         let mut preflight = recorderd::preflight::Preflight::start(&sd);
@@ -817,6 +888,7 @@ mod camera {
             // Card I/O off the engine thread (CAMERA-ISSUES R20).
             writer_thread: true,
             writer_bytes: recorderd::writer::WRITER_BYTES,
+            writeback,
             hasher: Default::default(),
             live,
         };

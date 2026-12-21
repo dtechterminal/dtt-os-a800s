@@ -89,6 +89,60 @@ pub struct StepLog {
     files: HashMap<u64, char>,
     /// The steps.
     pub events: Vec<CardEvent>,
+    /// The paced write-back the writer did between them.
+    pub paced: PacedLog,
+}
+
+/// What the card writer's paced write-back did, from its `WritebackStarted` and
+/// `WritebackDone` steps: they are kept out of `events`, which is about what the card
+/// holds for certain.
+#[derive(Debug, Default)]
+pub struct PacedLog {
+    /// Ranges started and not yet waited for, oldest first: clip, from, to.
+    open: Vec<(u64, u64, u64)>,
+    /// Bytes in `open` now.
+    pub held: u64,
+    /// The most `held` ever was.
+    pub max_held: u64,
+    /// Ranges started.
+    pub started: u64,
+    /// Ranges waited for.
+    pub done: u64,
+    /// What went against the rules, in words: a range that is not whole pages, a wait for
+    /// a range that was not the oldest one.
+    pub wrong: Vec<String>,
+}
+
+impl PacedLog {
+    fn started(&mut self, clip: u64, from: u64, to: u64) {
+        if from >= to || !from.is_multiple_of(4096) || !to.is_multiple_of(4096) {
+            self.wrong.push(format!(
+                "clip {clip}: range {from}..{to} is not whole pages"
+            ));
+        }
+        self.open.push((clip, from, to));
+        self.held += to - from;
+        self.max_held = self.max_held.max(self.held);
+        self.started += 1;
+    }
+
+    fn done(&mut self, clip: u64, from: u64, to: u64) {
+        if self.open.first() != Some(&(clip, from, to)) {
+            self.wrong.push(format!(
+                "clip {clip}: waited for {from}..{to}, the oldest was {:?}",
+                self.open.first()
+            ));
+        }
+        self.open.retain(|r| *r != (clip, from, to));
+        self.held = self.open.iter().map(|r| r.2 - r.1).sum();
+        self.done += 1;
+    }
+
+    /// A sync or a close of `clip`: the writer forgets its ranges, they are on the card.
+    fn forget(&mut self, clip: u64) {
+        self.open.retain(|r| r.0 != clip);
+        self.held = self.open.iter().map(|r| r.2 - r.1).sum();
+    }
 }
 
 impl StepLog {
@@ -109,10 +163,24 @@ impl StepLog {
                 CardEvent::Created(c)
             }
             CardStep::Written { clip, .. } => CardEvent::Written(of(&self.files, clip)),
-            CardStep::Synced { clip, .. } => CardEvent::Synced(of(&self.files, clip)),
-            CardStep::Closed { clip } => CardEvent::Closed(of(&self.files, clip)),
+            CardStep::Synced { clip, .. } => {
+                self.paced.forget(*clip);
+                CardEvent::Synced(of(&self.files, clip))
+            }
+            CardStep::Closed { clip } => {
+                self.paced.forget(*clip);
+                CardEvent::Closed(of(&self.files, clip))
+            }
             CardStep::JournalCreated { .. } => CardEvent::JournalCreated,
             CardStep::JournalLines { .. } => CardEvent::JournalLines,
+            CardStep::WritebackStarted { clip, from, to } => {
+                self.paced.started(*clip, *from, *to);
+                return;
+            }
+            CardStep::WritebackDone { clip, from, to } => {
+                self.paced.done(*clip, *from, *to);
+                return;
+            }
         };
         self.events.push(e);
     }

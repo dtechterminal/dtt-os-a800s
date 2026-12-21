@@ -18,6 +18,10 @@
 # ask too (`lab_card_stall=on`, below), and for restarts of a camera's chain on a schedule
 # (`lab_restart_front=`, `lab_restart_rear=`, below).
 #
+# Write-back (recorderd/README.md "Write-back paced by the card writer"): `writeback=` in the
+# switch file says who paces it and `vm_dirty=` what the kernel's dirty limits are in this
+# boot (below). Both are honoured in every image, so one image can run a comparison.
+#
 # Boot to recording (recorderd/README.md "Boot to recording"): each step logs the uptime it
 # ended at ("recorderd: [4.31 s] ..."), so a boot log gives the per-stage budget. Nothing that
 # can wait is on the path: /misc is unmounted and the binary's checksum logged in the
@@ -32,6 +36,7 @@ BRINGUP=/customer/.vendor/bringup.sh
 CARD=/dev/mmcblk0p1
 SWITCH=/data/recorder
 BIN=/usr/bin/recorderd
+VM=/proc/sys/vm
 # In lab images only: post-build.sh removes it from every other build, and a release image
 # with it is refused (tools/release/check-slot.py).
 LAB_MARK=/usr/sbin/dtt-debug-lab
@@ -166,6 +171,82 @@ fi
 [ -n "$RESTART_FRONT$RESTART_REAR" ] &&
 	echo "recorderd: lab_restart_front=$RESTART_FRONT lab_restart_rear=$RESTART_REAR: forced restarts (bench only)"
 echo "recorderd: [$(up) s] recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
+# writeback=paced|kernel in the switch file: who paces the write-back of the clips
+# (--writeback). paced, the default: recorderd's card writer writes a fragment in slices of
+# 1 MiB and waits for the card between them, so it never holds more than about 2 MiB that the
+# card has not taken. kernel: the path from before, a fragment in one write and the kernel's
+# dirty limits deciding when a write sleeps. Any other value is said and paced stays. A
+# recorderd from before the option (--card-bin) ignores it and writes the old way: give it
+# vm_dirty=ratio as well, or its fragments are over the small limits by themselves.
+#
+# vm_dirty= in the switch file: the kernel's dirty limits from here on (rcS sets the stock
+# ratios at every boot; cardv boots keep those, the stock recorder was tuned with them):
+#   bytes        vm.dirty_background_bytes 2 MiB and vm.dirty_bytes 6 MiB. The default with
+#                writeback=paced.
+#   ratio        vm.dirty_background_ratio 5 and vm.dirty_ratio 20, as rcS set them. The
+#                default with writeback=kernel, so that key alone gives the recorder of before.
+#   BG_KB,LIMIT_KB  those two limits in KiB (whole numbers, BG_KB below LIMIT_KB, LIMIT_KB
+#                from 1024 to 999999), to try other values without a new image.
+# Why bytes, and why these: with the ratios the limit is 20 % of what is free at the moment,
+# about 36 MB here, and any program that writes to the card (a download's cache, a copy, dd)
+# can fill that. The recorder's next bytes then wait behind it: 3 s and more at the card's
+# 8 to 12 MB/s, and the kernel puts the recorder's own write to sleep while the total is at
+# the limit (one write of 29.4 s under a dd load, CAMERA-ISSUES R22). 6 MiB is half a second
+# of the card's time. It is affordable only because recorderd paces itself: its own 2 MiB
+# stay below the 4 MiB (halfway between the two limits) under which the kernel throttles
+# nobody, so alone it should not sleep in a write. None of this is measured on the camera
+# yet (docs/RECORDERD-VALIDATION.md V25).
+WRITEBACK=paced
+VM_DIRTY=
+if [ -f "$SWITCH" ]; then
+	v=$(sed -n 's/^[ \t]*writeback[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+	case $v in
+	'' | paced) ;;
+	kernel) WRITEBACK=kernel ;;
+	*) echo "recorderd: writeback=$v in $SWITCH is neither paced nor kernel; paced" ;;
+	esac
+	VM_DIRTY=$(sed -n 's/^[ \t]*vm_dirty[ \t]*=[ \t]*//p' "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+fi
+VM_BG_KB=2048
+VM_LIMIT_KB=6144
+case $VM_DIRTY in
+'' | ratio | bytes) ;;
+*[!0-9,]* | ,* | *, | *,*,* | 0* | *,0*) VM_DIRTY=bad ;;
+*,*)
+	bg=${VM_DIRTY%,*}
+	limit=${VM_DIRTY#*,}
+	if [ ${#bg} -le 6 ] && [ ${#limit} -le 6 ] && [ "$limit" -ge 1024 ] && [ "$bg" -lt "$limit" ]; then
+		VM_BG_KB=$bg
+		VM_LIMIT_KB=$limit
+		VM_DIRTY=bytes
+	else
+		VM_DIRTY=bad
+	fi
+	;;
+*) VM_DIRTY=bad ;;
+esac
+if [ "$VM_DIRTY" = bad ]; then
+	echo "recorderd: vm_dirty= in $SWITCH is not ratio, bytes or BG_KB,LIMIT_KB; the default"
+	VM_DIRTY=
+fi
+if [ -z "$VM_DIRTY" ]; then
+	[ "$WRITEBACK" = kernel ] && VM_DIRTY=ratio || VM_DIRTY=bytes
+fi
+# The kernel keeps one of each pair: writing the bytes sets the ratio to 0, and back.
+if [ "$VM_DIRTY" = ratio ]; then
+	if echo 5 > "$VM/dirty_background_ratio" && echo 20 > "$VM/dirty_ratio"; then
+		echo "recorderd: write-back $WRITEBACK; vm.dirty_background_ratio 5, vm.dirty_ratio 20"
+	else
+		echo "recorderd: write-back $WRITEBACK; cannot set vm.dirty_background_ratio and vm.dirty_ratio"
+	fi
+else
+	if echo $((VM_BG_KB * 1024)) > "$VM/dirty_background_bytes" &&
+		echo $((VM_LIMIT_KB * 1024)) > "$VM/dirty_bytes"; then
+		echo "recorderd: write-back $WRITEBACK; vm.dirty_background_bytes $VM_BG_KB KiB, vm.dirty_bytes $VM_LIMIT_KB KiB"
+	else
+		echo "recorderd: write-back $WRITEBACK; cannot set vm.dirty_background_bytes and vm.dirty_bytes"
+	fi
+fi
 # --powerd: heat steps, parking/ACC and the shutdown handshake from powerd
 # (docs/RECORDERD-VALIDATION.md G4).
 # --socket-group: camweb (group dtt-ctl, not root) calls the socket. --display: no cardv drives
@@ -177,4 +258,4 @@ exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-gr
 	--powerd /tmp/powerd.sock --display $REAR --ready-file /tmp/recorderd_rec \
 	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio ${QUOTA:+--sd-quota-mb "$QUOTA"} \
 	${RESTART_FRONT:+--lab-restart-front "$RESTART_FRONT"} ${RESTART_REAR:+--lab-restart-rear "$RESTART_REAR"} \
-	${STALL:+--lab-card-stall "$STALL"}
+	--writeback "$WRITEBACK" ${STALL:+--lab-card-stall "$STALL"}

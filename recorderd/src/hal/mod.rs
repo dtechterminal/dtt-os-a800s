@@ -509,13 +509,15 @@ pub trait Storage: Send + Sync {
         ))
     }
     /// Told after each step of the card writer that changes what is on the card for certain,
-    /// so a test can model a power cut at every step and check the order of the writes. The
+    /// so a test can model a power cut at every step and check the order of the writes, and
+    /// after each step of its paced write-back, which changes nothing that is certain. The
     /// real card needs nothing.
     fn card_step(&self, _step: &CardStep<'_>) {}
 }
 
 /// A step of the card writer ([`Storage::card_step`]): what is true of the card once it is
-/// done. A power cut keeps what was synced; anything written since may or may not be there.
+/// done. A power cut keeps what was synced; anything written since may or may not be there,
+/// whether its write-back has ended or not.
 #[derive(Debug)]
 pub enum CardStep<'a> {
     /// A clip was created: its `len` bytes (the init segment) and its name are synced.
@@ -545,6 +547,27 @@ pub enum CardStep<'a> {
     Closed {
         /// The writer's id of the clip.
         clip: u64,
+    },
+    /// Paced write-back ([`crate::writer::Writeback::Paced`]): the card was asked to take the
+    /// clip's bytes `from..to`, and the card writer went on without waiting.
+    WritebackStarted {
+        /// The writer's id of the clip.
+        clip: u64,
+        /// First byte of the range.
+        from: u64,
+        /// The byte after its last.
+        to: u64,
+    },
+    /// Paced write-back: the card writer waited until the card had taken the clip's bytes
+    /// `from..to`. They are not synced: the file's length and clusters are on the card only
+    /// with its next `fdatasync`, so a power cut can still lose them.
+    WritebackDone {
+        /// The writer's id of the clip.
+        clip: u64,
+        /// First byte of the range.
+        from: u64,
+        /// The byte after its last.
+        to: u64,
     },
     /// An Incident journal was created with its header, synced.
     JournalCreated {

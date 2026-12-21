@@ -22,6 +22,21 @@
 //! a call, so its bytes are copied once here, into the page cache, and nowhere before
 //! ([`write_parts`]).
 //!
+//! The card writer paces its own write-back ([`Writeback::Paced`], the default). A fragment
+//! goes to the kernel in slices of at most [`SLICE_BYTES`]; after each one the card is asked
+//! to take it (`sync_file_range`), and the writer waits for the slices before it until at
+//! most one slice is on its way ([`Pacer`]). So recorderd never has more than about two
+//! slices in the page cache that the card has not taken, whatever the card's speed: what
+//! the card cannot take waits in the writer's queue, where the engine counts it and drops
+//! whole GOPs past the budget, and not as dirty pages, where the kernel would put the next
+//! `write` to sleep once its dirty limit is reached, for as long as it sees fit. That makes
+//! small kernel dirty limits affordable (`vm.dirty_bytes`, set by the launcher in a recorderd
+//! boot), and those bound what any other program can have waiting for the card ahead of the
+//! recorder's bytes. The `fdatasync` calls are where they were and mean what they meant: a
+//! wait for write-back puts data pages on the card, never the file's length or its clusters.
+//! [`Writeback::Kernel`] is the path from before: the whole fragment in one go, its
+//! write-back started and left to the kernel (kept for a comparison on the camera).
+//!
 //! Incident hashing ([`crate::incident`]) costs the writer no SHA-256: a flagged clip queues a
 //! hasher job behind each fragment write, sharing the fragment's buffers, and the writer
 //! passes it on once the write is done ([`Op::Hash`]). The hasher sends each fragment's
@@ -56,10 +71,14 @@
 //! slow to take data and one that is slow to commit it need different cures; how many
 //! `writev` calls and buffers the fragments took, and how many calls the kernel cut short
 //! ([`Writev`]); the sync bursts, the files they synced and the syncs a stream made alone
-//! ([`Bursts`]). For the frame ledger ([`crate::ledger`]) it counts the video frames of the
-//! fragments it was handed, wrote, and could not write.
+//! ([`Bursts`]); and of the write-back the `writev` calls of each slice and each wait for
+//! the card apart, and the most bytes that were on their way at once (`writeback`). With
+//! paced write-back a fragment's `write` is its slices and the waits between them: time the
+//! card took, where it used to be time the kernel took to copy. For the frame ledger
+//! ([`crate::ledger`]) it counts the video frames of the fragments it was handed, wrote, and
+//! could not write.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, IoSlice, Write};
 use std::path::{Path, PathBuf};
@@ -98,6 +117,49 @@ pub const SLOW_OP_MS: f64 = 150.0;
 /// The kernel's own limit is 1024 (`IOV_MAX`); 64 keeps the list on the stack (512 B on the
 /// camera).
 pub const WRITEV_BUFFERS: usize = 64;
+
+/// Most bytes of a fragment that go to the kernel before the card is asked to take them
+/// ([`Writeback::Paced`]). 1 MiB is 256 pages, the most the camera's kernel puts in one
+/// block I/O, and about a quarter of a 4K second: small against the kernel's dirty limits,
+/// large enough that a second of 4K costs four or five waits and not forty.
+pub const SLICE_BYTES: usize = 1 << 20;
+
+/// The page size the write-back ranges are cut at (the camera's, and every 32-bit ARM's). A
+/// range ends at a page boundary because the kernel writes whole pages: the page a slice ends
+/// in is filled by the next slice and would go to the card twice. On a host with larger
+/// pages the ranges are still valid, only less exact.
+const PAGE_BYTES: u64 = 4096;
+
+/// How a fragment's bytes get from the page cache to the card.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Writeback {
+    /// The card writer paces it (module docs): slices of at most [`SLICE_BYTES`], the
+    /// write-back of each started at once, a wait for the slices before it.
+    #[default]
+    Paced,
+    /// The kernel paces it, as before S15: the whole fragment in one go, its write-back
+    /// started, and the kernel's dirty limits deciding when a `write` has to sleep.
+    Kernel,
+}
+
+impl Writeback {
+    /// `paced` or `kernel` (`recorderd run --writeback`, `writeback=` in `/data/recorder`).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "paced" => Some(Self::Paced),
+            "kernel" => Some(Self::Kernel),
+            _ => None,
+        }
+    }
+
+    /// The name status and the command line use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Paced => "paced",
+            Self::Kernel => "kernel",
+        }
+    }
+}
 
 /// For how long a barrier tries again to write the journal lines that are due when the
 /// cancel lock is taken at that moment ([`crate::incident::Journals::flush_within`]). The
@@ -441,7 +503,30 @@ pub struct IoStats {
     bursts: AtomicU64,
     burst_files: AtomicU64,
     alone: AtomicU64,
+    /// The `writev` calls of each slice: the copy into the page cache, and whatever the
+    /// kernel made the `write` wait for. One a fragment with [`Writeback::Kernel`].
+    slice: Hist,
+    /// Each wait for the write-back of a slice ([`Writeback::Paced`]).
+    wait: Hist,
+    /// Most bytes whose write-back was started and not yet waited for, the newest slice
+    /// included.
+    max_held: AtomicU64,
+    /// Files failed by a write-back error that a wait found.
+    wait_errors: AtomicU64,
     frames: [FrameCounters; AUDIO_SLOT],
+}
+
+/// [`Io::paced`]: what the paced write-back did (`pipeline.writer.writeback`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paced {
+    /// The `writev` calls of each slice.
+    pub slice: HistSnap,
+    /// Each wait for the write-back of a slice.
+    pub wait: HistSnap,
+    /// Most bytes whose write-back was started and not yet waited for.
+    pub max_held_bytes: u64,
+    /// Files failed by a write-back error that a wait found.
+    pub wait_errors: u64,
 }
 
 /// [`Io::bursts`]: how the fragment writes synced (`pipeline.writer.bursts`).
@@ -472,7 +557,7 @@ pub struct Writev {
     pub short: u64,
 }
 
-/// What one fragment's [`write_parts`] took.
+/// What one fragment's `writev` calls took ([`Slices`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Vectored {
     calls: u32,
@@ -480,45 +565,88 @@ struct Vectored {
     short: u32,
 }
 
-/// Writes `parts` to `w` in order with vectored writes of at most [`WRITEV_BUFFERS`] buffers
-/// each, so a fragment of more buffers than that takes several calls. A call that takes only
-/// part of its buffers (a short write: the kernel may return one at any byte) is followed by
-/// one for the rest of them, from the byte it stopped at, before the next buffers are taken;
-/// an interrupted call is made again. Empty buffers are left out, so a call that returns 0
-/// took nothing of at least one byte: an error, as in `write_all`.
+/// A fragment's buffers on their way to the kernel, a slice at a time: vectored writes of at
+/// most [`WRITEV_BUFFERS`] buffers each, in order, so a fragment of more buffers than that
+/// takes several calls. A call that takes only part of its buffers (a short write: the kernel
+/// may return one at any byte) is followed by one for the rest of them, from the byte it
+/// stopped at, before the next buffers are taken; an interrupted call is made again. Empty
+/// buffers are left out, so a call that returns 0 took nothing of at least one byte: an
+/// error, as in `write_all`. A slice may end inside a buffer; the next one goes on from that
+/// byte, and the buffer is counted once.
+struct Slices<'a, I> {
+    parts: I,
+    /// What is left of the buffer the last slice ended in.
+    rest: &'a [u8],
+    done: Vectored,
+}
+
+impl<'a, I: Iterator<Item = &'a [u8]>> Slices<'a, I> {
+    fn new(parts: impl IntoIterator<IntoIter = I>) -> Self {
+        Self {
+            parts: parts.into_iter(),
+            rest: &[],
+            done: Vectored::default(),
+        }
+    }
+
+    /// Writes the next bytes to `w`, at most `max` of them, and returns how many: fewer than
+    /// `max` only at the end of the buffers, 0 once nothing is left.
+    fn write_next<W: Write + ?Sized>(&mut self, w: &mut W, max: usize) -> io::Result<usize> {
+        let mut written = 0;
+        let mut batch = [IoSlice::new(&[]); WRITEV_BUFFERS];
+        while written < max {
+            let (mut n, mut bytes) = (0, 0);
+            while n < WRITEV_BUFFERS && written + bytes < max {
+                if self.rest.is_empty() {
+                    match self.parts.next() {
+                        Some([]) => continue,
+                        Some(p) => {
+                            self.rest = p;
+                            self.done.buffers += 1;
+                        }
+                        None => break,
+                    }
+                }
+                let (head, rest) = self
+                    .rest
+                    .split_at(self.rest.len().min(max - written - bytes));
+                batch[n] = IoSlice::new(head);
+                self.rest = rest;
+                n += 1;
+                bytes += head.len();
+            }
+            if n == 0 {
+                break;
+            }
+            let mut left = &mut batch[..n];
+            while !left.is_empty() {
+                match w.write_vectored(left) {
+                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                    Ok(taken) => {
+                        self.done.calls += 1;
+                        IoSlice::advance_slices(&mut left, taken);
+                        if !left.is_empty() {
+                            self.done.short += 1;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            written += bytes;
+        }
+        Ok(written)
+    }
+}
+
+/// Writes all of `parts` to `w` in order ([`Slices`], as one slice).
 fn write_parts<'a, W: Write + ?Sized>(
     w: &mut W,
     parts: impl IntoIterator<Item = &'a [u8]>,
 ) -> io::Result<Vectored> {
-    let mut parts = parts.into_iter().filter(|p| !p.is_empty());
-    let mut done = Vectored::default();
-    let mut batch = [IoSlice::new(&[]); WRITEV_BUFFERS];
-    loop {
-        let mut n = 0;
-        for p in parts.by_ref().take(WRITEV_BUFFERS) {
-            batch[n] = IoSlice::new(p);
-            n += 1;
-        }
-        if n == 0 {
-            return Ok(done);
-        }
-        done.buffers += n as u32;
-        let mut left = &mut batch[..n];
-        while !left.is_empty() {
-            match w.write_vectored(left) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(taken) => {
-                    done.calls += 1;
-                    IoSlice::advance_slices(&mut left, taken);
-                    if !left.is_empty() {
-                        done.short += 1;
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-            }
-        }
-    }
+    let mut slices = Slices::new(parts);
+    slices.write_next(w, usize::MAX)?;
+    Ok(slices.done)
 }
 
 impl Default for IoStats {
@@ -538,6 +666,10 @@ impl Default for IoStats {
             bursts: AtomicU64::new(0),
             burst_files: AtomicU64::new(0),
             alone: AtomicU64::new(0),
+            slice: Hist::new(CARD_US),
+            wait: Hist::new(CARD_US),
+            max_held: AtomicU64::new(0),
+            wait_errors: AtomicU64::new(0),
             frames: Default::default(),
         }
     }
@@ -657,6 +789,73 @@ struct OpenClip {
     rel: String,
     synced_to: u64,
     end: u64,
+    /// Paced write-back: the page boundary up to which the card was asked to take the file.
+    started_to: u64,
+}
+
+/// Bytes of a clip that the card was asked to take and that were not waited for yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Started {
+    /// The clip.
+    id: u64,
+    from: u64,
+    to: u64,
+}
+
+impl Started {
+    fn len(&self) -> u64 {
+        self.to - self.from
+    }
+}
+
+/// When the card writer waits for the card ([`Writeback::Paced`]): which of the ranges it
+/// started are due.
+///
+/// The rule is the one for writing a stream to a slow device without filling the page cache:
+/// start the write-back of each slice as it is written, and wait for the slice before it.
+/// The wait is one slice behind on purpose. Waiting for the slice just written would leave
+/// the card idle while the next one is copied; this way the card always has the next slice
+/// queued when it ends one, and a backlog drains at the card's own speed.
+///
+/// Stated in bytes, because the ranges are not all whole slices (a fragment's last slice, a
+/// low-resolution fragment of a few kilobytes) and they belong to several files: after each
+/// range that is started, the oldest ranges are waited for until at most [`SLICE_BYTES`] are
+/// on their way, the newest range never. So after every wait at most one slice is with the
+/// card, and with the slice being written next recorderd holds about two slices of pages the
+/// card has not taken, never more.
+#[derive(Debug, Default)]
+struct Pacer {
+    /// Started and not waited for, oldest first.
+    started: VecDeque<Started>,
+    /// Their bytes.
+    held: u64,
+}
+
+impl Pacer {
+    /// The card was asked to take `r`.
+    fn started(&mut self, r: Started) {
+        self.held += r.len();
+        self.started.push_back(r);
+    }
+
+    /// The next range to wait for before more is written, if one is due.
+    fn due(&mut self) -> Option<Started> {
+        if self.started.len() < 2 || self.held <= SLICE_BYTES as u64 {
+            return None;
+        }
+        let r = self.started.pop_front()?;
+        self.held -= r.len();
+        Some(r)
+    }
+
+    /// Nothing of the clip is waited for any more: it was synced, which waited for all of
+    /// it, or it is gone.
+    fn forget(&mut self, id: u64) {
+        if self.started.iter().any(|r| r.id == id) {
+            self.started.retain(|r| r.id != id);
+            self.held = self.started.iter().map(Started::len).sum();
+        }
+    }
 }
 
 /// The writer's state: open clips, the Incident journals, the GPS log, where to send events
@@ -674,6 +873,12 @@ pub struct Worker {
     stats: Arc<IoStats>,
     /// The GPS log being written.
     pub gps: Option<crate::gps::GpsLog>,
+    /// Who paces the write-back.
+    writeback: Writeback,
+    pacer: Pacer,
+    /// Tests: the wait for a range of this clip fails, as a card that did not take it.
+    #[cfg(test)]
+    wait_fails: Option<u64>,
 }
 
 /// Tells the card what the writer just did ([`Storage::card_step`]).
@@ -791,6 +996,7 @@ impl Worker {
         match f.file.sync_data() {
             Ok(()) => {
                 drop_synced(f, end);
+                self.pacer.forget(id);
                 self.stats.burst_file(
                     t.elapsed().as_secs_f64() * 1000.0,
                     stream_op(Kind::Sync, stream),
@@ -798,18 +1004,120 @@ impl Worker {
                 step(&self.storage, &CardStep::Synced { clip: id, len: end });
                 self.journals.synced(id, end);
             }
-            Err(e) => {
-                self.files.remove(&id);
-                self.failed.insert(id);
-                self.journals.closed(id, false);
-                self.emit(Event::Failed {
-                    stream,
-                    id,
-                    what: "sync",
-                    message: e.to_string(),
-                });
+            Err(e) => self.fail_other(id, "sync", &e),
+        }
+    }
+
+    /// A file that is not the current op's own failed (a burst's sync of it, the wait for
+    /// its write-back): its later ops are skipped and the engine is told once, as if an op
+    /// of its own had failed.
+    fn fail_other(&mut self, id: u64, what: &'static str, e: &io::Error) {
+        let Some(f) = self.files.remove(&id) else {
+            return;
+        };
+        self.failed.insert(id);
+        self.pacer.forget(id);
+        self.journals.closed(id, false);
+        self.emit(Event::Failed {
+            stream: f.stream,
+            id,
+            what,
+            message: e.to_string(),
+        });
+    }
+
+    /// Waits for the write-back of one range ([`crate::sys::wait_writeback`]).
+    fn wait_for(&self, file: &File, r: &Started) -> io::Result<()> {
+        #[cfg(test)]
+        if self.wait_fails == Some(r.id) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        crate::sys::wait_writeback(file, r.from, r.len())
+    }
+
+    /// Waits for the ranges that are due ([`Pacer`]) and returns the time that took,
+    /// milliseconds. A wait that fails is a write error of the file the range is in: the
+    /// card did not take bytes whose `write` had returned, and the kernel reports that once,
+    /// here, not again at the file's `fdatasync` ([`crate::sys::wait_writeback`]). For the
+    /// fragment's own file `own` it is this write's error; another file fails for itself.
+    fn pace(&mut self, own: u64) -> io::Result<f64> {
+        let mut waited = 0.0;
+        while let Some(r) = self.pacer.due() {
+            // Closed or failed since (a close syncs the file): nothing left to wait for.
+            let Some(f) = self.files.get(&r.id) else {
+                continue;
+            };
+            let t = Instant::now();
+            let res = self.wait_for(&f.file, &r);
+            let took = t.elapsed();
+            self.stats.wait.add(took.as_micros() as u64);
+            waited += took.as_secs_f64() * 1000.0;
+            match res {
+                Ok(()) => {
+                    let done = CardStep::WritebackDone {
+                        clip: r.id,
+                        from: r.from,
+                        to: r.to,
+                    };
+                    step(&self.storage, &done);
+                }
+                Err(e) => {
+                    self.stats.wait_errors.fetch_add(1, Ordering::Relaxed);
+                    if r.id == own {
+                        return Err(e);
+                    }
+                    self.fail_other(r.id, "write", &e);
+                }
             }
         }
+        Ok(waited)
+    }
+
+    /// [`Writeback::Paced`]: the fragment a slice at a time. After each slice the card is
+    /// asked to take the whole pages written so far, and the ranges that are due are waited
+    /// for. Returns the time spent waiting, milliseconds.
+    fn write_paced(&mut self, id: u64, bytes: &Parts, offset: u64) -> io::Result<f64> {
+        let mut slices = Slices::new(bytes.iter());
+        let mut pos = offset;
+        let mut waited = 0.0;
+        loop {
+            // Looked up for every slice: a wait may have failed another file meanwhile,
+            // which takes it out of the map.
+            let f = self
+                .files
+                .get_mut(&id)
+                .ok_or_else(|| io::Error::other("file not open"))?;
+            let t = Instant::now();
+            let n = slices.write_next(&mut f.file, SLICE_BYTES)?;
+            if n == 0 {
+                break;
+            }
+            self.stats.slice.add(t.elapsed().as_micros() as u64);
+            pos += n as u64;
+            let to = pos & !(PAGE_BYTES - 1);
+            if to > f.started_to {
+                let r = Started {
+                    id,
+                    from: f.started_to,
+                    to,
+                };
+                crate::sys::start_writeback(&f.file, r.from, r.len());
+                f.started_to = to;
+                let started = CardStep::WritebackStarted {
+                    clip: id,
+                    from: r.from,
+                    to,
+                };
+                step(&self.storage, &started);
+                self.pacer.started(r);
+                self.stats
+                    .max_held
+                    .fetch_max(self.pacer.held, Ordering::Relaxed);
+            }
+            waited += self.pace(id)?;
+        }
+        self.stats.vectored(slices.done);
+        Ok(waited)
     }
 
     /// The files a burst syncs behind its leader `own`, in the order given.
@@ -843,13 +1151,24 @@ impl Worker {
     ) -> io::Result<WriteStat> {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let t = Instant::now();
+        let wait_ms = match self.writeback {
+            Writeback::Paced => self.write_paced(id, bytes, offset)?,
+            Writeback::Kernel => {
+                let f = self
+                    .files
+                    .get_mut(&id)
+                    .ok_or_else(|| io::Error::other("file not open"))?;
+                let vectored = write_parts(&mut f.file, bytes.iter())?;
+                self.stats.vectored(vectored);
+                self.stats.slice.add(t.elapsed().as_micros() as u64);
+                crate::sys::start_writeback(&f.file, offset, bytes.len() as u64);
+                0.0
+            }
+        };
         let f = self
             .files
             .get_mut(&id)
             .ok_or_else(|| io::Error::other("file not open"))?;
-        let vectored = write_parts(&mut f.file, bytes.iter())?;
-        self.stats.vectored(vectored);
-        crate::sys::start_writeback(&f.file, offset, bytes.len() as u64);
         let end = offset + bytes.len() as u64;
         f.end = end;
         let mut write = t.elapsed();
@@ -859,6 +1178,7 @@ impl Worker {
             let ts = Instant::now();
             f.file.sync_data()?;
             drop_synced(f, end);
+            self.pacer.forget(id);
             sync_ms = ms(ts.elapsed());
             step(&self.storage, &CardStep::Synced { clip: id, len: end });
             self.journals.synced(id, end);
@@ -884,6 +1204,7 @@ impl Worker {
             latency_ms: ms(t.elapsed()),
             synced: sync.syncs(),
             write_ms: ms(write),
+            wait_ms,
             sync_ms,
             journal_ms: self.journal_ms,
         })
@@ -897,6 +1218,7 @@ impl Worker {
         f.file.sync_data()?;
         let end = f.end;
         drop_synced(f, end);
+        self.pacer.forget(id);
         step(&self.storage, &CardStep::Synced { clip: id, len: end });
         self.journals.synced(id, end);
         self.flush_journals(Duration::ZERO);
@@ -908,6 +1230,7 @@ impl Worker {
             .files
             .remove(&id)
             .ok_or_else(|| io::Error::other("file not open"))?;
+        self.pacer.forget(id);
         f.file.sync_all()?;
         let end = f.end;
         drop(f);
@@ -947,6 +1270,9 @@ impl Worker {
                         rel,
                         synced_to: len,
                         end: len,
+                        // The page the init segment ends in is filled by the first
+                        // fragment.
+                        started_to: len & !(PAGE_BYTES - 1),
                     },
                 );
                 let created = CardStep::Created {
@@ -1079,6 +1405,7 @@ impl Worker {
                         self.failed.insert(id);
                     }
                     self.files.remove(&id);
+                    self.pacer.forget(id);
                     self.emit(Event::Failed {
                         stream,
                         id,
@@ -1096,12 +1423,14 @@ impl Worker {
     }
 }
 
-/// Everything up to `end` is on the card: out of the page cache.
+/// Everything up to `end` is on the card: out of the page cache, and nothing of it is left
+/// for the paced write-back to start (the page `end` is in is filled by the next fragment).
 fn drop_synced(f: &mut OpenClip, end: u64) {
     if end > f.synced_to {
         crate::sys::drop_cached(&f.file, f.synced_to, end - f.synced_to);
         f.synced_to = end;
     }
+    f.started_to = f.started_to.max(end & !(PAGE_BYTES - 1));
 }
 
 #[derive(Clone)]
@@ -1115,6 +1444,7 @@ enum Mode {
 pub struct Io {
     mode: Mode,
     stats: Arc<IoStats>,
+    writeback: Writeback,
 }
 
 /// What a writer is made with.
@@ -1124,6 +1454,8 @@ pub struct WorkerEnv {
     pub storage: Option<Arc<dyn Storage>>,
     /// The hasher's queue, budget and cancel list ([`crate::incident::link`]).
     pub hasher: Option<Link>,
+    /// Who paces the write-back (paced by the writer unless asked otherwise).
+    pub writeback: Writeback,
 }
 
 impl WorkerEnv {
@@ -1138,6 +1470,10 @@ impl WorkerEnv {
             events,
             stats,
             gps: None,
+            writeback: self.writeback,
+            pacer: Pacer::default(),
+            #[cfg(test)]
+            wait_fails: None,
         }
     }
 }
@@ -1147,9 +1483,11 @@ impl Io {
     pub fn direct(env: WorkerEnv) -> (Self, mpsc::Receiver<Event>) {
         let (etx, erx) = mpsc::channel();
         let stats: Arc<IoStats> = Arc::default();
+        let writeback = env.writeback;
         let io = Self {
             mode: Mode::Direct(Arc::new(Mutex::new(env.worker(etx, stats.clone())))),
             stats,
+            writeback,
         };
         (io, erx)
     }
@@ -1161,6 +1499,7 @@ impl Io {
         let (tx, rx) = mpsc::channel::<Op>();
         let stats: Arc<IoStats> = Arc::default();
         let st = stats.clone();
+        let writeback = env.writeback;
         let mut w = env.worker(etx, stats.clone());
         std::thread::Builder::new()
             .name("card-writer".into())
@@ -1184,6 +1523,7 @@ impl Io {
             Self {
                 mode: Mode::Thread(tx),
                 stats,
+                writeback,
             },
             erx,
         ))
@@ -1250,9 +1590,26 @@ impl Io {
         }
     }
 
+    /// Who paces the write-back.
+    pub fn writeback(&self) -> Writeback {
+        self.writeback
+    }
+
+    /// What the write-back did: the `writev` calls of each slice, each wait for the card,
+    /// and the most bytes that were on their way at once.
+    pub fn paced(&self) -> Paced {
+        Paced {
+            slice: self.stats.slice.snapshot(),
+            wait: self.stats.wait.snapshot(),
+            max_held_bytes: self.stats.max_held.load(Ordering::Relaxed),
+            wait_errors: self.stats.wait_errors.load(Ordering::Relaxed),
+        }
+    }
+
     /// JSON for status: `write` and `sync` (count, mean, shortest, longest, the bounds the
-    /// 95 % and 99 % quantiles stay under) and `bursts` ([`Bursts`]); with `detail` also
-    /// their counts per bucket, `slowest_by_kind` and `writev` ([`Writev`]).
+    /// 95 % and 99 % quantiles stay under), `bursts` ([`Bursts`]) and `writeback.mode`
+    /// ([`Writeback`]); with `detail` also their counts per bucket, `slowest_by_kind`,
+    /// `writev` ([`Writev`]) and the rest of `writeback` ([`Paced`], and `slice_bytes`).
     pub fn timing_json(&self, detail: bool) -> Value {
         let (write, sync) = self.write_sync();
         let b = self.bursts();
@@ -1260,8 +1617,16 @@ impl Io {
             "write": write.json(detail),
             "sync": sync.json(detail),
             "bursts": {"n": b.n, "files": b.files, "alone": b.alone},
+            "writeback": {"mode": self.writeback.name()},
         });
         if detail {
+            let p = self.paced();
+            let wb = &mut v["writeback"];
+            wb["slice_bytes"] = json!(SLICE_BYTES);
+            wb["max_held_bytes"] = json!(p.max_held_bytes);
+            wb["slice"] = p.slice.json(true);
+            wb["wait"] = p.wait.json(true);
+            wb["wait_errors"] = json!(p.wait_errors);
             let w = self.writev();
             v["writev"] = json!({
                 "fragments": w.fragments,
@@ -1440,6 +1805,7 @@ mod tests {
         let (io, _ev) = Io::thread(WorkerEnv {
             storage: Some(steps.clone()),
             hasher: None,
+            ..WorkerEnv::default()
         })
         .unwrap();
         let streams = [
@@ -1550,6 +1916,7 @@ mod tests {
             let env = WorkerEnv {
                 storage: Some(steps.clone()),
                 hasher: None,
+                ..WorkerEnv::default()
             };
             let (io, _ev) = if threaded {
                 Io::thread(env).unwrap()
@@ -1712,6 +2079,7 @@ mod tests {
         let (io, ev) = Io::thread(WorkerEnv {
             storage: Some(Arc::new(card)),
             hasher: None,
+            ..WorkerEnv::default()
         })
         .unwrap();
         let s = StreamId::FRONT_MAIN;
@@ -2029,6 +2397,546 @@ mod tests {
             })
             .collect();
         assert_eq!(stats, vec![want.len(), 4]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_write_back_switch_has_two_values() {
+        assert_eq!(Writeback::parse("paced"), Some(Writeback::Paced));
+        assert_eq!(Writeback::parse("kernel"), Some(Writeback::Kernel));
+        for bad in [
+            "",
+            "Paced",
+            "KERNEL",
+            "on",
+            "paced ",
+            "kernel\n",
+            "paced,kernel",
+        ] {
+            assert_eq!(Writeback::parse(bad), None, "{bad:?}");
+        }
+        for w in [Writeback::Paced, Writeback::Kernel] {
+            assert_eq!(Writeback::parse(w.name()), Some(w));
+        }
+        // What a recorder is made with unless it is asked otherwise.
+        assert_eq!(Writeback::default(), Writeback::Paced);
+        assert_eq!(WorkerEnv::default().writeback, Writeback::Paced);
+    }
+
+    /// The pacing rule on its own. A stream of whole slices is the case it is named for:
+    /// once slice N is started, slice N - 1 is waited for, and only that one. Ranges of any
+    /// size from three files, as three streams make them, are waited for oldest first, the
+    /// newest never, and never more than two slices are on their way.
+    #[test]
+    fn the_pacer_waits_one_slice_behind_and_holds_two_slices_at_most() {
+        const SLICE: u64 = SLICE_BYTES as u64;
+        let mut p = Pacer::default();
+        for n in 0..8u64 {
+            p.started(Started {
+                id: 1,
+                from: n * SLICE,
+                to: (n + 1) * SLICE,
+            });
+            assert!(p.held <= 2 * SLICE, "slice {n}");
+            if n == 0 {
+                assert_eq!(p.due(), None, "the only slice is not waited for");
+            } else {
+                let before = Started {
+                    id: 1,
+                    from: (n - 1) * SLICE,
+                    to: n * SLICE,
+                };
+                assert_eq!(p.due(), Some(before), "slice {n}");
+                assert_eq!(p.due(), None, "slice {n}: one wait, not two");
+            }
+            assert_eq!(p.held, SLICE, "slice {n}");
+        }
+
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let sum = |m: &VecDeque<Started>| m.iter().map(Started::len).sum::<u64>();
+        let mut p = Pacer::default();
+        let mut model: VecDeque<Started> = VecDeque::new();
+        let mut ends = [0u64; 3];
+        let (mut waits, mut most) = (0u32, 0u64);
+        for round in 0..20_000 {
+            // The third file is a low-resolution stream: a few pages a fragment.
+            let k = rnd(3) as usize;
+            let pages = if k == 2 { 1 + rnd(12) } else { 1 + rnd(256) };
+            let r = Started {
+                id: k as u64 + 1,
+                from: ends[k],
+                to: ends[k] + pages * PAGE_BYTES,
+            };
+            ends[k] = r.to;
+            p.started(r);
+            model.push_back(r);
+            assert_eq!(p.held, sum(&model), "round {round}");
+            assert!(p.held <= 2 * SLICE, "round {round}: {} bytes", p.held);
+            most = most.max(p.held);
+            while let Some(d) = p.due() {
+                assert_eq!(Some(d), model.pop_front(), "round {round}: not the oldest");
+                assert!(!model.is_empty(), "round {round}: waited for the newest");
+                waits += 1;
+            }
+            assert_eq!(p.held, sum(&model), "round {round}");
+            assert!(p.held <= SLICE || model.len() == 1, "round {round}");
+            // A sync or a close now and then: that file's ranges are done with.
+            if rnd(40) == 0 {
+                let id = rnd(3) + 1;
+                p.forget(id);
+                model.retain(|r| r.id != id);
+                assert_eq!(p.started, model, "round {round}");
+                assert_eq!(p.held, sum(&model), "round {round}");
+            }
+        }
+        assert!(waits > 5000, "{waits} waits");
+        assert!(most > SLICE + SLICE / 2, "the bound was never near: {most}");
+    }
+
+    /// A fragment in slices of any size: a slice may end anywhere in a buffer, the next goes
+    /// on from that byte, the file has the same bytes, and a buffer cut in two counts once.
+    #[test]
+    fn slices_end_anywhere_in_a_buffer_and_leave_the_same_bytes() {
+        for n in [0usize, 1, 46, 65, 129, 300] {
+            let bufs = buffers(n);
+            let want: Vec<u8> = bufs.concat();
+            let filled = bufs.iter().filter(|b| !b.is_empty()).count();
+            for max in [1usize, 2, 3, 5, 7, 64, 100, 1000, usize::MAX] {
+                // The file takes all it is offered, or three bytes a call.
+                for most in [usize::MAX, 3] {
+                    let what = format!("{n} buffers, slices of {max}, {most} a call");
+                    let mut file = Choppy::new(move |b: &[IoSlice<'_>]| {
+                        Ok(most.min(b.iter().map(|x| x.len()).sum()))
+                    });
+                    let mut slices = Slices::new(bufs.iter().map(Vec::as_slice));
+                    let mut sizes = Vec::new();
+                    loop {
+                        let before = file.calls.len();
+                        let k = slices.write_next(&mut file, max).unwrap();
+                        if k == 0 {
+                            break;
+                        }
+                        // No call offered more than the slice had room for.
+                        assert!(file.calls[before..].iter().all(|c| c.1 <= max), "{what}");
+                        sizes.push(k);
+                    }
+                    assert!(file.out == want, "{what}: the bytes differ");
+                    // Every slice is full but the last.
+                    if let Some((last, full)) = sizes.split_last() {
+                        assert!(full.iter().all(|k| *k == max), "{what}");
+                        assert!(*last <= max, "{what}");
+                    }
+                    assert_eq!(sizes.iter().sum::<usize>(), want.len(), "{what}");
+                    assert_eq!(sizes.len(), want.len().div_ceil(max), "{what}");
+                    assert_eq!(slices.done.buffers as usize, filled, "{what}");
+                    assert_eq!(slices.done.calls as usize, file.calls.len(), "{what}");
+                    // At the end it stays there.
+                    assert_eq!(slices.write_next(&mut file, max).unwrap(), 0, "{what}");
+                    assert_eq!(slices.done.buffers as usize, filled, "{what}");
+                }
+            }
+        }
+    }
+
+    /// One step of the card writer, the paced write-back's included.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Step {
+        Written(u64, u64),
+        Synced(u64, u64),
+        Closed(u64),
+        Started(u64, u64, u64),
+        Done(u64, u64, u64),
+    }
+
+    /// A card that keeps every step the writer tells it.
+    #[derive(Default)]
+    struct AllSteps(Mutex<Vec<Step>>);
+
+    impl Storage for AllSteps {
+        fn root(&self) -> &Path {
+            Path::new("/")
+        }
+
+        fn space(&self) -> io::Result<crate::hal::Space> {
+            Ok(crate::hal::Space::default())
+        }
+
+        fn mounted(&self) -> bool {
+            true
+        }
+
+        fn card_step(&self, step: &CardStep<'_>) {
+            let s = match *step {
+                CardStep::Written { clip, len } => Step::Written(clip, len),
+                CardStep::Synced { clip, len } => Step::Synced(clip, len),
+                CardStep::Closed { clip } => Step::Closed(clip),
+                CardStep::WritebackStarted { clip, from, to } => Step::Started(clip, from, to),
+                CardStep::WritebackDone { clip, from, to } => Step::Done(clip, from, to),
+                _ => return,
+            };
+            self.0.lock().unwrap().push(s);
+        }
+    }
+
+    /// A fragment of `len` bytes in a head and `samples` buffers, its bytes told apart by
+    /// `seed`.
+    fn fragment_of(len: usize, samples: usize, seed: u8) -> Parts {
+        let fill = |n: usize, k: usize| -> Vec<u8> {
+            (0..n)
+                .map(|i| (i as u8).wrapping_mul(31) ^ seed.wrapping_add(k as u8))
+                .collect()
+        };
+        let head = fill(200.min(len), 0);
+        let rest = len - head.len();
+        let each = rest / samples.max(1);
+        let mut bufs: Vec<Vec<u8>> = (1..samples).map(|k| fill(each, k)).collect();
+        bufs.push(fill(rest - each * (samples.max(1) - 1), samples));
+        let parts = Parts::new(head, bufs);
+        assert_eq!(parts.len(), len);
+        parts
+    }
+
+    /// What [`record_three`] wrote.
+    struct Recorded {
+        /// The writer's ids: front, rear, low.
+        ids: [u64; 3],
+        /// Each file and the bytes it must have.
+        files: Vec<(PathBuf, Vec<u8>)>,
+        /// Every fragment's length, in the order written.
+        fragments: Vec<u64>,
+    }
+
+    /// Three clips as a recording makes them: `rounds` times a rear fragment of 1.2 MiB, a
+    /// low-resolution one of 40 KiB and a front one of 3.5 MiB, none of them whole pages. The
+    /// front syncs all three in a burst every other round; then the clips are closed.
+    fn record_three(io: &Io, dir: &Path, rounds: usize) -> Recorded {
+        let streams = [
+            StreamId::FRONT_MAIN,
+            StreamId::REAR_MAIN,
+            StreamId::FRONT_LOW,
+        ];
+        let mut files = Vec::new();
+        let mut ids = [0u64; 3];
+        for (k, &stream) in streams.iter().enumerate() {
+            let id = io.next_id();
+            let abs = dir.join(format!("{k}.mp4"));
+            // An init segment that ends inside a page, as a real one does.
+            let init = vec![k as u8 + 1; 700 + k];
+            io.submit(Op::Create {
+                id,
+                stream,
+                abs: abs.clone(),
+                rel: format!("{k}.mp4"),
+                init: init.clone(),
+            })
+            .unwrap();
+            ids[k] = id;
+            files.push((abs, init));
+        }
+        let sizes = [(3 << 20) + (1 << 19) + 123, (1 << 20) + 209_715 + 7, 40_961];
+        let mut fragments = Vec::new();
+        for round in 0..rounds {
+            for k in [1usize, 2, 0] {
+                let parts = fragment_of(sizes[k], 47, (round * 3 + k) as u8);
+                let sync = if k == 0 && round % 2 == 1 {
+                    SyncAfter::Burst([ids[1], ids[2], 0])
+                } else {
+                    SyncAfter::No
+                };
+                let offset = files[k].1.len() as u64;
+                files[k].1.extend(parts.to_vec());
+                fragments.push(parts.len() as u64);
+                io.submit(Op::Write {
+                    id: ids[k],
+                    stream: streams[k],
+                    bytes: Arc::new(parts),
+                    offset,
+                    sync,
+                    end_us: None,
+                    frames: 30,
+                })
+                .unwrap();
+            }
+        }
+        for k in [2usize, 1, 0] {
+            io.submit(Op::Close {
+                id: ids[k],
+                stream: streams[k],
+            })
+            .unwrap();
+        }
+        io.barrier();
+        Recorded {
+            ids,
+            files,
+            fragments,
+        }
+    }
+
+    /// The steps that change what the card holds for certain, without the write-back's.
+    fn certain(steps: &[Step]) -> Vec<Step> {
+        steps
+            .iter()
+            .copied()
+            .filter(|s| !matches!(s, Step::Started(..) | Step::Done(..)))
+            .collect()
+    }
+
+    /// The plan's test of the pacing, on the card writer's thread and in line: with fragments
+    /// of several slices in three files the writer never has more than two slices on their
+    /// way, waits for the oldest range first and never for the newest, starts every page
+    /// once, and the files and the order of writes and syncs are what they are with the
+    /// write-back left to the kernel.
+    #[test]
+    fn paced_write_back_holds_two_slices_at_most_and_keeps_the_order() {
+        const SLICE: u64 = SLICE_BYTES as u64;
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-paced-{}",
+            dtt_core::encoding::random_id()
+        ));
+        let rounds = 4;
+        let mut orders = Vec::new();
+        for (name, threaded, writeback) in [
+            ("thread-paced", true, Writeback::Paced),
+            ("direct-paced", false, Writeback::Paced),
+            ("thread-kernel", true, Writeback::Kernel),
+        ] {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let steps: Arc<AllSteps> = Arc::default();
+            let env = WorkerEnv {
+                storage: Some(steps.clone()),
+                hasher: None,
+                writeback,
+            };
+            let (io, ev) = if threaded {
+                Io::thread(env).unwrap()
+            } else {
+                Io::direct(env)
+            };
+            assert_eq!(io.writeback(), writeback);
+            let rec = record_three(&io, &d, rounds);
+            for (abs, want) in &rec.files {
+                let got = std::fs::read(abs).unwrap();
+                assert!(got == *want, "{name}: {} differs", abs.display());
+            }
+            let bad: Vec<Event> = ev
+                .try_iter()
+                .filter(|e| matches!(e, Event::Failed { .. }))
+                .collect();
+            assert!(bad.is_empty(), "{name}: {bad:?}");
+            let steps = steps.0.lock().unwrap().clone();
+            orders.push(certain(&steps));
+            let p = io.paced();
+            let brief = io.timing_json(false);
+            let detail = io.timing_json(true);
+            assert_eq!(brief["writeback"], json!({"mode": writeback.name()}));
+            assert_eq!(detail["writeback"]["mode"], writeback.name());
+            assert_eq!(detail["writeback"]["slice_bytes"], SLICE_BYTES);
+            assert_eq!(detail["writeback"]["max_held_bytes"], p.max_held_bytes);
+            assert_eq!(detail["writeback"]["wait"]["n"], p.wait.n);
+            assert_eq!(detail["writeback"]["slice"]["n"], p.slice.n);
+            assert_eq!(detail["writeback"]["wait_errors"], 0);
+            assert_eq!(p.wait_errors, 0, "{name}");
+            if writeback == Writeback::Kernel {
+                // One go a fragment, nothing started or waited for by the writer.
+                assert_eq!(steps.len(), orders.last().unwrap().len(), "{name}");
+                assert_eq!(p.slice.n, rec.fragments.len() as u64, "{name}");
+                assert_eq!((p.wait.n, p.max_held_bytes), (0, 0), "{name}");
+                continue;
+            }
+
+            let mut open: VecDeque<(u64, u64, u64)> = VecDeque::new();
+            let mut last_to: HashMap<u64, u64> = HashMap::new();
+            let mut started: HashMap<u64, u64> = HashMap::new();
+            let (mut most, mut dones) = (0u64, 0u64);
+            let held = |o: &VecDeque<(u64, u64, u64)>| o.iter().map(|r| r.2 - r.1).sum::<u64>();
+            for (i, s) in steps.iter().enumerate() {
+                match *s {
+                    Step::Started(id, from, to) => {
+                        assert!(from < to, "{name} step {i}: {s:?}");
+                        assert!(
+                            from.is_multiple_of(PAGE_BYTES) && to.is_multiple_of(PAGE_BYTES),
+                            "{name} step {i}: {s:?} is not whole pages"
+                        );
+                        assert!(to - from <= SLICE, "{name} step {i}: {s:?}");
+                        // Ascending, and no page asked for twice.
+                        let before = last_to.insert(id, to).unwrap_or(0);
+                        assert!(from >= before, "{name} step {i}: {s:?} after {before}");
+                        *started.entry(id).or_default() += 1;
+                        open.push_back((id, from, to));
+                        most = most.max(held(&open));
+                        assert!(
+                            held(&open) <= 2 * SLICE,
+                            "{name} step {i}: {} bytes on their way",
+                            held(&open)
+                        );
+                    }
+                    Step::Done(id, from, to) => {
+                        assert_eq!(
+                            open.front(),
+                            Some(&(id, from, to)),
+                            "{name} step {i}: not the oldest"
+                        );
+                        assert!(open.len() >= 2, "{name} step {i}: waited for the newest");
+                        open.pop_front();
+                        dones += 1;
+                    }
+                    // A sync waits for all of the file: nothing of it is left to wait for.
+                    Step::Synced(id, _) | Step::Closed(id) => open.retain(|r| r.0 != id),
+                    // A fragment is in: at most one slice is still with the card.
+                    Step::Written(..) => assert!(
+                        held(&open) <= SLICE || open.len() == 1,
+                        "{name} step {i}: {} bytes left after a fragment",
+                        held(&open)
+                    ),
+                }
+            }
+            assert!(open.is_empty(), "{name}: {open:?}");
+            assert_eq!(p.max_held_bytes, most, "{name}");
+            assert!(most > SLICE && most <= 2 * SLICE, "{name}: {most}");
+            assert_eq!(p.wait.n, dones, "{name}");
+            assert!(dones >= 3 * rounds as u64, "{name}: {dones} waits");
+            let slices: u64 = rec.fragments.iter().map(|l| l.div_ceil(SLICE)).sum();
+            assert_eq!(p.slice.n, slices, "{name}");
+            // Every slice of the front's and the rear's fragments was started on its own.
+            assert!(
+                started[&rec.ids[0]] >= 4 * rounds as u64,
+                "{name}: {started:?}"
+            );
+            assert!(
+                started[&rec.ids[1]] >= 2 * rounds as u64,
+                "{name}: {started:?}"
+            );
+            // Nothing past the last whole page of a file was asked for.
+            for (k, (_, want)) in rec.files.iter().enumerate() {
+                let to = last_to.get(&rec.ids[k]).copied().unwrap_or(0);
+                assert!(
+                    to <= want.len() as u64 & !(PAGE_BYTES - 1),
+                    "{name}: file {k}"
+                );
+            }
+        }
+        // What a power cut keeps is decided by the same steps in the same order, whoever
+        // paces the write-back and wherever the card work runs.
+        assert_eq!(orders[0], orders[1]);
+        assert_eq!(orders[0], orders[2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A wait that fails is the write error of the file the range is in (the kernel reports
+    /// it once, there): that file fails as `write` and its later ops are skipped, whichever
+    /// fragment's pacing found it, and every other file goes on.
+    #[test]
+    fn a_failed_wait_fails_the_file_it_was_for_and_no_other() {
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-wait-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (io, ev) = Io::thread(WorkerEnv::default()).unwrap();
+        let streams = [
+            StreamId::FRONT_MAIN,
+            StreamId::REAR_MAIN,
+            StreamId::FRONT_LOW,
+        ];
+        let ids: Vec<u64> = streams
+            .iter()
+            .enumerate()
+            .map(|(k, &stream)| {
+                let id = io.next_id();
+                io.submit(Op::Create {
+                    id,
+                    stream,
+                    abs: dir.join(format!("{k}.mp4")),
+                    rel: format!("{k}.mp4"),
+                    init: b"init".to_vec(),
+                })
+                .unwrap();
+                id
+            })
+            .collect();
+        let mut ends = [4u64; 3];
+        let mut wants: [Vec<u8>; 3] = std::array::from_fn(|_| b"init".to_vec());
+        let mut write = |k: usize, len: usize, kept: bool| {
+            let parts = fragment_of(len, 10, (k * 16 + len % 13) as u8);
+            if kept {
+                wants[k].extend(parts.to_vec());
+            }
+            io.submit(Op::Write {
+                id: ids[k],
+                stream: streams[k],
+                bytes: Arc::new(parts),
+                offset: ends[k],
+                sync: SyncAfter::No,
+                end_us: None,
+                frames: 30,
+            })
+            .unwrap();
+            ends[k] += len as u64;
+        };
+        // The front has one slice on its way. Its wait is going to fail, and the rear's
+        // fragment is the one whose pacing makes that wait due.
+        write(0, SLICE_BYTES + 100, true);
+        let front = ids[0];
+        io.run("fail", move |w| w.wait_fails = Some(front));
+        write(1, 2 * SLICE_BYTES + 100, true);
+        // The front is failed: this is skipped.
+        write(0, 5000, false);
+        // The low file's own wait fails in the middle of its own fragment: of that fragment
+        // the bytes before the wait are in the file, the rest never gets there.
+        let low = ids[2];
+        io.run("fail", move |w| w.wait_fails = Some(low));
+        write(2, 3 * SLICE_BYTES, false);
+        write(2, 5000, false);
+        // The rear is still written.
+        io.run("fail", |w| w.wait_fails = None);
+        write(1, SLICE_BYTES + 5000, true);
+        for k in 0..3 {
+            io.submit(Op::Close {
+                id: ids[k],
+                stream: streams[k],
+            })
+            .unwrap();
+        }
+        io.barrier();
+        let events: Vec<Event> = ev.try_iter().collect();
+        let failed: Vec<(u64, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Failed { id, what, .. } => Some((*id, *what)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed, [(ids[0], "write"), (ids[2], "write")]);
+        let written: Vec<(u64, usize)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Written { id, stat, .. } => Some((*id, stat.bytes)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (ids[0], SLICE_BYTES + 100),
+                (ids[1], 2 * SLICE_BYTES + 100),
+                (ids[1], SLICE_BYTES + 5000),
+            ]
+        );
+        assert_eq!(io.paced().wait_errors, 2);
+        assert_eq!(io.timing_json(true)["writeback"]["wait_errors"], 2);
+        // The rear's file is whole; the front's has what was written before it failed.
+        assert!(std::fs::read(dir.join("1.mp4")).unwrap() == wants[1]);
+        assert!(std::fs::read(dir.join("0.mp4")).unwrap() == wants[0]);
+        let low_file = std::fs::read(dir.join("2.mp4")).unwrap();
+        assert!(low_file.len() < 4 + 3 * SLICE_BYTES, "{}", low_file.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

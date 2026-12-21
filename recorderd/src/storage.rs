@@ -58,7 +58,8 @@ pub const FLOOR_BYTES: u64 = 64 << 20;
 
 /// SD write latency above which the card counts as slow (camweb's `SD_LATENCY_LIMIT_MS`),
 /// for writes that do not sync. A write that syncs waits for everything since the last sync
-/// (2 s of 4K, about 11 MB) and is judged by [`BUSY_SLOW`] instead.
+/// (2 s of 4K, about 11 MB) and is judged by [`BUSY_SLOW`] instead; so is one that waited
+/// for the card between its slices (paced write-back).
 pub const SLOW_MS: f64 = 200.0;
 
 /// Share of the last [`BUSY_WINDOW_US`] spent writing above which the card counts as slow: it
@@ -493,7 +494,9 @@ impl LatencyMonitor {
         v[rank - 1]
     }
 
-    /// Adds one write that took `ms` and ended at `at_us`; `synced` if it waited for a sync.
+    /// Adds one write that took `ms` and ended at `at_us`; `synced` if it waited for the
+    /// card: for a sync, or between its slices for the write-back of the ones before
+    /// (paced write-back, [`crate::writer::Writeback::Paced`]).
     pub fn record(&mut self, ms: f64, at_us: u64, synced: bool) {
         self.push(ms);
         self.busy.push_back((at_us, ms, synced));
@@ -517,8 +520,8 @@ impl LatencyMonitor {
     }
 
     /// The card is slow: writes took more than [`BUSY_SLOW`] of the recent time, or writes
-    /// that do not sync are slow themselves (p95 above [`SLOW_MS`]). With only [`push`]ed
-    /// samples (no times), the p95 of all decides.
+    /// that did not wait for the card are slow themselves (p95 above [`SLOW_MS`]). With
+    /// only [`push`]ed samples (no times), the p95 of all decides.
     ///
     /// [`push`]: LatencyMonitor::push
     pub fn slow(&self) -> bool {
