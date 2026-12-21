@@ -487,7 +487,8 @@ impl Supervisor {
                     killed: false,
                     ..
                 } => next = next.min(*deadline),
-                State::Backoff { until } => next = next.min(*until),
+                // One already due waits for a `requires` service: its start or exit wakes us.
+                State::Backoff { until } if *until > now => next = next.min(*until),
                 _ => {}
             }
         }

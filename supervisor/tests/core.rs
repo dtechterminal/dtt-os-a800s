@@ -1320,6 +1320,13 @@ fn requires_holds_starts_and_restarts_until_the_dependency_runs() {
     stop_svc(&mut s, &mut sp, "cardv", 1000);
     s.on_exit(cardv, Exit::Signal(15), 1100);
     s.on_exit(pid_of(&s, "stockbridge").unwrap(), Exit::Code(1), 1200);
+    // Its backoff ends at 1,700 ms; from then on it waits for cardv, not for the clock.
+    let (mut t, mut ticks) = (1200, 0);
+    while t < 60_000 {
+        t = s.tick(t, &mut sp, &mut wd);
+        ticks += 1;
+    }
+    assert!(ticks <= 3, "{ticks} ticks in 60 s");
     s.tick(60_000, &mut sp, &mut wd);
     assert_eq!(count(&sp, "stockbridge"), 1);
     assert_eq!(
