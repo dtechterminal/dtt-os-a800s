@@ -28,6 +28,12 @@ fn limit_file_size(bytes: Option<u64>) {
 #[test]
 fn a_full_data_volume_does_not_keep_the_recorder_from_recording() {
     let dir = tempdir("log-full");
+    // The media is made on the first use of a target directory, and the limit counts for the
+    // ffmpeg that makes it too: a recorder before it, on directories of its own.
+    drop(
+        recorderd::simulation::build(&common::spec(5), &dir.join("sd0"), &dir.join("data0"))
+            .unwrap(),
+    );
     let (sd, data) = (dir.join("sd"), dir.join("data"));
     std::fs::create_dir_all(&data).unwrap();
     let path = data.join("activity.jsonl");
