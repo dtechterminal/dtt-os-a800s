@@ -29,9 +29,15 @@ internal interface PairingKeys {
  * The Keystore is another process and can fail for a moment, often just when the car starts this
  * app in the background. [load] then says "no pairing" for now only: it is asked again
  * ([dtt.a800s.connection.ConnectionManager.pairedNow]), never makes a key (a new one under the
- * same name would make the pairing unreadable for good), and never deletes the file.
+ * same name would make the pairing unreadable for good), and never deletes the file. [save] comes
+ * after the camera has already changed something (a new client, a new passphrase), so it waits a
+ * moment and tries again itself.
  */
-class KeystorePairingStore internal constructor(private val file: File, private val keys: PairingKeys) : PairingStore {
+class KeystorePairingStore internal constructor(
+    private val file: File,
+    private val keys: PairingKeys,
+    private val pause: (ms: Long) -> Unit = Thread::sleep,
+) : PairingStore {
     constructor(context: Context) : this(File(context.noBackupFilesDir, "pairing.bin"), AndroidPairingKeys)
 
     @Volatile private var cached: PairedCamera? = null
@@ -68,16 +74,30 @@ class KeystorePairingStore internal constructor(private val file: File, private 
         return PairedCamera.decode(c.doFinal(all, IV_BYTES, all.size - IV_BYTES))
     }
 
+    /** Throws when the Keystore still fails after [SAVE_TRIES] tries; what was stored stays. */
     @Synchronized
     override fun save(camera: PairedCamera) {
-        val c = Cipher.getInstance(TRANSFORM)
-        c.init(Cipher.ENCRYPT_MODE, keys.find() ?: keys.create())
-        val out = c.iv + c.doFinal(camera.encode())
+        val out = encrypted(camera.encode())
         val tmp = File(file.parentFile, "pairing.bin.tmp")
         tmp.writeBytes(out)
         check(tmp.renameTo(file)) { "could not store the pairing" }
         cached = camera
         loaded = true
+    }
+
+    private fun encrypted(plain: ByteArray): ByteArray {
+        var tries = 0
+        while (true) {
+            try {
+                val c = Cipher.getInstance(TRANSFORM)
+                c.init(Cipher.ENCRYPT_MODE, keys.find() ?: keys.create())
+                return c.iv + c.doFinal(plain)
+            } catch (e: Exception) {
+                if (++tries >= SAVE_TRIES) throw e
+                AppLog.w(TAG, "the Keystore failed (${e.javaClass.simpleName}); trying to save the pairing again")
+                pause(SAVE_PAUSE_MS)
+            }
+        }
     }
 
     @Synchronized
@@ -90,6 +110,10 @@ class KeystorePairingStore internal constructor(private val file: File, private 
     private companion object {
         const val TRANSFORM = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
+
+        /** Half a second in all: some callers save on the main thread. */
+        const val SAVE_TRIES = 3
+        const val SAVE_PAUSE_MS = 250L
         const val TAG = "DttPairing"
     }
 }

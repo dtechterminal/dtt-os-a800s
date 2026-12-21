@@ -46,12 +46,14 @@ class KeystorePairingStoreTest {
     private lateinit var dir: File
     private lateinit var file: File
     private var keys = Keys()
+    private val pauses = mutableListOf<Long>()
 
     @BeforeMethod
     fun setUp() {
         dir = Files.createTempDirectory("pairing").toFile()
         file = File(dir, "pairing.bin")
         keys = Keys()
+        pauses.clear()
     }
 
     @AfterMethod
@@ -65,7 +67,7 @@ class KeystorePairingStoreTest {
     )
 
     /** What the next process sees: the same file and key, nothing remembered. */
-    private fun nextProcess() = KeystorePairingStore(file, keys)
+    private fun nextProcess() = KeystorePairingStore(file, keys, pause = { pauses += it })
 
     @Test
     fun aSavedPairingIsReadByTheNextProcess() {
@@ -114,9 +116,20 @@ class KeystorePairingStoreTest {
     }
 
     @Test
+    fun aPassingKeystoreErrorDoesNotLoseWhatIsSaved() {
+        // Forget all: the camera has its new passphrase already, only this phone can still learn it.
+        nextProcess().save(camera)
+        keys.failures = 2
+        nextProcess().save(camera.withPassphrase("not a real one either"))
+        assertEquals(1, keys.created, "the same key")
+        assertEquals("not a real one either", assertNotNull(nextProcess().load()).passphrase)
+        assertEquals(500, pauses.sum(), "it may be the main thread that waits")
+    }
+
+    @Test
     fun savingDoesNotReplaceAKeyThatCouldNotBeLookedUp() {
         nextProcess().save(camera)
-        keys.failures = 1
+        keys.failures = 3
         assertFailsWith<UnrecoverableKeyException> { nextProcess().save(camera) }
         assertEquals(1, keys.created)
         assertEquals(camera.cameraId, assertNotNull(nextProcess().load(), "the old pairing still opens").cameraId)
