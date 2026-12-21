@@ -165,3 +165,48 @@ fn format_after_an_event_with_the_hasher_behind() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The clips of the Event are about to go: they are not read back to be signed first, which
+/// at this hasher's pace would hold the engine for minutes.
+#[test]
+fn a_format_does_not_wait_for_the_clips_it_erases_to_be_hashed() {
+    let dir = tempdir("format-slow-hash");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(75);
+    spec.impacts = vec![(65_000_000, 3.0)];
+    spec.writer_thread = true;
+    spec.writer_bytes = 1 << 30;
+    spec.hasher.slow_bytes_per_s = Some(512 << 10);
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    env.storage
+        .whole_card
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let storage = env.storage.clone();
+    let mut engine = env.engine;
+    let hooks: Vec<Hook> = vec![(
+        70_000_000,
+        Box::new(move |e: &mut Engine| {
+            let t = std::time::Instant::now();
+            let r = format(e);
+            assert_eq!(r["ok"], true, "{r}");
+            e.format_barrier();
+            assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
+        }),
+    )];
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    engine.shutdown();
+    assert_eq!(storage.formats.lock().unwrap().len(), 1);
+    assert!(files(&sd.join("Event")).is_empty(), "{:?}", files(&sd));
+    let _ = std::fs::remove_dir_all(&dir);
+}

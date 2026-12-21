@@ -1002,6 +1002,25 @@ fn closed_spans(path: &Path) -> io::Result<(Vec<(u64, u64)>, i64)> {
     Ok((spans, last_s.unwrap_or(0)))
 }
 
+/// The protected clips among `sets` whose hashing may still be going on: they have no
+/// manifest. The newest thousand, about as many as the hasher remembers as cancelled.
+fn unsigned(sets: &[crate::storage::ClipSet]) -> impl Iterator<Item = &String> {
+    sets.iter()
+        .rev()
+        .filter(|s| s.category == Category::Event)
+        .flat_map(|s| {
+            s.files.iter().filter(|f| {
+                main_stream(f).is_some() && {
+                    let name = f.rsplit('/').next().unwrap_or(f);
+                    !s.files
+                        .iter()
+                        .any(|m| m.ends_with(".manifest.json") && m.contains(name))
+                }
+            })
+        })
+        .take(1000)
+}
+
 fn folder_kind(s: StreamId) -> FolderKind {
     match s.kind {
         StreamKind::Main => FolderKind::Recording,
@@ -3715,12 +3734,21 @@ impl Engine {
     /// Clean stop: closes every file, waits for the hasher (and, for at most
     /// [`THUMB_STOP_WAIT`], for a thumbnail still being encoded), checkpoints the activity
     /// log.
+    ///
+    /// On the camera ([`Config::background_recovery`]) the hasher is waited for as at a
+    /// whole-camera stop only ([`Engine::last_hashes_to_card`]): what it still has to read
+    /// back can take minutes, the supervisor kills a recorder that has not stopped by then,
+    /// and the next start signs those clips from their journals.
     pub fn shutdown(&mut self) {
         self.stopped_full = false;
         self.stop_recording_quiet();
         self.mark_clean();
         self.thumb_barrier(THUMB_STOP_WAIT);
-        self.hasher_barrier();
+        if self.cfg.background_recovery {
+            self.last_hashes_to_card();
+        } else {
+            self.hasher_barrier();
+        }
         self.report_ledger(true);
         let at = self.now_str();
         let valid = self.clock.valid();
@@ -4907,11 +4935,17 @@ impl Engine {
                     );
                 }
                 let root = self.cfg.sd_root.clone();
-                let before = crate::storage::scan(&root);
                 // Recording that only the full card had stopped goes on on the empty one. From
                 // here the format carries that ([`PendingFormat::resume`]).
                 let was = self.recording || std::mem::take(&mut self.stopped_full);
                 self.stop_recording_quiet();
+                let before = crate::storage::scan(&root);
+                // Clips that are about to go are not read back to be signed first: that is
+                // minutes for a card with a few of them. If the format fails their journals
+                // are still there, and the next start completes them.
+                for f in unsigned(&before) {
+                    self.hasher.cancel_file(&root.join(f), self.next_job);
+                }
                 // The card's queue, then the hasher, then the journal lines it made: after
                 // this the hasher has no work and no file of the card open, so the unmount
                 // is not refused and no manifest or journal line comes after the format.

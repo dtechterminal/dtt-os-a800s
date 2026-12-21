@@ -64,6 +64,7 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/d18_rear.rs` | D18: rear signal loss is a reported fault (event, activity log, `cameras.rear.state = no_signal`, channel restarts every 5 s) that recovers by itself while the front keeps recording; heat steps 0–3 and parking set both channels, the rear never below 15 fps or 0 bit/s; only a whole-camera stop stops the rear, and no setting or command switches it off. In reverse (S08): while the front gives no frames the rear leads the clip set and syncs every second fragment of its own, the front's bursts take it along again when the front is back, and from the moment the front falls silent the rear's file is synced at once (`writer.bursts.leader_silent`, 250 ms of silence), two fragments ahead of where its count and the grace would have, in the loop and in a protected set alike, and then by each fragment (protected) or every second (loop) of its own. |
 | `tests/rear_presence.rs` | R19: with no rear camera on the cable no rear clip is written and the rear is `absent`; unplugged, the rear clip closes after 2 s (a 1 s glitch changes nothing), stills are refused, `rear_lost` is said once, and the rear comes back with a new clip set about 1 s after the decoder locks (`rear_back`); a camera plugged in later joins the open set; a rear picture records whatever the status says (guard); with no status reads the rear records as before. No fault, no restart, no error event. Live view of a rear that is not on the cable is published as before: a viewer joining then has the cached GOP at once. |
 | `tests/e2e_sim.rs` | Loop recording with audio, impact → Event, Mark this moment, Not an event, thumbnails, GPS log lines, signed manifests verified with the device key (the one in camweb's directory, also where a recorder of before had its own), events on the bus, activity log verified, tampering detected. |
+| `tests/background_recovery.rs` | Card recovery on its thread while recording, and at a clean stop that comes first; a clean stop with an Event clip still to be read back does not wait for it, and the next start signs the clip. |
 | `tests/marked_ev.rs` | A marked moment is an `EV` set with the reason `marked` (no `MK` file on the card); Not an event refuses ids that are no clips, whatever the string, and more than 500 of them. |
 | `tests/moments.rs` | A marked moment protects the clips of its own time: one 130 s ahead only the set it falls into, one far ahead (milliseconds for seconds, any number) is refused, one with no clip is `not_found` and not in the list. A clip of this drive that is not in memory any more, and clips from before this start, are found on the card, moved and signed, and the time after the last clip of a drive finds none. |
 | `tests/activity_full.rs` | `/data` full (a limit on the size of files, which cuts a write in the middle of a line): the recorder starts and records, the status says why the log has no entry, and the chain goes on whole once there is room. |
@@ -653,9 +654,12 @@ camera. Now the engine does no SHA-256.
   steps leaves no temp file; what it had put in place is removed by the one who cancelled.
 - **Barrier and Format card.** A full barrier is writer, hasher, writer
   (`Engine::hasher_barrier`): the jobs reach the hasher, the hasher finishes, its journal
-  lines and removals reach the card. `format_sd` waits for one before the unmount, so
-  nothing of the card is open then and nothing is written after it. With the hasher behind
-  that wait is the read-back it still owes, on the engine thread (as before S04).
+  lines and removals reach the card. `format_sd` cancels the hashing of the clips it is about
+  to erase, then waits for one before the unmount, so nothing of the card is open then and
+  nothing is written after it. The clean stop of a simulation or a test waits for one too; on
+  the camera (`background_recovery`) the stop waits for the hasher for at most 300 ms, as a
+  whole-camera stop does, and the next start signs what was left from its journal: reading a
+  clip back can take longer than the supervisor waits before it kills the recorder.
 - **Status** (`pipeline.hasher`, in every status): `fragments.live` (hashed from memory),
   `fragments.read_back` (written while protected but hashed from the card: they did not
   fit), `fragments.catch_up` (written before the protect), `live_share` = live / (live +
