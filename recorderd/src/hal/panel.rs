@@ -11,8 +11,17 @@
 //! does), and keeps it fed for as long as the display runs. A layout change, `off` included,
 //! makes no MI call at all: the shell draws opaque views over the picture when it asks for
 //! `off`, so the picture may keep flowing under them. The only binding that ever changes while
-//! the display runs is VPE port 1 → DIVP 12, around a front restart (a fault path, where VPE is
-//! destroyed and made again).
+//! the display runs is VPE port 1 → DIVP 12: around a front restart (a fault path, where VPE is
+//! destroyed and made again), and for `sleep`.
+//!
+//! `sleep` is the shell's `off` with the panel blanked: nobody sees the picture or the frame
+//! buffer, yet a full-rate chain costs the display modules about 8 % of a core (DIVP, VDISP,
+//! DISP and VPE's preview port; camera, 21 Dec 2026). So `sleep` binds VPE port 1 → DIVP 12
+//! again at a few frames a second ([`PanelChain::pace`]): one unbind and one bind, the preview,
+//! VDISP's source and every other bind stay, so VDISP keeps getting frames (well inside MI's
+//! 5 s watchdog). Any other layout, `off` included (the menus need the frame buffer at the full
+//! rate), binds it back at the full rate before it answers. A pace call that fails builds the
+//! preview again at the full rate, so VDISP is never left without a source.
 //!
 //! The rear full screen (`video rear`, opt-in: `run --display-rear`) follows the same rule. The
 //! rear preview, rear DIVP 1 → DIVP 13 → VDISP input channel 16 (cardv's picture-in-picture
@@ -237,8 +246,12 @@ pub trait PanelChain: Send {
     fn start_base(&mut self) -> io::Result<()>;
     /// The preview: DIVP 12 made, VPE port 1 → DIVP 12 → VDISP bound.
     fn start_preview(&mut self) -> io::Result<()>;
-    /// VPE port 1 → DIVP 12 bound (`true`) or unbound (`false`), around a front restart.
+    /// VPE port 1 → DIVP 12 bound (`true`, at the full rate) or unbound (`false`), around a
+    /// front restart.
     fn feed(&mut self, on: bool) -> io::Result<()>;
+    /// VPE port 1 → DIVP 12 bound again at a few frames a second (`slow`, the panel is off) or
+    /// at the full rate: unbind, then bind. An error may leave the preview unbound.
+    fn pace(&mut self, slow: bool) -> io::Result<()>;
     /// Unbinds and destroys the preview (errors ignored).
     fn stop_preview(&mut self);
     /// Tears the base down in reverse (errors ignored).
@@ -320,6 +333,10 @@ pub struct DisplayHealth {
     pub rear_error: Option<String>,
     /// Rear show/hide calls made since the display started (each one VDISP channel 16 call).
     pub rear_switches: u32,
+    /// The panel is off (`sleep`) and the preview is fed at a few frames a second.
+    pub slow: bool,
+    /// Times the preview was slowed down since the display started.
+    pub sleeps: u32,
 }
 
 /// The panel's video path: built once, kept fed; layouts are bookkeeping (module docs).
@@ -330,6 +347,9 @@ pub struct PanelVideo<C: PanelChain> {
     rear: RearPreview,
     rear_switches: u32,
     layout: VideoLayout,
+    /// The preview is fed at a few frames a second (`sleep`).
+    slow: bool,
+    sleeps: u32,
     watch: Arc<Mutex<StallWatch>>,
     t0: Instant,
 }
@@ -358,6 +378,8 @@ impl<C: PanelChain> PanelVideo<C> {
             rear: RearPreview::Off,
             rear_switches: 0,
             layout: VideoLayout::Off,
+            slow: false,
+            sleeps: 0,
             watch: Arc::new(Mutex::new(StallWatch::default())),
             t0: Instant::now(),
         })
@@ -434,12 +456,15 @@ impl<C: PanelChain> PanelVideo<C> {
     }
 
     /// Shows `layout`. The front layouts and `off` make no MI call: the picture keeps flowing
-    /// whatever the layout (module docs). `rear` enables VDISP channel 16 and a front layout
-    /// disables it again (one call each, only when it changes; never a bind); `off` leaves it
-    /// as it is. The inset layouts show the front alone (the inset is not built). `rear`
-    /// answers `unsupported` unless the rear preview was asked for ([`Self::enable_rear`]). A
-    /// layout with a picture answers an error while the preview is down or a stall is going
-    /// on, so the shell draws opaque views; a stall also hides the rear.
+    /// whatever the layout (module docs). `sleep` slows the preview down and any other layout
+    /// brings the full rate back (one unbind and one bind each, only when it changes; never
+    /// while the preview is down, nor slowed during a stall). `rear` enables VDISP channel 16
+    /// and a front layout disables it again (one call each, only when it changes; never a
+    /// bind); `off` and `sleep` leave it as it is. The inset layouts show the front alone (the
+    /// inset is not built). `rear` answers `unsupported` unless the rear preview was asked for
+    /// ([`Self::enable_rear`]). A layout with a picture answers an error while the preview is
+    /// down or a stall is going on, so the shell draws opaque views; a stall also hides the
+    /// rear.
     pub fn show(&mut self, layout: VideoLayout) -> io::Result<()> {
         if !self.up {
             return Err(io::Error::other("display not running"));
@@ -450,6 +475,8 @@ impl<C: PanelChain> PanelVideo<C> {
             w.active(now)
                 .then(|| w.last(now).map(|s| s.module).unwrap_or("display"))
         };
+        // First, so even a refused layout leaves the panel's picture at the full rate.
+        self.set_slow(layout == VideoLayout::Sleep && stalled.is_none());
         if layout == VideoLayout::Rear {
             match &self.rear {
                 RearPreview::Off => {
@@ -480,7 +507,7 @@ impl<C: PanelChain> PanelVideo<C> {
             if self.layout == VideoLayout::Rear {
                 self.layout = VideoLayout::Front;
             }
-            if layout != VideoLayout::Off {
+            if layout.picture() {
                 if layout != VideoLayout::Rear {
                     self.layout = layout;
                 }
@@ -490,18 +517,54 @@ impl<C: PanelChain> PanelVideo<C> {
             }
         }
         match layout {
-            VideoLayout::Off => {}
+            VideoLayout::Off | VideoLayout::Sleep => {}
             VideoLayout::Rear => self.set_rear_shown(true)?,
             _ => self.set_rear_shown(false)?,
         }
         self.layout = layout;
-        if layout == VideoLayout::Off || layout == VideoLayout::Rear {
+        if !layout.picture() || layout == VideoLayout::Rear {
             return Ok(());
         }
         if let Preview::Failed(e) = &self.preview {
             return Err(io::Error::other(format!("front preview not running: {e}")));
         }
         Ok(())
+    }
+
+    /// Feeds the preview slowly (`slow`) or at the full rate, if that changes anything and the
+    /// preview runs. A failed call builds the preview again at the full rate (module docs).
+    fn set_slow(&mut self, slow: bool) {
+        if slow == self.slow || self.preview != Preview::Running {
+            return;
+        }
+        match self.chain.pace(slow) {
+            Ok(()) => {
+                self.slow = slow;
+                if slow {
+                    self.sleeps += 1;
+                }
+            }
+            Err(e) => {
+                eprintln!(
+                    "recorderd: display: preview {}: {e}; built again at the full rate",
+                    if slow {
+                        "slowed down"
+                    } else {
+                        "back to the full rate"
+                    }
+                );
+                self.slow = false;
+                self.chain.stop_preview();
+                self.preview = match self.chain.start_preview() {
+                    Ok(()) => Preview::Running,
+                    Err(e) => {
+                        eprintln!("recorderd: display: front preview: {e}");
+                        self.chain.stop_preview();
+                        Preview::Failed(e.to_string())
+                    }
+                };
+            }
+        }
     }
 
     /// Before the rear pipeline stops (a rear restart): the rear is hidden and DIVP 13 lets go
@@ -569,8 +632,9 @@ impl<C: PanelChain> PanelVideo<C> {
     }
 
     /// After the front pipeline runs again: the preview is fed again (or built again, if it
-    /// had failed).
+    /// had failed), at the full rate, then slowed down again if the panel is still off.
     pub fn resume_front(&mut self) {
+        self.slow = false;
         let r = match &self.preview {
             Preview::Running => Ok(()),
             Preview::Suspended => self.chain.feed(true),
@@ -592,6 +656,9 @@ impl<C: PanelChain> PanelVideo<C> {
             .lock()
             .expect("stall watch")
             .restarting(false, now);
+        if self.layout == VideoLayout::Sleep {
+            self.set_slow(true);
+        }
     }
 
     /// Tears everything down (process exit); the panel goes back to its logo layer.
@@ -628,6 +695,8 @@ impl<C: PanelChain> PanelVideo<C> {
                 _ => None,
             },
             rear_switches: self.rear_switches,
+            slow: self.slow,
+            sleeps: self.sleeps,
         }
     }
 }
@@ -754,6 +823,7 @@ mod tests {
         calls: Arc<Mutex<Vec<&'static str>>>,
         fail_preview: bool,
         fail_feed: bool,
+        fail_pace: bool,
         fail_rear: bool,
         fail_visible: bool,
     }
@@ -783,6 +853,14 @@ mod tests {
         fn feed(&mut self, on: bool) -> io::Result<()> {
             self.log(if on { "feed on" } else { "feed off" });
             if on && self.fail_feed {
+                Err(io::Error::other("bind failed"))
+            } else {
+                Ok(())
+            }
+        }
+        fn pace(&mut self, slow: bool) -> io::Result<()> {
+            self.log(if slow { "pace slow" } else { "pace full" });
+            if self.fail_pace {
                 Err(io::Error::other("bind failed"))
             } else {
                 Ok(())
@@ -1084,5 +1162,122 @@ mod tests {
         let j = serde_json::to_value(p.health()).unwrap();
         assert_eq!(j["stall"]["module"], "vdisp");
         assert_eq!(j["preview"], "running");
+    }
+
+    /// `sleep` (the panel off) slows the preview down with one pace call and any other layout,
+    /// `off` included, brings the full rate back with one; repeats make no call, and nothing
+    /// else is ever bound, unbound, made or destroyed (VDISP keeps its source).
+    #[test]
+    fn sleep_slows_the_preview_and_any_other_layout_restores_it() {
+        let fake = Fake::default();
+        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        p.show(VideoLayout::Front).unwrap();
+        p.show(VideoLayout::Sleep).unwrap();
+        p.show(VideoLayout::Sleep).unwrap();
+        assert!(p.health().slow);
+        p.show(VideoLayout::Off).unwrap();
+        assert!(!p.health().slow, "menus need the full rate");
+        p.show(VideoLayout::Sleep).unwrap();
+        p.show(VideoLayout::FrontRearHigh).unwrap();
+        assert_eq!(
+            &fake.calls()[2..],
+            ["pace slow", "pace full", "pace slow", "pace full"]
+        );
+        // Scrambled layouts with sleep among them: pace calls alternate, nothing else.
+        let mut x = 777u32;
+        let mut slow = false;
+        for _ in 0..1000 {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let l =
+                [VideoLayout::Sleep, ALL[(x >> 8) as usize % ALL.len()]][(x >> 20) as usize % 2];
+            let _ = p.show(l);
+            assert_eq!(p.health().slow, l == VideoLayout::Sleep, "{l:?}");
+            slow = l == VideoLayout::Sleep;
+        }
+        let calls = fake.calls();
+        assert!(
+            calls[2..].iter().all(|c| c.starts_with("pace")),
+            "{calls:?}"
+        );
+        assert!(calls[2..].windows(2).all(|w| w[0] != w[1]), "only changes");
+        assert_eq!(
+            p.health().sleeps as usize,
+            calls[2..].iter().filter(|c| **c == "pace slow").count()
+        );
+        assert_eq!(p.health().slow, slow);
+        // A refused rear while asleep still brings the full rate back (the panel is on).
+        p.show(VideoLayout::Sleep).unwrap();
+        assert_eq!(
+            p.show(VideoLayout::Rear).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert!(!p.health().slow);
+        let j = serde_json::to_value(p.health()).unwrap();
+        assert_eq!(j["slow"], false);
+    }
+
+    /// A pace call that fails may leave the preview unbound: it is built again at the full
+    /// rate at once, so VDISP never runs without a source.
+    #[test]
+    fn a_failed_pace_builds_the_preview_again() {
+        let fake = Fake {
+            fail_pace: true,
+            ..Fake::default()
+        };
+        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        p.show(VideoLayout::Sleep).unwrap();
+        assert_eq!(
+            &fake.calls()[2..],
+            ["pace slow", "stop_preview", "start_preview"]
+        );
+        let h = p.health();
+        assert_eq!((h.preview, h.slow), ("running", false));
+        p.show(VideoLayout::Front).unwrap();
+        assert_eq!(fake.calls().len(), 5, "already at the full rate");
+    }
+
+    /// A front restart while the panel is off feeds the preview at the full rate, then slows it
+    /// down again; `sleep` asked for during the restart waits for it.
+    #[test]
+    fn a_front_restart_while_asleep_slows_the_preview_again() {
+        let fake = Fake::default();
+        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        p.show(VideoLayout::Sleep).unwrap();
+        p.suspend_front();
+        p.resume_front();
+        assert_eq!(
+            &fake.calls()[2..],
+            ["pace slow", "feed off", "feed on", "pace slow"]
+        );
+        assert!(p.health().slow);
+        p.show(VideoLayout::Front).unwrap();
+        p.suspend_front();
+        p.show(VideoLayout::Sleep).unwrap();
+        assert!(!p.health().slow, "nothing to pace while suspended");
+        p.resume_front();
+        assert_eq!(
+            &fake.calls()[6..],
+            ["pace full", "feed off", "feed on", "pace slow"]
+        );
+        assert!(p.health().slow);
+    }
+
+    /// No slowing down during a stall; a stall while asleep brings the full rate back at the
+    /// next layout, and a picture is still refused.
+    #[test]
+    fn sleep_during_a_stall_keeps_the_full_rate() {
+        let fake = Fake::default();
+        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        let now = p.now_ms();
+        p.watch().lock().unwrap().line(now, NOT_FINISHED);
+        p.show(VideoLayout::Sleep).unwrap();
+        assert_eq!(fake.calls().len(), 2);
+        let fake = Fake::default();
+        let mut p = PanelVideo::start(fake.clone()).unwrap();
+        p.show(VideoLayout::Sleep).unwrap();
+        let now = p.now_ms();
+        p.watch().lock().unwrap().line(now, NOT_FINISHED);
+        assert!(p.show(VideoLayout::Front).is_err());
+        assert_eq!(&fake.calls()[2..], ["pace slow", "pace full"]);
     }
 }

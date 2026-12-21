@@ -166,7 +166,8 @@ not answer.
 ## How PLAN §7 is met
 
 1. **Video stays on the video layer.** The overlay is transparent where video shows; the shell
-   asks recorderd for the layout (`video front+rear`, `front+rear-high`, `front`, `rear`, `off`)
+   asks recorderd for the layout (`video front+rear`, `front+rear-high`, `front`, `rear`, `off`;
+   `sleep` while the panel is off, so recorderd feeds the display 5 frames a second instead of 30)
    and draws the frame round the rear window only after recorderd said `ok`. Speed, Clock, menus
    and signals are opaque and switch the video layer off.
 2. **Redraw only on change; clock and speed once a second; static dots.** Screens are lists of
@@ -216,7 +217,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | camweb display file | `/tmp/camweb-display.json` | read (checked every 250 ms) | `pairing.state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `approval {state, client_name, check_code}`, `web_login`, `ssid`, `uptime_ms` |
 | camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`, `settings` and `setting <id> <value>` (front resolution, clip length), `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
 | powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
-| recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
+| recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off\|sleep` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. Phase 1: stockbridge |
 | netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
 | perfd | `/tmp/perfd.sock` (`--perfd`) | `subscribe live` (reconnects quietly every 2 s while perfd is stopped: it runs on demand); `hold shell 30` every 10 s while a Performance screen shows, `release shell` when it closes (the hold is what keeps an on-demand perfd running; it exits 120 s after the last one); when the hold finds no perfd, the supervisor's `{"op":"start","name":"perfd"}` (at most every 10 s) and the hold again every second until it answers; `arm`, `cancel`, `line set`, `lap start\|stop`, `speed reset`, `results 8` | `performance` section, `sample` lines (speed, timer and lap drawn at once on the Live, Test and Laps views; the rest once a second), `performance_result` events (CONTRACTS "perfd socket") |
 | speedcamd | `/tmp/speedcam.sock` (`--speedcam`) | `subscribe` | `speedcam` section {`enabled`, `cameras`, `voice`, `gps`, `alert` {`distance_m`, `type`, `limit_kmh`} or null} (CONTRACTS "Speed cameras") |

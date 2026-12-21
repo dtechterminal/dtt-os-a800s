@@ -474,6 +474,13 @@ fn parked_has_guard_and_menu() {
     assert!(has(&s, "Parking guard: off"));
     s.advance(s.t + 31_000);
     assert!(!s.panel.borrow().on, "dark again after 30 s");
+    // Dark: recorderd feeds the display a few frames a second; a key brings the full rate back
+    // (any other layout, `off` included, is recorderd's full rate).
+    assert_eq!(s.fakes.borrow().video, VideoLayout::Sleep);
+    assert!(sent(&s, "Recorderd video sleep"));
+    press(&mut s, Key::K2);
+    assert!(s.panel.borrow().on);
+    assert_ne!(s.fakes.borrow().video, VideoLayout::Sleep);
 }
 
 /// Camera › More › On the video: the logo key switches camweb's watermark and the speed key

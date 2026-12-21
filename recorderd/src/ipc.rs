@@ -359,7 +359,7 @@ fn serve_lines(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
             ("video", layout) => match serde_json::from_value(json!(layout)) {
                 Ok(layout) => line_reply(&engine_call(ctx, Command::Video { layout })),
                 Err(_) => json!({"ok": false, "error": "invalid_value",
-                                 "message": "video front+rear, front+rear-high, front, rear or off"}),
+                                 "message": "video front+rear, front+rear-high, front, rear, off or sleep"}),
             },
             _ => json!({"ok": false, "error": "unknown_command"}),
         };
