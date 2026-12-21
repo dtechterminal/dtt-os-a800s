@@ -3013,11 +3013,7 @@ impl Engine {
                     if free < FLOOR_BYTES {
                         self.sd_full = true;
                         if self.recording {
-                            self.stopped_full = true;
-                            self.stop_recording(
-                                "sd_full",
-                                "SD card full: only protected clips are left",
-                            );
+                            self.stop_recording_full();
                         }
                         ok = false;
                     }
@@ -3120,8 +3116,7 @@ impl Engine {
         let below_floor = out.free_bytes < FLOOR_BYTES;
         self.sd_full = below_floor;
         if below_floor && out.exhausted && self.recording {
-            self.stopped_full = true;
-            self.stop_recording("sd_full", "SD card full: only protected clips are left");
+            self.stop_recording_full();
         } else if !below_floor
             && self.stopped_full
             && card == self.space_card
@@ -3778,22 +3773,28 @@ impl Engine {
             self.writer_barrier();
         }
         self.recording = false;
+        // The barrier may have brought a loop pass that found the card full and stopped the
+        // recording as such: this stop is the one that counts.
+        self.stopped_full = false;
         self.shared.recording.store(false, Ordering::Relaxed);
         self.complete_windows();
     }
 
-    /// Recording stops on an error: `reason` (a code) and `why` go to the activity log as a
-    /// `stop` entry, `why` to the app as a recording error. Never silent (CAMERA-ISSUES R17).
-    fn stop_recording(&mut self, reason: &str, why: &str) {
+    /// Recording stops on a full card, until there is room again ([`Engine::apply_room`]). The
+    /// stop goes to the activity log as a `stop` entry and to the app as a recording error.
+    /// Never silent (CAMERA-ISSUES R17).
+    fn stop_recording_full(&mut self) {
+        let why = "SD card full: only protected clips are left";
         let was = self.recording;
         self.stop_recording_quiet();
+        self.stopped_full = true;
         self.rec_error = Some(why.to_owned());
         if was {
             eprintln!("recorderd: recording stopped: {why}");
             self.activity(
                 "stop",
                 "recorderd",
-                json!({"reason": reason, "message": why}),
+                json!({"reason": "sd_full", "message": why}),
             );
         }
         self.bus.send(Push::Event(EventKind::RecordingError {

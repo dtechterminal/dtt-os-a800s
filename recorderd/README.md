@@ -1302,7 +1302,8 @@ tick and takes a difference as a card put in or taken out.
   the owner deletes a clip or says Not an event (a loop pass then finds the room, or a clip set
   it may delete now), after a format, and when another card is put in. The resume is a `record`
   entry with `reason: sd_room` in the first case. The owner's own stop (`record_stop`) holds
-  through all of these. A format that fails and leaves no card mounted is the same: recording
+  through all of these, also when the pass that finds the card full is still on its way as it
+  is made. A format that fails and leaves no card mounted is the same: recording
   goes on when a card is put in. A card put in starts with an empty list of clip sets, since
   the numbers of an empty card start again at 1.
 - **Write latency**: each fragment write (write + any fsync, on the card writer; for the fragment

@@ -1256,6 +1256,79 @@ fn room_on_the_card_does_not_undo_the_owners_stop() {
     assert_eq!(stops, 1, "stopped once, not again and again");
 }
 
+/// The owner's stop holds also when the card filled up just before it: the loop pass that says
+/// so is still on its way, and comes with the stop's own wait for the card writer.
+#[test]
+fn a_loop_pass_that_comes_with_the_owners_stop_does_not_undo_it() {
+    let dir = tempdir("stop-and-full");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    old_set(&sd, "Event", "EV", 99, 200 * MIB);
+    let mut spec = common::spec(40);
+    spec.writer_thread = true;
+    spec.capacity = 1024 * MIB;
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let step = env.storage.on_step.clone();
+    let other = sd.join("Other/blob.bin");
+    let blob = other.clone();
+    // The card writer stands still from 15 s until `hold` is dropped.
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let hooks: Vec<Hook> = vec![
+        (
+            15_000_000,
+            Box::new(move |e: &mut Engine| {
+                assert_recording(e);
+                sparse(&blob, &[], 1024 * MIB);
+                *step.lock().unwrap() = Some(Box::new(move |_| {
+                    let _ = held.recv();
+                }));
+            }),
+        ),
+        // The pass of the 10 s in between is queued by now.
+        (
+            27_000_000,
+            Box::new(move |e: &mut Engine| {
+                let go = std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    drop(hold);
+                });
+                assert_eq!(action(e, "record_stop")["ok"], true);
+                go.join().unwrap();
+                std::fs::remove_file(&other).unwrap();
+                let r = e.command(Command::Delete {
+                    paths: vec![],
+                    ids: vec![FULL_SET.into()],
+                    include_protected: true,
+                    by: None,
+                });
+                assert_eq!(r["deleted"][0], FULL_SET, "{r}");
+            }),
+        ),
+    ];
+    let (_tx, rx) = queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            hooks,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let st = status(&mut engine);
+    engine.shutdown();
+    assert_ne!(st["recording"]["state"], "recording", "{st}");
+    let log = std::fs::read_to_string(data.join("activity.jsonl")).unwrap();
+    assert!(
+        log.contains(r#""reason":"sd_full""#),
+        "the pass came with the stop"
+    );
+    assert!(!log.contains(r#""reason":"sd_room""#), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Formatting the full card, or putting an empty one in, as the screen suggests: recording
 /// goes on without a reboot. The whole card and a lab folder both.
 #[test]
