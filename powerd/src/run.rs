@@ -43,6 +43,46 @@ pub struct Parts {
     pub exit_after_off: bool,
 }
 
+/// Extension of the "parked" marker, beside the settings file (`/data/powerd.parked`): an empty
+/// file ([`Daemon::parked_marker`]).
+pub const MARKER_EXT: &str = "parked";
+
+/// The marker file, written and removed when the daemon's word on it changes.
+struct Marker {
+    path: Option<PathBuf>,
+    there: bool,
+}
+
+impl Marker {
+    /// Looks for the marker of an earlier run and tells the daemon.
+    fn load(settings: Option<&PathBuf>, d: &mut Daemon) -> Marker {
+        let path = settings.map(|p| p.with_extension(MARKER_EXT));
+        let there = path.as_ref().is_some_and(|p| p.exists());
+        if there {
+            log("stopped while the car stood with the ignition off");
+            d.resume_parked();
+        }
+        Marker { path, there }
+    }
+
+    fn follow(&mut self, d: &Daemon) {
+        let want = d.parked_marker();
+        let Some(p) = self.path.as_ref().filter(|_| want != self.there) else {
+            return;
+        };
+        // One try per change: without the file only a restart while parked is not noticed.
+        self.there = want;
+        let r = if want {
+            std::fs::File::create(p).and_then(|f| f.sync_all())
+        } else {
+            std::fs::remove_file(p)
+        };
+        if let Err(e) = r {
+            log(&format!("{}: {e}", p.display()));
+        }
+    }
+}
+
 fn log(s: &str) {
     eprintln!("powerd: {s}");
 }
@@ -56,6 +96,7 @@ pub fn run(mut p: Parts) -> io::Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
     let mut server = Server::bind(&p.socket, p.settings_path.clone())?;
+    let mut marker = Marker::load(p.settings_path.as_ref(), &mut p.daemon);
     let start = Instant::now();
     let ms = || start.elapsed().as_millis() as u64;
     let (mut next_fast, mut next_thermal, mut next_kick) = (0u64, 0u64, 0u64);
@@ -81,6 +122,7 @@ pub fn run(mut p: Parts) -> io::Result<()> {
             next_fast = now + FAST_MS;
             let s = p.sensors.read(thermal);
             let o = p.daemon.sample(now, s);
+            marker.follow(&p.daemon);
             for x in &o {
                 server.broadcast(x);
             }
@@ -144,4 +186,55 @@ pub fn run(mut p: Parts) -> io::Result<()> {
         let _ = w.disarm();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::{PowerConfig, Sample};
+    use crate::heat::HeatConfig;
+    use crate::settings::Settings;
+
+    #[test]
+    fn the_marker_file_carries_parking_over_a_restart() {
+        let dir = std::env::temp_dir().join(format!("powerd-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = Some(dir.join("powerd.json"));
+        let file = dir.join("powerd.parked");
+        let new = || {
+            Daemon::new(
+                Settings::default(),
+                HeatConfig::default(),
+                PowerConfig::default(),
+            )
+        };
+        let acc = |on| Sample {
+            dc: Some(true),
+            acc: Some(on),
+            ..Sample::default()
+        };
+        let mut d = new();
+        let mut m = Marker::load(settings.as_ref(), &mut d);
+        for (t, on, there) in [(0, true, false), (250, false, true), (500, true, false)] {
+            d.sample(t, acc(on));
+            m.follow(&d);
+            assert_eq!(file.exists(), there, "at {t}");
+        }
+        d.sample(750, acc(false));
+        m.follow(&d);
+        // The restart, the ignition still off.
+        let mut d = new();
+        let mut m = Marker::load(settings.as_ref(), &mut d);
+        assert!(d.parked_marker());
+        d.sample(0, acc(false));
+        m.follow(&d);
+        assert!(!file.exists(), "used");
+        d.sample(300_000, acc(false));
+        assert!(d.parking());
+        // Without a settings file (tests, a bench run) there is no marker either.
+        let mut d = new();
+        Marker::load(None, &mut d).follow(&d);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

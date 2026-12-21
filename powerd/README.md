@@ -45,7 +45,7 @@ must stay under the stock bootcmd read.
 ## Build and test
 
 ```sh
-cargo test -p powerd                       # 23 tests, one end to end over the socket
+cargo test -p powerd                       # one test end to end over the socket
 cargo clippy -p powerd --all-targets -- -D warnings
 sh powerd/build.sh                         # powerd/dist/powerd (ARMv7, static, ~0.5 MB)
 cargo run -p powerd -- sim powerd/sim/drive-park.script   # a scenario through the decision core
@@ -88,15 +88,32 @@ Proposed thresholds from `docs/research/picture-quality.md` §5, to calibrate wi
 | Condition | Result |
 |---|---|
 | External power, ACC on | `source: acc`; `acc_on` (and `parking_end` if parked) |
-| ACC goes off, ACC wired, parking on | `acc_off` with `parking_in_s` (default 300), then `parking_start` |
-| ACC goes off, ACC wired, parking off | `acc_off` with `shutdown_in_s: 10`, `shutdown_pending`, shutdown |
+| ACC off, ACC wired, parking on | `acc_off` with `parking_in_s` (default 300), then `parking_start` |
+| ACC off, ACC wired, parking off | `acc_off` with `shutdown_in_s: 10`, `shutdown_pending`, shutdown |
 | In parking for `parking.max_h` (default 24 h) | `shutdown_pending`, shutdown (`parking_timeout`) |
 | External power without ACC ever seen (USB cable) | `source: usb`, never parks |
 | External power lost | `source: battery`, `shutdown_pending` after a 2 s grace (engine cranking), cancelled if power returns before files start closing; `battery_low` below 3.5 V |
 | On battery below 3.4 V (`battery_shutdown_mv`) | the power-loss countdown ends at once, reason `low_battery` |
 
 "ACC wired" is the `power.acc_wired` setting: `auto` (ACC has been seen on since boot), `yes`
-or `no`. Settings (`settings`, `set <id> <json>` on the socket; stored atomically in
+or `no`.
+
+powerd goes by the ignition's level, not by the moment it changes, so a change that falls into a
+power dip is not lost and a setting applies at once: turning the guard off while parked (or during
+the delay) sends `parking_end` and `shutdown_pending` and switches the camera off after 10 s,
+turning it on again before that starts the delay over, `yes` starts it with the ignition already
+off, `no` ends parking. Nothing is decided before ACC was read once: the driver's file appears
+about 8 s after boot, and not read is not off.
+
+A restart while parked (recorderd ended, a panic, the watchdog) finds the ignition off, which under
+`auto` looks like a USB cable. So parking leaves a marker, the empty file `powerd.parked` beside the
+settings, if the ignition was seen on in that run: it is written when the delay starts, removed when
+the ignition comes on or the guard is turned off, and used once, after a restart with the ignition
+still off, which then parks again after the delay with a new `parking.max_h`. "ACC seen" itself is
+not stored: a camera moved to a USB cable would park during every drive; with the marker it does so
+at most in its first.
+
+Settings (`settings`, `set <id> <json>` on the socket; stored atomically in
 `/data/powerd.json`): `parking.enabled` (true), `parking.delay_s` (300, 0–3600),
 `parking.max_h` (24, 1–168), `power.acc_wired` (`auto`). There is no rear-camera setting (D18).
 

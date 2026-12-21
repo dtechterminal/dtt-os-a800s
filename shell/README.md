@@ -42,7 +42,7 @@ fills them with real values; `src/shell.rs` decides which one is up.
 | Start check | once, after the boot screen, for 10 s or until a key or the car moves | `StartCheck`: READY, both cameras with resolution, CARD (% full, GB free), GPS (fix), PARKING (powerd guard) | any key continues |
 | Moving | faster than 2 m/s (7.2 km/h) | the view chosen under Device › Screen › View (or `driving_view`): **Live** (`DriveLive`: video, band with clock and speed, rear frame), **Speed** (`DriveSpeed`), **Clock** (`Moving`, `MovingNight` 19:00–07:00), **Off** (panel off). Clock and Speed carry the note `REAR CAMERA NOT RECORDING`, `LOWERED FOR HEAT`… (the `Moving` board's rules). No key labels, unless the app's *Buttons while driving* is Shown (`driving_keys`, below) | every key saves the moment (`mark`), even with the panel off |
 | Stopped | 3 s at or under 2 m/s, or no fix | `StoppedLive` (Live view: the picture stays, rear frame above the keys) or `Stopped` (trip: duration and saves, the trip tape with saved moments, card and heat) | Photo · Save · Mic · Menu; hold Photo: the rear camera (below) |
-| Parked | powerd `power.parking` | `Parked`: trip, parking guard line; dark again 30 s after a key | – · – · Guard (powerd `parking.enabled`) · Menu |
+| Parked | powerd `power.parking` | `Parked`: trip, parking guard line; dark again 30 s after a key | – · – · Guard (powerd `parking.enabled`; turned off here, the camera switches off after 10 s) · Menu |
 
 **Buttons while driving** (`driving_keys`, owner 20 Dec 2026: "the menu buttons should usually
 hide when the car is moving; give this option in the app"). Hidden by default; set only from the
