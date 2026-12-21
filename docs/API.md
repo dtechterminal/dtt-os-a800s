@@ -643,8 +643,8 @@ The camera records proof for Event and marked clips only (PLAN §7). The app ass
 
 **On the camera.**
 - Hashing runs while a clip is flagged.
-- `recorderd` hashes each fragment with SHA-256 as it writes it (`"hashed": "live"`). Fragment 0 is the init segment (`ftyp`+`moov`); after that, one fragment per `moof`+`mdat`.
-- Fragments written before the trigger, in the current or previous clip, are re-read once and hashed straight away (`"hashed": "catch_up"`). The manifest records which hashes are which.
+- `recorderd` hashes each fragment with SHA-256 from the bytes it wrote, on its hasher thread, right after the write (`"hashed": "live"`). Fragment 0 is the init segment (`ftyp`+`moov`); after that, one fragment per `moof`+`mdat`.
+- Fragments written before the trigger, in the current or previous clip, are re-read once and hashed straight away (`"hashed": "catch_up"`). So is a fragment written while flagged whose bytes the hasher could not keep in memory (it holds at most 8 MiB not yet hashed, or one fragment where a single one is larger: a front second from about 68 Mbit/s). The manifest records which hashes are which; the format is unchanged.
 - When the clip closes, `recorderd` writes the manifest and signs its exact bytes with the camera's **device key**. That is an Ed25519 key generated on the camera at first boot, kept in `/data` and never exported. It is unrelated to 70mai's signing (D9) and separate from the release key (§11).
 - If power is cut first, the manifest is completed and signed at the next boot, and `signed_at` shows the delay.
 - Files: `.h_<Camera>/<name>.manifest.json` and `.h_<Camera>/<name>.manifest.sig` (64 raw bytes).
@@ -1195,7 +1195,7 @@ The camera's speaker is the stock recorder's in Phase 1: the alerts go through i
 | `versions.json` | `release` (`/etc/dtt/release.json`), `camweb`, `git_rev`, `os_version`, `recorder_firmware`, `recorder` (`cardv`/`recorderd`), `recorderd_md5`, `boot` (the U-Boot `PackTime` and `dtt_*` variables, from the supervisor), `kernel`, `cmdline` |
 | `status.json` | the status document (§5.2) |
 | `system.json` | `uptime`, `loadavg`, `memory`, `temperatures` (SoC, battery NTC, thermal zones), `card` (mount, file system, total and free bytes; the card's `name`, `manfid`, `oemid`, `date`, `type`: never its serial or CID), `supervisor` (its `status` reply: each service's state, restarts and failures) |
-| `recorderd.json` | recorderd's `status` (recorderd boots only) |
+| `recorderd.json` | recorderd's `status` with its pipeline's instruments (the frame ledger, per-thread CPU, the card's write and sync times, what the live streams' feeds published, the preflight; recorderd/README.md "Instruments"); recorderd boots only |
 | `netd.json` | netd's `status`, passphrases and network names redacted |
 | `settings.json` | `{"values"}`: enumerated, boolean and numeric settings; any free-text value is `"[text]"` |
 | `events.json` | the last 100 history items (§5.4): heat, storage, faults |

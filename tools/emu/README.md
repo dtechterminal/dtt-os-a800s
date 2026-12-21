@@ -87,11 +87,21 @@ boot:
    the built-in pack (by sha256); if not, it must report none.
 5. `dtt-updater arm`. After an A/B image it only checks: slot A matches and
    every variable is set already, so it must answer `"changed":[]` (no write).
+   A debug image then has its SD log daemon checked while it runs (5a): in at
+   least 15 of 30 seconds at most 2 processes are made (the snapshots of the
+   first 10 minutes make their own every 5 s; the loop before made about 9
+   every second), a copy pass runs every 5 s, a line appended to a stream is in
+   the card log within 6 s, and `dtt-sdlog fast` copies every second while only
+   the passes that appended run an `fsync`. The `fsync` calls themselves are
+   counted by `tests/sdlog.rs`, which runs the daemon's copy pass in `sh` with
+   a counting `fsync` and `ls` on `PATH`.
 6. A clean reboot, then power-on 2 (our boot script if armed). `/data` must
    persist. A debug image (`DTT_DEBUG_SDLOG=1`, os/README.md) must have left
    `/dtt-log/boot-1.txt` on the card. It must hold the rcS steps, cardv's own
    output and how it ended, cardv-wrapper's GPS mux line, `ctl status`, the
-   system snapshots, and none of the camera's passphrases. Before the reboot,
+   system snapshots, and none of the camera's passphrases. Its last line must
+   say that the daemon wrote "clean shutdown" within 2 s of `dtt-sdlog stop`,
+   and the line appended in 5a must be in it. Before the reboot,
    perfd must have exited on its own after 120 s idle and stayed stopped.
 7. A power cut during a `/data` write, then power-on 3. `/data` must mount. A
    debug image must have written `boot-1` to `boot-3`. cardv is stopped before

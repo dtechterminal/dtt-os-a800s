@@ -11,18 +11,32 @@
 #   dtt-sdlog supervisor  inittab respawn: dtt-supervisor on a pty, its output
 #                         and that of every service to the console and the log
 #   dtt-sdlog stop        inittab shutdown, before the final sync and umount:
-#                         the daemon copies the rest, writes "clean shutdown",
-#                         syncs and unmounts the card. A reset never gets here.
+#                         the daemon copies the rest at once, writes "clean
+#                         shutdown", syncs and unmounts the card. A reset never
+#                         gets here.
+#   dtt-sdlog fast [S|off]  over SSH, for a test: copy every second for S
+#                         seconds (no number: until `fast off` or the reboot)
 #
 # Nothing but the daemon writes to the card. Everything else appends to files
-# in RAM (STATE); the daemon copies new bytes to the card every second and
-# fsyncs the log file after each write (on vfat that also writes the FAT). So no service ever waits for the card: a slow card,
-# or no card, cannot block the supervisor (and so its watchdog pets) or cardv.
+# in RAM (STATE); the daemon copies new bytes to the card every PASS_S seconds
+# and fsyncs the log file only when it appended something. So no service ever
+# waits for the card: a slow card, or no card, cannot block the supervisor (and
+# so its watchdog pets) or the recorder.
+#
+# The log shares the card with the recording, so it must not disturb it. On vfat
+# an fsync of the log file also writes the FAT blocks other files dirtied, and a
+# pass used to run it every second, with nothing new too, and made about nine
+# processes. Now a pass with nothing new is one `ls` and no fsync, and between
+# passes the daemon waits in a builtin `read` (no process). The price: a reset
+# (watchdog, panic, power cut) loses up to the last PASS_S seconds of log,
+# where it was one. A test that wants that second back asks for it:
+# `dtt-sdlog fast` in a running boot, or a file `dtt-log/fast` on the card for
+# every boot from its start. A reboot or poweroff through init loses nothing.
 #
 # The SD driver and vfat are stock modules that bringup.sh (cardv-wrapper)
 # loads after rcS, so on the camera the card appears only then. The daemon
 # looks for it every second, says so after 10 s, and keeps looking; what was
-# logged before then is written first, with the time it was logged.
+# logged before then is written first, with the time it was copied.
 #
 # Secrets are never written: known passphrases (netd's hotspot and home
 # network, the stock nvconf Wi-Fi passphrase) are replaced by [redacted] in
@@ -31,10 +45,18 @@
 STATE=/.dtt-sdlog            # on the initramfs: exists before rcS mounts /run
 MNT=/run/dtt-sdlog           # our own mount point; cardv mounts /mnt/mmc itself
 SUP="/usr/bin/dtt-supervisor --config /etc/dtt/services.toml"
+PASS_S=5                     # seconds between copy passes; 1 while `fast` is on
+
+# The uptime into $upf (as /proc/uptime has it) and $up (whole seconds). A
+# builtin read: the daemon's loop makes no process for it.
+now() {
+	{ read -r upf _ < /proc/uptime; } 2>/dev/null || upf=0
+	up=${upf%.*}
+}
 
 uptime_s() {
-	{ read -r up _ < /proc/uptime; } 2>/dev/null || up=?
-	echo "$up"
+	now
+	echo "$upf"
 }
 
 # ---------------------------------------------------------------- rcS
@@ -68,10 +90,12 @@ devices() {
 	echo "$d"
 }
 
+# BEGIN copy_pass (tools/emu/tests/sdlog.rs runs this part in sh, with its own `now`)
 # Appends stdin to the card log, every line stamped with the uptime it was
-# copied at and its source, \r removed, known secrets redacted.
+# copied at ($upf, read by the pass) and its source, \r removed, known secrets
+# redacted.
 stamp() {
-	awk -v up="$(uptime_s)" -v tag="$1" -v sf="$STATE/secrets" '
+	awk -v up="$upf" -v tag="$1" -v sf="$STATE/secrets" '
 	BEGIN { n = 0; while ((getline s < sf) > 0) if (length(s) >= 4) sec[++n] = s; close(sf) }
 	{
 		line = $0; sub(/\r$/, "", line)
@@ -87,26 +111,99 @@ stamp() {
 	}' >> "$LOG"
 }
 
-fsize() { set -- $(ls -ln "$1" 2>/dev/null); echo "${5:-0}"; }
+# The sizes of the three RAM streams from one `ls` (one process a pass; it was
+# two for each stream). A stream that does not exist yet has size 0.
+sizes() {
+	size_log=0
+	size_rcS=0
+	size_svc=0
+	set -- $(ls -ln "$STATE/log.out" "$STATE/rcS.out" "$STATE/svc.out" 2>/dev/null)
+	while [ $# -ge 9 ]; do
+		case $9 in
+		*/log.out) size_log=$5 ;;
+		*/rcS.out) size_rcS=$5 ;;
+		*/svc.out) size_svc=$5 ;;
+		esac
+		shift 9
+	done
+}
 
-# New bytes of a RAM stream ($STATE/<name>.out) to the card.
+# The services' stream is emptied once it is past SVC_KEEP bytes, and only when
+# all of it is on the card. The sizes were read before the pass copied the
+# other streams, and the copy takes its time: what the services wrote meanwhile
+# used to be cut off with the rest and was in no log. So the size is read again
+# ($src and $off are drain's): what came since is copied, up to three times,
+# and the stream is emptied when a read finds nothing new. One instant is left,
+# between that read and the emptying: a line written then is lost.
+#
+# A stream that is written during every one of those copies is left to grow and
+# tried again at the next pass. It lives in RAM, so past SVC_MOST bytes it is
+# emptied all the same, and our own stream says so.
+SVC_KEEP=262144
+SVC_MOST=1048576
+cut_svc() {
+	tries=3
+	while :; do
+		sizes
+		size=$size_svc
+		[ "$size" -eq "$off" ] && break
+		if [ "$size" -lt "$off" ]; then
+			# Emptied by somebody else: all of it is new.
+			off=0
+			return 0
+		fi
+		if [ "$tries" -eq 0 ]; then
+			[ "$size" -gt "$SVC_MOST" ] || return 0
+			echo "dtt-sdlog: svc.out emptied at $size bytes while it was being written: its last $((size - off)) bytes or more are not in this log" >> "$STATE/log.out"
+			break
+		fi
+		tries=$((tries - 1))
+		tail -c +$((off + 1)) "$src" | head -c $((size - off)) | stamp svc || return 1
+		off=$size
+	done
+	: > "$src"
+	off=0
+}
+
+# New bytes of a RAM stream ($STATE/<name>.out, its size from `sizes`) to the
+# card. Sets `wrote` when it appended; fails only when the card write failed.
 drain() {
 	src=$STATE/$1.out
-	[ -f "$src" ] || return 0
-	size=$(fsize "$src")
-	eval "off=\${off_$1:-0}"
+	eval "size=\$size_$1 off=\${off_$1:-0}"
 	[ "$size" -lt "$off" ] && off=0
 	[ "$size" -gt "$off" ] || return 0
 	tail -c +$((off + 1)) "$src" | head -c $((size - off)) | stamp "$2" || return 1
+	wrote=1
 	off=$size
-	# Keep RAM small: our own stream is ours alone; the services' stream is
-	# truncated now and then (a line written in that instant can be lost).
-	if [ "$1" = log ] || { [ "$1" = svc ] && [ "$off" -gt 262144 ]; }; then
+	rc=0
+	# Keep RAM small: our own stream is ours alone and emptied once copied; the
+	# services' stream now and then (cut_svc).
+	if [ "$1" = log ]; then
 		: > "$src"
 		off=0
+	elif [ "$1" = svc ] && [ "$off" -gt "$SVC_KEEP" ]; then
+		cut_svc || rc=1
 	fi
 	eval "off_$1=\$off"
+	return $rc
 }
+
+# One pass: what the streams gained goes to the card, and the log file is
+# fsynced only if something was appended. Fails when a card write failed.
+copy_pass() {
+	wrote=
+	now
+	sizes
+	drain log log && drain rcS rcS && drain svc svc
+	rc=$?
+	n_pass=$((n_pass + 1))
+	if [ -n "$wrote" ]; then
+		fsync "$LOG"
+		n_copy=$((n_copy + 1))
+	fi
+	return $rc
+}
+# END copy_pass
 
 # Our own output: RAM first, copied to the card with the rest.
 say() { echo "dtt-sdlog: $*" >> "$STATE/log.out"; }
@@ -233,8 +330,8 @@ snap_pass() {
 
 # Mounts the card at our own mount point and opens the next free boot-<n>.txt.
 open_card() {
-	mkdir -p "$MNT"
-	for d in $(devices); do
+	[ -d "$MNT" ] || mkdir -p "$MNT"
+	for d in $DEVS; do
 		[ -b "/dev/$d" ] || continue
 		mountpoint -q "$MNT" || mount -t vfat -o rw,noatime,nosuid,nodev,noexec "/dev/$d" "$MNT" 2>/dev/null || continue
 		mkdir -p "$MNT/dtt-log" || { umount "$MNT"; continue; }
@@ -249,33 +346,96 @@ open_card() {
 			echo "DTT OS debug boot log, boot $n (dtt-sdlog; DTT_DEBUG_SDLOG=1 image)"
 			echo "card /dev/$d mounted at $MNT at uptime $(uptime_s) s (looked for it for $((${up:-0} - t0)) s)"
 			echo "[uptime-when-copied source] line; sources: log = dtt-sdlog, rcS = /etc/init.d/rcS,"
-			echo "svc = dtt-supervisor and every service it runs (cardv and ours). Copied every second."
+			echo "svc = dtt-supervisor and every service it runs (cardv and ours). Copied every $PASS_S s"
+			echo "(every second while \`dtt-sdlog fast\` is on) and at a clean shutdown."
 		} >> "$LOG" && fsync "$LOG"
 		say "card /dev/$d mounted, writing $LOG"
+		# A test of the boot itself: this file on the card asks for the 1 s pass
+		# from the start of every boot, until it is deleted.
+		if [ -e "$MNT/dtt-log/fast" ]; then
+			fast_card=1
+			say "dtt-log/fast is on the card: copying every second in this boot"
+		fi
 		return 0
 	done
 	return 1
 }
 
+# The copy period now ($per): 1 s while a test asked for it, else PASS_S.
+# $STATE/fast holds the uptime the request ends at, or nothing (no end).
+period() {
+	per=$PASS_S
+	[ -n "$fast_card" ] && per=1
+	[ -f "$STATE/fast" ] || return 0
+	end=
+	read -r end < "$STATE/fast"
+	case $end in
+	'' | *[!0-9]*) per=1 ;;
+	*) [ "$up" -lt "$end" ] && per=1 ;;
+	esac
+	return 0
+}
+
+# Waits at most $1 seconds; `dtt-sdlog stop` and `fast` end the wait at once by
+# writing to the wake-up pipe. A builtin read with a timeout: no process per
+# wait, where `sleep 1` was one a second. Without the pipe it is `sleep 1`, and
+# the stop file is seen within the second, as before.
+nap() {
+	if [ -n "$wake" ]; then
+		read -r -t "$1" -u 9 _
+	else
+		sleep 1
+	fi
+	return 0
+}
+
+# What the daemon has done, for a test to read ($STATE/stats, in RAM): passes,
+# the passes that appended (each ran one fsync; no other pass runs one), and
+# snapshots.
+stats() {
+	echo "passes=$n_pass copies=$n_copy snapshots=$n_snap period_s=$per uptime_s=$up" > "$STATE/stats"
+}
+
 run_daemon() {
 	mkdir -p "$STATE"
 	echo $$ > "$STATE/daemon.pid"
-	t0=$(uptime_s)
-	t0=${t0%.*}
+	now
+	t0=$up
 	LOG=
 	term=
 	told=
 	after_rcs=
+	fast_card=
 	nv_last=-60
 	next=0
-	rm -f "$STATE/stop"
-	say "started at uptime $(uptime_s) s, looking for the card on: $(devices)"
+	last_pass=-$PASS_S
+	n_pass=0
+	n_copy=0
+	n_snap=0
+	rm -f "$STATE/stop" "$STATE/fast" "$STATE/wake"
+	# The wake-up pipe, open for reading and writing so that neither end ever
+	# blocks: `nap` waits on it.
+	wake=
+	if mkfifo "$STATE/wake" 2>/dev/null; then
+		exec 9<> "$STATE/wake"
+		wake=1
+	fi
+	# Read once: the command line does not change, and the card is looked for
+	# every second until it is there.
+	DEVS=$(devices)
+	say "started at uptime $upf s, looking for the card on: $DEVS"
+	[ -n "$wake" ] || say "no wake-up pipe: waiting with sleep 1"
 	refresh_secrets
 	snap_early >> "$STATE/log.out" 2>&1
 	while :; do
-		up=$(uptime_s)
-		up=${up%.*}
-		[ -f "$STATE/stop" ] && term=1
+		now
+		due=
+		if [ -f "$STATE/stop" ]; then
+			term=1
+			due=1
+			asked=
+			read -r asked < "$STATE/stop"
+		fi
 		if [ -z "$LOG" ] && [ -z "${card_gone:-}" ]; then
 			open_card
 			if [ -z "$LOG" ] && [ -z "$told" ] && [ $((up - t0)) -ge 10 ]; then
@@ -289,6 +449,7 @@ run_daemon() {
 			refresh_secrets nv
 			nv_last=$up
 			snap_after_rcs >> "$STATE/log.out" 2>&1
+			due=1
 		fi
 		if [ -z "$term" ] && [ "$up" -ge "$next" ]; then
 			if [ -n "$after_rcs" ] && [ $((up - nv_last)) -ge 60 ]; then
@@ -298,34 +459,53 @@ run_daemon() {
 				refresh_secrets
 			fi
 			snap_pass >> "$STATE/log.out" 2>&1
+			n_snap=$((n_snap + 1))
 			# Every 5 s for the first 10 minutes, then every 30 s.
 			if [ "$up" -lt 600 ]; then next=$((up + 5)); else next=$((up + 30)); fi
+			# A snapshot goes to the card in the pass of the same round.
+			due=1
 		fi
-		[ -n "$term" ] && say "clean shutdown at uptime $(uptime_s) s (reboot or poweroff through busybox init; a reset never writes this)"
-		if [ -n "$LOG" ]; then
-			if drain log log && drain rcS rcS && drain svc svc; then
-				fsync "$LOG"
+		[ -n "$term" ] && say "clean shutdown at uptime $(uptime_s) s${asked:+, asked at $asked s} (reboot or poweroff through busybox init; a reset never writes this)"
+		period
+		[ $((up - last_pass)) -ge "$per" ] && due=1
+		if [ -n "$LOG" ] && [ -n "$due" ]; then
+			if copy_pass; then
+				:
 			elif ! mountpoint -q "$MNT"; then
 				# Unmounted under us (shutdown's umount -a): never remount.
 				LOG=
 				card_gone=1
 				say "card unmounted at uptime $(uptime_s) s; no more card writes this boot"
 			fi
+			last_pass=$up
+			stats
 		fi
 		if [ -n "$term" ]; then
 			[ -n "$LOG" ] && umount "$MNT" 2>/dev/null
 			rm -f "$STATE/daemon.pid"
 			exit 0
 		fi
-		sleep 1
+		# Until the next pass or snapshot, whichever is first. Every second while
+		# the card or the end of rcS is still waited for.
+		w=$((next - up))
+		if [ -n "$LOG" ] && [ $((last_pass + per - up)) -lt "$w" ]; then w=$((last_pass + per - up)); fi
+		if [ -z "$LOG" ] && [ -z "${card_gone:-}" ]; then w=1; fi
+		[ -z "$after_rcs" ] && w=1
+		[ "$w" -lt 1 ] && w=1
+		nap "$w"
 	done
 }
 
 # inittab shutdown: let the daemon finish (it unmounts the card), at most 10 s.
-# A file, not a signal: the daemon looks for it on every pass (at most 1 s).
+# A file says so, with the uptime it was asked at for the log, and a line into
+# the wake-up pipe ends the daemon's wait at once (without the pipe it looks for
+# the file every second). Opened for reading and writing: never blocks, with or
+# without a daemon.
 run_stop() {
 	[ -f "$STATE/daemon.pid" ] || return 0
-	: > "$STATE/stop"
+	now
+	echo "$upf" > "$STATE/stop"
+	[ -p "$STATE/wake" ] && echo stop 1<> "$STATE/wake"
 	i=0
 	while [ -f "$STATE/daemon.pid" ] && [ $i -lt 100 ]; do
 		usleep 100000
@@ -333,13 +513,30 @@ run_stop() {
 	done
 }
 
+# For a test (over SSH): the copy pass every second for $1 seconds, so a reset
+# loses at most the last second of log; no number: until `fast off` or the
+# reboot. It costs one `ls` a second, and an fsync in every second that has
+# something new where the 5 s pass has one for all five.
+run_fast() {
+	[ -d "$STATE" ] || { echo "dtt-sdlog: no daemon in this boot" >&2; return 1; }
+	case ${1:-} in
+	off) rm -f "$STATE/fast" ;;
+	'') : > "$STATE/fast" ;;
+	*[!0-9]*) echo "usage: dtt-sdlog fast [SECONDS|off]" >&2; return 2 ;;
+	*) now; echo $((up + $1)) > "$STATE/fast" ;;
+	esac
+	[ -p "$STATE/wake" ] && echo fast 1<> "$STATE/wake"
+	return 0
+}
+
 case ${1:-} in
 rcS) run_rcs ;;
 supervisor) run_supervisor ;;
 daemon) run_daemon ;;
 stop) run_stop ;;
+fast) run_fast "${2:-}" ;;
 *)
-	echo "usage: dtt-sdlog rcS|supervisor|daemon|stop" >&2
+	echo "usage: dtt-sdlog rcS|supervisor|daemon|stop|fast [SECONDS|off]" >&2
 	exit 2
 	;;
 esac

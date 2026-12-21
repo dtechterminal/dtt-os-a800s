@@ -382,6 +382,26 @@ fn mounts_and_service_state_parse() {
     assert_eq!(service_state(st, "netd"), None);
 }
 
+#[test]
+fn sd_log_daemon_counters_and_shutdown_line_parse() {
+    use emu::verify::{sdlog_shutdown_times, sdlog_stat};
+    let stats = "passes=41 copies=17 snapshots=12 period_s=5 uptime_s=203";
+    assert_eq!(sdlog_stat(stats, "passes"), Some(41));
+    assert_eq!(sdlog_stat(stats, "copies"), Some(17));
+    assert_eq!(sdlog_stat(stats, "period_s"), Some(5));
+    assert_eq!(sdlog_stat(stats, "pass"), None);
+    assert_eq!(sdlog_stat("", "passes"), None);
+    let log = "[   226.91 svc] dtt-supervisor: all services stopped\n\
+               [   227.18 log] dtt-sdlog: clean shutdown at uptime 227.15 s, asked at 227.02 s (reboot or poweroff through busybox init; a reset never writes this)\n";
+    assert_eq!(sdlog_shutdown_times(log), Some((227.15, 227.02)));
+    // A log from before the stop time was written, and one a reset ended.
+    assert_eq!(
+        sdlog_shutdown_times("[ 9.1 log] dtt-sdlog: clean shutdown at uptime 9.10 s (reboot)\n"),
+        None
+    );
+    assert_eq!(sdlog_shutdown_times("[ 9.1 svc] camweb stopping\n"), None);
+}
+
 // ---------------------------------------------------------------------------
 // The SD install resets the boot-slot environment (fwpack bootenv, updater/README.md
 // "U-Boot environment"): the same variables, names and formats as dtt-updater, run

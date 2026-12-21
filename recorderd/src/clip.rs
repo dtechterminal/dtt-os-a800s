@@ -1,5 +1,5 @@
-//! One clip file being written: fragmenting, writing, fsync policy, write latency and live
-//! hashing.
+//! One clip file being written: fragmenting, writing, fsync policy, write latency, and handing
+//! each fragment of a flagged clip to the hasher.
 //!
 //! Power-safety rules kept here:
 //! - The file is append-only. Bytes once written are never rewritten (no `moov` patching, no
@@ -8,7 +8,8 @@
 //! - The init segment is written and synced with its directory entry when the file is
 //!   created, so a file that exists after a cut always starts with a complete init segment
 //!   unless the cut hit those first milliseconds (recovery deletes such files).
-//! - Each fragment is one `write` of `moof`+`mdat`, followed by `fdatasync` every
+//! - Each fragment is one append of `moof`+`mdat` (one `writev`, or one per
+//!   [`crate::writer::WRITEV_BUFFERS`] buffers), followed by `fdatasync` every
 //!   [`FsyncPolicy::every_fragments`] fragments (every fragment while protected or after a
 //!   power-loss warning). The loss window after a cut is therefore the unsynced fragments plus
 //!   the one being collected, plus (camera) what waits in the card writer's queue (bounded by
@@ -17,16 +18,26 @@
 //!
 //! The I/O itself goes through [`Io`] ([`crate::writer`]): on the camera the card writer
 //! thread does it in order, so this type only builds fragments and keeps the file's layout.
+//!
+//! No sample is copied at the fragment cut (the engine thread): [`ClipWriter::flush`] builds
+//! the `moof` and the `mdat` header, about 0.5 kB, and the buffers the samples were collected
+//! in go to the card writer behind it as they are ([`Parts`]). Until S14 every recorded byte
+//! was copied twice more there, into two new buffers of a fragment's size.
+//!
+//! No SHA-256 runs here either: a flagged clip queues a hasher job behind each fragment's
+//! write, with the same buffers ([`crate::incident`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
 
 use crate::h265::{self, ParamSets, SpsInfo};
 use crate::hal::{AudioCodec, AudioConfig, AudioFrame, StreamId};
-use crate::incident::LiveHash;
+use crate::incident::{FragmentBytes, Job, JournalOp, LiveHash};
 use crate::mp4::VIDEO_TIMESCALE;
 use crate::mp4::write::{
-    HevcEntry, Run, Sample, TrackRun, TrackSpec, fragment, hevc_sample, init_segment,
+    HevcEntry, Parts, Run, Sample, TrackParts, TrackSpec, fragment_parts, hevc_sample, init_segment,
 };
 use crate::pipeline::FrameCount;
 use crate::writer::{Io, Op, WorkerEnv};
@@ -68,10 +79,19 @@ pub struct WriterConfig {
 pub struct WriteStat {
     /// Bytes written.
     pub bytes: usize,
-    /// Time spent in `write` (and `fdatasync` if one ran), milliseconds.
+    /// Time the whole op took: the `write`, the `fdatasync` if one ran, the card hook and the
+    /// journal lines that went with the sync, milliseconds (what `sd.write_latency_ms` is made
+    /// from).
     pub latency_ms: f64,
     /// Whether it was synced.
     pub synced: bool,
+    /// Of that, the `write` itself (with the simulation's slow-card hook), milliseconds.
+    pub write_ms: f64,
+    /// The `fdatasync`, milliseconds (0 if none ran).
+    pub sync_ms: f64,
+    /// Incident journal lines appended right after the sync, milliseconds (0 if none were
+    /// due).
+    pub journal_ms: f64,
 }
 
 struct PendingVideo {
@@ -101,7 +121,7 @@ impl AudioTrack {
 pub struct Closed {
     /// Final length.
     pub len: u64,
-    /// The live hash, if the clip had one.
+    /// The clip's hasher job, if it is flagged.
     pub hash: Option<LiveHash>,
     /// The last fragment's write, if one was pending.
     pub stat: Option<WriteStat>,
@@ -139,10 +159,12 @@ pub struct ClipWriter {
     cfg: WriterConfig,
     /// Protected (Event/marked): sync every fragment.
     pub protected: bool,
-    /// Live hashing, while flagged.
+    /// The hasher job its fragments go to, while flagged ([`ClipWriter::start_hash`]).
     pub hash: Option<LiveHash>,
     /// Parameter sets of this file (a change starts a new file).
     pub ps: ParamSets,
+    /// What the newest fragment cut in [`ClipWriter::push_video`] took, until it is taken.
+    cut_ms: Option<f64>,
 }
 
 fn dt90k(us: u64) -> u64 {
@@ -207,11 +229,9 @@ impl ClipWriter {
         let init = init_segment(&tracks);
         let id = io.next_id();
         let init_len = init.len() as u64;
-        let mut hash = hash;
-        let journal = match &mut hash {
-            Some(h) => Some((h.journal.clone(), h.record(0, 0, &init, at)?)),
-            None => None,
-        };
+        // A clip flagged from its first byte: the init segment is its fragment 0 (about 1 kB,
+        // copied for the hasher).
+        let first = hash.as_ref().map(|_| Arc::new(Parts::from(init.clone())));
         io.submit(Op::Create {
             id,
             stream,
@@ -219,13 +239,23 @@ impl ClipWriter {
             rel: rel.to_owned(),
             init,
         })?;
-        if let Some((path, line)) = journal {
-            let task = move |_: &mut crate::writer::Worker| {
-                if let Err(e) = crate::incident::append_journal(&path, &line) {
-                    eprintln!("recorderd: journal {}: {e}", path.display());
-                }
-            };
-            io.run("journal", task);
+        if let (Some(h), Some(bytes)) = (&hash, first) {
+            open_journal(&io, h, abs, id);
+            io.to_hasher(Job::Start {
+                id: h.job,
+                file: abs.to_owned(),
+                clip: Some(id),
+                spans: Vec::new(),
+            });
+            io.to_hasher(Job::Fragment {
+                id: h.job,
+                clip: id,
+                i: 0,
+                offset: 0,
+                len: init_len,
+                bytes: Some(FragmentBytes::new(bytes)),
+                at: at.to_owned(),
+            });
         }
         let w = Self {
             rel: rel.to_owned(),
@@ -251,8 +281,29 @@ impl ClipWriter {
             protected: false,
             hash,
             ps,
+            cut_ms: None,
         };
         Ok(w)
+    }
+
+    /// Starts hashing this file mid-way (a protect): the journal is created after
+    /// everything queued so far, what is written by then is read back by the hasher, and
+    /// every fragment from now on goes to it with its bytes as it is written.
+    pub fn start_hash(&mut self, hash: LiveHash) {
+        open_journal(&self.io, &hash, &self.abs, self.id);
+        let spans = self
+            .spans
+            .iter()
+            .enumerate()
+            .map(|(i, (o, l))| (i as u64, *o, *l))
+            .collect();
+        self.io.to_hasher(Job::Start {
+            id: hash.job,
+            file: self.abs.clone(),
+            clip: Some(self.id),
+            spans,
+        });
+        self.hash = Some(hash);
     }
 
     /// Bytes in the file.
@@ -275,6 +326,11 @@ impl ClipWriter {
         self.last_pts_us
     }
 
+    /// Video samples collected for the next fragment (the frame ledger's "in a fragment").
+    pub fn pending_frames(&self) -> u64 {
+        self.video.len() as u64
+    }
+
     /// Adds one access unit (Annex-B). Cuts a fragment first when the pending samples span
     /// the fragment duration.
     pub fn push_video(
@@ -293,7 +349,9 @@ impl ClipWriter {
         if !self.video.is_empty()
             && pts_us.saturating_sub(self.frag_start_us) >= self.cfg.fragment_us
         {
+            let t = Instant::now();
             stat = self.flush(Some(pts_us), at)?;
+            self.cut_ms = Some(t.elapsed().as_secs_f64() * 1000.0);
         }
         if self.video.is_empty() {
             self.frag_start_us = pts_us;
@@ -306,6 +364,13 @@ impl ClipWriter {
         });
         self.last_pts_us = pts_us;
         Ok(stat)
+    }
+
+    /// What the fragment cut of the last [`ClipWriter::push_video`] took, milliseconds, if
+    /// that call cut one: building the head and handing the fragment to the writer (with the
+    /// card work in line, as in a simulation, the write too). The engine's `cut` step.
+    pub fn take_cut_ms(&mut self) -> Option<f64> {
+        self.cut_ms.take()
     }
 
     /// Adds one audio frame (frames before the file's first video sample are dropped).
@@ -321,16 +386,22 @@ impl ClipWriter {
     /// Writes the pending samples as one fragment. `end_us` is the time of the next video
     /// sample (gives the last sample's duration and which audio frames belong here); `None`
     /// when closing: nominal duration, and all audio.
+    ///
+    /// Only the `moof` and the `mdat` header are built here. The sample buffers are not
+    /// copied: they move into the write as they are, and the hasher job of a flagged clip
+    /// shares them.
     pub fn flush(&mut self, end_us: Option<u64>, at: &str) -> io::Result<Option<WriteStat>> {
         if self.video.is_empty() && self.audio.as_ref().is_none_or(|a| a.frames.is_empty()) {
             return Ok(None);
         }
-        let mut runs = Vec::new();
+        let mut tracks = Vec::with_capacity(2);
+        // From here the pending samples are in `tracks`: the writer counts them written or
+        // failed once it has the fragment; lost before that, they are counted here.
+        let frames = self.video.len() as u32;
         if !self.video.is_empty() {
             let nominal = (1_000_000.0 / self.cfg.fps.max(1.0)) as u64;
             let base = dt90k(self.video[0].pts_us - self.first_pts_us);
             let mut samples = Vec::with_capacity(self.video.len());
-            let mut data = Vec::with_capacity(self.video.iter().map(|v| v.data.len()).sum());
             for (i, v) in self.video.iter().enumerate() {
                 let next = self
                     .video
@@ -344,46 +415,41 @@ impl ClipWriter {
                     size: v.data.len() as u32,
                     sync: v.key,
                 });
-                data.extend_from_slice(&v.data);
             }
-            runs.push(TrackRun {
+            tracks.push(TrackParts {
                 track_id: 1,
                 base_decode_time: base,
                 run: Run::Samples(samples),
-                data,
+                data: self.video.drain(..).map(|v| v.data).collect(),
             });
         }
         if let Some(a) = &mut self.audio {
             let cut = end_us.unwrap_or(u64::MAX);
             let n = a.frames.iter().take_while(|f| f.pts_us < cut).count();
             if n > 0 {
-                let frames: Vec<AudioFrame> = a.frames.drain(..n).collect();
                 let rate = u64::from(a.config.sample_rate);
-                let from_pts = (frames[0].pts_us - self.first_pts_us) * rate / 1_000_000;
+                let from_pts = (a.frames[0].pts_us - self.first_pts_us) * rate / 1_000_000;
                 // Keep the audio timeline continuous unless the source jumped (gap > 2 frames).
                 let base = match a.next_dt {
                     Some(n) if n.abs_diff(from_pts) <= 2 * 1024 => n,
                     _ => from_pts,
                 };
-                let mut data = Vec::new();
                 let mut total = 0u64;
                 let run = match a.config.codec {
                     AudioCodec::Aac { .. } => {
-                        let mut s = Vec::with_capacity(frames.len());
-                        for f in &frames {
+                        let mut s = Vec::with_capacity(n);
+                        for f in &a.frames[..n] {
                             s.push(Sample {
                                 duration: 1024,
                                 size: f.data.len() as u32,
                                 sync: true,
                             });
-                            data.extend_from_slice(&f.data);
                             total += 1024;
                         }
                         Run::Samples(s)
                     }
                     AudioCodec::PcmS16le => {
-                        for f in &frames {
-                            data.extend_from_slice(&f.data);
+                        for f in &a.frames[..n] {
                             total += a.frame_samples(f);
                         }
                         Run::Uniform {
@@ -393,20 +459,20 @@ impl ClipWriter {
                     }
                 };
                 a.next_dt = Some(base + total);
-                runs.push(TrackRun {
+                tracks.push(TrackParts {
                     track_id: 2,
                     base_decode_time: base,
                     run,
-                    data,
+                    data: a.frames.drain(..n).map(|f| f.data).collect(),
                 });
             }
         }
-        self.video.clear();
-        if runs.is_empty() {
+        if tracks.is_empty() {
             return Ok(None);
         }
         self.seq += 1;
-        let bytes = fragment(self.seq, &runs);
+        // The same buffers for the write and, if the clip is flagged, for the hasher.
+        let bytes = Arc::new(fragment_parts(self.seq, tracks));
         self.unsynced += 1;
         let every = if self.protected {
             self.cfg.fsync.protected_every
@@ -420,21 +486,31 @@ impl ClipWriter {
         let i = self.spans.len() as u64;
         let off = self.offset;
         let len = bytes.len() as u64;
-        let journal = match &mut self.hash {
-            Some(h) => Some((h.journal.clone(), h.record(i, off, &bytes, at)?)),
-            None => None,
-        };
         self.spans.push((off, len));
         self.offset += len;
-        self.io.submit(Op::Write {
+        let stat = self.io.submit(Op::Write {
             id: self.id,
             stream: self.stream,
-            bytes,
+            bytes: bytes.clone(),
             offset: off,
             sync: synced,
             end_us,
-            journal,
-        })
+            frames,
+        })?;
+        // Behind the write: the card writer passes it on once the fragment is written, so the
+        // hasher never reads or journals what is not on the card. Nothing is hashed here.
+        if let Some(h) = &self.hash {
+            self.io.to_hasher(Job::Fragment {
+                id: h.job,
+                clip: self.id,
+                i,
+                offset: off,
+                len,
+                bytes: Some(FragmentBytes::new(bytes)),
+                at: at.to_owned(),
+            });
+        }
+        Ok(stat)
     }
 
     /// Syncs now (power-loss warning).
@@ -458,6 +534,28 @@ impl ClipWriter {
             frames: FrameCount::from_intervals(&self.intervals),
         })
     }
+}
+
+impl Drop for ClipWriter {
+    /// A file given up with samples pending (its create failed on the writer): the frame
+    /// ledger counts them lost. After [`ClipWriter::close`] nothing is pending.
+    fn drop(&mut self) {
+        if !self.video.is_empty() {
+            self.io.frames_lost(self.stream, self.video.len() as u64);
+        }
+    }
+}
+
+/// Queues the creation of a flagged clip's journal, bound to the clip while the writer has it
+/// open: a line is appended only once the bytes it names are synced.
+fn open_journal(io: &Io, hash: &LiveHash, media: &Path, clip: u64) {
+    io.journal(JournalOp::Open {
+        job: hash.job,
+        path: hash.journal.clone(),
+        header: Box::new(hash.header.clone()),
+        media: media.to_owned(),
+        clip: Some(clip),
+    });
 }
 
 /// Parameter sets and SPS of a key frame, if it carries them.

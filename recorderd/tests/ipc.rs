@@ -1,7 +1,8 @@
 //! Reference client for the recorderd socket (docs/CONTRACTS.md "recorderd socket"): what
 //! camweb will do. Runs the engine on simulated hardware at 2x real time and talks to it
-//! over the Unix socket: hello, status, subscribe, live view (assembled into an fMP4 that
-//! ffprobe plays), stills with ETags, settings, mark, delete of an open file, heat.
+//! over the Unix socket: hello, status, subscribe, live view of both cameras (assembled into
+//! fMP4s that ffprobe plays; a viewer that joins mid-GOP starts from the cached GOP), stills
+//! with ETags, settings, mark, delete of an open file, heat.
 
 mod common;
 
@@ -67,6 +68,7 @@ fn reference_client() {
             bus: engine.bus.clone(),
             live: engine.live.clone(),
             stills,
+            lab_stall: None,
         },
     )
     .unwrap();
@@ -133,6 +135,48 @@ fn reference_client() {
     assert_eq!(st["ok"], true, "{st}");
     assert_eq!(st["status"]["recording"]["state"], "recording", "{st}");
     assert_eq!(st["status"]["cameras"]["rear"]["state"], "ok", "{st}");
+    // Every poll gets the frame ledger's equation and the card's write and sync times; the
+    // instruments' tables (per-thread CPU, the feeds, the preflight) only when asked for.
+    let p = &st["status"]["pipeline"];
+    let front = &p["ledger"]["streams"]["front_main"];
+    assert!(front["fed"].as_u64().unwrap() > 0, "{p}");
+    assert_eq!(front["unaccounted"], 0, "{p}");
+    assert!(p["writer"]["write"]["n"].is_u64(), "{p}");
+    assert!(
+        p.get("threads").is_none() && p.get("preflight").is_none(),
+        "{p}"
+    );
+    assert!(
+        p["writer"].get("writev").is_none() && p["engine"].get("steps").is_none(),
+        "{p}"
+    );
+    let st = c.request(&json!({"op": "status", "detail": true}));
+    let p = &st["status"]["pipeline"];
+    for k in ["threads", "feeds", "preflight"] {
+        assert!(p.get(k).is_some(), "{k}: {p}");
+    }
+    assert!(
+        p["ledger"]["streams"]["front_main"]["dropped_by"].is_object(),
+        "{p}"
+    );
+    assert!(p["writer"]["slowest_by_kind"].is_object(), "{p}");
+    // S14: every fragment so far went to the card in one `writev` (its head, 30 samples and
+    // the audio frames are under 64 buffers), none cut short; and the engine's steps have
+    // their own rows: each access unit's push, and the fragment cuts apart from them.
+    let w = &p["writer"]["writev"];
+    assert!(w["fragments"].as_u64().unwrap() >= 1, "{p}");
+    assert_eq!(w["calls"], w["fragments"], "{p}");
+    assert!(w["max_buffers"].as_u64().unwrap() > 30, "{p}");
+    assert_eq!(w["short"], 0, "{p}");
+    let steps = &p["engine"]["steps"];
+    let cuts = steps["cut"]["n"].as_u64().unwrap();
+    assert!(cuts >= 1, "{p}");
+    assert!(
+        steps["fragment"]["n"].as_u64().unwrap() > 30 * cuts / 2,
+        "{p}"
+    );
+    assert!(steps["cut"]["max_ms"].is_f64(), "{p}");
+    assert!(steps["fragment"]["over_20_ms"].is_u64(), "{p}");
 
     // Live view of the front camera: meta, init, a key frame, then frames.
     let live_file = dir.join("live.mp4");
@@ -165,16 +209,32 @@ fn reference_client() {
         assert_eq!(p.codecs, ["hevc"]);
         assert_eq!(p.video_frames, 60);
     }
-    // Rear live view: the rear main stream (no rear low-res here).
+    // Rear live view: the rear main stream (no rear low-res here). It plays as well.
     {
         let mut l = Client::connect(&sock);
         assert_eq!(
             l.request(&json!({"op": "live", "camera": "rear"}))["ok"],
             true
         );
-        let (_, meta) = l.frame().unwrap().unwrap();
+        let (k, meta) = l.frame().unwrap().unwrap();
+        assert_eq!(k, 1);
         let meta: Value = serde_json::from_slice(&meta).unwrap();
         assert_eq!(meta["width"], 640, "{meta}");
+        let (k, mut out) = l.frame().unwrap().unwrap();
+        assert_eq!(k, 2);
+        for n in 0..45 {
+            let (k, frag) = l.frame().unwrap().unwrap();
+            assert!(k == 5 || k == 3, "kind {k}");
+            if n == 0 {
+                assert_eq!(k, 5, "starts at a key frame");
+            }
+            out.extend_from_slice(&frag);
+        }
+        let rear_file = dir.join("live-rear.mp4");
+        std::fs::write(&rear_file, &out).unwrap();
+        let p = probe(&rear_file);
+        assert_eq!(p.codecs, ["hevc"]);
+        assert_eq!(p.video_frames, 45);
     }
 
     // Stills: JPEG body after the response; the same ETag again is not_modified.
@@ -250,6 +310,194 @@ fn reference_client() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A viewer that joins in the middle of a GOP gets the cached GOP at once, over the socket,
+/// for both cameras. The hook runs on the thread that publishes (the merged runner, as a
+/// feed thread does on the camera), so nothing is published while it reads: what the viewers
+/// get there can only be the cache. At 3.41 s frames 0 to 102 are published, 13 of them
+/// since the key frame 90. Each viewer then goes on with what is published, and its fMP4
+/// plays from the cached key frame.
+#[test]
+fn a_live_viewer_joining_mid_gop_starts_from_the_cached_gop() {
+    let dir = tempdir("ipc-live-start");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let sock = socket_path();
+    let env = recorderd::simulation::build(&common::spec(8), &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let (tx, rx) = queue();
+    let stills = Arc::new(StillCache::new(
+        engine.jpeg(),
+        engine.clock(),
+        engine.shared.clone(),
+    ));
+    let _server = Server::start(
+        &sock,
+        Ctx {
+            tx,
+            bus: engine.bus.clone(),
+            live: engine.live.clone(),
+            stills,
+            lab_stall: None,
+        },
+    )
+    .unwrap();
+    type Joined = (&'static str, Client, Vec<(u8, Vec<u8>)>);
+    let (joined_tx, joined_rx) = std::sync::mpsc::channel::<Joined>();
+    let (clock, sources, hook_sock) = (env.clock.clone(), env.sources, sock.clone());
+    let runner = std::thread::spawn(move || {
+        let join = move |_: &mut recorderd::engine::Engine| {
+            for camera in ["front", "rear"] {
+                let mut l = Client::connect(&hook_sock);
+                assert_eq!(
+                    l.request(&json!({"op": "live", "camera": camera}))["ok"],
+                    true
+                );
+                // Meta, init and the 13 cached access units come at once. Then the stream
+                // is quiet, because its publisher is this thread.
+                let frames: Vec<(u8, Vec<u8>)> =
+                    (0..15).map(|_| l.frame().unwrap().unwrap()).collect();
+                l.0.set_read_timeout(Some(Duration::from_millis(200)))
+                    .unwrap();
+                assert!(l.frame().is_err(), "{camera}: a frame nobody published");
+                l.0.set_read_timeout(Some(Duration::from_secs(40))).unwrap();
+                joined_tx.send((camera, l, frames)).unwrap();
+            }
+        };
+        run_merged(
+            &mut engine,
+            &clock,
+            sources,
+            &rx,
+            SimOptions {
+                speed: Some(4.0),
+                hooks: vec![(3_410_000, Box::new(join))],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        engine.shutdown();
+        engine
+    });
+    for _ in 0..2 {
+        let (camera, mut l, frames) = joined_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the viewers joined");
+        let kinds: Vec<u8> = frames.iter().map(|f| f.0).collect();
+        let mut want = vec![1, 2, 5];
+        want.extend([3; 12]);
+        assert_eq!(kinds, want, "{camera}: meta, init, the cached GOP");
+        let meta: Value = serde_json::from_slice(&frames[0].1).unwrap();
+        let width = if camera == "front" { 320 } else { 640 };
+        assert_eq!(meta["width"], width, "{camera}: {meta}");
+        // Then what is published from there on, without a hole.
+        let mut out: Vec<u8> = frames[1..].iter().flat_map(|f| f.1.clone()).collect();
+        for _ in 13..60 {
+            let (k, frag) = l.frame().unwrap().unwrap();
+            assert!(k == 5 || k == 3, "{camera}: kind {k}");
+            out.extend_from_slice(&frag);
+        }
+        let file = dir.join(format!("live-{camera}.mp4"));
+        std::fs::write(&file, &out).unwrap();
+        let p = probe(&file);
+        assert_eq!(p.codecs, ["hevc"], "{camera}");
+        assert_eq!(p.video_frames, 60, "{camera}");
+    }
+    let engine = runner.join().unwrap();
+    // What the publisher counted (status with `detail`): every access unit of both live
+    // streams, 8 s at 30 fps.
+    let live = engine.pipeline_detail()["live"].clone();
+    for (camera, stream) in [("front", "front_low"), ("rear", "rear_main")] {
+        let c = &live[camera];
+        assert_eq!(c["stream"], stream, "{live}");
+        assert_eq!(
+            (&c["access_units"], &c["published"]),
+            (&json!(240), &json!(240)),
+            "{live}"
+        );
+        assert_eq!(c["slow_viewers"], 0, "{live}");
+    }
+    assert!(engine.pipeline_status().get("live").is_none());
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `lab_card_stall` (README "Card stall on request"): a recorder that was not started for
+/// bench stalls refuses it, so no client of a shipped recorder can hold its card writer. One
+/// started with `--lab-card-stall` arms the stall the card writer then takes.
+#[test]
+fn lab_card_stall_only_in_a_run_started_for_it() {
+    use recorderd::storage::LabStall;
+    let dir = tempdir("ipc-stall");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let env = recorderd::simulation::build(&common::spec(4), &sd, &data).unwrap();
+    let engine = env.engine;
+    let serve = |lab_stall: Option<Arc<LabStall>>| {
+        let sock = socket_path();
+        let (tx, rx) = queue();
+        let stills = Arc::new(StillCache::new(
+            engine.jpeg(),
+            engine.clock(),
+            engine.shared.clone(),
+        ));
+        let server = Server::start(
+            &sock,
+            Ctx {
+                tx,
+                bus: engine.bus.clone(),
+                live: engine.live.clone(),
+                stills,
+                lab_stall,
+            },
+        )
+        .unwrap();
+        (server, rx, sock)
+    };
+
+    // As shipped: refused, with or without a time.
+    let (_plain, _rx1, sock) = serve(None);
+    let mut c = Client::connect(&sock);
+    for req in [
+        json!({"op": "lab_card_stall", "ms": 2000}),
+        json!({"op": "lab_card_stall"}),
+    ] {
+        let r = c.request(&req);
+        assert_eq!(r["error"]["code"], "unavailable", "{r}");
+    }
+
+    // A bench run: the stall is armed for the card writer.
+    let stall = Arc::new(LabStall::default());
+    let (_lab, _rx2, sock) = serve(Some(stall.clone()));
+    let mut c = Client::connect(&sock);
+    let r = c.request(&json!({"op": "lab_card_stall"}));
+    assert_eq!(
+        r,
+        json!({"ok": true, "pending_ms": 0, "stalls": 0, "held_ms": 0})
+    );
+    for bad in [
+        json!(0),
+        json!(10_001),
+        json!("2000"),
+        json!(1.5),
+        json!(-1),
+    ] {
+        let r = c.request(&json!({"op": "lab_card_stall", "ms": bad}));
+        assert_eq!(r["error"]["code"], "invalid_value", "{r}");
+    }
+    let r = c.request(&json!({"op": "lab_card_stall", "ms": 80}));
+    assert_eq!(
+        r,
+        json!({"ok": true, "pending_ms": 80, "stalls": 0, "held_ms": 0})
+    );
+    // What the card writer does after its next fragment write.
+    assert!(stall.hold() >= 80);
+    let r = c.request(&json!({"op": "lab_card_stall"}));
+    assert_eq!(
+        (&r["pending_ms"], &r["stalls"]),
+        (&json!(0), &json!(1)),
+        "{r}"
+    );
+    assert!(r["held_ms"].as_u64().unwrap() >= 80);
+}
+
 /// Line mode, as shell uses it (CONTRACTS "Local services"): one command per line, one JSON
 /// line back; `subscribe` streams a snapshot of recorderd's sections, then changes and events.
 #[test]
@@ -275,6 +523,7 @@ fn line_mode_for_shell() {
             bus: engine.bus.clone(),
             live: engine.live.clone(),
             stills,
+            lab_stall: None,
         },
     )
     .unwrap();

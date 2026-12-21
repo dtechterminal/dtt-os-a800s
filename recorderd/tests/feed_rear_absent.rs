@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use recorderd::engine::Input;
 use recorderd::hal::{AccessUnit, StreamId, StreamInfo, VideoSource};
+use recorderd::ledger::{FEEDS, Row, Skip};
 use recorderd::pipeline::{QUEUE_DROPS, slot};
 use recorderd::runner::{QUEUED_BYTES, dequeued, queue, set_rear_recorded, start_media_feeds};
 
@@ -73,6 +74,7 @@ fn a_rear_that_is_not_recorded_uses_no_budget_and_drops_uncounted() {
         })],
         None,
         &tx,
+        None,
     );
     wait(&rear_done);
     assert_eq!(QUEUED_BYTES.load(Ordering::Relaxed), 0, "no budget used");
@@ -90,6 +92,7 @@ fn a_rear_that_is_not_recorded_uses_no_budget_and_drops_uncounted() {
         })],
         None,
         &tx,
+        None,
     );
     wait(&front_done);
     drop(tx);
@@ -112,5 +115,30 @@ fn a_rear_that_is_not_recorded_uses_no_budget_and_drops_uncounted() {
     // Accounting is exact: nothing is left counted once the queue is drained.
     assert_eq!(QUEUED_BYTES.load(Ordering::Relaxed), 0);
     assert_eq!(QUEUE_DROPS.snapshot()[slot(StreamId::REAR_MAIN)], (0, 0));
+    // The frame ledger explains every rear frame without a loss: what the channel could not
+    // take was discarded as not recorded, the rest reached the engine (which skips it for
+    // the same reason). Its times are not judged for gaps.
+    let rear = FEEDS[slot(StreamId::REAR_MAIN)].snapshot();
+    assert_eq!(rear.fed, 5000);
+    assert_eq!(rear.unrecorded, 5000 - rear_seen);
+    assert_eq!((rear.pts.steps, rear.pts.gaps), (0, 0), "{rear:?}");
+    let mut skipped = [0; Skip::N];
+    skipped[Skip::RearNotRecorded as usize] = rear_seen;
+    let row = Row {
+        fed: rear.fed,
+        unrecorded: rear.unrecorded,
+        received: rear_seen,
+        skipped,
+        ..Row::default()
+    };
+    assert_eq!(
+        (row.unaccounted(), row.lost(), row.in_flight()),
+        (0, 0, 0),
+        "{row:?}"
+    );
+    assert_eq!(row.not_recorded(), 5000, "{row:?}");
+    let front_fed = FEEDS[slot(StreamId::FRONT_MAIN)].snapshot();
+    assert_eq!(front_fed.fed, 100);
+    assert_eq!(front_fed.unrecorded, 0);
     set_rear_recorded(true);
 }

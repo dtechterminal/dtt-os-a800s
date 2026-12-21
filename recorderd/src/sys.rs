@@ -3,7 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Syncs a directory, so that a created, renamed or removed entry survives a power cut. Errors
 /// are ignored (some file systems refuse to fsync a directory).
@@ -13,8 +13,10 @@ pub fn sync_dir(dir: &Path) {
     }
 }
 
-/// Writes `bytes` to `path` atomically: temp file, sync, rename, sync of the directory.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// The first half of [`write_atomic`]: `bytes` in a temp file beside `path` (`.<name>.tmp`),
+/// synced. Returns the temp file, for the caller to rename to `path` (and to sync the
+/// directory), or to remove.
+pub fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(
@@ -30,14 +32,22 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .truncate(true)
             .open(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        f.sync_all()
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    res?;
-    sync_dir(dir);
+    res.map(|()| tmp)
+}
+
+/// Writes `bytes` to `path` atomically: temp file, sync, rename, sync of the directory.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = write_temp(path, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    sync_dir(path.parent().unwrap_or(Path::new(".")));
     Ok(())
 }
 
@@ -144,6 +154,11 @@ pub fn drop_cached(file: &std::fs::File, offset: u64, len: u64) {
 
 /// Total and free bytes of the file system holding `path` (statvfs).
 pub fn statvfs(path: &Path) -> io::Result<(u64, u64)> {
+    statvfs_block(path).map(|(total, free, _)| (total, free))
+}
+
+/// [`statvfs`] with the file system's block size (`f_bsize`: the cluster size on FAT).
+pub fn statvfs_block(path: &Path) -> io::Result<(u64, u64, u64)> {
     use std::os::unix::ffi::OsStrExt as _;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -153,7 +168,11 @@ pub fn statvfs(path: &Path) -> io::Result<(u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     let frsize = st.f_frsize as u64;
-    Ok((st.f_blocks as u64 * frsize, st.f_bavail as u64 * frsize))
+    Ok((
+        st.f_blocks as u64 * frsize,
+        st.f_bavail as u64 * frsize,
+        st.f_bsize as u64,
+    ))
 }
 
 /// CPU time (user + system) and peak RSS of this process.
@@ -307,34 +326,104 @@ pub struct TaskCpu {
     /// Time on a CPU, nanoseconds (`schedstat`'s first field), where the kernel keeps it:
     /// finer than the ticks.
     pub run_ns: Option<u64>,
+    /// Page faults that needed no I/O (`stat` field 10).
+    pub minflt: u64,
+    /// Page faults that read from flash or the card (`stat` field 12).
+    pub majflt: u64,
 }
 
-/// (comm, ppid, utime + stime ticks) from a `/proc/<pid>/stat` line. The name sits in
-/// parentheses and may itself hold spaces and parentheses: it ends at the last `)`.
-pub fn parse_stat(s: &str) -> Option<(String, u32, u64)> {
+/// What recorderd reads from one `/proc/<pid>/stat` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatLine {
+    /// `comm` (field 2).
+    pub name: String,
+    /// Parent process (field 4); 2 for a kernel thread.
+    pub ppid: u32,
+    /// Minor faults (field 10).
+    pub minflt: u64,
+    /// Major faults (field 12).
+    pub majflt: u64,
+    /// User plus system time, kernel ticks (fields 14 and 15).
+    pub ticks: u64,
+    /// Nice value (field 19).
+    pub nice: i32,
+    /// Real-time priority (field 40; 0 outside the real-time classes).
+    pub rt_priority: u32,
+    /// Scheduling policy (field 41): 0 other, 1 FIFO, 2 round robin, 3 batch, 5 idle.
+    pub policy: u32,
+}
+
+impl StatLine {
+    /// The scheduling class as a word: `other`, `fifo`, `rr`, `batch`, `idle`, or the number.
+    pub fn class(&self) -> String {
+        match self.policy {
+            0 => "other".into(),
+            1 => "fifo".into(),
+            2 => "rr".into(),
+            3 => "batch".into(),
+            5 => "idle".into(),
+            n => n.to_string(),
+        }
+    }
+}
+
+/// A `/proc/<pid>/stat` line. The name sits in parentheses and may itself hold spaces and
+/// parentheses: it ends at the last `)`. `None` if the line stops before the CPU times; the
+/// scheduling fields are 0 where an older kernel has none.
+pub fn parse_stat_line(s: &str) -> Option<StatLine> {
     let (open, close) = (s.find('(')?, s.rfind(')')?);
     let name = s.get(open + 1..close)?.to_owned();
-    // After the name: state (field 3), ppid (4), … utime (14), stime (15).
+    // After the name: state (field 3) is index 0, so field n is index n - 3.
     let f: Vec<&str> = s.get(close + 1..)?.split_whitespace().collect();
-    let ppid = f.get(1)?.parse().ok()?;
-    let utime: u64 = f.get(11)?.parse().ok()?;
-    let stime: u64 = f.get(12)?.parse().ok()?;
-    Some((name, ppid, utime + stime))
+    let num = |field: usize| f.get(field - 3).and_then(|v| v.parse::<u64>().ok());
+    let utime = num(14)?;
+    let stime = num(15)?;
+    Some(StatLine {
+        name,
+        ppid: num(4)? as u32,
+        minflt: num(10)?,
+        majflt: num(12)?,
+        ticks: utime + stime,
+        nice: f.get(19 - 3).and_then(|v| v.parse().ok()).unwrap_or(0),
+        rt_priority: num(40).unwrap_or(0) as u32,
+        policy: num(41).unwrap_or(0) as u32,
+    })
 }
 
-fn task_cpu(dir: &Path, tid: u32, ms_per_tick: u64) -> Option<(TaskCpu, u32)> {
-    let (name, ppid, ticks) = parse_stat(&std::fs::read_to_string(dir.join("stat")).ok()?)?;
-    let run_ns = std::fs::read_to_string(dir.join("schedstat"))
-        .ok()
-        .and_then(|s| s.split_whitespace().next()?.parse().ok());
+/// (comm, ppid, utime + stime ticks) from a `/proc/<pid>/stat` line ([`parse_stat_line`]).
+pub fn parse_stat(s: &str) -> Option<(String, u32, u64)> {
+    parse_stat_line(s).map(|l| (l.name, l.ppid, l.ticks))
+}
+
+/// Reads a small `/proc` or `/sys` file with one `read`: no `fstat`, no second read for the
+/// end of file (the sampler reads two files per thread every 10 s). `None` if it cannot be
+/// opened or is not UTF-8; a file longer than the buffer is cut.
+pub fn read_small<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
+    use std::io::Read as _;
+    let n = File::open(path).ok()?.read(buf).ok()?;
+    std::str::from_utf8(&buf[..n]).ok()
+}
+
+/// One task from its `/proc` directory (`dir` without a trailing slash); `path` is scratch.
+fn task_cpu(dir: &str, tid: u32, ms_per_tick: u64, path: &mut String) -> Option<(TaskCpu, u32)> {
+    use std::fmt::Write as _;
+    let mut buf = [0u8; 640];
+    path.clear();
+    let _ = write!(path, "{dir}/{tid}/stat");
+    let st = parse_stat_line(read_small(path, &mut buf)?)?;
+    path.clear();
+    let _ = write!(path, "{dir}/{tid}/schedstat");
+    let run_ns = read_small(path, &mut buf).and_then(|s| s.split_whitespace().next()?.parse().ok());
     Some((
         TaskCpu {
             tid,
-            name,
-            cpu_ms: ticks * ms_per_tick,
+            name: st.name,
+            cpu_ms: st.ticks * ms_per_tick,
             run_ns,
+            minflt: st.minflt,
+            majflt: st.majflt,
         },
-        ppid,
+        st.ppid,
     ))
 }
 
@@ -348,49 +437,98 @@ fn ms_per_tick() -> u64 {
     }
 }
 
-fn tasks(dir: &Path) -> impl Iterator<Item = (u32, std::path::PathBuf)> {
+/// The numeric entries of a `/proc` directory: task or process ids.
+pub fn task_ids(dir: &str) -> impl Iterator<Item = u32> {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| Some((e.file_name().to_str()?.parse().ok()?, e.path())))
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
 }
 
 /// Every thread of this process (`/proc/self/task`); empty where there is no `/proc`.
 pub fn threads() -> Vec<TaskCpu> {
     let t = ms_per_tick();
-    tasks(Path::new("/proc/self/task"))
-        .filter_map(|(tid, p)| Some(task_cpu(&p, tid, t)?.0))
+    let mut path = String::with_capacity(48);
+    task_ids("/proc/self/task")
+        .filter_map(|tid| Some(task_cpu("/proc/self/task", tid, t, &mut path)?.0))
         .collect()
 }
 
 /// Every kernel thread (children of `kthreadd`, pid 2): where work an ioctl hands on runs.
 pub fn kernel_threads() -> Vec<TaskCpu> {
     let t = ms_per_tick();
-    tasks(Path::new("/proc"))
-        .filter_map(|(pid, p)| task_cpu(&p, pid, t))
+    let mut path = String::with_capacity(48);
+    task_ids("/proc")
+        .filter_map(|pid| task_cpu("/proc", pid, t, &mut path))
         .filter(|(c, ppid)| *ppid == 2 || c.tid == 2)
         .map(|(c, _)| c)
         .collect()
 }
 
-/// CPU milliseconds each task of `now` used since `then` (matched by id; a task new since
-/// counts from zero), most first; the finer `schedstat` time where both have it.
-pub fn cpu_since(then: &[TaskCpu], now: &[TaskCpu]) -> Vec<(String, u32, f64)> {
-    let mut v: Vec<(String, u32, f64)> = now
+/// The `stat` line of every kernel thread, for its scheduling class and nice value (the
+/// preflight's one-off probe; nothing under `/proc/mi_modules` is opened: only numeric
+/// entries of `/proc` are).
+pub fn kernel_thread_stats() -> Vec<StatLine> {
+    use std::fmt::Write as _;
+    let mut path = String::with_capacity(32);
+    let mut buf = [0u8; 640];
+    task_ids("/proc")
+        .filter_map(|pid| {
+            path.clear();
+            let _ = write!(path, "/proc/{pid}/stat");
+            let st = parse_stat_line(read_small(&path, &mut buf)?)?;
+            (st.ppid == 2 || pid == 2).then_some(st)
+        })
+        .collect()
+}
+
+/// What one task used between two samples.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskDelta {
+    /// `comm`.
+    pub name: String,
+    /// Thread id.
+    pub tid: u32,
+    /// CPU milliseconds in the window: the finer `schedstat` time where both samples have it.
+    pub cpu_ms: f64,
+    /// Minor faults in the window.
+    pub minflt: u64,
+    /// Major faults in the window.
+    pub majflt: u64,
+}
+
+/// What each task of `now` used since `then` (matched by id; a task new since counts from
+/// zero), most CPU first.
+pub fn since(then: &[TaskCpu], now: &[TaskCpu]) -> Vec<TaskDelta> {
+    let mut v: Vec<TaskDelta> = now
         .iter()
         .map(|n| {
             let t = then.iter().find(|t| t.tid == n.tid);
-            let ms = match (t.and_then(|t| t.run_ns), n.run_ns) {
+            let cpu_ms = match (t.and_then(|t| t.run_ns), n.run_ns) {
                 (Some(a), Some(b)) => b.saturating_sub(a) as f64 / 1e6,
                 (None, Some(b)) if t.is_none() => b as f64 / 1e6,
                 _ => n.cpu_ms.saturating_sub(t.map_or(0, |t| t.cpu_ms)) as f64,
             };
-            (n.name.clone(), n.tid, ms)
+            TaskDelta {
+                name: n.name.clone(),
+                tid: n.tid,
+                cpu_ms,
+                minflt: n.minflt.saturating_sub(t.map_or(0, |t| t.minflt)),
+                majflt: n.majflt.saturating_sub(t.map_or(0, |t| t.majflt)),
+            }
         })
         .collect();
-    v.sort_by(|a, b| b.2.total_cmp(&a.2));
+    v.sort_by(|a, b| b.cpu_ms.total_cmp(&a.cpu_ms));
     v
+}
+
+/// CPU milliseconds each task of `now` used since `then` ([`since`]), most first.
+pub fn cpu_since(then: &[TaskCpu], now: &[TaskCpu]) -> Vec<(String, u32, f64)> {
+    since(then, now)
+        .into_iter()
+        .map(|d| (d.name, d.tid, d.cpu_ms))
+        .collect()
 }
 
 /// The mount flags recorderd puts back after formatting the card ([`mount`]): the ones
@@ -507,12 +645,73 @@ mod tests {
     }
 
     #[test]
+    fn stat_lines_give_faults_and_the_scheduling_class() {
+        // A recorderd thread on the camera's 4.9 kernel: 52 fields.
+        let line = "1290 (venc-front-main) S 1 1287 1287 0 -1 4194624 311 0 7 0 420 1380 0 0 \
+                    5 -15 21 0 3100 98234368 2410 4294967295 65536 1500000 3200000000 0 0 0 0 \
+                    4096 16386 0 0 0 -1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0";
+        let st = parse_stat_line(line).unwrap();
+        assert_eq!(st.name, "venc-front-main");
+        assert_eq!((st.ppid, st.minflt, st.majflt, st.ticks), (1, 311, 7, 1800));
+        assert_eq!((st.nice, st.rt_priority, st.policy), (-15, 0, 0));
+        assert_eq!(st.class(), "other");
+        // A real-time kernel thread: priority field -99, rt_priority 98, policy 1 (FIFO).
+        let rt = "412 (vif0_P0_MAIN) S 2 0 0 0 -1 2129984 0 0 0 0 0 9040 0 0 \
+                  -99 0 1 0 900 0 0 4294967295 0 0 0 0 0 0 0 2147483647 0 0 0 0 -1 0 98 1 0 0 0";
+        let st = parse_stat_line(rt).unwrap();
+        assert_eq!((st.ppid, st.nice, st.rt_priority, st.policy), (2, 0, 98, 1));
+        assert_eq!(st.class(), "fifo");
+        // A line that stops after the CPU times still gives them; the class reads as 0.
+        let short = "77 (a (b) c) R 2 0 0 0 -1 0 4 0 1 0 5 6 0 0";
+        let st = parse_stat_line(short).unwrap();
+        assert_eq!((st.minflt, st.majflt, st.ticks, st.policy), (4, 1, 11, 0));
+    }
+
+    #[test]
+    fn since_gives_the_faults_of_the_window() {
+        let t = |tid, cpu_ms, minflt, majflt| TaskCpu {
+            tid,
+            name: "tick".into(),
+            cpu_ms,
+            run_ns: None,
+            minflt,
+            majflt,
+        };
+        let d = since(&[t(4, 100, 50, 2)], &[t(4, 130, 58, 3), t(9, 20, 6, 1)]);
+        assert_eq!(
+            (d[0].tid, d[0].cpu_ms, d[0].minflt, d[0].majflt),
+            (4, 30.0, 8, 1)
+        );
+        assert_eq!(
+            (d[1].tid, d[1].cpu_ms, d[1].minflt, d[1].majflt),
+            (9, 20.0, 6, 1)
+        );
+    }
+
+    #[test]
+    fn small_files_are_read_in_one_go() {
+        let p = std::env::temp_dir().join(format!("recorderd-small-{}", std::process::id()));
+        std::fs::write(&p, b"noop [deadline] cfq\n").unwrap();
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            read_small(p.to_str().unwrap(), &mut buf),
+            Some("noop [deadline] cfq\n")
+        );
+        let mut tiny = [0u8; 4];
+        assert_eq!(read_small(p.to_str().unwrap(), &mut tiny), Some("noop"));
+        assert_eq!(read_small("/no/such/file", &mut buf), None);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
     fn cpu_since_prefers_schedstat_and_counts_new_tasks_from_zero() {
         let t = |tid, name: &str, cpu_ms, run_ns| TaskCpu {
             tid,
             name: name.into(),
             cpu_ms,
             run_ns,
+            minflt: 0,
+            majflt: 0,
         };
         let then = [
             t(1, "osd", 100, Some(5_000_000)),

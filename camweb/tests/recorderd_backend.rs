@@ -629,6 +629,44 @@ fn factory_reset_resets_recorderds_settings() {
     );
 }
 
+/// The diagnostics bundle's `recorderd.json` is recorderd's status with the pipeline's
+/// instruments (the frame ledger by reason, per-thread CPU, the preflight): camweb asks for
+/// them with `detail`, once per bundle, and never in the status poll, which recorderd answers
+/// every 2 s.
+#[test]
+fn the_bundle_asks_recorderd_for_the_instruments_and_the_poll_does_not() {
+    let f = fake_recorderd();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let p = ts.pair("phone");
+    let polled = |f: &FakeRecorderd| -> (usize, usize) {
+        let reqs = f.requests.lock().unwrap();
+        let status = reqs.iter().filter(|q| q["op"] == "status");
+        let detailed = status.clone().filter(|q| q["detail"] == true).count();
+        (status.count(), detailed)
+    };
+    // The poll has asked at least once (it starts with the server).
+    let t0 = std::time::Instant::now();
+    while polled(&f).0 == 0 {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10), "no poll");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(polled(&f).1, 0, "the poll asks for no detail");
+    let zip = p.client.diagnostics(Some(0)).expect("diagnostics");
+    let files = dtt_core::bundle::read(&zip, 8 << 20, 32 << 20).expect("a bundle");
+    let rec = files
+        .iter()
+        .find(|e| e.name == "recorderd.json")
+        .expect("recorderd.json");
+    let rec: Value = serde_json::from_slice(&rec.data).expect("JSON");
+    assert_eq!(rec["recording"]["state"], "recording", "{rec}");
+    let (all, detailed) = polled(&f);
+    assert_eq!(detailed, 1, "one detailed status for the bundle");
+    assert!(all > detailed, "and the plain ones of the poll");
+}
+
 /// CAMERA-ISSUES R19: recorderd reports an unplugged rear camera as `absent`; camweb's
 /// `cameras` section says so (the app's "Rear not connected"), live view of the rear is refused
 /// with 503 `camera_unavailable`, and a camera plugged in again is `ok` at the next sample.

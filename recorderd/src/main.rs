@@ -8,8 +8,9 @@
 //!               [--gsensor /dev/i2c-2|none] [--no-osd] [--perfd-socket PATH|none]
 //!               [--display [--display-rear]] [--ready-file PATH] [--zone-file PATH] [--rtc /dev/rtc0]
 //!               [--osd-format argb4444|i8|i4|i4hi]
-//!               [--lab-restart-front S]
+//!               [--lab-restart-front S[,EVERY,COUNT]] [--lab-restart-rear S[,EVERY,COUNT]]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
+//!               [--lab-card-stall on|MS@S[,MS@S…]]
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
@@ -48,7 +49,8 @@ fn usage() -> ExitCode {
          verify-log  check the activity log: --data DIR\n\
          call        one framed socket request, response JSON to stdout, a binary body to\n\
                      --out FILE: --socket PATH '{{\"op\":\"status\"}}' [--out FILE]\n\
-         live-probe  watch one live stream like a viewer and report its smoothness as JSON:\n\
+         live-probe  watch one live stream like a viewer and report its smoothness as JSON\n\
+                     (arrival gaps: quantiles, and how many are over 2 and 3 frame periods):\n\
                      [--socket PATH] [--camera front|rear] [--seconds N] [--gap-ms N]\n\
          mi-probe    (sigmastar builds) read-only check of the MI structures: [--lib DIR]\n\
          rear-probe  (sigmastar builds) read-only rear presence signals every 500 ms, one\n\
@@ -346,6 +348,14 @@ fn call(a: &Args) -> std::io::Result<()> {
 /// `live-probe`: one live stream, read the way camweb reads it, for `--seconds`. Reports the
 /// frames, their arrival gaps and their media-time gaps (`tfdt`), and how the stream ended.
 /// A gap is an interval over `--gap-ms` (default 100: three frames at 30 fps).
+///
+/// One criterion that does not depend on `--gap-ms` or the frame rate: `frame_ms` is the
+/// stream's frame period (its most common media-time step), `arrival_gap_ms` the 50 %, 99 %
+/// and 99.9 % quantiles and the longest of the intervals between two frames' arrivals, and
+/// `gaps_over_2_frames` / `gaps_over_3_frames` count the intervals longer than two and three
+/// frame periods. The intervals are counted in 0.1 ms steps up to 1 s (40 kB, however long
+/// the run): a quantile is its step's upper edge. It reads recorderd's socket on the camera:
+/// what the hub delivers, not what the Wi-Fi link then does with it.
 fn live_probe(a: &Args) -> std::io::Result<()> {
     use recorderd::ipc::{K_REQUEST, K_RESPONSE, read_frame, write_frame};
     use std::time::{Duration, Instant};
@@ -394,6 +404,11 @@ fn live_probe(a: &Args) -> std::io::Result<()> {
     let (mut last_at, mut last_dt): (Option<Instant>, Option<u64>) = (None, None);
     let (mut gaps, mut max_gap, mut media_gaps, mut max_media_gap) = (0u64, 0f64, 0u64, 0f64);
     let mut worst: Vec<(f64, f64)> = Vec::new();
+    // The arrival intervals in 0.1 ms steps (the last one: 1 s and over), and how often each
+    // media-time step (90 kHz) came.
+    const STEPS_PER_MS: f64 = 10.0;
+    let mut arrivals = vec![0u32; 10_001];
+    let mut steps: Vec<(u64, u32)> = Vec::new();
     let mut end = "time".to_owned();
     while start.elapsed().as_secs_f64() < seconds {
         let Some((kind, p)) = read_frame(&mut s)? else {
@@ -413,10 +428,18 @@ fn live_probe(a: &Args) -> std::io::Result<()> {
                         worst.push((start.elapsed().as_secs_f64(), ms));
                     }
                     max_gap = max_gap.max(ms);
+                    let step = ((ms * STEPS_PER_MS) as usize).min(arrivals.len() - 1);
+                    arrivals[step] += 1;
                 }
                 last_at = Some(now);
                 if let Some(dt) = tfdt(&p) {
                     if let Some(prev) = last_dt {
+                        let step = dt.saturating_sub(prev);
+                        match steps.iter().position(|s| s.0 == step) {
+                            Some(i) => steps[i].1 += 1,
+                            None if steps.len() < 4096 => steps.push((step, 1)),
+                            None => {}
+                        }
                         let ms = dt.saturating_sub(prev) as f64 / 90.0;
                         if ms > gap_ms {
                             media_gaps += 1;
@@ -436,6 +459,32 @@ fn live_probe(a: &Args) -> std::io::Result<()> {
     let el = start.elapsed().as_secs_f64();
     worst.sort_by(|x, y| y.1.total_cmp(&x.1));
     worst.truncate(10);
+    // The frame period: the media-time step most frames have (a hole or a lowered frame
+    // rate for part of the run does not move it).
+    let frame_ms = steps
+        .iter()
+        .max_by_key(|s| s.1)
+        .map_or(0.0, |s| s.0 as f64 / 90.0);
+    let tenth = |ms: f64| (ms * 10.0).round() / 10.0;
+    let intervals: u64 = arrivals.iter().map(|n| u64::from(*n)).sum();
+    let quantile = |q: f64| {
+        let rank = ((q * intervals as f64).ceil() as u64).max(1);
+        let mut seen = 0;
+        for (step, n) in arrivals.iter().enumerate() {
+            seen += u64::from(*n);
+            if seen >= rank {
+                return tenth(((step + 1) as f64 / STEPS_PER_MS).min(max_gap));
+            }
+        }
+        0.0
+    };
+    let over = |periods: f64| -> u64 {
+        if frame_ms <= 0.0 {
+            return 0;
+        }
+        let from = ((periods * frame_ms * STEPS_PER_MS).ceil() as usize).min(arrivals.len());
+        arrivals[from..].iter().map(|n| u64::from(*n)).sum()
+    };
     println!(
         "{}",
         serde_json::json!({
@@ -443,6 +492,12 @@ fn live_probe(a: &Args) -> std::io::Result<()> {
             "fps": ((frames as f64 / el) * 100.0).round() / 100.0, "key_frames": keys,
             "kbit_s": (bytes as f64 * 8.0 / el / 1000.0).round(),
             "arrival_gaps": gaps, "max_arrival_gap_ms": max_gap.round(),
+            "frame_ms": tenth(frame_ms),
+            "arrival_gap_ms": {
+                "p50": quantile(0.5), "p99": quantile(0.99), "p999": quantile(0.999),
+                "max": tenth(max_gap),
+            },
+            "gaps_over_2_frames": over(2.0), "gaps_over_3_frames": over(3.0),
             "media_gaps": media_gaps, "max_media_gap_ms": max_media_gap.round(),
             "worst_arrival_gaps_at_s_ms": worst.iter()
                 .map(|(t, ms)| [(t * 10.0).round() / 10.0, ms.round()]).collect::<Vec<_>>(),
@@ -528,6 +583,7 @@ fn sim(a: &Args) -> std::io::Result<()> {
                     bus: env.engine.bus.clone(),
                     live: env.engine.live.clone(),
                     stills,
+                    lab_stall: None,
                 },
             )?)
         }
@@ -600,6 +656,42 @@ mod camera {
         let seconds: Option<u64> = a.value("--seconds").and_then(|s| s.parse().ok());
         std::fs::create_dir_all(&sd)?;
         std::fs::create_dir_all(&data)?;
+        // Bench only: restarts of a camera's chain on a schedule (README "Forced restarts").
+        // Read before the cameras come up, so a schedule that does not parse starts nothing.
+        let mut lab_restarts = Vec::new();
+        for (opt, thread, stream) in [
+            (
+                "--lab-restart-front",
+                "lab-restart-f",
+                recorderd::hal::StreamId::FRONT_MAIN,
+            ),
+            (
+                "--lab-restart-rear",
+                "lab-restart-r",
+                recorderd::hal::StreamId::REAR_MAIN,
+            ),
+        ] {
+            if let Some(v) = a.value(opt) {
+                let schedule = recorderd::labrestart::Schedule::parse(&v).map_err(|e| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{opt} {e}"))
+                })?;
+                lab_restarts.push((opt, thread, stream, schedule));
+            }
+        }
+        // Bench only: card stalls on request (README "Card stall on request"). Read here
+        // too: a value that does not parse must end the start before the cameras are up,
+        // not after it, where nothing would stop them again.
+        let lab_stall_at = match a.value("--lab-card-stall") {
+            Some(v) => {
+                let at = recorderd::storage::parse_lab_stalls(&v)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+                Some((v, at))
+            }
+            None => None,
+        };
+        // The preflight line (the card's mount and scheduler, the CPU clock, the write-back
+        // limits, a statvfs at the start), read on its own thread while the cameras come up.
+        let mut preflight = recorderd::preflight::Preflight::start(&sd);
         // The sensor mode is fixed at bring-up (`front_mode` applies on restart); everything
         // else the engine pushes live right after opening (EncoderControl::tune).
         let mut settings = recorderd::settings::Settings::load(&data.join("recorderd.json"))?;
@@ -663,14 +755,22 @@ mod camera {
         let t0 = Instant::now();
         let backend = Backend::start(bcfg, clock.as_ref())?;
         let bringup_ms = t0.elapsed().as_millis();
+        // The media drivers' kernel threads exist now: the preflight reads their priorities.
+        preflight.pipelines_up();
         // The encoders are drained from their first frame: the feeds queue media while the
         // rest starts (up to runner::QUEUE_BYTES).
         let (tx, rx) = queue();
         let video = backend.video_sources();
         let streams = video.iter().map(|v| v.info()).collect();
-        start_media_feeds(video, None, &tx);
-        let fps = f64::from(backend.config().front.main.fps);
         let dyn_clock: Arc<dyn Clock> = clock.clone();
+        // The backend synced the encoders' time base to this clock: the feeds measure the
+        // capture latency against it.
+        recorderd::runner::set_capture_clock(dyn_clock.clone());
+        // Live view is published by the feeds, so its hub is made here, before the engine:
+        // a viewer's picture does not wait for anything the engine does.
+        let live = Arc::new(recorderd::live::LiveHub::new());
+        start_media_feeds(video, None, &tx, Some(&live));
+        let fps = f64::from(backend.config().front.main.fps);
         // Rear presence (CAMERA-ISSUES R19): the decoder's status every 500 ms, queued from
         // the bring-up on like the media, so the first read comes before the first rear frames.
         if let Err(e) = recorderd::presence::spawn_poller(
@@ -705,6 +805,7 @@ mod camera {
             Vec::new(),
             mic.map(|m| Box::new(m) as Box<dyn AudioSource>),
             &tx,
+            None,
         );
         let cfg = Config {
             sd_root: sd.clone(),
@@ -716,17 +817,29 @@ mod camera {
             // Card I/O off the engine thread (CAMERA-ISSUES R20).
             writer_thread: true,
             writer_bytes: recorderd::writer::WRITER_BYTES,
+            hasher: Default::default(),
+            live,
         };
         let mic_ms = t_mic.elapsed().as_millis();
+        // Bench only: card stalls on request (parsed before the bring-up, above). `on`: when
+        // the socket asks (`lab_card_stall`); `MS@S,…`: also by themselves, S seconds from here.
+        let lab_stall = lab_stall_at.map(|(v, at)| {
+            eprintln!(
+                "recorderd: --lab-card-stall {v}: the card writer stalls on request (bench only)"
+            );
+            (Arc::new(recorderd::storage::LabStall::default()), at)
+        });
         let t_open = Instant::now();
+        let mut card = CardStorage::new(&sd);
+        if let Some(mb) = a.value("--sd-quota-mb").and_then(|s| s.parse::<u64>().ok()) {
+            card = card.with_quota(mb << 20);
+        }
+        if let Some((stall, _)) = &lab_stall {
+            card = card.with_lab_stall(stall.clone());
+        }
         let mut engine = Engine::open(
             cfg,
-            Arc::new(
-                match a.value("--sd-quota-mb").and_then(|s| s.parse::<u64>().ok()) {
-                    Some(mb) => CardStorage::new(&sd).with_quota(mb << 20),
-                    None => CardStorage::new(&sd),
-                },
-            ),
+            Arc::new(card),
             dyn_clock.clone(),
             Box::new(backend.jpeg()),
             Box::new(backend.control()),
@@ -734,6 +847,7 @@ mod camera {
         if let Some(v) = backend.video_out() {
             engine.set_video_out(v);
         }
+        engine.set_preflight(preflight.report());
         // The zone camweb keeps (clip names, burn-in); recorderd-state.json's copy otherwise.
         engine.set_zone_file(PathBuf::from(
             a.value("--zone-file")
@@ -828,6 +942,7 @@ mod camera {
                 bus: engine.bus.clone(),
                 live: engine.live.clone(),
                 stills,
+                lab_stall: lab_stall.as_ref().map(|(s, _)| s.clone()),
             },
         )?;
         if let Some(g) = a.value("--socket-group") {
@@ -866,26 +981,67 @@ mod camera {
             }
         }
         if let Some(s) = seconds {
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(s));
-                recorderd::sys::STOP.store(true, Ordering::SeqCst);
-            });
+            std::thread::Builder::new()
+                .name("run-seconds".into())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_secs(s));
+                    recorderd::sys::STOP.store(true, Ordering::SeqCst);
+                })
+                .expect("thread");
         }
-        // Bench only: restart the front pipeline once, S seconds in, as the liveness check
-        // does after a fault (CAMERA-ISSUES R14: the picture after a restart).
-        if let Some(s) = a
-            .value("--lab-restart-front")
-            .and_then(|v| v.parse::<u64>().ok())
-        {
+        // Bench only: restart a camera's chain S seconds from here, then COUNT - 1 more
+        // times EVERY seconds apart, as the liveness check does after a fault
+        // (CAMERA-ISSUES R14: the picture after a restart; that the feed threads read the
+        // new channel). Each restart logs how long it took and when frames came again.
+        //
+        // The threads are not joined at the stop, so a restart holds this lock, and the stop
+        // takes it before it stops the backend and never gives it back: no restart runs
+        // while the chains are torn down, and none begins after.
+        let restart_gate = Arc::new(std::sync::Mutex::new(()));
+        for (opt, thread, stream, schedule) in lab_restarts {
+            eprintln!(
+                "recorderd: {opt}: {} restart(s) of the {} camera, the first in {} s, every {} s (bench only)",
+                schedule.count,
+                stream.camera.api_name(),
+                schedule.first_s,
+                schedule.every_s
+            );
             let mut control = backend.control();
-            std::thread::spawn(move || {
-                use recorderd::hal::EncoderControl as _;
-                std::thread::sleep(Duration::from_secs(s));
-                eprintln!("recorderd: --lab-restart-front: restarting the front");
-                if let Err(e) = control.restart(recorderd::hal::StreamId::FRONT_MAIN) {
-                    eprintln!("recorderd: --lab-restart-front: {e}");
-                }
-            });
+            let gate = restart_gate.clone();
+            std::thread::Builder::new()
+                .name(thread.into())
+                .spawn(move || {
+                    use recorderd::hal::EncoderControl as _;
+                    let feed = &recorderd::ledger::FEEDS[recorderd::pipeline::slot(stream)];
+                    recorderd::labrestart::run(
+                        opt,
+                        schedule,
+                        || {
+                            let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
+                            control.restart(stream)
+                        },
+                        || feed.flow().1,
+                        Duration::from_millis(recorderd::labrestart::RESUME_MS),
+                        &recorderd::sys::STOP,
+                    );
+                })
+                .expect("thread");
+        }
+        // Bench only: the stalls `--lab-card-stall MS@S,…` listed, each S seconds from here.
+        if let Some((stall, at)) = lab_stall.filter(|(_, at)| !at.is_empty()) {
+            std::thread::Builder::new()
+                .name("lab-stall".into())
+                .spawn(move || {
+                    let t0 = Instant::now();
+                    for (ms, s) in at {
+                        std::thread::sleep(Duration::from_secs(s).saturating_sub(t0.elapsed()));
+                        eprintln!(
+                            "recorderd: lab card stall: the card writer holds its next write for {ms} ms"
+                        );
+                        let _ = stall.arm(ms);
+                    }
+                })
+                .expect("thread");
         }
         eprintln!(
             "recorderd: recording at uptime {} s (bring-up {bringup_ms} ms, microphone {mic_ms} ms, engine {open_ms} ms, devices and socket {} ms; media queued from the bring-up on)",
@@ -916,7 +1072,7 @@ mod camera {
             "cpu_pct_of_one_core": (cpu / run_s.max(0.001) * 1e4).round() / 100.0,
             "max_rss_mib": (after.max_rss_bytes as f64 / 1048576.0 * 10.0).round() / 10.0,
             "dropped_aus": recorderd::runner::DROPPED.load(Ordering::Relaxed),
-            "pipeline": engine.pipeline_status(),
+            "pipeline": engine.pipeline_detail(),
             "rear_error": backend.rear_error.lock().ok().and_then(|e| e.clone()),
             "iq_load": format!("{:?}", backend.iq.lock().ok().and_then(|i| i.clone())),
             "counters": engine.counters,
@@ -926,6 +1082,9 @@ mod camera {
             "{}",
             serde_json::to_string_pretty(&report).unwrap_or_default()
         );
+        // A forced restart that is under way ends first, and none begins from here on (the
+        // lock is kept until the process ends).
+        let _no_restart = restart_gate.lock().unwrap_or_else(|e| e.into_inner());
         audio::stop(backend.api());
         backend.stop();
         // Feeder threads still sit in poll on encoder descriptors that are gone; leave now.

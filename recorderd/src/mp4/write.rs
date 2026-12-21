@@ -316,62 +316,217 @@ pub struct TrackRun {
     pub data: Vec<u8>,
 }
 
-/// `moof` + `mdat` for the given tracks (one `traf` each, data in the same order).
-pub fn fragment(seq: u32, tracks: &[TrackRun]) -> Vec<u8> {
-    let build = |moof_len: u32| -> Vec<u8> {
-        let mut trafs: Vec<Vec<u8>> = Vec::new();
-        let mut data_off = moof_len + 8; // past the mdat header
-        for t in tracks {
-            let (tfhd, trun) = match &t.run {
-                Run::Samples(samples) => {
-                    let mut body = Vec::with_capacity(8 + samples.len() * 12);
-                    body.extend_from_slice(&be32(samples.len() as u32));
-                    body.extend_from_slice(&be32(data_off));
-                    for s in samples {
-                        body.extend_from_slice(&be32(s.duration));
-                        body.extend_from_slice(&be32(s.size));
-                        body.extend_from_slice(&be32(if s.sync {
-                            FLAGS_SYNC
-                        } else {
-                            FLAGS_NON_SYNC
-                        }));
-                    }
-                    (
-                        fbx(b"tfhd", 0, 0x02_0000, &[&be32(t.track_id)]),
-                        fbx(b"trun", 0, 0x00_0701, &[&body]),
-                    )
-                }
-                Run::Uniform { count, size } => (
-                    // default-base-is-moof | default duration | default size | default flags
-                    fbx(
-                        b"tfhd",
-                        0,
-                        0x02_0038,
-                        &[&be32(t.track_id), &be32(1), &be32(*size), &be32(FLAGS_SYNC)],
-                    ),
-                    fbx(b"trun", 0, 0x00_0001, &[&be32(*count), &be32(data_off)]),
-                ),
-            };
-            let tfdt = fbx(b"tfdt", 1, 0, &[&be64(t.base_decode_time)]);
-            trafs.push(bx(b"traf", &[&tfhd, &tfdt, &trun]));
-            data_off += t.data.len() as u32;
+/// One track's part of a fragment, its sample bytes still in the buffers they were collected
+/// in ([`fragment_parts`]).
+#[derive(Debug)]
+pub struct TrackParts {
+    /// Track id (1-based, as in the init segment).
+    pub track_id: u32,
+    /// Decode time of the first sample (`tfdt`).
+    pub base_decode_time: u64,
+    /// The samples.
+    pub run: Run,
+    /// The sample bytes, in order, in any number of buffers (one per video sample or audio
+    /// frame as the clip writer collects them).
+    pub data: Vec<Vec<u8>>,
+}
+
+/// The bytes of one fragment in file order, not joined into one buffer: the head (`moof` and
+/// the `mdat` header), then the sample buffers as they were collected. The card writer hands
+/// them to the kernel with `writev` and the hasher walks them, both through
+/// [`Parts::iter`], so the file and its hashes cannot disagree about the order.
+///
+/// Until S14 a fragment was one buffer, and every recorded byte was copied into it twice
+/// (each track's samples joined, then joined again behind the `moof`): two buffers of a
+/// fragment's size per stream and second, each above glibc's mmap threshold.
+pub struct Parts {
+    head: Vec<u8>,
+    samples: Vec<Vec<u8>>,
+    len: usize,
+}
+
+impl Parts {
+    /// `head`, then `samples` in order.
+    pub fn new(head: Vec<u8>, samples: Vec<Vec<u8>>) -> Self {
+        let len = head.len() + samples.iter().map(Vec::len).sum::<usize>();
+        Self { head, samples, len }
+    }
+
+    /// Bytes in all buffers together: the fragment's length in the file.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// True if there is no byte.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The buffers in file order. Empty ones are left out (a sample whose NAL units were all
+    /// dropped): a `writev` of nothing but empty buffers returns 0, which is otherwise the
+    /// sign of a card that takes no more.
+    pub fn iter(&self) -> impl Iterator<Item = &[u8]> + Clone {
+        std::iter::once(self.head.as_slice())
+            .chain(self.samples.iter().map(Vec::as_slice))
+            .filter(|b| !b.is_empty())
+    }
+
+    /// All of it in one new buffer (tests).
+    pub fn to_vec(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.len);
+        for b in self.iter() {
+            out.extend_from_slice(b);
         }
-        let mfhd = fbx(b"mfhd", 0, 0, &[&be32(seq)]);
-        let mut parts: Vec<&[u8]> = vec![&mfhd];
-        parts.extend(trafs.iter().map(Vec::as_slice));
-        bx(b"moof", &parts)
-    };
-    // The moof length does not depend on the offsets it contains.
-    let moof = build(build(0).len() as u32);
-    let data_len: usize = tracks.iter().map(|t| t.data.len()).sum();
-    let mut out = Vec::with_capacity(moof.len() + 8 + data_len);
-    out.extend_from_slice(&moof);
+        out
+    }
+}
+
+impl From<Vec<u8>> for Parts {
+    /// One buffer (an init segment).
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::new(bytes, Vec::new())
+    }
+}
+
+/// What a `moof` says of one track: a run without its bytes.
+#[derive(Clone, Copy)]
+struct RunHead<'a> {
+    track_id: u32,
+    base_decode_time: u64,
+    run: &'a Run,
+    data_len: usize,
+}
+
+/// Starts a box at the end of `out`; [`close`] fills in its size.
+fn open(out: &mut Vec<u8>, typ: &[u8; 4]) -> usize {
+    let at = out.len();
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(typ);
+    at
+}
+
+/// [`open`] for a full box (version and flags).
+fn open_full(out: &mut Vec<u8>, typ: &[u8; 4], version: u8, flags: u32) -> usize {
+    let at = open(out, typ);
+    out.extend_from_slice(&be32((u32::from(version) << 24) | (flags & 0x00ff_ffff)));
+    at
+}
+
+/// Ends the box that starts at `at`: everything since then is in it.
+fn close(out: &mut [u8], at: usize) {
+    let n = be32((out.len() - at) as u32);
+    out[at..at + 4].copy_from_slice(&n);
+}
+
+/// The head of a fragment: its `moof` (one `traf` per track) and the header of the `mdat`
+/// that holds the tracks' bytes in the same order. Written once, into one buffer with room
+/// for `extra` more bytes: the box sizes and the `trun` data offsets, which need the `moof`'s
+/// length, are filled in once it is known.
+fn head<'a>(seq: u32, tracks: impl Iterator<Item = RunHead<'a>> + Clone, extra: usize) -> Vec<u8> {
+    // At most: moof 8, mfhd 16, the mdat header 8; per track traf 8, tfhd 28, tfdt 20,
+    // trun 20 and 12 a sample.
+    let cap = 32
+        + tracks
+            .clone()
+            .map(|t| match t.run {
+                Run::Samples(s) => 76 + 12 * s.len(),
+                Run::Uniform { .. } => 76,
+            })
+            .sum::<usize>();
+    let mut out = Vec::with_capacity(cap + extra);
+    // Where each `trun` has its data offset, and how far into the `mdat` its bytes start.
+    let mut offsets: Vec<(usize, usize)> = Vec::new();
+    let mut data_len = 0usize;
+    let moof = open(&mut out, b"moof");
+    let mfhd = open_full(&mut out, b"mfhd", 0, 0);
+    out.extend_from_slice(&be32(seq));
+    close(&mut out, mfhd);
+    for t in tracks {
+        let traf = open(&mut out, b"traf");
+        match t.run {
+            Run::Samples(_) => {
+                // default-base-is-moof
+                let tfhd = open_full(&mut out, b"tfhd", 0, 0x02_0000);
+                out.extend_from_slice(&be32(t.track_id));
+                close(&mut out, tfhd);
+            }
+            Run::Uniform { size, .. } => {
+                // default-base-is-moof | default duration | default size | default flags
+                let tfhd = open_full(&mut out, b"tfhd", 0, 0x02_0038);
+                for v in [t.track_id, 1, *size, FLAGS_SYNC] {
+                    out.extend_from_slice(&be32(v));
+                }
+                close(&mut out, tfhd);
+            }
+        }
+        let tfdt = open_full(&mut out, b"tfdt", 1, 0);
+        out.extend_from_slice(&be64(t.base_decode_time));
+        close(&mut out, tfdt);
+        let (flags, count) = match t.run {
+            // data offset | duration, size and flags per sample
+            Run::Samples(samples) => (0x00_0701, samples.len() as u32),
+            // data offset
+            Run::Uniform { count, .. } => (0x00_0001, *count),
+        };
+        let trun = open_full(&mut out, b"trun", 0, flags);
+        out.extend_from_slice(&be32(count));
+        offsets.push((out.len(), data_len));
+        out.extend_from_slice(&[0; 4]);
+        if let Run::Samples(samples) = t.run {
+            for s in samples {
+                out.extend_from_slice(&be32(s.duration));
+                out.extend_from_slice(&be32(s.size));
+                out.extend_from_slice(&be32(if s.sync { FLAGS_SYNC } else { FLAGS_NON_SYNC }));
+            }
+        }
+        close(&mut out, trun);
+        close(&mut out, traf);
+        data_len += t.data_len;
+    }
+    close(&mut out, moof);
+    // A track's bytes start past the moof, the mdat header and the tracks before it.
+    let data = out.len() + 8;
+    for (at, before) in offsets {
+        out[at..at + 4].copy_from_slice(&be32((data + before) as u32));
+    }
     out.extend_from_slice(&be32((8 + data_len) as u32));
     out.extend_from_slice(b"mdat");
+    out
+}
+
+/// `moof` + `mdat` for the given tracks (one `traf` each, data in the same order), in one
+/// buffer. Live view builds a viewer's fragments with it, one access unit each; clips are
+/// written from [`fragment_parts`].
+pub fn fragment(seq: u32, tracks: &[TrackRun]) -> Vec<u8> {
+    let data_len: usize = tracks.iter().map(|t| t.data.len()).sum();
+    let runs = tracks.iter().map(|t| RunHead {
+        track_id: t.track_id,
+        base_decode_time: t.base_decode_time,
+        run: &t.run,
+        data_len: t.data.len(),
+    });
+    let mut out = head(seq, runs, data_len);
     for t in tracks {
         out.extend_from_slice(&t.data);
     }
     out
+}
+
+/// [`fragment`] without copying a sample: the same bytes as [`Parts`], the head built here
+/// and every buffer of `tracks` moved behind it in order.
+pub fn fragment_parts(seq: u32, tracks: Vec<TrackParts>) -> Parts {
+    let runs = tracks.iter().map(|t| RunHead {
+        track_id: t.track_id,
+        base_decode_time: t.base_decode_time,
+        run: &t.run,
+        data_len: t.data.iter().map(Vec::len).sum(),
+    });
+    let head = head(seq, runs, 0);
+    let mut samples = Vec::with_capacity(tracks.iter().map(|t| t.data.len()).sum());
+    for t in tracks {
+        samples.extend(t.data);
+    }
+    Parts::new(head, samples)
 }
 
 /// Converts one Annex-B access unit into an MP4 sample (4-byte lengths). AUDs are dropped;

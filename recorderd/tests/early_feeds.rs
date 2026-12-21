@@ -54,6 +54,7 @@ fn media_waits_in_the_queue_until_the_engine_runs() {
         })],
         None,
         &tx,
+        None,
     );
     let t0 = Instant::now();
     while !done.load(Ordering::SeqCst) {

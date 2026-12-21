@@ -8,5 +8,10 @@
 # Lab rule (docs/CAMERA-ISSUES.md R12): the card holds the owner's footage, so recorderd
 # records under /mnt/mmc/dtt-test/, never the card root, until the owner says otherwise. A
 # recorderd before the R12 fix deleted 566 of cardv's clips from the card root.
+#
+# --lab-card-stall on: this recorder's card writer stalls when a bench script asks it to over
+# the socket (`lab_card_stall`, recorderd/README.md "Card stall on request"), so a run can
+# measure how long a card stall is ridden through. Only here: the recorder of every other
+# image refuses the request. A recorderd from before the option ignores it.
 SD=/mnt/mmc/dtt-test/lab-recorder
-exec /bin/sh /usr/sbin/dtt-recorderd --card-bin /mnt/mmc/dtt-lab/recorderd --sd "$SD"
+exec /bin/sh /usr/sbin/dtt-recorderd --card-bin /mnt/mmc/dtt-lab/recorderd --sd "$SD" --lab-card-stall on

@@ -1,5 +1,6 @@
 //! Dropping access units without breaking reference chains, and the counters that make drops
-//! and stalls visible (status `pipeline`, the "dropped …" log line).
+//! and stalls visible (status `pipeline`, the "dropped …" log line). Where every access unit
+//! went, drops included, is the frame ledger's ([`crate::ledger`]).
 //!
 //! Media can be dropped at two places, both GOP-aligned by [`GopGate`]:
 //! - **queue**: a feed thread finds the engine queue over its byte budget or full
@@ -85,9 +86,62 @@ pub fn slot(s: StreamId) -> usize {
     }
 }
 
+/// The video streams in slot order.
+pub const VIDEO_STREAMS: [StreamId; AUDIO_SLOT] = [
+    StreamId::FRONT_MAIN,
+    StreamId::FRONT_LOW,
+    StreamId::REAR_MAIN,
+    StreamId::REAR_LOW,
+];
+
 /// Name of a counter slot as logs and status use it.
 pub fn slot_name(i: usize) -> &'static str {
     ["front-main", "front-low", "rear-main", "rear-low", "audio"][i.min(SLOTS - 1)]
+}
+
+/// Feed slots: the counter slots, then the feeds that are not media (GPS, G-sensor, PMU).
+/// Every feed thread has one; its source's errors are counted under it
+/// ([`crate::ledger::feed_failures`]).
+pub const FEED_SLOTS: usize = SLOTS + 3;
+/// Feed slot of the GPS feed.
+pub const GPS_SLOT: usize = SLOTS;
+/// Feed slot of the G-sensor feed.
+pub const MOTION_SLOT: usize = SLOTS + 1;
+/// Feed slot of the PMU feed.
+pub const PMU_SLOT: usize = SLOTS + 2;
+
+/// Name of a feed slot as logs and status use it: a counter slot's ([`slot_name`]), then
+/// `gps`, `motion` and `pmu`.
+pub fn feed_slot_name(i: usize) -> &'static str {
+    if i < SLOTS {
+        slot_name(i)
+    } else {
+        ["gps", "motion", "pmu"][(i - SLOTS).min(FEED_SLOTS - SLOTS - 1)]
+    }
+}
+
+/// Most characters of a source's error text a feed passes on.
+pub const FEED_ERROR_CHARS: usize = 120;
+
+/// The feed-error part of the pipeline report:
+/// `feed errors: 3 rear-main (MI_VENC_GetStream failed: 0xa0022008), 1 gps`; `None` when no
+/// feed met a failure. `delta`: the failures of the period per feed slot; `last`: the newest
+/// error text the engine has from each feed (a failed release has none: the feed got its
+/// access unit).
+pub fn feed_errors_text(
+    delta: &[u64; FEED_SLOTS],
+    last: &[Option<String>; FEED_SLOTS],
+) -> Option<String> {
+    let parts: Vec<String> = delta
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| **n > 0)
+        .map(|(i, n)| match &last[i] {
+            Some(e) => format!("{n} {} ({e})", feed_slot_name(i)),
+            None => format!("{n} {}", feed_slot_name(i)),
+        })
+        .collect();
+    (!parts.is_empty()).then(|| format!("feed errors: {}", parts.join(", ")))
 }
 
 /// Dropped access units and GOPs per slot.
@@ -154,6 +208,78 @@ impl Slowest {
     /// JSON for status.
     pub fn json(&self) -> Value {
         json!({"ms": (self.ms * 10.0).round() / 10.0, "in": self.what})
+    }
+}
+
+/// What the plan allows one step of the engine, milliseconds ([`StepTimes::over_20_ms`]).
+pub const STEP_BUDGET_MS: f64 = 20.0;
+
+/// One named step of the engine: how often it ran and how long it took.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StepTimes {
+    /// Times it ran.
+    pub n: u64,
+    /// All of them together, milliseconds.
+    pub total_ms: f64,
+    /// The longest, milliseconds.
+    pub max_ms: f64,
+    /// How many took 5 ms or more.
+    pub over_5_ms: u64,
+    /// How many took [`STEP_BUDGET_MS`] or more.
+    pub over_20_ms: u64,
+}
+
+/// The engine's named steps since the start (`pipeline.engine.steps`, with the detail).
+/// [`Slowest`] names one step, the one in the slowest input; this keeps every step's own
+/// longest run, so a step can be held to a budget whatever else took longer.
+#[derive(Debug, Default)]
+pub struct Steps(Vec<(&'static str, StepTimes)>);
+
+impl Steps {
+    /// One run of the step `name`. There are about ten names, so the list is searched.
+    pub fn note(&mut self, name: &'static str, ms: f64) {
+        let i = match self.0.iter().position(|(n, _)| *n == name) {
+            Some(i) => i,
+            None => {
+                self.0.push((name, StepTimes::default()));
+                self.0.len() - 1
+            }
+        };
+        let s = &mut self.0[i].1;
+        s.n += 1;
+        s.total_ms += ms;
+        s.max_ms = s.max_ms.max(ms);
+        s.over_5_ms += u64::from(ms >= 5.0);
+        s.over_20_ms += u64::from(ms >= STEP_BUDGET_MS);
+    }
+
+    /// A step's times (all zero if it never ran).
+    pub fn get(&self, name: &str) -> StepTimes {
+        self.0
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or_else(StepTimes::default, |(_, s)| *s)
+    }
+
+    /// JSON for status: per step `n`, `mean_ms`, `max_ms`, `over_5_ms` and `over_20_ms`
+    /// (a space in a step's name is `_` here).
+    pub fn json(&self) -> Value {
+        let round = |ms: f64| (ms * 1000.0).round() / 1000.0;
+        let steps: serde_json::Map<String, Value> = self
+            .0
+            .iter()
+            .map(|(name, s)| {
+                let v = json!({
+                    "n": s.n,
+                    "mean_ms": round(s.total_ms / s.n.max(1) as f64),
+                    "max_ms": round(s.max_ms),
+                    "over_5_ms": s.over_5_ms,
+                    "over_20_ms": s.over_20_ms,
+                });
+                (name.replace(' ', "_"), v)
+            })
+            .collect();
+        Value::Object(steps)
     }
 }
 
@@ -259,6 +385,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_step_keeps_its_own_times() {
+        let mut s = Steps::default();
+        for ms in [0.2, 4.999, 5.0, 31.5] {
+            s.note("fragment", ms);
+        }
+        s.note("activity log", 20.0);
+        let f = s.get("fragment");
+        assert_eq!((f.n, f.max_ms, f.over_5_ms, f.over_20_ms), (4, 31.5, 2, 1));
+        assert!((f.total_ms - 41.699).abs() < 1e-9);
+        assert_eq!(s.get("cut"), StepTimes::default());
+        let j = s.json();
+        assert_eq!(
+            j["fragment"],
+            json!({"n": 4, "mean_ms": 10.425, "max_ms": 31.5, "over_5_ms": 2, "over_20_ms": 1})
+        );
+        assert_eq!(j["activity_log"]["over_20_ms"], 1);
+        assert_eq!(j.as_object().unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_gop_is_kept_as_a_prefix() {
         let mut g = GopGate::default();
         // GOP 1: key + 2 kept, then no room: the rest of the GOP goes even with room again.
@@ -277,6 +423,47 @@ mod tests {
         // The next key frame with room starts again.
         assert_eq!(g.admit(true, true), Verdict::Keep);
         assert_eq!(g.admit(false, true), Verdict::Keep);
+    }
+
+    #[test]
+    fn video_streams_are_in_slot_order() {
+        for (i, s) in VIDEO_STREAMS.iter().enumerate() {
+            assert_eq!(slot(*s), i);
+            assert_eq!(slot_name(i), s.name());
+        }
+    }
+
+    #[test]
+    fn feed_slots_have_names_and_their_errors_a_report() {
+        let names: Vec<&str> = (0..FEED_SLOTS).map(feed_slot_name).collect();
+        assert_eq!(
+            names,
+            [
+                "front-main",
+                "front-low",
+                "rear-main",
+                "rear-low",
+                "audio",
+                "gps",
+                "motion",
+                "pmu"
+            ]
+        );
+        assert_eq!(feed_slot_name(GPS_SLOT), "gps");
+        assert_eq!(feed_slot_name(MOTION_SLOT), "motion");
+        assert_eq!(feed_slot_name(PMU_SLOT), "pmu");
+        let mut delta = [0; FEED_SLOTS];
+        let mut last: [Option<String>; FEED_SLOTS] = Default::default();
+        assert!(feed_errors_text(&delta, &last).is_none());
+        // A text without a failure in the period says nothing.
+        last[2] = Some("MI_VENC_GetStream failed: 0xa0022008".into());
+        assert!(feed_errors_text(&delta, &last).is_none());
+        delta[2] = 3;
+        delta[GPS_SLOT] = 1;
+        assert_eq!(
+            feed_errors_text(&delta, &last).unwrap(),
+            "feed errors: 3 rear-main (MI_VENC_GetStream failed: 0xa0022008), 1 gps"
+        );
     }
 
     #[test]

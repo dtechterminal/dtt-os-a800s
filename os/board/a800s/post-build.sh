@@ -176,6 +176,21 @@ if [ $LAB = 0 ]; then
 		fail "recorderd replaces cardv in an image that is not a lab image"
 	fi
 fi
+# The card stall on request (recorderd --lab-card-stall) is for bench runs. Two things ask
+# for it, both in lab images only: the lab launcher (dtt-lab-recorderd, removed above from
+# every other image) and `lab_card_stall=on` in /data/recorder, which dtt-recorderd obeys
+# only next to /usr/sbin/dtt-debug-lab (removed in 1b from every other image). No service
+# may ask: a client of the shipped recorder's socket could then hold its card writer.
+if grep -q -- '--lab-card-stall' "$TARGET_DIR"/etc/dtt/services*.toml; then
+	fail "a service asks recorderd for --lab-card-stall (bench runs only)"
+fi
+# The same for restarts of a camera's chain on a schedule (recorderd --lab-restart-front,
+# --lab-restart-rear): each one stops that camera's recording for about a second. Only
+# `lab_restart_front=` and `lab_restart_rear=` in /data/recorder ask, and dtt-recorderd obeys
+# them only next to /usr/sbin/dtt-debug-lab.
+if grep -q -- '--lab-restart' "$TARGET_DIR"/etc/dtt/services*.toml; then
+	fail "a service asks recorderd for --lab-restart-front or --lab-restart-rear (bench runs only)"
+fi
 
 # 4c. The recorder switch (os/README.md "Recorder switch"; supervisor/README.md): the services
 #     file /data/recorder can select, made from the final services.toml (lab services included)

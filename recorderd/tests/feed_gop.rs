@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use recorderd::engine::Input;
 use recorderd::hal::{AccessUnit, StreamId, StreamInfo, VideoSource};
+use recorderd::ledger::{FEEDS, FeedState, Row, Skip};
 use recorderd::pipeline::{QUEUE_DROPS, slot};
 use recorderd::runner::{DROPPED, QUEUED_BYTES, dequeued, queue, start_media_feeds};
 
@@ -73,6 +74,7 @@ fn a_stalled_engine_makes_the_feeds_drop_whole_gops_low_resolution_first() {
         ],
         None,
         &tx,
+        None,
     );
     drop(tx);
     // An engine that stalls 250 ms out of every 300 ms.
@@ -121,7 +123,45 @@ fn a_stalled_engine_makes_the_feeds_drop_whole_gops_low_resolution_first() {
         let (aus, gops) = drops[slot(*stream)];
         assert_eq!(aus, FRAMES - g.len() as u64, "{}", stream.name());
         assert!(gops > 0, "{}", stream.name());
+
+        // The frame ledger's side of the same thing: the feed counted every frame it took,
+        // and what it took is what the engine got plus what the queue's gate dropped.
+        let feed = FEEDS[slot(*stream)].snapshot();
+        assert_eq!(feed.state, FeedState::Ended, "{}", stream.name());
+        assert_eq!(feed.fed, FRAMES, "{}", stream.name());
+        assert_eq!(feed.unrecorded, 0, "{}", stream.name());
+        let mut skipped = [0; Skip::N];
+        skipped[Skip::NotRecording as usize] = g.len() as u64;
+        let row = Row {
+            fed: feed.fed,
+            queue_drops: aus,
+            unrecorded: feed.unrecorded,
+            received: g.len() as u64,
+            skipped,
+            ..Row::default()
+        };
+        assert_eq!(row.in_flight(), 0, "{}: {row:?}", stream.name());
+        assert_eq!(row.unaccounted(), 0, "{}: {row:?}", stream.name());
+        assert_eq!(row.dropped(), aus, "{}: {row:?}", stream.name());
+        assert_eq!(row.json(false)["dropped"], aus, "{}", stream.name());
+        assert_eq!(
+            row.json(true)["dropped_by"]["queue"],
+            aus,
+            "{}",
+            stream.name()
+        );
+        // The source skipped nothing: its presentation times step evenly, whatever the queue
+        // dropped after the feed. It gives no frame numbers and no clock to compare with.
+        assert_eq!(feed.pts.steps, FRAMES - 1, "{}", stream.name());
+        assert_eq!((feed.pts.gaps, feed.pts.missing), (0, 0), "{feed:?}");
+        assert_eq!(feed.encoder_missing(), 0, "{feed:?}");
+        assert_eq!(feed.seq_known, None, "{feed:?}");
+        assert_eq!(feed.capture.n, 0, "{feed:?}");
     }
+    // Slots no feed was started for stay out of status.
+    let feeds = recorderd::ledger::feeds_json();
+    let names: Vec<&String> = feeds.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["front_low", "front_main"], "{feeds}");
     let (main, low) = (
         drops[slot(StreamId::FRONT_MAIN)],
         drops[slot(StreamId::FRONT_LOW)],

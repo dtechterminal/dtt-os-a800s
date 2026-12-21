@@ -4,18 +4,25 @@
 //! repaired by the recovery pass to the last complete fragment, parses cleanly and plays
 //! (ffprobe decodes every kept frame without an error). Then the same through the engine: a
 //! protected clip cut mid-fragment gets its Incident manifest completed and signed at boot.
+//!
+//! Since the hasher and the card writer share the Incident journal (restructure S04): an
+//! Event clip is cut at every step of the card writer, with what a cut keeps for certain (the
+//! synced bytes) and with a torn tail, and at each step every journal line must name bytes
+//! that were synced before it; the next start completes and signs the manifest every time.
+//! And a journal that is lines short because the hasher was behind is completed the same way.
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use common::{probe, tempdir};
 use recorderd::clip::{ClipWriter, FsyncPolicy, WriterConfig, key_params};
 use recorderd::hal::sim::{
     AdtsAudioSource, FileVideoSource, PcmAudioSource, make_aac, make_h265, make_pcm,
 };
-use recorderd::hal::{AudioSource, StreamId, VideoSource};
+use recorderd::hal::{AudioSource, CardStep, StreamId, VideoSource};
 use recorderd::mp4::parse::{Layout, scan_bytes};
 use recorderd::mp4::write::HevcEntry;
 use recorderd::recovery::{FileOutcome, recover_file};
@@ -361,5 +368,381 @@ fn engine_power_cut_mid_event_clip() {
             .unwrap()
             .ok()
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One clip as the card writer's steps describe it.
+#[derive(Default, Clone)]
+struct ClipState {
+    /// Its media path once it has a journal (the Event name, after a protect's rename).
+    media: Option<PathBuf>,
+    journal: Option<PathBuf>,
+    /// Bytes written, and of those the bytes a power cut keeps for certain.
+    written: u64,
+    synced: u64,
+}
+
+/// What would be on the card for one hashed clip if power went right after a step.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CutPoint {
+    media: PathBuf,
+    synced: u64,
+    written: u64,
+    journal: Vec<u8>,
+}
+
+/// Follows the card writer step by step (`SimStorage::on_step`).
+#[derive(Default)]
+struct CardModel {
+    clips: HashMap<u64, ClipState>,
+    cuts: Vec<CutPoint>,
+    /// Journal lines that named bytes not synced when they were appended.
+    unsynced_lines: Vec<String>,
+    /// Journal appends, and the most lines one of them carried.
+    appends: u64,
+    most_lines: usize,
+}
+
+impl CardModel {
+    fn step(&mut self, step: &CardStep<'_>) {
+        let touched = match step {
+            CardStep::Created { clip, len, .. } => {
+                let c = self.clips.entry(*clip).or_default();
+                (c.written, c.synced) = (*len, *len);
+                Some(*clip)
+            }
+            CardStep::Written { clip, len } => {
+                self.clips.entry(*clip).or_default().written = *len;
+                Some(*clip)
+            }
+            CardStep::Synced { clip, len } => {
+                self.clips.entry(*clip).or_default().synced = *len;
+                Some(*clip)
+            }
+            CardStep::Closed { clip } => Some(*clip),
+            CardStep::JournalCreated {
+                journal,
+                media,
+                clip,
+            } => {
+                if let Some(id) = clip {
+                    let c = self.clips.entry(*id).or_default();
+                    c.media = Some(media.to_path_buf());
+                    c.journal = Some(journal.to_path_buf());
+                }
+                *clip
+            }
+            CardStep::JournalLines {
+                journal,
+                media,
+                clip,
+                lines,
+            } => {
+                // The rule itself, at the moment of the append: every line names bytes that
+                // were synced before. Of a closed file all bytes are.
+                let synced = match clip {
+                    Some(id) => self.clips.get(id).map_or(0, |c| c.synced),
+                    None => std::fs::metadata(media).map_or(0, |m| m.len()),
+                };
+                let text = String::from_utf8_lossy(lines);
+                self.appends += 1;
+                self.most_lines = self.most_lines.max(text.lines().count());
+                for l in text.lines() {
+                    let v: serde_json::Value = serde_json::from_str(l).expect("a journal line");
+                    let end = v["offset"].as_u64().unwrap() + v["length"].as_u64().unwrap();
+                    if end > synced {
+                        self.unsynced_lines.push(format!(
+                            "{}: bytes to {end}, synced {synced}",
+                            journal.display()
+                        ));
+                    }
+                }
+                *clip
+            }
+        };
+        // The card after this step, for a clip that is being hashed.
+        let Some(c) = touched.and_then(|id| self.clips.get(&id)) else {
+            return;
+        };
+        if let (Some(media), Some(journal)) = (&c.media, &c.journal)
+            && let Ok(bytes) = std::fs::read(journal)
+        {
+            self.cuts.push(CutPoint {
+                media: media.clone(),
+                synced: c.synced,
+                written: c.written,
+                journal: bytes,
+            });
+        }
+    }
+}
+
+/// The next start on a card that holds one Event clip of `media` bytes and its journal:
+/// recovery, then the pending manifest. Returns the clip as recovery left it and the manifest.
+fn next_start(
+    dir: &Path,
+    name: &str,
+    media: &[u8],
+    journal: &[u8],
+    key: &dtt_core::incident::DeviceKey,
+) -> (Vec<u8>, serde_json::Value) {
+    let _ = std::fs::remove_dir_all(dir);
+    let clip = dir.join("Event/Front").join(name);
+    let partial = dir
+        .join("Event/.h_Front")
+        .join(format!("{name}.manifest.partial"));
+    for p in [&clip, &partial] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    }
+    std::fs::write(&clip, media).unwrap();
+    std::fs::write(&partial, journal).unwrap();
+    recover_file(&clip).unwrap();
+    let clock = common::Wall(std::time::Instant::now());
+    let done = recorderd::incident::complete_pending(dir, key, &clock).unwrap();
+    assert_eq!(done, vec![format!("Event/Front/{name}")]);
+    assert!(!partial.exists(), "journal consumed");
+    let mj = std::fs::read(partial.with_extension("json")).unwrap();
+    let sig = std::fs::read(partial.with_extension("sig")).unwrap();
+    let after = std::fs::read(&clip).unwrap();
+    let v = dtt_core::incident::verify(&mj, &sig, &key.public_key(), &after);
+    assert!(v.is_valid(), "{v:?}");
+    (after, serde_json::from_slice(&mj).unwrap())
+}
+
+/// Runs the simulation with an impact, following the card writer, then cuts the power after
+/// every step that touched the front Event clip `name`: once with exactly the synced bytes,
+/// once with half of what was written since (a torn fragment), and once with the journal's
+/// last line torn. Each time the next start must end with a valid, signed manifest that kept
+/// the journal's hashes. A protected clip is synced every `sync_every` fragments. Returns the
+/// model and the number of cuts tried.
+fn cut_at_every_step(
+    tag: &str,
+    impact_us: u64,
+    end_us: u64,
+    name: &str,
+    sync_every: u32,
+) -> (CardModel, usize) {
+    use recorderd::runner::{SimOptions, run_merged};
+    let dir = tempdir(tag);
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(end_us / 1_000_000 + 5);
+    spec.impacts = vec![(impact_us, 3.0)];
+    spec.fsync.protected_every = sync_every;
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let model = Arc::new(Mutex::new(CardModel::default()));
+    let m = model.clone();
+    *env.storage.on_step.lock().unwrap() = Some(Box::new(move |s| m.lock().unwrap().step(s)));
+    let mut engine = env.engine;
+    let (_tx, rx) = recorderd::runner::queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            end_us: Some(end_us),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    engine.hasher_barrier();
+    drop(engine); // power cut: the clip is still open
+    *env.storage.on_step.lock().unwrap() = None;
+    let model = std::mem::take(&mut *model.lock().unwrap());
+    let key = recorderd::identity::load_or_create(&data)
+        .unwrap()
+        .device_key;
+
+    let media = sd.join("Event/Front").join(name);
+    let full = std::fs::read(&media).unwrap();
+    let cuts: BTreeSet<(u64, u64, Vec<u8>)> = model
+        .cuts
+        .iter()
+        .filter(|c| c.media == media)
+        .map(|c| (c.synced, c.written, c.journal.clone()))
+        .collect();
+    let scratch = dir.join("cut");
+    let mut tried = 0;
+    for (synced, written, journal) in &cuts {
+        // At every step: no line of the journal names bytes a cut would lose.
+        let text = String::from_utf8_lossy(journal);
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .skip(1)
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        for l in &lines {
+            let end = l["offset"].as_u64().unwrap() + l["length"].as_u64().unwrap();
+            assert!(end <= *synced, "a line to {end} with {synced} bytes synced");
+        }
+        let mut variants = vec![(*synced, journal.clone())];
+        if written > synced {
+            variants.push(((synced + written) / 2, journal.clone()));
+        }
+        if !lines.is_empty() {
+            variants.push((*synced, journal[..journal.len() - 9].to_vec()));
+        }
+        for (len, journal) in variants {
+            let (after, manifest) =
+                next_start(&scratch, name, &full[..len as usize], &journal, &key);
+            tried += 1;
+            assert!(
+                after.len() as u64 >= *synced,
+                "recovery kept the synced bytes"
+            );
+            assert_eq!(&after[..], &full[..after.len()], "recovery only truncates");
+            // What the journal had is in the manifest as it was recorded; the rest was
+            // hashed at this start.
+            let whole = String::from_utf8_lossy(&journal);
+            let kept: Vec<serde_json::Value> = whole
+                .lines()
+                .skip(1)
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect();
+            let fragments = manifest["fragments"].as_array().unwrap();
+            for k in &kept {
+                let f = fragments
+                    .iter()
+                    .find(|f| f["offset"] == k["offset"])
+                    .expect("the journal's fragment");
+                for field in ["length", "sha256", "hashed", "at"] {
+                    assert_eq!(
+                        f[field], k[field],
+                        "{field} of the fragment at {}",
+                        k["offset"]
+                    );
+                }
+            }
+            assert!(fragments.len() >= kept.len());
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    (model, tried)
+}
+
+/// An Event clip protected mid-way (the impact comes 12 s into it), cut at every step of the
+/// card writer until 25 s.
+#[test]
+fn event_clip_protected_mid_way_is_cut_at_every_step() {
+    let (model, tried) = cut_at_every_step(
+        "cut-steps-mid",
+        12_000_000,
+        25_500_000,
+        "EV20261218-090000-000001F.mp4",
+        1,
+    );
+    assert_eq!(model.unsynced_lines, Vec::<String>::new());
+    assert!(tried >= 40, "{tried} cuts");
+    // The lines of the fragments written before the impact went to the card together: one
+    // append, one sync, for several lines.
+    assert!(model.most_lines >= 2, "{} appends", model.appends);
+}
+
+/// An Event clip protected from its first byte (the impact comes 5 s before it starts), cut
+/// at every step from its create on.
+#[test]
+fn event_clip_protected_from_its_start_is_cut_at_every_step() {
+    let (model, tried) = cut_at_every_step(
+        "cut-steps-start",
+        55_000_000,
+        68_500_000,
+        "EV20261218-090100-000002F.mp4",
+        1,
+    );
+    assert_eq!(model.unsynced_lines, Vec::<String>::new());
+    assert!(tried >= 20, "{tried} cuts");
+}
+
+/// The same with the Event clip synced only every third fragment: the hasher has a fragment's
+/// hash before its bytes are synced, and the line waits for the sync. At no step does the
+/// journal name bytes a cut would lose, and a cut that tears up to two unsynced fragments
+/// still ends with a valid manifest.
+#[test]
+fn journal_lines_wait_for_the_sync_of_a_clip_synced_every_third_fragment() {
+    let (model, tried) = cut_at_every_step(
+        "cut-steps-sync3",
+        55_000_000,
+        72_500_000,
+        "EV20261218-090100-000002F.mp4",
+        3,
+    );
+    assert_eq!(model.unsynced_lines, Vec::<String>::new());
+    assert!(tried >= 20, "{tried} cuts");
+    // Three fragments' lines behind one sync.
+    assert!(model.most_lines >= 3, "{} appends", model.appends);
+}
+
+/// The hasher far behind when power goes: the journal is many lines short of the fragments on
+/// the card. The next start hashes those from the card (`catch_up`), keeps what the journal
+/// had, and signs a manifest dtt-core's verifier accepts.
+#[test]
+fn a_journal_lines_short_is_completed_at_the_next_start() {
+    use recorderd::runner::{SimOptions, run_merged};
+    let dir = tempdir("cut-short-journal");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let mut spec = common::spec(45);
+    spec.impacts = vec![(5_000_000, 3.0)];
+    // A hasher that gets through about a tenth of the run before the cut.
+    spec.hasher.slow_bytes_per_s = Some(256 << 10);
+    let env = recorderd::simulation::build(&spec, &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let (_tx, rx) = recorderd::runner::queue();
+    run_merged(
+        &mut engine,
+        &env.clock,
+        env.sources,
+        &rx,
+        SimOptions {
+            end_us: Some(40_500_000),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // The card has everything queued for it; the hasher is not waited for.
+    engine.writer_barrier();
+    let key = engine.device_public_key();
+    drop(engine); // power cut
+
+    let name = "EV20261218-090000-000001F.mp4";
+    let front = sd.join("Event/Front").join(name);
+    let journal = sd
+        .join("Event/.h_Front")
+        .join(format!("{name}.manifest.partial"));
+    let (_, lines) = recorderd::incident::read_journal(&journal).unwrap();
+    let on_card = scan_bytes(&std::fs::read(&front).unwrap()).fragments.len() + 1;
+    assert!(on_card >= 40, "{on_card} fragments on the card");
+    assert!(
+        lines.len() + 10 <= on_card,
+        "the journal is not short: {} lines for {on_card} fragments",
+        lines.len()
+    );
+
+    // Next boot.
+    let env2 = recorderd::simulation::build(&common::spec(1), &sd, &data).unwrap();
+    drop(env2);
+    assert!(!journal.exists(), "journal consumed");
+    let mj = std::fs::read(journal.with_extension("json")).unwrap();
+    let sig = std::fs::read(journal.with_extension("sig")).unwrap();
+    let after = std::fs::read(&front).unwrap();
+    let v = dtt_core::incident::verify(&mj, &sig, &key, &after);
+    assert!(v.is_valid(), "{v:?}");
+    let m: serde_json::Value = serde_json::from_slice(&mj).unwrap();
+    let fragments = m["fragments"].as_array().unwrap();
+    assert_eq!(fragments.len(), on_card);
+    // The journal's hashes are kept as recorded; the others were made at this start.
+    for l in &lines {
+        let f = fragments
+            .iter()
+            .find(|f| f["offset"] == l.offset)
+            .expect("the journal's fragment");
+        assert_eq!(f["sha256"], l.sha256);
+        assert_eq!(f["hashed"], l.hashed);
+        assert_eq!(f["at"], l.at);
+    }
+    let caught_up = fragments
+        .iter()
+        .filter(|f| f["hashed"] == "catch_up")
+        .count();
+    assert!(caught_up >= on_card - lines.len(), "{caught_up} catch_up");
     let _ = std::fs::remove_dir_all(&dir);
 }

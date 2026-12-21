@@ -8,7 +8,8 @@
 //! - `system.json`: uptime, load, memory, temperatures, the SD card (mount, size, free, the
 //!   card's name, maker and date; never its serial or CID), the supervisor's service table
 //!   (states, restarts, failures: the recent faults).
-//! - `recorderd.json` (recorderd boots), `netd.json` (without passphrases), `settings.json`
+//! - `recorderd.json` (recorderd boots: its status with the pipeline's instruments, asked for
+//!   with `detail`), `netd.json` (without passphrases), `settings.json`
 //!   (only enumerated, boolean and numeric values), `events.json` (the last 100 history items),
 //!   `activity.jsonl` (the last 200 entries of `/data/activity.jsonl`).
 //! - `logs/current.log`, and `logs/<store>/boot-NNNNN.log` for the newest previous boots
@@ -174,7 +175,8 @@ pub fn build(s: &AppState, boots: usize) -> (String, Vec<u8>) {
         put_json(
             &mut files,
             "recorderd.json",
-            recorder::status(r).unwrap_or_else(|| json!({"error": "recorderd did not answer"})),
+            recorder::status_detail(r)
+                .unwrap_or_else(|| json!({"error": "recorderd did not answer"})),
         );
     }
     if let Some(n) = netd {

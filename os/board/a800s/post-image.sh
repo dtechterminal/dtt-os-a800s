@@ -1,7 +1,8 @@
 #!/bin/sh
 # Buildroot post-image script (os/README.md "Flash layout"). $1 = images dir.
 # Makes slot.img (the initramfs padded to whole NAND pages) and checks it
-# against the slot budget.
+# against the slot budget, the bootcmd read and its kind's recorded size
+# (slot-size-gate).
 set -eu
 IMAGES=$1
 PAGE=2048
@@ -52,3 +53,8 @@ unpacked=$(gzip -dc "$cpio_gz" | wc -c)
 	echo "post-image: slot.img is $padded bytes, $(( (padded - BOOT_READ) / 1024 )) KiB over the bootcmd read of $BOOT_READ bytes: U-Boot would load a truncated initramfs" >&2
 	exit 1
 }
+# The reserve under that read, and growth over the recorded size of this kind of image
+# (normal, debug, lab, ...): slot-size-gate has the rules. A build that fails here leaves
+# os/out as it was (docker/inside.sh copies the images out only after this).
+gate=$(sh "$(dirname "$0")/slot-size-gate" "$padded" "$BOOT_READ") || exit 1
+echo "$gate" | tee -a "$IMAGES/sizes.txt"

@@ -308,6 +308,12 @@ pub fn rc_of(r: &Rate) -> VencRc {
     }
 }
 
+/// The stream buffer (ring) an H.265 channel of `w`×`h` is created with: what the feed's ring
+/// high-water mark is measured against ([`crate::hal::RingStat::capacity_bytes`]).
+pub fn h265_buf_size(w: u32, h: u32) -> u32 {
+    w * h / 2
+}
+
 fn h265_chn(w: u16, h: u16, r: &Rate) -> VencChn {
     let (w, h) = (u32::from(w), u32::from(h));
     VencChn {
@@ -317,7 +323,7 @@ fn h265_chn(w: u16, h: u16, r: &Rate) -> VencChn {
                 h26x: VencH26x {
                     max_w: w,
                     max_h: h,
-                    buf_size: w * h / 2,
+                    buf_size: h265_buf_size(w, h),
                     profile: 0,
                     by_frame: 1,
                     w,

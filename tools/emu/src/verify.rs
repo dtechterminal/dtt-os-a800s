@@ -589,6 +589,131 @@ fn check_first_sd_log(r: &mut Report, log: &str, secrets: &[String]) {
     );
 }
 
+/// One field of the SD log daemon's counters (`/.dtt-sdlog/stats`: `passes=7 copies=3 …`).
+pub fn sdlog_stat(stats: &str, key: &str) -> Option<u64> {
+    stats
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix(key)?.strip_prefix('='))
+        .and_then(|v| v.parse().ok())
+}
+
+/// The two uptimes of the daemon's last line, `clean shutdown at uptime X s, asked at Y s`:
+/// when it wrote the line and when `dtt-sdlog stop` asked for it.
+pub fn sdlog_shutdown_times(log: &str) -> Option<(f64, f64)> {
+    let l = log
+        .lines()
+        .rev()
+        .find(|l| l.contains("dtt-sdlog: clean shutdown at uptime "))?;
+    let at = l.split("clean shutdown at uptime ").nth(1)?;
+    let asked = at.split("asked at ").nth(1)?;
+    let num = |t: &str| t.split(' ').next()?.parse::<f64>().ok();
+    Some((num(at)?, num(asked)?))
+}
+
+/// The line the daemon check appends to the services' stream; it must be on the card.
+const SDLOG_MARKER: &str = "dtt-emu: sdlog marker 7c1e";
+
+/// The SD log daemon of a debug image while it runs (os/README.md "Debug image"): it must
+/// not disturb the card it shares with the recording. Counted from its own counters and
+/// from `/proc/stat`; `tools/emu/tests/sdlog.rs` counts the `fsync` calls themselves.
+fn check_sdlog_daemon(q: &mut Qemu, r: &mut Report) {
+    // Processes made in each of 30 seconds, sampled with shell builtins only (the sampler
+    // makes none in between), with the daemon's counters before and after.
+    let (_, out) = sh(
+        q,
+        "( p() { while read -r k v _; do [ \"$k\" = processes ] && { P=$v; return; }; done < /proc/stat; }; \
+         rm -f /tmp/.emu-nap; mkfifo /tmp/.emu-nap; exec 8<>/tmp/.emu-nap; cat /.dtt-sdlog/stats; \
+         p; a=$P; i=0; out=; while [ $i -lt 30 ]; do read -r -t 1 -u 8 _; p; out=\"$out $((P - a))\"; \
+         a=$P; i=$((i + 1)); done; echo \"forks:$out\"; cat /.dtt-sdlog/stats; rm -f /tmp/.emu-nap )",
+    );
+    let stats: Vec<&str> = out.lines().filter(|l| l.contains("passes=")).collect();
+    let forks: Vec<u64> = out
+        .lines()
+        .find_map(|l| l.strip_prefix("forks:"))
+        .map(|l| {
+            l.split_whitespace()
+                .filter_map(|t| t.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let quiet = forks.iter().filter(|&&n| n <= 2).count();
+    let (before, after) = (
+        stats.first().copied().unwrap_or(""),
+        stats.last().copied().unwrap_or(""),
+    );
+    let delta = |k: &str| Some(sdlog_stat(after, k)? - sdlog_stat(before, k)?);
+    r.check(
+        forks.len() == 30 && quiet >= 15,
+        &format!(
+            "SD log daemon: at most 2 new processes in {quiet} of 30 seconds ({} in all; a pass with \
+             nothing new is one `ls`; the loop before made about 9 every second)",
+            forks.iter().sum::<u64>()
+        ),
+        &format!("{out}\nsnapshots in these 30 s: {:?} (each makes its own processes)", delta("snapshots")),
+    );
+    r.check(
+        stats.len() == 2
+            && sdlog_stat(after, "period_s") == Some(5)
+            && delta("passes").is_some_and(|n| (4..=9).contains(&n)),
+        "SD log daemon: a copy pass every 5 s",
+        &format!("{before}\n{after}"),
+    );
+    // A line a service writes: on the card within one pass. Looked for as a whole line of the
+    // services' stream: a snapshot's `ps` in the same log can show this very command, or the
+    // `grep` that looks for the line, and must not count as it.
+    let (_, mark) = sh(
+        q,
+        &format!(
+            "u() {{ read -r U _ < /proc/uptime; }}; p='svc\\] {SDLOG_MARKER}$'; \
+             echo '{SDLOG_MARKER}' >> /.dtt-sdlog/svc.out; u; t0=$U; i=0; \
+             while [ $i -lt 100 ] && ! grep -q \"$p\" /run/dtt-sdlog/dtt-log/boot-1.txt; do \
+             usleep 100000; i=$((i + 1)); done; u; \
+             echo \"lines $(grep -c \"$p\" /run/dtt-sdlog/dtt-log/boot-1.txt)\"; echo \"waited $t0 $U\""
+        ),
+    );
+    let waited = mark.lines().find_map(|l| {
+        let (from, to) = l.strip_prefix("waited ")?.split_once(' ')?;
+        Some(to.trim().parse::<f64>().ok()? - from.parse::<f64>().ok()?)
+    });
+    r.check(
+        waited.is_some_and(|s| s <= 6.0) && mark.lines().any(|l| l.trim() == "lines 1"),
+        &format!(
+            "SD log daemon: a line appended to a stream is in the card log {:.1} s later (at most 6 s)",
+            waited.unwrap_or(f64::NAN)
+        ),
+        &mark,
+    );
+    // `dtt-sdlog fast`: every second, and still no fsync for a pass with nothing new (the
+    // counter of passes that appended is the counter of fsyncs).
+    let (_, fast) = sh(
+        q,
+        "cat /.dtt-sdlog/stats; dtt-sdlog fast 30; sleep 12; cat /.dtt-sdlog/stats; dtt-sdlog fast off; \
+         ls /.dtt-sdlog/fast 2>&1",
+    );
+    let stats: Vec<&str> = fast.lines().filter(|l| l.contains("passes=")).collect();
+    let (before, after) = (
+        stats.first().copied().unwrap_or(""),
+        stats.last().copied().unwrap_or(""),
+    );
+    let delta = |k: &str| Some(sdlog_stat(after, k)? - sdlog_stat(before, k)?);
+    let (passes, copies) = (
+        delta("passes").unwrap_or(0),
+        delta("copies").unwrap_or(u64::MAX),
+    );
+    r.check(
+        stats.len() == 2
+            && sdlog_stat(after, "period_s") == Some(1)
+            && passes >= 8
+            && copies < passes
+            && fast.contains("No such file"),
+        &format!(
+            "SD log daemon: `dtt-sdlog fast` copies every second ({passes} passes in 12 s), and only the \
+             {copies} that appended ran an fsync; `fast off` ends it"
+        ),
+        &fast,
+    );
+}
+
 /// Where the vendor image keeps the built-in voice pack (camweb `BUILTIN_VOICE`).
 const BUILTIN_VOICE: &str = "/customer/.dtt/voice/en.dttvoice";
 
@@ -1227,6 +1352,11 @@ pub fn run(o: &Opts) -> Result<Report, String> {
         &pst,
     );
 
+    if debug_sdlog {
+        r.section("5a. The SD log daemon (debug image)");
+        check_sdlog_daemon(q, &mut r);
+    }
+
     r.section("6. Reboot (clean) and second boot");
     let _ = q.send_line("reboot");
     let st = q.wait_exit(Duration::from_secs(120));
@@ -1254,6 +1384,18 @@ pub fn run(o: &Opts) -> Result<Report, String> {
                 l.contains("dtt-supervisor: all services stopped")
                     && log_lines(l, "log").iter().any(|x| x.contains("dtt-sdlog: clean shutdown")),
                 "SD log: the clean reboot is in it to the end (supervisor's shutdown, then \"clean shutdown\")",
+                "",
+            );
+            // `dtt-sdlog stop` wakes the daemon: the last copy does not wait for the next pass.
+            let times = sdlog_shutdown_times(l);
+            r.check(
+                times.is_some_and(|(at, asked)| (0.0..=2.0).contains(&(at - asked))),
+                "SD log: the daemon wrote \"clean shutdown\" within 2 s of `dtt-sdlog stop`",
+                &format!("(written at, asked at) = {times:?} s of uptime"),
+            );
+            r.check(
+                log_lines(l, "svc").contains(&SDLOG_MARKER),
+                "SD log: the line appended in 5a is in the log read back from the card",
                 "",
             );
             let tail: Vec<&str> = l.lines().rev().take(8).collect();

@@ -164,6 +164,9 @@ pub struct Ctx {
     pub live: Arc<LiveHub>,
     /// Stills.
     pub stills: Arc<StillCache>,
+    /// Bench runs only (`run --lab-card-stall`): the card stalls `lab_card_stall` asks for.
+    /// `None` everywhere else, and the op then answers `unavailable`.
+    pub lab_stall: Option<Arc<crate::storage::LabStall>>,
 }
 
 /// Opens the socket to a group (`run --socket-group dtt-ctl`): mode 0660 and that group, so
@@ -327,7 +330,7 @@ fn serve_lines(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
         let by = Some("shell".to_owned());
         let reply = match (cmd, arg.trim()) {
             ("status", "") => {
-                let r = engine_call(ctx, Command::Status);
+                let r = engine_call(ctx, Command::Status { detail: false });
                 if r.get("error").is_some() {
                     line_reply(&r)
                 } else {
@@ -370,7 +373,7 @@ fn serve_lines(mut conn: UnixStream, ctx: &Ctx, first: u8) -> io::Result<()> {
 fn subscribe_lines(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
     // Subscribe before the snapshot so nothing between them is lost.
     let rx = ctx.bus.subscribe();
-    let st = engine_call(ctx, Command::Status);
+    let st = engine_call(ctx, Command::Status { detail: false });
     write_line(
         &mut conn,
         &json!({"type": "snapshot", "data": owned_sections(&st["status"])}),
@@ -476,6 +479,7 @@ fn serve_framed(
                     )?,
                 }
             }
+            "lab_card_stall" => respond(&mut conn, &lab_card_stall(ctx, &req))?,
             _ => {
                 let reply = match serde_json::from_value::<Command>(req) {
                     Ok(cmd) => engine_call(ctx, cmd),
@@ -487,10 +491,38 @@ fn serve_framed(
     }
 }
 
+/// `lab_card_stall` (README "Card stall on request"): with `ms`, the card writer holds its
+/// next fragment write that long; without, only the counts. Answered here, not by the engine:
+/// the stall is the card writer's, and the engine must not know one is coming.
+fn lab_card_stall(ctx: &Ctx, req: &Value) -> Value {
+    let Some(stall) = &ctx.lab_stall else {
+        return err(
+            "unavailable",
+            "Card stalls are for bench runs: recorderd was not started with --lab-card-stall.",
+        );
+    };
+    match req.get("ms") {
+        None => {}
+        Some(ms) => {
+            let asked = ms
+                .as_u64()
+                .ok_or_else(|| "ms must be a whole number".to_owned())
+                .and_then(|ms| stall.arm(ms).map(|()| ms));
+            match asked {
+                Ok(ms) => eprintln!(
+                    "recorderd: lab card stall: the card writer holds its next write for {ms} ms"
+                ),
+                Err(e) => return err("invalid_value", &e),
+            }
+        }
+    }
+    ok(stall.status())
+}
+
 fn subscribe(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
     let rx = ctx.bus.subscribe();
     respond(&mut conn, &ok(json!({})))?;
-    let st = engine_call(ctx, Command::Status);
+    let st = engine_call(ctx, Command::Status { detail: false });
     write_frame(
         &mut conn,
         K_PUSH,
@@ -528,7 +560,7 @@ fn subscribe(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
 }
 
 fn live(mut conn: UnixStream, ctx: &Ctx, cam: Camera) -> io::Result<()> {
-    let Some(sub) = ctx.live.subscribe(cam) else {
+    let Some(mut sub) = ctx.live.subscribe(cam) else {
         return respond(
             &mut conn,
             &err("too_many_viewers", "Live viewer limit reached."),
@@ -538,7 +570,7 @@ fn live(mut conn: UnixStream, ctx: &Ctx, cam: Camera) -> io::Result<()> {
     conn.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut mux = LiveMuxer::default();
     loop {
-        let msg = match sub.rx.recv_timeout(Duration::from_secs(5)) {
+        let msg = match sub.recv_timeout(Duration::from_secs(5)) {
             Ok(m) => m,
             // No frames for 5 s: the camera stopped delivering.
             Err(RecvTimeoutError::Timeout) => LiveMsg::End("unavailable"),

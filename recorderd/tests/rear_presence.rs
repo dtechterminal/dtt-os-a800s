@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{mp4s, probe, tempdir};
 use dtt_core::events::EventKind;
+use dtt_core::media::Camera;
 use recorderd::engine::{Engine, Input, Push};
 use recorderd::presence::{PresenceConfig, Prompter, Rear};
 use recorderd::runner::{Hook, SimOptions, queue, run_merged};
@@ -253,16 +254,31 @@ fn unplugged_rear_closes_its_clip_and_comes_back_with_a_new_set() {
 
 /// No rear camera from the boot on (the bench): no rear clip at all, `absent` after the first
 /// decision (5 s of polling), no prompt (a camera that was never there is not news), and the
-/// front records as usual.
+/// front records as usual. Live view of the rear is published all the same, as before (the
+/// decoder's picture; camweb refuses rear live view by the status): a viewer that joins while
+/// the rear is absent has the cached GOP at once.
 #[test]
 fn no_rear_camera_writes_no_rear_clip() {
-    let r = run(
-        "presence-none",
-        30,
-        status_only(),
-        signal(30, |_| Some(1)),
-        &[3, 8, 20],
-    );
+    let mut hooks = signal(30, |_| Some(1));
+    // At 20.41 s frames 0 to 612 are published: 13 since the key frame 600, and the init.
+    let joined: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let at_join = joined.clone();
+    hooks.push((
+        20_410_000,
+        Box::new(move |e: &mut Engine| {
+            let mut viewer = e.live.subscribe(Camera::Rear).unwrap();
+            let mut n = 0;
+            while viewer.try_recv().is_ok() {
+                n += 1;
+            }
+            at_join.lock().unwrap().push(n);
+        }),
+    ));
+    let r = run("presence-none", 30, status_only(), hooks, &[3, 8, 20]);
+    assert_eq!(*joined.lock().unwrap(), [14]);
+    let live = r.engine.pipeline_detail()["live"]["rear"].clone();
+    assert_eq!(live["stream"], "rear_main", "{live}");
+    assert_eq!(live["published"], 900, "30 s at 30 fps: {live}");
     let at = |t: u64| r.seen.iter().find(|s| s.0 == t).cloned().unwrap();
     assert_eq!(at(3).3, Rear::Unknown, "deciding");
     assert_eq!(at(8).1, "absent");

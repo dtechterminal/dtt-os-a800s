@@ -58,6 +58,7 @@ fn frames_waiting_behind_a_stuck_engine_are_not_a_lost_stream() {
         })],
         None,
         &ftx,
+        None,
     );
     let t0 = Instant::now();
     while !done.load(Ordering::SeqCst) {
