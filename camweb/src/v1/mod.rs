@@ -685,11 +685,15 @@ impl V1 {
 
     // ---------------------------------------------------------------- network
 
-    /// True when the request arrived on the hotspot interface.
+    /// True when the request arrived on the hotspot interface: it is addressed to the camera's
+    /// hotspot address and comes from the hotspot's own network. The address alone is not
+    /// enough, because Linux takes a packet for any of its addresses on any interface: a device
+    /// on the home network can route the hotspot's address through the camera's. One that
+    /// claims a hotspot address instead gets no answers, they leave through the hotspot.
     pub fn on_hotspot(&self, conn: Option<&ConnInfo>) -> bool {
         let Some(c) = conn else { return false };
         let ip = canonical_ip(c.local.ip());
-        ip == self.cfg.hotspot_ip
+        (ip == self.cfg.hotspot_ip && same_24(ip, canonical_ip(c.peer.ip())))
             || (ip.is_loopback() && self.loopback_is_hotspot.load(Ordering::Relaxed))
     }
 
@@ -946,6 +950,14 @@ pub fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
         v4 => v4,
+    }
+}
+
+/// Whether two IPv4 addresses are in one /24 (the hotspot's network, netd).
+fn same_24(a: IpAddr, b: IpAddr) -> bool {
+    match (a, b) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => a.octets()[..3] == b.octets()[..3],
+        _ => false,
     }
 }
 

@@ -185,7 +185,7 @@ Guessing: with the QR secret an attacker's chance per attempt is 2^-128. With th
 
 ### 3.4 Endpoints
 
-All three are served only on the hotspot interface (403 `not_on_hotspot` on home Wi-Fi) and need `X-Camweb: 1`. `start` and `finish` are open (unauthenticated).
+All three are served only on the hotspot interface (403 `not_on_hotspot` on home Wi-Fi) and need `X-Camweb: 1`. On the hotspot means: addressed to the hotspot address, from an address in the hotspot's /24 (a device on the home network can route the hotspot address through the camera). It does not help where the home network uses the same /24. `start` and `finish` are open (unauthenticated).
 
 `POST /api/v1/pair/start`
 ```json

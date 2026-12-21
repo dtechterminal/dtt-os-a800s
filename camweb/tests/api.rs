@@ -996,3 +996,32 @@ fn a_revocation_that_was_not_saved_says_so_and_is_tried_again() {
     );
     assert!(!on_disk().contains(&a.kid));
 }
+
+/// A device on the home network can reach the hotspot's address through the camera's home
+/// address; it is not on the hotspot for that.
+#[test]
+fn the_hotspot_address_alone_is_not_the_hotspot() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let on = |local: &str, peer: &str| {
+        ts.state.v1.on_hotspot(Some(&camweb::v1::ConnInfo {
+            local: local.parse().expect("local"),
+            peer: peer.parse().expect("peer"),
+        }))
+    };
+    assert!(on("192.168.1.1:8080", "192.168.1.20:40000"));
+    // As the dual-stack listener reports IPv4 connections.
+    assert!(on(
+        "[::ffff:192.168.1.1]:8080",
+        "[::ffff:192.168.1.20]:40000"
+    ));
+    assert!(!on("192.168.1.1:8080", "192.168.0.20:40000"));
+    assert!(!on("192.168.0.50:8080", "192.168.0.20:40000"));
+    assert!(!on("192.168.1.1:8080", "[fe80::1]:40000"));
+    assert!(
+        on("127.0.0.1:8080", "127.0.0.1:40000"),
+        "tests and mock mode"
+    );
+}
