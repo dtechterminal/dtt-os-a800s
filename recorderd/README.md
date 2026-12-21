@@ -1394,7 +1394,10 @@ Mbit/s, GOP 60 = 1 s): step 0 20 Mbit/s 60 fps, step 1 17.8 Mbit/s 60 fps, step 
 60 fps, step 3 13.3 Mbit/s 30 fps, parking 3.6 Mbit/s 30 fps. 1080p60 moves half the pixels of
 4K30 (124 against 249 Mpixel/s), so it keeps 60 fps one step longer than 4K keeps 30. The
 sensor and ISP keep the mode's rate at every step; a lower encode rate re-binds the encoder's
-source so MI_SYS drops the frames (`pipeline::set_rate`; not yet run on the camera). The rear
+source so MI_SYS drops the frames (`pipeline::set_rate`; not yet run on the camera). A setting
+changed while the rates are lowered (hot or parked) is followed by the lowered rates again: one
+that writes an encoder's rate control writes the owner's bit rate. A rate asked for while a
+camera is down is what its next restart starts it with. The rear
 stays 1080p30 (D18), and the front low stream (live view, phone) stays at 30 fps in every mode.
 
 From docs/research/picture-quality.md §5 (front resolution and parking time-lapse changes need
@@ -1402,7 +1405,8 @@ the real VENC and are not modelled). The rear never goes below 15 fps or 0 bit/s
 setting, command or heat action that turns it off. If the rear (or any configured stream)
 delivers nothing for 2 s while recording, that is a fault: its file is closed complete, a
 `recording_error` event and a `fault` activity entry go out, `cameras.rear.state` is
-`no_signal`, and the channel is restarted every 5 s; when frames return, a `recovered` entry is
+`no_signal`, and the camera is restarted every 5 s (its whole chain, so once for all of its
+silent streams); when frames return, a `recovered` entry is
 logged and the rear rejoins at the next clip set. The stream's feed thread outlives the fault
 and every restart, whatever its reads return meanwhile ("Feed errors and channel restarts";
 `tests/d18_rear_feed.rs`). "Delivers" counts what reaches the feed thread,

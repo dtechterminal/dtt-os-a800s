@@ -646,7 +646,9 @@ pub const FAULT_ENTRY_EVERY_US: u64 = 300_000_000;
 #[derive(Debug, Clone, Copy)]
 struct Fault {
     since_us: u64,
-    last_restart_us: u64,
+    /// The last restart of this stream's camera since the fault: a restart is the camera's
+    /// whole chain, whichever of its streams asked for it.
+    last_restart_us: Option<u64>,
 }
 
 /// The loop's reserve and its last pass (status `pipeline.loop`).
@@ -2060,8 +2062,9 @@ impl Engine {
 
     /// Stream liveness (once a second). A configured stream that delivers nothing for
     /// [`STREAM_TIMEOUT_US`] while recording is a fault: its file is closed (complete and
-    /// synced), the event is reported, and the channel is restarted every
-    /// [`RESTART_EVERY_US`] until frames come back. Nothing else stops.
+    /// synced), the event is reported, and its camera is restarted every
+    /// [`RESTART_EVERY_US`] until frames come back: once for all of its streams, since a
+    /// restart rebuilds the camera's whole chain. Nothing else stops.
     fn check_streams(&mut self) {
         if !self.recording || !self.sd_present {
             return;
@@ -2081,10 +2084,14 @@ impl Engine {
                 continue;
             }
             let new_fault = !self.faults.contains_key(&s);
-            let restart_due = self
+            let last_restart = self
                 .faults
-                .get(&s)
-                .is_none_or(|f| self.now.saturating_sub(f.last_restart_us) >= RESTART_EVERY_US);
+                .iter()
+                .filter(|(f, _)| f.camera == s.camera)
+                .filter_map(|(_, f)| f.last_restart_us)
+                .max();
+            let restart_due =
+                last_restart.is_none_or(|t| self.now.saturating_sub(t) >= RESTART_EVERY_US);
             if new_fault {
                 self.counters.faults += 1;
                 if let Some(cw) = self.writers.get_mut(&s).and_then(|w| w.cw.take()) {
@@ -2110,7 +2117,7 @@ impl Engine {
                     s,
                     Fault {
                         since_us: self.now,
-                        last_restart_us: 0,
+                        last_restart_us: last_restart,
                     },
                 );
             }
@@ -2119,8 +2126,8 @@ impl Engine {
                 if let Err(e) = self.encoder.restart(s) {
                     eprintln!("recorderd: restart {}: {e}", s.name());
                 }
-                if let Some(f) = self.faults.get_mut(&s) {
-                    f.last_restart_us = self.now;
+                for (_, f) in self.faults.iter_mut().filter(|(f, _)| f.camera == s.camera) {
+                    f.last_restart_us = Some(self.now);
                 }
             }
         }
@@ -4554,14 +4561,19 @@ impl Engine {
                         );
                     }
                     let mut failed = Vec::new();
-                    if changed.keys().any(|k| crate::settings::is_camera_tuning(k)) {
+                    let tuned = changed.keys().any(|k| crate::settings::is_camera_tuning(k));
+                    if tuned {
                         failed = self.apply_tuning();
                     }
-                    // The heat policy's rates again only when a ceiling moved: a picture
-                    // setting never touches an encoder (no new parameter sets, no new clip).
+                    // The heat policy's rates again when a ceiling moved: a picture setting
+                    // never touches an encoder (no new parameter sets, no new clip). And while
+                    // they are lowered, after any tuning: one that writes an encoder's rate
+                    // control (a key-frame interval, or whatever follows a failed change)
+                    // writes the owner's bit rate. A rate that runs already is not written.
                     if changed
                         .keys()
                         .any(|k| matches!(k.as_str(), "front_bitrate_mbps" | "rear_bitrate_mbps"))
+                        || (tuned && (self.heat_step > 0 || self.parking))
                     {
                         self.apply_rates();
                     }
