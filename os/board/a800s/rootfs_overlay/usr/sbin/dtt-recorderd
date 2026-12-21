@@ -91,9 +91,15 @@ mkdir -p /run/dtt
 mkdir -p /mnt/mmc
 # The SD driver comes with the bring-up and the card shows up a little later: look every
 # 0.1 s (a 1 s sleep here cost up to a second of recording at every boot), for 20 s.
+# errors=continue: by default vfat turns the whole card read-only at the first damaged file it
+# reads, and a power cut leaves one often enough (a size longer than its cluster chain): the
+# drive would end with the clip that is open. The masks are what umask 022 gives; written out
+# because mdev runs dtt-card-hotplug with umask 0. Keep the options the same in both; Format
+# card mounts with what /proc/mounts shows.
 i=0
 while ! mountpoint -q /mnt/mmc; do
-	[ -b "$CARD" ] && mount -t vfat -o rw,noatime,nosuid,nodev "$CARD" /mnt/mmc 2>/dev/null && break
+	[ -b "$CARD" ] && mount -t vfat -o rw,noatime,nosuid,nodev,errors=continue,fmask=0022,dmask=0022 \
+		"$CARD" /mnt/mmc 2>/dev/null && break
 	[ $i -ge 200 ] && { echo "recorderd: cannot mount $CARD at /mnt/mmc; starting without a card"; break; }
 	usleep 100000
 	i=$((i + 1))

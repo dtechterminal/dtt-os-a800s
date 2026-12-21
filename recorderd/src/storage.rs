@@ -1432,9 +1432,42 @@ mod tests {
             data,
             "fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro"
         );
+        // errors=continue has to outlive a format: with remount-ro the first damaged file
+        // that is read ends the recording.
+        let card = CAMERA_MOUNTS.replace("errors=remount-ro", "errors=continue");
+        let m = parse_mounts(&card);
+        let (_, data) =
+            split_mount_options(&card_mount(&m, Path::new("/mnt/mmc")).unwrap().options);
+        assert_eq!(
+            data,
+            "fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=continue"
+        );
         let (f, data) = split_mount_options("ro,noexec,sync");
         assert!(f.read_only && f.noexec && f.sync && !f.nosuid);
         assert_eq!(data, "");
+    }
+
+    /// Both places that mount the card for recorderd do it alike, and the debug logger, whose
+    /// mount comes first in its images, does not bring `errors=remount-ro` back.
+    #[test]
+    fn the_scripts_mount_the_card_so_that_one_damaged_file_does_not_end_the_recording() {
+        let options = |script: &str| {
+            let at = script.find("mount -t vfat -o ").expect("a vfat mount") + 17;
+            assert_eq!(script.matches("mount -t vfat").count(), 1);
+            let opts = script[at..].split_whitespace().next().unwrap();
+            split_mount_options(opts).1
+        };
+        macro_rules! board {
+            ($f:literal) => {
+                include_str!(concat!("../../os/board/a800s/", $f))
+            };
+        }
+        let launcher = options(board!("rootfs_overlay/usr/sbin/dtt-recorderd"));
+        assert_eq!(launcher, "errors=continue,fmask=0022,dmask=0022");
+        let hook = board!("rootfs_overlay/usr/sbin/dtt-card-hotplug");
+        assert_eq!(options(hook), launcher);
+        assert!(hook.contains("\numask 022\n"));
+        assert_eq!(options(board!("debug-sdlog/dtt-sdlog")), "errors=continue");
     }
 
     #[test]
