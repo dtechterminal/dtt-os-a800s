@@ -193,7 +193,7 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
 * **Recorder:** `rec 0/1`, `capture`, `app 14` (format), `FactoryReset 0`, `rtsp 1/0` on the FIFO.
 * **Live:** live555 RTSP at `rtsp://127.0.0.1/liveRTSP/av0` (front) / `av1` (rear), TCP-interleaved.
   camweb turns the streamer on while someone is watching and off 20 s after the last viewer leaves.
-  v1 stop rules: heat step 2, 5 s without reading, 10-minute sessions, revocation, the rear camera
+  v1 stop rules: heat step 2 (mock mode only for now, see *recorderd as the recorder*), 5 s without reading, 10-minute sessions, revocation, the rear camera
   gone from the cable (`cameras.rear.state` `absent`).
 * **Files:** `/mnt/mmc/{Normal,Event,Parking,Lapse,Photo}/{Front,Back}`, with low-res previews in
   `.s_Front`. Only these folders and `GPSData*.txt` are reachable (`dtt_core::media`). Files
@@ -412,7 +412,7 @@ With `-recorderd /tmp/recorderd.sock` (the recorder switch's services file, os/R
 | `POST /api/v1/files/delete` | `delete` (recorderd owns the card and knows its open files) |
 | `GET /api/v1/still/{camera}` | `still` (ETag, `If-None-Match`, `Dtt-Refresh-S` from recorderd) |
 | `PUT /api/v1/time` | `time` after camweb set the clock (the zone for clip names) |
-| events sampler | `status`: the `recording`, `cameras`, `sd` and `gps` sections |
+| events sampler | `status`: the `recording`, `cameras`, `sd` and `gps` sections, and `heat_step` (powerd's, which camweb's user cannot ask): updates are refused from step 2. `thermal.step` and ending live view at step 2 stay off behind `recorder::HEAT_STEP_TO_CLIENTS` until the owner decides |
 | live view | `live` (as `-recorderd-live`) |
 | screen settings (ctl `settings`, `setting <id> <value>`) | `settings_get`/`settings_patch`, the text typed by the schema |
 

@@ -316,6 +316,9 @@ pub struct Inner {
     pub clock_check: bool,
     /// recorderd's count of GPS clock sets already taken as `time_source: gps`.
     gps_sets_seen: u64,
+    /// powerd's heat step as recorderd last reported it (0 in cardv boots, where nothing
+    /// tells camweb).
+    pub heat_step: u8,
     clients_gen: u64,
     prefs_gen: u64,
     last_seen_dirty: bool,
@@ -448,6 +451,7 @@ impl V1 {
                 clock_base: None,
                 clock_check: true,
                 gps_sets_seen: 0,
+                heat_step: 0,
                 clients_gen: 0,
                 prefs_gen: 0,
                 last_seen_dirty: false,

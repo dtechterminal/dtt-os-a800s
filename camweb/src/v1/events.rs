@@ -733,9 +733,13 @@ pub fn sample(v1: &V1, sm: &mut Sampler) -> (Status, Vec<EventKind>) {
     }
     // recorderd's own sections (recording, cameras, sd, gps) replace what camweb sampled.
     if let Some(r) = &v1.rec
-        && let Some(rs) = super::recorder::status(r)
+        && let Some((rs, heat_step)) = super::recorder::status(r)
     {
         st.apply(super::recorder::owned_sections(rs));
+        v1.lock().heat_step = heat_step;
+        if super::recorder::HEAT_STEP_TO_CLIENTS {
+            super::recorder::set_heat(st.thermal.get_or_insert_default(), heat_step);
+        }
     }
     // Mock overrides (POST /api/v1/debug/state) win.
     st.apply(v1.lock().mock.overrides.clone());

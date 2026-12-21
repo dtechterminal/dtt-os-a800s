@@ -50,6 +50,8 @@ struct FakeRecorderd {
     requests: Arc<Mutex<Vec<Value>>>,
     /// What the `clock` op says: GPS clock sets in this run.
     gps_sets: Arc<AtomicU64>,
+    /// The `heat_step` of the `status` reply.
+    heat: Arc<AtomicU64>,
     /// The `cameras.rear` section the `status` op reports (none at first).
     rear: Arc<Mutex<Option<Value>>>,
     _dir: TempDir,
@@ -63,6 +65,8 @@ fn fake_recorderd() -> FakeRecorderd {
     let reqs = requests.clone();
     let gps_sets = Arc::new(AtomicU64::new(0));
     let sets = gps_sets.clone();
+    let heat = Arc::new(AtomicU64::new(0));
+    let heat_step = heat.clone();
     let rear: Arc<Mutex<Option<Value>>> = Arc::default();
     let rear_section = rear.clone();
     std::thread::spawn(move || {
@@ -76,6 +80,7 @@ fn fake_recorderd() -> FakeRecorderd {
             let values = values.clone();
             let sets = sets.clone();
             let rear_section = rear_section.clone();
+            let heat_step = heat_step.clone();
             std::thread::spawn(move || {
                 while let Some((kind, p)) = read_frame(&mut c) {
                     assert_eq!(kind, 0x10);
@@ -120,7 +125,8 @@ fn fake_recorderd() -> FakeRecorderd {
                             if let Some(r) = rear_section.lock().unwrap().clone() {
                                 cameras["rear"] = r;
                             }
-                            json!({"ok": true, "status": {"recording": {"state": "recording", "mode": "normal"},
+                            json!({"ok": true, "heat_step": heat_step.load(Ordering::SeqCst),
+                                   "status": {"recording": {"state": "recording", "mode": "normal"},
                                            "cameras": cameras,
                                            "power": {"source": "should be ignored"}}})
                         }
@@ -145,6 +151,7 @@ fn fake_recorderd() -> FakeRecorderd {
         socket,
         requests,
         gps_sets,
+        heat,
         rear,
         _dir: dir,
     }
@@ -270,6 +277,62 @@ fn api_routes_go_to_recorderd() {
     for want in ["still", "moments", "not_event"] {
         assert!(features.contains(&want), "{want}");
     }
+}
+
+/// A hot camera (powerd's step 2, from recorderd's status): updates are refused. Live view goes
+/// on and clients are not told the step, until the owner decides (`HEAT_STEP_TO_CLIENTS`).
+#[test]
+fn a_hot_camera_refuses_updates_and_keeps_live_view() {
+    let f = fake_recorderd();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let p = ts.pair("phone");
+    let s = ts.signer(&p.kid, p.key);
+    let pkg = vec![5u8; 2000];
+    let path = format!(
+        "/api/v1/update/package/{}?offset=0&size={}",
+        dtt_core::encoding::sha256_hex(&pkg),
+        pkg.len()
+    );
+    let put = || ts.signed(&s, "PUT", &path, Some(&pkg[..1000]), &[]);
+    let wait_step = |n: u8| {
+        f.heat.store(u64::from(n), Ordering::SeqCst);
+        let t0 = std::time::Instant::now();
+        while ts.state.v1.lock().heat_step != n {
+            assert!(t0.elapsed().as_secs() < 10, "step {n} never seen");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    wait_step(1);
+    assert_eq!(put().status, 200);
+    wait_step(2);
+    let r = put();
+    assert_eq!(r.status, 503, "{}", r.text());
+    assert_eq!(r.json()["error"]["code"], "heat");
+    let th = p.client.status().expect("status").thermal.expect("thermal");
+    assert_eq!(th.step, Some(0), "the mock's own section, untouched");
+    let (st, _, _) = {
+        let (h, _) = common::signed_headers(&s, "GET", "/api/v1/live/front", b"");
+        let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        common::open(ts.addr, "GET", "/api/v1/live/front", &h, None)
+    };
+    assert_eq!(st, 200, "live view goes on");
+    wait_step(0);
+    assert_eq!(put().status, 200);
+
+    // What clients will see once the constant is on: the temperatures stay.
+    let mut t = dtt_core::events::ThermalSection {
+        soc_c: Some(80.0),
+        ..Default::default()
+    };
+    camweb::v1::recorder::set_heat(&mut t, 2);
+    assert_eq!(
+        serde_json::to_value(&t).unwrap(),
+        json!({"step": 2, "step_name": "hot", "soc_c": 80.0,
+               "actions": ["screen_dim", "live_off", "downloads_paused"]})
+    );
 }
 
 /// recorderd sets the clock from GPS (CONTRACTS "Camera clock"): camweb asks it at start and

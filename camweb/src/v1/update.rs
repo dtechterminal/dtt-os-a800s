@@ -239,16 +239,11 @@ fn refresh(v1: &V1, cfg: &UpdaterCfg) -> Result<(), CallError> {
     Ok(())
 }
 
+/// 503 `heat` from step 2 (recorderd boots; the status section's step is the mock's).
 fn heat_refusal(v1: &V1) -> Result<(), ApiError> {
-    let step = v1
-        .lock()
-        .hub
-        .status
-        .thermal
-        .as_ref()
-        .and_then(|t| t.step)
-        .unwrap_or(0);
-    if step >= 2 {
+    let g = v1.lock();
+    let shown = g.hub.status.thermal.as_ref().and_then(|t| t.step);
+    if g.heat_step.max(shown.unwrap_or(0)) >= 2 {
         return Err(ApiError::new(503, "heat", "the camera is too hot").retry_after(60));
     }
     Ok(())
