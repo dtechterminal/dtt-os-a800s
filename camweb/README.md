@@ -205,8 +205,9 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   sections on the events stream.
 * **Time:** `PUT /api/v1/time` takes UTC plus offset, sets the system clock and the RTC to UTC
   and writes the zone file `utc_offset_s` in the data directory (CONTRACTS "Camera clock"). In
-  recorderd boots camweb asks recorderd (`clock`) at start and after each clock jump whether GPS
-  set the clock, and then reports `time_source: gps`. The epoch rotates on every set, and when the wall-minus-monotonic
+  recorderd boots camweb asks recorderd (`clock`) at start, after each clock jump and every 30 s
+  while the clock has no source, whether GPS set the clock or found it right, and then reports
+  `time_source: gps`. The epoch rotates on every set, and when the wall-minus-monotonic
   clock moves by more than 2 s (`clock_jump`).
 
 ## Development

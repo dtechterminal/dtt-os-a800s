@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use camweb::v1::recorder::{
@@ -50,6 +50,8 @@ struct FakeRecorderd {
     requests: Arc<Mutex<Vec<Value>>>,
     /// What the `clock` op says: GPS clock sets in this run.
     gps_sets: Arc<AtomicU64>,
+    /// The `clock` op's `gps_agrees`.
+    gps_agrees: Arc<AtomicBool>,
     /// The `heat_step` of the `status` reply.
     heat: Arc<AtomicU64>,
     /// The `cameras.rear` section the `status` op reports (none at first).
@@ -65,6 +67,8 @@ fn fake_recorderd() -> FakeRecorderd {
     let reqs = requests.clone();
     let gps_sets = Arc::new(AtomicU64::new(0));
     let sets = gps_sets.clone();
+    let gps_agrees = Arc::new(AtomicBool::new(false));
+    let agrees = gps_agrees.clone();
     let heat = Arc::new(AtomicU64::new(0));
     let heat_step = heat.clone();
     let rear: Arc<Mutex<Option<Value>>> = Arc::default();
@@ -81,6 +85,7 @@ fn fake_recorderd() -> FakeRecorderd {
             let sets = sets.clone();
             let rear_section = rear_section.clone();
             let heat_step = heat_step.clone();
+            let agrees = agrees.clone();
             std::thread::spawn(move || {
                 while let Some((kind, p)) = read_frame(&mut c) {
                     assert_eq!(kind, 0x10);
@@ -119,6 +124,7 @@ fn fake_recorderd() -> FakeRecorderd {
                         "time" => json!({"ok": true}),
                         "clock" => json!({"ok": true, "camera_valid": true, "camera_source": "gps",
                                           "camera_utc": "2026-12-20T14:07:19Z",
+                                          "gps_agrees": agrees.load(Ordering::SeqCst),
                                           "gps_sets": sets.load(Ordering::SeqCst)}),
                         "status" => {
                             let mut cameras = json!({"front": {"state": "ok", "resolution": "3840x2160", "fps": 30.0}});
@@ -151,6 +157,7 @@ fn fake_recorderd() -> FakeRecorderd {
         socket,
         requests,
         gps_sets,
+        gps_agrees,
         heat,
         rear,
         _dir: dir,
@@ -379,6 +386,37 @@ fn a_gps_clock_set_by_recorderd_makes_the_time_valid() {
         assert!(t0.elapsed().as_secs() < 10);
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    assert_eq!(v1.lock().prefs.time_source.as_deref(), Some("phone"));
+}
+
+/// The RTC was right: recorderd leaves the clock alone and says that GPS agrees. There is no
+/// clock jump then, so camweb keeps asking until the clock has a source; a time the phone set
+/// is not taken for GPS.
+#[test]
+fn a_clock_gps_agrees_with_is_valid() {
+    let f = fake_recorderd();
+    let ts = test_server_opts(Opts {
+        recorderd: Some(f.socket.clone()),
+        ..Opts::default()
+    });
+    let v1 = &ts.state.v1;
+    let valid = || v1.time_valid(&v1.lock());
+    let t0 = std::time::Instant::now();
+    while !ops(&f).iter().any(|o| o == "clock") {
+        assert!(t0.elapsed().as_secs() < 10, "never asked");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!valid());
+    // The first fix comes after that.
+    f.gps_agrees.store(true, Ordering::SeqCst);
+    let t0 = std::time::Instant::now();
+    while !valid() {
+        assert!(t0.elapsed().as_secs() < 40, "never asked again");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(v1.lock().prefs.time_source.as_deref(), Some("gps"));
+    v1.lock().prefs.time_source = Some("phone".into());
+    v1.learn_gps_clock();
     assert_eq!(v1.lock().prefs.time_source.as_deref(), Some("phone"));
 }
 

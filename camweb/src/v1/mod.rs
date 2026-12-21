@@ -312,7 +312,8 @@ pub struct Inner {
     pub mock: mockrec::MockState,
     /// `wall − monotonic` at the last epoch decision (clock-step watch).
     clock_base: Option<f64>,
-    /// Ask recorderd whether GPS set the clock (at start and after a clock jump).
+    /// Ask recorderd whether GPS set the clock now (at start and after a clock jump; besides
+    /// that the sampler asks every 30 s until the clock has a source).
     pub clock_check: bool,
     /// recorderd's count of GPS clock sets already taken as `time_source: gps`.
     gps_sets_seen: u64,
@@ -554,23 +555,30 @@ impl V1 {
     }
 
     /// recorderd stepped the clock from GPS since camweb last asked (`clock` op, counted per
-    /// run): the clock is GPS-disciplined in this boot (API.md §10.3).
+    /// run): the clock is GPS-disciplined in this boot (API.md §10.3). So it is when a fix
+    /// agrees with the clock as the RTC gave it, but only while nothing has set it in this
+    /// boot: a phone's setting is not relabelled.
     pub fn learn_gps_clock(&self) {
         let Some(r) = &self.rec else { return };
-        let Some(sets) = recorder::gps_sets(r) else {
+        let Some((sets, agrees)) = recorder::gps_clock(r) else {
             // Not reachable now: ask again at the next sample.
             self.lock().clock_check = true;
             return;
         };
         let snap = {
             let mut g = self.lock();
-            if sets <= g.gps_sets_seen {
+            let stepped = sets > g.gps_sets_seen;
+            if !stepped && !(agrees && !self.time_valid(&g)) {
                 return;
             }
             g.gps_sets_seen = sets;
             g.prefs.time_source = Some("gps".into());
             g.prefs.time_boot_id = Some(self.boot_id.clone());
-            log("the clock was set from GPS");
+            log(if stepped {
+                "the clock was set from GPS"
+            } else {
+                "the clock agrees with GPS"
+            });
             let dev = self.device_section(&g);
             let t = self.now_str(&g);
             g.hub.set_sections(

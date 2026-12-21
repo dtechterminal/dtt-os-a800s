@@ -333,12 +333,11 @@ pub fn time(r: &Recorder, utc_offset_s: i64, source: &str, who: &str) {
 
 // ------------------------------------------------------------------- clock
 
-/// How often recorderd has set the clock from GPS in this run (`clock` op); `None` when it does
-/// not answer.
-pub fn gps_sets(r: &Recorder) -> Option<u64> {
-    r.call(&json!({"op": "clock"}))
-        .ok()
-        .and_then(|v| v.get("gps_sets").and_then(Value::as_u64))
+/// How often recorderd has set the clock from GPS in this run, and whether a fix has agreed
+/// with the clock as it was (`clock` op); `None` when it does not answer.
+pub fn gps_clock(r: &Recorder) -> Option<(u64, bool)> {
+    let v = r.call(&json!({"op": "clock"})).ok()?;
+    Some((v["gps_sets"].as_u64()?, v["gps_agrees"] == true))
 }
 
 // ------------------------------------------------------------------- status
