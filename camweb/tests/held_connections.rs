@@ -113,3 +113,85 @@ fn a_trickled_json_body_ends() {
     assert!(a.starts_with("HTTP/1.1 400"), "{a}");
     assert!(took < Duration::from_secs(5), "{took:?}");
 }
+
+/// A device without a key cannot make camweb wait for a body: the 401 comes at once, before the
+/// rest of the body, for an unsigned request, an unknown key id and an unknown session.
+#[test]
+fn a_request_that_cannot_pass_is_refused_before_its_body() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let p = ts.pair("phone");
+    let path = "/api/v1/clients/0123456789abcdef";
+    let line = format!("DELETE {path}");
+    let quick = Duration::from_secs(5); // far below the 30 s a body may take
+    let (a, _) = answer(hold(ts.addr, &line, &[], 65_536, &[b' '; 65_000]), quick);
+    assert!(
+        a.starts_with("HTTP/1.1 401") && a.contains("auth_required"),
+        "{a}"
+    );
+    let cookie = [("Cookie", "dtt_session=nobody")];
+    let (a, _) = answer(hold(ts.addr, &line, &cookie, 65_536, b"{"), quick);
+    assert!(a.contains("auth_required"), "{a}");
+    // An unknown key: 401 `unknown_key`, and it still counts for the back-off (API.md 4.7).
+    let stranger = ts.signer("00000000000000aa", [1; 32]);
+    for n in 0..=camweb::v1::auth::FAILURE_LIMIT {
+        let (h, _) = signed_headers(&stranger, "DELETE", path, b"");
+        let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (a, _) = answer(hold(ts.addr, &line, &h, 65_536, b"{"), quick);
+        let want = if n < camweb::v1::auth::FAILURE_LIMIT {
+            "unknown_key"
+        } else {
+            "rate_limited"
+        };
+        assert!(a.contains(want), "{n}: {a}");
+    }
+    // A paired phone's body is waited for: no answer yet.
+    ts.state.v1.lock().limiter = Default::default();
+    let s = ts.signer(&p.kid, p.key);
+    let (h, _) = signed_headers(&s, "DELETE", path, b"");
+    let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut held = hold(ts.addr, &line, &h, 65_536, b"{");
+    held.set_read_timeout(Some(Duration::from_millis(700)))
+        .expect("timeout");
+    assert!(
+        held.read(&mut [0; 16]).is_err(),
+        "answered without the body"
+    );
+}
+
+/// One device's connections above the limit are closed at once, and a freed one is given again.
+#[test]
+fn connections_of_one_peer_are_limited() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let mut held: Vec<TcpStream> = (0..camweb::server::MAX_CONNS_PER_PEER)
+        .map(|_| {
+            // Answered once, so each is counted before the next connects; then kept open.
+            let mut s = TcpStream::connect(ts.addr).expect("connect");
+            s.write_all(format!("GET /icon.svg HTTP/1.1\r\nHost: {}\r\n\r\n", ts.addr).as_bytes())
+                .expect("request");
+            assert!(s.read(&mut [0; 64]).expect("answer") > 0);
+            s
+        })
+        .collect();
+    let hello = || {
+        let mut s = TcpStream::connect(ts.addr).expect("connect");
+        let _ = s.write_all(
+            format!("GET /api/v1/hello HTTP/1.1\r\nHost: {}\r\n\r\n", ts.addr).as_bytes(),
+        );
+        s.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        s.read(&mut [0; 64]).unwrap_or(0)
+    };
+    assert_eq!(hello(), 0, "one more than the limit is closed");
+    held.pop();
+    let t0 = Instant::now();
+    while hello() == 0 {
+        assert!(t0.elapsed() < Duration::from_secs(5), "never admitted");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

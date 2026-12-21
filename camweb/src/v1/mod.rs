@@ -1279,13 +1279,21 @@ async fn dispatch_inner(app: &App, mut req: Request<Incoming>, conn: Option<Conn
         Handler::Blocking(f) => {
             let f = *f;
             let (parts, mut body) = req.into_parts();
-            let body = auth::read_body(&mut body, MAX_JSON_BODY, s.v1.body_wait()).await?;
-            if matches!(acc, Access::Auth | Access::PairConfirm) {
+            let signed = matches!(acc, Access::Auth | Access::PairConfirm);
+            let confirm = acc == Access::PairConfirm;
+            // A request that cannot pass gets its 401 without its body being read: an unpaired
+            // or revoked device must not make camweb hold bodies.
+            let body = if !signed || auth::may_pass(&s.v1, confirm, &parts.headers, on_hotspot) {
+                auth::read_body(&mut body, MAX_JSON_BODY, s.v1.body_wait()).await?
+            } else {
+                Vec::new()
+            };
+            if signed {
                 let hash = dtt_core::encoding::sha256(&body);
                 ctx.auth = Some(auth::authenticate(
                     s,
                     conn.map(|c| canonical_ip(c.peer.ip())),
-                    acc == Access::PairConfirm,
+                    confirm,
                     &parts.method,
                     &path,
                     &raw_query,

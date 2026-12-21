@@ -162,6 +162,21 @@ fn is_signed(h: &HeaderMap) -> bool {
     h.contains_key(dh::KEY_ID) || h.contains_key(dh::SIGNATURE)
 }
 
+/// Whether a request could pass [`authenticate`] at all, by its headers alone: a key id the
+/// camera knows (for `pair/confirm` also the one it just issued), or a valid session. The body
+/// of any other request is not read. Nothing is recorded here, neither the nonce nor a failure:
+/// `authenticate` gives the answer and counts it.
+pub fn may_pass(v1: &V1, pair_confirm: bool, h: &HeaderMap, on_hotspot: bool) -> bool {
+    if is_signed(h) {
+        let kid = super::http::hdr(h, dh::KEY_ID).unwrap_or("");
+        let mut g = v1.lock();
+        return g.verifier.keys().active.contains_key(kid)
+            || (pair_confirm && g.pairing.pending_key(Instant::now(), kid).is_some());
+    }
+    !pair_confirm
+        && cookie(h, SESSION_COOKIE).is_some_and(|t| session_kid(v1, t, on_hotspot).is_ok())
+}
+
 /// Authenticates a request whose body hash is known. See [`authenticate_verified`].
 #[allow(clippy::too_many_arguments)]
 pub fn authenticate(

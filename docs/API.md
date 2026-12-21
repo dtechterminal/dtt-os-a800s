@@ -95,6 +95,8 @@ Lists that can grow use cursors: `?limit=` (default 50, max 200) and `?cursor=`.
 - Every non-GET/HEAD request from every client MUST carry `X-Camweb: 1` (CONTRACTS); otherwise 403 `csrf_header_missing`. A cross-site page cannot add that header without a preflight, and the preflight is never granted.
 - If a request has an `Origin` header, it MUST equal `http://` + `Host`; otherwise 403 `origin_mismatch`. WebSocket upgrades from browsers MUST carry a matching `Origin`.
 - The security headers of today's camweb stay: CSP `connect-src 'self'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `nosniff`, and the same `Permissions-Policy`.
+- Connections: at most 24 from one address and 64 in all (an open events socket does not count). One more is closed at once, without an answer; the client closes some and tries again.
+- A request that cannot be authenticated (no signature and no session, an unknown key id, an unknown or expired session) gets its 401 before its body is read.
 
 ---
 

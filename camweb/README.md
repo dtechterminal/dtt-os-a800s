@@ -127,6 +127,13 @@ camera has nothing to send while it reads a body, so TCP never notices. Every bo
 `auth::next_data`: 30 s without data is an interrupted upload (400), and a JSON body has 30 s as a
 whole (API.md §2.1). An update chunk that ends this way is cut back and the next one is accepted.
 
+**What a stranger can hold.** Someone who knows the hotspot's passphrase but has no key gets the 401
+before the body of a request is read (`auth::may_pass`), and at most 24 connections of one address
+and 64 in all are kept (`server.rs`). The limit per address is the one that matters: with only the
+total, one device could lock the owner out. So that a phone that lost the hotspot a few times does
+not run into its own limit, the kernel drops a connection after 60 s without an acknowledgement
+(`TCP_USER_TIMEOUT`; the default is about 15 minutes).
+
 ### Data directory
 
 `-data` (default `/data`; mock mode: `$TMPDIR/camweb-mock-data`) holds, mode 0700, files 0600, each
