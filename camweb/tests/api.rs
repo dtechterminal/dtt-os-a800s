@@ -997,6 +997,40 @@ fn a_revocation_that_was_not_saved_says_so_and_is_tried_again() {
     assert!(!on_disk().contains(&a.kid));
 }
 
+/// Requests of other clients want the table written again all the time; that says nothing about
+/// a revocation that is on flash.
+#[test]
+fn a_saved_revocation_is_not_called_unsaved_because_of_other_clients() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let v1 = &ts.state.v1;
+    let a = ts.pair("a");
+    let gone: Vec<_> = (0..4).map(|i| ts.pair(&format!("b{i}")).kid).collect();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                {
+                    let mut g = v1.lock();
+                    for c in &mut g.clients {
+                        c.last_seen_at = 0;
+                    }
+                    v1.touch(&mut g, &a.kid);
+                }
+                std::thread::sleep(Duration::from_micros(50));
+            }
+        });
+        let said: Vec<_> = gone
+            .iter()
+            .map(|kid| camweb::ctl::command(v1, &format!("revoke {kid}")))
+            .collect();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(said, vec![json!({"ok": true}); 4]);
+    });
+}
+
 /// A device on the home network can reach the hotspot's address through the camera's home
 /// address; it is not on the hotspot for that.
 #[test]

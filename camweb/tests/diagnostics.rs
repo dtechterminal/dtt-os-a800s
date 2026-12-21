@@ -71,7 +71,7 @@ fn bundle_is_signed_complete_and_redacted() {
     srv.pair("Maria");
     srv.browser_login("Laptop of Oskar");
     let gone = srv.state.v1.lock().clients.last().unwrap().kid.clone();
-    assert!(camweb::v1::control::revoke_kid(&srv.state.v1, &gone));
+    assert!(camweb::v1::control::revoke_kid(&srv.state.v1, &gone).is_some());
     let hello = phone.client.hello().unwrap();
     assert!(hello.features.iter().any(|f| f == "diagnostics"));
     let zip = phone.client.diagnostics(None).unwrap();

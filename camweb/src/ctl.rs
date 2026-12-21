@@ -105,16 +105,13 @@ pub fn command(v1: &V1, line: &str) -> Value {
                 .collect();
             json!({"ok": true, "clients": c})
         }
-        ("revoke", Some(kid)) => {
-            if control::revoke_kid(v1, kid) {
-                control::revoked(v1, json!({"ok": true}))
-            } else {
-                json!({"ok": false, "error": "no such client"})
-            }
-        }
+        ("revoke", Some(kid)) => match control::revoke_kid(v1, kid) {
+            Some(saved) => control::revoked(saved, json!({"ok": true})),
+            None => json!({"ok": false, "error": "no such client"}),
+        },
         ("forget-all", None) => {
-            let n = control::forget_all(v1);
-            control::revoked(v1, json!({"ok": true, "revoked": n}))
+            let (n, saved) = control::forget_all(v1);
+            control::revoked(saved, json!({"ok": true, "revoked": n}))
         }
         ("wifi-details", None) => wifi_details(v1),
         ("watermark", None) => json!({"ok": true, "on": watermark::is_on(&v1.cfg.data_dir)}),

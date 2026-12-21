@@ -836,13 +836,12 @@ pub fn clients(s: &AppState, req: &Req) -> HResult {
 }
 
 /// Revokes a key or session: closes its sockets, streams and downloads, records the event.
-/// Returns false if `kid` was not known.
-pub fn revoke_kid(v1: &V1, kid: &str) -> bool {
+/// `None` if `kid` was not known, else whether the client table without it is on flash. That is
+/// the result of this write, not `last_seen_dirty`: any other client's request sets that too.
+pub fn revoke_kid(v1: &V1, kid: &str) -> Option<bool> {
     let (snap, ev) = {
         let mut g = v1.lock();
-        let Some(i) = g.clients.iter().position(|c| c.kid == kid) else {
-            return false;
-        };
+        let i = g.clients.iter().position(|c| c.kid == kid)?;
         let c = g.clients.remove(i);
         g.verifier.keys_mut().active.remove(kid);
         v1.cancel_kid(&mut g, kid);
@@ -858,19 +857,19 @@ pub fn revoke_kid(v1: &V1, kid: &str) -> bool {
         );
         (v1.clients_snapshot(&mut g), ev)
     };
-    v1.save(store::CLIENTS_FILE, snap);
+    let saved = v1.save(store::CLIENTS_FILE, snap);
     if let Some(e) = ev {
         v1.append_history(&e);
     }
     log(&format!("revoked {kid}"));
-    true
+    Some(saved)
 }
 
 /// The answer to a revocation: with `"saved": false` when `/data` could not be written. The key
 /// is refused from now on, but would work again after a restart unless a later try saves it
 /// ([`V1::flush_last_seen`], every 5 minutes).
-pub fn revoked(v1: &V1, mut answer: Value) -> Value {
-    if !v1.flush_last_seen() {
+pub fn revoked(saved: bool, mut answer: Value) -> Value {
+    if !saved {
         answer["saved"] = false.into();
     }
     answer
@@ -880,10 +879,10 @@ pub fn revoked(v1: &V1, mut answer: Value) -> Value {
 pub fn revoke(s: &AppState, req: &Req) -> HResult {
     s.v1.need("clients")?;
     let kid = req.params.get("kid");
-    if !revoke_kid(&s.v1, kid) {
+    let Some(saved) = revoke_kid(&s.v1, kid) else {
         return Err(not_found("no such client"));
-    }
-    let mut r = ok(&revoked(&s.v1, json!({"ok": true})))?;
+    };
+    let mut r = ok(&revoked(saved, json!({"ok": true})))?;
     if req
         .ctx
         .auth
@@ -897,15 +896,20 @@ pub fn revoke(s: &AppState, req: &Req) -> HResult {
 }
 
 /// *Forget all* (camera display): revokes every key and session, rotates the passphrase.
-pub fn forget_all(v1: &V1) -> usize {
+/// Returns how many, and whether the empty client table is on flash.
+pub fn forget_all(v1: &V1) -> (usize, bool) {
     let kids: Vec<String> = v1.lock().clients.iter().map(|c| c.kid.clone()).collect();
+    let mut saved = None;
     for k in &kids {
-        revoke_kid(v1, k);
+        // Each write has the whole table, so the last one counts.
+        saved = revoke_kid(v1, k).or(saved);
     }
+    // Nobody left to revoke, but an earlier revocation may not be on flash yet.
+    let saved = saved.unwrap_or_else(|| v1.flush_last_seen());
     if v1.has("network") || v1.cfg.mock {
         rotate_passphrase(v1);
     } else {
         log("forget all: no netd yet, the hotspot passphrase was not rotated");
     }
-    kids.len()
+    (kids.len(), saved)
 }
