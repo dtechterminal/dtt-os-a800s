@@ -70,6 +70,11 @@ use crate::pairing::{PairingClient, PairingError, PairingPassword, PairingResult
 use crate::pairing_qr::PairingQr;
 use crate::time::unix_now;
 
+/// How long an update upload waits while the camera answers `busy` (§11): the camera waits up to
+/// 30 s for the rest of a chunk that a lost link cut off, and takes no other meanwhile.
+const UPDATE_BUSY_WAIT: Duration = Duration::from_secs(45);
+/// How often it is asked again meanwhile.
+const UPDATE_BUSY_POLL: Duration = Duration::from_secs(2);
 /// Largest update chunk the camera takes (§11).
 pub const UPDATE_CHUNK_BYTES: usize = 4 << 20;
 /// Least time between two progress reports of a transfer.
@@ -1542,12 +1547,25 @@ impl ApiClient {
     /// Uploads the package file at `path`, resuming where the camera left off: hashes it,
     /// asks for the upload's progress, then sends 4 MiB chunks. `progress` is called before
     /// the first chunk and after each one; returning `false` stops (upload again to resume).
+    /// A `busy` camera (an earlier chunk still being written after a lost link, or the updater
+    /// at work) is asked again every 2 s for up to 45 s, and `progress` is called each time.
     /// When the last chunk lands the camera verifies the package: poll
     /// [`Self::update_status`] or watch `update` events for `verified`, then
     /// [`Self::install_update`].
     pub fn upload_update_file(
         &self,
         path: &Path,
+        progress: &mut dyn FnMut(&TransferProgress) -> bool,
+    ) -> Result<UpdateUploadOutcome, ClientError> {
+        self.upload_update_file_within(path, UPDATE_BUSY_WAIT, progress)
+    }
+
+    /// [`Self::upload_update_file`] with another limit for a `busy` camera (tests).
+    #[doc(hidden)]
+    pub fn upload_update_file_within(
+        &self,
+        path: &Path,
+        busy_wait: Duration,
         progress: &mut dyn FnMut(&TransferProgress) -> bool,
     ) -> Result<UpdateUploadOutcome, ClientError> {
         let mut file = File::open(path)?;
@@ -1585,19 +1603,32 @@ impl ApiClient {
         }
         let mut chunk = vec![0u8; UPDATE_CHUNK_BYTES];
         let mut resyncs = 0;
+        let mut busy_since: Option<Instant> = None;
         while offset < size {
             let n = (size - offset).min(UPDATE_CHUNK_BYTES as u64) as usize;
             file.seek(SeekFrom::Start(offset))?;
             file.read_exact(&mut chunk[..n])?;
             let first = (offset == 0).then_some(size);
             match self.upload_update_chunk(&sha, offset, first, &chunk[..n]) {
-                Ok(received) => offset = received,
+                Ok(received) => {
+                    offset = received;
+                    busy_since = None;
+                }
                 Err(ClientError::Api {
                     status: 409, code, ..
                 }) if code == "upload_offset_mismatch" && resyncs < 3 => {
                     resyncs += 1;
                     offset = resume_at(self.update_upload_progress(&sha)?);
                     continue;
+                }
+                Err(ClientError::Api {
+                    status: 409, code, ..
+                }) if code == "busy"
+                    && busy_since.get_or_insert_with(Instant::now).elapsed() < busy_wait =>
+                {
+                    std::thread::sleep(UPDATE_BUSY_POLL.min(busy_wait));
+                    // The camera cuts a chunk it gave up, so what it holds may have changed.
+                    offset = resume_at(self.update_upload_progress(&sha)?);
                 }
                 Err(e) => return Err(e),
             }

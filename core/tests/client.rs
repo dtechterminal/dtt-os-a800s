@@ -52,6 +52,12 @@ struct Cam {
     speedcams_ok_reply: bool,
     /// The speed-camera voice pack: (SHA-256 hex, size).
     speedcams_voice: Option<(String, usize)>,
+    /// The update package received so far: (size, bytes).
+    update: Option<(u64, Vec<u8>)>,
+    /// Answer this many update chunks with 409 `busy` (`usize::MAX`: always).
+    update_busy: usize,
+    /// When the camera stops being busy, it cuts the package back to this length.
+    update_cut: Option<usize>,
 }
 
 impl Cam {
@@ -494,6 +500,42 @@ fn route(cam: &Shared, req: &Request) -> Reply {
                 None => error(404, "not_found"),
             }
         }
+        ("GET", p) if p.starts_with("/api/v1/update/package/") => match &c.update {
+            Some((size, got)) => json_reply(
+                200,
+                json!({"received_bytes": got.len(), "size_bytes": size}),
+            ),
+            None => error(404, "not_found"),
+        },
+        ("PUT", p) if p.starts_with("/api/v1/update/package/") => {
+            if c.update_busy > 0 {
+                c.update_busy -= 1;
+                if c.update_busy == 0
+                    && let Some(n) = c.update_cut.take()
+                    && let Some((_, got)) = &mut c.update
+                {
+                    got.truncate(n);
+                }
+                return error(409, "busy");
+            }
+            let q: HashMap<&str, u64> = req
+                .query
+                .split('&')
+                .filter_map(|kv| kv.split_once('='))
+                .map(|(k, v)| (k, v.parse().unwrap()))
+                .collect();
+            if q["offset"] == 0 {
+                c.update = Some((q["size"], Vec::new()));
+            }
+            let Some((_, got)) = &mut c.update else {
+                return error(409, "upload_offset_mismatch");
+            };
+            if q["offset"] != got.len() as u64 {
+                return error(409, "upload_offset_mismatch");
+            }
+            got.extend_from_slice(&req.body);
+            json_reply(200, json!({"received_bytes": got.len()}))
+        }
         ("PUT", "/api/v1/time") => {
             // Setting the time steps the clock and rotates the epoch (§10.3).
             c.clock_skew_s = 0;
@@ -667,6 +709,9 @@ fn start_camera() -> (Shared, SocketAddr) {
         speedcams: None,
         speedcams_ok_reply: false,
         speedcams_voice: None,
+        update: None,
+        update_busy: 0,
+        update_cut: None,
     }));
     let c = cam.clone();
     thread::spawn(move || {
@@ -894,6 +939,58 @@ fn speedcams_status_and_put() {
         }
         e => panic!("{e:?}"),
     }
+}
+
+#[test]
+fn update_upload_waits_for_a_busy_camera() {
+    use dtt_core::client::UPDATE_CHUNK_BYTES;
+    let (cam, addr) = start_camera();
+    let client = paired_client(&cam, addr);
+    let file = std::env::temp_dir().join(format!("dtt-core-busy-{}.pkg", std::process::id()));
+    let package: Vec<u8> = (0..UPDATE_CHUNK_BYTES + 1_000)
+        .map(|i| (i % 253) as u8)
+        .collect();
+    std::fs::write(&file, &package).unwrap();
+
+    // The phone comes back while the camera still waits for the chunk the lost link cut off:
+    // busy once, then the camera drops that chunk and holds 100 bytes less.
+    {
+        let mut c = cam.lock().unwrap();
+        c.update = Some((package.len() as u64, package[..600].to_vec()));
+        c.update_busy = 1;
+        c.update_cut = Some(500);
+    }
+    let mut seen = Vec::new();
+    let done = client
+        .upload_update_file(&file, &mut |p| {
+            seen.push(p.bytes_done);
+            true
+        })
+        .unwrap();
+    assert!(!done.cancelled);
+    assert_eq!(done.received_bytes, package.len() as u64);
+    assert_eq!(cam.lock().unwrap().update.as_ref().unwrap().1, package);
+    assert_eq!(seen[..2], [600, 500], "asked again where the camera is now");
+
+    // Still busy after the wait: the camera's code. Stopping while it waits works too.
+    {
+        let mut c = cam.lock().unwrap();
+        c.update = None;
+        c.update_busy = usize::MAX;
+    }
+    let err = client
+        .upload_update_file_within(&file, Duration::from_millis(50), &mut |_| true)
+        .unwrap_err();
+    assert_eq!(err.api_code(), Some("busy"));
+    let mut calls = 0;
+    let stopped = client
+        .upload_update_file(&file, &mut |_| {
+            calls += 1;
+            calls < 2
+        })
+        .unwrap();
+    assert!(stopped.cancelled);
+    std::fs::remove_file(&file).unwrap();
 }
 
 #[test]
