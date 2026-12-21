@@ -160,7 +160,10 @@ fn a_stalled_engine_makes_the_feeds_drop_whole_gops_low_resolution_first() {
     }
     // Slots no feed was started for stay out of status.
     let feeds = recorderd::ledger::feeds_json();
-    let names: Vec<&String> = feeds.as_object().unwrap().keys().collect();
+    // Sorted here: a workspace build turns on serde_json's `preserve_order` (a host tool's
+    // feature), and the keys are then in the order they were added.
+    let mut names: Vec<&String> = feeds.as_object().unwrap().keys().collect();
+    names.sort();
     assert_eq!(names, ["front_low", "front_main"], "{feeds}");
     let (main, low) = (
         drops[slot(StreamId::FRONT_MAIN)],
