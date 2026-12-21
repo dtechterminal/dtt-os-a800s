@@ -1,0 +1,9 @@
+# Recorded slot.img sizes, one line for each kind of image: "kind bytes". slot-size-gate
+# (run by post-image.sh) fails a build whose slot.img is more than 64 KiB over its line.
+# A growth that is meant gets its new size here, with the reason in the commit message.
+# Sizes are of the padded slot.img as os/build.sh printed it (sizes.txt).
+normal 5265408
+debug 5271552
+lab 5419008
+lab-recorder 5419008
+lab-mitrace 5419008

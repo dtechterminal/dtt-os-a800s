@@ -79,6 +79,56 @@ access) or car.
 | V19 | Fallback to cardv | (a) Switch on (`/data/recorder`), boot: recorderd records, `/data/recorder.attempts` is gone once it records (`/tmp/recorderd_rec`, about 13 s), so a power cut after that is no failure. (b) `kill -9` recorderd once it has settled: the supervisor reboots (no second MI start); the next boot is recorderd again. (c) Remove `/data/recorder`, boot. The crash-loop fall-back (2 boots without recording, or crashing before 120 s, then cardv) is covered by `supervisor/tests/recorder.rs`; on the camera only if a turn allows two short crash boots | (a) and (b) as described, no Oops; (c) cardv records; recorderd's clips stay readable by camweb and the app | yes | bench |
 | V20 | Parking | powerd's parking signal (`power.parking`) with recorderd connected to powerd (G4) | Rates drop to the parking row of the D18 table; Event on a parking tap | yes, or a documented deferral (cardv is never told to park on this camera either) | car |
 
+## ACCEPT: the scripted worst-case run
+
+One run that every stage of the pipeline restructure repeats, so a change is judged against the
+same load and the same table. The script is a lab helper off the repo
+(`~/a800s-dtt-build/lab/stress-r20.sh`, on the Mac); it runs on the camera over SSH, beside the
+recorder of a lab boot. **Not run on the camera yet** (21 Dec 2026): only against a stand-in.
+
+For 30 minutes:
+
+- a live viewer on each camera the whole time (`recorderd live-probe`);
+- MARK every 60 s;
+- a card write load in a 10 s window of every minute (`dd` with `conv=fsync`, 64 MiB at a time,
+  into `/mnt/mmc/dtt-test/stress`);
+- a closed front clip read to `/dev/null` every 5 minutes, as a download stand-in;
+- card stalls of 1 s, 2 s and 2.5 s at known times, in minutes with no clip read: the card
+  writer holds one write for that long (`lab_card_stall`, recorderd/README.md "Card stall on
+  request"). The `dd` load stalls the card too, but for a time nobody chose, so it cannot say
+  how long a stall is ridden through.
+
+It prints the frame ledger of the run per stream, the encoders' bit rates, the pipeline deltas,
+the card writer's `write` and `fdatasync` times, each stall's outcome and both live-probe
+reports, then `ACCEPT PASS` or `ACCEPT FAIL` with the reasons. It fails when:
+
+- the front main stream averaged under 40 Mbit/s (a still scene does not load the card path;
+  point the camera at something that moves, or at a screen playing video);
+- a frame was lost outside the stall windows, or a stall of 2.2 s or less lost one, or a frame
+  is unaccounted for (the 2.5 s stall is past what the pipeline must ride through: its drops
+  are counted and shown, not judged);
+- a stall was not taken, a mark failed, the front viewer ended early, the recorder restarted,
+  or the run's files are still on the card.
+
+Rules that go with it:
+
+- **Front-only on the bench.** The bench has no rear camera, and the table says so in its first
+  and last line. The owner requirement (no dropped frames, both cameras, worst case) is not
+  met by any bench run: it needs one ACCEPT with the rear camera connected, in the car, before
+  a stage is called done for it.
+- The recorder must take card stalls: a `DTT_LAB_RECORDER=1` image, or `lab_card_stall=on` in
+  `/data/recorder` of a lab image with the recorder switch (os/README.md). No other image's
+  recorder takes them.
+- The debug image's log daemon copies every second during the run (`SDLOG=fast`, the
+  default), as a test wants it; `SDLOG=stop` and `SDLOG=run` (every 5 s) are the other two
+  arms of the comparison in os/README.md "Debug image".
+- Only the `dd` file is on the card, and it is deleted; the rest is in `/tmp/accept` and comes
+  to the Mac. The marks' Event clips are moved back to Normal afterwards (`not_event`):
+  30 marks protect about 11 GB that the loop would never delete.
+- The longest `write` and `fdatasync` are kept since the recorder's start: reboot before a run
+  whose maxima are to be compared. `stress-r20.sh --compare RUN_A RUN_B` prints two runs' writer
+  times side by side.
+
 ## Order of camera turns
 
 1. **lab17a trace boot** (cardv's MI_AI and MI_RGN setup) followed by a lab17b boot (mic first,

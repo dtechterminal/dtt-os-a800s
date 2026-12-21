@@ -67,6 +67,7 @@ fn reference_client() {
             bus: engine.bus.clone(),
             live: engine.live.clone(),
             stills,
+            lab_stall: None,
         },
     )
     .unwrap();
@@ -271,6 +272,84 @@ fn reference_client() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `lab_card_stall` (README "Card stall on request"): a recorder that was not started for
+/// bench stalls refuses it, so no client of a shipped recorder can hold its card writer. One
+/// started with `--lab-card-stall` arms the stall the card writer then takes.
+#[test]
+fn lab_card_stall_only_in_a_run_started_for_it() {
+    use recorderd::storage::LabStall;
+    let dir = tempdir("ipc-stall");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let env = recorderd::simulation::build(&common::spec(4), &sd, &data).unwrap();
+    let engine = env.engine;
+    let serve = |lab_stall: Option<Arc<LabStall>>| {
+        let sock = socket_path();
+        let (tx, rx) = queue();
+        let stills = Arc::new(StillCache::new(
+            engine.jpeg(),
+            engine.clock(),
+            engine.shared.clone(),
+        ));
+        let server = Server::start(
+            &sock,
+            Ctx {
+                tx,
+                bus: engine.bus.clone(),
+                live: engine.live.clone(),
+                stills,
+                lab_stall,
+            },
+        )
+        .unwrap();
+        (server, rx, sock)
+    };
+
+    // As shipped: refused, with or without a time.
+    let (_plain, _rx1, sock) = serve(None);
+    let mut c = Client::connect(&sock);
+    for req in [
+        json!({"op": "lab_card_stall", "ms": 2000}),
+        json!({"op": "lab_card_stall"}),
+    ] {
+        let r = c.request(&req);
+        assert_eq!(r["error"]["code"], "unavailable", "{r}");
+    }
+
+    // A bench run: the stall is armed for the card writer.
+    let stall = Arc::new(LabStall::default());
+    let (_lab, _rx2, sock) = serve(Some(stall.clone()));
+    let mut c = Client::connect(&sock);
+    let r = c.request(&json!({"op": "lab_card_stall"}));
+    assert_eq!(
+        r,
+        json!({"ok": true, "pending_ms": 0, "stalls": 0, "held_ms": 0})
+    );
+    for bad in [
+        json!(0),
+        json!(10_001),
+        json!("2000"),
+        json!(1.5),
+        json!(-1),
+    ] {
+        let r = c.request(&json!({"op": "lab_card_stall", "ms": bad}));
+        assert_eq!(r["error"]["code"], "invalid_value", "{r}");
+    }
+    let r = c.request(&json!({"op": "lab_card_stall", "ms": 80}));
+    assert_eq!(
+        r,
+        json!({"ok": true, "pending_ms": 80, "stalls": 0, "held_ms": 0})
+    );
+    // What the card writer does after its next fragment write.
+    assert!(stall.hold() >= 80);
+    let r = c.request(&json!({"op": "lab_card_stall"}));
+    assert_eq!(
+        (&r["pending_ms"], &r["stalls"]),
+        (&json!(0), &json!(1)),
+        "{r}"
+    );
+    assert!(r["held_ms"].as_u64().unwrap() >= 80);
+}
+
 /// Line mode, as shell uses it (CONTRACTS "Local services"): one command per line, one JSON
 /// line back; `subscribe` streams a snapshot of recorderd's sections, then changes and events.
 #[test]
@@ -296,6 +375,7 @@ fn line_mode_for_shell() {
             bus: engine.bus.clone(),
             live: engine.live.clone(),
             stills,
+            lab_stall: None,
         },
     )
     .unwrap();

@@ -985,4 +985,82 @@ mod tests {
         assert!(io.slowest().0.ms >= 0.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A bench run's card stall (`--lab-card-stall`): the writer thread holds one fragment
+    /// write for the time asked, the write is timed with it, the ops behind it wait in the
+    /// queue, and every byte still reaches the file.
+    #[test]
+    fn a_lab_card_stall_is_one_long_write_with_the_queue_waiting_behind_it() {
+        use crate::storage::{CardStorage, LabStall};
+        let dir = std::env::temp_dir().join(format!(
+            "recorderd-writer-stall-{}",
+            dtt_core::encoding::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stall = Arc::new(LabStall::default());
+        let card = CardStorage::new(&dir).with_lab_stall(stall.clone());
+        let (io, ev) = Io::thread(WorkerEnv {
+            storage: Some(Arc::new(card)),
+            hasher: None,
+        })
+        .unwrap();
+        let s = StreamId::FRONT_MAIN;
+        let id = io.next_id();
+        let abs = dir.join("a.mp4");
+        io.submit(Op::Create {
+            id,
+            stream: s,
+            abs: abs.clone(),
+            rel: "a.mp4".into(),
+            init: b"init".to_vec(),
+        })
+        .unwrap();
+        let write = |k: u64| {
+            io.submit(Op::Write {
+                id,
+                stream: s,
+                bytes: vec![k as u8; 10],
+                offset: 4 + k * 10,
+                sync: false,
+                end_us: Some(k),
+                journal: None,
+                frames: 30,
+            })
+            .unwrap();
+        };
+        write(0);
+        io.barrier();
+        // Asked now: the next write (1) is the one held, and write 2 waits behind it.
+        stall.arm(300).unwrap();
+        write(1);
+        write(2);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            io.queued_bytes(),
+            20,
+            "both still count against the writer budget"
+        );
+        io.submit(Op::Close { id, stream: s }).unwrap();
+        io.barrier();
+        assert_eq!(io.queued_bytes(), 0);
+        let write_ms: Vec<f64> = ev
+            .try_iter()
+            .filter_map(|e| match e {
+                Event::Written { stat, .. } => Some(stat.write_ms),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(write_ms.len(), 3);
+        assert!(write_ms[1] >= 300.0, "{write_ms:?}");
+        assert!(write_ms[0] < 300.0 && write_ms[2] < 300.0, "{write_ms:?}");
+        // The instruments see it as the slowest write; nothing was lost on the way.
+        assert!(io.slowest_by_kind()[Kind::Write as usize].ms >= 300.0);
+        assert!(io.slow_ops() >= 1);
+        let f = io.frames(s);
+        assert_eq!((f.submitted, f.written, f.failed), (90, 90, 0));
+        assert_eq!(std::fs::read(&abs).unwrap().len(), 34);
+        let st = stall.status();
+        assert_eq!((&st["stalls"], &st["pending_ms"]), (&1.into(), &0.into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

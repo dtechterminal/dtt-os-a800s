@@ -235,6 +235,35 @@ estimate (roughly 15 to 20 times the Mac's figures).
   FAT, so this one is timed and the engine's comes after it). It opens nothing under
   `/proc/mi_modules` and no file on the card, so Format card is not affected.
 
+### Card stall on request (bench runs only)
+
+How long a card stall the pipeline rides through without losing a frame is a figure of its
+own (the writer queue's budget against the bit rate), and a `dd` beside the recorder cannot
+measure it: how long that stalls the card depends on the card's state and the FAT layout, so
+a pass proves nothing and a fail does not repeat. `recorderd run --lab-card-stall` gives the
+card writer a stall of a known length instead (`storage.rs` `LabStall`):
+
+- `--lab-card-stall on`: the socket op `{"op":"lab_card_stall","ms":2000}` (framed mode; 1 to
+  10000 ms) makes the card writer hold its next fragment write for that long, once, on its
+  own thread, exactly where the simulation's slow card holds it (`Storage::after_write`). The
+  write is timed with the hold, so it shows as one long `write` in `pipeline.writer`; the
+  queue fills behind it and, past its budget, the engine drops whole GOPs, which the frame
+  ledger names (`writer`). The reply, also without `ms`, has `pending_ms` (asked for, not yet
+  taken), `stalls` and `held_ms` (taken since the start). A stall asked for before the last
+  one was taken replaces it.
+- `--lab-card-stall MS@S[,MS@S…]`: the same, and these stalls by themselves, `S` seconds
+  after the start (a run by hand: `--seconds 300 --lab-card-stall 1000@60,2000@120,2500@180`).
+
+It holds the writer thread, not the card: the card is idle meanwhile, so nothing piles up in
+the page cache as it would behind a card that really stopped, and the first writes after the
+hold are fast. It measures the ride-through of the queues, not the card.
+
+No shipped recorder takes it. Without the option the op answers `unavailable`. The option
+comes only from the lab launcher (`dtt-lab-recorderd`, `DTT_LAB_RECORDER` images) and, in a
+lab image, from `lab_card_stall=on` in `/data/recorder`, which `dtt-recorderd` obeys only
+next to `/usr/sbin/dtt-debug-lab` (in no other image); `post-build.sh` fails an image whose
+services ask for it. Nothing here has run on the camera yet.
+
 ### HAL
 
 `hal/mod.rs`: `VideoSource` (Annex-B access units with PTS and key flag per stream: front main
@@ -578,6 +607,7 @@ live-stream framing of API.md §7, so camweb forwards live frames unchanged.
 | `heat` | `step` | `step`; normally from powerd, kept for tests and Phase 1 tooling |
 | `video` | `layout` | as in line mode |
 | `prepare_shutdown` | `reason` | `closed`; as powerd's handshake |
+| `lab_card_stall` | `ms`? (1–10000) | bench runs only ("Card stall on request"): `pending_ms`, `stalls`, `held_ms`; `unavailable` unless recorderd runs with `--lab-card-stall` |
 
 Settings ids: `clip_length_s` (60/120/180), `audio`, `gsensor_sensitivity`,
 `gsensor_parking_sensitivity` (`off`/`low`/`mid`/`high`), `event_pre_s` (0–30), `event_post_s`

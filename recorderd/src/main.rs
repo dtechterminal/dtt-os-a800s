@@ -10,6 +10,7 @@
 //!               [--osd-format argb4444|i8|i4|i4hi]
 //!               [--lab-restart-front S]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
+//!               [--lab-card-stall on|MS@S[,MS@S…]]
 //!                                                               (feature `sigmastar`)
 //! recorderd sim --sd DIR --data DIR [--media DIR] [--seconds N] [--speed X] [--socket PATH]
 //!               [--powerd PATH] [--audio aac|pcm|none] [--capacity-mb N]
@@ -528,6 +529,7 @@ fn sim(a: &Args) -> std::io::Result<()> {
                     bus: env.engine.bus.clone(),
                     live: env.engine.live.clone(),
                     stills,
+                    lab_stall: None,
                 },
             )?)
         }
@@ -726,15 +728,30 @@ mod camera {
             writer_bytes: recorderd::writer::WRITER_BYTES,
         };
         let mic_ms = t_mic.elapsed().as_millis();
+        // Bench only: card stalls on request (README "Card stall on request"). `on`: when the
+        // socket asks (`lab_card_stall`); `MS@S,…`: also by themselves, S seconds from here.
+        let lab_stall = match a.value("--lab-card-stall") {
+            Some(v) => {
+                let at = recorderd::storage::parse_lab_stalls(&v)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+                eprintln!(
+                    "recorderd: --lab-card-stall {v}: the card writer stalls on request (bench only)"
+                );
+                Some((Arc::new(recorderd::storage::LabStall::default()), at))
+            }
+            None => None,
+        };
         let t_open = Instant::now();
+        let mut card = CardStorage::new(&sd);
+        if let Some(mb) = a.value("--sd-quota-mb").and_then(|s| s.parse::<u64>().ok()) {
+            card = card.with_quota(mb << 20);
+        }
+        if let Some((stall, _)) = &lab_stall {
+            card = card.with_lab_stall(stall.clone());
+        }
         let mut engine = Engine::open(
             cfg,
-            Arc::new(
-                match a.value("--sd-quota-mb").and_then(|s| s.parse::<u64>().ok()) {
-                    Some(mb) => CardStorage::new(&sd).with_quota(mb << 20),
-                    None => CardStorage::new(&sd),
-                },
-            ),
+            Arc::new(card),
             dyn_clock.clone(),
             Box::new(backend.jpeg()),
             Box::new(backend.control()),
@@ -837,6 +854,7 @@ mod camera {
                 bus: engine.bus.clone(),
                 live: engine.live.clone(),
                 stills,
+                lab_stall: lab_stall.as_ref().map(|(s, _)| s.clone()),
             },
         )?;
         if let Some(g) = a.value("--socket-group") {
@@ -898,6 +916,22 @@ mod camera {
                     eprintln!("recorderd: --lab-restart-front: restarting the front");
                     if let Err(e) = control.restart(recorderd::hal::StreamId::FRONT_MAIN) {
                         eprintln!("recorderd: --lab-restart-front: {e}");
+                    }
+                })
+                .expect("thread");
+        }
+        // Bench only: the stalls `--lab-card-stall MS@S,…` listed, each S seconds from here.
+        if let Some((stall, at)) = lab_stall.filter(|(_, at)| !at.is_empty()) {
+            std::thread::Builder::new()
+                .name("lab-stall".into())
+                .spawn(move || {
+                    let t0 = Instant::now();
+                    for (ms, s) in at {
+                        std::thread::sleep(Duration::from_secs(s).saturating_sub(t0.elapsed()));
+                        eprintln!(
+                            "recorderd: lab card stall: the card writer holds its next write for {ms} ms"
+                        );
+                        let _ = stall.arm(ms);
                     }
                 })
                 .expect("thread");

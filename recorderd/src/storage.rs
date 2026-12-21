@@ -19,6 +19,8 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dtt_core::media::{Camera, Category, ClipName, FolderKind, camera_folder};
 
@@ -400,10 +402,93 @@ impl Quota {
     }
 }
 
+/// A card stall on request, for bench runs only (`recorderd run --lab-card-stall`, which the
+/// lab launcher and a run by hand pass; README "Card stall on request"). The card writer
+/// holds its next fragment write for the time asked, as a card that stops answering holds
+/// it: the writer's queue fills, and past its budget the engine drops whole GOPs. A `dd`
+/// beside the recorder stalls the card for a time nobody chose; this stalls the writer for
+/// a known one, so a run can say how long a stall is ridden through without a lost frame.
+#[derive(Default)]
+pub struct LabStall {
+    /// Milliseconds the next fragment write is held for; 0: none asked.
+    pending_ms: AtomicU64,
+    /// Stalls taken so far.
+    done: AtomicU64,
+    /// Their sum in milliseconds, as slept.
+    held_ms: AtomicU64,
+}
+
+impl LabStall {
+    /// The longest stall taken. Past the writer's budget a longer one only drops more GOPs.
+    pub const MAX_MS: u64 = 10_000;
+
+    /// Asks for the next fragment write to be held for `ms` (1 to [`Self::MAX_MS`]). A stall
+    /// asked for and not yet taken is replaced, not added to.
+    pub fn arm(&self, ms: u64) -> Result<(), String> {
+        if !(1..=Self::MAX_MS).contains(&ms) {
+            return Err(format!("ms must be 1 to {}", Self::MAX_MS));
+        }
+        self.pending_ms.store(ms, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// The card writer's side ([`Storage::after_write`]): sleeps out a stall that was asked
+    /// for, once, and returns the milliseconds it held the write.
+    pub fn hold(&self) -> u64 {
+        let ms = self.pending_ms.swap(0, Ordering::Relaxed);
+        if ms == 0 {
+            return 0;
+        }
+        let t = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        let held = t.elapsed().as_millis() as u64;
+        self.done.fetch_add(1, Ordering::Relaxed);
+        self.held_ms.fetch_add(held, Ordering::Relaxed);
+        held
+    }
+
+    /// For the socket reply: `pending_ms` (asked for, not yet taken), `stalls` and `held_ms`
+    /// (taken since the start).
+    pub fn status(&self) -> serde_json::Value {
+        serde_json::json!({
+            "pending_ms": self.pending_ms.load(Ordering::Relaxed),
+            "stalls": self.done.load(Ordering::Relaxed),
+            "held_ms": self.held_ms.load(Ordering::Relaxed),
+        })
+    }
+}
+
+/// `--lab-card-stall`'s value: `on` (stalls only when the socket asks) or a list of stalls to
+/// take by themselves, `MS@S[,MS@S…]`: `MS` milliseconds, `S` seconds after the start. Sorted
+/// by time.
+pub fn parse_lab_stalls(v: &str) -> Result<Vec<(u64, u64)>, String> {
+    if v == "on" {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for item in v.split(',') {
+        let bad = || format!("--lab-card-stall: `{item}` is not MS@S (or `on`)");
+        let (ms, at) = item.split_once('@').ok_or_else(bad)?;
+        let ms: u64 = ms.parse().map_err(|_| bad())?;
+        let at: u64 = at.parse().map_err(|_| bad())?;
+        if !(1..=LabStall::MAX_MS).contains(&ms) {
+            return Err(format!(
+                "--lab-card-stall: {ms} ms is not 1 to {}",
+                LabStall::MAX_MS
+            ));
+        }
+        out.push((ms, at));
+    }
+    out.sort_by_key(|&(_, at)| at);
+    Ok(out)
+}
+
 /// The real card: statvfs on the mount point, optionally capped by a quota.
 pub struct CardStorage {
     root: PathBuf,
     quota: Quota,
+    /// Bench runs only: stalls on request.
+    stall: Option<Arc<LabStall>>,
 }
 
 impl CardStorage {
@@ -412,7 +497,14 @@ impl CardStorage {
         Self {
             root: root.to_owned(),
             quota: Quota::default(),
+            stall: None,
         }
+    }
+
+    /// Bench runs only (`--lab-card-stall`): the card writer takes the stalls asked of `stall`.
+    pub fn with_lab_stall(mut self, stall: Arc<LabStall>) -> Self {
+        self.stall = Some(stall);
+        self
     }
 
     /// Reports at most `bytes` of capacity, counting what is under the root as used: the loop
@@ -452,6 +544,13 @@ impl Storage for CardStorage {
 
     fn raise_quota(&self, bytes: u64) {
         self.quota.raise(bytes);
+    }
+
+    /// Nothing on the real card, but for a stall a bench run asked for ([`LabStall`]).
+    fn after_write(&self, _bytes: usize) {
+        if let Some(s) = &self.stall {
+            s.hold();
+        }
     }
 
     fn mounted(&self) -> bool {
@@ -697,6 +796,51 @@ pub fn dir_bytes(p: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lab_stall_holds_one_write_for_the_time_asked() {
+        let stall = Arc::new(LabStall::default());
+        let card = CardStorage::new(Path::new("/nonexistent")).with_lab_stall(stall.clone());
+        // Nothing asked: a write is not held (and a card without the hook never is).
+        let t = std::time::Instant::now();
+        card.after_write(1);
+        CardStorage::new(Path::new("/nonexistent")).after_write(1);
+        assert!(t.elapsed() < std::time::Duration::from_millis(40));
+        assert_eq!(stall.status()["stalls"], 0);
+        // Asked twice before a write: the later request replaces the earlier one.
+        stall.arm(5_000).unwrap();
+        stall.arm(60).unwrap();
+        assert_eq!(stall.status()["pending_ms"], 60);
+        let t = std::time::Instant::now();
+        card.after_write(1);
+        let held = t.elapsed();
+        assert!(held >= std::time::Duration::from_millis(60), "{held:?}");
+        assert!(held < std::time::Duration::from_millis(2_000), "{held:?}");
+        // Once: the next write is not held.
+        let t = std::time::Instant::now();
+        card.after_write(1);
+        assert!(t.elapsed() < std::time::Duration::from_millis(40));
+        let st = stall.status();
+        assert_eq!((&st["pending_ms"], &st["stalls"]), (&0.into(), &1.into()));
+        assert!(st["held_ms"].as_u64().unwrap() >= 60);
+        // Out of range: refused, nothing pending.
+        assert!(stall.arm(0).is_err() && stall.arm(LabStall::MAX_MS + 1).is_err());
+        assert_eq!(stall.status()["pending_ms"], 0);
+    }
+
+    #[test]
+    fn lab_stall_lists_parse() {
+        assert_eq!(parse_lab_stalls("on"), Ok(Vec::new()));
+        assert_eq!(
+            parse_lab_stalls("2000@900,1000@300,2500@1500"),
+            Ok(vec![(1000, 300), (2000, 900), (2500, 1500)])
+        );
+        for bad in [
+            "", "2000", "2000@", "@5", "2s@5", "0@5", "10001@5", "1000@5,",
+        ] {
+            assert!(parse_lab_stalls(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn quota_caps_the_reported_space() {

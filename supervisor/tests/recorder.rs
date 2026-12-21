@@ -529,6 +529,115 @@ fn recorderd_wrapper_takes_a_folder_quota() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The card stall on request (recorderd/README.md) is for bench runs: dtt-recorderd passes
+/// `--lab-card-stall` on only when its caller gives it (the lab launcher does) or when the
+/// switch file of a lab image asks, and the recorder services of every image call
+/// dtt-recorderd without it.
+#[test]
+fn card_stalls_are_asked_for_only_in_lab_images() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    assert!(script.contains("${STALL:+--lab-card-stall \"$STALL\"}\n"));
+    // The option loop of the script, run on its own.
+    let start = script.find("SD=\nCARD_BIN=\nSTALL=\n").unwrap();
+    let end = script
+        .find("\necho \"recorderd: [$(up) s] started\"")
+        .unwrap();
+    let part = &script[start..end];
+    let cases: [(&[&str], Option<&str>); 5] = [
+        (&[], Some("stall= sd= bin=")),
+        (
+            &["--sd", "/mnt/mmc/dtt-test/x"],
+            Some("stall= sd=/mnt/mmc/dtt-test/x bin="),
+        ),
+        (
+            &[
+                "--card-bin",
+                "/mnt/mmc/dtt-lab/recorderd",
+                "--sd",
+                "/mnt/mmc/dtt-test/lab-recorder",
+                "--lab-card-stall",
+                "on",
+            ],
+            Some("stall=on sd=/mnt/mmc/dtt-test/lab-recorder bin=/mnt/mmc/dtt-lab/recorderd"),
+        ),
+        (&["--lab-card-stall"], None),
+        (&["--stall", "on"], None),
+    ];
+    for (args, want) in cases {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "{part}\necho \"stall=$STALL sd=$SD bin=$CARD_BIN\"\n"
+            ))
+            .arg("dtt-recorderd")
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        match want {
+            Some(w) => assert_eq!(stdout.trim(), w, "{args:?}"),
+            None => assert_eq!(out.status.code(), Some(2), "{args:?}: {stdout}"),
+        }
+    }
+    // The switch file can ask too, but only in a lab image (the marker file is in no other).
+    let start = script
+        .find("# lab_card_stall=on in the switch file")
+        .unwrap();
+    let end = script
+        .find("echo \"recorderd: [$(up) s] recording into")
+        .unwrap();
+    let part = &script[start..end];
+    let dir = std::env::temp_dir().join(format!("recorderd-stall-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (sw, mark) = (dir.join("recorder"), dir.join("dtt-debug-lab"));
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(&mark, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let none = dir.join("not-a-lab-image");
+    let cases = [
+        ("recorder=recorderd\nlab_card_stall=on\n", &mark, "", "on"),
+        ("lab_card_stall = on \n", &mark, "", "on"),
+        ("lab_card_stall=on\nlab_card_stall=off\n", &mark, "", ""),
+        ("lab_card_stall=1\n", &mark, "", ""),
+        ("recorder=recorderd\n", &mark, "", ""),
+        // Not a lab image: the key does nothing.
+        ("recorder=recorderd\nlab_card_stall=on\n", &none, "", ""),
+        // What the launcher was given stays.
+        ("recorder=recorderd\n", &none, "2000@60", "2000@60"),
+    ];
+    for (text, lab_mark, given, want) in cases {
+        std::fs::write(&sw, text).unwrap();
+        let prog = format!(
+            "STALL='{given}'; SWITCH='{}'; LAB_MARK='{}'\n{part}echo \"=$STALL\"\n",
+            sw.display(),
+            lab_mark.display()
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let got = stdout.lines().last().unwrap_or("").trim_start_matches('=');
+        assert_eq!(got, want, "{text:?} {given:?}: {stdout}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(script.contains("LAB_MARK=/usr/sbin/dtt-debug-lab\n"));
+    let post = std::fs::read_to_string(format!("{os}/post-build.sh")).unwrap();
+    assert!(post.contains("\"$TARGET_DIR/root/.ssh\" \"$TARGET_DIR/usr/sbin/dtt-debug-lab\""));
+    let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
+    assert!(lab.contains("--sd \"$SD\" --lab-card-stall on\n"));
+    // The services call the launchers bare; post-build.sh fails an image where one does not.
+    let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
+    assert!(services.contains("exec = [\\\"/bin/sh\\\", \\\"/usr/sbin/dtt-recorderd\\\"]\\n"));
+    assert!(!services.contains("lab-card-stall"));
+    assert!(post.contains("grep -q -- '--lab-card-stall' \"$TARGET_DIR\"/etc/dtt/services*.toml"));
+}
+
 /// dtt-recorderd passes `--display-rear` (the rear full screen) only for `display_rear=on` in
 /// /data/recorder: off by default, so a bad rear preview cannot freeze the panel unasked.
 #[test]

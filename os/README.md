@@ -35,7 +35,7 @@ Output in `os/out/` (git-ignored):
 - `legal-manifest.csv` and `legal-host-manifest.csv`
 - `sources.tar` (release builds and `DTT_LEGAL_SOURCES=1` only): the corresponding source
 
-The build fails if the image is over the slot maximum. It also fails if `post-build.sh` finds anything that must be gone (below).
+The build fails if the image is over the slot maximum, within 64 KiB of what `bootcmd` reads of it, or more than 64 KiB over the recorded size of its kind ("The size gate" below); `os/out` then keeps the image from before. It also fails if `post-build.sh` finds anything that must be gone (below).
 
 ### Release image
 
@@ -105,6 +105,23 @@ Largest items, uncompressed:
 
 A later saving is to build hostapd and wpa_supplicant as one multicall binary.
 
+### The size gate
+
+`post-image.sh` runs `board/a800s/slot-size-gate` on the padded `slot.img` and adds its line to `sizes.txt`. Two checks (`tools/emu/tests/slot_size.rs` runs them):
+
+- **The limit.** The `bootcmd` in effect reads 0x780000 = 7,864,320 bytes of rootfs (the stock one; fwpack never changes it). An image over that boots a truncated initramfs, and `post-image.sh` has refused it since lab15c (8,026,112 B). The gate stops 64 KiB earlier, so the last step before the limit is a decision (CAMERA-ISSUES S9: lab6 had 14 KiB left).
+- **Growth.** Each kind of image has its recorded size in `board/a800s/slot-size-baseline.txt`, and a build more than 64 KiB over its line fails. The kinds differ by more than that (a lab image carries dropbear), so one figure for all of them would be too low for the lab image or too loose for the release. A growth that is meant gets its new size in the file (the failed build prints the line), with the reason in the commit message. A kind without a line is not checked for growth; `sizes.txt` says so.
+
+| Kind | Switches | Recorded `slot.img` (21 Dec 2026) |
+|---|---|---|
+| `normal` | none (release images too) | 5,265,408 B |
+| `debug` | `DTT_DEBUG_SDLOG=1` | 5,271,552 B |
+| `lab` | and `DTT_DEBUG_LAB_DIR` | 5,419,008 B |
+| `lab-recorder` | and `DTT_LAB_RECORDER=1` | 5,419,008 B |
+| `lab-mitrace` | and `DTT_LAB_MI_TRACE=1` | 5,419,008 B |
+
+`slot.img` is padded to 2 KiB, and the three lab kinds fall on the same size. The lab sizes are of builds with a stand-in `wifi.conf` and public key of the usual length.
+
 ## Flash layout (proposed; PHASE0)
 
 | mtd | Name | Offset | Size | DTT OS use |
@@ -173,13 +190,15 @@ The owner's camera has no UART. `DTT_DEBUG_SDLOG=1 os/build.sh` builds an image 
 
 How it works, and why:
 
-- **Nothing waits for the card.** rcS and the supervisor's output are appended to files in RAM (`/.dtt-sdlog/`, on the initramfs, so it exists before `/run`). One daemon, started by rcS right after `mdev -s`, copies new bytes to the card every second and runs `fsync` on the log file after each write (on vfat that also writes the FAT; a global `sync` would wait for cardv's video and UBIFS). A slow card, or none, cannot block the supervisor (and so its watchdog pets) or cardv. A watchdog reset loses at most the last second. The services' RAM file is cut back after 256 KiB; a line written in that instant can be lost.
+- **Nothing waits for the card.** rcS and the supervisor's output are appended to files in RAM (`/.dtt-sdlog/`, on the initramfs, so it exists before `/run`). One daemon, started by rcS right after `mdev -s`, copies new bytes to the card and runs `fsync` on the log file (a global `sync` would wait for the recorder's video and UBIFS). A slow card, or none, cannot block the supervisor (and so its watchdog pets) or the recorder. The services' RAM file is cut back after 256 KiB; a line written in that instant can be lost.
+- **It must not disturb the card it shares with the recording.** Until 21 Dec 2026 the daemon copied every second and ran `fsync` every time, with nothing new too; on vfat an `fsync` also writes the FAT blocks other files dirtied (mainline 4.9; not checked on the vendor kernel), and each pass made about 9 processes. The 20 Dec drop evidence came from such an image. Now a copy pass runs every 5 s, a pass with nothing new is one `ls` and no `fsync`, and between passes the daemon waits in a builtin `read` on a pipe (no process). So the log file is synced at most 12 times a minute. The price: a watchdog reset, panic or power cut loses up to the last 5 s of log, where it was 1 s. A test that needs that second asks for it: `dtt-sdlog fast [SECONDS]` over SSH (`fast off` ends it), or a file `dtt-log/fast` on the card, which makes every boot copy each second from its start. That costs one `ls` a second, and an `fsync` in every second that has something new. The acceptance run (docs/RECORDERD-VALIDATION.md "ACCEPT") turns `fast` on for its 30 minutes, so a reset during it loses one second of log; whether the daemon then disturbs the card is what its comparison with the daemon stopped measures (not run on the camera yet). `/.dtt-sdlog/stats` counts the daemon's passes, the passes that appended (each ran one `fsync`) and its snapshots.
+- **The snapshots are as before**, every 5 s for 10 minutes and then every 30 s, and each makes about 30 processes. In the emulated camera (`tools/emu` step 5a, 21 Dec 2026), 30 s of the first 10 minutes had 198 new processes, about 190 of them in the 6 snapshots (29 to 39 each), and 22 of the 30 seconds had 0 or 1. So in the first 10 minutes of a boot the daemon still makes about 6 processes a second, and after that about 1 (6 `ls` and one snapshot in 30 s). Not measured on the camera.
 - **The card appears only after rcS on the camera.** The SD driver (`kdrv_sdmmc`, `mmc_core`, `mmc_block`) and vfat are stock modules that `bringup.sh` loads when cardv-wrapper starts. So the daemon does not hold rcS up: it looks every second, notes when 10 s have passed, and keeps looking. Everything logged before then is written first, stamped with the time it was copied. If the board resets before bringup loads the SD driver, nothing reaches the card.
 - **Its own mount.** The card is mounted vfat at `/run/dtt-sdlog` (`rw,noatime,nosuid,nodev,noexec`), not `/mnt/mmc`. When cardv mounts the same card at `/mnt/mmc`, Linux gives it the same superblock, so cardv's own mount options for it are ignored. The daemon never remounts the card once it is unmounted (shutdown's `umount -a -r`).
 - **A pty for the services.** `dtt-sdlog supervisor` runs dtt-supervisor under busybox `script` with stdin `/dev/null`. The services write to a pty, as they write to the console in a normal image. On a pipe, glibc programs (cardv, zkgui) would buffer their output and lose it when they crash. `script` exits when the supervisor exits, so init respawns it as before. The supervisor's exit status is logged.
 - **Nothing else changes.** The supervisor configuration is the same, including `critical_down_reset_s = 300`, so the log shows the real behaviour.
 
-- **Clean shutdown or reset.** On a reboot or poweroff through init, `dtt-sdlog stop` has the daemon copy the rest, write `dtt-sdlog: clean shutdown`, sync and unmount the card (it waits at most 10 s). A watchdog reset, a kernel panic (`kernel.panic = 5`) or a power cut never writes that line.
+- **Clean shutdown or reset.** On a reboot or poweroff through init (the supervisor's own reboots go that way too), `dtt-sdlog stop` wakes the daemon at once, and it copies the rest, writes `dtt-sdlog: clean shutdown at uptime … s, asked at … s`, syncs and unmounts the card (the stop waits at most 10 s). A watchdog reset, a kernel panic (`kernel.panic = 5`) or a power cut never writes that line.
 
 ### Debug image: lab access
 
@@ -192,7 +211,7 @@ How it works, and why:
 
 The GPS mux (`cardv-wrapper --gps-mux`, DECISIONS D20, perf/README.md) is in the shipping `services.toml` since 20 Dec 2026, after lab15b to lab17a ran it on the camera with cardv recording: cardv reads the GPS from a pty and `/tmp/gps.sock` serves the on-demand Performance daemon. `DTT_LAB_GPS_MUX` is gone (`build.sh` refuses it). `post-build.sh` (4d) checks in every image, in `services.toml` and the recorder switch's `services-recorderd.toml`, that cardv's exec has exactly the shipping `--gps-mux` line, that perfd is on demand and not critical, and that camweb points at its socket (`supervisor/tests/core.rs` runs that section).
 
-`DTT_LAB_RECORDER=1` (lab builds only; `build.sh` refuses it otherwise) makes `recorderd` record in place of cardv in every boot, so cardv never runs (docs/CAMERA-ISSUES.md R8: recorderd's burn-in after a killed cardv crashes the kernel). `recorder-services --lab` rewrites `services.toml` (tested by `supervisor/tests/core.rs`) as for the recorder switch (below), except that the service runs `/usr/sbin/dtt-lab-recorderd`, is not critical and nothing reboots when it exits (SSH stays up), and camweb gets only `-recorderd-live` (live view; its settings stay cardv's, and a lab boot may have no recorderd). `dtt-lab-recorderd` runs `dtt-recorderd --card-bin /mnt/mmc/dtt-lab/recorderd --sd /mnt/mmc/dtt-test/lab-recorder`: the vendor bring-up, the card mount, then recorderd from the card, copied to `/run/dtt` first, so a lab binary needs no new image. Put it on the card before the update. Without it the boot has no recorder and the camera stays reachable over SSH. Until recorderd drives the display the panel shows the shell without a live view. Over-the-air updates work as before (U-Boot reads the card itself).
+`DTT_LAB_RECORDER=1` (lab builds only; `build.sh` refuses it otherwise) makes `recorderd` record in place of cardv in every boot, so cardv never runs (docs/CAMERA-ISSUES.md R8: recorderd's burn-in after a killed cardv crashes the kernel). `recorder-services --lab` rewrites `services.toml` (tested by `supervisor/tests/core.rs`) as for the recorder switch (below), except that the service runs `/usr/sbin/dtt-lab-recorderd`, is not critical and nothing reboots when it exits (SSH stays up), and camweb gets only `-recorderd-live` (live view; its settings stay cardv's, and a lab boot may have no recorderd). `dtt-lab-recorderd` runs `dtt-recorderd --card-bin /mnt/mmc/dtt-lab/recorderd --sd /mnt/mmc/dtt-test/lab-recorder --lab-card-stall on`: the vendor bring-up, the card mount, then recorderd from the card, copied to `/run/dtt` first, so a lab binary needs no new image. `--lab-card-stall on` lets a bench script stall this recorder's card writer for a known time over the socket (recorderd/README.md "Card stall on request"); in a lab image that records through the recorder switch, `lab_card_stall=on` in `/data/recorder` does the same. No other image obeys either. Put it on the card before the update. Without it the boot has no recorder and the camera stays reachable over SSH. Until recorderd drives the display the panel shows the shell without a live view. Over-the-air updates work as before (U-Boot reads the card itself).
 
 **Lab rule: never record into the card root.** The card holds the owner's footage. Any recorderd run on it (the `DTT_LAB_RECORDER` service, `recorderd run`, `hw-test --out`) uses a directory under `/mnt/mmc/dtt-test/<run>/` until the owner says otherwise. A recorderd from before the R12 fix deleted 566 of cardv's clips, Event clips among them, from the card root (docs/CAMERA-ISSUES.md R12). `dtt-lab-recorderd` records into `/mnt/mmc/dtt-test/lab-recorder`, and `post-build.sh` fails a lab image whose launcher passes `--sd /mnt/mmc` itself.
 
@@ -204,7 +223,7 @@ No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the boa
 
 Every other build removes all of it again, and `post-build.sh` fails any build that is not a lab build and still has dropbear, `/etc/dropbear` or SSH host keys. Over-the-air iteration: copy a new `FW_DR2800.bin` to the card (cardv mounts it at `/mnt/mmc`), `sync`, `reboot`. U-Boot runs its SD update on every boot.
 
-Reading it: power off, take the card out, read `dtt-log/boot-*.txt` on a computer. The highest number is the last boot. A boot whose log does not end with `clean shutdown` ended in a reset or a power cut; its last lines are the last second before it. `dtt-emu verify` checks all of this on an emulated card (tools/emu/README.md).
+Reading it: power off, take the card out, read `dtt-log/boot-*.txt` on a computer. The highest number is the last boot. A boot whose log does not end with `clean shutdown` ended in a reset or a power cut; its last lines are from up to 5 s before it (1 s with `fast`). `dtt-emu verify` checks all of this on an emulated card (tools/emu/README.md).
 
 ## Recorder switch
 
@@ -220,7 +239,7 @@ Every image carries both recorders (docs/RECORDERD-VALIDATION.md G6). cardv reco
 - camweb gets `-recorderd /tmp/recorderd.sock`: settings, actions, moments, stills, deletes, the time zone, status and live view from recorderd, and the owner's cardv settings carried over once (G1, G5; camweb/README.md "recorderd as the recorder");
 - the `[supervisor.recorder]` table goes.
 
-`dtt-recorderd [--card-bin PATH] [--sd DIR]` does what cardv-wrapper and cardv did before recording: the vendor bring-up once per boot, the card mount at `/mnt/mmc` (up to 20 s; without a card recorderd starts anyway and reports it), then `exec recorderd run --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl --powerd /tmp/powerd.sock --sd DIR` (the socket 0660 group `dtt-ctl`: camweb is not root). DIR is `--sd`, else `sd=` in `/data/recorder`, else the card root; only `/mnt/mmc` or below. **Lab rule** (below): on the owner's card set `sd=/mnt/mmc/dtt-test/<run>` until the owner says otherwise.
+`dtt-recorderd [--card-bin PATH] [--sd DIR] [--lab-card-stall SPEC]` does what cardv-wrapper and cardv did before recording: the vendor bring-up once per boot, the card mount at `/mnt/mmc` (up to 20 s; without a card recorderd starts anyway and reports it), then `exec recorderd run --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl --powerd /tmp/powerd.sock --sd DIR` (the socket 0660 group `dtt-ctl`: camweb is not root). DIR is `--sd`, else `sd=` in `/data/recorder`, else the card root; only `/mnt/mmc` or below. **Lab rule** (below): on the owner's card set `sd=/mnt/mmc/dtt-test/<run>` until the owner says otherwise.
 
 Turning it on, over SSH on a lab image: `printf 'recorder=recorderd\nsd=/mnt/mmc/dtt-test/v16\n' > /data/recorder; sync; dtt-supervisor ctl reboot`. Back to cardv: `rm /data/recorder`, reboot. After a fall-back: `rm /data/recorder.attempts`. `sd_quota_mb=N` in the same file passes `--sd-quota-mb N` (a positive whole number, only for an `sd=` below the card root): recorderd's loop keeps its folder under N MB, so a lab run cannot pile up foreign files that make cardv refuse the card (CAMERA-ISSUES S13). It must hold the open clip set plus 64 MB, or recording stops with `sd.state: full` (docs/APP-E2E.md part C).
 
