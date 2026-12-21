@@ -1,6 +1,11 @@
 //! D18: the rear camera never turns off on its own. Heat and parking lower bitrate and frame
 //! rate on both channels; rear signal loss is a fault that is reported and recovered from;
 //! only a whole-camera stop stops the rear, and then the front stops too.
+//!
+//! These run on the merged runner (simulated time). That the rear's feed thread itself
+//! outlives a channel whose reads fail, and delivers again after the restart, is checked on
+//! the camera's path in `d18_rear_feed.rs` (a test binary of its own: the feed counters are
+//! process-wide).
 
 mod common;
 

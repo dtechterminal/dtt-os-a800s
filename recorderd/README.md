@@ -20,7 +20,8 @@ and unit-tested but not yet run on the camera. See [SigmaStar integration](#sigm
 cargo test -p recorderd                      # unit + integration tests (ffmpeg/ffprobe needed)
 cargo test -p recorderd --all-features       # adds the S7 encryption test
 cargo clippy -p recorderd --all-targets --all-features -- -D warnings
-cargo test -p recorderd --features sigmastar # adds the backend's pure parts (burn-in, tuning maths)
+cargo test -p recorderd --features sigmastar # adds the backend's pure parts (burn-in, tuning maths,
+                                             # the VENC reader against stand-in MI functions)
 recorderd/build.sh                           # the camera binary (sigmastar, glibc 2.30, zigbuild)
 recorderd/build.sh --musl                    # static ARMv7 musl binary without cameras (build check)
 cargo run --release -p recorderd -- sim --sd /tmp/sd --data /tmp/data --seconds 300 \
@@ -65,6 +66,8 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/slow_card.rs` | CAMERA-ISSUES R20 regression: marks, a gsensor protect and a card that takes 400 ms per write in two windows, with the card writer thread and a small writer budget. No engine input waits for a slow write (slowest under 250 ms against 400 ms writes; well under 100 ms on an idle host); drops are whole GOPs, low-resolution first, counted per stream and reported; every file passes a test-side reference-chain check (a frame follows the previous one or starts a later GOP) and decodes without one ffprobe error; the protected sets' manifests verify and the clean-stop mark is written after the writer drained. Every status has the writer's `write` and `fdatasync` times apart and the frame ledger's equation for every stream (fed = written + in flight + not recorded + dropped, nothing unaccounted); with `detail` each term has its reasons, they add up to it, and the ledger's writer drops are the per-stream counters; after the stop nothing is in flight and what the ledger calls written is the number of frames in the files. |
 | `tests/feed_gop.rs` | R20: an engine that stalls 250 ms of every 300 ms makes the feed threads drop at the queue; what reaches the engine is whole-GOP prefixes per stream, the low-resolution stream drops first, and the per-stream counters match; the feeds' own counters (`ledger::FEEDS`) hold every frame taken, and the ledger's queue drops are those counters. |
 | `tests/feed_ledger.rs` | The frame ledger on the camera's path (`run_threads`: real feed threads, the queue, the engine, the card-writer thread, in real time). A stream that leaves a frame number out, one whose frame number never moves (`seq: "unknown"`) and one that withholds a frame (a step in its presentation times, at the feed and in its file) are each reported; ring high-water marks and capture latency are counted per stream; every frame is written or named; the `frames LOST:` line at the stop names the two frames the encoders left out; written equals the frames in the files, which all decode. |
+| `tests/feed_errors.rs` | Feed threads never end on an error of their source (`run_threads`, real time). Streams whose reads fail every few calls, as a failed `MI_VENC_GetStream` does, and a microphone and a G-sensor that fail too, still deliver everything: every error is counted per feed (`pipeline.feed_errors`), the engine's pipeline line names the feeds, the counts and the newest error, the ledger explains every frame, and written equals the frames in the files. A source that only fails is called at most 20 times a second, the engine is told once a second, and its feed thread ends when the queue is gone. |
+| `tests/d18_rear_feed.rs` | D18 on the camera's path: the rear channel dies at 3 s, so every read of it fails. The engine reports the fault once and restarts the channel; the rear's feed thread is still there, delivers again, and the rear records into the next clip set. The failed reads are counted (at most 20 a second) and named in the pipeline line; every file decodes. Before, the first failed read ended the thread and the rear recorded nothing more until the reboot. |
 | `tests/feed_rear_absent.rs` | R20 with R19: a rear camera that is not recorded still reaches the engine (the picture guard counts its bytes), but uses none of the queue budget, makes no other stream drop, and what the queue cannot take of it is not counted as a drop: the ledger counts it as not recorded, never as lost. |
 | `tests/stamp_speed.rs` | The stamp's speed follows every GPS fix: a fix whose speed reads differently on the stamp goes to the backend between the once-a-second frames, a fix that reads the same does not, nor any while not recording or with the speed off. |
 | `tests/encryption.rs` | S7 prototype: round trip, cut files open to a playable prefix, tampering, reordering and record transplant are detected. |
@@ -82,7 +85,7 @@ costs no frames (CAMERA-ISSUES R12).
 
 | Thread | Work |
 |---|---|
-| source feeders: `venc-front-main`, `venc-front-low`, `venc-rear-main` (`venc-rear-low`), `audio-in`, `gps-in`, `motion-in`, `pmu-in` | block on the HAL, push inputs; video and audio are dropped (counted per stream) if the queue is full or holds 16 MB of media (8 MB for low-resolution streams), whole GOPs at a time (`pipeline.rs`), never blocked. The video and audio feeders count what they take (`ledger.rs`) |
+| source feeders: `venc-front-main`, `venc-front-low`, `venc-rear-main` (`venc-rear-low`), `audio-in`, `gps-in`, `motion-in`, `pmu-in` | block on the HAL, push inputs; video and audio are dropped (counted per stream) if the queue is full or holds 16 MB of media (8 MB for low-resolution streams), whole GOPs at a time (`pipeline.rs`), never blocked. The video and audio feeders count what they take (`ledger.rs`). An error of the source never ends a feeder: it is counted, the engine reports it, and the source is called again 50 ms later ("Feed errors and channel restarts"); a feeder ends only with its source or with the queue |
 | `tick` (`runner.rs`) | one tick a second into the queue; every 10 s the per-thread CPU table (`sampler.rs`) |
 | `preflight` (`preflight.rs`) | once at the start: reads what the system is set to, logs the preflight line, and after the bring-up the kernel-thread line; then it ends |
 | engine (`engine.rs`) | muxing, clip sets, rotation, loop decisions, events, protection, live-hash of protected fragments, status; queues every card operation; drops whole GOPs from the files when the writer holds `writer_bytes` (12 MB; low-resolution streams 6 MB) |
@@ -97,7 +100,7 @@ Modules: `hal` (traits, `sim`, `sigmastar` stub) · `h265` (NAL, parameter sets,
 `incident` · `activity` · `gps` · `gsensor` · `settings` · `policy` (D18 rates) · `identity` ·
 `live` · `ipc` · `powerd` · `presence` (rear camera on the cable) · `runner` · `writer` (card I/O thread) · `pipeline` (GOP-aligned
 drops, stall telemetry) · `ledger` (frame ledger, feed counters) · `sampler` (per-thread CPU) ·
-`preflight` (system settings at the start) · `simulation` · `sys` (fsync, ioprio, nice, statvfs,
+`preflight` (system settings at the start) · `labrestart` (forced restarts, bench runs) · `simulation` · `sys` (fsync, ioprio, nice, statvfs,
 `/proc` readers) · `crypto` (S7, feature) · `timefmt`.
 
 ### Drops and stalls (CAMERA-ISSUES R20)
@@ -119,15 +122,19 @@ drops, stall telemetry) · `ledger` (frame ledger, feed counters) · `sampler` (
   `writer.sync`: `n`, `mean_ms`, `min_ms`, `max_ms` and the bucket bounds the 95 % and 99 %
   quantiles stay under); the engine's slow inputs (≥ 150 ms) and slowest input named by input and step
   (`tick/status`, `mark/protect`, `video/close_writer`, …); `last_clips` per stream (frames
-  written against expected, gaps, longest gap); `impacts_in_perf_run`; `last_report`; and
-  the frame ledger's equation per stream (`ledger`, below). The instruments' tables come
-  only with `{"op":"status","detail":true}`.
+  written against expected, gaps, longest gap); `impacts_in_perf_run`; `last_report`; the
+  frame ledger's equation per stream (`ledger`, below); and `feed_errors`, per feed thread
+  the failures it met and went on from ("Feed errors and channel restarts"). The
+  instruments' tables come only with `{"op":"status","detail":true}`.
 - **Report line**, at most every 10 s, on stderr (the log store keeps it), when anything was
-  dropped, an input took the engine 150 ms or more, or impacts went unprotected in a
-  performance run:
+  dropped, an input took the engine 150 ms or more, impacts went unprotected in a
+  performance run, or a feed's source returned errors:
   `recorderd: pipeline uptime 692-702 s: dropped 120 rear-main AUs (4 GOPs) at the queue, …;
   3 engine inputs over 150 ms, slowest 2710 ms in tick/status; card writer: 5 ops over 150 ms,
-  slowest 1800 ms in write rear-main; high water: queue 16384 KiB, writer 12288 KiB`.
+  slowest 1800 ms in write rear-main; high water: queue 16384 KiB, writer 12288 KiB`, and
+  after a period with feed errors it ends in
+  `; feed errors: 3 rear-main (MI_VENC_GetStream failed: 0xa0022008), 1 gps (…)`: the
+  feeds, how many each, and the newest error's text.
 - **Clip close.** A file that closed with frames missing logs
   `recorderd: clip Normal/Back/NO…B.mp4: 1040 of 1450 frames written (410 missing, 44 gaps,
   longest 2720 ms)` (expected = the span at the file's median frame interval, so a heat
@@ -158,17 +165,19 @@ thread builds the answer:
 - every `status` carries what is cheap: the old fields, `writer.write` and `writer.sync`
   without their buckets, and `ledger` with the equation's six figures per stream (`fed`,
   `written`, `in_flight`, `not_recorded`, `dropped`, `unaccounted`), `ok`, `lost`,
-  `lost_lines` and `last_line`;
+  `lost_lines` and `last_line`, and `feed_errors` with one number per feed thread;
 - `{"op":"status","detail":true}` adds the tables: the buckets (`le_ms`) and
   `writer.slowest_by_kind` (`create`, `write`, `sync`, `close`, `journal`, `run`), the
-  ledger's reasons and `file_pts`, `feeds`, `threads` and `preflight`. camweb asks for it
-  once per diagnostics bundle (`recorderd.json`); `recorderd run`'s report at the end has it.
+  ledger's reasons and `file_pts`, `feeds`, `feed_last_errors`, `threads` and `preflight`.
+  camweb asks for it once per diagnostics bundle (`recorderd.json`); `recorderd run`'s
+  report at the end has it.
 
 Measured on the development Mac (release build, a simulated run, a 25-thread table): the
 short form takes 27 µs to build (4.5 µs of it the ledger) and 8 µs to serialise (1.5 kB; the
 fields from before the instruments alone serialise in 4.3 µs, 0.9 kB); the long form 82 µs
-and 38 µs (7.2 kB). Nothing here has been run on the camera yet: what it costs there is an
-estimate (roughly 15 to 20 times the Mac's figures).
+and 38 µs (7.2 kB). `feed_errors` came after that measurement: at most eight small numbers
+more in the short form, about 0.1 kB, not measured again. Nothing here has been run on the
+camera yet: what it costs there is an estimate (roughly 15 to 20 times the Mac's figures).
 
 - **Frame ledger** (`ledger.rs`, `pipeline.ledger`). Per stream and boot, every access unit
   a feed thread took (`fed`) is in exactly one place:
@@ -203,10 +212,15 @@ estimate (roughly 15 to 20 times the Mac's figures).
   its way counts as lost. Gaps are not judged while the frame rate is lowered (a heat step,
   parking). The merged simulation has no feed threads: there `fed` is what the engine
   received (`from_feeds: false`).
-- **Feeds** (detail, `pipeline.feeds.<stream>`; counted by the feed threads, atomics only). `state`,
-  `fed`, `bytes`, `errors`; `ring.max_bytes` and `ring.max_frames`, the most the encoder's
+- **Feeds** (detail, `pipeline.feeds.<stream>`; counted by the feed threads, atomics only). `state`
+  (`running`, `retrying` after an error of the source until its next frame, `ended`,
+  `closed`), `fed`, `bytes`, `errors` (errors the source returned; each call was made
+  again); `ring.max_bytes` and `ring.max_frames`, the most the encoder's
   ring held when the feed looked (`MI_VENC_Query`), against `ring.capacity_bytes`
-  (4,147,200 for the 4K channel); `mi_errors` (`get_stream`, `release_stream`); `seq`, the
+  (4,147,200 for the 4K channel); `mi_errors` (`get_stream`, `release_stream`); `reopens`,
+  the times the source got a new descriptor after losing one (once per channel restart,
+  and after an MI error); `duplicates`, access units left out because the encoder handed
+  the one before out again; `empty_wakes`, wake-ups that brought no frame; `seq`, the
   gaps in `MI_VENC_GetStream`'s frame number (`gaps`, `missing`, `resets`), or `"unknown"`
   if the number never moves; `pts`, the steps in the presentation times as the feed got
   them; `capture_ms`, recorderd's clock minus the presentation time (a histogram from 5 ms
@@ -234,6 +248,88 @@ estimate (roughly 15 to 20 times the Mac's figures).
   and calls `statvfs` on the recording folder (the first one after a mount reads the whole
   FAT, so this one is timed and the engine's comes after it). It opens nothing under
   `/proc/mi_modules` and no file on the card, so Format card is not affected.
+
+### Feed errors and channel restarts
+
+A feed thread ends only when its source ends (a stop; the simulation) or the queue is gone.
+Until S03 any error of a source ended its thread without a word: one failed
+`MI_VENC_GetStream` and the stream delivered nothing more in that boot, while the engine
+restarted its channel every 5 s for nothing, since no thread was left to read it. For the
+rear that broke D18 until the reboot. Whether the MI calls ever fail on this camera is not
+known; a read that races a restart is one way.
+
+- **The feed loop** (`runner.rs`). An error of the source is counted
+  (`pipeline.feed_errors.<feed>`; with the detail `feeds.<stream>.errors` and the newest
+  text in `feed_last_errors`), and the source is called again after 50 ms: at most 20 calls
+  a second on an error that stays, so a feed thread never spins (at a raised priority it
+  would starve the engine and the card writer). The feed tells the engine at most once a
+  second, with a message that never waits for room in the queue; the engine puts the count
+  and the text into its pipeline line (above). A feed thread prints nothing. The same loop
+  serves the microphone (`audio`) and the sensor feeds (`gps`, `motion`, `pmu`).
+  `feed_errors` is the errors the source returned plus the failed `MI_VENC_ReleaseStream`
+  calls.
+- **The VENC reader** (`hal/sigmastar/venc.rs`). No read without a frame comes back at
+  once for ever:
+
+  | What the read found | Descriptor | The feed gets | The wait |
+  |---|---|---|---|
+  | no descriptor (`MI_VENC_GetFd` failed: the channel is not there) | none | nothing yet | 20 ms in the first second after a loss, then 500 ms |
+  | `poll` timed out | kept | nothing yet | 500 ms, in `poll` |
+  | `poll` reported an error or a hang-up, or `MI_VENC_Query` failed (the channel was destroyed: a restart) | closed, asked for again | nothing yet | as without a descriptor |
+  | readable, but no packs | kept | nothing yet | none twice in a row, then 5 ms each time |
+  | `MI_VENC_GetStream` failed | closed, asked for again | an error | the feed loop's 50 ms |
+  | `MI_VENC_ReleaseStream` failed | closed, asked for again | the access unit (it was copied before the release) | none |
+
+  After a failed release the encoder may hand the same access unit out again. Written
+  twice, a P-frame would be decoded against itself, so the feed leaves out an access unit
+  with the time and the size of the one before and counts it (`duplicates`). The readers
+  that are not a feed (stills, `hw-test`, `ab-test`) keep both failures as errors: a still
+  ends its 1.5 s wait at once, a bench capture stops.
+- **What a restart is.** `EncoderControl::restart` (the liveness check after 2 s without
+  frames, D18 below) is the one thing that tears a chain down while the recorder runs. On
+  the camera it takes that camera's burn-in regions off and destroys them (`MI_RGN`),
+  stops and starts the camera's whole chain (sensor or decoder input, VIF, VPE or DIVP,
+  every VENC channel of that camera; the bring-up was measured at 540 to 670 ms), reloads
+  the picture settings for the front, and puts the regions back. The other camera is not
+  touched. So "no region is created or destroyed while recording" and "the rear chain is
+  never torn down" hold for normal running only: a restart does both for its camera, and
+  D18 forbids switching the rear off as a policy, not this repair. No frame of that camera
+  is encoded meanwhile, and the ledger shows the hole as frames the encoder left out. After
+  a fault (the liveness check's 2 s) the stream rejoins at the next clip set; a restart
+  that is over before that (a forced one, below) is expected to leave a gap in the clip
+  being written, which has not been looked at on the camera.
+- **After a restart** the reader finds its descriptor dead, gives it up and asks for the
+  new channel's every 20 ms for a second (the 4K ring is estimated to hold 0.4 to 0.7 s
+  of the stream, so the 500 ms it waited before could cost frames of the new channel).
+
+None of this has run on the camera yet. `--lab-restart-front` and `--lab-restart-rear`
+(below) are how it is checked there.
+
+### Forced restarts (bench runs only)
+
+`recorderd run --lab-restart-front S[,EVERY,COUNT]` and `--lab-restart-rear S[,EVERY,COUNT]`
+restart that camera's chain S seconds after the start, then COUNT − 1 more times EVERY
+seconds apart (`S` alone: once, as the option was before), the way the liveness check does
+after a fault (`labrestart.rs`; CAMERA-ISSUES R14 was found with it). After each restart the
+thread waits until the stream's feed has taken a frame that came after it and logs
+
+`recorderd: --lab-restart-rear: restart 3 of 20 took 612 ms; frames again 655 ms after it began`
+
+(`NO frames within 2000 ms of its beginning` if none came, `FAILED` if the restart itself
+returned an error), and at the end
+
+`recorderd: --lab-restart-rear: 20 of 20 restarts done, 0 failed, 0 without frames within 2000 ms; slowest restart 640 ms, frames again after at most 690 ms: ok`.
+
+(The figures in both examples are made up: they show the format.) A schedule that does not
+parse ends recorderd before the cameras come up. Each restart is a hole of about its length
+in that camera's recording, which the ledger reports as lost frames: that is the restart,
+not the feed.
+
+No shipped recorder restarts on a schedule. No service passes the options (`post-build.sh`
+fails an image where one does); in a lab image `lab_restart_front=60,20,20` or
+`lab_restart_rear=60,20,20` in `/data/recorder` does, which `dtt-recorderd` obeys only next
+to `/usr/sbin/dtt-debug-lab` and only for a value of that shape. Take the line out again
+after the run: it restarts in every boot.
 
 ### Card stall on request (bench runs only)
 
@@ -433,7 +529,9 @@ setting, command or heat action that turns it off. If the rear (or any configure
 delivers nothing for 2 s while recording, that is a fault: its file is closed complete, a
 `recording_error` event and a `fault` activity entry go out, `cameras.rear.state` is
 `no_signal`, and the channel is restarted every 5 s; when frames return, a `recovered` entry is
-logged and the rear rejoins at the next clip set. "Delivers" counts what reaches the feed thread,
+logged and the rear rejoins at the next clip set. The stream's feed thread outlives the fault
+and every restart, whatever its reads return meanwhile ("Feed errors and channel restarts";
+`tests/d18_rear_feed.rs`). "Delivers" counts what reaches the feed thread,
 queued or dropped, so an engine that falls behind is not taken for a silent encoder
 (CAMERA-ISSUES R13). Closing a clip never reads it back: the writer's own fragment list is kept.
 A whole-camera stop (owner `record_stop`, power

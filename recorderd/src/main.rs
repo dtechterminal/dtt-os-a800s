@@ -8,7 +8,7 @@
 //!               [--gsensor /dev/i2c-2|none] [--no-osd] [--perfd-socket PATH|none]
 //!               [--display [--display-rear]] [--ready-file PATH] [--zone-file PATH] [--rtc /dev/rtc0]
 //!               [--osd-format argb4444|i8|i4|i4hi]
-//!               [--lab-restart-front S]
+//!               [--lab-restart-front S[,EVERY,COUNT]] [--lab-restart-rear S[,EVERY,COUNT]]
 //!               [--lab-front-mode 2160p30|1440p30|1080p60]
 //!               [--lab-card-stall on|MS@S[,MS@S…]]
 //!                                                               (feature `sigmastar`)
@@ -602,6 +602,28 @@ mod camera {
         let seconds: Option<u64> = a.value("--seconds").and_then(|s| s.parse().ok());
         std::fs::create_dir_all(&sd)?;
         std::fs::create_dir_all(&data)?;
+        // Bench only: restarts of a camera's chain on a schedule (README "Forced restarts").
+        // Read before the cameras come up, so a schedule that does not parse starts nothing.
+        let mut lab_restarts = Vec::new();
+        for (opt, thread, stream) in [
+            (
+                "--lab-restart-front",
+                "lab-restart-f",
+                recorderd::hal::StreamId::FRONT_MAIN,
+            ),
+            (
+                "--lab-restart-rear",
+                "lab-restart-r",
+                recorderd::hal::StreamId::REAR_MAIN,
+            ),
+        ] {
+            if let Some(v) = a.value(opt) {
+                let schedule = recorderd::labrestart::Schedule::parse(&v).map_err(|e| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{opt} {e}"))
+                })?;
+                lab_restarts.push((opt, thread, stream, schedule));
+            }
+        }
         // The preflight line (the card's mount and scheduler, the CPU clock, the write-back
         // limits, the first statvfs), read on its own thread while the cameras come up.
         let mut preflight = recorderd::preflight::Preflight::start(&sd);
@@ -901,22 +923,32 @@ mod camera {
                 })
                 .expect("thread");
         }
-        // Bench only: restart the front pipeline once, S seconds in, as the liveness check
-        // does after a fault (CAMERA-ISSUES R14: the picture after a restart).
-        if let Some(s) = a
-            .value("--lab-restart-front")
-            .and_then(|v| v.parse::<u64>().ok())
-        {
+        // Bench only: restart a camera's chain S seconds from here, then COUNT - 1 more
+        // times EVERY seconds apart, as the liveness check does after a fault
+        // (CAMERA-ISSUES R14: the picture after a restart; that the feed threads read the
+        // new channel). Each restart logs how long it took and when frames came again.
+        for (opt, thread, stream, schedule) in lab_restarts {
+            eprintln!(
+                "recorderd: {opt}: {} restart(s) of the {} camera, the first in {} s, every {} s (bench only)",
+                schedule.count,
+                stream.camera.api_name(),
+                schedule.first_s,
+                schedule.every_s
+            );
             let mut control = backend.control();
             std::thread::Builder::new()
-                .name("lab-restart".into())
+                .name(thread.into())
                 .spawn(move || {
                     use recorderd::hal::EncoderControl as _;
-                    std::thread::sleep(Duration::from_secs(s));
-                    eprintln!("recorderd: --lab-restart-front: restarting the front");
-                    if let Err(e) = control.restart(recorderd::hal::StreamId::FRONT_MAIN) {
-                        eprintln!("recorderd: --lab-restart-front: {e}");
-                    }
+                    let feed = &recorderd::ledger::FEEDS[recorderd::pipeline::slot(stream)];
+                    recorderd::labrestart::run(
+                        opt,
+                        schedule,
+                        || control.restart(stream),
+                        || feed.flow().1,
+                        Duration::from_millis(recorderd::labrestart::RESUME_MS),
+                        &recorderd::sys::STOP,
+                    );
                 })
                 .expect("thread");
         }

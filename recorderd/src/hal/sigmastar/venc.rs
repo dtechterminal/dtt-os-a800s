@@ -1,8 +1,26 @@
 //! Reading encoded frames: `MI_VENC_GetFd` + `poll`, then `Query`, `GetStream`,
 //! `ReleaseStream`. One [`VencSource`] per channel, each read from its own feeder thread.
+//!
+//! A read that gets no frame never comes back at once for ever, so a feed thread cannot spin
+//! on a channel that is gone or stuck (it would starve the engine and the card writer once
+//! the feeds run at a higher priority):
+//!
+//! | What the read found | Descriptor | The caller gets | The wait |
+//! |---|---|---|---|
+//! | no descriptor: `GetFd` failed, the channel is not there | none | `Ok(None)` | 20 ms in the first second after a loss, then the caller's time |
+//! | `poll` timed out | kept | `Ok(None)` | the caller's time, in `poll` |
+//! | `poll` reported an error or a hang-up, or `Query` failed: the channel was destroyed (a restart) | closed, asked for again by the next read | `Ok(None)` | as without a descriptor |
+//! | readable, but `Query` has no packs | kept | `Ok(None)` | none the first two times in a row, then 5 ms |
+//! | `GetStream` failed | closed | an error | the caller's: a feed waits [`crate::runner::RETRY_MS`], a still ends |
+//! | `ReleaseStream` failed | closed | a feed: the access unit, which was copied before; [`VencSource::read`]: an error | none |
+//!
+//! A restart ([`crate::hal::EncoderControl::restart`]) destroys the camera's channels and
+//! creates them again: the source finds that out from `poll` or `Query`, gives its descriptor
+//! up and asks for the new channel's every 20 ms.
 
 use std::io;
 use std::os::fd::RawFd;
+use std::time::{Duration, Instant};
 
 use super::api::{Api, check};
 use super::types::{VencPack, VencStat, VencStream};
@@ -12,6 +30,25 @@ use crate::hal::{AccessUnit, RingStat, StreamId, StreamInfo, VideoSource};
 /// signal is a D18 fault the engine reports and recovers from (it sees no frames for 2 s),
 /// and frames must flow again through the same source when the signal returns.
 const POLL_MS: i32 = 500;
+
+/// How often a source that lost its descriptor asks for the channel's new one, for
+/// [`REOPEN_FAST`] after the loss. A restart stops and starts the camera's chain (the
+/// bring-up was measured at 540 to 670 ms), and the 4K ring is estimated to hold 0.4 to 0.7 s
+/// of the stream at its full rate: a channel that is back must not wait [`POLL_MS`] for its
+/// reader.
+const REOPEN_MS: u64 = 20;
+
+/// For how long after a loss the descriptor is asked for every [`REOPEN_MS`]; after that at
+/// the caller's pace (a feed: twice a second), so a channel that stays away costs nothing.
+const REOPEN_FAST: Duration = Duration::from_secs(1);
+
+/// Wake-ups in a row without a frame that are answered at once (the frame may be a moment
+/// behind its wake-up); every further one waits [`EMPTY_WAKE_MS`].
+const EMPTY_FREE: u32 = 2;
+
+/// The wait after a wake-up that brought no frame, past the first [`EMPTY_FREE`]: a channel
+/// that stays readable with nothing to take wakes its reader at most 200 times a second.
+const EMPTY_WAKE_MS: u64 = 5;
 
 /// H.265 NAL types that start a decodable picture (BLA, IDR, CRA: 16–21) or carry a VPS.
 fn is_key_nal(t: u8) -> bool {
@@ -35,10 +72,33 @@ pub fn has_key(au: &[u8]) -> bool {
     false
 }
 
+/// The `MI_VENC` calls a source makes, copied out of [`Api`] so the tests can put their own
+/// in.
+#[derive(Clone, Copy)]
+struct Calls {
+    get_fd: unsafe extern "C" fn(u32) -> i32,
+    close_fd: unsafe extern "C" fn(u32) -> i32,
+    query: unsafe extern "C" fn(u32, *mut VencStat) -> i32,
+    get_stream: unsafe extern "C" fn(u32, *mut VencStream, i32) -> i32,
+    release_stream: unsafe extern "C" fn(u32, *mut VencStream) -> i32,
+}
+
+impl Calls {
+    fn of(a: &Api) -> Self {
+        Self {
+            get_fd: a.MI_VENC_GetFd,
+            close_fd: a.MI_VENC_CloseFd,
+            query: a.MI_VENC_Query,
+            get_stream: a.MI_VENC_GetStream,
+            release_stream: a.MI_VENC_ReleaseStream,
+        }
+    }
+}
+
 /// One H.265 VENC channel. The descriptor is opened lazily and reopened after a channel
 /// restart, so the source outlives a faulted rear camera (D18).
 pub struct VencSource {
-    api: &'static Api,
+    calls: Calls,
     chn: u32,
     fd: Option<RawFd>,
     info: StreamInfo,
@@ -47,17 +107,29 @@ pub struct VencSource {
     /// the feed thread counts them ([`VideoSource::ring`]), so the reads of the still
     /// encoder and the bench captures through [`VencSource::read`] never reach the ledger.
     ring: RingStat,
+    /// Whether this source ever had a descriptor: the next one is a reopen.
+    opened: bool,
+    /// Since when the descriptor is lost; cleared by the next frame.
+    lost: Option<Instant>,
+    /// Wake-ups in a row that brought no frame.
+    empty: u32,
+    /// Time and size of the access unit [`VideoSource::next_au`] returned last.
+    last: Option<(u64, usize)>,
 }
 
 // SAFETY: the pack buffer only holds pointers between GetStream and ReleaseStream inside
-// one `read` call; between calls they are stale values never dereferenced.
+// one `take` call; between calls they are stale values never dereferenced.
 unsafe impl Send for VencSource {}
 
 impl VencSource {
     /// A source for channel `chn` (which need not run yet).
     pub fn new(api: &'static Api, chn: u32, info: StreamInfo) -> Self {
+        Self::with_calls(Calls::of(api), chn, info)
+    }
+
+    fn with_calls(calls: Calls, chn: u32, info: StreamInfo) -> Self {
         Self {
-            api,
+            calls,
             chn,
             fd: None,
             packs: Vec::new(),
@@ -66,6 +138,10 @@ impl VencSource {
                 ..RingStat::default()
             },
             info,
+            opened: false,
+            lost: None,
+            empty: 0,
+            last: None,
         }
     }
 
@@ -77,8 +153,13 @@ impl VencSource {
     fn fd(&mut self) -> Option<RawFd> {
         if self.fd.is_none() {
             // SAFETY: plain call; a pollable descriptor or a negative error.
-            let fd = unsafe { (self.api.MI_VENC_GetFd)(self.chn) };
-            self.fd = (fd >= 0).then_some(fd);
+            let fd = unsafe { (self.calls.get_fd)(self.chn) };
+            if fd >= 0 {
+                self.fd = Some(fd);
+                if std::mem::replace(&mut self.opened, true) {
+                    self.ring.reopens = self.ring.reopens.wrapping_add(1);
+                }
+            }
         }
         self.fd
     }
@@ -86,14 +167,29 @@ impl VencSource {
     fn close(&mut self) {
         if self.fd.take().is_some() {
             // SAFETY: closes the descriptor obtained from GetFd.
-            unsafe { (self.api.MI_VENC_CloseFd)(self.chn) };
+            unsafe { (self.calls.close_fd)(self.chn) };
         }
     }
 
-    /// Waits up to `ms` for a frame. `Ok(None)` on timeout.
-    pub fn read(&mut self, ms: i32) -> io::Result<Option<AccessUnit>> {
+    /// Gives the descriptor up: the next read asks for the channel's current one.
+    fn lose(&mut self) {
+        self.close();
+        self.lost.get_or_insert_with(Instant::now);
+    }
+
+    /// How long to wait before the descriptor is asked for again, of the `ms` the caller
+    /// gave: [`REOPEN_MS`] while the loss is fresh, all of it otherwise.
+    fn reopen_wait(&self, ms: i32) -> Duration {
+        let ms = u64::try_from(ms).unwrap_or(0);
+        let fresh = self.lost.is_some_and(|t| t.elapsed() < REOPEN_FAST);
+        Duration::from_millis(if fresh { ms.min(REOPEN_MS) } else { ms })
+    }
+
+    /// One wait of up to `ms` for a frame: the access unit and what its release returned.
+    /// `Ok(None)`: no frame this time (the module docs list the cases and their waits).
+    fn take(&mut self, ms: i32) -> io::Result<Option<(AccessUnit, io::Result<()>)>> {
         let Some(fd) = self.fd() else {
-            std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+            std::thread::sleep(self.reopen_wait(ms));
             return Ok(None);
         };
         let mut pfd = libc::pollfd {
@@ -111,23 +207,33 @@ impl VencSource {
             return Err(e);
         }
         if n == 0 {
+            self.empty = 0;
             return Ok(None);
         }
-        let a = self.api;
+        let c = self.calls;
         if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-            // The channel was destroyed (restart): reopen next time.
-            self.close();
+            // The channel was destroyed (restart): its new descriptor, but not at once.
+            self.lose();
+            std::thread::sleep(self.reopen_wait(ms));
             return Ok(None);
         }
         let mut st = VencStat::default();
         // SAFETY: getter with a valid out pointer.
-        if unsafe { (a.MI_VENC_Query)(self.chn, &mut st) } != 0 {
-            self.close();
+        if unsafe { (c.query)(self.chn, &mut st) } != 0 {
+            self.lose();
+            std::thread::sleep(self.reopen_wait(ms));
             return Ok(None);
         }
         if st.cur_packs == 0 {
+            self.ring.empty_wakes = self.ring.empty_wakes.wrapping_add(1);
+            self.empty = self.empty.saturating_add(1);
+            if self.empty > EMPTY_FREE {
+                let ms = u64::try_from(ms).unwrap_or(0);
+                std::thread::sleep(Duration::from_millis(ms.min(EMPTY_WAKE_MS)));
+            }
             return Ok(None);
         }
+        self.empty = 0;
         self.ring.left_bytes = st.left_bytes;
         self.ring.left_frames = st.left_frames;
         let count = st.cur_packs as usize;
@@ -141,11 +247,14 @@ impl VencSource {
             info: [0; 12],
         };
         // SAFETY: `s.packs` points at `count` packs owned by self, alive across the call.
-        let got = unsafe { (a.MI_VENC_GetStream)(self.chn, &mut s, 40) };
-        if got != 0 {
+        let got = unsafe { (c.get_stream)(self.chn, &mut s, 40) };
+        if let Err(e) = check("MI_VENC_GetStream", got) {
             self.ring.get_errors = self.ring.get_errors.wrapping_add(1);
+            // The channel may have gone between Query and here: the descriptor is asked
+            // for again, as after a failed Query.
+            self.lose();
+            return Err(e);
         }
-        check("MI_VENC_GetStream", got)?;
         self.ring.seq = s.seq;
         let mut data = Vec::new();
         let mut pts = 0u64;
@@ -161,17 +270,32 @@ impl VencSource {
             }
         }
         // SAFETY: releases exactly the stream obtained above.
-        let rel = unsafe { (a.MI_VENC_ReleaseStream)(self.chn, &mut s) };
-        if rel != 0 {
+        let rel = unsafe { (c.release_stream)(self.chn, &mut s) };
+        let released = check("MI_VENC_ReleaseStream", rel);
+        if released.is_err() {
             self.ring.release_errors = self.ring.release_errors.wrapping_add(1);
+            self.lose();
+        } else {
+            self.lost = None;
         }
-        check("MI_VENC_ReleaseStream", rel)?;
-        Ok(Some(AccessUnit {
+        let au = AccessUnit {
             stream: self.info.stream,
             pts_us: pts,
             key: has_key(&data),
             data,
-        }))
+        };
+        Ok(Some((au, released)))
+    }
+
+    /// Waits up to `ms` for a frame; `Ok(None)` if none came. For the readers that are not a
+    /// feed (the still encoder, `hw-test`, `ab-test`): a failed `MI_VENC_GetStream` or
+    /// `MI_VENC_ReleaseStream` is an error, so a still ends its wait at once and a bench
+    /// capture stops.
+    pub fn read(&mut self, ms: i32) -> io::Result<Option<AccessUnit>> {
+        match self.take(ms)? {
+            Some((au, released)) => released.map(|()| Some(au)),
+            None => Ok(None),
+        }
     }
 }
 
@@ -186,11 +310,25 @@ impl VideoSource for VencSource {
         self.info.clone()
     }
 
+    /// The feed's read. It waits for ever on a silent channel. An error (a failed
+    /// `MI_VENC_GetStream`, a failed `poll`) goes to the feed loop, which counts it and
+    /// calls again after its wait. A failed `MI_VENC_ReleaseStream` is counted and the
+    /// access unit returned all the same: it was copied before the release. The encoder
+    /// may then hand the same access unit out again, so one with the time and the size of
+    /// the one before is left out and counted ([`RingStat::duplicates`]): written twice, a
+    /// P-frame would be decoded against itself.
     fn next_au(&mut self) -> io::Result<Option<AccessUnit>> {
         loop {
-            if let Some(au) = self.read(POLL_MS)? {
-                return Ok(Some(au));
+            let Some((au, _released)) = self.take(POLL_MS)? else {
+                continue;
+            };
+            let id = (au.pts_us, au.data.len());
+            if self.last == Some(id) {
+                self.ring.duplicates = self.ring.duplicates.wrapping_add(1);
+                continue;
             }
+            self.last = Some(id);
+            return Ok(Some(au));
         }
     }
 
@@ -211,7 +349,12 @@ pub fn info(stream: StreamId, w: u16, h: u16, fps: u32) -> StreamInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::has_key;
+    use std::collections::{BTreeMap, VecDeque};
+    use std::io::{PipeReader, PipeWriter, Write as _};
+    use std::os::fd::AsRawFd as _;
+    use std::sync::Mutex;
+
+    use super::*;
 
     #[test]
     fn key_detection() {
@@ -221,5 +364,314 @@ mod tests {
         assert!(!has_key(&[0, 0, 0, 1, 0x02, 1, 0xaa]));
         // CRA (21).
         assert!(has_key(&[0, 0, 1, 0x2a, 1]));
+    }
+
+    /// What the stand-in MI functions below answer for one channel number. Every test has a
+    /// number of its own, so the tests run side by side.
+    #[derive(Default)]
+    struct Chan {
+        /// What `GetFd` hands out (`None`: the channel is not there).
+        fd: Option<RawFd>,
+        /// `Query` fails.
+        query_fails: bool,
+        /// The frames in the ring: time and bytes. `GetStream` hands the first one out, and
+        /// only a release that succeeds takes it off, as the vendor's ring may do.
+        frames: VecDeque<(u64, Vec<u8>)>,
+        /// What the next `GetStream` and `ReleaseStream` calls return (0 once used up).
+        get_codes: VecDeque<i32>,
+        release_codes: VecDeque<i32>,
+        get_fd: u32,
+        close_fd: u32,
+        query: u32,
+        get_stream: u32,
+        release: u32,
+    }
+
+    static CHANS: Mutex<BTreeMap<u32, Chan>> = Mutex::new(BTreeMap::new());
+
+    fn chan<R>(chn: u32, f: impl FnOnce(&mut Chan) -> R) -> R {
+        f(CHANS.lock().unwrap().entry(chn).or_default())
+    }
+
+    unsafe extern "C" fn get_fd(chn: u32) -> i32 {
+        chan(chn, |c| {
+            c.get_fd += 1;
+            c.fd.unwrap_or(-1)
+        })
+    }
+
+    unsafe extern "C" fn close_fd(chn: u32) -> i32 {
+        chan(chn, |c| {
+            c.close_fd += 1;
+            0
+        })
+    }
+
+    unsafe extern "C" fn query(chn: u32, st: *mut VencStat) -> i32 {
+        chan(chn, |c| {
+            c.query += 1;
+            if c.query_fails {
+                return -1;
+            }
+            // SAFETY: the source passes a valid VencStat.
+            let st = unsafe { &mut *st };
+            st.cur_packs = u32::from(!c.frames.is_empty());
+            st.left_frames = c.frames.len() as u32;
+            st.left_bytes = c.frames.iter().map(|f| f.1.len() as u32).sum();
+            0
+        })
+    }
+
+    unsafe extern "C" fn get_stream(chn: u32, s: *mut VencStream, _ms: i32) -> i32 {
+        chan(chn, |c| {
+            c.get_stream += 1;
+            if let Some(code) = c.get_codes.pop_front()
+                && code != 0
+            {
+                return code;
+            }
+            let seq = c.get_stream;
+            let Some((pts, data)) = c.frames.front_mut() else {
+                return -1;
+            };
+            // SAFETY: the source passes a stream with room for the one pack Query reported.
+            // The bytes stay in the ring (the map) until a release takes the frame off.
+            unsafe {
+                let s = &mut *s;
+                let p = &mut *s.packs;
+                p.data = data.as_mut_ptr();
+                p.len = data.len() as u32;
+                p.pts = *pts;
+                s.count = 1;
+                s.seq = seq;
+            }
+            0
+        })
+    }
+
+    unsafe extern "C" fn release_stream(chn: u32, _s: *mut VencStream) -> i32 {
+        chan(chn, |c| {
+            c.release += 1;
+            match c.release_codes.pop_front() {
+                Some(code) if code != 0 => code,
+                _ => {
+                    c.frames.pop_front();
+                    0
+                }
+            }
+        })
+    }
+
+    const STUBS: Calls = Calls {
+        get_fd,
+        close_fd,
+        query,
+        get_stream,
+        release_stream,
+    };
+
+    fn source(chn: u32) -> VencSource {
+        VencSource::with_calls(STUBS, chn, info(StreamId::REAR_MAIN, 1920, 1080, 30))
+    }
+
+    /// A descriptor that polls readable for as long as both ends live.
+    fn readable() -> (PipeReader, PipeWriter) {
+        let (r, mut w) = std::io::pipe().unwrap();
+        w.write_all(b"x").unwrap();
+        (r, w)
+    }
+
+    /// A descriptor that polls hung up: what a destroyed channel's descriptor does.
+    fn hung_up() -> PipeReader {
+        std::io::pipe().unwrap().0
+    }
+
+    fn frame(pts: u64, fill: u8, len: usize) -> (u64, Vec<u8>) {
+        (pts, vec![fill; len])
+    }
+
+    /// A failed `MI_VENC_GetStream` stays an error for every reader (a still ends its wait
+    /// on it, a feed counts it and waits), and the descriptor is asked for again: the next
+    /// read gets the frame.
+    #[test]
+    fn a_get_stream_error_is_returned_and_the_descriptor_reopened() {
+        const CHN: u32 = 901;
+        let pipe = readable();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = [frame(1000, 1, 40), frame(34_333, 2, 50)].into();
+            c.get_codes = [0xa002_2008_u32 as i32].into();
+        });
+        let mut src = source(CHN);
+        let e = src.read(100).unwrap_err();
+        assert_eq!(e.to_string(), "MI_VENC_GetStream failed: 0xa0022008");
+        let ring = src.ring().unwrap();
+        assert_eq!((ring.get_errors, ring.reopens), (1, 0));
+        assert_eq!(chan(CHN, |c| (c.get_fd, c.close_fd)), (1, 1));
+        // The next read asks for the descriptor again and gets the frame.
+        let au = src.read(100).unwrap().expect("the frame");
+        assert_eq!((au.pts_us, au.data.len()), (1000, 40));
+        assert_eq!(src.ring().unwrap().reopens, 1);
+        assert_eq!(chan(CHN, |c| c.get_fd), 2);
+        // The feed's read does not hide it either: the feed loop is where it is counted
+        // and waited for.
+        chan(CHN, |c| c.get_codes = [-1].into());
+        assert!(src.next_au().is_err());
+        let au = src.next_au().unwrap().expect("the next frame");
+        assert_eq!(au.pts_us, 34_333);
+        let ring = src.ring().unwrap();
+        assert_eq!(
+            (ring.get_errors, ring.reopens, ring.release_errors),
+            (2, 2, 0)
+        );
+    }
+
+    /// A failed `MI_VENC_ReleaseStream`: the feed still gets the access unit, which was
+    /// copied before, and when the ring then hands the same one out again it is left out.
+    /// The other readers get the error, as before.
+    #[test]
+    fn a_release_error_keeps_the_access_unit_and_leaves_its_repeat_out() {
+        const CHN: u32 = 902;
+        let pipe = readable();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.frames = [frame(1000, 7, 64), frame(34_333, 8, 32)].into();
+            c.release_codes = [-1].into();
+        });
+        let mut src = source(CHN);
+        let au = src.next_au().unwrap().expect("the copied access unit");
+        assert_eq!((au.pts_us, au.data.as_slice()), (1000, &[7u8; 64][..]));
+        let ring = src.ring().unwrap();
+        assert_eq!((ring.release_errors, ring.duplicates), (1, 0));
+        assert_eq!(chan(CHN, |c| c.close_fd), 1, "reopened after the error");
+        // The ring still holds that frame: it comes again, is left out, and the one after
+        // it is delivered.
+        let au = src.next_au().unwrap().expect("the next frame");
+        assert_eq!((au.pts_us, au.data.len()), (34_333, 32));
+        let ring = src.ring().unwrap();
+        assert_eq!(
+            (ring.release_errors, ring.duplicates, ring.reopens),
+            (1, 1, 1)
+        );
+        assert_eq!(chan(CHN, |c| (c.get_stream, c.release)), (3, 3));
+
+        // `read` (stills, bench captures): an error.
+        chan(CHN, |c| {
+            c.frames = [frame(70_000, 9, 16)].into();
+            c.release_codes = [-1].into();
+        });
+        let e = src.read(100).unwrap_err();
+        assert_eq!(e.to_string(), "MI_VENC_ReleaseStream failed: 0xffffffff");
+    }
+
+    /// A channel whose descriptor stays readable with nothing to take does not make its
+    /// reader spin: past the first wake-ups every read waits.
+    #[test]
+    fn wake_ups_without_a_frame_do_not_spin() {
+        const CHN: u32 = 903;
+        let pipe = readable();
+        chan(CHN, |c| c.fd = Some(pipe.0.as_raw_fd()));
+        let mut src = source(CHN);
+        let t0 = Instant::now();
+        let mut reads = 0u32;
+        while t0.elapsed() < Duration::from_millis(300) {
+            assert!(src.read(200).unwrap().is_none());
+            reads += 1;
+        }
+        // 300 ms: the free ones, then one every 5 ms at most (a read that began inside
+        // the window may end after it).
+        let most = EMPTY_FREE + 300 / EMPTY_WAKE_MS as u32 + 1;
+        assert!((EMPTY_FREE + 1..=most).contains(&reads), "{reads} reads");
+        assert_eq!(chan(CHN, |c| c.query), reads);
+        assert_eq!(src.ring().unwrap().empty_wakes, reads);
+        // The descriptor is kept: nothing was lost.
+        assert_eq!(chan(CHN, |c| (c.get_fd, c.close_fd)), (1, 0));
+        // A frame ends the run of empty wake-ups.
+        chan(CHN, |c| c.frames = [frame(5000, 1, 8)].into());
+        assert_eq!(src.read(200).unwrap().expect("the frame").pts_us, 5000);
+        assert_eq!(src.empty, 0);
+        // Without a time to wait (the still encoder's drain) nothing waits.
+        let t = Instant::now();
+        for _ in 0..20 {
+            assert!(src.read(0).unwrap().is_none());
+        }
+        assert!(t.elapsed() < Duration::from_millis(20 * EMPTY_WAKE_MS));
+    }
+
+    /// A destroyed channel (the descriptor hangs up, or `Query` fails): the descriptor is
+    /// asked for again every 20 ms in the first second, then at the caller's pace.
+    #[test]
+    fn a_destroyed_channel_is_asked_for_again_but_not_at_once() {
+        const CHN: u32 = 904;
+        let gone = hung_up();
+        chan(CHN, |c| c.fd = Some(gone.as_raw_fd()));
+        let mut src = source(CHN);
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(300) {
+            assert!(src.read(500).unwrap().is_none());
+        }
+        let (opened, closed) = chan(CHN, |c| (c.get_fd, c.close_fd));
+        let most = 300 / REOPEN_MS as u32 + 1;
+        assert!((2..=most).contains(&opened), "{opened} GetFd calls");
+        assert_eq!(opened, closed);
+        // A descriptor that polls readable while Query fails: the same path.
+        let pipe = readable();
+        chan(CHN, |c| {
+            c.fd = Some(pipe.0.as_raw_fd());
+            c.query_fails = true;
+        });
+        let t = Instant::now();
+        assert!(src.read(500).unwrap().is_none());
+        assert!(t.elapsed() >= Duration::from_millis(REOPEN_MS));
+        assert!(chan(CHN, |c| c.query) >= 1);
+        // Past the first second the loss is no longer fresh: the caller's time.
+        std::thread::sleep((t0 + REOPEN_FAST + Duration::from_millis(50)) - Instant::now());
+        let t = Instant::now();
+        assert!(src.read(150).unwrap().is_none());
+        assert!(
+            t.elapsed() >= Duration::from_millis(150),
+            "{:?}",
+            t.elapsed()
+        );
+    }
+
+    /// A restart: the channel goes and comes back 200 ms later. The feed's read finds the
+    /// new channel's descriptor within the 20 ms steps, not after its 500 ms poll time.
+    #[test]
+    fn a_restarted_channel_is_read_again_within_the_fast_steps() {
+        const CHN: u32 = 905;
+        let old = readable();
+        chan(CHN, |c| {
+            c.fd = Some(old.0.as_raw_fd());
+            c.frames = [frame(1000, 1, 24)].into();
+        });
+        let mut src = source(CHN);
+        assert_eq!(src.next_au().unwrap().expect("a frame").pts_us, 1000);
+        // The restart destroys the channel: its descriptor hangs up, and there is none to
+        // get until the channel is created again.
+        let gone = hung_up();
+        chan(CHN, |c| c.fd = None);
+        src.fd = Some(gone.as_raw_fd());
+        let new = readable();
+        let new_fd = new.0.as_raw_fd();
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            chan(CHN, |c| {
+                c.fd = Some(new_fd);
+                c.frames = [frame(900_000, 2, 48)].into();
+            });
+        });
+        let t = Instant::now();
+        let au = src.next_au().unwrap().expect("the new channel's frame");
+        let took = t.elapsed();
+        back.join().unwrap();
+        assert_eq!((au.pts_us, au.data.len()), (900_000, 48));
+        assert!(
+            took >= Duration::from_millis(200) && took < Duration::from_millis(400),
+            "{took:?}"
+        );
+        let ring = src.ring().unwrap();
+        assert_eq!((ring.reopens, ring.get_errors, ring.duplicates), (1, 0, 0));
+        assert!(src.lost.is_none());
     }
 }

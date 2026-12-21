@@ -223,13 +223,23 @@ pub struct RingStat {
     pub get_errors: u32,
     /// Failed `MI_VENC_ReleaseStream` calls of this source so far.
     pub release_errors: u32,
+    /// Times this source got a new descriptor after it had lost one (a channel restart, an MI
+    /// error).
+    pub reopens: u32,
+    /// Access units this source left out because the encoder handed the one before out again
+    /// (the same time and size; after a failed release).
+    pub duplicates: u32,
+    /// Wake-ups that brought no frame: the descriptor was readable, the channel had nothing.
+    pub empty_wakes: u32,
 }
 
 /// A source of encoded video, one per stream.
 pub trait VideoSource: Send {
     /// Stream facts.
     fn info(&self) -> StreamInfo;
-    /// The next access unit (blocking); `None` at the end (simulation only).
+    /// The next access unit (blocking); `None` at the end (simulation only). An error does
+    /// not end the source: whoever feeds the engine counts it, waits and calls again
+    /// ([`crate::runner::RETRY_MS`]), so the call after an error must work like any other.
     fn next_au(&mut self) -> io::Result<Option<AccessUnit>>;
     /// The encoder's ring as the last [`VideoSource::next_au`] found it; `None` where there
     /// is no ring to look at (the simulation).
@@ -242,7 +252,8 @@ pub trait VideoSource: Send {
 pub trait AudioSource: Send {
     /// Format.
     fn config(&self) -> AudioConfig;
-    /// The next frame (blocking); `None` at the end.
+    /// The next frame (blocking); `None` at the end. An error is retried like a video
+    /// source's ([`VideoSource::next_au`]).
     fn next_frame(&mut self) -> io::Result<Option<AudioFrame>>;
 }
 
@@ -261,7 +272,13 @@ pub trait JpegEncoder: Send {
 pub trait EncoderControl: Send {
     /// Sets the VBR bitrate cap and the encoded frame rate of a stream.
     fn set_rate(&mut self, stream: StreamId, max_bitrate_bps: u32, fps: u32) -> io::Result<()>;
-    /// Re-initialises a stream whose output stopped (a fault, never a policy choice).
+    /// Re-initialises a stream whose output stopped (a fault, never a policy choice). It is
+    /// the one call that tears a chain down while the recorder runs: on the camera the
+    /// burn-in regions of the stream's camera are destroyed, the whole chain of that camera
+    /// is stopped and started (every encoder channel of it is destroyed and created again),
+    /// and the regions are made again; the other camera is not touched. That camera encodes
+    /// nothing meanwhile, and its sources read the new channels afterwards
+    /// ([`VideoSource::next_au`] never ends on what a read returns in between).
     fn restart(&mut self, stream: StreamId) -> io::Result<()>;
     /// Applies the picture and encoder settings that can change while recording. Returns
     /// the items that could not be applied as `(setting id, reason)`; the rest took effect.
@@ -434,19 +451,22 @@ pub struct CameraTuning {
 
 /// NMEA lines from the GPS receiver (`/dev/ttyS3`).
 pub trait GpsPort: Send {
-    /// The next line with its arrival time; `None` at the end.
+    /// The next line with its arrival time; `None` at the end. An error is retried like a
+    /// video source's ([`VideoSource::next_au`]).
     fn next_line(&mut self) -> io::Result<Option<(u64, String)>>;
 }
 
 /// The G-sensor (and gyro).
 pub trait MotionSensor: Send {
-    /// The next reading; `None` at the end.
+    /// The next reading; `None` at the end. An error is retried like a video source's
+    /// ([`VideoSource::next_au`]).
     fn next_sample(&mut self) -> io::Result<Option<MotionSample>>;
 }
 
 /// PMU and power events.
 pub trait Pmu: Send {
-    /// The next event with its time; `None` at the end.
+    /// The next event with its time; `None` at the end. An error is retried like a video
+    /// source's ([`VideoSource::next_au`]).
     fn next_event(&mut self) -> io::Result<Option<(u64, PmuEvent)>>;
 }
 

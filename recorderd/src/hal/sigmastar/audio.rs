@@ -158,6 +158,8 @@ pub struct AiSource {
     stop: &'static std::sync::atomic::AtomicBool,
     /// Last `MI_AI_GetFrame` error logged (each new code is logged once).
     last_err: i32,
+    /// The unknown frame layout was logged (once: the feed calls again after the error).
+    layout_logged: bool,
     /// Since when this source waits for its first frame (logged when it comes: R9).
     waiting_since: Option<std::time::Instant>,
 }
@@ -175,6 +177,7 @@ impl AiSource {
             layout: None,
             stop,
             last_err: 0,
+            layout_logged: false,
             waiting_since: Some(std::time::Instant::now()),
         }
     }
@@ -218,18 +221,25 @@ impl AudioSource for AiSource {
                 None => {
                     // SAFETY: release what the call handed out before giving up.
                     unsafe { (self.api.MI_AI_ReleaseFrame)(DEV, CHN, fp, ap) };
-                    let hex: Vec<String> = f.0[..128]
-                        .chunks(4)
-                        .map(|c| {
-                            format!(
-                                "{:08x}",
-                                u32::from_ne_bytes(c.try_into().unwrap_or_default())
-                            )
-                        })
-                        .collect();
-                    let msg = format!("MI_AI frame layout not recognised: {}", hex.join(" "));
-                    eprintln!("recorderd: audio: {msg}");
-                    return Err(io::Error::other(msg));
+                    // The feed counts the error and calls again 50 ms later (the next
+                    // frame may be one this recognises): the frame's words go to the log
+                    // once, not at every call.
+                    if !std::mem::replace(&mut self.layout_logged, true) {
+                        let hex: Vec<String> = f.0[..128]
+                            .chunks(4)
+                            .map(|c| {
+                                format!(
+                                    "{:08x}",
+                                    u32::from_ne_bytes(c.try_into().unwrap_or_default())
+                                )
+                            })
+                            .collect();
+                        eprintln!(
+                            "recorderd: audio: MI_AI frame layout not recognised: {}",
+                            hex.join(" ")
+                        );
+                    }
+                    return Err(io::Error::other("MI_AI frame layout not recognised"));
                 }
             };
             self.layout = Some(layout);

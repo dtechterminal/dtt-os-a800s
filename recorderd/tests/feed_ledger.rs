@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use common::{gop_chain, mp4s, probe, tempdir};
+use common::{Wall, gop_chain, mp4s, probe, tempdir, wait_until};
 use recorderd::hal::{
     AccessUnit, AudioConfig, AudioFrame, AudioSource, Clock, RingStat, StreamId, StreamInfo,
     VideoSource,
@@ -33,33 +33,6 @@ const RING: u32 = 4_147_200;
 /// last of a GOP, so the file still decodes).
 const SKIPPED_NUMBER: u32 = 100;
 const WITHHELD: u32 = 89;
-
-/// The clock the paced sources deliver against: the encoders' clock on the camera.
-struct Wall(Instant);
-
-impl Clock for Wall {
-    fn mono_us(&self) -> u64 {
-        self.0.elapsed().as_micros() as u64
-    }
-
-    fn utc_us_at(&self, mono_us: u64) -> i64 {
-        1_780_000_000_000_000 + mono_us as i64
-    }
-
-    fn valid(&self) -> bool {
-        true
-    }
-
-    fn set_utc_us(&self, _mono_us: u64, _utc_us: i64) -> bool {
-        false
-    }
-}
-
-fn wait_until(t0: Instant, pts_us: u64) {
-    if let Some(w) = (t0 + Duration::from_micros(pts_us)).checked_duration_since(Instant::now()) {
-        std::thread::sleep(w);
-    }
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Quirk {

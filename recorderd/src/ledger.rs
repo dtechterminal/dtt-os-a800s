@@ -38,14 +38,20 @@
 //!
 //! The feed-side counters are process-wide, like the queue ([`FEEDS`]); only atomics, so a
 //! feed thread never takes a lock for them.
+//!
+//! A feed also counts the errors of its source, which never end it ([`crate::runner`]):
+//! status `pipeline.feed_errors` has them per feed thread ([`feed_failures`]), the sensor
+//! feeds included ([`SENSOR_FEEDS`]). They are not part of the equation: a read that failed
+//! took no access unit, and what the encoder left out meanwhile shows as a step in the
+//! presentation times.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
 use crate::hal::{Clock, RingStat};
-use crate::pipeline::{AUDIO_SLOT, SLOTS, slot_name};
+use crate::pipeline::{AUDIO_SLOT, FEED_SLOTS, SLOTS, feed_slot_name, slot_name};
 
 /// A ledger line at most this often (and one at the stop).
 pub const LEDGER_EVERY_US: u64 = 30_000_000;
@@ -381,8 +387,9 @@ pub enum FeedState {
     Running = 1,
     /// The source ended (simulation only).
     Ended = 2,
-    /// The source returned an error and the thread left.
-    Error = 3,
+    /// The source's last call returned an error: the feed waits and calls again
+    /// ([`crate::runner::RETRY_MS`]). `Running` again with the next access unit.
+    Retrying = 3,
     /// The engine queue is gone.
     Closed = 4,
 }
@@ -394,7 +401,7 @@ impl FeedState {
             Self::None => "none",
             Self::Running => "running",
             Self::Ended => "ended",
-            Self::Error => "error",
+            Self::Retrying => "retrying",
             Self::Closed => "closed",
         }
     }
@@ -403,7 +410,7 @@ impl FeedState {
         match v {
             1 => Self::Running,
             2 => Self::Ended,
-            3 => Self::Error,
+            3 => Self::Retrying,
             4 => Self::Closed,
             _ => Self::None,
         }
@@ -423,6 +430,9 @@ pub struct FeedCounters {
     ring_capacity: AtomicU64,
     get_errors: AtomicU64,
     release_errors: AtomicU64,
+    reopens: AtomicU64,
+    duplicates: AtomicU64,
+    empty_wakes: AtomicU64,
     /// 0 too early to say, 1 the number never moves, 2 it moves.
     seq_known: AtomicU8,
     seq_gaps: AtomicU64,
@@ -452,6 +462,9 @@ impl FeedCounters {
             ring_capacity: AtomicU64::new(0),
             get_errors: AtomicU64::new(0),
             release_errors: AtomicU64::new(0),
+            reopens: AtomicU64::new(0),
+            duplicates: AtomicU64::new(0),
+            empty_wakes: AtomicU64::new(0),
             seq_known: AtomicU8::new(0),
             seq_gaps: AtomicU64::new(0),
             seq_missing: AtomicU64::new(0),
@@ -481,6 +494,18 @@ impl FeedCounters {
         (unrecorded, self.fed.load(Ordering::Relaxed))
     }
 
+    /// Whether a feed was started for this slot.
+    pub fn started(&self) -> bool {
+        self.state.load(Ordering::Relaxed) != FeedState::None as u8
+    }
+
+    /// Failures this feed met and went on from: the errors its source returned (each call
+    /// repeated after [`crate::runner::RETRY_MS`]) and the failed `MI_VENC_ReleaseStream`
+    /// calls, whose access units were delivered all the same.
+    pub fn failures(&self) -> u64 {
+        self.errors.load(Ordering::Relaxed) + self.release_errors.load(Ordering::Relaxed)
+    }
+
     /// Frames the encoder left out before the feed ([`FeedSnap::encoder_missing`]).
     pub fn encoder_missing(&self) -> u64 {
         let pts = self.pts_missing.load(Ordering::Relaxed);
@@ -505,6 +530,9 @@ impl FeedCounters {
             ring_capacity: r(&self.ring_capacity),
             get_errors: r(&self.get_errors),
             release_errors: r(&self.release_errors),
+            reopens: r(&self.reopens),
+            duplicates: r(&self.duplicates),
+            empty_wakes: r(&self.empty_wakes),
             seq_known: match self.seq_known.load(Ordering::Relaxed) {
                 0 => None,
                 v => Some(v == 2),
@@ -536,6 +564,73 @@ impl Default for FeedCounters {
 /// The feed threads' counters, by [`crate::pipeline::slot`] (process-wide, like the queue).
 pub static FEEDS: [FeedCounters; SLOTS] = [const { FeedCounters::new() }; SLOTS];
 
+/// What a feed that is not media counts (GPS, G-sensor, PMU): whether it was started, and
+/// the errors its source returned. Such a feed drops nothing, so it has no more to count.
+#[derive(Debug)]
+pub struct SensorFeed {
+    started: AtomicBool,
+    errors: AtomicU64,
+}
+
+impl SensorFeed {
+    /// New: not started, no errors.
+    pub const fn new() -> Self {
+        Self {
+            started: AtomicBool::new(false),
+            errors: AtomicU64::new(0),
+        }
+    }
+
+    /// The feed thread starts.
+    pub fn start(&self) {
+        self.started.store(true, Ordering::Relaxed);
+    }
+
+    /// The source returned an error; the feed will call it again.
+    pub fn error(&self) {
+        self.errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Errors so far.
+    pub fn errors(&self) -> u64 {
+        self.errors.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for SensorFeed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The counters of the feeds that are not media, by feed slot less [`SLOTS`]
+/// ([`crate::pipeline::GPS_SLOT`] and on; process-wide, like [`FEEDS`]).
+pub static SENSOR_FEEDS: [SensorFeed; FEED_SLOTS - SLOTS] =
+    [const { SensorFeed::new() }; FEED_SLOTS - SLOTS];
+
+/// Per feed slot, the failures its feed met and went on from ([`FeedCounters::failures`];
+/// a sensor feed: its source's errors). `None`: no feed was started for the slot.
+pub fn feed_failures() -> [Option<u64>; FEED_SLOTS] {
+    std::array::from_fn(|i| match FEEDS.get(i) {
+        Some(f) => f.started().then(|| f.failures()),
+        None => {
+            let f = &SENSOR_FEEDS[i - SLOTS];
+            f.started.load(Ordering::Relaxed).then(|| f.errors())
+        }
+    })
+}
+
+/// `pipeline.feed_errors`: [`feed_failures`] by name, for every feed that was started.
+pub fn feed_errors_json(failures: &[Option<u64>; FEED_SLOTS]) -> Value {
+    let mut m = serde_json::Map::new();
+    for (i, f) in failures.iter().enumerate() {
+        if let Some(n) = f {
+            m.insert(feed_slot_name(i).replace('-', "_"), json!(n));
+        }
+    }
+    Value::Object(m)
+}
+
 /// [`FeedCounters`] read at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedSnap {
@@ -547,7 +642,7 @@ pub struct FeedSnap {
     pub bytes: u64,
     /// Frames of a rear camera that is not recorded, discarded at a full queue.
     pub unrecorded: u64,
-    /// Errors the source returned.
+    /// Errors the source returned; the feed called again after each.
     pub errors: u64,
     /// Most bytes the encoder's ring held when the feed looked (`MI_VENC_Query`).
     pub ring_bytes: u64,
@@ -559,6 +654,13 @@ pub struct FeedSnap {
     pub get_errors: u64,
     /// Failed `MI_VENC_ReleaseStream` calls.
     pub release_errors: u64,
+    /// Times the source got a new descriptor after losing one (a channel restart, an MI
+    /// error).
+    pub reopens: u64,
+    /// Access units the source left out because the encoder handed the one before out again.
+    pub duplicates: u64,
+    /// Wake-ups of the source that brought no frame.
+    pub empty_wakes: u64,
     /// Whether the encoder numbers its frames ([`SeqTrack::known`]).
     pub seq_known: Option<bool>,
     /// Jumps in the frame numbers.
@@ -604,6 +706,9 @@ impl FeedSnap {
             "ring": {"max_bytes": self.ring_bytes, "max_frames": self.ring_frames,
                      "capacity_bytes": self.ring_capacity},
             "mi_errors": {"get_stream": self.get_errors, "release_stream": self.release_errors},
+            "reopens": self.reopens,
+            "duplicates": self.duplicates,
+            "empty_wakes": self.empty_wakes,
             "seq": seq,
             "pts": self.pts.json(),
             "capture_ms": if self.capture.n == 0 { Value::Null } else { self.capture.json(true) },
@@ -632,6 +737,8 @@ pub struct FeedProbe {
     clock: Option<Arc<dyn Clock>>,
     seq: SeqTrack,
     pts: PtsSteps,
+    /// The source's last call failed ([`FeedState::Retrying`]).
+    retrying: bool,
 }
 
 impl FeedProbe {
@@ -646,6 +753,7 @@ impl FeedProbe {
             clock,
             seq: SeqTrack::default(),
             pts: PtsSteps::new(fps),
+            retrying: false,
         }
     }
 
@@ -660,6 +768,9 @@ impl FeedProbe {
     /// decoder's no-signal picture).
     pub fn took(&mut self, pts_us: u64, bytes: usize, ring: Option<RingStat>, judged: bool) {
         let c = self.c;
+        if std::mem::take(&mut self.retrying) {
+            c.state.store(FeedState::Running as u8, Ordering::Relaxed);
+        }
         c.fed.fetch_add(1, Ordering::Relaxed);
         c.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
         if let Some(clock) = &self.clock {
@@ -697,9 +808,14 @@ impl FeedProbe {
         c.pts_max_us.store(p.max_us, Ordering::Relaxed);
     }
 
-    /// The source returned an error.
+    /// The source returned an error; the feed will call it again.
     pub fn error(&mut self, ring: Option<RingStat>) {
         self.c.errors.fetch_add(1, Ordering::Relaxed);
+        if !std::mem::replace(&mut self.retrying, true) {
+            self.c
+                .state
+                .store(FeedState::Retrying as u8, Ordering::Relaxed);
+        }
         if let Some(r) = ring {
             self.ring(&r);
         }
@@ -727,6 +843,11 @@ impl FeedProbe {
             .store(u64::from(r.get_errors), Ordering::Relaxed);
         c.release_errors
             .store(u64::from(r.release_errors), Ordering::Relaxed);
+        c.reopens.store(u64::from(r.reopens), Ordering::Relaxed);
+        c.duplicates
+            .store(u64::from(r.duplicates), Ordering::Relaxed);
+        c.empty_wakes
+            .store(u64::from(r.empty_wakes), Ordering::Relaxed);
     }
 }
 

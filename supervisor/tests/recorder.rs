@@ -638,6 +638,137 @@ fn card_stalls_are_asked_for_only_in_lab_images() {
     assert!(post.contains("grep -q -- '--lab-card-stall' \"$TARGET_DIR\"/etc/dtt/services*.toml"));
 }
 
+/// Restarts of a camera's chain on a schedule (recorderd/README.md "Forced restarts") are for
+/// bench runs: dtt-recorderd passes `--lab-restart-front` and `--lab-restart-rear` on only
+/// when the switch file of a lab image gives a schedule, and no service may ask.
+#[test]
+fn forced_restarts_are_asked_for_only_in_lab_images() {
+    let os = concat!(env!("CARGO_MANIFEST_DIR"), "/../os/board/a800s");
+    let script =
+        std::fs::read_to_string(format!("{os}/rootfs_overlay/usr/sbin/dtt-recorderd")).unwrap();
+    assert!(script.contains(
+        "${RESTART_FRONT:+--lab-restart-front \"$RESTART_FRONT\"} ${RESTART_REAR:+--lab-restart-rear \"$RESTART_REAR\"} \\\n"
+    ));
+    // The switch-file lines of the script, run on their own.
+    let start = script
+        .find("# lab_restart_front=S[,EVERY,COUNT] and lab_restart_rear=")
+        .unwrap();
+    let end = script
+        .find("echo \"recorderd: [$(up) s] recording into")
+        .unwrap();
+    let part = &script[start..end];
+    let dir = std::env::temp_dir().join(format!("recorderd-restart-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (sw, mark) = (dir.join("recorder"), dir.join("dtt-debug-lab"));
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(&mark, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let none = dir.join("not-a-lab-image");
+    let cases = [
+        (
+            "lab_restart_front=60,20,20\n",
+            &mark,
+            "front=60,20,20 rear=",
+        ),
+        (
+            "lab_restart_rear = 60,20,20 \n",
+            &mark,
+            "front= rear=60,20,20",
+        ),
+        (
+            "recorder=recorderd\nlab_restart_front=125\nlab_restart_rear=30,10,3\n",
+            &mark,
+            "front=125 rear=30,10,3",
+        ),
+        // The last line of a key counts; an empty one takes the schedule back.
+        (
+            "lab_restart_front=60,20,20\nlab_restart_front=\n",
+            &mark,
+            "front= rear=",
+        ),
+        // Only S or S,EVERY,COUNT in digits reaches the command line.
+        (
+            "lab_restart_front=60;reboot\nlab_restart_rear=on\n",
+            &mark,
+            "front= rear=",
+        ),
+        ("lab_restart_rear=--sd /mnt/mmc\n", &mark, "front= rear="),
+        (
+            "lab_restart_front=60,20\nlab_restart_rear=60,20,20,1\n",
+            &mark,
+            "front= rear=",
+        ),
+        (
+            "lab_restart_front=,20,20\nlab_restart_rear=60,,20\n",
+            &mark,
+            "front= rear=",
+        ),
+        (
+            "lab_restart_front=60,20,\nlab_restart_rear=0\n",
+            &mark,
+            "front= rear=0",
+        ),
+        ("recorder=recorderd\n", &mark, "front= rear="),
+        // Not a lab image: the keys do nothing.
+        (
+            "lab_restart_front=60,20,20\nlab_restart_rear=60,20,20\n",
+            &none,
+            "front= rear=",
+        ),
+    ];
+    for (text, lab_mark, want) in cases {
+        std::fs::write(&sw, text).unwrap();
+        let prog = format!(
+            "SWITCH='{}'; LAB_MARK='{}'\n{part}echo \"front=$RESTART_FRONT rear=$RESTART_REAR\"\n",
+            sw.display(),
+            lab_mark.display()
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&prog)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stdout.lines().last().unwrap_or(""),
+            want,
+            "{text:?}: {stdout}"
+        );
+    }
+    // No switch file: nothing.
+    std::fs::remove_file(&sw).unwrap();
+    let prog = format!(
+        "SWITCH='{}'; LAB_MARK='{}'\n{part}echo \"front=$RESTART_FRONT rear=$RESTART_REAR\"\n",
+        sw.display(),
+        mark.display()
+    );
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&prog)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "front= rear=");
+    let _ = std::fs::remove_dir_all(&dir);
+    // Neither launcher nor any service passes a schedule; post-build.sh fails an image
+    // where a service does.
+    let lab = std::fs::read_to_string(format!("{os}/debug-sdlog/dtt-lab-recorderd")).unwrap();
+    let services = std::fs::read_to_string(format!("{os}/recorder-services")).unwrap();
+    for (name, text) in [
+        ("dtt-lab-recorderd", &lab),
+        ("recorder-services", &services),
+    ] {
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect();
+        assert!(!code.contains("lab-restart"), "{name}");
+    }
+    let post = std::fs::read_to_string(format!("{os}/post-build.sh")).unwrap();
+    assert!(post.contains("grep -q -- '--lab-restart' \"$TARGET_DIR\"/etc/dtt/services*.toml"));
+}
+
 /// dtt-recorderd passes `--display-rear` (the rear full screen) only for `display_rear=on` in
 /// /data/recorder: off by default, so a bad rear preview cannot freeze the panel unasked.
 #[test]

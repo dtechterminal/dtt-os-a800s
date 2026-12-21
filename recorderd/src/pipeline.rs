@@ -99,6 +99,51 @@ pub fn slot_name(i: usize) -> &'static str {
     ["front-main", "front-low", "rear-main", "rear-low", "audio"][i.min(SLOTS - 1)]
 }
 
+/// Feed slots: the counter slots, then the feeds that are not media (GPS, G-sensor, PMU).
+/// Every feed thread has one; its source's errors are counted under it
+/// ([`crate::ledger::feed_failures`]).
+pub const FEED_SLOTS: usize = SLOTS + 3;
+/// Feed slot of the GPS feed.
+pub const GPS_SLOT: usize = SLOTS;
+/// Feed slot of the G-sensor feed.
+pub const MOTION_SLOT: usize = SLOTS + 1;
+/// Feed slot of the PMU feed.
+pub const PMU_SLOT: usize = SLOTS + 2;
+
+/// Name of a feed slot as logs and status use it: a counter slot's ([`slot_name`]), then
+/// `gps`, `motion` and `pmu`.
+pub fn feed_slot_name(i: usize) -> &'static str {
+    if i < SLOTS {
+        slot_name(i)
+    } else {
+        ["gps", "motion", "pmu"][(i - SLOTS).min(FEED_SLOTS - SLOTS - 1)]
+    }
+}
+
+/// Most characters of a source's error text a feed passes on.
+pub const FEED_ERROR_CHARS: usize = 120;
+
+/// The feed-error part of the pipeline report:
+/// `feed errors: 3 rear-main (MI_VENC_GetStream failed: 0xa0022008), 1 gps`; `None` when no
+/// feed met a failure. `delta`: the failures of the period per feed slot; `last`: the newest
+/// error text the engine has from each feed (a failed release has none: the feed got its
+/// access unit).
+pub fn feed_errors_text(
+    delta: &[u64; FEED_SLOTS],
+    last: &[Option<String>; FEED_SLOTS],
+) -> Option<String> {
+    let parts: Vec<String> = delta
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| **n > 0)
+        .map(|(i, n)| match &last[i] {
+            Some(e) => format!("{n} {} ({e})", feed_slot_name(i)),
+            None => format!("{n} {}", feed_slot_name(i)),
+        })
+        .collect();
+    (!parts.is_empty()).then(|| format!("feed errors: {}", parts.join(", ")))
+}
+
 /// Dropped access units and GOPs per slot.
 #[derive(Debug, Default)]
 pub struct DropCounters {
@@ -294,6 +339,39 @@ mod tests {
             assert_eq!(slot(*s), i);
             assert_eq!(slot_name(i), s.name());
         }
+    }
+
+    #[test]
+    fn feed_slots_have_names_and_their_errors_a_report() {
+        let names: Vec<&str> = (0..FEED_SLOTS).map(feed_slot_name).collect();
+        assert_eq!(
+            names,
+            [
+                "front-main",
+                "front-low",
+                "rear-main",
+                "rear-low",
+                "audio",
+                "gps",
+                "motion",
+                "pmu"
+            ]
+        );
+        assert_eq!(feed_slot_name(GPS_SLOT), "gps");
+        assert_eq!(feed_slot_name(MOTION_SLOT), "motion");
+        assert_eq!(feed_slot_name(PMU_SLOT), "pmu");
+        let mut delta = [0; FEED_SLOTS];
+        let mut last: [Option<String>; FEED_SLOTS] = Default::default();
+        assert!(feed_errors_text(&delta, &last).is_none());
+        // A text without a failure in the period says nothing.
+        last[2] = Some("MI_VENC_GetStream failed: 0xa0022008".into());
+        assert!(feed_errors_text(&delta, &last).is_none());
+        delta[2] = 3;
+        delta[GPS_SLOT] = 1;
+        assert_eq!(
+            feed_errors_text(&delta, &last).unwrap(),
+            "feed errors: 3 rear-main (MI_VENC_GetStream failed: 0xa0022008), 1 gps"
+        );
     }
 
     #[test]

@@ -49,8 +49,8 @@ use crate::ledger::{FEEDS, Gaps, LEDGER_EVERY_US, Period, PtsSteps, Row, Skip};
 use crate::live::{LiveAu, LiveHub};
 use crate::mp4::write::{HevcEntry, hevc_sample};
 use crate::pipeline::{
-    AUDIO_SLOT, DropCounters, FrameCount, GopGate, QUEUE_DROPS, Slowest, VIDEO_STREAMS, Verdict,
-    slot, slot_name,
+    AUDIO_SLOT, DropCounters, FEED_SLOTS, FrameCount, GopGate, QUEUE_DROPS, Slowest, VIDEO_STREAMS,
+    Verdict, feed_slot_name, slot, slot_name,
 };
 use crate::presence::{Change, Presence, PresenceConfig, Prompter, Rear};
 use crate::settings::Settings;
@@ -78,6 +78,15 @@ pub enum Input {
     RearSignal(u64, Option<u32>),
     /// A socket command and where to send the reply.
     Command(Command, mpsc::Sender<Value>),
+    /// A feed's source returned an error; the feed calls it again ([`crate::runner`]). Sent
+    /// at most once a second per feed: the counters hold every error
+    /// ([`crate::ledger::feed_failures`]), this carries the text for the pipeline line.
+    FeedError {
+        /// The feed slot ([`crate::pipeline::FEED_SLOTS`]).
+        feed: usize,
+        /// The error.
+        error: String,
+    },
 }
 
 /// Socket commands handled by the engine (the `op` field; CONTRACTS "recorderd socket").
@@ -610,6 +619,10 @@ pub struct Engine {
     /// The last report line (status `pipeline.last_report`).
     last_report: Option<String>,
     reported: (crate::pipeline::DropSnapshot, crate::pipeline::DropSnapshot),
+    /// Per feed slot: the failures the last report counted up to, and the newest error text
+    /// its feed sent ([`Input::FeedError`]).
+    feed_reported: [u64; FEED_SLOTS],
+    feed_last_error: [Option<String>; FEED_SLOTS],
     /// The last closed file of each stream and its frame count.
     last_clips: HashMap<StreamId, (String, FrameCount)>,
     /// The frame ledger ([`crate::ledger`]).
@@ -794,6 +807,8 @@ impl Engine {
             period_perf_impacts: 0,
             last_report: None,
             reported: Default::default(),
+            feed_reported: [0; FEED_SLOTS],
+            feed_last_error: Default::default(),
             last_clips: HashMap::new(),
             ledger: LedgerState {
                 uptime: crate::sys::uptime(),
@@ -1262,6 +1277,7 @@ impl Engine {
             Input::Heat(..) => "heat",
             Input::RearSignal(..) => "rear_signal",
             Input::Command(c, _) => c.name(),
+            Input::FeedError { .. } => "feed_error",
         };
         self.step = None;
         self.poll_io();
@@ -1336,6 +1352,11 @@ impl Engine {
             Input::Command(c, reply) => {
                 let v = self.command(c);
                 let _ = reply.send(v);
+            }
+            Input::FeedError { feed, error } => {
+                if let Some(last) = self.feed_last_error.get_mut(feed) {
+                    *last = Some(error);
+                }
             }
         }
     }
@@ -3067,6 +3088,7 @@ impl Engine {
             "last_report": self.last_report,
             "last_clips": clips,
             "ledger": self.ledger_status(detail),
+            "feed_errors": crate::ledger::feed_errors_json(&self.feed_failures()),
         });
         if detail {
             // The feeds' counters are process-wide: only an engine fed by them shows them.
@@ -3075,6 +3097,15 @@ impl Engine {
             } else {
                 json!({})
             };
+            let last: serde_json::Map<String, Value> = self
+                .feed_last_error
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| {
+                    Some((feed_slot_name(i).replace('-', "_"), json!(e.as_ref()?)))
+                })
+                .collect();
+            v["feed_last_errors"] = Value::Object(last);
             v["threads"] = json!(*self.shared.threads.lock().expect("threads"));
             v["preflight"] = json!(
                 self.preflight
@@ -3083,6 +3114,16 @@ impl Engine {
             );
         }
         v
+    }
+
+    /// Per feed slot, the failures its feed met and went on from (`None`: no such feed). The
+    /// counters are process-wide: only an engine fed by feed threads has any.
+    fn feed_failures(&self) -> [Option<u64>; FEED_SLOTS] {
+        if self.ledger.feeds {
+            crate::ledger::feed_failures()
+        } else {
+            [None; FEED_SLOTS]
+        }
     }
 
     /// One stream's ledger row now. With feed threads the queue's drop count is read before
@@ -3237,9 +3278,11 @@ impl Engine {
 
     /// The pipeline report, at most every [`REPORT_EVERY_US`] (stderr, so the log store
     /// keeps it): one line when access units were dropped, an input took the engine
-    /// [`SLOW_INPUT_MS`] or more, or impacts went unprotected in a performance run. It names
-    /// the uptime span, the streams and GOPs dropped, the slowest engine step and card-writer
-    /// op of the period (a write includes its fsync), and the queues' high-water marks.
+    /// [`SLOW_INPUT_MS`] or more, impacts went unprotected in a performance run, or a feed's
+    /// source returned errors. It names the uptime span, the streams and GOPs dropped, the
+    /// slowest engine step and card-writer op of the period (a write includes its fsync),
+    /// the queues' high-water marks, and the feeds that met errors with how many and the
+    /// newest one's text (the feed threads themselves print nothing).
     fn report_pipeline(&mut self) {
         if self.now.saturating_sub(self.last_report_us) < REPORT_EVERY_US {
             return;
@@ -3259,10 +3302,16 @@ impl Engine {
         let engine = std::mem::take(&mut self.stall.1);
         let slow = std::mem::take(&mut self.period_slow_inputs);
         let perf = std::mem::take(&mut self.period_perf_impacts);
+        let failures = self.feed_failures().map(|f| f.unwrap_or(0));
+        let feed_errors = crate::pipeline::feed_errors_text(
+            &std::array::from_fn(|i| failures[i].saturating_sub(self.feed_reported[i])),
+            &self.feed_last_error,
+        );
+        self.feed_reported = failures;
         let up = crate::sys::uptime();
         let from = std::mem::replace(&mut self.report_uptime, up.clone());
         self.reported = (q, w);
-        if drops.is_none() && slow == 0 && perf == 0 {
+        if drops.is_none() && slow == 0 && perf == 0 && feed_errors.is_none() {
             return;
         }
         let dash = |s: &str| {
@@ -3288,6 +3337,9 @@ impl Engine {
                 "; {perf} impacts under {} g not protected (performance run)",
                 crate::perfcard::PERF_RUN_IMPACT_G
             ));
+        }
+        if let Some(f) = feed_errors {
+            line.push_str(&format!("; {f}"));
         }
         eprintln!("{line}");
         self.last_report = Some(line);

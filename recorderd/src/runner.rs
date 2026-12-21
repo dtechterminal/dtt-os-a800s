@@ -16,6 +16,13 @@
 //! apart: `venc-front-main`, `venc-front-low`, `venc-rear-main`, `venc-rear-low`, `audio-in`,
 //! `gps-in`, `motion-in`, `pmu-in` and `tick`. The media feeds count what they take and what
 //! becomes of it ([`crate::ledger::FEEDS`]).
+//!
+//! A feed thread ends only when its source ends (the simulation; a stop) or the queue is
+//! gone. An error of its source does not end it: the error is counted, the engine is told
+//! (it reports it in its pipeline line; a feed thread prints nothing), and the source is
+//! called again after [`RETRY_MS`]. Before, the first failed `MI_VENC_GetStream` ended the
+//! thread without a word and the stream delivered nothing more until the reboot, with the
+//! engine restarting its channel every 5 s for nothing.
 
 use std::collections::VecDeque;
 use std::io;
@@ -31,8 +38,11 @@ use crate::hal::sim::SimClock;
 use crate::hal::{
     AudioSource, Clock, GpsPort, MotionSensor, Pmu, StreamId, StreamKind, VideoSource,
 };
-use crate::ledger::{FEEDS, FeedProbe, FeedState};
-use crate::pipeline::{AUDIO_SLOT, GopGate, QUEUE_DROPS, Verdict, slot};
+use crate::ledger::{FEEDS, FeedProbe, FeedState, SENSOR_FEEDS};
+use crate::pipeline::{
+    AUDIO_SLOT, FEED_ERROR_CHARS, GPS_SLOT, GopGate, MOTION_SLOT, PMU_SLOT, QUEUE_DROPS, SLOTS,
+    Verdict, slot,
+};
 
 /// The sources of one run.
 #[derive(Default)]
@@ -70,7 +80,7 @@ fn time_of(i: &Input) -> u64 {
         Input::Motion(m) => m.mono_us,
         Input::Gps(t, _) | Input::Pmu(t, _) | Input::Tick(t) | Input::Heat(t, _) => *t,
         Input::RearSignal(t, _) => *t,
-        Input::Command(..) => 0,
+        Input::Command(..) | Input::FeedError { .. } => 0,
     }
 }
 
@@ -383,25 +393,87 @@ fn spawn_named(name: &'static str, body: impl FnOnce() + Send + 'static) {
         .expect("thread");
 }
 
-/// A feed of inputs that are never dropped (GPS, G-sensor, PMU): blocks on the queue.
+/// How long a feed waits after an error of its source before it calls the source again: an
+/// error that stays makes at most 20 calls a second, so a feed thread never spins on one
+/// (at a raised priority it would starve the engine and the card writer).
+pub const RETRY_MS: u64 = 50;
+
+/// How often a feed tells the engine about its source's errors (the first one at once): the
+/// text for the pipeline line, and how a feed whose source only fails finds out that the
+/// queue is gone. The counters hold every error.
+const NOTICE_EVERY: Duration = Duration::from_secs(1);
+
+/// What a feed does about its source's errors.
+struct Retry {
+    /// The feed slot ([`crate::pipeline::FEED_SLOTS`]).
+    feed: usize,
+    noticed: Option<Instant>,
+}
+
+impl Retry {
+    fn new(feed: usize) -> Self {
+        Self {
+            feed,
+            noticed: None,
+        }
+    }
+
+    /// The source returned `e` (the caller has counted it): tells the engine, at most every
+    /// [`NOTICE_EVERY`], then waits [`RETRY_MS`]. False when the queue is gone. The notice
+    /// never waits for room: a full queue loses the text, not the count.
+    fn failed(&mut self, tx: &SyncSender<Input>, e: &io::Error) -> bool {
+        if self.noticed.is_none_or(|t| t.elapsed() >= NOTICE_EVERY) {
+            self.noticed = Some(Instant::now());
+            let notice = Input::FeedError {
+                feed: self.feed,
+                error: e.to_string().chars().take(FEED_ERROR_CHARS).collect(),
+            };
+            if let Err(TrySendError::Disconnected(_)) = tx.try_send(notice) {
+                return false;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(RETRY_MS));
+        true
+    }
+}
+
+/// A feed of inputs that are never dropped (GPS, G-sensor, PMU): blocks on the queue. The
+/// thread leaves when the source ends or the queue is gone; an error of the source is
+/// counted under `slot` (a feed slot) and the source called again ([`Retry`]).
 fn feed<T: Send + 'static>(
     name: &'static str,
+    slot: usize,
     tx: SyncSender<Input>,
     mut next: impl FnMut() -> io::Result<Option<T>> + Send + 'static,
     wrap: impl Fn(T) -> Input + Send + 'static,
 ) {
     spawn_named(name, move || {
-        while let Ok(Some(item)) = next() {
-            if tx.send(wrap(item)).is_err() {
-                return;
+        let counters = &SENSOR_FEEDS[slot - SLOTS];
+        counters.start();
+        let mut retry = Retry::new(slot);
+        loop {
+            match next() {
+                Ok(Some(item)) => {
+                    if tx.send(wrap(item)).is_err() {
+                        return;
+                    }
+                }
+                Ok(None) => return,
+                Err(e) => {
+                    counters.error();
+                    if !retry.failed(&tx, &e) {
+                        return;
+                    }
+                }
             }
         }
     });
 }
 
-/// A feed of media: each input goes through [`offer`], and `next` counts what it took with
-/// the probe it is given. The thread leaves when the source ends or fails, or the queue is
-/// gone; the ledger keeps why.
+/// A feed of media: each input goes through [`offer`], and `next` counts what it took, and
+/// the errors of its source, with the probe it is given. The thread leaves when the source
+/// ends or the queue is gone; an error of the source is retried ([`Retry`]). The ledger
+/// keeps how the feed stands.
 fn media_feed(
     name: &'static str,
     tx: SyncSender<Input>,
@@ -410,6 +482,7 @@ fn media_feed(
 ) {
     spawn_named(name, move || {
         let mut gate = GopGate::default();
+        let mut retry = Retry::new(probe.slot());
         let state = loop {
             match next(&mut probe) {
                 Ok(Some(input)) => {
@@ -419,8 +492,9 @@ fn media_feed(
                 }
                 Ok(None) => break FeedState::Ended,
                 Err(e) => {
-                    eprintln!("recorderd: {name}: the feed ended: {e}");
-                    break FeedState::Error;
+                    if !retry.failed(&tx, &e) {
+                        break FeedState::Closed;
+                    }
                 }
             }
         };
@@ -493,6 +567,7 @@ pub fn run_threads(
     if let Some(mut g) = src.gps {
         feed(
             GPS_FEED,
+            GPS_SLOT,
             tx.clone(),
             move || g.next_line(),
             |(t, l)| Input::Gps(t, l),
@@ -501,6 +576,7 @@ pub fn run_threads(
     if let Some(mut m) = src.motion {
         feed(
             MOTION_FEED,
+            MOTION_SLOT,
             tx.clone(),
             move || m.next_sample(),
             Input::Motion,
@@ -509,6 +585,7 @@ pub fn run_threads(
     if let Some(mut p) = src.pmu {
         feed(
             PMU_FEED,
+            PMU_SLOT,
             tx.clone(),
             move || p.next_event(),
             |(t, e)| Input::Pmu(t, e),

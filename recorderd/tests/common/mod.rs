@@ -3,9 +3,63 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use recorderd::hal::Clock;
 use recorderd::hal::sim::{VideoSpec, ffprobe};
 use recorderd::simulation::SimSpec;
+
+/// The clock of a run on the camera's path (`run_threads`, real time): what the paced
+/// sources deliver against, as the encoders stamp with the camera's monotonic clock.
+pub struct Wall(pub Instant);
+
+impl Clock for Wall {
+    fn mono_us(&self) -> u64 {
+        self.0.elapsed().as_micros() as u64
+    }
+
+    fn utc_us_at(&self, mono_us: u64) -> i64 {
+        1_780_000_000_000_000 + mono_us as i64
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn set_utc_us(&self, _mono_us: u64, _utc_us: i64) -> bool {
+        false
+    }
+}
+
+/// Sleeps until `pts_us` after `t0`: a paced source hands an access unit out when its time
+/// has come, at once if that is past (as an encoder's ring does for a reader that is late).
+pub fn wait_until(t0: Instant, pts_us: u64) {
+    if let Some(w) = (t0 + Duration::from_micros(pts_us)).checked_duration_since(Instant::now()) {
+        std::thread::sleep(w);
+    }
+}
+
+/// Polls `done` every 10 ms; panics with `what` after `limit`.
+pub fn wait_for(what: &str, limit: Duration, done: impl Fn() -> bool) {
+    let end = Instant::now() + limit;
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Sets the flag when it goes: the thread that is to stop `run_threads` does so also when it
+/// gives up (its wait panicked), and the test fails with that thread's words instead of
+/// running for ever.
+pub struct StopAtEnd(pub Arc<AtomicBool>);
+
+impl Drop for StopAtEnd {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
 
 /// A fresh directory under the target's temp dir.
 pub fn tempdir(tag: &str) -> PathBuf {

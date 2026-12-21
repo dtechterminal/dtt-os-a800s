@@ -15,7 +15,8 @@
 # --lab-card-stall SPEC: passed on to recorderd, whose card writer then stalls on request
 # (recorderd/README.md "Card stall on request"). Bench only: dtt-lab-recorderd passes it, and
 # post-build.sh fails an image whose services ask for it. In a lab image the switch file can
-# ask too (`lab_card_stall=on`, below).
+# ask too (`lab_card_stall=on`, below), and for restarts of a camera's chain on a schedule
+# (`lab_restart_front=`, `lab_restart_rear=`, below).
 #
 # Boot to recording (recorderd/README.md "Boot to recording"): each step logs the uptime it
 # ended at ("recorderd: [4.31 s] ..."), so a boot log gives the per-stage budget. Nothing that
@@ -141,6 +142,29 @@ if [ -z "$STALL" ] && [ -x "$LAB_MARK" ] && [ -f "$SWITCH" ] &&
 	STALL=on
 fi
 [ -n "$STALL" ] && echo "recorderd: lab_card_stall=$STALL: the card writer stalls on request (bench only)"
+# lab_restart_front=S[,EVERY,COUNT] and lab_restart_rear=S[,EVERY,COUNT] in the switch file,
+# lab images only: recorderd restarts that camera's chain S seconds after its start, then
+# COUNT - 1 more times EVERY seconds apart (--lab-restart-front, --lab-restart-rear;
+# recorderd/README.md "Forced restarts"). Each restart stops that camera's recording for about
+# a second. Without $LAB_MARK the keys do nothing, and only a value of that shape, in digits,
+# is passed on: no shipped recorder restarts on a schedule, whatever /data/recorder says.
+lab_schedule() {
+	v=$(sed -n "s/^[ \t]*$1[ \t]*=[ \t]*//p" "$SWITCH" | tail -n 1 | tr -d ' \t\r')
+	case $v in
+	'' | *[!0-9,]* | ,* | *, | *,,* | *,*,*,*) return ;;
+	*,*,*) ;;
+	*,*) return ;;
+	esac
+	echo "$v"
+}
+RESTART_FRONT=
+RESTART_REAR=
+if [ -x "$LAB_MARK" ] && [ -f "$SWITCH" ]; then
+	RESTART_FRONT=$(lab_schedule lab_restart_front)
+	RESTART_REAR=$(lab_schedule lab_restart_rear)
+fi
+[ -n "$RESTART_FRONT$RESTART_REAR" ] &&
+	echo "recorderd: lab_restart_front=$RESTART_FRONT lab_restart_rear=$RESTART_REAR: forced restarts (bench only)"
 echo "recorderd: [$(up) s] recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
 # --powerd: heat steps, parking/ACC and the shutdown handshake from powerd
 # (docs/RECORDERD-VALIDATION.md G4).
@@ -152,4 +176,5 @@ echo "recorderd: [$(up) s] recording into $SD${QUOTA:+ (quota $QUOTA MB)}"
 exec "$BIN" run --sd "$SD" --data /data --socket /tmp/recorderd.sock --socket-group dtt-ctl \
 	--powerd /tmp/powerd.sock --display $REAR --ready-file /tmp/recorderd_rec \
 	--audio-socket /tmp/recorderd-audio.sock --audio-socket-group dtt-audio ${QUOTA:+--sd-quota-mb "$QUOTA"} \
+	${RESTART_FRONT:+--lab-restart-front "$RESTART_FRONT"} ${RESTART_REAR:+--lab-restart-rear "$RESTART_REAR"} \
 	${STALL:+--lab-card-stall "$STALL"}
