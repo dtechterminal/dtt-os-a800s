@@ -735,7 +735,9 @@ impl V1 {
         (g.prefs_gen, store::prefs_bytes(&g.prefs))
     }
 
-    /// Writes a snapshot unless a newer one was already written.
+    /// Writes a snapshot unless a newer one was already written. A client table that could not
+    /// be written is tried again by [`V1::flush_last_seen`]: a revoked key must not come back
+    /// with the next start.
     pub fn save(&self, name: &'static str, snap: (u64, Vec<u8>)) {
         let mut written = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let last = written.get(name).copied().unwrap_or(0);
@@ -747,7 +749,12 @@ impl V1 {
             Ok(()) => {
                 written.insert(name, snap.0);
             }
-            Err(e) => log(&format!("save {name}: {e}")),
+            Err(e) => {
+                log(&format!("save {name}: {e}"));
+                if name == store::CLIENTS_FILE {
+                    self.lock().last_seen_dirty = true;
+                }
+            }
         }
     }
 
@@ -761,16 +768,18 @@ impl V1 {
         self.save(store::PREFS_FILE, snap);
     }
 
-    /// Persists `last_seen_at` when it changed (called rarely, to spare the flash).
-    pub fn flush_last_seen(&self) {
+    /// Persists the client table when a `last_seen_at` changed or an earlier write failed
+    /// (called rarely, to spare the flash). Returns whether the file has the current table.
+    pub fn flush_last_seen(&self) -> bool {
         let snap = {
             let mut g = self.lock();
             if !g.last_seen_dirty {
-                return;
+                return true;
             }
             self.clients_snapshot(&mut g)
         };
         self.save(store::CLIENTS_FILE, snap);
+        !self.lock().last_seen_dirty
     }
 
     pub fn touch(&self, g: &mut Inner, kid: &str) {

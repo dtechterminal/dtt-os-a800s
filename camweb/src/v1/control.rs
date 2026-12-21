@@ -866,6 +866,16 @@ pub fn revoke_kid(v1: &V1, kid: &str) -> bool {
     true
 }
 
+/// The answer to a revocation: with `"saved": false` when `/data` could not be written. The key
+/// is refused from now on, but would work again after a restart unless a later try saves it
+/// ([`V1::flush_last_seen`], every 5 minutes).
+pub fn revoked(v1: &V1, mut answer: Value) -> Value {
+    if !v1.flush_last_seen() {
+        answer["saved"] = false.into();
+    }
+    answer
+}
+
 /// `DELETE /api/v1/clients/{kid}`.
 pub fn revoke(s: &AppState, req: &Req) -> HResult {
     s.v1.need("clients")?;
@@ -873,7 +883,7 @@ pub fn revoke(s: &AppState, req: &Req) -> HResult {
     if !revoke_kid(&s.v1, kid) {
         return Err(not_found("no such client"));
     }
-    let mut r = ok(&json!({"ok": true}))?;
+    let mut r = ok(&revoked(&s.v1, json!({"ok": true})))?;
     if req
         .ctx
         .auth

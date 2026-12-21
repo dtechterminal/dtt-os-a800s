@@ -14,7 +14,7 @@
 //! | `status` | | the display state (same as the display file) |
 //! | `clients` | client list | `{"ok":true,"clients":[{"kid","kind","name"}]}` |
 //! | `revoke <kid>` | revoke one | `{"ok":true}` or `{"ok":false,"error":"…"}` |
-//! | `forget-all` | *Forget all* | `{"ok":true,"revoked":n}` |
+//! | `forget-all` | *Forget all* | `{"ok":true,"revoked":n}`; `revoke` and `forget-all` add `"saved":false` when `/data` could not be written: the keys are refused now, but may work again after a restart |
 //! | `settings` | Camera menus | `{"ok":true,"values":{"VideoRes":"3840x2160P30",…}}` (the values of `GET /api/v1/settings`) |
 //! | `setting <id> <value>` | *Front camera*, *Clip* | `{"ok":true}`, or `{"ok":false,"error":"unknown_setting"\|"invalid_value"\|"internal"}` (validated as `PATCH /api/v1/settings`) |
 //! | `wifi-details` | *Wi-Fi details* | `{"ok":true,"ssid":"…","passphrase":"…"}`, or `{"ok":false,"error":"unavailable","message":"…"}` while the SSID or passphrase is unknown |
@@ -107,12 +107,15 @@ pub fn command(v1: &V1, line: &str) -> Value {
         }
         ("revoke", Some(kid)) => {
             if control::revoke_kid(v1, kid) {
-                json!({"ok": true})
+                control::revoked(v1, json!({"ok": true}))
             } else {
                 json!({"ok": false, "error": "no such client"})
             }
         }
-        ("forget-all", None) => json!({"ok": true, "revoked": control::forget_all(v1)}),
+        ("forget-all", None) => {
+            let n = control::forget_all(v1);
+            control::revoked(v1, json!({"ok": true, "revoked": n}))
+        }
         ("wifi-details", None) => wifi_details(v1),
         ("watermark", None) => json!({"ok": true, "on": watermark::is_on(&v1.cfg.data_dir)}),
         ("watermark", Some(w @ ("on" | "off"))) => {

@@ -745,7 +745,7 @@ The SSID and BSSID are fixed (CONTRACTS) and cannot be changed through the API.
 ### 10.5 Clients
 
 - `GET /api/v1/clients` → `[{"kid": "…", "kind": "phone|browser", "name": "…", "created_at": "…", "last_seen_at": "…", "current": true}]`.
-- `DELETE /api/v1/clients/{kid}` → 200 `{"ok": true}` (§3.5).
+- `DELETE /api/v1/clients/{kid}` → 200 `{"ok": true}` (§3.5). `{"ok": true, "saved": false}` (additive, 22 Dec 2026): the key is refused from now on, but the camera could not write its client list; it tries again every 5 minutes, and until that works a restart brings the key back. The client tells the user so.
 
 ### 10.6 Voice (UI-13)
 

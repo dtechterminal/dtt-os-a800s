@@ -142,7 +142,7 @@ written atomically (temp file, fsync, rename, fsync of the directory):
 | File | Contents |
 |---|---|
 | `device.json` | `camera_id` and the device Ed25519 key (signs incident manifests) |
-| `clients.json` | paired phones (`kid`, name, API key) and browser sessions (token SHA-256, expiry) |
+| `clients.json` | paired phones (`kid`, name, API key) and browser sessions (token SHA-256, expiry). A write that failed is tried again every 5 minutes; a revocation that is not on flash yet says `"saved": false` |
 | `camweb.json` | camweb's own state: time source, UTC offset, `web_on_home_wifi`, hotspot passphrase (mock), installed version (mock) |
 | `history.jsonl` | the last 500 stored events (§5.4) |
 
