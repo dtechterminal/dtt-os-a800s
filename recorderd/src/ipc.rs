@@ -560,7 +560,7 @@ fn subscribe(mut conn: UnixStream, ctx: &Ctx) -> io::Result<()> {
 }
 
 fn live(mut conn: UnixStream, ctx: &Ctx, cam: Camera) -> io::Result<()> {
-    let Some(sub) = ctx.live.subscribe(cam) else {
+    let Some(mut sub) = ctx.live.subscribe(cam) else {
         return respond(
             &mut conn,
             &err("too_many_viewers", "Live viewer limit reached."),
@@ -570,7 +570,7 @@ fn live(mut conn: UnixStream, ctx: &Ctx, cam: Camera) -> io::Result<()> {
     conn.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut mux = LiveMuxer::default();
     loop {
-        let msg = match sub.rx.recv_timeout(Duration::from_secs(5)) {
+        let msg = match sub.recv_timeout(Duration::from_secs(5)) {
             Ok(m) => m,
             // No frames for 5 s: the camera stopped delivering.
             Err(RecvTimeoutError::Timeout) => LiveMsg::End("unavailable"),

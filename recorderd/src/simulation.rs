@@ -213,6 +213,7 @@ pub fn build(spec: &SimSpec, sd: &Path, data: &Path) -> io::Result<SimEnv> {
         writer_thread: spec.writer_thread,
         writer_bytes: spec.writer_bytes,
         hasher: spec.hasher,
+        live: Arc::new(crate::live::LiveHub::new()),
     };
     let engine = Engine::open(
         cfg,

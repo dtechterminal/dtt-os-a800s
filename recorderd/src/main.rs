@@ -49,7 +49,8 @@ fn usage() -> ExitCode {
          verify-log  check the activity log: --data DIR\n\
          call        one framed socket request, response JSON to stdout, a binary body to\n\
                      --out FILE: --socket PATH '{{\"op\":\"status\"}}' [--out FILE]\n\
-         live-probe  watch one live stream like a viewer and report its smoothness as JSON:\n\
+         live-probe  watch one live stream like a viewer and report its smoothness as JSON\n\
+                     (arrival gaps: quantiles, and how many are over 2 and 3 frame periods):\n\
                      [--socket PATH] [--camera front|rear] [--seconds N] [--gap-ms N]\n\
          mi-probe    (sigmastar builds) read-only check of the MI structures: [--lib DIR]\n\
          rear-probe  (sigmastar builds) read-only rear presence signals every 500 ms, one\n\
@@ -347,6 +348,14 @@ fn call(a: &Args) -> std::io::Result<()> {
 /// `live-probe`: one live stream, read the way camweb reads it, for `--seconds`. Reports the
 /// frames, their arrival gaps and their media-time gaps (`tfdt`), and how the stream ended.
 /// A gap is an interval over `--gap-ms` (default 100: three frames at 30 fps).
+///
+/// One criterion that does not depend on `--gap-ms` or the frame rate: `frame_ms` is the
+/// stream's frame period (its most common media-time step), `arrival_gap_ms` the 50 %, 99 %
+/// and 99.9 % quantiles and the longest of the intervals between two frames' arrivals, and
+/// `gaps_over_2_frames` / `gaps_over_3_frames` count the intervals longer than two and three
+/// frame periods. The intervals are counted in 0.1 ms steps up to 1 s (40 kB, however long
+/// the run): a quantile is its step's upper edge. It reads recorderd's socket on the camera:
+/// what the hub delivers, not what the Wi-Fi link then does with it.
 fn live_probe(a: &Args) -> std::io::Result<()> {
     use recorderd::ipc::{K_REQUEST, K_RESPONSE, read_frame, write_frame};
     use std::time::{Duration, Instant};
@@ -395,6 +404,11 @@ fn live_probe(a: &Args) -> std::io::Result<()> {
     let (mut last_at, mut last_dt): (Option<Instant>, Option<u64>) = (None, None);
     let (mut gaps, mut max_gap, mut media_gaps, mut max_media_gap) = (0u64, 0f64, 0u64, 0f64);
     let mut worst: Vec<(f64, f64)> = Vec::new();
+    // The arrival intervals in 0.1 ms steps (the last one: 1 s and over), and how often each
+    // media-time step (90 kHz) came.
+    const STEPS_PER_MS: f64 = 10.0;
+    let mut arrivals = vec![0u32; 10_001];
+    let mut steps: Vec<(u64, u32)> = Vec::new();
     let mut end = "time".to_owned();
     while start.elapsed().as_secs_f64() < seconds {
         let Some((kind, p)) = read_frame(&mut s)? else {
@@ -414,10 +428,18 @@ fn live_probe(a: &Args) -> std::io::Result<()> {
                         worst.push((start.elapsed().as_secs_f64(), ms));
                     }
                     max_gap = max_gap.max(ms);
+                    let step = ((ms * STEPS_PER_MS) as usize).min(arrivals.len() - 1);
+                    arrivals[step] += 1;
                 }
                 last_at = Some(now);
                 if let Some(dt) = tfdt(&p) {
                     if let Some(prev) = last_dt {
+                        let step = dt.saturating_sub(prev);
+                        match steps.iter().position(|s| s.0 == step) {
+                            Some(i) => steps[i].1 += 1,
+                            None if steps.len() < 4096 => steps.push((step, 1)),
+                            None => {}
+                        }
                         let ms = dt.saturating_sub(prev) as f64 / 90.0;
                         if ms > gap_ms {
                             media_gaps += 1;
@@ -437,6 +459,32 @@ fn live_probe(a: &Args) -> std::io::Result<()> {
     let el = start.elapsed().as_secs_f64();
     worst.sort_by(|x, y| y.1.total_cmp(&x.1));
     worst.truncate(10);
+    // The frame period: the media-time step most frames have (a hole or a lowered frame
+    // rate for part of the run does not move it).
+    let frame_ms = steps
+        .iter()
+        .max_by_key(|s| s.1)
+        .map_or(0.0, |s| s.0 as f64 / 90.0);
+    let tenth = |ms: f64| (ms * 10.0).round() / 10.0;
+    let intervals: u64 = arrivals.iter().map(|n| u64::from(*n)).sum();
+    let quantile = |q: f64| {
+        let rank = ((q * intervals as f64).ceil() as u64).max(1);
+        let mut seen = 0;
+        for (step, n) in arrivals.iter().enumerate() {
+            seen += u64::from(*n);
+            if seen >= rank {
+                return tenth(((step + 1) as f64 / STEPS_PER_MS).min(max_gap));
+            }
+        }
+        0.0
+    };
+    let over = |periods: f64| -> u64 {
+        if frame_ms <= 0.0 {
+            return 0;
+        }
+        let from = ((periods * frame_ms * STEPS_PER_MS).ceil() as usize).min(arrivals.len());
+        arrivals[from..].iter().map(|n| u64::from(*n)).sum()
+    };
     println!(
         "{}",
         serde_json::json!({
@@ -444,6 +492,12 @@ fn live_probe(a: &Args) -> std::io::Result<()> {
             "fps": ((frames as f64 / el) * 100.0).round() / 100.0, "key_frames": keys,
             "kbit_s": (bytes as f64 * 8.0 / el / 1000.0).round(),
             "arrival_gaps": gaps, "max_arrival_gap_ms": max_gap.round(),
+            "frame_ms": tenth(frame_ms),
+            "arrival_gap_ms": {
+                "p50": quantile(0.5), "p99": quantile(0.99), "p999": quantile(0.999),
+                "max": tenth(max_gap),
+            },
+            "gaps_over_2_frames": over(2.0), "gaps_over_3_frames": over(3.0),
             "media_gaps": media_gaps, "max_media_gap_ms": max_media_gap.round(),
             "worst_arrival_gaps_at_s_ms": worst.iter()
                 .map(|(t, ms)| [(t * 10.0).round() / 10.0, ms.round()]).collect::<Vec<_>>(),
@@ -701,7 +755,10 @@ mod camera {
         // The backend synced the encoders' time base to this clock: the feeds measure the
         // capture latency against it.
         recorderd::runner::set_capture_clock(dyn_clock.clone());
-        start_media_feeds(video, None, &tx);
+        // Live view is published by the feeds, so its hub is made here, before the engine:
+        // a viewer's picture does not wait for anything the engine does.
+        let live = Arc::new(recorderd::live::LiveHub::new());
+        start_media_feeds(video, None, &tx, Some(&live));
         let fps = f64::from(backend.config().front.main.fps);
         // Rear presence (CAMERA-ISSUES R19): the decoder's status every 500 ms, queued from
         // the bring-up on like the media, so the first read comes before the first rear frames.
@@ -737,6 +794,7 @@ mod camera {
             Vec::new(),
             mic.map(|m| Box::new(m) as Box<dyn AudioSource>),
             &tx,
+            None,
         );
         let cfg = Config {
             sd_root: sd.clone(),
@@ -749,6 +807,7 @@ mod camera {
             writer_thread: true,
             writer_bytes: recorderd::writer::WRITER_BYTES,
             hasher: Default::default(),
+            live,
         };
         let mic_ms = t_mic.elapsed().as_millis();
         // Bench only: card stalls on request (README "Card stall on request"). `on`: when the

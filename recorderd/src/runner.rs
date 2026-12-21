@@ -2,7 +2,8 @@
 //!
 //! - [`run_merged`]: the simulation. Sources are read in timestamp order in one thread, so a
 //!   run is deterministic and can go faster than real time; socket commands are served between
-//!   inputs. With `speed` set it paces itself against the wall clock.
+//!   inputs. With `speed` set it paces itself against the wall clock. It publishes live view
+//!   as the feed threads do, right before the engine gets the access unit.
 //! - [`run_threads`]: the camera. One thread per source pushes into a bounded queue (the
 //!   encoder's ring buffer is the real back-pressure; a full queue drops the access unit and
 //!   counts it, GOP-aligned: [`crate::pipeline`]), a ticker adds one tick per second, and the engine thread consumes. Socket
@@ -16,6 +17,11 @@
 //! apart: `venc-front-main`, `venc-front-low`, `venc-rear-main`, `venc-rear-low`, `audio-in`,
 //! `gps-in`, `motion-in`, `pmu-in` and `tick`. The media feeds count what they take and what
 //! becomes of it ([`crate::ledger::FEEDS`]).
+//!
+//! Live view is published here, not by the engine: the feed of each camera's live stream
+//! converts the access unit and hands it to the hub before it offers it to the queue
+//! ([`crate::live::LiveFeed`]). A viewer gets it at the feed's wake-up, whatever the engine is
+//! doing, and also when the queue then drops it.
 //!
 //! A feed thread ends only when its source ends (the simulation; a stop) or the queue is
 //! gone. An error of its source does not end it: the error is counted, the engine is told
@@ -39,6 +45,7 @@ use crate::hal::{
     AudioSource, Clock, GpsPort, MotionSensor, Pmu, StreamId, StreamKind, VideoSource,
 };
 use crate::ledger::{FEEDS, FeedProbe, FeedState, SENSOR_FEEDS};
+use crate::live::{LiveFeed, LiveHub};
 use crate::pipeline::{
     AUDIO_SLOT, FEED_ERROR_CHARS, GPS_SLOT, GopGate, MOTION_SLOT, PMU_SLOT, QUEUE_DROPS, SLOTS,
     Verdict, slot,
@@ -93,6 +100,13 @@ pub fn run_merged(
     mut opts: SimOptions,
 ) -> io::Result<()> {
     let nv = src.video.len();
+    // Live view, published as on the camera: by whoever feeds the stream, before the engine.
+    let infos: Vec<_> = src.video.iter().map(|v| v.info()).collect();
+    let streams: Vec<StreamId> = infos.iter().map(|i| i.stream).collect();
+    let mut live: Vec<LiveFeed> = infos
+        .iter()
+        .filter_map(|i| LiveFeed::for_stream(&engine.live, i, &streams))
+        .collect();
     // Slots: video 0..nv, then audio, gps, motion, pmu.
     let mut slots: Vec<Option<Input>> = (0..nv + 4).map(|_| None).collect();
     let mut done = vec![false; nv + 4];
@@ -175,6 +189,11 @@ pub fn run_merged(
             engine.handle(c);
         }
         clock.advance_to(t);
+        if let Input::Video(au) = &input
+            && let Some(l) = live.iter_mut().find(|l| l.stream() == au.stream)
+        {
+            l.publish(au);
+        }
         engine.handle(input);
     }
     for (at, f) in hooks {
@@ -498,6 +517,9 @@ fn media_feed(
                 }
             }
         };
+        // The source and its live publisher go first (the publisher hands over what still
+        // waited): a feed that says it ended has nothing more to give.
+        drop(next);
         probe.ended(state);
     });
 }
@@ -505,16 +527,24 @@ fn media_feed(
 /// Starts the video and audio feeds into the engine queue. The camera calls this right after
 /// the bring-up and the microphone start, before the engine opens; [`run_threads`] then gets
 /// sources without them.
+///
+/// `live`: the hub the engine will be given ([`crate::engine::Config::live`]). The feed of
+/// each camera's live stream publishes into it ([`crate::live::live_stream`], chosen among
+/// the `video` of this call, so all video streams come in one call). `None`: no live view
+/// from these feeds.
 pub fn start_media_feeds(
     video: Vec<Box<dyn VideoSource>>,
     audio: Option<Box<dyn AudioSource>>,
     tx: &SyncSender<Input>,
+    live: Option<&Arc<LiveHub>>,
 ) {
     let clock = || CAPTURE_CLOCK.get().cloned();
+    let streams: Vec<StreamId> = video.iter().map(|v| v.info().stream).collect();
     for mut v in video {
         let info = v.info();
         let rear = info.stream.camera == Camera::Rear;
         let probe = FeedProbe::new(slot(info.stream), info.fps, clock());
+        let mut live = live.and_then(|hub| LiveFeed::for_stream(hub, &info, &streams));
         media_feed(feed_name(info.stream), tx.clone(), probe, move |p| {
             match v.next_au() {
                 Ok(Some(au)) => {
@@ -522,11 +552,21 @@ pub fn start_media_feeds(
                     // picture: its times are not judged for gaps.
                     let judged = !rear || REAR_RECORDED.load(Ordering::Relaxed);
                     p.took(au.pts_us, au.data.len(), v.ring(), judged);
+                    // Live view first: it does not wait for the queue, and gets the access
+                    // unit also when the queue has no room for it. A rear that is not
+                    // recorded is shown all the same.
+                    if let Some(l) = &mut live {
+                        l.publish(&au);
+                    }
                     Ok(Some(Input::Video(au)))
                 }
                 Ok(None) => Ok(None),
                 Err(e) => {
                     p.error(v.ring());
+                    // No next access unit may come soon to take along what waits.
+                    if let Some(l) = &mut live {
+                        l.flush();
+                    }
                     Err(e)
                 }
             }
@@ -561,7 +601,7 @@ pub fn run_threads(
     rx: Receiver<Input>,
     stop: &AtomicBool,
 ) {
-    start_media_feeds(src.video, src.audio, &tx);
+    start_media_feeds(src.video, src.audio, &tx, Some(&engine.live));
     // The media comes through feed threads: the ledger starts from their counters.
     engine.ledger_from_feeds();
     if let Some(mut g) = src.gps {

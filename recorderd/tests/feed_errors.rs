@@ -477,6 +477,7 @@ fn a_source_that_only_fails_is_retried_20_times_a_second_until_the_queue_is_gone
         })],
         None,
         &tx,
+        None,
     );
     wait_for("1.3 s of retries", Duration::from_secs(10), || {
         t0.elapsed() >= Duration::from_millis(1300)

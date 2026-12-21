@@ -1,7 +1,8 @@
 //! Reference client for the recorderd socket (docs/CONTRACTS.md "recorderd socket"): what
 //! camweb will do. Runs the engine on simulated hardware at 2x real time and talks to it
-//! over the Unix socket: hello, status, subscribe, live view (assembled into an fMP4 that
-//! ffprobe plays), stills with ETags, settings, mark, delete of an open file, heat.
+//! over the Unix socket: hello, status, subscribe, live view of both cameras (assembled into
+//! fMP4s that ffprobe plays; a viewer that joins mid-GOP starts from the cached GOP), stills
+//! with ETags, settings, mark, delete of an open file, heat.
 
 mod common;
 
@@ -187,16 +188,32 @@ fn reference_client() {
         assert_eq!(p.codecs, ["hevc"]);
         assert_eq!(p.video_frames, 60);
     }
-    // Rear live view: the rear main stream (no rear low-res here).
+    // Rear live view: the rear main stream (no rear low-res here). It plays as well.
     {
         let mut l = Client::connect(&sock);
         assert_eq!(
             l.request(&json!({"op": "live", "camera": "rear"}))["ok"],
             true
         );
-        let (_, meta) = l.frame().unwrap().unwrap();
+        let (k, meta) = l.frame().unwrap().unwrap();
+        assert_eq!(k, 1);
         let meta: Value = serde_json::from_slice(&meta).unwrap();
         assert_eq!(meta["width"], 640, "{meta}");
+        let (k, mut out) = l.frame().unwrap().unwrap();
+        assert_eq!(k, 2);
+        for n in 0..45 {
+            let (k, frag) = l.frame().unwrap().unwrap();
+            assert!(k == 5 || k == 3, "kind {k}");
+            if n == 0 {
+                assert_eq!(k, 5, "starts at a key frame");
+            }
+            out.extend_from_slice(&frag);
+        }
+        let rear_file = dir.join("live-rear.mp4");
+        std::fs::write(&rear_file, &out).unwrap();
+        let p = probe(&rear_file);
+        assert_eq!(p.codecs, ["hevc"]);
+        assert_eq!(p.video_frames, 45);
     }
 
     // Stills: JPEG body after the response; the same ETag again is not_modified.
@@ -268,6 +285,116 @@ fn reference_client() {
         .collect();
     assert!(events.contains(&"moment_marked"), "{events:?} / {pushes:?}");
     assert_eq!(engine.counters.faults, 0);
+    let _ = std::fs::remove_file(&sock);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A viewer that joins in the middle of a GOP gets the cached GOP at once, over the socket,
+/// for both cameras. The hook runs on the thread that publishes (the merged runner, as a
+/// feed thread does on the camera), so nothing is published while it reads: what the viewers
+/// get there can only be the cache. At 3.41 s frames 0 to 102 are published, 13 of them
+/// since the key frame 90. Each viewer then goes on with what is published, and its fMP4
+/// plays from the cached key frame.
+#[test]
+fn a_live_viewer_joining_mid_gop_starts_from_the_cached_gop() {
+    let dir = tempdir("ipc-live-start");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let sock = socket_path();
+    let env = recorderd::simulation::build(&common::spec(8), &sd, &data).unwrap();
+    let mut engine = env.engine;
+    let (tx, rx) = queue();
+    let stills = Arc::new(StillCache::new(
+        engine.jpeg(),
+        engine.clock(),
+        engine.shared.clone(),
+    ));
+    let _server = Server::start(
+        &sock,
+        Ctx {
+            tx,
+            bus: engine.bus.clone(),
+            live: engine.live.clone(),
+            stills,
+            lab_stall: None,
+        },
+    )
+    .unwrap();
+    type Joined = (&'static str, Client, Vec<(u8, Vec<u8>)>);
+    let (joined_tx, joined_rx) = std::sync::mpsc::channel::<Joined>();
+    let (clock, sources, hook_sock) = (env.clock.clone(), env.sources, sock.clone());
+    let runner = std::thread::spawn(move || {
+        let join = move |_: &mut recorderd::engine::Engine| {
+            for camera in ["front", "rear"] {
+                let mut l = Client::connect(&hook_sock);
+                assert_eq!(
+                    l.request(&json!({"op": "live", "camera": camera}))["ok"],
+                    true
+                );
+                // Meta, init and the 13 cached access units come at once. Then the stream
+                // is quiet, because its publisher is this thread.
+                let frames: Vec<(u8, Vec<u8>)> =
+                    (0..15).map(|_| l.frame().unwrap().unwrap()).collect();
+                l.0.set_read_timeout(Some(Duration::from_millis(200)))
+                    .unwrap();
+                assert!(l.frame().is_err(), "{camera}: a frame nobody published");
+                l.0.set_read_timeout(Some(Duration::from_secs(40))).unwrap();
+                joined_tx.send((camera, l, frames)).unwrap();
+            }
+        };
+        run_merged(
+            &mut engine,
+            &clock,
+            sources,
+            &rx,
+            SimOptions {
+                speed: Some(4.0),
+                hooks: vec![(3_410_000, Box::new(join))],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        engine.shutdown();
+        engine
+    });
+    for _ in 0..2 {
+        let (camera, mut l, frames) = joined_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the viewers joined");
+        let kinds: Vec<u8> = frames.iter().map(|f| f.0).collect();
+        let mut want = vec![1, 2, 5];
+        want.extend([3; 12]);
+        assert_eq!(kinds, want, "{camera}: meta, init, the cached GOP");
+        let meta: Value = serde_json::from_slice(&frames[0].1).unwrap();
+        let width = if camera == "front" { 320 } else { 640 };
+        assert_eq!(meta["width"], width, "{camera}: {meta}");
+        // Then what is published from there on, without a hole.
+        let mut out: Vec<u8> = frames[1..].iter().flat_map(|f| f.1.clone()).collect();
+        for _ in 13..60 {
+            let (k, frag) = l.frame().unwrap().unwrap();
+            assert!(k == 5 || k == 3, "{camera}: kind {k}");
+            out.extend_from_slice(&frag);
+        }
+        let file = dir.join(format!("live-{camera}.mp4"));
+        std::fs::write(&file, &out).unwrap();
+        let p = probe(&file);
+        assert_eq!(p.codecs, ["hevc"], "{camera}");
+        assert_eq!(p.video_frames, 60, "{camera}");
+    }
+    let engine = runner.join().unwrap();
+    // What the publisher counted (status with `detail`): every access unit of both live
+    // streams, 8 s at 30 fps.
+    let live = engine.pipeline_detail()["live"].clone();
+    for (camera, stream) in [("front", "front_low"), ("rear", "rear_main")] {
+        let c = &live[camera];
+        assert_eq!(c["stream"], stream, "{live}");
+        assert_eq!(
+            (&c["access_units"], &c["published"]),
+            (&json!(240), &json!(240)),
+            "{live}"
+        );
+        assert_eq!(c["slow_viewers"], 0, "{live}");
+    }
+    assert!(engine.pipeline_status().get("live").is_none());
     let _ = std::fs::remove_file(&sock);
     let _ = std::fs::remove_dir_all(&dir);
 }

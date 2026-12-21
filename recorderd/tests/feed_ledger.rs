@@ -8,6 +8,10 @@
 //! and leaves one number out, the front low stream reports a frame number that never moves,
 //! and the rear stream gives no ring at all and withholds one frame, so its presentation
 //! times have a hole. Own test binary: the feed and queue counters are process-wide.
+//!
+//! A live viewer of each camera, subscribed at the engine's hub before the run, gets every
+//! access unit the feed of that camera's live stream took: `run_threads` gives the feeds the
+//! engine's hub, and they publish before the queue.
 
 mod common;
 
@@ -18,11 +22,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{Wall, gop_chain, mp4s, probe, tempdir, wait_until};
+use dtt_core::media::Camera;
 use recorderd::hal::{
     AccessUnit, AudioConfig, AudioFrame, AudioSource, Clock, RingStat, StreamId, StreamInfo,
     VideoSource,
 };
 use recorderd::ledger::{FEEDS, FeedState};
+use recorderd::live::LiveMsg;
 use recorderd::runner::{QUEUED_BYTES, Sources, queue, run_threads, set_capture_clock};
 
 const SECONDS: u64 = 6;
@@ -187,6 +193,8 @@ fn the_ledger_explains_every_frame_the_feed_threads_took() {
             stop.store(true, Ordering::SeqCst);
         })
     };
+    // Two live viewers, there before the first frame (their queues hold the whole run).
+    let mut viewers = [Camera::Front, Camera::Rear].map(|c| engine.live.subscribe(c).unwrap());
     let (tx, rx) = queue();
     run_threads(&mut engine, clock, sources, tx, rx, &stop);
     watcher.join().unwrap();
@@ -251,6 +259,35 @@ fn the_ledger_explains_every_frame_the_feed_threads_took() {
         (1, 1),
         "{feeds}"
     );
+
+    // Live view: each viewer got every access unit its camera's live stream delivered (the
+    // front low stream; the rear main stream, without the frame the encoder withheld), then
+    // the stop. The feeds published them, and counted as many as they took.
+    let live = &p["live"];
+    for (viewer, (camera, stream)) in viewers
+        .iter_mut()
+        .zip([("front", "front_low"), ("rear", "rear_main")])
+    {
+        let (mut inits, mut aus, mut end) = (0, 0, None);
+        while let Ok(m) = viewer.try_recv() {
+            match m {
+                LiveMsg::Init(..) => inits += 1,
+                LiveMsg::Au(_) => aus += 1,
+                LiveMsg::End(code) => end = Some(code),
+            }
+        }
+        assert_eq!((inits, aus), (1, fed(stream)), "{camera}");
+        assert_eq!(end, Some("unavailable"), "{camera}");
+        let c = &live[camera];
+        assert_eq!(c["stream"], stream, "{live}");
+        assert_eq!(c["access_units"], fed(stream), "{live}");
+        assert_eq!(c["published"], fed(stream), "{live}");
+        assert_eq!(
+            (&c["slow_viewers"], &c["waited"]),
+            (&0.into(), &0.into()),
+            "{live}"
+        );
+    }
 
     // The ledger: every access unit is written, not recorded for a named reason, or dropped
     // for a named reason; after the stop none is on its way.

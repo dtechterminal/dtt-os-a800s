@@ -74,6 +74,7 @@ fn a_rear_that_is_not_recorded_uses_no_budget_and_drops_uncounted() {
         })],
         None,
         &tx,
+        None,
     );
     wait(&rear_done);
     assert_eq!(QUEUED_BYTES.load(Ordering::Relaxed), 0, "no budget used");
@@ -91,6 +92,7 @@ fn a_rear_that_is_not_recorded_uses_no_budget_and_drops_uncounted() {
         })],
         None,
         &tx,
+        None,
     );
     wait(&front_done);
     drop(tx);

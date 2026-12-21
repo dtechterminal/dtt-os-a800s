@@ -8,7 +8,8 @@
 //! - keeps the loop's free space ([`crate::storage::make_room`]);
 //! - turns impacts, *Mark this moment* and *Not an event* into protection changes (moves into
 //!   `Event`, Incident hashing) and events;
-//! - publishes the live stream, status changes and events to the socket subscribers;
+//! - publishes status changes and events to the socket subscribers (live view is published
+//!   by the feed threads, before the queue: [`crate::live`]);
 //! - writes the GPS log and the activity log.
 //!
 //! The engine does no card I/O itself while recording: writes, syncs, renames, journals,
@@ -46,8 +47,8 @@ use crate::incident::{
     ClockInfo, Hasher, HasherConfig, Job, JournalHeader, JournalOp, LiveHash, journal_path,
 };
 use crate::ledger::{FEEDS, Gaps, LEDGER_EVERY_US, Period, PtsSteps, Row, Skip};
-use crate::live::{LiveAu, LiveHub};
-use crate::mp4::write::{HevcEntry, hevc_sample};
+use crate::live::LiveHub;
+use crate::mp4::write::HevcEntry;
 use crate::pipeline::{
     AUDIO_SLOT, DropCounters, FEED_SLOTS, FrameCount, GopGate, QUEUE_DROPS, Slowest, VIDEO_STREAMS,
     Verdict, feed_slot_name, slot, slot_name,
@@ -306,6 +307,11 @@ pub struct Config {
     /// The Incident hasher: the media bytes it may hold in memory
     /// ([`crate::incident::HELD_BYTES`]), and for tests a pace.
     pub hasher: HasherConfig,
+    /// The live view hub. Made before the engine: on the camera the feed threads publish
+    /// into it from the bring-up on ([`crate::runner::start_media_feeds`]), and the socket
+    /// serves its viewers. The engine only ends the streams at its stop and reports the
+    /// hub's counters.
+    pub live: Arc<LiveHub>,
 }
 
 /// The background part of a card recovery that has not reported yet.
@@ -536,7 +542,7 @@ pub struct Engine {
     camera_id: String,
     hasher: Hasher,
     log: ActivityLog,
-    /// Live view hub.
+    /// Live view hub ([`Config::live`]): the feeds publish, the socket subscribes.
     pub live: Arc<LiveHub>,
     /// Event bus.
     pub bus: Arc<Bus>,
@@ -754,7 +760,7 @@ impl Engine {
             camera_id: ident.camera_id,
             hasher,
             log,
-            live: Arc::new(LiveHub::new()),
+            live: cfg.live.clone(),
             bus: Arc::new(Bus::default()),
             shared: Arc::new(Shared {
                 speaker_volume: AtomicU32::new(settings_speaker),
@@ -1633,34 +1639,9 @@ impl Engine {
             // Rejoin with a new clip set (this stream's file of the current set is closed).
             self.force_rotate = true;
         }
+        // Live view has this access unit already: the feed of its stream published it before
+        // it came into the queue (crate::live).
         let params = if au.key { key_params(&au.data) } else { None };
-        // Live view: the low-res stream of each camera, or the rear main stream (API.md Q7).
-        let live_stream = match au.stream.camera {
-            Camera::Front => StreamId::FRONT_LOW,
-            Camera::Rear => {
-                if self.writers.contains_key(&StreamId::REAR_LOW) {
-                    StreamId::REAR_LOW
-                } else {
-                    StreamId::REAR_MAIN
-                }
-            }
-        };
-        if au.stream == live_stream {
-            let t = Instant::now();
-            let nals = crate::h265::split_annex_b(&au.data);
-            let fps = self.writers.get(&au.stream).map_or(30.0, |w| w.info.fps);
-            self.live.publish(
-                au.stream.camera,
-                LiveAu {
-                    pts_us: au.pts_us,
-                    key: au.key,
-                    sample: hevc_sample(&nals, HevcEntry::Hvc1),
-                },
-                params.clone(),
-                fps,
-            );
-            self.step("live", t);
-        }
         if !self.recording || !self.sd_present {
             self.skip(au.stream, Skip::NotRecording);
             return;
@@ -1673,7 +1654,7 @@ impl Engine {
             return;
         }
         // The card writer's budget: what it cannot take is dropped from the files GOP by GOP,
-        // low-resolution streams first (live view above already has the access unit).
+        // low-resolution streams first (live view already has the access unit).
         if self.writers.contains_key(&au.stream) {
             let limit = match au.stream.kind {
                 StreamKind::Low => self.cfg.writer_bytes / 2,
@@ -3027,7 +3008,8 @@ impl Engine {
     /// [`Engine::pipeline_status`] with the instruments' tables (status with `detail`, the
     /// diagnostics bundle's `recorderd.json`, the bench report): the writer's histograms and
     /// its slowest op of each kind, the ledger by reason with the files' continuity, the
-    /// feeds' counters, per-thread CPU and the preflight.
+    /// feeds' counters, what the live streams' feeds published, per-thread CPU and the
+    /// preflight.
     pub fn pipeline_detail(&self) -> Value {
         self.pipeline_json(true)
     }
@@ -3100,6 +3082,8 @@ impl Engine {
                 })
                 .collect();
             v["feed_last_errors"] = Value::Object(last);
+            // What the live streams' feeds converted and published (counters only).
+            v["live"] = self.live.status();
             v["threads"] = json!(*self.shared.threads.lock().expect("threads"));
             v["preflight"] = json!(
                 self.preflight

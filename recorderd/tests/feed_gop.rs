@@ -74,6 +74,7 @@ fn a_stalled_engine_makes_the_feeds_drop_whole_gops_low_resolution_first() {
         ],
         None,
         &tx,
+        None,
     );
     drop(tx);
     // An engine that stalls 250 ms out of every 300 ms.
