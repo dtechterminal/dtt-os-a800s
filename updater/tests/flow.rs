@@ -336,6 +336,66 @@ fn unbootable_slot_falls_back_in_the_same_power_cycle() {
     );
 }
 
+/// The updater starts again before the reboot (`--no-reboot`, or camweb asks for the status):
+/// U-Boot has used no try yet, so the trial stays armed.
+#[test]
+fn a_boot_check_before_the_reboot_keeps_the_trial() {
+    let key = test_key(1);
+    let mut cam = armed_cam("same-boot", &key, &image(1, 300_000));
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[slot_part(image(2, 200_000))]);
+    inst(&mut cam, &key, &m, &p).unwrap();
+    let writes = cam.env.writes;
+    for _ in 0..2 {
+        assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+    }
+    assert_eq!(cam.env_vars()["dtt_try"], "b3");
+    assert_eq!(cam.env.writes, writes);
+    let st = cam.state.load().unwrap();
+    assert!(st.pending.is_some() && cam.state.marker().exists());
+    assert_eq!(st.last_error, None);
+    // The reboot then tries B.
+    let booted = UBoot::power_on(&mut cam.env, &|_| true).unwrap();
+    assert_eq!(booted.initrd_source, B_SRC);
+}
+
+/// Power goes after confirm()'s environment write, before state.json: the next boot check
+/// finishes the confirm.
+#[test]
+fn a_confirm_cut_before_the_state_is_finished_at_the_next_boot() {
+    let key = test_key(1);
+    let mut cam = armed_cam("cut-confirm", &key, &image(1, 300_000));
+    let (m, p) = manifest_for(&key, "1.1.0", 12, 11, &[slot_part(image(2, 200_000))]);
+    inst(&mut cam, &key, &m, &p).unwrap();
+    let installed = cam.state.load().unwrap();
+    UBoot::power_on(&mut cam.env, &|_| true).unwrap();
+    cam.cmdline = "dtt.slot=b".into();
+    cam.release.version = "1.1.0".into();
+    cam.release.counter = 12;
+    assert!(cam.updater().confirm().unwrap());
+    let confirmed = cam.state.load().unwrap();
+    cam.state.save(&installed).unwrap(); // what the cut leaves
+    let writes = cam.env.writes;
+
+    // An image with another counter in that slot is not the one that was pending.
+    cam.release.counter = 10;
+    assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+    assert_eq!(cam.state.load().unwrap(), installed);
+    cam.release.counter = 12;
+
+    assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+    let st = cam.state.load().unwrap();
+    assert_eq!(st, confirmed);
+    assert_eq!(
+        (st.version.as_str(), st.counter, st.floor),
+        ("1.1.0", 12, 11)
+    );
+    assert!(st.pending.is_none() && !cam.state.marker().exists());
+    assert_eq!(
+        cam.env.writes, writes,
+        "the environment was written already"
+    );
+}
+
 #[test]
 fn anti_rollback() {
     let key = test_key(1);
