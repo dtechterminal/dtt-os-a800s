@@ -14,6 +14,16 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Observer
 import dtt.a800s.DttApp
 import dtt.a800s.diag.AppLog
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapLatest
 
 /**
  * Car Bluetooth trigger (UI-6, on by default). Not yet run in a car.
@@ -80,6 +90,7 @@ class CarBluetoothReceiver : BroadcastReceiver() {
  */
 class AndroidAutoTrigger(private val context: Context) {
     private val observer = Observer<Int> { type ->
+        CarNearby.here.projection(type == CarConnection.CONNECTION_TYPE_PROJECTION)
         val container = (context.applicationContext as DttApp).container
         if (type == CarConnection.CONNECTION_TYPE_PROJECTION && container.prefs.connectWithCar.value && container.connectionManager.pairedNow() != null) {
             startFromCarTrigger(context, "android_auto")
@@ -90,6 +101,84 @@ class AndroidAutoTrigger(private val context: Context) {
         CarConnection(context).type.observeForever(observer)
     }
 }
+
+/**
+ * Whether the car that started the link is gone, so the service it started can end after the drive
+ * ([awaitDriveOver]). Two things tell: Android Auto's projection ending ([AndroidAutoTrigger]) and
+ * the chosen car's Bluetooth going away ([CarPresenceService]). The car is gone when one of them
+ * ends while the other is not there.
+ *
+ * With neither (no Android Auto, no car chosen, started by the Bluetooth broadcast alone) nothing
+ * says the drive is over: [left] stays false and the service runs until Disconnect.
+ */
+class CarNearby {
+    private val _left = MutableStateFlow(false)
+    val left: StateFlow<Boolean> = _left.asStateFlow()
+
+    private var projecting = false
+    private var present = false
+
+    /** Android Auto shows this phone, or does not (also reported once at the start of the process). */
+    @Synchronized
+    fun projection(on: Boolean) {
+        val ended = projecting && !on
+        projecting = on
+        update(ended)
+    }
+
+    /** The chosen car is connected, or was reported gone. */
+    @Synchronized
+    fun presence(on: Boolean) {
+        present = on
+        update(ended = !on)
+    }
+
+    /** The chosen car is no longer watched: it can't be waited for, and this is not its end. */
+    @Synchronized
+    fun unwatched() {
+        present = false
+    }
+
+    /** A car trigger starts the service: the car is here, whatever the last drive left behind. */
+    @Synchronized
+    fun started() {
+        _left.value = false
+    }
+
+    private fun update(ended: Boolean) {
+        if (projecting || present) _left.value = false else if (ended) _left.value = true
+    }
+
+    companion object {
+        /** The one car of this process. */
+        val here = CarNearby()
+    }
+}
+
+/**
+ * Returns when the service has nothing left to do after a drive: only car triggers started it
+ * ([byUser] false), the car is gone ([carLeft]) and the camera has not been connected for
+ * [graceMs] in one piece. A short stop, a phone still in reach of the parked camera, or the car
+ * coming back start the wait again.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun awaitDriveOver(
+    byUser: Flow<Boolean>,
+    carLeft: Flow<Boolean>,
+    connection: Flow<ConnectionState>,
+    graceMs: Long = DRIVE_OVER_MS,
+) {
+    combine(byUser, carLeft, connection) { user, left, c -> !user && left && c !is ConnectionState.Connected }
+        .distinctUntilChanged()
+        .mapLatest { over ->
+            if (over) delay(graceMs)
+            over
+        }
+        .first { it }
+}
+
+/** How long the camera must be out of reach, with the car gone, before the service ends. */
+internal const val DRIVE_OVER_MS = 5 * 60_000L
 
 /** What a car trigger does once it has asked for [CameraConnectionService] (UI-6). */
 object TriggerFallback {
