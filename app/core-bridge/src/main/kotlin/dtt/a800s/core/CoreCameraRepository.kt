@@ -13,6 +13,7 @@ import dtt.a800s.camera.CameraUpdate
 import dtt.a800s.camera.ClientInfo
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ClipIndex
 import dtt.a800s.camera.ClipVerification
 import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.DeleteResult
@@ -522,6 +523,17 @@ class CoreCameraRepository(
             if (target == null) withContext(NonCancellable + io) { dest.delete() }
         }
     }.buffer(Channel.CONFLATED)
+
+    /**
+     * TODO(clip_index): the bindings of `client.clip_index` and `client.download_range_to_file`
+     * come with the camera's side of the feature. Until then every clip is fetched whole.
+     * To wire it: here `read { it.clipIndex(path) }`, null for `not_fragmented` and for a camera
+     * without the feature; [downloadRange] as in [download] (listener, conflated flow), but through
+     * [read] instead of [call], so that a seek need not wait for a stalled transfer: what a range
+     * left behind still writes are the same bytes at the same place. Then add
+     * `Feature.CLIP_INDEX` to [CoreMapping.IMPLEMENTED].
+     */
+    override suspend fun clipIndex(path: String): ClipIndex? = null
 
     override suspend fun delete(paths: List<String>, ids: List<String>, includeProtected: Boolean): DeleteResult =
         call { CoreMapping.deleted(it.deleteFiles(paths, ids, includeProtected)) }

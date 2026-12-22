@@ -153,6 +153,22 @@ interface CameraRepository {
      */
     fun download(path: String, sink: ByteSink, resumeFrom: Long = 0): Flow<TransferProgress>
 
+    /**
+     * `GET /api/v1/index/{path}` (feature `clip_index`): where the fragments of a recording lie.
+     * Null when the camera has no such feature or the file is not fragmented: then it can only
+     * be fetched whole ([download]).
+     */
+    suspend fun clipIndex(path: String): ClipIndex? = null
+
+    /**
+     * Fetches bytes [start]..[end] (inclusive; null: to the end) of `/api/v1/media/{path}` into
+     * [file], each at its own offset; [file] is made if missing and never cut, so it may have
+     * holes. [TransferProgress.bytes] is the offset reached: all from [start] up to it is in the
+     * file. With [etag] a file that has changed on the camera is an error and nothing is written.
+     * Cancelling the collection stops the transfer; what was reported stays.
+     */
+    fun downloadRange(path: String, file: java.io.File, start: Long, end: Long?, etag: String?): Flow<TransferProgress> = notSupported("clip_index")
+
     suspend fun delete(paths: List<String> = emptyList(), ids: List<String> = emptyList(), includeProtected: Boolean = false): DeleteResult
 
     suspend fun gpsLogs(): List<GpsLog>

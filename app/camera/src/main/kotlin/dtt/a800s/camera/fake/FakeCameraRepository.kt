@@ -17,6 +17,8 @@ import dtt.a800s.camera.ClientCredentials
 import dtt.a800s.camera.ClientInfo
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ClipFile
+import dtt.a800s.camera.ClipIndex
 import dtt.a800s.camera.ClipVerification
 import dtt.a800s.camera.Confirmation
 import dtt.a800s.camera.DeleteResult
@@ -73,6 +75,7 @@ import dtt.a800s.camera.VoiceStatus
 import dtt.a800s.camera.WifiMode
 import dtt.a800s.camera.WifiStatus
 import dtt.a800s.camera.logic.ClipNames
+import dtt.a800s.camera.logic.Fmp4Index
 import dtt.a800s.camera.logic.GpsLines
 import dtt.a800s.camera.logic.IncidentZip
 import dtt.a800s.camera.logic.Trips
@@ -836,13 +839,11 @@ class FakeCameraRepository(
 
     override fun download(path: String, sink: ByteSink, resumeFrom: Long): Flow<TransferProgress> = flow {
         call(needsAuth = true)
-        val file = synchronized(lock) { clips.flatMap { it.files }.firstOrNull { it.path == path || it.lowResPath == path } }
-            ?: throw CameraApiException("not_found", "No such file.", 404)
+        val (file, sample) = media(path)
         if (file.growing) throw CameraApiException(ErrorCodes.FILE_IN_USE, "Still being recorded.", 409)
-        val sample = if (file.kind == FileKind.VIDEO) config.sampleClip?.invoke() else null
         val total = sample?.size?.toLong() ?: minOf(file.sizeBytes, config.downloadBytesCap)
         var sent = resumeFrom.coerceIn(0, total)
-        val etag = "\"${file.sizeBytes}-${file.modifiedAt.epochSecond}\""
+        val etag = etag(file)
         val chunk = 256 * 1024
         sink.open(append = sent > 0).use { out ->
             val buf = ByteArray(chunk) { (it % 251).toByte() }
@@ -856,6 +857,55 @@ class FakeCameraRepository(
             }
         }
         emit(TransferProgress(sent, total, done = true, etag = etag))
+    }
+
+    override suspend fun clipIndex(path: String): ClipIndex? {
+        call(needsAuth = true)
+        if (Feature.CLIP_INDEX !in features) return null
+        val (file, sample) = media(path)
+        if (sample == null) return null
+        val ix = sampleIndex ?: try {
+            val tmp = java.io.File.createTempFile("fake-clip", ".mp4")
+            try { Fmp4Index.index(tmp.apply { writeBytes(sample) }) } finally { tmp.delete() }
+        } catch (e: Fmp4Index.Fmp4IndexException) {
+            return null
+        }.also { sampleIndex = it }
+        if (ix.fragments.isEmpty()) return null
+        return ClipIndex(sample.size.toLong(), if (file.growing) null else etag(file), ix.initSize, ix.trackId, ix.timescale, ix.fragments)
+    }
+
+    private var sampleIndex: Fmp4Index.Index? = null
+
+    override fun downloadRange(path: String, file: java.io.File, start: Long, end: Long?, etag: String?): Flow<TransferProgress> = flow {
+        call(needsAuth = true)
+        requireFeature(Feature.CLIP_INDEX)
+        val (clip, sample) = media(path)
+        if (etag != null && etag != etag(clip)) throw CameraApiException("file_changed", "The file is another one now.", 412)
+        val total = sample?.size?.toLong() ?: minOf(clip.sizeBytes, config.downloadBytesCap)
+        val until = minOf(total, end?.let { it + 1 } ?: total)
+        var at = start
+        java.io.RandomAccessFile(file, "rw").use { out ->
+            out.seek(start)
+            while (at < until) {
+                val n = minOf(rangeChunk, until - at).toInt()
+                out.write(sample?.copyOfRange(at.toInt(), at.toInt() + n) ?: ByteArray(n) { ((at + it) % 251).toByte() })
+                at += n
+                emit(TransferProgress(at, total, etag = etag(clip)))
+                delay(15)
+            }
+        }
+        emit(TransferProgress(at, total, done = true, etag = etag(clip)))
+    }
+
+    private val rangeChunk = 64L * 1024
+
+    private fun etag(f: ClipFile) = "\"${f.sizeBytes}-${f.modifiedAt.epochSecond}\""
+
+    /** The listed file at [path] and the MP4 sent for it, if there is one. */
+    private fun media(path: String): Pair<ClipFile, ByteArray?> {
+        val f = synchronized(lock) { clips.flatMap { it.files }.firstOrNull { it.path == path || it.lowResPath == path } }
+            ?: throw CameraApiException(ErrorCodes.NOT_FOUND, "No such file.", 404)
+        return f to (if (f.kind == FileKind.VIDEO) config.sampleClip?.invoke() else null)
     }
 
     override suspend fun delete(paths: List<String>, ids: List<String>, includeProtected: Boolean): DeleteResult {

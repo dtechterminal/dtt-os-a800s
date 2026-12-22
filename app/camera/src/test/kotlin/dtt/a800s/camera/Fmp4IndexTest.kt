@@ -1,5 +1,7 @@
 package dtt.a800s.camera
 
+import dtt.a800s.camera.logic.ByteRanges
+import dtt.a800s.camera.logic.ClipLayout
 import dtt.a800s.camera.logic.ClipPlayback
 import dtt.a800s.camera.logic.Fmp4Index
 import org.testng.annotations.Test
@@ -12,6 +14,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -273,5 +276,74 @@ class Fmp4IndexTest {
         assertEquals(0.0, ClipPlayback.startS(75.0, 60.0))
         assertEquals(0.0, ClipPlayback.startS(-1.0, 60.0))
         assertEquals(0.0, ClipPlayback.startS(Double.NaN, 60.0))
+    }
+
+    // ---- ClipLayout: the same file, made while it downloads ----
+
+    private fun layoutOf(src: File): ClipLayout {
+        val ix = Fmp4Index.index(src)
+        return assertNotNull(ClipLayout.of(ClipIndex(src.length(), "\"1\"", ix.initSize, ix.trackId, ix.timescale, ix.fragments)))
+    }
+
+    @Test
+    fun theLayoutIsTheSeekableFileByteForByte() {
+        val whole = clip(10)
+        for (cut in listOf(whole.size, whole.size - 30)) {
+            val src = tmp("a.mp4", whole.copyOf(cut))
+            val seekable = File(src.parentFile, "b.mp4").also { Fmp4Index.seekable(src, it) }.readBytes()
+            val l = layoutOf(src)
+            assertEquals(seekable.size.toLong(), l.size)
+            val made = ByteArray(seekable.size) { i -> l.cameraOffset(i.toLong())?.let { whole[it.toInt()] } ?: l.sidx[i - l.initSize.toInt()] }
+            assertContentEquals(seekable, made)
+        }
+    }
+
+    @Test
+    fun theLayoutKnowsWhereAPlayerReads() {
+        val src = tmp("a.mp4", clip(10))
+        val f = Fmp4Index.index(src).fragments
+        val l = layoutOf(src)
+        // A key frame every second, a fragment every half.
+        assertEquals(f[0].offset, l.seekOffset(0))
+        assertEquals(f[2].offset, l.seekOffset(1_700))
+        assertEquals(f[4].offset, l.seekOffset(2_000))
+        assertEquals(f[8].offset, l.seekOffset(60_000))
+        assertEquals(f[1].offset, l.endOffset(0))
+        assertEquals(f[3].offset, l.endOffset(1_400))
+        assertEquals(src.length(), l.endOffset(60_000))
+        assertEquals(0f, l.share(0))
+        assertEquals(0.5f, l.share(f[5].offset), 0.001f)
+        assertEquals(1f, l.share(l.end))
+    }
+
+    @Test
+    fun anIndexThatIsNotAPlainRunOfFragmentsIsNotUsed() {
+        val src = tmp("a.mp4", clip(4))
+        val ix = Fmp4Index.index(src)
+        fun of(f: List<Fmp4Index.Fragment>, init: Long = ix.initSize, size: Long = src.length()) = ClipLayout.of(ClipIndex(size, null, init, 1, 90_000, f))
+        assertNotNull(of(ix.fragments))
+        assertNull(of(emptyList()))
+        assertNull(of(ix.fragments - ix.fragments[1]), "a hole")
+        assertNull(of(ix.fragments, init = 10), "bytes between the init segment and the first fragment")
+        assertNull(of(ix.fragments, size = 100), "past the file's end")
+    }
+
+    @Test
+    fun byteRangesJoinAndFindTheirGaps() {
+        val r = ByteRanges(listOf(10L to 20L, 40L to 50L))
+        assertEquals(0L to 10L, r.gap(0, 100))
+        assertEquals(20L to 40L, r.gap(12, 100))
+        assertEquals(20L to 30L, r.gap(12, 30))
+        assertEquals(50L to 100L, r.gap(40, 100))
+        assertNull(r.gap(12, 20))
+        assertEquals(20, r.endFrom(10))
+        assertEquals(20, r.endFrom(20))
+        r.add(20, 25)
+        r.add(5, 5)
+        assertEquals(listOf(10L to 25L, 40L to 50L), r.list)
+        r.add(0, 45)
+        assertEquals(listOf(0L to 50L), r.list)
+        r.add(3, 9)
+        assertEquals(50, r.total)
     }
 }

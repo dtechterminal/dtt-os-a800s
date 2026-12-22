@@ -97,8 +97,8 @@ import kotlin.math.roundToInt
  * (split: front only, rear only), Share and Unlock (Not an event, UI-8) or Lock.
  *
  * Play (over the front picture, or a tap on the rear inset) fetches that camera's file to the
- * phone and plays it in place of the pictures ([ClipVideo]: play/pause, seek bar, time); Switch
- * camera plays the other one. Differences from the board, all for "real values or nothing": the
+ * phone and plays it, a full-size file while it still downloads, in place of the pictures
+ * ([ClipVideo]: play/pause, seek bar, time); Switch camera plays the other one. Differences from the board, all for "real values or nothing": the
  * timeline below shows the clip's length and the impact when the GPS log places one (the player
  * has its own seek bar); figures the clip doesn't have are left out; Trim is left out (no
  * trimming yet). Incident pack (UI-8) and the clip's files are in the More menu.
@@ -120,9 +120,9 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
     val pictureHeight = minOf(screen.screenWidthDp * 9f / 16f, screen.screenHeightDp * 0.42f).dp
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Pictures(ui, c, pictureHeight, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it })
+            Pictures(ui, c, pictureHeight, statusTop, onBack, onPack = vm::incidentPack, onPlay = { side -> vm.play(side) }, onFullQuality = { side, ms -> vm.play(side, fullQuality = true, fromMs = ms) }, onPlayerError = { vm.stopPlayback(it) }, onPosition = { played.longValue = it }, onWaiting = vm::playerWaiting)
             // The player has its own seek bar in this place; it does not show the impact.
-            if (ui.playback?.file == null || impact != null) c?.durationS?.let { Timeline(it, impact) }
+            if (ui.playback?.playing != true || impact != null) c?.durationS?.let { Timeline(it, impact) }
             Column(
                 Modifier.fillMaxWidth().weight(1f).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = maxOf(28.dp, navBottom + 12.dp)),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -154,6 +154,7 @@ fun ViewerScreen(vm: ViewerViewModel, files: DeviceFiles, onBack: () -> Unit, on
                         style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                ui.playback?.note?.let { Txt(it, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 ui.playback?.error?.let { e ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Txt(e, style = BoardText.rowSub, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -189,20 +190,24 @@ private fun Pictures(
     onFullQuality: (CameraSide, fromMs: Long) -> Unit,
     onPlayerError: (String) -> Unit,
     onPosition: (Long) -> Unit,
+    onWaiting: (Boolean) -> Unit,
 ) {
     val pb = ui.playback
-    val file = pb?.file
     Box(Modifier.fillMaxWidth()) {
         Column {
             Box(Modifier.fillMaxWidth().height(statusTop).background(Color.Black))
-            if (file != null) {
+            if (pb != null && pb.playing) {
                 val which = if (pb.side == CameraSide.FRONT) "Front camera" else "Rear camera"
-                ClipVideo(file, pb.startMs, height, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError, onPosition = onPosition) { ms ->
+                ClipVideo(
+                    pb.file, pb.startMs, height, "$which video" + if (pb.lowRes) ", preview quality" else "", onPlayerError, onPosition = onPosition,
+                    stream = pb.stream, picture = if (pb.side == CameraSide.FRONT) ui.front else ui.rear, downloaded = pb.downloaded, onWaiting = onWaiting,
+                ) { ms ->
                     // The camera burns its stamp into the full files only; the preview copy is clean.
                     if (pb.lowRes && c != null) {
                         Stamp(c.localTime.plusNanos(ms * 1_000_000), ui.speedAt(ms), Modifier.align(Alignment.BottomStart).padding(8.dp))
-                        PreviewPill(onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
+                        PreviewPill(pb, onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
                     }
+                    if (pb.stalled) FetchingNote("Waiting for the camera…")
                 }
             } else {
                 Box(Modifier.fillMaxWidth().height(height).background(Color.Black)) { FirstFrames(ui, c, onPlay) }
@@ -285,13 +290,13 @@ private fun Stamp(at: LocalDateTime, speedKmh: Double?, modifier: Modifier) {
 private val STAMP_TIME = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH)
 private val STAMP_DATE = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.ENGLISH)
 
-/** Says that this is the preview copy; a tap plays the camera's own file from the same place. */
+/** Says that this is the preview copy; a tap plays the camera's own file from the same place, once enough of it is here. */
 @Composable
-private fun PreviewPill(onClick: () -> Unit, modifier: Modifier) {
+private fun PreviewPill(pb: PlaybackUi, onClick: () -> Unit, modifier: Modifier) {
     val fixed = LocalFixedColors.current
-    Box(modifier.height(48.dp).clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(modifier.height(48.dp).clickable(enabled = !pb.upgrading, role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
         Txt(
-            "Preview · Play full quality", style = Dt.style(12f, 600), color = fixed.onScrim, maxLines = 1,
+            if (pb.upgrading) "Preview · Getting full quality…" + pb.fraction?.let { " ${(it * 100).roundToInt()} %" }.orEmpty() else "Preview · Play full quality", style = Dt.style(12f, 600), color = fixed.onScrim, maxLines = 1,
             modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(fixed.pictureButton).padding(horizontal = 10.dp, vertical = 6.dp),
         )
     }
