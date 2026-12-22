@@ -73,7 +73,7 @@ redacted file changes nothing, which `diagbundle check` relies on).
 | Identities | `serial`, `sn`, `imei`, `imsi`, `iccid`, `msisdn`, `phone`, `email`, `username`, `account`, `owner`, `hostname`, `cid`, `camera_id`, `android_id`, `device_id`, device/Bluetooth/car names | `[id]` |
 | Codes | `code`, `pairing_code`, `check_code` | `[code]` |
 | GPS in NMEA | `$GxRMC`/`GGA`/`GLL`/…: latitude, longitude and hemispheres emptied, checksum `*--`; time, speed and course stay | |
-| GPS in logs | the camera's `time,A,lat,lon,…` lines; `lat`/`lon`/`latitude`/`longitude`/`coords` values; decimal coordinate pairs anywhere (also in file names such as `lap_51.5007_-0.1246.csv`); `track`/`route`/`points` arrays | `[gps]` |
+| GPS in logs | the camera's `time,A,lat,lon,…` lines; `lat`/`lon`/`latitude`/`longitude`/`coords` values; decimal coordinate pairs anywhere (also in file names such as `lap_51.5007_-0.1246.csv`); `track`/`route`/`points` arrays; the speed-camera id in speedcamd's lines from before 22 Dec 2026 (`passed camera ID (closest N m)`: the list it came from is public) | `[gps]` |
 | MAC addresses | anywhere; the maker's prefix (OUI) stays | `aa:bb:cc:xx:xx:xx` |
 | E-mail addresses | anywhere | `[email]` |
 | Phone numbers | `+` and 8–15 digits | `[phone]` |
@@ -83,7 +83,7 @@ Settings in the camera bundle are an allow-list: only enumerated, boolean and nu
 free text becomes `[text]`. Card details leave out the serial and CID. Time stays everywhere
 (it is needed to read a log); speed, temperatures and versions stay.
 
-Tests: `cargo test -p dtt-core redact` (14 tests with synthetic, real-looking samples: NMEA,
+Tests: `cargo test -p dtt-core redact` (15 tests with synthetic, real-looking samples: NMEA,
 GPS log lines, hostapd and wpa_supplicant configurations, netd state, a service log, the
 activity log, JSON documents, PEM keys, UTF-8), plus the supervisor's
 `log_store_keeps_service_output` and camweb's `bundle_is_signed_complete_and_redacted`, which
@@ -144,10 +144,12 @@ cargo run -p diagbundle -- unpack dtt-report-20261220-081000.zip /tmp/report
 cargo run -p diagbundle -- check dtt-report-20261220-081000.zip
 ```
 
-`summary` prints the versions, temperatures, card, services that restarted, per-log line
+`summary` prints the report's title, description and versions as the app wrote them,
+the camera's versions, temperatures, card, services that restarted, per-log line
 counts, the interesting lines and the last lines of each log; `unpack` extracts with safe paths; `check` exits 1 and names the
 lines if the current redaction rules would still change something (a leak, or a report made
-with older rules).
+with older rules). A zip from an issue is not trusted: control characters in it are printed as
+escapes (`\u{1b}`), so a log line can not drive the terminal.
 
 ## Trying it on a camera
 

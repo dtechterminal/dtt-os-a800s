@@ -1,5 +1,6 @@
 package dtt.a800s.speedcam
 
+import dtt.a800s.camera.SpeedcamLimits
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.OutputStream
@@ -10,7 +11,7 @@ import java.io.OutputStream
  * netbus state, and what was last sent to the camera. Nothing here leaves the phone except the
  * document, to its own camera. Every write goes to a temporary file first, then is renamed.
  */
-class SpeedcamStore(private val dir: File) {
+class SpeedcamStore(private val dir: File, private val maxDocument: Long = SpeedcamLimits.MAX_GZIP_BYTES.toLong()) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     val documentFile = File(dir, "speedcams.json.gz")
     val attributionFile = File(dir, "netbus-attribution.json")
@@ -31,9 +32,9 @@ class SpeedcamStore(private val dir: File) {
     fun writeVoiceChoice(r: VoiceChoiceRecord) = write(voiceFile) { it.write(json.encodeToString(VoiceChoiceRecord.serializer(), r).toByteArray()) }
 
     fun hasDocument() = documentFile.isFile && documentFile.length() > 0
-    fun documentSize() = documentFile.length()
     fun document(): ByteArray? = documentFile.takeIf { hasDocument() }?.readBytes()
-    fun writeDocument(block: (OutputStream) -> Unit) = write(documentFile, block)
+    /** Replaces the document; one too large for the camera is refused and the old one stays. */
+    fun writeDocument(block: (OutputStream) -> Unit) = write(documentFile, maxDocument, block)
     fun writeAttribution(bytes: ByteArray) = write(attributionFile) { it.write(bytes) }
 
     /** Moves a finished download over the copy it replaces. */
@@ -47,11 +48,12 @@ class SpeedcamStore(private val dir: File) {
     private fun <T> read(f: File, s: kotlinx.serialization.KSerializer<T>): T? =
         runCatching { if (f.isFile) json.decodeFromString(s, f.readText()) else null }.getOrNull()
 
-    private fun write(f: File, block: (OutputStream) -> Unit) {
+    private fun write(f: File, max: Long = Long.MAX_VALUE, block: (OutputStream) -> Unit) {
         dir.mkdirs()
         val tmp = File(dir, f.name + ".tmp")
         try {
             tmp.outputStream().use(block)
+            check(tmp.length() <= max) { "the list is over ${max / 1_000_000} MB gzipped" }
             if (!tmp.renameTo(f)) {
                 tmp.copyTo(f, overwrite = true)
             }

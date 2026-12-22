@@ -47,6 +47,7 @@ Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication �
 ### 2.1 JSON
 
 - `Content-Type: application/json` (UTF-8). Request bodies are at most 64 KiB unless an endpoint says otherwise (413 `too_large`).
+- A body has to arrive: a JSON body whole within 30 s, an upload (§10.6, §11, §18) with no pause of 30 s or more. Otherwise 400 `bad_request` ("upload interrupted") and the connection closes.
 - Keys are `snake_case`. Units are in the key name: `_bytes` (integer), `_s` (seconds, number), `_ms`, `_c` (°C), `_mps` (m/s), `_deg`, `_mv`, `_pct`.
 - Optional fields are omitted when unknown. `null` appears only where this document shows it.
 - Integers stay below 2^53.
@@ -57,7 +58,7 @@ Contents: 1 Overview · 2 Conventions · 3 Pairing · 4 Request authentication �
 
 - **Instants** are RFC 3339 UTC with a `Z` and whole seconds: `"2026-12-18T09:00:00Z"`. Field names end in `_at`, or are called `time`.
 - **Camera wall time** taken from clip names is local time without a zone: `local_time: "2026-12-17T10:15:00"`. Clip names use the camera's local time when recording (CONTRACTS).
-- The camera's clock can be wrong (the RTC can lose its time). `status.device.time_valid` is `false` until the time is set in this boot by the phone, GPS or NTP. Instants are still reported, and clients SHOULD mark them as unverified.
+- The camera's clock can be wrong (the RTC can lose its time). `status.device.time_valid` is `false` until the time is set in this boot by the phone, GPS or NTP, or a GPS fix agrees with it (recorderd). Instants are still reported, and clients SHOULD mark them as unverified.
 - The system clock holds **UTC** in every boot type (CONTRACTS "Camera clock"): the RTC's at boot, then whatever the phone (`PUT /time`) or GPS set, and either also writes the RTC. The zone (`utc_offset_s`) is kept in a file on the camera and survives reboots; clip names, the video stamp, the camera's screen and Performance results add it, in cardv and recorderd boots alike. API instants are the clock as it is (see §15, Q9).
 
 ### 2.3 Errors
@@ -94,6 +95,8 @@ Lists that can grow use cursors: `?limit=` (default 50, max 200) and `?cursor=`.
 - Every non-GET/HEAD request from every client MUST carry `X-Camweb: 1` (CONTRACTS); otherwise 403 `csrf_header_missing`. A cross-site page cannot add that header without a preflight, and the preflight is never granted.
 - If a request has an `Origin` header, it MUST equal `http://` + `Host`; otherwise 403 `origin_mismatch`. WebSocket upgrades from browsers MUST carry a matching `Origin`.
 - The security headers of today's camweb stay: CSP `connect-src 'self'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `nosniff`, and the same `Permissions-Policy`.
+- Connections: at most 24 from one address and 64 in all (an open events socket does not count). One more is closed at once, without an answer; the client closes some and tries again.
+- A request that cannot be authenticated (no signature and no session, an unknown key id, an unknown or expired session) gets its 401 before its body is read.
 
 ---
 
@@ -140,7 +143,7 @@ There are no trailing bytes. Parsers MUST reject any other prefix (`qr_not_dtt`)
 
 The SSID is whatever the hotspot uses, so in Phase 1 the QR code also works with the stock `70mai_…` SSID. Camera-side, `camweb` learns the SSID, BSSID and passphrase from `netd` (Phase 1: command-line flags or the stock configuration; camweb README).
 
-The QR code holds the passphrase and the secret, so it is shown only on the camera display, only while the window is open, and never served over HTTP. Someone who photographs it can try to pair within the window: the button approval (§3.2) stops them.
+The QR code holds the passphrase and the secret, so it is shown only on the camera display, only while the window is open, and never served over HTTP. Someone who photographs it can try to pair within the window: their request then asks for approval on the camera (§3.2) under the name they gave, and the owner should press *Deny* unless their own phone shows the same check code. That is no protection against someone who has the QR code and is also between the phone and the camera, for example with a copy of the hotspot, while the window is open: they can pair with the camera in the phone's name and pick a `sid` for the phone that gives the same check code (§3.3). A key gained that way is listed with the other clients and can be revoked (§10.5).
 
 ### 3.2 Flow
 
@@ -171,7 +174,7 @@ Approval states, as the display and `hello` show them:
 |---|---|---|
 | PAKE | SPAKE2 over Ed25519 from the RustCrypto `spake2` crate (`Ed25519Group`). Camera = side A, client = side B. Password = the 16 raw bytes of the QR secret (method `qr`) or the 6 ASCII digits of the code (method `code`). Identity A = `"dtt-a800s camera " + camera_id`, identity B = `"dtt-a800s client"` | A balanced PAKE: a recorded exchange gives no offline test of guesses, and each online attempt tests one guess. The crate is the mature, widely deployed Rust implementation, and both ends use it, so interop is by construction. |
 | Key schedule | `PRK = HKDF-Extract(salt = sid, IKM = K)`, where K is the 32-byte SPAKE2 output. `K_confirm = Expand(PRK, "dtt-pair-v1 confirm", 32)`, `K_seal = Expand(PRK, "dtt-pair-v1 seal", 32)`, `api_key = Expand(PRK, "dtt-pair-v1 api-key", 32)`. HKDF-SHA256 throughout | Standard KDF, the same hash as request signing, and separate keys per purpose. Unchanged from v1.0. |
-| Check code | `check = Expand(PRK, "dtt-pair-v1 check", 4)` read as a big-endian u32, modulo 10000, as 4 digits with leading zeros | Both sides derive it from the same transcript, so the user can see on the camera that the phone asking is the one in their hand. It is not secret. |
+| Check code | `check = Expand(PRK, "dtt-pair-v1 check", 4)` read as a big-endian u32, modulo 10000, as 4 digits with leading zeros | Both sides derive it from the same transcript, so the user can tell their own phone from another one that asks at the same time. It is not secret, and it does not show that nobody is in between: `sid` comes from the camera side alone and nothing commits either side beforehand, so whoever knows the PAKE password and sits between the two can try `sid` values (about 10,000) until the codes agree. |
 | Key confirmation | `client_confirm = HMAC-SHA256(K_confirm, lv_cat("client", sid, msg_a, msg_b, client_name_utf8))`. `lv_cat` prefixes each part with its LEB128 length | The camera must see proof of the password before it reveals anything. The tag also binds the transcript and the client name. |
 | Bundle | `sealed = ChaCha20-Poly1305(K_seal, nonce = 12 zero bytes, aad = lv_cat("bundle", sid, kid_ascii), bundle_json)` | An AEAD with no AES (PLAN §7). A zero nonce is safe because each `K_seal` is used for exactly one message. Decryption also authenticates the camera to the phone. |
 | API key | Derived on both sides and never transmitted. Stored on the camera in `/data` (UBI `dtt` volume), and on the phone in Android Keystore-wrapped storage | Nothing secret crosses the network after the PAKE. |
@@ -182,7 +185,7 @@ Guessing: with the QR secret an attacker's chance per attempt is 2^-128. With th
 
 ### 3.4 Endpoints
 
-All three are served only on the hotspot interface (403 `not_on_hotspot` on home Wi-Fi) and need `X-Camweb: 1`. `start` and `finish` are open (unauthenticated).
+All three are served only on the hotspot interface (403 `not_on_hotspot` on home Wi-Fi) and need `X-Camweb: 1`. On the hotspot means: addressed to the hotspot address, from an address in the hotspot's /24 (a device on the home network can route the hotspot address through the camera). It does not help where the home network uses the same /24. `start` and `finish` are open (unauthenticated).
 
 `POST /api/v1/pair/start`
 ```json
@@ -225,7 +228,7 @@ The bundle (plaintext of `sealed`):
 ### 3.5 Unpairing and revocation
 
 - `GET /api/v1/clients` and `DELETE /api/v1/clients/{kid}` (§10.5). A client may revoke itself, which is how it unpairs.
-- The camera display can list clients, revoke one, or *Forget all*. *Forget all* revokes every key and session and rotates the hotspot passphrase.
+- The camera display can list clients, revoke one, or *Forget all*. *Forget all* revokes every key and session, then has netd change the hotspot passphrase (applied 2 s later), so every phone must pair again. If netd does not do it, the keys are revoked all the same and the screen says that the password did not change.
 - Revoking a key immediately closes that client's event socket (close code 4002), live streams and downloads.
 - A revoked phone still knows the passphrase and can join the hotspot, but cannot use the API. To keep it off the network as well, rotate the passphrase (§10.4). Phones that are offline at that moment must then pair again.
 - The app's *Paired phones* screen lists the clients, revokes one, and offers *Forget all others*: it revokes every other client and, where the camera has the `network` feature, rotates the passphrase while staying paired itself. The app asks for the phone's biometric or device credential first (PLAN §11 S9).
@@ -406,7 +409,7 @@ The same object is returned by `GET /api/v1/status`, which is meant for a one-of
 | `cameras` | `front`, `rear`: `state` (`ok`/`absent`/`no_signal`/`error`; `absent`: not configured, or no camera on the cable, shown as "not connected"), `resolution`, `fps`, `codec` |
 | `sd` | `state` (`ok`/`missing`/`error`/`full`/`formatting`/`slow`/`needs_format`), `total_bytes`, `free_bytes`, `protected_bytes`, `write_latency_ms` (recent p95), `loop_ok` (the loop can still free space). recorderd's `slow`: over the last 10 s, writing took more than nine tenths of the time (more than half where the write-back is left to the kernel, `writeback=kernel`; paced, the card writer waits for the card in every write, so the share is the card's whole duty and a healthy card is well above half), or writes that neither sync nor wait for the card between their slices have a p95 above 200 ms (a write that syncs waits for seconds of video, one that paces its write-back for the megabytes before it; neither is slow by itself). A card that cannot take the recording's rate is `slow` by the first rule within about 10 s; one that just can is `slow` for some seconds after a stall, while it catches up |
 | `gps` | `fix` (`none`/`2d`/`3d`), `satellites`, `lat`, `lon`, `speed_mps`, `heading_deg`, `hdop`. Position fields are omitted without a fix |
-| `thermal` | `step` 0–3, `step_name` (`normal`/`warm`/`hot`/`critical`), `soc_c`, `battery_c`, `actions` (any of `screen_dim`, `live_off`, `downloads_paused`, `fps_reduced`, `shutdown_pending`, cumulative: step 1 `screen_dim`, step 2 adds `live_off` and `downloads_paused`, step 3 adds `fps_reduced`; while parked at step 2 or above both channels drop to their lowest rate and keep recording; there is no `rear_off`: the rear camera never turns off on its own, D18). Thresholds belong to `powerd` (stock shuts down at an NTC reading of 85 °C, research §Heat) |
+| `thermal` | `step` 0–3, `step_name` (`normal`/`warm`/`hot`/`critical`), `soc_c`, `battery_c`, `actions` (any of `screen_dim`, `live_off`, `downloads_paused`, `fps_reduced`, `shutdown_pending`, cumulative: step 1 `screen_dim`, step 2 adds `live_off` and `downloads_paused`, step 3 adds `fps_reduced`; while parked at step 2 or above both channels drop to their lowest rate and keep recording; there is no `rear_off`: the rear camera never turns off on its own, D18). Not sent yet by the camera: `step`, `step_name` and `actions` are left out, because a step of 2 ends live view in the app too, and the owner decides about that first (camweb `HEAT_STEP_TO_CLIENTS`; mock mode sends them). Thresholds belong to `powerd` (stock shuts down at an NTC reading of 85 °C, research §Heat) |
 | `power` | `source` (`acc`/`usb`/`battery`), `acc`, `parking`, `battery.mv`, `battery.charging`, optional `battery.pct`, optional `shutdown_in_s`, and with it `shutdown_reason` (`power_loss`/`low_battery`/`acc_off`/`heat`/`parking_timeout`/`request`) |
 | `wifi` | `mode` (`hotspot`/`home`/`pairing`/`off`), `band` (`5ghz`/`2.4ghz`), `channel`, `clients` (stations on the hotspot), `home.configured`, `home.connected`, optional `home.ssid` |
 | `activity` | `live_viewers`, `downloads`, `downloads_throttled`, `event_clients` |
@@ -483,10 +486,11 @@ repeat: [kind u8][length u32 big-endian][payload: length bytes]
 - **Content.** The low-resolution stream only, repackaged and never re-encoded (PLAN §7). For the rear camera, which stream that is remains to be decided (Q7). There is no audio in v1.
 - **Viewers.** At most 2 live viewers in total. A third gets 503 `too_many_viewers` with `Retry-After: 5`.
 - **Server stop rules.** The server ends a stream with a kind 4 frame when:
-  - the heat step reaches 2 or higher (`heat`);
+  - the heat step reaches 2 or higher (`heat`): in mock mode only. On the camera live view goes on while it is hot (DECISIONS D24);
   - the client stops reading for 5 s (`slow_client`; no frame is sent if writes are blocked);
   - the stream has run for 10 minutes (`session_limit`). The app may reconnect if the view is still visible;
-  - the client's key is revoked;
+  - the client's key is revoked (`revoked`);
+  - the rear camera is no longer on the cable, so `cameras.rear.state` became `absent` (`camera_unavailable`, rear streams only, within about 4 s; the picture itself goes on as a dark frame at full rate, so a client cannot see it from the frames). A new request then gets 503 `camera_unavailable` until the camera is back. `no_signal` does not end a stream this way: the recorder restarts the camera's channel;
   - the recorder restarts its stream, after which the client reconnects.
 - **Phase 1 behaviour.** In Phase 1 the source is stock RTSP (`rtsp://127.0.0.1/liveRTSP/av0`/`av1`). camweb turns the streamer on for the first viewer and off 20 s after the last one, as it does today.
 - **Client rules (normative).**
@@ -530,7 +534,7 @@ Parsing rules (core and camweb share them; vectors in `clip_names.json`):
 ```
 
 - `kind` is `video` or `photo`.
-- `growing` is true while the recorder may still append, which includes the 90 s protection window of today's camweb.
+- `growing` is true while the recorder may still append, which includes the 90 s protection window of today's camweb. A file dated more than 90 s in the future (the clock was ahead and has been corrected) is closed.
 - `duration_s` is optional: it is filled when it is cheap (the recorder's sidecar, or the `mvhd` box) and omitted otherwise. A fragmented clip (recorderd's) has no length in `mvhd`: its length is read from its fragments, one read per 0.5 s fragment, and kept for closed files. One listing spends at most 3 s on lengths not kept yet; clips after that go out without `duration_s`, and a later listing has them.
 - `protected` is true for Event and marked clips; `reason` is `gsensor`, `parking`, `manual` or `marked`.
 - `hashed` is true when a manifest exists.
@@ -713,8 +717,9 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 `POST /api/v1/actions/{name}` with `name` one of `record_start`, `record_stop`, `photo`, `reboot`, `format_sd`, `factory_reset`.
 
 - `format_sd` and `factory_reset` need the body `{"confirm": "<name>"}`; without it, 409 `confirm_required`.
-- Response: 200 `{"ok": true}`, or 202 for `reboot`, which runs after the reply.
-- `factory_reset` erases `/data`, including every key, so all clients must pair again.
+- Response: 200 `{"ok": true}` (`factory_reset`: see below), or 202 for `reboot` once the supervisor has accepted it: the event sockets then close with 4000 and the camera stops its services. If it refuses or does not answer, 503 `unavailable`; nothing was closed and the camera goes on. On a slow link the 202 can be lost with the connection.
+- `factory_reset` erases camweb's data in `/data`, including every key, changes the hotspot passphrase and removes the saved home network, so all clients must pair again. In that order: the keys go first, then netd is asked, so a netd that is down or busy never keeps a phone paired. Refused with 503 `pairing_mode` while a pairing is open (§3.2).
+- `factory_reset` → 200 `{"ok": true, "rotated": true, "home_cleared": true}` (additive, 22 Dec 2026). `rotated`: the hotspot passphrase changes; the hotspot restarts with it 5 s after the answer. `home_cleared`: no home network is saved any more. `false`: netd refused or did not answer within 6 s, and nothing changed there; *Forget all* on the camera's screen changes the passphrase later. The new passphrase is never in the answer: it is on the camera's screen (QR code or *Wi-Fi*). `"saved": false` as in §10.5. Right after the answer the caller's event sockets close with 4002. Missing fields (older firmware): the passphrase did not change. A client whose answer was lost knows from close code 4002 or 401 `unknown_key` that the reset happened.
 - `format_sd` with recorderd (additive 21 Dec 2026): when the recorder records to the card's own mount point (`/mnt/mmc`), the whole card is formatted again, FAT32 with the volume label `DTTOS`, so every file goes, not only clips. The reply comes at once (`{"ok": true, "formatting": true}`); the format runs on its own thread while live view goes on. Meanwhile status `sd.state` is `formatting`, and `photo`, marks, deletes and `not_event` get 503 `sd_busy`; `record_start`/`record_stop` set what happens when the card is back. Recording resumes on the empty card, numbered from 1. If the card cannot be unmounted (a file is open on it) or `mkdosfs` fails, the card stays as it was, recording resumes, and a `recording_error` event says why. A lab run in a folder on the card (`sd=/mnt/mmc/dtt-test/<run>`) only clears recorderd's folders and GPS logs there.
 
 ### 10.3 Time
@@ -724,7 +729,7 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 - Valid range: 2024–2099. Phase 1 with stock `cardv` keeps the stock limit of 2020–2037 (of local time).
 - The camera sets the system clock and the RTC to `utc` and keeps `utc_offset_s` as its zone (CONTRACTS "Camera clock"). The screen and recorderd's clip names follow the zone at once; stock `cardv` takes a new zone at its next start.
 - Setting the time rotates the epoch (§4.3). The response headers already carry the new epoch.
-- GPS: with recorderd, a fix sets a clock that was never set and steps one that is more than 2 s off (after two fixes that agree); `time_source` becomes `gps` for the boot and the epoch rotates (`clock_jump`). In cardv boots only the phone sets it.
+- GPS: with recorderd, a fix sets a clock that was never set and steps one that is more than 2 s off (after two fixes that agree); `time_source` becomes `gps` for the boot and the epoch rotates (`clock_jump`). A fix that agrees with a clock nothing has set in this boot (the RTC was right) also makes it `gps`, within 30 s and without a step or a new epoch, so a phone does not set it. In cardv boots only the phone sets it.
 - If the clock is GPS-disciplined (`time_source: gps`) and the requested time differs by less than 2 s, the camera answers 200 without changing anything.
 - App policy: set the time on connect when `time_valid` is false, or when the offset is more than 2 s and there is no GPS fix, or when the zone is not the phone's, or when the camera reports a `country` (the field is present) that is not the phone's.
 - `country` (optional): where the phone is, ISO 3166-1 alpha-2 (the app takes the mobile network's, else the SIM's, else the locale's); anything other than two letters is `invalid_value`. The camera keeps it (`device.country`, kept by a factory reset) and sets the anti-flicker to that country's mains: 60 Hz in the 60 Hz countries (`dtt_core::mains`: US, CA, MX, Central America, BR, CO, VE, EC, PE, KR, TW, PH, SA and a few more), 50 Hz elsewhere, unchanged in Japan (both). recorderd boots set `anti_flicker` (`50`/`60`), cardv boots `Flicker` (`50HZ`/`60HZ`); a boot of the other recorder catches up when it starts. Once a client changes the anti-flicker through `PATCH /settings` to another value, the country no longer sets it (until a factory reset).
@@ -734,14 +739,14 @@ Manifest (`format: dtt-incident-manifest-v1`; example in `incident_manifest.json
 
 - `GET /api/v1/network` → `{"hotspot": {"ssid", "bssid", "band", "channel", "security"}, "home": {"configured", "ssid", "connected", "ip"}}`. Passphrases are never returned here.
 - `PUT /api/v1/network/home {"ssid": "…", "passphrase": "…"}` stores home Wi-Fi. The passphrase can only be written. `DELETE /api/v1/network/home` removes it.
-- `POST /api/v1/network/hotspot/rotate` (hotspot only) → 200 `{"passphrase": "…", "apply_in_s": 10}`. The calling phone stores the new passphrase. Other paired phones that are not connected at that moment must pair again.
+- `POST /api/v1/network/hotspot/rotate` (hotspot only) → 200 `{"passphrase": "…", "apply_in_s": 10}`. The calling phone stores the new passphrase. Other paired phones that are not connected at that moment must pair again. If netd is down, busy or refuses: 503 `unavailable`, and the passphrase stays.
 
 The SSID and BSSID are fixed (CONTRACTS) and cannot be changed through the API.
 
 ### 10.5 Clients
 
 - `GET /api/v1/clients` → `[{"kid": "…", "kind": "phone|browser", "name": "…", "created_at": "…", "last_seen_at": "…", "current": true}]`.
-- `DELETE /api/v1/clients/{kid}` → 200 `{"ok": true}` (§3.5).
+- `DELETE /api/v1/clients/{kid}` → 200 `{"ok": true}` (§3.5). `{"ok": true, "saved": false}` (additive, 22 Dec 2026): the key is refused from now on, but the camera could not write its client list; it tries again every 5 minutes, and until that works a restart brings the key back. The client tells the user so.
 
 ### 10.6 Voice (UI-13)
 
@@ -771,9 +776,10 @@ The updater design (PLAN §5: Ed25519-signed manifest, anti-rollback counter, zs
   - Each chunk is signed with its own body hash (§4). The offset is in the query, so it is signed too.
   - A wrong offset gets 409 `upload_offset_mismatch` with `details.received_bytes`.
   - Response: `{"received_bytes": N}`.
+  - A chunk that stops arriving for 30 s (the phone left Wi-Fi range) is dropped and the package cut back to the chunk's start. Until then another chunk gets 409 `busy`; the client waits and reads the progress again.
 - **Resume:** `GET /api/v1/update/package/{sha256}` → `{"received_bytes", "size_bytes"}`.
 - **Cancel:** `DELETE /api/v1/update/package/{sha256}`.
-- **Staging.** The camera writes the package to its SD card (`/mnt/mmc/.dtt-update/<sha256>.pkg`), or to `/data/update` when there is no card or the card has less free space than the package plus 1 MiB. The first chunk (`offset=0`) checks the space for the whole `size` and removes packages left from earlier uploads; neither place with room gets 507 `no_space` (`details.needed_bytes`).
+- **Staging.** The camera writes the package to the first of these that camweb can write and that has room for the package plus 1 MiB: its RAM (`/run/dtt-update`, a 12 MB tmpfs), `/data/update`, the SD card (`/mnt/mmc/.dtt-update`; on the camera only root can write the mounted card). So an update needs no card. A package in RAM is gone after a restart; the client uploads it again. The first chunk (`offset=0`) checks the space for the whole `size` and removes packages left from earlier uploads; no place with room gets 507 `no_space` (`details.needed_bytes`).
 - **Completion.** When `received_bytes == size`, the camera checks the package's SHA-256, then the updater (`dtt-updater`, updater/README.md "Socket (for camweb)") checks the release signature, the product and hardware, the counter and, for a slot package, `armed`. It then moves to `verified` (`staged.version` is the manifest's), or to `failed` with a code: `bad_hash`, `bad_signature`, `rollback`, `wrong_product`, `no_space` or `not_armed`, or another of the updater's codes (`bad_manifest`, `delta_base`, `refused`, `busy`, `io`; updater/README.md "Failure codes"), or `updater_unavailable`. A failed package is removed; the client uploads it again.
 - **Armed** (`armed` in the status): whether the camera can install slot packages. Every release package is a slot package (a new userland in the other A/B slot, updater/README.md). It needs the A/B boot script in the camera's U-Boot environment, which a one-time SD-card install of a current `FW_DR2800.bin` puts there (or `dtt-updater arm` on a lab image). While `armed` is `false`:
   - an upload's first chunk (`offset=0`) gets 409 `not_armed`, before any byte is staged;
@@ -782,8 +788,8 @@ The updater design (PLAN §5: Ed25519-signed manifest, anti-rollback counter, zs
 - **Install:** `POST /api/v1/update/install {"sha256": "…"}` → 202. Progress arrives as events: `installing` with `progress_pct` (the updater's), then `restarting` for a slot package (the camera reboots into the new slot and confirms it after 60 s of healthy services; the next `GET /update` after the reboot has the new `current`), or `idle` with the new `current` for a service package. A failure is `failed` with the updater's code.
 - **Status:** `GET /api/v1/update` → `{"state": "idle|receiving|verifying|verified|installing|restarting|failed", "current": {"version", "counter"}, "armed": true|false, "staged": {"version", "sha256"}, "progress_pct", "code"}`. `current` and `armed` are the updater's (`dtt-updater status`, asked at most every 5 s, not while it verifies or installs); `armed` is left out while the updater has not answered.
 - **Refusals:**
-  - 503 `heat` at step 2 or higher.
-  - 503 `sd_missing` when the staging location is unavailable (no card and no `/data` staging).
+  - 503 `heat` at step 2 or higher (uploads and `install`; `Retry-After` 60). camweb has the step from recorderd's `status`; in cardv boots nothing tells it, and updates are not refused.
+  - 503 `sd_missing` when there is no staging location at all (no card and no updater directory).
   - 507 `no_space` (upload at `offset=0`) when no staging location has room for the package.
   - 503 `updater_unavailable` (upload at `offset=0`) when the updater does not answer and cannot be started (`Retry-After`).
   - 409 `busy` for an upload or cancel while a package is verified or installed, or the camera restarts.
@@ -1198,7 +1204,7 @@ The camera's speaker is the stock recorder's in Phase 1: the alerts go through i
 | `recorderd.json` | recorderd's `status` with its pipeline's instruments (the frame ledger, per-thread CPU, the card's write and sync times, what the live streams' feeds published, the preflight; recorderd/README.md "Instruments"); recorderd boots only |
 | `netd.json` | netd's `status`, passphrases and network names redacted |
 | `settings.json` | `{"values"}`: enumerated, boolean and numeric settings; any free-text value is `"[text]"` |
-| `events.json` | the last 100 history items (§5.4): heat, storage, faults |
+| `events.json` | the last 100 history items (§5.4): heat, storage, faults; in `client` items the `name` is always `[id]`, also of clients that are gone |
 | `activity.jsonl` | the last 200 entries of `/data/activity.jsonl` (CONTRACTS "Activity log"), hashes kept, entries redacted (so their hashes no longer verify) |
 | `logs/current.log` | this boot from the supervisor's log store (supervisor/README.md "Logs") |
 | `logs/<card\|data>/boot-NNNNN.log` | previous boots, each the first part and the newest parts that were kept |

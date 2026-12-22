@@ -63,9 +63,16 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 | `tests/paced_writeback.rs` | Paced write-back (S15). The same recording (a protected clip set, the cut to the next set, a set of the loop's) with the card writer pacing, with the write-back left to the kernel, and paced on the card-writer thread leaves the same clips byte for byte, and the card writer's creates, writes, syncs and closes come in the same order, so a power cut keeps the same bytes. `pipeline.writer.writeback.mode` names the setting in every status; the detail has the slices, the waits, `max_held_bytes` and `wait_errors`, and `writer.vm` the six `vm.dirty_*` values. Unit tests in `writer.rs`, with real files and fragments of 3.5 MiB, 1.2 MiB and 40 KiB in three clips, on the card-writer thread and in line: never more than two slices are on their way and at most one once a fragment is in, a wait is for the oldest range and never for the newest, every range is whole pages and no page is asked for twice, `max_held_bytes`, `wait.n` and `slice.n` are what the steps say, and with `kernel` the writer starts and waits for nothing. The pacing rule alone over 20,000 ranges of three files, with syncs between; slices that end anywhere in a buffer, against a file that takes three bytes a call, leave the same bytes and count each buffer once. A wait that fails (a test seam: the host's page cache does not fail) fails the clip its range is in as `write`, whether that clip's own fragment or another clip's found it, the clip's later ops are skipped and the other clips are written whole. `supervisor/tests/recorder.rs` runs the launcher's lines for `writeback=` and `vm_dirty=` against a stand-in for `/proc/sys/vm`: the four pairs, other limits in KiB, the last line of a key, and 13 values that are not taken. After the review of S15: `storage.rs` models a card writer with paced write-back and every stream at its default ceiling on a card of 12.5 MB/s and on one of 9.4 MB/s, and `slow` is said at no moment of a minute nor at a start with video waiting (3 s and 2 s of it), where the line of before S15 says it all the time; a stall of 2.5 s on the faster card is not slow either; a card that takes 7.0 MB/s is, and so is a card for as long as it drains a stall it needs most of 10 s to make up for (5 s on the faster card, 1 s on the other). In `writer.rs`, with a test seam that holds every wait for the card: one second of every stream at the ceilings, none of it syncing, stays in the paced queue's count whole (2 MiB of it with the kernel) and leaves the kernel arm's queue, and the paced budget is larger by at least that second; with each request to the card taking 20 ms, `writeback.start` has every request and `slice`, `start` and `wait` together are the `write`; a backlog period runs from the first byte that waits to the empty queue. `Writeback::for_run`, `--writer-mb`, the preflight's line for pacing under a ratio, and `RECORDERD_SIM_WRITEBACK` stopping at a value it does not know each have a unit test; the status fields are checked in this file and in `loop_storage.rs`; `supervisor/tests/recorder.rs` runs the launcher's lines for `writer_mb=` (eight values taken, twelve not). |
 | `tests/d18_rear.rs` | D18: rear signal loss is a reported fault (event, activity log, `cameras.rear.state = no_signal`, channel restarts every 5 s) that recovers by itself while the front keeps recording; heat steps 0–3 and parking set both channels, the rear never below 15 fps or 0 bit/s; only a whole-camera stop stops the rear, and no setting or command switches it off. In reverse (S08): while the front gives no frames the rear leads the clip set and syncs every second fragment of its own, the front's bursts take it along again when the front is back, and from the moment the front falls silent the rear's file is synced at once (`writer.bursts.leader_silent`, 250 ms of silence), two fragments ahead of where its count and the grace would have, in the loop and in a protected set alike, and then by each fragment (protected) or every second (loop) of its own. |
 | `tests/rear_presence.rs` | R19: with no rear camera on the cable no rear clip is written and the rear is `absent`; unplugged, the rear clip closes after 2 s (a 1 s glitch changes nothing), stills are refused, `rear_lost` is said once, and the rear comes back with a new clip set about 1 s after the decoder locks (`rear_back`); a camera plugged in later joins the open set; a rear picture records whatever the status says (guard); with no status reads the rear records as before. No fault, no restart, no error event. Live view of a rear that is not on the cable is published as before: a viewer joining then has the cached GOP at once. |
-| `tests/e2e_sim.rs` | Loop recording with audio, impact → Event, Mark this moment, Not an event, thumbnails, GPS log lines, signed manifests verified with the device key, events on the bus, activity log verified, tampering detected. |
+| `tests/e2e_sim.rs` | Loop recording with audio, impact → Event, Mark this moment, Not an event, thumbnails, GPS log lines, signed manifests verified with the device key (the one in camweb's directory, also where a recorder of before had its own; one that camweb replaces during the run signs from the next clip set on, and a manifest begun before is signed with the key it names), events on the bus, activity log verified, tampering detected. |
+| `tests/background_recovery.rs` | Card recovery on its thread while recording, and at a clean stop that comes first; a clean stop with an Event clip still to be read back does not wait for it, and the next start signs the clip. |
+| `tests/marked_ev.rs` | A marked moment is an `EV` set with the reason `marked` (no `MK` file on the card); Not an event refuses ids that are no clips, whatever the string, and more than 500 of them. A clip that a power cut left under two names, in `Event` and in `Normal`, is a protected one by either: Not an event leaves it, a mark moves nothing over it, a delete is refused without `include_protected` and takes both names with it, and what only `Event` has of the clip (thumbnail, manifest, low resolution). |
+| `tests/off_engine.rs` | Not an event, delete, a photo and a mark of an older time do not hold the engine. The simulated card stands still, over a change of clip set, while Not an event for 30 clips, a delete and a photo are asked for: no frame is lost, nothing is answered before the card moves, and then every answer, event and log entry is right. A set that is being written goes back to `Normal` whole; a mark behind Not an event protects it again, in memory and on the card; a file that cannot be moved keeps its name and its frames; two requests for one set are answered in turn, and the second does not release what a mark protected after it; one clip at most is with the card writer; a stop finishes the requests, a format and a pulled card answer them. |
+| `tests/card_names.rs` | Incident journals whose clip is torn, gone, unreadable or another camera's, and one deleted while it is hashed. Renames are played on a model of a FAT card (a rename without a sync of the file leaves an empty entry), with a cut after every step of a protect, of completing a move and of signing. |
+| `tests/moments.rs` | A marked moment protects the clips of its own time: one 130 s ahead only the set it falls into, one far ahead (milliseconds for seconds, any number) is refused, one with no clip is `not_found` and not in the list. A clip of this drive that is not in memory any more, and clips from before this start, are found on the card, moved and signed, and the time after the last clip of a drive finds none. |
+| `tests/activity_full.rs` | `/data` full (a limit on the size of files, which cuts a write in the middle of a line): the recorder starts and records, the status says why the log has no entry, and the chain goes on whole once there is room. |
+| `tests/card_errors.rs` | A write that really fails (the clip's descriptor is replaced with one that cannot be written): one failure costs the front about a GOP and starts the next clip set early; a front that fails every write starts a clip set every 10 s and records again when the card does. `sd.state` is `error` while the front fails, though the rear is written, and goes back by itself; the activity log has one `fault` entry for all of it. |
 | `tests/loop_storage.rs` | Oldest-first deletion keeps the 64 MB floor and never touches Event clips; a card with only protected clips left stops recording with `loop_ok: false` and a `low_space` event; a slow card shows in `write_latency_ms`, `sd.state: slow` and a `slow_writes` event. A loop pass on 1,400 clip sets and stock and own Parking, Lapse and Event sets beside them lists names and sizes no file (a counter in the one place `storage` sizes a file, and a card that counts how often it is asked for its space: once, and once per deleted set), and opens only the files whose head decides whether the loop may delete them (a second counter: the stock Parking and Lapse sets older than the set that goes, never an Event or a `Normal` one); what it freed is the card's own figure. The reserve: with 5 % of the card above what the recording needs, each pass deletes one clip set until it is reached and the later passes list nothing; with a quota it is 5 % of the quota; when only protected clips keep the card short of it, recording goes on with `loop_ok: true` and no `low_space` event, the card is listed once per clip set and not with each 10 s pass. A deletion for the reserve leaves ten minutes of closed loop clip sets: a full card whose other files leave less than 5 % free keeps every set it has just recorded, and one with 12 old sets gives up two and keeps ten, says so in `pipeline.loop` (`reserve_held`, `keep_sets`, `loop_sets`) and once in the activity log; space the recording itself needs is still taken from the oldest set. `sd.protected_bytes` is sized after a change (a mark, the protected clip's close, its manifest) and otherwise once a minute, not with each status. |
-| `tests/ipc.rs` | The reference client for camweb (framed mode: hello, status with and without `detail`, subscribe, live view of the front and of the rear assembled into fMP4s that ffprobe plays, stills with ETags, settings, mark, delete of an open file, heat) and for shell (line mode). A viewer that joins in the middle of a GOP, while the publishing thread is held, gets meta, init and the 13 access units since the key frame at once for each camera, goes on without a hole, and its fMP4 plays. |
+| `tests/ipc.rs` | The reference client for camweb (framed mode: hello, status with and without `detail`, subscribe, live view of the front and of the rear assembled into fMP4s that ffprobe plays, stills with ETags, settings, mark, delete of an open file, heat) and for shell (line mode). A request over 128 KiB is refused; connections that send nothing, or half a request, are closed after 10 s and give their places back, while one that has asked before may idle. A viewer that joins in the middle of a GOP, while the publishing thread is held, gets meta, init and the 13 access units since the key frame at once for each camera, goes on without a hole, and its fMP4 plays. |
 | `tests/powerd.rs` | Against a stand-in powerd: heat steps and parking from powerd's `subscribe`, and `prepare_shutdown` answered with `ready` within the deadline, after every file is closed and playable. |
 | `tests/slow_card.rs` | CAMERA-ISSUES R20 regression: marks, a gsensor protect and a card that takes 400 ms per write in two windows, with the card writer thread and a small writer budget. No engine input waits for a slow write (slowest under 250 ms against 400 ms writes; well under 100 ms on an idle host); drops are whole GOPs, low-resolution first, counted per stream and reported; every file passes a test-side reference-chain check (a frame follows the previous one or starts a later GOP) and decodes without one ffprobe error; the protected sets' manifests verify and the clean-stop mark is written after the writer drained. Every status has the writer's `write` and `fdatasync` times apart and the frame ledger's equation for every stream (fed = written + in flight + not recorded + dropped, nothing unaccounted); with `detail` each term has its reasons, they add up to it, and the ledger's writer drops are the per-stream counters; after the stop nothing is in flight and what the ledger calls written is the number of frames in the files. The card writer's queue carries card work only (S08): with a JPEG encoder that takes 1.5 s per thumbnail, and with a still request holding the encoder for 1.2 s, the writer has the first seconds of video on the card while the encode is still running, its `thumbnail` op is the write of a small file (under 100 ms on the test host against 1500), no engine input waits, nothing is dropped, and both thumbnails are on the card under their clips' names after the stop. With an encoder the test holds until it lets go: a barrier returns with both just-encoded thumbnails whole on the card, Not an event moves them to `Normal` with their clips and leaves nothing in `Event`, and a `prepare_shutdown` stop writes neither. |
 | `tests/feed_gop.rs` | R20: an engine that stalls 250 ms of every 300 ms makes the feed threads drop at the queue; what reaches the engine is whole-GOP prefixes per stream, the low-resolution stream drops first, and the per-stream counters match; the feeds' own counters (`ledger::FEEDS`) hold every frame taken, and the ledger's queue drops are those counters. |
@@ -83,8 +90,8 @@ The tests generate their media once with ffmpeg (`FFMPEG`/`FFPROBE` override the
 One engine thread owns all state; everything else talks to it through one bounded queue
 (`runner::queue`, 4096 inputs and at most 16 MB of media, about 5 s of every stream at 4K30).
 On the camera the card I/O itself (clip writes and syncs, Incident journal lines, protect
-renames, thumbnail files, the GPS log, loop deletions, the `protected_bytes` scan) runs on the
-`card-writer` thread, in the order the engine queued it (`writer.rs`, CAMERA-ISSUES R20), so a
+renames, thumbnail files, photos, the GPS log, loop deletions, Not an event, deletes, the
+`protected_bytes` scan) runs on the `card-writer` thread, in the order the engine queued it (`writer.rs`, CAMERA-ISSUES R20), so a
 slow card never holds up the engine, live view or commands. Its queue carries card work only:
 a thumbnail's JPEG is encoded on the `thumb` thread, and only its bytes are queued ("The card
 writer's queue: card work only"). On the camera the video and audio feeders start right after the bring-up,
@@ -142,7 +149,7 @@ drops, stall telemetry) · `ledger` (frame ledger, feed counters) · `sampler` (
   `deleted_for_reserve`, `reserve_waits`, and `reserve_held` with `keep_sets` and
   `loop_sets` when the card is held short of its reserve); the engine's slow inputs (≥ 150 ms) and slowest input named by input and step
   (`tick/status`, `mark/protect`, `video/close_writer`, …); `last_clips` per stream (frames
-  written against expected, gaps, longest gap); `impacts_in_perf_run`; `last_report`; the
+  written against expected, gaps, longest gap); `impacts_in_perf_run`; `last_report`; `activity_error` (why the activity log's last entry is lost; null when it is not); the
   frame ledger's equation per stream (`ledger`, below); `hasher`, what the Incident hasher
   hashed from memory and from the card ("Incident hashing: the hasher and the journal");
   and `feed_errors`, per feed thread the failures it met and went on from ("Feed errors and
@@ -446,8 +453,7 @@ ordinary memory, took 0.013 %. The memory is slow because of how it is mapped:
 `MI_VENC_GetStream` maps the channel's ring with the cache off, and every pack's address
 points into that mapping.
 
-A feed that is told to (the switch below: it is not the default yet) reads the middle of
-every large pack through a second mapping of the same memory, with the cache on
+A feed reads the middle of every large pack through a second mapping of the same memory, with the cache on
 (`hal/sigmastar/ringmap.rs`; its module text has the reasoning in full). A stale cache
 line would put wrong bytes into a clip without any error, so the rules are narrow:
 
@@ -500,27 +506,28 @@ the camera's own libraries and modules of firmware 2.2.31ww, read-only, by disas
 The same three calls are not new to a recorder boot: the vendor's region library maps
 every canvas this way and flushes it (`MI_RGN_GetCanvasInfo`, `MI_RGN_UpdateCanvas`), so
 the burn-in has run them since it draws through the canvas. New is the memory they are
-used on and that the mapping is read. **Not run on the camera yet** (21 Dec 2026): the
-gain is reasoned, not measured (cached memory is expected to be read several times faster
-than 30 MB/s on this core; against that stand two system calls a pack and two passes over
-its lines), and the safety rests on the reading above. RECORDERD-VALIDATION V26 is the
-check, and `verify` below is made for its first step.
+used on and that the mapping is read.
+
+**On the camera** (bench, 22 Dec 2026, image 481acdd, a still scene, no rear camera;
+RECORDERD-VALIDATION V26). `verify` for 12 min: 2.43 GB of the 4K stream compared byte for
+byte, no difference, no fallback, 99 % of the bytes through the cached mapping. The copy runs
+at 494 MB/s against 31, and the whole camera uses 34.7 % of its two cores against 38.8 %.
+Twenty restarts of the front chain, twenty of the rear chain and forty times the panel's
+`sleep` and back: no mismatch, no fallback, `inv_max_us` at most 7,210, and no frame missing
+from the camera that was not restarted.
 
 **Switch**, in `/data/recorder`, honoured in every image and read at recorderd's start:
 
 | Line | Effect |
 |---|---|
-| none, or `venc_read=direct` | every pack from the mapping `MI_VENC_GetStream` hands out, as before this stage; no `MI_SYS` call is made. `recorderd run --venc-read direct`, and what `run` does without the option |
-| `venc_read=cached` | the cached read; `recorderd run --venc-read cached` |
+| none, or `venc_read=cached` | the cached read; `recorderd run --venc-read cached`, and what `run` does without the option |
+| `venc_read=direct` | every pack from the mapping `MI_VENC_GetStream` hands out, as before this stage; no `MI_SYS` call is made. `recorderd run --venc-read direct` |
 | `venc_read=verify` | the cached read, and every byte of it read again the direct way and compared; the direct bytes are the ones recorded. It costs both copies: for a check, not for a drive |
 
-The direct read stays the default until the cached one has passed on the camera
-(RECORDERD-VALIDATION V26: A, C against B, and D for the lock). It has not run there; a
-stale line would be wrong bytes in a clip with no error and no counter, since the two
-compared lines of a pack say nothing about the lines between them (only `verify` reads
-those twice); and whether a feed waits long for `MI_SYS`'s lock is not measured (below).
-An image built to judge something else therefore records as before unless the key is in
-`/data/recorder`. The default is one line, `hal::RingRead::for_run`.
+The cached read is the default since 22 Dec 2026. A stale line would be wrong bytes in a clip
+with no error and no counter, since the two compared lines of a pack say nothing about the
+lines between them: after a change to this code or to the kernel's modules run `verify` again.
+The default is one line, `hal::RingRead::for_run`.
 
 The launcher passes the key on as `--venc-read` and says so
 (`recorderd: venc_read=direct: how the encoded frames are copied out of the encoders`); a
@@ -562,13 +569,10 @@ stall, and when a stream's frame rate changes. So while the rear chain is restar
 front feed can sit in `MI_SYS_FlushInvCache` with a pack in hand for as long as an unbind
 takes, up to twice a pack, while the encoder goes on filling its ring (an estimated 0.4 to
 0.7 s of the 4K stream). A wait longer than that would make the encoder leave frames out,
-which shows as that stream's `pts.missing` and not as a drop of the recorder. How long an
-unbind keeps the lock on the camera is not known: a chain that works should finish its
-tasks within a frame or two, a stuck one may not. V26 D measures it, on the feeds of the
-camera that is not restarted (`read.inv_max_us`, `ring.max_frames`, `pts.missing`,
-`pts.max_ms`). Nothing in the code limits the wait yet: if D shows a long one, the cached
-read is to be left out while a restart or a switch is under way, or for a pack whose first
-invalidate waited.
+which shows as that stream's `pts.missing` and not as a drop of the recorder. On the
+camera the longest invalidate through twenty restarts of either chain and forty switches of
+the panel was 7.2 ms (V26 D, 22 Dec 2026), and no frame was missing that the direct read
+kept. Nothing in the code limits the wait: a chain that is truly stuck was not tried.
 
 ### Incident hashing: the hasher and the journal
 
@@ -628,18 +632,21 @@ camera. Now the engine does no SHA-256.
   fragments written last stayed in memory, and after an impact followed by a power loss
   the next start hashed those fragments from the card as it found them. Not measured on
   the camera: how long the hasher needs for the last fragments at the caps.
-- **Cancel** (Not an event, a delete). One lock is checked right before, and held during,
+- **Cancel** (Not an event, a delete, a format). One lock is checked right before, and held during,
   every step that puts a manifest in place (hasher: the rename of the signature, the
   rename of the manifest, the removal of the journal, each by itself), every journal
-  create and every journal append (card writer). After `Hasher::cancel_file` returns, no
+  create and every journal append (card writer). After `cancel_file` returns, no
   job started before it makes a journal or writes a journal line or a manifest for that
-  file; a clip protected again afterwards gets a new job that is not covered.
+  file; a clip protected again afterwards gets a new job that is not covered. The card
+  writer has that lock through a journal's `fdatasync`, seconds on a busy card, so the
+  engine cancels only for a format, when nothing is recorded; Not an event and a delete
+  cancel in their task on the card writer, which waits for a rename of the hasher at most.
 - **The card writer never waits for the hasher.** The hasher signs and writes its two
   temp files, with their `fsync`, before it takes that lock, and syncs the directory
   after it has let it go: it has the lock for a rename. (Until 21 Dec 2026 it had it for
   the whole manifest write, and the card writer waited for it, between two writes of
-  media, whenever a journal was to be made meanwhile.) The card writer only takes the
-  lock when it is free. A journal that is to be made while it is taken is owed: its lines
+  media, whenever a journal was to be made meanwhile.) But for a cancel, the card writer only takes
+  the lock when it is free. A journal that is to be made while it is taken is owed: its lines
   are kept, and the next journal op or sync of a clip makes the file and appends them; a
   job cancelled by then makes none, nor one whose manifest is in place by then (the hasher
   notes the job under the lock that places it: a journal made behind its manifest would
@@ -649,9 +656,12 @@ camera. Now the engine does no SHA-256.
   steps leaves no temp file; what it had put in place is removed by the one who cancelled.
 - **Barrier and Format card.** A full barrier is writer, hasher, writer
   (`Engine::hasher_barrier`): the jobs reach the hasher, the hasher finishes, its journal
-  lines and removals reach the card. `format_sd` waits for one before the unmount, so
-  nothing of the card is open then and nothing is written after it. With the hasher behind
-  that wait is the read-back it still owes, on the engine thread (as before S04).
+  lines and removals reach the card. `format_sd` cancels the hashing of the clips it is about
+  to erase, then waits for one before the unmount, so nothing of the card is open then and
+  nothing is written after it. The clean stop of a simulation or a test waits for one too; on
+  the camera (`background_recovery`) the stop waits for the hasher for at most 300 ms, as a
+  whole-camera stop does, and the next start signs what was left from its journal: reading a
+  clip back can take longer than the supervisor waits before it kills the recorder.
 - **Status** (`pipeline.hasher`, in every status): `fragments.live` (hashed from memory),
   `fragments.read_back` (written while protected but hashed from the card: they did not
   fit), `fragments.catch_up` (written before the protect), `live_share` = live / (live +
@@ -770,12 +780,31 @@ the four had was not measured; each is a wait every fragment behind it shared.
   race the writer's ordered renames and deletes. On the card writer the write is skipped
   if the clip is gone. A barrier (`Engine::writer_barrier`) takes the encoded thumbnails
   before it waits and only the writer's results after, so it leaves the card writer with
-  nothing to do: Not an event, a delete and a format look at the card themselves after
-  one, and a thumbnail written under the `Event` name while its set was being moved back
-  stayed behind alone, listed as a protected clip set of one picture (found in review;
-  `tests/slow_card.rs`). A whole-camera stop writes no thumbnail, neither one still being
+  nothing to do, which a format relies on. (Not an event did too while the engine moved
+  the files itself: a thumbnail written under the `Event` name meanwhile stayed behind
+  alone, listed as a protected clip set of one picture; `tests/slow_card.rs`.) A whole-camera stop writes no thumbnail, neither one still being
   encoded nor one already encoded (`thumbs.dropped` counts both); a clean stop waits up
   to 2 s for it.
+- **Requests** (`Engine::run_requests`). Not an event, a delete and a mark of an older
+  time read, move or delete files. The engine did that itself, after a barrier: on the
+  camera Not an event for about 30 clips held it up to 6.4 s, and 500 to 2,600 frames were
+  lost in every run. Now each is a list of tasks for the card writer: one that finds the
+  clips on the card, then one for each clip set, given to the writer when the one before
+  is done, so the recording's writes go between; and one request after the other. The
+  answer goes out when the last is done. The socket's thread waits 30 s for it, and camweb
+  35 s for Not an event and delete (5 s for everything else): it used to give up after 5
+  s, while the clips were still being moved, and the owner tapped again. For a set in
+  memory, which may be open, the engine's names change when the command comes and the task
+  is queued at once, as for a protect: what is recorded after it, a new clip set or a mark
+  that protects the set again comes behind it in the queue. The card is never searched for
+  a set in memory that is not in `Event`: a second request for it is `not_found`, also
+  when a mark protects the set again before its turn comes. A photo's JPEGs are encoded on
+  the engine and written by the card writer. A stop finishes the requests that came before
+  it, once the clips are closed; what is left at a format is answered with `sd_busy`, at a
+  pulled card with `sd_missing`. The engine still waits for the card where nothing is
+  recorded: at a stop, a format, a card put in, and at the 64 MB floor, where the loop
+  pass decides whether a clip set may start. And the photo's encode can wait up to 1.5 s
+  for a picture. Meant to end the loss above; not yet measured on the camera.
 - **The loop pass.** `make_room` read the card's free space and then listed every clip set
   with its size: one `stat` per file on the card, each a linear search of its folder on
   FAT (on the order of a second cold for about 1,300 clips, by the scan's own note). It
@@ -1026,12 +1055,19 @@ show is the drain: `pipeline.writer.backlog.last` after each stall.
 On the camera (22 Dec, lab images 1d4755f, 600f405 and 481acdd, ACCEPT with the `dd` load, card
 98 % full, front only at 25 to 27 Mbit/s, 30 min each):
 
-| run | lost frames (main + low) | slowest write | slowest `fdatasync` | queue high water | `dd` |
+| run | lost frames in the 30 minutes (main + low) | slowest write | slowest `fdatasync` | queue high water | `dd` |
 |---|---|---|---|---|---|
 | `writeback=kernel`, queue 32 MiB | 1,125 + 3,225 | 25.2 s | 4.9 s | 35.7 MiB | 8.5 MiB/s |
 | paced, queue 40 MiB | 89 + 551 | 4.95 s | 8.2 s | 43.7 MiB | 11.1 MiB/s |
 | paced, `writer_mb=64` | 0 + 0 | 4.9 s | 4.6 s | 37.1 MiB | 11.1 MiB/s |
 | paced, 64 MiB as the default (481acdd) | 0 + 0 | 3.0 s | 2.9 s | 35.6 MiB | 7.3 MiB/s |
+| the same with cached reads, 36.0 Mbit/s (cda5b6f, 95 % full) | 0 + 0 | 3.3 s | 2.4 s | 44.7 MiB | 10.8 MiB/s |
+
+After the 30 minutes that ACCEPT judges, the test cleans up and says Not an event for about 31
+clips. Before cda5b6f the recorder then lost about 500 to 2,600 frames in every run, because
+the engine moved the clips itself and took no frames meanwhile. That work is the card writer's
+now ("The card writer's queue: card work only", Requests): on cda5b6f the clean-up moved 31
+clips and lost none.
 
 All four rode the 1, 2 and 2.5 s stalls without a loss. The pacing takes the 25 s
 `write` away (the dirty limit, not a search for clusters, by the first of the reasons
@@ -1167,8 +1203,12 @@ parameter sets (resolution, after a channel restart) starts a new clip set.
 by the stream that leads the clip set, whose fragment syncs the set's files in one burst (the
 low-resolution file of a protected set every second burst); everything on a power-loss
 warning, on `prepare_shutdown`, and on close. What a cut without warning costs each file is
-in "The card writer's queue: card work only". Directories are synced after create, rename
-and delete.
+in "The card writer's queue: card work only". Directories are synced after create and delete.
+After a rename the file is synced under its new name, then its new folder, then the old one
+(`sys::sync_renamed`): FAT makes the new entry without a size, and a cut before the file's
+inode follows would leave it empty. A temp file renamed within its folder is synced folder
+first, then file: the other way round a cut in between leaves both names on the same clusters,
+and the start removes every temp file that was left.
 
 **Recovery** (`recovery.rs`, at every start and on card insertion) walks each clip it checks: box sizes,
 `moof` structure, increasing `mfhd` sequence, `trun` data offsets inside the `mdat`, and every
@@ -1177,7 +1217,14 @@ last complete fragment. Files without a complete init segment are deleted. Only 
 clips are touched: a file that does not start with recorderd's `ftyp` (`iso5`, or a prefix of it)
 is counted as `foreign` and left alone. Stock cardv writes the same names into the same folders,
 and before this check recovery deleted its clips (CAMERA-ISSUES R12). Half-finished Event
-moves (front moved, rear not) are completed. Pending Incident journals are completed and signed.
+moves (front moved, rear not) are completed. A file that `Event` holds with content already
+stays where it is: after a cut in the middle of the rename both names are on the same clusters,
+and to remove one frees both. Neither the loop nor recovery nor a mark touches such a set; for
+the owner it is a protected clip by either name (Not an event answers `unavailable`, a delete
+with `include_protected` takes both names). Pending Incident journals are completed and signed,
+each for itself: an error is logged, the journal stays and the pass goes on. A journal is
+removed only without a readable header or without a clip. One that names another key than the
+camera's or another file than the clip beside it is neither signed nor removed.
 Each repair is one `recover` activity entry. Another recorder's sets are never moved.
 
 What it checks (`recovery::Scope`): the start-up pass checks only the clips that can have been
@@ -1187,7 +1234,14 @@ wrapped). After a clean stop it checks none: `Engine::shutdown` and the whole-ca
 `<data>/recorderd-clean.json` naming each category's newest own set, and a category whose newest
 set is still that one is skipped. The mark goes by names because the camera clock may be unset;
 a new set (recorderd ran again, or another card) is checked. `recorderd recover` checks every
-clip. A full pass reads every byte of every clip; on the camera that cost 11–19 s before the
+clip.
+
+The start reads the box headers and every `moof` of a clip, and the media of its last 8
+fragments (`parse::scan_tail`): a file is synced every fourth fragment at the latest.
+`recorderd recover` reads all of every clip. A read error in those last fragments is a damaged
+tail and is cut off; one further up leaves the file alone and is logged. The other clips are
+still repaired, and the clean stop writes no mark. Boxes larger than any recorderd writes
+(32 MiB for an `mdat`, 1 MiB for the others) are refused unread. A full pass reads every byte of every clip; on the camera that cost 11–19 s before the
 first frame (R12).
 
 **Card recovery** off the path to the first frame (`Config::background_recovery`, `run` on the
@@ -1203,7 +1257,9 @@ folder search per file on FAT, and the scan ran three times. Now:
    open at the cut (`recovery::repair`, the same scope as above) and completes the Incident
    journals the snapshot holds (`incident::complete_pending_in`). It never sees a clip or
    journal of this run: they are not in the snapshot. A file the loop deletes meanwhile is
-   skipped; a repair is idempotent. The engine logs the result once a second at most
+   skipped; a repair is idempotent. The thread has the lowest best-effort I/O priority. A clip
+   that cannot be repaired does not keep the journals of the others from being completed: what
+   was done is logged, and the clean stop tries the repairs again. The engine logs the result once a second at most
    ("card recovery (while recording): N clips checked, … ms") and writes the `recover` entry.
 3. A clean stop (`shutdown`, power loss, powerd's shutdown) before the thread has reported runs
    the repair itself before it writes the clean-stop mark, so the mark can never hide a clip
@@ -1214,7 +1270,11 @@ is set (`tests/background_recovery.rs`). `run` logs the uptime at its start, at 
 at the first clip ("first clip open at uptime X s"; README "Boot to recording" below).
 
 **I/O priorities** (`sys::set_io_priority`, Linux `ioprio_set`): engine realtime class level 4
-(falls back to best effort 0), hasher best effort 7, other threads unchanged.
+(falls back to best effort 0), hasher and card recovery best effort 7, other threads unchanged.
+
+**The card at the start.** The engine looks for a card when it opens, and the card watcher reports
+changes from when it starts, a moment later. So the engine looks once more 5 s after its first
+tick and takes a difference as a card put in or taken out.
 
 ## Storage
 
@@ -1275,8 +1335,24 @@ at the first clip ("first clip open at uptime X s"; README "Boot to recording" b
   stderr line and a `settings` activity entry (`sd_quota_mb` `{from, to}`, reason
   `below_loop_minimum`); it is never lowered (CAMERA-ISSUES R17).
 - **Stops are logged.** A stop for a full card is a `stop` activity entry with `reason: sd_full`
-  and the message; the first card error after a start (open, write, close, space) is a `fault`
-  entry with `sd: error` (recording retries at the next set).
+  and the message; a card error (open, write, sync, close, space) is a `fault` entry with
+  `sd: error`, at most one per 5 minutes. A clip whose create fails is removed again, so the
+  retry at the next key frame can use its name. `sd.state` is `error` from a failed open, write or
+  sync until a main stream's fragment is written to a file opened after it.
+- **A failed write or sync** ends that file: the card writer takes nothing more for it. For a
+  main stream the next clip set is brought forward to the leader's next key frame, so one
+  error costs about a GOP and not the rest of the clip; at most once per 10 s, so a card that
+  fails every write does not start a clip set at every key frame. A low-resolution file that
+  failed waits for the next set. A file that did not open is tried again at the stream's next
+  key frame.
+- **After a stop for a full card** the recorder records again by itself once there is room: when
+  the owner deletes a clip or says Not an event (a loop pass then finds the room, or a clip set
+  it may delete now), after a format, and when another card is put in. The resume is a `record`
+  entry with `reason: sd_room` in the first case. The owner's own stop (`record_stop`) holds
+  through all of these, also when the pass that finds the card full is still on its way as it
+  is made. A format that fails and leaves no card mounted is the same: recording
+  goes on when a card is put in. A card put in starts with an empty list of clip sets, since
+  the numbers of an empty card start again at 1.
 - **Write latency**: each fragment write (write + any fsync, on the card writer; for the fragment
   that leads a sync burst, the syncs of the set's other files too) is timed; `sd.write_latency_ms` is
   the p95 of the last 64 writes; above 200 ms (camweb's `SD_LATENCY_LIMIT_MS`) the card is
@@ -1295,10 +1371,21 @@ at the first clip ("first clip open at uptime X s"; README "Boot to recording" b
   settings: driving `low`/`mid`/`high` = 2.0/1.5/1.0 g, parking 0.8/0.5/0.3 g, or `off`. These
   numbers are placeholders until Phase 0 G-sensor traces (open question).
 - **Impact**: protects `event_pre_s` before and `event_post_s` after (defaults 10/10) as EV.
-  **Mark this moment**: `mark` protects as MK (pre 0–60 s, post 10–60 s). Sets that overlap a
+  **Mark this moment**: `mark` protects around `at` (Unix seconds, now if it is not given; pre
+  0–60 s, post 10–60 s), as EV with the reason `marked`. `at` more than 300 s ahead is
+  `invalid_value`; a time to come protects the sets of that time once they start, not the ones
+  before. A window that is over and overlaps no clip is `not_found`. The last six clip sets
+  are in memory; for a window that starts before them the card writer lists the card by name
+  and protects the sets of that time, also those of an earlier start. A set ends where the
+  next one starts, or, if none follows, at its last fragment. The reply to a window that only
+  the card can answer waits for it; the hashing of these clips follows, one clip at a time
+  from their box headers. Clips that are not fragmented (stock cardv's) are protected and get
+  no manifest. Sets that overlap a
   window move to `Event` with their code (rename of files, thumbnails and low-res; the open
   set's files are renamed in place). **Not an event** moves EV/MK sets back to `Normal`, stops
-  their hashing and removes their manifests.
+  their hashing and removes their manifests; at most 500 sets at a time (`too_large`). The card
+  writer does it, one set at a time, and then the answer goes out. A set that is being
+  recorded goes on under its new name. Each file is synced after its rename, then the folder it went to, then the one it left.
 - **Incident hashing** (API.md §9.5): the fragments of a protected clip being written are
   hashed by the hasher thread from the bytes that were written (`live`); fragments already on
   the card when the impact came, and any that did not fit in the hasher's memory, are read
@@ -1308,20 +1395,41 @@ at the first clip ("first clip open at uptime X s"; README "Boot to recording" b
   the hasher and the journal" above). The manifest is dtt-core's `Manifest` plus one additive field,
   `clock` (camera clock, its source and validity, GPS UTC and camera − GPS in ms), so a viewer
   can see how far the camera clock was from GPS time. Signed with the device key from
-  `/data/device.json` (shared with camweb; created atomically by whoever starts first).
+  `/data/camweb/device.json`, the key camweb gives the phone when it is paired (`identity.rs`;
+  `<data>/device.json` where camweb has no directory: bench runs, simulations). Whoever starts
+  first creates it, atomically, for camweb's user. A damaged file is not touched and does not
+  stop the recorder: it signs with `/data/device.json` then and logs a `fault` entry with
+  `device_key`. A factory reset gives camweb a new key. recorderd looks at the start of each
+  clip set whether the file has changed (one `stat`) and only then reads it again: clips
+  protected from then on carry the new key and camera id. A manifest begun before is finished
+  with the key its header names, and does not verify with the key the phone gets at the new
+  pairing. A journal of the old key that is still on the card at the next start stays there
+  unsigned.
 - **Activity log** (S11, `activity.rs`, `/data/activity.jsonl`): every delete, format, Not an
   event, protect, mark, settings change, time change, start/stop, recovery and channel fault is a
   hash-chained line; signed checkpoints every 64 entries and at start and stop let a phone that
   remembers the newest checkpoint detect a rollback. `activity_verify` and `recorderd
   verify-log` check it. Someone with the camera in hand (the device key is on it) can rewrite
   the whole log; the chain protects against edits through the API and partial tampering.
+  `/data` is small, so the log is two files at most: past 512 KiB (looked at when recorderd
+  starts and when a checkpoint is due) the file becomes `activity.1.jsonl`, in place of the one
+  before it, and a new chain starts. Its first entry (`rotate`) is signed and names the last
+  sequence number and hash of the old file. The same happens when the log's checkpoints are
+  another device key's, at the start or when the key changes. `verify-log` and `activity_verify` check the current
+  file. The log never stops the recorder: a file that cannot be read is moved to
+  `activity.bad.jsonl` and a new one started (the `boot` entry says so), and an entry that
+  cannot be written (`/data` full) is reported on stderr and in `pipeline.activity_error`, with
+  the file cut back to its last whole entry.
 - **Clock**: recorderd keeps UTC. Until the clock is valid (`time` from camweb, or ntp), the
   first GPS fix sets it; GPS time is also recorded beside the camera clock in every manifest and
-  in activity entries (`gps_at`).
+  in activity entries (`gps_at`). A fix within 2 s of a valid clock changes nothing, but the first
+  one of a run makes `gps` the clock's source and sets `gps_agrees` in the `clock` reply, so
+  camweb can tell a clock that is right from one nobody has set.
 - **GPS log**: `GPSData<n>.txt` in the stock line format and units (CONTRACTS "GPS log": column 5
   the heading in 0.01°, column 6 the speed in cm/s, `ts` UTC), one line per second with a fix;
-  `a1`–`a3` are the strongest G-sensor reading in that second. Retention by
-  `gps_log_days`.
+  `a1`–`a3` are the strongest G-sensor reading in that second. Retention
+  (`gps_log_days`) counts back from the newest log, so a clock set too far ahead deletes
+  nothing.
 
 ## D18: the rear camera never turns off on its own
 
@@ -1342,7 +1450,10 @@ Mbit/s, GOP 60 = 1 s): step 0 20 Mbit/s 60 fps, step 1 17.8 Mbit/s 60 fps, step 
 60 fps, step 3 13.3 Mbit/s 30 fps, parking 3.6 Mbit/s 30 fps. 1080p60 moves half the pixels of
 4K30 (124 against 249 Mpixel/s), so it keeps 60 fps one step longer than 4K keeps 30. The
 sensor and ISP keep the mode's rate at every step; a lower encode rate re-binds the encoder's
-source so MI_SYS drops the frames (`pipeline::set_rate`; not yet run on the camera). The rear
+source so MI_SYS drops the frames (`pipeline::set_rate`; not yet run on the camera). A setting
+changed while the rates are lowered (hot or parked) is followed by the lowered rates again: one
+that writes an encoder's rate control writes the owner's bit rate. A rate asked for while a
+camera is down is what its next restart starts it with. The rear
 stays 1080p30 (D18), and the front low stream (live view, phone) stays at 30 fps in every mode.
 
 From docs/research/picture-quality.md §5 (front resolution and parking time-lapse changes need
@@ -1350,7 +1461,8 @@ the real VENC and are not modelled). The rear never goes below 15 fps or 0 bit/s
 setting, command or heat action that turns it off. If the rear (or any configured stream)
 delivers nothing for 2 s while recording, that is a fault: its file is closed complete, a
 `recording_error` event and a `fault` activity entry go out, `cameras.rear.state` is
-`no_signal`, and the channel is restarted every 5 s; when frames return, a `recovered` entry is
+`no_signal`, and the camera is restarted every 5 s (its whole chain, so once for all of its
+silent streams); when frames return, a `recovered` entry is
 logged and the rear rejoins at the next clip set. The stream's feed thread outlives the fault
 and every restart, whatever its reads return meanwhile ("Feed errors and channel restarts";
 `tests/d18_rear_feed.rs`). "Delivers" counts what reaches the feed thread,
@@ -1404,6 +1516,12 @@ for ever. `presence.rs` decides whether a camera is there, the way stock cardv d
 
 `/tmp/recorderd.sock`, mode 0600, at most 16 connections (CONTRACTS "Local services"). The first
 byte of a connection selects its mode.
+
+A connection that keeps its place must use it: the first request must come within 10 s, and the
+rest of a request within 10 s of its first byte; after its first request a connection may idle as
+long as it likes. A client that takes nothing for 5 s is given up. A request frame is at most
+128 KiB (a longer one is answered `too_large` and the connection closed); the 16 MiB of
+`MAX_FRAME` is what a client accepts, for stills.
 
 ### Line mode (shell)
 
@@ -1509,20 +1627,20 @@ live-stream framing of API.md §7, so camweb forwards live frames unchanged.
 | `op` | Request fields | Response |
 |---|---|---|
 | `hello` | – | `proto` (1), `server`, `version`, `features` |
-| `status` | `detail`? | `status` (API.md §5.2 sections owned by recorderd, and `pipeline`: see "Drops and stalls" and "Instruments"). With `detail: true` the `pipeline` object carries the instruments' tables too; camweb asks for them only for the diagnostics bundle |
+| `status` | `detail`? | `status` (API.md §5.2 sections owned by recorderd, `pipeline`: see "Drops and stalls" and "Instruments", and `heat_step`: powerd's heat step as a number, 0 to 3, which is not in the pushes). With `detail: true` the `pipeline` object carries the instruments' tables too; camweb asks for them only for the diagnostics bundle |
 | `subscribe` | – | `{"ok":true}`, then pushes `snapshot`, `state`, `event`, `clock` (`{utc, source}` when the clock is set), `heartbeat` every 15 s of silence, `lost` if the client fell 256 messages behind (resubscribe) |
-| `live` | `camera` | `{"ok":true}` then live frames until the connection closes; error frame (kind 4) `unavailable` after 5 s without video, `slow_client` if it falls behind its queue; `too_many_viewers` (4 per camera). Front = low-res stream; rear = rear low-res if present, else rear main (API.md Q7) |
+| `live` | `camera` | `{"ok":true}` then live frames until the connection closes; error frame (kind 4) `unavailable` after 5 s without video, `slow_client` if it falls behind its queue; `too_many_viewers` (4 per camera). A viewer starts with the GOP so far; if the camera's newest frame is over 2 s old, with the next key frame instead. Front = low-res stream; rear = rear low-res if present, else rear main (API.md Q7) |
 | `still` | `camera`, `size` (`small`/`large`), `if_none_match` | `etag`, `captured_at`, `refresh_s` (3, or 5 on a slow card), `not_modified`, `length`, then a `0x12` JPEG unless not modified. At most one hardware encode per second per camera and size |
 | `mark` | `at`?, `pre_s` (0–60), `post_s` (10–60), `by`? | `moment_id`, `clip_ids_pending` (API.md §9.1) |
 | `moments` | – | `items` |
-| `not_event` | `ids`, `by`? | `moved` {old id: new id}, `failed` {id: error} |
-| `delete` | `paths`?, `ids`?, `include_protected`, `by`? | `deleted`, `failed` (`file_in_use` with `retry_after_s`, `protected`, `not_found`) |
+| `not_event` | `ids`, `by`? | `moved` {old id: new id}, `failed` {id: error}, when the card writer has done all of them. `unavailable` for a set of which a file could not be moved, or that a power cut left in `Normal` too; `sd_busy`, `sd_missing` for what a format or a pulled card left undone |
+| `delete` | `paths`?, `ids`?, `include_protected`, `by`? | `deleted`, `failed` (`file_in_use` with `retry_after_s`, `protected`, `not_found`, `sd_busy`, `sd_missing`), when the card writer has done all of them |
 | `open_files` | – | `open`: paths being written (camweb refuses downloads of them as API.md §8 says) |
 | `settings_get` | – | `schema`, `values` (API.md §11 shapes; ids below) |
 | `settings_patch` | `values`, `by`? | `applied`; all-or-nothing, `unknown_setting`/`invalid_value` with per-id `details` |
 | `action` | `name` (`record_start`, `record_stop`, `photo`, `format_sd`: on the card's own mount point the whole card is formatted FAT32 as `DTTOS` on a `card-format` thread, `sd.state` `formatting` meanwhile, recording back from clip 1 (docs/API.md §10.2; a lab folder only loses recorderd's folders), `reset_settings`: every setting to its default, for camweb's factory reset), `by`? | per action |
 | `time` | `utc_offset_s`, `source`, `by`? | after camweb sets the system clock (UTC) and the zone file (API.md §10.3): zone for clip names and the burn-in, source. The clock is never shifted (CONTRACTS "Camera clock") |
-| `clock` | | `camera_utc`, `camera_valid`, `camera_source`, `gps_utc`?, `camera_minus_gps_ms`?, `gps_sets` (clock sets from GPS in this run; camweb asks at start and after a clock jump) |
+| `clock` | | `camera_utc`, `camera_valid`, `camera_source`, `gps_utc`?, `camera_minus_gps_ms`?, `gps_sets` (clock sets from GPS in this run; camweb asks at start and after a clock jump), `gps_agrees` (a fix of this run agreed with the clock) |
 | `activity_verify` | – | the verification report (head, entries, checkpoints) |
 | `heat` | `step` | `step`; normally from powerd, kept for tests and Phase 1 tooling |
 | `video` | `layout` | as in line mode |
@@ -1716,8 +1834,11 @@ during the bring-up. Wi-Fi, camweb, speedcamd and the updater already wait for t
 `recorderd run` takes over the GPS UART the way DECISIONS D20 plans for Phase 2: it runs the
 same mux cardv-wrapper runs in Phase 1 (`perf::muxd`, 115200 8N1, without a cardv pty), which
 serves `/tmp/gps.sock` to perfd and holds the fix-rate leases, and reads NMEA from that socket
-like any other client with a lease of its own (10 Hz by default: `$PCAS02,100`; never
-`$PCAS00`). The chip starts at 9600 baud after power-on and only `$PCAS01,5` (normally
+like any other client with a lease of its own (2 Hz by default, `--gps-hz`; Performance mode
+holds its own 10 Hz lease while it is in use, and then every client gets 10 Hz; never
+`$PCAS00`). With no cardv to feed, the mux also has the chip send only what is read: GGA and
+RMC every epoch, GSA once a second, GSV every tenth epoch. The UART driver takes an interrupt
+per byte, and the chip's own set at 10 Hz was 6.1 KB/s (camera, 22 Dec 2026). The chip starts at 9600 baud after power-on and only `$PCAS01,5` (normally
 cardv's) moves it to 115200, which 10 Hz needs; with no cardv, recorderd sends `$PCAS01,5` at
 9600, waits until it is out and switches the UART to 115200 before the mux starts (a chip
 already at 115200 ignores it). Camera, lab15. It refuses to start a second mux: if something answers on `/tmp/gps.sock`

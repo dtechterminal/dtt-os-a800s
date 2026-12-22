@@ -9,8 +9,8 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -177,6 +177,26 @@ struct Follow {
     moved_to: Option<u32>,
 }
 
+/// udhcpd or udhcpc. Neither ends by itself; if one dies (killed for memory), phones join the
+/// hotspot and get no address, or home Wi-Fi loses its own at the next lease. [`Netd::keep`]
+/// starts it again.
+#[derive(Debug, Default)]
+struct Dhcp {
+    pid: Option<u32>,
+    /// The next start, not before this; a process that lives until then has recovered.
+    next: u64,
+    /// The wait after the last start by [`Netd::keep`]; 0 while it runs as it should.
+    wait_s: u64,
+}
+
+/// How long `rotate` and `home_clear` wait while netd is busy (starting hostapd takes 2 s a
+/// channel) before they answer `busy` with nothing changed. Shorter than camweb waits for the
+/// answer, so a request camweb gave up on is not carried out behind its back.
+pub const BUSY_AFTER: Duration = Duration::from_secs(4);
+
+/// A DHCP process that dies again is started after 5 s, doubling to a minute.
+const DHCP_WAIT_S: (u64, u64) = (5, 60);
+
 struct Inner {
     /// The state netd runs with. Saved as is, except a home network set with `persist: false`
     /// ([`Inner::kept_home`]).
@@ -195,16 +215,18 @@ struct Inner {
     plan_idx: usize,
     hotspot: HotspotState,
     hostapd: Option<u32>,
-    udhcpd: Option<u32>,
+    udhcpd: Dhcp,
     failures: u32,
     /// Unix time a rotation is applied at.
     pending: Option<u64>,
+    /// When the link to a home network already forgotten is dropped ([`Netd::home_clear`]).
+    home_off: Option<u64>,
     /// Unix time of the next attempt after every plan failed.
     retry_at: Option<u64>,
     supplicant: Option<u32>,
     /// The `freq_list` and `scan_freq` wpa_supplicant was started with.
     supplicant_freq: Option<u32>,
-    udhcpc: Option<u32>,
+    udhcpc: Dhcp,
     follow: Follow,
     home_ip: Option<(Ipv4Addr, u8)>,
     mdns: Option<mdns::Responder>,
@@ -275,13 +297,14 @@ impl Netd {
                 plan_idx: 0,
                 hotspot: HotspotState::Down,
                 hostapd: None,
-                udhcpd: None,
+                udhcpd: Dhcp::default(),
                 failures: 0,
                 pending: None,
+                home_off: None,
                 retry_at: None,
                 supplicant: None,
                 supplicant_freq: None,
-                udhcpc: None,
+                udhcpc: Dhcp::default(),
                 follow: Follow::default(),
                 home_ip: None,
                 mdns: None,
@@ -295,6 +318,21 @@ impl Netd {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().expect("netd state")
+    }
+
+    /// [`Netd::lock`], but `busy` after [`BUSY_AFTER`].
+    fn lock_soon(&self) -> Result<MutexGuard<'_, Inner>, ApiError> {
+        let end = Instant::now() + BUSY_AFTER;
+        loop {
+            match self.inner.try_lock() {
+                Ok(g) => return Ok(g),
+                Err(TryLockError::Poisoned(_)) => panic!("netd state"),
+                Err(TryLockError::WouldBlock) if Instant::now() >= end => {
+                    return Err(("busy", "netd is busy, nothing changed".into()));
+                }
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
     }
 
     /// Test hook, see the field.
@@ -392,8 +430,50 @@ impl Netd {
         }
     }
 
+    fn udhcpd_conf(&self) -> PathBuf {
+        self.cfg.run_dir.join("udhcpd.conf")
+    }
+
+    fn udhcpd_cmd(&self) -> Cmd {
+        Cmd::new(self.cfg.bins.udhcpd.display().to_string())
+            .arg("-f")
+            .arg(self.udhcpd_conf().display().to_string())
+    }
+
+    fn udhcpc_cmd(&self) -> Cmd {
+        Cmd::new(self.cfg.bins.udhcpc.display().to_string()).args([
+            "-f",
+            "-i",
+            self.cfg.home_iface.as_str(),
+            "-s",
+            &self.cfg.bins.udhcpc_script.display().to_string(),
+        ])
+    }
+
+    /// Starts a DHCP process that died again; logs the first death and the recovery only.
+    fn keep(&self, name: &str, cmd: Cmd, d: &mut Dhcp, log: &mut Vec<String>, now: u64) {
+        if d.pid.is_some_and(|p| self.sys().alive(p)) {
+            if d.wait_s > 0 && now >= d.next {
+                log.push(format!("{name}: running again"));
+                d.wait_s = 0;
+            }
+            return;
+        }
+        d.pid = None;
+        if d.wait_s > 0 && now < d.next {
+            return;
+        }
+        if d.wait_s == 0 {
+            log.push(format!("{name}: died; starting it again"));
+        }
+        d.wait_s = (d.wait_s * 2).clamp(DHCP_WAIT_S.0, DHCP_WAIT_S.1);
+        d.next = now + d.wait_s;
+        d.pid = self.sys().spawn(&cmd).ok();
+    }
+
     fn stop_hotspot(&self, g: &mut Inner) {
-        for pid in [g.hostapd.take(), g.udhcpd.take()].into_iter().flatten() {
+        let dhcp = std::mem::take(&mut g.udhcpd).pid;
+        for pid in [g.hostapd.take(), dhcp].into_iter().flatten() {
             self.sys().terminate(pid);
         }
         g.hotspot = HotspotState::Down;
@@ -407,7 +487,7 @@ impl Netd {
         self.sys()
             .write_atomic(&conf, text.as_bytes(), 0o600)
             .map_err(|e| format!("{}: {e}", conf.display()))?;
-        let dconf = self.cfg.run_dir.join("udhcpd.conf");
+        let dconf = self.udhcpd_conf();
         let leases = self.cfg.run_dir.join("udhcpd.leases");
         let d = DhcpParams::hotspot(
             &self.cfg.hotspot_iface,
@@ -453,13 +533,9 @@ impl Netd {
         g.hostapd = Some(pid);
         let dpid = self
             .sys()
-            .spawn(
-                &Cmd::new(self.cfg.bins.udhcpd.display().to_string())
-                    .arg("-f")
-                    .arg(dconf.display().to_string()),
-            )
+            .spawn(&self.udhcpd_cmd())
             .map_err(|e| format!("udhcpd: {e}"))?;
-        g.udhcpd = Some(dpid);
+        g.udhcpd.pid = Some(dpid);
         g.hotspot = HotspotState::Up;
         Ok(())
     }
@@ -467,6 +543,14 @@ impl Netd {
     /// Tries the plans from `from` on. Never leaves an open or half-configured hotspot: on
     /// failure everything is stopped.
     fn bring_up_hotspot(&self, g: &mut Inner, from: usize) {
+        // One interface for both: a forgotten home network still linked ([`Netd::home_clear`])
+        // goes first. Dropped later it would take the hotspot's address with it.
+        if g.home_off.is_some() && self.cfg.home_iface == self.cfg.hotspot_iface {
+            self.leave_home(g);
+            if self.cfg.firewall {
+                self.apply_firewall(g);
+            }
+        }
         let plans = g.plans.clone();
         for (i, plan) in plans.iter().enumerate().skip(from) {
             match self.try_plan(g, *plan) {
@@ -519,8 +603,11 @@ impl Netd {
 
     /// The hotspot with its passphrase (socket command `hotspot`).
     pub fn hotspot(&self) -> Value {
-        let g = self.lock();
-        let mut v = self.public_hotspot(&g);
+        self.full_hotspot(&self.lock())
+    }
+
+    fn full_hotspot(&self, g: &Inner) -> Value {
+        let mut v = self.public_hotspot(g);
         v["passphrase"] = json!(g.st.passphrase);
         v
     }
@@ -533,7 +620,7 @@ impl Netd {
     /// reply can still reach the phone over the old network (API.md §10.4).
     pub fn rotate(&self, apply_in_s: u64, reason: &str) -> Result<Value, ApiError> {
         {
-            let mut g = self.lock();
+            let mut g = self.lock_soon()?;
             let p = Passphrase::new(self.sys()).map_err(|e| ("unavailable", e.to_string()))?;
             let mut st = g.st.clone();
             st.passphrase = p.as_str().to_string();
@@ -551,10 +638,12 @@ impl Netd {
                 "hotspot: passphrase rotated ({reason}), generation {generation}, applied in {apply_in_s} s"
             ));
             self.emit_hotspot(&g, "rotated");
+            if apply_in_s > 0 {
+                // Under the same lock: the next tick may hold it for seconds.
+                return Ok(self.full_hotspot(&g));
+            }
         }
-        if apply_in_s == 0 {
-            self.tick();
-        }
+        self.tick();
         Ok(self.hotspot())
     }
 
@@ -620,16 +709,9 @@ impl Netd {
             "-c",
             &conf.display().to_string(),
         ]);
-        let dh = Cmd::new(self.cfg.bins.udhcpc.display().to_string()).args([
-            "-f",
-            "-i",
-            ifc.as_str(),
-            "-s",
-            &self.cfg.bins.udhcpc_script.display().to_string(),
-        ]);
         g.supplicant = self.sys().spawn(&sup).ok();
         g.supplicant_freq = freq;
-        g.udhcpc = self.sys().spawn(&dh).ok();
+        g.udhcpc.pid = self.sys().spawn(&self.udhcpc_cmd()).ok();
         match freq {
             Some(f) => g.log.push(format!(
                 "home: joining {:?} on {ifc} (only at {f} MHz, the hotspot's channel)",
@@ -644,7 +726,8 @@ impl Netd {
     fn stop_home(&self, g: &mut Inner) {
         g.mdns = None;
         let was = g.supplicant.is_some();
-        for pid in [g.supplicant.take(), g.udhcpc.take()].into_iter().flatten() {
+        let dhcp = std::mem::take(&mut g.udhcpc).pid;
+        for pid in [g.supplicant.take(), dhcp].into_iter().flatten() {
             self.sys().terminate(pid);
         }
         if was {
@@ -726,6 +809,7 @@ impl Netd {
             ));
         }
         g.st = st;
+        g.home_off = None;
         self.stop_home(&mut g);
         Self::reset_follow(&mut g);
         if g.st.mode == Mode::Home || self.concurrent(&g) {
@@ -736,8 +820,10 @@ impl Netd {
         Ok(v)
     }
 
-    pub fn home_clear(&self) -> Result<Value, ApiError> {
-        let mut g = self.lock();
+    /// Forgets the home network (saved at once) and goes back to hotspot mode. The link to it is
+    /// dropped after `apply_in_s`, so the reply can still reach a phone that came over it.
+    pub fn home_clear(&self, apply_in_s: u64) -> Result<Value, ApiError> {
+        let mut g = self.lock_soon()?;
         let mut st = g.st.clone();
         st.home = None;
         if st.mode == Mode::Home {
@@ -749,16 +835,35 @@ impl Netd {
             g.kept_home = before;
             return Err(("unavailable", e.to_string()));
         }
-        let back_to_hotspot = g.st.mode == Mode::Home;
         g.st = st;
-        self.stop_home(&mut g);
-        Self::reset_follow(&mut g);
-        if back_to_hotspot {
-            self.bring_up_hotspot(&mut g, 0);
+        if apply_in_s > 0 {
+            g.home_off = Some(self.sys().now_mono() + apply_in_s);
+            return Ok(self.home_value(&g));
         }
-        let v = self.home_value(&g);
+        self.leave_home(&mut g);
+        self.start_hotspot_after_home(&mut g);
+        Ok(self.home_value(&g))
+    }
+
+    /// The home network was forgotten: drops the link to it.
+    fn leave_home(&self, g: &mut Inner) {
+        g.home_off = None;
+        self.stop_home(g);
+        Self::reset_follow(g);
+        let v = self.home_value(g);
         self.emit(&json!({"v": 1, "event": "home", "home": v}));
-        Ok(v)
+    }
+
+    /// Starts the hotspot that home mode kept down. One that is down because no plan worked
+    /// (`retry_at`) is tried again by [`Netd::tick`].
+    fn start_hotspot_after_home(&self, g: &mut Inner) {
+        if g.st.mode == Mode::Hotspot && g.hotspot == HotspotState::Down && g.retry_at.is_none() {
+            self.bring_up_hotspot(g, 0);
+        }
+        // One interface for both: its rules were the home network's.
+        if self.cfg.firewall && self.cfg.home_iface == self.cfg.hotspot_iface {
+            self.apply_firewall(g);
+        }
     }
 
     /// `hotspot` or `home`. Home stops the hotspot unless the driver runs both.
@@ -1208,6 +1313,10 @@ impl Netd {
     pub fn tick(&self) {
         let mut g = self.lock();
         let now = self.sys().now_mono();
+        let home_off = g.home_off.is_some_and(|t| now >= t);
+        if home_off {
+            self.leave_home(&mut g);
+        }
         if let Some(due) = g.pending
             && now >= due
         {
@@ -1218,6 +1327,9 @@ impl Netd {
                 self.sync_home_freq(&mut g);
             }
             self.emit_hotspot(&g, "applied");
+        }
+        if home_off {
+            self.start_hotspot_after_home(&mut g);
         }
         if g.hotspot == HotspotState::Up
             && let Some(pid) = g.hostapd
@@ -1246,6 +1358,16 @@ impl Netd {
             self.sync_home_freq(&mut g);
         }
         self.follow_home(&mut g, now);
+        {
+            // hostapd and wpa_supplicant know nothing of these: the links stay up without them.
+            let g = &mut *g;
+            if g.hotspot == HotspotState::Up {
+                self.keep("udhcpd", self.udhcpd_cmd(), &mut g.udhcpd, &mut g.log, now);
+            }
+            if g.supplicant.is_some_and(|p| self.sys().alive(p)) {
+                self.keep("udhcpc", self.udhcpc_cmd(), &mut g.udhcpc, &mut g.log, now);
+            }
+        }
         if g.supplicant.is_some() {
             let addr = self.home_addr();
             if addr != g.home_ip {

@@ -49,6 +49,8 @@ const TICK: Duration = Duration::from_secs(2);
 const URGENT_SETTLE: Duration = Duration::from_secs(1);
 /// Secrets are learned again this often.
 const LEARN_EVERY: Duration = Duration::from_secs(60);
+/// The largest file secrets are learned from (netd's are a few KiB).
+const SECRETS_MAX: u64 = 64 << 10;
 
 /// Seconds since boot (CLOCK_BOOTTIME where there is one).
 pub fn uptime() -> f64 {
@@ -979,7 +981,8 @@ impl Writer {
         self.learned = Some(Instant::now());
         let mut red = Redactor::new();
         for f in &self.cfg.secret_files {
-            if let Ok(t) = std::fs::read_to_string(f) {
+            // netd's files: whatever it left there must not block or fill this root process.
+            if let Some(t) = dtt_core::clock::read_small(f, SECRETS_MAX) {
                 red.learn_config(&t);
             }
         }

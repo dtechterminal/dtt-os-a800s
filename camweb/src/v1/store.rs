@@ -114,7 +114,8 @@ impl Store {
 
     /// Factory reset: removes every file camweb keeps here.
     pub fn erase(&self) -> io::Result<()> {
-        for name in [DEVICE_FILE, CLIENTS_FILE, PREFS_FILE, HISTORY_FILE] {
+        // The keys first: a power cut after that leaves a camera to pair again, not old keys.
+        for name in [CLIENTS_FILE, DEVICE_FILE, PREFS_FILE, HISTORY_FILE] {
             match std::fs::remove_file(self.path(name)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -251,7 +252,7 @@ pub struct Prefs {
     /// Browser sessions also on home Wi-Fi (API.md §4.6, Q2).
     #[serde(default)]
     pub web_on_home_wifi: bool,
-    /// Hotspot passphrase (mock mode; `netd` owns it on the camera).
+    /// Hotspot passphrase (mock mode only; `netd` owns it on the camera).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotspot_passphrase: Option<String>,
     /// Home Wi-Fi network, stored for `netd`.

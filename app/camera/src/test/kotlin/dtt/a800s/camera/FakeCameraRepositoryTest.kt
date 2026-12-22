@@ -137,6 +137,23 @@ class FakeCameraRepositoryTest {
     }
 
     @Test
+    fun factoryResetForgetsEveryPhoneAndSaysWhetherThePasswordChanged() = runTest {
+        val cam = camera()
+        cam.pair()
+        val before = cam.passphrase
+        assertEquals(ActionResult(rotated = true, homeCleared = true), cam.action(CameraAction.FACTORY_RESET))
+        assertNotEquals(before, cam.passphrase)
+        assertEquals("unknown_key", assertFailsWith<CameraApiException> { cam.status() }.code)
+        advanceTimeBy(1_100) // one pairing attempt a second
+        cam.openPairingWindow()
+        cam.pair()
+        cam.resetRotates = false
+        val kept = cam.passphrase
+        assertEquals(false, cam.action(CameraAction.FACTORY_RESET).rotated)
+        assertEquals(kept, cam.passphrase)
+    }
+
+    @Test
     fun pairingGivesAPinnableBundleAndUnlocksTheApi() = runTest {
         val cam = camera()
         assertEquals(ErrorCodes.PAIRING_MODE, assertFailsWith<CameraApiException> { cam.status() }.code)

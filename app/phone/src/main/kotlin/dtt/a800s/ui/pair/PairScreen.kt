@@ -235,7 +235,7 @@ private fun Intro(s: PairStep.Intro, fake: FakeCameraRepository?, lanDenied: Boo
     ) {
         Hero(spinning = false)
         CenterTitle("Pair your A800S")
-        CenterText("Turn the camera on. Pairing happens once, over the camera's own Wi-Fi. No account, and nothing leaves the car.", Modifier.padding(bottom = 6.dp))
+        CenterText(s.reset ?: "Turn the camera on. Pairing happens once, over the camera's own Wi-Fi. No account, and nothing leaves the car.", Modifier.padding(bottom = 6.dp))
         BoardGroup {
             BoardRow(
                 "Scan the code on the camera", groupShape(0, 3), subtitle = "Press Pair phone on it to show the code",

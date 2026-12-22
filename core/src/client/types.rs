@@ -564,6 +564,18 @@ pub struct NetworkInfo {
     pub home: Option<HomeWifiInfo>,
 }
 
+/// What `POST /api/v1/actions/{name}` says besides `ok`: only `factory_reset` says anything.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ActionResult {
+    /// The camera's Wi-Fi password changed. `None`: an older camera, which keeps it.
+    #[serde(default)]
+    pub rotated: Option<bool>,
+    /// The saved home network is forgotten.
+    #[serde(default)]
+    pub home_cleared: Option<bool>,
+}
+
 /// `POST /api/v1/network/hotspot/rotate` response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]

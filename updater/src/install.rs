@@ -215,6 +215,17 @@ impl Updater<'_> {
         self.layout.pkg.dir.join(slot.letter()).join("bin")
     }
 
+    /// Removes the service overrides of `slot`; none there is fine.
+    fn clear_overrides(&self, slot: Slot) -> Result<()> {
+        let dir = self.pkg_bin_dir(slot);
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                err(Code::Io, format!("clear {}: {e}", dir.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The binary the supervisor runs for `name` in `slot`: the override if one is
     /// installed, else the image's own.
     pub fn service_binary(&self, name: &str, slot: Slot) -> PathBuf {
@@ -305,8 +316,9 @@ impl Updater<'_> {
         if len > cfg.max_bytes || len > info.size {
             return err(Code::NoSpace, "slot image too large");
         }
-        // Overrides installed for the old content of this slot must not apply to the new image.
-        let _ = std::fs::remove_dir_all(self.pkg_bin_dir(target));
+        // Overrides installed for the old content of this slot must not apply to the new image:
+        // one that cannot be removed stops the install here, before the slot is erased.
+        self.clear_overrides(target)?;
         self.flash.write_image(&part, &mut &content[..], len)?;
         let mut back = Vec::with_capacity(content.len());
         self.flash.read_image(&info, len, &mut back)?;
@@ -403,9 +415,18 @@ impl Updater<'_> {
         if status.in_trial() {
             return Ok(BootReport::Trial(status.running));
         }
-        if let Some(p) = st.pending.clone()
-            && p.slot != status.running.letter()
-        {
+        let Some(p) = st.pending.clone() else {
+            return Ok(BootReport::Normal);
+        };
+        if p.slot != status.running.letter() {
+            if status
+                .trial
+                .is_some_and(|(s, n)| s.letter() == p.slot && n == self.layout.boot.tries)
+            {
+                // Every try is left: U-Boot takes one before it boots the slot, so the camera
+                // has not rebooted since the install (the updater restarted). The trial is on.
+                return Ok(BootReport::Normal);
+            }
             // The trial slot is not running and not confirmed: it failed.
             st.pending = None;
             st.last_error = Some("rolled_back".into());
@@ -418,6 +439,17 @@ impl Updater<'_> {
                 failed_slot: Slot::parse(&p.slot).unwrap_or(status.running.other()),
                 version: p.version,
             });
+        }
+        // The pending slot runs confirmed: the state was not saved after confirm()'s
+        // environment write (a power cut, a full /data). Finish it, if the running image is the
+        // one that was pending: an SD reinstall that kept its PackTime leaves another one here.
+        if p.counter == self.release.counter {
+            let (counter, floor) = (st.counter, st.floor.max(p.min_counter));
+            self.set_confirmed(&mut st, status.running, counter, floor);
+            if let Err(e) = self.state.save(&st) {
+                // The next boot tries again; updates must work meanwhile.
+                eprintln!("dtt-updater: finish the confirm: {}", e.message);
+            }
         }
         Ok(BootReport::Normal)
     }
@@ -441,7 +473,10 @@ impl Updater<'_> {
             st.version.clear();
             st.last_error = None;
             st.services.retain(|_, r| r.slot != Slot::A.letter());
-            let _ = std::fs::remove_dir_all(self.pkg_bin_dir(Slot::A));
+            // Only logged: failing here would also keep a trial from being confirmed.
+            if let Err(e) = self.clear_overrides(Slot::A) {
+                eprintln!("dtt-updater: {}", e.message);
+            }
         }
         st.packtime = packtime;
         self.state.save(st)?;
@@ -460,20 +495,26 @@ impl Updater<'_> {
         // (if /data survived) carries min_counter.
         let pending = st
             .pending
-            .take()
+            .as_ref()
             .filter(|p| p.slot == status.running.letter());
         let counter = self.release.counter.max(st.counter);
-        let new_floor = floor.max(pending.as_ref().map(|p| p.min_counter).unwrap_or(0));
+        let new_floor = floor.max(pending.map_or(0, |p| p.min_counter));
         self.env
             .apply(&slots::confirm_changes(status.running, counter, new_floor))?;
-        st.counter = counter;
-        st.floor = new_floor;
+        self.set_confirmed(&mut st, status.running, counter, new_floor);
+        self.state.save(&st)?;
+        Ok(true)
+    }
+
+    /// The state once the running image, in `slot`, is the confirmed one.
+    fn set_confirmed(&self, st: &mut State, slot: Slot, counter: u64, floor: u64) {
+        st.pending = None;
+        st.counter = counter.max(self.release.counter);
+        st.floor = floor;
         st.version = self.release.version.clone();
         st.last_error = None;
         // Overrides recorded for the other slot no longer run.
-        st.services.retain(|_, r| r.slot == status.running.letter());
-        self.state.save(&st)?;
-        Ok(true)
+        st.services.retain(|_, r| r.slot == slot.letter());
     }
 
     /// First switch from the stock `bootcmd` to ours. Slot A is the running image;

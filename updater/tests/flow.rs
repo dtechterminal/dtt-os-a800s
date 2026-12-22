@@ -336,6 +336,66 @@ fn unbootable_slot_falls_back_in_the_same_power_cycle() {
     );
 }
 
+/// The updater starts again before the reboot (`--no-reboot`, or camweb asks for the status):
+/// U-Boot has used no try yet, so the trial stays armed.
+#[test]
+fn a_boot_check_before_the_reboot_keeps_the_trial() {
+    let key = test_key(1);
+    let mut cam = armed_cam("same-boot", &key, &image(1, 300_000));
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[slot_part(image(2, 200_000))]);
+    inst(&mut cam, &key, &m, &p).unwrap();
+    let writes = cam.env.writes;
+    for _ in 0..2 {
+        assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+    }
+    assert_eq!(cam.env_vars()["dtt_try"], "b3");
+    assert_eq!(cam.env.writes, writes);
+    let st = cam.state.load().unwrap();
+    assert!(st.pending.is_some() && cam.state.marker().exists());
+    assert_eq!(st.last_error, None);
+    // The reboot then tries B.
+    let booted = UBoot::power_on(&mut cam.env, &|_| true).unwrap();
+    assert_eq!(booted.initrd_source, B_SRC);
+}
+
+/// Power goes after confirm()'s environment write, before state.json: the next boot check
+/// finishes the confirm.
+#[test]
+fn a_confirm_cut_before_the_state_is_finished_at_the_next_boot() {
+    let key = test_key(1);
+    let mut cam = armed_cam("cut-confirm", &key, &image(1, 300_000));
+    let (m, p) = manifest_for(&key, "1.1.0", 12, 11, &[slot_part(image(2, 200_000))]);
+    inst(&mut cam, &key, &m, &p).unwrap();
+    let installed = cam.state.load().unwrap();
+    UBoot::power_on(&mut cam.env, &|_| true).unwrap();
+    cam.cmdline = "dtt.slot=b".into();
+    cam.release.version = "1.1.0".into();
+    cam.release.counter = 12;
+    assert!(cam.updater().confirm().unwrap());
+    let confirmed = cam.state.load().unwrap();
+    cam.state.save(&installed).unwrap(); // what the cut leaves
+    let writes = cam.env.writes;
+
+    // An image with another counter in that slot is not the one that was pending.
+    cam.release.counter = 10;
+    assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+    assert_eq!(cam.state.load().unwrap(), installed);
+    cam.release.counter = 12;
+
+    assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+    let st = cam.state.load().unwrap();
+    assert_eq!(st, confirmed);
+    assert_eq!(
+        (st.version.as_str(), st.counter, st.floor),
+        ("1.1.0", 12, 11)
+    );
+    assert!(st.pending.is_none() && !cam.state.marker().exists());
+    assert_eq!(
+        cam.env.writes, writes,
+        "the environment was written already"
+    );
+}
+
 #[test]
 fn anti_rollback() {
     let key = test_key(1);
@@ -706,6 +766,44 @@ fn sd_install_drops_the_pending_install_and_slot_a_overrides() {
     assert!(booted.bootargs.contains("dtt.slot=b"));
 }
 
+/// Overrides the updater cannot remove (a file in place of the directory stands in for a
+/// root-owned /pkg, which a test run as root could clear): a slot install stops before the
+/// erase, but an SD install seen at boot is still recorded.
+#[test]
+fn overrides_that_cannot_be_cleared_stop_an_install_before_the_erase() {
+    let key = test_key(1);
+    let mut cam = armed_cam("pkg-stuck", &key, &image(1, 300_000));
+    for s in ["a", "b"] {
+        std::fs::create_dir_all(cam.dir.join("pkg").join(s)).unwrap();
+        std::fs::write(cam.dir.join("pkg").join(s).join("bin"), "x").unwrap();
+    }
+    // Records the PackTime first, so the next one counts as an SD install.
+    cam.updater().boot_check().unwrap();
+    let (m, p) = manifest_for(&key, "1.1.0", 11, 0, &[slot_part(image(2, 200_000))]);
+    let e = inst(&mut cam, &key, &m, &p).unwrap_err();
+    assert_eq!(e.code, Code::Io, "{}", e.message);
+    assert!(e.message.contains("pkg/b/bin"), "{}", e.message);
+    assert!(cam.flash.writes.is_empty(), "nothing erased");
+    assert_eq!(cam.env.writes, 0);
+    assert!(cam.state.load().unwrap().pending.is_none());
+
+    sd_install(&mut cam, &image(3, 280_000), "20261220090000");
+    assert_eq!(
+        cam.updater().boot_check().unwrap(),
+        BootReport::SdInstall { armed: true }
+    );
+    assert_eq!(cam.updater().boot_check().unwrap(), BootReport::Normal);
+
+    // The image gives /pkg to the updater, which is not root.
+    let rcs = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../os/board/a800s/rootfs_overlay/etc/init.d/rcS"
+    );
+    let rcs = std::fs::read_to_string(rcs).unwrap();
+    let own = rcs.find("chown -Rh updater:updater /pkg").unwrap();
+    assert!(own > rcs.find("mount -o bind /run/dtt-vol/pkg /pkg").unwrap());
+}
+
 /// A state written before `packtime` existed is only stamped, never reset.
 #[test]
 fn first_boot_check_only_records_packtime() {
@@ -761,6 +859,19 @@ fn arm_on_an_armed_camera_checks_and_writes_only_differences() {
         (cam.env.writes, cam.env_vars()["dtt_args"].clone()),
         (1, want)
     );
+    // The media heap an SD image made smaller (fwpack `--mma-heap`) is only in `dtt_args`:
+    // arm keeps it, and gives slot A's command line the same.
+    let mut env = cam.env_vars();
+    let small = |v: &str| v.replace("sz=0x17E9C000", "sz=0x10000000");
+    for k in ["dtt_args", "dtt_a_bootargs"] {
+        let v = small(&env[k]);
+        assert_ne!(v, env[k], "{k}");
+        env.insert(k.into(), v);
+    }
+    cam.env.write_vars(&env).unwrap();
+    cam.env.writes = 0;
+    assert_eq!(arm(&mut cam, &new_a).unwrap(), Vec::<String>::new());
+    assert_eq!((cam.env.writes, cam.env_vars()), (0, env));
     // A trial pending, or running slot B: refused, nothing written.
     let mut env = cam.env_vars();
     env.insert("dtt_try".into(), "b3".into());
@@ -770,4 +881,30 @@ fn arm_on_an_armed_camera_checks_and_writes_only_differences() {
     cam.cmdline = "dtt.slot=b".into();
     assert_eq!(arm(&mut cam, &new_a).unwrap_err().code, Code::NotArmed);
     assert_eq!(cam.env.writes, 0);
+}
+
+/// The image's layout accepts packages from the tmpfs rcS makes for camweb (the card is
+/// root's), and it is big enough for the largest slot image plus the 1 MiB camweb keeps free.
+#[test]
+fn packages_are_staged_in_a_tmpfs_of_their_own() {
+    let os = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../os/board/a800s/rootfs_overlay/etc"
+    );
+    let text = std::fs::read_to_string(format!("{os}/dtt/layout.toml")).unwrap();
+    let l = dtt_updater::layout::Layout::parse(&text).unwrap();
+    for d in ["/run/dtt-update", "/data/update", "/mnt/mmc/.dtt-update"] {
+        assert!(l.paths.staging.iter().any(|p| p.as_os_str() == d), "{d}");
+    }
+    let rcs = std::fs::read_to_string(format!("{os}/init.d/rcS")).unwrap();
+    let mount = rcs
+        .lines()
+        .find(|l| l.contains("mount -t tmpfs") && l.contains(" /run/dtt-update"))
+        .expect("tmpfs for packages");
+    assert!(
+        mount.contains("mode=2750,nosuid,nodev,noexec,size=12m"),
+        "{mount}"
+    );
+    assert!(l.slot.a.max_bytes.max(l.slot.b.max_bytes) + (1 << 20) <= 12 << 20);
+    assert!(rcs.contains("chown camweb:dtt-update /run/dtt-update"));
 }

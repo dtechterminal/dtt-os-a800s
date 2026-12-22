@@ -179,6 +179,46 @@ class CoreMappingTest {
         assertEquals(7L, e.historyId)
     }
 
+    /** The camera's answers are not authenticated: a name must not become a path on the phone. */
+    @Test
+    fun fileNamesThatAreNotPlainNamesAreDropped() {
+        fun file(name: String, camera: String = "front") = FileEntry(camera, name, "Event/Front/x.mp4", 1u, null, "video", false, true, null)
+        fun clip(id: String, vararg files: FileEntry) =
+            ClipEntry(id, "Event", "EV", "2026-12-17T10:16:42", 201u, 60.0, true, "gsensor", true, files.toList())
+        val good = "EV20261217-101642-000201F.mp4"
+        val page = CoreMapping.page(
+            FilesPage(
+                listOf(
+                    clip("Event/a", file("../../../data/data/dtt.a800s/no_backup/pairing.bin"), file(good, "rear")),
+                    clip("Event/b", file("../x.mp4")),
+                    clip("Event/c", file(good)),
+                ),
+                null, null,
+            ),
+        )
+        assertEquals(listOf("Event/a", "Event/c"), page.items.map { it.id }, "a clip without a usable file is left out")
+        assertEquals(listOf(good), page.items.first().files.map { it.name })
+        for (bad in listOf("", ".", "..", ".hidden", "a/b", "a\\b", "a\u0000b", "a\nb")) assertFalse(CoreMapping.plainName(bad), bad)
+        assertTrue(CoreMapping.plainName(good))
+    }
+
+    /** recorderd's schema: number options go back as numbers, strings of digits stay strings. */
+    @Test
+    fun numberOptionsArePatchedAsNumbers() {
+        val doc = CoreMapping.settings(
+            """{"schema":[{"id":"clip_length_s","type":"enum","options":[{"value":60,"label":"1 minute"},{"value":120,"label":"2 minutes"}],"apply":"live"},
+               {"id":"anti_flicker","type":"enum","options":[{"value":"off"},{"value":"50"},{"value":"60"}],"apply":"live"},
+               {"id":"name","type":"string","apply":"live"}],
+               "values":{"clip_length_s":60,"anti_flicker":"60","name":"7"}}""",
+        )
+        assertEquals("60", doc.values["clip_length_s"])
+        assertEquals("60", doc.schema.first().options.first().value, "the row finds its chosen option")
+        assertEquals(
+            """{"clip_length_s":120,"anti_flicker":"50","name":"7"}""",
+            CoreMapping.settingsPatch(linkedMapOf("clip_length_s" to "120", "anti_flicker" to "50", "name" to "7"), doc.schema),
+        )
+    }
+
     @Test
     fun settingsAreSchemaDriven() {
         val doc = CoreMapping.settings(

@@ -28,30 +28,32 @@
 //!                   [--seconds N] [--out DIR] [--lib DIR]           (feature `sigmastar`)
 //! recorderd ab-crops [--in DIR] [--frame N] [--width W] [--height H]   (on the Mac)
 //! ```
+//!
+//! `sim`, `live-probe`, `mi-probe`, `rear-probe`, `hw-test`, `ab-test` and `ab-crops` are bench
+//! tools: they exist only with the feature `lab`, which is on by default. os/build.sh leaves
+//! it out of the recorderd in every image without lab access (about 104 KB compressed).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Instant;
-
-use recorderd::hal::PmuEvent;
-use recorderd::ipc::{Ctx, Server, StillCache};
-use recorderd::runner::{SimOptions, queue, run_merged};
-use recorderd::simulation::{SimAudio, SimSpec, build};
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: recorderd run|sim|recover|verify-log [options]\n\
+        "usage: recorderd run|recover|verify-log|call [options]\n\
          run         record on the camera (needs the SigmaStar backend)\n\
+         recover     run the boot-time recovery on a card: --sd DIR\n\
+         verify-log  check the activity log: --data DIR\n\
+         call        one framed socket request, response JSON to stdout, a binary body to\n\
+                     --out FILE: --socket PATH '{{\"op\":\"status\"}}' [--out FILE]"
+    );
+    #[cfg(feature = "lab")]
+    eprintln!(
+        "bench tools (feature `lab`):\n\
          sim         simulate the camera with ffmpeg-made media: --sd DIR --data DIR [--media DIR]\n\
                      [--seconds N] [--speed X] [--socket PATH] [--powerd PATH]\n\
                      [--audio aac|pcm|none]\n\
                      [--capacity-mb N] [--impact SECONDS:G]... [--power-loss SECONDS]\n\
                      [--start-utc now|EPOCH_S] (default 2026-12-18 09:00:00 UTC)\n\
                      [--writeback paced|kernel]\n\
-         recover     run the boot-time recovery on a card: --sd DIR\n\
-         verify-log  check the activity log: --data DIR\n\
-         call        one framed socket request, response JSON to stdout, a binary body to\n\
-                     --out FILE: --socket PATH '{{\"op\":\"status\"}}' [--out FILE]\n\
          live-probe  watch one live stream like a viewer and report its smoothness as JSON\n\
                      (arrival gaps: quantiles, and how many are over 2 and 3 frame periods):\n\
                      [--socket PATH] [--camera front|rear] [--seconds N] [--gap-ms N]\n\
@@ -79,6 +81,7 @@ impl Args {
             .and_then(|i| self.0.get(i + 1))
             .cloned()
     }
+    #[cfg(feature = "lab")]
     fn values(&self, flag: &str) -> Vec<String> {
         self.0
             .windows(2)
@@ -91,6 +94,7 @@ impl Args {
     /// paced by the card writer"). `None` without the option (`sim` then paces, `run` leaves
     /// it to the kernel: [`recorderd::writer::Writeback::for_run`]); any other value is an
     /// error, so a comparison run cannot record with a setting it did not ask for.
+    #[cfg(any(test, feature = "sigmastar", feature = "lab"))]
     fn writeback(&self) -> std::io::Result<Option<recorderd::writer::Writeback>> {
         let bad = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
         let Some(v) = self.value("--writeback") else {
@@ -106,8 +110,8 @@ impl Args {
     }
 
     /// `--venc-read cached|direct|verify`: how the feeds copy out of the encoders' rings
-    /// (README "Cached ring read"). `None` without the option (`run` then reads the direct
-    /// way: [`recorderd::hal::RingRead::for_run`]); any other value is an error, so a
+    /// (README "Cached ring read"). `None` without the option (`run` then reads
+    /// cached: [`recorderd::hal::RingRead::for_run`]); any other value is an error, so a
     /// comparison run cannot record with a read it did not ask for.
     #[cfg(any(test, feature = "sigmastar"))]
     fn venc_read(&self) -> std::io::Result<Option<recorderd::hal::RingRead>> {
@@ -153,10 +157,13 @@ fn main() -> ExitCode {
     // reach into the running media stack (README "Client subcommands"). Every other
     // subcommand (`call`, `verify-log`, `recover`, usage) fails rather than load them.
     #[cfg(feature = "sigmastar")]
-    if matches!(
-        cmd.as_str(),
-        "run" | "mi-probe" | "rear-probe" | "hw-test" | "ab-test"
-    ) {
+    if cmd == "run"
+        || cfg!(feature = "lab")
+            && matches!(
+                cmd.as_str(),
+                "mi-probe" | "rear-probe" | "hw-test" | "ab-test"
+            )
+    {
         recorderd::hal::sigmastar::dl::allow_mi_libraries();
     }
     let res = match cmd.as_str() {
@@ -167,8 +174,9 @@ fn main() -> ExitCode {
             std::io::ErrorKind::Unsupported,
             "this build has no camera backend: build with `--features sigmastar` (README, \"SigmaStar integration\"); use `recorderd sim`",
         )),
+        #[cfg(feature = "lab")]
         "sim" => sim(&a),
-        #[cfg(feature = "sigmastar")]
+        #[cfg(all(feature = "sigmastar", feature = "lab"))]
         "mi-probe" => {
             let lib = a
                 .value("--lib")
@@ -179,7 +187,7 @@ fn main() -> ExitCode {
             )
             .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
         }
-        #[cfg(feature = "sigmastar")]
+        #[cfg(all(feature = "sigmastar", feature = "lab"))]
         "rear-probe" => {
             use recorderd::hal::sigmastar::{dl, rearprobe};
             let lib = a
@@ -207,6 +215,7 @@ fn main() -> ExitCode {
                 )
             })
         }
+        #[cfg(feature = "lab")]
         "ab-crops" => {
             let dir = PathBuf::from(a.value("--in").unwrap_or_else(|| ".".into()));
             let num = |f: &str, d: u32| a.value(f).and_then(|s| s.parse().ok()).unwrap_or(d);
@@ -218,7 +227,7 @@ fn main() -> ExitCode {
             )
             .map(|r| println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()))
         }
-        #[cfg(feature = "sigmastar")]
+        #[cfg(all(feature = "sigmastar", feature = "lab"))]
         "ab-test" => {
             use recorderd::hal::sigmastar::ab;
             let list = a
@@ -260,7 +269,7 @@ fn main() -> ExitCode {
                 Err(e) => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)),
             }
         }
-        #[cfg(feature = "sigmastar")]
+        #[cfg(all(feature = "sigmastar", feature = "lab"))]
         "hw-test" => {
             let mut cfg = recorderd::hal::sigmastar::BackendConfig::default();
             if let Some(l) = a.value("--lib") {
@@ -312,6 +321,7 @@ fn main() -> ExitCode {
             None => return usage(),
         },
         "call" => call(&a),
+        #[cfg(feature = "lab")]
         "live-probe" => live_probe(&a),
         "verify-log" => match a.value("--data") {
             Some(d) => {
@@ -398,6 +408,7 @@ fn call(a: &Args) -> std::io::Result<()> {
 /// frame periods. The intervals are counted in 0.1 ms steps up to 1 s (40 kB, however long
 /// the run): a quantile is its step's upper edge. It reads recorderd's socket on the camera:
 /// what the hub delivers, not what the Wi-Fi link then does with it.
+#[cfg(feature = "lab")]
 fn live_probe(a: &Args) -> std::io::Result<()> {
     use recorderd::ipc::{K_REQUEST, K_RESPONSE, read_frame, write_frame};
     use std::time::{Duration, Instant};
@@ -549,7 +560,13 @@ fn live_probe(a: &Args) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "lab")]
 fn sim(a: &Args) -> std::io::Result<()> {
+    use recorderd::hal::PmuEvent;
+    use recorderd::ipc::{Ctx, Server, StillCache};
+    use recorderd::runner::{SimOptions, queue, run_merged};
+    use recorderd::simulation::{SimAudio, SimSpec, build};
+    use std::time::Instant;
     let (Some(sd), Some(data)) = (a.value("--sd"), a.value("--data")) else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -774,8 +791,7 @@ mod camera {
             writer_bytes >> 20
         );
         // How the feeds copy out of the encoders' rings (README "Cached ring read"). Read
-        // before the bring-up too. Without the option the direct read, as before the
-        // option existed: the cached read is asked for until it has passed on the camera.
+        // before the bring-up too. Without the option the cached read.
         let asked_read = a.venc_read()?;
         let venc_read = recorderd::hal::RingRead::for_run(asked_read);
         eprintln!(
@@ -990,11 +1006,13 @@ mod camera {
                     gps_socket.display()
                 );
             }
+            // 2 Hz is enough for the stamp, the drive log and the clock; Performance mode holds
+            // its own 10 Hz lease while it is in use, and every client then gets 10 Hz.
             let hz = a
                 .value("--gps-hz")
                 .and_then(|s| s.parse().ok())
                 .filter(|h| [2, 5, 10].contains(h))
-                .unwrap_or(10);
+                .unwrap_or(2);
             Some(Box::new(devices::GpsSocket::new(
                 &gps_socket,
                 hz,
@@ -1252,7 +1270,7 @@ mod tests {
         use recorderd::hal::RingRead;
         let none = args(&["run", "--sd", "/mnt/mmc"]);
         assert_eq!(none.venc_read().unwrap(), None);
-        assert_eq!(RingRead::for_run(None), RingRead::Direct);
+        assert_eq!(RingRead::for_run(None), RingRead::Cached);
         for (value, read) in [
             ("cached", RingRead::Cached),
             ("direct", RingRead::Direct),

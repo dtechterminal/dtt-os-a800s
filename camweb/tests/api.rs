@@ -948,3 +948,114 @@ fn pairing_attempt_limits() {
     camweb::v1::pairing::close_pairing(v1);
     assert_eq!(v1.lock().clients.len(), 8);
 }
+
+/// `/data` cannot be written when a phone is revoked: the key is refused at once, the answer
+/// says that it was not saved, and a later flush saves it.
+#[test]
+fn a_revocation_that_was_not_saved_says_so_and_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let v1 = &ts.state.v1;
+    let (a, b, c) = (ts.pair("a"), ts.pair("b"), ts.pair("c"));
+    let data = v1.store.dir().to_path_buf();
+    let mode = |m: u32| {
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(m)).expect("chmod");
+    };
+    let on_disk = || std::fs::read_to_string(data.join("clients.json")).expect("clients.json");
+    mode(0o500);
+    if std::fs::write(data.join("probe"), b"").is_ok() {
+        mode(0o700);
+        eprintln!("running as root: skipping");
+        return;
+    }
+    let revoke = |kid: &str| {
+        a.client
+            .call_json("DELETE", &["clients", kid], &[], None)
+            .expect("revoke")
+    };
+    assert_eq!(revoke(&b.kid), json!({"ok": true, "saved": false}));
+    let e = b.client.status().expect_err("revoked");
+    assert_eq!(api_err(&e), (401, "unknown_key"));
+    assert!(on_disk().contains(&b.kid), "the file still has it");
+    assert_eq!(
+        camweb::ctl::command(v1, &format!("revoke {}", c.kid)),
+        json!({"ok": true, "saved": false})
+    );
+    // The periodic flush keeps trying.
+    assert!(!v1.flush_last_seen());
+    mode(0o700);
+    assert!(v1.flush_last_seen());
+    assert!(!on_disk().contains(&b.kid) && !on_disk().contains(&c.kid));
+    // Saved: nothing more to say.
+    assert_eq!(
+        camweb::ctl::command(v1, "forget-all"),
+        json!({"ok": true, "revoked": 1, "rotated": true})
+    );
+    assert!(!on_disk().contains(&a.kid));
+}
+
+/// Requests of other clients want the table written again all the time; that says nothing about
+/// a revocation that is on flash.
+#[test]
+fn a_saved_revocation_is_not_called_unsaved_because_of_other_clients() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let v1 = &ts.state.v1;
+    let a = ts.pair("a");
+    let gone: Vec<_> = (0..4).map(|i| ts.pair(&format!("b{i}")).kid).collect();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                {
+                    let mut g = v1.lock();
+                    for c in &mut g.clients {
+                        c.last_seen_at = 0;
+                    }
+                    v1.touch(&mut g, &a.kid);
+                }
+                std::thread::sleep(Duration::from_micros(50));
+            }
+        });
+        let said: Vec<_> = gone
+            .iter()
+            .map(|kid| camweb::ctl::command(v1, &format!("revoke {kid}")))
+            .collect();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(said, vec![json!({"ok": true}); 4]);
+    });
+}
+
+/// A device on the home network can reach the hotspot's address through the camera's home
+/// address; it is not on the hotspot for that.
+#[test]
+fn the_hotspot_address_alone_is_not_the_hotspot() {
+    if !need_ffmpeg() {
+        return;
+    }
+    let ts = test_server();
+    let on = |local: &str, peer: &str| {
+        ts.state.v1.on_hotspot(Some(&camweb::v1::ConnInfo {
+            local: local.parse().expect("local"),
+            peer: peer.parse().expect("peer"),
+        }))
+    };
+    assert!(on("192.168.1.1:8080", "192.168.1.20:40000"));
+    // As the dual-stack listener reports IPv4 connections.
+    assert!(on(
+        "[::ffff:192.168.1.1]:8080",
+        "[::ffff:192.168.1.20]:40000"
+    ));
+    assert!(!on("192.168.1.1:8080", "192.168.0.20:40000"));
+    assert!(!on("192.168.0.50:8080", "192.168.0.20:40000"));
+    assert!(!on("192.168.1.1:8080", "[fe80::1]:40000"));
+    assert!(
+        on("127.0.0.1:8080", "127.0.0.1:40000"),
+        "tests and mock mode"
+    );
+}

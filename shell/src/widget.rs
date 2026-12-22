@@ -166,7 +166,8 @@ pub struct Compositor {
     pub stats: Stats,
 }
 
-fn merge(mut rects: Vec<Rect>) -> Vec<Rect> {
+/// Joins rectangles that overlap or nearly touch, where that does not add much area.
+pub(crate) fn merge(mut rects: Vec<Rect>) -> Vec<Rect> {
     rects.retain(|r| !r.is_empty());
     let mut changed = true;
     while changed {

@@ -33,7 +33,7 @@ use recorderd::hal::sim::{
 use recorderd::hal::{AudioSource, CardStep, StreamId, VideoSource};
 use recorderd::mp4::parse::{Layout, scan_bytes};
 use recorderd::mp4::write::HevcEntry;
-use recorderd::recovery::{FileOutcome, recover_file};
+use recorderd::recovery::{FileOutcome, recover_file, recover_tail};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Audio {
@@ -178,9 +178,19 @@ fn cut_and_recover(
     if let Some(t) = tail {
         b.extend_from_slice(t);
     }
+    // The start-up pass, which reads the media of the last fragments only, finds the same.
+    std::fs::write(&p, &b).unwrap();
+    let (tail_out, layout) = recover_tail(&p).unwrap();
+    let tail_after = std::fs::read(&p).ok();
     std::fs::write(&p, &b).unwrap();
     let out = recover_file(&p).unwrap();
     let after = std::fs::read(&p).ok();
+    assert_eq!(out, tail_out, "cut at {off}");
+    assert!(after == tail_after, "cut at {off}");
+    assert_eq!(
+        layout.map(|l| l.valid_len),
+        after.as_ref().map(|a| a.len() as u64)
+    );
     let _ = std::fs::remove_file(&p);
     (out, after)
 }
@@ -570,9 +580,7 @@ fn cut_at_every_step(
     drop(engine); // power cut: the clip is still open
     *env.storage.on_step.lock().unwrap() = None;
     let model = std::mem::take(&mut *model.lock().unwrap());
-    let key = recorderd::identity::load_or_create(&data)
-        .unwrap()
-        .device_key;
+    let key = recorderd::identity::load_or_create(&data).device_key;
 
     let media = sd.join(format!("Event/{}", camera_folder(name))).join(name);
     let full = std::fs::read(&media).unwrap();

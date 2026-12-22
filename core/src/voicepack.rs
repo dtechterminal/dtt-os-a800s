@@ -209,6 +209,8 @@ pub fn check_clip(wav: &[u8]) -> Result<u32, String> {
         match id {
             b"fmt " => fmt = Some(body),
             b"fact" => fact = Some(body),
+            // One only: what is checked here has to be what decode_clip plays.
+            b"data" if data.is_some() => return Err("more than one data chunk".into()),
             b"data" => data = Some(body),
             _ => {}
         }
@@ -447,7 +449,8 @@ pub fn decode_clip(wav: &[u8]) -> Result<Vec<i16>, String> {
             break;
         }
         let mut pred = i16::from_le_bytes([block[0], block[1]]) as i32;
-        let mut index = block[2] as i32;
+        // Checked above; clamped as the players run where a panic ends the recorder.
+        let mut index = (block[2] as i32).min(88);
         out.push(pred as i16);
         for b in &block[4..] {
             for nib in [b & 0x0f, b >> 4] {
@@ -522,6 +525,29 @@ pub(crate) mod tests {
         let pcm = decode_clip(&test_clip(700)).unwrap();
         assert_eq!(pcm.len(), 700);
         assert!(decode_clip(b"RIFF....WAVE").is_err());
+    }
+
+    /// A clip with a second data chunk: only one of them would be checked, and the other played.
+    /// Its step index of 200 is outside the decoder's table.
+    #[test]
+    fn a_second_data_chunk_is_refused() {
+        let good = test_clip(400);
+        let at = good.windows(4).position(|w| w == b"data").unwrap();
+        let mut bad_chunk = good[at..].to_vec();
+        bad_chunk[8 + 2] = 200;
+        for (first, second) in [(&bad_chunk[..], &good[at..]), (&good[at..], &bad_chunk[..])] {
+            let clip = [&good[..at], first, second].concat();
+            assert_eq!(
+                check_clip(&clip),
+                Err("more than one data chunk".to_string())
+            );
+            assert!(decode_clip(&clip).is_err());
+            let clips = [("sc_one".to_string(), clip)];
+            assert!(matches!(
+                build_with("en", "T", "t", &clips, &["sc_one"]),
+                Err(PackError::BadClip { .. })
+            ));
+        }
     }
 
     #[test]

@@ -639,19 +639,34 @@ async function loadSettings() {
 }
 
 function settingRow(s, value) {
-  const sel = h('select', { 'aria-label': s.label });
-  const options = s.options || [];
-  const known = options.some(o => o.value === value);
-  if (!known) sel.append(h('option', { value: value === undefined ? '' : value, text: value === undefined ? '—' : 'Current: ' + value, disabled: true }));
-  for (const o of options) sel.append(h('option', { value: o.value, text: o.label }));
-  sel.value = value === undefined ? '' : value;
+  // The DOM only knows strings; the camera takes a value back as it gave it: true, 60, "mid".
+  // So a list goes by the option's index, and a number is converted.
+  const options = s.type === 'bool' ? [{ value: true, label: 'On' }, { value: false, label: 'Off' }] : (s.options || []);
+  let sel, read;
+  if (s.type === 'int') {
+    sel = h('input', { type: 'number', min: s.min, max: s.max, step: 1, required: true, 'aria-label': s.label });
+    sel.value = value === undefined ? '' : value;
+    read = () => Number(sel.value);
+  } else {
+    sel = h('select', { 'aria-label': s.label });
+    const at = options.findIndex(o => o.value === value);
+    if (at < 0) sel.append(h('option', { value: '', text: value === undefined ? '—' : 'Current: ' + value, disabled: true }));
+    options.forEach((o, i) => sel.append(h('option', { value: String(i), text: o.label })));
+    sel.value = at < 0 ? '' : String(at);
+    read = () => options[sel.value].value;
+  }
   let prev = sel.value;
   sel.addEventListener('change', async () => {
+    if (!sel.checkValidity()) {
+      sel.value = prev;
+      toast(`${s.label}: ${s.min} to ${s.max}`, true);
+      return;
+    }
     const row = sel.closest('.set-row');
     row.classList.add('saving');
     sel.disabled = true;
     try {
-      const r = await api('settings', { method: 'PATCH', body: { values: { [s.id]: sel.value } } });
+      const r = await api('settings', { method: 'PATCH', body: { values: { [s.id]: read() } } });
       prev = sel.value;
       const when = r && r.applied && r.applied[s.id];
       toast(s.label + (when === 'restart' ? ' saved. It applies after a restart.' : ' saved'));
@@ -731,8 +746,13 @@ $('#dev-reboot').addEventListener('click', async () => {
   catch (e) { toast(e.message, true); }
 });
 $('#dev-reset').addEventListener('click', async () => {
-  if (!confirmTwice('Reset the camera to factory defaults? Every phone and browser must pair or sign in again.')) return;
-  try { await action('factory_reset', { confirm: 'factory_reset' }); toast('Factory reset requested'); }
+  if (!confirmTwice('Reset the camera to factory defaults? The Wi-Fi password changes, so every phone and browser must pair or sign in again.')) return;
+  try {
+    const r = await action('factory_reset', { confirm: 'factory_reset' });
+    window.alert(r.rotated
+      ? 'The camera was reset and its Wi-Fi password changed. Pair again on the camera: Phone, then Pair.'
+      : 'The camera was reset, but its Wi-Fi password did not change. To change it, choose Forget all on the camera: Phone, More, Phones, All.');
+  }
   catch (e) { toast(e.message, true); }
 });
 

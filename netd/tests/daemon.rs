@@ -187,6 +187,73 @@ fn a_crashing_hostapd_is_restarted_then_the_next_channel_is_used() {
     assert_eq!(n.status()["hotspot"]["channel"], 40);
 }
 
+/// udhcpd dying leaves the hotspot up and phones without an address: it is started again at
+/// once, then ever less often while it keeps dying, and logged once.
+#[test]
+fn a_dead_udhcpd_is_started_again() {
+    let sys = camera(false);
+    let n = netd(&sys, Config::default());
+    n.start();
+    n.take_log();
+    let tick = |secs: u64| {
+        for _ in 0..secs {
+            sys.advance(1);
+            n.tick();
+        }
+    };
+    tick(5);
+    assert!(n.take_log().is_empty(), "nothing to do while it runs");
+    sys.clear_log();
+    sys.crash("/usr/sbin/udhcpd");
+    tick(1);
+    assert_eq!(running(&sys, "/usr/sbin/udhcpd"), 1);
+    assert_eq!(running(&sys, "/usr/sbin/hostapd"), 1);
+    assert!(
+        cmds(&sys, "spawn: /usr/sbin/hostapd").is_empty(),
+        "hostapd is left alone"
+    );
+    assert_eq!(n.status()["hotspot"]["state"], "up");
+    tick(20);
+    assert_eq!(
+        n.take_log(),
+        ["udhcpd: died; starting it again", "udhcpd: running again"]
+    );
+    // It exits at once every time: after 0, 5, 10, 20, 40, 60, 60 s.
+    sys.on("/usr/sbin/udhcpd -f", |_| CmdOutput::failure(1, "no"));
+    sys.clear_log();
+    sys.crash("/usr/sbin/udhcpd");
+    tick(200);
+    assert_eq!(cmds(&sys, "spawn: /usr/sbin/udhcpd").len(), 7);
+    assert_eq!(n.take_log(), ["udhcpd: died; starting it again"]);
+    sys.on_ok("/usr/sbin/udhcpd -f", "");
+    tick(125);
+    assert_eq!(running(&sys, "/usr/sbin/udhcpd"), 1);
+    assert_eq!(n.take_log(), ["udhcpd: running again"]);
+}
+
+#[test]
+fn a_dead_udhcpc_is_started_again_while_the_supplicant_runs() {
+    let sys = camera(true);
+    sys.on_ok("/usr/sbin/iw dev wlan0 interface add", "");
+    let n = netd(&sys, Config::default());
+    n.start();
+    sys.advance(1);
+    n.tick();
+    assert_eq!(running(&sys, "/sbin/udhcpc"), 0, "no home network");
+    n.home_set("Home", "correct horse battery", true).unwrap();
+    assert_eq!(running(&sys, "/sbin/udhcpc -f -i wlan1"), 1);
+    sys.crash("/sbin/udhcpc");
+    sys.advance(1);
+    n.tick();
+    assert_eq!(running(&sys, "/sbin/udhcpc -f -i wlan1"), 1);
+    // Nothing for it to do without wpa_supplicant.
+    sys.crash("/sbin/udhcpc");
+    sys.crash("/usr/sbin/wpa_supplicant");
+    sys.advance(10);
+    n.tick();
+    assert_eq!(running(&sys, "/sbin/udhcpc"), 0);
+}
+
 #[test]
 fn rotation_is_saved_first_and_applied_later() {
     let sys = camera(false);
@@ -257,6 +324,189 @@ fn rotation_that_cannot_be_saved_changes_nothing() {
     assert_eq!(e.0, "unavailable");
     assert_eq!(n.hotspot()["passphrase"], before["passphrase"]);
     assert_eq!(n.hotspot()["generation"], 1);
+}
+
+/// A factory reset (`rotate`, then `home_clear`, both applied later) while netd is on a home
+/// network with one interface: the client came over that network, so it stays up until the
+/// answer is out; then the hotspot comes back, with the new passphrase, once. A power cut
+/// before that starts the hotspot with the new passphrase and no home network.
+#[test]
+fn a_reset_on_the_home_network_answers_first_then_goes_back_to_the_hotspot() {
+    let sys = camera(false);
+    let cfg = || Config {
+        home_iface: "wlan0".into(),
+        ..Config::default()
+    };
+    let n = netd(&sys, cfg());
+    n.start();
+    n.home_set("Home Net", "correct horse battery", true)
+        .unwrap();
+    n.set_mode(netd::state::Mode::Home).unwrap();
+    let old = n.hotspot()["passphrase"].as_str().unwrap().to_string();
+    sys.clear_log();
+
+    let new = n.rotate(5, "forget_all").unwrap()["passphrase"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(new, old);
+    assert_eq!(n.home_clear(5).unwrap()["configured"], false);
+    assert_eq!(running(&sys, "/usr/sbin/wpa_supplicant"), 1, "still linked");
+    n.tick();
+    assert!(cmds(&sys, "spawn:").is_empty(), "nothing restarted yet");
+
+    // The power goes now: the next start has the hotspot, the new passphrase and no home.
+    let next = netd(&sys, cfg());
+    assert_eq!(next.hotspot()["passphrase"], new.as_str());
+    let st = next.status();
+    assert_eq!(
+        (st["mode"].as_str(), st["home"]["configured"].as_bool()),
+        (Some("hotspot"), Some(false))
+    );
+
+    // It does not: the link drops and the hotspot starts, one time.
+    sys.advance(5);
+    n.tick();
+    assert_eq!(running(&sys, "/usr/sbin/wpa_supplicant"), 0);
+    assert_eq!(cmds(&sys, "spawn: /usr/sbin/hostapd").len(), 1);
+    assert_eq!(n.status()["hotspot"]["state"], "up");
+    assert_eq!(
+        conf_value(&sys, "wpa_passphrase").as_deref(),
+        Some(new.as_str())
+    );
+
+    // Without the rotation (it was refused) the hotspot comes back all the same.
+    n.home_set("Home Net", "correct horse battery", true)
+        .unwrap();
+    n.set_mode(netd::state::Mode::Home).unwrap();
+    n.home_clear(5).unwrap();
+    sys.advance(5);
+    n.tick();
+    assert_eq!(n.status()["hotspot"]["state"], "up");
+
+    // A home network set meanwhile is not dropped.
+    n.home_set("Home Net", "correct horse battery", true)
+        .unwrap();
+    n.set_mode(netd::state::Mode::Home).unwrap();
+    n.home_clear(5).unwrap();
+    n.home_set("Next Net", "correct horse battery", true)
+        .unwrap();
+    n.set_mode(netd::state::Mode::Home).unwrap();
+    sys.advance(5);
+    n.tick();
+    assert_eq!(running(&sys, "/usr/sbin/wpa_supplicant"), 1);
+}
+
+/// The two commands of a reset can fall in different seconds: the home link still goes before
+/// the hotspot starts on the same interface, or the hotspot would lose its address. The same
+/// for a hotspot tried again (`retry_at`) before the link is dropped.
+#[test]
+fn a_reset_over_two_seconds_keeps_the_hotspots_address() {
+    let after_last_add = |sys: &FakeSys| {
+        let ip = cmds(sys, "run: /sbin/ip addr");
+        let add = ip.iter().rposition(|c| c.contains("addr add")).unwrap();
+        ip[add + 1..].to_vec()
+    };
+    let one_iface = || Config {
+        home_iface: "wlan0".into(),
+        ..Config::default()
+    };
+    let at_home = |sys: &Arc<FakeSys>| {
+        let n = netd(sys, one_iface());
+        n.start();
+        n.home_set("Home Net", "correct horse battery", true)
+            .unwrap();
+        n.set_mode(netd::state::Mode::Home).unwrap();
+        sys.clear_log();
+        n
+    };
+    let up = |sys: &FakeSys, n: &Netd| {
+        assert_eq!(n.status()["hotspot"]["state"], "up");
+        assert_eq!(running(sys, "/usr/sbin/hostapd"), 1);
+        assert_eq!(running(sys, "/usr/sbin/wpa_supplicant"), 0);
+        assert!(after_last_add(sys).is_empty(), "{:?}", after_last_add(sys));
+    };
+
+    let sys = camera(false);
+    let n = at_home(&sys);
+    n.rotate(5, "forget_all").unwrap();
+    sys.advance(1);
+    n.home_clear(5).unwrap();
+    sys.advance(4);
+    n.tick();
+    sys.advance(1);
+    n.tick();
+    up(&sys, &n);
+    assert_eq!(cmds(&sys, "spawn: /usr/sbin/hostapd").len(), 1);
+
+    // No plan worked before home mode: the hotspot is due for another try within the delay.
+    let sys = camera(false);
+    sys.on("/usr/sbin/hostapd /run/netd/hostapd.conf", |_| {
+        CmdOutput::failure(1, "no")
+    });
+    let n = at_home(&sys);
+    sys.on_ok("/usr/sbin/hostapd /run/netd/hostapd.conf", "");
+    sys.advance(60);
+    n.home_clear(5).unwrap();
+    n.tick();
+    sys.advance(5);
+    n.tick();
+    up(&sys, &n);
+}
+
+/// Twice in a row: two new passphrases, and hostapd restarts once, with the last one.
+#[test]
+fn two_rotations_in_a_row_leave_the_last_passphrase() {
+    let sys = camera(false);
+    let n = netd(&sys, Config::default());
+    n.start();
+    sys.clear_log();
+    let a = n.rotate(5, "forget_all").unwrap();
+    sys.advance(3);
+    let b = n.rotate(5, "forget_all").unwrap();
+    assert_ne!(a["passphrase"], b["passphrase"]);
+    assert_eq!(b["generation"], 3);
+    sys.advance(3);
+    n.tick();
+    assert!(cmds(&sys, "spawn:").is_empty(), "the second delay counts");
+    sys.advance(2);
+    n.tick();
+    assert_eq!(cmds(&sys, "spawn: /usr/sbin/hostapd").len(), 1);
+    assert_eq!(
+        conf_value(&sys, "wpa_passphrase").as_deref(),
+        b["passphrase"].as_str()
+    );
+}
+
+/// While netd is busy (a hostapd that takes long to start) `rotate` answers `busy` in time and
+/// changes nothing, also not later: camweb tells the owner that the password did not change.
+#[test]
+fn a_busy_netd_refuses_a_rotation_instead_of_doing_it_late() {
+    let sys = camera(false);
+    let n = netd(&sys, Config::default());
+    n.start();
+    let before = n.hotspot();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (at, started) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new((at, wait));
+    sys.on("/usr/sbin/hostapd /run/netd/hostapd.conf", move |_| {
+        let g = gate.lock().unwrap();
+        let _ = g.0.send(());
+        let _ = g.1.recv();
+        CmdOutput::success("")
+    });
+    sys.crash("/usr/sbin/hostapd");
+    let n2 = n.clone();
+    let restart = std::thread::spawn(move || n2.tick());
+    started.recv().unwrap();
+    let t = std::time::Instant::now();
+    assert_eq!(n.rotate(5, "forget_all").unwrap_err().0, "busy");
+    assert_eq!(n.home_clear(5).unwrap_err().0, "busy");
+    assert!(t.elapsed() < 2 * netd::daemon::BUSY_AFTER + Duration::from_secs(1));
+    drop(go);
+    restart.join().unwrap();
+    assert_eq!(n.hotspot()["passphrase"], before["passphrase"]);
+    assert_eq!(n.hotspot()["generation"], before["generation"]);
 }
 
 /// The debug image's lab access point (`home_set` with `persist: false`, dtt-debug-lab) runs
@@ -337,7 +587,7 @@ fn home_set_without_persist_runs_but_is_never_saved() {
     assert_eq!(state(&sys)["mode"], "home");
     // And home_clear clears both.
     n.home_set("Lab AP", "lab passphrase", false).unwrap();
-    n.home_clear().unwrap();
+    n.home_clear(0).unwrap();
     assert!(state(&sys)["home"].is_null());
     assert!(netd(&sys, cfg()).status()["home"]["ssid"].is_null());
 }
@@ -403,7 +653,7 @@ fn single_interface_home_mode_stops_the_hotspot() {
 
     // Clearing the home network in home mode goes back to the hotspot.
     n.set_mode(netd::state::Mode::Home).unwrap();
-    n.home_clear().unwrap();
+    n.home_clear(0).unwrap();
     assert_eq!(n.status()["mode"], "hotspot");
     assert_eq!(n.status()["hotspot"]["state"], "up");
 }
@@ -571,6 +821,10 @@ fn socket_contract() {
     );
     assert_eq!(
         e(&c.send(json!({"v": 1, "cmd": "rotate", "apply_in_s": 61}))),
+        "invalid_value"
+    );
+    assert_eq!(
+        e(&c.send(json!({"v": 1, "cmd": "home_clear", "apply_in_s": 61}))),
         "invalid_value"
     );
     assert_eq!(

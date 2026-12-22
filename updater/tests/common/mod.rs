@@ -20,8 +20,44 @@ use sha2::{Digest, Sha256};
 pub const KB: u64 = 1024;
 pub const ERASE: u64 = 0x20000;
 
+/// A directory of one test, removed when the test is done with it. Kept after a failed test.
+pub struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            make_writable(&self.0);
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// Installed packages have folders without write permission, whose files cannot be removed.
+fn make_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            make_writable(&e.path());
+        }
+    }
+}
+
 /// A unique empty directory under the system temp dir.
-pub fn tempdir(tag: &str) -> PathBuf {
+pub fn tempdir(tag: &str) -> TempDir {
     static N: AtomicU32 = AtomicU32::new(0);
     let d = std::env::temp_dir().join(format!(
         "dtt-updater-test-{}-{}-{}",
@@ -31,7 +67,7 @@ pub fn tempdir(tag: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    TempDir(d)
 }
 
 pub fn test_key(seed: u8) -> SigningKey {
@@ -115,7 +151,7 @@ pub const STOCK_BOOTCMD: &str = "nand read.e 0x22000000 KERNEL 0x240000; nand re
 
 /// A file-backed camera.
 pub struct Cam {
-    pub dir: PathBuf,
+    pub dir: TempDir,
     pub flash: FileFlash,
     pub env: UbootEnvFile,
     pub state: FileState,

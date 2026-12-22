@@ -166,7 +166,9 @@ impl Shell {
         let rec = st
             .recording
             .as_ref()
-            .is_some_and(|r| r.state == "recording");
+            .is_some_and(|r| r.state == "recording")
+            // recorderd keeps saying `recording` while it waits for a card to come back.
+            && st.sd.as_ref().is_none_or(|s| s.state != "missing");
         let lowered = st.thermal.as_ref().is_some_and(|t| {
             t.actions
                 .iter()
@@ -646,7 +648,7 @@ impl Shell {
         dots::saved(
             out,
             &dots::Saved {
-                line: format!("{} · {what}", hm(at)),
+                line: format!("{} · {what}", hm(self.local_s(at))),
                 body: "Locked on the card. Recording goes on.".into(),
             },
         );
@@ -820,15 +822,24 @@ impl Shell {
         })
     }
 
+    /// What *Forget all* does to the Wi-Fi password, before it is asked: without netd's status
+    /// there is nobody to change it. The answer then says what happened.
+    fn wifi_change(&self) -> &'static str {
+        let running = |w: &crate::model::Wifi| w.hotspot.state.is_some();
+        if self.status.wifi.as_ref().is_some_and(running) {
+            "The Wi-Fi password changes, so phones pair again."
+        } else {
+            "Wi-Fi is not running. Its password may not change."
+        }
+    }
+
     fn hold_view(&self, s: u32) -> Vec<Widget> {
         dots::page(&Page {
             band: self.ruled("FORGET ALL PHONES"),
             lead: Lead::Code(10u32.saturating_sub(s).to_string()),
             line: Some("Keep holding to forget all phones.".into()),
-            body: vec![
-                "Every phone and browser signs out.".into(),
-                "The Wi-Fi password changes.".into(),
-            ],
+            // One line fits under the number.
+            body: vec![self.wifi_change().into()],
             keys: [None, None, None, None],
         })
     }
@@ -1484,7 +1495,13 @@ impl Shell {
                         lead: Lead::None,
                         line: Some("No paired phones.".into()),
                         body: vec!["Pair one under Phone › Pair.".into()],
-                        keys: back_key,
+                        // Also the way to a new Wi-Fi password when it did not change.
+                        keys: [
+                            None,
+                            None,
+                            key("ALL", Some("forget all")),
+                            key_tone("BACK", None, Tone::Quiet),
+                        ],
                     },
                     Some(c) => Page {
                         band: band.right(Right::Big(
@@ -1517,7 +1534,7 @@ impl Shell {
                     Confirm::ForgetAll => (
                         "FORGET ALL?",
                         "Every phone and browser signs out.".to_string(),
-                        "The Wi-Fi password changes, so phones pair again.",
+                        self.wifi_change(),
                         "FORGET",
                     ),
                 };
@@ -1540,6 +1557,13 @@ impl Shell {
                 line: Some(msg.line.clone()),
                 body: msg.body.clone(),
                 keys: ok_key,
+            },
+            Screen::Wait => Page {
+                band: self.ruled("FORGET ALL PHONES"),
+                lead: Lead::Word("PLEASE WAIT".into()),
+                line: Some("Forgetting all phones.".into()),
+                body: vec!["This can take a few seconds.".into()],
+                keys: [None, None, None, None],
             },
             Screen::Info(i) => self.info_page(*i, back_key),
             Screen::Home
@@ -1581,7 +1605,7 @@ impl Shell {
                     ));
                 }
                 if let Some(ms) = sd.and_then(|s| s.write_latency_ms) {
-                    body.push(format!("Writes take {ms} ms"));
+                    body.push(format!("Writes take {ms:.0} ms"));
                 }
                 body.push("Format the card in the app.".into());
                 ("DEVICE › CARD", line.to_string(), body)

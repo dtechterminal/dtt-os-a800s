@@ -36,7 +36,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dtt_core::auth::{AuthError, KeyLookup, Verifier, header as dtt_header};
 use dtt_core::encoding::random_id;
@@ -312,10 +312,14 @@ pub struct Inner {
     pub mock: mockrec::MockState,
     /// `wall − monotonic` at the last epoch decision (clock-step watch).
     clock_base: Option<f64>,
-    /// Ask recorderd whether GPS set the clock (at start and after a clock jump).
+    /// Ask recorderd whether GPS set the clock now (at start and after a clock jump; besides
+    /// that the sampler asks every 30 s until the clock has a source).
     pub clock_check: bool,
     /// recorderd's count of GPS clock sets already taken as `time_source: gps`.
     gps_sets_seen: u64,
+    /// powerd's heat step as recorderd last reported it (0 in cardv boots, where nothing
+    /// tells camweb).
+    pub heat_step: u8,
     clients_gen: u64,
     prefs_gen: u64,
     last_seen_dirty: bool,
@@ -327,8 +331,8 @@ pub struct V1 {
     pub cfg: V1Config,
     pub dev: Arc<dyn Device>,
     pub live: Arc<LiveManager>,
-    /// Hotspot SSID, BSSID, passphrase and security (the passphrase may be overridden by the
-    /// prefs, see [`control::hotspot`]).
+    /// Hotspot SSID, BSSID, passphrase and security (the mock's passphrase is in the prefs, see
+    /// [`control::hotspot`]).
     pub hotspot: Arc<dyn HotspotSource>,
     pub store: Store,
     /// The active and built-in voice packs (§10.6).
@@ -351,6 +355,8 @@ pub struct V1 {
     pub perf_link: performance::Link,
     /// Treat loopback connections as hotspot connections (tests turn this off).
     pub loopback_is_hotspot: AtomicBool,
+    /// [`auth::BODY_WAIT`] in milliseconds (tests shorten it).
+    pub body_wait_ms: AtomicU64,
     pub started: Instant,
     pub boot_id: String,
     fw_version: String,
@@ -446,6 +452,7 @@ impl V1 {
                 clock_base: None,
                 clock_check: true,
                 gps_sets_seen: 0,
+                heat_step: 0,
                 clients_gen: 0,
                 prefs_gen: 0,
                 last_seen_dirty: false,
@@ -462,6 +469,7 @@ impl V1 {
             sd_latency_ms: AtomicU64::new(0),
             perf_link: performance::Link::default(),
             loopback_is_hotspot: AtomicBool::new(true),
+            body_wait_ms: AtomicU64::new(auth::BODY_WAIT.as_millis() as u64),
             started: Instant::now(),
             fw_version,
             save_lock: Mutex::new(HashMap::new()),
@@ -547,23 +555,30 @@ impl V1 {
     }
 
     /// recorderd stepped the clock from GPS since camweb last asked (`clock` op, counted per
-    /// run): the clock is GPS-disciplined in this boot (API.md §10.3).
+    /// run): the clock is GPS-disciplined in this boot (API.md §10.3). So it is when a fix
+    /// agrees with the clock as the RTC gave it, but only while nothing has set it in this
+    /// boot: a phone's setting is not relabelled.
     pub fn learn_gps_clock(&self) {
         let Some(r) = &self.rec else { return };
-        let Some(sets) = recorder::gps_sets(r) else {
+        let Some((sets, agrees)) = recorder::gps_clock(r) else {
             // Not reachable now: ask again at the next sample.
             self.lock().clock_check = true;
             return;
         };
         let snap = {
             let mut g = self.lock();
-            if sets <= g.gps_sets_seen {
+            let stepped = sets > g.gps_sets_seen;
+            if !stepped && !(agrees && !self.time_valid(&g)) {
                 return;
             }
             g.gps_sets_seen = sets;
             g.prefs.time_source = Some("gps".into());
             g.prefs.time_boot_id = Some(self.boot_id.clone());
-            log("the clock was set from GPS");
+            log(if stepped {
+                "the clock was set from GPS"
+            } else {
+                "the clock agrees with GPS"
+            });
             let dev = self.device_section(&g);
             let t = self.now_str(&g);
             g.hub.set_sections(
@@ -682,12 +697,21 @@ impl V1 {
 
     // ---------------------------------------------------------------- network
 
-    /// True when the request arrived on the hotspot interface.
+    /// True when the request arrived on the hotspot interface: it is addressed to the camera's
+    /// hotspot address and comes from the hotspot's own network. The address alone is not
+    /// enough, because Linux takes a packet for any of its addresses on any interface: a device
+    /// on the home network can route the hotspot's address through the camera's. One that
+    /// claims a hotspot address instead gets no answers, they leave through the hotspot.
     pub fn on_hotspot(&self, conn: Option<&ConnInfo>) -> bool {
         let Some(c) = conn else { return false };
         let ip = canonical_ip(c.local.ip());
-        ip == self.cfg.hotspot_ip
+        (ip == self.cfg.hotspot_ip && same_24(ip, canonical_ip(c.peer.ip())))
             || (ip.is_loopback() && self.loopback_is_hotspot.load(Ordering::Relaxed))
+    }
+
+    /// How long a request body may stand still ([`auth::BODY_WAIT`]).
+    pub fn body_wait(&self) -> Duration {
+        Duration::from_millis(self.body_wait_ms.load(Ordering::Relaxed))
     }
 
     // ------------------------------------------------------------- revocation
@@ -727,25 +751,35 @@ impl V1 {
         (g.prefs_gen, store::prefs_bytes(&g.prefs))
     }
 
-    /// Writes a snapshot unless a newer one was already written.
-    pub fn save(&self, name: &'static str, snap: (u64, Vec<u8>)) {
+    /// Writes a snapshot unless a newer one was already written. A client table that could not
+    /// be written is tried again by [`V1::flush_last_seen`]: a revoked key must not come back
+    /// with the next start. Returns whether the file holds this snapshot or a newer one.
+    pub fn save(&self, name: &'static str, snap: (u64, Vec<u8>)) -> bool {
         let mut written = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let last = written.get(name).copied().unwrap_or(0);
         if snap.0 <= last {
-            return;
+            return true;
         }
         let bytes = Zeroizing::new(snap.1);
         match self.store.write_bytes(name, &bytes) {
             Ok(()) => {
                 written.insert(name, snap.0);
+                true
             }
-            Err(e) => log(&format!("save {name}: {e}")),
+            Err(e) => {
+                log(&format!("save {name}: {e}"));
+                if name == store::CLIENTS_FILE {
+                    self.lock().last_seen_dirty = true;
+                }
+                false
+            }
         }
     }
 
-    pub fn save_clients(&self) {
+    /// Writes the client table as it is now; returns whether that worked.
+    pub fn save_clients(&self) -> bool {
         let snap = self.clients_snapshot(&mut self.lock());
-        self.save(store::CLIENTS_FILE, snap);
+        self.save(store::CLIENTS_FILE, snap)
     }
 
     pub fn save_prefs(&self) {
@@ -753,16 +787,17 @@ impl V1 {
         self.save(store::PREFS_FILE, snap);
     }
 
-    /// Persists `last_seen_at` when it changed (called rarely, to spare the flash).
-    pub fn flush_last_seen(&self) {
+    /// Persists the client table when a `last_seen_at` changed or an earlier write failed
+    /// (called rarely, to spare the flash). Returns false when that write failed.
+    pub fn flush_last_seen(&self) -> bool {
         let snap = {
             let mut g = self.lock();
             if !g.last_seen_dirty {
-                return;
+                return true;
             }
             self.clients_snapshot(&mut g)
         };
-        self.save(store::CLIENTS_FILE, snap);
+        self.save(store::CLIENTS_FILE, snap)
     }
 
     pub fn touch(&self, g: &mut Inner, kid: &str) {
@@ -929,6 +964,14 @@ pub fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
         v4 => v4,
+    }
+}
+
+/// Whether two IPv4 addresses are in one /24 (the hotspot's network, netd).
+fn same_24(a: IpAddr, b: IpAddr) -> bool {
+    match (a, b) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => a.octets()[..3] == b.octets()[..3],
+        _ => false,
     }
 }
 
@@ -1271,13 +1314,21 @@ async fn dispatch_inner(app: &App, mut req: Request<Incoming>, conn: Option<Conn
         Handler::Blocking(f) => {
             let f = *f;
             let (parts, mut body) = req.into_parts();
-            let body = auth::read_body(&mut body, MAX_JSON_BODY).await?;
-            if matches!(acc, Access::Auth | Access::PairConfirm) {
+            let signed = matches!(acc, Access::Auth | Access::PairConfirm);
+            let confirm = acc == Access::PairConfirm;
+            // A request that cannot pass gets its 401 without its body being read: an unpaired
+            // or revoked device must not make camweb hold bodies.
+            let body = if !signed || auth::may_pass(&s.v1, confirm, &parts.headers, on_hotspot) {
+                auth::read_body(&mut body, MAX_JSON_BODY, s.v1.body_wait()).await?
+            } else {
+                Vec::new()
+            };
+            if signed {
                 let hash = dtt_core::encoding::sha256(&body);
                 ctx.auth = Some(auth::authenticate(
                     s,
                     conn.map(|c| canonical_ip(c.peer.ip())),
-                    acc == Access::PairConfirm,
+                    confirm,
                     &parts.method,
                     &path,
                     &raw_query,

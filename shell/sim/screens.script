@@ -5,7 +5,7 @@
 
 # Start: the boot screen, then the start check until a key.
 at 0 boot
-at 100 status {"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:19:00Z"},"cameras":{"front":{"state":"ok","resolution":"3840x2160","fps":30.0},"rear":{"state":"ok","resolution":"1920x1080","fps":30.0}},"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":48640000000,"write_latency_ms":38},"gps":{"fix":"3d","satellites":9,"speed_mps":0.0},"thermal":{"step":0,"step_name":"normal","soc_c":62.5,"battery_c":41.0,"actions":[]},"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true}},"wifi":{"mode":"hotspot","clients":1,"hotspot":{"ssid":"DTT-A800S-7F2C","state":"up"}}}
+at 100 status {"recording":{"state":"recording","mode":"normal","audio":true,"since":"2026-12-18T08:19:00Z"},"cameras":{"front":{"state":"ok","resolution":"3840x2160","fps":30.0},"rear":{"state":"ok","resolution":"1920x1080","fps":30.0}},"sd":{"state":"ok","total_bytes":128000000000,"free_bytes":48640000000,"write_latency_ms":38.4},"gps":{"fix":"3d","satellites":9,"speed_mps":0.0},"thermal":{"step":0,"step_name":"normal","soc_c":62.5,"battery_c":41.0,"actions":[]},"power":{"source":"acc","acc":true,"parking":false,"battery":{"mv":4120,"charging":true}},"wifi":{"mode":"hotspot","clients":1,"hotspot":{"ssid":"DTT-A800S-7F2C","state":"up"}}}
 at 1500 snap 00-boot
 at 4500 snap 01-start-check
 at 5000 key k1

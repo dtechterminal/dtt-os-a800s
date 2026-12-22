@@ -81,6 +81,10 @@ pub struct Fakes {
     pub status_out: Vec<Value>,
     /// Paired clients.
     pub clients: Vec<(String, String, String)>,
+    /// The hotspot's passphrase (made up). "Forget all" changes it if [`Self::rotates`].
+    pub passphrase: String,
+    /// netd does its part of "Forget all". False: camweb answers that the password did not change.
+    pub rotates: bool,
     /// Video layout requested.
     pub video: VideoLayout,
     /// recorderd has no display: picture requests (all but `video off` and `sleep`) fail.
@@ -92,6 +96,9 @@ pub struct Fakes {
     /// Layouts recorderd refuses for now (`video` answers `unavailable`): the rear full screen
     /// while the rear camera restarts or its preview failed (`run --display-rear`).
     pub unavailable: Vec<&'static str>,
+    /// The id of the next marked moment, as recorderd gives in its `mark` reply; `None`:
+    /// stockbridge, which gives none.
+    pub next_moment: Option<u64>,
     /// Mic state.
     pub mic: bool,
     /// camweb's clip watermark (the DTT OS logo).
@@ -124,6 +131,8 @@ impl Default for Fakes {
             },
             df_dirty: true,
             status_out: Vec::new(),
+            passphrase: "k7m2p-xq4rt-9hnwe-c3vja".into(),
+            rotates: true,
             clients: vec![
                 ("3f9a0c1d2e4b5a67".into(), "phone".into(), "Pixel 8".into()),
                 (
@@ -136,6 +145,7 @@ impl Default for Fakes {
             no_display: false,
             unsupported: Vec::new(),
             unavailable: Vec::new(),
+            next_moment: None,
             mic: true,
             watermark: true,
             powerd: json!({"parking.enabled": true, "parking.delay_s": 300, "parking.max_h": 24,
@@ -314,7 +324,10 @@ impl Fakes {
             (Service::Camweb, "forget-all") => {
                 let n = self.clients.len();
                 self.clients.clear();
-                json!({"ok": true, "revoked": n})
+                if self.rotates {
+                    self.passphrase = "h4w8n-pc6xy-t2kfr-m9sdb".into();
+                }
+                json!({"ok": true, "revoked": n, "rotated": self.rotates})
             }
             (Service::Camweb, "watermark") => match arg {
                 None => json!({"ok": true, "on": self.watermark}),
@@ -327,7 +340,7 @@ impl Fakes {
                 Some(_) => json!({"ok": false, "error": "unknown command"}),
             },
             (Service::Camweb, "wifi-details") => {
-                json!({"ok": true, "ssid": "DTT-A800S-7F2C", "passphrase": "k7m2p-xq4rt-9hnwe-c3vja"})
+                json!({"ok": true, "ssid": "DTT-A800S-7F2C", "passphrase": self.passphrase})
             }
             (Service::Camweb, "settings") => json!({"ok": true, "values": self.cam}),
             (Service::Camweb, "setting") => {
@@ -389,6 +402,11 @@ impl Fakes {
                     .push(json!({"recording": {"state": "recording", "mode": "normal",
                     "audio": self.mic, "since": "2026-12-18T08:58:37Z", "event_active": false}}));
                 json!({"ok": true})
+            }
+            (Service::Recorderd, "mark") if self.next_moment.is_some() => {
+                let id = self.next_moment.unwrap_or(1);
+                self.next_moment = Some(id + 1);
+                json!({"ok": true, "moment_id": id, "clip_ids_pending": true})
             }
             (Service::Recorderd, "photo") | (Service::Recorderd, "mark") => json!({"ok": true}),
             (Service::Powerd, "settings") => json!({"ok": true, "settings": self.powerd}),

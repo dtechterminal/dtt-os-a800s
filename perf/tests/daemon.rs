@@ -63,7 +63,8 @@ impl Rig {
             powerd,
         };
         let end = Instant::now() + Duration::from_secs(5);
-        while !r.dir.join("perfd.sock").exists() {
+        // The file is there from `bind`, a moment before `listen`: connecting is what counts.
+        while UnixStream::connect(r.dir.join("perfd.sock")).is_err() {
             assert!(Instant::now() < end);
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -383,4 +384,53 @@ fn idle_exit_ignores_subscribers_but_not_holds() {
         rig.wait_exit(6),
         "released and only subscribed: perfd exits"
     );
+}
+
+/// The GPS goes quiet with the connection still open: within a few seconds the section says so,
+/// and a start line is refused.
+#[test]
+fn a_silent_gps_is_no_fix() {
+    let dir = std::env::temp_dir().join(format!("perfd-quiet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sd")).unwrap();
+    let mux = std::os::unix::net::UnixListener::bind(dir.join("gps.sock")).unwrap();
+    let mut d = Daemon::new(Opts {
+        sd: dir.join("sd"),
+        socket: dir.join("perfd.sock"),
+        gps_socket: dir.join("gps.sock"),
+        recorder_socket: None,
+        accel: false,
+        sidecars: false,
+        zone_file: None,
+        settings: None,
+        powerd_socket: None,
+        ..Opts::default()
+    })
+    .unwrap();
+    assert_eq!(d.command("hold test 60")["ok"], true);
+    d.step(0);
+    let (mut chip, _) = mux.accept().unwrap();
+    let mut drive = perf::sim::Drive::default();
+    for i in 0..100 {
+        // Up to speed first (100 Hz steps), then ten fixes a second.
+        for _ in 0..10 {
+            drive.step(0.01);
+        }
+        for l in drive.nmea(1_797_584_400_000 + i * 100) {
+            writeln!(chip, "{l}").unwrap();
+        }
+        d.step(0);
+    }
+    let gps = |d: &mut Daemon| d.command("status")["data"]["performance"]["gps"].clone();
+    assert_eq!(gps(&mut d)["fix"], "3d", "{}", gps(&mut d));
+    assert_eq!(gps(&mut d)["quality"], "good");
+    let end = Instant::now() + Duration::from_secs(8);
+    while gps(&mut d)["fix"] != "none" {
+        assert!(Instant::now() < end, "{}", gps(&mut d));
+        d.step(200);
+    }
+    assert_eq!(gps(&mut d)["rate_hz"], 0.0);
+    assert_eq!(d.command("line set")["error"], "no_fix");
+    drop(chip);
+    let _ = std::fs::remove_dir_all(&dir);
 }

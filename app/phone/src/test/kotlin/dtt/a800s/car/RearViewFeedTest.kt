@@ -1,6 +1,7 @@
 package dtt.a800s.car
 
 import dtt.a800s.TestRig
+import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.ErrorCodes
@@ -8,14 +9,17 @@ import dtt.a800s.camera.LiveFrame
 import dtt.a800s.connection.Want
 import dtt.a800s.live.LiveFrameSink
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.testng.annotations.Test
 import java.io.IOException
 import kotlin.test.assertEquals
@@ -98,6 +102,99 @@ class RearViewFeedTest {
         assertEquals(CameraSide.FRONT, feed.status.value.side)
         assertTrue(feed.status.value.live)
         assertEquals(1, rig.fake.liveViewerCount)
+    }
+
+    /**
+     * A camera with [slots] free viewer slots that counts a closed stream for [freeAfterMs] more,
+     * as the real one does until it has noticed the closed socket.
+     */
+    private class SlowSlots(private val rig: TestRig, private val scope: TestScope, var slots: Int, private val freeAfterMs: Long) :
+        CameraRepository by rig.fake {
+        var refusals = 0
+        override fun live(camera: CameraSide): Flow<LiveFrame> = flow {
+            if (slots == 0) {
+                refusals++
+                throw CameraApiException(ErrorCodes.TOO_MANY_VIEWERS, "At most 2 live viewers.", 503)
+            }
+            slots--
+            try {
+                emit(LiveFrame.Meta("jpeg", 640, 360, "jpeg"))
+                while (true) { emit(LiveFrame.Media(byteArrayOf(1), keyFrame = true)); kotlinx.coroutines.delay(33) }
+            } finally {
+                scope.backgroundScope.launch { kotlinx.coroutines.delay(freeAfterMs); slots++ }
+            }
+        }
+    }
+
+    @Test
+    fun aSwitchWithTheOtherSlotTakenWaitsForItsOwnSlotNotForStills() = runTest {
+        // The phone's Live screen has the second slot: one is left for the car.
+        val rig = connectedRig()
+        val repo = SlowSlots(rig, this, slots = 1, freeAfterMs = 200)
+        val feed = RearViewFeed(rig.manager, repo, Frames())
+        val seen = mutableListOf<RearViewStatus>()
+        backgroundScope.launch { feed.status.collect { seen += it } }
+        backgroundScope.launch { feed.run(MutableStateFlow(true)) }
+        advanceTimeBy(1_000)
+        assertTrue(feed.status.value.live)
+        feed.switchSide()
+        advanceTimeBy(700)
+        assertEquals(1, repo.refusals)
+        assertTrue(feed.status.value.live, "back within a second: ${feed.status.value}")
+        assertEquals(CameraSide.FRONT, feed.status.value.side)
+        assertTrue(seen.none { it.note?.contains("viewers") == true }, "no two-viewers message")
+    }
+
+    @Test
+    fun aCameraThatIsReallyFullSaysSoAndIsAskedEveryFiveSeconds() = runTest {
+        val rig = connectedRig()
+        val repo = SlowSlots(rig, this, slots = 0, freeAfterMs = 0)
+        val feed = RearViewFeed(rig.manager, repo, Frames())
+        backgroundScope.launch { feed.run(MutableStateFlow(true)) }
+        advanceTimeBy(700)
+        assertEquals(2, repo.refusals)
+        assertEquals("Two viewers already watching live", feed.status.value.note)
+        assertNotNull(feed.status.value.still, "stills meanwhile")
+        advanceTimeBy(5_000)
+        assertEquals(3, repo.refusals, "one quick try only")
+        repo.slots = 1
+        advanceTimeBy(8_000)
+        assertTrue(feed.status.value.live)
+    }
+
+    @Test
+    fun aNewCarFeedEndsTheOneBeforeItFirst() = runTest {
+        val rig = connectedRig()
+        val latest = LatestFeed()
+        val order = mutableListOf<String>()
+        fun open(side: CameraSide) = backgroundScope.launch {
+            latest.takeOver(coroutineContext.job)
+            order += "$side"
+            val feed = RearViewFeed(rig.manager, rig.fake, Frames())
+            feed.side.value = side
+            try { feed.run(MutableStateFlow(true)) } finally { order += "$side ended" }
+        }
+        open(CameraSide.REAR)
+        advanceTimeBy(1_000)
+        open(CameraSide.FRONT)
+        advanceTimeBy(1_000)
+        assertEquals(listOf("REAR", "REAR ended", "FRONT"), order, "the old slot is free before the new stream asks for one")
+        assertEquals(1, rig.fake.liveViewerCount)
+    }
+
+    @Test
+    fun aFeedThatWillNotEndIsNotWaitedForLongerThanASecond() = runTest {
+        val latest = LatestFeed()
+        backgroundScope.launch {
+            latest.takeOver(coroutineContext.job)
+            withContext(NonCancellable) { kotlinx.coroutines.delay(60_000) } // a write or call that blocks
+        }
+        advanceTimeBy(100)
+        val from = testScheduler.currentTime
+        var started = -1L
+        backgroundScope.launch { latest.takeOver(coroutineContext.job); started = testScheduler.currentTime }
+        advanceTimeBy(5_000)
+        assertEquals(LatestFeed.JOIN_MS, started - from)
     }
 
     @Test

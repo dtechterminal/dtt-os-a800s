@@ -10,6 +10,9 @@ import java.io.ByteArrayOutputStream
  *
  * Pure Kotlin so it is tested on the JVM (and against camweb's real stream in the host test).
  * Not a general MP4 parser: no edit lists, no multiple tracks, no encryption.
+ *
+ * On home Wi-Fi the stream is plain HTTP, so every size and count is checked against the bytes
+ * that are there before it is used: damaged or made-up input ends in [Fmp4Exception], quickly.
  */
 object Fmp4 {
 
@@ -119,11 +122,15 @@ object Fmp4 {
 
     // ---------------------------------------------------------------- fragments
 
+    /** More access units than any fragment holds (camweb sends one; at 60 fps this is over a minute). */
+    private const val MAX_SAMPLES = 4_096
+
     /** The samples of one `moof` + `mdat` (camweb sends one access unit per fragment). */
     fun samples(fragment: ByteArray, track: Track): List<Sample> {
         val top = children(fragment, 0, fragment.size)
         val moof = top.firstOrNull { it.type == "moof" } ?: fail("no moof")
         val out = mutableListOf<Sample>()
+        var taken = 0L // sample bytes so far: at most the fragment, however often a trun points at the same ones
         for (traf in children(fragment, moof.body, moof.end).filter { it.type == "traf" }) {
             val boxes = children(fragment, traf.body, traf.end)
             val tfhd = boxes.firstOrNull { it.type == "tfhd" } ?: fail("no tfhd")
@@ -145,7 +152,8 @@ object Fmp4 {
             for (trun in boxes.filter { it.type == "trun" }) {
                 val tf = flags(fragment, trun)
                 val version = u8(fragment, trun.body)
-                val count = u32(fragment, trun.body + 4).toInt()
+                val count = u32(fragment, trun.body + 4)
+                if (count > MAX_SAMPLES - out.size) fail("$count samples in one fragment")
                 var q = trun.body + 8
                 var data = if (tf and 0x01 != 0) {
                     (base + s32(fragment, q)).also { q += 4 }
@@ -154,7 +162,7 @@ object Fmp4 {
                 }
                 var firstFlags: Long? = null
                 if (tf and 0x04 != 0) { firstFlags = u32(fragment, q); q += 4 }
-                for (i in 0 until count) {
+                for (i in 0 until count.toInt()) {
                     var duration = defDuration
                     var size = defSize
                     var sFlags = if (i == 0 && firstFlags != null) firstFlags else defFlags
@@ -163,7 +171,9 @@ object Fmp4 {
                     if (tf and 0x200 != 0) { size = u32(fragment, q); q += 4 }
                     if (tf and 0x400 != 0) { val f = u32(fragment, q); q += 4; if (!(i == 0 && firstFlags != null)) sFlags = f }
                     if (tf and 0x800 != 0) { cto = if (version == 0) u32(fragment, q) else s32(fragment, q).toLong(); q += 4 }
-                    if (data < 0 || data + size > fragment.size) fail("sample outside the fragment")
+                    if (data < 0 || size > fragment.size - data) fail("sample outside the fragment")
+                    taken += size
+                    if (taken > fragment.size) fail("more sample bytes than the fragment has")
                     val au = toAnnexB(fragment, data.toInt(), size.toInt(), track.nalLengthSize)
                     val timeUs = (decodeTime + cto) * 1_000_000L / track.timescale.coerceAtLeast(1)
                     // sample_is_non_sync_sample is bit 16 of the sample flags.
@@ -212,7 +222,8 @@ object Fmp4 {
             var body = p + 8
             if (size == 1L) { size = u64(b, p + 8); body += 8 }
             if (size == 0L) size = (to - p).toLong()
-            if (size < body - p || p + size > to) fail("box $type overruns its parent")
+            // By subtraction: p + size overflows for a 64-bit size near 2^63 and would walk backwards.
+            if (size < body - p || size > to - p) fail("box $type overruns its parent")
             out += Box(type, p, body, (p + size).toInt())
             p += size.toInt()
         }

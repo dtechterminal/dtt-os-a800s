@@ -116,6 +116,46 @@ fn fw_setenv_runs_unlocked() {
     assert_eq!(state(&p), ON);
 }
 
+/// A stop of the updater (SIGTERM to its process group, as the supervisor sends it) does not
+/// reach fw_setenv, which may be between the erase and the write of the environment.
+#[cfg(unix)]
+#[test]
+fn fw_setenv_runs_in_a_process_group_of_its_own() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = common::tempdir("protect8");
+    let sysfs = d.as_path().join("sys");
+    std::fs::create_dir_all(sysfs.join("mtd5")).unwrap();
+    std::fs::write(sysfs.join("mtd5/name"), "ENV0\n").unwrap();
+    std::fs::write(sysfs.join("mtd5/size"), "262144\n").unwrap();
+    let config = d.as_path().join("fw_env.config");
+    std::fs::write(&config, "/dev/mtd5 0x0 0x20000 0x40000\n").unwrap();
+    let seen = d.as_path().join("seen");
+    let setenv = d.as_path().join("fw_setenv");
+    std::fs::write(
+        &setenv,
+        format!(
+            "#!/bin/sh\necho $$ $(ps -o pgid= -p $$) > '{}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&setenv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut env = FwEnvTool {
+        printenv: "/nonexistent".into(),
+        setenv,
+        config,
+        sysfs,
+        env_partition: "ENV0".into(),
+        scratch: d.as_path().join("run"),
+        protect: protect(d.as_path()),
+    };
+    env.apply(&[("dtt_slot".to_string(), Some("b".to_string()))])
+        .unwrap();
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    let (pid, pgid) = seen.trim().split_once(' ').unwrap();
+    assert_eq!(pid, pgid, "leader of its own group");
+}
+
 /// fw_printenv runs with its lock in the updater's own directory (`-l`), and the
 /// environment tool refuses a config that points at anything but ENV0.
 #[cfg(unix)]

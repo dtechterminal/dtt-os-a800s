@@ -54,6 +54,7 @@ import dtt.a800s.voice.VoiceSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * Manual dependency wiring. `-Pdtt.camera=fake` (default) runs the simulated camera with the
@@ -96,6 +97,9 @@ class AppContainer(context: Context) {
 
     val connectionManager = ConnectionManager(repository, link, pairingStore, prefs, scope, country = { phoneCountry(app) })
     val connection: CameraSession get() = connectionManager
+
+    /** What a factory reset did, for the pairing screen that opens after it; read once. */
+    val pairNote = MutableStateFlow<String?>(null)
 
     /** UI-13: the camera's voice, kept in the app's language unless the owner picked one. */
     val voices: VoiceSource = CarriedVoices(app.assets)

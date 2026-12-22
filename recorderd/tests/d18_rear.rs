@@ -393,6 +393,17 @@ fn front_lost(tag: &str, impact_us: Option<u64>) -> FrontLost {
     )
     .unwrap();
     engine.writer_barrier();
+    // Silent from 12 s: the fault is called at 14 s, and until frames come at 30 s the front
+    // is restarted every 5 s. Both of its streams are silent, and a restart is the whole
+    // front: one each time, not one per stream.
+    let restarts = env.encoder.restarts.lock().unwrap().clone();
+    assert!(
+        (3..=4).contains(&restarts.len())
+            && restarts
+                .iter()
+                .all(|s| s.camera == dtt_core::media::Camera::Front),
+        "{restarts:?}"
+    );
     let counted = engine.pipeline_status()["writer"]["bursts"].clone();
     // The stop's own flushes and closes are not part of what is checked here.
     let recorded = log.lock().unwrap().events.len();

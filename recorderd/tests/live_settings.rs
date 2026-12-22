@@ -5,8 +5,8 @@
 mod common;
 
 use common::tempdir;
-use recorderd::engine::{Command, Engine};
-use recorderd::hal::StreamId;
+use recorderd::engine::{Command, Engine, Input};
+use recorderd::hal::{PmuEvent, StreamId};
 use recorderd::runner::{Hook, SimOptions, queue, run_merged};
 use serde_json::{Value, json};
 
@@ -135,5 +135,52 @@ fn a_bit_rate_change_reaches_its_encoder_only() {
         "{rates:?}"
     );
     engine.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// While the heat policy or parking keeps the rates down, a setting that writes an encoder's
+/// rate control (the key-frame interval) must not leave the owner's bit rate there: the
+/// lowered rates go out again after it. The same after a tuning that failed, whatever comes
+/// next: the encoder control then writes everything again.
+#[test]
+fn a_setting_changed_while_hot_or_parked_keeps_the_lowered_rate() {
+    let dir = tempdir("live-hot");
+    let (sd, data) = (dir.join("sd"), dir.join("data"));
+    let env = recorderd::simulation::build(&common::spec(1), &sd, &data).unwrap();
+    let encoder = env.encoder.clone();
+    let mut e = env.engine;
+    // Rates for the front since the last call.
+    let mut seen = 0;
+    let mut front = || {
+        let rates = encoder.rates.lock().unwrap();
+        let new: Vec<u32> = rates[seen..]
+            .iter()
+            .filter(|(s, ..)| *s == StreamId::FRONT_MAIN)
+            .map(|(_, bps, _)| *bps)
+            .collect();
+        seen = rates.len();
+        new
+    };
+    e.handle(Input::Heat(1, 2));
+    assert_eq!(front().last(), Some(&30_000_000));
+    patch(&mut e, json!({"front_gop": 60}));
+    assert_eq!(front(), [30_000_000]);
+    *encoder.tune_fails.lock().unwrap() = Some(("sharpness".into(), "busy".into()));
+    patch(&mut e, json!({"sharpness": 60}));
+    front();
+    patch(&mut e, json!({"sharpness": 55}));
+    assert_eq!(front(), [30_000_000]);
+    e.handle(Input::Heat(2, 0));
+    e.handle(Input::Pmu(3, PmuEvent::ParkingStart));
+    assert_eq!(front().last(), Some(&8_000_000));
+    patch(&mut e, json!({"front_gop": 30}));
+    assert_eq!(front(), [8_000_000]);
+    // A setting of another kind writes no rate, and neither does one when it is cool.
+    patch(&mut e, json!({"clip_length_s": 120}));
+    e.handle(Input::Pmu(4, PmuEvent::ParkingEnd));
+    assert_eq!(front().len(), 1);
+    patch(&mut e, json!({"front_gop": 60}));
+    assert!(front().is_empty());
+    e.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }

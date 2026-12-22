@@ -93,6 +93,11 @@ pub fn parse_wav(b: &[u8]) -> Result<Vec<i16>, String> {
                 .map(|c| i16::from_le_bytes(*c))
                 .collect());
         }
+        // The last chunk: nothing follows, and past the end of the file the sums below could
+        // wrap on the 32-bit camera and start over.
+        if end >= b.len() {
+            break;
+        }
         // Chunks are padded to an even length.
         at = end + (len & 1);
     }
@@ -346,12 +351,9 @@ impl PackPrompter {
     fn clip(packs: &[std::path::PathBuf], id: &str) -> Result<Vec<i16>, String> {
         let mut why = Vec::new();
         for p in packs {
-            let bytes = match std::fs::read(p) {
-                Ok(b) if b.len() <= dtt_core::voicepack::MAX_PACK_BYTES => b,
-                Ok(b) => {
-                    why.push(format!("{}: {} bytes", p.display(), b.len()));
-                    continue;
-                }
+            let max = dtt_core::voicepack::MAX_PACK_BYTES;
+            let bytes = match crate::identity::read_bounded(p, max) {
+                Ok(b) => b,
                 Err(e) => {
                     why.push(format!("{}: {e}", p.display()));
                     continue;
@@ -521,6 +523,27 @@ mod tests {
         assert!(played.recv_timeout(Duration::from_millis(300)).is_err());
         assert!(PackPrompter::clip(&[dir.join("missing.dttvoice")], "rear_back").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Chunk lengths up to the largest a header can hold, at both kinds of offset: the file
+    /// ends there. (On the 32-bit camera the next offset wrapped to 0 with an odd length and
+    /// the parser never came back; here the sums cannot wrap.)
+    #[test]
+    fn a_chunk_that_ends_past_the_file_is_the_last_one() {
+        for len in [
+            u32::MAX,
+            u32::MAX - 19,
+            u32::MAX - 20,
+            u32::MAX - 21,
+            1 << 31,
+            9,
+            8,
+        ] {
+            let mut b = b"RIFF\0\0\0\0WAVEjunk".to_vec();
+            b.extend_from_slice(&len.to_le_bytes());
+            b.extend_from_slice(&[0; 8]);
+            assert_eq!(parse_wav(&b).unwrap_err(), "no data chunk", "{len}");
+        }
     }
 
     #[test]

@@ -8,10 +8,13 @@ import dtt.a800s.camera.CameraSide
 import dtt.a800s.diag.AppLog
 import dtt.a800s.live.LiveFrameSink
 import java.io.DataInputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -45,27 +49,35 @@ class RemoteLiveView(private val context: Context) {
         side.value = if (side.value == CameraSide.FRONT) CameraSide.REAR else CameraSide.FRONT
     }
 
-    /** Runs until cancelled. [visible]: the car surface exists and the screen is started. */
-    suspend fun run(visible: Flow<Boolean>, sink: LiveFrameSink) {
+    /**
+     * Runs until cancelled. [visible]: the car surface exists and the screen is started. The full
+     * app only knows that frames are sent; when this app's decoder can't show them
+     * ([LiveFrameSink.problem]) the status says so instead of "live".
+     */
+    suspend fun run(visible: Flow<Boolean>, sink: LiveFrameSink): Unit = coroutineScope {
+        val feed = MutableStateFlow(RearViewStatus(side.value))
+        launch { combine(feed, sink.problem) { f, problem -> f.shownBy(problem) }.collect { _status.value = it } }
         combine(visible, side) { v, s -> v to s }.distinctUntilChanged().collectLatest { (v, s) ->
-            _status.value = RearViewStatus(s)
+            feed.value = RearViewStatus(s)
             if (!v) awaitCancellation()
             var failures = 0
             while (true) {
                 var got = false
-                val why = read(LiveWire.feedPath(s)) { r ->
-                    got = true
-                    when (r) {
-                        is LiveWire.Rec.Frame -> sink.onFrame(r.frame)
-                        LiveWire.Rec.SinkStop -> sink.stop()
-                        is LiveWire.Rec.Status -> _status.value = RearViewStatus(s, r.live, r.note, r.still)
-                        is LiveWire.Rec.Line -> _line.value = r.text
-                        else -> Unit
+                val why = untilReopen(sink.reopen) {
+                    read(LiveWire.feedPath(s)) { r ->
+                        got = true
+                        when (r) {
+                            is LiveWire.Rec.Frame -> sink.onFrame(r.frame)
+                            LiveWire.Rec.SinkStop -> sink.stop()
+                            is LiveWire.Rec.Status -> feed.value = RearViewStatus(s, r.live, r.note, r.still)
+                            is LiveWire.Rec.Line -> _line.value = r.text
+                            else -> Unit
+                        }
                     }
                 }
                 sink.stop()
                 if (got) failures = 0
-                _status.value = RearViewStatus(s, live = false, note = BridgeRetry.words(why, failures))
+                feed.value = RearViewStatus(s, live = false, note = BridgeRetry.words(why, failures))
                 delay(BridgeRetry.delayMs(failures))
                 failures++
             }
@@ -159,6 +171,27 @@ class RemoteLiveView(private val context: Context) {
     }
 
     companion object {
+        /**
+         * Runs [read] until it ends, or cancels it when [reopen] changes (the decoder wants the
+         * stream again from its start, [LiveFrameSink.reopen]).
+         */
+        internal suspend fun untilReopen(reopen: StateFlow<Int>, read: suspend () -> String): String = coroutineScope {
+            val before = reopen.value
+            val reading = async { read() }
+            val watch = launch {
+                reopen.first { it != before }
+                reading.cancel()
+            }
+            try {
+                reading.await()
+            } catch (e: CancellationException) {
+                ensureActive() // the caller was cancelled, not just the read
+                RearViewPolicy.RECONNECTING
+            } finally {
+                watch.cancel()
+            }
+        }
+
         private const val TAG = "DttLiveRemote"
         /** The full app isn't installed, was force-stopped, or is restarting. */
         const val UNREACHABLE = "Open the A800S app on your phone"

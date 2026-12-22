@@ -32,10 +32,11 @@
 //!   for each step that puts a manifest in place, by the card writer for a journal and its
 //!   lines.
 //! - **The card writer never waits for the hasher.** The hasher has that lock only for a
-//!   rename or a removal ([`write_signed`]: the signing, the temp files and every sync are
+//!   rename or a removal ([`write_signed_gated`]: the signing, the temp files and every sync are
 //!   outside it), and the card writer only takes it when it is free: a journal that is due
 //!   while it is taken is made, and its lines appended, with the next flush
-//!   ([`Journals::open`], [`Journals::flush`]).
+//!   ([`Journals::open`], [`Journals::flush`]). The one exception is a cancel (Not an event,
+//!   a delete), which the card writer does in a task of its own: it waits out that rename.
 //! - **A line never makes a journal.** Only [`create_journal`] creates the file; lines are
 //!   appended to a file that exists. A journal that was removed (its manifest is signed, Not
 //!   an event, a delete, a format) stays removed whatever line arrives late.
@@ -342,8 +343,11 @@ pub enum Job {
         /// Close time.
         closed_at: String,
     },
-    /// Forget a job (Not an event); its files are removed by the engine.
+    /// Forget a job (Not an event); the card writer removes its files.
     Cancel(u64),
+    /// The manifests of headers that name this key are signed with it from here on
+    /// ([`Hasher::set_key`]).
+    Key(Arc<DeviceKey>),
     /// Replies once every earlier job is done and nothing is left to read back.
     Barrier(mpsc::Sender<()>),
     /// Replies as soon as every earlier job is taken: each fragment that came with its bytes
@@ -505,6 +509,23 @@ impl Link {
         }
         let _ = self.jobs.send(job);
     }
+
+    /// Stops all hashing of `file` by jobs with an id below `before_job` (later jobs, for a
+    /// clip protected again, are unaffected). On return, no such job is writing a journal
+    /// line or a manifest and none will: the caller can remove the journal and any manifest
+    /// already written.
+    ///
+    /// It waits for the one who has the lock. For the card writer, whose own journal work is
+    /// done then, that is a rename or a removal by the hasher; it calls this in a task that
+    /// renames files itself. Any other thread can wait for as long as the card takes for the
+    /// syncs of the journals: not one for the engine while it records.
+    pub fn cancel_file(&self, file: &Path, before_job: u64) {
+        let mut c = self.shared.cancelled.lock().expect("cancelled");
+        c.files.push_back((file.to_owned(), before_job));
+        if c.files.len() > CANCELLED_MAX {
+            c.files.pop_front();
+        }
+    }
 }
 
 /// Journal work for the card writer ([`crate::writer::Op::Journal`]).
@@ -609,7 +630,7 @@ impl Journals {
     /// `synced`: how much of the media file is on the card for certain now.
     ///
     /// The file is made here if the cancel lock is free. If it is taken at this moment (the
-    /// hasher puts a manifest in place, the engine cancels), the journal is owed and the
+    /// hasher puts a manifest in place, a file is cancelled), the journal is owed and the
     /// next flush makes it, before its first line: the card writer comes here between two
     /// writes of media and does not wait for that lock. The lines that come meanwhile are
     /// kept as for any journal. A job cancelled by then makes no journal.
@@ -722,7 +743,7 @@ impl Journals {
     /// Makes the journals that are owed and appends the lines that are due, one append and
     /// one `fdatasync` per journal, and says what it did. A journal that is gone is
     /// forgotten without a word. The cancel lock is taken without waiting: while the hasher
-    /// puts a manifest in place or the engine cancels, everything stays for the next call
+    /// puts a manifest in place or a format cancels, everything stays for the next call
     /// ([`Journals::owed`]), so the card writer never waits for either.
     pub fn flush(&mut self, storage: Option<&dyn Storage>) -> Flushed {
         let mut done = Flushed::default();
@@ -919,20 +940,6 @@ fn read_range(f: &mut File, off: u64, len: u64, hashers: &mut [&mut Sha256]) -> 
     Ok(())
 }
 
-/// Writes the signature, then the manifest (whose presence means "hashed"), then removes the
-/// journal. Each file is written to a temp name, synced and renamed.
-pub fn write_signed(
-    manifest: &ManifestOut,
-    key: &DeviceKey,
-    paths: &(PathBuf, PathBuf),
-    journal: Option<&Path>,
-) -> io::Result<()> {
-    write_signed_gated(manifest, key, paths, journal, |_, step| {
-        step().map(|()| true)
-    })
-    .map(|_| ())
-}
-
 /// The steps of a manifest write that show on the card under a final name, in their order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Placing {
@@ -944,17 +951,18 @@ enum Placing {
     JournalGone,
 }
 
-/// [`write_signed`] with every step that shows on the card under a final name run through
-/// `gate`: the rename of the signature, the rename of the manifest, the removal of the
-/// journal, in that order and each synced before the next, as before. `gate` is told which
-/// step it is and runs it, or answers `Ok(false)`: not any more (the job was cancelled). Then nothing
-/// further is put in place, the temp file of that step is removed, and this returns
-/// `Ok(false)`.
+/// Writes the signature, then the manifest (whose presence means "hashed"), then removes the
+/// journal. Each file is written to a temp name, synced and renamed. Every step that shows on
+/// the card under a final name goes through `gate`: the rename of the signature, the rename of
+/// the manifest, the removal of the journal, in that order and each synced before the next.
+/// `gate` is told which step it is and runs it, or answers `Ok(false)`: not any more (the job
+/// was cancelled). Then nothing further is put in place, the temp file of that step is
+/// removed, and this returns `Ok(false)`.
 ///
 /// Everything slow is outside the gate: the manifest's bytes, the Ed25519 signature, both
 /// temp files with their `fsync`, and the syncs of the directory. The hasher's gate is the
-/// cancel lock, which the card writer and the engine's cancel also take: they wait for a
-/// rename at most.
+/// cancel lock, which the card writer also takes, for the journals and for a cancel: the
+/// cancel waits for a rename at most.
 fn write_signed_gated(
     manifest: &ManifestOut,
     key: &DeviceKey,
@@ -969,20 +977,24 @@ fn write_signed_gated(
         (Placing::Manifest, &paths.0, &bytes[..]),
     ] {
         let tmp = crate::sys::write_temp(path, data)?;
-        let placed = gate(what, &mut || std::fs::rename(&tmp, path));
+        let placed = gate(what, &mut || crate::sys::rename(&tmp, path));
         if !matches!(placed, Ok(true)) {
             let _ = std::fs::remove_file(&tmp);
         }
         if !placed? {
             return Ok(false);
         }
-        if let Some(d) = path.parent() {
-            crate::sys::sync_dir(d);
+        match crate::sys::sync_renamed(&tmp, path) {
+            // Removed by the one who cancelled, right behind the gate: the next step asks.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            r => r?,
         }
     }
     if let Some(j) = journal {
         let mut remove = || {
             let _ = std::fs::remove_file(j);
+            #[cfg(debug_assertions)]
+            crate::sys::trace::note(crate::sys::trace::FsOp::Removed(j.to_owned()));
             Ok(())
         };
         // A job cancelled since leaves it alone: it may be the journal of the next job for
@@ -1043,7 +1055,7 @@ impl Hasher {
     ) -> Self {
         let run = HasherThread {
             files: BTreeMap::new(),
-            key,
+            keys: vec![key],
             clock,
             shared: link.shared.clone(),
             io,
@@ -1064,16 +1076,15 @@ impl Hasher {
         Self { link }
     }
 
-    /// Stops all hashing of `file` by jobs with an id below `before_job` (later jobs, for a
-    /// clip protected again, are unaffected). On return, no such job is writing a journal
-    /// line or a manifest and none will: the caller can remove the journal and any manifest
-    /// already written.
+    /// [`Link::cancel_file`].
     pub fn cancel_file(&self, file: &Path, before_job: u64) {
-        let mut c = self.link.shared.cancelled.lock().expect("cancelled");
-        c.files.push_back((file.to_owned(), before_job));
-        if c.files.len() > CANCELLED_MAX {
-            c.files.pop_front();
-        }
+        self.link.cancel_file(file, before_job);
+    }
+
+    /// Another device key (camweb made a new one at a factory reset). Each manifest is signed
+    /// with the key its header names: one begun before this is finished with the key before.
+    pub fn set_key(&self, key: Arc<DeviceKey>) {
+        self.send(Job::Key(key));
     }
 
     /// Queues a job at once, past the card writer (a cancel).
@@ -1124,7 +1135,8 @@ fn pace(slow: Option<u64>, stop: &AtomicBool, n: usize) {
 
 struct HasherThread {
     files: BTreeMap<u64, FileState>,
-    key: Arc<DeviceKey>,
+    /// The device keys of this run, the newest last.
+    keys: Vec<Arc<DeviceKey>>,
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
     io: Io,
@@ -1257,6 +1269,7 @@ impl HasherThread {
                 }
             }
             Job::Cancel(id) => self.gone(id),
+            Job::Key(key) => self.keys.push(key),
             Job::Barrier(_) | Job::Reached(_) | Job::Stop => {}
         }
     }
@@ -1452,7 +1465,12 @@ impl HasherThread {
         // signature and the manifest renamed into place, the journal removed) and held for
         // that step only: after `cancel_file` returns nothing of a covered job is put in
         // place. The signing, the temp files and the syncs happen without it, so the card
-        // writer's journals and the engine's cancel never wait for them.
+        // writer's journals and its cancels never wait for them.
+        let key = self
+            .keys
+            .iter()
+            .find(|k| k.key_id() == c.header.device_key_id)
+            .ok_or_else(|| io::Error::other("its header names another device key"))?;
         let (cancelled, file) = (&self.shared.cancelled, &st.file);
         let gate = |what: Placing, step: &mut dyn FnMut() -> io::Result<()>| {
             let mut guard = cancelled.lock().expect("cancelled");
@@ -1470,7 +1488,7 @@ impl HasherThread {
             }
             Ok(true)
         };
-        let placed = write_signed_gated(&m, &self.key, &c.manifest, Some(&c.journal), gate)?;
+        let placed = write_signed_gated(&m, key, &c.manifest, Some(&c.journal), gate)?;
         if !placed {
             // Cancelled meanwhile: the one who cancelled removes what was put in place.
             return Ok(true);
@@ -1503,6 +1521,9 @@ pub fn complete_pending(
 /// [`complete_pending`] limited to the journals named in `only` (paths relative to the card
 /// root), when given: the background start-up pass completes the journals a cut left, never one
 /// the running recorder's hasher is writing (README "Card recovery").
+///
+/// Each journal is for itself: an error is logged, that journal stays for the next start, and
+/// the pass goes on.
 pub fn complete_pending_in(
     sd_root: &Path,
     key: &DeviceKey,
@@ -1515,85 +1536,130 @@ pub fn complete_pending_in(
             dtt_core::media::Camera::Front,
             dtt_core::media::Camera::Rear,
         ] {
-            let dir = sd_root
-                .join(cat.folder())
-                .join(dtt_core::media::camera_folder(
-                    dtt_core::media::FolderKind::Hashes,
-                    cam,
-                ));
-            let Ok(rd) = std::fs::read_dir(&dir) else {
+            let folder = |kind| {
+                format!(
+                    "{}/{}",
+                    cat.folder(),
+                    dtt_core::media::camera_folder(kind, cam)
+                )
+            };
+            let hashes = folder(dtt_core::media::FolderKind::Hashes);
+            let clips = folder(dtt_core::media::FolderKind::Recording);
+            let Ok(rd) = std::fs::read_dir(sd_root.join(&hashes)) else {
                 continue;
             };
             for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().and_then(|x| x.to_str()) != Some("partial") {
-                    continue;
-                }
-                if let Some(only) = only {
-                    let rel = p.strip_prefix(sd_root).unwrap_or(&p).to_string_lossy();
-                    if !only.contains(rel.as_ref()) {
-                        continue;
-                    }
-                }
-                let Ok((header, journal)) = read_journal(&p) else {
-                    let _ = std::fs::remove_file(&p);
+                let name = e.file_name().to_string_lossy().into_owned();
+                let Some(clip) = name.strip_suffix(".manifest.partial") else {
                     continue;
                 };
-                let media = sd_root.join(&header.path);
-                let Ok(mut f) = File::open(&media) else {
-                    let _ = std::fs::remove_file(&p);
-                    continue;
-                };
-                let layout = crate::mp4::parse::scan(&mut f)?;
-                if layout.init_len == 0 {
-                    let _ = std::fs::remove_file(&p);
+                let rel = format!("{hashes}/{name}");
+                if only.is_some_and(|o| !o.contains(&rel)) {
                     continue;
                 }
-                let mut spans = vec![(0u64, layout.init_len)];
-                spans.extend(layout.fragments.iter().map(|s| (s.offset, s.len)));
-                let mut whole = Sha256::new();
-                let mut records = Vec::new();
-                let now = rfc3339_us(clock.utc_us_at(clock.mono_us()));
-                for (i, (off, len)) in spans.iter().enumerate() {
-                    let mut h = Sha256::new();
-                    read_range(&mut f, *off, *len, &mut [&mut h, &mut whole])?;
-                    let disk = hex(&h.finalize());
-                    let rec = match journal
-                        .iter()
-                        .find(|r| r.offset == *off && r.length == *len)
-                    {
-                        // Keep what was recorded when written, even if the card now differs:
-                        // verification then points at the damaged fragment.
-                        Some(r) => Fragment {
-                            i: i as u64,
-                            ..r.clone()
-                        },
-                        None => fragment(i as u64, *off, disk, *len, "catch_up", &now),
-                    };
-                    records.push(rec);
+                let clip = format!("{clips}/{clip}");
+                match complete_one(sd_root, key, clock, &sd_root.join(&rel), &clip) {
+                    Ok(true) => done.push(clip),
+                    Ok(false) => {}
+                    Err(e) => eprintln!("recorderd: manifest {clip}: {e}; its journal stays"),
                 }
-                let size = layout.valid_len;
-                let closed_at = journal
-                    .iter()
-                    .map(|r| r.at.clone())
-                    .max()
-                    .unwrap_or_else(|| now.clone());
-                let m = build_manifest(
-                    &header,
-                    records,
-                    size,
-                    hex(&whole.finalize()),
-                    &closed_at,
-                    &now,
-                );
-                let json = p.with_extension("json");
-                let sig = p.with_extension("sig");
-                write_signed(&m, key, &(json, sig), Some(&p))?;
-                done.push(header.path);
             }
         }
     }
     Ok(done)
+}
+
+/// Completes the journal at `path`, which by its own name is that of the clip `clip`. Whether
+/// a manifest was signed.
+///
+/// The journal goes with the clip: only when it has no readable header, or when there is no
+/// clip (any more). One that names another clip, or another camera's key, is not ours to sign
+/// and is left where it is, and so is one whose clip another recorder wrote.
+fn complete_one(
+    sd_root: &Path,
+    key: &DeviceKey,
+    clock: &dyn Clock,
+    path: &Path,
+    clip: &str,
+) -> io::Result<bool> {
+    use crate::recovery::{FileOutcome, is_clip_path, recover_tail};
+    let gone = || {
+        let _ = std::fs::remove_file(path);
+        Ok(false)
+    };
+    let (header, journal) = match read_journal(path) {
+        Ok(j) => j,
+        // No line, or not a header. An error of the card has a number.
+        Err(e) if e.raw_os_error().is_none() => return gone(),
+        Err(e) => return Err(e),
+    };
+    if header.path != clip || !is_clip_path(clip) || header.device_key_id != key.key_id() {
+        eprintln!(
+            "recorderd: {}: not a journal of this camera, left alone",
+            path.display()
+        );
+        return Ok(false);
+    }
+    let media = sd_root.join(clip);
+    // The clip has to end where its last whole fragment does, or its size would not be the
+    // manifest's: a second cut can leave one behind that the repair did not look at.
+    let layout = match recover_tail(&media) {
+        Ok((_, Some(l))) => l,
+        Ok((FileOutcome::Deleted, _)) => return gone(),
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return gone(),
+        Err(e) => return Err(e),
+    };
+    let mut f = File::open(&media)?;
+    let mut spans = vec![(0u64, layout.init_len)];
+    spans.extend(layout.fragments.iter().map(|s| (s.offset, s.len)));
+    let mut whole = Sha256::new();
+    let mut records = Vec::new();
+    let now = rfc3339_us(clock.utc_us_at(clock.mono_us()));
+    for (i, (off, len)) in spans.iter().enumerate() {
+        let mut h = Sha256::new();
+        read_range(&mut f, *off, *len, &mut [&mut h, &mut whole])?;
+        let disk = hex(&h.finalize());
+        let rec = match journal
+            .iter()
+            .find(|r| r.offset == *off && r.length == *len)
+        {
+            // Keep what was recorded when written, even if the card now differs:
+            // verification then points at the damaged fragment.
+            Some(r) => Fragment {
+                i: i as u64,
+                ..r.clone()
+            },
+            None => fragment(i as u64, *off, disk, *len, "catch_up", &now),
+        };
+        records.push(rec);
+    }
+    let closed_at = journal
+        .iter()
+        .map(|r| r.at.clone())
+        .max()
+        .unwrap_or_else(|| now.clone());
+    let m = build_manifest(
+        &header,
+        records,
+        layout.valid_len,
+        hex(&whole.finalize()),
+        &closed_at,
+        &now,
+    );
+    let paths = (path.with_extension("json"), path.with_extension("sig"));
+    // The clip may have been deleted, or marked Not an event, while it was read: that takes
+    // the journal and the clip away, and no manifest is put behind them.
+    let placed = write_signed_gated(&m, key, &paths, Some(path), |what, step| {
+        if what != Placing::JournalGone && !(path.exists() && media.exists()) {
+            return Ok(false);
+        }
+        step().map(|()| true)
+    })?;
+    if !placed {
+        let _ = std::fs::remove_file(&paths.1);
+    }
+    Ok(placed)
 }
 
 #[cfg(test)]
@@ -1635,7 +1701,7 @@ mod tests {
     const NAME: &str = "EV20261218-090000-000001F.mp4";
 
     /// The card writer makes a journal between two writes of media. While the hasher puts a
-    /// manifest in place, or the engine cancels, the cancel lock is taken: the writer does
+    /// manifest in place, or a file is cancelled, the cancel lock is taken: the writer does
     /// not wait for it. The journal is owed, its lines are kept, and the first flush that
     /// finds the lock free makes the file and appends them.
     #[test]

@@ -2,7 +2,9 @@
 
 use std::io::Write as _;
 use std::net::Ipv4Addr;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "stopgap")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +16,10 @@ use netd::firewall::{self, Policy, Role};
 use netd::hostapd::{self, HotspotParams, HotspotPrefs};
 use netd::identity::Mac;
 use netd::passphrase::Passphrase;
+#[cfg(feature = "stopgap")]
+use netd::stopgap;
 use netd::sys::{RealSys, Sys};
-use netd::{dhcp, ipc, stopgap};
+use netd::{dhcp, ipc};
 use serde_json::{Value, json};
 
 const USAGE: &str = "\
@@ -27,7 +31,6 @@ netd: DTT OS network daemon for the 70mai A800S
   netd caps [--hostapd P] [--wpa-supplicant P] [--iw P]   detected capabilities as JSON
   netd render [--iw-list FILE] [--sae] [--pmf] [--conntrack]   print generated configs (example identity)
   netd passphrase                       print a new passphrase (CONTRACTS format)
-  netd stopgap [--sd DIR] [--data DIR] [--log FILE]   Phase 1 stopgap on the stock firmware
 
 run options: --data DIR (/data/netd) --run DIR (/run/netd) --socket PATH (<run>/netd.sock)
   --socket-mode OCTAL (600) --hotspot-iface IF (wlan0) --home-iface IF (wlan1; = hotspot iface
@@ -37,6 +40,13 @@ run options: --data DIR (/data/netd) --run DIR (/run/netd) --socket PATH (<run>/
 
 Exit status: 0 ok, 1 failure, 2 usage error.";
 
+/// Shown after [`USAGE`] by a build that has the command.
+const USAGE_STOPGAP: &str = if cfg!(feature = "stopgap") {
+    "\n\n  netd stopgap [--sd DIR] [--data DIR] [--log FILE]   Phase 1 stopgap on the stock firmware"
+} else {
+    ""
+};
+
 static STOP: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_signal(_: libc::c_int) {
@@ -44,7 +54,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 fn usage(msg: &str) -> ExitCode {
-    eprintln!("netd: {msg}\n\n{USAGE}");
+    eprintln!("netd: {msg}\n\n{USAGE}{USAGE_STOPGAP}");
     ExitCode::from(2)
 }
 
@@ -124,7 +134,7 @@ pub(crate) fn main() -> ExitCode {
         return usage("a command is required");
     };
     if cmd == "-h" || cmd == "--help" {
-        println!("{USAGE}");
+        println!("{USAGE}{USAGE_STOPGAP}");
         return ExitCode::SUCCESS;
     }
     let args = match Args::parse(&argv[1..]) {
@@ -141,6 +151,7 @@ pub(crate) fn main() -> ExitCode {
             println!("{}", p.as_str());
             ExitCode::SUCCESS
         }),
+        #[cfg(feature = "stopgap")]
         "stopgap" => cmd_stopgap(&args),
         other => Err(format!("unknown command {other}")),
     };
@@ -373,6 +384,7 @@ fn cmd_render(a: &Args) -> Result<ExitCode, String> {
 }
 
 /// Appends to the log file, keeping at most about 256 KiB (one `.old` generation).
+#[cfg(feature = "stopgap")]
 fn append_log(path: &Path, lines: &[String]) {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > 256 * 1024) {
         let _ = std::fs::rename(path, path.with_extension("log.old"));
@@ -389,6 +401,7 @@ fn append_log(path: &Path, lines: &[String]) {
     }
 }
 
+#[cfg(feature = "stopgap")]
 fn cmd_stopgap(a: &Args) -> Result<ExitCode, String> {
     a.check(&["--sd", "--data", "--log", "--iface"], 0)?;
     let sys = RealSys::new();

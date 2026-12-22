@@ -81,6 +81,9 @@ class UpdateNotifications(private val context: Context) : UpdateNotifier {
             context, ID_CAMERA, Intent(context, UpdateActionReceiver::class.java).setAction(UpdateActionReceiver.ACTION_INSTALL_CAMERA),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        // It restarts the camera: from the lock screen Android asks for the unlock first (12+).
+        val installNow = NotificationCompat.Action.Builder(R.drawable.ic_stat_camera, context.getString(R.string.install_now), install)
+            .setAuthenticationRequired(true).build()
         post(
             ID_CAMERA,
             builder().setContentTitle(UpdateWords.cameraReadyTitle(version))
@@ -88,7 +91,7 @@ class UpdateNotifications(private val context: Context) : UpdateNotifier {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(UpdateWords.installNote(scope)))
                 .setContentIntent(openUpdate(ID_CAMERA))
                 .setAutoCancel(false)
-                .addAction(R.drawable.ic_stat_camera, context.getString(R.string.install_now), install)
+                .addAction(installNow)
                 .build(),
         )
     }

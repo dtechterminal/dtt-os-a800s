@@ -14,6 +14,9 @@ path = "src/main.rs"
 default = []
 # The camera build (os/build.sh): the same features the separate shell binary had.
 camera = ["stockbridge", "powerd"]
+# The name netd/src/main.rs tests with cfg(feature = "stopgap"), never on here: the stopgap is
+# for the stock firmware, which runs its own netd from the card (netd/build.sh).
+stopgap = []
 # These two names are the ones shell/src/main.rs tests with cfg(feature = ...); this crate
 # compiles that file, so it has to define them.
 stockbridge = ["shell/stockbridge", "dep:stockbridge"]
@@ -23,7 +26,8 @@ powerd = ["shell/powerd", "dep:powerd"]
 # The applets' own crates. Each applet's main is compiled here from its crate's main file
 # (src/main.rs `#[path]`), so this crate uses what those files use.
 camweb = { path = "../camweb" }
-netd = { path = "../netd" }
+# Without the stock firmware's stopgap: nothing in the image runs it (netd/Cargo.toml).
+netd = { path = "../netd", default-features = false }
 shell = { path = "../shell", default-features = false }
 dtt-supervisor = { path = "../supervisor" }
 dtt-updater = { path = "../updater" }

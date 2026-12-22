@@ -160,32 +160,20 @@ fn ask_start(v1: &V1, supervisor: &Path) -> bool {
         return true;
     }
     lk.asked_ms.store(now, Ordering::Relaxed);
-    let reply = (|| -> std::io::Result<String> {
-        let mut s = UnixStream::connect(supervisor)?;
-        s.set_read_timeout(Some(Duration::from_secs(2)))?;
-        s.set_write_timeout(Some(Duration::from_secs(2)))?;
-        s.write_all(b"{\"op\":\"start\",\"name\":\"perfd\"}\n")?;
-        let mut line = String::new();
-        BufReader::new(s).read_line(&mut line)?;
-        Ok(line)
-    })();
-    let ok = reply
-        .as_deref()
-        .ok()
-        .and_then(|l| serde_json::from_str::<Value>(l).ok())
-        .is_some_and(|v| v["ok"] == true);
-    if ok {
-        if lk.warned.swap(false, Ordering::Relaxed) {
-            log("performance: the supervisor starts perfd again");
+    let r = super::updater::ask_supervisor(supervisor, "{\"op\":\"start\",\"name\":\"perfd\"}\n");
+    match &r {
+        Ok(()) => {
+            if lk.warned.swap(false, Ordering::Relaxed) {
+                log("performance: the supervisor starts perfd again");
+            }
         }
-    } else if !lk.warned.swap(true, Ordering::Relaxed) {
-        let why = match reply {
-            Ok(l) => l.trim().to_owned(),
-            Err(e) => format!("{}: {e}", supervisor.display()),
-        };
-        log(&format!("performance: start:perfd failed: {why}"));
+        Err(e) => {
+            if !lk.warned.swap(true, Ordering::Relaxed) {
+                log(&format!("performance: start:perfd failed: {e}"));
+            }
+        }
     }
-    ok
+    r.is_ok()
 }
 
 fn link(v1: &Arc<V1>, cfg: &PerfdCfg) {

@@ -1,6 +1,5 @@
 package dtt.a800s.speedcam
 
-import dtt.a800s.camera.SpeedcamLimits
 import dtt.a800s.camera.SpeedcamSource
 import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.CancellationException
@@ -14,9 +13,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.time.Instant
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -186,7 +187,7 @@ class NetbusRefresher(
         val st = _state.value
         val haveList = localOf(st) != null && store.attributionFile.exists()
         val attrHeaders = Conditional.headers(st.attribution, haveList)
-        val attr = when (val a = http.get(Netbus.BASE + Netbus.ATTRIBUTION, attrHeaders) { it.readBytes() }) {
+        val attr = when (val a = http.get(Netbus.BASE + Netbus.ATTRIBUTION, attrHeaders) { input -> ByteArrayOutputStream().also { copyLimited(input, it, MAX_ATTRIBUTION_BYTES, Netbus.ATTRIBUTION) }.toByteArray() }) {
             HttpAnswer.NotModified -> return succeeded(st.copy(lastCheckMs = now), now, RefreshOutcome.Unchanged)
             is HttpAnswer.Failed -> return fail(now, "netbus.in answered ${a.status}", a.retryAfterS)
             is HttpAnswer.Ok -> a
@@ -205,7 +206,7 @@ class NetbusRefresher(
                 val copy = store.layerFile(l.layer)
                 val part = store.partFile(l.layer)
                 val headers = Conditional.headers(st.layers[l.layer], copy.exists())
-                when (val a = http.get(Netbus.BASE + file, headers) { input -> GZIPOutputStream(part.outputStream()).use { input.copyTo(it) } }) {
+                when (val a = http.get(Netbus.BASE + file, headers) { input -> GZIPOutputStream(part.outputStream()).use { copyLimited(input, it, MAX_LAYER_BYTES, file) } }) {
                     HttpAnswer.NotModified -> validators[l.layer] = st.layers[l.layer] ?: Validators()
                     is HttpAnswer.Failed -> return fail(now, "netbus.in answered ${a.status} for $file", a.retryAfterS)
                     is HttpAnswer.Ok -> {
@@ -218,7 +219,6 @@ class NetbusRefresher(
             val version = SpeedcamVersion.of(built.cameras, built.sources, attribution.updated)
             if (version != st.version || !store.hasDocument()) {
                 store.writeDocument { out -> SpeedcamDoc.write(out, version, Instant.ofEpochMilli(now), built.sources, built.cameras) }
-                check(store.documentSize() <= SpeedcamLimits.MAX_GZIP_BYTES) { "the list is over 2 MB gzipped" }
             }
             parts.forEach { (layer, part) -> store.commit(part, store.layerFile(layer)) }
             store.writeAttribution(attr.value)
@@ -233,7 +233,8 @@ class NetbusRefresher(
             AppLog.i(TAG, "netbus: ${built.cameras.size} cameras ($version); ${built.others} other${if (st.includeOther) "" else " left out"}, ${built.suppressed} superseded, ${built.duplicates} duplicates, ${built.skipped} unreadable")
             return succeeded(next, now, if (changed) RefreshOutcome.Updated(version, built.cameras.size) else RefreshOutcome.Unchanged)
         } finally {
-            parts.values.forEach { it.delete() }
+            // Also the one a failed download left half written.
+            layers.forEach { store.partFile(it.layer).delete() }
         }
     }
 
@@ -318,6 +319,22 @@ class NetbusRefresher(
 
     companion object {
         private const val TAG = "NetbusRefresher"
+        /** Far above netbus's files (a few MB): a server that keeps sending must not fill the phone. */
+        const val MAX_ATTRIBUTION_BYTES = 4L shl 20
+        const val MAX_LAYER_BYTES = 32L shl 20
+
+        /** Copies [input] to [out]; a body over [max] bytes fails the check. */
+        private fun copyLimited(input: InputStream, out: OutputStream, max: Long, name: String) {
+            val buf = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) return
+                total += n
+                check(total <= max) { "netbus.in's $name is over ${max shr 20} MB" }
+                out.write(buf, 0, n)
+            }
+        }
 
         /** The credits each layer's licence asks for, as the camera and the app show them. */
         fun sourcesOf(attribution: NetbusAttribution, layers: List<NetbusLayerInfo>): List<SpeedcamSource> = SpeedcamDoc.fit(

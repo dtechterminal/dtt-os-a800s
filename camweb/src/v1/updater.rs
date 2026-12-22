@@ -16,8 +16,11 @@ use serde_json::{Value, json};
 
 /// The updater's socket on the camera.
 pub const SOCKET: &str = "/run/dtt/updater.sock";
-/// The staging directory on `/data`, used when the SD card is missing or full (the updater
-/// accepts packages there and in `<sd>/.dtt-update`, `layout.toml` `[paths] staging`).
+/// The staging directory in RAM: a tmpfs of its own that rcS mounts for camweb. The updater
+/// accepts packages there, in [`DATA_STAGING`] and in `<sd>/.dtt-update` (`layout.toml`
+/// `[paths] staging`).
+pub const RAM_STAGING: &str = "/run/dtt-update";
+/// The staging directory on `/data`, for an image without the one in RAM.
 pub const DATA_STAGING: &str = "/data/update";
 /// How long a start through the supervisor may take before the socket answers (the updater
 /// runs its boot check first: a `fw_printenv`, `state.json`).
@@ -31,7 +34,9 @@ pub struct UpdaterCfg {
     /// The supervisor's control socket, asked `start:updater` when the socket does not
     /// answer (`None`: the updater runs all the time, or tests).
     pub supervisor: Option<PathBuf>,
-    /// Staging on `/data` when the card is missing or full (`None`: the card only).
+    /// Staging in RAM, used when it exists.
+    pub ram_staging: Option<PathBuf>,
+    /// Staging on `/data`, tried next; the card is the last (`None`: the card only).
     pub data_staging: Option<PathBuf>,
 }
 
@@ -57,12 +62,13 @@ impl std::fmt::Display for CallError {
     }
 }
 
-/// Asks the supervisor to start the updater. Errors are the supervisor's answer.
-fn ask_start(supervisor: &Path) -> std::io::Result<()> {
+/// Sends the supervisor one request line (supervisor/README.md "Control socket"). An error is
+/// the connection's, or the supervisor's refusal.
+pub fn ask_supervisor(supervisor: &Path, req: &str) -> std::io::Result<()> {
     let mut s = UnixStream::connect(supervisor)?;
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     s.set_write_timeout(Some(Duration::from_secs(5)))?;
-    s.write_all(b"{\"op\":\"start\",\"name\":\"updater\"}\n")?;
+    s.write_all(req.as_bytes())?;
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line)?;
     match serde_json::from_str::<Value>(&line) {
@@ -86,7 +92,8 @@ fn connect(cfg: &UpdaterCfg) -> Result<UnixStream, CallError> {
             cfg.socket.display()
         )));
     };
-    ask_start(sup).map_err(|e| CallError::Unavailable(format!("start:updater: {e}")))?;
+    ask_supervisor(sup, "{\"op\":\"start\",\"name\":\"updater\"}\n")
+        .map_err(|e| CallError::Unavailable(format!("start:updater: {e}")))?;
     let t0 = Instant::now();
     loop {
         match UnixStream::connect(&cfg.socket) {

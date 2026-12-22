@@ -8,7 +8,8 @@
 //! - [`mdns`]: `dashcam.local` on home Wi-Fi only.
 //! - [`firewall`]: the S1 ruleset as `iptables-restore` input, applied only with netfilter.
 //! - [`ipc`]: the local socket camweb talks to (contract in README.md).
-//! - [`stopgap`]: the Phase 1 stopgap for the stock firmware with the 350d autorun.
+//! - `stopgap` (feature `stopgap`, on by default): the Phase 1 stopgap for the stock firmware
+//!   with the 350d autorun. The camera image's binary is built without it.
 //!
 //! All system access goes through [`sys::Sys`]; [`fake::FakeSys`] is the test double.
 //! The only `unsafe` code is `kill(2)` in [`sys::RealSys::terminate`] and the SIGTERM handler
@@ -28,6 +29,7 @@ pub mod mdns;
 pub mod passphrase;
 pub mod scan;
 pub mod state;
+#[cfg(feature = "stopgap")]
 pub mod stopgap;
 pub mod supplicant;
 pub mod sys;

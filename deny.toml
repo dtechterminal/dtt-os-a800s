@@ -28,6 +28,10 @@ ignore = [
     # basic-toml (unmaintained) via askama -> uniffi_bindgen: a host-only code
     # generator for the Kotlin bindings, never in the camera or the app.
     { id = "RUSTSEC-2026-0374", reason = "unmaintained, host-only via uniffi_bindgen; no safe upgrade" },
+    # ttf-parser and rustybuzz (unmaintained): build scripts of shell and recorderd draw our
+    # own glyphs from our own fonts with them; neither is in any binary.
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained, build-time glyph rasterisation of our own fonts; not in any binary" },
+    { id = "RUSTSEC-2026-0206", reason = "unmaintained, build-time glyph rasterisation of our own fonts; not in any binary" },
 ]
 
 [licenses]
@@ -68,9 +72,10 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
-    # OpenSSL bindings: the product uses pure-Rust crypto only.
-    { crate = "openssl" },
-    { crate = "openssl-sys" },
+    # OpenSSL bindings: the product uses pure-Rust crypto only. The one way in is native-tls,
+    # which only tools/voicegen (a host tool, ureq with the system's TLS) asks for.
+    { crate = "openssl", wrappers = ["native-tls"] },
+    { crate = "openssl-sys", wrappers = ["openssl", "native-tls"] },
     # GPL/LGPL-only crates have no place in the product.
     { crate = "gpl" },
 ]

@@ -11,11 +11,98 @@ pub fn sync_dir(dir: &Path) {
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
     }
+    #[cfg(debug_assertions)]
+    trace::note(trace::FsOp::DirSynced(dir.to_owned()));
+}
+
+/// Renames `from` to `to`. On the card a rename is only safe against a power cut once
+/// [`sync_renamed`] has followed it.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)?;
+    #[cfg(debug_assertions)]
+    trace::note(trace::FsOp::Renamed(from.to_owned(), to.to_owned()));
+    Ok(())
+}
+
+/// Puts a finished rename on the card. FAT makes the new directory entry without a size or a
+/// first cluster and fills them in with the file's inode, seconds later, so the file is synced
+/// under its new name as well as the folders. The order depends on what a cut in between may
+/// leave:
+///
+/// - A move to another folder: the file, its new folder, the old one. The folders first would
+///   write the empty entry and take the old name away, and a cut then costs the whole clip. A
+///   cut between the two folders leaves both names on the same clusters:
+///   [`crate::storage::moved_to_event`] keeps the loop off those,
+///   [`crate::storage::second_names`] is for a delete.
+/// - A temp file to its final name in the same folder: the folder, then the file. A cut leaves
+///   an empty file. The file first would leave the temp name on the finished file's clusters,
+///   and [`crate::recovery::prepare`] removes every leftover temp file, which frees them.
+///
+/// On an error of a move the old folder is not synced. The kernel reports a write error of the
+/// file's data once, here: for a file that is being written it is that file's write error.
+pub fn sync_renamed(from: &Path, to: &Path) -> io::Result<()> {
+    let (old, new) = (from.parent(), to.parent());
+    let moved = old != new;
+    if !moved && let Some(d) = new {
+        sync_dir(d);
+    }
+    File::open(to)?.sync_all()?;
+    #[cfg(debug_assertions)]
+    trace::note(trace::FsOp::FileSynced(to.to_owned()));
+    if moved {
+        for d in [new, old].into_iter().flatten() {
+            sync_dir(d);
+        }
+    }
+    Ok(())
+}
+
+/// The renames and syncs of the calling thread in their order, for the power-cut tests: what
+/// of them a FAT card holds at each step. Not in a release build.
+#[cfg(debug_assertions)]
+pub mod trace {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    /// One step.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum FsOp {
+        /// A file renamed: from, to.
+        Renamed(PathBuf, PathBuf),
+        /// A file synced under this name.
+        FileSynced(PathBuf),
+        /// A folder synced.
+        DirSynced(PathBuf),
+        /// An Incident journal removed.
+        Removed(PathBuf),
+    }
+
+    thread_local! {
+        static OPS: RefCell<Option<Vec<FsOp>>> = const { RefCell::new(None) };
+    }
+
+    /// Starts keeping the calling thread's steps.
+    pub fn start() {
+        OPS.set(Some(Vec::new()));
+    }
+
+    /// The steps since [`start`]; keeps none from here on.
+    pub fn take() -> Vec<FsOp> {
+        OPS.take().unwrap_or_default()
+    }
+
+    pub(crate) fn note(op: FsOp) {
+        OPS.with_borrow_mut(|o| {
+            if let Some(o) = o {
+                o.push(op);
+            }
+        });
+    }
 }
 
 /// The first half of [`write_atomic`]: `bytes` in a temp file beside `path` (`.<name>.tmp`),
-/// synced. Returns the temp file, for the caller to rename to `path` (and to sync the
-/// directory), or to remove.
+/// synced. Returns the temp file, for the caller to [`rename`] to `path` (and to
+/// [`sync_renamed`]), or to remove.
 pub fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
@@ -32,7 +119,10 @@ pub fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
             .truncate(true)
             .open(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()
+        f.sync_all()?;
+        #[cfg(debug_assertions)]
+        trace::note(trace::FsOp::FileSynced(tmp.clone()));
+        Ok(())
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -40,15 +130,14 @@ pub fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     res.map(|()| tmp)
 }
 
-/// Writes `bytes` to `path` atomically: temp file, sync, rename, sync of the directory.
+/// Writes `bytes` to `path` atomically: temp file, sync, rename, sync of the rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = write_temp(path, bytes)?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    if let Err(e) = rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    sync_dir(path.parent().unwrap_or(Path::new(".")));
-    Ok(())
+    sync_renamed(&tmp, path)
 }
 
 /// I/O priority classes used by DTT OS (PLAN §7: "recording always wins").

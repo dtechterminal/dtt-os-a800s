@@ -1,5 +1,6 @@
 package dtt.a800s.camera.fake
 
+import dtt.a800s.camera.ActionResult
 import dtt.a800s.camera.Activity
 import dtt.a800s.camera.ApiError
 import dtt.a800s.camera.ApplyMode
@@ -170,7 +171,7 @@ class FakeCameraRepository(
     val cameraId = "7f2c1c0e5b7d2468"
     val ssid = "DTT-A800S-7F2C"
     val bssid = "02:3c:7a:91:7f:2c"
-    /** The hotspot passphrase (rotated by *Forget all*). */
+    /** The hotspot passphrase (rotated by *Forget all* and a factory reset). */
     @Volatile var passphrase = "k7m2p-xq4rt-9hnwe-c3vja"
         private set
     private var epoch = hex(8)
@@ -605,10 +606,12 @@ class FakeCameraRepository(
     override suspend fun rotateHotspotPassphrase(): String {
         call(needsAuth = true)
         requireFeature(Feature.NETWORK)
+        return newPassphrase().also { passphrase = it }
+    }
+
+    private fun newPassphrase(): String {
         val alphabet = "23456789abcdefghjkmnpqrstuvwxyz"
-        val p = (0 until 4).joinToString("-") { (0 until 5).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("") }
-        passphrase = p
-        return p
+        return (0 until 4).joinToString("-") { (0 until 5).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("") }
     }
 
     /** The camera's own screen removes a phone (Paired phones › Remove): no API call, no auth. */
@@ -992,7 +995,10 @@ class FakeCameraRepository(
         return values.keys.associateWith { id -> data.schema.first { it.id == id }.apply }
     }
 
-    override suspend fun action(action: CameraAction) {
+    /** Factory reset: the Wi-Fi password changes. False: the camera's Wi-Fi service did not answer. */
+    @Volatile var resetRotates = true
+
+    override suspend fun action(action: CameraAction): ActionResult {
         call(needsAuth = true)
         when (action) {
             CameraAction.PHOTO -> {
@@ -1003,9 +1009,18 @@ class FakeCameraRepository(
             }
             CameraAction.RECORD_START -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.RECORDING, since = clock())) }
             CameraAction.RECORD_STOP -> setSection { it.copy(recording = it.recording!!.copy(state = RecordingState.STOPPED, since = null)) }
-            CameraAction.FACTORY_RESET -> synchronized(lock) { activeVoice = null; speedcamList = null; speedcamVoicePack = null }
+            CameraAction.FACTORY_RESET -> {
+                val known = synchronized(lock) {
+                    activeVoice = null; speedcamList = null; speedcamVoicePack = null
+                    clients.keys.toList().also { clients.clear(); clientMeta.clear() }
+                }
+                if (resetRotates) passphrase = newPassphrase()
+                known.forEach(revoked::tryEmit)
+                return ActionResult(rotated = resetRotates, homeCleared = resetRotates)
+            }
             CameraAction.REBOOT, CameraAction.FORMAT_SD -> Unit
         }
+        return ActionResult()
     }
 
     override suspend fun setTime(utc: Instant, utcOffsetS: Int, country: String?): TimeResult {

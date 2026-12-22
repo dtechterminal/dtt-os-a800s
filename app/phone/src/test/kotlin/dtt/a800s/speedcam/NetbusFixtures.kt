@@ -50,6 +50,8 @@ class FakeNetbusServer : NetbusHttp {
     var status: Int? = null
     var retryAfterS: Long? = null
     var offline = false
+    /** This file never ends: the server keeps sending. */
+    var endless: String? = null
 
     fun put(name: String, body: String) {
         files[name] = "W/\"${++tag}\"" to body
@@ -68,6 +70,12 @@ class FakeNetbusServer : NetbusHttp {
         requests += name to headers
         if (offline) throw IOException("no route to host")
         status?.let { return HttpAnswer.Failed(it, retryAfterS) }
+        if (name == endless) {
+            return HttpAnswer.Ok(read(object : InputStream() {
+                override fun read() = ' '.code
+                override fun read(b: ByteArray, off: Int, len: Int): Int = len.also { b.fill(' '.code.toByte(), off, off + len) }
+            }), Validators())
+        }
         val (etag, body) = files[name] ?: return HttpAnswer.Failed(404)
         if (headers["If-None-Match"] == etag) return HttpAnswer.NotModified
         return HttpAnswer.Ok(read(body.byteInputStream()), Validators(etag, null))

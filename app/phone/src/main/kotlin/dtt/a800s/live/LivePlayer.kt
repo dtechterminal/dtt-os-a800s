@@ -13,6 +13,9 @@ import dtt.a800s.camera.LiveFrame
 import dtt.a800s.camera.logic.Fmp4
 import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.transformWhile
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
@@ -34,6 +37,17 @@ interface LiveFrameSink {
 
     /** Memory is tight: drop queued input (any thread). */
     fun trimMemory() {}
+
+    /** Why frames that arrive are not on screen (the decoder failed for good); null while they are. */
+    val problem: StateFlow<String?> get() = NO_PROBLEM
+
+    /** Goes up when the decoder would like the stream opened again from its start (a new Meta and Init). */
+    val reopen: StateFlow<Int> get() = NO_REOPEN
+
+    private companion object {
+        val NO_PROBLEM = MutableStateFlow<String?>(null)
+        val NO_REOPEN = MutableStateFlow(0)
+    }
 }
 
 /** How much of a live stream a player decodes. */
@@ -73,7 +87,8 @@ suspend fun LiveFrameSink.play(frames: Flow<LiveFrame>): LiveFrame.End? {
  *   buffer, no clock. If input backs up beyond [MAX_PENDING] frames, the backlog is dropped and
  *   decoding restarts at the next key frame; a decoded frame older than [LATE_MS] is dropped
  *   instead of shown. A new Meta + Init (parameter sets changed, times restart at 0) recreates the
- *   decoder.
+ *   decoder. A decoder that fails (reclaimed for another app, an error in the platform) is made
+ *   again from the same track and goes on at the next key frame ([DecoderRecovery]).
  * - **Simulated camera (`format = "jpeg"`):** each JPEG is drawn onto the Surface, scaled to fit
  *   (a test pattern for the desktop head unit and the emulator); late frames are skipped, only
  *   the newest is drawn.
@@ -91,7 +106,16 @@ suspend fun LiveFrameSink.play(frames: Flow<LiveFrame>): LiveFrame.End? {
  * All decoding work happens on one HandlerThread owned by the player. [onFrame], [stop] and
  * [setSurface] may be called from any thread. Call [release] when done.
  */
-class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFrameSink {
+class LivePlayer internal constructor(
+    private val listener: Listener,
+    private val loop: PlayerLoop,
+    private val newDecoder: (Fmp4.Track, Surface, VideoDecoder.Events) -> VideoDecoder,
+) : LiveFrameSink {
+
+    constructor(listener: Listener = object : Listener {}) : this(listener, HandlerLoop())
+
+    private constructor(listener: Listener, loop: HandlerLoop) :
+        this(listener, loop, { track, surface, events -> CodecDecoder(track, surface, events, loop.handler) })
 
     /** Called on the player's thread. */
     interface Listener {
@@ -105,14 +129,16 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
     /** Fragment arrival → frame rendered, over the last [WINDOW] rendered frames, plus frames dropped as late. */
     data class Latency(val frames: Int, val p50Ms: Double, val p95Ms: Double, val maxMs: Double, val dropped: Int)
 
-    private val thread = HandlerThread("dtt-live-player").apply { start() }
-    private val handler = Handler(thread.looper)
+    private val _problem = MutableStateFlow<String?>(null)
+    override val problem: StateFlow<String?> = _problem.asStateFlow()
+    private val _reopen = MutableStateFlow(0)
+    override val reopen: StateFlow<Int> = _reopen.asStateFlow()
 
-    // ---- touched only on [thread] ----
+    // ---- touched only on [loop]'s thread ----
     private var surface: Surface? = null
     private var format: String? = null
     private var track: Fmp4.Track? = null
-    private var codec: MediaCodec? = null
+    private var decoder: VideoDecoder? = null
     private var waitingForKey = true
     private val pending = ArrayDeque<Pending>()
     private val freeInputs = ArrayDeque<Int>()
@@ -121,6 +147,9 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
     private var jpegDrawPosted = false
     private var decodeMode = DecodeMode.ALL
     private val catchUp = LiveCatchUp()
+    private val recovery = DecoderRecovery()
+    /** The type of the last rendered frame: a decoder for it that can't be made now is busy, not missing. */
+    private var renderedMime: String? = null
     /** presentation time (µs) → when its fragment arrived (System.nanoTime), until rendered. */
     private val arrivals = LinkedHashMap<Long, Long>()
 
@@ -134,15 +163,15 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
 
     override fun onFrame(frame: LiveFrame) {
         val at = System.nanoTime()
-        handler.post { handle(frame, at) }
+        loop.post { handle(frame, at) }
     }
 
     override fun stop() {
-        handler.post { endStream() }
+        loop.post { endStream() }
     }
 
     override fun setDecodeMode(mode: DecodeMode) {
-        handler.post {
+        loop.post {
             if (mode == decodeMode) return@post
             AppLog.i(TAG, "decode mode $decodeMode → $mode")
             // Leaving key-frames-only or none: the next P frame's references were never decoded.
@@ -157,12 +186,12 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
      * backlog and the arrival times; decoding goes on from the next key frame.
      */
     override fun trimMemory() {
-        handler.post {
+        loop.post {
             if (pending.isNotEmpty()) countDropped(pending.size)
             pending.clear()
             arrivals.clear()
             jpeg = null
-            if (codec != null) waitingForKey = true
+            if (decoder != null) waitingForKey = true
         }
     }
 
@@ -176,7 +205,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
         if (s == null) {
             runAndWait { onSurface(null) }
         } else {
-            handler.post {
+            loop.post {
                 AppLog.d(TAG, "surface ${width}x$height")
                 onSurface(s)
             }
@@ -189,7 +218,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
             endStream()
             surface = null
         }
-        thread.quitSafely()
+        loop.quit()
     }
 
     fun latency(): Latency? = synchronized(samples) {
@@ -201,9 +230,9 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
     }
 
     private fun runAndWait(block: () -> Unit) {
-        if (Thread.currentThread() === thread) { block(); return }
+        if (loop.isCurrent()) { block(); return }
         val done = CountDownLatch(1)
-        if (!handler.post { try { block() } finally { done.countDown() } }) return
+        if (!loop.post { try { block() } finally { done.countDown() } }) return
         done.await(500, TimeUnit.MILLISECONDS)
     }
 
@@ -214,21 +243,24 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
             is LiveFrame.Meta -> {
                 format = f.format
                 failed = false
+                _problem.value = null
+                recovery.newStream()
                 listener.onVideoSize(f.width, f.height)
                 if (f.format == JPEG) {
-                    releaseCodec()
+                    releaseDecoder()
                     track = null
                 }
             }
             is LiveFrame.Init -> if (format != JPEG) {
                 val t = try {
                     Fmp4.parseInit(f.bytes)
-                } catch (e: Fmp4.Fmp4Exception) {
+                } catch (e: Exception) {
+                    if (e !is Fmp4.Fmp4Exception && e !is IndexOutOfBoundsException) throw e
                     fail("The camera sent a live stream this app can't read (${e.message})")
                     return
                 }
                 // New parameter sets, or decode times restarting at 0: a fresh decoder either way.
-                releaseCodec()
+                releaseDecoder()
                 catchUp.reset()
                 track = t
                 configure()
@@ -238,7 +270,7 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
                 jpeg = f.bytes to arrivedNs
                 if (!jpegDrawPosted) {
                     jpegDrawPosted = true
-                    handler.post { drawJpeg() } // after any queued frames: only the newest is drawn
+                    loop.post { drawJpeg() } // after any queued frames: only the newest is drawn
                 }
             } else {
                 onFragment(f.bytes, f.keyFrame, arrivedNs)
@@ -251,18 +283,18 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
         if (s === surface) return
         surface = s
         if (s == null) {
-            releaseCodec()
+            releaseDecoder()
             return
         }
-        val c = codec
-        if (c != null) {
+        val d = decoder
+        if (d != null) {
             try {
-                c.setOutputSurface(s)
+                d.setOutputSurface(s)
                 waitingForKey = true
                 return
             } catch (e: Exception) {
                 AppLog.w(TAG, "setOutputSurface failed, recreating the decoder", e)
-                releaseCodec()
+                releaseDecoder()
             }
         }
         if (format == JPEG) drawJpeg() else configure()
@@ -271,30 +303,41 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
     private fun configure() {
         val t = track ?: return
         val s = surface ?: return
-        if (codec != null || failed) return
+        if (decoder != null || failed) return
         try {
-            val mf = MediaFormat.createVideoFormat(t.mime, t.width, t.height)
-            t.csd.forEachIndexed { i, b -> mf.setByteBuffer("csd-$i", ByteBuffer.wrap(b)) }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) mf.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-            val c = MediaCodec.createDecoderByType(t.mime)
-            c.setCallback(callback, handler)
-            c.setOnFrameRenderedListener(rendered, handler)
-            c.configure(mf, s, null, 0)
-            c.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-            c.start()
-            codec = c
+            decoder = newDecoder(t, s, events)
             waitingForKey = true
         } catch (e: Exception) {
-            // No decoder for the type (often H.265 on older devices), or the Surface went away.
             AppLog.w(TAG, "decoder for ${t.mime} ${t.width}x${t.height} failed", e)
-            releaseCodec()
-            fail(if (t.format == "h265") "This device can't play H.265 live video" else "This device can't play this live video")
+            if (t.mime == renderedMime) {
+                recover()
+            } else {
+                // No decoder for the type (often H.265 on older devices).
+                fail(if (t.format == "h265") "This device can't play H.265 live video" else "This device can't play this live video")
+            }
         }
+    }
+
+    /**
+     * The decoder failed: a new one from the stored track after a short delay, on at the next key
+     * frame. When the tries have run out the words go on screen, and the stream's source is asked
+     * once to open it again.
+     */
+    private fun recover() {
+        releaseDecoder()
+        waitingForKey = true
+        val wait = recovery.failed()
+        if (wait != null) {
+            loop.postDelayed(wait) { configure() }
+            return
+        }
+        fail("Live video stopped: the decoder failed")
+        if (recovery.askToReopen()) _reopen.value++
     }
 
     private fun onFragment(bytes: ByteArray, key: Boolean, arrivedNs: Long) {
         val t = track ?: return
-        if (codec == null) {
+        if (decoder == null) {
             waitingForKey = true
             return
         }
@@ -306,7 +349,9 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
         if (waitingForKey && !key) return
         val got = try {
             Fmp4.samples(bytes, t)
-        } catch (e: Fmp4.Fmp4Exception) {
+        } catch (e: Exception) {
+            // Uncaught here it would end the app: bad bytes cost a wait for the next key frame.
+            if (e !is Fmp4.Fmp4Exception && e !is IndexOutOfBoundsException) throw e
             AppLog.w(TAG, "bad fragment: ${e.message}")
             waitingForKey = true
             return
@@ -335,70 +380,69 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
     }
 
     private fun feed() {
-        val c = codec ?: return
+        val d = decoder ?: return
         while (pending.isNotEmpty() && freeInputs.isNotEmpty()) {
             val index = freeInputs.removeFirst()
             val p = pending.removeFirst()
             val s = p.sample
             try {
-                val buf = c.getInputBuffer(index) ?: continue
+                val buf = d.inputBuffer(index) ?: continue
                 buf.clear()
                 if (s.data.size > buf.capacity()) {
                     AppLog.w(TAG, "access unit of ${s.data.size} bytes does not fit ${buf.capacity()}")
-                    c.queueInputBuffer(index, 0, 0, s.timeUs, 0)
+                    d.queue(index, 0, s.timeUs, key = false)
                     waitingForKey = true
                     continue
                 }
                 buf.put(s.data)
                 arrivals[s.timeUs] = p.arrivedNs
                 if (arrivals.size > 120) arrivals.remove(arrivals.keys.first())
-                c.queueInputBuffer(index, 0, s.data.size, s.timeUs, if (s.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                d.queue(index, s.data.size, s.timeUs, s.key)
             } catch (e: IllegalStateException) {
                 AppLog.w(TAG, "decoder input failed", e)
+                recover()
                 return
             }
         }
     }
 
-    private val callback = object : MediaCodec.Callback() {
-        override fun onInputBufferAvailable(c: MediaCodec, index: Int) {
-            if (c !== codec) return
+    private val events = object : VideoDecoder.Events {
+        override fun onInput(d: VideoDecoder, index: Int) {
+            if (d !== decoder) return
             freeInputs.addLast(index)
             feed()
         }
 
-        override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
-            if (c !== codec) return
-            val arrived = arrivals[info.presentationTimeUs]
+        override fun onOutput(d: VideoDecoder, index: Int, timeUs: Long, size: Int) {
+            if (d !== decoder) return
+            val arrived = arrivals[timeUs]
             val late = arrived != null && System.nanoTime() - arrived > LATE_MS * 1_000_000
             if (late) {
-                arrivals.remove(info.presentationTimeUs)
+                arrivals.remove(timeUs)
                 countDropped(1)
             }
             try {
-                c.releaseOutputBuffer(index, info.size > 0 && !late)
+                d.output(index, render = size > 0 && !late)
             } catch (e: IllegalStateException) {
                 AppLog.w(TAG, "decoder output failed", e)
+                recover()
             }
         }
 
-        override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
-            if (c !== codec) return
+        override fun onError(d: VideoDecoder, e: Exception, transient: Boolean) {
+            if (d !== decoder) return
             AppLog.w(TAG, "decoder error", e)
-            if (e.isRecoverable || e.isTransient) {
-                waitingForKey = true
-            } else {
-                releaseCodec()
-                fail("Live video stopped: the decoder failed")
-            }
+            // Transient: the same decoder goes on. Anything else leaves it in its error state,
+            // where every later call fails and the last picture would stay up as if it were live.
+            if (transient) waitingForKey = true else recover()
         }
 
-        override fun onOutputFormatChanged(c: MediaCodec, format: MediaFormat) = Unit
-    }
-
-    private val rendered = MediaCodec.OnFrameRenderedListener { c, presentationTimeUs, nanoTime ->
-        if (c !== codec) return@OnFrameRenderedListener
-        arrivals.remove(presentationTimeUs)?.let { record(LiveClock.renderedAt(nanoTime, System.nanoTime()) - it) }
+        override fun onRendered(d: VideoDecoder, timeUs: Long, nanoTime: Long) {
+            if (d !== decoder) return
+            recovery.rendered()
+            renderedMime = track?.mime
+            arrivals.remove(timeUs)?.let { record(LiveClock.renderedAt(nanoTime, System.nanoTime()) - it) }
+        }
     }
 
     private fun drawJpeg() {
@@ -429,25 +473,25 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
     }
 
     private fun endStream() {
-        releaseCodec()
+        releaseDecoder()
         track = null
         format = null
         jpeg = null
     }
 
-    private fun releaseCodec() {
-        val c = codec ?: return
-        codec = null
+    private fun releaseDecoder() {
+        val d = decoder ?: return
+        decoder = null
         pending.clear()
         freeInputs.clear()
         arrivals.clear()
-        runCatching { c.stop() }
-        runCatching { c.release() }
+        d.release()
     }
 
     private fun fail(message: String) {
         if (failed) return
         failed = true
+        _problem.value = message
         listener.onError(message)
     }
 
@@ -474,6 +518,115 @@ class LivePlayer(private val listener: Listener = object : Listener {}) : LiveFr
 
         /** A decoded frame older than this (since its fragment arrived) is dropped, not shown. */
         const val LATE_MS = 400L
+    }
+}
+
+/** The one thread [LivePlayer] works on. Tests run it on virtual time. */
+internal interface PlayerLoop {
+    /** False when the thread has ended. */
+    fun post(block: () -> Unit): Boolean
+    fun postDelayed(ms: Long, block: () -> Unit)
+    fun isCurrent(): Boolean
+
+    /** Ends the thread once what is queued has run. */
+    fun quit()
+}
+
+private class HandlerLoop : PlayerLoop {
+    private val thread = HandlerThread("dtt-live-player").apply { start() }
+    val handler = Handler(thread.looper)
+    override fun post(block: () -> Unit) = handler.post(block)
+    override fun postDelayed(ms: Long, block: () -> Unit) { handler.postDelayed(block, ms) }
+    override fun isCurrent() = Thread.currentThread() === thread
+    override fun quit() { thread.quitSafely() }
+}
+
+/** What [LivePlayer] uses of a decoder that draws to a Surface: MediaCodec ([CodecDecoder]), or a fake. */
+internal interface VideoDecoder {
+    /** Called on the player's thread. */
+    interface Events {
+        fun onInput(d: VideoDecoder, index: Int)
+        fun onOutput(d: VideoDecoder, index: Int, timeUs: Long, size: Int)
+        fun onError(d: VideoDecoder, e: Exception, transient: Boolean)
+        fun onRendered(d: VideoDecoder, timeUs: Long, nanoTime: Long)
+    }
+
+    // These throw IllegalStateException once the decoder is in its error state.
+    fun setOutputSurface(s: Surface)
+    fun inputBuffer(index: Int): ByteBuffer?
+    fun queue(index: Int, size: Int, timeUs: Long, key: Boolean)
+    fun output(index: Int, render: Boolean)
+
+    fun release()
+}
+
+/** MediaCodec in asynchronous mode, started. The constructor throws when there is no such decoder or the Surface is gone. */
+private class CodecDecoder(track: Fmp4.Track, surface: Surface, events: VideoDecoder.Events, handler: Handler) : VideoDecoder {
+    private val codec = MediaCodec.createDecoderByType(track.mime)
+
+    init {
+        try {
+            val mf = MediaFormat.createVideoFormat(track.mime, track.width, track.height)
+            track.csd.forEachIndexed { i, b -> mf.setByteBuffer("csd-$i", ByteBuffer.wrap(b)) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) mf.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            codec.setCallback(object : MediaCodec.Callback() {
+                override fun onInputBufferAvailable(c: MediaCodec, index: Int) = events.onInput(this@CodecDecoder, index)
+                override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) =
+                    events.onOutput(this@CodecDecoder, index, info.presentationTimeUs, info.size)
+                override fun onError(c: MediaCodec, e: MediaCodec.CodecException) = events.onError(this@CodecDecoder, e, e.isTransient)
+                override fun onOutputFormatChanged(c: MediaCodec, format: MediaFormat) = Unit
+            }, handler)
+            codec.setOnFrameRenderedListener({ _, timeUs, nanoTime -> events.onRendered(this, timeUs, nanoTime) }, handler)
+            codec.configure(mf, surface, null, 0)
+            codec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            codec.start()
+        } catch (e: Exception) {
+            codec.release()
+            throw e
+        }
+    }
+
+    override fun setOutputSurface(s: Surface) = codec.setOutputSurface(s)
+    override fun inputBuffer(index: Int): ByteBuffer? = codec.getInputBuffer(index)
+    override fun queue(index: Int, size: Int, timeUs: Long, key: Boolean) =
+        codec.queueInputBuffer(index, 0, size, timeUs, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+    override fun output(index: Int, render: Boolean) = codec.releaseOutputBuffer(index, render)
+
+    override fun release() {
+        runCatching { codec.stop() }
+        runCatching { codec.release() }
+    }
+}
+
+/**
+ * How often a failed decoder is made again (unit-tested without one). [MAX_TRIES] in a row, each a
+ * little later; a rendered frame starts the count again. After that the stream may be opened again
+ * from its start once, until a frame has been rendered: a device that cannot decode this stream
+ * must not reconnect for ever.
+ */
+class DecoderRecovery {
+    private var tries = 0
+    private var asked = false
+
+    /** The decoder failed: how long to wait before the next one, or null when the tries have run out. */
+    fun failed(): Long? = if (tries == MAX_TRIES) null else DELAY_MS * ++tries
+
+    /** True once per run of failures: ask for the stream to be opened again. */
+    fun askToReopen(): Boolean = !asked.also { asked = true }
+
+    fun rendered() {
+        tries = 0
+        asked = false
+    }
+
+    /** A new stream (Meta): its decoder gets its own tries. */
+    fun newStream() {
+        tries = 0
+    }
+
+    companion object {
+        const val MAX_TRIES = 3
+        const val DELAY_MS = 200L
     }
 }
 

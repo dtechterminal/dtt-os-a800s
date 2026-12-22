@@ -64,12 +64,15 @@ fn mtime_s(md: &std::fs::Metadata) -> i64 {
 }
 
 /// True while the recorder may still append: modified less than 90 s ago while recording
-/// (API.md §8.2 keeps today's 90 s protection window).
+/// (API.md §8.2 keeps today's 90 s protection window). A date in the future counts within the
+/// same window only: after the clock was corrected backwards, closed clips may carry dates hours
+/// ahead, while each write to an open one gives it the corrected time.
 pub fn growing(md: &std::fs::Metadata, recording: bool) -> bool {
     recording
         && match md.modified().map(|m| SystemTime::now().duration_since(m)) {
             Ok(Ok(age)) => age < IN_USE_WINDOW,
-            _ => true,
+            Ok(Err(ahead)) => ahead.duration() < IN_USE_WINDOW,
+            Err(_) => true,
         }
 }
 

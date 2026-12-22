@@ -149,7 +149,8 @@ fn the_same_recording_whoever_paces_the_write_back() {
         // Beside it the kernel's dirty limits as they are now: all six by name, a number
         // each on Linux and `null` where there is no /proc/sys/vm to read.
         let vm = run.detail["writer"]["vm"].as_object().expect("writer.vm");
-        let keys: Vec<&str> = vm.keys().map(String::as_str).collect();
+        let mut keys: Vec<&str> = vm.keys().map(String::as_str).collect();
+        keys.sort_unstable(); // `preserve_order` in a workspace build, see feed_gop.rs
         assert_eq!(
             keys,
             [

@@ -763,3 +763,33 @@ fn the_model_enforces_u_boot_s_limits() {
     let mut u = UBoot::power_on(&f).unwrap();
     assert!(u.boot().unwrap().is_some(), "{:?}", u.log);
 }
+
+/// `verify`'s slot install (`DTT_EMU_UPDATE`) reads from the package what must be in slot B.
+#[test]
+fn a_slot_package_names_its_image() {
+    let img = slot_image(0x1800, 7);
+    let hash = |b: &[u8]| {
+        use sha2::Digest;
+        dtt_updater::hex(&sha2::Sha256::digest(b))
+    };
+    let package = |name: &str, scope: &str| {
+        let m = format!(
+            r#"{{"format":"dtt-update-manifest-v1","product":"dtt-os-a800s","hardware":["A800S-1"],
+            "version":"1.2.0","counter":10200,"min_counter":10200,"created_at":"2026-12-22T00:00:00Z",
+            "release_key_id":"0123456789abcdef","restart":"{scope}","components":[{{"name":"{name}",
+            "scope":"{scope}","size_bytes":{n},"sha256":"{h}","payload_size_bytes":{n},
+            "payload_sha256":"{h}","compression":"none"}}]}}"#,
+            n = img.len(),
+            h = hash(&img)
+        );
+        let mut out = Vec::new();
+        dtt_updater::package::write_package(&mut out, m.as_bytes(), &[0; 64], &[&img]).unwrap();
+        out
+    };
+    let u = emu::verify::slot_update(&package("slot", "reboot")).unwrap();
+    assert_eq!((u.version.as_str(), u.counter), ("1.2.0", 10200));
+    assert_eq!((u.size, u.sha256), (img.len(), hash(&img)));
+    assert!(emu::verify::slot_update(&package("camweb", "service")).is_err());
+    assert!(emu::verify::slot_update(b"DTTUPD01").is_err());
+    assert!(emu::verify::slot_update(b"DTTUPD01\xff\xff\xff\xff").is_err());
+}

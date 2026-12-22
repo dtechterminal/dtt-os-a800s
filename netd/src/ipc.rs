@@ -40,17 +40,19 @@ pub fn handle(netd: &Netd, line: &str) -> (Value, bool) {
     }
     let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");
     let str_field = |k: &str| req.get(k).and_then(Value::as_str);
+    let apply_in_s = |default: u64| -> Result<u64, ApiError> {
+        match req.get("apply_in_s") {
+            None => Ok(default),
+            Some(v) => v
+                .as_u64()
+                .filter(|n| *n <= 60)
+                .ok_or(("invalid_value", "apply_in_s must be 0-60".to_string())),
+        }
+    };
     let result: Result<Value, ApiError> = match cmd {
         "hotspot" => Ok(json!({"hotspot": netd.hotspot()})),
         "status" => Ok(netd.status()),
         "rotate" => {
-            let apply = match req.get("apply_in_s") {
-                None => Ok(netd.config().apply_delay_s),
-                Some(v) => v
-                    .as_u64()
-                    .filter(|n| *n <= 60)
-                    .ok_or(("invalid_value", "apply_in_s must be 0-60".to_string())),
-            };
             let reason = str_field("reason").unwrap_or("api");
             if !matches!(reason, "api" | "forget_all" | "owner") {
                 Err((
@@ -58,7 +60,7 @@ pub fn handle(netd: &Netd, line: &str) -> (Value, bool) {
                     "reason must be api, forget_all or owner".into(),
                 ))
             } else {
-                apply.and_then(|a| {
+                apply_in_s(netd.config().apply_delay_s).and_then(|a| {
                     netd.rotate(a, reason)
                         .map(|h| json!({"hotspot": h, "apply_in_s": a}))
                 })
@@ -75,7 +77,9 @@ pub fn handle(netd: &Netd, line: &str) -> (Value, bool) {
                 .map(|h| json!({"home": h})),
             _ => Err(("invalid_value", "ssid and passphrase are required".into())),
         },
-        "home_clear" => netd.home_clear().map(|h| json!({"home": h})),
+        "home_clear" => apply_in_s(0)
+            .and_then(|a| netd.home_clear(a))
+            .map(|h| json!({"home": h})),
         "mode" => match str_field("mode") {
             Some("hotspot") => netd.set_mode(Mode::Hotspot),
             Some("home") => netd.set_mode(Mode::Home),

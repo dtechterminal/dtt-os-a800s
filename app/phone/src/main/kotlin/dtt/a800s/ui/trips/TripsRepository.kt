@@ -3,6 +3,7 @@ package dtt.a800s.ui.trips
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.GpsLog
 import dtt.a800s.camera.logic.GpsLines
+import dtt.a800s.camera.logic.TrackGeo
 import dtt.a800s.camera.logic.Trips
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
@@ -12,6 +13,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.time.Duration
+import java.time.Instant
 
 /**
  * Trips computed on the phone from the camera's GPS logs (PLAN §7), cached per connection. Each
@@ -22,6 +25,9 @@ import kotlinx.coroutines.withContext
  * The A800S keeps one log for days (62 MB on the lab card, about 80 s to fetch over its Wi-Fi), so
  * each log's fixes are kept for the process and fetched again only when its size or time changes;
  * a new connection only redoes the trips. The kept fixes drop the columns trips don't use.
+ *
+ * Trips worked out before a clip ended say nothing about it, so [placeOf] lists the logs again for
+ * a later clip, at most once a minute: the log being written is fetched whole each time.
  */
 class TripsRepository(
     private val repo: CameraRepository,
@@ -29,9 +35,15 @@ class TripsRepository(
     scope: CoroutineScope,
     /** Named places for trip ends. The simulated camera's; a real build has none yet. */
     var places: List<Trips.Place> = emptyList(),
+    private val clock: () -> Instant = Instant::now,
 ) {
+    /** Trips as of [listedAt], when the camera listed [logs]; [lastFixS] is the last fix in them. */
+    private class Read(val trips: List<Trips.Trip>, val logs: List<GpsLog>, val listedAt: Instant, val lastFixS: Long?)
+
     private val mutex = Mutex()
-    private var cache: List<Trips.Trip>? = null
+    @Volatile private var cache: Read? = null
+    /** When the logs were last read again for a later clip, or that failed. */
+    private var rereadAt: Instant? = null
     /** The last trips worked out, kept across connections for screens without a link (A35). */
     @Volatile private var last: List<Trips.Trip>? = null
     private val fixes = HashMap<String, Pair<GpsLog, List<GpsLines.Line.Point>>>()
@@ -42,18 +54,48 @@ class TripsRepository(
         }
     }
 
-    suspend fun trips(): List<Trips.Trip> = mutex.withLock {
-        cache ?: withContext(Dispatchers.Default) {
+    // Outside the lock, so nobody who only wants the known trips waits for a clip's new read.
+    suspend fun trips(): List<Trips.Trip> = (cache ?: mutex.withLock { cache ?: read(null) }).trips
+
+    /** The trips from the logs as they are now; [old] still stands when they have not changed. */
+    private suspend fun read(old: Read?): Read {
+        return withContext(Dispatchers.Default) {
+            val at = clock()
             val logs = repo.gpsLogs()
+            if (old != null && logs == old.logs) return@withContext Read(old.trips, logs, at, old.lastFixS)
             fixes.keys.retainAll(logs.map { it.name }.toSet())
             val points = logs.flatMap { log ->
                 fixes[log.name]?.takeIf { it.first == log }?.second
                     ?: repo.gpsTrack(log.name).map { it.copy(aux = emptyList(), clip = null) }.also { fixes[log.name] = log to it }
             }
-            Trips.compute(points, places)
-        }.also { cache = it; last = it }
+            Read(Trips.compute(points, places), logs, at, points.maxOfOrNull { it.t })
+        }.also { cache = it; last = it.trips }
+    }
+
+    /**
+     * Where the car was during a clip from [fromS] to [toS] (Unix seconds), or null when the logs
+     * don't say. "Parked" needs logs read after the clip that hold a fix from its time on, unless
+     * the camera itself recorded the clip [parked] (parking mode, often without GPS indoors): else
+     * the car may have driven since the last trip they know.
+     */
+    suspend fun placeOf(fromS: Long, toS: Long, parked: Boolean): TrackGeo.ClipPlace? {
+        val r = mutex.withLock {
+            val known = cache ?: read(null)
+            val now = clock()
+            val again = rereadAt
+            if (known.listedAt.epochSecond >= toS || (again != null && Duration.between(again, now) < REREAD_EVERY)) known
+            else try { read(known) } finally { rereadAt = clock() }
+        }
+        val place = TrackGeo.clipPlace(r.trips, fromS, toS) ?: return null
+        if (!place.parked) return place
+        val told = parked || (r.lastFixS != null && r.lastFixS >= fromS)
+        return place.takeIf { told && r.listedAt.epochSecond >= toS }
     }
 
     /** The trips last worked out in this process, without asking the camera; null if none yet. */
     fun cached(): List<Trips.Trip>? = last
+
+    private companion object {
+        val REREAD_EVERY: Duration = Duration.ofMinutes(1)
+    }
 }

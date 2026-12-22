@@ -4,6 +4,6 @@
 # Sizes are of the padded slot.img as os/build.sh printed it (sizes.txt).
 normal 5265408
 debug 5271552
-lab 5419008
+lab 5519360
 lab-recorder 5419008
 lab-mitrace 5419008

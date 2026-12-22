@@ -539,6 +539,10 @@ impl EncoderControl for VencControl {
             return Ok(());
         }
         drop(cfg);
+        if !pipeline::is_created(chn) {
+            // The camera is down: its next start takes the rate from `cfg`.
+            return Ok(());
+        }
         let res = pipeline::set_rate(b.api, chn, &r);
         if res.is_err() {
             // What runs is still the old rate: the next request tries again.
@@ -576,14 +580,15 @@ impl EncoderControl for VencControl {
                 undo(&mut b.cfg.lock().expect("config"));
             }
         };
-        if plan.front_rate {
+        // A camera that is down has no channel to tune: its next start takes the new values.
+        if plan.front_rate && pipeline::is_created(pipeline::chn::FRONT_MAIN) {
             revert(
                 "front_bitrate_mbps",
                 pipeline::set_rate(b.api, pipeline::chn::FRONT_MAIN, &new.front.main),
                 &|c| c.front.main = old.front.main,
             );
         }
-        if rear_up && plan.rear_rate {
+        if rear_up && plan.rear_rate && pipeline::is_created(pipeline::chn::REAR_MAIN) {
             revert(
                 "rear_bitrate_mbps",
                 pipeline::set_rate(b.api, pipeline::chn::REAR_MAIN, &new.rear.main),

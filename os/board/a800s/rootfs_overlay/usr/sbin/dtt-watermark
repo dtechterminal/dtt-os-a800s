@@ -14,11 +14,18 @@
 # gives it the zone camweb keeps in /data/camweb/utc_offset_s (seconds east of UTC; POSIX TZ
 # counts west: 19800 is DTT-5:30). glibc reads TZ once: a zone changed while cardv records
 # applies from the next camera start. No or a bad file: UTC.
+#
+# camweb owns both files, and root reads them before cardv starts: only regular files, and only
+# a few bytes, so that nothing camweb leaves there (a FIFO, a link) can keep cardv from starting.
+mark=
+[ -f /data/camweb/watermark ] && [ ! -L /data/camweb/watermark ] && mark=$(head -c 16 /data/camweb/watermark)
 set=dtt
-[ "$(cat /data/camweb/watermark 2>/dev/null)" = off ] && set=off
+[ "$mark" = off ] && set=off
 mkdir -p /run/dtt
 ln -sfn "/usr/share/dtt/watermark/$set" /run/dtt/watermark
-off=$(cat /data/camweb/utc_offset_s 2>/dev/null)
+off=
+[ -f /data/camweb/utc_offset_s ] && [ ! -L /data/camweb/utc_offset_s ] &&
+	off=$(cat /data/camweb/utc_offset_s 2>/dev/null | head -c 16)
 case "$off" in
 '' | - | *[!0-9-]* | ?*-*) off=0 ;;
 esac
