@@ -1,0 +1,3 @@
+# The controller of the test: the last megabyte of QEMU's 256 MB, kept from Linux with mem=.
+REG_PHYS=0x4ff00000
+MEM=255M
