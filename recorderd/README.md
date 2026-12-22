@@ -451,8 +451,7 @@ ordinary memory, took 0.013 %. The memory is slow because of how it is mapped:
 `MI_VENC_GetStream` maps the channel's ring with the cache off, and every pack's address
 points into that mapping.
 
-A feed that is told to (the switch below: it is not the default yet) reads the middle of
-every large pack through a second mapping of the same memory, with the cache on
+A feed reads the middle of every large pack through a second mapping of the same memory, with the cache on
 (`hal/sigmastar/ringmap.rs`; its module text has the reasoning in full). A stale cache
 line would put wrong bytes into a clip without any error, so the rules are narrow:
 
@@ -505,27 +504,28 @@ the camera's own libraries and modules of firmware 2.2.31ww, read-only, by disas
 The same three calls are not new to a recorder boot: the vendor's region library maps
 every canvas this way and flushes it (`MI_RGN_GetCanvasInfo`, `MI_RGN_UpdateCanvas`), so
 the burn-in has run them since it draws through the canvas. New is the memory they are
-used on and that the mapping is read. **Not run on the camera yet** (21 Dec 2026): the
-gain is reasoned, not measured (cached memory is expected to be read several times faster
-than 30 MB/s on this core; against that stand two system calls a pack and two passes over
-its lines), and the safety rests on the reading above. RECORDERD-VALIDATION V26 is the
-check, and `verify` below is made for its first step.
+used on and that the mapping is read.
+
+**On the camera** (bench, 22 Dec 2026, image 481acdd, a still scene, no rear camera;
+RECORDERD-VALIDATION V26). `verify` for 12 min: 2.43 GB of the 4K stream compared byte for
+byte, no difference, no fallback, 99 % of the bytes through the cached mapping. The copy runs
+at 494 MB/s against 31, and the whole camera uses 34.7 % of its two cores against 38.8 %.
+Twenty restarts of the front chain, twenty of the rear chain and forty times the panel's
+`sleep` and back: no mismatch, no fallback, `inv_max_us` at most 7,210, and no frame missing
+from the camera that was not restarted.
 
 **Switch**, in `/data/recorder`, honoured in every image and read at recorderd's start:
 
 | Line | Effect |
 |---|---|
-| none, or `venc_read=direct` | every pack from the mapping `MI_VENC_GetStream` hands out, as before this stage; no `MI_SYS` call is made. `recorderd run --venc-read direct`, and what `run` does without the option |
-| `venc_read=cached` | the cached read; `recorderd run --venc-read cached` |
+| none, or `venc_read=cached` | the cached read; `recorderd run --venc-read cached`, and what `run` does without the option |
+| `venc_read=direct` | every pack from the mapping `MI_VENC_GetStream` hands out, as before this stage; no `MI_SYS` call is made. `recorderd run --venc-read direct` |
 | `venc_read=verify` | the cached read, and every byte of it read again the direct way and compared; the direct bytes are the ones recorded. It costs both copies: for a check, not for a drive |
 
-The direct read stays the default until the cached one has passed on the camera
-(RECORDERD-VALIDATION V26: A, C against B, and D for the lock). It has not run there; a
-stale line would be wrong bytes in a clip with no error and no counter, since the two
-compared lines of a pack say nothing about the lines between them (only `verify` reads
-those twice); and whether a feed waits long for `MI_SYS`'s lock is not measured (below).
-An image built to judge something else therefore records as before unless the key is in
-`/data/recorder`. The default is one line, `hal::RingRead::for_run`.
+The cached read is the default since 22 Dec 2026. A stale line would be wrong bytes in a clip
+with no error and no counter, since the two compared lines of a pack say nothing about the
+lines between them: after a change to this code or to the kernel's modules run `verify` again.
+The default is one line, `hal::RingRead::for_run`.
 
 The launcher passes the key on as `--venc-read` and says so
 (`recorderd: venc_read=direct: how the encoded frames are copied out of the encoders`); a
@@ -567,13 +567,10 @@ stall, and when a stream's frame rate changes. So while the rear chain is restar
 front feed can sit in `MI_SYS_FlushInvCache` with a pack in hand for as long as an unbind
 takes, up to twice a pack, while the encoder goes on filling its ring (an estimated 0.4 to
 0.7 s of the 4K stream). A wait longer than that would make the encoder leave frames out,
-which shows as that stream's `pts.missing` and not as a drop of the recorder. How long an
-unbind keeps the lock on the camera is not known: a chain that works should finish its
-tasks within a frame or two, a stuck one may not. V26 D measures it, on the feeds of the
-camera that is not restarted (`read.inv_max_us`, `ring.max_frames`, `pts.missing`,
-`pts.max_ms`). Nothing in the code limits the wait yet: if D shows a long one, the cached
-read is to be left out while a restart or a switch is under way, or for a pack whose first
-invalidate waited.
+which shows as that stream's `pts.missing` and not as a drop of the recorder. On the
+camera the longest invalidate through twenty restarts of either chain and forty switches of
+the panel was 7.2 ms (V26 D, 22 Dec 2026), and no frame was missing that the direct read
+kept. Nothing in the code limits the wait: a chain that is truly stuck was not tried.
 
 ### Incident hashing: the hasher and the journal
 
