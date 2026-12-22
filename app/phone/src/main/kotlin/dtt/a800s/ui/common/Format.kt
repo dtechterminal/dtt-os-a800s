@@ -56,6 +56,9 @@ object Format {
     }
 
     /** Whole kilometres, as the boards write distances ("212 km"). */
+    /** A distance around a point: "250 m", "1 km". */
+    fun radius(m: Int): String = if (m >= 1000 && m % 1000 == 0) "${m / 1000} km" else "$m m"
+
     fun kmWhole(m: Double): String = "${(m / 1000).roundToInt()} km"
 
     fun speedKmh(mps: Double?): String = mps?.let { "${(it * 3.6).roundToInt()} km/h" } ?: "–"

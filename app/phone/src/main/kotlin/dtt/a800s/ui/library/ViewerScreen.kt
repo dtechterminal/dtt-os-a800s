@@ -218,7 +218,7 @@ private fun Pictures(
                     // The camera burns its stamp into the full files only; the preview copy is clean.
                     if (pb.lowRes && c != null) {
                         Stamp(c.localTime.plusNanos(ms * 1_000_000), ui.speedAt(ms), Modifier.align(Alignment.BottomStart).padding(8.dp))
-                        PreviewPill(onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
+                        if (!full || controls.value) PreviewPill(onClick = { onFullQuality(pb.side, ms) }, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
                     }
                 }
             } else {
