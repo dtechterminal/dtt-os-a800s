@@ -216,7 +216,8 @@ below was taken from firmware 2.2.31ww and the official app's DR2800 configurati
   (only the mock's latency pauses them, up to 30 s). Each has a thread that reads up to 6 chunks
   ahead of the network into the same 6 buffers, so nothing is allocated, cleared or handed between
   threads for a chunk but the chunk itself. Its place is free as soon as the client closes the
-  connection, and a third download waits up to 1 s for one.
+  connection, and a third download waits up to 1 s for one. While it is held, camweb holds a shared
+  `flock` on `download.lock` beside its control socket: powerd keeps the processor's clock up.
 * **Fragment index:** `GET /api/v1/index/{path}` walks a recorderd clip with the reader the clip
   lengths use (`src/files.rs`): one 1 KB read a fragment on the blocking pool, at idle I/O
   priority, stopped (503 `sd_busy`) when the card is about to be formatted, and as soon as

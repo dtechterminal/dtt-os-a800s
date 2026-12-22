@@ -5,6 +5,7 @@
 //! loop, and [`sim`] a scripted scenario runner.
 
 pub mod cli;
+pub mod clock;
 pub mod daemon;
 pub mod heat;
 pub mod hw;

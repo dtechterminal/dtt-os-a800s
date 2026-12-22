@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use crate::clock::Clock;
 use crate::daemon::{Daemon, MARKER_USES, Out};
 use crate::hw::{PowerControl, Sensors, Watchdog};
 use crate::server::Server;
@@ -33,6 +34,8 @@ pub struct Parts {
     pub sensors: Box<dyn Sensors>,
     /// Watchdogs (SoC, optionally the PMU's).
     pub watchdogs: Vec<Box<dyn Watchdog>>,
+    /// The lowest clock (`None`: left alone).
+    pub clock: Option<Clock>,
     /// Power off.
     pub power: Box<dyn PowerControl>,
     /// Socket path.
@@ -128,6 +131,9 @@ pub fn run(mut p: Parts) -> io::Result<()> {
             let s = p.sensors.read(thermal);
             let o = p.daemon.sample(now, s);
             marker.follow(&p.daemon);
+            if let Some(c) = &mut p.clock {
+                c.follow(p.daemon.step() == 0);
+            }
             for x in &o {
                 server.broadcast(x);
             }
@@ -185,6 +191,9 @@ pub fn run(mut p: Parts) -> io::Result<()> {
                 }
             }
         }
+    }
+    if let Some(c) = &mut p.clock {
+        c.release();
     }
     // Stopped by init or by hand: a planned stop, so disarm.
     for w in p.watchdogs.iter_mut() {

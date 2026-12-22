@@ -288,13 +288,17 @@ pub fn delete(s: &AppState, req: &Req) -> HResult {
 // ------------------------------------------------------------------ media
 
 /// Holds a download slot; dropping it frees the slot.
-struct DownloadSlot(Arc<AppState>);
+struct DownloadSlot {
+    s: Arc<AppState>,
+    /// Tells powerd that a clip is sent; closing it lets go.
+    _lock: Option<File>,
+}
 
 impl Drop for DownloadSlot {
     fn drop(&mut self) {
-        self.0.v1.downloads.fetch_sub(1, Ordering::AcqRel);
-        self.0.v1.slot_freed.notify_one();
-        let s = self.0.clone();
+        self.s.v1.downloads.fetch_sub(1, Ordering::AcqRel);
+        self.s.v1.slot_freed.notify_one();
+        let s = self.s.clone();
         if let Ok(h) = tokio::runtime::Handle::try_current() {
             h.spawn(async move { super::events::update_activity(&s.v1) });
         }
@@ -307,7 +311,31 @@ fn take_slot(s: &Arc<AppState>) -> Result<DownloadSlot, ApiError> {
         s.v1.downloads.fetch_sub(1, Ordering::AcqRel);
         return Err(ApiError::new(503, "busy", "two downloads are running").retry_after(5));
     }
-    Ok(DownloadSlot(s.clone()))
+    Ok(DownloadSlot {
+        s: s.clone(),
+        _lock: s.v1.cfg.download_lock.as_deref().and_then(lock_shared),
+    })
+}
+
+/// The file `p` (made if missing) with a shared lock. Without it a download is only slower.
+/// powerd looks at the lock by taking it for a moment, so a miss tries again.
+fn lock_shared(p: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let f = File::options()
+        .create(true)
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(p)
+        .ok()?;
+    (0..3)
+        .any(|_| match f.try_lock_shared() {
+            Ok(()) => true,
+            Err(_) => {
+                std::thread::yield_now();
+                false
+            }
+        })
+        .then_some(f)
 }
 
 /// [`take_slot`], waiting up to [`SLOT_WAIT`] for one.
@@ -873,6 +901,20 @@ mod tests {
         assert_eq!(on_card, "\"1000-1797584400000000000\"");
         assert_eq!(at(1_797_584_401_681_231_000), on_card);
         assert_ne!(at(1_797_584_402_000_000_000), on_card);
+        std::fs::remove_file(p).unwrap();
+    }
+
+    /// powerd's look at the lock (`powerd::clock`) fails while any download holds it.
+    #[test]
+    fn the_download_lock_is_held_until_the_last_download_ends() {
+        let p = std::env::temp_dir().join(format!("camweb-lock-{}", std::process::id()));
+        let (a, b) = (lock_shared(&p).unwrap(), lock_shared(&p).unwrap());
+        let free = || File::open(&p).unwrap().try_lock().is_ok();
+        assert!(!free());
+        drop(a);
+        assert!(!free());
+        drop(b);
+        assert!(free());
         std::fs::remove_file(p).unwrap();
     }
 }

@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use crate::clock::{Clock, DOWNLOAD_LOCK};
 use crate::daemon::{Daemon, PowerConfig};
 use crate::heat::HeatConfig;
 use crate::hw::{self, DevWatchdog, InitPowerOff, PmuWatchdog, SysfsSensors, Watchdog};
@@ -140,6 +141,7 @@ pub fn main(args: &[String]) -> ExitCode {
                 daemon: Daemon::new(Settings::load(&settings_path), cfg.heat, cfg.power),
                 sensors: Box::new(SysfsSensors::new(&root)),
                 watchdogs,
+                clock: Some(Clock::new(&root, DOWNLOAD_LOCK)),
                 power: Box::new(InitPowerOff),
                 socket,
                 settings_path: Some(settings_path),

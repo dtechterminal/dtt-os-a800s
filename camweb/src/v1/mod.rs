@@ -147,6 +147,8 @@ pub struct V1Config {
     pub recorderd: Option<PathBuf>,
     /// The speed-camera directory ([`speedcams`]; `/data/speedcams` on the camera).
     pub speedcams_dir: PathBuf,
+    /// Locked while a clip is sent: powerd keeps the clock up meanwhile (`powerd::clock`).
+    pub download_lock: Option<PathBuf>,
     /// The camera screen's settings ([`screen`]): the shell's socket on the camera, in memory
     /// in mock mode.
     pub screen: screen::Link,
@@ -174,6 +176,7 @@ impl V1Config {
             perfd: None,
             recorderd: None,
             speedcams_dir: data_dir.join("speedcams"),
+            download_lock: None,
             diag: if mock {
                 diagnostics::DiagCfg::under(&data_dir)
             } else {

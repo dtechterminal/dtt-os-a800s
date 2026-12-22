@@ -33,6 +33,7 @@ Names every component and the app agree on. Change them here first. The API that
 | Client limits | 8 phone keys and 8 browser sessions per camera | camweb |
 | Bad-signature back-off | 10 failed signatures (`bad_signature`, `unknown_key`) from one address in 60 s block it for 30 s, doubling to 15 min (API.md §4.7) | camweb |
 | Display file | `/tmp/camweb-display.json` (mode 0600), written by camweb for `shell`: `pairing` (`state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `passphrase`, `approval` {`state`, `client_name`, `check_code`, `expires_in_s`}), `web_login`, `ssid`, `uptime_ms` (camweb README) | camweb, shell |
+| Download lock | `download.lock` beside camweb's control socket (`/run/dtt/download.lock` on the camera): a shared `flock` while a clip is sent; powerd keeps the clock up meanwhile | camweb, powerd |
 | Control socket | `/tmp/camweb.ctl` (mode 0600): `pair-open`, `pair-approve`, `pair-deny`, `pair-close`, `login-open`, `login-close`, `status`, `clients`, `revoke <kid>`, `forget-all`, `settings`, `setting <id> <value>`, `wifi-details` (camweb README) | camweb, shell |
 
 ## API
