@@ -68,6 +68,11 @@ if [ -n "$DBG" ]; then
 	say "dtt-sdlog daemon started (pid $!)"
 fi
 
+# Writes and erases of the internal flash on CPU 1, away from the interrupts of the picture path:
+# on CPU 0 they cost recorded frames (docs/CAMERA-ISSUES.md R21, modules/dtt_flash_cpu/README.md).
+# Before anything writes. It refuses a kernel it does not know, and nothing here needs it.
+step insmod /usr/lib/dtt_flash_cpu.ko || say "dtt_flash_cpu not loaded: writes to flash can cost frames"
+
 # UBI: the stock kernel command line already attaches it (`ubi.mtd=UBI,2048`,
 # PHASE0.md step 3). Create our volumes on first boot, then mount them.
 # Free space on the owner's camera: 81 LEBs of 124 KiB (9.8 MiB) next to the

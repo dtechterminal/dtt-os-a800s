@@ -169,6 +169,10 @@ fi
 
 if [ $LAB = 0 ]; then
 	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace"
+	# The only kernel module of ours (GPL: os/README.md "Our kernel modules").
+	if find "$TARGET_DIR" -name '*.ko' ! -path "$TARGET_DIR/usr/lib/dtt_flash_cpu.ko" | grep -q .; then
+		fail "another kernel module than dtt_flash_cpu in an image that is not a lab image"
+	fi
 	if grep -q 'dtt-lab-mitrace' "$TARGET_DIR/etc/dtt/services.toml"; then
 		fail "the MI tracer is in an image that is not a lab image"
 	fi
@@ -176,6 +180,13 @@ if [ $LAB = 0 ]; then
 		fail "recorderd replaces cardv in an image that is not a lab image"
 	fi
 fi
+# dtt_flash_cpu, which rcS loads (modules/dtt_flash_cpu/README.md), and the random seed's tool.
+MOD_DIR=$(dirname "$0")/modules/dtt_flash_cpu
+grep -aq "dtt_src=$(sh "$MOD_DIR/source-id")" "$MOD_DIR/dtt_flash_cpu.ko" ||
+	fail "dtt_flash_cpu.ko is older than its source (run its build.sh)"
+install -m 0644 "$MOD_DIR/dtt_flash_cpu.ko" "$TARGET_DIR/usr/lib/dtt_flash_cpu.ko"
+[ -e "$TARGET_DIR/usr/sbin/seedrng" ] || fail "busybox has no seedrng (rcS needs it)"
+
 # The card stall on request (recorderd --lab-card-stall) is for bench runs. Two things ask
 # for it, both in lab images only: the lab launcher (dtt-lab-recorderd, removed above from
 # every other image) and `lab_card_stall=on` in /data/recorder, which dtt-recorderd obeys

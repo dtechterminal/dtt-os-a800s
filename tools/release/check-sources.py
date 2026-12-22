@@ -7,7 +7,7 @@ LEGAL-MANIFEST.csv is the manifest of the image being released (os/out/legal-man
 Fails unless the tar (made by os/board/a800s/legal-sources.py) holds, for every package whose
 licence is GPL or LGPL, its source archive under sources/<package>-<version>/, and also
 SOURCES.md for this version, the licence texts, Buildroot's configuration and the same
-manifest, the Buildroot tarball and our external tree's defconfig; and fits a GitHub release
+manifest, the Buildroot tarball, our external tree's defconfig and the source of our kernel module; and fits a GitHub release
 asset (2 GiB). It reads only names, sizes and three small files, so it is quick on ~250 MB.
 """
 import csv
@@ -71,6 +71,12 @@ def main(argv):
             fail("no Buildroot tarball (buildroot/)")
         if "dtt-os/configs/dtt_a800s_defconfig" not in members:
             fail("no dtt-os/configs/dtt_a800s_defconfig (our external tree)")
+        # Our kernel module in the image (os/README.md "Our kernel modules"): Buildroot's
+        # manifest does not know it.
+        for name in ("dtt_flash_cpu.c", "Kbuild", "kernel.config", "build.sh", "inside.sh", "Dockerfile", "COPYING"):
+            m = members.get(f"dtt-os/board/a800s/modules/dtt_flash_cpu/{name}")
+            if m is None or m.size == 0:
+                fail(f"no dtt-os/board/a800s/modules/dtt_flash_cpu/{name} (source of the kernel module in the image)")
         missing = []
         for r in gpl:
             pkg, ver, archive = r["PACKAGE"], r["VERSION"], r["SOURCE ARCHIVE"]
