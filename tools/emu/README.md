@@ -63,7 +63,8 @@ boot:
 2. Makes the SD card (`sd.img`) with the image on it, and runs the SD update.
    Checks the writes and the environment change (PackTime, the initrd
    variables and exactly the boot-slot variables the image's mode sets,
-   tools/fwpack README "Boot slots"; `bootargs` and `mtdparts` kept), that
+   tools/fwpack README "Boot slots"; `mtdparts` kept, and `bootargs` too, but for the
+   media heap size the image's own script sets with `--mma-heap`), that
    ENV0 on flash records the image's PackTime, and that CIS, IPL, UBOOT,
    KEY_CUST, MISC and UBI are byte-identical afterwards.
 3. Power-on 1, U-Boot: with the card still in, the update check must say
@@ -86,8 +87,9 @@ boot:
    fall back (cardv keeps the UART) and leave no link or moved node. If the vendor image
    has `/customer/.dtt/voice/en.dttvoice`, camweb's startup log must name it as
    the built-in pack (by sha256); if not, it must report none.
-5. `dtt-updater arm`. After an A/B image it only checks: slot A matches and
-   every variable is set already, so it must answer `"changed":[]` (no write).
+5. `dtt-updater arm` with the k/m partition table of updater/README.md. After
+   an A/B image it only checks: slot A matches and every variable is set
+   already, so it must answer `"changed":[]` (no write).
    A debug image then has its SD log daemon checked while it runs (5a): in at
    least 15 of 30 seconds at most 2 processes are made (the snapshots of the
    first 10 minutes make their own every 5 s; the loop before made about 9
