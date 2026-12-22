@@ -1581,7 +1581,8 @@ impl Shell {
             }
             Screen::Wifi { show_password } => match k {
                 Some(Key::K1) => {
-                    if !show_password && self.passphrase.is_none() {
+                    if !show_password {
+                        // Asked each time: a factory reset from the app changes it.
                         self.fetch_passphrase();
                     }
                     self.set_top(Screen::Wifi {
@@ -1848,7 +1849,9 @@ impl Shell {
     }
 
     fn forget_all(&mut self) {
-        match self.call(Service::Camweb, "forget-all") {
+        let answer = self.call(Service::Camweb, "forget-all");
+        self.passphrase = None;
+        match answer {
             Ok(v) => {
                 let n = v["revoked"].as_u64().unwrap_or(0);
                 let line = format!(
@@ -1860,16 +1863,24 @@ impl Shell {
                     }
                 );
                 self.stack.retain(|s| !matches!(s, Screen::Phones { .. }));
-                self.message(
-                    "FORGOTTEN",
-                    &line,
-                    &["The Wi-Fi password changes, so phones pair again."],
-                    None,
-                );
+                let wifi: &[&str] = if v["rotated"] == true {
+                    &["The Wi-Fi password changed.", "Pair each phone again."]
+                } else {
+                    &[
+                        "The Wi-Fi password did not change.",
+                        "To change it, do Forget all again.",
+                    ]
+                };
+                self.message("FORGOTTEN", &line, wifi, None);
             }
             Err(e) => {
                 let e = views::untrusted(&e);
-                self.message("FAILED", "Forget all did not work.", &[&e], None)
+                self.message(
+                    "FAILED",
+                    "Forget all did not finish. Try again.",
+                    &["The Wi-Fi password may not have changed.", &e],
+                    None,
+                )
             }
         }
     }
@@ -1932,8 +1943,7 @@ impl Shell {
             .call(Service::Camweb, "wifi-details")
             .or_else(|_| self.call(Service::Netd, "wifi-details"))
             .ok()
-            .and_then(|v| v["passphrase"].as_str().map(str::to_string))
-            .or(self.passphrase.take());
+            .and_then(|v| v["passphrase"].as_str().map(str::to_string));
     }
 
     fn refresh_powerd_settings(&mut self) {
@@ -2056,9 +2066,10 @@ impl Shell {
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
-                    if let Some(p) = v["passphrase"].as_str().filter(|s| !s.is_empty()) {
-                        self.passphrase = Some(p.to_string());
-                    }
+                    self.passphrase = v["passphrase"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
                     self.pair_cancelled = false;
                     if !self
                         .stack

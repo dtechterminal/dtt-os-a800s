@@ -218,7 +218,7 @@ Everything outside the process is behind two traits, `Display` (frame buffer) an
 | Keys | `/dev/input/eventN` named `adc-keys` (camera: `soc:adc-keys`, `event0`) | read | `EV_KEY` press/release; repeats ignored; key map in settings (defaults from the camera: 139, 103, 108, 28 left to right, 116 power). Power: a press turns the screen off or on; held 3 s it sends powerd `shutdown` (the camera switches off; the stock UI did that on a press). A hold is timed by the kernel's event times (`EVIOCSCLOCKID`, monotonic), not by when the loop read them: the loop may have waited for a service's reply. If the driver refuses that clock, by the loop's time |
 | Zone file | `/data/camweb/utc_offset_s` (`zone_file`) | read (at start, then every 2 s) | Seconds east of UTC (CONTRACTS "Camera clock"). The system clock holds UTC; the clock in the corner of every screen, the date, night hours and trip times are UTC plus this, from boot and without a phone. No file: UTC |
 | camweb display file | `/tmp/camweb-display.json` | read (checked every 250 ms) | `pairing.state`, `qr`, `code`, `code_expires_in_s`, `attempts_left`, `ssid_suffix`, `approval {state, client_name, check_code}`, `web_login`, `ssid`, `uptime_ms` |
-| camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all`, `settings` and `setting <id> <value>` (front resolution, clip length), `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
+| camweb control | `/tmp/camweb.ctl` (the image runs camweb with `/run/dtt/camweb.ctl`: `--camweb-ctl`) | commands | `pair-open` (its reply's `ssid` and `passphrase` feed the code view), `pair-close`, `pair-approve`, `pair-deny`, `login-open`, `login-close`, `clients`, `revoke <kid>`, `forget-all` → `{"ok":true,"revoked":n,"rotated":b}` (`rotated`: netd changed the Wi-Fi password; waits up to 12 s, since camweb asks netd first), `settings` and `setting <id> <value>` (front resolution, clip length), `wifi-details` → `{"ok":true,"ssid":…,"passphrase":…}` (on an error, the netd feed's) |
 | powerd | `/tmp/powerd.sock` | `subscribe`; `settings`, `set <id> <json>` | `thermal` and `power` sections and events (powerd/README.md). Phase 1: stockbridge |
 | recorderd (**proposed**) | `/tmp/recorderd.sock` | `subscribe`; `photo`, `mark`, `mic on\|off`, `video front+rear\|front+rear-high\|front\|rear\|off\|sleep` | `recording`, `cameras`, `sd`, `gps` sections; `gsensor`, `moment_marked`, `clip_saved` events. recorderd's reply to `mark` names the moment (`moment_id`), so its `moment_marked` 30 s later and the `clip_saved` of its clips are not shown as another save; stockbridge gives no id, and a `moment_marked` within 10 s of a key is that key's. Phase 1: stockbridge |
 | netd (**proposed**) | `/tmp/netd.sock` | `subscribe`; `wifi-details` | `wifi` section, with the additive `hotspot` {`ssid`, `state`} and `home.ip`. Phase 1: stockbridge |
@@ -275,6 +275,12 @@ Hold*). When on, holding `forget_all_key` on the home screen shows a countdown p
 holding to forget all phones.") from the third second and sends `forget-all` at 10 s; releasing earlier does
 nothing (and does not toggle the microphone). Which physical button S10 calls "the Wi-Fi button"
 is not known: the A800S has four keys under the screen and a power key. `k3` is a placeholder.
+
+*Forget all*, by the hold or by *Phone › More › Phones › All*, also changes the Wi-Fi password (netd
+does it, camweb asks). The answer page says "The Wi-Fi password changed." only when camweb says
+`"rotated":true`, else "The Wi-Fi password did not change." and to do it again, which works with no
+phone left in the list too. The page that asks promises the change only while netd's `wifi`
+section is there. *Show* on the Wi-Fi page asks for the password each time.
 
 ## Phase 0 items
 

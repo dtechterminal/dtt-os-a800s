@@ -1718,3 +1718,102 @@ fn a_recorder_without_the_rear_keeps_the_front_picture() {
     assert_eq!(s.fakes.borrow().video, VideoLayout::Front);
     assert!(!s.shell.no_picture());
 }
+
+/// The menu to *Paired phones* and its ALL key: the page that asks.
+fn ask_forget_all(s: &mut Sim) {
+    for k in [Key::K4, Key::K2, Key::K3, Key::K1, Key::K3] {
+        press(s, k);
+    }
+    assert!(
+        matches!(s.shell.screen(), Screen::Confirm(Confirm::ForgetAll)),
+        "{:?}",
+        texts(s)
+    );
+}
+
+fn netd_runs(s: &mut Sim) {
+    status(
+        s,
+        json!({"wifi": {"mode": "hotspot", "hotspot": {"ssid": "DTT-A800S-7F2C", "state": "up"}}}),
+    );
+}
+
+/// The screen says that the Wi-Fi password changed only when camweb says so.
+#[test]
+fn forget_all_says_whether_the_wifi_password_changed() {
+    let sim = || Sim::new(PixelFormat::Argb4444, Settings::default());
+    let mut s = sim();
+    netd_runs(&mut s);
+    ask_forget_all(&mut s);
+    assert!(has(&s, "The Wi-Fi password changes"), "{:?}", texts(&s));
+    press(&mut s, Key::K4);
+    assert!(has(&s, "The Wi-Fi password changed."), "{:?}", texts(&s));
+    assert!(has(&s, "Pair each phone again."));
+
+    let mut s = sim();
+    netd_runs(&mut s);
+    s.fakes.borrow_mut().rotates = false;
+    ask_forget_all(&mut s);
+    press(&mut s, Key::K4);
+    assert!(sent(&s, "Camweb forget-all"));
+    assert!(has(&s, "The Wi-Fi password did not change."));
+    assert!(has(&s, "do Forget all again"));
+    assert!(!has(&s, "password changed"), "{:?}", texts(&s));
+
+    // The way to do it again is there with no phone left.
+    press(&mut s, Key::K4);
+    s.shell.stack.clear();
+    s.fakes.borrow_mut().rotates = true;
+    ask_forget_all(&mut s);
+    press(&mut s, Key::K4);
+    assert!(has(&s, "The Wi-Fi password changed."), "{:?}", texts(&s));
+}
+
+/// No answer at all: nothing is promised.
+#[test]
+fn forget_all_without_an_answer_does_not_say_it_is_done() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    netd_runs(&mut s);
+    ask_forget_all(&mut s);
+    s.fakes.borrow_mut().down.push(Service::Camweb);
+    press(&mut s, Key::K4);
+    assert!(has(&s, "Forget all did not finish."), "{:?}", texts(&s));
+    assert!(has(&s, "The Wi-Fi password may not have changed."));
+}
+
+/// Without netd nobody can change the password: the page that asks does not promise it.
+#[test]
+fn forget_all_promises_a_new_password_only_with_netd() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    netd_runs(&mut s);
+    s.shell.forget("wifi");
+    ask_forget_all(&mut s);
+    assert!(has(&s, "Its password may not change"), "{:?}", texts(&s));
+    assert!(!has(&s, "The Wi-Fi password changes"));
+
+    // The hold (S10) says the same.
+    s.shell.stack.clear();
+    s.shell.hold_s = Some(3);
+    assert!(has(&s, "Its password may not change"), "{:?}", texts(&s));
+    netd_runs(&mut s);
+    assert!(has(&s, "The Wi-Fi password changes"), "{:?}", texts(&s));
+}
+
+/// A password shown before is not shown again after it changed, here or from the app.
+#[test]
+fn the_wifi_page_shows_the_password_of_now() {
+    let mut s = Sim::new(PixelFormat::Argb4444, Settings::default());
+    netd_runs(&mut s);
+    s.shell.push(Screen::Wifi {
+        show_password: false,
+    });
+    press(&mut s, Key::K1);
+    let old = s.fakes.borrow().passphrase.clone();
+    assert!(has(&s, &old), "{:?}", texts(&s));
+    press(&mut s, Key::K1);
+    let new = "m9sdb-t2kfr-pc6xy-h4w8n";
+    s.fakes.borrow_mut().passphrase = new.into();
+    press(&mut s, Key::K1);
+    assert!(has(&s, new), "{:?}", texts(&s));
+    assert!(!has(&s, &old));
+}
