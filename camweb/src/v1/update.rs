@@ -408,6 +408,7 @@ pub fn upload(s: Arc<AppState>, req: Request<Incoming>, params: Params) -> BoxFu
     Box::pin(async move {
         let v1 = &s.v1;
         v1.need("update")?;
+        super::events::fresh(v1).await;
         heat_refusal(v1)?;
         let ctx = ctx_of(&req);
         let sha = sha_param(&params)?;
@@ -693,6 +694,7 @@ struct InstallReq {
 pub fn install(s: &AppState, req: &Req) -> HResult {
     let v1 = &s.v1;
     v1.need("update")?;
+    super::events::fresh_blocking(v1);
     heat_refusal(v1)?;
     let b: InstallReq = parse_body(&req.body)?;
     let path = {

@@ -351,6 +351,8 @@ pub struct V1 {
     pub throttled: AtomicBool,
     /// Simulated recorder SD write latency (mock); Phase 1 has no source for it.
     pub sd_latency_ms: AtomicU64,
+    /// When the status sampler last ran, and the readers' way to ask for a round.
+    pub sampling: events::Sampling,
     /// The link to perfd ([`performance`]).
     pub perf_link: performance::Link,
     /// Treat loopback connections as hotspot connections (tests turn this off).
@@ -467,6 +469,7 @@ impl V1 {
             downloads: AtomicUsize::new(0),
             throttled: AtomicBool::new(false),
             sd_latency_ms: AtomicU64::new(0),
+            sampling: events::Sampling::default(),
             perf_link: performance::Link::default(),
             loopback_is_hotspot: AtomicBool::new(true),
             body_wait_ms: AtomicU64::new(auth::BODY_WAIT.as_millis() as u64),

@@ -2286,8 +2286,8 @@ and the phone, which draws its own overlay, so a burned-in stamp would show twic
   `--perfd-socket`, default `/tmp/perfd.sock`) only while recording with the setting on. It
   never sends `hold` and never asks the supervisor to start perfd: perfd runs on demand (the
   shell's Timing screen, the app, an armed test or a lap session keep it), and a subscriber
-  alone does not. While perfd is not there the feed tries again every 2 s and shows no card; a
-  closed feed hides the card at once. `--perfd-socket none` leaves it out.
+  alone does not. While perfd is not there the feed tries again every 2 s (looking
+  twice a second whether the run ended) and shows no card; a closed feed hides the card at once. `--perfd-socket none` leaves it out.
 
   **Drawing.** The card's speed, timer and delta change at the sample rate (10 Hz, or what
   perfd's lease gives); the painter keeps the card's ARGB4444 bitmap and redraws only those
