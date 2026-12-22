@@ -127,6 +127,14 @@ if [ "${DTT_DEBUG_SDLOG:-0}" = 1 ]; then
 		install -m 0600 "$LAB_IN/wifi.conf" "$TARGET_DIR/etc/dtt/debug-lab/wifi.conf"
 		# The overlay puts services.toml back on every build: appending is not cumulative.
 		cat "$DBG_DIR/services-lab.toml" >> "$TARGET_DIR/etc/dtt/services.toml"
+		# Our kernel module dtt_i2c_sleep and the script that loads it on request
+		# (modules/dtt_i2c_sleep/README.md); nothing loads it at boot. The .ko is prebuilt: it
+		# must be made from the source next to it.
+		MOD_DIR=$(dirname "$0")/modules/dtt_i2c_sleep
+		grep -aq "dtt_src=$(sh "$MOD_DIR/source-id")" "$MOD_DIR/dtt_i2c_sleep.ko" ||
+			fail "lab: dtt_i2c_sleep.ko is older than its source (run its build.sh)"
+		install -m 0644 "$MOD_DIR/dtt_i2c_sleep.ko" "$TARGET_DIR/usr/lib/dtt_i2c_sleep.ko"
+		install -m 0755 "$DBG_DIR/dtt-lab-i2c-sleep" "$TARGET_DIR/usr/sbin/dtt-lab-i2c-sleep"
 		# recorderd in place of cardv (recorder-services --lab; CAMERA-ISSUES R8: burn-in only in
 		# a boot where cardv never ran). recorderd itself comes from the card, not the image.
 		if [ "${DTT_LAB_RECORDER:-0}" = 1 ]; then
@@ -168,13 +176,22 @@ else
 fi
 
 if [ $LAB = 0 ]; then
-	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace"
+	rm -f "$TARGET_DIR/usr/sbin/dtt-lab-recorderd" "$TARGET_DIR/usr/sbin/dtt-lab-mitrace" \
+		"$TARGET_DIR/usr/sbin/dtt-lab-i2c-sleep" "$TARGET_DIR/usr/lib/dtt_i2c_sleep.ko"
+	# Our kernel modules are in lab images only (GPL: os/README.md "Our kernel modules").
+	if find "$TARGET_DIR" -name '*.ko' | grep -q .; then
+		fail "a kernel module in an image that is not a lab image"
+	fi
 	if grep -q 'dtt-lab-mitrace' "$TARGET_DIR/etc/dtt/services.toml"; then
 		fail "the MI tracer is in an image that is not a lab image"
 	fi
 	if grep -q '^name = "recorderd"$' "$TARGET_DIR/etc/dtt/services.toml"; then
 		fail "recorderd replaces cardv in an image that is not a lab image"
 	fi
+fi
+# Nothing loads our kernel module at boot, in lab images neither.
+if grep -rq 'i2c.sleep' "$TARGET_DIR"/etc/dtt/services*.toml "$TARGET_DIR"/etc/init.d "$TARGET_DIR"/etc/inittab; then
+	fail "something loads dtt_i2c_sleep at boot"
 fi
 # The card stall on request (recorderd --lab-card-stall) is for bench runs. Two things ask
 # for it, both in lab images only: the lab launcher (dtt-lab-recorderd, removed above from

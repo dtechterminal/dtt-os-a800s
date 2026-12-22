@@ -1,0 +1,16 @@
+Linux 4.9 with CONFIG_THUMB2_KERNEL and binutils 2.29 or later: adr to a Thumb function already
+has bit 0 set, "sym + 1" clears it again and the kernel returns from a syscall in ARM state.
+Only for the test kernel: no module contains this macro.
+
+--- a/arch/arm/include/asm/assembler.h
++++ b/arch/arm/include/asm/assembler.h
+@@ -193,7 +193,8 @@
+ 	.irp	c,,eq,ne,cs,cc,mi,pl,vs,vc,hi,ls,ge,lt,gt,le,hs,lo
+ 	.macro	badr\c, rd, sym
+ #ifdef CONFIG_THUMB2_KERNEL
+-	adr\c	\rd, \sym + 1
++	adr\c	\rd, \sym
++	orr\c	\rd, \rd, #1
+ #else
+ 	adr\c	\rd, \sym
+ #endif
