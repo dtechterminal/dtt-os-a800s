@@ -119,8 +119,10 @@ class SettingsViewModel(
     private val pairNote: MutableStateFlow<String?> = MutableStateFlow(null),
     /** Deletes what the phone keeps of the camera's clips ([dtt.a800s.ui.library.LibraryStore.forget]). */
     private val forgetClips: () -> Unit = {},
+    /** The camera's settings as last read or changed, shared by the pages of Settings: each has its own view model and shows them at once. */
+    private val docs: MutableStateFlow<SettingsDoc?> = MutableStateFlow(null),
 ) : ViewModel() {
-    private val _ui = MutableStateFlow(SettingsUi(carChoiceSupported = carPresence.supported))
+    private val _ui = MutableStateFlow(SettingsUi(doc = docs.value, carChoiceSupported = carPresence.supported))
     val ui: StateFlow<SettingsUi> = _ui.asStateFlow()
 
     private val _outcomes = MutableSharedFlow<HapticEvent>(extraBufferCapacity = 4)
@@ -131,6 +133,7 @@ class SettingsViewModel(
     val associationUi = PendingAssociationUi()
 
     init {
+        viewModelScope.launch { docs.collect { d -> _ui.update { it.copy(doc = d?.let { now -> it.keepPending(now) }) } } }
         viewModelScope.launch {
             session.connection.collect { c ->
                 _ui.update { it.copy(connected = c is ConnectionState.Connected, offline = Offline.note(c)) }
@@ -147,16 +150,25 @@ class SettingsViewModel(
     private suspend fun load() {
         try {
             val d = repo.settings()
-            _ui.update { it.copy(doc = d) }
+            show { it.copy(doc = it.keepPending(d)) }
         } catch (e: CameraApiException) {
             _ui.update { it.copy(message = "Couldn't read camera settings (${e.code})") }
         }
     }
 
+    /** Changes what this page shows of the camera's settings, and what the others do. */
+    private fun show(change: (SettingsUi) -> SettingsUi) {
+        _ui.update(change)
+        docs.value = _ui.value.doc
+    }
+
+    /** What the user set and the camera has not answered yet stays as shown. */
+    private fun SettingsUi.keepPending(now: SettingsDoc) = pending.fold(now) { d, p -> d.with(p, doc?.values?.get(p)) }
+
     /** One setting change; the camera applies a PATCH atomically or not at all (API §10.2). */
     fun set(id: String, value: String) {
         val before = _ui.value.doc?.values ?: return
-        _ui.update { it.copy(doc = it.doc?.with(id, value), pending = it.pending + id) }
+        show { it.copy(doc = it.doc?.with(id, value), pending = it.pending + id) }
         viewModelScope.launch {
             try {
                 val applied = repo.updateSettings(mapOf(id to value))
@@ -164,7 +176,7 @@ class SettingsViewModel(
                 _ui.update { it.copy(pending = it.pending - id, message = if (nextStart) OnTheVideo.NEXT_START else null) }
             } catch (e: CameraApiException) {
                 // Only this setting goes back: others may have been changed meanwhile.
-                _ui.update { it.copy(doc = it.doc?.with(id, before[id]), pending = it.pending - id, message = e.message ?: "Not saved (${e.code})") }
+                show { it.copy(doc = it.doc?.with(id, before[id]), pending = it.pending - id, message = e.message ?: "Not saved (${e.code})") }
                 _outcomes.tryEmit(HapticEvent.Error)
                 return@launch
             }
@@ -175,8 +187,7 @@ class SettingsViewModel(
                 AppLog.w("DttSettings", "settings not read again: ${e.code}")
                 return@launch
             }
-            // What the user set and the camera has not answered yet stays as shown.
-            _ui.update { u -> u.copy(doc = u.pending.fold(now) { d, p -> d.with(p, u.doc?.values?.get(p)) }) }
+            show { it.copy(doc = it.keepPending(now)) }
         }
     }
 

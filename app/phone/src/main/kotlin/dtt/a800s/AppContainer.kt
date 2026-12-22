@@ -104,6 +104,9 @@ class AppContainer(context: Context) {
     /** What a factory reset did, for the pairing screen that opens after it; read once. */
     val pairNote = MutableStateFlow<String?>(null)
 
+    /** The camera's settings as last read, for every page of Settings; in memory only. */
+    val cameraSettings = MutableStateFlow<dtt.a800s.camera.SettingsDoc?>(null)
+
     /** UI-13: the camera's voice, kept in the app's language unless the owner picked one. */
     val voices: VoiceSource = CarriedVoices(app.assets)
     val voice = VoiceSync(repository, connection, prefs, voices, scope) { VoiceSync.appLanguage(app) }
