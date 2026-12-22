@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use common::{mp4s, probe, tempdir};
+use common::{mp4s, probe, tempdir, tempdir_in_ram};
 use dtt_core::events::EventKind;
 use recorderd::engine::{Command, Engine, Input, Push};
 use recorderd::hal::sim::SimStorage;
@@ -296,7 +296,8 @@ fn only_protected_clips_left_stops_recording() {
 
 #[test]
 fn slow_card_is_reported() {
-    let dir = tempdir("slow");
+    // The slow card is the test's 250 ms a write, never the host's disk.
+    let dir = tempdir_in_ram("slow");
     let (sd, data) = (dir.join("sd"), dir.join("data"));
     let env = recorderd::simulation::build(&common::spec(16), &sd, &data).unwrap();
     let mut engine = env.engine;
@@ -341,7 +342,11 @@ fn slow_card_is_reported() {
 
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen[0]["sd"]["state"], "ok", "{}", seen[0]);
-    assert!(seen[0]["sd"]["write_latency_ms"].as_f64().unwrap() < 200.0);
+    assert!(
+        seen[0]["sd"]["write_latency_ms"].as_f64().unwrap() < 200.0,
+        "{}",
+        seen[0]
+    );
     assert_eq!(seen[1]["sd"]["state"], "slow", "{}", seen[1]);
     assert!(
         seen[1]["sd"]["write_latency_ms"].as_f64().unwrap() >= 250.0,

@@ -252,6 +252,17 @@ pub fn tempdir(tag: &str) -> PathBuf {
     d
 }
 
+/// A fresh directory in memory where the host has one (`/dev/shm`), else as [`tempdir`]: for
+/// a test that judges how long the card or the engine took. On the host's disk it would judge
+/// that one too: with other work on it a single `fdatasync` took more than 600 ms.
+pub fn tempdir_in_ram(tag: &str) -> PathBuf {
+    let d = Path::new("/dev/shm").join(format!("dtt-{tag}-{}", dtt_core::encoding::random_id()));
+    match std::fs::create_dir(&d) {
+        Ok(()) => d,
+        Err(_) => tempdir(tag),
+    }
+}
+
 /// Generated media, shared by all tests (cached across runs).
 pub fn media() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("media")
