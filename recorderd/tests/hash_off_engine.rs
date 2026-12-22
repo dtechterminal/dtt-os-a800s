@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use common::{Wall, tempdir, wait_for};
+use common::{Wall, tempdir, tempdir_in_ram, wait_for};
 use dtt_core::incident::DeviceKey;
 use recorderd::engine::{Command, Engine};
 use recorderd::hal::StreamId;
@@ -792,7 +792,7 @@ fn front_manifests(sd: &Path) -> Vec<PathBuf> {
 /// beside the ones hashed from memory, and every manifest is valid.
 #[test]
 fn the_engine_does_not_wait_for_a_slow_hasher() {
-    let dir = tempdir("hash-slow");
+    let dir = tempdir_in_ram("hash-slow");
     let (sd, data) = (dir.join("sd"), dir.join("data"));
     let mut spec = common::spec(40);
     spec.writer_thread = true;
@@ -844,7 +844,8 @@ fn the_engine_does_not_wait_for_a_slow_hasher() {
         "the hasher was not behind: run {ran:?}, with hashing {hashed_for:?}"
     );
     // One input that waited for the hasher would have taken seconds. (Alone the slowest input
-    // is a few ms; the margin is for a loaded test host, as in slow_card.)
+    // is a few ms; the margin is for a loaded test host. The files are in memory: the engine's
+    // own log is synced too, and the host's disk can take longer than this for it.)
     let worst = at_end["engine"]["slowest"]["ms"].as_f64().unwrap();
     assert!(worst < 250.0, "engine stalled {worst} ms: {at_end}");
 
