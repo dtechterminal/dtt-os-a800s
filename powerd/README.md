@@ -65,7 +65,7 @@ Proposed thresholds from `docs/research/picture-quality.md` §5, to calibrate wi
 |---|---|---|---|
 | 0 normal | < 70 °C | – | |
 | 1 warm | ≥ 70 | `screen_dim` | shell (backlight), recorderd lowers bitrate on both channels |
-| 2 hot | ≥ 76 | `screen_dim`, `live_off`, `downloads_paused` | camweb ends live view (API §7) and refuses updates; recorderd lowers bitrate further |
+| 2 hot | ≥ 76 | `screen_dim`, `live_off`, `downloads_paused` | camweb refuses updates; live view goes on (DECISIONS D24), and only the shell stops its own; recorderd lowers bitrate further |
 | 3 critical | ≥ 81 | + `fps_reduced` | recorderd lowers frame rate on both channels |
 | shutdown (driving) | > 84 for more than 10 samples (the stock rule) | + `shutdown_pending` | everyone, see Shutdown |
 

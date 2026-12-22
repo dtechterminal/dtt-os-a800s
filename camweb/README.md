@@ -413,7 +413,7 @@ With `-recorderd /tmp/recorderd.sock` (the recorder switch's services file, os/R
 | `POST /api/v1/files/delete` | `delete` (recorderd owns the card and knows its open files) |
 | `GET /api/v1/still/{camera}` | `still` (ETag, `If-None-Match`, `Dtt-Refresh-S` from recorderd) |
 | `PUT /api/v1/time` | `time` after camweb set the clock (the zone for clip names) |
-| events sampler | `status`: the `recording`, `cameras`, `sd` and `gps` sections, and `heat_step` (powerd's, which camweb's user cannot ask): updates are refused from step 2. `thermal.step` and ending live view at step 2 stay off behind `recorder::HEAT_STEP_TO_CLIENTS` until the owner decides |
+| events sampler | `status`: the `recording`, `cameras`, `sd` and `gps` sections, and `heat_step` (powerd's, which camweb's user cannot ask): updates are refused from step 2. `thermal.step` and ending live view at step 2 stay off behind `recorder::HEAT_STEP_TO_CLIENTS`: live view goes on in a hot camera (DECISIONS D24) |
 | live view | `live` (as `-recorderd-live`) |
 | screen settings (ctl `settings`, `setting <id> <value>`) | `settings_get`/`settings_patch`, the text typed by the schema |
 
