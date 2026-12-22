@@ -6,6 +6,7 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,11 +56,12 @@ import java.util.Locale
  * Plays a clip file from the phone (the Viewer's copy, [PlayCache]) with Media3's ExoPlayer on a
  * SurfaceView: play/pause, a seek bar and the time. Starts at [startMs] (a Performance result's
  * run). Pauses when the screen goes to the background and releases the player when it leaves.
+ * [over] is drawn on the video, above the controls, with the position played, ms into the clip.
  * Audio follows the media rules: it asks for audio focus, so music pauses while a clip plays.
  */
 @OptIn(UnstableApi::class)
 @Composable
-fun ClipVideo(file: File, startMs: Long, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier) {
+fun ClipVideo(file: File, startMs: Long, label: String, onError: (String) -> Unit, modifier: Modifier = Modifier, over: @Composable BoxScope.(positionMs: Long) -> Unit = {}) {
     val context = LocalContext.current
     val player = remember(file) {
         ExoPlayer.Builder(context).build().apply {
@@ -114,6 +116,7 @@ fun ClipVideo(file: File, startMs: Long, label: String, onError: (String) -> Uni
             modifier = Modifier.align(Alignment.Center).aspectRatio(aspect).semantics { contentDescription = label },
             onRelease = { v -> player.clearVideoSurfaceView(v) },
         )
+        over(dragging?.let { (it * duration).toLong() } ?: position)
         Row(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(fixed.scrim).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

@@ -31,6 +31,7 @@ import org.testng.annotations.Test
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -122,6 +123,15 @@ class ViewerPlaybackTest {
         assertEquals(CameraSide.REAR, vm.ui.value.playback?.side)
         assertNotNull(vm.ui.value.playback?.file)
         assertEquals(clip.files.first { it.camera == CameraSide.REAR }.path, env.repo.paths.last())
+
+        // Full quality, from the preview: the camera's own file, from the same place.
+        vm.play(CameraSide.FRONT, fullQuality = true, fromMs = 2_500)
+        advanceTimeBy(5_000)
+        val full = assertNotNull(vm.ui.value.playback)
+        assertFalse(full.lowRes)
+        assertEquals(2_500L, full.startMs)
+        assertNotNull(full.file)
+        assertEquals(clip.files.first { it.camera == CameraSide.FRONT }.path, env.repo.paths.last())
 
         // A player error on the phone's copy shows in words and drops the file.
         vm.stopPlayback("This clip can't be played on the phone (ERROR_CODE_DECODING_FAILED)")

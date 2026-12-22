@@ -561,6 +561,19 @@ The Library shows clips and pictures at once when opened; the camera's list come
   skipped. A tile on screen waits for the camera to connect, and asks again after a failure: 5 s
   later, then after twice as long each time, up to a minute. File names there are hashes, not the camera's names. "No thumbnail" is remembered for
   closed clips until the process ends; failures are not remembered.
+- **Photo or video.** A video's tile has a dark badge with Play and its length (Play alone while
+  the length is not known), a photo's a white one with a camera and "Photo".
+- **Timeline** (`Timeline`, `TimelineView`). The button beside Select shows the filter's clips on a
+  time axis instead of the grid; the choice is remembered. Newest at the top, 24 dp a minute; clips
+  that follow each other within 10 s are one run under its times and its trip, a break of any length
+  is one row that says how long it was, and events and photos have a card with their picture. The
+  axis scrolls under a fixed line: the picture above shows the clip there and the time to the
+  second, a tap on it plays from that second, and the day on it jumps to another day. The picture
+  is the clip's first frame, not the frame of that second. Selecting is the grid's.
+- **Stamp and full quality in the Viewer.** The camera burns its stamp into the full files only; the
+  preview copy that Play fetches is clean, as it also feeds the live view. The app draws time and
+  date over the preview, and the speed when the GPS log has a fix within 2 s. "Play full quality"
+  fetches the camera's own file and goes on from the same second; nothing is drawn over that one.
 - **Ahead of time.** While the Library is open, the missing pictures of the newest 300 clips are
   fetched, one at a time and only while no tile waits. While the app is on screen, the first 60
   clips and 21 pictures are fetched once per connection. A start without a screen (Android Auto,
