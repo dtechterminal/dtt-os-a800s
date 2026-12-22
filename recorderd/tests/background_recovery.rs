@@ -73,6 +73,9 @@ fn the_cut_clip_is_repaired_while_recording() {
         SimOptions::default(),
     )
     .unwrap();
+    // The simulated minute can be over before the thread is, and a stop leaves the manifest
+    // to the next start (below).
+    engine.recovery_barrier();
     engine.shutdown();
 
     // The cut clip: cut back, its manifest completed and signed.
