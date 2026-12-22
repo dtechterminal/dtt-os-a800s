@@ -52,7 +52,10 @@ class ClipListCache(
 
     /** The newest listing's number: an older one that still answers changes nothing. */
     private var newest = 0L
-    private var whole = 0
+    private val _whole = MutableStateFlow(0)
+
+    /** Whole listings (not the warm-up's first page) under way. */
+    val whole: StateFlow<Int> = _whole.asStateFlow()
 
     /** Clips deleted by this phone and when ([counter]): a listing asked for before that may still name them. */
     private val deleted = HashMap<String, Long>()
@@ -101,8 +104,8 @@ class ClipListCache(
         val id = cameraId() ?: return
         load(id)
         val listing = synchronized(lock) {
-            if (firstPageOnly && whole > 0) return
-            if (!firstPageOnly) whole++
+            if (firstPageOnly && _whole.value > 0) return
+            if (!firstPageOnly) _whole.value++
             newest = ++counter
             Listing(id, newest, era)
         }
@@ -118,7 +121,7 @@ class ClipListCache(
                 if (cameraId() != id || !publish(listing, fetched.values, last, clock())) return
             } while (!last && !firstPageOnly)
         } finally {
-            if (!firstPageOnly) synchronized(lock) { whole-- }
+            if (!firstPageOnly) synchronized(lock) { _whole.value-- }
         }
     }
 

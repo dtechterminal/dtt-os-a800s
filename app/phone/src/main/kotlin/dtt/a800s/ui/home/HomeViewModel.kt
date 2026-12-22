@@ -53,6 +53,8 @@ class HomeViewModel(
     private val clock: () -> Instant = Instant::now,
     /** The recent events' pictures; null: none (tests). */
     val thumbs: ThumbnailCache? = null,
+    /** Waits until the Library's lists and pictures are in; false: the link went first ([dtt.a800s.ui.library.LibraryStore.quiet]). */
+    private val quiet: suspend () -> Boolean = { true },
 ) : ViewModel() {
 
     val picture = PictureController(session, repo, viewModelScope, nowMs).also { it.start() }
@@ -95,7 +97,8 @@ class HomeViewModel(
 
     private suspend fun refreshExtras() {
         refreshEvents()
-        trips?.let { t ->
+        // The week's distance needs the GPS logs (tens of MB): not while the clips and pictures are on their way.
+        if (quiet()) trips?.let { t ->
             val weekAgo = clock().minusSeconds(7 * 86_400)
             runCatching { t.trips() }.getOrNull()?.let { list ->
                 extras.value = extras.value.copy(weekDistanceM = list.filter { it.start > weekAgo }.sumOf { it.distanceM })

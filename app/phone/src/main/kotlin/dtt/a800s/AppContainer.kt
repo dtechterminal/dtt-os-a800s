@@ -14,7 +14,6 @@ import dtt.a800s.connection.CameraLink
 import dtt.a800s.connection.CdmAssociations
 import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionManager
-import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.SimulatedCameraLink
 import dtt.a800s.connection.phoneCountry
 import dtt.a800s.core.CoreCameraRepository
@@ -164,7 +163,7 @@ class AppContainer(context: Context) {
     val library = LibraryStore(
         ClipListCache(java.io.File(app.filesDir, "library"), scope),
         ThumbnailCache(
-            repository, { connection.paired.value?.cameraId }, { connection.connection.value is ConnectionState.Connected },
+            repository, { connection.paired.value?.cameraId }, connection.connection,
             java.io.File(app.cacheDir, "thumbs"), scope,
             // A quarter of the memory class: 48 MB is about 50 pictures, two screens and a half.
             maxMemoryBytes = minOf(48L, (app.getSystemService(ActivityManager::class.java)?.memoryClass ?: 192) / 4L) shl 20,

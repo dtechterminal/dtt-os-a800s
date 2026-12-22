@@ -1,17 +1,21 @@
 package dtt.a800s.library
 
 import androidx.compose.ui.graphics.ImageBitmap
+import dtt.a800s.T0
 import dtt.a800s.TestRig
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.ClipFile
+import dtt.a800s.connection.ConnectionState
 import dtt.a800s.ui.library.ThumbnailCache
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.testng.annotations.AfterMethod
@@ -25,6 +29,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+
+private val UP = ConnectionState.Connected(1, T0)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThumbnailCacheTest {
@@ -48,12 +54,15 @@ class ThumbnailCacheTest {
     }
 
     private var cameraId: String? = "camera-a"
-    private var online = true
+    private val link = MutableStateFlow<ConnectionState>(UP)
+    private var online: Boolean
+        get() = link.value is ConnectionState.Connected
+        set(up) { link.value = if (up) UP else ConnectionState.Connecting(1) }
     private var now = 1_000_000_000L
 
     private fun TestScope.cache(camera: Camera, memory: Long = 100L shl 20, disk: Long = 1L shl 20, decode: (ByteArray) -> ImageBitmap? = { FakePicture(it) }): ThumbnailCache {
         val d = StandardTestDispatcher(testScheduler)
-        return ThumbnailCache(camera, { cameraId }, { online }, dir, backgroundScope, memory, disk, d, d, { now += 1_000; now }, decode)
+        return ThumbnailCache(camera, { cameraId }, link, dir, backgroundScope, memory, disk, d, d, { now += 1_000; now }, decode)
     }
 
     private fun file(n: Int, growing: Boolean = false) = clip(n, growing = growing).files[0]
@@ -165,6 +174,41 @@ class ThumbnailCacheTest {
         broken = false
         assertNotNull(cache.picture(file(1)))
         assertEquals(2, camera.asked.size)
+    }
+
+    @Test
+    fun aTileWaitsForTheCameraAndAsksAgainAfterAFailure() = runTest {
+        reset()
+        online = false
+        val camera = Camera(TestRig(this))
+        val cache = cache(camera)
+        val tile = async { cache.await(file(1)) }
+        advanceTimeBy(600_000)
+        assertFalse(tile.isCompleted)
+        assertEquals(emptyList(), camera.asked)
+        camera.answer = { throw CameraApiException("timeout", "no answer") }
+        online = true
+        runCurrent()
+        assertEquals(1, camera.asked.size)
+        advanceTimeBy(ThumbnailCache.RETRY_MS)
+        runCurrent()
+        assertEquals(2, camera.asked.size)
+        // Not over and over: the pauses grow.
+        advanceTimeBy(ThumbnailCache.RETRY_MS * 2 - 1)
+        assertEquals(2, camera.asked.size)
+        // A new connection is asked at once.
+        camera.answer = { it.toByteArray() }
+        online = false
+        runCurrent()
+        online = true
+        runCurrent()
+        assertNotNull(tile.await())
+        assertEquals(3, camera.asked.size)
+
+        // A picture the camera does not have is not waited for.
+        camera.answer = { null }
+        assertNull(cache.await(file(2)))
+        assertEquals(4, camera.asked.size)
     }
 
     @Test

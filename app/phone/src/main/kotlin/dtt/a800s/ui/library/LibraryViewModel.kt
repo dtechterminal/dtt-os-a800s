@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -370,12 +371,18 @@ class LibraryViewModel(
     /** Deletes the selection. Locked (event and marked) clips are refused by the camera unless unlocked first. */
     fun delete() {
         val ids = _ui.value.selected.toList()
+        val chosen = all.filter { it.id in _ui.value.selected }
+        val camera = cameraId()
         viewModelScope.launch {
             try {
-                val r = repo.delete(ids = ids)
-                val gone = r.deleted.toSet()
-                thumbs?.drop(all.filter { it.id in gone })
-                cache.removed(cameraId(), gone)
+                // The camera finishes this also when the screen is left meanwhile: the kept list must learn of it.
+                val r = withContext(NonCancellable) {
+                    repo.delete(ids = ids).also { r ->
+                        val gone = r.deleted.toSet()
+                        thumbs?.drop(chosen.filter { it.id in gone })
+                        cache.removed(camera, gone)
+                    }
+                }
                 show()
                 _ui.update {
                     it.copy(

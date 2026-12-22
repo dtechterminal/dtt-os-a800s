@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularWavyProgressIndicator
@@ -30,6 +31,7 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -85,8 +87,20 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
         vm.setOnScreen(true)
         onStopOrDispose { vm.setOnScreen(false) }
     }
-    // Rows of three, made once per list and not on every frame that changes something else.
-    val rows = remember(ui.groups) { ui.groups.map { it to it.clips.chunked(3) } }
+    // A35: offline, say why, then what still works: clips saved on the phone, the last listing.
+    val above = remember(ui.offline != null, ui.saved) { if (ui.offline == null) emptyList() else LibraryRows.offline(ui.saved.map { it.name }) }
+    // Made once per list and not on every frame that changes something else.
+    val rows = remember(ui.groups, above) { LibraryRows(ui.groups, above) }
+    val list = rememberLazyListState()
+    val drawn = remember { arrayOf(rows) }
+    // After composing and before the new rows are laid out: [list] still says what is on screen.
+    SideEffect {
+        val old = drawn[0]
+        if (old === rows) return@SideEffect
+        drawn[0] = rows
+        val visible = list.layoutInfo.visibleItemsInfo.map { LibraryRows.Visible(it.key, it.offset) }
+        rows.place(old, visible)?.let { list.requestScrollToItem(it.item, it.offset) }
+    }
     LaunchedEffect(vm) { vm.share.collect { context.startActivity(files.share(it, "video/mp4")) } }
     SubScreen(
         title = "Library",
@@ -126,21 +140,19 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                     modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
                 )
             }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
-                // A35: offline, say why, then what still works: clips saved on the phone, the last listing.
+            LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
                 if (offline != null) {
-                    item(key = "offline") { OfflineCard(offline, Modifier.padding(top = 4.dp, bottom = 8.dp), extra = offlineExtra(ui)) }
+                    item(key = LibraryRows.OFFLINE) { OfflineCard(offline, Modifier.padding(top = 4.dp, bottom = 8.dp), extra = offlineExtra(ui)) }
                     if (ui.saved.isNotEmpty()) {
-                        item(key = "saved") { GroupHeader("Saved on this phone", if (ui.saved.size == 1) "1 file" else "${ui.saved.size} files") }
-                        items(ui.saved, key = { "s:" + it.name }) { f ->
+                        item(key = LibraryRows.SAVED) { GroupHeader("Saved on this phone", if (ui.saved.size == 1) "1 file" else "${ui.saved.size} files") }
+                        items(ui.saved, key = { LibraryRows.savedKey(it.name) }) { f ->
                             SavedRow(f) { runCatching { context.startActivity(files.open(f.file)) } }
                         }
                     }
                 }
-                rows.forEach { (g, tiles) ->
-                    item(key = "h:" + g.key, contentType = "header") { GroupHeader(g.title, g.meta) }
-                    // Keyed by clip, not by group: the place on screen holds when the trips arrive and regroup.
-                    itemsIndexed(tiles, key = { _, row -> "r:" + row.first().id }, contentType = { _, _ -> "row" }) { r, row ->
+                rows.sections.forEach { (g, header, tiles) ->
+                    item(key = header, contentType = "header") { GroupHeader(g.title, g.meta) }
+                    itemsIndexed(tiles, key = { _, row -> LibraryRows.rowKey(row) }, contentType = { _, _ -> "row" }) { r, row ->
                         Row(Modifier.fillMaxWidth().padding(top = if (r == 0) 0.dp else 3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             for (col in 0 until 3) {
                                 val c = row.getOrNull(col)
@@ -150,7 +162,7 @@ fun LibraryScreen(vm: LibraryViewModel, files: DeviceFiles, onBack: () -> Unit, 
                                 }
                                 Tile(
                                     c, tileShape(r, col, tiles.size), selected = c.id in ui.selected, selecting = ui.selecting,
-                                    picture = rememberThumb(vm.thumbs, c, online = offline == null),
+                                    picture = rememberThumb(vm.thumbs, c),
                                     onClick = { if (ui.selecting) { haptics.perform(HapticEvent.Tick); vm.toggle(c.id) } else onOpen(c.id) },
                                     onLongClick = { haptics.perform(HapticEvent.LongPress); vm.toggle(c.id) },
                                     modifier = Modifier.weight(1f),

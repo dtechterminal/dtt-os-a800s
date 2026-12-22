@@ -12,6 +12,7 @@ import dtt.a800s.connection.CameraSession
 import dtt.a800s.connection.ConnectionState
 import dtt.a800s.connection.Want
 import dtt.a800s.data.PairedCamera
+import dtt.a800s.ui.home.HomeViewModel
 import dtt.a800s.ui.library.ClipListCache
 import dtt.a800s.ui.library.ClipLists
 import dtt.a800s.ui.library.LibraryStore
@@ -22,9 +23,12 @@ import dtt.a800s.ui.library.listTime
 import dtt.a800s.ui.common.Format
 import dtt.a800s.ui.settings.SettingsViewModel
 import dtt.a800s.ui.trips.TripsRepository
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -78,10 +82,10 @@ class LibraryListTest {
     private fun library(rig: TestRig, camera: CameraRepository, cache: ClipListCache? = null, trips: TripsRepository? = null, session: CameraSession = rig.manager, thumbs: ThumbnailCache? = null) =
         LibraryViewModel(null, camera, session, trips, null, cache, { ZONE }, { LocalDate.of(2026, 12, 17) }, rig.clock, { null }, Dispatchers.Main, thumbs = thumbs)
 
-    private fun TestScope.thumbs(rig: TestRig, camera: CameraRepository, dir: File = dir()): ThumbnailCache {
+    private fun TestScope.thumbs(rig: TestRig, camera: CameraRepository, dir: File = dir(), connection: StateFlow<ConnectionState> = rig.manager.connection): ThumbnailCache {
         val main = StandardTestDispatcher(testScheduler)
         return ThumbnailCache(
-            camera, { rig.manager.paired.value?.cameraId }, { rig.manager.connection.value is ConnectionState.Connected }, File(dir, "thumbs"), backgroundScope,
+            camera, { rig.manager.paired.value?.cameraId }, connection, File(dir, "thumbs"), backgroundScope,
             io = main, cpu = main, decode = { FakePicture(it) },
         )
     }
@@ -271,6 +275,87 @@ class LibraryListTest {
         runCurrent()
         assertFalse(vm.ui.value.loading)
         assertFalse(clip(5).id in vm.ids || clip(80).id in vm.ids)
+    }
+
+    @Test
+    fun leavingTheScreenDuringADeleteStillTakesTheClipsOffTheKeptList() = runTest {
+        val rig = connected()
+        val dir = dir()
+        val camera = ListCamera(rig, (0 until 10).map { clip(it) })
+        val cache = kept(dir)
+        val thumbs = thumbs(rig, camera)
+        val vm = library(rig, camera, cache, thumbs = thumbs)
+        advanceTimeBy(3_000)
+        assertNotNull(thumbs.picture(clip(4).files[0]))
+        val answer = CompletableDeferred<Unit>().also { camera.holdDelete = it }
+        vm.toggle(clip(4).id)
+        vm.delete()
+        runCurrent()
+        // Back: what clearing the ViewModel does.
+        vm.viewModelScope.cancel()
+        runCurrent()
+        answer.complete(Unit)
+        advanceTimeBy(3_000)
+        assertEquals(ids((0 until 10) - 4), cache.get(rig.cameraId)?.clips?.map { it.id })
+        assertEquals(ids((0 until 10) - 4), kept(dir).load(rig.cameraId)?.clips?.map { it.id }, "also after the process has gone")
+        assertNull(thumbs.peek(clip(4).files[0]))
+    }
+
+    @Test
+    fun tilesOnScreenBeforeTheCameraConnectsGetTheirPictures() = runTest {
+        val rig = connected()
+        val at = MutableStateFlow<ConnectionState>(ConnectionState.Connecting(1))
+        val session = object : CameraSession by rig.manager { override val connection: StateFlow<ConnectionState> = at }
+        val camera = ListCamera(rig, (0 until 6).map { clip(it) })
+        val cache = ClipListCache()
+        cache.put(rig.cameraId, camera.clips, T0)
+        val thumbs = thumbs(rig, camera, connection = at)
+        val vm = library(rig, camera, cache, session = session, thumbs = thumbs)
+        runCurrent()
+        assertEquals(ids(0 until 6), vm.ids)
+        // What each tile on screen does (rememberThumb), once.
+        val tiles = vm.ui.value.groups.flatMap { it.clips }.map { c -> async { thumbs.await(c.files[0]) } }
+        advanceTimeBy(10_000)
+        assertEquals(0, camera.pictures.size)
+        at.value = ConnectionState.Connected(1, T0)
+        runCurrent()
+        assertTrue(tiles.all { it.isCompleted && it.await() != null })
+        assertEquals(6, camera.pictures.size)
+    }
+
+    @Test
+    fun homeReadsTheGpsLogsAfterTheListsAndPictures() = runTest {
+        val rig = connected()
+        val at = MutableStateFlow(rig.manager.connection.value)
+        val session = object : CameraSession by rig.manager { override val connection: StateFlow<ConnectionState> = at }
+        val camera = ListCamera(rig, (0 until 100).map { clip(it) }).apply { gps = CompletableDeferred() }
+        val trips = TripsRepository(camera, session, backgroundScope)
+        val cache = ClipListCache().also { it.put(rig.cameraId, camera.clips, T0) }
+        val store = LibraryStore(cache, thumbs(rig, camera), camera, session, trips, backgroundScope, rig.clock).also { it.start() }
+        val warmUp = CompletableDeferred<Unit>().also { camera.holdList = it }
+        store.setForeground(true)
+        HomeViewModel(session, camera, null, trips, { testScheduler.currentTime }, rig.clock, store.thumbs, store::quiet)
+        fun asked(waitMs: Long) = camera.gpsAsked.await(waitMs, TimeUnit.MILLISECONDS)
+        advanceTimeBy(1_000)
+        assertFalse(asked(200), "the newest clips are on their way")
+
+        // The Library is opened: its whole list goes first too.
+        val whole = CompletableDeferred<Unit>().also { camera.holdList = it }
+        library(rig, camera, store.clips, session = session)
+        runCurrent()
+        warmUp.complete(Unit)
+        advanceTimeBy(1_000)
+        assertEquals(LibraryStore.FIRST_SCREEN, camera.pictures.size, "the warm-up is over")
+        assertFalse(asked(200), "the list is on its way")
+
+        // The link goes and comes back meanwhile: Home does not wait for the old connection.
+        at.value = ConnectionState.Disconnected(null)
+        runCurrent()
+        camera.holdList = null
+        at.value = ConnectionState.Connected(2, T0)
+        advanceTimeBy(1_000)
+        assertTrue(asked(10_000))
+        whole.complete(Unit)
     }
 
     @Test

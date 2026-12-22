@@ -17,6 +17,10 @@ import dtt.a800s.camera.FilePage
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.GpsLog
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDateTime
 import java.util.concurrent.CountDownLatch
@@ -53,18 +57,28 @@ class ListCamera(rig: TestRig, var clips: List<Clip>) : CameraRepository by rig.
     var gps: CompletableDeferred<Unit>? = null
     val gpsAsked = CountDownLatch(1)
 
+    /** Set: the Library's own pages wait for it ([hold] goes by number, whoever asked). */
+    var holdList: CompletableDeferred<Unit>? = null
+    var holdDelete: CompletableDeferred<Unit>? = null
+
     override suspend fun files(query: FileQuery): FilePage {
         val n = asked.size
         asked += query
         val from = query.cursor?.toInt() ?: 0
         val page = FilePage(clips.drop(from).take(query.limit), (from + query.limit).takeIf { it < clips.size }?.toString())
         hold[n]?.await()
+        if (query.category == null) holdList?.await()
         fails?.let { throw it }
         return page
     }
 
     override suspend fun delete(paths: List<String>, ids: List<String>, includeProtected: Boolean): DeleteResult {
-        clips = clips.filter { it.id !in ids }
+        // As the real one: a caller that leaves waits for the camera's answer and does not get it.
+        withContext(NonCancellable) {
+            holdDelete?.await()
+            clips = clips.filter { it.id !in ids }
+        }
+        currentCoroutineContext().ensureActive()
         return DeleteResult(ids, emptyMap())
     }
 

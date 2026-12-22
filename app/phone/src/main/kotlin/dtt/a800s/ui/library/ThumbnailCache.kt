@@ -9,18 +9,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dtt.a800s.camera.CameraApiException
 import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipFile
+import dtt.a800s.connection.ConnectionState
 import dtt.a800s.diag.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -41,8 +48,8 @@ class ThumbnailCache(
     private val repo: CameraRepository,
     /** The paired camera; null: nothing is given out or kept. */
     private val cameraId: () -> String?,
-    /** The camera can be asked now. */
-    private val online: () -> Boolean,
+    /** The camera is asked only while this is connected; a waiting tile ([await]) asks once it is. */
+    private val connection: StateFlow<ConnectionState>,
     dir: File,
     private val scope: CoroutineScope,
     private val maxMemoryBytes: Long = 48L shl 20,
@@ -97,12 +104,34 @@ class ThumbnailCache(
         return show(key, jpeg, asOf)
     }
 
+    /**
+     * The picture for a tile on screen, however long it takes: without a link it waits for one, and
+     * after a failure it asks again ([RETRY_MS], later less often). Null: the camera has none.
+     */
+    suspend fun await(f: ClipFile): ImageBitmap? {
+        var pause = RETRY_MS
+        while (true) {
+            val key = key(f) ?: return null
+            peek(f)?.let { return it }
+            val asOf = synchronized(lock) { era }
+            try {
+                val jpeg = stored(key) ?: if (online()) ask(key, f.growing, urgent = true) ?: return null else null
+                if (jpeg != null) return show(key, jpeg, asOf)
+            } catch (e: CameraApiException) {
+                AppLog.w("DttLibrary", "thumbnail: ${e.message}")
+                val dropped = withTimeoutOrNull(pause) { connection.first { it !is ConnectionState.Connected } } != null
+                pause = if (dropped) RETRY_MS else minOf(pause * 2, RETRY_MAX_MS)
+            }
+            connection.first { it is ConnectionState.Connected }
+        }
+    }
+
     /** Reads the picture from storage into memory; never asks the camera. */
     suspend fun warm(f: ClipFile) {
         val key = key(f) ?: return
         if (peek(f) != null) return
         val asOf = synchronized(lock) { era }
-        withContext(io) { disk.read(key.camera, key.path) }?.let { show(key, it, asOf) }
+        stored(key)?.let { show(key, it, asOf) }
     }
 
     private suspend fun show(key: Key, jpeg: ByteArray, asOf: Long): ImageBitmap? {
@@ -172,9 +201,15 @@ class ThumbnailCache(
     /** What was asked for in [asOf] may still be kept. */
     private fun current(key: Key, asOf: Long) = era == asOf && cameraId() == key.camera
 
-    private suspend fun bytes(key: Key, growing: Boolean, urgent: Boolean): ByteArray? {
-        withContext(io) { disk.read(key.camera, key.path) }?.let { return it }
-        if (!online()) return null
+    private fun online() = connection.value is ConnectionState.Connected
+
+    private suspend fun stored(key: Key): ByteArray? = withContext(io) { disk.read(key.camera, key.path) }
+
+    private suspend fun bytes(key: Key, growing: Boolean, urgent: Boolean): ByteArray? =
+        stored(key) ?: if (online()) ask(key, growing, urgent) else null
+
+    /** From the camera, sharing a fetch under way; null: it has none. */
+    private suspend fun ask(key: Key, growing: Boolean, urgent: Boolean): ByteArray? {
         val f = synchronized(lock) {
             if (key in none) return null
             fetches.getOrPut(key) { Fetch(key, growing, era) }.also {
@@ -212,7 +247,7 @@ class ThumbnailCache(
         var result: Result<ByteArray?> = Result.success(null)
         try {
             // On storage by now if an earlier fetch ended while this one was asked for.
-            result = Result.success(withContext(io) { disk.read(k.camera, k.path) } ?: fromCamera(f))
+            result = Result.success(stored(k) ?: fromCamera(f))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -254,6 +289,10 @@ class ThumbnailCache(
 
     companion object {
         const val TILES_AT_ONCE = 3
+
+        /** A tile whose picture failed asks again after this, then after twice as long each time. */
+        const val RETRY_MS = 5_000L
+        const val RETRY_MAX_MS = 60_000L
 
         /** Enough for a Library tile (a third of the screen's width) and Home's event pictures, px on the shorter side. */
         private const val TILE_PX = 320
@@ -384,13 +423,17 @@ private class JpegDisk(private val dir: File, private val maxBytes: Long, privat
     }
 }
 
-/** The clip's picture for a tile: from memory in the first frame, else as soon as it is there. [online] changing asks again. */
+/** The clip's picture for a tile: from memory in the first frame, else as soon as it can be had while the app is on screen. */
 @Composable
-fun rememberThumb(thumbs: ThumbnailCache?, clip: Clip?, online: Boolean): ImageBitmap? {
+fun rememberThumb(thumbs: ThumbnailCache?, clip: Clip?): ImageBitmap? {
     val file = clip?.thumbFile
     var picture by remember(thumbs, file?.path) { mutableStateOf(file?.let { thumbs?.peek(it) }) }
     if (thumbs != null && file != null && picture == null) {
-        LaunchedEffect(thumbs, file.path, online) { picture = thumbs.picture(file) }
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        // A clip that was still being recorded may have its picture once it is closed.
+        LaunchedEffect(thumbs, file.path, file.growing, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { if (picture == null) picture = thumbs.await(file) }
+        }
     }
     return picture
 }

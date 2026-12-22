@@ -732,7 +732,6 @@ private fun androidx.compose.foundation.layout.RowScope.SectionTile(title: Strin
 /** Recent events: camera thumbnails in a row, 160 dp high (HomeSheet board), then a stub to Library. */
 @Composable
 private fun RecentEvents(ui: HomeUi, vm: HomeViewModel, nav: HomeNav) {
-    val online = ui.connection is ConnectionState.Connected
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Txt(
             "Recent events", style = BoardText.section, color = MaterialTheme.colorScheme.primary,
@@ -743,11 +742,11 @@ private fun RecentEvents(ui: HomeUi, vm: HomeViewModel, nav: HomeNav) {
         } else {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ui.recentEvents.take(2).withIndex().toList(), key = { it.value.id }) { (i, c) ->
-                    EventThumb(c, if (i == 0) 200.dp else 116.dp, rememberThumb(vm.thumbs, c, online)) { nav.viewer(c.id) }
+                    EventThumb(c, if (i == 0) 200.dp else 116.dp, rememberThumb(vm.thumbs, c)) { nav.viewer(c.id) }
                 }
                 item(key = "more") {
                     val next = ui.recentEvents.getOrNull(2)
-                    val thumb = rememberThumb(vm.thumbs, next, online)
+                    val thumb = rememberThumb(vm.thumbs, next)
                     Box(
                         Modifier.width(48.dp).height(160.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .clickable(onClickLabel = "All events in Library", role = Role.Button) { nav.library(ClipCategory.EVENT) }

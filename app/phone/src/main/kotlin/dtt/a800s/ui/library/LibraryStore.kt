@@ -9,6 +9,8 @@ import dtt.a800s.ui.trips.TripsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -29,6 +31,9 @@ class LibraryStore(
     private val clock: () -> Instant = Instant::now,
 ) {
     private val foreground = MutableStateFlow(false)
+
+    /** The connection whose warm-up is over. */
+    private val warmed = MutableStateFlow<ConnectionState?>(null)
     private val cameraId: () -> String? = { session.paired.value?.cameraId }
 
     fun start() {
@@ -64,12 +69,24 @@ class LibraryStore(
                     AppLog.w("DttLibrary", "newest clips: ${e.message}")
                 }
                 newest().forEach { thumbs.picture(it, urgent = false) }
+                warmed.value = c
             }
         }
     }
 
     /** The app is on screen (its activity is started). */
     fun setForeground(on: Boolean) { foreground.value = on }
+
+    /**
+     * Waits until this connection's warm-up is over and no whole listing runs, for what would take
+     * the Wi-Fi from them (the GPS logs). False: the link went first.
+     */
+    suspend fun quiet(): Boolean {
+        val c = session.connection.value as? ConnectionState.Connected ?: return false
+        return combine(session.connection, warmed, clips.whole) { now, w, whole ->
+            if (now != c) false else if (w == c && whole == 0) true else null
+        }.filterNotNull().first()
+    }
 
     /** The camera was forgotten on this phone. */
     fun forget() {

@@ -184,7 +184,7 @@ fun AppNav(
             predictivePopTransitionSpec = motion.predictivePop,
             entryProvider = entryProvider {
                 entry<Routes.Home> {
-                    val vm = viewModel { HomeViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "home picture"), c.updates, c.trips, SystemClock::elapsedRealtime, thumbs = c.library.thumbs) }
+                    val vm = viewModel { HomeViewModel(session, c.repository.holdingWifiForLive(c.liveWifi, "home picture"), c.updates, c.trips, SystemClock::elapsedRealtime, thumbs = c.library.thumbs, quiet = c.library::quiet) }
                     HomeScreen(
                         vm,
                         HomeNav(
