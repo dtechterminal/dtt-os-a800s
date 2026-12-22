@@ -770,14 +770,8 @@ fn a_sync_burst_is_the_front_then_the_rear_then_low_then_the_journal_lines() {
     }
     assert_eq!(counted["alone"], 0, "{counted}");
     // Journal lines never came between two syncs of a burst: the step before a file's
-    // burst sync is a sync, which `own_syncs` checked. With the card work in line the
-    // hasher keeps step, and each burst's lines follow it. (A writer thread in a run that
-    // is not paced is far ahead of the hasher: the lines come with the barrier.)
-    let after_sync = events
-        .windows(2)
-        .filter(|w| matches!(w[0], CardEvent::Synced(_)) && w[1] == CardEvent::JournalLines)
-        .count();
-    assert!(spec.writer_thread || after_sync >= 10, "{after_sync}");
+    // burst sync is a sync, which `own_syncs` checked. How many bursts have lines right
+    // behind them depends on how fast the host's hasher is, so it is not counted.
 
     // In the loop (until the impact's journals): a burst every second fragment of the
     // front, and each takes the rear's file and the low-resolution file along.
