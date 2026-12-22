@@ -537,16 +537,24 @@ background scans can also leave gaps.
 ## Motion between screens
 
 - **Push and pop** (`NavMotion`): Material shared axis X on the theme's springs.
-- **Back gesture** (`BackMotion`): as Android draws it between activities. The screen shrinks to 90 %
-  on the system's own curve (fast, then resisting), 8 dp from the edge it moves to, follows the finger
-  up and down, and has the corners of the phone's screen; the one below waits smaller, aside and
-  dimmed. On release the upper one fades in 100 ms and the lower one comes to its place in 420 ms,
-  fast first; a cancelled one goes back in 240 ms. Navigation 3 can only play the rest of one fixed
-  curve on release, so `BackRelay` stands before it: it hears "begun, half way" and "done" or
-  "cancelled", and only keeps both screens composed. A gesture's frames recompose nothing. A screen's
+- **Back gesture** (`BackMotion`). The screen moves half as far as the finger, sideways and up and
+  down, straight from the touch events (no spring between). It shrinks to 90 % within the first
+  100 dp, towards a point 80 % across from the edge the swipe began at and as high as the finger was
+  then; its corners go from 4 to 28 dp with the system's progress. The screen below lies still under
+  30 % black. On release the upper one leaves to the right in 200 ms (from either edge) and the black
+  goes with it; a cancelled one goes back in 310 ms. Navigation 3 can only play the rest of one fixed
+  curve on release, so `BackRelay` stands before it: it hears "begun, half way" and "cancelled",
+  or "done" when the upper screen has left (removing a screen takes several frames' time, which would
+  be missing from its way out), and only keeps both screens composed. A gesture's frames recompose nothing. A screen's
   own `BackHandler` still comes first. The 3-button bar gives the normal pop.
 
 ## Library
+
+**Clips near a place** (`library/PlacePick.kt`, `camera/logic/NearPlace.kt`): the pin in Library's title row opens a map of
+the drives and of the places the car stood at. A tap picks a place (beside a road it goes to the road), 100 m to 1 km around
+it counts as near, and the clips found show in Library until the cross on the "Within …" pill. It is worked out on the phone
+from the GPS fixes in the camera's logs; a clip without a fix in its time is left out, unless the car is known to have stood
+where the fixes before it end. The place is kept in memory only and goes when Library closes.
 
 The Library shows clips and pictures at once when opened; the camera's list comes in behind them.
 `ui/library/LibraryStore.kt` holds one list and one thumbnail cache for the app.
@@ -576,7 +584,8 @@ The Library shows clips and pictures at once when opened; the camera's list come
 - **Photo or video.** A video's tile has a dark badge with Play and its length (Play alone while
   the length is not known), a photo's a white one with a camera and "Photo".
 - **Timeline** (`Timeline`, `TimelineView`). The button beside Select shows the filter's clips on a
-  time axis instead of the grid; the choice is remembered. Newest at the top, 24 dp a minute; clips
+  time axis instead of the grid; the choice is remembered. Newest at the top, 56 dp a minute and at
+  least that for each clip, which is the room for its picture beside the axis; clips
   that follow each other within 10 s are one run under its times and its trip, a break of any length
   is one row that says how long it was, and events and photos have a card with their picture. The
   axis scrolls under a fixed line: the picture above shows the clip there and the time to the
@@ -585,7 +594,10 @@ The Library shows clips and pictures at once when opened; the camera's list come
 - **Stamp and full quality in the Viewer.** The camera burns its stamp into the full files only; the
   preview copy that Play fetches is clean, as it also feeds the live view. The app draws time and
   date over the preview, and the speed when the GPS log has a fix within 2 s. "Play full quality"
-  fetches the camera's own file and goes on from the same second; nothing is drawn over that one.
+  fetches the camera's own file and goes on from the same second; nothing is drawn over that one, and
+  the player's controls sit under the picture, not on it, or they would hide the stamp.
+- **The dot on the Viewer's map** goes where the car was at the second played, also under a finger on
+  the seek bar: straight between two fixes, and still over a hole in the log of more than 5 s.
 - **Ahead of time.** While the Library is open, the missing pictures of the newest 300 clips are
   fetched, one at a time and only while no tile waits. While the app is on screen, the first 60
   clips and 21 pictures are fetched once per connection. A start without a screen (Android Auto,

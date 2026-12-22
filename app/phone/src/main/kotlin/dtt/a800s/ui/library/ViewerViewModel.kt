@@ -7,6 +7,7 @@ import dtt.a800s.camera.CameraRepository
 import dtt.a800s.camera.CameraSide
 import dtt.a800s.camera.Clip
 import dtt.a800s.camera.ClipCategory
+import dtt.a800s.camera.ErrorCodes
 import dtt.a800s.camera.Feature
 import dtt.a800s.camera.FileQuery
 import dtt.a800s.camera.IncidentPack
@@ -27,6 +28,7 @@ import dtt.a800s.ui.common.DeviceFiles
 import dtt.a800s.ui.trips.TripsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -51,8 +53,12 @@ data class ViewerUi(
     val pack: IncidentPack? = null,
     val message: String? = null,
     val gone: Boolean = false,
+    /** The camera did not answer for the clip; it is asked again until it does. */
+    val retrying: Boolean = false,
     /** Where the clip was recorded, from the GPS logs (null: no fix near the clip's time). */
     val place: TrackGeo.ClipPlace? = null,
+    /** The GPS logs were read and say nothing of the clip's place. */
+    val noPlace: Boolean = false,
     /** When [clip] began, Unix seconds. */
     val startS: Long? = null,
     /** Not connected (A35): the clip loads once the camera is back. */
@@ -68,6 +74,12 @@ data class ViewerUi(
         val from = startS ?: return null
         val p = place?.takeIf { !it.parked } ?: return null
         return TrackGeo.at(p.segment, from + positionMs / 1000, SPEED_GAP_S)?.speed
+    }
+
+    /** Latitude and longitude [positionMs] into the clip, on its part of the trip; null when it has none (parked). */
+    fun placeAt(positionMs: Long): Pair<Double, Double>? {
+        val from = startS ?: return null
+        return TrackGeo.along(place?.takeIf { !it.parked }?.segment.orEmpty(), from + positionMs / 1000.0)
     }
 
     /** "Not an event" moves EV and MK clips back to Normal (UI-8, API §9.2). */
@@ -120,7 +132,16 @@ class ViewerViewModel(
     /** The phone's kept pictures and clip list; null: the pictures come from the camera (tests). */
     private val library: LibraryStore? = null,
 ) : ViewModel() {
+    // Before init: its coroutines run at once and use these.
     private var playJob: Job? = null
+    /** The camera has told about [clipId]; until then the clip shown is the one kept on the phone. */
+    private var confirmed = false
+    /** [confirmed], and the pictures are there as far as the camera has them. */
+    private var loaded = false
+    private var loading: Job? = null
+    private var placing: Job? = null
+    /** The time [placing] looks for or found: from, to (Unix seconds), parked. */
+    private var placed: Triple<Long, Long, Boolean>? = null
     private val _ui = MutableStateFlow(ViewerUi(features = session.features.value))
     val ui: StateFlow<ViewerUi> = _ui.asStateFlow()
     private val _share = MutableSharedFlow<Pair<List<File>, String>>(extraBufferCapacity = 1)
@@ -128,52 +149,80 @@ class ViewerViewModel(
 
     init {
         viewModelScope.launch { session.features.collect { f -> _ui.update { it.copy(features = f) } } }
-        // The kept pictures, at once and also without the camera; the clip itself is the camera's to show.
+        // What the phone kept of the clip, at once and also without the camera; the camera's answer replaces it.
         library?.let { l ->
             viewModelScope.launch {
                 val kept = l.clips.load(session.paired.value?.cameraId)?.clips?.firstOrNull { it.id == clipId } ?: return@launch
+                if (confirmed || _ui.value.gone) return@launch
+                _ui.update { it.copy(clip = kept, startS = startOf(kept).epochSecond) }
                 try {
                     pictures(kept)
                 } catch (e: CameraApiException) {
                     AppLog.w("DttLibrary", "viewer pictures: ${e.message}")
                 }
+                if (!confirmed && session.connection.value is ConnectionState.Connected) _ui.value.clip?.let(::locate)
             }
         }
-        // A35: asking the camera without a link only fails; load once it is up (again after a failed load).
+        // A35: asking the camera without a link only fails; load once it is up.
         viewModelScope.launch {
             session.connection.collect { c ->
                 _ui.update { it.copy(offline = Offline.note(c)) }
-                if (c is ConnectionState.Connected && _ui.value.clip == null && !_ui.value.gone) load()
+                when {
+                    c !is ConnectionState.Connected -> loading?.cancel()
+                    _ui.value.gone || loading?.isActive == true -> Unit
+                    !loaded -> load()
+                    else -> _ui.value.clip?.let(::locate)
+                }
             }
         }
     }
 
+    /**
+     * Asks the camera for the clip and its pictures. A link that drops for a moment fails a call
+     * while the session still counts as connected, so this asks again until the camera answers.
+     */
     private fun load() {
-        viewModelScope.launch {
-            _ui.update { it.copy(message = null) }
-            var found: Clip? = null
-            try {
-                var cursor: String? = null
-                do {
-                    val page = repo.files(FileQuery(limit = 200, cursor = cursor))
-                    found = page.items.firstOrNull { it.id == clipId }
-                    cursor = page.nextCursor
-                } while (found == null && cursor != null)
-                if (found == null) {
-                    _ui.update { it.copy(gone = true, message = "This clip is no longer on the camera") }
-                    return@launch
+        loading?.cancel()
+        loading = viewModelScope.launch {
+            var failures = 0
+            while (!loaded) {
+                try {
+                    if (!confirmed && !find()) return@launch
+                    _ui.value.clip?.let { pictures(it) }
+                    loaded = true
+                } catch (e: CameraApiException) {
+                    AppLog.w("DttLibrary", "viewer load: ${e.message}")
+                    // Only a picture the camera refuses: the page does without it.
+                    if (confirmed && e.code != ErrorCodes.NOT_CONNECTED) loaded = true
+                    else {
+                        _ui.update { it.copy(retrying = !confirmed) }
+                        delay(RETRY_MS[minOf(failures++, RETRY_MS.lastIndex)])
+                    }
                 }
-                found = library?.clips?.withKnownLength(session.paired.value?.cameraId, found) ?: found
-                _ui.update { it.copy(clip = found, startS = startOf(found).epochSecond) }
-                if (atS != null && _ui.value.playback == null) play(CameraSide.FRONT)
-                pictures(found)
-            } catch (e: CameraApiException) {
-                AppLog.w("DttLibrary", "viewer load: ${e.message}")
-                _ui.update { it.copy(message = "Couldn't load the clip (${e.code})") }
             }
             // Last: a large GPS log takes a minute or more to fetch, and the thumbnails must not wait for it.
-            found?.let { locate(it) }
+            _ui.value.clip?.let(::locate)
         }
+    }
+
+    /** Finds the clip in the camera's list; false: it is gone. */
+    private suspend fun find(): Boolean {
+        var found: Clip?
+        var cursor: String? = null
+        do {
+            val page = repo.files(FileQuery(limit = 200, cursor = cursor))
+            found = page.items.firstOrNull { it.id == clipId }
+            cursor = page.nextCursor
+        } while (found == null && cursor != null)
+        if (found == null) {
+            _ui.update { it.copy(clip = null, gone = true, retrying = false, message = "This clip is no longer on the camera") }
+            return false
+        }
+        val clip = library?.clips?.withKnownLength(session.paired.value?.cameraId, found) ?: found
+        confirmed = true
+        _ui.update { it.copy(clip = clip, startS = startOf(clip).epochSecond, retrying = false) }
+        if (atS != null && _ui.value.playback == null) play(CameraSide.FRONT)
+        return true
     }
 
     /** The first frames of both cameras. */
@@ -229,21 +278,26 @@ class ViewerViewModel(
         _ui.update { u -> if (error == null) u.copy(playback = null) else u.copy(playback = u.playback?.copy(error = error, file = null)) }
     }
 
-    /** The clip on the map: its part of the trip and the point to mark (PLAN §7: on the phone). */
-    private suspend fun locate(c: Clip) {
+    /** The clip on the map: its part of the trip and the point to mark (PLAN §7: on the phone). Once per clip, again if that failed. */
+    private fun locate(c: Clip) {
         val t = trips ?: return
         val from = startOf(c).epochSecond
         val to = from + (c.durationS ?: 60.0).toLong()
         val parked = c.category == ClipCategory.PARKING || c.reason == "parking"
-        val place = try {
-            t.placeOf(from, to, parked)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.w("DttLibrary", "clip place: ${e.message}")
-            null
+        val time = Triple(from, to, parked)
+        if (time == placed && (placing?.isActive == true || _ui.value.place != null || _ui.value.noPlace)) return
+        placing?.cancel()
+        placed = time
+        placing = viewModelScope.launch {
+            try {
+                val place = t.placeOf(from, to, parked)
+                _ui.update { it.copy(place = place, noPlace = place == null) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.w("DttLibrary", "clip place: ${e.message}")
+            }
         }
-        _ui.update { it.copy(place = place) }
     }
 
     /** When the clip began: its name is the camera's local time (docs/CONTRACTS.md "Camera clock"). */
@@ -325,6 +379,8 @@ class ViewerViewModel(
                 if (newId != null) {
                     clipId = newId
                     _ui.update { it.copy(message = "Moved back to normal clips; it can be overwritten") }
+                    confirmed = false
+                    loaded = false
                     load()
                 } else {
                     _ui.update { it.copy(message = r.failed[c.id]?.message ?: "Couldn't unlock") }
@@ -353,6 +409,9 @@ class ViewerViewModel(
     fun messageShown() = _ui.update { it.copy(message = null) }
 
     companion object {
+        /** Between two tries for a camera that does not answer; the last one repeats. */
+        private val RETRY_MS = longArrayOf(500, 1_000, 2_000, 5_000)
+
         /** The pack's file for a clip id (`Event/EV…`, API §8.1): the id's slash is not a folder here. */
         fun packName(clipId: String): String = "incident-" + clipId.replace(Regex("[^A-Za-z0-9._-]"), "-") + ".zip"
 

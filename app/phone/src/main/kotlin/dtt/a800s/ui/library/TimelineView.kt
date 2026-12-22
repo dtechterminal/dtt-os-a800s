@@ -81,7 +81,7 @@ import java.time.format.FormatStyle
  */
 @Composable
 internal fun TimelineView(
-    rows: List<Timeline.Row>, filter: LibraryFilter, thumbs: ThumbnailCache?,
+    rows: List<Timeline.Row>, filter: LibraryFilter, near: PickedPlace?, thumbs: ThumbnailCache?,
     onOpen: (id: String, atS: Double?) -> Unit, modifier: Modifier = Modifier,
 ) {
     val list = rememberLazyListState()
@@ -99,10 +99,11 @@ internal fun TimelineView(
     }
     val current = remember(moment) { derivedStateOf { moment.value?.piece?.clip?.id } }
     // Another filter is another list: from its newest clip.
-    var shown by rememberSaveable { mutableStateOf(filter) }
-    LaunchedEffect(filter) {
-        if (shown != filter) {
-            shown = filter
+    val which = "$filter $near"
+    var shown by rememberSaveable { mutableStateOf(which) }
+    LaunchedEffect(which) {
+        if (shown != which) {
+            shown = which
             list.scrollToItem(0)
         }
     }
@@ -118,7 +119,7 @@ internal fun TimelineView(
                     when (row) {
                         is Timeline.Day -> DayRow(row)
                         is Timeline.Run -> RunRow(row)
-                        is Timeline.Gap -> GapRow(row, wholeList = filter == LibraryFilter.ALL)
+                        is Timeline.Gap -> GapRow(row, wholeList = filter == LibraryFilter.ALL && near == null)
                         is Timeline.Piece -> PieceRow(row, current, thumbs) {
                             haptics.perform(HapticEvent.Tick)
                             // From where the item is now to its start at the line (its bottom; a photo has only a top).
@@ -264,7 +265,23 @@ private fun PieceRow(row: Timeline.Piece, current: State<String?>, thumbs: Thumb
                 modifier = Modifier.width(LABEL - 8.dp).offset(y = (y * row.heightDp).dp - 7.dp),
             )
         }
-        if (row.event || photo) Card(c, rememberThumb(thumbs, c), color)
+        val picture = rememberThumb(thumbs, c)
+        if (row.event || photo) Card(c, picture, color) else Frame(c, picture)
+    }
+}
+
+/** A normal clip beside the axis: its first picture and when it began. */
+@Composable
+private fun Frame(c: Clip, picture: ImageBitmap?) {
+    val s = MaterialTheme.colorScheme
+    Row(
+        Modifier.padding(start = SIDE, end = 16.dp).height(Timeline.PICTURE_DP.dp).padding(vertical = 1.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.fillMaxHeight().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(s.surfaceContainerHigh)) {
+            if (picture != null) Image(picture, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        Txt(Format.time(c.localTime), style = BoardText.rowSub, color = s.onSurfaceVariant, maxLines = 1)
     }
 }
 

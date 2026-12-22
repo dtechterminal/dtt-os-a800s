@@ -110,6 +110,7 @@ class PlayCache(
             is CameraApiException -> when (e.code) {
                 "file_in_use" -> "The camera is still recording this clip. Try again in a minute."
                 "not_found" -> "This clip is no longer on the camera"
+                "not_connected" -> "The connection to the camera dropped. Try again in a moment."
                 else -> "Couldn't fetch the clip (${e.code})"
             }
             else -> "Couldn't play the clip"

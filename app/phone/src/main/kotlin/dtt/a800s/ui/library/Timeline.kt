@@ -10,7 +10,7 @@ import java.time.ZoneId
 
 /**
  * Library's timeline: the clips on one time axis, newest at the top, so going down goes back in
- * time. A clip is as tall as it is long; the time without a recording is one short row that says how long it was.
+ * time. A clip is as tall as it is long, but leaves room for its picture; the time without a recording is one short row that says how long it was.
  *
  * Times are the camera's local times, as in the clips' names.
  */
@@ -103,7 +103,7 @@ object Timeline {
             val room = above?.let { Duration.between(c.localTime, it).toMillis() / 1000.0 } ?: known
             minOf(known, room).coerceAtLeast(1.0)
         }
-        val least = if (seconds == 0.0 || isEvent(c)) CARD_DP else CLIP_DP
+        val least = if (seconds == 0.0 || isEvent(c)) CARD_DP else PICTURE_DP
         return Piece(c, seconds, (seconds / 60 * DP_PER_MIN).toFloat().coerceIn(least, MOST_DP))
     }
 
@@ -123,11 +123,14 @@ object Timeline {
     /** The days in the list, newest first, with the item each starts at. */
     fun days(rows: List<Row>): List<Pair<LocalDate, Int>> = rows.mapIndexedNotNull { i, r -> (r as? Day)?.let { it.date to i } }
 
-    const val DP_PER_MIN = 24f
+    /** A clip of a minute is as tall as its picture: the pictures of a run make a film strip. */
+    const val DP_PER_MIN = 56f
+
+    /** Room for a clip's picture beside the axis: the least any clip gets. */
+    const val PICTURE_DP = 56f
 
     /** Room for an event's or a photo's picture beside the axis. */
     const val CARD_DP = 64f
-    private const val CLIP_DP = 8f
 
     /** Clips are cut every minute or few; a damaged length must not fill the list. */
     private const val MOST_DP = 1_200f

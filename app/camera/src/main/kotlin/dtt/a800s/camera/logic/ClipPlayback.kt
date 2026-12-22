@@ -40,13 +40,13 @@ object ClipPlayback {
 
     /**
      * Where to start, in seconds into the clip: a Performance result opens its clip at the run
-     * (`clip_from_s`, API.md §17.6, which already starts 2 s before the launch); null or anything
-     * past the clip starts at 0.
+     * (`clip_from_s`, API.md §17.6, which already starts 2 s before the launch); null, anything
+     * past the clip or in its last second starts at 0.
      */
     fun startS(atS: Double?, durationS: Double?): Double {
         val t = atS ?: return 0.0
         if (t.isNaN() || t <= 0) return 0.0
         val d = durationS ?: return t
-        return if (t >= d) 0.0 else t
+        return if (t >= d - 1) 0.0 else t
     }
 }
