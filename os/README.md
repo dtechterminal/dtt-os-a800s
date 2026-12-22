@@ -217,6 +217,8 @@ The GPS mux (`cardv-wrapper --gps-mux`, DECISIONS D20, perf/README.md) is in the
 
 `DTT_LAB_MI_TRACE=1` (lab builds only; `build.sh` refuses it otherwise or together with `DTT_LAB_RECORDER`) starts cardv through `/usr/sbin/dtt-lab-mitrace` (`debug-sdlog/dtt-lab-mitrace`, placed after cardv-wrapper's `--`: the card appears only once the wrapper's vendor bring-up has loaded the SD driver), which preloads the MI call tracer (`tools/mitrace`, docs/CAMERA-ISSUES.md R7) so cardv's MI_SYS/SNR/VIF/VPE/DIVP/AI/RGN/AO/DISP/VDISP/PANEL calls are logged from boot (cardv cannot be restarted within a boot, R4). The library is not in the image: build it with `cargo zigbuild -p mitrace --release --target armv7-unknown-linux-gnueabihf.2.30` and put `libmitrace.so` on the card as `dtt-lab/mitrace.so`. The launcher waits up to 10 s for dtt-sdlog's mount (`/run/dtt-sdlog`; cardv mounts `/mnt/mmc` only later, itself), copies the library to `/run/dtt` (the card is mounted `noexec`) and sets `LD_PRELOAD`; the tracer writes `dtt-lab/mitrace-cardv-<pid>.log` on the card (`dtt-lab/` must exist; otherwise `/tmp`). Safety valve: `dtt-lab/mitrace.fail` is written before a traced start and removed once cardv has run for 90 s; a boot that finds it starts cardv untraced (delete it to trace again). Without the library cardv starts untraced. `post-build.sh` checks the exec edit and fails any other image that has the launcher.
 
+Every lab image also has our kernel module `dtt_i2c_sleep` (`/usr/lib/dtt_i2c_sleep.ko`, about 9 KB) and `/usr/sbin/dtt-lab-i2c-sleep on|off|status` (`debug-sdlog/dtt-lab-i2c-sleep`): with it the motion sensor's I2C reads sleep in place of spinning ([board/a800s/modules/dtt_i2c_sleep/README.md](board/a800s/modules/dtt_i2c_sleep/README.md)). Nothing loads it at boot, and a reboot ends it. `post-build.sh` takes the prebuilt `.ko` from the repository, stops if it is older than its source, and fails an image that loads it at boot or, unless it is a lab image, has any kernel module.
+
 The screen UI is the same as in every image (below, "Screen UI"); lab images used to switch between the stock UI and the shell with `/data/lab-ui`, which is gone with the stock UI.
 
 No watchdog feeding in `dtt-debug-lab`: the ip6303 battery driver resets the board about 30 s after it loads unless something writes its `SWWDOG` attribute; `powerd` does. Our first images reset ~40 s into every boot because nothing fed it: the stock UI, which fed it then, never started.
@@ -305,6 +307,13 @@ Every release carries the corresponding source as `dtt-os-X.Y.Z-sources.tar` (ab
 | `dtt-os/` | this directory (the BR2_EXTERNAL tree) without `out/` |
 | `configs/busybox.config` | the busybox configuration the image was built with |
 
+### Our kernel modules
+
+`board/a800s/modules/` has kernel modules of our own, GPL-2.0 unlike the rest of the repository: they use kernel functions that only GPL modules may. Today that is `dtt_i2c_sleep`, in lab images only. The duties that come with giving someone the `.ko`:
+
+- **Source, build files and licence text with it.** They are in the module's directory (`dtt_i2c_sleep.c`, `Kbuild`, `kernel.config`, `build.sh`, `Dockerfile`, `COPYING`), next to the prebuilt `.ko` in the repository, and `legal-sources.py` packs the whole of `os/` into `sources.tar` as `dtt-os/`. `SOURCES.md` names the directory. A lab image is not given to anyone, so today only the repository and `sources.tar` itself carry the binary.
+- **Before a release image has a module:** Buildroot's `legal-manifest.csv` does not know it (it is not a Buildroot package), so the table above and `tools/release/check-sources.py` must be taught to ask for its directory. The kernel headers it is compiled with are named by address and SHA-256 in its `inside.sh`; to have everything in one place, add `linux-4.9.84.tar.xz` (about 90 MB) with `legal-sources.py --extra`. The stock kernel itself stays on the owner's camera and is not ours to give.
+
 The script fails if a GPL/LGPL package has no source or the tar is over GitHub's 2 GiB asset limit; the release workflow then checks the tar again with `tools/release/check-sources.py` against the released `legal-manifest.csv` and does not publish without it. Local builds make it with `DTT_LEGAL_SOURCES=1 os/build.sh`. The vendor files (stock kernel, glibc, vendor libraries) are not in our image; they stay on the owner's camera.
 
 ## Files
@@ -320,6 +329,7 @@ The script fails if a GPL/LGPL package has no source or the tar is over GitHub's
 | `board/a800s/users.table` | service users and groups |
 | `board/a800s/permissions.txt` | drops busybox setuid |
 | `board/a800s/post-build.sh`, `post-image.sh` | the "must be gone" checks; slot.img and the size checks |
+| `board/a800s/modules/` | our own kernel modules (GPL-2.0): source, build script, tests and the prebuilt `.ko` ("Our kernel modules") |
 | `board/a800s/legal-sources.py` | the release's corresponding-source tar (`sources.tar`) from `make legal-info` |
 | `docker/` | build container |
 
