@@ -555,7 +555,7 @@ pub struct ClipIndex {
 }
 
 /// One `moof` with its `mdat`, and what else comes before the next `moof`. In JSON an array:
-/// `[offset, size, start, duration, key]` with `key` 0 or 1.
+/// `[offset, size, start, duration, key]`, `key` as [`ClipFragment::key`] (`null` for `None`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "FragmentRow", into = "FragmentRow")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -568,11 +568,12 @@ pub struct ClipFragment {
     pub start: u64,
     /// Length in ticks.
     pub duration: u64,
-    /// It starts with a key frame: a player can start here.
-    pub key: bool,
+    /// Ticks from its start to its first key frame, where a player can start; `None` without one.
+    /// A recorder that cuts fragments by time has them anywhere in a fragment.
+    pub key: Option<u64>,
 }
 
-type FragmentRow = (u64, u64, u64, u64, u8);
+type FragmentRow = (u64, u64, u64, u64, Option<u64>);
 
 impl From<FragmentRow> for ClipFragment {
     fn from((offset, size, start, duration, key): FragmentRow) -> Self {
@@ -581,14 +582,14 @@ impl From<FragmentRow> for ClipFragment {
             size,
             start,
             duration,
-            key: key != 0,
+            key,
         }
     }
 }
 
 impl From<ClipFragment> for FragmentRow {
     fn from(f: ClipFragment) -> Self {
-        (f.offset, f.size, f.start, f.duration, f.key.into())
+        (f.offset, f.size, f.start, f.duration, f.key)
     }
 }
 
@@ -785,18 +786,27 @@ mod tests {
             init_size: 100,
             track_id: 1,
             timescale: 90_000,
-            fragments: vec![ClipFragment {
-                offset: 100,
-                size: 800,
-                start: 45_000,
-                duration: 45_000,
-                key: true,
-            }],
+            fragments: vec![
+                ClipFragment {
+                    offset: 100,
+                    size: 500,
+                    start: 45_000,
+                    duration: 45_000,
+                    key: Some(3000),
+                },
+                ClipFragment {
+                    offset: 600,
+                    size: 300,
+                    start: 90_000,
+                    duration: 45_000,
+                    key: None,
+                },
+            ],
         };
         let text = serde_json::to_string(&ix).unwrap();
         assert_eq!(
             text,
-            r#"{"size":900,"etag":"\"900-1\"","init_size":100,"track_id":1,"timescale":90000,"fragments":[[100,800,45000,45000,1]]}"#
+            r#"{"size":900,"etag":"\"900-1\"","init_size":100,"track_id":1,"timescale":90000,"fragments":[[100,500,45000,45000,3000],[600,300,90000,45000,null]]}"#
         );
         assert_eq!(serde_json::from_str::<ClipIndex>(&text).unwrap(), ix);
     }

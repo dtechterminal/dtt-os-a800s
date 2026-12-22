@@ -23,16 +23,18 @@ class ClipLayout private constructor(index: Fmp4Index.Index) {
     /** Fragment starts in the camera's file, and their times in ms as the player counts them (`sidx` durations). */
     private val offsets = LongArray(index.fragments.size) { index.fragments[it].offset }
     private val timesMs = LongArray(index.fragments.size)
-    /** Fragments a player can start from. */
-    private val seekPoints: IntArray
+    /** Fragments a player can start from, and from which time on (their key frame's). */
+    private val seekPoints: List<Pair<Int, Long>>
 
     init {
+        val points = mutableListOf<Pair<Int, Long>>()
         var ticks = index.fragments.first().startTicks
         index.fragments.forEachIndexed { i, f ->
             timesMs[i] = ticks * 1000 / index.timescale
+            if (i == 0) points += 0 to 0L else if (f.keyTicks != null) points += i to (ticks + f.keyTicks) * 1000 / index.timescale
             ticks += f.durationTicks
         }
-        seekPoints = index.fragments.indices.filter { it == 0 || index.fragments[it].key }.toIntArray()
+        seekPoints = points
     }
 
     /** The camera's byte for byte [at] of the player's file; null inside the `sidx`, which the phone makes. */
@@ -43,7 +45,7 @@ class ClipLayout private constructor(index: Fmp4Index.Index) {
     }
 
     /** Where a player starts to read the camera's file to play from [ms]: the last key frame up to there. */
-    fun seekOffset(ms: Long): Long = offsets[seekPoints.last { it == 0 || timesMs[it] <= ms }]
+    fun seekOffset(ms: Long): Long = offsets[seekPoints.last { (i, at) -> i == 0 || at <= ms }.first]
 
     /** The end, in the camera's file, of what a player needs to play up to [ms]. */
     fun endOffset(ms: Long): Long = (1 until offsets.size).firstOrNull { timesMs[it] >= ms }?.let { offsets[it] } ?: end
@@ -72,7 +74,7 @@ class ClipLayout private constructor(index: Fmp4Index.Index) {
             if (f.first().offset != ix.initSize || f.any { it.size <= 0 || it.durationTicks < 0 }) return null
             if (f.zipWithNext().any { (a, b) -> a.offset + a.size != b.offset }) return null
             // The sidx counts its references in 16 bits and their length in 32.
-            if (ix.references.let { r -> r.size > 0xffff || r.any { run -> run.sumOf { it.durationTicks } > 0xffff_ffffL } }) return null
+            if (ix.references.let { r -> r.size > 0xffff || r.zipWithNext().any { (a, b) -> b.ticks - a.ticks > 0xffff_ffffL } || ix.fragments.sumOf { it.durationTicks } - r.last().ticks > 0xffff_ffffL }) return null
             return try {
                 ClipLayout(ix)
             } catch (e: Fmp4Index.Fmp4IndexException) {

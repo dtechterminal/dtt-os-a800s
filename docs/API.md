@@ -624,12 +624,12 @@ Feature `clip_index`. `recorderd`'s clips are fragmented MP4 (`ftyp`, `moov`, th
 
 ```json
 {"size": 262144000, "etag": "\"262144000-1797584400000000000\"", "init_size": 1204, "track_id": 1, "timescale": 90000,
- "fragments": [[1204, 2184533, 0, 45000, 1], [2185737, 2179120, 45000, 45000, 0], …]}
+ "fragments": [[1204, 2184533, 0, 45000, 0], [2185737, 2179120, 45000, 45000, null], …]}
 ```
 
 - `size` is the file's size and `etag` the strong `ETag` its download has (§8.4). Use it as `If-Range` for every part. It is `null` while the file may still grow; `size` and `fragments` are then those of this moment.
 - `init_size`: bytes before the first fragment. `track_id` and `timescale` (ticks a second) are the video track's.
-- A fragment is `[offset, size, start_ticks, duration_ticks, key]`. It goes from its `moof` to the next one. `key` is 1 when it starts with a key frame of the video track, 0 otherwise. A fragment that is cut off at the end of the file is left out.
+- A fragment is `[offset, size, start_ticks, duration_ticks, key]`. It goes from its `moof` to the next one. `key` is the ticks from its start to its first key frame of the video track, `null` when it has none. The recorder cuts fragments by time, so a key frame can lie anywhere in one. To start at a time, read from the last fragment whose key frame is not after it, and drop the pictures before that key frame. A fragment that is cut off at the end of the file is left out.
 - The camera reads the head of each fragment and never the media (one read of 1 KB a fragment), at idle I/O class. It keeps nothing, so ask once for a clip. It looks up one clip at a time: another request waits up to 3 s for its turn, then gets 503 `sd_busy` with `Retry-After: 1`. When the client closes the connection it stops.
 - Errors: 404 `not_found` (also for paths that are no recording), 422 `not_fragmented` (a clip of the stock recorder, a damaged file, or a clip without a whole fragment yet: download all of it), 503 `sd_missing`, 503 `sd_busy` with `Retry-After` (the card is being formatted, or other lookups hold the turn).
 

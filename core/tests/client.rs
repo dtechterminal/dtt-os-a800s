@@ -457,7 +457,7 @@ fn route(cam: &Shared, req: &Request) -> Reply {
         ("GET", "/api/v1/index/Event/Front/EV20261217-101642-000201F.mp4") => json_reply(
             200,
             json!({"size": 300, "etag": null, "init_size": 40, "track_id": 1, "timescale": 90000,
-                   "later": true, "fragments": [[40, 100, 0, 45000, 1], [140, 160, 45000, 45000, 0]]}),
+                   "later": true, "fragments": [[40, 100, 0, 45000, 0], [140, 160, 45000, 45000, null]]}),
         ),
         ("GET", "/api/v1/index/Event/Front/EV20261217-101642-000202F.mp4") => {
             error(422, "not_fragmented")
@@ -1454,7 +1454,7 @@ mod ffi {
         let f = &ix.fragments[1];
         assert_eq!(
             (f.offset, f.size, f.start, f.duration, f.key),
-            (140, 160, 45_000, 45_000, false)
+            (140, 160, 45_000, 45_000, None)
         );
         match c.clip_index(path.replace("201F", "202F")) {
             Err(DttError::Api { status, code, .. }) => {

@@ -213,13 +213,13 @@ class CoreMappingTest {
         val ix = CoreMapping.clipIndex(
             CoreClipIndex(
                 5_000_000_000uL, "\"5-1\"", 1_204uL, 1u, 90_000u,
-                listOf(ClipFragment(1_204uL, 2_000uL, 0uL, 45_000uL, true), ClipFragment(4_999_990_000uL, 10_000uL, 45_000uL, 45_000uL, false)),
+                listOf(ClipFragment(1_204uL, 2_000uL, 0uL, 45_000uL, 3_000uL), ClipFragment(4_999_990_000uL, 10_000uL, 45_000uL, 45_000uL, null)),
             ),
         )
         assertEquals(
             ClipIndex(
                 5_000_000_000, "\"5-1\"", 1_204, 1, 90_000,
-                listOf(Fmp4Index.Fragment(1_204, 2_000, 0, 45_000, true), Fmp4Index.Fragment(4_999_990_000, 10_000, 45_000, 45_000, false)),
+                listOf(Fmp4Index.Fragment(1_204, 2_000, 0, 45_000, 3_000), Fmp4Index.Fragment(4_999_990_000, 10_000, 45_000, 45_000, null)),
             ),
             ix,
         )

@@ -336,8 +336,8 @@ struct Span {
     start: Option<u64>,
     /// Sum of its sample durations.
     duration: u64,
-    /// Its first sample is a key frame.
-    key: bool,
+    /// From its start to its first key frame.
+    key: Option<u64>,
 }
 
 /// The tracks in one `moof`.
@@ -401,34 +401,47 @@ fn moof_spans(moof: &[u8], tracks: &HashMap<u32, FragTrack>) -> Vec<Span> {
                 first_flags = be32(trun, at).unwrap_or(first_flags);
                 at += 4;
             }
-            if flags & 0x400 != 0 {
-                // After the first sample's own duration and size.
-                let skip = 4 * [0x100, 0x200].iter().filter(|f| flags & *f != 0).count();
-                first_flags = be32(trun, at + skip).unwrap_or(first_flags);
-            }
-            if count > 0 {
-                key.get_or_insert(first_flags & NON_SYNC == 0);
-            }
-            if flags & 0x100 == 0 {
+            let fields = |of: &[u32]| 4 * of.iter().filter(|f| flags & *f != 0).count();
+            if flags & (0x100 | 0x400) == 0 {
+                // Nothing here bounds the count, so it is not walked.
+                if key.is_none() && count > 0 && first_flags & NON_SYNC == 0 {
+                    key = Some(sum);
+                } else if key.is_none() && count > 1 && default_flags & NON_SYNC == 0 {
+                    key = Some(sum.saturating_add(default.into()));
+                }
                 sum = sum.saturating_add(u64::from(count) * u64::from(default));
                 continue;
             }
-            let per = 4 * [0x100, 0x200, 0x400, 0x800]
-                .iter()
-                .filter(|f| flags & *f != 0)
-                .count();
+            // A sample's flags come after its own duration and size.
+            let (per, skip) = (
+                fields(&[0x100, 0x200, 0x400, 0x800]),
+                fields(&[0x100, 0x200]),
+            );
             for i in 0..count as usize {
-                match be32(trun, at + i * per) {
-                    Some(d) => sum = sum.saturating_add(u64::from(d)),
-                    None => break,
+                let sample = at + i * per;
+                let sample_flags = match flags & 0x400 {
+                    0 if i == 0 => Some(first_flags),
+                    0 => Some(default_flags),
+                    _ => be32(trun, sample + skip),
+                };
+                let duration = match flags & 0x100 {
+                    0 => Some(default),
+                    _ => be32(trun, sample),
+                };
+                let (Some(f), Some(d)) = (sample_flags, duration) else {
+                    break;
+                };
+                if key.is_none() && f & NON_SYNC == 0 {
+                    key = Some(sum);
                 }
+                sum = sum.saturating_add(d.into());
             }
         }
         out.push(Span {
             id,
             start,
             duration: sum,
-            key: key.unwrap_or(false),
+            key,
         });
     }
     out
@@ -490,7 +503,7 @@ fn index_of<R: FnMut(u64, &mut [u8]) -> io::Result<()>>(
                         size: len,
                         start: span.as_ref().and_then(|s| s.start).unwrap_or(before),
                         duration: span.as_ref().map_or(0, |s| s.duration),
-                        key: span.is_some_and(|s| s.key),
+                        key: span.and_then(|s| s.key),
                     },
                     false,
                 ));
@@ -662,6 +675,11 @@ mod tests {
     /// A 4K clip as recorderd writes it, its sound first: 15 pictures a fragment, a key frame in
     /// every other one, starting at `t0`.
     fn video(fragments: u32, t0: u64) -> Vec<u8> {
+        video_with(fragments, t0, |i, n| n == 0 && i % 2 == 0)
+    }
+
+    /// As [`video`], picture `n` of fragment `i` being a key frame where `sync(i, n)` says so.
+    fn video_with(fragments: u32, t0: u64, sync: impl Fn(u32, u32) -> bool) -> Vec<u8> {
         let mut b = init_segment(&[
             TrackSpec::Audio(AudioConfig {
                 codec: AudioCodec::PcmS16le,
@@ -691,7 +709,7 @@ mod tests {
                 .map(|n| Sample {
                     duration: 3000,
                     size: 400,
-                    sync: n == 0 && i % 2 == 0,
+                    sync: sync(i, n),
                 })
                 .collect();
             b.extend_from_slice(&fragment(
@@ -745,10 +763,28 @@ mod tests {
             assert_eq!(f.offset, at);
             assert_eq!(&b[at as usize + 4..at as usize + 8], b"moof");
             assert_eq!((f.start, f.duration), (t0 + i as u64 * 45_000, 45_000));
-            assert_eq!(f.key, i % 2 == 0);
+            assert_eq!(f.key, (i % 2 == 0).then_some(0));
             at += f.size;
         }
         assert_eq!(at, ix.size);
+    }
+
+    /// recorderd cuts by time: one picture more in a fragment, and from there on no fragment
+    /// begins with a key frame (owner's camera, 22 Dec 2026).
+    #[test]
+    fn an_index_finds_a_key_frame_anywhere_in_a_fragment() {
+        let b = video_with(6, 0, |i, n| (i * 15 + n) % 30 == if i < 2 { 0 } else { 29 });
+        let keys: Vec<_> = index(&b)
+            .0
+            .unwrap()
+            .fragments
+            .iter()
+            .map(|f| f.key)
+            .collect();
+        assert_eq!(
+            keys,
+            [Some(0), None, None, Some(42_000), None, Some(42_000)]
+        );
     }
 
     #[test]
