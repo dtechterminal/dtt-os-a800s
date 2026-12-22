@@ -296,11 +296,14 @@ fn batch_ms() -> u32 {
 
 /// Sends an input the engine must see now and not at the end of its batch: whatever somebody
 /// waits for, and what changes whether frames are kept. False when the queue is gone. Blocks
-/// while the queue is full, as `send`.
+/// while the queue is full, as `send`. Without a queue nobody is rung for: the bell belongs to
+/// the process and may be another engine's by then.
 pub fn send_now(tx: &SyncSender<Input>, input: Input) -> bool {
     // In this order: the engine clears the bell first and then empties the queue.
     let sent = tx.send(input).is_ok();
-    bell::ring_engine();
+    if sent {
+        bell::ring_engine();
+    }
     sent
 }
 

@@ -232,6 +232,19 @@ fn what_rings_nobody_waits_for_the_batch_and_goes_first_then() {
     b.stop();
 }
 
+/// The bell is the process's, and a sender may outlive its engine: one whose queue is gone does
+/// not wake the engine that runs now.
+#[test]
+fn who_has_no_queue_any_more_rings_nobody() {
+    let b = Batched::start("batch-gone", |_, _| {});
+    let (tx, rx) = queue();
+    drop(rx);
+    let rings = bell::rings();
+    assert!(!send_now(&tx, Input::Tick(1)));
+    assert_eq!(bell::rings(), rings);
+    b.stop();
+}
+
 /// Every command of the socket, by way of the socket: also those whose answer needs several
 /// steps of the card writer, each taken and followed up with an input.
 #[test]
