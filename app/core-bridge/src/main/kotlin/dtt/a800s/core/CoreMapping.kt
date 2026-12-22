@@ -382,7 +382,7 @@ object CoreMapping {
 
     fun clipIndex(ix: CoreClipIndex): ClipIndex = ClipIndex(
         ix.size.toLong(), ix.etag, ix.initSize.toLong(), ix.trackId.toLong(), ix.timescale.toLong(),
-        ix.fragments.map { Fmp4Index.Fragment(it.offset.toLong(), it.size.toLong(), it.start.toLong(), it.duration.toLong(), it.key) },
+        ix.fragments.map { Fmp4Index.Fragment(it.offset.toLong(), it.size.toLong(), it.start.toLong(), it.duration.toLong(), it.key?.toLong()) },
     )
 
     /**

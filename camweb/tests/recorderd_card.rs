@@ -301,13 +301,18 @@ fn a_clip_put_together_from_its_index_plays() {
                 .iter()
                 .find(|t| t.track_id == video.id)
                 .unwrap();
-            let key = t.samples[0].flags & 0x1_0000 == 0;
+            let mut at = 0;
+            let key = t.samples.iter().find_map(|s| {
+                let key = (s.flags & 0x1_0000 == 0).then_some(at);
+                at += u64::from(s.duration);
+                key
+            });
             assert_eq!(
                 (f.offset, f.size, f.start, f.duration, f.key),
                 (s.offset, s.len, t.base_decode_time, t.duration(), key)
             );
         }
-        assert!(ix.fragments[0].key);
+        assert_eq!(ix.fragments[0].key, Some(0));
 
         let dir = common::TempDir::new();
         let dest = dir.path().join("clip.mp4");

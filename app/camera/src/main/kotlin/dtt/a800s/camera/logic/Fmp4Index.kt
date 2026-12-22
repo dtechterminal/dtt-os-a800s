@@ -13,8 +13,9 @@ import java.io.RandomAccessFile
  * extractor makes it unseekable when no `sidx` comes before the first `moof`).
  *
  * [seekable] copies the file with a `sidx` (ISO/IEC 14496-12 §8.16.3) inserted right after the
- * init segment: one reference per run of fragments that starts with a key frame of the video
- * track, so every seek point decodes cleanly. Fragments use `default-base-is-moof` data offsets
+ * init segment: one reference per run of fragments whose first has a key frame of the video track,
+ * at the time of that key frame, so every seek point decodes cleanly (a player drops the pictures
+ * before it). recorderd cuts by time, so the key frame can lie anywhere in its fragment. Fragments use `default-base-is-moof` data offsets
  * (recorderd's `tfhd` flags 0x020000), so moving them changes no offset inside them. A cut tail
  * (a clip still being recorded, a download that stopped) is dropped at the last whole fragment.
  *
@@ -23,8 +24,11 @@ import java.io.RandomAccessFile
  */
 object Fmp4Index {
 
-    /** One `moof` + `mdat` (and anything else up to the next `moof`). */
-    data class Fragment(val offset: Long, val size: Long, val startTicks: Long, val durationTicks: Long, val key: Boolean)
+    /** One `moof` + `mdat` (and anything else up to the next `moof`). [keyTicks]: from its start to its first key frame, null without one. */
+    data class Fragment(val offset: Long, val size: Long, val startTicks: Long, val durationTicks: Long, val keyTicks: Long?)
+
+    /** Where a player can start: [ticks] from the clip's start, reading from the first of [fragments]. */
+    class Reference(val ticks: Long, val fragments: MutableList<Fragment>)
 
     data class Index(
         /** The video track (`sidx` `reference_ID`) and its timescale. */
@@ -40,20 +44,23 @@ object Fmp4Index {
     ) {
         val durationS: Double get() = fragments.sumOf { it.durationTicks }.toDouble() / timescale
 
-        /** Runs of fragments that each start with a key frame (the first run starts at the first fragment). */
-        val references: List<List<Fragment>>
+        /** Runs of fragments, each with a key frame in its first one (the first run starts at the first fragment). */
+        val references: List<Reference>
             get() {
-                val out = mutableListOf<MutableList<Fragment>>()
-                for (f in fragments) if (out.isEmpty() || f.key) out += mutableListOf(f) else out.last() += f
+                val out = mutableListOf<Reference>()
+                var ticks = 0L
+                for (f in fragments) {
+                    if (out.isEmpty()) out += Reference(0, mutableListOf(f))
+                    else if (f.keyTicks != null) out += Reference(ticks + f.keyTicks, mutableListOf(f))
+                    else out.last().fragments += f
+                    ticks += f.durationTicks
+                }
                 return out
             }
 
         /** Where a player can start: seconds from the clip's start, one per reference. */
         val seekPointsS: List<Double>
-            get() {
-                val t0 = fragments.firstOrNull()?.startTicks ?: 0
-                return references.map { (it.first().startTicks - t0).toDouble() / timescale }
-            }
+            get() = references.map { it.ticks.toDouble() / timescale }
     }
 
     class Fmp4IndexException(message: String) : Exception(message)
@@ -95,13 +102,14 @@ object Fmp4Index {
         b.u64(0) // first_offset: the first moof follows this box
         b.u16(0)
         b.u16(refs.size)
-        for (r in refs) {
-            val size = r.sumOf { it.size }
+        val end = ix.fragments.sumOf { it.durationTicks }
+        refs.forEachIndexed { i, r ->
+            val size = r.fragments.sumOf { it.size }
             if (size >= 1L shl 31) throw Fmp4IndexException("reference too large")
             b.u32(size) // reference_type 0 (media)
-            b.u32(r.sumOf { it.durationTicks })
+            b.u32((refs.getOrNull(i + 1)?.ticks ?: end) - r.ticks)
             // starts_with_SAP 1, SAP_type 1 (a key frame that decodes on its own), delta 0.
-            b.u32(if (r.first().key) 0x9000_0000L else 0L)
+            b.u32(if (r.fragments.first().keyTicks == 0L) 0x9000_0000L else 0L)
         }
         val out = b.bytes()
         val n = out.size
@@ -124,7 +132,7 @@ object Fmp4Index {
         var open: Triple<Long, FragTimes, Long?>? = null
         fun close(next: Long) {
             val (o, times, mdatEnd) = open ?: return
-            if (mdatEnd != null) frags += Fragment(o, next - o, times.start, times.duration, times.key)
+            if (mdatEnd != null) frags += Fragment(o, next - o, times.start, times.duration, times.keyTicks)
             open = null
         }
         while (at + 8 <= len) {
@@ -233,9 +241,9 @@ object Fmp4Index {
         return tracks
     }
 
-    private class FragTimes(val start: Long, val duration: Long, val key: Boolean)
+    private class FragTimes(val start: Long, val duration: Long, val keyTicks: Long?)
 
-    /** The video track's start, length and whether its first sample is a key frame. */
+    /** The video track's start, length and first key frame. */
     private fun parseMoof(b: ByteArray, tracks: Map<Long, Track>): FragTimes {
         val video = tracks.values.firstOrNull { it.video } ?: tracks.values.firstOrNull() ?: throw Fmp4IndexException("no track")
         for (traf in children(b, 0, b.size).filter { it.type == "traf" }) {
@@ -258,7 +266,7 @@ object Fmp4Index {
                 else -> u32(b, tfdt.body + 4)
             }
             var duration = 0L
-            var key: Boolean? = null
+            var key: Long? = null
             for (trun in children(b, traf.body, traf.end).filter { it.type == "trun" }) {
                 val tf = u32(b, trun.body) and 0xffffff
                 val count = u32(b, trun.body + 4)
@@ -271,7 +279,8 @@ object Fmp4Index {
                 if (per == 0) {
                     // Every sample has the defaults: nothing to read per sample, and nothing here
                     // that bounds the count, so it is not walked.
-                    if (key == null && count > 0) key = (first ?: defFlags) and NON_SYNC == 0L
+                    if (key == null && count > 0 && (first ?: defFlags) and NON_SYNC == 0L) key = duration
+                    if (key == null && count > 1 && defFlags and NON_SYNC == 0L) key = duration + defDur
                     duration += count * defDur
                 }
                 if (per > 0) for (i in 0 until count.toInt()) {
@@ -279,15 +288,15 @@ object Fmp4Index {
                     val d = if (tf and 0x100 != 0L) u32(b, q).also { q += 4 } else defDur
                     if (tf and 0x200 != 0L) q += 4
                     val sf = if (tf and 0x400 != 0L) u32(b, q) else if (i == 0 && first != null) first else defFlags
-                    if (key == null) key = sf and NON_SYNC == 0L
+                    if (key == null && sf and NON_SYNC == 0L) key = duration
                     duration += d
                 }
             }
             // The sidx has 32 bits for it; a damaged count or duration would only make up a length.
             if (duration !in 0..0xffff_ffffL) throw Fmp4IndexException("bad fragment duration")
-            return FragTimes(start, duration, key ?: false)
+            return FragTimes(start, duration, key)
         }
-        return FragTimes(0, 0, false)
+        return FragTimes(0, 0, null)
     }
 
     /** `sample_is_non_sync_sample` in the sample flags. */
